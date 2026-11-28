@@ -5213,6 +5213,13 @@ TEST(operator_syntax_mistakes) {
         {"operator = :: (a: *Vec2, b: Vec2) { }\n", 1,
          string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
         {"main :: () { x := operator + 1; }\n", 19, str("expected an expression, found 'operator'")},
+        {"f :: (operator: int) { }\n", 7,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"f :: (a: int, operator := 1) { }\n", 15,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"f :: (operator: int) -> int;\n", 7,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"x := #symmetric;\n", 6, str("expected an expression, found directive")},
     };
     for (const Case &k : cases) {
         parse_src(&a, k.text, &errors);
@@ -5235,6 +5242,16 @@ TEST(operator_syntax_mistakes) {
     dump = parse_src(&a, "X :: 1 + ;\n    operator - :: (v: Vec2) -> Vec2 { return v; }\n", &errors);
     CHECK_STR(errors, "1:10: expected an expression, found ';'\n");
     CHECK_STR(dump, "(broken X)\n(proc operator- (params (v Vec2)) (returns Vec2) (block (return (name v))))\n");
+    // A declaration of the name operator starting a line is where the
+    // recovery resumes too, so its own mistake is said after another's.
+    const char *keyword = "'operator' is a keyword; it starts an operator's declaration";
+    dump = parse_src(&a, "operator := 3;\noperator = :: (a: Vec2, b: Vec2) { }\nX :: 1 + ;\noperator :: 4;\n"
+                         "main :: () { }\n",
+                     &errors);
+    CHECK_STR(errors, string_cstr(&a, string_printf(&a, "1:1: %s, %s\n2:1: %s, %s\n3:10: expected an expression, "
+                                                        "found ';'\n4:1: %s, %s\n",
+                                                    keyword, example, keyword, example, keyword, example)));
+    CHECK_STR(dump, "(broken)\n(broken)\n(broken X)\n(broken)\n(proc main (params) (block))\n");
     // A top-level #if whose branch declares one ends a body never closed.
     dump = parse_src(&a, "f :: () {\n    x := 1;\n#if true {\n    operator - :: (v: Vec2) -> Vec2 { return v; }\n}\n",
                      &errors);
