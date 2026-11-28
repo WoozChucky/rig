@@ -8,7 +8,11 @@
 // constant's #run, and after it. A mistake of a struct an operator's
 // signature lays out is the struct's: Late's, laid out by its operator's
 // signature, and Early's, laid out before it, leave their operators
-// chosen, a use having the operator's result type.
+// chosen, a use having the operator's result type. A refused generic one
+// would have served only an instance of the generic struct its pattern
+// names, or a pointer to one: Vec(2)'s uses say nothing, and a plain
+// Foo's, or another generic struct's instance's, Bar(int)'s, are the
+// built-in's.
 
 operator + :: (a: Late, b: Late) -> Late { return a; }
 Late :: struct { x: Unknown_A; y: float; }
@@ -26,6 +30,13 @@ R :: #run (Vec2.{1, 2} == Vec2.{1, 2});
 operator == :: (a: Vec2, b: Vec2) -> Vec2 { return a; }
 operator < :: (a: Vec2, b: Vec2) -> Vec2 { return a; }
 S :: #run (Vec2.{1, 2} < Vec2.{1, 2});
+
+Vec :: struct (N: int) { e: [N]float; }
+Bar :: struct (T: Type) { v: T; }
+Foo :: struct { x: int; }
+operator + :: (a: Vec($N), b: Vec(N)) { }
+operator == :: (a: Vec($N), b: Vec(N)) -> int { return 1; }
+operator -= :: (a: *Vec($N), b: Vec(N)) -> int { return 1; }
 
 main :: () {
     l: Late;
@@ -46,4 +57,17 @@ main :: () {
     mode := Mode.A;
     h := mode * 2;
     i := mode < 3;
+    w: Vec(2);
+    x := w + w;
+    y := w == w;
+    z := w != w;
+    w -= w;
+    foo: Foo;
+    bar: Bar(int);
+    j := foo + foo;
+    n2: int = j;
+    p := foo == foo;
+    q := bar == bar;
+    r := bar != bar;
+    foo -= foo;
 }

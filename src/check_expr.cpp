@@ -1907,16 +1907,40 @@ static bool operands_match(Checker *c, Ast_Proc *proc, Ast **operands, s64 count
     return true;
 }
 
+// Whether type t, a typed operand's, may be of written type `written` of
+// operator proc's parameter, whose name alone doesn't tell its type
+// (operand_type_by_name), told without working it out: of the kind its
+// shape tells (written_kind); a pointer's pointee as its written pointee
+// tells, by name or by shape; and an instance's, Vec($N) or Vec(2), an
+// instance of the generic struct it names (Ast_Instance.generic_struct),
+// so no other struct is. One naming no generic struct, its signature's
+// mistake, may be any struct. A name that tells nothing, $T or an alias
+// under way, may be anything.
+static bool type_may_be_written(Checker *c, Ast_Proc *proc, Type *t, Ast_Type *written) {
+    Type_Kind kind;
+    if (!written_kind(written, &kind)) return true;
+    if (t->kind != kind) return false;
+    if (kind == TYPE_POINTER) {
+        Type *pointee = operand_type_by_name(c, proc, written->pointee);
+        return pointee ? t->pointee == pointee : type_may_be_written(c, proc, t->pointee, written->pointee);
+    }
+    if (written->kind != AST_TYPE_INSTANCE) return true;
+    Ast **found = type_from_name(written->name) ? nullptr : table_get(&c->top_level, written->name);
+    if (!found || (*found)->kind != AST_STRUCT || !((Ast_Struct *)*found)->is_generic) return true;
+    Ast_Struct *s = t->decl;
+    return s && s->instance && s->instance->structure == s && s->instance->generic_struct == (Ast_Struct *)*found;
+}
+
 // Whether operand e may match a parameter of operator proc written
 // `written`, told without working that type out, so nothing is laid out
 // for a declaration the use can't call (spec 7.13): by the type its name
 // tells (checker.cpp's operand_type_by_name), as operand_matches matches
 // it, but a .NAME, whose enum's members or tagged union's fields are read
-// only once the type is worked out; else by the kind its shape tells
-// (written_kind), which a typed operand's type must have, an untyped
-// constant's never does, a .NAME's or a .{...}'s only an instance's, a
-// .[...]'s an array's or a view's, null's a pointer's or a procedure
-// type's. A name that tells nothing, $T or an alias, may be anything.
+// only once the type is worked out; else by what its shape tells: a typed
+// operand's type as type_may_be_written has it, an untyped constant's
+// never, a .NAME's or a .{...}'s only an instance's, a .[...]'s an
+// array's or a view's, null's a pointer's or a procedure type's. A name
+// that tells nothing, $T or an alias under way, may be anything.
 static bool operand_may_match(Checker *c, Ast_Proc *proc, Ast *e, Ast_Type *written) {
     Type *from = e->type;
     Type *t = operand_type_by_name(c, proc, written);
@@ -1933,7 +1957,7 @@ static bool operand_may_match(Checker *c, Ast_Proc *proc, Ast *e, Ast_Type *writ
         return ((Ast_Literal *)e)->is_array ? kind == TYPE_ARRAY || kind == TYPE_VIEW : kind == TYPE_STRUCT;
     }
     if (from == &type_null) return kind == TYPE_POINTER || kind == TYPE_PROC;
-    return from && from->kind == kind;
+    return from && type_may_be_written(c, proc, from, written);
 }
 
 // Whether operator proc may serve `operands`, `count` of them as written,
@@ -1955,9 +1979,10 @@ static bool might_serve(Checker *c, Ast_Proc *proc, Ast **operands, s64 count, b
 // that's known (operand_matches), quietly, an unknown one matching any. A
 // generic one's patterns aren't matched, which could say its signature's
 // mistakes again: one its parameters' written types may serve
-// (might_serve, which the use asked already) would have. Its use then says
-// nothing more (spec 7.13), as a call of a procedure whose signature has a
-// mistake doesn't.
+// (might_serve, which the use asked already: an instance's operand only
+// if it's an instance of that generic struct) would have. Its use then
+// says nothing more (spec 7.13), as a call of a procedure whose signature
+// has a mistake doesn't.
 static bool would_have_served(Checker *c, Ast_Proc *proc, Ast **operands, s64 count) {
     if (proc->is_generic) return true;
     for (s64 order = 0; order < (proc->is_symmetric ? 2 : 1); order++) {
@@ -2034,18 +2059,16 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
     // declared twice found first, a use in check()'s pass over the
     // declarations coming before that pass compares them. One whose
     // parameters' written types show it can't serve the use (might_serve)
-    // is passed over before its signature is checked, so a use lays out no
-    // type an operator it doesn't call takes; any other's signature is
-    // checked. One its declaration refused (Ast_Proc.refused), or found
-    // declared twice, is never chosen, nor is one whose operands' types
-    // aren't all known; one of those that would have served the use
-    // (would_have_served), or one in a circle, said, leaves the use quiet,
-    // when none other matches. The best are kept (match_rank): an exact
-    // match beats one that converts, and then one that isn't generic beats
-    // a generic one, so a generic makes no instance for a use another
-    // serves.
+    // is passed over before its parameters' types are checked, so a use
+    // lays out no type only a parameter of an operator it doesn't call
+    // names; any other's parameters' types are checked
+    // (check_operator_params). One its declaration refused
+    // (Ast_Proc.refused), or found declared twice, is never chosen, nor is
+    // one whose operands' types aren't all known; one of those that would
+    // have served the use (would_have_served), or one in a circle, said,
+    // leaves the use quiet, when none other matches.
     check_operator_duplicates(c, op);
-    Array<Operator_Match> best = {};
+    Array<Operator_Match> matches = {};
     bool quiet = false;
     Array<Ast_Proc *> &declared = c->operators[op];
     for (s64 i = 0; i < declared.count; i++) {
@@ -2055,7 +2078,7 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
             !(proc->is_symmetric && might_serve(c, proc, operands, count, true))) {
             continue;
         }
-        if (!check_proc_signature(c, proc)) {
+        if (!check_operator_params(c, proc)) {
             quiet = true;
             continue;
         }
@@ -2066,15 +2089,39 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
         // #symmetric serves the other order when the written one doesn't
         // match, so a declaration matches once.
         Operator_Match match = {proc, false, true};
-        bool matches = operator_matches(c, proc, operands, count, false, &match.exact);
-        if (!matches && proc->is_symmetric) {
+        bool matched = operator_matches(c, proc, operands, count, false, &match.exact);
+        if (!matched && proc->is_symmetric) {
             match.swapped = true;
-            matches = operator_matches(c, proc, operands, count, true, &match.exact);
+            matched = operator_matches(c, proc, operands, count, true, &match.exact);
         }
-        if (!matches || (best.count && match_rank(best[0]) > match_rank(match))) continue;
-        if (best.count && match_rank(match) > match_rank(best[0])) best.count = 0;
-        array_add(&best, match);
+        if (matched) array_add(&matches, match);
     }
+    // The best are kept (match_rank): an exact match beats one that
+    // converts, and then one that isn't generic beats a generic one, so a
+    // generic makes no instance for a use another serves. Only those at
+    // the best rank have the rest of their signatures checked, their
+    // results' types laid out: one its rules refuse then, which matched,
+    // leaves the use quiet if none is left, and the next rank's are taken.
+    Array<Operator_Match> best = {};
+    while (best.count == 0 && matches.count) {
+        s32 top = 0;
+        for (s64 i = 0; i < matches.count; i++) {
+            if (match_rank(matches[i]) > top) top = match_rank(matches[i]);
+        }
+        s64 kept = 0;
+        for (s64 i = 0; i < matches.count; i++) {
+            Operator_Match match = matches[i];
+            if (match_rank(match) != top) {
+                matches[kept++] = match;
+            } else if (!check_proc_signature(c, match.proc) || match.proc->refused) {
+                quiet = true;
+            } else {
+                array_add(&best, match);
+            }
+        }
+        matches.count = kept;
+    }
+    array_free(&matches);
     if (best.count == 0) {
         *said = quiet;
         return nullptr;

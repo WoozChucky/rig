@@ -258,6 +258,17 @@ bool check_member_under_way(Checker *c, Type *t, String name);
 // the call then having no type. A broken entry's is never checked: true.
 bool check_proc_signature(Checker *c, Ast_Proc *proc);
 
+// Makes sure operator proc's parameters' types are known (spec 7.13), for
+// a use choosing among the declarations and for check_operator_duplicates:
+// an operator's that isn't generic checked ahead of the rest of its
+// signature, its results' types left for check_proc_signature, so a use
+// lays out a result's type only for a declaration that may be chosen
+// (Ast_Proc.params_checked); a generic's whole signature, which lays
+// nothing out. True and false as check_proc_signature's: a circle through
+// its parameters' types is its signature's, said once, naming it by its
+// types as written.
+bool check_operator_params(Checker *c, Ast_Proc *proc);
+
 // The index of proc's '..T' parameter (spec 7.2), its one at most (the
 // parser makes sure), or -1 when it has none.
 s64 variadic_index(Ast_Proc *proc);
@@ -343,9 +354,11 @@ bool check_operator_declaration(Checker *c, Ast_Proc *proc);
 // no use chooses it. It is said with no instance chain, whichever use
 // compares first. Two declarations are compared only when their
 // parameters' types as written may be one (checker.cpp's
-// may_be_declared_twice), their signatures checked first; so a pair that
-// can't be lays out no type, and one refused already is compared with
-// none. Once per token (Checker.operators_compared): at its first use
+// may_be_declared_twice), their parameters' types checked first
+// (check_operator_params), and their whole signatures once those are found
+// one; so a pair that can't be lays out no type, a pair of other types none
+// of its results', and one refused already is compared with none. Once per
+// token (Checker.operators_compared): at its first use
 // (use_operator), which may come before every signature's turn, in a
 // top-level constant's or a global's value or a #run, and otherwise in
 // check()'s pass over the declarations, after the signatures.
@@ -609,30 +622,30 @@ bool takes_floats(Token_Kind op);
 // The operator `op` declared for `operands` (spec 7.13, checker.h), `count`
 // of them, 1 or 2, checked as values, as written, left first, made into its
 // call at `at`, the operator: the declarations of op with `count`
-// parameters that match, any other passed over before its signature is
-// checked when its parameters' written types show it can't, so no type is
-// laid out for it (a typed operand its parameter's own type, an
-// untyped constant or a value waiting for a type one it converts to, a
+// parameters that match, any other passed over before its parameters' types
+// are checked when their written types show it can't, so no type is laid
+// out for it, and only those matching at the best rank checked further,
+// their results' types laid out (a typed operand its parameter's own type,
+// an untyped constant or a value waiting for a type one it converts to, a
 // #symmetric one's in either order; a generic one's patterns,
 // check_generic.cpp's match_operator_patterns), exact matches before those
 // that convert, and at each, declarations that aren't generic before
 // generic ones. A generic one chosen calls the instance its operands make
 // (check_instance), its #modify's refusal said at `at`. Chosen, each
-// operand converts to its parameter's type, as an argument does, and is
-// the call's argument, in parameter order (Ast_Call.reversed when
-// swapped); the call needs a context as any does
-// (check_call_context), and has the operator's result type. `written` is
-// the operator as written, which an ambiguity names: "'*' of 'Vec2' and
-// 'int' matches 2 operators equally: 'operator*(Vec2, s32)' at PATH:L:C
-// and 'operator*(Vec2, float32)' at PATH:L:C", at `at`. For an op=, the
-// first operand is the *x made for it (choose_assign_operator), which an
-// ambiguity names by x's type, "'+=' of 'Vec2' and 'int'". Null with *said
-// false when none matches, nothing said; null with *said true after an
-// ambiguity, an operand that doesn't convert, or a generic one that makes
-// no instance (said, or its generic's mistake, said); and, nothing more
-// said, when none matches but one that can't be chosen would have served:
-// refused (Ast_Proc.refused), its operands' types unknown, or in a circle,
-// its mistake said.
+// operand converts to its parameter's type, as an argument does, and is the
+// call's argument, in parameter order (Ast_Call.reversed when swapped); the
+// call needs a context as any does (check_call_context), and has the
+// operator's result type. `written` is the operator as written, which an
+// ambiguity names: "'*' of 'Vec2' and 'int' matches 2 operators equally:
+// 'operator*(Vec2, s32)' at PATH:L:C and 'operator*(Vec2, float32)' at
+// PATH:L:C", at `at`. For an op=, the first operand is the *x made for it
+// (choose_assign_operator), which an ambiguity names by x's type, "'+=' of
+// 'Vec2' and 'int'". Null with *said false when none matches, nothing said;
+// null with *said true after an ambiguity, an operand that doesn't convert,
+// or a generic one that makes no instance (said, or its generic's mistake,
+// said); and, nothing more said, when none matches but one that can't be
+// chosen would have served: refused (Ast_Proc.refused), its operands' types
+// unknown, or in a circle, its mistake said.
 Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **operands, s64 count, Position at,
                        bool *said);
 

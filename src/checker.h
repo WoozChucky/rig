@@ -1839,8 +1839,10 @@
 //   checked before then, in a top-level constant's or a global's value or
 //   a #run, compares its operator's first, so it never chooses the later;
 //   only the pairs whose written types don't show them apart, by their
-//   names alone (checker.cpp's may_be_declared_twice), have their
-//   signatures checked for it.
+//   names alone, an alias's as the type it names (checker.cpp's
+//   may_be_declared_twice), have their parameters' types checked for it
+//   (check_operator_params), and only those then found declared twice
+//   their whole signatures.
 // - A use of a binary operator, or of the unary - or ~ (check_expr.cpp's
 //   check_binary and check_unary), checks its operands as values, a .{...}
 //   or a .NAME keeping the type it waits for. The built-in operator takes
@@ -1851,9 +1853,13 @@
 //   and the operator has a declaration of as many parameters as the use has
 //   operands (looks_for_operator), use_operator chooses among them. One
 //   whose parameters' written types show it can't serve the use, by what
-//   their names alone tell (check_expr.cpp's might_serve), is passed over
-//   before its signature is checked, so a use never lays out a type that
-//   only an operator it doesn't call takes. Of the others, a typed operand
+//   their names alone tell, an alias's as the type it names and an
+//   instance's as its generic struct's (check_expr.cpp's might_serve), is
+//   passed over before its parameters' types are checked
+//   (check_operator_params); of the others, only those that match at the
+//   best rank have the rest of their signatures checked. So a use lays out
+//   a parameter's type only for an operator that may serve it, and a
+//   result's only for one it may call. Of those it checks, a typed operand
 //   matches only its parameter's own type, an untyped constant or a waiting
 //   value a type it converts to (operand_matches), a #symmetric one swapped
 //   when the written order doesn't match; an exact match, every untyped

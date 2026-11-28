@@ -18246,6 +18246,32 @@ TEST(operator_uses_lay_out_only_what_they_call) {
                                      "count :: () -> int { g: Grid; h := g + g; return 1; }\n"
                                      "main :: () { }\n"),
               "1:1: 'Grid' is defined in terms of itself\n");
+    // A parameter written through an alias, `G :: Grid;`, `P :: *G;`, is
+    // read as the type it names, in a use and in the check for operators
+    // declared twice, the alias declared before the constant or after it;
+    // and only the declaration chosen has its result's type laid out, the
+    // exact (V3, int) here, not the (V3, s32) one's Grid.
+    const char *n = "N :: #run (V3.{1} + 2).x;\nGrid :: struct { cells: [N]int; }\n";
+    const char *aliased[] = {"G :: Grid;\noperator + :: (a: G, b: int) -> G { return a; }\n",
+                             "operator + :: (a: G, b: int) -> int { return 1; }\nG :: Grid;\n",
+                             "G :: Grid;\nP :: *G;\noperator + :: (a: P, b: V3) -> int { return 1; }\n",
+                             "operator + :: (a: V3, b: s32) -> Grid { g: Grid; return g; }\n"};
+    for (s64 i = 0; i < 4; i++) {
+        const char *before = i == 1 ? aliased[i] : "", *after = i == 1 ? "" : aliased[i];
+        String source = string_printf(&a,
+                                      "V3 :: struct { x: int; }\n"
+                                      "operator + :: (a: V3, b: int) -> V3 { return .{a.x + b}; }\n"
+                                      "%s%s%smain :: () { g: Grid; }\n",
+                                      before, n, after);
+        CHECK_STR(check_with_preload(&a, string_cstr(&a, source)), "");
+    }
+    // Chosen, its result's circle is a real one, said naming the operator
+    // by its types.
+    CHECK_STR(check_with_preload(&a, "V3 :: struct { x: int; }\n"
+                                     "operator + :: (a: V3, b: s32) -> Grid { g: Grid; return g; }\n"
+                                     "N :: #run (V3.{1} + 2).cells.count;\nGrid :: struct { cells: [N]int; }\n"
+                                     "main :: () { }\n"),
+              "2:1: 'operator+(V3, s32)' is defined in terms of itself\n");
     arena_free(&a);
 }
 

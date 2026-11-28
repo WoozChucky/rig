@@ -5,8 +5,13 @@
 // no circle beside an operator that takes that struct by value; nor is a
 // #run in the count itself that calls a procedure using V3's +. Each in
 // both orders: the struct's operator declared after the one used, Grid's
-// and Box's, and before it, Wide's and Crate's. The struct's own
-// operators are then called as any.
+// and Box's, and before it, Wide's and Crate's. A parameter written
+// through an alias is read as the type it names: Shelf's S, after the
+// constant, and Tile's T, before it, which the check for operators
+// declared twice compares with none. And only the declaration chosen has
+// its result's type laid out: Size ^ 2 calls the exact (Size, int), so
+// the (Size, s32) one's Rack is no circle. The struct's own operators are
+// then called as any.
 #import "Basic";
 
 Size :: struct { w: int; h: int; }
@@ -31,6 +36,23 @@ Crate :: struct { cells: [#run crate_count()]int; }
 crate_count :: () -> int { a := V3.{8, 4, 2} / V3.{2, 2, 2}; return a.x + a.y; }
 operator / :: (a: V3, b: V3) -> V3 { return .{a.x / b.x, a.y / b.y, a.z / b.z}; }
 
+operator & :: (s: Size, k: int) -> Size { return .{s.w * k, s.h * k}; }
+HIGH :: #run (Size.{2, 3} & 2);
+Shelf :: struct { cells: [HIGH.w * HIGH.h]u8; }
+S :: Shelf;
+operator & :: (s: S, k: int) -> S { return s; }
+
+operator % :: (s: Size, k: int) -> Size { return .{s.w * k, s.h * k}; }
+operator % :: (t: T, k: int) -> T { return t; }
+T :: Tile;
+WIDE :: #run (Size.{2, 3} % 2);
+Tile :: struct { cells: [WIDE.w * WIDE.h]u8; }
+
+operator ^ :: (s: Size, k: int) -> Size { return .{s.w + k, s.h + k}; }
+operator ^ :: (s: Size, k: s32) -> Rack { r: Rack; return r; }
+LONG :: #run (Size.{2, 3} ^ 2);
+Rack :: struct { cells: [LONG.w * LONG.h]u8; }
+
 main :: () {
     g: Grid;
     w: Wide;
@@ -39,4 +61,9 @@ main :: () {
     print("{} {} {} {}\n", g.cells.count, w.cells.count, b.cells.count, c.cells.count);
     print("{} {} {} {}\n", (g * 2).cells.count, (w - 1).cells.count, (b + b).cells.count, (c / c).cells.count);
     print("{} {} {} {}\n", BIG, SMALL, V3.{1, 2, 3} + V3.{1, 1, 1}, V3.{4, 6, 8} / V3.{2, 2, 2});
+    s: Shelf;
+    t: Tile;
+    r: Rack;
+    print("{} {} {}\n", s.cells.count, t.cells.count, r.cells.count);
+    print("{} {} {}\n", (s & 2).cells.count, (t % 2).cells.count, (Size.{1, 1} ^ cast(s32) 2).cells.count);
 }

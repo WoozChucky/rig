@@ -304,6 +304,11 @@ struct Ast_Proc : Ast {
                                       // had_errors counts its body's mistakes too, and those of a struct its
                                       // signature lays out, which leave its uses as they are, as a
                                       // procedure's leave its calls
+    bool params_checked;              // its parameters' types are checked: by its signature's check
+                                      // (checker.cpp's check_signature), or, an operator's that isn't
+                                      // generic, ahead of the rest where a use or check_operator_duplicates
+                                      // reads them (check_operator_params), so its results' types wait
+                                      // until it may be chosen or is compared
 };
 
 // A #modify { ... } block (spec 7.12): code a generic procedure or struct
@@ -554,10 +559,10 @@ struct Ast_Dot_Name : Ast {
 };
 
 // An assignment: `x = e;`, or a compound one, `x += e;`, which means x = x
-// + e, x's place worked out once, unless a declared operator serves it
-// (spec 7.13: call, or derived, below), or one with several targets, `a, b
-// = f();`, which receive the call's results in order (op is then
-// TOKEN_EQUAL). pos is the operator's.
+// + e, x's place worked out once, unless a declared op= serves it (spec
+// 7.13, call below; a declared op makes it derived, still x = x op e), or
+// one with several targets, `a, b = f();`, which receive the call's
+// results in order (op is then TOKEN_EQUAL). pos is the operator's.
 struct Ast_Call;
 
 struct Ast_Assign : Ast {
