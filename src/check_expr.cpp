@@ -925,10 +925,11 @@ Type *check_operand(Checker *c, Ast *e) {
     return nullptr;
 }
 
-// check_operand for an operand that may be a member without its enum,
-// which then keeps type_untyped_member, to take the type of the other
-// operand or of where the whole goes (spec 3.18): of == and != and of
-// | & ^, and ~'s.
+// check_operand for the value beside a member's name in an == or a !=
+// (check_binary's names_a_member path), a tag test when the value is a
+// tagged union: the value may be a member without its enum itself, which
+// then keeps type_untyped_member, to take the other operand's type (spec
+// 3.18). The built-in operators' other operands are builtin_operand's.
 static Type *check_member_operand(Checker *c, Ast *e) {
     Type *t = check_value(c, e);
     if (t == &type_untyped_member) return t;

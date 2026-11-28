@@ -392,8 +392,9 @@ Type *check_value(Checker *c, Ast *e);
 // given"). For a call whose callee checked.
 String callee_name(Checker *c, Ast_Call *call);
 
-// check_value for an operand of an operator, a condition, a loop's range, a
-// dereference or a field: where no type is met, so .{...} and .FREE are
+// check_value where no type is met: a dereference's, an index's, a field's
+// or a spread's operand, an index, a callee, a condition, a loop's range, a
+// switch's value or an array type's count, so .{...} and .FREE are
 // reported (check_default_type) and give null.
 Type *check_operand(Checker *c, Ast *e);
 
