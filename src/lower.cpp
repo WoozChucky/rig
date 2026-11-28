@@ -2727,16 +2727,16 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 // - Then, in a direct call of main (spec 7.4), which takes no context, 0
 //   and null for C's argc and argv (takes_command_line): its prologue hands
 //   them to __save_command_line, which keeps what was saved before.
-// - Then the arguments, in order, each converted to its parameter's type,
-//   but a #symmetric operator's swapped use (Ast_Call.reversed, spec 7.13),
-//   whose args[1], the left operand as written, is worked out before
-//   args[0], both passed in the parameters' order; an aggregate one is
-//   copied into a temporary as soon as it's worked out, and the
-//   temporary's address passed. So the callee's parameter is the
-//   value as it was then, whatever happens to the variable it came from (the
-//   callee may change the global it was given). With `first` >= 0, the
-//   left operand of x = x op e (Ast_Assign.derived, spec 7.13), args[0] or
-//   a reversed call's args[1], isn't lowered from the tree: `first` is x's
+// - Then the arguments, in order, each converted to its parameter's type;
+//   an aggregate one is copied into a temporary as soon as it's worked
+//   out, and the temporary's address passed. So the callee's parameter is
+//   the value as it was then, whatever happens to the variable it came
+//   from (the callee may change the global it was given). A #symmetric
+//   operator's swapped use (Ast_Call.reversed, spec 7.13) works its
+//   args[1], the left operand as written, out before its args[0], and
+//   passes the two in the parameters' order. With `first` >= 0, the left
+//   operand of x = x op e (Ast_Assign.derived, spec 7.13), args[0] or a
+//   reversed call's args[1], isn't lowered from the tree: `first` is x's
 //   value, read at the place the store goes to, and passed as an argument
 //   worked out first is, an aggregate copied before the other is worked
 //   out. Any other call passes -1.
@@ -2883,12 +2883,14 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
         s32 left = first >= 0 ? pass_argument(l, first, t) : lower_argument(l, call->args[1], t);
         array_add(&args, lower_argument(l, call->args[0], proc->params[0]->type));
         array_add(&args, left);
-    }
-    for (s64 i = 0; i < fixed && !call->reversed; i++) {
-        Type *t = i >= params ? extra_argument_type(call->args[i])
-                  : proc      ? proc->params[i]->type
-                              : callee->params[i];
-        array_add(&args, i == 0 && first >= 0 ? pass_argument(l, first, t) : lower_argument(l, call->args[i], t));
+    } else {
+        for (s64 i = 0; i < fixed; i++) {
+            Type *t = i >= params ? extra_argument_type(call->args[i])
+                      : proc      ? proc->params[i]->type
+                                  : callee->params[i];
+            array_add(&args,
+                      i == 0 && first >= 0 ? pass_argument(l, first, t) : lower_argument(l, call->args[i], t));
+        }
     }
     if (view) array_add(&args, lower_variadic_argument(l, call, fixed, view));
     s64 first_left_out = view ? fixed + 1 : fixed;

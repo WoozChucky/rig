@@ -2,14 +2,14 @@
 // use whose operand is a struct calls the operator declared for its
 // operands' types, a + b, a * 2, its #symmetric 2 * a, the unary -a beside
 // the binary b - a, and a == b, with a != b worked out from it. Its result
-// is a value as a
-// call's is: a field of it, an operand of another operator, an argument, an
-// Any of it, a constant baked by a #run. The operands are worked out left
-// to right, each once, and then the operator runs, #symmetric or not, and
-// a != too: Meters' operators and the helpers say when. Vec2's four
-// orderings, each its own, decide a value, an if and a while; its << and
-// >> scale it, a declared <<= is called for v <<= 1, and v >>= 1 is
-// v = v >> 1. The same compiled, interpreted and in a top-level #run.
+// is a value as a call's is: a field of it, an operand of another operator,
+// an argument, an Any of it, a constant baked by a #run. The operands are
+// worked out left to right, each once, and then the operator runs,
+// #symmetric or not, and a != too: Meters' operators and the helpers say
+// when. Vec2's four orderings, each its own, decide a value, an if and a
+// while; its << and >> scale it, a declared <<= is called for v <<= 1, and
+// v >>= 1 is v = v >> 1. The same compiled, interpreted and in a top-level
+// #run.
 #import "Basic";
 
 Vec2 :: struct { x: float; y: float; }
