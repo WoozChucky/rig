@@ -5127,20 +5127,26 @@ TEST(parses_operators) {
     // An operator's declaration is a procedure's, at its 'operator' keyword:
     // the parser names it 'operator' and its token, operator*, its op that
     // token. #symmetric goes among its directives, dumped (symmetric) after
-    // (no_abc). A compound one, and a unary one, are declared alike.
+    // (no_abc), and before a generic one's #modify block, dumped (modify
+    // ...). A compound one, and a unary one, are declared alike.
     Arena a = arena_make();
     Token_List *list = src("operator * :: (v: Vec2, s: float) -> Vec2 #no_abc #symmetric { return v; }\n"
                            "operator += :: (a: *Vec2, b: Vec2) { }\n"
-                           "operator - :: (v: Vec2) -> Vec2 { return v; }\n");
+                           "operator - :: (v: Vec2) -> Vec2 { return v; }\n"
+                           "operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) #symmetric #modify { return true; } "
+                           "{ return a; }\n");
     Ast_File *file = parse(list->tokens, &a, &list->diag);
     CHECK_STR(messages(&a, &list->diag), "");
     CHECK_STR(ast_dump(&a, file),
               "(proc operator* (params (v Vec2) (s float)) (returns Vec2) (no_abc) (symmetric) (block (return (name "
               "v))))\n"
               "(proc operator+= (params (a (ptr Vec2)) (b Vec2)) (block))\n"
-              "(proc operator- (params (v Vec2)) (returns Vec2) (block (return (name v))))\n");
-    CHECK_EQ(file->procs.count, 3);
-    if (file->procs.count == 3) {
+              "(proc operator- (params (v Vec2)) (returns Vec2) (block (return (name v))))\n"
+              "(proc operator+ (params (a (instance Vec $N)) (b (instance Vec N))) (returns (instance Vec N)) "
+              "(symmetric) (modify (block (return (bool true)))) (block (return (name a))))\n");
+    CHECK_EQ(file->procs.count, 4);
+    if (file->procs.count == 4) {
+        CHECK(file->procs[3]->is_symmetric && file->procs[3]->modify);
         Ast_Proc *times = file->procs[0];
         CHECK_EQ(times->op, TOKEN_STAR);
         CHECK_EQ(times->pos.line, 1);
@@ -5188,6 +5194,8 @@ TEST(operator_syntax_mistakes) {
         {"operator * :: (v: Vec2, s: float) -> Vec2 #symmetric #symmetric { }\n", 54,
          str("'#symmetric' is written twice")},
         {"g :: (a: $T) #modify { return true; } #symmetric { }\n", 39, str("expected '{', found directive")},
+        {"operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) #modify { return true; } #symmetric { }\n", 74,
+         str("expected '{', found directive")},
         {"main :: () { operator + :: (a: Vec2, b: Vec2) -> Vec2 { } }\n", 14,
          string_printf(&a, "an operator is declared at the top level, %s", example)},
         {"operator := 1;\n", 1,
@@ -5195,6 +5203,14 @@ TEST(operator_syntax_mistakes) {
         {"main :: () { operator := 1; }\n", 14,
          string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
         {"operator :: (a: int) { }\n", 1,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"operator: int;\n", 1,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"operator = 1;\n", 1,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"main :: () { operator = 2; }\n", 14,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"operator = :: (a: *Vec2, b: Vec2) { }\n", 1,
          string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
         {"main :: () { x := operator + 1; }\n", 19, str("expected an expression, found 'operator'")},
     };

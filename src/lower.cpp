@@ -438,7 +438,8 @@ struct Lowering {
                               // __runtime_error (lower_call_results)
     Ir_Module *module;
     Table<s32> proc_index;    // a Rig or foreign procedure's index in module->procs, by symbol
-                              // (proc_symbol: its name, or an instance's max$T$int)
+                              // (proc_symbol: an operator's operator$add$Vec2$Vec2, an instance's
+                              // max$T$int, or its name)
     Table<s32> global_index;  // a global variable's index in module->globals, by name
     s32 string_count;         // the str.N globals made so far (add_bytes, which says whose bytes each holds)
     // Each string literal node's str.N, by pointer_key: one per literal,

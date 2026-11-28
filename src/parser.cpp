@@ -2959,12 +2959,14 @@ static Ast *parse_run(Parser *p) {
 // An operator's declaration (spec 7.13), the parser at its keyword: an
 // Ast_Proc at the keyword, its op the operator's token, named `operator`
 // and the token's text, `operator+`, its signature, directives and body
-// read as a procedure's are (parse_procedure_rest). Which operators those
-// are is operator_can_be_declared's; another operator, a punctuation or a
-// keyword there, `operator && ::`, is "'&&' can't be overloaded; the
-// operators that can are + - * / % & | ^ << >> == != < <= > >= ~ and += -=
-// *= /= %= &= |= ^= <<= >>=", any other token "expected an operator, found
-// identifier 'foo'", at it. Then '::' must follow ("expected '::', found
+// read as a procedure's are (parse_procedure_rest). 'operator' followed by
+// ':', ':=', '::' or '=' (after_a_name) is the name a program declared
+// before 'operator' was a keyword (operator_keyword_misused). Which
+// operators may follow it is operator_can_be_declared's; another operator,
+// a punctuation or a keyword there, `operator && ::`, is "'&&' can't be
+// overloaded; the operators that can are + - * / % & | ^ << >> == != < <=
+// > >= ~ and += -= *= /= %= &= |= ^= <<= >>=", any other token "expected
+// an operator, found identifier 'foo'", at it. Then '::' must follow ("expected '::', found
 // '('"), and then the signature's '(': anything else there is "an
 // operator is a procedure, as in operator + :: (a: Vec2, b: Vec2) -> Vec2
 // { ... }", at it. After an error the declaration is given up, as any is.

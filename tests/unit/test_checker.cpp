@@ -16874,6 +16874,23 @@ TEST(operator_declaration_mistakes) {
         {"operator ^= :: (a: *Look, b: Look) { }", 1, str("'Look' has '^=' built in, which an operator can't replace")},
         {"operator + :: (a: Vec2, b: Vec2 = .{}) -> Vec2 { return a; }", 35,
          str("an operator's parameters take no default value")},
+        // A default is the operator's mistake alone: neither its value nor
+        // the places of defaults are checked.
+        {"operator & :: (a: Vec2, b: Vec2 = 3) -> Vec2 { return a; }", 35,
+         str("an operator's parameters take no default value")},
+        {"operator + :: (a: Vec2, b: $T = 1) -> Vec2 { return a; }", 33,
+         str("an operator's parameters take no default value")},
+        {"operator + :: (a: Vec2, $N: int = 1) -> Vec2 { return a; }", 25,
+         str("an operator's parameters are its operands, so none has '$' before its name; write it in the type, as "
+             "in operator * :: (v: Vec($N), s: float)")},
+        {"operator / :: (a: Vec2, b: int = 1, c: int) -> Vec2 { return a; }", 1,
+         str("operator / takes 2 parameters, its operands, not 3")},
+        {"operator / :: (a: $T, b: int = 1, c: Vec2) -> Vec2 { return c; }", 1,
+         str("operator / takes 2 parameters, its operands, not 3")},
+        {"operator * :: (a: Vec2, b: ..Vec2, c: int) -> Vec2 { return a; }", 1,
+         str("operator * takes 2 parameters, its operands, not 3")},
+        {"operator + :: (a: *Vec2, b: int) -> int { return b; }", 1, string_printf(&a, "operator + %s", own)},
+        {"operator - :: (a: $T, b: *Vec2) -> int { return 1; }", 1, string_printf(&a, "operator - %s", own)},
         {"operator + :: (a: Vec2, b: ..Vec2) -> Vec2 { return a; }", 28,
          str("an operator's parameters are its operands, so none is '..'")},
         {"operator + :: ($T: Type, b: Vec2) -> Vec2 { return b; }", 16,
@@ -16884,6 +16901,10 @@ TEST(operator_declaration_mistakes) {
         {"operator += :: (a: *Vec2, b: Vec2) #symmetric { }", 36, str("#symmetric is for an operator of two operands")},
         {"operator - :: (a: Vec2, b: float) -> Vec2 #symmetric { return a; }", 43,
          str("#symmetric is for an operator whose operands may swap, + * & | ^ == or !=, not '-'")},
+        {"operator / :: (a: Vec2, b: Mode) -> Vec2 #symmetric { return a; }", 42,
+         str("#symmetric is for an operator whose operands may swap, + * & | ^ == or !=, not '/'")},
+        {"operator < :: (a: Vec2, b: Mode) -> bool #symmetric { return true; }", 42,
+         str("#symmetric is for an operator whose operands may swap, + * & | ^ == or !=, not '<'")},
         {"operator + :: (a: Vec2, b: Vec2) -> Vec2 #symmetric { return a; }", 42,
          str("#symmetric swaps operands of two types, and both of these are 'Vec2'")},
         {"operator & :: (a: Vec($N), b: Vec(N)) -> Vec(N) #symmetric { return a; }", 49,
@@ -16907,6 +16928,25 @@ TEST(operator_declaration_mistakes) {
                                                                    "operator + :: (a: Vec2, b: Vec2) -> Vec2 { "
                                                                    "return b; }\n"))),
               "7:1: 'operator+(Vec2, Vec2)' is already declared at test.rig:6:1\n");
+    // One with a mistake of its own is compared with none; one said to be
+    // declared twice neither, so a third names the first.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types,
+                                                                   "operator + :: (a: Vec2, b: Vec2) { }\n"
+                                                                   "operator + :: (a: Vec2, b: Vec2) -> Vec2 { "
+                                                                   "return a; }\n"))),
+              "6:1: operator + returns one value, not none\n");
+    const char *plus = "operator + :: (a: Vec2, b: Vec2) -> Vec2 { return a; }\n";
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s%s%s", types, plus, plus, plus))),
+              "7:1: 'operator+(Vec2, Vec2)' is already declared at test.rig:6:1\n"
+              "8:1: 'operator+(Vec2, Vec2)' is already declared at test.rig:6:1\n");
+    // A default before a '$' parameter is the operator's mistake, and the
+    // '$' another: one message each.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types,
+                                                                   "operator + :: (a: Vec2 = .{}, $N: int) -> Vec2 "
+                                                                   "{ return a; }\n"))),
+              "6:26: an operator's parameters take no default value\n"
+              "6:31: an operator's parameters are its operands, so none has '$' before its name; write it in the "
+              "type, as in operator * :: (v: Vec($N), s: float)\n");
     CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types,
                                                                    "operator * :: (v: Vec2, s: float) -> Vec2 "
                                                                    "#symmetric { return v; }\n"
@@ -16955,6 +16995,14 @@ TEST(operators_on_enums_and_flags) {
                                      "operator - :: (f: Look) -> Look { return f; }\n"
                                      "operator < :: (m: Mode, f: Look) -> bool { return true; }\n"
                                      "operator |= :: (f: *Look, n: int) { }\n"
+                                     "main :: () { }\n"),
+              "");
+    // #symmetric serves | == and != swapped, as it does + * & and ^.
+    CHECK_STR(check_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                     "Mode :: enum { A; B; }\n"
+                                     "operator | :: (a: Vec2, b: Mode) -> Vec2 #symmetric { return a; }\n"
+                                     "operator == :: (a: Vec2, b: Mode) -> bool #symmetric { return true; }\n"
+                                     "operator != :: (a: Vec2, b: Mode) -> bool #symmetric { return true; }\n"
                                      "main :: () { }\n"),
               "");
     // A union and a tagged union take operators too.
@@ -17011,11 +17059,26 @@ TEST(operator_on_a_type_said_unknown_elsewhere) {
                                "operator * :: (a: Vec2, b: int) -> Vec2 { return a; }\n"
                                "operator * :: (a: Vec3, b: int) -> Vec3 { return a; }\n"
                                "operator - :: (a: Vec2, b: $T) -> Vec2 { return a; }\n"
+                               "operator - :: (a: Vec2, b: $T) -> Vec2 { return a; }\n"
+                               "operator & :: (a: Vec($N), b: Vec(N)) -> Vec(N) { return a; }\n"
                                "operator & :: (a: Vec($N), b: Vec(N)) -> Vec(N) { return a; }\n"
                                "f :: (v: Vec2) -> Vec2 { return v; }\n"
                                "main :: () { }\n"),
               "1:30: expected ':', found identifier 'float'\n"
               "2:20: expected ':', found identifier 'float'\n"
               "3:28: expected ':', found '['\n");
+    // After a #load failed (lost_a_file), a type declared nowhere may be the
+    // lost file's: nothing is said of an operator on it, declared twice or
+    // not, a generic too.
+    Token_List *list = src("operator - :: (a: Nope, b: $T) -> int { return 1; }\n"
+                           "operator - :: (a: Nope, b: $T) -> int { return 1; }\n"
+                           "operator - :: (a: Nope, b: int) -> int { return 1; }\n"
+                           "operator - :: (a: Nope, b: int) -> int { return 1; }\n"
+                           "main :: () { }\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    file->lost_a_file = true;
+    check(file, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    token_list_free(list);
     arena_free(&a);
 }

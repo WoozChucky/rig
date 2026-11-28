@@ -3586,6 +3586,10 @@ s64 check_default_places(Checker *c, Ast_Proc *proc, const bool *settled) {
 // #caller_location` is "a value of type 'Source_Code_Location' doesn't
 // convert to 'int' implicitly". An Any parameter doesn't take it.
 static void check_defaults(Checker *c, Ast_Proc *proc, s32 base) {
+    // An operator's parameters take no default (check_operator_rules, after
+    // this, says so): its defaults go unchecked, and no place is said, so
+    // the mistake has the one message (spec 9.2).
+    if (proc->op != TOKEN_EOF) return;
     Array<Ast_Param *> &params = proc->params;
     const char *refused = proc->is_c_variadic ? "a procedure that takes C's '..'"
                           : proc->is_compiler ? "a #compiler procedure"
@@ -3987,16 +3991,23 @@ static bool operands_known(Ast_Proc *proc) {
     return true;
 }
 
-// Whether every type the rules of operator proc read is known: its
-// parameters' (operands_known, and for a generic generic_written_known)
-// and a comparison's result.
-static bool operator_types_known(Checker *c, Ast_Proc *proc) {
+// Whether every parameter's type of operator proc is known: operands_known,
+// and for a generic each written type's (generic_written_known), which
+// names no broken entry nor what a failed #load would have declared.
+static bool operand_types_known(Checker *c, Ast_Proc *proc) {
     if (!operands_known(proc)) return false;
     if (proc->is_generic) {
         for (s64 i = 0; i < proc->params.count; i++) {
             if (!generic_written_known(c, proc, proc->params[i]->type_expr)) return false;
         }
     }
+    return true;
+}
+
+// Whether every type the rules of operator proc read is known: its
+// parameters' (operand_types_known) and a comparison's result.
+static bool operator_types_known(Checker *c, Ast_Proc *proc) {
+    if (!operand_types_known(c, proc)) return false;
     if (!is_comparison(proc->op)) return true;
     Ast_Type *result = proc->results[0];
     return proc->is_generic ? generic_written_known(c, proc, result) : result->type != nullptr;
@@ -4212,13 +4223,14 @@ void check_operator_duplicates(Checker *c) {
     for (s32 op = 0; op < TOKEN_KIND_COUNT; op++) {
         Array<Ast_Proc *> &declared = c->operators[op];
         for (s64 i = 0; i < declared.count; i++) {
-            // One whose operands' types aren't all known (operands_known)
-            // has none to compare.
+            // One whose operands' types aren't all known
+            // (operand_types_known) has none to compare.
             Ast_Proc *later = declared[i];
-            if (later->had_errors || !operands_known(later)) continue;
+            if (later->had_errors || !operand_types_known(c, later)) continue;
             for (s64 j = 0; j < i; j++) {
                 Ast_Proc *earlier = declared[j];
-                if (earlier->had_errors || !operands_known(earlier) || earlier->params.count != later->params.count) {
+                if (earlier->had_errors || !operand_types_known(c, earlier) ||
+                    earlier->params.count != later->params.count) {
                     continue;
                 }
                 bool same = true;
