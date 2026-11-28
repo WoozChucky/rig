@@ -4220,46 +4220,44 @@ void check_operator_declaration(Checker *c, Ast_Proc *proc) {
     proc->symbol = operator_symbol(c, proc);
 }
 
-void check_operator_duplicates(Checker *c) {
-    for (s32 op = 0; op < TOKEN_KIND_COUNT; op++) {
-        Array<Ast_Proc *> &declared = c->operators[op];
-        for (s64 i = 0; i < declared.count; i++) {
-            // One whose operands' types aren't all known
-            // (operand_types_known) has none to compare.
-            Ast_Proc *later = declared[i];
-            if (later->refused || !operand_types_known(c, later)) continue;
-            for (s64 j = 0; j < i; j++) {
-                Ast_Proc *earlier = declared[j];
-                if (earlier->refused || !operand_types_known(c, earlier) ||
-                    earlier->params.count != later->params.count) {
-                    continue;
-                }
-                bool same = true;
-                for (s64 k = 0; k < later->params.count && same; k++) {
-                    same = same_operand_type(c, earlier, k, later, k);
-                }
-                bool swapped = later->params.count == 2 && same_operand_type(c, earlier, 0, later, 1) &&
-                               same_operand_type(c, earlier, 1, later, 0);
-                Position at = earlier->pos;
-                String path = c->diag->files[at.file].path;
-                if (same) {
-                    diag_error(c->diag, later->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d",
-                               STR_ARG(later->name), STR_ARG(path), at.line, at.col);
-                } else if (swapped && earlier->is_symmetric) {
-                    diag_error(c->diag, later->pos,
-                               "'" STR_FMT "' is already served by '" STR_FMT "', #symmetric, at " STR_FMT ":%d:%d",
-                               STR_ARG(later->name), STR_ARG(earlier->name), STR_ARG(path), at.line, at.col);
-                } else if (swapped && later->is_symmetric) {
-                    diag_error(c->diag, later->pos,
-                               "'" STR_FMT "' is #symmetric, so it serves '" STR_FMT "', already declared at " STR_FMT
-                               ":%d:%d",
-                               STR_ARG(later->name), STR_ARG(earlier->name), STR_ARG(path), at.line, at.col);
-                } else {
-                    continue;
-                }
-                later->had_errors = later->refused = true;
-                break;
+void check_operator_duplicates(Checker *c, Token_Kind op) {
+    if (c->operators_compared[op]) return;
+    c->operators_compared[op] = true;
+    Array<Ast_Proc *> &declared = c->operators[op];
+    for (s64 i = 0; i < declared.count; i++) check_proc_signature(c, declared[i]);
+    for (s64 i = 0; i < declared.count; i++) {
+        // One whose operands' types aren't all known (operand_types_known)
+        // has none to compare.
+        Ast_Proc *later = declared[i];
+        if (later->refused || !operand_types_known(c, later)) continue;
+        for (s64 j = 0; j < i; j++) {
+            Ast_Proc *earlier = declared[j];
+            if (earlier->refused || !operand_types_known(c, earlier) || earlier->params.count != later->params.count) {
+                continue;
             }
+            bool same = true;
+            for (s64 k = 0; k < later->params.count && same; k++) same = same_operand_type(c, earlier, k, later, k);
+            bool swapped = later->params.count == 2 && same_operand_type(c, earlier, 0, later, 1) &&
+                           same_operand_type(c, earlier, 1, later, 0);
+            Position at = earlier->pos;
+            String path = c->diag->files[at.file].path;
+            if (same) {
+                diag_error(c->diag, later->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d",
+                           STR_ARG(later->name), STR_ARG(path), at.line, at.col);
+            } else if (swapped && earlier->is_symmetric) {
+                diag_error(c->diag, later->pos,
+                           "'" STR_FMT "' is already served by '" STR_FMT "', #symmetric, at " STR_FMT ":%d:%d",
+                           STR_ARG(later->name), STR_ARG(earlier->name), STR_ARG(path), at.line, at.col);
+            } else if (swapped && later->is_symmetric) {
+                diag_error(c->diag, later->pos,
+                           "'" STR_FMT "' is #symmetric, so it serves '" STR_FMT "', already declared at " STR_FMT
+                           ":%d:%d",
+                           STR_ARG(later->name), STR_ARG(earlier->name), STR_ARG(path), at.line, at.col);
+            } else {
+                continue;
+            }
+            later->had_errors = later->refused = true;
+            break;
         }
     }
 }
@@ -4872,8 +4870,10 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
         }
     }
     // Every operator's signature is known now, so one declared twice is
-    // found (spec 7.13), said at the later, which no use then chooses.
-    check_operator_duplicates(&c);
+    // found (spec 7.13), said at the later, which no use then chooses: of
+    // each token no use has compared yet (use_operator), the pass's ones
+    // having done so for theirs.
+    for (s32 op = 0; op < TOKEN_KIND_COUNT; op++) check_operator_duplicates(&c, (Token_Kind)op);
     for (s64 i = 0; i < file->globals.count; i++) {
         Ast *decl = file->globals[i];
         if (decl->kind == AST_STRUCT && !((Ast_Struct *)decl)->is_generic) resolve_late_fields(&c, (Ast_Struct *)decl);

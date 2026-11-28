@@ -2721,9 +2721,12 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 // - Then, in a direct call of main (spec 7.4), which takes no context, 0
 //   and null for C's argc and argv (takes_command_line): its prologue hands
 //   them to __save_command_line, which keeps what was saved before.
-// - Then the arguments, in order, each converted to its parameter's type;
-//   an aggregate one is copied into a temporary as soon as it's worked out,
-//   and the temporary's address passed. So the callee's parameter is the
+// - Then the arguments, in order, each converted to its parameter's type,
+//   but a #symmetric operator's swapped use (Ast_Call.reversed, spec 7.13),
+//   whose args[1], the left operand as written, is worked out before
+//   args[0], both passed in the parameters' order; an aggregate one is
+//   copied into a temporary as soon as it's worked out, and the
+//   temporary's address passed. So the callee's parameter is the
 //   value as it was then, whatever happens to the variable it came from (the
 //   callee may change the global it was given).
 // - A '..T' parameter (spec 5.10) is a []T one, passed after the fixed

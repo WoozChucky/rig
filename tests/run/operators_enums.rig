@@ -50,6 +50,6 @@ main :: () {
     print("{} {}\n", v == v, v == w);
     s := Shape.{circle = 2};
     t: Shape = .empty;
-    print("{} {} {} {} {}\n", s == s, s == Shape.{circle = 3}, s == t, t == t, s == .empty);
+    print("{} {} {} {} {} {}\n", s == s, s == Shape.{circle = 3}, s == t, t == t, s == .empty, t == .empty);
     print("{}\n", R);
 }

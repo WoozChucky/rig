@@ -47,11 +47,13 @@ Type type_null = BUILT_IN(TYPE_NULL, "null", 8, 8, false);
 // .{...} and .[...] before they meet a type. No size of its own: the type
 // it meets gives it one, a struct for .{...}, an array or a view for
 // .[...]. Its name is only a fallback; the checker reports such a literal
-// before any message would name its type.
+// before any message would name its type, but an operator's ambiguity
+// (spec 7.13), which names an operand waiting for a type as '.{...}'.
 Type type_untyped_literal = BUILT_IN(TYPE_UNTYPED_LITERAL, ".{...}", 0, 1, false);
 // .FREE before it meets an enum, whose size it then takes. Its name is only
 // a fallback too: such a member meeting no enum is reported before any
-// message would name its type.
+// message would name its type, but an operator's ambiguity (spec 7.13),
+// which names it '.NAME'.
 Type type_untyped_member = BUILT_IN(TYPE_UNTYPED_MEMBER, ".NAME", 0, 1, false);
 // The type of types, while compiling only (spec 5.20): never laid out, its
 // size and alignment a pointer's, as the checker holds a type.

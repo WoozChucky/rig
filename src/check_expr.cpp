@@ -1935,9 +1935,12 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
                        bool *said) {
     *said = false;
     // The candidates: op's declarations of `count` parameters, each
-    // resolved first. One its declaration refused (Ast_Proc.refused) is
-    // never chosen, and a generic one isn't, for now. The best are kept:
-    // an exact match beats one that converts.
+    // resolved first, and those declared twice found, a use in check()'s
+    // pass over the declarations coming before that pass compares them.
+    // One its declaration refused (Ast_Proc.refused), or found declared
+    // twice, is never chosen, and a generic one isn't, for now. The best
+    // are kept: an exact match beats one that converts.
+    check_operator_duplicates(c, op);
     Array<Operator_Match> best = {};
     Array<Ast_Proc *> &declared = c->operators[op];
     for (s64 i = 0; i < declared.count; i++) {

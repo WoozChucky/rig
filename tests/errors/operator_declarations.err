@@ -1,72 +1,72 @@
-tests/errors/operator_declarations.rig:15:1: error: operator + takes 2 parameters, its operands, not 1
+tests/errors/operator_declarations.rig:17:1: error: operator + takes 2 parameters, its operands, not 1
     operator + :: (a: Vec2) -> Vec2 { return a; }
     ^
-tests/errors/operator_declarations.rig:16:1: error: operator - takes 1 parameter or 2, not 3
+tests/errors/operator_declarations.rig:18:1: error: operator - takes 1 parameter or 2, not 3
     operator - :: (a: Vec2, b: Vec2, c: Vec2) -> Vec2 { return a; }
     ^
-tests/errors/operator_declarations.rig:17:1: error: operator ~ takes 1 parameter, its operand, not 2
+tests/errors/operator_declarations.rig:19:1: error: operator ~ takes 1 parameter, its operand, not 2
     operator ~ :: (a: Vec2, b: Vec2) -> Vec2 { return a; }
     ^
-tests/errors/operator_declarations.rig:18:1: error: operator += takes 2 parameters, what it changes and the value, not 1
+tests/errors/operator_declarations.rig:20:1: error: operator += takes 2 parameters, what it changes and the value, not 1
     operator += :: (a: *Vec2) { }
     ^
-tests/errors/operator_declarations.rig:19:1: error: operator + needs a parameter whose type is a struct, a union or an enum, as in operator + :: (a: Vec2, b: Vec2) -> Vec2
+tests/errors/operator_declarations.rig:21:1: error: operator + needs a parameter whose type is a struct, a union or an enum, as in operator + :: (a: Vec2, b: Vec2) -> Vec2
     operator + :: (a: int, b: string) -> int { return a; }
     ^
-tests/errors/operator_declarations.rig:20:1: error: operator + needs a parameter whose type is a struct, a union or an enum, as in operator + :: (a: Vec2, b: Vec2) -> Vec2
+tests/errors/operator_declarations.rig:22:1: error: operator + needs a parameter whose type is a struct, a union or an enum, as in operator + :: (a: Vec2, b: Vec2) -> Vec2
     operator + :: (a: $T, b: $U) -> T { return a; }
     ^
-tests/errors/operator_declarations.rig:21:20: error: operator += takes a pointer to what it changes first, as in operator += :: (a: *Vec2, b: Vec2)
+tests/errors/operator_declarations.rig:23:20: error: operator += takes a pointer to what it changes first, as in operator += :: (a: *Vec2, b: Vec2)
     operator += :: (a: Vec2, b: Vec2) { }
                        ^
-tests/errors/operator_declarations.rig:22:39: error: operator -= returns nothing: it changes what its first parameter points at
+tests/errors/operator_declarations.rig:24:39: error: operator -= returns nothing: it changes what its first parameter points at
     operator -= :: (a: *Vec2, b: Vec2) -> Vec2 { return b; }
                                           ^
-tests/errors/operator_declarations.rig:23:1: error: operator * returns one value, not none
+tests/errors/operator_declarations.rig:25:1: error: operator * returns one value, not none
     operator * :: (a: Vec2, b: Vec2) { }
     ^
-tests/errors/operator_declarations.rig:24:38: error: operator == returns a bool, not 'int'
+tests/errors/operator_declarations.rig:26:38: error: operator == returns a bool, not 'int'
     operator == :: (a: Vec2, b: Vec2) -> int { return 0; }
                                          ^
-tests/errors/operator_declarations.rig:25:1: error: 'Mode' has '<' built in, which an operator can't replace
+tests/errors/operator_declarations.rig:27:1: error: 'Mode' has '<' built in, which an operator can't replace
     operator < :: (a: Mode, b: Mode) -> bool { return true; }
     ^
-tests/errors/operator_declarations.rig:26:1: error: 'Look' has '|' built in, which an operator can't replace
+tests/errors/operator_declarations.rig:28:1: error: 'Look' has '|' built in, which an operator can't replace
     operator | :: (a: Look, b: Look) -> Look { return a; }
     ^
-tests/errors/operator_declarations.rig:27:1: error: 'Look' has '~' built in, which an operator can't replace
+tests/errors/operator_declarations.rig:29:1: error: 'Look' has '~' built in, which an operator can't replace
     operator ~ :: (a: Look) -> Look { return a; }
     ^
-tests/errors/operator_declarations.rig:28:1: error: 'Look' has '|=' built in, which an operator can't replace
+tests/errors/operator_declarations.rig:30:1: error: 'Look' has '|=' built in, which an operator can't replace
     operator |= :: (a: *Look, b: Look) { }
     ^
-tests/errors/operator_declarations.rig:29:35: error: an operator's parameters take no default value
+tests/errors/operator_declarations.rig:31:35: error: an operator's parameters take no default value
     operator / :: (a: Vec2, b: Vec2 = .{}) -> Vec2 { return a; }
                                       ^
-tests/errors/operator_declarations.rig:30:28: error: an operator's parameters are its operands, so none is '..'
+tests/errors/operator_declarations.rig:32:28: error: an operator's parameters are its operands, so none is '..'
     operator % :: (a: Vec2, b: ..Vec2) -> Vec2 { return a; }
                                ^
-tests/errors/operator_declarations.rig:31:16: error: an operator's parameters are its operands, so none has '$' before its name; write it in the type, as in operator * :: (v: Vec($N), s: float)
+tests/errors/operator_declarations.rig:33:16: error: an operator's parameters are its operands, so none has '$' before its name; write it in the type, as in operator * :: (v: Vec($N), s: float)
     operator & :: ($T: Type, b: Vec2) -> Vec2 { return b; }
                    ^
-tests/errors/operator_declarations.rig:32:33: error: #symmetric is for an operator of two operands
+tests/errors/operator_declarations.rig:34:33: error: #symmetric is for an operator of two operands
     operator - :: (a: Vec2) -> Vec2 #symmetric { return a; }
                                     ^
-tests/errors/operator_declarations.rig:33:43: error: #symmetric is for an operator whose operands may swap, + * & | ^ == or !=, not '-'
+tests/errors/operator_declarations.rig:35:43: error: #symmetric is for an operator whose operands may swap, + * & | ^ == or !=, not '-'
     operator - :: (a: Vec2, b: float) -> Vec2 #symmetric { return a; }
                                               ^
-tests/errors/operator_declarations.rig:34:42: error: #symmetric swaps operands of two types, and both of these are 'Vec2'
+tests/errors/operator_declarations.rig:36:42: error: #symmetric swaps operands of two types, and both of these are 'Vec2'
     operator ^ :: (a: Vec2, b: Vec2) -> Vec2 #symmetric { return a; }
                                              ^
-tests/errors/operator_declarations.rig:37:1: error: 'operator+(Vec2, Vec2)' is already declared at tests/errors/operator_declarations.rig:36:1
+tests/errors/operator_declarations.rig:39:1: error: 'operator+(Vec2, Vec2)' is already declared at tests/errors/operator_declarations.rig:38:1
     operator + :: (a: Vec2, b: Vec2) -> Vec2 { return b; }
     ^
-tests/errors/operator_declarations.rig:39:1: error: 'operator*(float32, Vec2)' is already served by 'operator*(Vec2, float32)', #symmetric, at tests/errors/operator_declarations.rig:38:1
+tests/errors/operator_declarations.rig:41:1: error: 'operator*(float32, Vec2)' is already served by 'operator*(Vec2, float32)', #symmetric, at tests/errors/operator_declarations.rig:40:1
     operator * :: (s: float, v: Vec2) -> Vec2 { return v; }
     ^
-tests/errors/operator_declarations.rig:41:1: error: 'operator*(Vec2, int)' is #symmetric, so it serves 'operator*(int, Vec2)', already declared at tests/errors/operator_declarations.rig:40:1
+tests/errors/operator_declarations.rig:43:1: error: 'operator*(Vec2, int)' is #symmetric, so it serves 'operator*(int, Vec2)', already declared at tests/errors/operator_declarations.rig:42:1
     operator * :: (v: Vec2, s: int) -> Vec2 #symmetric { return v; }
     ^
-tests/errors/operator_declarations.rig:43:45: error: 'operator/(Vec2, float32)' must return a value on every path, and this one reaches its end
+tests/errors/operator_declarations.rig:45:45: error: 'operator/(Vec2, float32)' must return a value on every path, and this one reaches its end
     operator / :: (a: Vec2, b: float) -> Vec2 { }
                                                 ^

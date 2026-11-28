@@ -1,7 +1,8 @@
 // Operators declared for a program's own types (issue #229, spec 7.13): a
 // use whose operand is a struct calls the operator declared for its
-// operands' types, a + b, a * 2, its #symmetric 2 * a, the unary -a, and
-// a == b, with a != b worked out from it. Its result is a value as a
+// operands' types, a + b, a * 2, its #symmetric 2 * a, the unary -a beside
+// the binary b - a, and a == b, with a != b worked out from it. Its result
+// is a value as a
 // call's is: a field of it, an operand of another operator, an argument, an
 // Any of it, a constant baked by a #run. The operands are worked out left
 // to right, each once, and then the operator runs, #symmetric or not, and
@@ -15,12 +16,14 @@ operator + :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x + b.x, a.y + b.y}; }
 operator * :: (v: Vec2, s: float) -> Vec2 #symmetric { return .{v.x * s, v.y * s}; }
 operator == :: (a: Vec2, b: Vec2) -> bool { return a.x == b.x && a.y == b.y; }
 operator - :: (v: Vec2) -> Vec2 { return .{-v.x, -v.y}; }
+operator - :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x - b.x, a.y - b.y}; }
 
 twice :: (v: Vec2) -> Vec2 { return v + v; }
 
 A :: Vec2.{1, 2};
 B :: Vec2.{3, 4};
 X :: #run (A + B);
+N :: #run (-A);
 
 Meters :: struct { m: float; }
 
@@ -54,6 +57,7 @@ main :: () {
     print("{} {}\n", (a + b).x, -(a + b) * 2);
     print("{}\n", twice(a + b));
     print("{}\n", X);
+    print("{} {}\n", N, b - a);
     m := next(1) * at(2);
     print("\n");
     m = at(3) * next(4);

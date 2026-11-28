@@ -16961,6 +16961,19 @@ TEST(operator_declaration_mistakes) {
                                                                    "#symmetric { return v; }\n"))),
               "7:1: 'operator*(Vec2, float32)' is #symmetric, so it serves 'operator*(float32, Vec2)', already "
               "declared at test.rig:6:1\n");
+    // A use checked before the last signature's turn, a top-level
+    // constant's #run or a global's value, never chooses the later either:
+    // its operator's twice declared ones are found first, and said alone.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s%s%s", types, plus, plus,
+                                                                   "operator * :: (v: Vec2, s: float) -> Vec2 "
+                                                                   "#symmetric { return v; }\n"
+                                                                   "operator * :: (s: float, v: Vec2) -> Vec2 { "
+                                                                   "return v; }\n"
+                                                                   "A :: Vec2.{1, 2};\nX :: #run (A + A);\n"
+                                                                   "G := #run (A + A);\nH :: #run (2 * A);\n"))),
+              "7:1: 'operator+(Vec2, Vec2)' is already declared at test.rig:6:1\n"
+              "9:1: 'operator*(float32, Vec2)' is already served by 'operator*(Vec2, float32)', #symmetric, at "
+              "test.rig:8:1\n");
     // Two generics written alike are one operator, named as written.
     CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types,
                                                                    "operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) { "
@@ -17165,49 +17178,90 @@ TEST(operators_choose_by_operand_types) {
     CHECK_STR(type_name(&a, h->right->type), "Vec2");
     const char *uses[] = {"b", "c", "d", "e", "f", "g", "m", "h"};
     for (const char *name : uses) CHECK(!main_value(tree, name)->is_constant);
+    // A declared != comes before the one worked out from ==; a binary -
+    // beside the unary one is chosen by the count of the operands.
+    CHECK_STR(check_with_preload(&a,
+                                 with_operators(&a, "operator != :: (a: Vec2, b: Vec2) -> bool { return false; }\n"
+                                                    "operator - :: (a: Vec2, b: Vec2) -> Vec2 { return a; }\n"
+                                                    "main :: () { a := Vec2.{1, 2}; n := a != a; g := -a; s := a - "
+                                                    "a; }\n"),
+                                 &tree),
+              "");
+    Ast_Binary *n = (Ast_Binary *)main_value(tree, "n");
+    CHECK(n->call && n->call->proc && !n->negated);
+    if (n->call && n->call->proc) CHECK_STR(n->call->proc->name, "operator!=(Vec2, Vec2)");
+    g = (Ast_Unary *)main_value(tree, "g");
+    CHECK(g->call && g->call->proc);
+    if (g->call && g->call->proc) {
+        CHECK_STR(g->call->proc->name, "operator-(Vec2)");
+        CHECK_EQ(g->call->args.count, 1);
+    }
+    Ast_Binary *s = (Ast_Binary *)main_value(tree, "s");
+    CHECK(s->call && s->call->proc);
+    if (s->call && s->call->proc) CHECK_STR(s->call->proc->name, "operator-(Vec2, Vec2)");
     arena_free(&a);
 }
 
 TEST(operators_leave_builtins_alone) {
     // What the language has built in takes its operands first, whatever is
-    // declared: an enum's comparisons, a flags type's | with one of its own
-    // type, 0 or a .NAME, a tag test and a comparison of pointers stay
-    // built in, constants where they are, deciding a body's #if and a
-    // top-level one. A flags value | a typed int is no built-in's, and
-    // calls the declared one; so does == of two tagged unions.
+    // declared: an enum's comparisons, a flags type's | and == with one of
+    // its own type, 0 or a .NAME, its ~, a tag test and a comparison of
+    // pointers stay built in, constants where they are, deciding a body's
+    // #if and a top-level one, beside a declared < and == of an enum's
+    // value and an int, and a declared ~ of an enum. A flags value | or ==
+    // a typed int is no built-in's, and calls the declared one; so does ==
+    // of two tagged unions.
     Arena a = arena_make();
     Ast_File *tree = nullptr;
     CHECK_STR(check_with_preload(&a,
                                  with_operators(&a, "Look :: enum_flags { R; G; }\n"
                                                     "operator | :: (f: Look, n: int) -> Look { return f; }\n"
+                                                    "operator == :: (f: Look, n: int) -> bool { return true; }\n"
+                                                    "operator < :: (m: Mode, n: int) -> bool { return true; }\n"
+                                                    "operator ~ :: (m: Mode) -> Mode { return m; }\n"
                                                     "Shape :: union #tagged { circle: float; empty: void; }\n"
                                                     "operator == :: (a: Shape, b: Shape) -> bool { return true; }\n"
                                                     "#if Mode.A < Mode.B { X :: 1; }\n"
+                                                    "#if Mode.A != Mode.B { W :: 1; }\n"
+                                                    "#if Mode.B == .B { V :: 1; }\n"
+                                                    "#if ~Look.R != Look.R { Z :: 1; }\n"
                                                     "main :: () {\n"
                                                     "    k :: Mode.A < Mode.B;\n"
+                                                    "    e :: Mode.A == Mode.B;\n"
+                                                    "    kf :: ~Look.R;\n"
                                                     "    #if Mode.A < Mode.B { }\n"
+                                                    "    #if Mode.A != Mode.B { }\n"
                                                     "    m := Mode.B;\n"
                                                     "    t := m == .B;\n"
                                                     "    f := Look.R | .G;\n"
                                                     "    z := f | 0;\n"
+                                                    "    y := f == 0;\n"
+                                                    "    nf := ~f;\n"
                                                     "    n := 1;\n"
                                                     "    u := f | n;\n"
+                                                    "    r := f == n;\n"
                                                     "    s: Shape;\n"
-                                                    "    w := s == .circle;\n"
+                                                    "    w := s == .empty;\n"
                                                     "    v := s == s;\n"
                                                     "    p: *Vec2;\n"
                                                     "    q := p == p;\n"
                                                     "    f |= .G;\n"
-                                                    "    x := X;\n"
+                                                    "    x := X + W + V + Z;\n"
                                                     "}\n"),
                                  &tree),
               "");
-    CHECK(main_value(tree, "k")->is_constant);
-    const char *built_in[] = {"t", "f", "z", "w", "q"};
+    const char *constants[] = {"k", "e", "kf", "f"};
+    for (const char *name : constants) CHECK(main_value(tree, name)->is_constant);
+    const char *built_in[] = {"k", "e", "t", "f", "z", "y", "w", "q"};
     for (const char *name : built_in) CHECK(!((Ast_Binary *)main_value(tree, name))->call);
-    CHECK_EQ(((Ast_Binary *)main_value(tree, "w"))->tag_member, 0);
-    CHECK(main_value(tree, "f")->is_constant);
-    const char *declared[] = {"u", "v"};
+    const char *unary[] = {"kf", "nf"};
+    for (const char *name : unary) CHECK(!((Ast_Unary *)main_value(tree, name))->call);
+    // w is a tag test of the member that holds nothing, which the declared
+    // == of two Shapes could take too, .empty becoming a Shape.
+    Ast_Binary *w = (Ast_Binary *)main_value(tree, "w");
+    CHECK(w->operand_type != nullptr);
+    CHECK_EQ(w->tag_member, 1);
+    const char *declared[] = {"u", "r", "v"};
     for (const char *name : declared) CHECK(((Ast_Binary *)main_value(tree, name))->call != nullptr);
     CHECK_STR(type_of_main_local(&a, tree, "x"), "int");
     arena_free(&a);
@@ -17283,6 +17337,63 @@ TEST(operators_convert_untyped_operands) {
     CHECK_STR(check_with_preload(&a, with_operators(&a, "operator + :: (m: Mode, n: Mode) -> Mode { return m; }\n"
                                                         "main :: () {\n    m := Mode.A;\n    n := m + .B;\n}\n")),
               "");
+    // An untyped float is exact at float32 alone, so it beats float64.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s"
+                                                                   "operator * :: (v: Vec2, s: float32) -> Vec2 { "
+                                                                   "return v; }\n"
+                                                                   "operator * :: (v: Vec2, s: float64) -> Vec2 { "
+                                                                   "return v; }\n"
+                                                                   "main :: () {\n    a := Vec2.{1, 2};\n    c := a "
+                                                                   "* 2.5;\n}\n",
+                                                                   vec2)),
+                                 &tree),
+              "");
+    c = (Ast_Binary *)main_value(tree, "c");
+    CHECK(c->call && c->call->proc);
+    if (c->call && c->call->proc) CHECK_STR(c->call->proc->name, "operator*(Vec2, float32)");
+    // null matches a pointer, .[...] an array or a view, and a .NAME a
+    // tagged union's member that holds nothing, but not one that holds a
+    // value.
+    const char *waiting = "Shape :: union #tagged { circle: float; empty: void; }\n"
+                          "operator + :: (v: Vec2, p: *int) -> Vec2 { return v; }\n"
+                          "operator + :: (v: Vec2, s: []int) -> Vec2 { return v; }\n"
+                          "operator + :: (a: Shape, b: Shape) -> Shape { return a; }\n";
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s%s"
+                                                                   "main :: () {\n    a := Vec2.{1, 2};\n    n := a "
+                                                                   "+ null;\n    l := a + .[1, 2];\n    s: Shape;\n"
+                                                                   "    t := s + .empty;\n}\n",
+                                                                   vec2, waiting)),
+                                 &tree),
+              "");
+    const char *chosen[][2] = {{"n", "operator+(Vec2, *int)"},
+                               {"l", "operator+(Vec2, []int)"},
+                               {"t", "operator+(Shape, Shape)"}};
+    for (s64 i = 0; i < 3; i++) {
+        Ast_Binary *b = (Ast_Binary *)main_value(tree, chosen[i][0]);
+        CHECK(b->call && b->call->proc);
+        if (b->call && b->call->proc) CHECK_STR(b->call->proc->name, chosen[i][1]);
+    }
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s%s"
+                                                                   "main :: () {\n    s: Shape;\n    t := s + "
+                                                                   ".circle;\n}\n",
+                                                                   vec2, waiting))),
+              "8:14: this member's enum isn't known; write it with its enum, as in Mode.FREE\n");
+    // An ambiguity names an operand that waits for a type by what it is.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s"
+                                                                   "Box :: struct { w: float; h: float; }\n"
+                                                                   "operator + :: (a: Vec2, b: Vec2) -> Vec2 { "
+                                                                   "return a; }\n"
+                                                                   "operator + :: (a: Vec2, b: Box) -> Vec2 { "
+                                                                   "return a; }\n"
+                                                                   "main :: () {\n    a := Vec2.{1, 2};\n    c := a "
+                                                                   "+ .{3, 4};\n}\n",
+                                                                   vec2))),
+              "7:12: '+' of 'Vec2' and '.{...}' matches 2 operators equally: 'operator+(Vec2, Vec2)' at test.rig:3:1 "
+              "and 'operator+(Vec2, Box)' at test.rig:4:1\n");
     arena_free(&a);
 }
 
@@ -17307,6 +17418,21 @@ TEST(operator_use_mistakes) {
                                                         "main :: () { }\n")),
               "10:12: 'operator+(Vec2, Vec2)' needs a context; a #c_call procedure has none until it pushes one, as "
               "in push_context default_context { ... }\n");
+    // A default value using one needs a context too.
+    CHECK_STR(check_with_preload(&a, with_operators(&a, "f :: (x: float = (Vec2.{1, 2} + Vec2.{1, 2}).x) #c_call { }\n"
+                                                        "cb :: () #c_call {\n    f();\n}\n"
+                                                        "main :: () { }\n")),
+              "10:5: 'f' leaves out 'x', whose default value needs a context; a #c_call procedure has none until it "
+              "pushes one, as in push_context default_context { ... }\n");
+    // An operator declared in a top-level #if's branch isn't known to a
+    // later top-level condition, whose use gets the built-in's message.
+    CHECK_STR(check_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\nA :: Vec2.{1, 2};\n"
+                                     "#if true {\n"
+                                     "    operator == :: (a: Vec2, b: Vec2) -> bool { return a.x == b.x; }\n"
+                                     "}\n"
+                                     "#if A == A { Y :: 1; }\n"
+                                     "main :: () { }\n"),
+              "6:7: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Vec2'\n");
     // A mistake in an operator's body is its body's: its uses still call
     // it, as a procedure's calls do, and say nothing more. One its
     // declaration refused is never chosen, and the built-in operator says

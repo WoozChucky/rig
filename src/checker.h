@@ -1819,7 +1819,10 @@
 // - After every signature, check_operator_duplicates says, at the later,
 //   two declarations of one operator whose operands are of the same types,
 //   or one a #symmetric one serves swapped, and gives it had_errors; one
-//   whose operands' types aren't all known is compared with none.
+//   whose operands' types aren't all known is compared with none. A use
+//   checked before then, in a top-level constant's or a global's value or
+//   a #run, compares its operator's first, checking their signatures, so
+//   it never chooses the later.
 // - A use of a binary operator, or of the unary - or ~ (check_expr.cpp's
 //   check_binary and check_unary), checks its operands as values, a .{...}
 //   or a .NAME keeping the type it waits for. The built-in operator takes
