@@ -3023,9 +3023,10 @@ static bool names_type_variable(Checker *c, Ast *e) {
 //
 // Enums (spec 3.18): | & ^ take two values of one flags type, or one and
 // the untyped 0, and give that type (check_unify_enums), folded as its
-// integer type wraps; no other of these operators takes an enum, and says
-// so as it says it of any type ("'+' needs numbers, not 'Mode'", "'|'
-// needs integers, not 'Mode'" for an enum that isn't flags). A member
+// integer type wraps; no other built-in one of these operators takes an
+// enum, and says so as it says it of any type ("'+' needs numbers, not
+// 'Mode'", "'|' needs integers, not 'Mode'" for an enum that isn't flags),
+// but where a program declares one (below). A member
 // without its enum may be an operand of == and != and of | & ^: it takes
 // the other operand's type (check_convert says when it can't); with one on
 // each side, .A | .B waits for its type as .A does, as 1 | 2 stays untyped,

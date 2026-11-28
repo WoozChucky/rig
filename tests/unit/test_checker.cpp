@@ -16896,6 +16896,14 @@ TEST(operator_declaration_mistakes) {
         {"operator + :: ($T: Type, b: Vec2) -> Vec2 { return b; }", 16,
          str("an operator's parameters are its operands, so none has '$' before its name; write it in the type, as "
              "in operator * :: (v: Vec($N), s: float)")},
+        // The '$' is the one mistake, so the type a '$' parameter can't
+        // have is said of none.
+        {"operator & :: ($T: [2]int, b: Vec2) -> Vec2 { return b; }", 16,
+         str("an operator's parameters are its operands, so none has '$' before its name; write it in the type, as "
+             "in operator * :: (v: Vec($N), s: float)")},
+        {"operator + :: (a: Vec2, $N: Vec2) -> Vec2 { return a; }", 25,
+         str("an operator's parameters are its operands, so none has '$' before its name; write it in the type, as "
+             "in operator * :: (v: Vec($N), s: float)")},
         {"operator - :: (a: Vec2) -> Vec2 #symmetric { return a; }", 33,
          str("#symmetric is for an operator of two operands")},
         {"operator += :: (a: *Vec2, b: Vec2) #symmetric { }", 36, str("#symmetric is for an operator of two operands")},
@@ -17388,6 +17396,25 @@ TEST(operators_convert_untyped_operands) {
         CHECK(b->call && b->call->proc);
         if (b->call && b->call->proc) CHECK_STR(b->call->proc->name, chosen[i][1]);
     }
+    // null matches a procedure type too, and a .{...} a union.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s"
+                                                                   "Value :: union { i: int; f: float; }\n"
+                                                                   "operator - :: (v: Vec2, f: () -> int) -> Vec2 { "
+                                                                   "return v; }\n"
+                                                                   "operator + :: (v: Value, w: Value) -> Value { "
+                                                                   "return v; }\n"
+                                                                   "main :: () { a := Vec2.{1, 2}; n := a - null; v: "
+                                                                   "Value; w := v + .{i = 1}; }\n",
+                                                                   vec2)),
+                                 &tree),
+              "");
+    const char *also[][2] = {{"n", "operator-(Vec2, () -> int)"}, {"w", "operator+(Value, Value)"}};
+    for (s64 i = 0; i < 2; i++) {
+        Ast_Binary *b = (Ast_Binary *)main_value(tree, also[i][0]);
+        CHECK(b->call && b->call->proc);
+        if (b->call && b->call->proc) CHECK_STR(b->call->proc->name, also[i][1]);
+    }
     CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
                                                                    "%s%s"
                                                                    "main :: () {\n    s: Shape;\n    t := s + "
@@ -17654,18 +17681,22 @@ TEST(generic_operators_share_instances) {
     // A generic operator's use binds its parameters from the operands as a
     // call's arguments do, N through Vec($N), and calls the instance of
     // those bindings, one per set program-wide: a + a and a + b share
-    // operator+(Vec(2), Vec(2)), a #run's use and a generic's body's too.
-    // An instance is named by its parameters' types, and its symbol is
-    // read from that name. The #modify runs once per set of bindings.
+    // operator+(Vec(2), Vec(2)), a #run's use, a generic's body's and a
+    // #loaded file's too. An instance is named by its parameters' types,
+    // and its symbol is read from that name. The #modify runs once per set
+    // of bindings.
     Arena a = arena_make();
     Diagnostics diag = {};
-    Ast_File *tree = load_program(&a, &diag, str("test.rig"),
-                                  str(with_generic_operators(&a, "twice :: (v: $T) -> T { return v + v; }\n"
+    String dir = load_test_directory(&a, "generic_operators_share_instances");
+    write_source(&a, dir, "loaded.rig", "in_file :: () -> Vec(2) { a: Vec(2); s := a + a; return s; }\n");
+    Ast_File *tree = load_program(&a, &diag, str(in_directory(&a, dir, "main.rig")),
+                                  str(with_generic_operators(&a, "#load \"loaded.rig\";\n"
+                                                                 "twice :: (v: $T) -> T { return v + v; }\n"
                                                                  "two :: () -> Vec(2) { v: Vec(2); return v; }\n"
                                                                  "X :: #run (two() + two());\n"
                                                                  "main :: () { a: Vec(2); b := a + a; c := a + b; "
                                                                  "d := 2 * a; e: Vec(3); f := e + e; g := twice(a); "
-                                                                 "}\n")));
+                                                                 "h := in_file(); }\n")));
     CHECK_STR(tree->load_failure, "");
     check(tree, &a, &diag);
     diag_sort(&diag);
@@ -17687,6 +17718,9 @@ TEST(generic_operators_share_instances) {
     Ast_Binary *c = (Ast_Binary *)main_value(tree, "c");
     CHECK(b->call && b->call->proc && c->call && b->call->proc == (c->call ? c->call->proc : nullptr));
     if (plus && plus->instances.count && b->call) CHECK(b->call->proc == plus->instances[0]->proc);
+    Ast_Var *in_file = (Ast_Var *)find_local(((Ast_Proc *)top_level_named(tree, "in_file"))->body, "s");
+    Ast_Binary *s = (Ast_Binary *)in_file->value;
+    CHECK(s->call && b->call && s->call->proc == b->call->proc);
     CHECK_STR(type_of_main_local(&a, tree, "b"), "Vec(2)");
     CHECK_STR(type_of_main_local(&a, tree, "f"), "Vec(3)");
     Ast_Binary *d = (Ast_Binary *)main_value(tree, "d");
@@ -17798,7 +17832,9 @@ TEST(generic_operators_take_every_form) {
     // generic +; a != with no declaration is the generic == negated; a
     // unary generic - and a binary one are told apart by their counts. A
     // .{...} matches an instance pattern, a .[...] an array, null a
-    // pointer, a .NAME a pattern naming an enum, each converting.
+    // pointer, a .NAME a pattern naming an enum, each converting. Views,
+    // resizable arrays and procedure types are patterns too, and an
+    // expression in one, N + 1, a type its operand converts to.
     Arena a = arena_make();
     Ast_File *tree = nullptr;
     CHECK_STR(check_with_preload(&a, with_generic_operators(
@@ -17831,6 +17867,44 @@ TEST(generic_operators_take_every_form) {
         CHECK(use->call && use->call->proc && use->call->proc->instance);
         if (use->call && use->call->proc) CHECK_STR(use->call->proc->name, uses[i][1]);
     }
+    // A view's, a resizable array's and a procedure type's patterns bind
+    // through their elements, parameters and results; with an element
+    // written, a typed operand of another matches nothing, so the built-in
+    // says what it says.
+    CHECK_STR(check_with_preload(&a, with_generic_operators(
+                                         &a, "operator / :: (a: Vec($N), b: []$T) -> int { return 3; }\n"
+                                             "operator % :: (a: Vec($N), b: [..]$T) -> int { return 0; }\n"
+                                             "operator - :: (a: Vec($N), f: ($T) -> T) -> Vec(N) { return a; }\n"
+                                             "neg :: (x: int) -> int { return x; }\n"
+                                             "main :: () { a: Vec(2); l: [2]int; v: []int = l; r: [..]int; "
+                                             "p := a / v; q := a % r; m := a - neg; }\n"),
+                                 &tree),
+              "");
+    const char *shapes[][2] = {
+        {"p", "operator/(Vec(2), []int)"}, {"q", "operator%(Vec(2), [..]int)"}, {"m", "operator-(Vec(2), (int) -> int)"}};
+    for (s64 i = 0; i < 3; i++) {
+        Ast_Binary *use = (Ast_Binary *)main_value(tree, shapes[i][0]);
+        CHECK(use->call && use->call->proc && use->call->proc->instance);
+        if (use->call && use->call->proc) CHECK_STR(use->call->proc->name, shapes[i][1]);
+    }
+    CHECK_STR(check_with_preload(&a, with_generic_operators(
+                                         &a, "operator / :: (a: Vec($N), b: []float) -> int { return 3; }\n"
+                                             "operator % :: (a: Vec($N), b: [..]float) -> int { return 0; }\n"
+                                             "operator - :: (a: Vec($N), f: (float) -> int) -> Vec(N) { return a; }\n"
+                                             "neg :: (x: int) -> int { return x; }\n"
+                                             "main :: () {\n    a: Vec(2);\n    l: [2]int;\n    v: []int = l;\n"
+                                             "    r: [..]int;\n    p := a / v;\n    q := a % r;\n"
+                                             "    m := a - neg;\n}\n")),
+              "15:12: '/' needs numbers, not 'Vec(2)'\n"
+              "16:12: '%' needs integers, not 'Vec(2)'\n"
+              "17:12: '-' needs numbers, not 'Vec(2)'\n");
+    // A part of a pattern that's an expression, N + 1, binds nothing, and
+    // the operand converts to the type it gives, as an argument does.
+    CHECK_STR(check_with_preload(&a, with_generic_operators(
+                                         &a, "operator / :: (a: Vec($N), b: Vec(N + 1)) -> int { return 3; }\n"
+                                             "main :: () {\n    a: Vec(2);\n    b: Vec(3);\n    p := a / b;\n"
+                                             "    q := a / a;\n}\n")),
+              "11:14: a value of type 'Vec(2)' doesn't convert to 'Vec(3)' implicitly\n");
     arena_free(&a);
 }
 

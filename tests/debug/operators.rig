@@ -14,13 +14,13 @@
 // sets a breakpoint in operator<(Vec2, Vec2) by the name unquoted and by
 // `break -function`, and, its symbols read, `break operator+` sets one in
 // operator+(Vec2, Vec2), which has run by then. cdb's `bp @!"..."`
-// refuses a name that holds '*', a wildcard to it, as the multiplying
-// operators' and the compound ones' (their first parameter a pointer) do,
-// or '[', as one with an array or view parameter's does;
-// `bm "operators!operator*(Vec2, int)"` takes the name as a pattern, in
-// which '*' matches itself too, and stops there. cdb's breakpoint stops at
-// a procedure's first instruction, before its parameters are stored, so
-// its script steps to the body's first line before reading them.
+// refuses a name holding '*', a wildcard to it, the multiplying and the
+// compound operators' (operator+=(*Vec2, Vec2)), or '[', operator-(Vec2,
+// [2]int)'s; `bm` takes such a name as a pattern, in which '*' and '['
+// match themselves too, and stops there (gdb stops in each by its name
+// quoted). cdb's breakpoint stops at a procedure's first instruction,
+// before its parameters are stored, so its script steps to the body's
+// first line before reading them.
 printf :: (format: *u8, ..) -> s32 #foreign libc;
 
 Vec2 :: struct { x: int; y: int; }
@@ -55,5 +55,19 @@ main :: () {
     less := a < c;
     p: Vec(2) = .{.[5, 6]};
     d := p - p;
-    printf("%lld %lld %lld %lld %lld %lld %lld\n", b.x, b.y, c.x, c.y, cast(int) less, d.v[0], d.v[1]);
+    a += b;
+    l: [2]int = .[1, 1];
+    e := a - l;
+    printf("%lld %lld %lld %lld %lld %lld %lld %lld %lld\n", b.x, b.y, c.x, c.y, cast(int) less, d.v[0], d.v[1], e.x,
+           e.y);
+}
+
+operator += :: (a: *Vec2, b: Vec2) {
+    a.x = a.x + b.x;
+    a.y = a.y + b.y;
+}
+
+operator - :: (a: Vec2, b: [2]int) -> Vec2 {
+    r := Vec2.{a.x - b[0], a.y - b[1]};
+    return r;
 }

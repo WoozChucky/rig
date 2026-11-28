@@ -49,24 +49,27 @@ tests/errors/operator_declarations.rig:32:28: error: an operator's parameters ar
 tests/errors/operator_declarations.rig:33:16: error: an operator's parameters are its operands, so none has '$' before its name; write it in the type, as in operator * :: (v: Vec($N), s: float)
     operator & :: ($T: Type, b: Vec2) -> Vec2 { return b; }
                    ^
-tests/errors/operator_declarations.rig:34:33: error: #symmetric is for an operator of two operands
+tests/errors/operator_declarations.rig:34:16: error: an operator's parameters are its operands, so none has '$' before its name; write it in the type, as in operator * :: (v: Vec($N), s: float)
+    operator & :: ($T: [2]int, b: Vec2) -> Vec2 { return b; }
+                   ^
+tests/errors/operator_declarations.rig:35:33: error: #symmetric is for an operator of two operands
     operator - :: (a: Vec2) -> Vec2 #symmetric { return a; }
                                     ^
-tests/errors/operator_declarations.rig:35:43: error: #symmetric is for an operator whose operands may swap, + * & | ^ == or !=, not '-'
+tests/errors/operator_declarations.rig:36:43: error: #symmetric is for an operator whose operands may swap, + * & | ^ == or !=, not '-'
     operator - :: (a: Vec2, b: float) -> Vec2 #symmetric { return a; }
                                               ^
-tests/errors/operator_declarations.rig:36:42: error: #symmetric swaps operands of two types, and both of these are 'Vec2'
+tests/errors/operator_declarations.rig:37:42: error: #symmetric swaps operands of two types, and both of these are 'Vec2'
     operator ^ :: (a: Vec2, b: Vec2) -> Vec2 #symmetric { return a; }
                                              ^
-tests/errors/operator_declarations.rig:39:1: error: 'operator+(Vec2, Vec2)' is already declared at tests/errors/operator_declarations.rig:38:1
+tests/errors/operator_declarations.rig:40:1: error: 'operator+(Vec2, Vec2)' is already declared at tests/errors/operator_declarations.rig:39:1
     operator + :: (a: Vec2, b: Vec2) -> Vec2 { return b; }
     ^
-tests/errors/operator_declarations.rig:41:1: error: 'operator*(float32, Vec2)' is already served by 'operator*(Vec2, float32)', #symmetric, at tests/errors/operator_declarations.rig:40:1
+tests/errors/operator_declarations.rig:42:1: error: 'operator*(float32, Vec2)' is already served by 'operator*(Vec2, float32)', #symmetric, at tests/errors/operator_declarations.rig:41:1
     operator * :: (s: float, v: Vec2) -> Vec2 { return v; }
     ^
-tests/errors/operator_declarations.rig:43:1: error: 'operator*(Vec2, int)' is #symmetric, so it serves 'operator*(int, Vec2)', already declared at tests/errors/operator_declarations.rig:42:1
+tests/errors/operator_declarations.rig:44:1: error: 'operator*(Vec2, int)' is #symmetric, so it serves 'operator*(int, Vec2)', already declared at tests/errors/operator_declarations.rig:43:1
     operator * :: (v: Vec2, s: int) -> Vec2 #symmetric { return v; }
     ^
-tests/errors/operator_declarations.rig:45:45: error: 'operator/(Vec2, float32)' must return a value on every path, and this one reaches its end
+tests/errors/operator_declarations.rig:46:45: error: 'operator/(Vec2, float32)' must return a value on every path, and this one reaches its end
     operator / :: (a: Vec2, b: float) -> Vec2 { }
                                                 ^

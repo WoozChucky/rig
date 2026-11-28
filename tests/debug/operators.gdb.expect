@@ -16,5 +16,9 @@ operator<(Vec2, Vec2) (context=
 39	    r := a.x < b.x && a.y < b.y;
 operator-(Vec(2), Vec(2)) (result$=
 46	    r: Vec(N);
+operator+=(*Vec2, Vec2) (context=
+66	    a.x = a.x + b.x;
+operator-(Vec2, [2]int) (result$=
+71	    r := Vec2.{a.x - b[0], a.y - b[1]};
 exited normally
 !.debug_names not created by gdb

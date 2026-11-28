@@ -31,6 +31,7 @@ operator |= :: (a: *Look, b: Look) { }
 operator / :: (a: Vec2, b: Vec2 = .{}) -> Vec2 { return a; }
 operator % :: (a: Vec2, b: ..Vec2) -> Vec2 { return a; }
 operator & :: ($T: Type, b: Vec2) -> Vec2 { return b; }
+operator & :: ($T: [2]int, b: Vec2) -> Vec2 { return b; }
 operator - :: (a: Vec2) -> Vec2 #symmetric { return a; }
 operator - :: (a: Vec2, b: float) -> Vec2 #symmetric { return a; }
 operator ^ :: (a: Vec2, b: Vec2) -> Vec2 #symmetric { return a; }

@@ -3,13 +3,22 @@ l+s
 l+l
 x operators!operator*
 bp @!"operators!operator*(Vec2, int)"
+bp @!"operators!operator-(Vec2, [2]int)"
 bm "operators!operator*(Vec2, int)"
 bp @!"operators!operator-(Vec(2), Vec(2))"
+bm "operators!operator+=(*Vec2, Vec2)"
+bm "operators!operator-(Vec2, [2]int)"
 g
 p
 k 2
 dv /t
 ?? v->x
+g
+p
+k 1
+g
+p
+k 1
 g
 p
 k 1

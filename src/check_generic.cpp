@@ -737,14 +737,13 @@ static bool used_before_its_dollar(Checker *c, Ast_Proc *generic, s64 index, Arr
 //   which takes every argument left", at its '$';
 // - a default value would need a call to work out its instance, so it has
 //   none, for now: "a parameter that declares '$N' can't have a default
-//   value, for now", at its '=', but an operator's, whose rules refuse
-//   every default (check_generic_signature);
+//   value, for now", at its '=';
 // - having none, it can't come after a parameter that has one, as every
 //   parameter after that needs one (spec 7.2), which its instance, without
 //   it, wouldn't say: "a '$' parameter can't come after one with a default
 //   value, since each parameter after that needs one", at its '$'. A
 //   default refused already, a '$' parameter's, one on a parameter that
-//   declares '$T' or an operator's (`settled`), counts as none;
+//   declares '$T' (`settled`), counts as none;
 // - a constant one's type is a number's, a bool's, an enum's or string:
 //   anything else, a type parameter or a constant one too, is "a '$'
 //   parameter is a type, '$T: Type', or a constant of a number, bool, enum
@@ -772,7 +771,7 @@ static void check_baked_parameter(Checker *c, Ast_Proc *generic, s64 index, Arra
                    "a '$' parameter can't come after a '..' parameter, which takes every argument left");
         return;
     }
-    if (param->default_value && generic->op == TOKEN_EOF) {
+    if (param->default_value) {
         diag_error(c->diag, param->equals,
                    "a parameter that declares '$" STR_FMT "' can't have a default value, for now",
                    STR_ARG(param->name));
@@ -845,8 +844,10 @@ void check_generic_signature(Checker *c, Ast_Proc *generic) {
     for (s64 i = 0; i < generic->params.count; i++) {
         Ast_Param *param = generic->params[i];
         array_add(&settled, param->is_baked || is_operator);
+        // An operator's '$' parameter is its rules' one mistake, '$' or not
+        // (check_operator_rules), so none of these is said of it.
         if (param->is_baked) {
-            check_baked_parameter(c, generic, i, declared, settled.data);
+            if (!is_operator) check_baked_parameter(c, generic, i, declared, settled.data);
             continue;
         }
         generic->had_errors |= check_generic_type(c, param->type_expr, declared);

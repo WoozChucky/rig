@@ -336,8 +336,9 @@
 //   information and Any, below): it's copied whole by an assignment, as an
 //   argument and as a result (several results too); `x : Vec2;` is zeroed,
 //   `x : Vec2 = ---;` left as it is. A cast takes a struct only to its own
-//   type, or to Any. No operator takes a struct ("'+' needs numbers, not
-//   'Vec2'", the == rule above), nor does a condition.
+//   type, or to Any. No built-in operator takes a struct ("'+' needs
+//   numbers, not 'Vec2'", the == rule above), though a program may declare
+//   one (Operators, below); nor does a condition.
 // - size_of(Vec2) is its size.
 // - A foreign procedure takes and returns no struct, for now: "a foreign
 //   procedure can't take a 'Vec2' yet; pass a pointer to it", "a foreign
@@ -1032,10 +1033,12 @@
 //   and 0) as its integer type does ("mismatched types 'Mode' and 'int' for
 //   '=='; cast one of them" otherwise). | & ^ ~ and |= &= ^= take a flags
 //   type's values and give one, folding for constants with its integer's
-//   wrapping. No other operator takes an enum, as for any type that isn't
-//   its operands' ("'+' needs numbers, not 'Mode'", "'|' needs integers,
-//   not 'Mode'" for one that isn't flags); nor does a condition, nor an
-//   array's count ("an array's count must be an integer, not 'Mode'").
+//   wrapping. No other built-in operator takes an enum, as for any type
+//   that isn't its operands' ("'+' needs numbers, not 'Mode'", "'|' needs
+//   integers, not 'Mode'" for one that isn't flags), though a program may
+//   declare one, but not replace those built in (Operators, below); nor
+//   does a condition, nor an array's count ("an array's count must be an
+//   integer, not 'Mode'").
 // - What lowering may rely on: an enum is its integer type below the
 //   checker (type_integer_of), laid out, passed and compared as it; Mode.FREE
 //   and every .NAME that reaches lowering are constants, their values in
@@ -1158,8 +1161,9 @@
 //   member 'z'", as a case's, a literal's, Shape.z or s.z.
 // - s == .empty and s != .circle (Shape.empty too, either order, beside a
 //   .NAME or a Shape.NAME) test the tag, a bool, folded when s is constant
-//   data. A tagged union is compared with nothing else ("'==' compares a
-//   tagged union only with a member's name, as in s == .empty").
+//   data. No other built-in comparison takes a tagged union ("'==' compares
+//   a tagged union only with a member's name, as in s == .empty"), though a
+//   program may declare one, == of two Shapes say (Operators, below).
 // - What lowering may rely on: a tagged union is a TYPE_STRUCT with
 //   is_tagged, its tag of tag_type at offset 0, its fields its members,
 //   all at fields[0].offset, a void member's of type void (size 0). A
