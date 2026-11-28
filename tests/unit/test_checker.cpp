@@ -17307,5 +17307,17 @@ TEST(operator_use_mistakes) {
                                                         "main :: () { }\n")),
               "10:12: 'operator+(Vec2, Vec2)' needs a context; a #c_call procedure has none until it pushes one, as "
               "in push_context default_context { ... }\n");
+    // A mistake in an operator's body is its body's: its uses still call
+    // it, as a procedure's calls do, and say nothing more. One its
+    // declaration refused is never chosen, and the built-in operator says
+    // what it says.
+    CHECK_STR(check_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                     "operator + :: (a: Vec2, b: Vec2) -> Vec2 { }\n"
+                                     "operator == :: (a: Vec2, b: Vec2) -> int { return 1; }\n"
+                                     "main :: () {\n    a := Vec2.{1, 2};\n    b := a + a;\n    c := a + a + a;\n"
+                                     "    d := a == a;\n}\n"),
+              "2:44: 'operator+(Vec2, Vec2)' must return a value on every path, and this one reaches its end\n"
+              "3:38: operator == returns a bool, not 'int'\n"
+              "8:12: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Vec2'\n");
     arena_free(&a);
 }
