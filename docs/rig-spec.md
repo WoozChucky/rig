@@ -2473,7 +2473,7 @@ array literals
 - A compound literal's values are evaluated in the order written.
 - Indexing evaluates what is indexed (an array's address, a view's, a string's or a resizable array's count and data, a pointer's value) before the index, so `v[f()]` indexes `v` as it was before `f` ran.
 - For `==` and `!=` on strings, the left operand's count and data are read before the right operand is evaluated.
-- An assignment works out its target's place (the target's own operands left to right, and their checks) before it evaluates the value, then stores. A compound assignment works out its target's place once.
+- An assignment works out its target's place (the target's own operands left to right, and their checks) before it evaluates the value, then stores. A compound assignment works out its target's place once. One that calls a declared operator (section 7.13) works out the place, then the value, then calls it: a declared `op=` is given the place's address, and `x = x op e` reads `x` at the place before the value is worked out, then stores the result there.
 - An assignment to several targets makes the call first, then stores each result into its target in order, each target's place being worked out just before its store.
 - A `for` over a range evaluates its first end, then its last, once each, before the first iteration; a `for` over a sequence evaluates the sequence once (sections 6.7, 6.8).
 - A value converted to `Any` is worked out where it is written, in the order above, and the `Any` is made then: a place's address is taken, its checks made, once, and any other value is copied into its temporary, which lives until the end of the statement holding the conversion (section 3.16).
@@ -2608,7 +2608,7 @@ MultiAssignment = Expression "," Expression { "," Expression } "=" Expression ";
 
 `x = e;` stores the value of `e`, converted implicitly to the type of `x`, into `x`. The target must be a place (section 5.1); anything else is reported as what it is: `can't assign to 'N': it's a constant`, `can't assign to 'a': it's a parameter`, `can't assign to 'it': it's the loop's iterator`, `can't assign to 'it_index': it's the loop's index`, `can't assign to 'f': it's a procedure`, `can't assign to 'Mode.FREE': it's an enum's member`, or `only a variable, a field or an element can be assigned to`. A field or element of a struct or array parameter belongs to the parameter: `can't assign to 'a': it's a parameter`. Likewise a field or element of a constant, a string constant's byte included, belongs to the constant: `PRIMES[0] = 1;` and `ORIGIN.x = 1;` are `can't assign to 'PRIMES': it's a constant` and `can't assign to 'ORIGIN': it's a constant`.
 
-`x op= e;` is `x = x op e;` with the place `x` worked out once, for each binary operator `op` of `+ - * / % & | ^ << >>`. The value `e` converts implicitly to the type of `x` (for a shift it may be any integer), and the operation is done at that type, so for `x : u8`, `x += 300;` is `300 doesn't fit in 'u8'`. A pointer takes `+=` and `-=` by an integer (section 5.14). A flags value takes `|=`, `&=` and `^=`, `e` converting to its type (`f &= ~.SOLID;`), and an enum no other (section 3.18).
+`x op= e;` is `x = x op e;` with the place `x` worked out once, for each binary operator `op` of `+ - * / % & | ^ << >>`. The value `e` converts implicitly to the type of `x` (for a shift it may be any integer), and the operation is done at that type, so for `x : u8`, `x += 300;` is `300 doesn't fit in 'u8'`. A pointer takes `+=` and `-=` by an integer (section 5.14). A flags value takes `|=`, `&=` and `^=`, `e` converting to its type (`f &= ~.SOLID;`), and an enum no other (section 3.18). When `x` or `e` is typed and of a struct, a union, a tagged union or an enum type, but for what a flags value's `|=`, `&=` and `^=` take, `x op= e;` calls the `op=` a program declares for them, given `x`'s address, or, with none matching, is `x = x op e;` with the `op` it declares, `x` worked out once, its result of `x`'s type; with neither, it is what it is above (section 7.13).
 
 `a, b = f();` assigns the results of a call to several targets, each result converting to its target's type, but not, for now, to `Any` (`a value of type 'int' doesn't convert to 'Any' implicitly`, at the target, section 3.16). It takes `=` only (`a, b += f();` is `expected '=', found '+='`), and the value must be a call with as many results as there are targets. The call runs before any target is worked out (section 5.18), so `a, b = swap(a, b);` passes the old values.
 
@@ -4537,6 +4537,52 @@ example.rig:10:12: error: '*' needs numbers, not 'Vec2'
                ^
 ```
 
+**Compound assignment.** `x op= e;` whose `x` or `e` is typed and of a struct, a union, a tagged union or an enum type looks for a declared operator as a binary use does, but a flags value's `|=`, `&=` and `^=` of what they take built in, which stay built in (section 3.18). First it calls the `op=` whose parameters match `*x` and `e`, as `operator += :: (a: *Vec2, b: Vec2)` matches `a += b`: the statement is that call, given `x`'s address. With none matching, it is `x = x op e;`, calling the `op` that matches `x` and `e`, chosen as for a use of `op`, a `#symmetric` one's swapped order too (a declared `op=` has none): `x`'s place is worked out once, `x` read there, and the result stored back, so it must be of `x`'s type exactly, not one that converts to it, `'+=' needs an operator that returns a 'Vec2', and 'operator+(Vec2, float32)' returns a 'float32'`, at the `+=`. `x` may be a number: with `operator + :: (f: float, v: Vec2) -> float`, `f += v` is `f = f + v`. With neither matching, the built-in operator says what it says (section 6.4): `'/=' needs numbers, not 'Vec2'`. Two declarations matching equally, in either step, are said as for any use, `x` named by its own type in both: `'+=' of 'Vec2' and 'int' matches 2 operators equally: ...`. Either way `x`'s place is worked out first, then `e`, then the operator is called (section 5.18), so `items[pick()] += d` calls `pick` once, before `d` is worked out.
+
+```rig
+#import "Basic";
+
+Vec2 :: struct { x: float; y: float; }
+
+operator + :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x + b.x, a.y + b.y}; }
+operator * :: (v: Vec2, s: float) -> Vec2 #symmetric { return .{v.x * s, v.y * s}; }
+operator -= :: (a: *Vec2, b: Vec2) { a.x -= b.x; a.y -= b.y; }
+
+main :: () {
+    points: [2]Vec2 = .[.{1, 2}, .{3, 4}];
+    total: Vec2;
+    for points { total += it; }
+    total *= 2;
+    points[1] -= .{1, 1};
+    print("{} {}\n", total, points[1]);
+}
+```
+
+```text
+{x = 8.0, y = 12.0} {x = 2.0, y = 3.0}
+```
+
+```rig error
+Vec2 :: struct { x: float; y: float; }
+
+operator + :: (a: Vec2, b: float) -> float { return a.x + b; }
+
+main :: () {
+    v := Vec2.{1, 2};
+    v += 1.5;
+    v /= v;
+}
+```
+
+```text
+example.rig:7:7: error: '+=' needs an operator that returns a 'Vec2', and 'operator+(Vec2, float32)' returns a 'float32'
+        v += 1.5;
+          ^
+example.rig:8:7: error: '/=' needs numbers, not 'Vec2'
+        v /= v;
+          ^
+```
+
 ## 8. Runtime checks
 
 Some operations are checked while the program runs. A check that fails is a **runtime error**: it stops the program.
@@ -4763,6 +4809,7 @@ The sections defining each construct give its messages. Some of those met most o
 | `operator + needs a parameter whose type is a struct, a union or an enum, as in operator + :: (a: Vec2, b: Vec2) -> Vec2` | 7.13 |
 | `'operator' is a keyword; it starts an operator's declaration, as in operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }` | 2.6, 7.13 |
 | `'*' of 'Vec2' and 'int' matches 2 operators equally: 'operator*(Vec2, s32)' at PATH:L:C and 'operator*(Vec2, float32)' at PATH:L:C` | 7.13 |
+| `'+=' needs an operator that returns a 'Vec2', and 'operator+(Vec2, float32)' returns a 'float32'` | 6.4, 7.13 |
 | `'V' is a type, not a value` | 3.22, 5.20 |
 | `'u8' is a built-in type` | 3.1, 3.22, 3.23 |
 | `'$' declares a type parameter only in a procedure's parameter, as in max :: (a: $T, b: T) -> T` | 7.11 |

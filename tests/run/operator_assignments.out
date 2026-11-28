@@ -1,0 +1,7 @@
+pick delta + {x = 4.0, y = 5.0}
+pick delta -= {x = 3.0, y = 4.0}
+pick half * {x = 1.5, y = 2.0}
++ + + 
+{x = 7.5, y = 10.0}
+C
+18.5

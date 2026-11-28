@@ -17485,3 +17485,146 @@ TEST(operator_use_mistakes) {
               "8:12: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Vec2'\n");
     arena_free(&a);
 }
+
+// Statement i of main's body, in a program checked with Preload
+// (check_with_preload's tree): an assignment.
+static Ast_Assign *main_assign(Ast_File *tree, s64 i) {
+    Ast_Block *body = ((Ast_Proc *)top_level_named(tree, "main"))->body;
+    RIG_ASSERT(i < body->statements.count && body->statements[i]->kind == AST_ASSIGN);
+    return (Ast_Assign *)body->statements[i];
+}
+
+TEST(compound_operators_declared_and_derived) {
+    // x op= e with a struct or an enum x calls a declared op=, given *x
+    // and e, made by the checker: the statement is that call. Without one,
+    // it is x = x op e, op's call worked out with x read once, its result
+    // x's type: a + of two Vec2s, the #symmetric * of a Vec2 and an untyped
+    // constant, an enum's + of an int, a literal converting as an argument
+    // does.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 with_operators(&a, "operator -= :: (a: *Vec2, b: Vec2) { a.x -= b.x; a.y -= b.y; }\n"
+                                                    "main :: () {\n    a := Vec2.{1, 2};\n    a += a;\n    a -= a;\n"
+                                                    "    a *= 2;\n    m := Mode.A;\n    m += 1;\n"
+                                                    "    a += .{3, 4};\n}\n"),
+                                 &tree),
+              "");
+    Ast_Assign *added = main_assign(tree, 1);
+    CHECK(!added->call && added->derived && added->derived->proc);
+    if (added->derived && added->derived->proc) {
+        CHECK_STR(added->derived->proc->name, "operator+(Vec2, Vec2)");
+        CHECK(added->derived->args.count == 2 && added->derived->args[0] == added->targets[0] &&
+              added->derived->args[1] == added->value);
+    }
+    Ast_Assign *taken = main_assign(tree, 2);
+    CHECK(!taken->derived && taken->call && taken->call->proc);
+    if (taken->call && taken->call->proc) {
+        CHECK_STR(taken->call->proc->name, "operator-=(*Vec2, Vec2)");
+        CHECK_EQ(taken->call->args.count, 2);
+        Ast *first = taken->call->args.count ? taken->call->args[0] : nullptr;
+        CHECK(first && first->kind == AST_UNARY && ((Ast_Unary *)first)->op == TOKEN_STAR);
+        if (first && first->kind == AST_UNARY) {
+            CHECK(((Ast_Unary *)first)->operand == taken->targets[0]);
+            CHECK_STR(type_name(&a, first->type), "*Vec2");
+        }
+        CHECK(taken->call->args.count == 2 && taken->call->args[1] == taken->value);
+    }
+    Ast_Assign *scaled = main_assign(tree, 3);
+    CHECK(!scaled->call && scaled->derived && scaled->derived->proc && !scaled->derived->reversed);
+    if (scaled->derived && scaled->derived->proc) CHECK_STR(scaled->derived->proc->name, "operator*(Vec2, float32)");
+    Ast_Assign *moved = main_assign(tree, 5);
+    CHECK(!moved->call && moved->derived && moved->derived->proc);
+    if (moved->derived && moved->derived->proc) CHECK_STR(moved->derived->proc->name, "operator+(Mode, int)");
+    Ast_Assign *literal = main_assign(tree, 6);
+    CHECK(literal->derived != nullptr);
+    CHECK_STR(type_name(&a, literal->value->type), "Vec2");
+    // A declared op= comes before the op it would be worked out from. A
+    // #symmetric op serves its operands swapped, x the left one still. A
+    // number x takes the operator whose result is its type.
+    CHECK_STR(check_with_preload(&a,
+                                 with_operators(&a, "operator += :: (a: *Vec2, b: Vec2) { }\n"
+                                                    "Scale :: struct { k: float; }\n"
+                                                    "operator * :: (s: Scale, v: Vec2) -> Vec2 #symmetric { "
+                                                    "return v; }\n"
+                                                    "operator + :: (f: float, v: Vec2) -> float { return f; }\n"
+                                                    "main :: () {\n    a := Vec2.{1, 2};\n    a += a;\n"
+                                                    "    s := Scale.{2};\n    a *= s;\n    f: float = 1;\n"
+                                                    "    f += a;\n}\n"),
+                                 &tree),
+              "");
+    taken = main_assign(tree, 1);
+    CHECK(!taken->derived && taken->call && taken->call->proc);
+    if (taken->call && taken->call->proc) CHECK_STR(taken->call->proc->name, "operator+=(*Vec2, Vec2)");
+    Ast_Assign *swapped = main_assign(tree, 3);
+    CHECK(swapped->derived && swapped->derived->proc && swapped->derived->reversed);
+    if (swapped->derived && swapped->derived->proc) {
+        CHECK_STR(swapped->derived->proc->name, "operator*(Scale, Vec2)");
+        CHECK(swapped->derived->args.count == 2 && swapped->derived->args[1] == swapped->targets[0]);
+    }
+    Ast_Assign *number = main_assign(tree, 5);
+    CHECK(number->derived && number->derived->proc);
+    if (number->derived && number->derived->proc) CHECK_STR(number->derived->proc->name, "operator+(float32, Vec2)");
+    arena_free(&a);
+}
+
+TEST(compound_operator_mistakes) {
+    // x = x op e must give x back: an op whose result is another type is
+    // said at the op=. With neither op= nor op declared, the built-in says
+    // what it says today. Two matching equally, of either step, are
+    // ambiguous, x named by its own type; a constant that doesn't fit, and
+    // a #c_call body's use, are said as of any operator. A flags value's
+    // |= of a .NAME stays built in beside a declared | of an int.
+    Arena a = arena_make();
+    const char *vec2 = "Vec2 :: struct { x: float; y: float; }\n";
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s"
+                                                                   "operator + :: (a: Vec2, b: float) -> float { "
+                                                                   "return b; }\n"
+                                                                   "main :: () {\n    a := Vec2.{1, 2};\n    a += "
+                                                                   "1.5;\n}\n",
+                                                                   vec2))),
+              "5:7: '+=' needs an operator that returns a 'Vec2', and 'operator+(Vec2, float32)' returns a "
+              "'float32'\n");
+    CHECK_STR(check_with_preload(&a, with_operators(&a, "main :: () {\n    a := Vec2.{1, 2};\n    a /= a;\n}\n")),
+              "10:7: '/=' needs numbers, not 'Vec2'\n");
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s"
+                                                                   "operator += :: (a: *Vec2, b: s32) { }\n"
+                                                                   "operator += :: (a: *Vec2, b: float) { }\n"
+                                                                   "main :: () {\n    a := Vec2.{1, 2};\n    a += "
+                                                                   "2;\n}\n",
+                                                                   vec2))),
+              "6:7: '+=' of 'Vec2' and 'int' matches 2 operators equally: 'operator+=(*Vec2, s32)' at test.rig:2:1 and "
+              "'operator+=(*Vec2, float32)' at test.rig:3:1\n");
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s"
+                                                                   "operator + :: (a: Vec2, b: s32) -> Vec2 { "
+                                                                   "return a; }\n"
+                                                                   "operator + :: (a: Vec2, b: float) -> Vec2 { "
+                                                                   "return a; }\n"
+                                                                   "main :: () {\n    a := Vec2.{1, 2};\n    a += "
+                                                                   "2;\n}\n",
+                                                                   vec2))),
+              "6:7: '+=' of 'Vec2' and 'int' matches 2 operators equally: 'operator+(Vec2, s32)' at test.rig:2:1 and "
+              "'operator+(Vec2, float32)' at test.rig:3:1\n");
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s"
+                                                                   "operator += :: (a: *Vec2, b: u8) { }\n"
+                                                                   "main :: () {\n    a := Vec2.{1, 2};\n    a += "
+                                                                   "300;\n}\n",
+                                                                   vec2))),
+              "5:10: 300 doesn't fit in 'u8'\n");
+    CHECK_STR(check_with_preload(&a, with_operators(&a, "cb :: () #c_call {\n    a := Vec2.{1, 2};\n    a += a;\n}\n"
+                                                        "main :: () { }\n")),
+              "10:7: 'operator+(Vec2, Vec2)' needs a context; a #c_call procedure has none until it pushes one, as in "
+              "push_context default_context { ... }\n");
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a, "Look :: enum_flags { R; G; }\n"
+                                     "operator | :: (f: Look, n: int) -> Look { return f; }\n"
+                                     "main :: () {\n    f := Look.R;\n    f |= .G;\n    f |= 0;\n}\n",
+                                 &tree),
+              "");
+    for (s64 i = 1; i <= 2; i++) CHECK(!main_assign(tree, i)->call && !main_assign(tree, i)->derived);
+    arena_free(&a);
+}

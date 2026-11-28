@@ -2222,6 +2222,12 @@ static void check_multi_assign(Checker *c, Ast_Assign *assign) {
 // and ~.B take it, 0 is the empty set); no other compound assignment takes
 // an enum, which the operator says of x ("'+=' needs numbers, not 'Mode'"),
 // a .NAME e having taken x's type first.
+//
+// x op= e whose typed x or e is a struct, a union or an enum, but a flags
+// value's |= &= ^= of what is built in, calls the op= a program declares,
+// given *x and e, or else is x = x op e with op's declared operator, x read
+// once (spec 7.13, check_expr.cpp's choose_assign_operator). With neither
+// matching, it is what it is today.
 static void check_assign(Checker *c, Ast_Assign *assign) {
     if (assign->targets.count > 1) {
         check_multi_assign(c, assign);
@@ -2235,8 +2241,9 @@ static void check_assign(Checker *c, Ast_Assign *assign) {
         if (!check_convert(c, assign->value, to)) report_no_conversion(c, assign->value, to);
         return;
     }
+    if (choose_assign_operator(c, assign, to)) return;
     if (value == &type_untyped_literal) {
-        check_default_type(c, assign->value);  // no operator takes a struct
+        check_default_type(c, assign->value);  // no built-in operator takes a struct
         return;
     }
     Token_Kind op = compound_operator(assign->op);

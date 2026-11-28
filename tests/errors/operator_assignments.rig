@@ -1,0 +1,33 @@
+// Compound assignments of operators that can't be (issue #229, spec 6.4,
+// 7.13): x = x op e whose op gives back another type than x's; an op= with
+// neither it nor op declared, which says what the built-in says; two
+// declarations matching equally, of the op= itself or of the op it would be
+// worked out from, x named by its own type; a constant that doesn't fit its
+// parameter; and a #c_call body's, which has no context to give the
+// operator.
+
+Vec2 :: struct { x: float; y: float; }
+Size :: struct { w: float; h: float; }
+
+operator + :: (a: Vec2, b: float) -> float { return b; }
+operator += :: (a: *Size, b: s32) { }
+operator += :: (a: *Size, b: float) { }
+operator - :: (a: Size, b: s32) -> Size { return a; }
+operator - :: (a: Size, b: float) -> Size { return a; }
+operator *= :: (a: *Size, b: u8) { }
+operator + :: (a: Size, b: Size) -> Size { return a; }
+
+cb :: () #c_call {
+    s := Size.{1, 2};
+    s += s;
+}
+
+main :: () {
+    a := Vec2.{1, 2};
+    a += 1.5;
+    a /= a;
+    s := Size.{1, 2};
+    s += 2;
+    s -= 2;
+    s *= 300;
+}

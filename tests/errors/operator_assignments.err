@@ -1,0 +1,18 @@
+tests/errors/operator_assignments.rig:22:7: error: 'operator+(Size, Size)' needs a context; a #c_call procedure has none until it pushes one, as in push_context default_context { ... }
+        s += s;
+          ^
+tests/errors/operator_assignments.rig:27:7: error: '+=' needs an operator that returns a 'Vec2', and 'operator+(Vec2, float32)' returns a 'float32'
+        a += 1.5;
+          ^
+tests/errors/operator_assignments.rig:28:7: error: '/=' needs numbers, not 'Vec2'
+        a /= a;
+          ^
+tests/errors/operator_assignments.rig:30:7: error: '+=' of 'Size' and 'int' matches 2 operators equally: 'operator+=(*Size, s32)' at tests/errors/operator_assignments.rig:13:1 and 'operator+=(*Size, float32)' at tests/errors/operator_assignments.rig:14:1
+        s += 2;
+          ^
+tests/errors/operator_assignments.rig:31:7: error: '-=' of 'Size' and 'int' matches 2 operators equally: 'operator-(Size, s32)' at tests/errors/operator_assignments.rig:15:1 and 'operator-(Size, float32)' at tests/errors/operator_assignments.rig:16:1
+        s -= 2;
+          ^
+tests/errors/operator_assignments.rig:32:10: error: 300 doesn't fit in 'u8'
+        s *= 300;
+             ^

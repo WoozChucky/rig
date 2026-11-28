@@ -1,0 +1,68 @@
+// Compound assignments of operators (issue #229, spec 6.4, 7.13): x op= e
+// whose x or e is a struct or an enum calls the op= a program declares,
+// given x's address and e; without one, it is x = x op e, op's result
+// stored back in x. Either way x's place is worked out once, then e, and
+// then the operator runs: pick, delta, half and the operators say when. A
+// #symmetric * serves v *= s with its operands swapped, x still worked out
+// first. An enum's + of an int, and a number's + of a Vec2, are derived
+// too. The same compiled, interpreted and in a top-level #run.
+#import "Basic";
+
+Vec2 :: struct { x: float; y: float; }
+Scale :: struct { k: float; }
+Mode :: enum { A; B; C; }
+
+operator + :: (a: Vec2, b: Vec2) -> Vec2 {
+    print("+ ");
+    return .{a.x + b.x, a.y + b.y};
+}
+operator -= :: (a: *Vec2, b: Vec2) {
+    print("-= ");
+    a.x -= b.x;
+    a.y -= b.y;
+}
+operator * :: (s: Scale, v: Vec2) -> Vec2 #symmetric {
+    print("* ");
+    return .{v.x * s.k, v.y * s.k};
+}
+operator + :: (m: Mode, n: int) -> Mode { return cast(Mode) (cast(int) m + n); }
+operator + :: (f: float, v: Vec2) -> float { return f + v.x + v.y; }
+
+pick :: () -> int {
+    print("pick ");
+    return 1;
+}
+delta :: () -> Vec2 {
+    print("delta ");
+    return .{1, 1};
+}
+half :: () -> Scale {
+    print("half ");
+    return .{0.5};
+}
+
+#run {
+    items: [3]Vec2 = .[.{1, 2}, .{3, 4}, .{5, 6}];
+    items[pick()] += delta();
+    print("{}\n", items[1]);
+}
+
+main :: () {
+    items: [3]Vec2 = .[.{1, 2}, .{3, 4}, .{5, 6}];
+    items[pick()] += delta();
+    print("{}\n", items[1]);
+    items[pick()] -= delta();
+    print("{}\n", items[1]);
+    items[pick()] *= half();
+    print("{}\n", items[1]);
+    total: Vec2;
+    for items { total += it; }
+    print("\n{}\n", total);
+    m := Mode.A;
+    m += 1;
+    m += 1;
+    print("{}\n", m);
+    f: float = 1;
+    f += total;
+    print("{}\n", f);
+}

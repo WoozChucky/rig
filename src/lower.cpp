@@ -2354,15 +2354,21 @@ static Ir_Proc *signature_of(Lowering *l, Type *t) {
     return p;
 }
 
-// The argument `arg` of a call, passed as a parameter of type t: its value
-// converted to t (lower_value), and an aggregate copied into a temporary of
-// its own as soon as it's worked out, whose address is passed.
-static s32 lower_argument(Lowering *l, Ast *arg, Type *t) {
-    s32 value = lower_value(l, arg, t);
+// An argument's value, worked out, passed as a parameter of type t: an
+// aggregate copied into a temporary of its own, whose address is passed.
+static s32 pass_argument(Lowering *l, s32 value, Type *t) {
     if (!type_is_aggregate(t)) return value;
     s32 copy = emit_slot(l, t);
     emit_put(l, t, value, copy);
     return copy;
+}
+
+// The argument `arg` of a call, passed as a parameter of type t: its value
+// converted to t (lower_value), and an aggregate copied into a temporary of
+// its own as soon as it's worked out (pass_argument), whose address is
+// passed.
+static s32 lower_argument(Lowering *l, Ast *arg, Type *t) {
+    return pass_argument(l, lower_value(l, arg, t), t);
 }
 
 // The value passed for the ..T parameter of `call` (spec 5.10, 10.4), whose
@@ -2728,7 +2734,12 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //   copied into a temporary as soon as it's worked out, and the
 //   temporary's address passed. So the callee's parameter is the
 //   value as it was then, whatever happens to the variable it came from (the
-//   callee may change the global it was given).
+//   callee may change the global it was given). With `first` >= 0, the
+//   left operand of x = x op e (Ast_Assign.derived, spec 7.13), args[0] or
+//   a reversed call's args[1], isn't lowered from the tree: `first` is x's
+//   value, read at the place the store goes to, and passed as an argument
+//   worked out first is, an aggregate copied before the other is worked
+//   out. Any other call passes -1.
 // - A '..T' parameter (spec 5.10) is a []T one, passed after the fixed
 //   arguments, those of the parameters before it: a spread's view, copied
 //   as any view argument is, or the view of a [N]T temporary the other
@@ -2830,7 +2841,7 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //                                branch %4, fail, ok       (emit_runtime_check)
 //                              ok:
 //                                call %1(%2)
-static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results) {
+static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results, s32 first) {
     if (call->builtin) {
         lower_builtin_call(l, call, results);
         return;
@@ -2868,7 +2879,8 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results)
         // A #symmetric operator's operands swapped (spec 7.13): the left
         // one, args[1], is worked out first, as written (spec 5.18), then
         // they're passed in the parameters' order.
-        s32 left = lower_argument(l, call->args[1], proc->params[1]->type);
+        Type *t = proc->params[1]->type;
+        s32 left = first >= 0 ? pass_argument(l, first, t) : lower_argument(l, call->args[1], t);
         array_add(&args, lower_argument(l, call->args[0], proc->params[0]->type));
         array_add(&args, left);
     }
@@ -2876,7 +2888,7 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results)
         Type *t = i >= params ? extra_argument_type(call->args[i])
                   : proc      ? proc->params[i]->type
                               : callee->params[i];
-        array_add(&args, lower_argument(l, call->args[i], t));
+        array_add(&args, i == 0 && first >= 0 ? pass_argument(l, first, t) : lower_argument(l, call->args[i], t));
     }
     if (view) array_add(&args, lower_variadic_argument(l, call, fixed, view));
     s64 first_left_out = view ? fixed + 1 : fixed;
@@ -2963,7 +2975,7 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results)
 // callee returns nothing.
 static s32 lower_call(Lowering *l, Ast_Call *call) {
     Array<s32> results = {};
-    lower_call_results(l, call, &results);
+    lower_call_results(l, call, &results, -1);
     s32 first = results.count ? results[0] : -1;
     array_free(&results);
     return first;
@@ -3784,7 +3796,7 @@ static void lower_multi_var(Lowering *l, Ast_Multi_Var *multi) {
         array_add(&slots, slot);
     }
     Array<s32> results = {};
-    lower_call_results(l, (Ast_Call *)multi->value, &results);  // the checker made sure it's such a call
+    lower_call_results(l, (Ast_Call *)multi->value, &results, -1);  // the checker made sure it's such a call
     if (hides) place(l, at, new_scope(l, at));
     for (s64 i = 0; i < multi->vars.count; i++) add_local_var(l, multi->vars[i], slots[i], l->scope);
     for (s64 i = 0; i < multi->vars.count; i++) emit_put(l, multi->vars[i]->type, results[i], slots[i]);
@@ -3803,7 +3815,7 @@ static void lower_multi_var(Lowering *l, Ast_Multi_Var *multi) {
 static void lower_multi_assign(Lowering *l, Ast_Assign *assign) {
     Ast_Call *call = (Ast_Call *)assign->value;
     Array<s32> results = {};
-    lower_call_results(l, call, &results);
+    lower_call_results(l, call, &results, -1);
     for (s64 i = 0; i < assign->targets.count; i++) {
         Ast *target = assign->targets[i];  // a place in memory: checked
         s32 address = lower_address(l, target);
@@ -3929,6 +3941,12 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
             lower_multi_assign(l, assign);
             break;
         }
+        // A declared op= (spec 7.13) is the call the checker made: x's
+        // address, its *x, worked out first, then e, then the call.
+        if (assign->call) {
+            lower_call(l, assign->call);
+            break;
+        }
         // Where it writes first, its checks included, then the value (spec
         // 6.5): `p.* = f();` checks p before calling f.
         Ast *target = assign->targets[0];  // a place in memory: checked
@@ -3938,9 +3956,18 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
         s32 value;
         if (assign->op == TOKEN_EQUAL) {
             value = lower_value(l, assign->value, type);
+        } else if (assign->derived) {
+            // x = x op e with op's declared operator (spec 7.13): x read
+            // once, at the place just worked out, as the call's left
+            // operand (an aggregate copied there and then), then e, then
+            // the call, whose result, of x's type, is stored back.
+            Array<s32> results = {};
+            lower_call_results(l, assign->derived, &results, emit_get(l, type, slot));
+            value = results[0];
+            array_free(&results);
         } else {
-            // x op= e is x = x op e, x read once (only numbers and
-            // pointers take an operator: never an aggregate).
+            // x op= e is x = x op e, x read once (a built-in operator takes
+            // only numbers, pointers and flags: never an aggregate).
             Ir_Instr *load = emit(l, IR_LOAD, t);
             load->a = slot;
             value = lower_operation(l, compound_operator(assign->op), type, load->result, assign->value, assign->pos);

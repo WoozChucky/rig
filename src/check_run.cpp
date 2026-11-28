@@ -372,8 +372,15 @@ static bool walk_node(Reach *r, Ast *node) {
         return true;
     }
     case AST_ASSIGN: {
-        // p += n and p -= n move a pointer, as p + n does (walk_expression).
+        // x op= e calling a declared op=, or worked out from op (spec 7.13),
+        // is the call the checker made, its arguments *x or x, and e: so the
+        // operator is reached, and each operand once.
         Ast_Assign *assign = (Ast_Assign *)node;
+        if (assign->call || assign->derived) {
+            array_add(nodes, assign->call ? assign->call : assign->derived);
+            return true;
+        }
+        // p += n and p -= n move a pointer, as p + n does (walk_expression).
         Type *to = assign->targets[0]->type;
         bool moves = assign->op == TOKEN_PLUS_EQUAL || assign->op == TOKEN_MINUS_EQUAL;
         if (moves && to && type_is_pointer(to)) reach_type(r, to->pointee);

@@ -1847,13 +1847,25 @@
 //   look is refused instead: it would run code. With none matching, the
 //   built-in operator says what it says today, of a waiting operand first
 //   (builtin_operand).
+// - A compound assignment, x op= e (checker.cpp's check_assign), checks x
+//   as a place and e as a value, then, but for what a flags value's |= &=
+//   ^= take built in, looks as a binary use does, its operands x and e
+//   (check_expr.cpp's choose_assign_operator). First a declared op=, given
+//   *x, an Ast_Unary made at x, and e: the statement is that call
+//   (Ast_Assign.call). Else x = x op e: op chosen for x and e, #symmetric
+//   swapped too, its result of x's type exactly (Ast_Assign.derived). An
+//   ambiguity in either names op= and x's type. With neither, the built-in
+//   operator says what it says today.
 // - What a later stage may rely on: an operator is a procedure as any
 //   other, in Ast_File.procs, its body checked and lowered as any; only its
 //   symbol is its own. A use with a call is that direct call: the walk of a
 //   #run's code reaches the operator through it (check_run.cpp's
 //   push_operands), and lowering lowers it, a reversed call's operands
 //   worked out left first, then passed in order, a negated one's i1
-//   flipped; its operand_type is null.
+//   flipped; its operand_type is null. An assignment with a call is that
+//   call as the statement; one with derived works out x's place once, reads
+//   x there as the call's left operand, then e, then the call, and stores
+//   its result there (lower.cpp's lower_call_results, `first`).
 //
 // The program.
 // - #foreign's only library is libc, the C runtime every program links.

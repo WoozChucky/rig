@@ -611,11 +611,26 @@ bool takes_floats(Token_Kind op);
 // (check_call_context), and has the operator's result type. `written` is
 // the operator as written, which an ambiguity names: "'*' of 'Vec2' and
 // 'int' matches 2 operators equally: 'operator*(Vec2, s32)' at PATH:L:C
-// and 'operator*(Vec2, float32)' at PATH:L:C", at `at`. Null with *said
+// and 'operator*(Vec2, float32)' at PATH:L:C", at `at`. For an op=, the
+// first operand is the *x made for it (choose_assign_operator), which an
+// ambiguity names by x's type, "'+=' of 'Vec2' and 'int'". Null with *said
 // false when none matches, nothing said; null with *said true after an
 // ambiguity or an operand that doesn't convert (said).
 Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **operands, s64 count, Position at,
                        bool *said);
+
+// The operator x op= e calls (spec 7.13, checker.h), its target x a place
+// of type `to`, checked, and its value e checked as a value, a literal or a
+// .NAME keeping the type it waits for: none when the built-in operator
+// takes them (builtin_operator_takes: a flags value's |= &= ^=). First a
+// declared op=, given *x, made here, and e (Ast_Assign.call); else op, as
+// x = x op e, given x and e (Ast_Assign.derived), whose result must be of
+// x's type exactly. True when the assignment is decided here, both calls
+// null after a mistake, said; false, nothing said, when no declaration
+// matches, or the assignment doesn't look for one: checker.cpp's
+// check_assign then says what the built-in says today. checker.cpp,
+// included before check_expr.cpp, calls it.
+bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to);
 
 // check_run.cpp
 

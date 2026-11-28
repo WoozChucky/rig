@@ -554,10 +554,20 @@ struct Ast_Dot_Name : Ast {
 // An assignment: `x = e;`, or a compound one, `x += e;` meaning x = x + e,
 // or one with several targets, `a, b = f();`, which receive the call's
 // results in order (op is then TOKEN_EQUAL). pos is the operator's.
+struct Ast_Call;
+
 struct Ast_Assign : Ast {
     Token_Kind op;          // TOKEN_EQUAL, or a compound: TOKEN_PLUS_EQUAL ...
     Array<Ast *> targets;   // one, or several for a, b = f();
     Ast *value;
+    Ast_Call *call;         // x op= e calling a declared op= (spec 7.13), made by the checker
+                            // (check_expr.cpp's choose_assign_operator): args *x, an Ast_Unary
+                            // made at x, and e; the statement is this call. Null for any other
+                            // assignment
+    Ast_Call *derived;      // x op= e worked out as x = x op e (spec 7.13), no op= matching: op's
+                            // call, made by the checker, its left operand x itself (args[0], or
+                            // args[1] when reversed), read once at the place worked out for the
+                            // store; its result, of x's type, is stored there. Null otherwise
 };
 
 // return;  return e;  return a, b;  one value per result of the procedure.
@@ -567,8 +577,6 @@ struct Ast_Return : Ast {
 
 // A prefix operator applied to an operand: -e, ~e, !e, and *e, e's address
 // (Jai's way of writing C's &e).
-struct Ast_Call;
-
 struct Ast_Unary : Ast {
     Token_Kind op;   // TOKEN_MINUS, TOKEN_TILDE, TOKEN_BANG, TOKEN_STAR
     Ast *operand;

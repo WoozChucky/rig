@@ -1912,13 +1912,17 @@ struct Operator_Match {
 // s32)' at PATH:L:C and 'operator*(Vec2, float32)' at PATH:L:C", at `at`:
 // the operator as written, its operands' types as messages name them, an
 // untyped integer's int (type_name), and every match left at the best
-// rank, in declaration order, each at its 'operator' keyword.
-static void report_operators_equal(Checker *c, Token_Kind written, Ast **operands, s64 count,
+// rank, in declaration order, each at its 'operator' keyword. An op=
+// (`op`)'s first operand is the *x made for it (choose_assign_operator),
+// named by x's type, as the op it may be worked out from names it: "'+='
+// of 'Vec2' and 'int'" either way.
+static void report_operators_equal(Checker *c, Token_Kind op, Token_Kind written, Ast **operands, s64 count,
                                    Array<Operator_Match> matches, Position at) {
     Array<u8> text = {};
     for (s64 i = 0; i < count; i++) {
         if (i > 0) add_text(&text, str(" and "));
-        add_text(&text, string_printf(c->arena, "'" STR_FMT "'", STR_ARG(type_name(c->arena, operands[i]->type))));
+        Ast *operand = i == 0 && is_compound_assignment(op) ? ((Ast_Unary *)operands[0])->operand : operands[i];
+        add_text(&text, string_printf(c->arena, "'" STR_FMT "'", STR_ARG(type_name(c->arena, operand->type))));
     }
     add_text(&text, string_printf(c->arena, " matches %lld operators equally: ", (long long)matches.count));
     for (s64 i = 0; i < matches.count; i++) {
@@ -1961,7 +1965,7 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
     }
     if (best.count == 0) return nullptr;
     if (best.count > 1) {
-        report_operators_equal(c, written, operands, count, best, at);
+        report_operators_equal(c, op, written, operands, count, best, at);
         array_free(&best);
         *said = true;
         return nullptr;
@@ -2060,6 +2064,48 @@ static Type *builtin_operand(Checker *c, Ast *e, Type *t, bool members) {
 // operators take as its empty set (spec 3.18).
 static bool is_untyped_zero(Ast *e) {
     return e->type == &type_untyped_int && e->constant == 0;
+}
+
+bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to) {
+    Ast *target = assign->targets[0], *value = assign->value;
+    if (builtin_operator_takes(assign->op, to, value->type, is_untyped_zero(value))) return false;
+    // The operands as written, x and e, which make the search as a binary
+    // use's do: one of them typed, of a type of the program's own, and op=
+    // or op declared with two parameters.
+    Token_Kind op = compound_operator(assign->op);
+    Ast *operands[2] = {target, value};
+    bool declared = looks_for_operator(c, assign->op, operands, 2);
+    if (!declared && !looks_for_operator(c, op, operands, 2)) return false;
+    bool said = false;
+    if (declared) {
+        // A declared op= changes what its first parameter points at: it is
+        // given *x, made here at x, never checked again (check_target has
+        // found x a place, which has an address), then e. x's address is
+        // worked out first, then e, then the call (spec 5.18).
+        Ast_Unary *address = ast_new<Ast_Unary>(c->arena, AST_UNARY, target->pos);
+        address->start = target->start;
+        address->op = TOKEN_STAR;
+        address->operand = target;
+        address->type = type_pointer_to(to);
+        Ast *pointed[2] = {address, value};
+        assign->call = use_operator(c, assign->op, assign->op, pointed, 2, assign->pos, &said);
+        if (assign->call || said) return true;
+    }
+    // x = x op e, x read once (lowering's): op's call, a #symmetric one's
+    // operands swapped too, x still worked out first. Its result is stored
+    // back in x, so it must be of x's type, not one that converts to it.
+    Ast_Call *call = use_operator(c, op, assign->op, operands, 2, assign->pos, &said);
+    if (!call) return said;
+    if (!call->type) return true;  // the operator's result type is unknown, said with its declaration
+    if (call->type != to) {
+        diag_error(c->diag, assign->pos,
+                   "%s needs an operator that returns a '" STR_FMT "', and '" STR_FMT "' returns a '" STR_FMT "'",
+                   token_kind_name(assign->op), STR_ARG(type_name(c->arena, to)), STR_ARG(call->proc->name),
+                   STR_ARG(type_name(c->arena, call->type)));
+        return true;
+    }
+    assign->derived = call;
+    return true;
 }
 
 // "constant overflows 'int'": untyped arithmetic is exact, and its result
