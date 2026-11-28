@@ -176,8 +176,10 @@
 //   by the rules above: an untyped constant takes the type, an integer
 //   widens; otherwise "a value of type 'A' doesn't convert to 'B'
 //   implicitly" (an argument: "argument N of 'f' has type 'A', which can't
-//   be converted to 'B'"). A compound assignment x op= e converts e to x's
-//   type (a shift's amount: any integer).
+//   be converted to 'B'"). A compound assignment x op= e of a built-in
+//   operator converts e to x's type (a shift's amount: any integer); one
+//   that calls a declared operator converts e to its parameter's type
+//   (Operators, below).
 // - Only a place in memory can be assigned to: a variable, by its name,
 //   what a pointer points at, p.*, a field of either, or an element
 //   (check_addressable, the rule *x follows too; arrays below). Not:

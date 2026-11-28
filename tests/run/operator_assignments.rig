@@ -5,12 +5,27 @@
 // then the operator runs: pick, delta, half and the operators say when. A
 // #symmetric * serves v *= s with its operands swapped, x still worked out
 // first. An enum's + of an int, and a number's + of a Vec2, are derived
-// too. The same compiled, interpreted and in a top-level #run.
+// too. The same compiled, interpreted and in a top-level #run. x = x op e
+// reads x before e is worked out, so an e that changes x leaves op the old
+// x; a declared op= is given x's address and runs after e, so it sees e's
+// change: bump, bump_mode and twice change g and gm. And a constant's
+// #run reaches Size's operators only through r += s and r -= s, checked
+// when the #run needs them, before their declarations are; they print
+// nothing, as rig check runs the #run too.
 #import "Basic";
 
 Vec2 :: struct { x: float; y: float; }
 Scale :: struct { k: float; }
 Mode :: enum { A; B; C; }
+Size :: struct { w: float; h: float; }
+
+doubled :: (s: Size) -> Size {
+    r := s;
+    r += s;
+    r -= .{1, 1};
+    return r;
+}
+X :: #run doubled(.{1, 2});
 
 operator + :: (a: Vec2, b: Vec2) -> Vec2 {
     print("+ ");
@@ -27,6 +42,11 @@ operator * :: (s: Scale, v: Vec2) -> Vec2 #symmetric {
 }
 operator + :: (m: Mode, n: int) -> Mode { return cast(Mode) (cast(int) m + n); }
 operator + :: (f: float, v: Vec2) -> float { return f + v.x + v.y; }
+operator + :: (a: Size, b: Size) -> Size { return .{a.w + b.w, a.h + b.h}; }
+operator -= :: (a: *Size, b: Size) {
+    a.w -= b.w;
+    a.h -= b.h;
+}
 
 pick :: () -> int {
     print("pick ");
@@ -39,6 +59,21 @@ delta :: () -> Vec2 {
 half :: () -> Scale {
     print("half ");
     return .{0.5};
+}
+
+g: Vec2;
+gm: Mode;
+bump :: () -> Vec2 {
+    g = .{100, 200};
+    return .{1, 1};
+}
+bump_mode :: () -> int {
+    gm = .C;
+    return 1;
+}
+twice :: () -> Scale {
+    g = .{100, 200};
+    return .{2};
 }
 
 #run {
@@ -65,4 +100,17 @@ main :: () {
     f: float = 1;
     f += total;
     print("{}\n", f);
+    g = .{1, 2};
+    g += bump();
+    print("{}\n", g);
+    g = .{1, 2};
+    g -= bump();
+    print("{}\n", g);
+    g = .{1, 2};
+    g *= twice();
+    print("{}\n", g);
+    gm = .A;
+    gm += bump_mode();
+    print("{}\n", gm);
+    print("{}\n", X);
 }
