@@ -6,8 +6,12 @@
 // body's, a generic's. Its #modify runs once per N. The #symmetric * of a
 // vector and a float serves 2 * b too. sum's t += it uses the operator of
 // its instance's type: Vec2's, declared for that type alone, and a
-// Vec(2)'s, the generic's instance. The same compiled, interpreted and in
-// a top-level #run.
+// Vec(2)'s, the generic's instance. A generic += on a *Vec($N), a != from
+// a generic ==, a .{...} at a Vec(N), and a #symmetric * both orders
+// match, which takes the written one, q. Vec2 + x, for a u8 x, makes the
+// instance operator+(Vec2, int) the #modify asks for, beside the declared
+// operator+(Vec2, int) that Vec2 + n calls: the two have their own
+// symbols. The same compiled, interpreted and in a top-level #run.
 #import "Basic";
 #load "load/operators_generic.rig";
 
@@ -24,7 +28,17 @@ operator * :: (a: Vec($N), s: float) -> Vec(N) #symmetric {
     for 0..N-1 { r.v[it] = a.v[it] * s; }
     return r;
 }
+operator += :: (a: *Vec($N), s: float) {
+    for 0..N-1 { a.v[it] = a.v[it] + s; }
+}
+operator == :: (a: Vec($N), b: Vec(N)) -> bool {
+    for 0..N-1 { if a.v[it] != b.v[it] { return false; } }
+    return true;
+}
 operator + :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x + b.x, a.y + b.y}; }
+operator + :: (a: Vec2, b: int) -> Vec2 { return .{a.x + cast(float) b, a.y}; }
+operator + :: (a: Vec2, b: $T) -> Vec2 #modify { T = int; return true; } { return .{a.x, a.y + cast(float) b}; }
+operator * :: (a: $T, b: Vec2) -> Vec2 #symmetric { return b; }
 
 sum :: (values: []$T) -> T {
     t: T;
@@ -50,4 +64,12 @@ main :: () {
     points: [2]Vec2 = .[.{1, 2}, .{3, 4}];
     vectors: [3]Vec(2) = .[a, a, .{.[0.5, 0.5]}];
     print("{} {}\n", sum(points), sum(vectors));
+    c := a;
+    c += 1.5;
+    print("{} {} {} {}\n", c, a + .{.[5, 6]}, a != a, a != a + a);
+    p := Vec2.{1, 2};
+    q := Vec2.{3, 4};
+    x: u8 = 3;
+    n := 3;
+    print("{} {} {}\n", p * q, p + x, p + n);
 }

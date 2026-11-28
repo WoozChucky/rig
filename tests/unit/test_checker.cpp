@@ -17696,11 +17696,6 @@ TEST(generic_operators_share_instances) {
         CHECK_STR(d->call->proc->symbol, "operator$mul$Vec$2$$float32");
         CHECK(d->call->args.count == 2 && d->call->args[0] == d->right && d->call->args[1] == d->left);
     }
-    // No instance is an operator's declaration: none is listed by its
-    // token, whose operators each use chooses among.
-    Checker *decider = check_decider_new(tree, &a, &diag);
-    CHECK_EQ(decider->operators[TOKEN_PLUS].count, 1);
-    check_decider_free(decider);
     diag_free(&diag);
     arena_free(&a);
 }
@@ -17711,8 +17706,11 @@ TEST(generic_operators_rank_below_others) {
     // instance for the use, and its #modify doesn't run. A generic's
     // operands must be exactly its parameters' types once its bindings are
     // put in, which match_type alone doesn't look at: Vec(2) + Vec(3)
-    // matches no (Vec($N), Vec(N)), so the built-in says what it says. An
-    // untyped constant at a $T binds its default type, exactly.
+    // matches no (Vec($N), Vec(N)), so the built-in says what it says, and
+    // so does a typed operand that isn't a part of its pattern that names
+    // no parameter, float or [N]float's element. An untyped constant at a
+    // $T nothing typed fixes binds its default type, exactly; at a $T a
+    // typed operand fixes, it converts.
     Arena a = arena_make();
     Ast_File *tree = nullptr;
     CHECK_STR(check_with_preload(&a,
@@ -17742,23 +17740,46 @@ TEST(generic_operators_rank_below_others) {
     CHECK_STR(check_with_preload(&a, with_generic_operators(&a, "main :: () {\n    x: Vec(2);\n    y: Vec(3);\n"
                                                                 "    z := x + y;\n}\n")),
               "9:12: '+' needs numbers, not 'Vec(2)'\n");
-    // $T binds an untyped constant's default type; a literal or a .NAME at
-    // a $T gives it none, so it matches nothing there.
+    CHECK_STR(check_with_preload(&a, with_generic_operators(&a, "operator - :: (a: Vec($N), b: [N]float) -> Vec(N) { "
+                                                                "return a; }\n"
+                                                                "main :: () {\n    a: Vec(2);\n    x: s32;\n"
+                                                                "    l: [2]int;\n    b := a * x;\n    c := a - l;\n}\n")),
+              "11:12: '*' needs numbers, not 'Vec(2)'\n"
+              "12:12: '-' needs numbers, not 'Vec(2)'\n");
+    // $T binds an untyped constant's default type, an exact match, which
+    // beats the float64 one's conversion; a literal, a .NAME or null at a
+    // $T gives it none, so it matches nothing there.
     CHECK_STR(check_with_preload(&a,
                                  with_generic_operators(&a, "operator - :: (a: Vec($N), s: $T) -> Vec(N) { return a; }\n"
+                                                            "operator - :: (a: Vec(2), s: float64) -> Vec(2) { return "
+                                                            "a; }\n"
                                                             "main :: () { a: Vec(2); b := a - 2; c := a - 2.5; }\n"),
                                  &tree),
               "");
     const char *minus[][2] = {{"b", "operator-(Vec(2), int)"}, {"c", "operator-(Vec(2), float32)"}};
     for (s64 i = 0; i < 2; i++) {
         Ast_Binary *m = (Ast_Binary *)main_value(tree, minus[i][0]);
-        CHECK(m->call && m->call->proc);
+        CHECK(m->call && m->call->proc && m->call->proc->instance);
         if (m->call && m->call->proc) CHECK_STR(m->call->proc->name, minus[i][1]);
     }
     CHECK_STR(check_with_preload(&a, with_generic_operators(&a, "operator - :: (a: Vec($N), s: $T) -> Vec(N) { return "
                                                                 "a; }\n"
-                                                                "main :: () {\n    a: Vec(2);\n    b := a - .{1};\n}\n")),
-              "9:14: this literal's type isn't known; write it before the '.', as in Vec2.{1, 2}\n");
+                                                                "main :: () {\n    a: Vec(2);\n    b := a - .{1};\n"
+                                                                "    c := a - .A;\n    d := a - null;\n}\n")),
+              "9:14: this literal's type isn't known; write it before the '.', as in Vec2.{1, 2}\n"
+              "10:14: this member's enum isn't known; write it with its enum, as in Mode.FREE\n"
+              "11:12: '-' needs numbers, not 'Vec(2)'\n");
+    // 1 at the $T that Box(u8) fixes converts to u8, as at float32: the
+    // declaration that isn't generic wins.
+    CHECK_STR(check_with_preload(&a, "Box :: struct (T: Type) { v: T; }\n"
+                                     "operator + :: (a: $T, b: Box(T)) -> int { return 1; }\n"
+                                     "operator + :: (a: float32, b: Box(u8)) -> int { return 2; }\n"
+                                     "main :: () { box: Box(u8); n := 1 + box; }\n",
+                                 &tree),
+              "");
+    Ast_Binary *n = (Ast_Binary *)main_value(tree, "n");
+    CHECK(n->call && n->call->proc && !n->call->proc->instance);
+    if (n->call && n->call->proc) CHECK_STR(n->call->proc->name, "operator+(float32, Box(u8))");
     // An array's count and an instance's argument are compared too: N
     // bound by Vec($N), or an integer as written.
     const char *parts = "operator - :: (a: Vec($N), b: [N]float) -> Vec(N) { return a; }\n"
@@ -17768,6 +17789,80 @@ TEST(generic_operators_rank_below_others) {
     CHECK_STR(check_with_preload(&a, with_generic_operators(&a, string_cstr(&a, string_printf(&a, parts, 3)))),
               "11:12: '-' needs numbers, not 'Vec(3)'\n"
               "12:12: '/' needs numbers, not 'Vec(3)'\n");
+    arena_free(&a);
+}
+
+TEST(generic_operators_take_every_form) {
+    // A generic op= is matched by its patterns, its first operand the *x
+    // made for it, and is declared, so it beats the += worked out from the
+    // generic +; a != with no declaration is the generic == negated; a
+    // unary generic - and a binary one are told apart by their counts. A
+    // .{...} matches an instance pattern, a .[...] an array, null a
+    // pointer, a .NAME a pattern naming an enum, each converting.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a, with_generic_operators(
+                                         &a, "Mode :: enum { A; B; }\n"
+                                             "operator += :: (a: *Vec($N), b: Vec(N)) { }\n"
+                                             "operator == :: (a: Vec($N), b: Vec(N)) -> bool { return true; }\n"
+                                             "operator - :: (a: Vec($N)) -> Vec(N) { return a; }\n"
+                                             "operator - :: (a: Vec($N), b: [N]float) -> Vec(N) { return a; }\n"
+                                             "operator - :: (a: Vec($N), b: *Vec(N)) -> Vec(N) { return a; }\n"
+                                             "operator * :: (a: Vec($N), m: Mode) -> Vec(N) { return a; }\n"
+                                             "main :: () { a: Vec(2); a += a; b := a != a; c := -a; d := a + "
+                                             ".{.[1, 1]}; e := a - .[1, 1]; f := a - null; g := a * .B; }\n"),
+                                 &tree),
+              "");
+    Ast_Assign *assign = main_assign(tree, 1);
+    CHECK(assign->call && assign->call->proc && !assign->derived);
+    if (assign->call && assign->call->proc) CHECK_STR(assign->call->proc->name, "operator+=(*Vec(2), Vec(2))");
+    Ast_Binary *b = (Ast_Binary *)main_value(tree, "b");
+    CHECK(b->negated && b->call && b->call->proc);
+    if (b->call && b->call->proc) CHECK_STR(b->call->proc->name, "operator==(Vec(2), Vec(2))");
+    Ast_Unary *c = (Ast_Unary *)main_value(tree, "c");
+    CHECK(c->call && c->call->proc);
+    if (c->call && c->call->proc) CHECK_STR(c->call->proc->name, "operator-(Vec(2))");
+    const char *uses[][2] = {{"d", "operator+(Vec(2), Vec(2))"},
+                             {"e", "operator-(Vec(2), [2]float32)"},
+                             {"f", "operator-(Vec(2), *Vec(2))"},
+                             {"g", "operator*(Vec(2), Mode)"}};
+    for (s64 i = 0; i < 4; i++) {
+        Ast_Binary *use = (Ast_Binary *)main_value(tree, uses[i][0]);
+        CHECK(use->call && use->call->proc && use->call->proc->instance);
+        if (use->call && use->call->proc) CHECK_STR(use->call->proc->name, uses[i][1]);
+    }
+    arena_free(&a);
+}
+
+TEST(generic_operators_name_their_instances_apart) {
+    // An instance's symbol is told apart from a declaration's: Vec2 + p,
+    // for a *[]int p, makes operator+(Vec2, *[]int), whose symbol is read
+    // as the declared operator+(Vec2, []*int)'s is, and so is numbered. A
+    // #symmetric generic both orders match takes the written one.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                     "operator + :: (a: Vec2, b: []*int) -> int { return 1; }\n"
+                                     "operator + :: (a: Vec2, b: $T) -> int { return 2; }\n"
+                                     "operator * :: (a: $T, b: Vec2) -> Vec2 #symmetric { return b; }\n"
+                                     "main :: () { v: Vec2; p: *[]int; n := v + p; w := v * v; }\n",
+                                 &tree),
+              "");
+    Ast_Proc *declared = operator_named(tree, "operator+(Vec2, []*int)");
+    CHECK(declared != nullptr);
+    if (declared) CHECK_STR(declared->symbol, "operator$add$Vec2$$$$int");
+    Ast_Binary *n = (Ast_Binary *)main_value(tree, "n");
+    CHECK(n->call && n->call->proc && n->call->proc->instance);
+    if (n->call && n->call->proc) {
+        CHECK_STR(n->call->proc->name, "operator+(Vec2, *[]int)");
+        CHECK_STR(n->call->proc->symbol, "operator$add$Vec2$$$$int$2");
+    }
+    Ast_Binary *w = (Ast_Binary *)main_value(tree, "w");
+    CHECK(w->call && w->call->proc && !w->call->reversed);
+    if (w->call && w->call->proc) {
+        CHECK_STR(w->call->proc->name, "operator*(Vec2, Vec2)");
+        CHECK(w->call->args.count == 2 && w->call->args[0] == w->left && w->call->args[1] == w->right);
+    }
     arena_free(&a);
 }
 

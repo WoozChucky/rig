@@ -741,10 +741,11 @@ bool pattern_takes_operators(Checker *c, Ast_Proc *generic, Ast_Type *pattern);
 // operator generic's parameters' order, fit its parameters' patterns (spec
 // 7.13), asked quietly and making nothing, for check_expr.cpp's
 // use_operator, included before this file: the bindings match_type and
-// infer_bindings' defaults give, an untyped constant at a $T its default
-// type; then each typed operand exactly its parameter's type with them put
-// in, compared, never made, which match_type doesn't look at, so Vec(2)
-// and Vec(3) fit no (Vec($N), Vec(N)); an untyped constant, null or a
+// infer_bindings' defaults give, an untyped constant at a $T no typed
+// operand fixes its default type; then each typed operand exactly its
+// parameter's type with them put in, compared, never made, which
+// match_type doesn't look at, so Vec(2) and Vec(3) fit no (Vec($N),
+// Vec(N)); an untyped constant, null or a
 // waiting value one it converts to, as a declaration's parameter type
 // matches it (operand_matches), a .{...}, a .NAME or null at a $T never.
 // *exact as use_operator has it: every untyped constant at its default

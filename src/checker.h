@@ -1863,11 +1863,12 @@
 //   operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N), is a candidate as any
 //   other, matched by its patterns, quietly, making nothing
 //   (check_generic.cpp's match_operator_patterns): the bindings the operands
-//   give, as a call's arguments give them, an untyped constant at a $T its
-//   default type; then each typed operand exactly its parameter's type with
-//   them put in, compared part by part, never made, so Vec(2) + Vec(3)
-//   matches no (Vec($N), Vec(N)); an untyped or waiting operand one it
-//   converts to, but at a $T, which none of .{...}, .NAME and null binds.
+//   give, as a call's arguments give them, an untyped constant at a $T no
+//   typed operand fixes its default type; then each typed operand exactly
+//   its parameter's type with them put in, compared part by part, never
+//   made, so Vec(2) + Vec(3) matches no (Vec($N), Vec(N)); an untyped or
+//   waiting operand one it converts to, but at a $T, which none of .{...},
+//   .NAME and null binds.
 //   Chosen, it calls the instance its operands make (check_instance), one
 //   per set of bindings program-wide, its #modify run first: a refusal is
 //   the use's error, said at the operator, never a reason to choose

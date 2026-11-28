@@ -1713,9 +1713,9 @@ static Ast_Instance *make_instance(Checker *c, Ast_Proc *generic, Array<Generic_
     // operator+(Vec(2), Vec(2)), its procedure's name in every message and
     // the interpreter's frames, and the debugger's, with its symbol read
     // from that name (checker.cpp's operator_symbol). Its bindings' name,
-    // operator+(N = 2), would name two generic operators' instances alike,
-    // and not say which operator it is. One whose signature has errors is
-    // never called, and keeps that name.
+    // operator+(Vec($N), Vec(N))(N = 2), isn't an operator's name, as the
+    // debugger and messages give one. One whose signature has errors is
+    // never called, and keeps that bindings' name.
     if (generic->op != TOKEN_EOF && !inst->had_errors) {
         inst->proc->name = operator_name(c, inst->proc);
         inst->proc->symbol = operator_symbol(c, inst->proc);
