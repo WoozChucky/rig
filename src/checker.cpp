@@ -4225,6 +4225,10 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
     c->operators_compared[op] = true;
     Array<Ast_Proc *> &declared = c->operators[op];
     for (s64 i = 0; i < declared.count; i++) check_proc_signature(c, declared[i]);
+    // The declarations' mistakes, in no instance: said with no chain,
+    // whichever use compared them first, a generic's instance's included.
+    String outer_context = c->diag->context;
+    c->diag->context = {};
     for (s64 i = 0; i < declared.count; i++) {
         // One whose operands' types aren't all known (operand_types_known)
         // has none to compare.
@@ -4260,6 +4264,7 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
             break;
         }
     }
+    c->diag->context = outer_context;
 }
 
 // The predeclared constant (spec 2.5): OS, the system the program is built

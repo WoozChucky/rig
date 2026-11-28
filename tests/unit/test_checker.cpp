@@ -16974,6 +16974,19 @@ TEST(operator_declaration_mistakes) {
               "7:1: 'operator+(Vec2, Vec2)' is already declared at test.rig:6:1\n"
               "9:1: 'operator*(float32, Vec2)' is already served by 'operator*(Vec2, float32)', #symmetric, at "
               "test.rig:8:1\n");
+    // Found at a first use in a generic's instance, a top-level #run's,
+    // they are the declarations' mistakes, said with no chain.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s%s%s", types, plus, plus,
+                                                                   "operator * :: (v: Vec2, s: float) -> Vec2 "
+                                                                   "#symmetric { return v; }\n"
+                                                                   "operator * :: (s: float, v: Vec2) -> Vec2 { "
+                                                                   "return v; }\n"
+                                                                   "add :: (a: $T, b: T) -> T { return a + b + "
+                                                                   "2 * a; }\n"
+                                                                   "A :: Vec2.{1, 2};\nX :: #run add(A, A);\n"))),
+              "7:1: 'operator+(Vec2, Vec2)' is already declared at test.rig:6:1\n"
+              "9:1: 'operator*(float32, Vec2)' is already served by 'operator*(Vec2, float32)', #symmetric, at "
+              "test.rig:8:1\n");
     // Two generics written alike are one operator, named as written.
     CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types,
                                                                    "operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) { "
@@ -17381,6 +17394,29 @@ TEST(operators_convert_untyped_operands) {
                                                                    ".circle;\n}\n",
                                                                    vec2, waiting))),
               "8:14: this member's enum isn't known; write it with its enum, as in Mode.FREE\n");
+    // ~ and | & ^ over .NAMEs match a flags type each .NAME is a member of;
+    // one that isn't a member leaves the built-in to say what it says.
+    const char *look = "Look :: enum_flags { R; G; B; }\n"
+                       "operator + :: (a: Look, b: Look) -> Look { return a; }\n";
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s"
+                                                                   "main :: () {\n    f := Look.R;\n    g := f + "
+                                                                   "(.G | .B);\n    h := f + ~.R;\n}\n",
+                                                                   look)),
+                                 &tree),
+              "");
+    const char *flags[] = {"g", "h"};
+    for (const char *name : flags) {
+        Ast_Binary *b = (Ast_Binary *)main_value(tree, name);
+        CHECK(b->call && b->call->proc);
+        if (b->call && b->call->proc) CHECK_STR(b->call->proc->name, "operator+(Look, Look)");
+    }
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s"
+                                                                   "main :: () {\n    f := Look.R;\n    t := f + "
+                                                                   "(.G | .Z);\n}\n",
+                                                                   look))),
+              "5:15: this member's enum isn't known; write it with its enum, as in Mode.FREE\n");
     // An ambiguity names an operand that waits for a type by what it is.
     CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
                                                                    "%s"
@@ -17408,6 +17444,8 @@ TEST(operator_use_mistakes) {
     CHECK_STR(check_with_preload(&a, with_operators(&a, "A :: Vec2.{1, 2};\nmain :: () {\n    #if A == A { }\n}\n")),
               "10:9: the condition of '#if' must be known while compiling\n");
     CHECK_STR(check_with_preload(&a, with_operators(&a, "A :: Vec2.{1, 2};\n#if A == A { Y :: 1; }\nmain :: () { }\n")),
+              "9:7: a top-level #if's condition can't run code while compiling, for now\n");
+    CHECK_STR(check_with_preload(&a, with_operators(&a, "A :: Vec2.{1, 2};\n#if A != A { Y :: 1; }\nmain :: () { }\n")),
               "9:7: a top-level #if's condition can't run code while compiling, for now\n");
     CHECK_STR(check_with_preload(&a, with_operators(&a, "A :: Vec2.{1, 2};\nmain :: () {\n    #if #run (A == A) { "
                                                         "}\n}\n")),

@@ -336,7 +336,8 @@ void check_operator_declaration(Checker *c, Ast_Proc *proc);
 // Operator op declared twice (spec 7.13), "'operator+(Vec2, Vec2)' is
 // already declared at PATH:L:C", or one a #symmetric one already serves,
 // said at the later, which is refused (Ast_Proc.refused, and had_errors):
-// no use chooses it. Each of op's signatures is checked first; one refused
+// no use chooses it. It is said with no instance chain, whichever use
+// compares first. Each of op's signatures is checked first; one refused
 // already is compared with none. Once per token
 // (Checker.operators_compared): at its first use (use_operator), which may
 // come before every signature's turn, in a top-level constant's or a
@@ -612,8 +613,7 @@ bool takes_floats(Token_Kind op);
 // 'int' matches 2 operators equally: 'operator*(Vec2, s32)' at PATH:L:C
 // and 'operator*(Vec2, float32)' at PATH:L:C", at `at`. Null with *said
 // false when none matches, nothing said; null with *said true after an
-// ambiguity or an operand that doesn't convert (said). Declared here for
-// checker.cpp's check_assign (Task 3), included before this file.
+// ambiguity or an operand that doesn't convert (said).
 Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **operands, s64 count, Position at,
                        bool *said);
 
