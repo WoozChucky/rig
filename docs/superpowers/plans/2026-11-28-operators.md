@@ -54,9 +54,9 @@ Executors read all of these and this plan.
 
 ## Facts (verified at 32f435b)
 
-1. **Lexer.** `KEYWORDS` is at `lexer.cpp:132-140`, and `tests/unit/test_grammar.cpp:71-81` gives each keyword a VS Code scope. `operator` is no keyword today. No `.rig` file in the repository uses it as a name (`grep -rnw operator --include=*.rig` finds only comments).
-2. **Parser.** `parse_declaration` (`parser.cpp:2903`) expects an identifier first, after `#run`, `#if`, `#load`, `defer`, `push_context` and `using`. `parse_procedure` (2298) reads directives in a loop (2338-2368). `#symmetric` there today is `unknown directive '#symmetric'` (2371), and `#modify` ends the loop (2350). The recovery's places that ask whether a declaration starts:
-   - `starts_declaration` (911);
+1. **Lexer.** `KEYWORDS` is at `lexer.cpp:131-139`, and `KEYWORD_SCOPES` (`tests/unit/test_grammar.cpp:74-81`) gives each keyword a VS Code scope. `operator` is no keyword today. No `.rig` file in the repository uses it as a name (`grep -rnw operator --include=*.rig` finds only comments).
+2. **Parser.** `parse_declaration` (`parser.cpp:2903`) expects an identifier first, after `#run`, `#if`, `#load`, `defer`, `push_context` and `using`. `parse_procedure` (2298) makes its `Ast_Proc` from the name token it is given, then reads directives in a loop (from 2338). `#symmetric` there today is `unknown directive '#symmetric'` (2371), and `#modify` ends the loop (2351-2357). The recovery's places that ask whether a declaration starts:
+   - `starts_declaration` (911), and `branch_declares_top_level` (934), which tells a top-level `#if` in a body by a branch that declares a procedure or a type;
    - `declares_in_column_1` (1591);
    - `skip_to_next_declaration` (3092);
    - `declaration_after_stray_tokens` (3141);
@@ -70,7 +70,8 @@ Executors read all of these and this plan.
    - A procedure's dump: `(proc NAME (params ...) (returns ...) (no_abc) (modify ...) (block ...))` (`ast.cpp:137`). A pointer type dumps as `(ptr Vec2)`.
    - `ast_clone` copies an `AST_PROC` field by field (`ast.cpp:721`), so a new field it doesn't name stays zero in a clone.
 4. **Checker.** The declarations:
-   - `declare_top_level` (`checker.cpp:4013`) puts every procedure into `c->top_level` by its name. A broken entry without a name sets `lost_a_name`, check()'s rule for `main`.
+   - `declare_top_level` (`checker.cpp:4013`) puts every procedure into `c->top_level` by its name. A broken entry without a name makes it return true (`lost_a_name`, a local of check()), check()'s rule for `main`. `broken_entry` (`parser.cpp:3292`) names an entry only when its first token is an identifier (or a directive before `::`), so a broken operator's entry has no name.
+   - check()'s `Checker` is a local of check() (4378), its tables freed by `free_checker_fields` (4185) before it returns: a unit test can't read `top_level` or a new `operators` after check(). A decider (`check_decider_new`, `check_decider_free`, `checker.h:1854-1860`) is heap-allocated and runs `declare_top_level` too; `test_checker.cpp`'s `decide_all` uses one.
    - `resolve_signature` (3773) runs `check_signature` or `check_generic_signature` and counts the errors into `had_errors`.
    - `check()` (4375) runs the declarations pass, then the bodies pass.
    - `check_assign` (2225) takes `x op= e` on numbers, pointers and flags only. An expression statement other than a call is `only a call can be a statement, for now` (3010).
@@ -88,22 +89,24 @@ Executors read all of these and this plan.
    - `X :: f();` is `the value of constant 'X' isn't known while compiling`, at the value's start.
 
    `type_name` of an untyped integer is `int`, and of an untyped float `float32`.
+
+   The built-in enum and flags operators (spec 3.18, probed): a flags value takes `0` and no other untyped integer, under a comparison, `| & ^` and `|= &= ^=` (`f | 0`, `0 | f`, `f == 0`, `f < 0` and `f |= 0` check; `f | 1` and `f == 1` are `mismatched types 'Look' and 'int' for '|'; cast one of them`, `f |= 1` is `a value of type 'int' doesn't convert to 'Look' implicitly`). A `.NAME` meets an enum operand under `== != | & ^` only (`check_member_operand`): `m < .B` and `f < .G` are today's `this member's enum isn't known; ...`.
 6. **Generics** (`check_generic.cpp`). The functions:
    - `infer_bindings` (1264), which reports;
-   - `match_type` (984), which binds a `$N` from an instance's constant through `Vec($N)`;
-   - `written_type_text` (1117), `chain_line` (1486), `instance_symbol` (1589);
-   - `make_instance` (1648), which names the instance and its symbol *before* `check_proc_signature`;
-   - `check_instance` (1849), which runs `modify_bindings` before `find_instance`.
+   - `match_type` (984), which binds a `$N` from an instance's constant through `Vec($N)`. It is quiet, but it doesn't look at a part of a pattern that names no parameter still to bind: `b: Vec(N)` once `N` is bound, or `s: float`, returns true for any type, the call's conversion saying a mismatch. So `Vec(2)` and `Vec(3)` both "match" `(a: Vec($N), b: Vec(N))` there;
+   - `written_type_text` (1117, declared `static` at 358), `chain_line` (1486), `instance_symbol` (1589);
+   - `make_instance` (1648), which names the instance and its symbol *before* `check_proc_signature`; the instance's `proc->name` stays the generic's (`ast_clone`), and its `Ast_Instance.name` is what `declare_proc` makes `source_name`;
+   - `check_instance(c, generic, Array<Ast *> args, Ast *callee, Position called_at)` (1849), which runs `modify_bindings` before `find_instance`; `callee` is where `infer_bindings` says "no argument gives it", and `called_at` is where a refusal is said and what the chain line's "called at" names.
 
    `add :: (a: Vec($N), b: Vec(N)) -> Vec(N)` compiles and runs today (probed).
-7. **The walk** (`check_run.cpp`): `push_operands` (96), `walk_expression` (243: an `AST_CALL` with `proc` reaches it), `AST_ASSIGN` (360), `has_failed_run` (712).
+7. **The walk** (`check_run.cpp`): `push_operands` (97), `walk_expression` (243: an `AST_CALL` with `proc` reaches it), `walk_node`'s `AST_ASSIGN` (360), `has_failed_run` (709).
 8. **Lowering.** The places:
    - `lower_expr`'s `AST_UNARY` (`lower.cpp:2226`) and `AST_BINARY` (2243: a bool-typed binary is a comparison);
    - `lower_argument` (2347: an aggregate is copied into a fresh slot);
    - `lower_call_results` (2817: the fixed arguments, lowered in order);
-   - `AST_ASSIGN` (3901: `x op= e` loads `x` and calls `lower_operation`, scalars only);
+   - `AST_ASSIGN` (3902: `x op= e` loads `x` and calls `lower_operation`, scalars only);
    - `proc_symbol` (947: an instance's symbol, else the name);
-   - `declare_proc` (5090: `source_name` is the instance's name, else the procedure's).
+   - `declare_proc` (5034; at 5090 `source_name` is the instance's name, else the procedure's).
 
    `begin_procedure_debug_info` (`llvm_backend.cpp:1346`) names each subprogram by `source_name`, with no linkage name.
 9. **Debuggers** (probed with a C program whose DWARF and CodeView subprogram names were rewritten by hand; gdb 17.1, the SDK's cdb):
@@ -133,7 +136,7 @@ Executors read all of these and this plan.
     | 2248 | 5.9 |
     | 2468 | 5.18 |
     | 2600, 2610 | 6.4 |
-    | 2910 | 6.14's **What it switches on** |
+    | 2939 | 6.14's **What it switches on** (6.14 at 2898) |
     | 3049 | 7.1 |
     | 3492 | 7.8 |
     | 3913 | 7.11 |
@@ -145,6 +148,7 @@ Executors read all of these and this plan.
     | 5307 | Appendix B |
 
     Also `site/features.md` line 11 ("Procedures"), README line 88 ("Generics").
+13. **Unity order.** `src/all.cpp` includes `checker.cpp`, then `check_expr.cpp`, `check_run.cpp` and `check_generic.cpp`. A `static` function is seen only by the files included after its own, so a function another of these files calls is non-static and declared in `check.h` (as `check_value`, `check_instance` and `instance_context` are). So `check_assign` (`checker.cpp`) can't call a `static` `use_operator` of `check_expr.cpp`, nor can `checker.cpp` or `check_expr.cpp` call `check_generic.cpp`'s `static` `written_type_text` or a `static` `match_operator_patterns`.
 
 ## Decisions this plan makes
 
@@ -168,7 +172,7 @@ Executors read all of these and this plan.
    - The parser refuses these forms, at the token named, and gives the declaration up:
      - `operator` followed by `:`, `:=`, `::` or `=`, which is how a program that used `operator` as a name now reads, at the top level and as a statement: `'operator' is a keyword; it starts an operator's declaration, as in operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }`, at `operator`;
      - after `operator`, any other token outside `OverloadOp` that is an operator, punctuation or keyword (`&&`, `||`, `!`, `[`, `.`, `cast`): `'&&' can't be overloaded; the operators that can are + - * / % & | ^ << >> == != < <= > >= ~ and += -= *= /= %= &= |= ^= <<= >>=`;
-     - any other token there: `expected an operator, found identifier` (`error_expected`);
+     - any other token there: `expected an operator, found identifier 'foo'` (`error_expected`, which names an identifier);
      - no `::`: `expected '::', found '('`;
      - after `::`, anything but `(`: `an operator is a procedure, as in operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }`;
      - `#foreign`, `#compiler` or `#c_call` after an operator's signature: `an operator takes no '#foreign'` (`'#compiler'`, `'#c_call'`), at the directive;
@@ -211,7 +215,7 @@ Executors read all of these and this plan.
    - A generic one uses each parameter's `written_type_text`: `operator+(Vec($N), Vec(N))`.
    - An instance uses its resolved parameter types: `operator+(Vec(2), Vec(2))`. It is named after its signature is checked.
    - The name is `Ast_Proc.name` from then on, so every message about the procedure uses it (`'operator+(Vec2, Vec2)' must return a value on every path, ...`). It is also the debugger's name (`source_name`) and the interpreter's frame name.
-   - No space after `operator`: that is gdb's canonical form, so every operator shows in gdb as written (Fact 9). The issue's `operator +(Vec2, Vec2)` would show in gdb as `operator+(Vec2, Vec2)`, but `operator +(Vec(2), Vec(2))` with its space kept.
+   - No space after `operator`: that is gdb's canonical form, so every operator shows in gdb as written (Fact 9). A spaced `operator +(Vec2, Vec2)` would show in gdb as `operator+(Vec2, Vec2)`, but `operator +(Vec(2), Vec(2))` with its space kept.
    - **The symbol** is `operator_` + its word + `$` + the text between the name's outer parentheses. Spaces are dropped, and every other byte that isn't a letter, a digit or `_` becomes `$`.
      - The words are `add sub mul div mod and or xor shl shr eq ne lt le gt ge compl`, and `WORD_assign` for the compound ones.
      - So: `operator_add$Vec2$Vec2`, `operator_sub$Vec2` (unary), `operator_add_assign$$Vec2$Vec2`, `operator_add$Vec$2$$Vec$2$`.
@@ -221,11 +225,11 @@ Executors read all of these and this plan.
 5. **Which uses look for an operator** (Task 2, spec 7.13, 5.3 to 5.8).
    - In order: a comparison of types (spec 5.20) and a tag test (`s == .circle`) are taken first, as today.
    - The operands are checked with `check_value` or `check_member_operand`, as each operator does today. A `.{...}` or a `.NAME` keeps its waiting type for now.
-   - If `builtin_operator_takes(op, left, right)`, it's the built-in, as today. That holds for:
-     - two values of one enum type under a comparison;
-     - a flags value under a comparison, `|`, `&` or `^`, with one of its own type, an untyped integer constant or a `.NAME`;
+   - If `builtin_operator_takes(op, left, right, zero)`, it's the built-in, as today (Fact 5). That holds for:
+     - two values of one enum type under a comparison, or one and a `.NAME` under `==` or `!=`;
+     - a flags value under a comparison, `|`, `&` or `^`, with one of its own type, the constant `0` (`zero`: the type alone can't tell `f | 0` from `f | 1`, which today is refused), or a `.NAME` under `== != | & ^`;
      - `~` of a flags value;
-     - `|= &= ^=` of a flags target.
+     - `|= &= ^=` of a flags target, with a value of its type, `0` or a `.NAME`.
 
      So an enum's comparisons and a flags type's operators still fold and decide `#if`s.
    - Otherwise an operator is looked for when a **typed** operand's type takes operators and `Checker.operators[op]` isn't empty. A `.{...}`, a `.NAME`, `null` or an untyped constant is never what makes the search: `.{1, 2} + .{3, 4}` stays today's literal error.
@@ -266,7 +270,8 @@ Executors read all of these and this plan.
    An ambiguity in either step is said as in Decision 6, with `'+='`. `#symmetric` serves the derived form as it serves `op`, and never a declared `op=`.
 10. **Reconciled with what landed** (#226, #227, #228, #243, #246; Task 4).
     - **`$N` through `Vec($N)`:** a parameter pattern binds a constant from an instance's argument by #227's `match_type` (Fact 6). Choosing runs it quietly (`match_operator_patterns`), and an untyped constant at a `$T` binds its default type, as `infer_bindings` does. That match counts as exact. A `.NAME`, `.{...}` or `null` at a `$T` doesn't match. The constant parameters are #226's, scalars and strings (settled).
-    - **Instances:** the chosen generic goes through `check_instance(c, generic, operands, use, at)`, the operands in parameter order. It is cached and shared program-wide by bindings, as any generic's instances are: one `operator+(Vec(2), Vec(2))` for every use with `Vec(2)` operands, in any file, a `#run` or an instance's body.
+    - **Matching** (`match_operator_patterns`): `match_type` binds, but passes any operand at a part that names only bound parameters, or none (Fact 6), so after it each typed operand must still be exactly its parameter's type with the bindings put in, and an untyped one must convert as Decision 6 says: `Vec(2) + Vec(3)` matches no `(a: Vec($N), b: Vec(N))`, and gets the built-in's message.
+    - **Instances:** the chosen generic goes through `check_instance(c, generic, operands, callee, at)` (Fact 6): `operands` an `Array<Ast *>` in parameter order, `callee` the made call's `Ast_Name`, `at` the operator. It is cached and shared program-wide by bindings, as any generic's instances are: one `operator+(Vec(2), Vec(2))` for every use with `Vec(2)` operands, in any file, a `#run` or an instance's body.
     - **Instance naming:** #226 names an instance by its bindings, `max(T = int)`. An operator's instance is named by its parameter types instead (Decision 4). `operator+(N = 2)` would name two different generic operators' instances alike, and wouldn't say which operator it is.
     - **The chain:** `make_instance` keeps `chain_line`'s form with the generic's name: `    in 'operator+(Vec($N), Vec(N))' with N = 2, called at PATH:L:C`, the place being the operator. So an error in the instance's body names the instance and the use (the anti-goal).
     - **`#modify` on a generic operator:** allowed, as on any generic procedure (#228), written after `#symmetric` and `#no_abc`. It runs once per set of bindings given, in `check_instance`.
@@ -370,7 +375,8 @@ Executors read all of these and this plan.
 - Modify: `src/lexer.h`, `src/lexer.cpp` (`TOKEN_OPERATOR`, `KEYWORDS`), `src/tokens.cpp` (its name)
 - Modify: `src/parser.cpp` (`parse_operator`, `parse_declaration`, `parse_procedure`'s loop, `parse_statement`, the recovery of Fact 2), `src/parser.h` (grammar comment)
 - Modify: `src/ast.h`, `src/ast.cpp` (the `Ast_Proc` fields, `operator_can_be_declared`, `operator_word`, the dump, `ast_clone` copying `op`, `is_symmetric` and `symmetric_pos`)
-- Modify: `src/check.h`, `src/checker.cpp` (`declare_top_level`, `resolve_signature`, `check()`'s duplicate pass, `check_operator_declaration`, `operator_name`, `operator_symbol`, `type_takes_operators`, `builtin_operator_takes`), `src/checker.h`
+- Modify: `src/check.h`, `src/checker.cpp` (`declare_top_level`, `resolve_signature`, `check()`'s duplicate pass, `free_checker_fields`, `check_operator_declaration`, `operator_name`, `operator_symbol`, `type_takes_operators`, `builtin_operator_takes`), `src/checker.h`
+- Modify: `src/check_generic.cpp` (`written_type_text` no longer `static`, declared in `check.h`: `operator_name` and `#symmetric`'s check of a generic's written types, in `checker.cpp`, need it; Fact 13)
 - Modify: `src/lower.cpp` (`proc_symbol`)
 - Modify: `editors/vscode/syntaxes/rig.tmLanguage.template.json`, `rig.tmLanguage.json` (regenerated), `editors/vscode/README.md`, `package.json`, `vsix/extension.vsixmanifest`
 - Create: `tests/errors/operator_declarations.rig`, `.err`
@@ -394,8 +400,11 @@ const char *operator_word(Token_Kind op);      // "add" for +, "add_assign" for 
 Array<Ast_Proc *> operators[TOKEN_KIND_COUNT];  // the operators declared, by token, in declaration order
                                                 // (declare_top_level); never an instance
 bool type_takes_operators(Type *t);             // a struct, a union, a tagged union or an enum
-bool builtin_operator_takes(Token_Kind op, Type *left, Type *right);  // right null for ~ and unary -;
-                                                // for op=, left is the target's type (Decision 5)
+bool builtin_operator_takes(Token_Kind op, Type *left, Type *right, bool zero);  // right null for ~ and unary -;
+                                                // for op=, left is the target's type; zero: the operand that
+                                                // isn't the flags value is the constant 0 (spec 3.18), false
+                                                // for a declaration's parameter types (Decision 5)
+String written_type_text(Checker *c, Ast_Type *written);  // check_generic.cpp's, no longer static (Fact 13)
 void check_operator_declaration(Checker *c, Ast_Proc *proc);  // resolve_signature: Decision 3, then name and
                                                               // symbol; a declaration only
 void check_operator_duplicates(Checker *c);     // check()'s declarations pass (Decision 3)
@@ -413,7 +422,7 @@ static Ast_Proc *operator_named(Ast_File *f, const char *name);  // a checked op
   - `operator_syntax_mistakes`: each case alone, exactly the message of Decision 2 at its token:
     - `operator && :: (a: Vec2, b: Vec2) -> bool { }` → the `can't be overloaded` message, at `&&`
     - `operator [] :: (a: Vec2, i: int) -> int { }` → the same, with `'['`
-    - `operator foo :: (a: Vec2) { }` → `expected an operator, found identifier`
+    - `operator foo :: (a: Vec2) { }` → `expected an operator, found identifier 'foo'`
     - `operator + (a: Vec2, b: Vec2) -> Vec2 { }` → `expected '::', found '('`
     - `operator + :: 5;` → the `an operator is a procedure` message
     - `operator + :: (a: Vec2, b: Vec2) -> Vec2 #foreign libc;` → `an operator takes no '#foreign'`
@@ -428,8 +437,7 @@ static Ast_Proc *operator_named(Ast_File *f, const char *name);  // a checked op
     - `operator_declarations_are_checked`:
       - Source: `Vec2 :: struct { x: float; y: float; }\noperator + :: (a: Vec2, b: Vec2) -> Vec2 { return a; }\noperator * :: (v: Vec2, s: float) -> Vec2 #symmetric { return v; }\noperator += :: (a: *Vec2, b: Vec2) { }\noperator - :: (v: Vec2) -> Vec2 { return v; }\noperator == :: (a: Vec2, b: Vec2) -> bool { return true; }\nMode :: enum { A; B; }\noperator + :: (m: Mode, n: int) -> Mode { return m; }\nmain :: () { }`.
       - Expected: no messages. `operator_named` finds `operator+(Vec2, Vec2)` (symbol `operator_add$Vec2$Vec2`), `operator*(Vec2, float32)` (`operator_mul$Vec2$float32`), `operator+=(*Vec2, Vec2)` (`operator_add_assign$$Vec2$Vec2`), `operator-(Vec2)` (`operator_sub$Vec2`), `operator==(Vec2, Vec2)` and `operator+(Mode, int)`.
-      - `Checker.operators[TOKEN_PLUS].count` is 2.
-      - No top-level name starts with `operator`.
+      - Read through a decider made on the checked tree (`check_decider_new`, then `check_decider_free`), since check()'s `Checker` is gone by then (Fact 4): its `operators[TOKEN_PLUS].count` is 2, and its `top_level` has neither `operator+` nor `operator+(Vec2, Vec2)`.
     - `operator_declaration_mistakes`: each case alone, with `Vec2`, `Mode :: enum { A; B; }` and `Look :: enum_flags { R; G; }` declared, exactly its Decision 3 message at its place:
       - `operator + :: (a: Vec2) -> Vec2 { return a; }`
       - `operator - :: (a: Vec2, b: Vec2, c: Vec2) -> Vec2 { return a; }`
@@ -467,7 +475,7 @@ static Ast_Proc *operator_named(Ast_File *f, const char *name);  // a checked op
 - [ ] **Step 2: Run** the Windows build, `.\bin\unit-tests.exe operator`, `.\bin\run-tests.exe` and `node editors/vscode/test/check.js`. The new tests fail, and so does `test_grammar`'s scope check once the keyword is added.
 - [ ] **Step 3: Implement** Decisions 2 to 4 and 13:
   - the keyword, the parser and the AST;
-  - in `declare_top_level`, an operator is added to `c->operators[op]` and never to `c->top_level`, and a broken one is skipped;
+  - in `declare_top_level`, an operator is added to `c->operators[op]` and never to `c->top_level`, and a broken one is skipped; `free_checker_fields` frees each `operators` list;
   - `check_operator_declaration`, called by `resolve_signature` when `proc->op` is set and `proc->instance` is null;
   - `check_operator_duplicates` in `check()`'s declarations pass, after the loop;
   - `proc_symbol`;
@@ -503,7 +511,7 @@ static Ast_Proc *operator_named(Ast_File *f, const char *name);  // a checked op
 - 9.3.
 
 **Files:**
-- Modify: `src/ast.h` (`Ast_Binary.call`, `.negated`, `Ast_Unary.call`, `Ast_Call.reversed`), `src/check_expr.cpp` (`check_binary`, `check_unary`, the Operators section), `src/check_run.cpp` (`push_operands`, `walk_expression`), `src/lower.cpp` (`lower_expr`'s `AST_BINARY` and `AST_UNARY`, `lower_call_results`' `reversed`), `src/checker.h`
+- Modify: `src/ast.h` (`Ast_Binary.call`, `.negated`, `Ast_Unary.call`, `Ast_Call.reversed`), `src/check_expr.cpp` (`check_binary`, `check_unary`, the Operators section), `src/check_run.cpp` (`push_operands`, `walk_expression`), `src/lower.cpp` (`lower_expr`'s `AST_BINARY` and `AST_UNARY`, `lower_call_results`' `reversed`), `src/check.h` (`use_operator`), `src/checker.h`
 - Create: `tests/run/operators.rig`, `.out`, `.build.out`; `tests/run/operators_enums.rig`, `.out`; `tests/errors/operator_uses.rig`, `.err`
 - Test: `tests/unit/test_checker.cpp`, `tests/unit/test_ir.cpp`
 
@@ -514,15 +522,19 @@ static Ast_Proc *operator_named(Ast_File *f, const char *name);  // a checked op
 // ast.h
 // Ast_Binary gains: Ast_Call *call;  // its operator's call (spec 7.13), made by the checker: args the operands in
 //                                    // parameter order; null for a built-in operator
-//                   bool negated;    // != worked out as !(a == b): call is ==' s
+//                   bool negated;    // != worked out as !(a == b): call is =='s
 // Ast_Unary gains:  Ast_Call *call;
 // Ast_Call gains:   bool reversed;   // a #symmetric operator's swapped use: args[1], the left operand, is worked
 //                                    // out first
-// check_expr.cpp
+// check_expr.cpp, declared in check.h: checker.cpp's check_assign, included before it, calls it in Task 3
+// (Fact 13)
 // The operator `op` chosen for `operands` (1 or 2, as written, left first), made into its call at `at`: Decision 6.
+// `written` is the operator as written, which its messages name: `op` for a binary or unary use, and op= for
+// both of Task 3's steps, which name their first operand by x's type ('+=' of 'Vec2' and 'int', Decision 9).
 // Null with *said false when none matches (nothing said); null with *said true after an ambiguity or a
 // conversion's error. Task 3 calls it for op= too.
-static Ast_Call *use_operator(Checker *c, Token_Kind op, Ast **operands, s64 count, Position at, bool *said);
+Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **operands, s64 count, Position at,
+                       bool *said);
 ```
 
 - [ ] **Step 1: Write the failing tests.** The `test_checker.cpp` tests use Preload, and a common source `OPERATORS`:
@@ -656,7 +668,7 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
 - **Docs:** `site/features.md` and `README.md` (Decision 14).
 
 **Files:**
-- Modify: `src/check_generic.cpp` (`match_operator_patterns`, `make_instance`'s naming of an operator's instance), `src/check_expr.cpp` (`use_operator`'s generic candidates), `src/checker.h`, `README.md`, `site/features.md`
+- Modify: `src/check_generic.cpp` (`match_operator_patterns`, `make_instance`'s naming of an operator's instance), `src/check_expr.cpp` (`use_operator`'s generic candidates), `src/check.h` (`match_operator_patterns`, which `check_expr.cpp`, included before `check_generic.cpp`, calls: Fact 13), `src/checker.h`, `README.md`, `site/features.md`
 - Create: `tests/run/operators_generic.rig`, `.out`, `.build.out`; `tests/run/load/operators_generic.rig`; `tests/errors/operators_generic.rig`, `.err`
 - Test: `tests/unit/test_checker.cpp`
 
@@ -664,8 +676,9 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
 - Consumes: Task 2's `use_operator`; #226's `check_instance`, `match_type`, `generic_parameters`; #228's `modify_bindings`.
 - Produces:
 ```cpp
-// check_generic.cpp: whether `operands`, in parameter order, fit generic operator `generic`'s parameter patterns
-// (Decision 10), quietly; *exact as Decision 6 has it.
+// check_generic.cpp, declared in check.h: whether `operands`, in parameter order, fit generic operator
+// `generic`'s parameter patterns (Decision 10), quietly: match_type's bindings, then each operand checked against
+// its parameter's type with them put in, which match_type doesn't look at (Fact 6); *exact as Decision 6 has it.
 bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 count, bool *exact);
 // make_instance: for generic->op, inst->name and inst->symbol are operator_name and operator_symbol of
 // inst->proc, set after check_proc_signature(c, inst->proc)
@@ -684,11 +697,11 @@ bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 
     - Expected: no messages. `operator+(Vec($N), Vec(N))` has 2 instances, `operator+(Vec(2), Vec(2))` and `operator+(Vec(3), Vec(3))`, with symbols `operator_add$Vec$2$$Vec$2$` and `operator_add$Vec$3$$Vec$3$`.
     - `d`'s call is `operator*(Vec(2), float32)`, `reversed`.
     - The `#modify`'s `runs.count` is 2.
-  - `generic_operators_rank_below_others`: with `operator + :: (a: Vec(2), b: Vec(2)) -> Vec(2)` added, `a + a` on `Vec(2)` calls it, and the generic makes no instance for `N = 2`.
+  - `generic_operators_rank_below_others`: with `operator + :: (a: Vec(2), b: Vec(2)) -> Vec(2)` added, `a + a` on `Vec(2)` calls it, and the generic makes no instance for `N = 2`. And `x: Vec(2); y: Vec(3); z := x + y;` is the built-in's `'+' needs numbers, not 'Vec(2)'`: no candidate matches (Decision 10's matching).
   - `generic_operator_mistakes`, each alone, exactly:
     - `z: Vec(0); y := z + z;` → `'operator+(Vec($N), Vec(N))' refused N = 0: no empty vectors`, at the `+`
-    - a body error in an instance, with `operator - :: (a: Vec($N), b: Vec(N)) -> Vec(N) { r: Vec(N); r.w = 1; return r; }` and `x: Vec(2); y := x - x;` → `'Vec(2)' has no field 'w'` (whatever its existing words) followed by `    in 'operator-(Vec($N), Vec(N))' with N = 2, called at test.rig:L:C\n`, at the `-`
-    - `operator + :: (a: Vec($N), b: $T) -> Vec(N)` and `operator + :: (a: $T, b: Vec($N)) -> Vec(N)`, with `x + x` → `'+' of 'Vec(2)' and 'Vec(2)' matches 2 operators equally: 'operator+(Vec($N), $T)' at ... and 'operator+($T, Vec($N))' at ...`
+    - a body error in an instance, with `operator - :: (a: Vec($N), b: Vec(N)) -> Vec(N) { r: Vec(N); r.w = 1; return r; }` and `x: Vec(2); y := x - x;` → `'Vec(2)' has no field 'w'` (its existing words, probed with a procedure), at the body's `w`, followed by `    in 'operator-(Vec($N), Vec(N))' with N = 2, called at test.rig:L:C\n`, L:C the `-`
+    - `operator + :: (a: Vec($N), b: $T) -> Vec(N)` and `operator + :: (a: $T, b: Vec($N)) -> Vec(N)`, without the common source's `operator +` (with it, all three match exactly), with `x + x` → `'+' of 'Vec(2)' and 'Vec(2)' matches 2 operators equally: 'operator+(Vec($N), $T)' at ... and 'operator+($T, Vec($N))' at ...`
   - `generic_sum_uses_operators` (Review Focus 3): `sum :: (values: []$T) -> T { t: T; for values { t += it; } return t; }` called with a `[2]Vec2`, with `OPERATORS`' `+`, has no messages. `sum(T = Vec2)`'s body's assign has `derived`.
   - `tests/run/operators_generic.rig`: `Vec(2)` and `Vec(3)` sums and scalings printed. `add_in_file()`, declared in `#load "load/operators_generic.rig";` as `add_in_file :: () -> Vec(2) { a: Vec(2) = .{.[1, 2]}; return a + a; }`, prints `2 4`. `sum` over `[]Vec2` prints. A top-level `#run` printing a `Vec(2)` sum → `.build.out`.
   - `tests/errors/operators_generic.rig`: `generic_operator_mistakes`' messages, chain lines included, in source order.
