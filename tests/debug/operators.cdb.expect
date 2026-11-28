@@ -1,0 +1,15 @@
+operators!operator*(Vec2, int) (struct Vec2 *, struct Context *, struct Vec2 *, int64)
+operators!operator-(Vec(2), Vec(2)) (struct Vec(2) *, struct Context *, struct Vec(2) *, struct Vec(2) *)
+operators!operator+(Vec2, Vec2) (struct Vec2 *, struct Context *, struct Vec2 *, struct Vec2 *)
+operators!operator<(Vec2, Vec2) (struct Context *, struct Vec2 *, struct Vec2 *)
+Couldn't resolve error at '@!"operators!operator*(Vec2, int)"'
+@!"operators!operator*(Vec2, int)"
+31:     r := Vec2.{v.x * s, v.y * s};
+operators!operator*(Vec2, int)+
+operators!main+
+operators.rig @ 51]
+struct Vec2 * v =
+int64 s = 0n2
+int64 0n4
+43:     r: Vec(N);
+operators!operator-(Vec(2), Vec(2))+

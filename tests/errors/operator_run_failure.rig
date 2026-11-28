@@ -1,0 +1,14 @@
+// A #run that fails inside an operator (spec 7.13, 7.8). A use of an
+// operator is a call of its procedure, so the interpreter runs its body as
+// any procedure's, and a failure there names its frame by the operator's
+// name, operator/(Money, int), the parameter types telling it from any
+// other '/', with the #run's frame last.
+Money :: struct { cents: int; }
+
+operator / :: (m: Money, n: int) -> Money { return .{m.cents / n}; }
+
+zero :: () -> int { return 0; }
+
+X :: #run (Money.{100} / zero());
+
+main :: () { }

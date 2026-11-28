@@ -1,0 +1,5 @@
+tests/errors/operator_run_failure.rig:12:6: error: #run failed: runtime error: division by zero
+    X :: #run (Money.{100} / zero());
+         ^
+    in operator/(Money, int) (tests/errors/operator_run_failure.rig:8:62)
+    in #run (tests/errors/operator_run_failure.rig:12:6)

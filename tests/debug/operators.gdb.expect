@@ -1,0 +1,17 @@
+static void operator*(Vec2, int);
+static void operator+(Vec2, Vec2);
+static void operator-(Vec(2), Vec(2));
+static bool operator<(Vec2, Vec2);
+operator*(Vec2, int) (result$=
+31	    r := Vec2.{v.x * s, v.y * s};
+in main () at
+operators.rig:51
+s = 2
+{x = 4, y = 6}
+Function "operator<(Vec2, Vec2)'" not defined.
+operator<(Vec2, Vec2) (context=
+36	    r := a.x < b.x && a.y < b.y;
+operator-(Vec(2), Vec(2)) (result$=
+43	    r: Vec(N);
+exited normally
+!.debug_names not created by gdb
