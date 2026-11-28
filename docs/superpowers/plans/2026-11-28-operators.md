@@ -5,7 +5,7 @@
 **Goal:** A program declares operators for its own types: `operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }`, at the top level. The binary `+ - * / % & | ^ << >> == != < <= > >=`, the unary `-` and `~` and the ten compound assignments can be declared. At least one operand must be a struct, a union, a tagged union or an enum. `#symmetric` makes `operator * :: (v: Vec2, s: float) -> Vec2` also serve `2 * v`. A use picks the declaration whose parameter types are its operands' types; untyped constants convert as arguments do. `!=` comes from `==` and `a += b` from `a = a + b` unless they're declared. Generic operators work: `operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N)`. Precedence and the left-to-right order of evaluation stay the built-in operator's. The built-in operators enums have keep working exactly as today. All of this works compiled, interpreted, in a `#run` and in the debugger (`operator+(Vec2, Vec2)` in gdb and cdb), on Windows and Linux.
 
 **Architecture:**
-- **A declaration is a procedure** (Task 1). `operator` becomes a keyword. `parse_operator` makes an `Ast_Proc` whose `op` is the operator's token, named `operator+` by the parser, at the keyword. An operator declares no name: `declare_top_level` keeps it out of `c->top_level` and lists it in `Checker.operators[op]`. Once its signature has resolved, `check_operator_declaration` checks the operator's own rules. Then it renames the procedure `operator+(Vec2, Vec2)`, its name in every message and in the debugger, and gives it a symbol of its own, `operator_add$Vec2$Vec2`. Its body is any procedure's: checked, lowered and debugged as one.
+- **A declaration is a procedure** (Task 1). `operator` becomes a keyword. `parse_operator` makes an `Ast_Proc` whose `op` is the operator's token, named `operator+` by the parser, at the keyword. An operator declares no name: `declare_top_level` keeps it out of `c->top_level` and lists it in `Checker.operators[op]`. Once its signature has resolved, `check_operator_declaration` checks the operator's own rules. Then it renames the procedure `operator+(Vec2, Vec2)`, its name in every message and in the debugger, and gives it a symbol of its own, `operator$add$Vec2$Vec2`. Its body is any procedure's: checked, lowered and debugged as one.
 - **A use becomes a call made by the checker** (Tasks 2 and 3). `check_binary`, `check_unary` and `check_assign` first let the built-in operator have the operands when it takes them: an enum's comparisons, a flags type's `| & ^ ~`, a tag test, a comparison of types. Otherwise, when a typed operand is a struct, a union or an enum, `use_operator` chooses among `Checker.operators[op]`. The chosen operator becomes an `Ast_Call` on the node (`Ast_Binary.call`, `Ast_Unary.call`, `Ast_Assign.call` or `.derived`), its arguments the operands in parameter order. The `#run` walk, lowering, the interpreter and the debug information then see an ordinary direct call. Only `Ast_Call.reversed` (a `#symmetric` swap, evaluated left first), `Ast_Binary.negated` (`!=` as `!(a == b)`) and the derived compound form (the place read once) are new to lowering. With no match, the built-in path runs as today and says today's message.
 - **Generic operators go through #226's machinery** (Task 4). Choosing matches the operands against the patterns quietly (`match_operator_patterns`). The chosen generic then goes through `check_instance` with the operands as its arguments, `#modify` included. An instance is named by its parameter types, `operator+(Vec(2), Vec(2))`, not by its bindings, and its chain line names the generic as written: `    in 'operator+(Vec($N), Vec(N))' with N = 2, called at PATH:L:C`.
 
@@ -216,11 +216,11 @@ Executors read all of these and this plan.
    - An instance uses its resolved parameter types: `operator+(Vec(2), Vec(2))`. It is named after its signature is checked.
    - The name is `Ast_Proc.name` from then on, so every message about the procedure uses it (`'operator+(Vec2, Vec2)' must return a value on every path, ...`). It is also the debugger's name (`source_name`) and the interpreter's frame name.
    - No space after `operator`: that is gdb's canonical form, so every operator shows in gdb as written (Fact 9). A spaced `operator +(Vec2, Vec2)` would show in gdb as `operator+(Vec2, Vec2)`, but `operator +(Vec(2), Vec(2))` with its space kept.
-   - **The symbol** is `operator_` + its word + `$` + the text between the name's outer parentheses. Spaces are dropped, and every other byte that isn't a letter, a digit or `_` becomes `$`.
+   - **The symbol** is `operator$` + its word + `$` + the text between the name's outer parentheses. Spaces are dropped, and every other byte that isn't a letter, a digit or `_` becomes `$`.
      - The words are `add sub mul div mod and or xor shl shr eq ne lt le gt ge compl`, and `WORD_assign` for the compound ones.
-     - So: `operator_add$Vec2$Vec2`, `operator_sub$Vec2` (unary), `operator_add_assign$$Vec2$Vec2`, `operator_add$Vec$2$$Vec$2$`.
+     - So: `operator$add$Vec2$Vec2`, `operator$sub$Vec2` (unary), `operator$add_assign$$Vec2$Vec2`, `operator$add$Vec$2$$Vec$2$`.
      - Two that collide, `operator+(*[]int, Vec2)` and `operator+([]*int, Vec2)`, are told apart as `instance_symbol` does: `$2`, `$3`, ... after the later, among the symbols of that token's operators and their instances.
-     - No Rig name has a `$`, so no symbol is a procedure's. `proc_symbol` returns `proc->symbol` when it is set.
+     - No Rig name has a `$`, so no symbol is a procedure's. And `operator` is a keyword, so no procedure or generic is named `operator` and no instance's symbol (`max$T$int`) starts with `operator$` (settled by the maintainer, Q6). `proc_symbol` returns `proc->symbol` when it is set.
    - **Not a value:** an operator is in no scope, and `operator` is a keyword, so `f := operator+;` and `x := operator+(a, b);` are parse errors (`expected an expression, found 'operator'`); a statement `operator+(a, b);` starts with `operator`, so it gets Decision 2's `an operator is declared at the top level, ...`. Nothing more is needed.
 5. **Which uses look for an operator** (Task 2, spec 7.13, 5.3 to 5.8).
    - In order: a comparison of types (spec 5.20) and a tag test (`s == .circle`) are taken first, as today.
@@ -438,7 +438,7 @@ static Ast_Proc *operator_named(Ast_File *f, const char *name);  // a checked op
   - `test_checker.cpp`, under `// Issue #229: operators (spec 7.13).`, with Preload:
     - `operator_declarations_are_checked`:
       - Source: `Vec2 :: struct { x: float; y: float; }\noperator + :: (a: Vec2, b: Vec2) -> Vec2 { return a; }\noperator * :: (v: Vec2, s: float) -> Vec2 #symmetric { return v; }\noperator += :: (a: *Vec2, b: Vec2) { }\noperator - :: (v: Vec2) -> Vec2 { return v; }\noperator == :: (a: Vec2, b: Vec2) -> bool { return true; }\nMode :: enum { A; B; }\noperator + :: (m: Mode, n: int) -> Mode { return m; }\nmain :: () { }`.
-      - Expected: no messages. `operator_named` finds `operator+(Vec2, Vec2)` (symbol `operator_add$Vec2$Vec2`), `operator*(Vec2, float32)` (`operator_mul$Vec2$float32`), `operator+=(*Vec2, Vec2)` (`operator_add_assign$$Vec2$Vec2`), `operator-(Vec2)` (`operator_sub$Vec2`), `operator==(Vec2, Vec2)` and `operator+(Mode, int)`.
+      - Expected: no messages. `operator_named` finds `operator+(Vec2, Vec2)` (symbol `operator$add$Vec2$Vec2`), `operator*(Vec2, float32)` (`operator$mul$Vec2$float32`), `operator+=(*Vec2, Vec2)` (`operator$add_assign$$Vec2$Vec2`), `operator-(Vec2)` (`operator$sub$Vec2`), `operator==(Vec2, Vec2)` and `operator+(Mode, int)`.
       - Read through a decider made on the checked tree (`check_decider_new`, then `check_decider_free`), since check()'s `Checker` is gone by then (Fact 4): its `operators[TOKEN_PLUS].count` is 2, and its `top_level` has neither `operator+` nor `operator+(Vec2, Vec2)`.
     - `operator_declaration_mistakes`: each case alone, with `Vec2`, `Mode :: enum { A; B; }` and `Look :: enum_flags { R; G; }` declared, exactly its Decision 3 message at its place:
       - `operator + :: (a: Vec2) -> Vec2 { return a; }`
@@ -466,7 +466,7 @@ static Ast_Proc *operator_named(Ast_File *f, const char *name);  // a checked op
 
       Then `operator + :: (a: Vec2, b: Vec2) -> Vec2 { }` → `'operator+(Vec2, Vec2)' must return a value on every path, and this one reaches its end`, by its name.
     - `Mode`'s `operator + :: (m: Mode, n: int)` and `operator - :: (m: Mode) -> Mode` check, with no messages.
-  - `test_ir.cpp`, `operators_are_named_by_their_operands`: the program IR of `operator_declarations_are_checked`'s source has procs named `operator_add$Vec2$Vec2`, `operator_sub$Vec2` and `operator_add_assign$$Vec2$Vec2`, with `source_name` `operator+(Vec2, Vec2)`, `operator-(Vec2)` and `operator+=(*Vec2, Vec2)`.
+  - `test_ir.cpp`, `operators_are_named_by_their_operands`: the program IR of `operator_declarations_are_checked`'s source has procs named `operator$add$Vec2$Vec2`, `operator$sub$Vec2` and `operator$add_assign$$Vec2$Vec2`, with `source_name` `operator+(Vec2, Vec2)`, `operator-(Vec2)` and `operator+=(*Vec2, Vec2)`.
   - `test_grammar.cpp`: `{"operator", KEYWORDS_OTHER}` in `KEYWORD_SCOPES`.
   - `check.js`, `the grammar colours an operator's declaration`:
     - `assertScopes('operator + :: (a: Vec2, b: Vec2) -> Vec2 {', { operator: 'keyword.other.rig', '+': 'entity.name.function.rig', '::': 'keyword.operator.declaration.rig', Vec2: TYPE })`;
@@ -576,7 +576,7 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
     - in a body, `#if #run (A == A) { }` → no messages
     - `a + a;` → `only a call can be a statement, for now`
     - `cb :: () #c_call { a := Vec2.{1, 2}; b := a + a; }` → `'operator+(Vec2, Vec2)' needs a context; a #c_call procedure has none until it pushes one, as in push_context default_context { ... }`, at the `+`
-  - `test_ir.cpp`, `symmetric_operands_are_worked_out_left_to_right`: the IR of `d := f() * v;`, with `f :: () -> float`, has `f`'s call before the call of `operator_mul$Vec2$float32`, whose visible arguments are `v`'s copy, then `f`'s result.
+  - `test_ir.cpp`, `symmetric_operands_are_worked_out_left_to_right`: the IR of `d := f() * v;`, with `f :: () -> float`, has `f`'s call before the call of `operator$mul$Vec2$float32`, whose visible arguments are `v`'s copy, then `f`'s result.
   - `tests/run/operators.rig` (Basic's `print`), lines (Review Focus 1 and 3):
     - `a + b`, `a * 2`, `2 * a`, `-a`, `a == b`, `a != b` printed;
     - `(a + b).x`, `-(a + b) * 2`, `print("{}", a + b)`;
@@ -696,7 +696,7 @@ bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 
   ```
   - `generic_operators_share_instances` (Review Focus 5):
     - Source: `main :: () { a: Vec(2); b := a + a; c := a + b; d := 2 * a; e: Vec(3); f := e + e; }`.
-    - Expected: no messages. `operator+(Vec($N), Vec(N))` has 2 instances, `operator+(Vec(2), Vec(2))` and `operator+(Vec(3), Vec(3))`, with symbols `operator_add$Vec$2$$Vec$2$` and `operator_add$Vec$3$$Vec$3$`.
+    - Expected: no messages. `operator+(Vec($N), Vec(N))` has 2 instances, `operator+(Vec(2), Vec(2))` and `operator+(Vec(3), Vec(3))`, with symbols `operator$add$Vec$2$$Vec$2$` and `operator$add$Vec$3$$Vec$3$`.
     - `d`'s call is `operator*(Vec(2), float32)`, `reversed`.
     - The `#modify`'s `runs.count` is 2.
   - `generic_operators_rank_below_others`: with `operator + :: (a: Vec(2), b: Vec(2)) -> Vec(2)` added, `a + a` on `Vec(2)` calls it, and the generic makes no instance for `N = 2`. And `x: Vec(2); y: Vec(3); z := x + y;` is the built-in's `'+' needs numbers, not 'Vec(2)'`: no candidate matches (Decision 10's matching).
@@ -784,3 +784,4 @@ bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 
 - **Q3, `#symmetric`.** Only on `+ * & | ^ == !=`.
 - **Q4, the word `operator`.** It is a reserved keyword, with a message of its own for a program that names something `operator`.
 - **Q5, `enum_flags` operands.** The issue's "(not an `enum_flags` type for `| & ^ ~`, which are built in)" is read narrowly: only the built-in's own operand forms are refused (`Look | Look`, `~Look`, `*Look |= Look`, `Look | 0`). `operator | :: (f: Look, n: int)` is allowed, and `f | n` with a typed `int` calls it (Decisions 3, 5 and 11).
+- **Q6, operator symbols.** An operator's symbol starts with `operator$`, not `operator_`: `operator$add$Vec2$Vec2`. A generic instance's symbol such as `operator_sub$Item$Vec2`, of a generic named `operator_sub`, can then never be an operator's. No procedure or generic can be named `operator`, since it is a keyword.
