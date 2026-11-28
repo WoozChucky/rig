@@ -1,0 +1,28 @@
+// Generic operators' mistakes (issue #229, spec 7.13): a #modify that
+// refuses the bindings a use gives is said at that use's operator; an
+// error in an instance's body is followed by its chain line, which names
+// the generic as written, its bindings and the use that made it; and two
+// generics that match a use equally are named, each as written.
+
+Vec :: struct (N: int) { v: [N]float; }
+
+operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) #modify { return N > 0, "no empty vectors"; } {
+    r: Vec(N);
+    for 0..N-1 { r.v[it] = a.v[it] + b.v[it]; }
+    return r;
+}
+operator - :: (a: Vec($N), b: Vec(N)) -> Vec(N) {
+    r: Vec(N);
+    r.w = 1;
+    return r;
+}
+operator * :: (a: Vec($N), b: $T) -> Vec(N) { return a; }
+operator * :: (a: $T, b: Vec($N)) -> Vec(N) { return b; }
+
+main :: () {
+    z: Vec(0);
+    y := z + z;
+    x: Vec(2);
+    w := x - x;
+    v := x * x;
+}

@@ -17633,3 +17633,195 @@ TEST(compound_operator_mistakes) {
     if (typed->derived && typed->derived->proc) CHECK_STR(typed->derived->proc->name, "operator|(Look, int)");
     arena_free(&a);
 }
+
+// The uses of generic operators (spec 7.13) are read against these
+// declarations, five lines: a generic struct, a generic + whose #modify
+// refuses empty vectors, and a #symmetric * of a vector and a float.
+static const char *const GENERIC_OPERATORS =
+    "Vec :: struct (N: int) { v: [N]float; }\n"
+    "operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) #modify { return N > 0, \"no empty vectors\"; } {\n"
+    "    r: Vec(N); for 0..N-1 { r.v[it] = a.v[it] + b.v[it]; } return r;\n"
+    "}\n"
+    "operator * :: (a: Vec($N), s: float) -> Vec(N) #symmetric { r: Vec(N); for 0..N-1 { r.v[it] = a.v[it] * s; } "
+    "return r; }\n";
+
+// GENERIC_OPERATORS followed by `rest`, in the arena.
+static const char *with_generic_operators(Arena *a, const char *rest) {
+    return string_cstr(a, string_printf(a, "%s%s", GENERIC_OPERATORS, rest));
+}
+
+TEST(generic_operators_share_instances) {
+    // A generic operator's use binds its parameters from the operands as a
+    // call's arguments do, N through Vec($N), and calls the instance of
+    // those bindings, one per set program-wide: a + a and a + b share
+    // operator+(Vec(2), Vec(2)), a #run's use and a generic's body's too.
+    // An instance is named by its parameters' types, and its symbol is
+    // read from that name. The #modify runs once per set of bindings.
+    Arena a = arena_make();
+    Diagnostics diag = {};
+    Ast_File *tree = load_program(&a, &diag, str("test.rig"),
+                                  str(with_generic_operators(&a, "twice :: (v: $T) -> T { return v + v; }\n"
+                                                                 "two :: () -> Vec(2) { v: Vec(2); return v; }\n"
+                                                                 "X :: #run (two() + two());\n"
+                                                                 "main :: () { a: Vec(2); b := a + a; c := a + b; "
+                                                                 "d := 2 * a; e: Vec(3); f := e + e; g := twice(a); "
+                                                                 "}\n")));
+    CHECK_STR(tree->load_failure, "");
+    check(tree, &a, &diag);
+    diag_sort(&diag);
+    CHECK_STR(messages(&a, &diag), "");
+    Ast_Proc *plus = operator_named(tree, "operator+(Vec($N), Vec(N))");
+    CHECK(plus != nullptr);
+    if (plus) {
+        CHECK_EQ(plus->instances.count, 2);
+        if (plus->instances.count == 2) {
+            CHECK_STR(plus->instances[0]->name, "operator+(Vec(2), Vec(2))");
+            CHECK_STR(plus->instances[0]->symbol, "operator$add$Vec$2$$Vec$2$");
+            CHECK_STR(plus->instances[0]->proc->name, "operator+(Vec(2), Vec(2))");
+            CHECK_STR(plus->instances[1]->name, "operator+(Vec(3), Vec(3))");
+            CHECK_STR(plus->instances[1]->symbol, "operator$add$Vec$3$$Vec$3$");
+        }
+        CHECK(plus->modify && plus->modify->runs.count == 2);
+    }
+    Ast_Binary *b = (Ast_Binary *)main_value(tree, "b");
+    Ast_Binary *c = (Ast_Binary *)main_value(tree, "c");
+    CHECK(b->call && b->call->proc && c->call && b->call->proc == (c->call ? c->call->proc : nullptr));
+    if (plus && plus->instances.count && b->call) CHECK(b->call->proc == plus->instances[0]->proc);
+    CHECK_STR(type_of_main_local(&a, tree, "b"), "Vec(2)");
+    CHECK_STR(type_of_main_local(&a, tree, "f"), "Vec(3)");
+    Ast_Binary *d = (Ast_Binary *)main_value(tree, "d");
+    CHECK(d->call && d->call->proc && d->call->reversed);
+    if (d->call && d->call->proc) {
+        CHECK_STR(d->call->proc->name, "operator*(Vec(2), float32)");
+        CHECK_STR(d->call->proc->symbol, "operator$mul$Vec$2$$float32");
+        CHECK(d->call->args.count == 2 && d->call->args[0] == d->right && d->call->args[1] == d->left);
+    }
+    // No instance is an operator's declaration: none is listed by its
+    // token, whose operators each use chooses among.
+    Checker *decider = check_decider_new(tree, &a, &diag);
+    CHECK_EQ(decider->operators[TOKEN_PLUS].count, 1);
+    check_decider_free(decider);
+    diag_free(&diag);
+    arena_free(&a);
+}
+
+TEST(generic_operators_rank_below_others) {
+    // An exact match beats one that converts, and then a declaration that
+    // isn't generic beats a generic one: the generic then makes no
+    // instance for the use, and its #modify doesn't run. A generic's
+    // operands must be exactly its parameters' types once its bindings are
+    // put in, which match_type alone doesn't look at: Vec(2) + Vec(3)
+    // matches no (Vec($N), Vec(N)), so the built-in says what it says. An
+    // untyped constant at a $T binds its default type, exactly.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 with_generic_operators(&a, "operator + :: (a: Vec(2), b: Vec(2)) -> Vec(2) { return a; }\n"
+                                                            "operator * :: (a: Vec(2), s: float64) -> Vec(2) { return "
+                                                            "a; }\n"
+                                                            "main :: () { a: Vec(2); b := a + a; c := a * 2.5; d := a "
+                                                            "* 2; }\n"),
+                                 &tree),
+              "");
+    Ast_Proc *plus = tree ? operator_named(tree, "operator+(Vec($N), Vec(N))") : nullptr;
+    if (plus) {
+        CHECK_EQ(plus->instances.count, 0);
+        CHECK(plus->modify && plus->modify->runs.count == 0);
+    }
+    Ast_Binary *b = (Ast_Binary *)main_value(tree, "b");
+    CHECK(b->call && b->call->proc && !b->call->proc->instance);
+    if (b->call && b->call->proc) CHECK_STR(b->call->proc->name, "operator+(Vec(2), Vec(2))");
+    // 2.5 is exact at the generic's float32 and converts to float64; 2
+    // converts to both, so the non-generic wins.
+    Ast_Binary *c = (Ast_Binary *)main_value(tree, "c");
+    CHECK(c->call && c->call->proc && c->call->proc->instance);
+    if (c->call && c->call->proc) CHECK_STR(c->call->proc->name, "operator*(Vec(2), float32)");
+    Ast_Binary *d = (Ast_Binary *)main_value(tree, "d");
+    CHECK(d->call && d->call->proc && !d->call->proc->instance);
+    if (d->call && d->call->proc) CHECK_STR(d->call->proc->name, "operator*(Vec(2), float64)");
+    CHECK_STR(check_with_preload(&a, with_generic_operators(&a, "main :: () {\n    x: Vec(2);\n    y: Vec(3);\n"
+                                                                "    z := x + y;\n}\n")),
+              "9:12: '+' needs numbers, not 'Vec(2)'\n");
+    // $T binds an untyped constant's default type; a literal or a .NAME at
+    // a $T gives it none, so it matches nothing there.
+    CHECK_STR(check_with_preload(&a,
+                                 with_generic_operators(&a, "operator - :: (a: Vec($N), s: $T) -> Vec(N) { return a; }\n"
+                                                            "main :: () { a: Vec(2); b := a - 2; c := a - 2.5; }\n"),
+                                 &tree),
+              "");
+    const char *minus[][2] = {{"b", "operator-(Vec(2), int)"}, {"c", "operator-(Vec(2), float32)"}};
+    for (s64 i = 0; i < 2; i++) {
+        Ast_Binary *m = (Ast_Binary *)main_value(tree, minus[i][0]);
+        CHECK(m->call && m->call->proc);
+        if (m->call && m->call->proc) CHECK_STR(m->call->proc->name, minus[i][1]);
+    }
+    CHECK_STR(check_with_preload(&a, with_generic_operators(&a, "operator - :: (a: Vec($N), s: $T) -> Vec(N) { return "
+                                                                "a; }\n"
+                                                                "main :: () {\n    a: Vec(2);\n    b := a - .{1};\n}\n")),
+              "9:14: this literal's type isn't known; write it before the '.', as in Vec2.{1, 2}\n");
+    // An array's count and an instance's argument are compared too: N
+    // bound by Vec($N), or an integer as written.
+    const char *parts = "operator - :: (a: Vec($N), b: [N]float) -> Vec(N) { return a; }\n"
+                        "operator / :: (a: Vec(2), b: $T) -> Vec(2) { return a; }\n"
+                        "main :: () {\n    a: Vec(%d);\n    l: [2]float;\n    b := a - l;\n    c := a / 1;\n}\n";
+    CHECK_STR(check_with_preload(&a, with_generic_operators(&a, string_cstr(&a, string_printf(&a, parts, 2)))), "");
+    CHECK_STR(check_with_preload(&a, with_generic_operators(&a, string_cstr(&a, string_printf(&a, parts, 3)))),
+              "11:12: '-' needs numbers, not 'Vec(3)'\n"
+              "12:12: '/' needs numbers, not 'Vec(3)'\n");
+    arena_free(&a);
+}
+
+TEST(generic_operator_mistakes) {
+    // A #modify's refusal is the use's error, at the operator; an error in
+    // an instance's body is followed by its chain line, which names the
+    // generic as written and the use; two generics matching equally are
+    // ambiguous, each named as written.
+    Arena a = arena_make();
+    CHECK_STR(check_with_preload(&a, with_generic_operators(&a, "main :: () {\n    z: Vec(0);\n    y := z + z;\n}\n")),
+              "8:12: 'operator+(Vec($N), Vec(N))' refused N = 0: no empty vectors\n");
+    CHECK_STR(check_with_preload(&a, with_generic_operators(&a, "operator - :: (a: Vec($N), b: Vec(N)) -> Vec(N) { r: "
+                                                                "Vec(N); r.w = 1; return r; }\n"
+                                                                "main :: () {\n    x: Vec(2);\n    y := x - x;\n}\n")),
+              "6:64: 'Vec(2)' has no field 'w'\n"
+              "    in 'operator-(Vec($N), Vec(N))' with N = 2, called at test.rig:9:12\n");
+    CHECK_STR(check_with_preload(&a, "Vec :: struct (N: int) { v: [N]float; }\n"
+                                     "operator + :: (a: Vec($N), b: $T) -> Vec(N) { return a; }\n"
+                                     "operator + :: (a: $T, b: Vec($N)) -> Vec(N) { return b; }\n"
+                                     "main :: () {\n    x: Vec(2);\n    y := x + x;\n}\n"),
+              "6:12: '+' of 'Vec(2)' and 'Vec(2)' matches 2 operators equally: 'operator+(Vec($N), $T)' at "
+              "test.rig:2:1 and 'operator+($T, Vec($N))' at test.rig:3:1\n");
+    arena_free(&a);
+}
+
+TEST(generic_sum_uses_operators) {
+    // A generic's body uses the operators its instance's types have: sum's
+    // t += it, for T = Vec2, is t = t + it through operator+(Vec2, Vec2).
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 with_operators(&a, "sum :: (values: []$T) -> T { t: T; for values { t += it; } "
+                                                    "return t; }\n"
+                                                    "main :: () { p: [2]Vec2; s := sum(p); }\n"),
+                                 &tree),
+              "");
+    Ast_Proc *sum = (Ast_Proc *)top_level_named(tree, "sum");
+    CHECK_EQ(sum->instances.count, 1);
+    if (sum->instances.count == 1) {
+        CHECK_STR(sum->instances[0]->name, "sum(T = Vec2)");
+        Ast_Block *body = sum->instances[0]->proc->body;
+        Ast_For *loop = body->statements.count > 1 && body->statements[1]->kind == AST_FOR
+                            ? (Ast_For *)body->statements[1]
+                            : nullptr;
+        CHECK(loop != nullptr);
+        Ast *statement = loop && loop->body->statements.count ? loop->body->statements[0] : nullptr;
+        CHECK(statement && statement->kind == AST_ASSIGN);
+        if (statement && statement->kind == AST_ASSIGN) {
+            Ast_Assign *assign = (Ast_Assign *)statement;
+            CHECK(assign->derived && assign->derived->proc);
+            if (assign->derived && assign->derived->proc) {
+                CHECK_STR(assign->derived->proc->name, "operator+(Vec2, Vec2)");
+            }
+        }
+    }
+    arena_free(&a);
+}

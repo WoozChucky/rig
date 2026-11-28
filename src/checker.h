@@ -1838,13 +1838,14 @@
 //   waiting value a type it converts to (operand_matches), #symmetric one
 //   swapped when the written order doesn't match; an exact match, every
 //   untyped constant at its default type and none waiting, beats one that
-//   converts, and two left equal are said, naming each. A declaration
-//   refused (Ast_Proc.refused) is never chosen, and a generic one isn't, for
-//   now. A != matching nothing calls the == that matches, negated. The
-//   chosen operator becomes an Ast_Call on the use (Ast_Binary.call,
-//   Ast_Unary.call), at the operator, its arguments the operands, each
-//   converted to its parameter's type, in parameter order (Ast_Call.reversed
-//   when swapped); it needs a context as any call does. The use is never a
+//   converts, then a declaration that isn't generic beats a generic one, and
+//   two left equal are said, naming each. A declaration refused
+//   (Ast_Proc.refused) is never chosen. A != matching nothing calls the ==
+//   that matches, negated. The chosen operator becomes an Ast_Call on the
+//   use (Ast_Binary.call, Ast_Unary.call), at the operator, its arguments
+//   the operands, each converted to its parameter's type, in parameter
+//   order (Ast_Call.reversed when swapped); it needs a context as any call
+//   does. The use is never a
 //   constant. While a top-level #if's condition is decided, a use that would
 //   look is refused instead: it would run code. With none matching, the
 //   built-in operator says what it says today, of a waiting operand first
@@ -1858,6 +1859,22 @@
 //   swapped too, its result of x's type exactly (Ast_Assign.derived). An
 //   ambiguity in either names op= and x's type. With neither, the built-in
 //   operator says what it says today.
+// - A generic operator, its parameters' types declaring $T or $N, as in
+//   operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N), is a candidate as any
+//   other, matched by its patterns, quietly, making nothing
+//   (check_generic.cpp's match_operator_patterns): the bindings the operands
+//   give, as a call's arguments give them, an untyped constant at a $T its
+//   default type; then each typed operand exactly its parameter's type with
+//   them put in, compared part by part, never made, so Vec(2) + Vec(3)
+//   matches no (Vec($N), Vec(N)); an untyped or waiting operand one it
+//   converts to, but at a $T, which none of .{...}, .NAME and null binds.
+//   Chosen, it calls the instance its operands make (check_instance), one
+//   per set of bindings program-wide, its #modify run first: a refusal is
+//   the use's error, said at the operator, never a reason to choose
+//   another. An instance is named by its parameters' types,
+//   operator+(Vec(2), Vec(2)), its Ast_Proc's name and its Ast_Instance's,
+//   with its symbol from that name (make_instance); its chain line names
+//   the generic as written and the use, at the operator.
 // - What a later stage may rely on: an operator is a procedure as any
 //   other, in Ast_File.procs, its body checked and lowered as any; only its
 //   symbol is its own. A use with a call is that direct call: the walk of a

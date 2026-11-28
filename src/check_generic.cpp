@@ -1666,7 +1666,8 @@ static void make_bindings(Checker *c, Array<Generic_Binding> bindings, Array<Ast
 // the $T it binds, an Ast_Const each at the $N (make_bindings), named
 // max(T = int) or ring(N = 3, T = int) and given its symbol, added to the
 // generic's cache and the program's list, and its signature checked now,
-// its bindings in sight (checker.cpp's resolve_signature). Its body waits
+// its bindings in sight (checker.cpp's resolve_signature); an operator's
+// is then named again, by its parameters' types. Its body waits
 // for check()'s last pass, or a #run that reaches it first.
 //
 // Instances nest at most MAX_DEPTH deep (spec 9.4): a generic whose
@@ -1707,6 +1708,20 @@ static Ast_Instance *make_instance(Checker *c, Ast_Proc *generic, Array<Generic_
     array_add(&generic->instances, inst);
     array_add(&c->file->instances, inst);
     check_proc_signature(c, inst->proc);
+    // An operator's instance (spec 7.13) is named as an operator is, by its
+    // parameters' types, which its signature's check has just resolved:
+    // operator+(Vec(2), Vec(2)), its procedure's name in every message and
+    // the interpreter's frames, and the debugger's, with its symbol read
+    // from that name (checker.cpp's operator_symbol). Its bindings' name,
+    // operator+(N = 2), would name two generic operators' instances alike,
+    // and not say which operator it is. One whose signature has errors is
+    // never called, and keeps that name.
+    if (generic->op != TOKEN_EOF && !inst->had_errors) {
+        inst->proc->name = operator_name(c, inst->proc);
+        inst->proc->symbol = operator_symbol(c, inst->proc);
+        inst->name = inst->proc->name;
+        inst->symbol = inst->proc->symbol;
+    }
     return inst;
 }
 
@@ -1905,6 +1920,207 @@ Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *
     }
     array_free(&bindings);
     return proc;
+}
+
+// Generic operators (spec 7.13). A use chooses among its operator's
+// declarations before any instance is made (check_expr.cpp's
+// use_operator), so whether a generic one's patterns fit the operands is
+// asked quietly, and makes nothing: no instance, no struct instance, no
+// #modify run. The one chosen then goes through check_instance as a call's
+// generic does, its operands the arguments.
+
+// The binding among `bindings` that expression `e` of a pattern names, an
+// array's count or a generic struct instance's argument where the struct
+// takes a constant (a name there a written type, as the parser reads it):
+// null when it's no name, or names no parameter.
+static Generic_Binding *binding_of_constant(Ast *e, Array<Generic_Binding> *bindings) {
+    if (e->kind == AST_NAME) return binding_named(bindings, ((Ast_Name *)e)->name);
+    if (e->kind == AST_TYPE_NAME) return binding_named(bindings, ((Ast_Type *)e)->name);
+    return nullptr;
+}
+
+// Whether expression `e` of a pattern, an array's count or a generic struct
+// instance's argument where the struct takes a constant, may be the
+// constant `made`, the instance's binding at its place, or, for a count,
+// null and `count`: a constant parameter's name, bound, must be that
+// constant (same_binding), when it's of the type the struct takes there;
+// an integer literal must be that integer. Any other expression, N + 1 or
+// a top-level constant's name, is worked out only in the instance, which
+// isn't made to answer, and so is a constant parameter of another type,
+// which converts there: either is passed over, and the argument's
+// conversion says a mismatch once the operator is chosen, as match_type
+// leaves it to a call's.
+static bool constant_may_be(Ast *e, Array<Generic_Binding> *bindings, Ast_Const *made, u64 count) {
+    Generic_Binding *b = binding_of_constant(e, bindings);
+    if (b && (b->is_type || !is_bound(b))) return false;
+    if (b && !made) return b->value->constant == count;
+    if (b) return b->type != made->type || same_binding((Ast *)made, b);
+    if (e->kind != AST_INT) return true;
+    u64 value = ((Ast_Int *)e)->value;
+    if (!made) return value == count;
+    return made->type->kind != TYPE_INTEGER || made->constant == value;
+}
+
+// Whether type t, a typed operand's, is exactly what written type
+// `pattern` of generic operator generic's parameter is with `bindings` put
+// in, compared part by part, never made: resolving Vec(N) could make a
+// struct instance and run its #modify (spec 7.12), and a struct instance
+// that doesn't exist yet is no operand's type anyway. A bound type
+// parameter's name is its type; a name of none is the type the generic's
+// own check resolved (generic_written_type); a pointer, a view, a
+// resizable array, an array and a procedure type are t's kind with their
+// parts compared; an instance, Vec(N), is an instance of the struct it
+// names whose bindings are its arguments, a written type each compared as
+// a part, a constant each as constant_may_be says. Unlike match_type, a
+// part that names no parameter still to bind is looked at too.
+static bool pattern_is_type(Checker *c, Ast_Proc *generic, Ast_Type *pattern, Type *t,
+                            Array<Generic_Binding> *bindings) {
+    switch (pattern->kind) {
+    case AST_TYPE_NAME: {
+        Generic_Binding *b = binding_named(bindings, pattern->name);
+        if (b) return b->is_type && b->type == t;
+        return generic_written_type(c, generic, pattern) == t;
+    }
+    case AST_TYPE_INSTANCE: {
+        Ast_Struct *generic_struct = instance_generic(c, pattern);
+        Ast_Struct *s = t->kind == TYPE_STRUCT ? t->decl : nullptr;
+        Ast_Instance *inst = s ? s->instance : nullptr;
+        if (!generic_struct || !inst || inst->structure != s || inst->generic_struct != generic_struct ||
+            pattern->args.count != inst->bindings.count) {
+            return false;
+        }
+        for (s64 i = 0; i < pattern->args.count; i++) {
+            Ast *arg = pattern->args[i];
+            Ast *bound = inst->bindings[i];
+            if (bound->kind == AST_ALIAS) {
+                Type *aliased = ((Ast_Alias *)bound)->aliased;
+                if (!aliased || !is_written_type(arg) ||
+                    !pattern_is_type(c, generic, (Ast_Type *)arg, aliased, bindings)) {
+                    return false;
+                }
+            } else if (!constant_may_be(arg, bindings, (Ast_Const *)bound, 0)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    case AST_TYPE_POINTER:
+        return t->kind == TYPE_POINTER && pattern_is_type(c, generic, pattern->pointee, t->pointee, bindings);
+    case AST_TYPE_VIEW:
+        return t->kind == TYPE_VIEW && pattern_is_type(c, generic, pattern->element, t->element, bindings);
+    case AST_TYPE_RESIZABLE:
+        return t->kind == TYPE_RESIZABLE && pattern_is_type(c, generic, pattern->element, t->element, bindings);
+    case AST_TYPE_ARRAY:
+        return t->kind == TYPE_ARRAY && constant_may_be(pattern->count, bindings, nullptr, (u64)t->count) &&
+               pattern_is_type(c, generic, pattern->element, t->element, bindings);
+    case AST_TYPE_PROC: {
+        if (t->kind != TYPE_PROC || t->param_count != pattern->params.count ||
+            t->result_count != pattern->results.count || t->is_variadic != pattern->is_variadic ||
+            t->is_c_call != pattern->is_c_call) {
+            return false;
+        }
+        for (s64 i = 0; i < t->param_count; i++) {
+            // A '..T' parameter is a []T, and its pattern T.
+            bool dots = t->is_variadic && i == t->param_count - 1;
+            if (!pattern_is_type(c, generic, pattern->params[i], dots ? t->params[i]->element : t->params[i],
+                                 bindings)) {
+                return false;
+            }
+        }
+        for (s64 i = 0; i < t->result_count; i++) {
+            if (!pattern_is_type(c, generic, pattern->results[i], t->results[i], bindings)) return false;
+        }
+        return true;
+    }
+    default: RIG_ASSERT(!"not a written type"); return false;
+    }
+}
+
+// Whether operand e, an untyped constant, null or a value waiting for a
+// type, fits written type `pattern` with `bindings` put in, as
+// check_expr.cpp's operand_matches says of a declaration's parameter type,
+// *exact cleared as it clears it. A name is its type (a bound parameter's,
+// or the one the generic's check resolved), matched as operand_matches
+// matches; any other pattern is a type of its kind, which no untyped
+// constant converts to, but null to a pointer or a procedure type, a
+// .[...] to an array or a view, and a .{...} to an instance, a struct;
+// each converts.
+static bool waiting_operand_fits(Checker *c, Ast_Proc *generic, Ast_Type *pattern, Ast *e,
+                                 Array<Generic_Binding> *bindings, bool *exact) {
+    if (pattern->kind == AST_TYPE_NAME) {
+        Generic_Binding *b = binding_named(bindings, pattern->name);
+        Type *t = b ? (b->is_type ? b->type : nullptr) : generic_written_type(c, generic, pattern);
+        return operand_matches(c, e, t, exact);
+    }
+    *exact = false;
+    Type *from = e->type;
+    if (from == &type_null) return pattern->kind == AST_TYPE_POINTER || pattern->kind == AST_TYPE_PROC;
+    if (from != &type_untyped_literal) return false;
+    if (((Ast_Literal *)e)->is_array) return pattern->kind == AST_TYPE_ARRAY || pattern->kind == AST_TYPE_VIEW;
+    return pattern->kind == AST_TYPE_INSTANCE;
+}
+
+// Binds generic's parameters from `operands`, its parameters' order, as
+// infer_bindings does, quietly: false where it would say why it can't. A
+// typed operand is matched against its pattern (match_type), an untyped
+// number as its default type where the pattern is more than a name; then
+// a type parameter still unbound with only untyped numbers at its places
+// is their default type, int or float32. One with a .{...}, a .NAME or null
+// at its places, which give it no type, or a constant parameter no
+// operand's instance binds, can't be bound. A Type value, which no
+// instance's parameter holds, fits nothing.
+static bool bind_operands(Checker *c, Ast_Proc *generic, Ast **operands, s64 count,
+                          Array<Generic_Binding> *bindings) {
+    for (s64 i = 0; i < count; i++) {
+        Ast_Type *pattern = generic->params[i]->type_expr;
+        Type *t = operands[i]->type;
+        if (!t) return false;  // its own check failed, said
+        if (!has_type_of_its_own(t)) continue;
+        if (type_is_untyped(t)) {
+            if (pattern->kind == AST_TYPE_NAME) continue;  // its default only if nothing typed fixes it
+            t = t == &type_untyped_float ? &type_float32 : &type_int;
+        }
+        bool lost = false;
+        if (t == &type_type || !match_type(c, pattern, t, bindings, &lost)) return false;
+    }
+    for (s64 k = 0; k < bindings->count; k++) {
+        Generic_Binding *b = &(*bindings)[k];
+        if (is_bound(b)) continue;
+        if (!b->is_type) return false;
+        bool any = false, untyped_float = false;
+        for (s64 i = 0; i < count; i++) {
+            if (!names_unbound(generic->params[i]->type_expr, bindings, b)) continue;
+            Type *t = operands[i]->type;
+            if (!type_is_untyped(t)) return false;
+            any = true;
+            untyped_float |= t == &type_untyped_float;
+        }
+        if (!any) return false;
+        b->type = untyped_float ? &type_float32 : &type_int;
+    }
+    return true;
+}
+
+bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 count, bool *exact) {
+    *exact = true;
+    // A pattern's names are the top level's, as the generic's own check
+    // resolved them, wherever the use is (checker.cpp's leave_scopes); and
+    // what this resolves is said nowhere, so the chain the use is in stays.
+    String context = c->diag->context;
+    Outer_Scopes scopes = leave_scopes(c);
+    Array<Generic_Binding> bindings = generic_parameters(c, generic);
+    bool fits = bind_operands(c, generic, operands, count, &bindings);
+    for (s64 i = 0; i < count && fits; i++) {
+        Ast_Type *pattern = generic->params[i]->type_expr;
+        Ast *e = operands[i];
+        bool typed = has_type_of_its_own(e->type) && !type_is_untyped(e->type);
+        fits = typed ? pattern_is_type(c, generic, pattern, e->type, &bindings)
+                     : waiting_operand_fits(c, generic, pattern, e, &bindings, exact);
+    }
+    array_free(&bindings);
+    return_to_scopes(c, scopes);
+    c->diag->context = context;
+    return fits;
 }
 
 // Generic structs (spec 3.23). A generic struct is checked on its own

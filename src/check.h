@@ -604,10 +604,14 @@ bool takes_floats(Token_Kind op);
 // call at `at`, the operator: the declarations of op with `count`
 // parameters that match (a typed operand its parameter's own type, an
 // untyped constant or a value waiting for a type one it converts to, a
-// #symmetric one's in either order), exact matches before those that
-// convert. Chosen, each operand converts to its parameter's type, as an
-// argument does, and is the call's argument, in parameter order
-// (Ast_Call.reversed when swapped); the call needs a context as any does
+// #symmetric one's in either order; a generic one's patterns,
+// check_generic.cpp's match_operator_patterns), exact matches before those
+// that convert, and at each, declarations that aren't generic before
+// generic ones. A generic one chosen calls the instance its operands make
+// (check_instance), its #modify's refusal said at `at`. Chosen, each
+// operand converts to its parameter's type, as an argument does, and is
+// the call's argument, in parameter order (Ast_Call.reversed when
+// swapped); the call needs a context as any does
 // (check_call_context), and has the operator's result type. `written` is
 // the operator as written, which an ambiguity names: "'*' of 'Vec2' and
 // 'int' matches 2 operators equally: 'operator*(Vec2, s32)' at PATH:L:C
@@ -615,7 +619,8 @@ bool takes_floats(Token_Kind op);
 // first operand is the *x made for it (choose_assign_operator), which an
 // ambiguity names by x's type, "'+=' of 'Vec2' and 'int'". Null with *said
 // false when none matches, nothing said; null with *said true after an
-// ambiguity or an operand that doesn't convert (said).
+// ambiguity, an operand that doesn't convert, or a generic one that makes
+// no instance (said, or its generic's mistake, said).
 Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **operands, s64 count, Position at,
                        bool *said);
 
@@ -731,6 +736,20 @@ bool generic_written_known(Checker *c, Ast_Proc *generic, Ast_Type *written);
 // or a type that names no parameter (generic_written_type) and takes them
 // (type_takes_operators). A type parameter alone, $T, never does.
 bool pattern_takes_operators(Checker *c, Ast_Proc *generic, Ast_Type *pattern);
+
+// Whether `operands`, checked as values, `count` of them in generic
+// operator generic's parameters' order, fit its parameters' patterns (spec
+// 7.13), asked quietly and making nothing, for check_expr.cpp's
+// use_operator, included before this file: the bindings match_type and
+// infer_bindings' defaults give, an untyped constant at a $T its default
+// type; then each typed operand exactly its parameter's type with them put
+// in, compared, never made, which match_type doesn't look at, so Vec(2)
+// and Vec(3) fit no (Vec($N), Vec(N)); an untyped constant, null or a
+// waiting value one it converts to, as a declaration's parameter type
+// matches it (operand_matches), a .{...}, a .NAME or null at a $T never.
+// *exact as use_operator has it: every untyped constant at its default
+// type, none waiting.
+bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 count, bool *exact);
 
 // The walk over a generic procedure's body (spec 7.11), which is
 // type-checked only as each instance's: the names it uses that are declared

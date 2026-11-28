@@ -1859,7 +1859,8 @@ static bool member_fits(Checker *c, Ast *e, Type *t) {
 // an array or a view, and null a pointer or a procedure type. *exact is
 // cleared when the match converts: an untyped constant at a type but its
 // default one, int or float32, or a value that waits for a type, null
-// included.
+// included. A generic operator's pattern that is a name is matched so too
+// (check_generic.cpp's waiting_operand_fits, included after this file).
 static bool operand_matches(Checker *c, Ast *e, Type *t, bool *exact) {
     Type *from = e->type;
     if (!t) return false;  // a parameter whose type is unknown, said with its declaration
@@ -1908,6 +1909,27 @@ struct Operator_Match {
     bool exact;
 };
 
+// Whether operator proc matches `operands`, `count` of them as written,
+// left first, or, `swapped`, the two in the other order: a declaration
+// that isn't generic by its parameters' types (operands_match), a generic
+// one by its patterns (check_generic.cpp's match_operator_patterns, which
+// takes them in its parameters' order). *exact as each says.
+static bool operator_matches(Checker *c, Ast_Proc *proc, Ast **operands, s64 count, bool swapped, bool *exact) {
+    if (!proc->is_generic) return operands_match(c, proc, operands, count, swapped, exact);
+    Ast *ordered[2] = {operands[0], count == 2 ? operands[1] : nullptr};
+    if (swapped) {
+        ordered[0] = operands[1];
+        ordered[1] = operands[0];
+    }
+    return match_operator_patterns(c, proc, ordered, count, exact);
+}
+
+// How a match ranks (spec 7.13): an exact one above one that converts, and
+// at each, a declaration that isn't generic above a generic one.
+static s32 match_rank(Operator_Match match) {
+    return (match.exact ? 2 : 0) + (match.proc->is_generic ? 0 : 1);
+}
+
 // "'*' of 'Vec2' and 'int' matches 2 operators equally: 'operator*(Vec2,
 // s32)' at PATH:L:C and 'operator*(Vec2, float32)' at PATH:L:C", at `at`:
 // the operator as written, its operands' types as messages name them, an
@@ -1942,25 +1964,27 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
     // resolved first, and those declared twice found, a use in check()'s
     // pass over the declarations coming before that pass compares them.
     // One its declaration refused (Ast_Proc.refused), or found declared
-    // twice, is never chosen, and a generic one isn't, for now. The best
-    // are kept: an exact match beats one that converts.
+    // twice, is never chosen. The best are kept (match_rank): an exact
+    // match beats one that converts, and then one that isn't generic beats
+    // a generic one, so a generic makes no instance for a use another
+    // serves.
     check_operator_duplicates(c, op);
     Array<Operator_Match> best = {};
     Array<Ast_Proc *> &declared = c->operators[op];
     for (s64 i = 0; i < declared.count; i++) {
         Ast_Proc *proc = declared[i];
-        if (proc->params.count != count || proc->is_generic) continue;
+        if (proc->params.count != count) continue;
         if (!check_proc_signature(c, proc) || proc->refused) continue;
         // #symmetric serves the other order when the written one doesn't
         // match, so a declaration matches once.
         Operator_Match match = {proc, false, true};
-        bool matches = operands_match(c, proc, operands, count, false, &match.exact);
+        bool matches = operator_matches(c, proc, operands, count, false, &match.exact);
         if (!matches && proc->is_symmetric) {
             match.swapped = true;
-            matches = operands_match(c, proc, operands, count, true, &match.exact);
+            matches = operator_matches(c, proc, operands, count, true, &match.exact);
         }
-        if (!matches || (best.count && best[0].exact && !match.exact)) continue;
-        if (best.count && match.exact && !best[0].exact) best.count = 0;
+        if (!matches || (best.count && match_rank(best[0]) > match_rank(match))) continue;
+        if (best.count && match_rank(match) > match_rank(best[0])) best.count = 0;
         array_add(&best, match);
     }
     if (best.count == 0) return nullptr;
@@ -1972,25 +1996,37 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
     }
     Operator_Match chosen = best[0];
     array_free(&best);
-    // The call, at the operator, starting where the use does; its callee
-    // names the operator, never checked as a value, as any call's isn't.
+    // The call, at the operator, starting where the use does, its arguments
+    // the operands in the parameters' order; its callee names the operator,
+    // never checked as a value, as any call's isn't.
     Ast_Proc *proc = chosen.proc;
     Ast_Call *call = ast_new<Ast_Call>(c->arena, AST_CALL, at);
     call->start = count == 2 ? operands[0]->start : at;
     Ast_Name *callee = ast_new<Ast_Name>(c->arena, AST_NAME, at);
+    call->callee = callee;
+    call->reversed = chosen.swapped;
+    for (s64 i = 0; i < count; i++) array_add(&call->args, operands[chosen.swapped ? count - 1 - i : i]);
+    // A generic one calls the instance its operands make, as a call's
+    // arguments make a generic's (check_generic.cpp's check_instance): one
+    // per set of bindings, program-wide, its #modify run first. Its
+    // refusal, said at the operator, is the use's error, never a reason to
+    // choose another (spec 7.13); so is any reason it makes none, said.
+    if (proc->is_generic) {
+        proc = check_instance(c, proc, call->args, callee, at);
+        if (!proc) {
+            *said = true;
+            return nullptr;
+        }
+    }
     callee->name = proc->name;
     callee->decl = proc;
-    call->callee = callee;
     call->proc = proc;
-    call->reversed = chosen.swapped;
     // Each operand converts to its parameter's type, an untyped one or one
     // waiting as an argument does: 300 doesn't fit in a u8.
     s64 errors = c->diag->error_count;
     for (s64 i = 0; i < count; i++) {
-        Ast *arg = operands[chosen.swapped ? count - 1 - i : i];
-        array_add(&call->args, arg);
         Type *t = proc->params[i]->type;
-        if (!check_convert(c, arg, t)) report_no_conversion(c, arg, t);
+        if (!check_convert(c, call->args[i], t)) report_no_conversion(c, call->args[i], t);
     }
     if (c->diag->error_count != errors) {
         *said = true;
