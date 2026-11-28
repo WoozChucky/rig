@@ -781,3 +781,4 @@ bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 
 - **Q2, a generic operator's `#modify` refusing.** It is an error at the use, as #228 made it for every generic.
 - **Q3, `#symmetric`.** Only on `+ * & | ^ == !=`.
 - **Q4, the word `operator`.** It is a reserved keyword, with a message of its own for a program that names something `operator`.
+- **Q5, `enum_flags` operands.** The issue's "(not an `enum_flags` type for `| & ^ ~`, which are built in)" is read narrowly: only the built-in's own operand forms are refused (`Look | Look`, `~Look`, `*Look |= Look`, `Look | 0`). `operator | :: (f: Look, n: int)` is allowed, and `f | n` with a typed `int` calls it (Decisions 3, 5 and 11).
