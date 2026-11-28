@@ -3820,6 +3820,7 @@ static bool resolve_signature(Checker *c, Ast_Proc *proc) {
     if (proc->op != TOKEN_EOF && !proc->instance) {
         check_operator_declaration(c, proc);
         proc->had_errors |= c->diag->error_count != errors;
+        proc->refused = proc->had_errors;  // no body is checked before its signature
     }
     if (proc->instance) proc->instance->had_errors = c->diag->error_count != errors;
     c->resolving.count--;
@@ -4226,10 +4227,10 @@ void check_operator_duplicates(Checker *c) {
             // One whose operands' types aren't all known
             // (operand_types_known) has none to compare.
             Ast_Proc *later = declared[i];
-            if (later->had_errors || !operand_types_known(c, later)) continue;
+            if (later->refused || !operand_types_known(c, later)) continue;
             for (s64 j = 0; j < i; j++) {
                 Ast_Proc *earlier = declared[j];
-                if (earlier->had_errors || !operand_types_known(c, earlier) ||
+                if (earlier->refused || !operand_types_known(c, earlier) ||
                     earlier->params.count != later->params.count) {
                     continue;
                 }
@@ -4256,7 +4257,7 @@ void check_operator_duplicates(Checker *c) {
                 } else {
                     continue;
                 }
-                later->had_errors = true;
+                later->had_errors = later->refused = true;
                 break;
             }
         }

@@ -1820,9 +1820,37 @@
 //   two declarations of one operator whose operands are of the same types,
 //   or one a #symmetric one serves swapped, and gives it had_errors; one
 //   whose operands' types aren't all known is compared with none.
+// - A use of a binary operator, or of the unary - or ~ (check_expr.cpp's
+//   check_binary and check_unary), checks its operands as values, a .{...}
+//   or a .NAME keeping the type it waits for. The built-in operator takes
+//   them first when it can (builtin_operator_takes: an enum's comparisons, a
+//   flags type's | & ^ with its own type, 0 or a .NAME, and its ~), after a
+//   comparison of types and a tag test, which come first as ever; so these
+//   stay constants. Otherwise, when a typed operand's type takes operators
+//   and the operator has a declaration of as many parameters as the use has
+//   operands (looks_for_operator), use_operator chooses among them: a typed
+//   operand matches only its parameter's own type, an untyped constant or a
+//   waiting value a type it converts to (operand_matches), #symmetric one
+//   swapped when the written order doesn't match; an exact match, every
+//   untyped constant at its default type and none waiting, beats one that
+//   converts, and two left equal are said, naming each. A declaration
+//   refused (Ast_Proc.refused) is never chosen, and a generic one isn't, for
+//   now. A != matching nothing calls the == that matches, negated. The
+//   chosen operator becomes an Ast_Call on the use (Ast_Binary.call,
+//   Ast_Unary.call), at the operator, its arguments the operands, each
+//   converted to its parameter's type, in parameter order (Ast_Call.reversed
+//   when swapped); it needs a context as any call does. The use is never a
+//   constant. While a top-level #if's condition is decided, a use that would
+//   look is refused instead: it would run code. With none matching, the
+//   built-in operator says what it says today, of a waiting operand first
+//   (builtin_operand).
 // - What a later stage may rely on: an operator is a procedure as any
 //   other, in Ast_File.procs, its body checked and lowered as any; only its
-//   symbol is its own.
+//   symbol is its own. A use with a call is that direct call: the walk of a
+//   #run's code reaches the operator through it (check_run.cpp's
+//   push_operands), and lowering lowers it, a reversed call's operands
+//   worked out left first, then passed in order, a negated one's i1
+//   flipped; its operand_type is null.
 //
 // The program.
 // - #foreign's only library is libc, the C runtime every program links.

@@ -85,7 +85,7 @@ static void reach_described(Reach *r, Type *t) {
 
 // What expression e holds, onto `list`, the last first, so a worklist pops
 // them in source order: a call's callee and arguments, an operator's
-// operands (a spread's too), a cast's value, a field's struct, an element's
+// operands (a spread's too), or a declared operator's call, a cast's value, a field's struct, an element's
 // array and index, a literal's values. Nothing for a name, a number, a
 // string, a bool, null, size_of, type_info, context, a default
 // #caller_location, a #run, whose operand was checked as it was, or an
@@ -102,12 +102,25 @@ static void push_operands(Array<Ast *> *list, Ast *e) {
         array_add(list, call->callee);
         break;
     }
-    case AST_UNARY: array_add(list, ((Ast_Unary *)e)->operand); break;
-    case AST_SPREAD: array_add(list, ((Ast_Spread *)e)->operand); break;
-    case AST_BINARY:
-        array_add(list, ((Ast_Binary *)e)->right);
-        array_add(list, ((Ast_Binary *)e)->left);
+    // A declared operator's use (spec 7.13) is the call made for it, whose
+    // arguments are its operands: so the procedure is reached, and each
+    // operand once.
+    case AST_UNARY: {
+        Ast_Unary *u = (Ast_Unary *)e;
+        array_add(list, u->call ? (Ast *)u->call : u->operand);
         break;
+    }
+    case AST_SPREAD: array_add(list, ((Ast_Spread *)e)->operand); break;
+    case AST_BINARY: {
+        Ast_Binary *b = (Ast_Binary *)e;
+        if (b->call) {
+            array_add(list, b->call);
+            break;
+        }
+        array_add(list, b->right);
+        array_add(list, b->left);
+        break;
+    }
     case AST_CAST: array_add(list, ((Ast_Cast *)e)->value); break;
     case AST_DEREF: array_add(list, ((Ast_Deref *)e)->operand); break;
     case AST_MEMBER: {
@@ -223,7 +236,8 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 // declaration: a procedure, a global or a constant (a local variable or a
 // parameter is in the body being walked); a using parameter's field, the
 // chain of members it means (Ast_Name.through). A call of a procedure
-// reaches the procedure, but never main, where the program starts: "main
+// reaches the procedure, a declared operator's use through the call made
+// for it (spec 7.13, push_operands), but never main, where the program starts: "main
 // is where the program starts; #run can't call it", at the #run ("...
 // #modify can't call it", at the #modify, in a #modify block). A #run is
 // walked through its value: one with none failed, or reached errors, said

@@ -298,6 +298,10 @@ struct Ast_Proc : Ast {
     Position symmetric_pos;           // where that #symmetric is written
     String symbol;                    // an operator's symbol, operator$add$Vec2$Vec2, set with its name by its
                                       // check (checker.cpp's check_operator_declaration); empty for any other
+    bool refused;                     // an operator's declaration said a mistake (spec 7.13), in its
+                                      // signature's check, its own rules or check_operator_duplicates: no use
+                                      // chooses it. had_errors counts its body's mistakes too, which leave its
+                                      // uses as they are, as a procedure's leave its calls
 };
 
 // A #modify { ... } block (spec 7.12): code a generic procedure or struct
@@ -563,9 +567,13 @@ struct Ast_Return : Ast {
 
 // A prefix operator applied to an operand: -e, ~e, !e, and *e, e's address
 // (Jai's way of writing C's &e).
+struct Ast_Call;
+
 struct Ast_Unary : Ast {
-    Token_Kind op;  // TOKEN_MINUS, TOKEN_TILDE, TOKEN_BANG, TOKEN_STAR
+    Token_Kind op;   // TOKEN_MINUS, TOKEN_TILDE, TOKEN_BANG, TOKEN_STAR
     Ast *operand;
+    Ast_Call *call;  // its operator's call (spec 7.13), made by the checker (check_expr.cpp's
+                     // use_operator), its one argument the operand; null for a built-in operator
 };
 
 // ..e: e's elements passed as a call's '..' arguments (spec 5.10), only as
@@ -702,6 +710,11 @@ struct Ast_Binary : Ast {
     Position end;        // just past its last token, the right operand's, as the parser read it
                          // ({} for one made after parsing): where a message's copy of that
                          // operand ends
+    Ast_Call *call;      // its operator's call (spec 7.13), made by the checker (check_expr.cpp's
+                         // use_operator): args the operands in parameter order; null for a
+                         // built-in operator. operand_type is then null
+    bool negated;        // != worked out as !(a == b), no != matching (spec 7.13): call is =='s,
+                         // its bool flipped
 };
 
 // The procedures built into the language for resizable arrays (spec 3.17),
@@ -742,6 +755,9 @@ struct Ast_Call : Ast {
                         // the checker, laid out; lowering builds it in a temporary of the
                         // caller's (none for N = 0: the view is zeroed); null when the
                         // callee takes no ..T or the call spreads (spec 5.10, 10.4)
+    bool reversed;      // a #symmetric operator's use with its operands swapped (spec 7.13), 2 * v
+                        // calling operator*(Vec2, float32): args[1], the left operand, is worked out
+                        // first, then args[0], then they're passed in order
 };
 
 struct Ast_Name : Ast {

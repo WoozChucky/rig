@@ -479,7 +479,7 @@ S is 12 bytes
 
 A field's type may be any type but `void`, but a struct cannot hold itself by value, directly or through other structs or arrays: that is `'Node' contains itself; it can hold a pointer to itself, *Node`. Anything behind a pointer, in a view or in a resizable array lies elsewhere, so `*Node`, `[]Node`, `[..]Node` (section 3.17), `[2]*Node` and `*[2]Node` are all allowed as fields of `Node`. A struct whose size would depend on itself through a constant or a global, as in an array count, is `'S' is defined in terms of itself`, and so is one whose array count runs code describing it, behind a pointer too, which needs its layout first (section 7.8).
 
-A struct value is copied whole by assignment, as an argument and as a result. Structs are not compared by any operator.
+A struct value is copied whole by assignment, as an argument and as a result. Structs are compared by no built-in operator; a program may declare `==` for one, and any other operator (section 7.13).
 
 A struct may have anonymous members among its fields, `union { ... };` and `struct { ... };`, each a field with no name whose own fields the struct reaches as its own (section 3.19). It may also take in another struct's fields with a `using` field, `using entity: Entity;`, a field as any other whose struct's fields it reaches as its own too, `p.position` for `p.entity.position` (section 3.21).
 
@@ -1046,7 +1046,7 @@ main :: () {
 example.rig:5:10: runtime error: the value doesn't fit in 'Small'
 ```
 
-**Operators.** `== != < <= > >=` compare two values of the same enum type, as numbers of its integer type, by its sign (section 5.6); a flags value also compares with `0`. `| & ^` take two values of the same `enum_flags` type, or one and `0`, and give that type, and `~` takes one (sections 5.5, 5.8), each wrapping as its integer type does: in the first example's `Look`, an `enum_flags u8` whose `ALL` is 51, `~Look.ALL` is 204. So do `|=`, `&=` and `^=` (section 6.4). No other operator takes an enum: `'+' needs numbers, not 'Mode'`, `'|' needs integers, not 'Mode'` for an enum that isn't flags, `mismatched types 'Mode' and 'int' for '=='; cast one of them`. Nor does a condition (`the condition of 'if' must be a bool, not 'Mode'`), nor an array's count: `[Mode.FREE]int` is `an array's count must be an integer, not 'Mode'`, and `[cast(int) Mode.FREE_ALL + 1]int` is how.
+**Operators.** `== != < <= > >=` compare two values of the same enum type, as numbers of its integer type, by its sign (section 5.6); a flags value also compares with `0`. `| & ^` take two values of the same `enum_flags` type, or one and `0`, and give that type, and `~` takes one (sections 5.5, 5.8), each wrapping as its integer type does: in the first example's `Look`, an `enum_flags u8` whose `ALL` is 51, `~Look.ALL` is 204. So do `|=`, `&=` and `^=` (section 6.4). No other operator is built in for an enum: `'+' needs numbers, not 'Mode'`, `'|' needs integers, not 'Mode'` for an enum that isn't flags, `mismatched types 'Mode' and 'int' for '=='; cast one of them`. A program may declare one, `operator + :: (m: Mode, n: int) -> Mode` (section 7.13), but can't replace a built-in one: these operands still take the operators above, constants as ever, whatever is declared. Nor does a condition (`the condition of 'if' must be a bool, not 'Mode'`), nor an array's count: `[Mode.FREE]int` is `an array's count must be an integer, not 'Mode'`, and `[cast(int) Mode.FREE_ALL + 1]int` is how.
 
 **Constants.** A member, a cast of a constant to an enum and the flags operators on constants are constants of the enum type (section 5.9): they fold, and work in `#if` (`#if DEFAULT == .FREE`), in constants (`DEFAULT :: Mode.FREE;`), as a global's value and in a `#run`'s code. A member is no place: `can't assign to 'Mode.FREE': it's an enum's member`, and `can't take the address of 'Mode.FREE': it's an enum's member`.
 
@@ -1222,7 +1222,7 @@ false 0 true
 union(8 bytes) {kind = 2, union(8 bytes)} {n = 1, {a = 2, b = 3}}
 ```
 
-**Comparison.** Unions are not compared by any operator, as structs aren't: `'==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Value'`, `'<' needs numbers, not 'Value'`.
+**Comparison.** Unions are compared by no built-in operator, as structs aren't: `'==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Value'`, `'<' needs numbers, not 'Value'`. A program may declare `==` for one, and any other operator (section 7.13).
 
 **C.** A pointer to a union is passed to C as a pointer to a C union of the same layout (section 7.6), so a C function that takes a `union value *` is declared with a `*Value`. A union is not passed to or returned from C by value, for now, as a struct isn't: `a foreign procedure can't take a 'Value' yet; pass a pointer to it`, `a foreign procedure can't return a 'Value' yet`, and the same for a `#c_call` procedure.
 
@@ -1384,7 +1384,7 @@ main :: () {
 true true false
 ```
 
-**Comparison.** Two tagged unions aren't compared, nor is one with anything but a member's name: `s == t`, `s == null` and `s != 1` are `'==' compares a tagged union only with a member's name, as in s == .empty` (`'!='`), at the operator; `s < t` is `'<' needs numbers, not 'Shape'`.
+**Comparison.** Two tagged unions aren't compared by a built-in operator, nor is one with anything but a member's name: `s == t`, `s == null` and `s != 1` are `'==' compares a tagged union only with a member's name, as in s == .empty` (`'!='`), at the operator; `s < t` is `'<' needs numbers, not 'Shape'`. A program may declare `==` for two, `operator == :: (a: Shape, b: Shape) -> bool`, and any other operator (section 7.13); a tag test, `s == .circle`, stays built in whatever is declared.
 
 **Constants.** A tagged union's literal whose value is constant data (section 5.9), and `Shape.empty`, are constant data, a constant's value or a global's, as a struct's literal is. No member of one is folded, members being read only in a switch: `if K == {` on a constant `K` reads its read-only data, `it` read-only. A `#run`'s tagged union is baked as its tag and the value of the member it holds (section 7.8).
 
@@ -2050,7 +2050,7 @@ A condition with an error takes neither branch, and neither is checked, so the c
 **At the top level** a branch holds what the top level holds: procedures, structs, unions, enums, constants, global variables, `#load`s, `#import`s, `#run`s and other `#if`s, nested as deeply as blocks may be (section 9.4). The `#if` declares no name itself. The taken branch's declarations join the program's one top level (section 4.6), as if written in place of the `#if`: visible everywhere in the program, before the `#if` and after it, in every file. `main` may be declared in a branch. Two branches of one `#if` may declare the same name, since only one is taken; a name declared both in the taken branch and outside it is `'x' is already declared at PATH:L:C`, at the later of the two (section 4.6). A branch's declarations may be written unindented, as C's `#ifdef` has them: only the branch's `}` ends it (section 9.2).
 
 - **When.** The top-level `#if`s are decided once the files outside every `#if` are read, before anything else is checked: file by file in load order (section 2.13), each file's in source order, and an `#if` nested in a taken branch where it is met. A taken branch's `#load`s and `#import`s are read then, and the top-level `#if`s of the files they reach are decided in their turn.
-- **What a condition may use.** A top-level condition is worked out before the program is checked, from what is known by then: literals, the predeclared `OS` and `Operating_System`, and the constants declared outside every top-level `#if`, in any file, with what they need in turn (other constants, and the structs whose sizes they take). A name declared in a branch of a top-level `#if` read by then, taken or not, at any depth, or in a file that only a taken branch loads and that has been read by then, reached from another top-level condition, directly or through constants and types, is `'LEVEL' is declared in a top-level #if, so it can't decide another top-level #if`, at the name: what the branches declare isn't known until the `#if`s are decided. What has been read by then follows the order files are read in (under **Load order**, below), so a name that only a file not read yet declares is `unknown identifier`, or nothing while a `#load` or a condition has failed. Running code would need the whole program checked, so a `#run` reached from a top-level condition, one in a constant's value included, is `a top-level #if's condition can't run code while compiling, for now`, at the `#run`, and so is a use of a generic that carries a `#modify` block, at the use (section 7.12). A condition in a body has neither limit (below).
+- **What a condition may use.** A top-level condition is worked out before the program is checked, from what is known by then: literals, the predeclared `OS` and `Operating_System`, and the constants declared outside every top-level `#if`, in any file, with what they need in turn (other constants, and the structs whose sizes they take). A name declared in a branch of a top-level `#if` read by then, taken or not, at any depth, or in a file that only a taken branch loads and that has been read by then, reached from another top-level condition, directly or through constants and types, is `'LEVEL' is declared in a top-level #if, so it can't decide another top-level #if`, at the name: what the branches declare isn't known until the `#if`s are decided. What has been read by then follows the order files are read in (under **Load order**, below), so a name that only a file not read yet declares is `unknown identifier`, or nothing while a `#load` or a condition has failed. Running code would need the whole program checked, so a `#run` reached from a top-level condition, one in a constant's value included, is `a top-level #if's condition can't run code while compiling, for now`, at the `#run`, and so is a use of a generic that carries a `#modify` block, at the use (section 7.12), and a use of an operator whose typed operand is of a type that takes declared ones, at the operator, when one of that operator is declared (section 7.13): the use would call it. An operator declared in a top-level `#if`'s branch isn't known there either, so a use it alone would serve says what the built-in operator says. A condition in a body has neither limit (below).
 - **A condition with an error** leaves the program without whatever its branches might have declared, as a `#load` that fails leaves it without its file (section 2.13): no name anywhere in the program is then `unknown identifier` or `unknown type`, nor is `main` reported missing.
 - **Load order** is the one the program would have with only its taken branches written: a taken branch's `#load` and `#import` take their places where the `#if` is (section 2.13). Diagnostics are sorted in it (section 9.1), and the top-level `#run`s run in it (section 7.8). The files are read in another order: the files outside every `#if` first, then, as each `#if` is decided in turn, a taken branch's `#load`s and `#import`s, every file they reach read at once, outside its own `#if`s. That order still decides two things about a file loaded more than once: it is named by the first of its `#load`s read, when they spell its path differently (section 9.1), and when it can't be read, it is reported there. A file loaded both in a taken branch and outside every `#if`, say, is named, and reported, at the first of its `#load`s outside; and when `main.rig` loads `a.rig` in one taken branch and `./d.rig` in a later one, and `a.rig` loads `d.rig`, the file is `d.rig`, and reported at `a.rig`'s `#load`, though `main.rig`'s comes first in load order.
 - **Build programs** are known once the top-level `#if`s are decided (section 7.9): a `main` or an `#import "Compiler";` in a branch not taken doesn't count.
@@ -2166,7 +2166,7 @@ Postfix operators bind tightest, then prefix operators, then the binary operator
 
 These are Go's levels. Binary operators of the same level associate to the left: `a - b - c` is `(a - b) - c`. Postfix operators apply left to right: `a.b.c` is `(a.b).c`, `a[i].x[j]` is `((a[i]).x)[j]`, and `f(x).*` dereferences the call's result. A prefix operator applies to its whole postfix operand: `-a.b` is `-(a.b)`, `*a[0]` is `*(a[0])`, and `*p.*` is `*(p.*)`. So `#run f().x` runs the call and takes its field, while `#run f() + 1` runs `f()` alone, and adds 1 to its value (section 7.8). Likewise `f(..a + b)` spreads `a` alone, which is then no argument of its own and is refused (section 5.10).
 
-So the comparisons bind looser than arithmetic (`a + 1 < b` compares the sum), `&` is multiplicative (`x & 1 == 0` is `(x & 1) == 0`, unlike C), and `&&` binds tighter than `||` (`a || b && c` is `a || (b && c)`). A `*` where an operand is expected is the address operator; between two operands, a multiplication (`a * *b`).
+So the comparisons bind looser than arithmetic (`a + 1 < b` compares the sum), `&` is multiplicative (`x & 1 == 0` is `(x & 1) == 0`, unlike C), and `&&` binds tighter than `||` (`a || b && c` is `a || (b && c)`). A `*` where an operand is expected is the address operator; between two operands, a multiplication (`a * *b`). An operator a program declares (section 7.13) has its built-in operator's level and associates the same way: `a + b * c` is `a + (b * c)` whatever the operands' types.
 
 ### 5.3 Arithmetic operators
 
@@ -2176,7 +2176,7 @@ So the comparisons bind looser than arithmetic (`a + 1 < b` compares the sum), `
 - one untyped: it takes the other's type (section 3.12), if it can;
 - both typed: the same type, or the one the other converts to implicitly (section 3.13). An `int` with an `s64` gives the left operand's type.
 
-Anything else is `mismatched types 'u32' and 's32' for '+'; cast one of them`. An operand that is not a number is `'+' needs numbers, not 'bool'` (`'%' needs integers, not 'float32'` for `%`).
+Anything else is `mismatched types 'u32' and 's32' for '+'; cast one of them`. An operand that is not a number is `'+' needs numbers, not 'bool'` (`'%' needs integers, not 'float32'` for `%`). With a struct, a union or an enum operand, the operator a program declares for the operands' types is called instead, when one is (section 7.13).
 
 There is no integer promotion: `u8 + u8` is a `u8`. **Integer arithmetic wraps**, two's complement, at the width of the type: the result is the true result reduced modulo 2^width into the type's range. Overflow is never an error at run time; only untyped constant arithmetic, which is exact, can overflow (`constant overflows 'int'`). A typed constant expression folds with the same wrapping as at run time.
 
@@ -2210,7 +2210,7 @@ A divisor that is the constant 0 is the compile-time error `division by zero`, a
 
 ### 5.5 Bitwise operators and shifts
 
-`&`, `|` and `^` (and, or, exclusive or) take two integers that meet at a type as arithmetic operands do (section 5.3), and give that type. The prefix `~` gives the bitwise complement of an integer: `'~' needs an integer, not 'bool'` otherwise. All four also take the values of an `enum_flags` type and give that type (section 3.18): `| & ^` two of the same type, or one and `0`, and `~` one; `f | 1` is `mismatched types 'Look' and 'int' for '|'; cast one of them`, and an enum that isn't flags takes none of them (`'|' needs integers, not 'Mode'`).
+`&`, `|` and `^` (and, or, exclusive or) take two integers that meet at a type as arithmetic operands do (section 5.3), and give that type. The prefix `~` gives the bitwise complement of an integer: `'~' needs an integer, not 'bool'` otherwise. All four also take the values of an `enum_flags` type and give that type (section 3.18): `| & ^` two of the same type, or one and `0`, and `~` one; `f | 1` is `mismatched types 'Look' and 'int' for '|'; cast one of them`, and an enum that isn't flags takes none of them (`'|' needs integers, not 'Mode'`). With a struct, a union or an enum operand, any of these the program declares for the operands' types is called instead, when one is, but a flags type's own (section 7.13).
 
 `<<` and `>>` shift their left operand by the number of bits their right operand gives. The result has the left operand's type; the amount may be of any integer type and need not match. When the left operand is an untyped constant and the amount is not a constant, the left operand becomes an `int`. The amount is taken modulo the left operand's width in bits, 64 for an untyped constant (only its low bits are used: for a 32-bit type, `x << 33` shifts by 1, and `1 << 64` is 1), so every shift is defined, as on x86. `>>` is an arithmetic shift for a signed type, bringing in copies of the sign bit, and a logical shift for an unsigned type, bringing in zeros. `<<` on an untyped constant must not push bits past `int`'s range (`constant overflows 'int'`).
 
@@ -2227,7 +2227,7 @@ A divisor that is the constant 0 is the compile-time error `division by zero`, a
 - **Tagged unions** are tested with `==` and `!=` against a member's name only, `s == .empty`, `s != Shape.circle`, either order: whether the union holds that member (section 3.20). With anything else, another tagged union too, it is `'==' compares a tagged union only with a member's name, as in s == .empty`; a tagged union has no order (`'<' needs numbers, not 'Shape'`).
 - **Types** are compared with `==` and `!=` only, when either operand names a type (section 5.20): the other must name one too, and the result is a constant `bool`, true for `==` when the two are the same type (section 3.1). A type and a value are `'==' compares a type only with a type, as in T == int`, at the operator; a type has no order (`<` says of each type operand `'int' is a type, not a value`, as anywhere a value goes).
 
-Nothing else is compared: `'==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Vec2'`.
+Nothing else is compared by a built-in operator: `'==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Vec2'`. With a struct, a union or an enum operand, a comparison the program declares for the operands' types is called instead, when one is, but an enum's own six, and `!=` is worked out from a declared `==` when no `!=` is declared (section 7.13).
 
 ### 5.7 Logical operators
 
@@ -2244,7 +2244,7 @@ Nothing else is compared: `'==' needs numbers, bools, pointers, procedure values
 | `..x` | a view, an array or a resizable array | `x`'s elements as a call's `..` arguments, only as the last argument of a call whose procedure takes a `..T` parameter (section 5.10) |
 | `#run x` | a value | `x`'s value, worked out while compiling (section 7.8) |
 
-`-` on anything else is `'-' needs a number, not 'bool'`.
+`-` on anything else is `'-' needs a number, not 'bool'`. On a struct, a union or an enum operand, the `-` or `~` a program declares for its type is called instead, when one is, but a flags value's `~` (section 7.13).
 
 ### 5.9 Constant expressions
 
@@ -2254,7 +2254,7 @@ A constant expression is one whose value is known while compiling. The compiler 
 - the name of a constant holding a number, a `bool`, `null` or an enum's value, the predeclared `OS` included (section 4.9);
 - an enum's member, `Mode.FREE`, and `.FREE` once it takes its enum (section 3.18);
 - `size_of(T)` and an array's `.count`;
-- `-`, `~` or `!`, or an arithmetic, bitwise, shift, comparison or logical operator, applied to constant operands (an address, `*x`, is never a constant);
+- `-`, `~` or `!`, or an arithmetic, bitwise, shift, comparison or logical operator, applied to constant operands (an address, `*x`, is never a constant), but an operator a program declares (section 7.13): its use calls a procedure, so it is never a constant, even of constants, and `#run (A + B)` is how to get one;
 - a tag test, `s == .empty` or `s != Shape.circle`, whose tagged union is constant data (section 3.20);
 - a comparison of two types, `int == s64` or `[]int != [..]int` (section 5.20);
 - a cast of a constant to a number type, an enum type or `bool`, and a cast of `null` to a pointer type;
@@ -2468,7 +2468,7 @@ array literals
 
 ### 5.18 Order of evaluation
 
-- The operands of a binary operator are evaluated left to right; `&&` and `||` evaluate their right operand only when needed (section 5.7).
+- The operands of a binary operator are evaluated left to right; `&&` and `||` evaluate their right operand only when needed (section 5.7). An operator a program declares (section 7.13) evaluates them so too, each once, then calls its procedure: a `#symmetric` one called with them swapped, `2 * v` as `operator*(Vec2, float32)`, still works out `2` first, and a `!=` worked out from `==` calls `==` after both.
 - A call's arguments are evaluated left to right, before the call. A call through a procedure value evaluates the callee first (`table[next()]` before any argument), then the arguments, then checks that the value is not null (section 8.4), so the arguments' effects happen even when the call fails. The default values of the parameters a direct call leaves out, those after a `..T` parameter included (section 5.10), are evaluated after its arguments, in parameter order, all before the call, every time the call runs (section 7.2). The context a call passes (section 7.10) is the one current at the call: an argument may change its fields, but never which context is current, so it is the same before the arguments and after them. A call's `..` arguments are evaluated in order with the others, each put into the call's temporary array as it is worked out, all before the call; a spread's operand is evaluated where it is written, last (section 5.10).
 - A compound literal's values are evaluated in the order written.
 - Indexing evaluates what is indexed (an array's address, a view's, a string's or a resizable array's count and data, a pointer's value) before the index, so `v[f()]` indexes `v` as it was before `f` ran.
@@ -2937,7 +2937,7 @@ many
 
 **Telling it from an `if`.** An `==` right before a `{` ends the expression it follows, however deep, and is never a comparison, since no expression starts with `{`. So `if a == b {` and `if x == .{1, 2} {` are `if`s, comparing, and `if (x) == {`, `if a && b == {` and `if it > limit == {` are switches on `x`, `a && b` and `it > limit`. Anywhere else an expression is followed by `== {`, it is the error for what was expected after the expression: `x := a == { };` is `expected ';', found '=='`, `if (x == {` is `expected ')', found '=='`, and `while x == {`, `#if x == {` and `push_context x == {` are `expected '{', found '=='`. There is no switch while compiling: an `#if` picks code, and a switch is always code that runs.
 
-**What it switches on.** `x` is checked once, as an operand: an integer, an enum (section 3.18), flags included, a `bool`, a `string`, a pointer, `*void` included, or a tagged union (below; a pointer to one is a pointer). An untyped constant takes its default type (section 3.12): `if 3 == {` is on an `int`. Anything else, a float, a struct, a union, an array, a view, a resizable array, a procedure value or an `Any`, is `a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not 'float64'`, at `x`'s start, naming its type; `.FREE` alone is `this member's enum isn't known; write it with its enum, as in Mode.FREE`, as anywhere nothing gives it one. A switch on a constant is a statement as any other: each case is checked and compiled, and the one with the constant's value runs.
+**What it switches on.** `x` is checked once, as an operand: an integer, an enum (section 3.18), flags included, a `bool`, a `string`, a pointer, `*void` included, or a tagged union (below; a pointer to one is a pointer). An untyped constant takes its default type (section 3.12): `if 3 == {` is on an `int`. Anything else, a float, a struct, a union, an array, a view, a resizable array, a procedure value or an `Any`, is `a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not 'float64'`, at `x`'s start, naming its type, a struct's even when the program declares an `==` for it (section 7.13): a switch compares by the built-in `==`, its cases known while compiling, and never calls a procedure to; `.FREE` alone is `this member's enum isn't known; write it with its enum, as in Mode.FREE`, as anywhere nothing gives it one. A switch on a constant is a statement as any other: each case is checked and compiled, and the one with the constant's value runs.
 
 **On a tagged union.** A switch on a tagged union switches on its tag: each case names a member, `case .circle;` or `case Shape.circle;`, and inside it `it` is that member, in the union itself; every member needs a case, or the switch a `case;`, and no case ends with `#through`. Section 3.20 gives its rules and messages; the rest of this section is the other switches', but for `case;`, the blocks and jumps, `else` and the syntax, which are the same. One with a case for every member reaches its end only through a case that does (section 6.11).
 
@@ -4474,6 +4474,69 @@ example.rig:8:44: error: 'operator-(Vec2, Vec2)' must return a value on every pa
                                                ^
 ```
 
+**Which uses call one.** A use of a binary operator, or of the unary `-` or `~`, lets the built-in operator have its operands first when it takes them: a comparison of types (section 5.20), a tag test, `s == .circle` (section 3.20), an enum's comparisons, of two of its values or of one and a `.NAME` under `==` and `!=`, and a flags type's `|`, `&` and `^` with a value of its type, the constant `0` or a `.NAME`, its comparisons and its `~` (section 3.18). So these stay what they are, constants of constants, deciding `#if`s, whatever is declared. Otherwise, when one of its operands is typed and of a struct, a union, a tagged union or an enum type, and the operator has a declaration with as many parameters as the use has operands, the use calls the declaration that matches its operands, if one does. An untyped constant, a `.NAME`, a `.{...}` or `null` never makes it look for one: `.{1, 2} + .{3, 4}` is still `this literal's type isn't known; write it before the '.', as in Vec2.{1, 2}`. With none matching, the built-in operator takes the operands and says what it says today: `'+' needs numbers, not 'Vec2'`. `&&`, `||`, `!`, the address `*` and a switch's cases (section 6.14) never call one.
+
+**Choosing one.** A declaration matches when each operand matches its parameter, in order: a typed operand only the parameter's own type, never one it would convert to, so an `s32` doesn't match a `float32`, a `u8` an `int`, nor a `*Player` a `*Entity` (section 3.21); an untyped integer constant an integer or float type, and an untyped float a float type; a `.NAME` an enum it is a member of, or a tagged union's member that holds nothing; a `.{...}` a struct or a union, a `.[...]` an array or a view, and `null` a pointer or a procedure type. The match is exact when each untyped constant is at its default type, `int` or `float32` (section 3.12), and no operand waits for a type; it converts otherwise. An exact match beats one that converts: with `operator * :: (v: Vec2, s: int)` declared beside the example's, `v * 2` calls it and `v * 2.5` calls `operator*(Vec2, float32)`. Two or more left equal are `'*' of 'Vec2' and 'int' matches 2 operators equally: 'operator*(Vec2, s32)' at PATH:L:C and 'operator*(Vec2, float32)' at PATH:L:C`, at the operator, naming each, in declaration order, at its keyword, and the operands' types as messages name them, an untyped integer's `int` (`'-' of 'Vec2' matches ...` for a unary one); the use then has no type. Chosen, each operand converts to its parameter's type as an argument does, so `v * 300` with only `operator * :: (v: Vec2, s: u8)` is `300 doesn't fit in 'u8'`, and `v + .{3, 4}` makes the literal a `Vec2`. The use is then a call of the operator: its value is the operator's result, a temporary as a call's is, so `(a + b).x`, `-(a + b) * 2`, `f(a + b)` and `print("{}", a + b)` work as with any call. A declaration refused for one of its mistakes above is never chosen.
+
+**#symmetric and !=.** A `#symmetric` operator also serves its operands swapped when the order written doesn't match: `2 * v` calls `operator*(Vec2, float32)` with `v` first. A `!=` with no `!=` declared that matches calls the `==` that matches, and gives the opposite: `a != b` is `!(a == b)`.
+
+**Order and precedence.** A declared operator has its built-in operator's precedence and associativity (section 5.2), and its operands are worked out left to right, each once, then its procedure is called, `#symmetric` or not, a `!=` worked out from `==` too (section 5.18): `next() * v` works out `next()` before `v`, though `v` is passed first.
+
+**Never a constant.** A use calls a procedure, so it is never a constant (section 5.9), even of constants: with `A :: Vec2.{1, 2};`, `X :: A + A;` is `the value of constant 'X' isn't known while compiling` (section 4.2), and a body's `#if A == A { }` is `the condition of '#if' must be known while compiling`. A `#run` works one out while compiling (section 7.8): `X :: #run (A + A);` is a `Vec2` constant, `R :: #run (Mode.A + 2);` a `Mode` one, and `#if #run (A == A) { }` decides. A top-level `#if`'s condition can't run code (section 4.9): there, a use whose typed operand is of a struct, a union, a tagged union or an enum type, the operator having a declaration of its operands' count, is `a top-level #if's condition can't run code while compiling, for now`, at the operator, and an operator declared in a top-level `#if`'s branch isn't known, so a use only it would serve says what the built-in operator says. No use is a statement either: `a + b;` is `only a call can be a statement, for now` (section 6.3).
+
+**The context.** An operator is a procedure that takes the context (section 7.10), so a `#c_call` body's use outside its pushes is `'operator+(Vec2, Vec2)' needs a context; a #c_call procedure has none until it pushes one, as in push_context default_context { ... }`, at the operator.
+
+```rig
+#import "Basic";
+
+Vec2 :: struct { x: float; y: float; }
+
+operator + :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x + b.x, a.y + b.y}; }
+operator - :: (v: Vec2) -> Vec2 { return .{-v.x, -v.y}; }
+operator * :: (v: Vec2, s: float) -> Vec2 #symmetric { return .{v.x * s, v.y * s}; }
+operator == :: (a: Vec2, b: Vec2) -> bool { return a.x == b.x && a.y == b.y; }
+
+Mode :: enum { A; B; C; }
+operator + :: (m: Mode, n: int) -> Mode { return cast(Mode) ((cast(int) m + n) % 3); }
+
+main :: () {
+    a := Vec2.{1, 2};
+    b := a + .{3, 4};
+    print("{} {} {}\n", b, 2 * a, -(a * 3));
+    print("{} {} {}\n", a == b, a != b, (a + a).y);
+    print("{} {}\n", Mode.B + 1, Mode.C + 1);
+}
+```
+
+```text
+{x = 4.0, y = 6.0} {x = 2.0, y = 4.0} {x = -3.0, y = -6.0}
+false true 4.0
+C A
+```
+
+```rig error
+Vec2 :: struct { x: float; y: float; }
+
+operator * :: (v: Vec2, s: s32) -> Vec2 { return v; }
+operator * :: (v: Vec2, s: float32) -> Vec2 { return v; }
+
+main :: () {
+    v := Vec2.{1, 2};
+    w := v * 2;
+    n: u8 = 2;
+    x := v * n;
+}
+```
+
+```text
+example.rig:8:12: error: '*' of 'Vec2' and 'int' matches 2 operators equally: 'operator*(Vec2, s32)' at example.rig:3:1 and 'operator*(Vec2, float32)' at example.rig:4:1
+        w := v * 2;
+               ^
+example.rig:10:12: error: '*' needs numbers, not 'Vec2'
+        x := v * n;
+               ^
+```
+
 ## 8. Runtime checks
 
 Some operations are checked while the program runs. A check that fails is a **runtime error**: it stops the program.
@@ -4699,6 +4762,7 @@ The sections defining each construct give its messages. Some of those met most o
 | `'&&' can't be overloaded; the operators that can are + - * / % & \| ^ << >> == != < <= > >= ~ and += -= *= /= %= &= \|= ^= <<= >>=` | 7.13 |
 | `operator + needs a parameter whose type is a struct, a union or an enum, as in operator + :: (a: Vec2, b: Vec2) -> Vec2` | 7.13 |
 | `'operator' is a keyword; it starts an operator's declaration, as in operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }` | 2.6, 7.13 |
+| `'*' of 'Vec2' and 'int' matches 2 operators equally: 'operator*(Vec2, s32)' at PATH:L:C and 'operator*(Vec2, float32)' at PATH:L:C` | 7.13 |
 | `'V' is a type, not a value` | 3.22, 5.20 |
 | `'u8' is a built-in type` | 3.1, 3.22, 3.23 |
 | `'$' declares a type parameter only in a procedure's parameter, as in max :: (a: $T, b: T) -> T` | 7.11 |

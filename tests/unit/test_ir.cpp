@@ -8051,3 +8051,28 @@ TEST(operator_symbols_that_collide_are_numbered) {
     if (second) CHECK_STR(second->source_name, "operator+([]*int, Vec2)");
     arena_free(&a);
 }
+
+TEST(symmetric_operands_are_worked_out_left_to_right) {
+    // f() * v calls the #symmetric operator*(Vec2, float32) with its
+    // operands swapped, but works them out as written (spec 5.18): f's
+    // call first, then v's copy, the argument an aggregate is passed as;
+    // then the operator's call, after its result's slot and the context,
+    // v's copy before f's result.
+    Arena a = arena_make();
+    String ir = proc_ir(ir_print(&a, lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                           "operator * :: (v: Vec2, s: float) -> Vec2 #symmetric "
+                                                           "{ return v; }\n"
+                                                           "f :: () -> float { return 2; }\n"
+                                                           "main :: () { v := Vec2.{1, 2}; d := f() * v; }\n")),
+                        "main");
+    CHECK(contains(ir, "  %10 = local 8 align 4\n"  // d
+                       "  %11 = local 8 align 4\n"  // the operator's result
+                       "  %12 = load ptr %2\n"      // the context, for the operator
+                       "  %13 = load ptr %2\n"      // and for f
+                       "  %14 = call @f(%13)\n"
+                       "  %15 = local 8 align 4\n"  // v's copy
+                       "  copy %15, %4, 8\n"
+                       "  call @operator$mul$Vec2$float32(%11, %12, %15, %14)\n"
+                       "  copy %10, %11, 8\n"));
+    arena_free(&a);
+}

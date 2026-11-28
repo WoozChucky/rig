@@ -325,15 +325,17 @@ bool builtin_operator_takes(Token_Kind op, Type *left, Type *right, bool zero);
 // An operator's declaration's own rules (spec 7.13, checker.h), in
 // resolve_signature once its signature's check is done, for a declaration,
 // never an instance: each mistake said, at its 'operator' keyword unless
-// it has a place of its own, and counted into its had_errors, so no use
-// chooses it. Then, once its parameters' types are known, its name,
+// it has a place of its own, and counted into its had_errors, which
+// resolve_signature makes it refused (Ast_Proc.refused), so no use chooses
+// it. Then, once its parameters' types are known, its name,
 // operator+(Vec2, Vec2) (operator_name), and its symbol (operator_symbol).
 void check_operator_declaration(Checker *c, Ast_Proc *proc);
 
 // In check()'s pass over the declarations, after the signatures: an
 // operator declared twice (spec 7.13), "'operator+(Vec2, Vec2)' is already
 // declared at PATH:L:C", or one a #symmetric one already serves, said at
-// the later, which gets had_errors.
+// the later, which is refused (Ast_Proc.refused, and had_errors): no use
+// chooses it. One refused already is compared with none.
 void check_operator_duplicates(Checker *c);
 
 // Operator proc's name (spec 7.13, 10.7): 'operator', its token and its
@@ -589,6 +591,25 @@ bool is_division(Token_Kind op);
 // Whether op is + - * /: the arithmetic operators that take floats as well
 // as integers (spec 6.4). The others, % & | ^ << >>, take integers only.
 bool takes_floats(Token_Kind op);
+
+// The operator `op` declared for `operands` (spec 7.13, checker.h), `count`
+// of them, 1 or 2, checked as values, as written, left first, made into its
+// call at `at`, the operator: the declarations of op with `count`
+// parameters that match (a typed operand its parameter's own type, an
+// untyped constant or a value waiting for a type one it converts to, a
+// #symmetric one's in either order), exact matches before those that
+// convert. Chosen, each operand converts to its parameter's type, as an
+// argument does, and is the call's argument, in parameter order
+// (Ast_Call.reversed when swapped); the call needs a context as any does
+// (check_call_context), and has the operator's result type. `written` is
+// the operator as written, which an ambiguity names: "'*' of 'Vec2' and
+// 'int' matches 2 operators equally: 'operator*(Vec2, s32)' at PATH:L:C
+// and 'operator*(Vec2, float32)' at PATH:L:C", at `at`. Null with *said
+// false when none matches, nothing said; null with *said true after an
+// ambiguity or an operand that doesn't convert (said). checker.cpp's
+// check_assign, included before this file, calls it too.
+Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **operands, s64 count, Position at,
+                       bool *said);
 
 // check_run.cpp
 

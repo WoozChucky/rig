@@ -2227,7 +2227,9 @@ static s32 lower_expr(Lowering *l, Ast *e) {
         return lower_literal(l, made);
     }
     case AST_UNARY: {
+        // A declared operator (spec 7.13) is the call the checker made.
         Ast_Unary *u = (Ast_Unary *)e;
+        if (u->call) return lower_call(l, u->call);
         if (u->op == TOKEN_STAR) return lower_address(l, u->operand);
         Ir_Type t = ir_type_of(e->type);
         s32 x = lower_value(l, u->operand, e->type);
@@ -2244,7 +2246,15 @@ static s32 lower_expr(Lowering *l, Ast *e) {
         return emit_binary(l, IR_XOR, t, x, emit_constant(l, t, ~(u64)0));
     }
     case AST_BINARY: {
+        // A declared operator (spec 7.13) is the call the checker made, its
+        // operands its arguments; a != worked out from == flips its i1.
         Ast_Binary *b = (Ast_Binary *)e;
+        if (b->call) {
+            s32 result = lower_call(l, b->call);
+            if (!b->negated) return result;
+            Ir_Type t = ir_type_of(e->type);
+            return emit_binary(l, IR_XOR, t, result, emit_constant(l, t, 1));
+        }
         if (b->op == TOKEN_AMP_AMP || b->op == TOKEN_PIPE_PIPE) return lower_logical(l, b);
         if (e->type == &type_bool && b->operand_type == &type_string) return lower_string_comparison(l, b);
         if (b->operand_type && b->operand_type->kind == TYPE_STRUCT && b->operand_type->is_tagged) {
@@ -2851,7 +2861,15 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results)
     // (issue #197, spec 5.10): the first left out is the one after it.
     Type *view = call_variadic_type(call);
     s64 fixed = view ? call_variadic_index(call) : call->args.count;
-    for (s64 i = 0; i < fixed; i++) {
+    if (call->reversed) {
+        // A #symmetric operator's operands swapped (spec 7.13): the left
+        // one, args[1], is worked out first, as written (spec 5.18), then
+        // they're passed in the parameters' order.
+        s32 left = lower_argument(l, call->args[1], proc->params[1]->type);
+        array_add(&args, lower_argument(l, call->args[0], proc->params[0]->type));
+        array_add(&args, left);
+    }
+    for (s64 i = 0; i < fixed && !call->reversed; i++) {
         Type *t = i >= params ? extra_argument_type(call->args[i])
                   : proc      ? proc->params[i]->type
                               : callee->params[i];
