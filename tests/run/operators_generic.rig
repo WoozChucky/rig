@@ -11,7 +11,10 @@
 // match, which takes the written one, q. Vec2 + x, for a u8 x, makes the
 // instance operator+(Vec2, int) the #modify asks for, beside the declared
 // operator+(Vec2, int) that Vec2 + n calls: the two have their own
-// symbols. The same compiled, interpreted and in a top-level #run.
+// symbols. A #modify block may use operators: as_sum's makes T float only
+// when Vec2's + and the generic + and == give what they should, so
+// as_sum(3) prints 3.0. The same compiled, interpreted and in a top-level
+// #run.
 #import "Basic";
 #load "load/operators_generic.rig";
 
@@ -46,6 +49,12 @@ sum :: (values: []$T) -> T {
     return t;
 }
 twice :: (v: $T) -> T { return v + v; }
+as_sum :: (v: $T) -> T #modify {
+    s := Vec2.{1, 2} + Vec2.{3, 4};
+    a: Vec(2) = .{.[1, 2]};
+    if s.x == 4 && a + a == Vec(2).{.[2, 4]} { T = float; }
+    return true;
+} { return v; }
 
 ONE :: Vec(2).{.[1, 2]};
 X :: #run (ONE + ONE);
@@ -72,4 +81,5 @@ main :: () {
     x: u8 = 3;
     n := 3;
     print("{} {} {}\n", p * q, p + x, p + n);
+    print("{}\n", as_sum(3));
 }

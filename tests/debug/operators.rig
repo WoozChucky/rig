@@ -11,9 +11,12 @@
 // operator's order: its v is b, its s is 2. Each debugger refuses one form
 // of name, which its script pins on purpose. gdb refuses a quoted name
 // that holds '<' (it reads the closing quote as part of the name), then
-// stops in operator<(Vec2, Vec2) by `break -function`. cdb's `bp @!"..."`
+// sets a breakpoint in operator<(Vec2, Vec2) by the name unquoted and by
+// `break -function`, and, its symbols read, `break operator+` sets one in
+// operator+(Vec2, Vec2), which has run by then. cdb's `bp @!"..."`
 // refuses a name that holds '*', a wildcard to it, as the multiplying
-// operators' and the compound ones' (their first parameter a pointer) do;
+// operators' and the compound ones' (their first parameter a pointer) do,
+// or '[', as one with an array or view parameter's does;
 // `bm "operators!operator*(Vec2, int)"` takes the name as a pattern, in
 // which '*' matches itself too, and stops there. cdb's breakpoint stops at
 // a procedure's first instruction, before its parameters are stored, so

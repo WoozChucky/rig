@@ -5,7 +5,9 @@ bt 2
 info args
 print *v
 break 'operator<(Vec2, Vec2)'
+break operator<(Vec2, Vec2)
 break -function 'operator<(Vec2, Vec2)'
+break operator+
 continue
 bt 1
 delete

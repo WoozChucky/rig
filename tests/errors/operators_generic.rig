@@ -2,7 +2,9 @@
 // refuses the bindings a use gives is said at that use's operator; an
 // error in an instance's body is followed by its chain line, which names
 // the generic as written, its bindings and the use that made it; and two
-// generics that match a use equally are named, each as written.
+// generics that match a use equally are named, each as written. A
+// #modify block may use an operator: big's refuses only when the
+// generic + gives the sum it should.
 
 Vec :: struct (N: int) { v: [N]float; }
 
@@ -18,6 +20,7 @@ operator - :: (a: Vec($N), b: Vec(N)) -> Vec(N) {
 }
 operator * :: (a: Vec($N), b: $T) -> Vec(N) { return a; }
 operator * :: (a: $T, b: Vec($N)) -> Vec(N) { return b; }
+big :: (v: $T) #modify { a: Vec(2) = .{.[1, 2]}; s := a + a; return s.v[1] != 4, "the sum is 4"; } { }
 
 main :: () {
     z: Vec(0);
@@ -25,4 +28,5 @@ main :: () {
     x: Vec(2);
     w := x - x;
     v := x * x;
+    big(1);
 }
