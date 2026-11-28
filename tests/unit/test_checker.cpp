@@ -16765,3 +16765,172 @@ TEST(modify_struct_given_a_type_under_way) {
     }
     arena_free(&a);
 }
+
+
+// Issue #229: operators (spec 7.13).
+
+TEST(operator_declarations_are_checked) {
+    // Each operator's signature is checked as a procedure's, then the
+    // operator's own rules; it is named by its parameters' types, as every
+    // message, the debugger and the interpreter name it, and given a
+    // symbol no other procedure can have. It declares no name: the checker
+    // lists it by its token, never in the top level.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    Ast_File *file = load_program(&a, &d, str("test.rig"), str(DECLARES_OPERATORS));
+    CHECK_STR(file->load_failure, "");
+    check(file, &a, &d);
+    diag_sort(&d);
+    CHECK_STR(messages(&a, &d), "");
+    struct Named {
+        const char *name;
+        const char *symbol;
+    };
+    const Named named[] = {
+        {"operator+(Vec2, Vec2)", "operator$add$Vec2$Vec2"},
+        {"operator*(Vec2, float32)", "operator$mul$Vec2$float32"},
+        {"operator+=(*Vec2, Vec2)", "operator$add_assign$$Vec2$Vec2"},
+        {"operator-(Vec2)", "operator$sub$Vec2"},
+        {"operator==(Vec2, Vec2)", "operator$eq$Vec2$Vec2"},
+        {"operator+(Mode, int)", "operator$add$Mode$int"},
+    };
+    for (const Named &n : named) {
+        Ast_Proc *proc = operator_named(file, n.name);
+        CHECK(proc != nullptr);
+        if (proc) {
+            CHECK_STR(proc->symbol, n.symbol);
+            CHECK(!proc->had_errors);
+        }
+    }
+    Ast_Proc *times = operator_named(file, "operator*(Vec2, float32)");
+    if (times) CHECK(times->is_symmetric && times->op == TOKEN_STAR);
+    // check()'s Checker is gone: a decider made on the checked tree lists
+    // the operators as check() did.
+    Checker *decider = check_decider_new(file, &a, &d);
+    CHECK_EQ(decider->operators[TOKEN_PLUS].count, 2);
+    CHECK_EQ(decider->operators[TOKEN_STAR].count, 1);
+    CHECK_EQ(decider->operators[TOKEN_PLUS_EQUAL].count, 1);
+    CHECK_EQ(decider->operators[TOKEN_MINUS].count, 1);
+    CHECK_EQ(decider->operators[TOKEN_EQUAL_EQUAL].count, 1);
+    CHECK(!table_get(&decider->top_level, str("operator+")));
+    CHECK(!table_get(&decider->top_level, str("operator+(Vec2, Vec2)")));
+    check_decider_free(decider);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(operator_declaration_mistakes) {
+    // Each mistake is said once, at the 'operator' keyword or the place it
+    // names: the count of the parameters, their defaults, '..' and '$', a
+    // type of the program's own, a compound one's pointer and results, the
+    // results, a comparison's bool, a built-in operator replaced, and
+    // #symmetric's rules; then two declarations of one operator.
+    Arena a = arena_make();
+    const char *types = "Vec2 :: struct { x: float; y: float; }\nMode :: enum { A; B; }\n"
+                        "Look :: enum_flags { R; G; }\nmain :: () { }\n";
+    const char *own = "needs a parameter whose type is a struct, a union or an enum, as in operator + :: (a: Vec2, "
+                      "b: Vec2) -> Vec2";
+    struct Case {
+        const char *text;  // line 5, after `types`
+        s32 col;
+        String message;
+    };
+    const Case cases[] = {
+        {"operator + :: (a: Vec2) -> Vec2 { return a; }", 1, str("operator + takes 2 parameters, its operands, not 1")},
+        {"operator - :: (a: Vec2, b: Vec2, c: Vec2) -> Vec2 { return a; }", 1,
+         str("operator - takes 1 parameter or 2, not 3")},
+        {"operator ~ :: (a: Vec2, b: Vec2) -> Vec2 { return a; }", 1,
+         str("operator ~ takes 1 parameter, its operand, not 2")},
+        {"operator += :: (a: *Vec2) { }", 1,
+         str("operator += takes 2 parameters, what it changes and the value, not 1")},
+        {"operator + :: (a: int, b: string) -> int { return a; }", 1, string_printf(&a, "operator + %s", own)},
+        {"operator + :: (a: $T, b: $U) -> T { return a; }", 1, string_printf(&a, "operator + %s", own)},
+        {"operator += :: (a: *int, b: int) { }", 1, string_printf(&a, "operator += %s", own)},
+        {"operator += :: (a: Vec2, b: Vec2) { }", 20,
+         str("operator += takes a pointer to what it changes first, as in operator += :: (a: *Vec2, b: Vec2)")},
+        {"operator += :: (a: *Vec2, b: Vec2) -> Vec2 { return b; }", 39,
+         str("operator += returns nothing: it changes what its first parameter points at")},
+        {"operator + :: (a: Vec2, b: Vec2) { }", 1, str("operator + returns one value, not none")},
+        {"operator + :: (a: Vec2, b: Vec2) -> Vec2, Vec2 { return a, b; }", 1,
+         str("operator + returns one value, not 2")},
+        {"operator == :: (a: Vec2, b: Vec2) -> int { return 0; }", 38, str("operator == returns a bool, not 'int'")},
+        {"operator < :: (a: Mode, b: Mode) -> bool { return true; }", 1,
+         str("'Mode' has '<' built in, which an operator can't replace")},
+        {"operator | :: (a: Look, b: Look) -> Look { return a; }", 1,
+         str("'Look' has '|' built in, which an operator can't replace")},
+        {"operator ~ :: (a: Look) -> Look { return a; }", 1,
+         str("'Look' has '~' built in, which an operator can't replace")},
+        {"operator |= :: (a: *Look, b: Look) { }", 1, str("'Look' has '|=' built in, which an operator can't replace")},
+        {"operator + :: (a: Vec2, b: Vec2 = .{}) -> Vec2 { return a; }", 35,
+         str("an operator's parameters take no default value")},
+        {"operator + :: (a: Vec2, b: ..Vec2) -> Vec2 { return a; }", 28,
+         str("an operator's parameters are its operands, so none is '..'")},
+        {"operator + :: ($T: Type, b: Vec2) -> Vec2 { return b; }", 16,
+         str("an operator's parameters are its operands, so none has '$' before its name; write it in the type, as "
+             "in operator * :: (v: Vec($N), s: float)")},
+        {"operator - :: (a: Vec2) -> Vec2 #symmetric { return a; }", 33,
+         str("#symmetric is for an operator of two operands")},
+        {"operator += :: (a: *Vec2, b: Vec2) #symmetric { }", 36, str("#symmetric is for an operator of two operands")},
+        {"operator - :: (a: Vec2, b: float) -> Vec2 #symmetric { return a; }", 43,
+         str("#symmetric is for an operator whose operands may swap, + * & | ^ == or !=, not '-'")},
+        {"operator + :: (a: Vec2, b: Vec2) -> Vec2 #symmetric { return a; }", 42,
+         str("#symmetric swaps operands of two types, and both of these are 'Vec2'")},
+    };
+    for (const Case &k : cases) {
+        CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s\n", types, k.text))),
+                  string_cstr(&a, string_printf(&a, "5:%d: " STR_FMT "\n", k.col, STR_ARG(k.message))));
+    }
+    // Twice: at the later, naming the earlier's place. A #symmetric one
+    // serves its operands swapped, so a declaration of those is one too,
+    // whichever comes first.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types,
+                                                                   "operator + :: (a: Vec2, b: Vec2) -> Vec2 { "
+                                                                   "return a; }\n"
+                                                                   "operator + :: (a: Vec2, b: Vec2) -> Vec2 { "
+                                                                   "return b; }\n"))),
+              "6:1: 'operator+(Vec2, Vec2)' is already declared at test.rig:5:1\n");
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types,
+                                                                   "operator * :: (v: Vec2, s: float) -> Vec2 "
+                                                                   "#symmetric { return v; }\n"
+                                                                   "operator * :: (s: float, v: Vec2) -> Vec2 { "
+                                                                   "return v; }\n"))),
+              "6:1: 'operator*(float32, Vec2)' is already served by 'operator*(Vec2, float32)', #symmetric, at "
+              "test.rig:5:1\n");
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types,
+                                                                   "operator * :: (s: float, v: Vec2) -> Vec2 { "
+                                                                   "return v; }\n"
+                                                                   "operator * :: (v: Vec2, s: float) -> Vec2 "
+                                                                   "#symmetric { return v; }\n"))),
+              "6:1: 'operator*(Vec2, float32)' is #symmetric, so it serves 'operator*(float32, Vec2)', already "
+              "declared at test.rig:5:1\n");
+    // Its body's messages name it by its operands' types.
+    CHECK_STR(check_with_preload(
+                  &a, string_cstr(&a, string_printf(&a, "%s%s", types, "operator + :: (a: Vec2, b: Vec2) -> Vec2 { }\n"))),
+              "5:44: 'operator+(Vec2, Vec2)' must return a value on every path, and this one reaches its end\n");
+    // A broken operator's declaration loses no name: main is still needed.
+    CHECK_STR(check_source(&a, "operator && :: (a: int) { }\n"),
+              "1:1: a procedure called 'main' is needed\n"
+              "1:10: '&&' can't be overloaded; the operators that can are + - * / % & | ^ << >> == != < <= > >= ~ "
+              "and += -= *= /= %= &= |= ^= <<= >>=\n");
+    arena_free(&a);
+}
+
+TEST(operators_on_enums_and_flags) {
+    // An enum has its comparisons built in and no other operator, so any
+    // other may be declared on it; and so may any but | & ^ ~ of a flags
+    // type's own, which are built in. Operands of two types are never the
+    // built-in's.
+    Arena a = arena_make();
+    CHECK_STR(check_with_preload(&a, "Mode :: enum { A; B; }\n"
+                                     "Look :: enum_flags { R; G; }\n"
+                                     "operator + :: (m: Mode, n: int) -> Mode { return m; }\n"
+                                     "operator - :: (m: Mode) -> Mode { return m; }\n"
+                                     "operator ~ :: (m: Mode) -> Mode { return m; }\n"
+                                     "operator | :: (f: Look, n: int) -> Look { return f; }\n"
+                                     "operator - :: (f: Look) -> Look { return f; }\n"
+                                     "operator < :: (m: Mode, f: Look) -> bool { return true; }\n"
+                                     "operator |= :: (f: *Look, n: int) { }\n"
+                                     "main :: () { }\n"),
+              "");
+    arena_free(&a);
+}

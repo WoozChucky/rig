@@ -225,6 +225,15 @@ struct Ast_Var;
 // types and constants its calls give makes an instance of it (Ast_Instance),
 // a copy of its tree (ast_clone) with those bound. Its type is null: it's no
 // value.
+//
+// An operator's declaration (spec 7.13), `operator + :: (a: Vec2, b: Vec2)
+// -> Vec2 { ... }`, is a procedure as any other, at its 'operator' keyword,
+// its op the operator's token. The parser names it `operator+`; its check,
+// once its signature is known, by its parameters' types, `operator+(Vec2,
+// Vec2)` (checker.cpp's operator_name), its name in every message, in the
+// debugger and in the interpreter's frames, and gives it a symbol of its
+// own. It declares no name: no scope has it, and only the uses of its
+// operator find it (Checker.operators).
 struct Ast_Proc : Ast {
     String name;
     Array<Ast_Param *> params;  // the named parameters (with C's '..', its fixed parameters)
@@ -280,6 +289,15 @@ struct Ast_Proc : Ast {
                                       // cloned, so an instance has none
     Ast_Modify *modify_of;            // the procedure a #modify block is: that block's own; null for any
                                       // other procedure
+    Token_Kind op;                    // an operator's token (spec 7.13), TOKEN_PLUS ... TOKEN_SHIFT_RIGHT_EQUAL;
+                                      // TOKEN_OPERATOR on a broken operator's entry (parser.cpp's broken_entry,
+                                      // its first token 'operator'), whose token may be none that can be
+                                      // declared; TOKEN_EOF for any other procedure. pos is the 'operator'
+                                      // keyword
+    bool is_symmetric;                // #symmetric: the operator also serves its operands swapped (spec 7.13)
+    Position symmetric_pos;           // where that #symmetric is written
+    String symbol;                    // an operator's symbol, operator$add$Vec2$Vec2, set with its name by its
+                                      // check (checker.cpp's check_operator_declaration); empty for any other
 };
 
 // A #modify { ... } block (spec 7.12): code a generic procedure or struct
@@ -1119,6 +1137,18 @@ Ast *ast_clone(Arena *a, Ast *node);
 // TOKEN_PLUS_EQUAL (x += e is x = x + e), and so on.
 Token_Kind compound_operator(Token_Kind op);
 
+// Whether a program may declare operator `op` (spec 7.13): the binary + - *
+// / % & | ^ << >> == != < <= > >=, the unary - and ~, and the ten compound
+// assignments, += ... >>=. Not && || !, nor indexing, a cast, '.' or an
+// assignment's '='.
+bool operator_can_be_declared(Token_Kind op);
+
+// The word an operator's symbol names op by (spec 7.13, 10.7): "add" for
+// +, "sub" for -, binary or unary, ... "compl" for ~, and a compound one's
+// binary operator's word with "_assign" after it, "add_assign" for +=. op
+// is one operator_can_be_declared takes.
+const char *operator_word(Token_Kind op);
+
 // The tree as S-expressions, one declaration per line, for tests and
 // debugging:
 //   (proc puts (params (s (ptr u8))) (returns s32) (foreign libc))
@@ -1166,6 +1196,8 @@ Token_Kind compound_operator(Token_Kind op);
 //   (proc-type (params))   ()
 //   (proc widen (params (v $T)) (returns T) (modify (block ...)) (block ...))
 //                                            widen :: (v: $T) -> T #modify { ... } { ... }
+//   (proc operator* (params (v Vec2) (s float)) (returns Vec2) (symmetric) (block ...))
+//                                            operator * :: (v: Vec2, s: float) -> Vec2 #symmetric { ... }
 // An array's count prints as written: (array (name N) int) for [N]int.
 // A struct prints as (struct Vec2 (x float32) (y float32)), each field's
 // type as written ((x float) for x: float), a generic one with its

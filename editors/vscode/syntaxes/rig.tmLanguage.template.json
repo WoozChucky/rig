@@ -157,6 +157,21 @@
         "declarations": {
             "patterns": [
                 {
+                    "comment": "operator + :: ( ... declares an operator (spec 7.13): the keyword, then the operator it declares, which names the procedure, as a procedure's name before its '::' is coloured, longest first, as the lexer reads it (<<= is one operator, not << and =).",
+                    "match": "\\b(operator)\\s*(<<=|>>=|<<|>>|<=|>=|==|!=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|[-+*/%&|^<>~])\\s*(::)",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.other.rig"
+                        },
+                        "2": {
+                            "name": "entity.name.function.rig"
+                        },
+                        "3": {
+                            "name": "keyword.operator.declaration.rig"
+                        }
+                    }
+                },
+                {
                     "comment": "name :: ( ... ; is a procedure type's alias (spec 3.22) when the parenthesis begins a signature (it holds nothing or starts with a parameter, as below, or its ')' is followed by '->') and the line ends at a ';' with no '{' and no directive but #c_call before it: a one-line approximation of the parser's proc_type_alias_follows. Its name is a type's. Before the procedure rule, which would take it.",
                     "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)\\s*(?=\\((?:\\s*\\)|\\s*(?:using\\s+)?\\$?[A-Za-z_][A-Za-z0-9_]*\\s*:(?!:)|[^;{#]*\\)\\s*->)[^;{#]*(?:#c_call\\b[^;{#]*)?;\\s*(?://.*)?$)",
                     "captures": {

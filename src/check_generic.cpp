@@ -355,8 +355,6 @@ struct Generic_Type_Check {
     bool said;
 };
 
-static String written_type_text(Checker *c, Ast_Type *written);
-
 // At a name walk_names meets: the first that declares a parameter, $M,
 // kept in the Ast_Type * `data` points at.
 static bool at_first_dollar(void *data, Ast *name, Name_Place) {
@@ -907,6 +905,21 @@ void check_signature_structs(Checker *c, Ast_Proc *generic) {
     }
 }
 
+Type *generic_written_type(Checker *c, Ast_Proc *generic, Ast_Type *written) {
+    Ast_Type *name = written;
+    while (name->kind == AST_TYPE_POINTER) name = name->pointee;
+    if (name->kind != AST_TYPE_NAME || name->declares) return nullptr;
+    Array<Generic_Binding> declared = generic_parameters(c, generic);
+    bool parameter = is_type_parameter(declared, name->name) || is_constant_parameter(declared, name->name);
+    array_free(&declared);
+    return parameter ? nullptr : resolve_written(c, written, true);
+}
+
+bool pattern_takes_operators(Checker *c, Ast_Proc *generic, Ast_Type *pattern) {
+    if (pattern->kind == AST_TYPE_INSTANCE) return instance_generic(c, pattern) != nullptr;
+    return type_takes_operators(generic_written_type(c, generic, pattern));
+}
+
 // Inference (spec 7.11): each type parameter is bound from the arguments
 // whose parameter's type names it, in parameter order, the first typed one
 // fixing it.
@@ -1113,8 +1126,8 @@ static void add_written_type(Checker *c, Array<u8> *text, Ast_Type *written) {
 }
 
 // Written type `written` as Rig writes it (add_written_type), in the arena,
-// for a message.
-static String written_type_text(Checker *c, Ast_Type *written) {
+// for a message, or an operator's name (checker.cpp's operator_name).
+String written_type_text(Checker *c, Ast_Type *written) {
     Array<u8> text = {};
     add_written_type(c, &text, written);
     String result = string_copy(c->arena, {text.data, text.count});

@@ -1,0 +1,45 @@
+// Operators' declarations' own mistakes (issue #229, spec 7.13), each said
+// once, at the 'operator' keyword or at the place it names: how many
+// parameters, none with a default, '..' or '$'; at least one of a type of
+// the program's own; a compound one's pointer to what it changes and no
+// results, one result for any other, a bool for a comparison; no built-in
+// operator replaced; #symmetric on two operands of two types that may
+// swap. Then an operator declared twice, or served already by a #symmetric
+// one, said at the later; and a body's message, which names its operator
+// by its operands' types. None of them is ever chosen by a use.
+
+Vec2 :: struct { x: float; y: float; }
+Mode :: enum { A; B; }
+Look :: enum_flags { R; G; }
+
+operator + :: (a: Vec2) -> Vec2 { return a; }
+operator - :: (a: Vec2, b: Vec2, c: Vec2) -> Vec2 { return a; }
+operator ~ :: (a: Vec2, b: Vec2) -> Vec2 { return a; }
+operator += :: (a: *Vec2) { }
+operator + :: (a: int, b: string) -> int { return a; }
+operator + :: (a: $T, b: $U) -> T { return a; }
+operator += :: (a: Vec2, b: Vec2) { }
+operator -= :: (a: *Vec2, b: Vec2) -> Vec2 { return b; }
+operator * :: (a: Vec2, b: Vec2) { }
+operator == :: (a: Vec2, b: Vec2) -> int { return 0; }
+operator < :: (a: Mode, b: Mode) -> bool { return true; }
+operator | :: (a: Look, b: Look) -> Look { return a; }
+operator ~ :: (a: Look) -> Look { return a; }
+operator |= :: (a: *Look, b: Look) { }
+operator / :: (a: Vec2, b: Vec2 = .{}) -> Vec2 { return a; }
+operator % :: (a: Vec2, b: ..Vec2) -> Vec2 { return a; }
+operator & :: ($T: Type, b: Vec2) -> Vec2 { return b; }
+operator - :: (a: Vec2) -> Vec2 #symmetric { return a; }
+operator - :: (a: Vec2, b: float) -> Vec2 #symmetric { return a; }
+operator ^ :: (a: Vec2, b: Vec2) -> Vec2 #symmetric { return a; }
+
+operator + :: (a: Vec2, b: Vec2) -> Vec2 { return a; }
+operator + :: (a: Vec2, b: Vec2) -> Vec2 { return b; }
+operator * :: (v: Vec2, s: float) -> Vec2 #symmetric { return v; }
+operator * :: (s: float, v: Vec2) -> Vec2 { return v; }
+operator * :: (s: int, v: Vec2) -> Vec2 { return v; }
+operator * :: (v: Vec2, s: int) -> Vec2 #symmetric { return v; }
+
+operator / :: (a: Vec2, b: float) -> Vec2 { }
+
+main :: () { }

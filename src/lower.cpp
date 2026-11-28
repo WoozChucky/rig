@@ -941,10 +941,12 @@ static s32 address_of(Lowering *l, Ast *decl) {
 }
 
 // The symbol of procedure `proc`, its Ir_Proc's name and its key in
-// proc_index: an instance of a generic procedure's (spec 7.11, 10.7),
-// max$T$int, unique in the program; any other's name, which the checker
-// allowed no other top-level declaration of, in any file.
+// proc_index: an operator's (spec 7.13, 10.7), operator$add$Vec2$Vec2,
+// which its check gave it; an instance of a generic procedure's (spec 7.11,
+// 10.7), max$T$int; each unique in the program; any other's name, which the
+// checker allowed no other top-level declaration of, in any file.
 static String proc_symbol(Ast_Proc *proc) {
+    if (proc->symbol.count) return proc->symbol;
     return proc->instance ? proc->instance->symbol : proc->name;
 }
 

@@ -135,7 +135,7 @@ static const Keyword KEYWORDS[] = {
     {"enum_flags", TOKEN_ENUM_FLAGS}, {"union", TOKEN_UNION},   {"cast", TOKEN_CAST},
     {"defer", TOKEN_DEFER},           {"using", TOKEN_USING},   {"true", TOKEN_TRUE},
     {"false", TOKEN_FALSE},           {"null", TOKEN_NULL},     {"context", TOKEN_CONTEXT},
-    {"push_context", TOKEN_PUSH_CONTEXT}, {"case", TOKEN_CASE},
+    {"push_context", TOKEN_PUSH_CONTEXT}, {"case", TOKEN_CASE},     {"operator", TOKEN_OPERATOR},
 };
 
 // A name with bytes from 0x80 up in it: UTF-8 letters, as in função, which

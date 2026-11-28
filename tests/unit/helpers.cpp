@@ -228,6 +228,31 @@ static Ast *top_level_named(Ast_File *f, const char *name) {
     return nullptr;
 }
 
+// A program that declares operators (issue #229, spec 7.13) and checks,
+// with Preload: binary, #symmetric, compound and unary ones on a struct,
+// and one on an enum. test_checker.cpp reads its names, test_ir.cpp its
+// symbols.
+static const char *const DECLARES_OPERATORS = "Vec2 :: struct { x: float; y: float; }\n"
+                                              "operator + :: (a: Vec2, b: Vec2) -> Vec2 { return a; }\n"
+                                              "operator * :: (v: Vec2, s: float) -> Vec2 #symmetric { return v; }\n"
+                                              "operator += :: (a: *Vec2, b: Vec2) { }\n"
+                                              "operator - :: (v: Vec2) -> Vec2 { return v; }\n"
+                                              "operator == :: (a: Vec2, b: Vec2) -> bool { return true; }\n"
+                                              "Mode :: enum { A; B; }\n"
+                                              "operator + :: (m: Mode, n: int) -> Mode { return m; }\n"
+                                              "main :: () { }\n";
+
+// The operator declaration (spec 7.13) of f whose name is `name`, as its
+// check names it, operator+(Vec2, Vec2); null, said, when there's none.
+static Ast_Proc *operator_named(Ast_File *f, const char *name) {
+    for (s64 i = 0; i < f->procs.count; i++) {
+        Ast_Proc *proc = f->procs[i];
+        if (proc->op != TOKEN_EOF && string_eq(proc->name, str(name))) return proc;
+    }
+    fprintf(stderr, "operator_named: no operator is named '%s'\n", name);
+    return nullptr;
+}
+
 // Parses, checks and lowers the tokens, which must check cleanly; the module
 // lives in the arena.
 static Ir_Module *lower_tokens(Arena *a, const char *description) {

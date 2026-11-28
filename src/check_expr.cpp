@@ -2090,18 +2090,6 @@ Type *check_unify_numbers(Checker *c, Ast *left, Ast *right, Position at, const 
     return nullptr;
 }
 
-static bool is_comparison(Token_Kind op) {
-    switch (op) {
-    case TOKEN_EQUAL_EQUAL:
-    case TOKEN_BANG_EQUAL:
-    case TOKEN_LESS:
-    case TOKEN_LESS_EQUAL:
-    case TOKEN_GREATER:
-    case TOKEN_GREATER_EQUAL: return true;
-    default: return false;
-    }
-}
-
 // The pointer type two operands of a comparison meet at, when either is a
 // pointer or null: null takes the other's type; two pointers, the one the
 // other converts to implicitly (a *void meets any pointer, and is what they

@@ -1785,6 +1785,41 @@
 //   said the same way, at that use, with its chain; the run fails, said no
 //   more.
 //
+// Operators (issue #229, spec 7.13).
+// - An operator's declaration, `operator + :: (a: Vec2, b: Vec2) -> Vec2 {
+//   ... }`, is a top-level procedure (parser.cpp's parse_operator), its op
+//   the operator's token. It declares no name: declare_top_level lists it in
+//   Checker.operators, by its token, in declaration order, and never in the
+//   top level, so no lookup finds it, and a broken one (its entry's op
+//   TOKEN_OPERATOR) loses no name.
+// - Its own rules follow its signature's check, in resolve_signature, for a
+//   declaration, never an instance (check_operator_declaration), each mistake
+//   said once and counted into had_errors: the count of its parameters (2
+//   for a binary operator, 1 for ~, 1 or 2 for -, 2 for a compound one); no
+//   default, '..' or '$' before a name among them; #symmetric on two
+//   operands, under + * & | ^ == or != only; for a compound one, no results
+//   and a pointer first; one result for any other, a bool for a comparison;
+//   at least one operand of a type that takes operators
+//   (type_takes_operators: a struct, a union, a tagged union or an enum; for
+//   a generic, its written type, Vec($N) but not $T, pattern_takes_operators);
+//   no operator the language has built in for its operands' types
+//   (builtin_operator_takes: an enum's comparisons, a flags type's | & ^ ~ and
+//   |= &= ^=), which isn't asked of a generic; and #symmetric's two operands
+//   of two types. The rules that read types follow only a signature whose
+//   check said no mistake.
+// - Once its parameters' types are known, it is named by them,
+//   operator+(Vec2, Vec2) (operator_name), a generic by its types as
+//   written, and given its symbol, operator$add$Vec2$Vec2 (operator_symbol,
+//   Ast_Proc.symbol), which lowering uses (lower.cpp's proc_symbol): its name
+//   in every message from then on, its body's included, in the debugger and
+//   in the interpreter's frames.
+// - After every signature, check_operator_duplicates says, at the later,
+//   two declarations of one operator whose operands are of the same types,
+//   or one a #symmetric one serves swapped, and gives it had_errors.
+// - What a later stage may rely on: an operator is a procedure as any
+//   other, in Ast_File.procs, its body checked and lowered as any; only its
+//   symbol is its own.
+//
 // The program.
 // - #foreign's only library is libc, the C runtime every program links.
 // - A string after the library is the C function's name (issue #135),

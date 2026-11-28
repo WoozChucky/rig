@@ -8013,3 +8013,24 @@ TEST(modify_has_no_code_in_the_program) {
     CHECK(ir_proc_named(m, "widen$T$int") != nullptr);
     arena_free(&a);
 }
+
+// Issue #229: operators (spec 7.13).
+
+TEST(operators_are_named_by_their_operands) {
+    // An operator is a procedure under its symbol, operator$, its word and
+    // its operands' types, which no other procedure can have; its name for
+    // a debugger and the interpreter's frames is its name in messages.
+    Arena a = arena_make();
+    Ir_Module *m = lower_with_preload(&a, DECLARES_OPERATORS);
+    const char *symbols[] = {"operator$add$Vec2$Vec2", "operator$sub$Vec2", "operator$add_assign$$Vec2$Vec2",
+                             "operator$mul$Vec2$float32", "operator$add$Mode$int"};
+    const char *names[] = {"operator+(Vec2, Vec2)", "operator-(Vec2)", "operator+=(*Vec2, Vec2)",
+                           "operator*(Vec2, float32)", "operator+(Mode, int)"};
+    for (s64 i = 0; i < 5; i++) {
+        Ir_Proc *proc = ir_proc_named(m, symbols[i]);
+        CHECK(proc);
+        if (proc) CHECK_STR(proc->source_name, names[i]);
+    }
+    CHECK(!ir_proc_named(m, "operator+"));
+    arena_free(&a);
+}

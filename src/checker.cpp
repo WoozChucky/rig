@@ -3809,6 +3809,14 @@ static bool resolve_signature(Checker *c, Ast_Proc *proc) {
         check_signature(c, proc, outer);
     }
     proc->had_errors |= c->diag->error_count != errors;
+    // An operator's declaration (spec 7.13) has rules of its own, which
+    // read what the signature's check said (had_errors), and then its name
+    // and symbol: a declaration's, never an instance's, whose generic
+    // followed the rules already.
+    if (proc->op != TOKEN_EOF && !proc->instance) {
+        check_operator_declaration(c, proc);
+        proc->had_errors |= c->diag->error_count != errors;
+    }
     if (proc->instance) proc->instance->had_errors = c->diag->error_count != errors;
     c->resolving.count--;
     bool in_circle = proc->resolve == RESOLVE_CYCLE;
@@ -3820,6 +3828,397 @@ static bool resolve_signature(Checker *c, Ast_Proc *proc) {
 
 bool check_proc_signature(Checker *c, Ast_Proc *proc) {
     return resolve_signature(c, proc);
+}
+
+// Operators (spec 7.13): a declaration's own rules, its name and its
+// symbol, and the operators declared twice. checker.h has the rules.
+
+bool type_takes_operators(Type *t) {
+    return t && (t->kind == TYPE_STRUCT || t->kind == TYPE_ENUM);
+}
+
+// Whether `other`, beside a value of enum type e under a built-in operator
+// that takes two (builtin_operator_takes), is one it takes: a value of e's
+// own type; a member without its enum, .NAME, where `member` says one may
+// be; or, beside a flags value, the constant 0 (`zero`), an untyped integer.
+static bool builtin_takes_beside(Type *e, Type *other, bool member, bool zero) {
+    if (other == e) return true;
+    if (member && other == &type_untyped_member) return true;
+    return e->is_flags && zero && other == &type_untyped_int;
+}
+
+// Whether t is an enum_flags type (spec 3.18).
+static bool is_flags_type(Type *t) {
+    return t && t->kind == TYPE_ENUM && t->is_flags;
+}
+
+// Whether t is a pointer type: type_is_pointer, null none.
+static bool known_pointer(Type *t) {
+    return t && type_is_pointer(t);
+}
+
+bool builtin_operator_takes(Token_Kind op, Type *left, Type *right, bool zero) {
+    switch (op) {
+    case TOKEN_EQUAL_EQUAL:
+    case TOKEN_BANG_EQUAL:
+    case TOKEN_LESS:
+    case TOKEN_LESS_EQUAL:
+    case TOKEN_GREATER:
+    case TOKEN_GREATER_EQUAL: {
+        // An enum's six comparisons, a flags type's too, its value on
+        // either side; a .NAME beside it under == and != only.
+        bool member = op == TOKEN_EQUAL_EQUAL || op == TOKEN_BANG_EQUAL;
+        if (left && left->kind == TYPE_ENUM) return builtin_takes_beside(left, right, member, zero);
+        if (right && right->kind == TYPE_ENUM) return builtin_takes_beside(right, left, member, zero);
+        return false;
+    }
+    case TOKEN_PIPE:
+    case TOKEN_AMP:
+    case TOKEN_CARET:
+        if (is_flags_type(left)) return builtin_takes_beside(left, right, true, zero);
+        if (is_flags_type(right)) return builtin_takes_beside(right, left, true, zero);
+        return false;
+    case TOKEN_TILDE: return is_flags_type(left) && !right;
+    case TOKEN_PIPE_EQUAL:
+    case TOKEN_AMP_EQUAL:
+    case TOKEN_CARET_EQUAL: return is_flags_type(left) && builtin_takes_beside(left, right, true, zero);
+    default: return false;
+    }
+}
+
+// Whether op is a compound assignment, += ... >>=, which the lexer's kinds
+// list in a row (lexer.h).
+static bool is_compound_assignment(Token_Kind op) {
+    return op >= TOKEN_PLUS_EQUAL && op <= TOKEN_SHIFT_RIGHT_EQUAL;
+}
+
+// Whether op is one of the six comparisons (spec 5.6): an operator's
+// declaration returns a bool for one, and check_expr.cpp's operators read
+// it too.
+static bool is_comparison(Token_Kind op) {
+    switch (op) {
+    case TOKEN_EQUAL_EQUAL:
+    case TOKEN_BANG_EQUAL:
+    case TOKEN_LESS:
+    case TOKEN_LESS_EQUAL:
+    case TOKEN_GREATER:
+    case TOKEN_GREATER_EQUAL: return true;
+    default: return false;
+    }
+}
+
+// Operator op as it's written, +, <<=: its kind's name without the quotes
+// token_kind_name puts around it.
+static String operator_text(Token_Kind op) {
+    String quoted = str(token_kind_name(op));
+    return string_slice(quoted, 1, quoted.count - 2);
+}
+
+// What a declaration's rules know of an operand's type (spec 7.13): its
+// Type, or, a generic's whose written type names a type or constant
+// parameter, Vec($N) or $T, that written pattern, which has no type until
+// an instance binds it. Neither, after a mistake in the signature (said).
+struct Operator_Operand {
+    Type *type;
+    Ast_Type *pattern;  // a generic's, when type is null; null for a non-generic's
+};
+
+// Operand i of operator proc, whose signature's check said no mistake: its
+// parameter's type; for a compound operator's first, `pointee`, what that
+// parameter points at, or neither when it's no pointer.
+static Operator_Operand operator_operand(Checker *c, Ast_Proc *proc, s64 i, bool pointee) {
+    Ast_Param *param = proc->params[i];
+    if (!proc->is_generic) {
+        Type *t = param->type;
+        if (pointee) t = known_pointer(t) ? t->pointee : nullptr;
+        return {t, nullptr};
+    }
+    Ast_Type *written = param->type_expr;
+    if (pointee && written->kind == AST_TYPE_POINTER) {
+        written = written->pointee;
+    } else if (pointee) {
+        // A name of a pointer type, with no pattern to point at.
+        Type *t = generic_written_type(c, proc, written);
+        return {known_pointer(t) ? t->pointee : nullptr, nullptr};
+    }
+    Type *t = generic_written_type(c, proc, written);
+    return {t, t ? nullptr : written};
+}
+
+// Whether operand `o` of operator proc takes operators (type_takes_operators,
+// or a generic's pattern_takes_operators).
+static bool operand_takes_operators(Checker *c, Ast_Proc *proc, Operator_Operand o) {
+    if (o.type) return type_takes_operators(o.type);
+    return o.pattern && pattern_takes_operators(c, proc, o.pattern);
+}
+
+// Written type `written` as written_type_text writes it, without its '$'s:
+// `Vec(N)` for Vec($N), so two of a generic's parameters that a $ declares
+// in one and names in the other compare as one type.
+static String without_dollars(Checker *c, Ast_Type *written) {
+    String text = written_type_text(c, written);
+    Array<u8> kept = {};
+    for (s64 i = 0; i < text.count; i++) {
+        if (text.data[i] != '$') array_add(&kept, text.data[i]);
+    }
+    String result = string_copy(c->arena, {kept.data, kept.count});
+    array_free(&kept);
+    return result;
+}
+
+// Whether parameter i of operator a and parameter j of operator b are of
+// one type: the same Type for two that aren't generic, the same written
+// type but for its '$'s for two generics' (without_dollars), never for a
+// generic's and another's. Both signatures' checks said no mistake.
+static bool same_operand_type(Checker *c, Ast_Proc *a, s64 i, Ast_Proc *b, s64 j) {
+    if (a->is_generic != b->is_generic) return false;
+    if (!a->is_generic) return a->params[i]->type == b->params[j]->type;
+    return string_eq(without_dollars(c, a->params[i]->type_expr), without_dollars(c, b->params[j]->type_expr));
+}
+
+// The rules of operator proc's declaration (spec 7.13) but those of
+// check_operator_duplicates, each mistake said: false after one. The rules
+// that read types follow the signature's check only when it said no
+// mistake (Ast_Proc.had_errors): with a type unknown, they'd say more of
+// what was said.
+static bool check_operator_rules(Checker *c, Ast_Proc *proc) {
+    Token_Kind op = proc->op;
+    String text = operator_text(op);
+    bool compound = is_compound_assignment(op);
+    s64 count = proc->params.count;
+    // How many parameters: an operator's operands, the target's address
+    // and the value for a compound one.
+    if (compound && count != 2) {
+        diag_error(c->diag, proc->pos,
+                   "operator " STR_FMT " takes 2 parameters, what it changes and the value, not %lld", STR_ARG(text),
+                   (long long)count);
+        return false;
+    }
+    if (op == TOKEN_TILDE && count != 1) {
+        diag_error(c->diag, proc->pos, "operator ~ takes 1 parameter, its operand, not %lld", (long long)count);
+        return false;
+    }
+    if (op == TOKEN_MINUS && count != 1 && count != 2) {
+        diag_error(c->diag, proc->pos, "operator - takes 1 parameter or 2, not %lld", (long long)count);
+        return false;
+    }
+    if (!compound && op != TOKEN_TILDE && op != TOKEN_MINUS && count != 2) {
+        diag_error(c->diag, proc->pos, "operator " STR_FMT " takes 2 parameters, its operands, not %lld",
+                   STR_ARG(text), (long long)count);
+        return false;
+    }
+    // The parameters are its operands, each given by the use: none has a
+    // default, gathers the rest or is baked.
+    bool refused = false;
+    for (s64 i = 0; i < count; i++) {
+        Ast_Param *param = proc->params[i];
+        if (param->is_baked) {
+            diag_error(c->diag, param->dollar,
+                       "an operator's parameters are its operands, so none has '$' before its name; write it in the "
+                       "type, as in operator * :: (v: Vec($N), s: float)");
+            refused = true;
+        } else if (param->is_variadic) {
+            diag_error(c->diag, param->dots, "an operator's parameters are its operands, so none is '..'");
+            refused = true;
+        } else if (param->default_value) {
+            diag_error(c->diag, param->default_value->start, "an operator's parameters take no default value");
+            refused = true;
+        }
+    }
+    if (refused) return false;
+    // #symmetric swaps two operands: never a unary operator's one, nor what
+    // a compound one changes; and only where the order doesn't matter
+    // (spec 7.13).
+    if (proc->is_symmetric && (count != 2 || compound)) {
+        diag_error(c->diag, proc->symmetric_pos, "#symmetric is for an operator of two operands");
+        return false;
+    }
+    bool swaps = op == TOKEN_PLUS || op == TOKEN_STAR || op == TOKEN_AMP || op == TOKEN_PIPE || op == TOKEN_CARET ||
+                 op == TOKEN_EQUAL_EQUAL || op == TOKEN_BANG_EQUAL;
+    if (proc->is_symmetric && !swaps) {
+        diag_error(c->diag, proc->symmetric_pos,
+                   "#symmetric is for an operator whose operands may swap, + * & | ^ == or !=, not '" STR_FMT "'",
+                   STR_ARG(text));
+        return false;
+    }
+    // Its results: none for a compound one, which changes its target in
+    // place; one for any other, a bool for a comparison, which a condition
+    // and a != worked out from == need.
+    if (compound && proc->results.count) {
+        diag_error(c->diag, proc->results[0]->pos,
+                   "operator " STR_FMT " returns nothing: it changes what its first parameter points at",
+                   STR_ARG(text));
+        return false;
+    }
+    if (!compound && proc->results.count != 1) {
+        if (proc->results.count) {
+            diag_error(c->diag, proc->pos, "operator " STR_FMT " returns one value, not %lld", STR_ARG(text),
+                       (long long)proc->results.count);
+        } else {
+            diag_error(c->diag, proc->pos, "operator " STR_FMT " returns one value, not none", STR_ARG(text));
+        }
+        return false;
+    }
+    if (proc->had_errors) return true;  // the signature's mistake, said: no type to read
+    if (compound) {
+        Ast_Type *first = proc->params[0]->type_expr;
+        bool pointer = proc->is_generic ? first->kind == AST_TYPE_POINTER ||
+                                              known_pointer(generic_written_type(c, proc, first))
+                                        : known_pointer(proc->params[0]->type);
+        if (!pointer) {
+            diag_error(c->diag, first->pos,
+                       "operator " STR_FMT " takes a pointer to what it changes first, as in operator " STR_FMT
+                       " :: (a: *Vec2, b: Vec2)",
+                       STR_ARG(text), STR_ARG(text));
+            return false;
+        }
+    }
+    if (is_comparison(op)) {
+        Ast_Type *written = proc->results[0];
+        Type *t = proc->is_generic ? generic_written_type(c, proc, written) : written->type;
+        if (t != &type_bool) {
+            diag_error(c->diag, written->pos, "operator " STR_FMT " returns a bool, not '" STR_FMT "'", STR_ARG(text),
+                       STR_ARG(t ? type_name(c->arena, t) : written_type_text(c, written)));
+            return false;
+        }
+    }
+    // One operand at least is of a type of the program's own, so no
+    // operator changes what the language's own types do.
+    Operator_Operand left = operator_operand(c, proc, 0, compound);
+    Operator_Operand right = count == 2 ? operator_operand(c, proc, 1, false) : Operator_Operand{};
+    if (!operand_takes_operators(c, proc, left) && !operand_takes_operators(c, proc, right)) {
+        diag_error(c->diag, proc->pos,
+                   "operator " STR_FMT " needs a parameter whose type is a struct, a union or an enum, as in "
+                   "operator + :: (a: Vec2, b: Vec2) -> Vec2",
+                   STR_ARG(text));
+        return false;
+    }
+    // Nor one the language has built in (spec 3.18): an enum's comparisons
+    // and a flags type's | & ^ ~, which fold while compiling. A generic's
+    // instance for those types is never asked for: the built-in takes the
+    // use first.
+    if (!proc->is_generic && builtin_operator_takes(op, left.type, right.type, false)) {
+        diag_error(c->diag, proc->pos, "'" STR_FMT "' has '" STR_FMT "' built in, which an operator can't replace",
+                   STR_ARG(type_name(c->arena, left.type)), STR_ARG(text));
+        return false;
+    }
+    // Swapped, the operands of one type would call it with the same types
+    // in the same order: nothing more to serve.
+    if (proc->is_symmetric && same_operand_type(c, proc, 0, proc, 1)) {
+        String both = proc->is_generic ? written_type_text(c, proc->params[0]->type_expr)
+                                       : type_name(c->arena, proc->params[0]->type);
+        diag_error(c->diag, proc->symmetric_pos,
+                   "#symmetric swaps operands of two types, and both of these are '" STR_FMT "'", STR_ARG(both));
+        return false;
+    }
+    return true;
+}
+
+String operator_name(Checker *c, Ast_Proc *proc) {
+    Array<u8> name = {};
+    add_text(&name, str("operator"));
+    add_text(&name, operator_text(proc->op));
+    array_add(&name, (u8)'(');
+    for (s64 i = 0; i < proc->params.count; i++) {
+        if (i > 0) add_text(&name, str(", "));
+        Ast_Param *param = proc->params[i];
+        add_text(&name, proc->is_generic ? written_type_text(c, param->type_expr) : type_name(c->arena, param->type));
+    }
+    array_add(&name, (u8)')');
+    String result = string_copy(c->arena, {name.data, name.count});
+    array_free(&name);
+    return result;
+}
+
+// Whether `symbol` is the symbol of an operator among c->operators[op]
+// other than proc, or of one of their instances.
+static bool operator_symbol_taken(Checker *c, Ast_Proc *proc, String symbol) {
+    Array<Ast_Proc *> &declared = c->operators[proc->op];
+    for (s64 i = 0; i < declared.count; i++) {
+        Ast_Proc *other = declared[i];
+        if (other != proc && string_eq(other->symbol, symbol)) return true;
+        for (s64 k = 0; k < other->instances.count; k++) {
+            if (other->instances[k]->proc != proc && string_eq(other->instances[k]->symbol, symbol)) return true;
+        }
+    }
+    return false;
+}
+
+String operator_symbol(Checker *c, Ast_Proc *proc) {
+    Array<u8> text = {};
+    add_text(&text, str("operator$"));
+    add_text(&text, str(operator_word(proc->op)));
+    array_add(&text, (u8)'$');
+    // The operator's text has no '(': the first one opens the parameters,
+    // which the name's last byte closes.
+    String name = proc->name;
+    s64 open = 0;
+    while (open < name.count && name.data[open] != '(') open++;
+    for (s64 i = open + 1; i < name.count - 1; i++) {
+        u8 b = name.data[i];
+        if (b == ' ') continue;
+        bool kept = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
+        array_add(&text, kept ? b : (u8)'$');
+    }
+    String base = string_copy(c->arena, {text.data, text.count});
+    array_free(&text);
+    String symbol = base;
+    for (s64 number = 2; operator_symbol_taken(c, proc, symbol); number++) {
+        symbol = string_printf(c->arena, STR_FMT "$%lld", STR_ARG(base), (long long)number);
+    }
+    return symbol;
+}
+
+void check_operator_declaration(Checker *c, Ast_Proc *proc) {
+    RIG_ASSERT(operator_can_be_declared(proc->op) && !proc->instance);
+    check_operator_rules(c, proc);
+    // Named by its parameters' types once they're known, its mistakes said
+    // or not: every message about its body names it so, as the debugger and
+    // the interpreter's frames do.
+    for (s64 i = 0; i < proc->params.count; i++) {
+        if (!proc->is_generic && !proc->params[i]->type) return;
+    }
+    proc->name = operator_name(c, proc);
+    proc->symbol = operator_symbol(c, proc);
+}
+
+void check_operator_duplicates(Checker *c) {
+    for (s32 op = 0; op < TOKEN_KIND_COUNT; op++) {
+        Array<Ast_Proc *> &declared = c->operators[op];
+        for (s64 i = 0; i < declared.count; i++) {
+            Ast_Proc *later = declared[i];
+            if (later->had_errors) continue;
+            for (s64 j = 0; j < i; j++) {
+                Ast_Proc *earlier = declared[j];
+                if (earlier->had_errors || earlier->params.count != later->params.count) continue;
+                bool same = true;
+                for (s64 k = 0; k < later->params.count && same; k++) {
+                    same = same_operand_type(c, earlier, k, later, k);
+                }
+                bool swapped = later->params.count == 2 && same_operand_type(c, earlier, 0, later, 1) &&
+                               same_operand_type(c, earlier, 1, later, 0);
+                Position at = earlier->pos;
+                String path = c->diag->files[at.file].path;
+                if (same) {
+                    diag_error(c->diag, later->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d",
+                               STR_ARG(later->name), STR_ARG(path), at.line, at.col);
+                } else if (swapped && earlier->is_symmetric) {
+                    diag_error(c->diag, later->pos,
+                               "'" STR_FMT "' is already served by '" STR_FMT "', #symmetric, at " STR_FMT ":%d:%d",
+                               STR_ARG(later->name), STR_ARG(earlier->name), STR_ARG(path), at.line, at.col);
+                } else if (swapped && later->is_symmetric) {
+                    diag_error(c->diag, later->pos,
+                               "'" STR_FMT "' is #symmetric, so it serves '" STR_FMT "', already declared at " STR_FMT
+                               ":%d:%d",
+                               STR_ARG(later->name), STR_ARG(earlier->name), STR_ARG(path), at.line, at.col);
+                } else {
+                    continue;
+                }
+                later->had_errors = true;
+                break;
+            }
+        }
+    }
 }
 
 // The predeclared constant (spec 2.5): OS, the system the program is built
@@ -4004,8 +4403,9 @@ static Type *new_struct_type(Checker *c, Ast_Struct *s) {
 // without its layout, so a pointer can name it from anywhere; one a decider
 // found in a circle, or too big, is done, and keeps having none; a generic
 // one never has one, being no type (spec 3.23). Each enum gets its Type
-// here too, once, with its size from the start. Then the broken entries'
-// names. With report, check()'s, the mistakes are said (a built-in type's
+// here too, once, with its size from the start. An operator (spec 7.13)
+// declares no name: it joins c->operators, by its token, in order. Then
+// the broken entries' names. With report, check()'s, the mistakes are said (a built-in type's
 // name, a predeclared name, a name already declared); without, a
 // decider's, the first of a name wins, silently: check() says them once,
 // later. Returns whether a broken entry lost its name (check()'s main
@@ -4015,6 +4415,12 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
     for (s64 i = 0; i < declarations.count; i++) {
         Ast *decl = declarations[i];
         if (decl->kind == AST_PROC && ((Ast_Proc *)decl)->is_broken) continue;
+        // An operator declares no name (spec 7.13): it's listed by its
+        // token, for the uses of its operator to choose from.
+        if (decl->kind == AST_PROC && ((Ast_Proc *)decl)->op != TOKEN_EOF) {
+            array_add(&c->operators[((Ast_Proc *)decl)->op], (Ast_Proc *)decl);
+            continue;
+        }
         if (decl->kind == AST_STRUCT) {
             Ast_Struct *s = (Ast_Struct *)decl;
             if (!s->declared && s->resolve == RESOLVE_NOT_YET && !s->is_generic) new_struct_type(c, s);
@@ -4132,12 +4538,14 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
     // checked against the whole declaration, wherever it is. One with no
     // name could have declared anything, main included. One with a
     // predeclared name isn't declared either, silently: the name is the
-    // predeclared enum's, constant's or built-in's.
+    // predeclared enum's, constant's or built-in's. A broken operator's
+    // (spec 7.13), whose first token is 'operator', loses no name: an
+    // operator declares none.
     bool lost_a_name = false;
     for (s64 i = 0; i < declarations.count; i++) {
         if (declarations[i]->kind != AST_PROC) continue;
         Ast_Proc *proc = (Ast_Proc *)declarations[i];
-        if (!proc->is_broken) continue;
+        if (!proc->is_broken || proc->op != TOKEN_EOF) continue;
         if (!proc->name.count) {
             lost_a_name = true;
         } else if (!table_get(&c->top_level, proc->name)) {
@@ -4190,6 +4598,7 @@ static void free_checker_fields(Checker *c) {
     array_free(&c->too_deep);
     for (s64 i = 0; i < c->indexed.count; i++) table_free(&c->indexed[i]->member_index);
     array_free(&c->indexed);
+    for (s32 op = 0; op < TOKEN_KIND_COUNT; op++) array_free(&c->operators[op]);
 }
 
 void check_decider_free(Checker *c) {
@@ -4419,6 +4828,9 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             resolve_global(&c, decl);
         }
     }
+    // Every operator's signature is known now, so one declared twice is
+    // found (spec 7.13), said at the later, which no use then chooses.
+    check_operator_duplicates(&c);
     for (s64 i = 0; i < file->globals.count; i++) {
         Ast *decl = file->globals[i];
         if (decl->kind == AST_STRUCT && !((Ast_Struct *)decl)->is_generic) resolve_late_fields(&c, (Ast_Struct *)decl);
