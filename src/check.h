@@ -622,14 +622,17 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
 // The operator x op= e calls (spec 7.13, checker.h), its target x a place
 // of type `to`, checked, and its value e checked as a value, a literal or a
 // .NAME keeping the type it waits for: none when the built-in operator
-// takes them (builtin_operator_takes: a flags value's |= &= ^=). First a
-// declared op=, given *x, made here, and e (Ast_Assign.call); else op, as
-// x = x op e, given x and e (Ast_Assign.derived), whose result must be of
-// x's type exactly. True when the assignment is decided here, both calls
-// null after a mistake, said; false, nothing said, when no declaration
-// matches, or the assignment doesn't look for one: checker.cpp's
-// check_assign then says what the built-in says today. checker.cpp,
-// included before check_expr.cpp, calls it.
+// takes them (builtin_operator_takes: a flags value's |= &= ^= of its own
+// type, a .NAME or 0). First a declared op=, given *x, made here, and e
+// (Ast_Assign.call); else op, as x = x op e, given x and e
+// (Ast_Assign.derived), whose result must be of x's type exactly. True when
+// the assignment is decided here, both calls null after an ambiguity, an
+// operand that doesn't convert, or an op whose result is of another type
+// or unknown, said (a call that needs a context it lacks is kept, said);
+// false, nothing said, when no declaration matches, or the assignment
+// doesn't look for one: checker.cpp's check_assign then says what the
+// built-in says today. checker.cpp, included before check_expr.cpp, calls
+// it.
 bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to);
 
 // check_run.cpp

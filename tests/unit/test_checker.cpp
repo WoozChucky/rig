@@ -17574,7 +17574,8 @@ TEST(compound_operator_mistakes) {
     // what it says today. Two matching equally, of either step, are
     // ambiguous, x named by its own type; a constant that doesn't fit, and
     // a #c_call body's use, are said as of any operator. A flags value's
-    // |= of a .NAME stays built in beside a declared | of an int.
+    // |= of a .NAME or a constant stays built in beside a declared | of an
+    // int; its |= of a typed int is x = x | n, through that |.
     Arena a = arena_make();
     const char *vec2 = "Vec2 :: struct { x: float; y: float; }\n";
     CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
@@ -17622,9 +17623,13 @@ TEST(compound_operator_mistakes) {
     Ast_File *tree = nullptr;
     CHECK_STR(check_with_preload(&a, "Look :: enum_flags { R; G; }\n"
                                      "operator | :: (f: Look, n: int) -> Look { return f; }\n"
-                                     "main :: () {\n    f := Look.R;\n    f |= .G;\n    f |= 0;\n}\n",
+                                     "main :: () {\n    f := Look.R;\n    f |= .G;\n    f |= 0;\n    n := 1;\n"
+                                     "    f |= n;\n}\n",
                                  &tree),
               "");
     for (s64 i = 1; i <= 2; i++) CHECK(!main_assign(tree, i)->call && !main_assign(tree, i)->derived);
+    Ast_Assign *typed = main_assign(tree, 4);
+    CHECK(!typed->call && typed->derived && typed->derived->proc);
+    if (typed->derived && typed->derived->proc) CHECK_STR(typed->derived->proc->name, "operator|(Look, int)");
     arena_free(&a);
 }

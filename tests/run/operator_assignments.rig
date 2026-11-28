@@ -9,7 +9,7 @@
 // reads x before e is worked out, so an e that changes x leaves op the old
 // x; a declared op= is given x's address and runs after e, so it sees e's
 // change: bump, bump_mode and twice change g and gm. And a constant's
-// #run reaches Size's operators only through r += s and r -= s, checked
+// #run reaches Size's operators only through r += s and r -= .{1, 1}, checked
 // when the #run needs them, before their declarations are; they print
 // nothing, as rig check runs the #run too.
 #import "Basic";
