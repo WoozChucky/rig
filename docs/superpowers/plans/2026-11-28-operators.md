@@ -121,7 +121,7 @@ Executors read all of these and this plan.
     | Line | Place |
     |---|---|
     | 143 | 2.6 |
-    | 156 | 2.7, "Rig has fourteen" |
+    | 156 | 2.7 ("Rig has fourteen" at 158) |
     | 481 | 3.9, "Structs are not compared by any operator." |
     | 1048 | 3.18's **Operators** |
     | 1224 | 3.19's **Comparison** |
@@ -221,7 +221,7 @@ Executors read all of these and this plan.
      - So: `operator_add$Vec2$Vec2`, `operator_sub$Vec2` (unary), `operator_add_assign$$Vec2$Vec2`, `operator_add$Vec$2$$Vec$2$`.
      - Two that collide, `operator+(*[]int, Vec2)` and `operator+([]*int, Vec2)`, are told apart as `instance_symbol` does: `$2`, `$3`, ... after the later, among the symbols of that token's operators and their instances.
      - No Rig name has a `$`, so no symbol is a procedure's. `proc_symbol` returns `proc->symbol` when it is set.
-   - **Not a value:** an operator is in no scope, and `operator` is a keyword, so `f := operator+;` and `operator+(a, b)` are parse errors (`expected an expression, found 'operator'`). Nothing more is needed.
+   - **Not a value:** an operator is in no scope, and `operator` is a keyword, so `f := operator+;` and `x := operator+(a, b);` are parse errors (`expected an expression, found 'operator'`); a statement `operator+(a, b);` starts with `operator`, so it gets Decision 2's `an operator is declared at the top level, ...`. Nothing more is needed.
 5. **Which uses look for an operator** (Task 2, spec 7.13, 5.3 to 5.8).
    - In order: a comparison of types (spec 5.20) and a tag test (`s == .circle`) are taken first, as today.
    - The operands are checked with `check_value` or `check_member_operand`, as each operator does today. A `.{...}` or a `.NAME` keeps its waiting type for now.
@@ -263,7 +263,7 @@ Executors read all of these and this plan.
      - `lower_call_results` works out a `reversed` call's two arguments last first, then passes them in order;
      - an aggregate result is the call's temporary, as any call's, so `(a + b).x`, an `Any` of `a + b`, and an operand of another operator work as they do with a call.
 9. **Compound assignment** (Task 3, spec 6.4, 7.13). `x op= e` takes the built-in when `builtin_operator_takes` does (numbers, pointers, flags, as today). Otherwise, when a typed `x` or `e` takes operators:
-   1. **Declared:** `use_operator` on `op=`, with the operands `*x` (an `Ast_Unary` made at `x`, of type `*T`) and `e`. `Ast_Assign.call` is that call, and lowering emits it as the statement. `x` is worked out once, as an address, then `e`, then the call, which matches spec 6.4's "where it writes first".
+   1. **Declared:** `use_operator` on `op=`, with the operands `*x` (an `Ast_Unary` made at `x`, of type `*T`) and `e`. `Ast_Assign.call` is that call, and lowering emits it as the statement. `x` is worked out once, as an address, then `e`, then the call, which matches spec 5.18's "An assignment works out its target's place ... before it evaluates the value".
    2. **Derived:** otherwise `use_operator` on `op` with the operands `x` and `e`. `Ast_Assign.derived` is that call, and its result must be `x`'s type exactly: `'+=' needs an operator that returns a 'Vec3', and 'operator+(Vec3, Vec2)' returns a 'Vec4'`, at the `+=`. Lowering works out `x`'s address once (`lower_address`) and reads `x` there. That value is the call's first argument: `lower_call_results`' `first`, copied as `lower_argument` copies an aggregate. Then come `e` and the call, and the result is stored at the address.
    3. **Neither:** today's message (`'+=' needs numbers, not 'Vec2'`).
 
@@ -336,7 +336,7 @@ Executors read all of these and this plan.
    - `v * 300` with `(Vec2, u8)`: the fit error.
    - `m + .B`, and `v + .{1, 2}`.
    - `.{1, 2} + .{3, 4}`: today's literal error.
-   - A typed `x: s32` with only `(Vec2, int)`: today's `'*' needs numbers, not 'Vec2'`.
+   - A typed `x: s32` with only `(Vec2, float32)`: today's `'*' needs numbers, not 'Vec2'`.
 
    Test: Task 2's `operators_convert_untyped_operands`.
 5. **Generic operators' instances.**
@@ -388,8 +388,10 @@ Executors read all of these and this plan.
 TOKEN_OPERATOR,  // operator: declares an operator for a program's own types (spec 7.13)
 // ast.h
 // Ast_Proc gains:
-Token_Kind op;            // an operator's token (spec 7.13), TOKEN_PLUS ... TOKEN_SHIFT_RIGHT_EQUAL; TOKEN_EOF for
-                          // any other procedure. pos is the 'operator' keyword
+Token_Kind op;            // an operator's token (spec 7.13), TOKEN_PLUS ... TOKEN_SHIFT_RIGHT_EQUAL; TOKEN_OPERATOR
+                          // on a broken operator's entry (broken_entry, its first token 'operator'), whose token
+                          // may be none that can be declared; TOKEN_EOF for any other procedure. pos is the
+                          // 'operator' keyword
 bool is_symmetric;        // #symmetric
 Position symmetric_pos;   // where that #symmetric is written
 String symbol;            // an operator's symbol, set with its name by its check; empty for any other
@@ -748,7 +750,7 @@ bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 
     - `operator-(Vec(2), Vec(2)) (result$=`
     - `exited normally`
     - `!.debug_names not created by gdb`
-  - `operators.cdb`: `generics.cdb`'s setup lines, then `x operators!operator*`, `bp @!"operators!operator*(Vec2, int)"`, `bp @!"operators!operator-(Vec(2), Vec(2))"`, `g`, `k 2`, `dv /t`, `?? v->x`, `g`, `k 1`, `q`. `operators.cdb.expect` holds these pieces, in order:
+  - `operators.cdb`: `generics.cdb`'s setup lines, then `x operators!operator*`, `bp @!"operators!operator*(Vec2, int)"`, `bp @!"operators!operator-(Vec(2), Vec(2))"`, `g`, `p`, `k 2`, `dv /t`, `?? v->x`, `g`, `p`, `k 1`, `q`. cdb's breakpoint on a procedure stops at its first instruction, before the prologue has stored the parameters, so each stop steps to the body's first line (`p`) before reading them, as `generics.cdb` does after its `bm`. `operators.cdb.expect` holds these pieces, in order:
     - `operators!operator+(Vec2, Vec2)`, `operators!operator*(Vec2, int)`, `operators!operator<(Vec2, Vec2)` and `operators!operator-(Vec(2), Vec(2))` in `x`'s list
     - `operators!operator*(Vec2, int)` in `k`
     - `int64 s = 0n2`
