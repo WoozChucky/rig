@@ -905,14 +905,30 @@ void check_signature_structs(Checker *c, Ast_Proc *generic) {
     }
 }
 
-Type *generic_written_type(Checker *c, Ast_Proc *generic, Ast_Type *written) {
+// Whether written type `written` of generic's signature is a name, or a
+// pointer to one, at any depth, that names none of its type or constant
+// parameters: one the generic's own check resolved.
+static bool names_no_parameter(Checker *c, Ast_Proc *generic, Ast_Type *written) {
     Ast_Type *name = written;
     while (name->kind == AST_TYPE_POINTER) name = name->pointee;
-    if (name->kind != AST_TYPE_NAME || name->declares) return nullptr;
+    if (name->kind != AST_TYPE_NAME || name->declares) return false;
     Array<Generic_Binding> declared = generic_parameters(c, generic);
     bool parameter = is_type_parameter(declared, name->name) || is_constant_parameter(declared, name->name);
     array_free(&declared);
-    return parameter ? nullptr : resolve_written(c, written, true);
+    return !parameter;
+}
+
+Type *generic_written_type(Checker *c, Ast_Proc *generic, Ast_Type *written) {
+    return names_no_parameter(c, generic, written) ? resolve_written(c, written, true) : nullptr;
+}
+
+bool generic_written_known(Checker *c, Ast_Proc *generic, Ast_Type *written) {
+    // An instance, behind pointers or not, of a name that's no generic
+    // struct's: the signature's check said so of any other.
+    Ast_Type *name = written;
+    while (name->kind == AST_TYPE_POINTER) name = name->pointee;
+    if (name->kind == AST_TYPE_INSTANCE) return instance_generic(c, name) != nullptr;
+    return !names_no_parameter(c, generic, written) || resolve_written(c, written, true);
 }
 
 bool pattern_takes_operators(Checker *c, Ast_Proc *generic, Ast_Type *pattern) {

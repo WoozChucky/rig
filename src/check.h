@@ -674,6 +674,13 @@ String written_type_text(Checker *c, Ast_Type *written);
 // the signature's check said no mistake.
 Type *generic_written_type(Checker *c, Ast_Proc *generic, Ast_Type *written);
 
+// Whether written type `written` of generic procedure generic's signature
+// has a type its own check could know: false only for one that names,
+// with nothing said, a broken entry or what a failed #load would have
+// declared: a name generic_written_type resolves to none, or an instance,
+// Vec($N), of no generic struct.
+bool generic_written_known(Checker *c, Ast_Proc *generic, Ast_Type *written);
+
 // Whether written type `pattern` of generic operator generic's parameter
 // takes operators (spec 7.13): an instance of a generic struct, Vec($N),
 // or a type that names no parameter (generic_written_type) and takes them

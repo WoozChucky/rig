@@ -153,9 +153,9 @@ static void lex_non_ascii_name(Lexer *l, Position pos, s64 start) {
 }
 
 // A word is read whole first and only then compared with the keywords, so
-// "iffy" is one identifier, not the keyword "if" followed by "fy". Twenty
-// short comparisons cost less than hashing; a Table would pay off only with
-// many more keywords.
+// "iffy" is one identifier, not the keyword "if" followed by "fy".
+// Twenty-one short comparisons cost less than hashing; a Table would pay
+// off only with many more keywords.
 static void lex_word(Lexer *l, Position pos, s64 start) {
     while (is_letter(peek(l)) || is_digit(peek(l))) advance(l);
     if (is_non_ascii(peek(l))) {

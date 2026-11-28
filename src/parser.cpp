@@ -2289,8 +2289,12 @@ static bool parse_generic_modify(Parser *p, Ast_Modify **modify) {
 }
 
 // procedure = '(' [params] ')' ['->' (type {',' type} | '(' type {',' type} ')')]
-//               ({'#c_call' | '#no_abc'} [modify] block | '#foreign' IDENT [STRING] ';' | '#compiler' ';')
+//               ({'#c_call' | '#no_abc' | '#symmetric'} [modify] block | '#foreign' IDENT [STRING] ';'
+//                | '#compiler' ';')
 // params    = param {',' param} [',' '..']
+//
+// #symmetric, written once too, is an operator's only (spec 7.13): on
+// another procedure it's "#symmetric is for an operator, ...", at it.
 //
 // Several results are written as a list after the arrow, with or without
 // parentheses (spec 6.7): divmod :: (a: int, b: int) -> int, int { ... }, or

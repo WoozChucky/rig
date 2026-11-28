@@ -8034,3 +8034,20 @@ TEST(operators_are_named_by_their_operands) {
     CHECK(!ir_proc_named(m, "operator+"));
     arena_free(&a);
 }
+
+TEST(operator_symbols_that_collide_are_numbered) {
+    // Each of the bytes but letters, digits and '_' of an operator's
+    // operands' types is a '$' in its symbol, so two operators can map to
+    // one: the later is numbered, $2, and each is a procedure of its own.
+    Arena a = arena_make();
+    Ir_Module *m = lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                          "operator + :: (a: *[]int, b: Vec2) -> int { return 1; }\n"
+                                          "operator + :: (a: []*int, b: Vec2) -> int { return 2; }\n"
+                                          "main :: () { }\n");
+    Ir_Proc *first = ir_proc_named(m, "operator$add$$$$int$Vec2");
+    Ir_Proc *second = ir_proc_named(m, "operator$add$$$$int$Vec2$2");
+    CHECK(first && second && first != second);
+    if (first) CHECK_STR(first->source_name, "operator+(*[]int, Vec2)");
+    if (second) CHECK_STR(second->source_name, "operator+([]*int, Vec2)");
+    arena_free(&a);
+}

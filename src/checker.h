@@ -1806,7 +1806,10 @@
 //   (builtin_operator_takes: an enum's comparisons, a flags type's | & ^ ~ and
 //   |= &= ^=), which isn't asked of a generic; and #symmetric's two operands
 //   of two types. The rules that read types follow only a signature whose
-//   check said no mistake.
+//   check said no mistake, and whose types they read are known: one that
+//   names a broken entry, or what a failed #load would have declared, has
+//   none, its mistake said where it is (checker.cpp's
+//   operator_types_known), so nothing more is said.
 // - Once its parameters' types are known, it is named by them,
 //   operator+(Vec2, Vec2) (operator_name), a generic by its types as
 //   written, and given its symbol, operator$add$Vec2$Vec2 (operator_symbol,
@@ -1815,7 +1818,8 @@
 //   in the interpreter's frames.
 // - After every signature, check_operator_duplicates says, at the later,
 //   two declarations of one operator whose operands are of the same types,
-//   or one a #symmetric one serves swapped, and gives it had_errors.
+//   or one a #symmetric one serves swapped, and gives it had_errors; one
+//   whose operands' types aren't all known is compared with none.
 // - What a later stage may rely on: an operator is a procedure as any
 //   other, in Ast_File.procs, its body checked and lowered as any; only its
 //   symbol is its own.

@@ -5215,5 +5215,23 @@ TEST(operator_syntax_mistakes) {
     dump = parse_src(&a, "* operator - :: (v: Vec2) -> Vec2 { return v; }\n", &errors);
     CHECK_STR(errors, "1:1: expected identifier, found '*'\n");
     CHECK_STR(dump, "(proc operator- (params (v Vec2)) (returns Vec2) (block (return (name v))))\n");
+    // An indented one on the line after a broken declaration is read too.
+    dump = parse_src(&a, "X :: 1 + ;\n    operator - :: (v: Vec2) -> Vec2 { return v; }\n", &errors);
+    CHECK_STR(errors, "1:10: expected an expression, found ';'\n");
+    CHECK_STR(dump, "(broken X)\n(proc operator- (params (v Vec2)) (returns Vec2) (block (return (name v))))\n");
+    // A top-level #if whose branch declares one ends a body never closed.
+    dump = parse_src(&a, "f :: () {\n    x := 1;\n#if true {\n    operator - :: (v: Vec2) -> Vec2 { return v; }\n}\n",
+                     &errors);
+    CHECK_STR(errors, "3:1: expected '}', found directive\n");
+    CHECK_STR(dump, "(broken f)\n(#if (bool true) (block (proc operator- (params (v Vec2)) (returns Vec2) (block "
+                    "(return (name v))))))\n");
+    // A name before stray tokens and then an 'operator' is no declaration
+    // of the name: the '::' after the keyword is the operator's, so foo is
+    // still unknown.
+    CHECK_STR(check_source(&a, "Vec2 :: struct { x: float; }\n"
+                               "foo * operator :: (v: Vec2) -> Vec2 { return v; }\n"
+                               "main :: () { foo(); }\n"),
+              "2:5: expected '::', found '*'\n"
+              "3:14: unknown identifier 'foo'\n");
     arena_free(&a);
 }

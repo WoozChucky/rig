@@ -3976,11 +3976,38 @@ static bool same_operand_type(Checker *c, Ast_Proc *a, s64 i, Ast_Proc *b, s64 j
     return string_eq(without_dollars(c, a->params[i]->type_expr), without_dollars(c, b->params[j]->type_expr));
 }
 
+// Whether every parameter of operator proc has its type, a generic's
+// always: one that names a broken entry, a struct with a syntax error, or
+// what a failed #load would have declared, has none, with nothing said of
+// it here, its mistake said where it is.
+static bool operands_known(Ast_Proc *proc) {
+    for (s64 i = 0; i < proc->params.count; i++) {
+        if (!proc->is_generic && !proc->params[i]->type) return false;
+    }
+    return true;
+}
+
+// Whether every type the rules of operator proc read is known: its
+// parameters' (operands_known, and for a generic generic_written_known)
+// and a comparison's result.
+static bool operator_types_known(Checker *c, Ast_Proc *proc) {
+    if (!operands_known(proc)) return false;
+    if (proc->is_generic) {
+        for (s64 i = 0; i < proc->params.count; i++) {
+            if (!generic_written_known(c, proc, proc->params[i]->type_expr)) return false;
+        }
+    }
+    if (!is_comparison(proc->op)) return true;
+    Ast_Type *result = proc->results[0];
+    return proc->is_generic ? generic_written_known(c, proc, result) : result->type != nullptr;
+}
+
 // The rules of operator proc's declaration (spec 7.13) but those of
 // check_operator_duplicates, each mistake said: false after one. The rules
 // that read types follow the signature's check only when it said no
-// mistake (Ast_Proc.had_errors): with a type unknown, they'd say more of
-// what was said.
+// mistake (Ast_Proc.had_errors) and they're known (operator_types_known):
+// with a type unknown, they'd say more of a mistake said already, where
+// one mistake gives one message (spec 9.2).
 static bool check_operator_rules(Checker *c, Ast_Proc *proc) {
     Token_Kind op = proc->op;
     String text = operator_text(op);
@@ -4060,6 +4087,7 @@ static bool check_operator_rules(Checker *c, Ast_Proc *proc) {
         return false;
     }
     if (proc->had_errors) return true;  // the signature's mistake, said: no type to read
+    if (!operator_types_known(c, proc)) return true;  // a mistake said elsewhere
     if (compound) {
         Ast_Type *first = proc->params[0]->type_expr;
         bool pointer = proc->is_generic ? first->kind == AST_TYPE_POINTER ||
@@ -4175,9 +4203,7 @@ void check_operator_declaration(Checker *c, Ast_Proc *proc) {
     // Named by its parameters' types once they're known, its mistakes said
     // or not: every message about its body names it so, as the debugger and
     // the interpreter's frames do.
-    for (s64 i = 0; i < proc->params.count; i++) {
-        if (!proc->is_generic && !proc->params[i]->type) return;
-    }
+    if (!operands_known(proc)) return;
     proc->name = operator_name(c, proc);
     proc->symbol = operator_symbol(c, proc);
 }
@@ -4186,11 +4212,15 @@ void check_operator_duplicates(Checker *c) {
     for (s32 op = 0; op < TOKEN_KIND_COUNT; op++) {
         Array<Ast_Proc *> &declared = c->operators[op];
         for (s64 i = 0; i < declared.count; i++) {
+            // One whose operands' types aren't all known (operands_known)
+            // has none to compare.
             Ast_Proc *later = declared[i];
-            if (later->had_errors) continue;
+            if (later->had_errors || !operands_known(later)) continue;
             for (s64 j = 0; j < i; j++) {
                 Ast_Proc *earlier = declared[j];
-                if (earlier->had_errors || earlier->params.count != later->params.count) continue;
+                if (earlier->had_errors || !operands_known(earlier) || earlier->params.count != later->params.count) {
+                    continue;
+                }
                 bool same = true;
                 for (s64 k = 0; k < later->params.count && same; k++) {
                     same = same_operand_type(c, earlier, k, later, k);
