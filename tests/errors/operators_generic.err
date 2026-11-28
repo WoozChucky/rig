@@ -1,13 +1,16 @@
-tests/errors/operators_generic.rig:18:7: error: 'Vec(2)' has no field 'w'
+tests/errors/operators_generic.rig:20:7: error: 'Vec(2)' has no field 'w'
         r.w = 1;
           ^
-    in 'operator-(Vec($N), Vec(N))' with N = 2, called at tests/errors/operators_generic.rig:29:12
-tests/errors/operators_generic.rig:27:12: error: 'operator+(Vec($N), Vec(N))' refused N = 0: no empty vectors
+    in 'operator-(Vec($N), Vec(N))' with N = 2, called at tests/errors/operators_generic.rig:32:12
+tests/errors/operators_generic.rig:25:77: error: 'operator/(Vec($N), Vec(N))' can't be used in its own #modify, which decides its instances
+    operator / :: (a: Vec($N), b: Vec(N)) -> Vec(N) #modify { x: Vec(2); y := x / x; return true; } { return a; }
+                                                                                ^
+tests/errors/operators_generic.rig:30:12: error: 'operator+(Vec($N), Vec(N))' refused N = 0: no empty vectors
         y := z + z;
                ^
-tests/errors/operators_generic.rig:30:12: error: '*' of 'Vec(2)' and 'Vec(2)' matches 2 operators equally: 'operator*(Vec($N), $T)' at tests/errors/operators_generic.rig:21:1 and 'operator*($T, Vec($N))' at tests/errors/operators_generic.rig:22:1
+tests/errors/operators_generic.rig:33:12: error: '*' of 'Vec(2)' and 'Vec(2)' matches 2 operators equally: 'operator*(Vec($N), $T)' at tests/errors/operators_generic.rig:23:1 and 'operator*($T, Vec($N))' at tests/errors/operators_generic.rig:24:1
         v := x * x;
                ^
-tests/errors/operators_generic.rig:31:5: error: 'big' refused T = int: the sum is 4
+tests/errors/operators_generic.rig:34:5: error: 'big' refused T = int: the sum is 4
         big(1);
         ^

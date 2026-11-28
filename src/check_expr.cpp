@@ -2046,18 +2046,34 @@ static bool declares_operator(Checker *c, Token_Kind op, s64 count) {
     return false;
 }
 
-// Whether a use of `op` with `count` operands as written looks for a
-// declared operator (spec 7.13): one of them is typed, of a type that
-// takes operators (type_takes_operators, which no untyped constant, .NAME,
-// .{...} or null has), and op has a declaration of `count` parameters, or,
-// for !=, == has one, which != is worked out from. && and || never look:
-// neither can be declared.
-static bool looks_for_operator(Checker *c, Token_Kind op, Ast **operands, s64 count) {
+// Whether one of a use's `count` operands is typed, of a type that takes
+// operators (type_takes_operators, which no untyped constant, .NAME,
+// .{...} or null has).
+static bool has_own_operand(Ast **operands, s64 count) {
     bool own = false;
     for (s64 i = 0; i < count; i++) own = own || type_takes_operators(operands[i]->type);
-    if (!own) return false;
+    return own;
+}
+
+// Whether a use of `op` with `count` operands as written looks for a
+// declared operator (spec 7.13): one of them is of a type that takes
+// operators (has_own_operand), and op has a declaration of `count`
+// parameters, or, for !=, == has one, which != is worked out from. && and
+// || never look: neither can be declared.
+static bool looks_for_operator(Checker *c, Token_Kind op, Ast **operands, s64 count) {
+    if (!has_own_operand(operands, count)) return false;
     return declares_operator(c, op, count) ||
            (op == TOKEN_BANG_EQUAL && declares_operator(c, TOKEN_EQUAL_EQUAL, count));
+}
+
+// Whether a use of `op` as written that no declared operator serves might
+// have called a declaration of op the parser gave up on
+// (Checker.operators_broken), or for !=, of ==: one of its operands is of
+// a type that takes operators. It then says nothing more (spec 9.2), as a
+// call of a broken procedure doesn't, its syntax error said.
+static bool broken_operator_might_serve(Checker *c, Token_Kind op, Ast **operands, s64 count) {
+    bool broken = c->operators_broken[op] || (op == TOKEN_BANG_EQUAL && c->operators_broken[TOKEN_EQUAL_EQUAL]);
+    return broken && has_own_operand(operands, count);
 }
 
 // The declared operator a use of `op` calls (spec 7.13), its `count`
@@ -2067,22 +2083,25 @@ static bool looks_for_operator(Checker *c, Token_Kind op, Ast **operands, s64 co
 // a declared != that matches coming first. True when the use is decided
 // here, *call null after a mistake, said: an ambiguity, an operand that
 // doesn't convert, or, while a top-level #if's condition is decided, any
-// use that looks for one (looks_for_operator), which would run code. False,
-// nothing said, when none matches, or the use doesn't look: the built-in
-// operator then says what it says today.
+// use that looks for one (looks_for_operator), which would run code; and,
+// *call null, nothing said, when none matches but a broken declaration
+// might have (broken_operator_might_serve). False, nothing said, when none
+// matches, or the use doesn't look: the built-in operator then says what
+// it says today.
 static bool choose_operator(Checker *c, Token_Kind op, Ast **operands, s64 count, Position at, Ast_Call **call,
                             bool *negated) {
-    if (!looks_for_operator(c, op, operands, count)) return false;
+    if (!looks_for_operator(c, op, operands, count)) return broken_operator_might_serve(c, op, operands, count);
     if (c->deciding) {
         diag_error(c->diag, at, "a top-level #if's condition can't run code while compiling, for now");
         return true;
     }
     bool said;
     *call = use_operator(c, op, op, operands, count, at, &said);
-    if (*call || said || op != TOKEN_BANG_EQUAL) return *call || said;
-    *call = use_operator(c, TOKEN_EQUAL_EQUAL, op, operands, count, at, &said);
-    *negated = *call != nullptr;
-    return *call || said;
+    if (!*call && !said && op == TOKEN_BANG_EQUAL) {
+        *call = use_operator(c, TOKEN_EQUAL_EQUAL, op, operands, count, at, &said);
+        *negated = *call != nullptr;
+    }
+    return *call || said || broken_operator_might_serve(c, op, operands, count);
 }
 
 // The type of operand e of a built-in operator, e checked as a value to
@@ -2107,11 +2126,15 @@ bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to) {
     if (builtin_operator_takes(assign->op, to, value->type, is_untyped_zero(value))) return false;
     // The operands as written, x and e, which make the search as a binary
     // use's do: one of them typed, of a type of the program's own, and op=
-    // or op declared with two parameters.
+    // or op declared with two parameters. With neither matching, a broken
+    // declaration of op= or op that might have says nothing more
+    // (broken_operator_might_serve).
     Token_Kind op = compound_operator(assign->op);
     Ast *operands[2] = {target, value};
+    bool broken = broken_operator_might_serve(c, assign->op, operands, 2) ||
+                  broken_operator_might_serve(c, op, operands, 2);
     bool declared = looks_for_operator(c, assign->op, operands, 2);
-    if (!declared && !looks_for_operator(c, op, operands, 2)) return false;
+    if (!declared && !looks_for_operator(c, op, operands, 2)) return broken;
     bool said = false;
     if (declared) {
         // A declared op= changes what its first parameter points at: it is
@@ -2131,7 +2154,7 @@ bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to) {
     // operands swapped too, x still worked out first. Its result is stored
     // back in x, so it must be of x's type, not one that converts to it.
     Ast_Call *call = use_operator(c, op, assign->op, operands, 2, assign->pos, &said);
-    if (!call) return said;
+    if (!call) return said || broken;
     if (!call->type) return true;  // the operator's result type is unknown, said with its declaration
     if (call->type != to) {
         diag_error(c->diag, assign->pos,

@@ -17002,6 +17002,36 @@ TEST(operator_declaration_mistakes) {
                                                                    "operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) { "
                                                                    "return b; }\n"))),
               "7:1: 'operator+(Vec($N), Vec(N))' is already declared at test.rig:6:1\n");
+    // And so are two written swapped when one is #symmetric, in either
+    // order.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types,
+                                                                   "operator * :: (a: Vec($N), s: float) -> Vec(N) "
+                                                                   "#symmetric { return a; }\n"
+                                                                   "operator * :: (s: float, a: Vec($N)) -> Vec(N) { "
+                                                                   "return a; }\n"))),
+              "7:1: 'operator*(float, Vec($N))' is already served by 'operator*(Vec($N), float)', #symmetric, at "
+              "test.rig:6:1\n");
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types,
+                                                                   "operator * :: (s: float, a: Vec($N)) -> Vec(N) { "
+                                                                   "return a; }\n"
+                                                                   "operator * :: (a: Vec($N), s: float) -> Vec(N) "
+                                                                   "#symmetric { return a; }\n"))),
+              "7:1: 'operator*(Vec($N), float)' is #symmetric, so it serves 'operator*(float, Vec($N))', already "
+              "declared at test.rig:6:1\n");
+    // A generic's written types are the top level's wherever its operator
+    // is first used: here in f's body, which a top-level #run reaches
+    // before the declarations are compared, and whose local Foo hides the
+    // struct its first + names.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types,
+                                                                   "Foo :: struct { a: int; }\n"
+                                                                   "operator + :: (a: Vec($N), b: Foo) -> Vec(N) { "
+                                                                   "return a; }\n"
+                                                                   "operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) { "
+                                                                   "return a; }\n"
+                                                                   "f :: () -> int { Foo := 3; a: Vec(2); c := a + a; "
+                                                                   "return 1; }\n"
+                                                                   "X :: #run f();\n"))),
+              "");
     // Its body's messages name it by its operands' types.
     CHECK_STR(check_with_preload(
                   &a, string_cstr(&a, string_printf(&a, "%s%s", types, "operator + :: (a: Vec2, b: Vec2) -> Vec2 { }\n"))),
@@ -17489,6 +17519,11 @@ TEST(operator_use_mistakes) {
                                                         "main :: () { }\n")),
               "10:5: 'f' leaves out 'x', whose default value needs a context; a #c_call procedure has none until it "
               "pushes one, as in push_context default_context { ... }\n");
+    // A switch's cases never use a declared == (spec 6.14): a switch on a
+    // struct is refused as ever.
+    CHECK_STR(check_with_preload(&a, with_operators(&a, "A :: Vec2.{1, 2};\nmain :: () {\n    v: Vec2;\n    if v == {\n"
+                                                        "    case A;\n    }\n}\n")),
+              "11:8: a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not 'Vec2'\n");
     // An operator declared in a top-level #if's branch isn't known to a
     // later top-level condition, whose use gets the built-in's message.
     CHECK_STR(check_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\nA :: Vec2.{1, 2};\n"
@@ -17510,6 +17545,59 @@ TEST(operator_use_mistakes) {
               "2:44: 'operator+(Vec2, Vec2)' must return a value on every path, and this one reaches its end\n"
               "3:38: operator == returns a bool, not 'int'\n"
               "8:12: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Vec2'\n");
+    // One the parser gave up on says its syntax error alone (spec 9.2): a
+    // use of its operator that nothing declared matches might have called
+    // it, so it says nothing more, as a call of a broken procedure doesn't;
+    // a != of a broken ==, and an op= of a broken op= or op, too. One that
+    // matches another declaration still calls it, and a use of numbers is
+    // the built-in's.
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 "Vec2 :: struct { x: float; y: float; }\n"
+                                 "operator * :: (a: Vec2, b: Vec2) -> Vec2 { return a * ; }\n"
+                                 "operator == :: (a: Vec2, b: Vec2) -> bool { return a.x == ; }\n"
+                                 "operator += :: (a: *Vec2, b: Vec2) { a.x = ; }\n"
+                                 "operator * :: (a: Vec2, s: float) -> Vec2 { return a; }\n"
+                                 "f :: (a: Vec2) -> Vec2 { return a + ; }\n"
+                                 "main :: () {\n    v := Vec2.{1, 2};\n    t := v * v;\n    s := v * v;\n"
+                                 "    n := v != v;\n    v += v;\n    v *= v;\n    w := f(v);\n    u := v * 2;\n"
+                                 "    i := 2 * 3;\n}\n",
+                                 &tree),
+              "2:55: expected an expression, found ';'\n"
+              "3:59: expected an expression, found ';'\n"
+              "4:44: expected an expression, found ';'\n"
+              "6:37: expected an expression, found ';'\n");
+    Ast_Binary *u = (Ast_Binary *)main_value(tree, "u");
+    CHECK(u->call && u->call->proc);
+    if (u->call && u->call->proc) CHECK_STR(u->call->proc->name, "operator*(Vec2, float32)");
+    arena_free(&a);
+}
+
+TEST(operators_declared_in_taken_branches) {
+    // An operator declared in a top-level #if's taken branch is one of the
+    // program's, used by its bodies; one in a branch not taken isn't: the
+    // + there isn't declared twice, and a use of its - is the built-in's.
+    Arena a = arena_make();
+    const char *branches = "Vec2 :: struct { x: float; y: float; }\n"
+                           "#if true {\n"
+                           "    operator + :: (a: Vec2, b: Vec2) -> Vec2 { return a; }\n"
+                           "}\n"
+                           "#if false {\n"
+                           "    operator + :: (a: Vec2, b: Vec2) -> Vec2 { return b; }\n"
+                           "    operator - :: (a: Vec2, b: Vec2) -> Vec2 { return a; }\n"
+                           "}\n";
+    Ast_File *tree = nullptr;
+    const char *add = "main :: () { a := Vec2.{1, 2}; b := a + a; }\n";
+    const char *subtract = "main :: () { a := Vec2.{1, 2}; c := a - a; }\n";
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", branches, add)), &tree), "");
+    Ast_Binary *b = (Ast_Binary *)main_value(tree, "b");
+    CHECK(b->call && b->call->proc);
+    if (b->call && b->call->proc) {
+        CHECK_STR(b->call->proc->name, "operator+(Vec2, Vec2)");
+        CHECK_EQ(b->call->proc->pos.line, 3);
+    }
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", branches, subtract))),
+              "9:39: '-' needs numbers, not 'Vec2'\n");
     arena_free(&a);
 }
 
@@ -17959,6 +18047,14 @@ TEST(generic_operator_mistakes) {
                                      "main :: () {\n    x: Vec(2);\n    y := x + x;\n}\n"),
               "6:12: '+' of 'Vec(2)' and 'Vec(2)' matches 2 operators equally: 'operator+(Vec($N), $T)' at "
               "test.rig:2:1 and 'operator+($T, Vec($N))' at test.rig:3:1\n");
+    // A #modify that uses its own operator is said at that use, the
+    // generic named as written (spec 7.12): the block decides its
+    // instances, so none can be made for it.
+    CHECK_STR(check_with_preload(&a, "Vec :: struct (N: int) { v: [N]float; }\n"
+                                     "operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) #modify { x: Vec(2); y := x + x; "
+                                     "return true; } { return a; }\n"
+                                     "main :: () {\n    a: Vec(3);\n    b := a + a;\n}\n"),
+              "2:77: 'operator+(Vec($N), Vec(N))' can't be used in its own #modify, which decides its instances\n");
     arena_free(&a);
 }
 

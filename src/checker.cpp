@@ -4234,7 +4234,10 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
     for (s64 i = 0; i < declared.count; i++) check_proc_signature(c, declared[i]);
     // The declarations' mistakes, in no instance: said with no chain,
     // whichever use compared them first, a generic's instance's included.
+    // A generic's written types name the top level's, as its own check
+    // resolved them, wherever that use is (leave_scopes).
     String outer_context = c->diag->context;
+    Outer_Scopes scopes = leave_scopes(c);
     c->diag->context = {};
     for (s64 i = 0; i < declared.count; i++) {
         // One whose operands' types aren't all known (operand_types_known)
@@ -4271,6 +4274,7 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
             break;
         }
     }
+    return_to_scopes(c, scopes);
     c->diag->context = outer_context;
 }
 
@@ -4457,17 +4461,24 @@ static Type *new_struct_type(Checker *c, Ast_Struct *s) {
 // found in a circle, or too big, is done, and keeps having none; a generic
 // one never has one, being no type (spec 3.23). Each enum gets its Type
 // here too, once, with its size from the start. An operator (spec 7.13)
-// declares no name: it joins c->operators, by its token, in order. Then
-// the broken entries' names. With report, check()'s, the mistakes are said (a built-in type's
-// name, a predeclared name, a name already declared); without, a
-// decider's, the first of a name wins, silently: check() says them once,
-// later. Returns whether a broken entry lost its name (check()'s main
-// rule).
+// declares no name: it joins c->operators, by its token, in order; a
+// broken one's token is noted in c->operators_broken. Then the broken
+// entries' names. With report, check()'s, the mistakes are said (a
+// built-in type's name, a predeclared name, a name already declared);
+// without, a decider's, the first of a name wins, silently: check() says
+// them once, later. Returns whether a broken entry lost its name
+// (check()'s main rule).
 static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report) {
     declare_predeclared(c, c->file);
     for (s64 i = 0; i < declarations.count; i++) {
         Ast *decl = declarations[i];
-        if (decl->kind == AST_PROC && ((Ast_Proc *)decl)->is_broken) continue;
+        // A broken operator's token is noted, for the uses it might have
+        // served to say nothing more (spec 9.2).
+        if (decl->kind == AST_PROC && ((Ast_Proc *)decl)->is_broken) {
+            Token_Kind op = ((Ast_Proc *)decl)->op;
+            if (op != TOKEN_EOF && op != TOKEN_OPERATOR) c->operators_broken[op] = true;
+            continue;
+        }
         // An operator declares no name (spec 7.13): it's listed by its
         // token, for the uses of its operator to choose from.
         if (decl->kind == AST_PROC && ((Ast_Proc *)decl)->op != TOKEN_EOF) {

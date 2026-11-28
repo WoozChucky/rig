@@ -13,8 +13,9 @@
 // operator+(Vec2, int) that Vec2 + n calls: the two have their own
 // symbols. A #modify block may use operators: as_sum's makes T float only
 // when Vec2's + and the generic + and == give what they should, so
-// as_sum(3) prints 3.0. The same compiled, interpreted and in a top-level
-// #run.
+// as_sum(3) prints 3.0. An operator the #loaded file declares, a Vec2's
+// unary -, serves main's -p. The same compiled, interpreted and in a
+// top-level #run.
 #import "Basic";
 #load "load/operators_generic.rig";
 
@@ -81,5 +82,5 @@ main :: () {
     x: u8 = 3;
     n := 3;
     print("{} {} {}\n", p * q, p + x, p + n);
-    print("{}\n", as_sum(3));
+    print("{} {}\n", as_sum(3), -p);
 }

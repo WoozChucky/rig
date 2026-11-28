@@ -125,6 +125,9 @@ struct Checker {
                                                     // which no scope has; never an instance
     bool operators_compared[TOKEN_KIND_COUNT];  // the tokens whose operators were compared for the ones
                                                 // declared twice (checker.cpp's check_operator_duplicates)
+    bool operators_broken[TOKEN_KIND_COUNT];    // the tokens an operator's declaration the parser gave up
+                                                // on was for (Ast_Proc.op, checker.cpp's declare_top_level):
+                                                // a use of one that nothing matches says nothing more
 };
 
 // A type or constant parameter of a generic procedure (spec 7.11), $T or
@@ -633,7 +636,9 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
 // (Ast_Assign.derived), whose result must be of x's type exactly. True when
 // the assignment is decided here, both calls null after an ambiguity, an
 // operand that doesn't convert, or an op whose result is of another type
-// or unknown, said (a call that needs a context it lacks is kept, said);
+// or unknown, said (a call that needs a context it lacks is kept, said),
+// and, nothing said, when none matches but a declaration of op= or op the
+// parser gave up on might have (Checker.operators_broken, spec 9.2);
 // false, nothing said, when no declaration matches, or the assignment
 // doesn't look for one: checker.cpp's check_assign then says what the
 // built-in says today. checker.cpp, included before check_expr.cpp, calls

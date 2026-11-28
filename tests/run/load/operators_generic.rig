@@ -1,7 +1,9 @@
 // Loaded by tests/run/operators_generic.rig: add_in_file's a + a is the
 // main file's operator's, and calls the one instance of it for Vec(2) that
-// the main file's uses call too.
+// the main file's uses call too. Its own operator, a Vec2's unary -, is
+// the program's, which main's -p calls.
 add_in_file :: () -> Vec(2) {
     a: Vec(2) = .{.[1, 2]};
     return a + a;
 }
+operator - :: (a: Vec2) -> Vec2 { return .{-a.x, -a.y}; }

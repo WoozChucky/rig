@@ -3448,12 +3448,18 @@ static bool looks_declared(Parser *p, s64 start) {
 // '}'), the entry has no name. One that starts with 'operator' was an
 // operator's declaration (spec 7.13), or a declaration of the name
 // operator, which no name can be now: either way it declares no name, so
-// its op is TOKEN_OPERATOR, and the checker knows no name was lost.
+// its op is set, and the checker knows no name was lost. It is the token
+// after 'operator' when that is one that can be declared, so the uses of
+// that operator the declaration might have served say nothing more
+// (checker.cpp's declare_top_level); TOKEN_OPERATOR otherwise.
 static Ast_Proc *broken_entry(Parser *p, s64 start) {
     Token *first = &p->tokens[start];
     Ast_Proc *broken = ast_new<Ast_Proc>(p->arena, AST_PROC, first->pos);
     broken->is_broken = true;
-    if (first->kind == TOKEN_OPERATOR) broken->op = TOKEN_OPERATOR;
+    if (first->kind == TOKEN_OPERATOR) {
+        Token_Kind op = p->tokens[start + 1].kind;
+        broken->op = operator_can_be_declared(op) ? op : TOKEN_OPERATOR;
+    }
     bool named = first->kind == TOKEN_IDENT
                      ? looks_declared(p, start)
                      : first->kind == TOKEN_DIRECTIVE && p->tokens[start + 1].kind == TOKEN_COLON_COLON;

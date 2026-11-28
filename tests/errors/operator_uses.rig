@@ -3,8 +3,9 @@
 // doesn't fit its parameter; a use as a constant's value or a body's #if
 // condition, which it never is, since it runs a procedure, and in a
 // top-level #if's condition, which can't run one, though a #run of it in a
-// body's #if can; a use as a statement; and a #c_call body's, which has no
-// context to give the operator.
+// body's #if can; a use as a statement; a #c_call body's, which has no
+// context to give the operator; and a switch on a struct, which never
+// uses a declared ==.
 
 Vec2 :: struct { x: float; y: float; }
 
@@ -31,4 +32,7 @@ main :: () {
     #if A == A { }
     #if #run (A == A) { }
     a + a;
+    if a == {
+    case A;
+    }
 }

@@ -396,9 +396,10 @@
 //   value converts (a declaration, an assignment, an argument, a return, a
 //   cast); nothing else converts to or from either but its own type (and a
 //   [..]T to []T: Resizable arrays, below), and either converts to Any
-//   (Type information and Any, below). No operator takes them ("'==' needs
-//   numbers, bools, pointers, procedure values, strings or enums, not
-//   '[3]int'").
+//   (Type information and Any, below). No built-in operator takes them
+//   ("'==' needs numbers, bools, pointers, procedure values, strings or
+//   enums, not '[3]int'"), though a declared one may take one beside a
+//   struct (Operators, below).
 // - T.[a, b] is a [2]T, each value converting to T; .[a, b] takes its type
 //   where it's used, as .{...} does: an array type, whose count it must
 //   give ("'[3]int' has 3 elements, but this literal gives 2"), or a view
@@ -1796,8 +1797,12 @@
 //   ... }`, is a top-level procedure (parser.cpp's parse_operator), its op
 //   the operator's token. It declares no name: declare_top_level lists it in
 //   Checker.operators, by its token, in declaration order, and never in the
-//   top level, so no lookup finds it, and a broken one (its entry's op
-//   TOKEN_OPERATOR) loses no name.
+//   top level, so no lookup finds it, and a broken one (its entry's op its
+//   token, or TOKEN_OPERATOR) loses no name; its token is noted
+//   (Checker.operators_broken), and a use of that operator nothing declared
+//   matches, an operand's type one that takes operators, has no type and
+//   says nothing more (spec 9.2), as a call of a broken procedure doesn't:
+//   for != a broken == too, for op= a broken op too.
 // - Its own rules follow its signature's check, in resolve_signature, for a
 //   declaration, never an instance (check_operator_declaration), each mistake
 //   said once and counted into had_errors: the count of its parameters (2

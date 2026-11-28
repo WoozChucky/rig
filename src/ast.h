@@ -290,10 +290,10 @@ struct Ast_Proc : Ast {
     Ast_Modify *modify_of;            // the procedure a #modify block is: that block's own; null for any
                                       // other procedure
     Token_Kind op;                    // an operator's token (spec 7.13), TOKEN_PLUS ... TOKEN_SHIFT_RIGHT_EQUAL;
-                                      // TOKEN_OPERATOR on a broken operator's entry (parser.cpp's broken_entry,
-                                      // its first token 'operator'), whose token may be none that can be
-                                      // declared; TOKEN_EOF for any other procedure. pos is the 'operator'
-                                      // keyword
+                                      // on a broken operator's entry (parser.cpp's broken_entry, its first
+                                      // token 'operator'), the token after it when one that can be declared,
+                                      // else TOKEN_OPERATOR; TOKEN_EOF for any other procedure. pos is the
+                                      // 'operator' keyword
     bool is_symmetric;                // #symmetric: the operator also serves its operands swapped (spec 7.13)
     Position symmetric_pos;           // where that #symmetric is written
     String symbol;                    // an operator's symbol, operator$add$Vec2$Vec2, set with its name by its
