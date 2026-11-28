@@ -289,19 +289,21 @@ struct Ast_Proc : Ast {
                                       // cloned, so an instance has none
     Ast_Modify *modify_of;            // the procedure a #modify block is: that block's own; null for any
                                       // other procedure
-    Token_Kind op;                    // an operator's token (spec 7.13), TOKEN_PLUS ... TOKEN_SHIFT_RIGHT_EQUAL;
-                                      // on a broken operator's entry (parser.cpp's broken_entry, its first
-                                      // token 'operator'), the token after it when one that can be declared,
-                                      // else TOKEN_OPERATOR; TOKEN_EOF for any other procedure. pos is the
-                                      // 'operator' keyword
+    Token_Kind op;                    // an operator's token (spec 7.13), one of those that can be declared
+                                      // (operator_can_be_declared); on a broken operator's entry (parser.cpp's
+                                      // broken_entry, its first token 'operator'), the token after it when one
+                                      // that can be declared, else TOKEN_OPERATOR; TOKEN_EOF for any other
+                                      // procedure. pos is the 'operator' keyword
     bool is_symmetric;                // #symmetric: the operator also serves its operands swapped (spec 7.13)
     Position symmetric_pos;           // where that #symmetric is written
     String symbol;                    // an operator's symbol, operator$add$Vec2$Vec2, set with its name by its
                                       // check (checker.cpp's check_operator_declaration); empty for any other
-    bool refused;                     // an operator's declaration said a mistake (spec 7.13), in its
-                                      // signature's check, its own rules or check_operator_duplicates: no use
-                                      // chooses it. had_errors counts its body's mistakes too, which leave its
-                                      // uses as they are, as a procedure's leave its calls
+    bool refused;                     // an operator's declaration said a mistake of its own (spec 7.13): one
+                                      // of its rules', a generic's signature's, or check_operator_duplicates':
+                                      // no use chooses it, and a use it would have served says nothing more.
+                                      // had_errors counts its body's mistakes too, and those of a struct its
+                                      // signature lays out, which leave its uses as they are, as a
+                                      // procedure's leave its calls
 };
 
 // A #modify { ... } block (spec 7.12): code a generic procedure or struct
@@ -551,9 +553,11 @@ struct Ast_Dot_Name : Ast {
     Ast_Literal *made;  // .empty meeting a tagged union: as Ast_Member.made
 };
 
-// An assignment: `x = e;`, or a compound one, `x += e;` meaning x = x + e,
-// or one with several targets, `a, b = f();`, which receive the call's
-// results in order (op is then TOKEN_EQUAL). pos is the operator's.
+// An assignment: `x = e;`, or a compound one, `x += e;`, which means x = x
+// + e, x's place worked out once, unless a declared operator serves it
+// (spec 7.13: call, or derived, below), or one with several targets, `a, b
+// = f();`, which receive the call's results in order (op is then
+// TOKEN_EQUAL). pos is the operator's.
 struct Ast_Call;
 
 struct Ast_Assign : Ast {

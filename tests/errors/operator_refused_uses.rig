@@ -1,0 +1,49 @@
+// The uses of operators that can't be chosen (issue #229, spec 7.13): a
+// declaration refused for its own mistake, or one whose parameter's type
+// is unknown, is never chosen, and a use it would have served, none other
+// matching, has no type and says nothing more, as a call of a procedure
+// whose signature has a mistake doesn't: a != worked out from a refused
+// ==, and an if's condition, too. A use it couldn't have served, of
+// another type, is the built-in's. Each used before its declaration, in a
+// constant's #run, and after it. A mistake of a struct an operator's
+// signature lays out is the struct's: Late's, laid out by its operator's
+// signature, and Early's, laid out before it, leave their operators
+// chosen, a use having the operator's result type.
+
+operator + :: (a: Late, b: Late) -> Late { return a; }
+Late :: struct { x: Unknown_A; y: float; }
+Early :: struct { x: Unknown_B; y: float; }
+operator + :: (a: Early, b: Early) -> Early { return a; }
+
+Vec2 :: struct { x: float; y: float; }
+Mode :: enum { A; B; }
+
+P :: #run (Vec2.{1, 2} * 2);
+operator * :: (a: Vec2, b: Unknown_C) -> Vec2 { return a; }
+operator - :: (a: Unknown_D, b: Vec2) -> Vec2 { return b; }
+Q :: #run (Vec2.{1, 2} - Vec2.{1, 2});
+R :: #run (Vec2.{1, 2} == Vec2.{1, 2});
+operator == :: (a: Vec2, b: Vec2) -> Vec2 { return a; }
+operator < :: (a: Vec2, b: Vec2) -> Vec2 { return a; }
+S :: #run (Vec2.{1, 2} < Vec2.{1, 2});
+
+main :: () {
+    l: Late;
+    e: Early;
+    m := l + l;
+    f := e + e;
+    n: int = m;
+    o: int = f;
+    v := Vec2.{1, 2};
+    a := v * 2;
+    b := v - v;
+    c := v == v;
+    d := v != v;
+    if v == v { }
+    g := v < v;
+    if v < v { }
+    k: int = a;
+    mode := Mode.A;
+    h := mode * 2;
+    i := mode < 3;
+}

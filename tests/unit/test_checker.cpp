@@ -16766,7 +16766,6 @@ TEST(modify_struct_given_a_type_under_way) {
     arena_free(&a);
 }
 
-
 // Issue #229: operators (spec 7.13).
 
 TEST(operator_declarations_are_checked) {
@@ -17119,8 +17118,8 @@ TEST(operator_declaration_mistakes) {
                                                                    "X :: #run f();\n"))),
               "");
     // Its body's messages name it by its operands' types.
-    CHECK_STR(check_with_preload(
-                  &a, string_cstr(&a, string_printf(&a, "%s%s", types, "operator + :: (a: Vec2, b: Vec2) -> Vec2 { }\n"))),
+    const char *body = "operator + :: (a: Vec2, b: Vec2) -> Vec2 { }\n";
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%s", types, body))),
               "6:44: 'operator+(Vec2, Vec2)' must return a value on every path, and this one reaches its end\n");
     // A broken operator's declaration loses no name: main is still needed.
     CHECK_STR(check_source(&a, "operator && :: (a: int) { }\n"),
@@ -17132,9 +17131,9 @@ TEST(operator_declaration_mistakes) {
 
 TEST(operators_on_enums_and_flags) {
     // An enum has its comparisons built in and no other operator, so any
-    // other may be declared on it; and so may any but | & ^ ~ of a flags
-    // type's own, which are built in. Operands of two types are never the
-    // built-in's.
+    // other may be declared on it; and so may any but | & ^ ~ |= &= ^= of
+    // a flags type's own, which are built in. Operands of two types are
+    // never the built-in's.
     Arena a = arena_make();
     CHECK_STR(check_with_preload(&a, "Mode :: enum { A; B; }\n"
                                      "Look :: enum_flags { R; G; }\n"
@@ -17438,7 +17437,7 @@ TEST(operators_convert_untyped_operands) {
     // float32, matches exactly, which beats a conversion; two left equal
     // are ambiguous, each named at its keyword. Chosen, each untyped
     // operand converts as an argument does, and may not fit. A typed s32
-    // matches no float32, so the built-in says what it says today, and two
+    // matches no float32, so the built-in says what it says, and two
     // literals give it nothing to look for.
     Arena a = arena_make();
     const char *vec2 = "Vec2 :: struct { x: float; y: float; }\n";
@@ -17601,6 +17600,39 @@ TEST(operators_convert_untyped_operands) {
                                                                    vec2))),
               "7:12: '+' of 'Vec2' and '.{...}' matches 2 operators equally: 'operator+(Vec2, Vec2)' at test.rig:3:1 "
               "and 'operator+(Vec2, Box)' at test.rig:4:1\n");
+    // '.NAME' for a .NAME, 'null' for null and '.{...}' for a .[...]; and
+    // a unary use names its one operand.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s"
+                                                                   "Mode :: enum { A; B; }\nPick :: enum { B; C; }\n"
+                                                                   "operator + :: (a: Vec2, b: Mode) -> Vec2 { "
+                                                                   "return a; }\n"
+                                                                   "operator + :: (a: Vec2, b: Pick) -> Vec2 { "
+                                                                   "return a; }\n"
+                                                                   "operator - :: (a: Vec2, b: *int) -> Vec2 { "
+                                                                   "return a; }\n"
+                                                                   "operator - :: (a: Vec2, b: *u8) -> Vec2 { "
+                                                                   "return a; }\n"
+                                                                   "operator * :: (a: Vec2, b: []int) -> Vec2 { "
+                                                                   "return a; }\n"
+                                                                   "operator * :: (a: Vec2, b: []u8) -> Vec2 { "
+                                                                   "return a; }\n"
+                                                                   "main :: () {\n    a := Vec2.{1, 2};\n"
+                                                                   "    b := a + .B;\n    c := a - null;\n"
+                                                                   "    d := a * .[1, 2];\n}\n",
+                                                                   vec2))),
+              "12:12: '+' of 'Vec2' and '.NAME' matches 2 operators equally: 'operator+(Vec2, Mode)' at test.rig:4:1 "
+              "and 'operator+(Vec2, Pick)' at test.rig:5:1\n"
+              "13:12: '-' of 'Vec2' and 'null' matches 2 operators equally: 'operator-(Vec2, *int)' at test.rig:6:1 "
+              "and 'operator-(Vec2, *u8)' at test.rig:7:1\n"
+              "14:12: '*' of 'Vec2' and '.{...}' matches 2 operators equally: 'operator*(Vec2, []int)' at "
+              "test.rig:8:1 and 'operator*(Vec2, []u8)' at test.rig:9:1\n");
+    CHECK_STR(check_with_preload(&a, "Pair :: struct (A: Type, B: Type) { a: A; b: B; }\n"
+                                     "operator - :: (p: Pair($T, int)) -> Pair(T, int) { return p; }\n"
+                                     "operator - :: (p: Pair(int, $U)) -> Pair(int, U) { return p; }\n"
+                                     "main :: () {\n    p: Pair(int, int);\n    q := -p;\n}\n"),
+              "6:10: '-' of 'Pair(int, int)' matches 2 operators equally: 'operator-(Pair($T, int))' at test.rig:2:1 "
+              "and 'operator-(Pair(int, $U))' at test.rig:3:1\n");
     arena_free(&a);
 }
 
@@ -17623,7 +17655,8 @@ TEST(operator_use_mistakes) {
               "");
     CHECK_STR(check_with_preload(&a, with_operators(&a, "main :: () {\n    a := Vec2.{1, 2};\n    a + a;\n}\n")),
               "10:5: only a call can be a statement, for now\n");
-    CHECK_STR(check_with_preload(&a, with_operators(&a, "cb :: () #c_call {\n    a := Vec2.{1, 2};\n    b := a + a;\n}\n"
+    CHECK_STR(check_with_preload(&a, with_operators(&a, "cb :: () #c_call {\n    a := Vec2.{1, 2};\n"
+                                                        "    b := a + a;\n}\n"
                                                         "main :: () { }\n")),
               "10:12: 'operator+(Vec2, Vec2)' needs a context; a #c_call procedure has none until it pushes one, as "
               "in push_context default_context { ... }\n");
@@ -17649,16 +17682,20 @@ TEST(operator_use_mistakes) {
               "6:7: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Vec2'\n");
     // A mistake in an operator's body is its body's: its uses still call
     // it, as a procedure's calls do, and say nothing more. One its
-    // declaration refused is never chosen, and the built-in operator says
-    // what it says.
-    CHECK_STR(check_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+    // declaration refused is never chosen, and a use it would have served,
+    // none other matching, has no type and says nothing more, as a call of
+    // a procedure with a mistake in its signature doesn't: a != worked out
+    // from it, and an if's condition, too. A use it couldn't have served,
+    // of another type, is the built-in's.
+    CHECK_STR(check_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\nVec3 :: struct { x: float; }\n"
                                      "operator + :: (a: Vec2, b: Vec2) -> Vec2 { }\n"
                                      "operator == :: (a: Vec2, b: Vec2) -> int { return 1; }\n"
                                      "main :: () {\n    a := Vec2.{1, 2};\n    b := a + a;\n    c := a + a + a;\n"
-                                     "    d := a == a;\n}\n"),
-              "2:44: 'operator+(Vec2, Vec2)' must return a value on every path, and this one reaches its end\n"
-              "3:38: operator == returns a bool, not 'int'\n"
-              "8:12: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Vec2'\n");
+                                     "    d := a == a;\n    e := a != a;\n    if a == a { }\n    n: int = d;\n"
+                                     "    v: Vec3;\n    f := v == v;\n}\n"),
+              "3:44: 'operator+(Vec2, Vec2)' must return a value on every path, and this one reaches its end\n"
+              "4:38: operator == returns a bool, not 'int'\n"
+              "14:12: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Vec3'\n");
     // One the parser gave up on says its syntax error alone (spec 9.2): a
     // use of its operator that nothing declared matches might have called
     // it, so it says nothing more, as a call of a broken procedure doesn't;
@@ -17798,13 +17835,13 @@ TEST(compound_operators_declared_and_derived) {
 }
 
 TEST(compound_operator_mistakes) {
-    // x = x op e must give x back: an op whose result is another type is
-    // said at the op=. With neither op= nor op declared, the built-in says
-    // what it says today. Two matching equally, of either step, are
-    // ambiguous, x named by its own type; a constant that doesn't fit, and
-    // a #c_call body's use, are said as of any operator. A flags value's
-    // |= of a .NAME or a constant stays built in beside a declared | of an
-    // int; its |= of a typed int is x = x | n, through that |.
+    // x = x op e must give x back: an op whose result is another type is said
+    // at the op=. With neither op= nor op declared, the built-in says what it
+    // says. Two matching equally, of either step, are ambiguous, x named by
+    // its own type; a constant that doesn't fit, and a #c_call body's use,
+    // are said as of any operator. A flags value's |= of a .NAME or a
+    // constant stays built in beside a declared | of an int; its |= of a
+    // typed int is x = x | n, through that |.
     Arena a = arena_make();
     const char *vec2 = "Vec2 :: struct { x: float; y: float; }\n";
     CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
@@ -17816,6 +17853,21 @@ TEST(compound_operator_mistakes) {
                                                                    vec2))),
               "5:7: '+=' needs an operator that returns a 'Vec2', and 'operator+(Vec2, float32)' returns a "
               "'float32'\n");
+    // Of x's type exactly: a result that converts to it doesn't do, a
+    // float32 for a float64 x, an s32 for an s64 one.
+    CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                   "%s"
+                                                                   "operator + :: (f: float64, v: Vec2) -> float32 { "
+                                                                   "return v.x; }\n"
+                                                                   "operator - :: (n: s64, v: Vec2) -> s32 { "
+                                                                   "return 1; }\n"
+                                                                   "main :: () {\n    v := Vec2.{1, 2};\n"
+                                                                   "    f: float64;\n    f += v;\n"
+                                                                   "    n: s64;\n    n -= v;\n}\n",
+                                                                   vec2))),
+              "7:7: '+=' needs an operator that returns a 'float64', and 'operator+(float64, Vec2)' returns a "
+              "'float32'\n"
+              "9:7: '-=' needs an operator that returns a 's64', and 'operator-(s64, Vec2)' returns a 's32'\n");
     CHECK_STR(check_with_preload(&a, with_operators(&a, "main :: () {\n    a := Vec2.{1, 2};\n    a /= a;\n}\n")),
               "10:7: '/=' needs numbers, not 'Vec2'\n");
     CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
@@ -17950,7 +18002,8 @@ TEST(generic_operators_rank_below_others) {
     Arena a = arena_make();
     Ast_File *tree = nullptr;
     CHECK_STR(check_with_preload(&a,
-                                 with_generic_operators(&a, "operator + :: (a: Vec(2), b: Vec(2)) -> Vec(2) { return a; }\n"
+                                 with_generic_operators(&a, "operator + :: (a: Vec(2), b: Vec(2)) -> Vec(2) { return "
+                                                            "a; }\n"
                                                             "operator * :: (a: Vec(2), s: float64) -> Vec(2) { return "
                                                             "a; }\n"
                                                             "main :: () { a: Vec(2); b := a + a; c := a * 2.5; d := a "
@@ -17979,14 +18032,16 @@ TEST(generic_operators_rank_below_others) {
     CHECK_STR(check_with_preload(&a, with_generic_operators(&a, "operator - :: (a: Vec($N), b: [N]float) -> Vec(N) { "
                                                                 "return a; }\n"
                                                                 "main :: () {\n    a: Vec(2);\n    x: s32;\n"
-                                                                "    l: [2]int;\n    b := a * x;\n    c := a - l;\n}\n")),
+                                                                "    l: [2]int;\n    b := a * x;\n"
+                                                                "    c := a - l;\n}\n")),
               "11:12: '*' needs numbers, not 'Vec(2)'\n"
               "12:12: '-' needs numbers, not 'Vec(2)'\n");
     // $T binds an untyped constant's default type, an exact match, which
     // beats the float64 one's conversion; a literal, a .NAME or null at a
     // $T gives it none, so it matches nothing there.
     CHECK_STR(check_with_preload(&a,
-                                 with_generic_operators(&a, "operator - :: (a: Vec($N), s: $T) -> Vec(N) { return a; }\n"
+                                 with_generic_operators(&a, "operator - :: (a: Vec($N), s: $T) -> Vec(N) { return "
+                                                            "a; }\n"
                                                             "operator - :: (a: Vec(2), s: float64) -> Vec(2) { return "
                                                             "a; }\n"
                                                             "main :: () { a: Vec(2); b := a - 2; c := a - 2.5; }\n"),
@@ -18082,8 +18137,9 @@ TEST(generic_operators_take_every_form) {
                                              "p := a / v; q := a % r; m := a - neg; }\n"),
                                  &tree),
               "");
-    const char *shapes[][2] = {
-        {"p", "operator/(Vec(2), []int)"}, {"q", "operator%(Vec(2), [..]int)"}, {"m", "operator-(Vec(2), (int) -> int)"}};
+    const char *shapes[][2] = {{"p", "operator/(Vec(2), []int)"},
+                               {"q", "operator%(Vec(2), [..]int)"},
+                               {"m", "operator-(Vec(2), (int) -> int)"}};
     for (s64 i = 0; i < 3; i++) {
         Ast_Binary *use = (Ast_Binary *)main_value(tree, shapes[i][0]);
         CHECK(use->call && use->call->proc && use->call->proc->instance);
@@ -18139,6 +18195,139 @@ TEST(generic_operators_name_their_instances_apart) {
         CHECK_STR(w->call->proc->name, "operator*(Vec2, Vec2)");
         CHECK(w->call->args.count == 2 && w->call->args[0] == w->left && w->call->args[1] == w->right);
     }
+    // An instance whose #modify gives it a declared operator's types has
+    // that operator's name, and is told apart by its symbol alone.
+    CHECK_STR(check_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                     "operator + :: (a: Vec2, b: int) -> int { return 1; }\n"
+                                     "operator + :: (a: Vec2, b: $T) -> int #modify { T = int; return true; } { "
+                                     "return 2; }\n"
+                                     "main :: () { v: Vec2; x := v + 1; y := v + cast(u8) 1; }\n",
+                                 &tree),
+              "");
+    Ast_Binary *x = (Ast_Binary *)main_value(tree, "x");
+    Ast_Binary *y = (Ast_Binary *)main_value(tree, "y");
+    CHECK(x->call && x->call->proc && !x->call->proc->instance);
+    CHECK(y->call && y->call->proc && y->call->proc->instance);
+    if (x->call && x->call->proc && y->call && y->call->proc) {
+        CHECK_STR(x->call->proc->name, "operator+(Vec2, int)");
+        CHECK_STR(y->call->proc->name, "operator+(Vec2, int)");
+        CHECK_STR(x->call->proc->symbol, "operator$add$Vec2$int");
+        CHECK_STR(y->call->proc->symbol, "operator$add$Vec2$int$2");
+    }
+    arena_free(&a);
+}
+
+TEST(operator_uses_lay_out_only_what_they_call) {
+    // A use passes over a declaration whose parameters' types, read by
+    // their names, can't take its operands, before its signature is
+    // checked: so a #run in a struct's array count, or in a constant that
+    // count reads, uses V3's + though an operator + takes that struct by
+    // value, declared before or after the one used. A real circle is still
+    // said, once.
+    Arena a = arena_make();
+    const char *v3 = "V3 :: struct { x: int; }\n"
+                     "operator + :: (a: V3, b: V3) -> V3 { return .{a.x + b.x}; }\n"
+                     "count :: () -> int { a := V3.{1} + V3.{2}; return a.x; }\n";
+    const char *orders[] = {"Grid :: struct { cells: [#run count()]int; }\n"
+                            "operator + :: (a: Grid, b: Grid) -> Grid { return a; }\n",
+                            "operator + :: (a: Grid, b: Grid) -> Grid { return a; }\n"
+                            "Grid :: struct { cells: [#run count()]int; }\n",
+                            "N :: #run count();\nGrid :: struct { cells: [N]int; }\n"
+                            "operator + :: (a: Grid, b: int) -> Grid { return a; }\n",
+                            "operator + :: (a: Grid, b: V3) -> Grid { return a; }\n"
+                            "N :: #run count();\nGrid :: struct { cells: [N]int; }\n"};
+    for (s64 i = 0; i < 4; i++) {
+        CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a, "%s%smain :: () { g: Grid; }\n", v3,
+                                                                       orders[i]))),
+                  "");
+    }
+    CHECK_STR(check_with_preload(&a, "Grid :: struct { cells: [#run count()]int; }\n"
+                                     "operator + :: (a: Grid, b: Grid) -> Grid { return a; }\n"
+                                     "count :: () -> int { g: Grid; h := g + g; return 1; }\n"
+                                     "main :: () { }\n"),
+              "1:1: 'Grid' is defined in terms of itself\n");
+    arena_free(&a);
+}
+
+TEST(operators_on_preload_types_and_tag_tests) {
+    // A type Preload declares is one of the program's own for operators:
+    // Source_Code_Location, Operating_System, Any. A tag test stays the
+    // built-in's beside a declared == of the tagged union and an enum, so
+    // a .NAME the union has no member of is said so; written with its
+    // enum, it calls the operator.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a, "operator + :: (a: Source_Code_Location, b: int) -> int { return a.line + b; }\n"
+                                     "operator == :: (a: Operating_System, b: int) -> bool { return true; }\n"
+                                     "operator - :: (a: Any) -> int { return 7; }\n"
+                                     "main :: () {\n    l: Source_Code_Location;\n    x: Any = 3;\n"
+                                     "    p := l + 1;\n    q := OS == 9;\n    r := -x;\n}\n",
+                                 &tree),
+              "");
+    const char *uses[][2] = {{"p", "operator+(Source_Code_Location, int)"},
+                             {"q", "operator==(Operating_System, int)"}};
+    for (s64 i = 0; i < 2; i++) {
+        Ast_Binary *b = (Ast_Binary *)main_value(tree, uses[i][0]);
+        CHECK(b->call && b->call->proc);
+        if (b->call && b->call->proc) CHECK_STR(b->call->proc->name, uses[i][1]);
+    }
+    Ast_Unary *r = (Ast_Unary *)main_value(tree, "r");
+    CHECK(r->call && r->call->proc);
+    if (r->call && r->call->proc) CHECK_STR(r->call->proc->name, "operator-(Any)");
+    CHECK_STR(check_with_preload(&a, "Shape :: union #tagged { circle: float; empty: void; }\n"
+                                     "Mode :: enum { A; other; }\n"
+                                     "operator == :: (s: Shape, m: Mode) -> bool { return true; }\n"
+                                     "main :: () {\n    s: Shape;\n    a := s == .empty;\n    b := s == .other;\n"
+                                     "    c := s == Mode.other;\n}\n",
+                                 &tree),
+              "7:16: 'Shape' has no member 'other'\n");
+    Ast_Binary *c = (Ast_Binary *)main_value(tree, "c");
+    CHECK(c->call && c->call->proc);
+    Ast_Binary *t = (Ast_Binary *)main_value(tree, "a");
+    CHECK(!t->call);
+    arena_free(&a);
+}
+
+TEST(generic_operators_declared_twice_by_another_name) {
+    // Two generic operators whose types are written alike but for the
+    // names of the parameters they declare, each of one's where one of the
+    // other's is, are one: said at the later, in order or served swapped by
+    // a #symmetric one. A name standing where two of the other's do isn't
+    // alike, nor is a declared one where the other names a type.
+    Arena a = arena_make();
+    CHECK_STR(check_with_preload(&a, "Vec :: struct (N: int) { v: [N]float; }\n"
+                                     "Pair :: struct (A: Type, B: Type) { a: A; b: B; }\n"
+                                     "operator - :: (a: Vec($N)) -> Vec(N) { return a; }\n"
+                                     "operator - :: (b: Vec($M)) -> Vec(M) { return b; }\n"
+                                     "operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) { return a; }\n"
+                                     "operator + :: (x: Vec($K), y: Vec(K)) -> Vec(K) { return x; }\n"
+                                     "operator * :: (a: Pair($T, $U), b: T) -> T { return b; }\n"
+                                     "operator * :: (a: Pair($U, $T), b: U) -> U { return b; }\n"
+                                     "operator * :: (a: Pair($T, $U), b: U) -> U { return b; }\n"
+                                     "operator | :: (a: Vec($N), b: $T) -> Vec(N) #symmetric { return a; }\n"
+                                     "operator | :: (b: $U, a: Vec($M)) -> Vec(M) { return a; }\n"
+                                     "operator & :: (a: Pair($T, T), b: Vec(2)) -> int { return 1; }\n"
+                                     "operator & :: (a: Pair($T, $U), b: Vec(2)) -> int { return 1; }\n"
+                                     "operator ^ :: (a: Pair($T, int), b: Vec(2)) -> int { return 1; }\n"
+                                     "operator ^ :: (a: Pair($T, $U), b: Vec(2)) -> int { return 1; }\n"
+                                     "main :: () {\n    a: Vec(2);\n    b := -a;\n    c := a + a;\n}\n"),
+              "4:1: 'operator-(Vec($M))' is already declared at test.rig:3:1\n"
+              "6:1: 'operator+(Vec($K), Vec(K))' is already declared at test.rig:5:1\n"
+              "8:1: 'operator*(Pair($U, $T), U)' is already declared at test.rig:7:1\n"
+              "11:1: 'operator|($U, Vec($M))' is already served by 'operator|(Vec($N), $T)', #symmetric, at "
+              "test.rig:10:1\n");
+    arena_free(&a);
+}
+
+TEST(operator_names_a_two_argument_instance) {
+    // A message about an operator's body names a two-argument instance in
+    // its types as messages name it.
+    Arena a = arena_make();
+    CHECK_STR(check_with_preload(&a, "Pair :: struct (A: Type, B: Type) { a: A; b: B; }\n"
+                                     "operator < :: (a: Pair(int, bool), b: Pair(int, bool)) -> bool { }\n"
+                                     "main :: () { }\n"),
+              "2:66: 'operator<(Pair(int, bool), Pair(int, bool))' must return a value on every path, and this one "
+              "reaches its end\n");
     arena_free(&a);
 }
 

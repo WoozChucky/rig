@@ -1,0 +1,30 @@
+tests/errors/operator_refused_uses.rig:14:21: error: unknown type 'Unknown_A'
+    Late :: struct { x: Unknown_A; y: float; }
+                        ^
+tests/errors/operator_refused_uses.rig:15:22: error: unknown type 'Unknown_B'
+    Early :: struct { x: Unknown_B; y: float; }
+                         ^
+tests/errors/operator_refused_uses.rig:22:28: error: unknown type 'Unknown_C'
+    operator * :: (a: Vec2, b: Unknown_C) -> Vec2 { return a; }
+                               ^
+tests/errors/operator_refused_uses.rig:23:19: error: unknown type 'Unknown_D'
+    operator - :: (a: Unknown_D, b: Vec2) -> Vec2 { return b; }
+                      ^
+tests/errors/operator_refused_uses.rig:26:38: error: operator == returns a bool, not 'Vec2'
+    operator == :: (a: Vec2, b: Vec2) -> Vec2 { return a; }
+                                         ^
+tests/errors/operator_refused_uses.rig:27:37: error: operator < returns a bool, not 'Vec2'
+    operator < :: (a: Vec2, b: Vec2) -> Vec2 { return a; }
+                                        ^
+tests/errors/operator_refused_uses.rig:35:14: error: a value of type 'Late' doesn't convert to 'int' implicitly
+        n: int = m;
+                 ^
+tests/errors/operator_refused_uses.rig:36:14: error: a value of type 'Early' doesn't convert to 'int' implicitly
+        o: int = f;
+                 ^
+tests/errors/operator_refused_uses.rig:47:15: error: '*' needs numbers, not 'Mode'
+        h := mode * 2;
+                  ^
+tests/errors/operator_refused_uses.rig:48:15: error: mismatched types 'Mode' and 'int' for '<'; cast one of them
+        i := mode < 3;
+                  ^

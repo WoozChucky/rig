@@ -1805,21 +1805,24 @@
 //   for != a broken == too, for op= a broken op too.
 // - Its own rules follow its signature's check, in resolve_signature, for a
 //   declaration, never an instance (check_operator_declaration), each mistake
-//   said once and counted into had_errors: the count of its parameters (2
-//   for a binary operator, 1 for ~, 1 or 2 for -, 2 for a compound one); no
-//   default, '..' or '$' before a name among them; #symmetric on two
-//   operands, under + * & | ^ == or != only; for a compound one, no results
-//   and a pointer first; one result for any other, a bool for a comparison;
-//   at least one operand of a type that takes operators
-//   (type_takes_operators: a struct, a union, a tagged union or an enum; for
-//   a generic, its written type, Vec($N) but not $T, pattern_takes_operators);
-//   no operator the language has built in for its operands' types
-//   (builtin_operator_takes: an enum's comparisons, a flags type's | & ^ ~ and
-//   |= &= ^=), which isn't asked of a generic; and #symmetric's two operands
-//   of two types. The rules that read types follow only a signature whose
-//   check said no mistake, and whose types they read are known: one that
-//   names a broken entry, or what a failed #load would have declared, has
-//   none, its mistake said where it is (checker.cpp's
+//   said once: the count of its parameters (2 for a binary operator, 1 for ~,
+//   1 or 2 for -, 2 for a compound one); no default, '..' or '$' before a
+//   name among them; #symmetric on two operands, under + * & | ^ == or !=
+//   only; for a compound one, no results and a pointer first; one result for
+//   any other, a bool for a comparison; at least one operand of a type that
+//   takes operators (type_takes_operators: a struct, a union, a tagged union
+//   or an enum; for a generic, its written type, Vec($N) but not $T,
+//   pattern_takes_operators); no operator the language has built in for its
+//   operands' types (builtin_operator_takes: an enum's comparisons, a flags
+//   type's | & ^ ~ and |= &= ^=), which isn't asked of a generic; and
+//   #symmetric's two operands of two types. A mistake of these, or a
+//   generic's signature's, refuses it (Ast_Proc.refused): no use chooses
+//   it. The mistakes of a struct its signature lays out are that struct's,
+//   which refuse nothing, as they leave a procedure's calls as they are.
+//   The rules that read types follow only when the types they read are
+//   known, and a generic's only after a signature whose check said no
+//   mistake: one that names a broken entry, or what a failed #load would
+//   have declared, has none, its mistake said where it is (checker.cpp's
 //   operator_types_known), so nothing more is said.
 // - Once its parameters' types are known, it is named by them,
 //   operator+(Vec2, Vec2) (operator_name), a generic by its types as
@@ -1829,11 +1832,15 @@
 //   in the interpreter's frames.
 // - After every signature, check_operator_duplicates says, at the later,
 //   two declarations of one operator whose operands are of the same types,
-//   or one a #symmetric one serves swapped, and gives it had_errors; one
+//   two generics' written alike but for their parameters' names
+//   (check_generic.cpp's generic_operands_alike), or one a #symmetric one
+//   serves swapped, and refuses it (Ast_Proc.refused, and had_errors); one
 //   whose operands' types aren't all known is compared with none. A use
 //   checked before then, in a top-level constant's or a global's value or
-//   a #run, compares its operator's first, checking their signatures, so
-//   it never chooses the later.
+//   a #run, compares its operator's first, so it never chooses the later;
+//   only the pairs whose written types don't show them apart, by their
+//   names alone (checker.cpp's may_be_declared_twice), have their
+//   signatures checked for it.
 // - A use of a binary operator, or of the unary - or ~ (check_expr.cpp's
 //   check_binary and check_unary), checks its operands as values, a .{...}
 //   or a .NAME keeping the type it waits for. The built-in operator takes
@@ -1842,32 +1849,39 @@
 //   comparison of types and a tag test, which come first as ever; so these
 //   stay constants. Otherwise, when a typed operand's type takes operators
 //   and the operator has a declaration of as many parameters as the use has
-//   operands (looks_for_operator), use_operator chooses among them: a typed
-//   operand matches only its parameter's own type, an untyped constant or a
-//   waiting value a type it converts to (operand_matches), #symmetric one
-//   swapped when the written order doesn't match; an exact match, every
-//   untyped constant at its default type and none waiting, beats one that
-//   converts, then a declaration that isn't generic beats a generic one, and
-//   two left equal are said, naming each. A declaration refused
-//   (Ast_Proc.refused) is never chosen. A != matching nothing calls the ==
-//   that matches, negated. The chosen operator becomes an Ast_Call on the
-//   use (Ast_Binary.call, Ast_Unary.call), at the operator, its arguments
-//   the operands, each converted to its parameter's type, in parameter
-//   order (Ast_Call.reversed when swapped); it needs a context as any call
-//   does. The use is never a
-//   constant. While a top-level #if's condition is decided, a use that would
-//   look is refused instead: it would run code. With none matching, the
-//   built-in operator says what it says today, of a waiting operand first
+//   operands (looks_for_operator), use_operator chooses among them. One
+//   whose parameters' written types show it can't serve the use, by what
+//   their names alone tell (check_expr.cpp's might_serve), is passed over
+//   before its signature is checked, so a use never lays out a type that
+//   only an operator it doesn't call takes. Of the others, a typed operand
+//   matches only its parameter's own type, an untyped constant or a waiting
+//   value a type it converts to (operand_matches), a #symmetric one swapped
+//   when the written order doesn't match; an exact match, every untyped
+//   constant at its default type and none waiting, beats one that
+//   converts, then a declaration that isn't generic beats a generic one,
+//   and two left equal are said, naming each. A declaration refused, or one
+//   whose operands' types aren't all known, is never chosen; with none
+//   other matching, one of them that would have served the use
+//   (would_have_served) leaves it with no type, saying nothing more, as a
+//   call of a procedure whose signature has a mistake does. A != matching
+//   nothing calls the == that matches, negated. The chosen operator becomes
+//   an Ast_Call on the use (Ast_Binary.call, Ast_Unary.call), at the
+//   operator, its arguments the operands, each converted to its
+//   parameter's type, in parameter order (Ast_Call.reversed when swapped);
+//   it needs a context as any call does. The use is never a constant.
+//   While a top-level #if's condition is decided, a use that would look is
+//   refused instead: it would run code. With none matching, the built-in
+//   operator says what it says, of a waiting operand first
 //   (builtin_operand).
 // - A compound assignment, x op= e (checker.cpp's check_assign), checks x
-//   as a place and e as a value, then, but for what a flags value's |= &=
-//   ^= take built in, looks as a binary use does, its operands x and e
-//   (check_expr.cpp's choose_assign_operator). First a declared op=, given
-//   *x, an Ast_Unary made at x, and e: the statement is that call
-//   (Ast_Assign.call). Else x = x op e: op chosen for x and e, #symmetric
-//   swapped too, its result of x's type exactly (Ast_Assign.derived). An
-//   ambiguity in either names op= and x's type. With neither, the built-in
-//   operator says what it says today.
+//   as a place and e as a value, then looks as a binary use does, its
+//   operands x and e (check_expr.cpp's choose_assign_operator), but for a
+//   flags value's |=, &= and ^= of a value the built-in takes, which stay
+//   built in. First a declared op=, given *x, an Ast_Unary made at x, and
+//   e: the statement is that call (Ast_Assign.call). Else x = x op e: op
+//   chosen for x and e, a #symmetric one swapped too, its result of x's
+//   type exactly (Ast_Assign.derived). An ambiguity in either names op= and
+//   x's type. With neither, the built-in operator says what it says.
 // - A generic operator, its parameters' types declaring $T or $N, as in
 //   operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N), is a candidate as any
 //   other, matched by its patterns, quietly, making nothing
@@ -1877,14 +1891,13 @@
 //   its parameter's type with them put in, compared part by part, never
 //   made, so Vec(2) + Vec(3) matches no (Vec($N), Vec(N)); an untyped or
 //   waiting operand one it converts to, but at a $T, which none of .{...},
-//   .NAME and null binds.
-//   Chosen, it calls the instance its operands make (check_instance), one
-//   per set of bindings program-wide, its #modify run first: a refusal is
-//   the use's error, said at the operator, never a reason to choose
-//   another. An instance is named by its parameters' types,
-//   operator+(Vec(2), Vec(2)), its Ast_Proc's name and its Ast_Instance's,
-//   with its symbol from that name (make_instance); its chain line names
-//   the generic as written and the use, at the operator.
+//   .NAME and null binds. Chosen, it calls the instance its operands make
+//   (check_instance), one per set of bindings program-wide, its #modify run
+//   first: a refusal is the use's error, said at the operator, never a
+//   reason to choose another. An instance is named by its parameters'
+//   types, operator+(Vec(2), Vec(2)), its Ast_Proc's name and its
+//   Ast_Instance's, with its symbol from that name (make_instance); its
+//   chain line names the generic as written and the use, at the operator.
 // - What a later stage may rely on: an operator is a procedure as any
 //   other, in Ast_File.procs, its body checked and lowered as any; only its
 //   symbol is its own. A use with a call is that direct call: the walk of a

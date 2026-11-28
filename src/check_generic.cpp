@@ -1,26 +1,33 @@
 // check_generic.cpp: generic procedures (spec 7.11; checker.h's "Generic
 // procedures"). A generic's own signature, checked without its type
-// parameters being any type; the inference of those from a call's
-// arguments, and the types and constants its baked parameters ($T: Type,
-// $N: int) take from them; and the instances, one per set of bindings,
-// program-wide: found again, or made, named and their signatures checked,
-// at most MAX_DEPTH deep. The names a generic's parameters declare; the
-// walk over its body for names declared nowhere; and the chain of
-// instances an error inside one is followed by. And generic structs (spec
-// 3.23; checker.h's "Generic structs"): a generic struct's own check, and
-// its instances, one per set of arguments, program-wide, each a copy of
-// its tree with its parameters bound, laid out as any struct: found in
-// their cache, bound, named and chained as the procedures' are. And #modify
-// (spec 7.12; checker.h's "#modify"): a generic's block, checked once as
-// its own code (check_modify, check_generic_modify), and run between the
-// bindings a use gives and finding their instance, once for each set given
-// (modify_bindings), which decides the bindings the instance is found or
-// made with, or refuses them. The checks here that only look at each name
-// in a written type or an expression, the signature's, the inference's, the
-// parameters' and the body's, go through that type or expression with one
-// walk (walk_names), each saying what it does at a name in an action of its
-// own; match_type and add_written_type, which pair a pattern with a type or
-// write one out, walk the type themselves.
+// parameters being any type; the inference of those from a call's arguments,
+// and the types and constants its baked parameters ($T: Type, $N: int) take
+// from them; and the instances, one per set of bindings, program-wide: found
+// again, or made, named and their signatures checked, at most MAX_DEPTH deep.
+// The names a generic's parameters declare; the walk over its body for names
+// declared nowhere; and the chain of instances an error inside one is
+// followed by. And generic structs (spec 3.23; checker.h's "Generic
+// structs"): a generic struct's own check, and its instances, one per set of
+// arguments, program-wide, each a copy of its tree with its parameters bound,
+// laid out as any struct: found in their cache, bound, named and chained as
+// the procedures' are. And #modify (spec 7.12; checker.h's "#modify"): a
+// generic's block, checked once as its own code (check_modify,
+// check_generic_modify), and run between the bindings a use gives and finding
+// their instance, once for each set given (modify_bindings), which decides
+// the bindings the instance is found or made with, or refuses them. And
+// generic operators (spec 7.13; checker.h's "Operators"): whether a use's
+// operands fit a generic operator's patterns, asked quietly before it is
+// chosen (match_operator_patterns), the comparison of two generic operators'
+// written types for one declared twice (generic_operands_alike), what an
+// operator's rules read of its written types (generic_written_type,
+// generic_written_known, pattern_takes_operators), and the name an operator's
+// instance takes from its parameters' types (make_instance). The checks here
+// that only look at each name in a written type or an expression, the
+// signature's, the inference's, the parameters' and the body's, go through
+// that type or expression with one walk (walk_names), each saying what it
+// does at a name in an action of its own; match_type and add_written_type,
+// which pair a pattern with a type or write one out, walk the type
+// themselves.
 
 #include "check.h"
 
@@ -910,10 +917,7 @@ void check_signature_structs(Checker *c, Ast_Proc *generic) {
     }
 }
 
-// Whether written type `written` of generic's signature is a name, or a
-// pointer to one, at any depth, that names none of its type or constant
-// parameters: one the generic's own check resolved.
-static bool names_no_parameter(Checker *c, Ast_Proc *generic, Ast_Type *written) {
+bool names_no_parameter(Checker *c, Ast_Proc *generic, Ast_Type *written) {
     Ast_Type *name = written;
     while (name->kind == AST_TYPE_POINTER) name = name->pointee;
     if (name->kind != AST_TYPE_NAME || name->declares) return false;
@@ -939,6 +943,79 @@ bool generic_written_known(Checker *c, Ast_Proc *generic, Ast_Type *written) {
 bool pattern_takes_operators(Checker *c, Ast_Proc *generic, Ast_Type *pattern) {
     if (pattern->kind == AST_TYPE_INSTANCE) return instance_generic(c, pattern) != nullptr;
     return type_takes_operators(generic_written_type(c, generic, pattern));
+}
+
+// Whether `name` is one of the type or constant parameters among
+// `declared`, by name alone, as a written type names it.
+static bool is_declared_parameter(Array<Generic_Binding> declared, String name) {
+    for (s64 i = 0; i < declared.count; i++) {
+        if (string_eq(declared[i].name, name)) return true;
+    }
+    return false;
+}
+
+// Whether byte b is part of a name, or of a number, in a written type's
+// text.
+static bool is_name_byte(u8 b) {
+    return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
+}
+
+// Whether written types `a_text` and `b_text`, of generics a and b, which
+// declare `a_declared` and `b_declared`, are alike as generic_operands_alike
+// has them: byte for byte, '$'s skipped, but for each name of a declared
+// parameter, which must stand where one of b's does, the pairs found so far
+// in `pairs` (a's name, then b's), one for one.
+static bool written_alike(String a_text, String b_text, Array<Generic_Binding> a_declared,
+                          Array<Generic_Binding> b_declared, Array<String> *pairs) {
+    s64 i = 0, j = 0;
+    for (;;) {
+        while (i < a_text.count && a_text.data[i] == '$') i++;
+        while (j < b_text.count && b_text.data[j] == '$') j++;
+        if (i == a_text.count || j == b_text.count) return i == a_text.count && j == b_text.count;
+        if (!is_name_byte(a_text.data[i]) || !is_name_byte(b_text.data[j])) {
+            if (a_text.data[i++] != b_text.data[j++]) return false;
+            continue;
+        }
+        s64 a_start = i, b_start = j;
+        while (i < a_text.count && is_name_byte(a_text.data[i])) i++;
+        while (j < b_text.count && is_name_byte(b_text.data[j])) j++;
+        String a_name = string_slice(a_text, a_start, i - a_start);
+        String b_name = string_slice(b_text, b_start, j - b_start);
+        bool a_param = is_declared_parameter(a_declared, a_name);
+        if (a_param != is_declared_parameter(b_declared, b_name)) return false;
+        if (!a_param) {
+            if (!string_eq(a_name, b_name)) return false;
+            continue;
+        }
+        bool paired = false;
+        for (s64 k = 0; k < pairs->count; k += 2) {
+            bool same_a = string_eq((*pairs)[k], a_name), same_b = string_eq((*pairs)[k + 1], b_name);
+            if (same_a != same_b) return false;
+            paired = paired || same_a;
+        }
+        if (!paired) {
+            array_add(pairs, a_name);
+            array_add(pairs, b_name);
+        }
+    }
+}
+
+bool generic_operands_alike(Checker *c, Ast_Proc *a, Ast_Proc *b, bool swapped) {
+    RIG_ASSERT(a->is_generic && b->is_generic && a->params.count == b->params.count);
+    Array<Generic_Binding> a_declared = generic_parameters(c, a);
+    Array<Generic_Binding> b_declared = generic_parameters(c, b);
+    Array<String> pairs = {};
+    bool alike = true;
+    s64 count = a->params.count;
+    for (s64 i = 0; i < count && alike; i++) {
+        String a_text = written_type_text(c, a->params[i]->type_expr);
+        String b_text = written_type_text(c, b->params[swapped ? count - 1 - i : i]->type_expr);
+        alike = written_alike(a_text, b_text, a_declared, b_declared, &pairs);
+    }
+    array_free(&pairs);
+    array_free(&a_declared);
+    array_free(&b_declared);
+    return alike;
 }
 
 // Inference (spec 7.11): each type parameter is bound from the arguments
@@ -1612,22 +1689,18 @@ static Ast_Const *constant_binding(Checker *c, Generic_Binding *b) {
     return constant;
 }
 
-// An instance's symbol (spec 10.7): its name without its spaces and its
-// last ')', every byte that isn't a letter, a digit or '_' made '$', which
-// no name Rig writes has: max(T = int) is max$T$int. Two instances of one
-// generic whose names differ only in such bytes, f(T = *[]int) and f(T =
-// []*int), would share one, f$T$$$$int: the later is told apart by its
-// number among its generic's instances, from 1, f$T$$$$int$2. A name may
-// itself end in '$' and digits, so that may be an earlier one's symbol too:
-// then the next number is tried, until one is no other's.
+// An instance's symbol (spec 10.7): its name without its spaces and its last
+// ')', every byte that isn't a letter, a digit or '_' made '$', which no name
+// Rig writes has (checker.cpp's add_symbol_bytes, as an operator's symbol is
+// made): max(T = int) is max$T$int. Two instances of one generic whose names
+// differ only in such bytes, f(T = *[]int) and f(T = []*int), would share
+// one, f$T$$$$int: the later is told apart by its number among its generic's
+// instances, from 1, f$T$$$$int$2. A name may itself end in '$' and digits,
+// so that may be an earlier one's symbol too: then the next number is tried,
+// until one is no other's.
 static String instance_symbol(Arena *a, Ast_Proc *generic, String name) {
     Array<u8> text = {};
-    for (s64 i = 0; i < name.count - 1; i++) {
-        u8 b = name.data[i];
-        if (b == ' ') continue;
-        bool kept = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
-        array_add(&text, kept ? b : (u8)'$');
-    }
+    add_symbol_bytes(&text, name, 0, name.count - 1);
     String base = string_copy(a, {text.data, text.count});
     array_free(&text);
     String symbol = base;
@@ -1664,12 +1737,12 @@ static void make_bindings(Checker *c, Array<Generic_Binding> bindings, Array<Ast
 // `called_at` needs it: the generic's tree copied (ast_clone), no longer
 // generic, without its baked parameters, whose arguments each call drops
 // (check_expr.cpp's check_generic_call), its bindings an Ast_Alias each at
-// the $T it binds, an Ast_Const each at the $N (make_bindings), named
-// max(T = int) or ring(N = 3, T = int) and given its symbol, added to the
-// generic's cache and the program's list, and its signature checked now,
-// its bindings in sight (checker.cpp's resolve_signature); an operator's
-// is then named again, by its parameters' types. Its body waits
-// for check()'s last pass, or a #run that reaches it first.
+// the $T it binds, an Ast_Const each at the $N (make_bindings), named max(T =
+// int) or ring(N = 3, T = int) and given its symbol, added to the generic's
+// cache and the program's list, and its signature checked now, its bindings
+// in sight (checker.cpp's resolve_signature); an operator's is then named
+// again, by its parameters' types. Its body waits for check()'s last pass, or
+// a #run that reaches it first.
 //
 // Instances nest at most MAX_DEPTH deep (spec 9.4): a generic whose
 // instances' bodies each call it with a new type, *T say, would make them
