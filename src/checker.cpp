@@ -3820,7 +3820,7 @@ static bool resolve_signature(Checker *c, Ast_Proc *proc) {
     for (s64 i = 0; i < proc->results.count; i++) {
         if (proc->results[i]->levels > levels) levels = proc->results[i]->levels;
     }
-    if (!open_declaration(c, proc, proc->name, levels, &outer)) {
+    if (!open_declaration(c, proc, signature_name(c, proc), levels, &outer)) {
         // An instance's signature is checked only where its call needs it
         // (make_instance): one too deep there has errors, said once, as any
         // signature's are, so its calls have no type and it's never checked
@@ -4498,7 +4498,8 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
     Outer_Scopes scopes = leave_scopes(c);
     c->diag->context = {};
     for (s64 i = 0; i < declared.count; i++) {
-        // Nor is one refused already compared.
+        // One refused already, by its own rules or found declared twice, is
+        // compared with none.
         Ast_Proc *later = declared[i];
         for (s64 j = 0; j < i; j++) {
             Ast_Proc *earlier = declared[j];
