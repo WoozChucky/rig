@@ -87,8 +87,9 @@
 // project directory (spec 10.1), absolute, where its own modules are, as
 // rig names their files and a project's rig.lock: tests/run's, tests/errors'
 // or a tests/projects/NAME's (below), as none of them has a rig.lock above
-// it but tests/projects/NAME's own; the longest of the three that matches
-// is the one put in place.
+// it but tests/projects/NAME's own, or, for a tests/build case, its copy
+// under .build/tests/build/NAME (build_directory_test); the longest of the
+// three that matches is the one put in place.
 //
 // Only the NAME.rig files directly in tests/run, tests/errors and
 // tests/debug (below) are programs: their subdirectories, load/, hold the

@@ -92,14 +92,19 @@
 // identity, the module.rig that module_find gives for the name of the
 // directory holding it, or the project's own module, is an #import of that
 // module: `#load "modules/json/module.rig";` imports json. Each #import
-// records the scope it imports (Ast_Load.imports). A file that a load from
+// records the scope it imports (Ast_Load.imports): the program's when the
+// module.rig is the main file or a further file. A file that a load from
 // another scope reaches once it's read is an error at that load's string,
 // which fails, losing the file, so the names its scope would have seen
 // aren't reported as unknown:
 //   'PATH' is loaded by both json and the program; a file belongs to one module
-// PATH the file's absolute path, the scope that has it named first. Files
-// are read in the order below, so the main file's #load reads a file before
-// a module the main file imports is parsed, whatever their order in it.
+// PATH the file's absolute path, the scope that has it named first. A #load
+// naming json's module.rig under another directory's name (on Windows in
+// another case, or through a link) is a plain #load, so a later #import of
+// json reaching that file is the error too ("both the program and json"),
+// as the #load is when it's the later one. Files are read in the order
+// below, so the main file's #load reads a file before a module the main
+// file imports is parsed, whatever their order in it.
 //
 // Every program imports the module Preload (spec 2.14), with no #import:
 // what the language itself refers to. The loader looks for it in the places
@@ -126,10 +131,11 @@
 // rules, whose places have none.
 //
 // A file whose absolute path is inside one of the places, at any depth, is
-// a module's, whether an #import reached it or a #load did, the main file
-// included (Source_File.in_module): only such a file may declare #compiler
-// procedures (spec 7.9), which the checker says. On Windows the case of
-// the path doesn't count there, as it doesn't in a file's name.
+// one of rig's own modules' files, whether an #import reached it or a
+// #load did, the main file included (Source_File.in_module); a project's
+// modules, outside the places, are not. Only such a file may declare
+// #compiler procedures (spec 7.9), which the checker says. On Windows the
+// case of the path doesn't count there, as it doesn't in a file's name.
 //
 // A program that reaches the Compiler module's module.rig (the one
 // module_lookup finds for "Compiler" in the places), by an #import or by a
@@ -203,8 +209,9 @@
 
 #include "parser.h"
 
-// Where #import looks for a module (spec 2.14), in order:
-// <rig's directory>/modules, a release archive's, beside rig; then
+// rig's own places, where #import looks for a module after the project's
+// (module_find, spec 2.14), and where Preload alone is looked for, in
+// order: <rig's directory>/modules, a release archive's, beside rig; then
 // <rig's directory>/../modules, the repository's, bin/ beside modules/.
 // Each absolute, with the host's separators (path_absolute).
 struct Module_Places {
@@ -247,7 +254,8 @@ bool project_find(Arena *a, String path, Project *project, String *why);
 // Reads lock file `text` (from `lock_path`) into project->own_module; false with *why as above.
 //
 // The format (spec 10.1), a line at a time, a line ending at "\n" or
-// "\r\n", its words separated by spaces and tabs: blank lines, and lines
+// "\r\n", its words separated by spaces and tabs, a UTF-8 byte-order mark
+// at the very start skipped, as the lexer skips one: blank lines, and lines
 // whose first word starts with '#', are skipped; the first other line is
 // `rig.lock 1`, the format; when the next such line's first word is
 // `module`, its second is the project's own module's name, which must be a
@@ -267,8 +275,9 @@ bool project_read_lock(Arena *a, String lock_path, String text, Project *project
 // In order: PROJECT/module.rig, when the lock's own module is NAME; then
 // PROJECT/modules/NAME/module.rig, the directory's name matched byte for
 // byte, as module_lookup matches it; then the places' (module_lookup's
-// rule). Preload is looked for in the places alone: every program imports
-// it before anything of its project is known to it. *looked gets
+// rule). Preload is looked for in the places alone: it's what the language
+// itself refers to, so a project may not replace it, and every program, a
+// workspace's included, has the same one. *looked gets
 // PROJECT/modules and each place, a place whose text is an earlier one's
 // (its case folded on Windows: a project at the repository's root has
 // rig's second place for its modules) left out, and searched once; and

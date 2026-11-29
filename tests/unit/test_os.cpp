@@ -634,6 +634,34 @@ TEST(os_is_file_takes_only_regular_files) {
     CHECK(!os_is_file(str(".build/tests/is_file/p.lock")));
     unlink(".build/tests/is_file/p.lock");
 #endif
+    // A symbolic link is followed, on both systems: one to the file is a
+    // file, one to the directory or to nothing isn't. Windows makes them
+    // only with the privilege, or in developer mode, so without either
+    // there's nothing to check there.
+    // A run before this one may have left them.
+#ifdef _WIN32
+    DeleteFileA(".build\\tests\\is_file\\to_f.lock");
+    RemoveDirectoryA(".build\\tests\\is_file\\to_d.lock");
+    DeleteFileA(".build\\tests\\is_file\\dangling.lock");
+    DWORD unprivileged = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+    bool links = CreateSymbolicLinkA(".build\\tests\\is_file\\to_f.lock", "f.lock", unprivileged) &&
+                 CreateSymbolicLinkA(".build\\tests\\is_file\\to_d.lock", "d.lock",
+                                     unprivileged | SYMBOLIC_LINK_FLAG_DIRECTORY) &&
+                 CreateSymbolicLinkA(".build\\tests\\is_file\\dangling.lock", "missing.lock", unprivileged);
+#else
+    unlink(".build/tests/is_file/to_f.lock");
+    unlink(".build/tests/is_file/to_d.lock");
+    unlink(".build/tests/is_file/dangling.lock");
+    bool links = symlink("f.lock", ".build/tests/is_file/to_f.lock") == 0 &&
+                 symlink("d.lock", ".build/tests/is_file/to_d.lock") == 0 &&
+                 symlink("missing.lock", ".build/tests/is_file/dangling.lock") == 0;
+    CHECK(links);
+#endif
+    if (links) {
+        CHECK(os_is_file(str(".build/tests/is_file/to_f.lock")));
+        CHECK(!os_is_file(str(".build/tests/is_file/to_d.lock")));
+        CHECK(!os_is_file(str(".build/tests/is_file/dangling.lock")));
+    }
 }
 
 #ifdef _WIN32

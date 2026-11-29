@@ -2832,6 +2832,23 @@ TEST(project_lock_module_line) {
     project = {};
     CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\njson https://x v1 sha256-0\n"), &project, &why));
     CHECK_EQ(project.own_module.count, 0);
+
+    // Only the line right after the format can be the module line: a
+    // module line after a dependency's is #253's, not read, so it names no
+    // module, and isn't judged.
+    project = {};
+    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\njson https://x v1 sha256-0\nmodule shapes\n"),
+                            &project, &why));
+    CHECK_EQ(project.own_module.count, 0);
+    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\njson a\nmodule x-y\n"), &project, &why));
+
+    // A UTF-8 byte order mark before it all, which some Windows editors
+    // write, is skipped, as before a source file's text.
+    project = {};
+    write_source(&a, dir, "p/rig.lock", "\xEF\xBB\xBFrig.lock 1\nmodule shapes\n");
+    CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+    CHECK_STR(why, "");
+    CHECK_STR(project.own_module, "shapes");
     arena_free(&a);
 }
 
@@ -2941,10 +2958,22 @@ TEST(module_find_order) {
         CHECK_STR(looked[0], absolute_in(&a, dir, "r/modules"));
         CHECK_STR(looked[1], string_cstr(&a, places.places[0]));
     }
+#ifdef _WIN32
+    // On Windows a place spelled in another case is the same directory, so
+    // it's named once too.
+    String upper = string_copy(&a, same.places[1]);
+    for (s64 i = 0; i < upper.count; i++) {
+        if (upper.data[i] >= 'a' && upper.data[i] <= 'z') ((u8 *)upper.data)[i] = (u8)(upper.data[i] - 'a' + 'A');
+    }
+    same.places[1] = upper;
+    looked.count = 0;
+    CHECK_EQ(module_find(&a, &other, &same, str("Nope"), &looked).count, 0);
+    CHECK_EQ(looked.count, 2);
+#endif
     array_free(&looked);
 
     // Preload is the places' own, even with the project's modules/Preload
-    // there, and with the lock naming it.
+    // there.
     write_module(&a, places.places[0], "Preload", "preloaded :: 1;\n");
     MAKE_DIRECTORIES(&a, dir, "p/modules/Preload");
     write_source(&a, dir, "p/modules/Preload/module.rig", "not_this_preload :: 1;\n");
@@ -2955,6 +2984,38 @@ TEST(module_find_order) {
     CHECK_STR(messages(&a, &d), "");
     CHECK_EQ(d.files.count, 2);
     if (d.files.count == 2) CHECK_STR(d.files[1].path, module_file(&a, places.places[0], "Preload", "module.rig"));
+    diag_free(&d);
+
+    // And with the lock naming it, `module Preload`, beside a module.rig of
+    // the project's own: Preload is the places' still, and a #load of that
+    // module.rig is a plain #load, its file the program's.
+    MAKE_DIRECTORIES(&a, dir, "s");
+    write_source(&a, dir, "s/rig.lock", "rig.lock 1\nmodule Preload\n");
+    write_source(&a, dir, "s/module.rig", "not_this_preload :: 1;\n");
+    Project named = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "s/main.rig")), &named, &why));
+    CHECK_STR(named.own_module, "Preload");
+    looked = {};
+    CHECK_STR(module_find(&a, &named, &places, str("Preload"), &looked),
+              module_file(&a, places.places[0], "Preload", "module.rig"));
+    array_free(&looked);
+    d = {};
+    Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "s/main.rig")),
+                                  str("#load \"module.rig\";\nmain :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 3);
+    if (d.files.count == 3) {
+        CHECK_STR(d.files[1].path, module_file(&a, places.places[0], "Preload", "module.rig"));
+        CHECK_STR(d.files[2].path, in_directory(&a, dir, "s/module.rig"));
+    }
+    CHECK_EQ(tree->scopes.count, 2);
+    Ast_Load *load = tree->loads.count == 1 ? tree->loads[0] : nullptr;
+    CHECK(load != nullptr);
+    if (load) {
+        CHECK_EQ(load->file, 2);
+        CHECK_EQ(load->imports, -1);
+    }
+    if (tree->file_scope.count == 3) CHECK_EQ(tree->file_scope[2], 0);
     diag_free(&d);
     arena_free(&a);
 }
@@ -2973,7 +3034,8 @@ TEST(scopes_of_files) {
     // file, then m's, its module.rig's and the files it loads, its own
     // directory's and another's: each file is in the scope of the load that
     // first read it, a module.rig in its module's. Read in this order: main,
-    // Preload, b, m's module.rig, c, d.
+    // Preload, b, m's module.rig, c, d. The main file's #import "Preload"
+    // reads nothing more, and imports Preload's scope.
     Arena a = arena_make();
     Diagnostics d = {};
     String dir = load_test_directory(&a, "scopes_of_files");
@@ -2984,7 +3046,8 @@ TEST(scopes_of_files) {
     CHECK(os_write_file(str(module_file(&a, places.places[0], "shared", "d.rig")), str("d :: 1;\n")));
     write_source(&a, dir, "b.rig", "b :: 1;\n");
     Ast_File *tree =
-        load_main_importing(&a, &d, dir, "#load \"b.rig\";\n#import \"m\";\nmain :: () {}\n", &places, true);
+        load_main_importing(&a, &d, dir, "#load \"b.rig\";\n#import \"m\";\n#import \"Preload\";\nmain :: () {}\n",
+                            &places, true);
     CHECK_STR(messages(&a, &d), "");
     CHECK_EQ(d.files.count, 6);
     CHECK_EQ(tree->scopes.count, 3);
@@ -3001,15 +3064,32 @@ TEST(scopes_of_files) {
     const s32 scopes[6] = {0, 1, 0, 2, 2, 2};
     CHECK_EQ(tree->file_scope.count, 6);
     for (s64 f = 0; f < 6 && f < tree->file_scope.count; f++) CHECK_EQ(tree->file_scope[f], scopes[f]);
-    Ast_Load *b = load_in(tree, 0, "b.rig"), *m = load_in(tree, 0, "m");
+    Ast_Load *b = load_in(tree, 0, "b.rig"), *m = load_in(tree, 0, "m"), *preload = load_in(tree, 0, "Preload");
     Ast_Load *c = load_in(tree, 3, "c.rig"), *shared = load_in(tree, 3, "../shared/d.rig");
-    CHECK(b && m && c && shared);
-    if (b && m && c && shared) {
+    CHECK(b && m && preload && c && shared);
+    if (b && m && preload && c && shared) {
         CHECK_EQ(b->imports, -1);
         CHECK_EQ(m->imports, 2);
+        CHECK_EQ(preload->file, 1);
+        CHECK_EQ(preload->imports, 1);
         CHECK_EQ(c->imports, -1);
         CHECK_EQ(shared->imports, -1);
     }
+    diag_free(&d);
+
+    // A main file that is Preload's module.rig is the program's, and
+    // Preload's scope is then the program's: one scope, one file.
+    d = {};
+    Load_Options options = {};
+    options.modules = &places;
+    const char *preload_main = module_file(&a, places.places[0], "Preload", "module.rig");
+    Ast_File *preload_tree = load_program(&a, &d, str(preload_main), str("preloaded :: 1;\n"), &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 1);
+    CHECK_EQ(preload_tree->scopes.count, 1);
+    CHECK_EQ(preload_tree->preload_scope, 0);
+    CHECK_EQ(preload_tree->file_scope.count, 1);
+    if (preload_tree->file_scope.count == 1) CHECK_EQ(preload_tree->file_scope[0], 0);
     diag_free(&d);
 
     // A tree no loader made has no scopes, and no Preload's.
@@ -3032,6 +3112,10 @@ TEST(load_of_a_module_file_is_an_import) {
     const char *texts[] = {
         "#load \"modules/m/module.rig\";\n#import \"m\";\nmain :: () {}\n",
         "#import \"m\";\n#load \"modules/m/module.rig\";\nmain :: () {}\n",
+#ifdef _WIN32
+        // On Windows the file's name in another case is the same file.
+        "#load \"modules/m/MODULE.RIG\";\n#import \"m\";\nmain :: () {}\n",
+#endif
     };
     for (const char *text : texts) {
         Diagnostics d = {};
@@ -3050,6 +3134,111 @@ TEST(load_of_a_module_file_is_an_import) {
             CHECK_EQ(tree->loads[k]->imports, 1);
         }
         if (tree->file_scope.count == 2) CHECK_EQ(tree->file_scope[1], 1);
+        diag_free(&d);
+    }
+
+    // The project's own module's module.rig, p/module.rig, whose
+    // directory's name isn't the module's: a #load of it from a file in
+    // p/tests is an #import of `own` too, in either order.
+    MAKE_DIRECTORIES(&a, dir, "p", "p/tests");
+    write_source(&a, dir, "p/rig.lock", "rig.lock 1\nmodule own\n");
+    write_source(&a, dir, "p/module.rig", "own :: 1;\n");
+    const char *own_texts[] = {
+        "#load \"../module.rig\";\n#import \"own\";\nmain :: () {}\n",
+        "#import \"own\";\n#load \"../module.rig\";\nmain :: () {}\n",
+    };
+    for (const char *text : own_texts) {
+        Diagnostics d = {};
+        Load_Options options = no_preload_options();
+        options.modules = &places;
+        Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "p/tests/main.rig")), str(text), &options);
+        CHECK_STR(messages(&a, &d), "");
+        CHECK_EQ(d.files.count, 2);
+        CHECK_EQ(tree->scopes.count, 2);
+        if (tree->scopes.count == 2) {
+            CHECK_STR(tree->scopes[1].name, "own");
+            CHECK_EQ(tree->scopes[1].module_file, 1);
+        }
+        CHECK_EQ(tree->loads.count, 2);
+        for (s64 k = 0; k < tree->loads.count; k++) {
+            CHECK_EQ(tree->loads[k]->file, 1);
+            CHECK_EQ(tree->loads[k]->imports, 1);
+        }
+        diag_free(&d);
+    }
+
+    // A module.rig that isn't the one #import finds for its directory's
+    // name, a place's Basic, which the project's modules/Basic shadows, is
+    // a plain #load's: its file is the program's, and no scope is made.
+    write_module(&a, places.places[0], "Basic", "not_the_project_basic :: 1;\n");
+    MAKE_DIRECTORIES(&a, dir, "modules/Basic");
+    write_source(&a, dir, "modules/Basic/module.rig", "basic :: 1;\n");
+    {
+        Diagnostics d = {};
+        String text = string_printf(&a, "#load \"%s\";\nmain :: () {}\n",
+                                    absolute_in_a_string(&a, dir, "first/Basic/module.rig"));
+        Ast_File *tree = load_main_importing(&a, &d, dir, string_cstr(&a, text), &places);
+        CHECK_STR(messages(&a, &d), "");
+        CHECK_EQ(d.files.count, 2);
+        CHECK_EQ(tree->scopes.count, 1);
+        CHECK_EQ(tree->loads.count, 1);
+        if (tree->loads.count == 1) {
+            CHECK_EQ(tree->loads[0]->file, 1);
+            CHECK_EQ(tree->loads[0]->imports, -1);
+        }
+        if (tree->file_scope.count == 2) CHECK_EQ(tree->file_scope[1], 0);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
+TEST(load_of_a_module_file_by_another_name) {
+    // A #load that names m's module.rig under another directory's name (on
+    // Windows in another case, on Linux through a link) isn't an #import of
+    // m: it's a plain #load, whose file is then the program's. Beside an
+    // #import of m, either order is then the one error, at the later
+    // load's string, which fails: the file is m's or the program's, never
+    // both.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "load_of_a_module_file_by_another_name");
+    Module_Places places = test_places(&a, dir);
+    MAKE_DIRECTORIES(&a, dir, "modules", "modules/m");
+    write_source(&a, dir, "modules/m/module.rig", "m :: 1;\n");
+#ifdef _WIN32
+    const char *other = "modules/M/module.rig";
+    const char *other_absolute = absolute_in(&a, dir, "modules/M/module.rig");
+#else
+    String link = str(in_directory(&a, dir, "link"));
+    unlink(string_cstr(&a, link));
+    CHECK(symlink("modules/m", string_cstr(&a, link)) == 0);
+    const char *other = "link/module.rig";
+    const char *other_absolute = absolute_in(&a, dir, "link/module.rig");
+#endif
+    const char *real_absolute = absolute_in(&a, dir, "modules/m/module.rig");
+    for (s64 order = 0; order < 2; order++) {
+        Diagnostics d = {};
+        String text = order == 0 ? string_printf(&a, "#load \"%s\";\n#import \"m\";\nmain :: () {}\n", other)
+                                 : string_printf(&a, "#import \"m\";\n#load \"%s\";\nmain :: () {}\n", other);
+        Ast_File *tree = load_main_importing(&a, &d, dir, string_cstr(&a, text), &places);
+        String expected =
+            order == 0 ? string_printf(&a,
+                                       "2:9: '%s' is loaded by both the program and m; a file belongs to one module\n",
+                                       other_absolute)
+                       : string_printf(&a,
+                                       "2:7: '%s' is loaded by both m and the program; a file belongs to one module\n",
+                                       real_absolute);
+        CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
+        CHECK(tree->lost_a_file);
+        CHECK_EQ(d.files.count, 2);
+        CHECK_EQ(tree->scopes.count, order == 0 ? 1 : 2);
+        CHECK_EQ(tree->loads.count, 2);
+        if (tree->loads.count == 2) {
+            CHECK_EQ(tree->loads[0]->file, 1);
+            CHECK_EQ(tree->loads[0]->imports, order == 0 ? -1 : 1);
+            CHECK_EQ(tree->loads[1]->file, -1);
+            CHECK_EQ(tree->loads[1]->imports, -1);
+        }
+        if (tree->file_scope.count == 2) CHECK_EQ(tree->file_scope[1], order == 0 ? 0 : 1);
         diag_free(&d);
     }
     arena_free(&a);

@@ -30,9 +30,11 @@ bool os_write_file(String path, String data);
 bool os_file_exists(String path);
 
 // Whether `path` names a regular file: there, and not a directory (nor, on
-// Linux, a pipe, a device or a socket; on Windows, a device). The loader
-// looks for a project's rig.lock so (load.h), where a directory of that
-// name doesn't count. False otherwise, with the reason when it isn't there.
+// Linux, a pipe, a device or a socket; on Windows, a device), a symbolic
+// link followed on both: a link to a file is one, a dangling link none.
+// The loader looks for a project's rig.lock so (load.h), where a directory
+// of that name doesn't count. False otherwise, with the reason when it
+// isn't there.
 bool os_is_file(String path);
 
 // The file's identity, in id: the same for one file whatever path names it

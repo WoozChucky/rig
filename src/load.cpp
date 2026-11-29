@@ -51,8 +51,8 @@ bool load_same_file(String a, String b) {
     return same;
 }
 
-// The host's separator, which module_lookup puts between a place and the
-// names after it.
+// The host's separator, which path_join puts between a directory and a
+// name after it.
 static const char MODULE_SEPARATOR = HOST_IS_WINDOWS ? '\\' : '/';
 
 Module_Places module_places(Arena *a) {
@@ -134,6 +134,9 @@ static s64 lock_words(String line, String *words, s64 max) {
 
 bool project_read_lock(Arena *a, String lock_path, String text, Project *project, String *why) {
     project->own_module = {};
+    // A UTF-8 byte order mark first, which some Windows editors write, is
+    // skipped, as the lexer skips one before a source file's text.
+    if (text.count >= 3 && memcmp(text.data, "\xEF\xBB\xBF", 3) == 0) text = string_slice(text, 3, text.count - 3);
     bool format_read = false;
     s64 number = 0;
     for (s64 start = 0; start < text.count;) {
@@ -342,6 +345,12 @@ struct Loading {
     // The Compiler module's module.rig, when the places have one (load.h).
     bool has_compiler;
     File_Key compiler_key;
+    // The main file and the files added right after it, Preload's and a
+    // workspace's further files: files[first_own, end_own). The main file
+    // and the further files are the program's whatever they are, so an
+    // #import of one that is a module's module.rig imports the program's
+    // scope (follow_load).
+    s32 first_own, end_own;
     s32 next;                  // the next file to parse: it and those after it are the queue (read_queued)
     Array<File_Items> items;   // each file's, by its index, once it's parsed
     Checker *decider;          // the top-level #ifs' (check_decider_new), made at the first; null until then
@@ -499,25 +508,33 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     // read): a file that can't be read is reported at its first #load
     // alone, as a file that can is read at its first alone. A module's
     // module.rig known already is its module's: the load imports its scope,
-    // which the main file's is when that's the file. A plain #load's file
-    // must be its holder's scope's: a file belongs to one module, so one
-    // that another scope has is an error here, and this load fails. The
-    // file given with its text isn't read: it may not be there, and what's
-    // there isn't its text.
+    // which the main file's is when that's the file, or a further file's.
+    // One that a plain #load read first, naming it under another
+    // directory's name (on Windows in another case, or through a link), is
+    // its holder's, no module's: as a file belongs to one module, that's an
+    // error here, as the other order's is, and this load fails. A plain
+    // #load's file must be its holder's scope's: one that another scope has
+    // is that error too. The file given with its text isn't read: it may
+    // not be there, and what's there isn't its text.
     if (s32 *known = table_get(seen_table(&l->seen, key), key.bytes)) {
         s32 file = *known;
         if (file < 0) return -1;
         s32 has = tree->file_scope[file];
-        if (module.count) {
-            load->imports = has;
-        } else if (has != tree->file_scope[holder]) {
+        bool own = file >= l->first_own && file < l->end_own;
+        String other = {};
+        if (module.count && !own && tree->scopes[has].module_file != file) {
+            other = module;
+        } else if (!module.count && has != tree->file_scope[holder]) {
+            other = scope_title(l, tree->file_scope[holder]);
+        }
+        if (other.count) {
             diag_error(d, load->path_pos, "'" STR_FMT "' is loaded by both " STR_FMT " and " STR_FMT
                                           "; a file belongs to one module",
-                       STR_ARG(d->files[file].absolute_path), STR_ARG(scope_title(l, has)),
-                       STR_ARG(scope_title(l, tree->file_scope[holder])));
+                       STR_ARG(d->files[file].absolute_path), STR_ARG(scope_title(l, has)), STR_ARG(other));
             tree->lost_a_file = true;
             return -1;
         }
+        if (module.count) load->imports = has;
         load->file = file;
         return load->file;
     }
@@ -547,7 +564,8 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
 }
 
 // Preload's module.rig, which every program imports (load.h), added as
-// follow_load adds a file: found in the places (module_lookup), named by
+// follow_load adds a file: found in the places alone (module_find, which
+// leaves the project out for Preload), named by
 // its absolute path, known by its key, so nothing is added when it's the
 // main file, seen already; its text the stdin-for text when it's that file,
 // else read. No load names it, so it's added at no load (named_at null).
@@ -863,6 +881,8 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
             add_file(&l, more_files[k], more_texts[k], key, nullptr, 0);
         }
         s32 further_files = (s32)(d->files.count - main_file - 1);
+        l.first_own = main_file;
+        l.end_own = (s32)d->files.count;
 
         // Every file outside every #if first, then the #ifs, decided in
         // load order, which may read more (load.h).
