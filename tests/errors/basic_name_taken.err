@@ -1,0 +1,3 @@
+tests/errors/basic_name_taken.rig:9:1: error: 'min' is already declared at @MODULES@/Basic/math.rig:59:1
+    min :: (a: int, b: int) -> int {
+    ^

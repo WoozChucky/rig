@@ -1,0 +1,16 @@
+// A program that imports Basic can't declare at its top level a name Basic
+// declares there (issue #230, spec 4.6): min, max, clamp, abs, log, hash
+// and the rest of Basic's generics are names a program may well have used
+// for its own. The error is at the program's declaration, the one to
+// rename, naming Basic's, and the program's keeps the name, so its call
+// of min below calls its own.
+#import "Basic";
+
+min :: (a: int, b: int) -> int {
+    if a < b { return a; }
+    return b;
+}
+
+main :: () {
+    m := min(1, 2);
+}

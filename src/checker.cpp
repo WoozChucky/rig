@@ -4559,10 +4559,10 @@ static const char *const OPERATING_SYSTEM_MEANING = "the systems a program can b
 // check names the caller's line, neither of which a procedure of Preload's
 // would do, its checks and their places being its own body's. Each call is
 // typed by its array's element type (check_expr.cpp's check_builtin_call),
-// and calls the helper of Preload's named here, which does the work, in Rig. The names and the
-// order of array_insert's arguments are Basic v0's, whose untyped Array
-// they replace. Each entry's flags are in Builtin_Procedure's order:
-// takes_int, takes_item, returns_item, indexes, places, may_fail.
+// and calls the helper of Preload's named here, which does the work, in Rig.
+// The names and the order of array_insert's arguments are Basic v0's, whose
+// untyped Array they replace. Each entry's flags are in Builtin_Procedure's
+// order: takes_int, takes_item, returns_item, indexes, places, may_fail.
 const Builtin_Procedure BUILTIN_PROCEDURES[BUILTIN_ARRAY_COUNT] = {
     {"array_add", BUILTIN_ARRAY_ADD, "__array_add", false, true, false, false, true, true},
     {"array_insert", BUILTIN_ARRAY_INSERT, "__array_insert", true, true, false, true, true, true},
@@ -4703,24 +4703,25 @@ static Type *new_struct_type(Checker *c, Ast_Struct *s) {
 
 // The top level's names, so procedures, globals, constants, structs and enums
 // can be used before they're declared. They share one table: a global can't
-// have a procedure's name. The predeclared names, Operating_System, OS and
-// the built-in procedures, come first (declare_predeclared): a top-level
+// have a procedure's name. The predeclared names, Operating_System, OS and the
+// built-in procedures, come first (declare_predeclared): a top-level
 // declaration of one of their names is refused, at its name, and isn't
 // declared, so every use means the predeclared one. (A local may hide one, as
 // it may any of the top level's names.) Then the whole declarations of
 // `declarations`, in order: a name declared twice is reported at the later
-// one. Each struct gets its Type here, if it has none yet (a decider made it,
-// and what it worked out uses it), still without its layout, so a pointer can
-// name it from anywhere; one a decider found in a circle, or too big, is
-// done, and keeps having none; a generic one never has one, being no type
-// (spec 3.23). Each enum gets its Type here too, once, with its size from the
-// start. An operator (spec 7.13) declares no name: it joins c->operators, by
-// its token, in order; a broken one's token is noted in c->operators_broken.
-// Then the broken entries' names. With report, check()'s, the mistakes are
-// said (a built-in type's name, a predeclared name, a name already declared);
-// without, a decider's, the first of a name wins, silently: check() says them
-// once, later. Returns whether a broken entry lost its name (check()'s main
-// rule).
+// one, or at the earlier when only that one is the program's (a module's file
+// comes after it), and the earlier stays declared. Each struct gets its Type
+// here, if it has none yet (a decider made it, and what it worked out uses
+// it), still without its layout, so a pointer can name it from anywhere; one a
+// decider found in a circle, or too big, is done, and keeps having none; a
+// generic one never has one, being no type (spec 3.23). Each enum gets its
+// Type here too, once, with its size from the start. An operator (spec 7.13)
+// declares no name: it joins c->operators, by its token, in order; a broken
+// one's token is noted in c->operators_broken. Then the broken entries' names.
+// With report, check()'s, the mistakes are said (a built-in type's name, a
+// predeclared name, a name already declared); without, a decider's, the first
+// of a name wins, silently: check() says them once, later. Returns whether a
+// broken entry lost its name (check()'s main rule).
 static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report) {
     declare_predeclared(c, c->file);
     for (s64 i = 0; i < declarations.count; i++) {
@@ -4774,9 +4775,18 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         }
         Ast **earlier = table_get(&c->top_level, name);
         if (earlier) {
+            // Said at the later one, unless only the earlier is the
+            // program's: a program's own min next to Basic's is said at
+            // the program's line, naming the module's, since that's the
+            // one to rename. The earlier one stays declared either way.
             if (report) {
+                Position here = decl->pos;
                 Position at = (*earlier)->pos;
-                diag_error(c->diag, decl->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d", STR_ARG(name),
+                if (c->diag->files[here.file].in_module && !c->diag->files[at.file].in_module) {
+                    here = (*earlier)->pos;
+                    at = decl->pos;
+                }
+                diag_error(c->diag, here, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d", STR_ARG(name),
                            STR_ARG(c->diag->files[at.file].path), at.line, at.col);
             }
             continue;
