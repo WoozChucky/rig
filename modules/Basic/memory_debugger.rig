@@ -13,14 +13,15 @@
 //
 // The records are kept by the allocation's address, a *void, in a
 // Table(*void, Memory_Debugger_Record), so a free or a resize finds its
-// record at once however many there are. Their memory is the heap's, HEAP_ALLOCATOR, whatever the debugger wraps: not
-// the context's, since an allocator procedure is given its caller's
-// context (spec 7.10), whose allocator is the debugger itself when the
-// program pushed it, so the records would be allocations of their own, or
-// recurse; and not the wrapped allocator's, since an arena's or the
-// temporary storage's .FREE_ALL would take them back from under it. Every
-// call here that takes an allocator is given one for the same reason, and
-// so the allocations the debugger counts are the program's alone.
+// record at once however many there are. Their memory is the heap's,
+// HEAP_ALLOCATOR, whatever the debugger wraps: not the context's, since an
+// allocator procedure is given its caller's context (spec 7.10), whose
+// allocator is the debugger itself when the program pushed it, so the
+// records would be allocations of their own, or recurse; and not the
+// wrapped allocator's, since an arena's or the temporary storage's
+// .FREE_ALL would take them back from under it. Every call here that takes
+// an allocator is given one for the same reason, and so the allocations the
+// debugger counts are the program's alone.
 //
 // Each allocation has a number, from 1, in the order the debugger gave
 // them, and the place it was asked for at: context.allocation_location

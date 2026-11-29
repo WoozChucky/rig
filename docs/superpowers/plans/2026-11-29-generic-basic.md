@@ -249,7 +249,7 @@ Also read `docs/rig-spec.md` 3.17, 3.21 to 3.23 and 7.11 to 7.13, `modules/Basic
 
 ## Review Focus
 
-1. **Untyped arguments meeting a generic.** `min(1, 2.5)` is `float32`. `max(18446744073709551615, 1)` doesn't fit `int`, so it needs `cast(u64)`. `sqrt(2.0)` and `sin(PI)` are `float32`. `sqrt(2)` is `float32` too (Q2). A typed `int` passed to `sqrt` gets `argument 1 of 'sqrt' has type 'int', which can't be converted to 'float32'`.
+1. **Untyped arguments meeting a generic.** `min(1, 2.5)` is `float32`. `max(18446744073709551615, 1)` needs no cast: a literal past `int`'s largest is a `u64` already (spec 3.12), so the call is `u64`'s. `sqrt(2.0)` and `sin(PI)` are `float32`. `sqrt(2)` is `float32` too (Q2). A typed `int` passed to `sqrt` gets `argument 1 of 'sqrt' has type 'int', which can't be converted to 'float32'`.
 
    Expected: these exact types and messages. Tests: Task 1's `basic_math_generic` (`.out` lines `untyped`) and `tests/errors/basic_math_refusals`.
 2. **Every `#if` branch instantiated.** A generic body nobody instantiates isn't type-checked (spec 7.11), so `rig check` can't vouch for Basic. Every Basic generic needs at least one instance of each of its branches in a test:
@@ -563,7 +563,7 @@ These are what the issue's Decisions run into. None blocks them, but each shapes
 
 1. **Untyped arguments take their default type.**
    - The generic replaces a name that fixed the type. `sin(PI)` and `sqrt(2.0)` become `float32`, where `sin_float64(PI)` was `float64`.
-   - `max(18446744073709551615, 1)` no longer fits.
+   - `max(18446744073709551615, 1)` still works, a literal past `int`'s largest being a `u64`, but `clamp(7, 10, 20)` is `int`'s, and a `u64` one needs `cast(u64) 7`.
    - `sqrt(2)` binds `T = int` unless `#modify` maps it (Q2).
    - Tests and examples that meant `float64` must say so with a typed argument.
 2. **A ready-made comparison serves one element type.** Procedure types convert only to themselves, and a generic can't be passed as a value. So `less_int` sorts `[]int` but not `[]s64`, `[]s32` or `[]u8`, and programs write their own comparison for those. The issue keeps the `less_*` procedures as they are, and this plan adds no others.
