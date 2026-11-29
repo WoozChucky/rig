@@ -1,0 +1,13 @@
+tests/errors/ecs_mistakes.rig:41:23: error: 'storage' refused T = int: a component is a Position, a Velocity or a Health
+        return table_find(storage(w, T).*, e);
+                          ^
+    in 'get' with T = int, called at tests/errors/ecs_mistakes.rig:47:10
+tests/errors/ecs_mistakes.rig:49:5: error: this switch doesn't handle 'Event.died'; add its case or a 'case;'
+        if event == { case .spawned; case .damaged; case .healed; }
+        ^
+tests/errors/ecs_mistakes.rig:50:17: error: 'Table' refused K = Vec2, V = int: a table's key is a string, an integer, an enum or a pointer
+        positions : Table(Vec2, int);
+                    ^
+tests/errors/ecs_mistakes.rig:53:15: error: '*' needs numbers, not 'Vec2'
+        q := p.at * v.by;
+                  ^

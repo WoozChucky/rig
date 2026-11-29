@@ -1,0 +1,54 @@
+// Mistakes in tests/run/ecs.rig's entity-component system (issue #230),
+// each said where it is written: a type that is no component, asked of
+// get, refused by storage's #modify inside get's instance, which has no
+// block of its own, with the chain to get's call; a switch on Event that
+// leaves out a member and has no case;; a table keyed by a struct, refused
+// by Table's own #modify; and a Vec2 times a Vec2, which has no operator.
+#import "Basic";
+
+Entity :: u32;
+
+Vec2 :: struct { x: float; y: float; }
+
+operator * :: (v: Vec2, s: float) -> Vec2 #symmetric { return .{v.x * s, v.y * s}; }
+
+Position :: struct { using at: Vec2; }
+Velocity :: struct { using by: Vec2; }
+Health :: struct { points: int; most: int; }
+
+Damage :: struct { target: Entity; amount: int; }
+Event :: union #tagged { spawned: Entity; damaged: Damage; healed: Damage; died: Entity; }
+
+World :: struct {
+    positions: Table(Entity, Position);
+    velocities: Table(Entity, Velocity);
+    healths: Table(Entity, Health);
+}
+
+storage :: (w: *World, $T: Type) -> *Table(Entity, T) #modify {
+    return T == Position || T == Velocity || T == Health, "a component is a Position, a Velocity or a Health";
+} {
+    #if T == Position {
+        return *w.positions;
+    } else #if T == Velocity {
+        return *w.velocities;
+    } else {
+        return *w.healths;
+    }
+}
+
+get :: (w: *World, e: Entity, $T: Type) -> *T {
+    return table_find(storage(w, T).*, e);
+}
+
+main :: () {
+    w : World;
+    e : Entity = 1;
+    n := get(*w, e, int);
+    event := Event.{died = e};
+    if event == { case .spawned; case .damaged; case .healed; }
+    positions : Table(Vec2, int);
+    p : Position;
+    v : Velocity;
+    q := p.at * v.by;
+}
