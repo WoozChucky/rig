@@ -41,7 +41,7 @@ Also read `docs/rig-spec.md` 3.17, 3.21 to 3.23 and 7.11 to 7.13, `modules/Basic
 - **Same output on both hosts.** No test prints an address, `OS` or anything else that differs. Float output stays at the decimals `basic_math` uses today.
 - **Both hosts for every commit.** Windows before the push, Linux right after. A Linux failure gets fixed in a new commit. Debugger tests must PASS, not SKIP.
   - **Windows** (PowerShell, cwd `C:\dev\rig-wt\230`): `$env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c build.bat`, then `.\bin\unit-tests.exe` and `.\bin\run-tests.exe`. Also run `node editors/vscode/test/check.js`, since `tests/` changes in every task.
-  - **Linux** (WSL), in `~/rig-wt/230`, tracking `origin/issue/230-basic-generic`. The first time, run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/230 issue/230-basic-generic`. Never go through `/mnt/c`. From Git Bash:
+  - **Linux** (WSL), in `~/rig-wt/230`, tracking `origin/issue/230-generic-basic` (the worktree exists already). Had it not, the command would be `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/230 issue/230-generic-basic`. Never go through `/mnt/c`. From Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl -e bash -s <<'EOF'
     cd ~/rig-wt/230 && git pull -q --ff-only
@@ -52,7 +52,7 @@ Also read `docs/rig-spec.md` 3.17, 3.21 to 3.23 and 7.11 to 7.13, `modules/Basic
     `~/rig/bin/rig` is a stale build: always build in the worktree.
   - Before the final review, run `build.bat release` and `./build.sh release`, each followed by both test programs. Then run `cd site && npm ci && npm run docs:build`, since `site/features.md` changes.
 - **Work flow:**
-  - Branch `issue/230-basic-generic`, worktree `C:\dev\rig-wt\230`, from `main` at a31e6f6 or later. This plan is the first commit, as `docs/superpowers/plans/2026-11-29-basic-generic.md`.
+  - Branch `issue/230-generic-basic`, worktree `C:\dev\rig-wt\230`, from `main` at a31e6f6 or later. This plan is the first commit, as `docs/superpowers/plans/2026-11-29-generic-basic.md`.
   - Push and open a draft PR at once:
     - Body: `Fixes #230`, the `## Removed` and `## Changed` lists, and a line saying that a program declaring its own `min`, `max`, `log`, `hash` (Decision 2's names) at the top level must rename it.
     - Labels `library` and `language`. Milestone `5: The rest of the type system`.
@@ -102,9 +102,9 @@ Also read `docs/rig-spec.md` 3.17, 3.21 to 3.23 and 7.11 to 7.13, `modules/Basic
      - A local hides a top-level name of Basic's: `min_int := 3;` in `main` compiles and prints 3, so only top-level declarations clash.
    - **A program that declares a name Basic declares** gets `'min_int' is already declared at clash.rig:3:1`, at Basic's declaration (`math.rig:37:1`).
 2. **`modules/Basic/math.rig`** (396 lines):
-   - The header is lines 1-35. It says that "Rig had no overloading or generic procedures when they were written".
+   - The header is lines 1-33, then `#load "libc.rig";` at 34. It says that "Rig had no overloading or generic procedures when they were written".
    - `min_int` to `abs_float64` are at 37-140. `PI` and `TAU` are at 145-146.
-   - The float64 functions are at 149-275 and the float32 ones at 278-396. Each is only a call of `libc.rig`'s `c_NAME` (float64) or `c_NAMEf` (float32).
+   - The float64 functions are at 149-275 and the float32 ones at 278-396. Each is only a call of `libc.rig`'s `c_NAME` (float64) or `c_NAMEf` (float32), but for `mod`, which calls `c_fmod` and `c_fmodf`.
    - `libc.rig:170-172` and `211-212` name `sqrt_float64`, `mod_float64`, `sqrt_float32` and `mod_float32` in comments.
 3. **`modules/Basic/sort.rig`** (235 lines):
    - The header is 1-22 ("Rig had no generic procedures when they were written (spec 7.11; issue #230 ...)").
@@ -135,18 +135,19 @@ Also read `docs/rig-spec.md` 3.17, 3.21 to 3.23 and 7.11 to 7.13, `modules/Basic
 6. **Other users of removed names:**
    - `min_int` in `tests/run/basic_builder.rig:29` and `basic_print_format.rig:113`;
    - `basic_math.rig` (306 uses; its `.out` has 60 lines);
-   - `basic_sort.rig` (59 uses, `less_float64` at 263-265);
-   - `basic_table.rig` (137 uses; its `.out` has 39 lines);
+   - `basic_sort.rig` (48 calls of the sort procedures and comparisons, `less_float64` at 263-265);
+   - `basic_table.rig` (134 calls of the table and hash procedures, and 17 variables and parameters of the table types; its `.out` has 39 lines);
    - `basic_caller_locations.rig:144, 151-171`;
    - `basic_context_defaults.rig:117-128, 185`;
-   - `basic_int_table_entry_empty.rig`, `basic_table_entry_bounds.rig`, `basic_table_overflow.rig`.
+   - `basic_int_table_entry_empty.rig`, `basic_table_entry_bounds.rig`, `basic_table_overflow.rig`;
+   - `memory_debugger_basic.rig`: a `Table` and an `Int_Table` at 63-71, and `sort(unsorted.data, unsorted.count, size_of(int), less_int)` at 100. Its `.out` is only the report's count (136 allocations), which stays.
 
    `random.rig`'s `random_float64` and `numbers.rig` are outside `math.rig`, and they stay.
 7. **Programs that would collide with the new names** (`grep -rnE '^\s*(min|max|...|hash) ::'`, with Basic imported):
    - `tests/run/basic_print_format.rig:16`, `log :: (format: string, args: ..Any)` (called at 62);
    - `tests/run/generic_procedures.rig:26`, `max :: (a: $T, b: T) -> T` (its `.out` and `.build.out` never print "max");
    - spec 7.2's ```` ```rig ```` example at `docs/rig-spec.md:3142-3160`, `log`;
-   - spec 7.11's example at 4100-4125, `max`.
+   - spec 7.11's example at 4099-4130 (the code at 4099-4124, its output after), `max`. The ```` ```rig error ```` block at 4132 declares a `max` too but doesn't import Basic. `bin/run-tests` runs every spec example.
 
    The others don't import Basic, so they're unaffected: `tests/errors/defaults_after_variadic.rig:9` (`log`), `tests/run/foreign_math.rig:9-12` (`sqrt`, `sin`, `pow` and `floor`, `#foreign libc`), and `sort` in `tests/run/sort.rig`, `acceptance_2b.rig` and `tests/debug/acceptance_2c.rig`.
 8. **Spec places:**
@@ -183,24 +184,26 @@ Also read `docs/rig-spec.md` 3.17, 3.21 to 3.23 and 7.11 to 7.13, `modules/Basic
    4. Preload, the docs and the debugger;
    5. the ECS program.
 
-   Tasks 1-3 touch different files apart from `README.md`'s sections and the spec's new paragraph (Decision 10). Run them in order, since each one extends that paragraph.
+   Tasks 1-3 touch different files apart from `README.md`'s sections, `site/features.md:15` and the spec's new paragraph (Decision 10). Tasks 2 and 3 also share `memory_debugger.rig`, `basic_caller_locations.rig`, `basic_context_defaults.rig` and `memory_debugger_basic.rig`. Run them in order, since each one extends that paragraph.
 2. **The new names** are the issue's: `min`, `max`, `clamp` and `abs`, and for the float functions `sqrt`, `cbrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `log`, `log2`, `log10`, `pow`, `hypot`, `floor`, `ceil`, `round`, `trunc` and `mod`. Also `hash` and its helper `hash_takes`.
 
    Programs in the repository that collide are renamed:
    - `basic_print_format`'s and spec 7.2's `log` become `trace`;
    - `generic_procedures`'s and spec 7.11's `max` become `larger`.
 
-   Q1 asks whether `log` and `hash` should keep these names.
+   Q1 (settled) keeps these names for `log` and `hash`.
 3. **Maths** (`math.rig`):
    - `min`, `max :: (a: $T, b: T) -> T` and `clamp :: (value: $T, low: T, high: T) -> T` have no `#modify`. They take any type whose `<` and `>` their bodies take: numbers, enums and a struct with operators (spec 7.13), as Jai's do. A type without them is the body's error, said with the instance's chain line.
    - `abs :: (value: $T) -> T` is refused for anything but an integer or a float type: `'abs' refused T = Vec2: abs takes an integer or a float`. A float's sign bit is cleared through a copy (today's bodies); an integer is negated when below 0, so a `u64` comes back unchanged.
-   - **Each float function** is `NAME :: (x: $T) -> T`, or two parameters `(a: $T, b: T)` as today's names have them (`atan2(y, x)`, `pow(base, exponent)`, `hypot(x, y)`, `mod(a, b)`). Its block is `if type_info(T).tag == .INTEGER { T = float32; } return T == float32 || T == float64, "sqrt takes a float32 or a float64";` (the first statement depends on Q2). Its body is `#if T == float32 { return c_NAMEf(...); } else { return c_NAME(...); }`.
+   - **Each float function** is `NAME :: (x: $T) -> T`, or two parameters `(a: $T, b: T)` as today's names have them (`atan2(y, x)`, `pow(base, exponent)`, `hypot(x, y)`, `mod(a, b)`). Its block is `if type_info(T).tag == .INTEGER { T = float32; } return T == float32 || T == float64, "sqrt takes a float32 or a float64";` (the first statement is Q2's settled answer). Its body is `#if T == float32 { return c_NAMEf(...); } else { return c_NAME(...); }`, `mod`'s calling `c_fmodf` and `c_fmod`.
    - The edge behaviour and every comment of today's per-type procedures carry over. `PI` and `TAU` are unchanged.
 4. **Sorting** (`sort.rig`), with the signatures in Task 2's Interfaces:
    - Elements are views, `[]$T`, moved by assignment, not a byte at a time. A comparison gets values, so "a comparison may be given a pointer to a copy in the scratch memory" goes away.
    - The scratch is `[]T`, half the count, from the allocator. `sort_by_merging` takes it as a `[]T`, and a short one stops the program at the view's own bounds check.
    - A count of 1 or less, or elements of 0 bytes (`size_of(T) == 0`, which would divide by zero in the overflow test), compares and moves nothing.
-   - `binary_search`'s key keeps its own type, `key: $K`, as today's untyped `compare` lets it. `K` comes from the key, or from `compare` when the key is untyped.
+   - `binary_search`'s key keeps its own type, `key: $K`, as today's untyped `compare` lets it. `K` comes from the key, or from `compare` when the key is untyped. A string literal is typed, so `binary_search(numbers, "x", compare_int)` binds `K = string` and is refused at `compare_int` (Task 2).
+   - `binary_search` of no elements, or of elements of 0 bytes, gives 0 and `false` without calling `compare`, as today's `element_size` of 0 does.
+   - `sort` keeps its guard against a scratch size an `int` can't count (`half <= LARGEST / size_of(T)`), for a view whose count was set by hand. No test reaches it any more: a type is at most 2^40 bytes (spec 3.11), and a comparison of such elements by value needs a stack frame no system gives.
    - `less_int`, `less_float64`, `less_string`, `compare_int` and `compare_string` stay, typed (the issue). No new ones.
 5. **`memory_debugger_less`** becomes `(a: Memory_Debugger_Record, b: Memory_Debugger_Record) -> bool` (Task 2), and `records` becomes `Table(*void, Memory_Debugger_Record)` (Task 3).
 6. **Hashing** (`table.rig`):
@@ -242,11 +245,11 @@ Also read `docs/rig-spec.md` 3.17, 3.21 to 3.23 and 7.11 to 7.13, `modules/Basic
       - `sort`, `sort_by_insertion`, `sort_by_merging` and `binary_search`;
       - `less_int`, `less_float64`, `less_string`, `compare_int`, `compare_string` and `memory_debugger_less`;
       - `Memory_Debugger.records`.
-    - **New:** Decision 2's names, plus `Allocator_Proc` if Q5 is accepted.
+    - **New:** Decision 2's names, plus `Allocator_Proc` (Q5, accepted).
 
 ## Review Focus
 
-1. **Untyped arguments meeting a generic.** `min(1, 2.5)` is `float32`. `max(18446744073709551615, 1)` doesn't fit `int`, so it needs `cast(u64)`. `sqrt(2.0)` and `sin(PI)` are `float32`. `sqrt(2)` is Q2's answer. A typed `int` passed to `sqrt` gets `argument 1 of 'sqrt' has type 'int', which can't be converted to 'float32'`.
+1. **Untyped arguments meeting a generic.** `min(1, 2.5)` is `float32`. `max(18446744073709551615, 1)` doesn't fit `int`, so it needs `cast(u64)`. `sqrt(2.0)` and `sin(PI)` are `float32`. `sqrt(2)` is `float32` too (Q2). A typed `int` passed to `sqrt` gets `argument 1 of 'sqrt' has type 'int', which can't be converted to 'float32'`.
 
    Expected: these exact types and messages. Tests: Task 1's `basic_math_generic` (`.out` lines `untyped`) and `tests/errors/basic_math_refusals`.
 2. **Every `#if` branch instantiated.** A generic body nobody instantiates isn't type-checked (spec 7.11), so `rig check` can't vouch for Basic. Every Basic generic needs at least one instance of each of its branches in a test:
@@ -299,7 +302,7 @@ mod   :: (a: $T, b: T) -> T                    // each float one: #modify of Dec
 - [ ] **Step 1: Write the failing tests.**
   - `basic_math.rig`: rewrite every call in place with the new name.
     - The type each old name fixed is given by a typed argument where every argument is untyped: `min_float64(0.5, 0.25)` becomes `min(cast(float64) 0.5, 0.25)`, `sin_float64(PI)` becomes `sin(cast(float64) PI)`, and `max_u64(18446744073709551615, 1)` becomes `max(cast(u64) 18446744073709551615, 1)`.
-    - `basic_math.out` must not change.
+    - `basic_math.out` must not change. Its labels, `sqrt_float64:` and the rest, are strings the test prints (`start_line("sqrt_float64")`), and they stay as they are: they say which type each line is.
     - Update the header comment, which names the per-type procedures.
   - `basic_math_generic.rig` (new):
     - **Header:** a comment saying what it shows and why.
@@ -309,7 +312,7 @@ mod   :: (a: $T, b: T) -> T                    // each float one: #modify of Dec
     - **`abs`:**
       - on `cast(s8) -128` (prints `-128`), a `u64` 5 and a `float32` `-0.0`;
       - type-pinned results: `a: s8 = abs(x8);`, `d: float64 = sqrt(two64);` and `f: float32 = sqrt(2.0);`.
-    - **The `untyped` line:** `print_float(sqrt(2), 4)` and `print_float(sqrt(2.0), 4)`, both `1.4142`, assuming Q2(b).
+    - **The `untyped` line:** `print_float(sqrt(2), 4)` and `print_float(sqrt(2.0), 4)`, both `1.4142` (Q2: `sqrt(2)` is the `float32` instance).
     - **Every float function:** once with a `float32` and once with a `float64` argument, so both branches are instantiated (Review Focus 2). Print at `basic_math`'s decimals.
     - **The `#run` lines:** a top-level `#run { print("{} {}\n", min(3, 4), sqrt(cast(float64) 16)); }`, for its `.build.out`, and `R :: #run clamp(12, 0, 10);`, printed by `main`.
   - `tests/errors/basic_math_refusals.rig`:
@@ -335,7 +338,7 @@ mod   :: (a: $T, b: T) -> T                    // each float one: #modify of Dec
 
 **Files:**
 - Modify: `modules/Basic/sort.rig` (all), `modules/Basic/directory.rig:243`, `modules/Basic/memory_debugger.rig:309-311, 340`
-- Modify: `tests/run/basic_sort.rig` (its `.out` is unchanged but for Step 1's new lines), `tests/run/basic_caller_locations.rig:144`, `tests/run/basic_context_defaults.rig:185`
+- Modify: `tests/run/basic_sort.rig`, `.out` (only the lines Step 1 names change), `tests/run/basic_caller_locations.rig:144`, `tests/run/basic_context_defaults.rig:185`, `tests/run/memory_debugger_basic.rig:100`
 - Create: `tests/errors/basic_sort_mistakes.rig`, `.err`
 - Modify: `docs/rig-spec.md`, `modules/Basic/README.md:316-326, 593`, `site/features.md:15` ("sorting and searching over any view, by a typed comparison")
 
@@ -356,18 +359,25 @@ memory_debugger_less :: (a: Memory_Debugger_Record, b: Memory_Debugger_Record) -
 
 - [ ] **Step 1: Write the failing tests.**
   - `basic_sort.rig`: rewrite in place. A struct's comparison (`less_key`, `less_counted`, `compare_checked`) takes values, `(a: Keyed, b: Keyed)`.
-    - Keep these: the counting of comparisons (n log n bound, n for sorted input), stability, the insertion fallback with a refusing allocator, NaN ordering, and `binary_search`'s lower bound with a key of another type than the elements.
+    - Keep these: the counting of comparisons (n log n bound, n for sorted input), stability, the insertion fallback with a refusing allocator, NaN ordering, and `binary_search`'s lower bound.
+    - The calls that pass an element size of 0 or less, or one too large for the scratch, have no typed form. Their lines change so:
+      - `none and one:` stays, from the empty view and the one element; its `5, 0` and `5, -8` calls go.
+      - `too large for scratch:` and `largest scratch:` go (Decision 4: no type is that large).
+      - `merging no size:` and `insertion no size:` stay, `comparisons 0`, from a `[6]Empty` and a view of one element; the `-8` calls go.
+      - `search no size:` becomes `search no size: 0/false`, from a `[6]Empty` (Decision 4); the `-8` result goes.
+      - `search inside:` stays. `compare_checked` takes `(key: int, element: int)` and notes an element that isn't one of `sorted`'s, since a read outside the view is now the view's own bounds check. `calls for none` counts its calls for an empty view.
     - Add these lines to `.out`:
       - `empty elements: done`, after `sort` and `binary_search` of a `[4]Empty` (Review Focus 4);
       - `dynamic: [1, 2, 3]`, from a sorted `[..]int`;
-      - `run: 1009`, from `R :: #run sorted();` sorting an `[4]int` while compiling.
+      - `run: 1009`, from `R :: #run sorted();` sorting an `[4]int` while compiling;
+      - `search by key: 3/true 7/false`, searches for the keys 2 and 4 in the sorted `[7]Pair` (keys 1 1 1 2 2 3 3) with `compare_key :: (key: int, element: Pair) -> int`, so `K` and `T` differ (today's test has no such search).
     - Every other line stays.
   - `basic_caller_locations.rig:144`: `sort(values, less_int);`, where `values` is the view `sort(values.data, 7, ...)` used (keep the line and the column of `sort`). `basic_context_defaults.rig:185` likewise. Both `.out`s are unchanged.
   - `tests/errors/basic_sort_mistakes.rig`, each case on its own line:
     - `sort(bytes, less_int)` with `bytes := u8.[3, 1, 2];` gives `argument 2 of 'sort' has type '(int, int) -> bool', which can't be converted to '(u8, u8) -> bool'`.
     - `sort(numbers, larger)`, with a generic `larger`, gives `'larger' is generic; call it, or wrap one instance in a procedure`.
-    - `sort(numbers, by_pointer)`, with `by_pointer :: (a: *int, b: *int) -> bool`, gives today's way of comparing, refused by type.
-    - `binary_search(numbers, "x", compare_int)` gives the conversion message at `"x"`.
+    - `sort(numbers, by_pointer)`, with `by_pointer :: (a: *int, b: *int) -> bool`, today's way of comparing, gives `argument 2 of 'sort' has type '(*int, *int) -> bool', which can't be converted to '(int, int) -> bool'`.
+    - `binary_search(numbers, "x", compare_int)`: `"x"` binds `K = string`, so it gives `argument 3 of 'binary_search' has type '(int, int) -> int', which can't be converted to '(string, int) -> int'`, at `compare_int`.
 - [ ] **Step 2: Run** `.\bin\run-tests.exe`: the rewritten tests fail.
 - [ ] **Step 3: Implement** Decision 4, with `directory.rig` and `memory_debugger.rig`'s callers:
   - `directory.rig` builds its `[]string` view before sorting.
@@ -387,7 +397,7 @@ memory_debugger_less :: (a: Memory_Debugger_Record, b: Memory_Debugger_Record) -
 
 **Files:**
 - Modify: `modules/Basic/table.rig` (all), `modules/Basic/memory_debugger.rig` (Fact 5's lines)
-- Modify: `tests/run/basic_table.rig`, `.out` (Step 1 names the lines that change), `tests/run/basic_table_entry_bounds.rig`, `tests/run/basic_table_overflow.rig`, `.out`, `tests/run/basic_caller_locations.rig:151-171`, `.out`, `tests/run/basic_context_defaults.rig:117-128`, `.out`
+- Modify: `tests/run/basic_table.rig`, `.out` (Step 1 names the lines that change), `tests/run/basic_table_entry_bounds.rig`, `tests/run/basic_table_overflow.rig`, `.out`, `tests/run/basic_caller_locations.rig:151-171`, `.out`, `tests/run/basic_context_defaults.rig:117-128`, `.out`, `tests/run/memory_debugger_basic.rig:63-71` (its `.out` is unchanged)
 - Rename: `tests/run/basic_int_table_entry_empty.*` to `basic_table_entry_empty.*` (`git mv`), rewritten
 - Create: `tests/run/basic_table_keys.rig`, `.out`, `.build.out`; `tests/errors/basic_table_keys.rig`, `.err`
 - Modify: `docs/rig-spec.md`, `modules/Basic/README.md:290-314, 583`, `site/features.md:15` ("hash tables typed by key and value, `Table(string, int)`")
@@ -422,10 +432,11 @@ table_free   :: (table: *Table($K, $V), loc: Source_Code_Location = #caller_loca
     Every other line is unchanged.
   - `basic_table_entry_empty` (renamed): a `Table(int, int)`. Its `.err` is unchanged, `@MODULES@/Basic/array.rig:27:23: runtime error: index 0 is out of bounds (count 0)`.
   - `basic_table_entry_bounds`: a `Table(string, int)`. Its `.out` and `.err` are unchanged.
-  - `basic_table_overflow`: a `Table(int, int)` over the refusing allocator. The `entry size` line goes from its `.out` (no value size to overflow). Its `.err` is unchanged, `memory.rig:46:29`.
+  - `basic_table_overflow`: a `Table(int, int)` over the refusing allocator. The `entry size` line goes from its `.out` (no value size to overflow), and `asked for 9223372036854775807` becomes `asked for 512`: 16 entries of `size_of(Table_Entry(int, int))`, 32 bytes. Its `.err` is unchanged, `memory.rig:46:29`. Its header comment, which is about the entry size's overflow, is rewritten.
   - `basic_caller_locations` and `basic_context_defaults`: `Int_Table` becomes `Table(int, int)` in place.
     - Their `.out` lines labelled `int_table_*` become `table_* (int keys)`.
     - The places are unchanged.
+    - In `basic_caller_locations.out`, under the third `table_set` (line 159, the set that grows the table), `FREE 159:9` now comes before the new key's `ALLOCATE 159:9`, since `table_make_room` gives the old entries back before the set copies its key (Decision 7). It was `ALLOCATE`, `ALLOCATE`, `FREE`.
     - `table_remove` of an int key now takes `loc`, so `basic_caller_locations` gains no line: an int key frees nothing.
   - `basic_table_keys.rig` (new):
     - **Key types:** `string`, `u8`, `s64`, `Mode`, `Look :: enum_flags { R; G; }` (`.R | .G` as a key), `*int` and `Entity :: u32;`, each set, found, removed and found missing.
@@ -519,7 +530,7 @@ table_free   :: (table: *Table($K, $V), loc: Source_Code_Location = #caller_loca
     - `Recent :: struct (T: Type, N: int) { items: [N]T; count: int; }`, the last `N` events, for a generic struct with a constant parameter.
   - **The world:**
     - `World :: struct { next: Entity; kinds: Table(Entity, Kind); signatures: Table(Entity, Components); positions: Table(Entity, Position); velocities: Table(Entity, Velocity); healths: Table(Entity, Health); events: [..]Event; recent: Recent(Event, 4); }`.
-    - It's zeroed, and its tables are set without `table_init` (Q3). If Q3 is refused, call `table_init` on each.
+    - It's zeroed, and its tables are set without `table_init` (Q3).
   - **Typed component storage:**
     - `storage :: (w: *World, $T: Type) -> *Table(Entity, T) #modify { return T == Position || T == Velocity || T == Health, "a component is a Position, a Velocity or a Health"; }`, choosing the table with `#if T == ...`.
     - `add :: (w: *World, e: Entity, component: $T)`, which sets the component and ORs `component_flag(T)` into the signature. `component_flag :: ($T: Type) -> Components` has the same `#modify`.
@@ -537,7 +548,7 @@ table_free   :: (table: *Table($K, $V), loc: Source_Code_Location = #caller_loca
     - **`main`:** runs `simulate(3)` again, printing each round's positions (by id), healths and events by member name. It finally prints `same as while compiling: true`.
     - Nothing prints an address or a hash-order iteration.
   - **`tests/errors/ecs_mistakes.rig`**, each case on its own line:
-    - `get(*w, e, int)` gives `'get' refused T = int: a component is a Position, a Velocity or a Health`, from `storage`'s block through `get`'s instance, with the chain.
+    - `get(*w, e, int)` gives `'storage' refused T = int: a component is a Position, a Velocity or a Health`, at `get`'s call of `storage`, then `    in 'get' with T = int, called at tests/errors/ecs_mistakes.rig:L:C`: `get` has no block of its own, so the refusal is `storage`'s, inside `get`'s instance (probed).
     - A switch on `Event` that leaves out `.died` gives `this switch doesn't handle 'Event.died'; add its case or a 'case;'`.
     - `positions: Table(Vec2, int);` gives the `Table` refusal.
     - `p.at * v.by` with no `Vec2 * Vec2` operator gives today's `'*' needs numbers, not 'Vec2'`.
@@ -560,7 +571,7 @@ These are what the issue's Decisions run into. None blocks them, but each shapes
 4. **`#modify` can't use `#if T == ...`.** It also can't pass `T` to a helper. The blocks use `if` and `type_info(T)`, and the shared check is `hash_takes(*Type_Info)`.
 5. **New top-level names collide with programs that declare the same names.** Two tests and two spec examples in the repository do (Fact 7, Q1).
 6. **Generic bodies are only checked when instantiated.** So the tests must reach every branch (Review Focus 2).
-7. **gdb shows `Table(*void, Memory_Debugger_Record)` oddly.** It reads the name as a C++ declaration, as #227 found for `Box(*u8)`. `whatis/r` shows it right.
+7. **gdb reads some instance names as C++ declarations**, as #227 found for `Box(*u8)` (`Box* u8` under `whatis`; `whatis/r` shows it right). Spec 10.7 says an instance of two arguments, `Two(*u8, int)`, reads as no declaration and shows as written, so `Table(*void, Memory_Debugger_Record)` should too; no test looks at it.
 
 ## Not in this plan
 
