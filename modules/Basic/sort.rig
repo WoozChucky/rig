@@ -163,8 +163,8 @@ sort :: (items: []$T, less: (a: T, b: T) -> bool, allocator: Allocator = context
     size := size_of(T);
     scratch : []T;
     // No test reaches the guard's other side: a type is at most 2^40 bytes
-    // (spec 3.11), so it takes a count past 2^23 elements of that size,
-    // which no system's memory holds, each compared by value on the stack.
+    // (spec 3.11), so it takes 2^24 elements of that size or more, which
+    // no system's memory holds, each compared by value on the stack.
     if half <= LARGEST / size { scratch.data = alloc(half * size, allocator, loc); }
     if scratch.data == null {
         sort_by_insertion(items, less);

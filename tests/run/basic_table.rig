@@ -559,8 +559,8 @@ main :: () {
     // is done. Then 11 more keys fill 24 of 32 entries, and a set of a key
     // the table holds, from table_entry, grows them to 64: that key is the
     // table's own copy, which a rehash leaves where it is. A remove of a
-    // key that views a value, "n5" again, finds it too. Every allocation is given back
-    // by the time the table is freed.
+    // key that views a value, "n5" again, finds it too. Every allocation
+    // is given back by the time the table is freed.
     spoiled_names : Counter;
     v : Table(string, Name);
     table_init(*v, Allocator.{spoiling_allocator_proc, *spoiled_names});
