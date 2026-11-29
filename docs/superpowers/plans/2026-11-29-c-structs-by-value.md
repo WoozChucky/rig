@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A struct, a union or a tagged union is passed to and returned from `#foreign` and `#c_call` procedures by value, as clang passes C's on each platform: the SysV eightbyte classes on Linux, and sizes 1, 2, 4 and 8 in a register on Windows (others by reference), with `byval` and `sret` where C has them. This works in both directions (Rig calling C, and C calling Rig's `#c_call` callbacks), for arguments and results, compiled and in `#run`, on Windows x64 and SysV x86-64. raylib's `Color`, `Vector2`, `Rectangle` and `Matrix` are checked against C compiled by the pinned clang.
+**Goal:** A struct, a union or a tagged union is passed to and returned from `#foreign` and `#c_call` procedures by value, as clang passes C's on each platform: the SysV eightbyte classes on Linux, and sizes 1, 2, 4 and 8 in a register on Windows (others by reference), with `byval` and `sret` where C has them. This works in both directions (Rig calling C, and C calling Rig's `#c_call` callbacks), for arguments and results, compiled and in `#run` (but C calling Rig in `#run`, which stays refused: Settled 3), on Windows x64 and SysV x86-64. raylib's `Color`, `Vector2`, `Rectangle` and `Matrix` are checked against C compiled by the pinned clang.
 
 **Architecture:**
 - **One classifier, `src/c_abi.cpp`.** For a C signature and a target, it says how each parameter and the result cross. Each is one of:
@@ -48,16 +48,18 @@ Read also `docs/rig-spec.md` 3.9, 3.15, 3.19, 3.20, 7.6, 10.4, 10.7 and 10.8.
   - No test prints an address, `OS`, or anything else that differs between the hosts.
 - **Both hosts, debug and release, for every commit.** Windows before the push, Linux right after. A Linux failure is fixed in a new commit. Debugger tests must PASS, not SKIP.
   - **Windows** (PowerShell, cwd `C:\dev\rig-wt\236`): `$env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c build.bat`, then `.\bin\unit-tests.exe` and `.\bin\run-tests.exe`. A single unit test: `.\bin\unit-tests.exe NAME`.
-  - **Linux** (WSL, worktree `~/rig-wt/236`, made with `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/236 issue/236-c-by-value`; never through `/mnt/c`), from Git Bash:
+  - **Linux** (WSL, worktree `~/rig-wt/236`, made with `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/236 issue/236-c-structs-by-value`; never through `/mnt/c`), from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl -e bash -s <<'EOF'
     cd ~/rig-wt/236 && git pull -q --ff-only
-    RIG_LLVM_DIR=$HOME/rig/deps/llvm-linux ./build.sh && bin/unit-tests && RIG_DEBUGGER_TESTS=required bin/run-tests
+    export RIG_LLVM_DIR=$HOME/rig/deps/llvm-linux
+    ./build.sh && bin/unit-tests && RIG_DEBUGGER_TESTS=required bin/run-tests
     EOF
     ```
+    `RIG_LLVM_DIR` is exported, not given to `build.sh` alone: neither worktree has a `deps/`, and from Task 5 on `bin/run-tests` finds the pinned clang through it (Decision 8). On Windows the `$env:` assignment already lasts for the session.
   - Before the final review, run `build.bat release` and `./build.sh release`, each followed by both test programs. Then run `cd site && npm ci && npm run docs:build`, since `site/features.md` changes.
 - **Work flow:**
-  - Branch `issue/236-c-by-value`, worktree `C:\dev\rig-wt\236`, from `main` at 2facc45 or later. This plan is the first commit, as `docs/superpowers/plans/2026-11-29-c-by-value.md`.
+  - Branch `issue/236-c-structs-by-value`, worktree `C:\dev\rig-wt\236`, from `main` at 2facc45 or later. This plan is the first commit, as `docs/superpowers/plans/2026-11-29-c-structs-by-value.md`.
   - Push and open a draft PR at once:
     - Body: `Fixes #236`, then `## Removed messages`, `## Changed messages` and `## Limitations` (Facts 9).
     - Labels `language` and `compiler`, plus the release-notes category label. Milestone `6: Libraries`.
@@ -154,7 +156,7 @@ Read also `docs/rig-spec.md` 3.9, 3.15, 3.19, 3.20, 7.6, 10.4, 10.7 and 10.8.
    - for arrays and strings, `a foreign procedure can't take a '[3]int'; pass its .data`, `... can't return a 'string' yet` and `... can't return a '[2]int' yet`;
    - for a struct through `...`, `argument 2 of 'printf' has type 'Vec2', which C's '...' can't take; pass a pointer to it`.
 
-   They come from `check_c_part`, `checker.cpp:135-155`, called at `:185` (procedure types), `:3718` (parameters) and `:3752` (results). Unit tests pin them at `test_checker.cpp:3117-3118`, `3938-3939`, `4199`, `4800-4808` and `10858-10859`. `tests/errors` has them in `c_call_signature.err:1,4`, `resizable_array_refused.err:4`, `tagged_union_declarations.err:13` and `union_uses.err:1`.
+   They come from `check_c_part`, `checker.cpp:135-155`, called at `:185` (procedure types), `:3718` (parameters) and `:3752` (results). Unit tests pin them at `test_checker.cpp:3117-3118`, `3938-3939`, `4199`, `4800-4808` and `10858-10861`. Spec 7.2 (`rig-spec.md:3215`) also cites one: a foreign or `#c_call` procedure "can't take a struct (`a #c_call procedure can't take a 'Source_Code_Location' yet; pass a pointer to it`)", which is today's only bar to a `#caller_location` default on one. `tests/errors` has them in `c_call_signature.err:1,4`, `resizable_array_refused.err:4`, `tagged_union_declarations.err:13` and `union_uses.err:1`.
 6. **Where the convention lives today:**
    - **Lowering:**
      - `declare_proc` (`lower.cpp:5087-5160`) gives an aggregate parameter a `ptr` and an aggregate result a hidden `ptr` first.
@@ -162,17 +164,18 @@ Read also `docs/rig-spec.md` 3.9, 3.15, 3.19, 3.20, 7.6, 10.4, 10.7 and 10.8.
      - `lower_call_results` (`:2844-2976`) passes `pass_argument`'s copy (`:2359-2364`) and gathers hidden result temporaries.
      - `lower_body` (`:5199-5300`) numbers the visible parameters as `first + k`, an aggregate one as `IR_VAR_ADDRESS`.
      - `AST_RETURN` (`:3980-4004`) copies aggregates into `hidden++`.
-     - `aggregate_results` is at `:1041`, `takes_context` at `:1064` and `type_takes_context` at `:1086`.
-   - **The IR:** `Ir_Param {type, ext}` is at `ir.h:431`, `Ir_Proc` at `ir.h:486`, and `ir_lower(Ast_File*, Diagnostics*, Arena*, bool)` at `ir.h:633`. Lowering has no target; `enum Target` lives in `llvm_backend.h:41`.
+     - `aggregate_results` is at `:1041`, `takes_context` at `:1064` and `type_takes_context` at `:1085`.
+     - The compile-time world's lowering is `ir_lowering_new` (`lower.cpp:5444`), called by `run.cpp`'s `make_parts` (`:130`); `check_run.cpp` lowers nothing.
+   - **The IR:** `Ir_Param {type, ext}` is at `ir.h:431`, `Ir_Proc` at `ir.h:486`, and `ir_lower(Ast_File*, Diagnostics*, Arena*, bool)` at `ir.h:633`. Lowering has no target; `enum Target` lives in `llvm_backend.h:41`. `Ir_Proc.source_results` is filled only for a procedure with a body (`declare_proc`) and for `signature_of`'s: a foreign procedure has none.
    - **The backend:**
      - `return_type` asserts that a foreign procedure has one result at most (`llvm_backend.cpp:156`);
-     - `mark_result_pointer` derives `sret` from `source_results` (`:251-262`);
+     - `mark_result_pointer` derives `sret`, and its size, from `source_results` (`:250-262`);
      - `debug_signature` turns aggregates into pointers (`:1186-1213`);
-     - `result_pointers` and `declare_variables` are at `:1336` and `:1740-1830`;
+     - `result_pointers` and `declare_variables` are at `:1337` and `:1739-1830`. `declare_variables` asserts that each of the first `result_pointers(p)` parameters is a `ptr`;
      - `declare_foreign_functions` is at `:2073-2095`;
      - calls are at `:1470` and returns at `:1595`.
    - **The interpreter:**
-     - `Thunk_Call` (`thunk.h:28-38`) keeps only `rax` and `xmm0`, and `thunk_place` (`thunk.cpp:198-244`) takes scalars.
+     - `Thunk_Call` (`thunk.h:31-40`) keeps only `rax` and `xmm0`, and `thunk_place` (`thunk.cpp:198-244`) takes scalars.
      - `interp_call_c` (`interp.cpp:384-402`) reads one result, and `IR_CALL` sets later results to 0 (`:641-643`).
      - `interp_run` of a foreign procedure reads one result too (`:961-975`).
      - `os_find_c_function` is at `os_windows.cpp:664` and `os_linux.cpp:530`.
@@ -181,8 +184,9 @@ Read also `docs/rig-spec.md` 3.9, 3.15, 3.19, 3.20, 7.6, 10.4, 10.7 and 10.8.
      - `run_test` (`:672`) builds with `.flags` (`add_flags`, `:545`);
      - `interpreted_test` (`:704`) runs `bin/unit-tests --interpret`, with `NAME.interp.err` for a program that hands C a Rig procedure;
      - `main` is at `:4083`.
-   - `link_executable` takes a list of objects (`link.h`, `driver.cpp:387-392`), so another object is one `array_add`.
-   - `tests/unit/test_interp.cpp:2140-2340` calls clang-compiled C++ functions through `thunk_place`/`rig_thunk_call` (`thunk_test_call`).
+     - rig's command line, right and wrong, is tested here, not in `tests/unit/test_driver.cpp` (which tests only `program_name` and `executable_path`): `COMMAND_CASES` (`:2107`), rig check's cases (`:3327`, whose first pins both usage lines) and `build_program_options_test` (`:1009`, a build program's `-o` and `--no-bounds-checks`). `command_build` (`driver.cpp:627`) parses its words inline; there are no parse helpers. The usage is `src/main.cpp:7`, pinned at `runner.cpp:2108`, `:2109` and `:3336`.
+   - `link_executable` takes a list of objects (`link.h`, `driver.cpp:387-392`), so another object is one `array_add`. On Windows the objects come before `rig_runtime.lib`; on Linux after `rig_runtime.o` and before `libc.so.6` (`link.h:60-80`, spec 10.6).
+   - `tests/unit/test_interp.cpp:1898-2690` is the thunk tests: `thunk_test_add`/`thunk_test_call` (`:1915`, `:1926`) call C through `thunk_place`/`rig_thunk_call`/`thunk_result`, clang-compiled C++ functions from `:2141`.
    - `tests/unit/test_llvm.cpp` lowers once and emits for both targets (`lower_tokens`, then `llvm_ir_text(..., TARGET_LINUX_X64, ...)`).
 8. **Building the test's C with only what Rig ships** (verified):
    - **Windows:** `clang++.exe -x c -O2 -ffreestanding --target=x86_64-pc-windows-msvc -c`. Then `bin\lld-link.exe /nologo /dll /noentry /nodefaultlib /out:X.dll X.obj fltused.obj bin\ucrtbase.lib bin\kernel32.lib` makes a DLL.
@@ -228,6 +232,7 @@ Read also `docs/rig-spec.md` 3.9, 3.15, 3.19, 3.20, 7.6, 10.4, 10.7 and 10.8.
 4. **IR additions** (`ir.h`):
    - `Ir_Param.byval` (`u32`) is the bytes of a SysV MEMORY aggregate, passed as a `ptr` to them and copied onto the stack by the call. It is 0 otherwise.
    - `Ir_Proc.c_abi` is true for a C signature (foreign, `#c_call` body, or a `#c_call` type's `signature_of`). `Ir_Proc.sret` means its first parameter is the hidden result pointer C passes (meaningful only with `c_abi`; a Rig procedure's stays derived from `source_results`, as today).
+   - A C signature's `source_results` holds its result's Rig type, a foreign procedure's too (which has none today, Facts 6), so the backend sizes `sret([N x i8])` from `source_results[0]->size` as `mark_result_pointer` does.
    - `Ir_Module.target` is what lowering classified for. `Ir_Module.uses_c_abi` is set when any C signature has an aggregate. When `uses_c_abi` is set and `target` isn't theirs, `llvm_ir_text` and `llvm_emit_object` return false with `the module was lowered for TARGET` in `error`, and the interpreter asserts. Most tests lower once and emit for both targets, and they keep working, since they have no C aggregates.
    - `ir_print` writes a `byval` parameter as `ptr byval(N)` and an `sret` one as `ptr sret`. Every Rig procedure prints as today.
 5. **Lowering of a C signature** (Interfaces in Task 2):
@@ -253,7 +258,7 @@ Read also `docs/rig-spec.md` 3.9, 3.15, 3.19, 3.20, 7.6, 10.4, 10.7 and 10.8.
      - once with `-DRIG_TEST_EXPORT=__declspec(dllexport)` (Windows) or empty (Linux, with `-fPIC`) into `.build/tests/NAME_c.dll` (with the `_fltused` stub, `ucrtbase.lib` and `kernel32.lib`) or `.build/tests/libNAME_c.so`, which `bin/unit-tests --interpret` is given with `--c-library PATH`.
    - Every compile and link is checked. A failure fails that test, with clang's or the linker's stderr in the reason.
    - The flags are `-x c -std=c17 -O2 -ffreestanding -Wall -Werror -c`, and `--target=x86_64-pc-windows-msvc` on Windows.
-   - The runner finds clang in `$RIG_LLVM_DIR/bin`, or else in `deps/llvm-windows/bin` or `deps/llvm-linux/bin`. It finds the linkers beside RIG (`lld-link.exe`, `ld.lld`), and the import libraries beside RIG too.
+   - The runner finds clang in `$RIG_LLVM_DIR/bin`, or else in `deps/llvm-windows/bin` or `deps/llvm-linux/bin`: `clang++.exe`, run with `-x c`, on Windows (the pinned bin has no `clang.exe`), and `clang` on Linux. It finds the linkers beside RIG (`lld-link.exe`, `ld.lld`), and the import libraries beside RIG too.
    - Functions of a test's C are named `rig_test_*`, so none shadows the C library.
 9. **Messages.**
    - **Removed:**
@@ -263,6 +268,7 @@ Read also `docs/rig-spec.md` 3.9, 3.15, 3.19, 3.20, 7.6, 10.4, 10.7 and 10.8.
      - `a #c_call procedure can't return a 'T' yet`.
    - **Changed:** the result messages that stay lose `yet`, since nothing more is coming. These are `a foreign procedure can't return a '[2]int'`, `... '[]int'`, `... '[..]int'` and `... 'string'`, and the same for `#c_call`.
    - The parameter messages for arrays, views, resizable arrays and strings are unchanged. So is the `...` message (Question 2).
+   - **Changed behaviour:** a foreign or `#c_call` procedure may now take a `#caller_location` default (spec 7.2), whose only bar was the struct refusal; it is passed by value as any struct.
 10. **`bin/unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]`:**
     - Each `--c-library` is loaded before checking (`os_load_library`). A failure is `unit-tests: error: cannot load 'PATH': REASON`, status 1.
     - Its functions are found after the C library's (`interp_c_function`, through `interp_add_c_library`), so a test can't shadow libc. #257 builds `#library`'s dynamic loading on the same two OS functions.
@@ -287,7 +293,7 @@ Read also `docs/rig-spec.md` 3.9, 3.15, 3.19, 3.20, 7.6, 10.4, 10.7 and 10.8.
 - Modify:
   - `src/all.cpp`: `#include "c_abi.cpp"` after `ir.cpp`.
   - `tests/unit/unit.cpp`: include `test_c_abi.cpp` after `test_ir.cpp`.
-  - `src/ir.h` and `src/llvm_backend.h`: move `enum Target` and the `target_host()` declaration from `llvm_backend.h:41-47` to `ir.h`. `target_triple` stays.
+  - `src/ir.h` and `src/llvm_backend.h`: move `enum Target` and the `target_host()` declaration from `llvm_backend.h:41-47` to `ir.h`. `target_triple` stays, and so does `target_host`'s definition (`llvm_backend.cpp:17`). `load.cpp:9-13`'s comment names `llvm_backend.h` as `target_host()`'s home: it becomes `ir.h` (a one-word change in a file #252 changes; merge by hand).
 
 **Interfaces:**
 - Produces:
@@ -352,7 +358,7 @@ s64 c_piece_bytes(Target t, Type *aggregate);
     - `Empty :: struct {}`: IGNORED
     - `EF {e: Empty; f: float32;}`: `[f64]`
     - `Names {s: string}`: `[i64, i64]`
-    - `Flagged {k: enum u8 {...}; f: float32}`: `[i64]`
+    - `Flagged {k: Kind; f: float32}`, with `Kind :: enum u8 { A; B; }` declared at the top level (an enum is declared only there): `[i64]`
     - `Shape :: union #tagged { on: void; off: void; }` (1 byte): `[i64]`
     - Results: the same types as results give the same parts, with MEMORY results setting `sret`. `Empty` as a result is IGNORED and `has_result` is false.
   - `c_abi_classifies_like_clang_on_windows`, from Fact 2:
@@ -383,6 +389,7 @@ s64 c_piece_bytes(Target t, Type *aggregate);
   - the paragraph at `rig-spec.md:3323` says what stays refused, with Decision 9's messages;
   - the `#c_call` paragraph at `:3419` changes its messages.
 - 3.15 (a `#c_call` type's aggregates are C's), 3.19's and 3.20's **C.** paragraphs (by value now), 3.9 (a struct by value to C, section 7.6).
+- 7.2's `#caller_location` sentence (`rig-spec.md:3215`), which cites a removed message: a foreign or `#c_call` procedure may take one now (Decision 9).
 - No runnable example yet (the backend is Task 3).
 
 **Files:**
@@ -391,10 +398,10 @@ s64 c_piece_bytes(Target t, Type *aggregate);
   - `src/ir.h` (Decision 4; `ir_lower` gains `Target target = target_host()`);
   - `src/ir.cpp` (printing);
   - `src/lower.cpp` (`Lowering.target`; `declare_proc`, `signature_of`, `aggregate_results`, which becomes `result_pointers(Lowering*, Ast_Proc*)`, `lower_call_results`, `lower_body`, `AST_RETURN`, and the lowering header's C paragraphs);
-  - `src/check_run.cpp` (the world's lowering is lowered for `target_host()`);
-  - `tests/unit/helpers.cpp` (`lower_tokens` and `lower_source` gain an optional `Target`).
+  - `ir_lowering_new` in `src/lower.cpp` (the compile-time world's lowering, `run.cpp:130`, is lowered for `target_host()`: the interpreter calls the host's C);
+  - `tests/unit/helpers.cpp` (`lower_tokens`, `lower_file` and `lower_source` gain an optional `Target`).
 - Modify tests:
-  - `tests/unit/test_checker.cpp:3117-3118, 3938-3939, 4199, 4800-4808, 10858-10859`;
+  - `tests/unit/test_checker.cpp:3117-3118, 3938-3939, 4199, 4800-4808, 10858-10861`;
   - `tests/errors/c_call_signature.{rig,err}`, `resizable_array_refused.err`, `tagged_union_declarations.{rig,err}`, `union_uses.{rig,err}`. Drop the lines that no longer err; a `.rig` keeps its other mistakes.
 - Create: `tests/errors/c_refused_by_value.rig`, `.err`
 - Test: `tests/unit/test_ir.cpp`, `tests/unit/test_run.cpp`
@@ -420,8 +427,9 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
 - [ ] **Step 1: Write the failing tests.**
   - `test_checker.cpp`:
     - `c_takes_structs_by_value`: `Vec2`, `Value :: union {...}`, `Shape :: union #tagged {...}`, and `Pair :: struct (T: Type) { a: T; b: T; }`.
-      - The declarations are `f :: (v: Vec2, u: Value, s: Shape, p: Pair(int)) -> Vec2 #foreign libc;`, `g :: (v: Vec2) -> Shape #c_call { return .{}; }`, `T :: (v: Value) -> Pair(float32) #c_call;` and `Node :: struct { visit: (n: Node) -> int #c_call; }`.
+      - The declarations are `f :: (v: Vec2, u: Value, s: Shape, p: Pair(int)) -> Vec2 #foreign libc;`, `g :: (v: Vec2, s: Shape) -> Shape #c_call { return s; }` (not `return .{};`, which a tagged union refuses: spec 3.20), `T :: (v: Value) -> Pair(float32) #c_call;` and `Node :: struct { visit: (n: Node) -> int #c_call; }`.
       - Expected: no messages.
+      - With Preload (`check_with_preload`), `h :: (loc: Source_Code_Location = #caller_location) #c_call { }` gives no messages either (Decision 9's changed behaviour).
     - The tests at the lines in **Files** are updated to Decision 9's text:
       - `"3:12: a foreign procedure can't return a '[2]int'\n"`, `"... '[]int'\n"`, `"2:12: ... 'string'\n"`, and the `#c_call` ones at `:4808`;
       - the struct lines are removed, or their sources changed to pointers where a test still needs a mistake there.
@@ -463,6 +471,7 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
 - 10.4:
   - the **Aggregates** bullet: except across C's boundary, a foreign or `#c_call` procedure's and a `#c_call` type's, where they are passed as C passes them on the platform (Decision 2's rules, in prose);
   - **Calls through procedure values**: a `#c_call` type's calls are C's, aggregates included.
+  - **Several results**: "Only Rig's own procedures have several results, so no C code sees it" no longer holds: a C result in two registers is one LLVM struct too (Fact 3).
 - 7.6 gains a `rig` example: a `#c_call` `scale` called directly and through a value, printing with `puts`/`printf` so it needs no Basic.
 - 3.19 or 7.6 gains one with `div`: `Div :: struct { quot: s32; rem: s32; }`, `div :: (n: s32, d: s32) -> Div #foreign libc;`, printing `-3 -2`.
 
@@ -471,12 +480,13 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
   - `return_type`, `function_type`;
   - `mark_result_pointer`, renamed `mark_c_parameters`, adds `byval`/`align 8` on each `byval` parameter and `sret` per `ir_has_sret`;
   - `declare_foreign_functions`, and the calls at `:1470` (the attributes on call sites too);
+  - `result_pointers` is 0 for `c_abi`. This can't wait for Task 6: a `#c_call` body returning PIECES has its struct in `source_results` but no result pointer, and `declare_variables` would take its first piece for one and assert (Facts 6);
   - the header comments at `:146-159` and `:233-250`.
 - Create: `tests/run/c_call_by_value.rig`, `.out`
 - Test: `tests/unit/test_llvm.cpp`
 
 **Interfaces:**
-- Consumes: Task 2's `Ir_Param.byval`, `Ir_Proc.c_abi`, `ir_has_sret`, `Ir_Module.target`, `uses_c_abi`, and `lower_tokens(&a, src, target)`.
+- Consumes: Task 2's `Ir_Param.byval`, `Ir_Proc.c_abi`, `ir_has_sret`, `Ir_Module.target`, `uses_c_abi`, and `lower_source(&a, text, target)` (the tests' sources are Rig text; `lower_tokens` takes token descriptions).
 - Produces: nothing new for later tasks.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -504,7 +514,7 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
     - the exhaustion shapes `late` and `five_rects` as `#c_call` procedures.
 
     `.out` has one line per call.
-- [ ] **Step 2: Run** `bin/unit-tests llvm_` and `bin/run-tests`. Expected: the new tests FAIL. The backend still assumes Rig's convention, and LLVM's verifier refuses the two-result foreign `return_type`.
+- [ ] **Step 2: Run** `bin/unit-tests llvm_` and `bin/run-tests`. Expected: the new tests FAIL. The backend still assumes Rig's convention, and `return_type`'s `RIG_ASSERT(!p->is_foreign)` stops on the two-result foreign `mixed`.
 - [ ] **Step 3: Implement** Decision 6's attributes and return types, then the spec sections and examples.
 - [ ] **Step 4: Run** all unit tests and `bin/run-tests` on both hosts. Expected: PASS, `interpreted tests/run/c_call_by_value` included.
 - [ ] **Step 5: Commit** `Pass structs by value through LLVM as C does`. Push.
@@ -525,7 +535,7 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
 - Create:
   - `tests/run/foreign_by_value.rig`, `.out`;
   - `tests/run/foreign_by_value_run.rig`, `.out`, `.build.out`.
-- Test: `tests/unit/test_interp.cpp`
+- Test: `tests/unit/test_interp.cpp` (its existing thunk tests, `:1898-2690`, move to the new `thunk_place` and to `thunk_results`)
 
 **Interfaces:**
 - Consumes: Task 2's IR, and Task 3's compiled behaviour as the reference.
@@ -565,29 +575,31 @@ void thunk_results(Thunk_Call *call, const Ir_Param *results, s64 count, u64 *ou
 
 ### Task 5: Tests with their own C, every shape both ways
 
-**Do this after Question 1 is answered.** The steps below assume its recommendation, `rig build --link FILE`. With option (b), replace `--link` by the environment variable, and the spec 10.1 text by CONTRIBUTING.md's.
+**Question 1 is settled** (Settled 1): `rig build FILE --link PATH`, documented and repeatable.
 
 **Spec sections:**
-- 10.1: `rig build ... [--link FILE]...`:
-  - links an object file (`.obj`/`.o`) or static library (`.lib`/`.a`) into the executable, after the program's object and before Rig's runtime, in the order given;
+- 10.1: `rig build ... [--link FILE]...` (the usage block at its top, and `src/main.cpp`'s usage, which the runner pins):
+  - links an object file (`.obj`/`.o`) or static library (`.lib`/`.a`) into the executable, after the program's object, in the order given (Facts 7: before Rig's runtime on Windows, after `rig_runtime.o` and before `libc.so.6` on Linux);
   - a missing file is `rig: error: cannot read 'FILE': REASON`, status 1, before anything is loaded;
   - with a build program it is refused as `-o` is, `rig: error: --link can't be used with a build program, for now`, status 2;
   - a foreign procedure declared `#foreign libc` is linked to a function of a `--link`ed file when the file defines its C name, as with any symbol the linker resolves (spec 7.6 says so beside "the only library is libc");
   - a `#run` can't call what it links (spec 10.8's lookup doesn't see it).
+- 10.6: the two link commands, with the `--link` files where they go (`OBJECTS...`).
 - 10.8: the test mode's `--c-library PATH` (Decision 10).
 - `CONTRIBUTING.md:86-87`: `tests/run/NAME.c`.
 
 **Files:**
 - Modify:
-  - `src/driver.cpp` (parse `--link`, check the files, add them to `object_files` at `:387-392`, and refuse it for a build program and in `rig check`'s words);
+  - `src/driver.cpp` (parse `--link` in `command_build`, check the files, add them to `object_files` at `:387-392`, refuse it for a build program in `build_steps` beside `-o`, and refuse it among `command_check`'s words; the header comment's command line too);
+  - `src/main.cpp` (the usage's first line);
   - `src/os.h`, `src/os_windows.cpp`, `src/os_linux.cpp`;
   - `src/interp.h`, `src/interp.cpp` (`interp_add_c_library`, used by `interp_c_function` after `os_find_c_function`);
   - `tests/unit/interpret_mode.cpp` (`--c-library`, the usage line at `:45`);
-  - `tests/runner.cpp` (the header comment's `tests/run` paragraph, `run_test`, `interpreted_test`, a new `build_test_c`).
+  - `tests/runner.cpp` (the header comment's `tests/run` paragraph, `run_test`, `interpreted_test`, a new `build_test_c`; the usage pinned at `:2108`, `:2109` and `:3336`).
 - Create:
   - `tests/run/c_by_value.rig`, `.c`, `.out`;
   - `tests/run/c_callbacks.rig`, `.c`, `.out`, `.interp.err`.
-- Test: `tests/unit/test_driver.cpp`, `tests/unit/test_os.cpp`
+- Test: `tests/runner.cpp`'s command-line cases (Facts 7), `tests/unit/test_os.cpp`
 
 **Interfaces:**
 - Consumes: Tasks 2–4.
@@ -611,12 +623,10 @@ static bool build_test_c(Arena *a, String rig, String name, String *object, Stri
 ```
 
 - [ ] **Step 1: Write the failing tests.**
-  - `test_driver.cpp`:
-    - `build_links_more_objects`: `--link a.o --link b.o` parses into the options in order;
-    - `--link` without a file prints the usage;
-    - `rig check x.rig --link a.o` is a usage error.
-
-    Use the existing parse helpers' style.
+  - `tests/runner.cpp`'s command-line tests (there are no parse helpers to unit-test: Facts 7):
+    - `COMMAND_CASES`: `--link` without a file, and with an empty one, print the usage (exit 2); `--link` of a file that isn't there is `rig: error: cannot read 'FILE': REASON` (exit 1);
+    - rig check's cases: `rig check x.rig --link a.o` is a usage error;
+    - beside `build_program_options_test`: a build program given `--link` is refused with its message, exit 2, before its top-level `#run`s.
   - `test_os.cpp`, `os_loads_a_library`:
     - `os_load_library` of a missing path is false with a reason;
     - on Windows `kernel32.dll` gives `GetCurrentProcessId`, and on Linux `libm.so.6` gives `cos`, calling which gives `1` for `0`.
@@ -644,7 +654,7 @@ static bool build_test_c(Arena *a, String rig, String name, String *object, Stri
     - Each has a C `int rig_test_call_X(X (*f)(X, s32), X v)` that calls `f` with known values and returns 1 when the result's fields are each + the `s32`.
     - The Rig side's `#c_call` callbacks also print what they received. The program prints one line before its first callback, so the `.interp.err` check has a line.
     - `.interp.err` is spec 10.8's refusal at the first `rig_test_call_*`'s statement: `tests/run/c_callbacks.rig:L:C: runtime error: a Rig procedure can't be passed to C at compile time, for now`.
-- [ ] **Step 2: Run** `bin/unit-tests build_links`, `bin/unit-tests os_loads` and `bin/run-tests`. Expected: FAIL. `--link` and `--c-library` are unknown, and `c_by_value` doesn't link.
+- [ ] **Step 2: Run** `bin/unit-tests os_loads` and `bin/run-tests`. Expected: FAIL. `--link` and `--c-library` are unknown, and `c_by_value` doesn't link.
 - [ ] **Step 3: Implement:**
   - the driver's `--link`;
   - the OS functions;
@@ -672,8 +682,7 @@ static bool build_test_c(Arena *a, String rig, String name, String *object, Stri
 **Files:**
 - Modify: `src/llvm_backend.cpp`:
   - `debug_signature` gains `bool by_value`, true for `Ir_Proc.c_abi` and for a `TYPE_PROC` with `is_c_call`;
-  - `result_pointers` is 0 for `c_abi`;
-  - `begin_procedure_debug_info` and `declare_variables`;
+  - `begin_procedure_debug_info` and `declare_variables` (`result_pointers` is 0 for `c_abi` since Task 3);
   - the 10.7 comment at `:1360-1390`.
 - Create: `tests/debug/c_by_value.rig`, `.gdb`, `.gdb.expect`, `.cdb`, `.cdb.expect`
 - Test: `tests/unit/test_llvm.cpp`
@@ -688,18 +697,20 @@ static bool build_test_c(Arena *a, String rig, String name, String *object, Stri
     - `v`'s `DILocalVariable` has `arg: 1` and the struct type;
     - no `result$`;
     - a global of type `(Vector2) -> Vector2 #c_call` is a pointer to that subroutine type.
-  - `tests/debug/c_by_value.rig`: `scale`, `grow :: (r: Rectangle) -> Rectangle #c_call` and `twice :: (m: Matrix) -> Matrix #c_call`, called from `main` with `v := Vector2.{1, 2}`.
-  - `c_by_value.gdb`: `break scale`, `run`, `info args`, `finish`, `break twice`, `continue`, `print m.m0`, `finish`, `ptype scale`, `ptype grow`, `print scale(v, 3)`, `print grow(r)`. `.gdb.expect` holds, in order:
+  - `tests/debug/c_by_value.rig`: `scale`, `grow :: (r: Rectangle) -> Rectangle #c_call` and `twice :: (m: Matrix) -> Matrix #c_call`, called from `main` with `v := Vector2.{1, 2}` and `r := Rectangle.{1, 2, 3, 4}`.
+  - `c_by_value.gdb`: `break scale`, `run`, `info args`, `finish`, `break twice`, `continue`, `print m.m0`, `finish`, `delete` (so the calls below don't stop at `scale`'s breakpoint), `ptype scale`, `ptype grow`, `print scale(v, 3)`, `print grow(r)`. `.gdb.expect` holds, in order:
     - `v = {x = 1, y = 2}`
     - `k = 3`
     - `Value returned is`
     - `{x = 3, y = 6}`
     - `m.m0` → `= 1`
     - `Value returned is`
-    - `type = struct Vector2 (struct Vector2, float)`
-    - `type = struct Rectangle (struct Rectangle)`
+    - `type = struct Vector2 {`, then `} (struct Vector2, float)` (gdb's `ptype` of a function spells out the struct it returns over several lines)
+    - `type = struct Rectangle {`, then `} (struct Rectangle)`
     - `{x = 3, y = 6}`
+    - `{x = 2, y = 3, width = 4, height = 5}` (`grow` returns each field + 1, as Task 2's does)
     - `!result$`
+    - `!The program being debugged`
   - `c_by_value.cdb`: the usual setup lines (`l+t`, `l+s`, `l+l`), then:
     - `bp c_by_value!scale`, `g`, `p`, `dv /t`, `?? v.y`;
     - `bp c_by_value!twice`, `g`, `p`, `?? m.m15`;
