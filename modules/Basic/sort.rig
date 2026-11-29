@@ -1,25 +1,28 @@
-// Basic's sorting and searching: a merge sort and a binary search over
-// elements of any type. Rig had no generic procedures when they were
-// written (spec 7.11; issue #230 makes Basic generic), so both take the
-// elements as a pointer to the first, a count and each element's size in
-// bytes, as C's qsort and bsearch do, and a procedure value that compares
-// two elements through pointers to them: less_int and its neighbours here,
-// or one a program writes for its own type.
+// Basic's sorting and searching: a merge sort and a binary search over a
+// view of elements of any type, generic procedures (spec 7.11) whose T is
+// the elements' type. A comparison is a procedure value of a type made of
+// that T, given two elements, or a key and an element, as values: less_int
+// and its neighbours here, or one a program writes for its own type. One
+// whose parameters are of another type is the caller's mistake, at the
+// argument, since a procedure value converts only to its own type (spec
+// 3.13): less_int sorts a []int but not a []u8, and a []u8 needs a
+// comparison of u8s.
 //
 // The sort is a merge sort because it is stable: elements that compare
 // equal keep the order they had, so a list sorted by name and then by town
 // is by town, and by name within each town. It also takes n log n
 // comparisons at most whatever the order the elements come in (n when they
 // come sorted), where a quicksort can take n^2 on an unlucky one. What it
-// costs is scratch memory, half the elements' bytes, from the allocator it
-// is given, the context's unless another is; when that allocator has
+// costs is scratch memory, a view of half the elements, from the allocator
+// it is given, the context's unless another is; when that allocator has
 // none, it sorts by insertion in place instead, slower but stable all the
 // same, so sorting never fails.
 //
-// Elements are moved and swapped a byte at a time, since only their size
-// is known. A comparison procedure may be given a pointer to an element's
-// copy in the scratch memory rather than to the element in place, so it
-// must compare what the pointers point at, never the addresses.
+// Elements are moved by assignment, a whole T at a time, and every one is
+// read and written through a view, the elements' or the scratch's, so an
+// index outside either stops the program at the view's bounds check (spec
+// 5.11) rather than reaching memory around it. A type of no size, an empty
+// struct's, has nothing to order, so nothing of it is compared or moved.
 #load "allocators.rig";
 #load "memory.rig";
 #load "string.rig";
@@ -31,91 +34,90 @@
 // sort asks for no scratch memory to sort this few.
 SORT_INSERTION_MAX :: 4;
 
-// Sorts the count elements of element_size bytes each that start at data,
-// in place, by insertion: each element in turn is swapped down, a byte at
-// a time, past the ones before it that it is less than, so it ends up
-// after every one it isn't less than, and equal elements keep their order.
-// It takes n^2 / 2 comparisons and swaps at most, so it suits only a few
-// elements, but it needs no memory. Nothing is compared or touched for a
-// count of 1 or less, or an element_size of 0 or less, so data may be null
-// then.
-sort_by_insertion :: (data: *void, count: int, element_size: int, less: (a: *void, b: *void) -> bool) {
-    if count <= 1 || element_size <= 0 { return; }
-    bytes := cast(*u8) data;
-    for i: 1..count - 1 {
+// Sorts items in place, by insertion: each element in turn is taken out,
+// and the ones before it that it is less than move up one place, so it
+// goes back in after every one it isn't less than, and equal elements keep
+// their order. It takes n^2 / 2 comparisons and moves at most, so it suits
+// only a few elements, but it needs no memory. Nothing is compared or
+// moved for a count of 1 or less, or elements of no size.
+sort_by_insertion :: (items: []$T, less: (a: T, b: T) -> bool) {
+    if items.count <= 1 || size_of(T) == 0 { return; }
+    for i: 1..items.count - 1 {
+        item := items[i];
         j := i;
         while j > 0 {
-            right := bytes + j * element_size;
-            left := right - element_size;
-            if !less(right, left) { break; }
-            for k: 0..element_size - 1 {
-                byte := left[k];
-                left[k] = right[k];
-                right[k] = byte;
-            }
+            if !less(item, items[j - 1]) { break; }
+            items[j] = items[j - 1];
             j -= 1;
         }
+        items[j] = item;
     }
 }
 
-// Sorts the count elements of element_size bytes each that start at data,
-// in place, by merging, using scratch, which holds count / 2 elements at
-// least: what sort does once it has the scratch. Runs of up to
-// SORT_INSERTION_MAX elements are sorted by insertion. Nothing is compared
-// or touched for a count of 1 or less, or an element_size of 0 or less, so
-// data and scratch may be null then.
+// Sorts items in place, by merging, using scratch, which holds
+// items.count / 2 elements at least: what sort does once it has the
+// scratch. One shorter stops the program at its bounds check, once a merge
+// reaches past its end. Runs of up to SORT_INSERTION_MAX elements are
+// sorted by insertion. Nothing is compared or moved for a count of 1 or
+// less, or elements of no size, so scratch may be empty then.
 //
-// The two halves are sorted first, each with the same scratch, which is
-// free again once a half is sorted. When the first element of the right
-// half isn't less than the last of the left one, the halves are in order
-// already, and there is nothing to merge: so elements that come sorted take
-// n comparisons rather than n log n. Otherwise the left half is copied out
-// to scratch, and the two are merged back into data from its start. The
-// writing never overtakes the reading of the right half: after k elements
-// are written, some i from the left half and k - i from the right, the
-// next to be read from the right is at half + k - i, above k, since i is
-// less than half while the left half lasts. When the right half runs
-// out first, what is left of the left half goes at the end; when the left
-// one does, what is left of the right is in its place already.
+// The two halves, views of the elements' first half and of the rest, are
+// sorted first, each with the same scratch, which is free again once a half
+// is sorted. When the first element of the right half isn't less than the
+// last of the left one, the halves are in order already, and there is
+// nothing to merge: so elements that come sorted take n comparisons rather
+// than n log n. Otherwise the left half is copied out to scratch, and the
+// two are merged back into items from its start. The writing never
+// overtakes the reading of the right half: after k elements are written,
+// some i from the left half and k - i from the right, the next to be read
+// from the right is at half + k - i, above k, since i is less than half
+// while the left half lasts. When the right half runs out first, what is
+// left of the left half goes at the end; when the left one does, what is
+// left of the right is in its place already.
 //
 // An element is taken from the right only when it is less than the left's,
 // so of two equal elements the left one, the earlier, comes first: that is
 // what keeps the sort stable.
-sort_by_merging :: (data: *void, scratch: *void, count: int, element_size: int, less: (a: *void, b: *void) -> bool) {
-    if count <= 1 || element_size <= 0 { return; }
+sort_by_merging :: (items: []$T, scratch: []T, less: (a: T, b: T) -> bool) {
+    count := items.count;
+    if count <= 1 || size_of(T) == 0 { return; }
     if count <= SORT_INSERTION_MAX {
-        sort_by_insertion(data, count, element_size, less);
+        sort_by_insertion(items, less);
         return;
     }
-    bytes := cast(*u8) data;
-    spare := cast(*u8) scratch;
     half := count / 2;
-    right := bytes + half * element_size;
-    sort_by_merging(bytes, scratch, half, element_size, less);
-    sort_by_merging(right, scratch, count - half, element_size, less);
-    if !less(right, right - element_size) { return; }
+    left := items;
+    left.count = half;
+    right := items;
+    right.data = items.data + half;
+    right.count = count - half;
+    sort_by_merging(left, scratch, less);
+    sort_by_merging(right, scratch, less);
+    if !less(items[half], items[half - 1]) { return; }
 
-    copy_memory(spare, bytes, half * element_size);
+    for 0..half - 1 { scratch[it] = items[it]; }
     i := 0;
     j := half;
     k := 0;
     while i < half && j < count {
-        from := spare + i * element_size;
-        if less(bytes + j * element_size, from) {
-            from = bytes + j * element_size;
+        if less(items[j], scratch[i]) {
+            items[k] = items[j];
             j += 1;
         } else {
+            items[k] = scratch[i];
             i += 1;
         }
-        copy_memory(bytes + k * element_size, from, element_size);
         k += 1;
     }
-    copy_memory(bytes + k * element_size, spare + i * element_size, (half - i) * element_size);
+    while i < half {
+        items[k] = scratch[i];
+        i += 1;
+        k += 1;
+    }
 }
 
-// Sorts the count elements of element_size bytes each that start at data,
-// in place, so that no element is less than one before it, by less, which
-// is given pointers to two elements and says whether the first goes before
+// Sorts items in place, so that no element is less than one before it, by
+// less, which is given two elements and says whether the first goes before
 // the second. Equal elements, neither less than the other, keep the order
 // they had: the sort is stable. less must be a strict weak order, as C++'s
 // sorts ask: nothing is less than itself, a less than b and b less than c
@@ -125,55 +127,71 @@ sort_by_merging :: (data: *void, scratch: *void, count: int, element_size: int, 
 // their order. Either way nothing outside the elements is read or written,
 // since no loop's bounds depend on what less says.
 //
-// The scratch memory, half the elements' bytes, comes from allocator, the
-// context's unless given, and goes back to it before sort returns. When
-// the allocator has none, or the bytes would be more than an int can
-// count, the elements are sorted by insertion in place instead, still
-// stable. Up to SORT_INSERTION_MAX elements are sorted by insertion
-// without asking for memory. Nothing is asked for, compared or touched for
-// a count of 1 or less, or an element_size of 0 or less, so data may be
-// null then. The scratch memory is asked for and given back with loc, the
-// place of the call unless given (#caller_location, spec 7.2), so an
-// allocator that records where it is asked from sees the caller's line
+// items may be an array or a resizable array, which converts to a view of
+// its elements (spec 3.13), so sort(numbers, less_int) sorts the array
+// numbers itself. T is the elements' type, and less must take two of them:
+// with numbers a [3]u8, less_int is the caller's mistake, at the argument,
+// '(int, int) -> bool', which can't be converted to '(u8, u8) -> bool'.
+//
+// The scratch memory, a view of half the elements, comes from allocator,
+// the context's unless given, and goes back to it before sort returns. When
+// the allocator has none, or its bytes would be more than an int can count
+// (a view's count may be set to anything by hand), the elements are sorted
+// by insertion in place instead, still stable. Up to SORT_INSERTION_MAX
+// elements are sorted by insertion without asking for memory. Nothing is
+// asked for, compared or moved for a count of 1 or less, or elements of no
+// size. The scratch memory is asked for and given back with loc, the place
+// of the call unless given (#caller_location, spec 7.2), so an allocator
+// that records where it is asked from sees the caller's line
 // (allocators.rig).
-sort :: (data: *void, count: int, element_size: int, less: (a: *void, b: *void) -> bool, allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location) {
+sort :: (items: []$T, less: (a: T, b: T) -> bool, allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location) {
     LARGEST :: 9223372036854775807; // int's largest value
-    if count <= 1 || element_size <= 0 { return; }
+    count := items.count;
+    if count <= 1 || size_of(T) == 0 { return; }
     if count <= SORT_INSERTION_MAX {
-        sort_by_insertion(data, count, element_size, less);
+        sort_by_insertion(items, less);
         return;
     }
     half := count / 2;
-    scratch : *void = null;
-    if half <= LARGEST / element_size { scratch = alloc(half * element_size, allocator, loc); }
-    if scratch == null {
-        sort_by_insertion(data, count, element_size, less);
+    // A variable, not size_of(T) itself: LARGEST / size_of(T) is a constant,
+    // worked out while compiling, and for a T of no size it would be a
+    // division by zero there, though it is never reached.
+    size := size_of(T);
+    scratch : []T;
+    if half <= LARGEST / size { scratch.data = alloc(half * size, allocator, loc); }
+    if scratch.data == null {
+        sort_by_insertion(items, less);
         return;
     }
-    sort_by_merging(data, scratch, count, element_size, less);
-    free(scratch, allocator, loc);
+    scratch.count = half;
+    sort_by_merging(items, scratch, less);
+    free(scratch.data, allocator, loc);
 }
 
-// The first index of the count sorted elements of element_size bytes each
-// that start at data whose element isn't below key, and whether the element
-// there is equal to it: C++'s lower_bound. So for a key that is there, the
-// index is its first occurrence's; for one that isn't, it is where the key
-// would go to keep the elements sorted, and the result is that index and
-// false; past the last element, it is count and false.
+// The first index of the sorted items whose element isn't below key, and
+// whether the element there is equal to it: C++'s lower_bound. So for a key
+// that is there, the index is its first occurrence's; for one that isn't,
+// it is where the key would go to keep the elements sorted, and the result
+// is that index and false; past the last element, it is items.count and
+// false.
 //
 // compare is given key first and an element second, and gives a negative
-// number when the key goes before the element, 0 when they're equal, and
-// a positive number when it goes after: compare_int and compare_string
-// give -1, 0 or 1. The key needn't be an element: a procedure can compare
-// an int with a struct's int field, to find a struct by it. The elements
-// must be sorted by the same order. Each step halves the elements still to
-// look at, so it takes about log2(count) + 1 comparisons.
+// number when the key goes before the element, 0 when they're equal, and a
+// positive number when it goes after: compare_int and compare_string give
+// -1, 0 or 1. The key needn't be an element: K is its own type, so a
+// procedure of type (key: int, element: Person) -> int finds a struct by
+// an int field. K is the key's type, or compare's when the key is untyped
+// (spec 7.11), so binary_search(people, 41, age_is) searches by an int; a
+// string literal is a string, so binary_search(numbers, "x", compare_int)
+// is the caller's mistake, at compare_int. The elements must be sorted by
+// the same order. Each step halves the elements still to look at, so it
+// takes about log2(count) + 1 comparisons.
 //
-// A count of 0 or less, or an element_size of 0 or less, has no element to
-// find: 0 and false, without calling compare, so data may be null then.
-binary_search :: (data: *void, count: int, element_size: int, key: *void, compare: (key: *void, element: *void) -> int) -> int, bool {
-    if count <= 0 || element_size <= 0 { return 0, false; }
-    bytes := cast(*u8) data;
+// No elements, or elements of no size, have none to find: 0 and false,
+// without calling compare.
+binary_search :: (items: []$T, key: $K, compare: (key: K, element: T) -> int) -> int, bool {
+    count := items.count;
+    if count <= 0 || size_of(T) == 0 { return 0, false; }
     // The answer is always from low to high, both included: every element
     // before low is below the key, and high is either count or an element
     // that isn't. The middle is worked out as low + (high - low) / 2 rather
@@ -182,54 +200,52 @@ binary_search :: (data: *void, count: int, element_size: int, key: *void, compar
     high := count;
     while low < high {
         middle := low + (high - low) / 2;
-        if compare(key, bytes + middle * element_size) > 0 {
+        if compare(key, items[middle]) > 0 {
             low = middle + 1;
         } else {
             high = middle;
         }
     }
-    if low < count && compare(key, bytes + low * element_size) == 0 { return low, true; }
+    if low < count && compare(key, items[low]) == 0 { return low, true; }
     return low, false;
 }
 
-// Whether the int at a is less than the int at b, for sort.
-less_int :: (a: *void, b: *void) -> bool {
-    return (cast(*int) a).* < (cast(*int) b).*;
+// Whether a is less than b, for sort of a []int. A view of other integers,
+// a []s64 or a []u8, needs a comparison of its own type.
+less_int :: (a: int, b: int) -> bool {
+    return a < b;
 }
 
-// Whether the float64 at a is less than the float64 at b, for sort, with
-// NaN after every number. Every comparison with NaN is false, so x < y
-// alone would make a NaN equal to every number, and 1 equal to NaN equal
-// to 2 while 1 is less than 2: no strict weak order, and the sort could
-// leave the NaNs' neighbours unsorted. So when b is NaN, a goes first
-// unless it is NaN too (a NaN is the one value not equal to itself); two
-// NaNs are equal. -0.0 and 0.0 are equal, and keep their order.
-less_float64 :: (a: *void, b: *void) -> bool {
-    x := (cast(*float64) a).*;
-    y := (cast(*float64) b).*;
-    if y != y { return x == x; }
-    return x < y;
+// Whether a is less than b, for sort of a []float64, with NaN after every
+// number. Every comparison with NaN is false, so a < b alone would make a
+// NaN equal to every number, and 1 equal to NaN equal to 2 while 1 is less
+// than 2: no strict weak order, and the sort could leave the NaNs'
+// neighbours unsorted. So when b is NaN, a goes first unless it is NaN too
+// (a NaN is the one value not equal to itself); two NaNs are equal. -0.0
+// and 0.0 are equal, and keep their order.
+less_float64 :: (a: float64, b: float64) -> bool {
+    if b != b { return a == a; }
+    return a < b;
 }
 
-// Whether the string at a sorts before the string at b, for sort: by
-// compare_strings, byte by byte, unsigned, a prefix first.
-less_string :: (a: *void, b: *void) -> bool {
-    return compare_strings((cast(*string) a).*, (cast(*string) b).*) < 0;
+// Whether a sorts before b, for sort of a []string: by compare_strings,
+// byte by byte, unsigned, a prefix first.
+less_string :: (a: string, b: string) -> bool {
+    return compare_strings(a, b) < 0;
 }
 
-// -1, 0 or 1 as the int at key is less than, equal to or greater than the
-// int at element, for binary_search.
-compare_int :: (key: *void, element: *void) -> int {
-    k := (cast(*int) key).*;
-    e := (cast(*int) element).*;
-    if k < e { return -1; }
-    if k > e { return 1; }
+// -1, 0 or 1 as key is less than, equal to or greater than element, for
+// binary_search of a []int. The two are compared rather than subtracted,
+// whose difference could overflow at int's extremes.
+compare_int :: (key: int, element: int) -> int {
+    if key < element { return -1; }
+    if key > element { return 1; }
     return 0;
 }
 
-// compare_strings of the string at key and the string at element, for
-// binary_search: it takes pointers to the two strings, where
-// compare_strings takes the strings.
-compare_string :: (key: *void, element: *void) -> int {
-    return compare_strings((cast(*string) key).*, (cast(*string) element).*);
+// compare_strings of key and element, for binary_search of a []string: the
+// same procedure, under the name and parameters binary_search's compare
+// has.
+compare_string :: (key: string, element: string) -> int {
+    return compare_strings(key, element);
 }

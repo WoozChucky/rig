@@ -1,0 +1,21 @@
+// Calls of Basic's sort and binary_search whose comparison doesn't fit the
+// elements (issue #230, spec 7.11): T comes from the view, and a procedure
+// value converts only to its own type, so less_int can't sort u8s, a
+// generic can't be passed as a value at all, a comparison through pointers,
+// the way sort took one before it was generic, isn't one of values, and a
+// string literal key makes K a string, which compare_int doesn't take. Each
+// is the caller's mistake, at the argument, with no instance's chain.
+#import "Basic";
+
+larger :: (a: $T, b: T) -> bool { return a > b; }
+
+by_pointer :: (a: *int, b: *int) -> bool { return a.* < b.*; }
+
+main :: () {
+    bytes := u8.[3, 1, 2];
+    numbers := int.[3, 1, 2];
+    sort(bytes, less_int);
+    sort(numbers, larger);
+    sort(numbers, by_pointer);
+    index, found := binary_search(numbers, "x", compare_int);
+}

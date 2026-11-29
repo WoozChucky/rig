@@ -305,9 +305,9 @@ memory_debugger_allocator :: (debugger: *Memory_Debugger) -> Allocator {
     return Allocator.{memory_debugger_allocator_proc, debugger};
 }
 
-// Whether the record at a goes before the one at b, by number, for sort.
-memory_debugger_less :: (a: *void, b: *void) -> bool {
-    return (cast(*Memory_Debugger_Record) a).number < (cast(*Memory_Debugger_Record) b).number;
+// Whether record a goes before record b, by number, for sort.
+memory_debugger_less :: (a: Memory_Debugger_Record, b: Memory_Debugger_Record) -> bool {
+    return a.number < b.number;
 }
 
 // Writes what debugger gave and hasn't taken back, one line per
@@ -337,7 +337,10 @@ memory_debugger_report :: (debugger: *Memory_Debugger) -> bool {
             }
         }
     }
-    sort(live, count, size_of(Memory_Debugger_Record), memory_debugger_less, HEAP_ALLOCATOR);
+    not_freed : []Memory_Debugger_Record;
+    not_freed.data = live;
+    not_freed.count = count;
+    sort(not_freed, memory_debugger_less, HEAP_ALLOCATOR);
     for 0..count - 1 {
         record := live[it];
         memory_debugger_write(debugger, record.location, "memory debugger: allocation {} ({} byte{}) isn't freed\n", record.number, record.size, memory_debugger_plural(record.size));

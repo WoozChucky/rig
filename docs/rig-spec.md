@@ -4212,6 +4212,45 @@ example.rig:7:15: error: argument 1 of 'sqrt' has type 'int', which can't be con
                   ^
 ```
 
+Its sorting and searching, in `sort.rig`, take a view of the elements and a comparison of their type, given elements as values. `sort :: (items: []$T, less: (a: T, b: T) -> bool, allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location)` sorts in place, stable, by merging, its scratch, a view of half the elements, from `allocator` and given back before it returns, and by insertion in place when the allocator has none; `sort_by_insertion :: (items: []$T, less: (a: T, b: T) -> bool)` and `sort_by_merging :: (items: []$T, scratch: []T, less: (a: T, b: T) -> bool)` are its two ways. `binary_search :: (items: []$T, key: $K, compare: (key: K, element: T) -> int) -> int, bool` gives the first index whose element isn't below `key`, and whether that element is equal to it. An array or a resizable array converts to the view (section 3.13), so `sort(names, less_string)` sorts the array `names` itself. Elements of no size, an empty struct's, have nothing to order, and are neither compared nor moved. The ready-made comparisons are each of one type: `less_int`, `less_float64` and `less_string`, `(a: T, b: T) -> bool` for an `int`, a `float64` (a NaN after every number) and a `string`, and `compare_int` and `compare_string`, `(key: T, element: T) -> int`. A procedure value converts only to its own type (section 3.15), and a generic one is no value (above), so a comparison of any other type is the caller's mistake, at the argument, with no instance's chain: with `bytes` a `[3]u8`, `sort(bytes, less_int)` is `argument 2 of 'sort' has type '(int, int) -> bool', which can't be converted to '(u8, u8) -> bool'`, and a view of `u8`s, like one of `s64`s, needs a comparison of its own type. A comparison through pointers, `(a: *int, b: *int) -> bool`, is one of another type too. `binary_search`'s key is of its own type, so a struct is found by a field, `(key: int, element: Person) -> int`. `K` is the key's type, or `compare`'s when the key is untyped (above), so `binary_search(people, 41, age_is)` searches by an `int`; a string literal is a `string`, so `binary_search(numbers, "x", compare_int)` is `argument 3 of 'binary_search' has type '(int, int) -> int', which can't be converted to '(string, int) -> int'`, at `compare_int`.
+
+```rig
+#import "Basic";
+
+main :: () {
+    names := string.["pear", "fig", "apple"];
+    sort(names, less_string);
+    index, found := binary_search(names, "fig", compare_string);
+    print("{} {} {}\n", names, index, found);
+}
+```
+
+```text
+["apple", "fig", "pear"] 1 true
+```
+
+```rig error
+#import "Basic";
+
+larger :: (a: $T, b: T) -> bool { return a > b; }
+
+main :: () {
+    bytes := u8.[3, 1, 2];
+    sort(bytes, less_int);
+    numbers := int.[3, 1, 2];
+    sort(numbers, larger);
+}
+```
+
+```text
+example.rig:7:17: error: argument 2 of 'sort' has type '(int, int) -> bool', which can't be converted to '(u8, u8) -> bool'
+        sort(bytes, less_int);
+                    ^
+example.rig:9:19: error: 'larger' is generic; call it, or wrap one instance in a procedure
+        sort(numbers, larger);
+                      ^
+```
+
 ### 7.12 #modify
 
 ```ebnf

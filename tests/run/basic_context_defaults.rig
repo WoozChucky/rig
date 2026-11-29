@@ -182,7 +182,7 @@ main :: () {
         // memory.
         values := int.[6, 5, 4, 3, 2, 1];
         before = count;
-        sort(values.data, 6, size_of(int), less_int);
+        sort(values, less_int);
         grew("sort", before);
     }
     from_c_call();

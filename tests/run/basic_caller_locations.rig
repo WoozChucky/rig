@@ -141,7 +141,7 @@ main :: () {
         // memory.
         values := int.[7, 6, 5, 4, 3, 2, 1];
         print("{}\n", "sort");
-        sort(values.data, 7, size_of(int), less_int);
+        sort(values, less_int);
 
         // The first set gives the table its 16 entries, and the loop's
         // eleven more fill three quarters of them, so the set after grows

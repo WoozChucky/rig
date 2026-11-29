@@ -97,7 +97,7 @@ main :: () {
         free(output.data);
 
         unsorted := int.[5, 3, 9, 1, 7, 2, 8];
-        sort(unsorted.data, unsorted.count, size_of(int), less_int);
+        sort(unsorted, less_int);
         formatted := sprint("{}-{}", "a", 7);
         free(formatted.data);
         reset_temporary_storage();
