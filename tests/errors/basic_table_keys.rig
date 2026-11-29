@@ -1,0 +1,21 @@
+// Keys Basic's tables can't hash (issue #230, spec 7.11, 7.12): Table's own
+// #modify refuses a float or a struct key at the type as written, used or
+// not, and inside a generic's instance with that instance's chain; hash's
+// refuses a bool; and a key of another type than the table's is the
+// argument's mistake.
+#import "Basic";
+
+Vec2 :: struct { x: float32; y: float32; }
+
+wrap :: (v: $T) {
+    t: Table(T, int);
+}
+
+main :: () {
+    t: Table(float64, int);
+    u: Table(Vec2, int);
+    h := hash(true);
+    wrap(1.5);
+    ages: Table(string, int);
+    table_set(*ages, 5, 1);
+}

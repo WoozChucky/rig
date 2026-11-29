@@ -23,6 +23,6 @@ check_index :: (index: int, count: int) {
     bounds.data = *anchor;
     bounds.count = count;
     // tests/run/basic_table_entry_bounds.err and
-    // basic_int_table_entry_empty.err name this line and column, the [.
+    // basic_table_entry_empty.err name this line and column, the [.
     element := *bounds[index];
 }

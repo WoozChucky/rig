@@ -8,7 +8,7 @@ builder_init true
 builder_to_string true
 array_add true
 table_init true
-int_table_init true
+table_init (int keys) true
 to_c_string true
 join true
 replace true

@@ -1,0 +1,16 @@
+tests/errors/basic_table_keys.rig:11:8: error: 'Table' refused K = float32, V = int: a table's key is a string, an integer, an enum or a pointer
+        t: Table(T, int);
+           ^
+    in 'wrap' with T = float32, called at tests/errors/basic_table_keys.rig:18:5
+tests/errors/basic_table_keys.rig:15:8: error: 'Table' refused K = float64, V = int: a table's key is a string, an integer, an enum or a pointer
+        t: Table(float64, int);
+           ^
+tests/errors/basic_table_keys.rig:16:8: error: 'Table' refused K = Vec2, V = int: a table's key is a string, an integer, an enum or a pointer
+        u: Table(Vec2, int);
+           ^
+tests/errors/basic_table_keys.rig:17:10: error: 'hash' refused T = bool: hash takes a string, an integer, an enum or a pointer
+        h := hash(true);
+             ^
+tests/errors/basic_table_keys.rig:20:22: error: argument 2 of 'table_set' has type 'int', which can't be converted to 'string'
+        table_set(*ages, 5, 1);
+                         ^

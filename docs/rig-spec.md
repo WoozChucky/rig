@@ -4251,6 +4251,60 @@ example.rig:9:19: error: 'larger' is generic; call it, or wrap one instance in a
                       ^
 ```
 
+Its hash tables, in `table.rig`, are one generic struct (section 3.23), `Table :: struct (K: Type, V: Type)`, of the keys' type and the values', its fields `count`, `removed`, `capacity`, `entries: *Table_Entry(K, V)` and `allocator`, each entry a `Table_Entry :: struct (K: Type, V: Type)` of the key's hash, its state, the key and the value. Each operation is one procedure over every instance: `table_init :: (table: *Table($K, $V), allocator: Allocator = context.allocator)`, `table_set :: (table: *Table($K, $V), key: K, value: V, loc: Source_Code_Location = #caller_location) -> *V`, `table_find :: (table: Table($K, $V), key: K) -> *V`, `table_remove :: (table: *Table($K, $V), key: K, loc: Source_Code_Location = #caller_location) -> bool`, `table_entry :: (table: Table($K, $V), index: int) -> bool, K, *V` and `table_free :: (table: *Table($K, $V), loc: Source_Code_Location = #caller_location)`, with the probe and the growing they share, `table_probe :: (table: Table($K, $V), key_hash: u64, key: K) -> int, int` and `table_make_room :: (table: *Table($K, $V), loc: Source_Code_Location)`. `K` and `V` come from the table, so a key and a value convert to them as any argument does: `table_set(*ages, "ada", 36)` sets an `int`, while `table_set(*ages, 5, 1)` is `argument 2 of 'table_set' has type 'int', which can't be converted to 'string'`. A value is set by value, so it may be read from the table itself, and found as a `*V`, valid until the table's next set or free. A zeroed table needs no `table_init`: its first set takes `context.allocator` and keeps it, as a zeroed resizable array does (section 3.17), and `table_init` only chooses another. A key is hashed by `hash :: (key: $T) -> u64`, the 64-bit FNV-1a hash of a string's bytes or of any other key's `size_of(T)` bytes as memory holds them, and compared with `==` (section 5.6), so a key is a string, an integer, an enum, a flags one too (section 3.18), or a pointer, the types whose equal values have equal bytes: a float's `0.0` and `-0.0` are equal with different bytes, and a struct's padding may differ between equal values. `hash_takes :: (info: *Type_Info) -> bool` says which types those are, and `Table`'s `#modify` and `hash`'s both call it (section 7.12), refusing any other: `Table`'s at the type as written, used or not, and `hash`'s at the call.
+
+```rig
+#import "Basic";
+
+Mode :: enum { A; B; C; }
+
+main :: () {
+    ages: Table(string, int);
+    table_set(*ages, "ada", 36);
+    table_set(*ages, "alan", 41);
+    for 0..ages.capacity - 1 {
+        used, name, age := table_entry(ages, it);
+        if used { print("{} {}\n", name, age.*); }
+    }
+    names: Table(Mode, string);
+    table_set(*names, .A, "first");
+    table_set(*names, .C, "third");
+    for 0..names.capacity - 1 {
+        used, mode, name := table_entry(names, it);
+        if used { print("{} {}\n", mode, name.*); }
+    }
+    print("{} {}\n", table_find(names, .B) == null, ages.count + names.count);
+    table_free(*ages);
+    table_free(*names);
+}
+```
+
+```text
+alan 41
+ada 36
+A first
+C third
+true 4
+```
+
+```rig error
+#import "Basic";
+
+main :: () {
+    t: Table(float64, int);
+    h := hash(1.5);
+}
+```
+
+```text
+example.rig:4:8: error: 'Table' refused K = float64, V = int: a table's key is a string, an integer, an enum or a pointer
+        t: Table(float64, int);
+           ^
+example.rig:5:10: error: 'hash' refused T = float32: hash takes a string, an integer, an enum or a pointer
+        h := hash(1.5);
+             ^
+```
+
 ### 7.12 #modify
 
 ```ebnf
@@ -4315,7 +4369,7 @@ example.rig:4:12: error: unknown identifier 'values'
 
 **What it does.** Its variables start as the set given, and what they hold when it returns `true` is the set the instance is made of: the instance of those bindings, found if a use made it already, made otherwise, and named by them, in a chain line too (section 7.11). So `widen` below gives `u8` and `u16` the instance of `int`, and `widen(cast(u8) 200)` and `widen(5)` both call `widen(T = int)`, one instance. Its result is final: the block isn't run again on its result by itself, and a set it maps to bindings some other set gives makes no new instance. After the block, a call is any call of that instance: its arguments convert to the instance's parameters, so `widen(cast(u8) 200)` passes a `u8` that widens to an `int`, while a `sum` whose block made a `[]u8`'s `T` an `int` is `argument 1 of 'sum' has type '[]u8', which can't be converted to '[]int'`, at the argument, as for any call. A changed constant is the instance's: `ring(0, int)` below returns a `[1]int`.
 
-**Refusals.** When the block returns `false`, no instance is made, and each use that gives that set is refused, at the use, a struct's at the written type's name: `'sum' refused T = string: sum needs numbers`, with the message the block added, or, for an empty one, `'only' refused T = bool`, of `only :: (v: $T) #modify { return T == int; } { }`, the set given written as an instance's bindings are, then the use's chain, when it is in an instance (section 7.11). It is said at every use that gives the set, and the block still runs once for it. A generic operator (section 7.13) may carry a block too, after its `#no_abc` and `#symmetric`: a use of it is its use, refused at the operator, `'operator+(Vec($N), Vec(N))' refused N = 0: no empty vectors`, and the refusal is that use's error, never a reason to choose another declaration.
+**Refusals.** When the block returns `false`, no instance is made, and each use that gives that set is refused, at the use, a struct's at the written type's name: `'sum' refused T = string: sum needs numbers`, with the message the block added, or, for an empty one, `'only' refused T = bool`, of `only :: (v: $T) #modify { return T == int; } { }`, the set given written as an instance's bindings are, then the use's chain, when it is in an instance (section 7.11). It is said at every use that gives the set, and the block still runs once for it. A generic operator (section 7.13) may carry a block too, after its `#no_abc` and `#symmetric`: a use of it is its use, refused at the operator, `'operator+(Vec($N), Vec(N))' refused N = 0: no empty vectors`, and the refusal is that use's error, never a reason to choose another declaration. Basic's `Table` and `hash` refuse a key they can't hash this way, as its `abs` and its float functions refuse the types they aren't written for (section 7.11).
 
 **Failures.** A block that fails while it runs, as a `#run` can (section 7.8), is an error at the `#modify`: `#modify failed: runtime error: MESSAGE`, then the calls that led there, innermost first, the outermost the block's own, `in #modify (PATH:LINE:COL)` (section 10.8), then a line naming the instance the set given would have made, `    in 'bad' with T = int, called at PATH:LINE:COL` (a struct's `used at`, section 3.23), and the use's chain. So is a result it can't bake (section 7.8), a variable or the message being a string with a negative count: `#modify failed: its result holds a string with a negative count`, at the `#modify`, with the same chain line. Either is said once for that set: no instance is made, and no use that gives it says anything more.
 

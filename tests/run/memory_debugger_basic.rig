@@ -60,15 +60,15 @@ main :: () {
         array_free(*numbers);
 
         n := 1;
-        names : Table;
-        table_init(*names, size_of(int));
-        for 0..100 { table_set(*names, tprint("k{}", it), *n); }
+        names : Table(string, int);
+        table_init(*names);
+        for 0..100 { table_set(*names, tprint("k{}", it), n); }
         table_remove(*names, "k3");
         table_free(*names);
-        ints : Int_Table;
-        int_table_init(*ints, size_of(int));
-        for 0..100 { int_table_set(*ints, it, *n); }
-        int_table_free(*ints);
+        ints : Table(int, int);
+        table_init(*ints);
+        for 0..100 { table_set(*ints, it, n); }
+        table_free(*ints);
 
         c := to_c_string("abc");
         free(c);

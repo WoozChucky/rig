@@ -1405,7 +1405,11 @@ check('the grammar colours the types in every program of tests/run and tests/bui
     // doesn't let another colour its x as a type.
     const shared = new Set(typeNames);
     learnAliases(modules, shared);
-    assert.ok(!shared.has('TABLE_VALUE_OFFSET'), 'TABLE_VALUE_OFFSET is learned as a type');
+    // A constant whose value starts with a parenthesis, as a value offset
+    // Basic's tables once had, is no signature.
+    const offset = new Set();
+    learnAliases(['VALUE_OFFSET :: (size_of(Entry) + 7) & ~7;'], offset);
+    assert.ok(!offset.has('VALUE_OFFSET'), 'VALUE_OFFSET is learned as a type');
 
     const typeScopes = new Set([TYPE, PRIMITIVE, 'support.type.rig']);
     const checked = {};   // file -> procedure -> the parameters and results checked

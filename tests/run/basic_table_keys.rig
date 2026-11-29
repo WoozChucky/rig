@@ -1,0 +1,114 @@
+// Basic's Table(K, V) (issue #230, spec 7.11) over every kind of key hash
+// takes: a string, integers of one byte and of eight, an alias of a u32
+// (spec 3.22), an enum, an enum_flags type and a pointer, each set, found,
+// removed, found missing and gone over with table_entry. A generic's body
+// is only checked as its instances are, so each key type makes its own
+// instances of the table's procedures and of hash, the string's branch of
+// their #ifs and the other one among them. hash takes a key's bytes as
+// memory holds them, as many as its type has, so a u8 and an int of the
+// same value hash apart, and an alias is the type it names. Values are an
+// array, a tagged union and an empty struct, which takes no bytes but its
+// entry's. A table is the field of a generic struct of the program's own,
+// of a table of its T; a zeroed table, never given to table_init, takes the
+// context's allocator at its first set; and a top-level #run builds a
+// table and reads it while compiling, the line its .build.out holds. The
+// pointer keys print no addresses, only what was found and the counts.
+#import "Basic";
+
+Mode :: enum { A; B; C; }
+Look :: enum_flags { R; G; }
+Entity :: u32;
+
+Empty :: struct { }
+Circle :: struct { r: int; }
+Shape :: union #tagged { circle: Circle; side: int; none: void; }
+
+// Things found by name, a generic struct whose field is a table of its T.
+Index :: struct (T: Type) { by_name: Table(string, T); }
+
+// Sets key to 7 and other to 8 in a new table, then finds key, removes it
+// twice, finds it missing, finds other, and counts with table_entry the
+// entries that hold other and its 8: one line, headed name.
+check_key :: (name: string, key: $K, other: K) {
+    t : Table(K, int);
+    table_init(*t);
+    table_set(*t, key, 7);
+    table_set(*t, other, 8);
+    print("{}: found {}", name, table_find(t, key).*);
+    print(", removed {} {}", table_remove(*t, key), table_remove(*t, key));
+    print(", missing {}", table_find(t, key) == null);
+    print(", other {}", table_find(t, other).*);
+    held := 0;
+    for 0..t.capacity - 1 {
+        used, at, value := table_entry(t, it);
+        if used && at == other && value.* == 8 { held += 1; }
+    }
+    print(", entries {}, count {}\n", held, t.count);
+    table_free(*t);
+}
+
+#run {
+    ages : Table(string, int);
+    table_set(*ages, "ada", 36);
+    table_set(*ages, "alan", 41);
+    print("#run: count {}, alan {}\n", ages.count, table_find(ages, "alan").*);
+    table_free(*ages);
+}
+
+main :: () {
+    check_key("string", "ada", "alan");
+    check_key("u8", cast(u8) 200, 7);
+    check_key("s64", cast(s64) -5, 5);
+    check_key("Entity", cast(Entity) 42, 43);
+    check_key("Mode", Mode.C, Mode.A);
+    check_key("Look", Look.R | Look.G, Look.G);
+    a := 1;
+    b := 2;
+    check_key("*int", *a, *b);
+
+    one : u8 = 1;
+    print("hash: a u8's byte {}, a u8 and an int apart {}, an alias its type {}\n", hash(one) == hash_bytes(*one, 1), hash(cast(u8) 1) != hash(1), hash(cast(Entity) 1) == hash(cast(u32) 1));
+
+    arrays : Table(string, [3]int);
+    table_set(*arrays, "abc", int.[1, 2, 3]);
+    table_set(*arrays, "xyz", int.[7, 8, 9]);
+    print("[3]int: {} {}\n", table_find(arrays, "abc").*, table_find(arrays, "xyz").*);
+    table_free(*arrays);
+
+    shapes : Table(int, Shape);
+    table_set(*shapes, 1, .{circle = .{2}});
+    table_set(*shapes, 2, .{side = 3});
+    table_set(*shapes, 3, .none);
+    print("Shape: {} {} {}\n", table_find(shapes, 1).*, table_find(shapes, 2).*, table_find(shapes, 3).*);
+    table_free(*shapes);
+
+    // Values of no size: each entry is its hash, state and key alone.
+    marks : Table(int, Empty);
+    for 0..19 { table_set(*marks, it * 3, .{}); }
+    table_remove(*marks, 9);
+    found := 0;
+    for 0..19 {
+        if table_find(marks, it * 3) != null { found += 1; }
+    }
+    entries := 0;
+    for 0..marks.capacity - 1 {
+        used, key, value := table_entry(marks, it);
+        if used { entries += 1; }
+    }
+    print("Empty: found {}, entries {}, count {}, entry size {}\n", found, entries, marks.count, size_of(Table_Entry(int, Empty)));
+    table_free(*marks);
+
+    index : Index(float64);
+    table_set(*index.by_name, "half", 0.5);
+    table_set(*index.by_name, "quarter", 0.25);
+    print("Index: {} {}, count {}\n", table_find(index.by_name, "half").*, table_find(index.by_name, "quarter").*, index.by_name.count);
+    table_free(*index.by_name);
+
+    // A zeroed table takes context.allocator, the heap's in main, at its
+    // first set, and keeps it.
+    zeroed : Table(Mode, string);
+    print("zeroed: {}", zeroed.allocator.proc == null);
+    table_set(*zeroed, .B, "bee");
+    print(" {} {}, count {}\n", zeroed.allocator.proc == heap_allocator_proc, table_find(zeroed, .B).*, zeroed.count);
+    table_free(*zeroed);
+}

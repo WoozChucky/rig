@@ -1,11 +1,10 @@
-// Basic's hash tables (issue #134) with values of int's largest size. An
-// entry that big has no int size, so it is given the largest multiple of 8
-// an int holds, and 16 of them, the first set's entries, would be past
-// int's largest value, where multiplying them out would wrap: the table
-// asks for int's largest value instead. No allocator has that, and given
-// null the table stops the program as it zeroes the new entries, with the
-// language's null pointer dereference, at set_memory's line in memory.rig,
-// which this .err names.
+// Basic's hash tables (issues #134 and #230) over an allocator that has no
+// memory to give. A Table(int, int)'s first set asks for its 16 entries, 32
+// bytes each, of the key's hash, its state, the key and the value: 512
+// bytes. The allocator gives null, and the table doesn't test for it: it
+// stops the program as it zeroes the new entries, with the language's null
+// pointer dereference, at set_memory's line in memory.rig, which this .err
+// names.
 #import "Basic";
 
 // Prints the size of each allocation asked for, and gives none.
@@ -19,12 +18,8 @@ refusing_allocator_proc :: (mode: Allocator_Mode, size: int, old_size: int, old_
 }
 
 main :: () {
-    t : Int_Table;
-    int_table_init(*t, 9223372036854775807, Allocator.{refusing_allocator_proc, null});
-    print_string("entry size ");
-    print_int(t.entry_size);
-    print_byte(10);
-    one := 1;
-    int_table_set(*t, 1, *one);
+    t : Table(int, int);
+    table_init(*t, Allocator.{refusing_allocator_proc, null});
+    table_set(*t, 1, 1);
     print_string("not reached");
 }

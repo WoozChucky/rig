@@ -1,6 +1,6 @@
 // Basic's allocators default to the context's (issue #156, spec 7.10):
-// each procedure of Basic's that takes an allocator, but the tables' own
-// table_make_room, takes context.allocator when it's left out. Under a
+// each procedure of Basic's that takes an allocator takes
+// context.allocator when it's left out. Under a
 // pushed context whose allocator counts the memory it gives, each is
 // called without one, and prints its name and whether the count grew
 // during the call; free and free_all, which give memory back, print
@@ -114,18 +114,18 @@ main :: () {
         array_add(*numbers, n);
         grew("array_add", before);
         array_free(*numbers);
-        t : Table;
+        t : Table(string, int);
         before = count;
-        table_init(*t, size_of(int));
-        table_set(*t, "k", *n);
+        table_init(*t);
+        table_set(*t, "k", n);
         grew("table_init", before);
         table_free(*t);
-        u : Int_Table;
+        u : Table(int, int);
         before = count;
-        int_table_init(*u, size_of(int));
-        int_table_set(*u, 1, *n);
-        grew("int_table_init", before);
-        int_table_free(*u);
+        table_init(*u);
+        table_set(*u, 1, n);
+        grew("table_init (int keys)", before);
+        table_free(*u);
 
         before = count;
         c := to_c_string("abc");
