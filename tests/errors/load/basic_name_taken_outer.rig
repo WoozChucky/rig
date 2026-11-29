@@ -1,0 +1,15 @@
+// Loaded by tests/errors/basic_name_taken.rig, before Basic's files in load
+// order: its sort is the program's, Basic's sort keeping the name (spec
+// 4.6), so Basic's own calls of sort, in directory.rig and the memory
+// debugger, still find Basic's. It #loads basic_name_taken_inner.rig,
+// whose hash comes after Basic's files.
+#load "basic_name_taken_inner.rig";
+
+sort :: (x: int) {}
+
+// Basic's sort, which takes a view and a less: the program's takes an int.
+sort_me :: () -> int {
+    items := int.[3, 1, 2];
+    sort(items, less_int);
+    return items[0];
+}

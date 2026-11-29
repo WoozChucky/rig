@@ -1,16 +1,29 @@
 // A program that imports Basic can't declare at its top level a name Basic
-// declares there (issue #230, spec 4.6): min, max, clamp, abs, log, hash
-// and the rest of Basic's generics are names a program may well have used
-// for its own. The error is at the program's declaration, the one to
-// rename, naming Basic's, and the program's keeps the name, so its call
-// of min below calls its own.
-#import "Basic";
-
+// declares there (issue #230, spec 4.6): min, max, clamp, abs, log, hash,
+// Table, sort and the rest of Basic's names are names a program may well
+// have used for its own. Each clash is one error, at the program's
+// declaration, the one to rename, naming Basic's, and Basic's keeps the
+// name, whichever comes first in load order: this file's min and Table
+// come before Basic's files, load/basic_name_taken_outer.rig's sort too
+// (this file #loads it), and load/basic_name_taken_inner.rig's hash after
+// them (outer.rig #loads it). So every use of the names, Basic's own and
+// this file's, finds Basic's, and nothing inside Basic is reported: the
+// call min(1.5, 2.5) below is Basic's generic min, which the program's
+// (int, int) one couldn't take, and Table(string, int) and table_set,
+// which hashes its key, are Basic's table, its hash and its Table.
 min :: (a: int, b: int) -> int {
     if a < b { return a; }
     return b;
 }
 
+Table :: struct { x: int; }
+
+#import "Basic";
+#load "load/basic_name_taken_outer.rig";
+
 main :: () {
-    m := min(1, 2);
+    m := min(1.5, 2.5);
+    t: Table(string, int);
+    table_set(*t, "a", 1);
+    s := sort_me();
 }

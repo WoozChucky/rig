@@ -4506,22 +4506,40 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
             if (later->refused || earlier->refused) continue;
             Declared_Twice twice = declared_twice(c, earlier, later);
             if (twice == TWICE_NOT) continue;
-            Position at = earlier->pos;
+            // Said at the later, which is refused, the earlier serving on;
+            // but a module's operator serves on against the program's, as a
+            // module's name is kept (declare_top_level): said at the
+            // program's, the earlier, which is refused, and the module's is
+            // compared on with the rest.
+            bool module_serves = c->diag->files[later->pos.file].in_module &&
+                                 !c->diag->files[earlier->pos.file].in_module;
+            Ast_Proc *here = later, *there = earlier;
+            if (module_serves) {
+                here = earlier;
+                there = later;
+                if (twice == TWICE_SERVED) {
+                    twice = TWICE_SERVES;
+                } else if (twice == TWICE_SERVES) {
+                    twice = TWICE_SERVED;
+                }
+            }
+            Position at = there->pos;
             String path = c->diag->files[at.file].path;
             if (twice == TWICE_SAME) {
-                diag_error(c->diag, later->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d",
-                           STR_ARG(later->name), STR_ARG(path), at.line, at.col);
+                diag_error(c->diag, here->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d",
+                           STR_ARG(here->name), STR_ARG(path), at.line, at.col);
             } else if (twice == TWICE_SERVED) {
-                diag_error(c->diag, later->pos,
+                diag_error(c->diag, here->pos,
                            "'" STR_FMT "' is already served by '" STR_FMT "', #symmetric, at " STR_FMT ":%d:%d",
-                           STR_ARG(later->name), STR_ARG(earlier->name), STR_ARG(path), at.line, at.col);
+                           STR_ARG(here->name), STR_ARG(there->name), STR_ARG(path), at.line, at.col);
             } else {
-                diag_error(c->diag, later->pos,
+                diag_error(c->diag, here->pos,
                            "'" STR_FMT "' is #symmetric, so it serves '" STR_FMT "', already declared at " STR_FMT
                            ":%d:%d",
-                           STR_ARG(later->name), STR_ARG(earlier->name), STR_ARG(path), at.line, at.col);
+                           STR_ARG(here->name), STR_ARG(there->name), STR_ARG(path), at.line, at.col);
             }
-            later->had_errors = later->refused = true;
+            here->had_errors = here->refused = true;
+            if (module_serves) continue;
             break;
         }
     }
@@ -4708,9 +4726,10 @@ static Type *new_struct_type(Checker *c, Ast_Struct *s) {
 // declaration of one of their names is refused, at its name, and isn't
 // declared, so every use means the predeclared one. (A local may hide one, as
 // it may any of the top level's names.) Then the whole declarations of
-// `declarations`, in order: a name declared twice is reported at the later
-// one, or at the earlier when only that one is the program's (a module's file
-// comes after it), and the earlier stays declared. Each struct gets its Type
+// `declarations`, in order: a name declared twice keeps the earlier
+// declaration and is reported at the later one, unless only the later is a
+// module's, which keeps the name in whatever file order, the report being at
+// the program's, the earlier (spec 4.6). Each struct gets its Type
 // here, if it has none yet (a decider made it, and what it worked out uses
 // it), still without its layout, so a pointer can name it from anywhere; one a
 // decider found in a circle, or too big, is done, and keeps having none; a
@@ -4719,8 +4738,8 @@ static Type *new_struct_type(Checker *c, Ast_Struct *s) {
 // declares no name: it joins c->operators, by its token, in order; a broken
 // one's token is noted in c->operators_broken. Then the broken entries' names.
 // With report, check()'s, the mistakes are said (a built-in type's name, a
-// predeclared name, a name already declared); without, a decider's, the first
-// of a name wins, silently: check() says them once, later. Returns whether a
+// predeclared name, a name already declared); without, a decider's, the same
+// one keeps a name, silently: check() says them once, later. Returns whether a
 // broken entry lost its name (check()'s main rule).
 static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report) {
     declare_predeclared(c, c->file);
@@ -4775,23 +4794,28 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         }
         Ast **earlier = table_get(&c->top_level, name);
         if (earlier) {
-            // Said at the later one, unless only the earlier is the
-            // program's: a program's own min next to Basic's is said at
-            // the program's line, naming the module's, since that's the
-            // one to rename. The earlier one stays declared either way.
+            // Said at the later one, naming the earlier, which keeps the
+            // name; but a module's declaration always keeps it against
+            // the program's, whatever their files' order: a program's own
+            // Table next to Basic's is said at the program's line, naming
+            // the module's, since that's the one to rename, and the
+            // module's uses of Table, in table.rig and the memory
+            // debugger, still find the module's own. Both passes take it
+            // so, check()'s and a decider's, which agree on what a name
+            // means.
+            bool module_takes_it =
+                c->diag->files[decl->pos.file].in_module && !c->diag->files[(*earlier)->pos.file].in_module;
             if (report) {
-                Position here = decl->pos;
-                Position at = (*earlier)->pos;
-                if (c->diag->files[here.file].in_module && !c->diag->files[at.file].in_module) {
-                    here = (*earlier)->pos;
-                    at = decl->pos;
-                }
+                Position here = module_takes_it ? (*earlier)->pos : decl->pos;
+                Position at = module_takes_it ? decl->pos : (*earlier)->pos;
                 diag_error(c->diag, here, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d", STR_ARG(name),
                            STR_ARG(c->diag->files[at.file].path), at.line, at.col);
             }
-            continue;
+            if (!module_takes_it) continue;
+            *earlier = decl;
+        } else {
+            table_put(&c->top_level, name, decl);
         }
-        table_put(&c->top_level, name, decl);
         // Preload's Type_Info and Any (spec 3.16), which type_info(T) and
         // the conversion to Any need: a struct of that name in a module's
         // file. A program can't declare either, Preload having them, so

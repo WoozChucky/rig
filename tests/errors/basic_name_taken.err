@@ -1,3 +1,12 @@
-tests/errors/basic_name_taken.rig:9:1: error: 'min' is already declared at @MODULES@/Basic/math.rig:59:1
+tests/errors/basic_name_taken.rig:14:1: error: 'min' is already declared at @MODULES@/Basic/math.rig:59:1
     min :: (a: int, b: int) -> int {
+    ^
+tests/errors/basic_name_taken.rig:19:1: error: 'Table' is already declared at @MODULES@/Basic/table.rig:133:1
+    Table :: struct { x: int; }
+    ^
+tests/errors/load/basic_name_taken_outer.rig:8:1: error: 'sort' is already declared at @MODULES@/Basic/sort.rig:150:1
+    sort :: (x: int) {}
+    ^
+tests/errors/load/basic_name_taken_inner.rig:5:1: error: 'hash' is already declared at @MODULES@/Basic/table.rig:101:1
+    hash :: (x: int) -> int { return x; }
     ^

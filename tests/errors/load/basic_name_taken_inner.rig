@@ -1,0 +1,5 @@
+// Loaded by tests/errors/load/basic_name_taken_outer.rig, so it comes after
+// Basic's files in load order: its hash is the program's, at which the
+// clash is said, naming Basic's, which keeps the name (spec 4.6), as Basic's
+// does against the program's names that come first.
+hash :: (x: int) -> int { return x; }
