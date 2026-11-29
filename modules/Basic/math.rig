@@ -1,142 +1,104 @@
-// Basic's math: the smaller and the larger of two numbers, a number kept
-// within a range, a number's magnitude, π, and C's math functions. Rig had
-// no overloading or generic procedures when they were written (spec 7.11;
-// issue #230 makes Basic generic), so each is written once per type and
-// named by it: int and u64 for integers, since every other integer type
-// widens to one of them implicitly, and float32 and float64.
+// Basic's math: the smaller and the larger of two values, a value kept
+// within a range, a number's magnitude, π, and C's math functions. Each is
+// one generic procedure (spec 7.11; issue #230), written once and compiled
+// for each type its calls give it, so that one name serves every type. A
+// call's arguments choose its instance as any generic's do: the first
+// typed one fixes the type, and an untyped constant takes it, so sqrt(x) of
+// a float64 x and min(n, 1) of a u8 n are those types' instances. Where
+// every argument is untyped, the type is their default (spec 3.12):
+// min(1, 2.5) is float32's and sqrt(2.0) too, so sin(PI) is a float32
+// unless an argument says otherwise, sin(cast(float64) PI).
+//
+// min, max and clamp take any type whose < and > their bodies can use:
+// every integer and float type, an enum, and a struct that declares the two
+// operators (spec 7.13). They have no #modify: a type without them is the
+// body's error, '<' needs numbers, not 'Vec2', followed by the instance and
+// the call that made it. abs and the float functions have one (spec 7.12),
+// which refuses at the call any type their bodies aren't written for: abs
+// takes an integer or a float type, and the float functions a float32 or a
+// float64.
 //
 // The comparisons are written so that their edge cases are plain:
 //
 // - min and max return their first operand unless the second is strictly
 //   smaller or larger. Every comparison with NaN is false, so a NaN first
 //   operand comes back from both, and a NaN second one never does:
-//   min_float64(nan, 1) is NaN, min_float64(1, nan) is 1. Of two equal
-//   operands the first comes back, which matters only for 0.0 and -0.0,
-//   the one pair of equal values that differ.
+//   min(nan, 1) is NaN, min(1, nan) is 1. Of two equal operands the first
+//   comes back, which matters only for 0.0 and -0.0, the one pair of equal
+//   floats that differ, and for a struct whose operators call two values
+//   equal that aren't the same.
 // - clamp tests the low bound first, so with low greater than high it gives
 //   low for a value below low and high for any other.
-// - abs of an integer is its negation when it is negative, and int's most
-//   negative value has no positive int: its negation wraps to itself
-//   (spec 5.8). abs of a float clears the sign bit, so -0.0 gives 0.0, and a
-//   NaN stays a NaN.
+// - abs of a signed integer is its negation when it is negative, and the
+//   most negative value of each signed type has no positive one: its
+//   negation wraps to itself (spec 5.8). An unsigned integer is never
+//   negative, so it comes back as it is. abs of a float clears the sign bit,
+//   so -0.0 gives 0.0, and a NaN stays a NaN.
 //
 // The second half of the file is π and C's math functions. PI and TAU are
 // untyped float constants, so each takes either float type where it meets
 // one, rounded to it; where it meets none, as in x := PI;, it becomes a
 // float32, an untyped float's default (spec 3.12). C's functions of
-// <math.h> come one procedure per type too, each only a call of libc.rig's
-// c_ declaration and nothing else, so every edge value, -0.0, the
-// infinities and NaN, goes to C and comes back as C gives it, and the
-// results are the C library's (libc.rig says whose). The float64 ones call
-// C's double functions (sqrt), and the float32 ones its float functions
-// (sqrtf), each taking and giving a float32, rather than the float64 one
-// with its result narrowed.
+// <math.h> are each one generic procedure with an instance for float32 and
+// one for float64: each is only a call of libc.rig's c_ declaration and
+// nothing else, so every edge value, -0.0, the infinities and NaN, goes to
+// C and comes back as C gives it, and the results are the C library's
+// (libc.rig says whose). The float64 instance calls C's double function
+// (sqrt), and the float32 one its float function (sqrtf), taking and giving
+// a float32, rather than the double one with its result narrowed. Each
+// one's #modify gives an integer type float32's instance, the type an
+// untyped number takes as a float, so sqrt(2) is sqrt(2.0); a typed integer
+// still can't be its argument, since no integer converts to a float
+// implicitly (spec 3.13), and is said so at it. Any other type is refused:
+// 'sqrt' refused T = string: sqrt takes a float32 or a float64.
 #load "libc.rig";
 
-// The smaller of a and b; a when they're equal.
-min_int :: (a: int, b: int) -> int {
-    if b < a { return b; }
-    return a;
-}
-
-// The larger of a and b; a when they're equal.
-max_int :: (a: int, b: int) -> int {
-    if b > a { return b; }
-    return a;
-}
-
-// value, or low when value is below it, or high when value is above it.
-clamp_int :: (value: int, low: int, high: int) -> int {
-    if value < low { return low; }
-    if value > high { return high; }
-    return value;
-}
-
-// The magnitude of value. The most negative int, -9223372036854775808,
-// comes back as itself, since its magnitude is one more than the largest
-// int and the negation wraps.
-abs_int :: (value: int) -> int {
-    if value < 0 { return -value; }
-    return value;
-}
-
-// The smaller of a and b; a when they're equal.
-min_u64 :: (a: u64, b: u64) -> u64 {
-    if b < a { return b; }
-    return a;
-}
-
-// The larger of a and b; a when they're equal.
-max_u64 :: (a: u64, b: u64) -> u64 {
-    if b > a { return b; }
-    return a;
-}
-
-// value, or low when value is below it, or high when value is above it.
-clamp_u64 :: (value: u64, low: u64, high: u64) -> u64 {
-    if value < low { return low; }
-    if value > high { return high; }
-    return value;
-}
-
 // The smaller of a and b; a when they're equal or either is NaN.
-min_float32 :: (a: float32, b: float32) -> float32 {
+min :: (a: $T, b: T) -> T {
     if b < a { return b; }
     return a;
 }
 
 // The larger of a and b; a when they're equal or either is NaN.
-max_float32 :: (a: float32, b: float32) -> float32 {
+max :: (a: $T, b: T) -> T {
     if b > a { return b; }
     return a;
 }
 
 // value, or low when value is below it, or high when value is above it. A
 // NaN value is neither, so it comes back as itself.
-clamp_float32 :: (value: float32, low: float32, high: float32) -> float32 {
+clamp :: (value: $T, low: T, high: T) -> T {
     if value < low { return low; }
     if value > high { return high; }
     return value;
 }
 
-// The magnitude of value: its sign bit, the highest of its 32, cleared.
-// So -0.0 gives 0.0, an infinity gives inf, and a NaN stays a NaN, where a
-// test of value < 0 would leave -0.0 negative. A parameter has no address
-// (spec 7.2), so the bits are reached through a local copy.
-abs_float32 :: (value: float32) -> float32 {
-    copy := value;
-    bits := cast(*u32) *copy;
-    bits.* &= 0x7FFF_FFFF;
-    return copy;
-}
-
-// The smaller of a and b; a when they're equal or either is NaN.
-min_float64 :: (a: float64, b: float64) -> float64 {
-    if b < a { return b; }
-    return a;
-}
-
-// The larger of a and b; a when they're equal or either is NaN.
-max_float64 :: (a: float64, b: float64) -> float64 {
-    if b > a { return b; }
-    return a;
-}
-
-// value, or low when value is below it, or high when value is above it. A
-// NaN value is neither, so it comes back as itself.
-clamp_float64 :: (value: float64, low: float64, high: float64) -> float64 {
-    if value < low { return low; }
-    if value > high { return high; }
-    return value;
-}
-
-// The magnitude of value: its sign bit, the highest of its 64, cleared, as
-// abs_float32 does.
-abs_float64 :: (value: float64) -> float64 {
-    copy := value;
-    bits := cast(*u64) *copy;
-    bits.* &= 0x7FFF_FFFF_FFFF_FFFF;
-    return copy;
+// The magnitude of value. A float has its sign bit, the highest of its 32
+// or 64, cleared: so -0.0 gives 0.0, an infinity gives inf, and a NaN stays
+// a NaN, where a test of value < 0 would leave -0.0 negative. A parameter
+// has no address (spec 7.2), so the bits are reached through a local copy.
+// A signed integer below 0 is negated, and its type's most negative value,
+// int's -9223372036854775808 or s8's -128, comes back as itself, since its
+// magnitude is one more than the type's largest and the negation wraps. An
+// unsigned integer is never below 0, so it comes back as it is.
+abs :: (value: $T) -> T #modify {
+    tag := type_info(T).tag;
+    return tag == .INTEGER || tag == .FLOAT, "abs takes an integer or a float";
+} {
+    #if T == float32 {
+        copy := value;
+        bits := cast(*u32) *copy;
+        bits.* &= 0x7FFF_FFFF;
+        return copy;
+    } else #if T == float64 {
+        copy := value;
+        bits := cast(*u64) *copy;
+        bits.* &= 0x7FFF_FFFF_FFFF_FFFF;
+        return copy;
+    } else {
+        if value < 0 { return -value; }
+        return value;
+    }
 }
 
 // π, the ratio of a circle's circumference to its diameter, and 2π, a
@@ -145,49 +107,79 @@ abs_float64 :: (value: float64) -> float64 {
 PI :: 3.141592653589793;
 TAU :: 6.283185307179586;
 
+// Each function below has the same #modify: an integer T, an untyped
+// constant's int among them, is float32's instance, and any type but
+// float32 and float64 is refused. Its float32 instance calls C's float
+// function, named with an f (sqrtf), and its float64 instance C's double
+// one (sqrt).
+
 // The square root of x: -0.0 for -0.0, inf for inf, and NaN below 0.
-sqrt_float64 :: (x: float64) -> float64 {
-    return c_sqrt(x);
+sqrt :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "sqrt takes a float32 or a float64";
+} {
+    #if T == float32 { return c_sqrtf(x); } else { return c_sqrt(x); }
 }
 
 // The cube root of x, negative for a negative x: -2 for -8, and -inf for
 // -inf.
-cbrt_float64 :: (x: float64) -> float64 {
-    return c_cbrt(x);
+cbrt :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "cbrt takes a float32 or a float64";
+} {
+    #if T == float32 { return c_cbrtf(x); } else { return c_cbrt(x); }
 }
 
 // The sine of an angle x in radians; -0.0 for -0.0, NaN for an infinity.
-sin_float64 :: (x: float64) -> float64 {
-    return c_sin(x);
+sin :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "sin takes a float32 or a float64";
+} {
+    #if T == float32 { return c_sinf(x); } else { return c_sin(x); }
 }
 
 // The cosine of an angle x in radians; NaN for an infinity.
-cos_float64 :: (x: float64) -> float64 {
-    return c_cos(x);
+cos :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "cos takes a float32 or a float64";
+} {
+    #if T == float32 { return c_cosf(x); } else { return c_cos(x); }
 }
 
 // The tangent of an angle x in radians; -0.0 for -0.0, NaN for an
-// infinity. No float64 is exactly π/2, so it is never infinite.
-tan_float64 :: (x: float64) -> float64 {
-    return c_tan(x);
+// infinity. No float32 or float64 is exactly π/2, so it is never infinite.
+tan :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "tan takes a float32 or a float64";
+} {
+    #if T == float32 { return c_tanf(x); } else { return c_tan(x); }
 }
 
 // The angle in radians whose sine is x, from -π/2 to π/2; -0.0 for -0.0,
 // and NaN outside -1 to 1.
-asin_float64 :: (x: float64) -> float64 {
-    return c_asin(x);
+asin :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "asin takes a float32 or a float64";
+} {
+    #if T == float32 { return c_asinf(x); } else { return c_asin(x); }
 }
 
 // The angle in radians whose cosine is x, from 0 to π; NaN outside -1 to
 // 1.
-acos_float64 :: (x: float64) -> float64 {
-    return c_acos(x);
+acos :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "acos takes a float32 or a float64";
+} {
+    #if T == float32 { return c_acosf(x); } else { return c_acos(x); }
 }
 
 // The angle in radians whose tangent is x, from -π/2 to π/2: -π/2 for
 // -inf and π/2 for inf; -0.0 for -0.0.
-atan_float64 :: (x: float64) -> float64 {
-    return c_atan(x);
+atan :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "atan takes a float32 or a float64";
+} {
+    #if T == float32 { return c_atanf(x); } else { return c_atan(x); }
 }
 
 // The angle of the point (x, y) from the positive x axis, from -π to π, in
@@ -195,202 +187,122 @@ atan_float64 :: (x: float64) -> float64 {
 // is 3π/4. y comes first, as in C. On the axes the zeros' signs choose:
 // (0, 0) is 0 and (-0.0, 0) is -0.0, (0, -0.0) is π and (-0.0, -0.0) is
 // -π.
-atan2_float64 :: (y: float64, x: float64) -> float64 {
-    return c_atan2(y, x);
+atan2 :: (y: $T, x: T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "atan2 takes a float32 or a float64";
+} {
+    #if T == float32 { return c_atan2f(y, x); } else { return c_atan2(y, x); }
 }
 
-// e to the power x: 0 for -inf, and inf past float64's largest.
-exp_float64 :: (x: float64) -> float64 {
-    return c_exp(x);
+// e to the power x: 0 for -inf, and inf past the largest of x's type.
+exp :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "exp takes a float32 or a float64";
+} {
+    #if T == float32 { return c_expf(x); } else { return c_exp(x); }
 }
 
-// 2 to the power x: 0 for -inf, and inf past float64's largest.
-exp2_float64 :: (x: float64) -> float64 {
-    return c_exp2(x);
+// 2 to the power x: 0 for -inf, and inf past the largest of x's type.
+exp2 :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "exp2 takes a float32 or a float64";
+} {
+    #if T == float32 { return c_exp2f(x); } else { return c_exp2(x); }
 }
 
 // The natural logarithm of x, to base e: -inf for 0 or -0.0, and NaN below
 // 0.
-log_float64 :: (x: float64) -> float64 {
-    return c_log(x);
+log :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "log takes a float32 or a float64";
+} {
+    #if T == float32 { return c_logf(x); } else { return c_log(x); }
 }
 
 // The logarithm of x to base 2: -inf for 0 or -0.0, and NaN below 0.
-log2_float64 :: (x: float64) -> float64 {
-    return c_log2(x);
+log2 :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "log2 takes a float32 or a float64";
+} {
+    #if T == float32 { return c_log2f(x); } else { return c_log2(x); }
 }
 
 // The logarithm of x to base 10: -inf for 0 or -0.0, and NaN below 0.
-log10_float64 :: (x: float64) -> float64 {
-    return c_log10(x);
+log10 :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "log10 takes a float32 or a float64";
+} {
+    #if T == float32 { return c_log10f(x); } else { return c_log10(x); }
 }
 
 // base to the power exponent. A finite negative base has a real power only
 // for a whole exponent, so another finite one gives NaN: pow(-8, 1.0 / 3)
-// is NaN, not -2 (cbrt_float64 gives that). 0 and -0.0 to a negative odd
-// power are inf and -inf. An exponent of 0, or a base of 1, gives 1, even
-// when the other is NaN.
-pow_float64 :: (base: float64, exponent: float64) -> float64 {
-    return c_pow(base, exponent);
+// is NaN, not -2 (cbrt gives that). 0 and -0.0 to a negative odd power are
+// inf and -inf. An exponent of 0, or a base of 1, gives 1, even when the
+// other is NaN.
+pow :: (base: $T, exponent: T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "pow takes a float32 or a float64";
+} {
+    #if T == float32 { return c_powf(base, exponent); } else { return c_pow(base, exponent); }
 }
 
 // The square root of x² + y², the length of the vector (x, y), without the
 // overflow or underflow that squaring would give on the way: only a
-// hypotenuse past float64's largest is inf. An infinite x or y gives inf,
-// even when the other is NaN.
-hypot_float64 :: (x: float64, y: float64) -> float64 {
-    return c_hypot(x, y);
+// hypotenuse past the largest of the type is inf. An infinite x or y gives
+// inf, even when the other is NaN. The float32 instance's C function,
+// hypotf, is the UCRT's _hypotf on Windows (libc.rig).
+hypot :: (x: $T, y: T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "hypot takes a float32 or a float64";
+} {
+    #if T == float32 { return c_hypotf(x, y); } else { return c_hypot(x, y); }
 }
 
 // The nearest whole number at or below x: -3 for -2.5, -1 for -0.5; -0.0
 // for -0.0.
-floor_float64 :: (x: float64) -> float64 {
-    return c_floor(x);
+floor :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "floor takes a float32 or a float64";
+} {
+    #if T == float32 { return c_floorf(x); } else { return c_floor(x); }
 }
 
 // The nearest whole number at or above x: -2 for -2.5, and -0.0 for any
 // value between -1 and 0.
-ceil_float64 :: (x: float64) -> float64 {
-    return c_ceil(x);
+ceil :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "ceil takes a float32 or a float64";
+} {
+    #if T == float32 { return c_ceilf(x); } else { return c_ceil(x); }
 }
 
 // The nearest whole number to x, halves away from zero, as C's round: 2.5
-// is 3, -2.5 is -3, and -0.4 is -0.0. It rounds x itself, so the float64
-// just below 0.5 gives 0, where the floor of x + 0.5 would give 1.
-round_float64 :: (x: float64) -> float64 {
-    return c_round(x);
+// is 3, -2.5 is -3, and -0.4 is -0.0. It rounds x itself, so the float
+// just below 0.5 (0.49999997 in float32, 0.49999999999999994 in float64)
+// gives 0, where the floor of x + 0.5 would give 1.
+round :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "round takes a float32 or a float64";
+} {
+    #if T == float32 { return c_roundf(x); } else { return c_round(x); }
 }
 
 // x without its fraction, toward zero: -2 for -2.7, -0.0 for -0.5.
-trunc_float64 :: (x: float64) -> float64 {
-    return c_trunc(x);
+trunc :: (x: $T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "trunc takes a float32 or a float64";
+} {
+    #if T == float32 { return c_truncf(x); } else { return c_trunc(x); }
 }
 
-// The remainder of a / b, C's fmod: a less the whole multiple of b toward
-// zero, so it has a's sign whatever b's (mod_float64(-5.5, 2) is -1.5, and
-// mod_float64(-4, 2) is -0.0). NaN for a b of 0 or an infinite a, and a
-// itself for an infinite b.
-mod_float64 :: (a: float64, b: float64) -> float64 {
-    return c_fmod(a, b);
-}
-
-// The square root of x, in float32 (C's sqrtf), as sqrt_float64.
-sqrt_float32 :: (x: float32) -> float32 {
-    return c_sqrtf(x);
-}
-
-// The cube root of x, in float32 (C's cbrtf), as cbrt_float64.
-cbrt_float32 :: (x: float32) -> float32 {
-    return c_cbrtf(x);
-}
-
-// The sine of an angle x in radians, in float32 (C's sinf), as sin_float64.
-sin_float32 :: (x: float32) -> float32 {
-    return c_sinf(x);
-}
-
-// The cosine of an angle x in radians, in float32 (C's cosf), as
-// cos_float64.
-cos_float32 :: (x: float32) -> float32 {
-    return c_cosf(x);
-}
-
-// The tangent of an angle x in radians, in float32 (C's tanf), as
-// tan_float64.
-tan_float32 :: (x: float32) -> float32 {
-    return c_tanf(x);
-}
-
-// The angle in radians whose sine is x, in float32 (C's asinf), as
-// asin_float64.
-asin_float32 :: (x: float32) -> float32 {
-    return c_asinf(x);
-}
-
-// The angle in radians whose cosine is x, in float32 (C's acosf), as
-// acos_float64.
-acos_float32 :: (x: float32) -> float32 {
-    return c_acosf(x);
-}
-
-// The angle in radians whose tangent is x, in float32 (C's atanf), as
-// atan_float64.
-atan_float32 :: (x: float32) -> float32 {
-    return c_atanf(x);
-}
-
-// The angle of the point (x, y) from the positive x axis, y first, in
-// float32 (C's atan2f), as atan2_float64.
-atan2_float32 :: (y: float32, x: float32) -> float32 {
-    return c_atan2f(y, x);
-}
-
-// e to the power x, in float32 (C's expf), as exp_float64: inf past
-// float32's largest.
-exp_float32 :: (x: float32) -> float32 {
-    return c_expf(x);
-}
-
-// 2 to the power x, in float32 (C's exp2f), as exp2_float64: inf past
-// float32's largest.
-exp2_float32 :: (x: float32) -> float32 {
-    return c_exp2f(x);
-}
-
-// The natural logarithm of x, in float32 (C's logf), as log_float64.
-log_float32 :: (x: float32) -> float32 {
-    return c_logf(x);
-}
-
-// The logarithm of x to base 2, in float32 (C's log2f), as log2_float64.
-log2_float32 :: (x: float32) -> float32 {
-    return c_log2f(x);
-}
-
-// The logarithm of x to base 10, in float32 (C's log10f), as
-// log10_float64.
-log10_float32 :: (x: float32) -> float32 {
-    return c_log10f(x);
-}
-
-// base to the power exponent, in float32 (C's powf), as pow_float64.
-pow_float32 :: (base: float32, exponent: float32) -> float32 {
-    return c_powf(base, exponent);
-}
-
-// The square root of x² + y², in float32 (C's hypotf, the UCRT's _hypotf
-// on Windows), as hypot_float64: only a hypotenuse past float32's largest
-// is inf.
-hypot_float32 :: (x: float32, y: float32) -> float32 {
-    return c_hypotf(x, y);
-}
-
-// The nearest whole number at or below x, in float32 (C's floorf), as
-// floor_float64.
-floor_float32 :: (x: float32) -> float32 {
-    return c_floorf(x);
-}
-
-// The nearest whole number at or above x, in float32 (C's ceilf), as
-// ceil_float64.
-ceil_float32 :: (x: float32) -> float32 {
-    return c_ceilf(x);
-}
-
-// The nearest whole number to x, halves away from zero, in float32 (C's
-// roundf), as round_float64: the float32 just below 0.5 gives 0.
-round_float32 :: (x: float32) -> float32 {
-    return c_roundf(x);
-}
-
-// x without its fraction, toward zero, in float32 (C's truncf), as
-// trunc_float64.
-trunc_float32 :: (x: float32) -> float32 {
-    return c_truncf(x);
-}
-
-// The remainder of a / b with a's sign, in float32 (C's fmodf), as
-// mod_float64.
-mod_float32 :: (a: float32, b: float32) -> float32 {
-    return c_fmodf(a, b);
+// The remainder of a / b, C's fmod (fmodf for float32): a less the whole
+// multiple of b toward zero, so it has a's sign whatever b's (mod(-5.5, 2)
+// is -1.5, and mod(-4.0, 2) is -0.0). NaN for a b of 0 or an infinite a,
+// and a itself for an infinite b.
+mod :: (a: $T, b: T) -> T #modify {
+    if type_info(T).tag == .INTEGER { T = float32; }
+    return T == float32 || T == float64, "mod takes a float32 or a float64";
+} {
+    #if T == float32 { return c_fmodf(a, b); } else { return c_fmod(a, b); }
 }

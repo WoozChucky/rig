@@ -1,0 +1,16 @@
+tests/errors/basic_math_refusals.rig:13:10: error: 'sqrt' refused T = string: sqrt takes a float32 or a float64
+        s := sqrt("x");
+             ^
+tests/errors/basic_math_refusals.rig:14:10: error: 'pow' refused T = bool: pow takes a float32 or a float64
+        p := pow(true, true);
+             ^
+tests/errors/basic_math_refusals.rig:15:10: error: 'abs' refused T = Vec2: abs takes an integer or a float
+        a := abs(Vec2.{});
+             ^
+tests/errors/basic_math_refusals.rig:17:15: error: argument 1 of 'sqrt' has type 'int', which can't be converted to 'float32'
+        r := sqrt(n);
+                  ^
+@MODULES@/Basic/math.rig:58:10: error: '<' needs numbers, not 'Vec2'
+        if b < a { return b; }
+             ^
+    in 'min' with T = Vec2, called at tests/errors/basic_math_refusals.rig:18:10

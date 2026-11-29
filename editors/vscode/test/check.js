@@ -137,8 +137,13 @@ check('the problem matcher reads every diagnostic of tests/errors', () => {
             const d = match(first);
             assert.ok(d, `${where}: the matcher misses ${JSON.stringify(first)}`);
             assert.strictEqual(d.severity, 'error', where);
+            // A diagnostic is in the test's own file, in a file it loads, or
+            // in a module's, where the runner writes @MODULES@ for the
+            // repository's modules directory (an error inside an instance of
+            // one of Basic's generics, say).
             const own = `tests/errors/${name.replace(/\.err$/, '.rig')}`;
-            assert.ok(d.file === own || /^tests\/errors\/load\/[^/]+\.rig$/.test(d.file), `${where}: ${d.file}`);
+            const module = /^@MODULES@\/[^/]+\/[^/]+\.rig$/.test(d.file);
+            assert.ok(d.file === own || /^tests\/errors\/load\/[^/]+\.rig$/.test(d.file) || module, `${where}: ${d.file}`);
             assert.ok(d.message.length > 0, where);
 
             // When the source and caret lines follow (they do in every file
@@ -148,7 +153,8 @@ check('the problem matcher reads every diagnostic of tests/errors', () => {
             // caret line copies the source line's tabs, so one character
             // is one column here).
             if (source === undefined || caret === undefined || !/^ {4}/.test(source) || !/^ {4}/.test(caret)) continue;
-            const text = fs.readFileSync(path.join(root, d.file), 'utf8').replace(/^\uFEFF/, '');
+            const file = module ? path.join(root, 'modules', d.file.slice('@MODULES@/'.length)) : path.join(root, d.file);
+            const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
             const sourceLine = text.split('\n')[d.line - 1].replace(/\r$/, '');
             assert.strictEqual(source, `    ${sourceLine}`, `${where}: line ${d.line} of ${d.file}`);
             assert.strictEqual(caret.indexOf('^') - 4 + 1, d.column, `${where}: the caret's column`);

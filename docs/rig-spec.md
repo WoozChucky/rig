@@ -3137,20 +3137,20 @@ main :: () {
 forwarded: 9
 ```
 
-Parameters may follow the `..T` one, and a call gives them nothing: every argument after those before the `..T` parameter is one of its `..` arguments, the last one included, so each parameter after it is left out at every call, a spread's included, and passed its default value (below; section 5.10). So each needs one: `'total' needs a default value, since it comes after the '..' parameter`, at its name. A procedure can take its caller's place there (below), after its `..` arguments, as Basic's `sprint` and `print_to_builder` do (section 7.10), and as `log` does here. A `Source_Code_Location` given one by one is one more `..` argument, an `Any` for `..Any`, never the place. Nor can such a procedure be a value: a procedure type keeps no default values, so a call through a value could never fill the parameters after its `..T` (section 3.15).
+Parameters may follow the `..T` one, and a call gives them nothing: every argument after those before the `..T` parameter is one of its `..` arguments, the last one included, so each parameter after it is left out at every call, a spread's included, and passed its default value (below; section 5.10). So each needs one: `'total' needs a default value, since it comes after the '..' parameter`, at its name. A procedure can take its caller's place there (below), after its `..` arguments, as Basic's `sprint` and `print_to_builder` do (section 7.10), and as `trace` does here. A `Source_Code_Location` given one by one is one more `..` argument, an `Any` for `..Any`, never the place. Nor can such a procedure be a value: a procedure type keeps no default values, so a call through a value could never fill the parameters after its `..T` (section 3.15).
 
 ```rig
 #import "Basic";
 
-log :: (format: string, args: ..Any, loc: Source_Code_Location = #caller_location) {
+trace :: (format: string, args: ..Any, loc: Source_Code_Location = #caller_location) {
     print("{}:{}: ", loc.file, loc.line);
     print(format, ..args);
     print("\n");
 }
 
 main :: () {
-    log("starting");
-    log("{} + {} = {}", 1, 2, 3);
+    trace("starting");
+    trace("{} + {} = {}", 1, 2, 3);
 }
 ```
 
@@ -4101,7 +4101,7 @@ enum other
 
 Vec2 :: struct { x: float; y: float; }
 
-max :: (a: $T, b: T) -> T {
+larger :: (a: $T, b: T) -> T {
     if a > b { return a; }
     return b;
 }
@@ -4117,7 +4117,7 @@ describe :: (v: $T) -> string {
 }
 
 main :: () {
-    print("{} {} {}\n", max(3, 7), max(2.5, 1.5), max(cast(u8) 9, 4));
+    print("{} {} {}\n", larger(3, 7), larger(2.5, 1.5), larger(cast(u8) 9, 4));
     print("{}\n", first(int.[4, 5, 6]));
     print("{} {}\n", describe("s"), describe(Vec2.{}));
 }
@@ -4167,6 +4167,49 @@ example.rig:1:34: error: '+' needs numbers, not 'bool'
                                      ^
     in 'inner' with T = bool, called at example.rig:2:32
     in 'outer' with T = bool, called at example.rig:5:10
+```
+
+**Basic's generics.** Basic (section 2.14) is written with generic procedures where one procedure serves many types, so each has one name; its `README.md` says what each does and at which edges. Its maths, in `math.rig`, are `min :: (a: $T, b: T) -> T`, `max`, of the same signature, and `clamp :: (value: $T, low: T, high: T) -> T`, which have no `#modify`: they take any type their bodies' `<` and `>` take, every integer and float type, an enum and a struct that declares both operators (section 7.13), and any other is their body's error, `'<' needs numbers, not 'Vec2'`, followed by the instance's chain line (above). `abs :: (value: $T) -> T` takes an integer or a float type, its `#modify` (section 7.12) refusing any other at the call, `'abs' refused T = Vec2: abs takes an integer or a float`. C's math functions are each one procedure over `float32` and `float64`, `sqrt :: (x: $T) -> T`, and so are `cbrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `exp2`, `log`, `log2`, `log10`, `floor`, `ceil`, `round` and `trunc`, and of two values `atan2 :: (y: $T, x: T) -> T`, `pow :: (base: $T, exponent: T) -> T`, `hypot :: (x: $T, y: T) -> T` and `mod :: (a: $T, b: T) -> T`: the instance for `float32` calls C's float function (`sqrtf`), and the one for `float64` C's double one (`sqrt`). Each one's `#modify` gives an integer `T` the instance of `float32`, the type an untyped number takes as a float (section 3.12), so `sqrt(2)` is `sqrt(2.0)`, both calling `sqrt(T = float32)`, and refuses any type but the two floats, `'sqrt' refused T = string: sqrt takes a float32 or a float64`. A typed integer is given that instance too, and no integer converts to a float implicitly (section 3.13), so with `n` an `int`, `sqrt(n)` is `argument 1 of 'sqrt' has type 'int', which can't be converted to 'float32'`, at the argument: a `cast` says which float it is meant to be. Untyped arguments meet these as any generic's do (above): when all are untyped, their default type makes the instance, so `min(1, 2.5)`, `sqrt(2.0)` and `sin(PI)` are `float32`'s, and a `float64` one needs a typed argument, `sqrt(cast(float64) 2)`, as a `u64` one does, `clamp(cast(u64) 7, 10, 20)`; `max(18446744073709551615, 1)` needs none, a literal past `int`'s largest being a `u64` (section 3.12).
+
+```rig
+#import "Basic";
+
+Mode :: enum { A; B; C; }
+
+main :: () {
+    print("{} {} {}\n", min(3, 7), max(2.5, 1.5), clamp(cast(u8) 9, 0, 5));
+    print("{} ", abs(-4));
+    print_float(sqrt(cast(float64) 2), 6);
+    print(" {}\n", min(Mode.C, Mode.B));
+}
+```
+
+```text
+3 2.5 5
+4 1.414214 B
+```
+
+```rig error
+#import "Basic";
+
+main :: () {
+    s := sqrt("x");
+    a := abs(true);
+    n := 2;
+    r := sqrt(n);
+}
+```
+
+```text
+example.rig:4:10: error: 'sqrt' refused T = string: sqrt takes a float32 or a float64
+        s := sqrt("x");
+             ^
+example.rig:5:10: error: 'abs' refused T = bool: abs takes an integer or a float
+        a := abs(true);
+             ^
+example.rig:7:15: error: argument 1 of 'sqrt' has type 'int', which can't be converted to 'float32'
+        r := sqrt(n);
+                  ^
 ```
 
 ### 7.12 #modify

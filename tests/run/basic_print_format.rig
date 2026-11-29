@@ -13,7 +13,7 @@ Vec2 :: struct { x: int; y: int; }
 
 // Forwards its arguments to print, spread with .., so each is one of
 // print's.
-log :: (format: string, args: ..Any) {
+trace :: (format: string, args: ..Any) {
     print(format, ..args);
 }
 
@@ -59,7 +59,7 @@ main :: () {
     print("{}\n", "{}");
     print("{}\n", string.["a", "b"]);
 
-    log("{} and {}\n", "forwarded", 2);
+    trace("{} and {}\n", "forwarded", 2);
     whole("{} {}\n", 1, "x");
 
     // Basic and C write through the same stdout buffer.
@@ -110,7 +110,7 @@ poison_allocator_proc :: (mode: Allocator_Mode, size: int, old_size: int, old_me
     }
     memory := alloc(size, HEAP_ALLOCATOR);
     if memory == null { return null; }
-    copy_memory(memory, old_memory, min_int(old_size, size));
+    copy_memory(memory, old_memory, min(old_size, size));
     set_memory(old_memory, 35, old_size); // '#'
     free(old_memory, HEAP_ALLOCATOR);
     return memory;
