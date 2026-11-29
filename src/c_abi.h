@@ -26,7 +26,10 @@
 //   one integer of its size, whatever its fields (a struct of two floats
 //   is an i64, in rcx or rax, never in xmm0). Any other size, 0 included,
 //   is passed as a pointer to a copy the caller makes, and returned through
-//   a hidden pointer. Registers go by position, so none runs out.
+//   a hidden pointer. Registers go by position, so none runs out. An empty
+//   struct is 4 bytes in MSVC's C, passed as an i32, and 0 in Rig, so
+//   Rig's size-0 aggregates, and the structs holding them, don't match C
+//   there (the plan's Fact 9).
 //
 // A piece's IR type is i64 or f64 on SysV, one per eightbyte, where clang
 // writes i24, i40 or <2 x float>: the IR has no such types, and the

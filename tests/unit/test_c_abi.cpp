@@ -2,9 +2,12 @@
 // target (issue #236, c_abi.h). Every expected part is the pinned clang's
 // lowering of the same C types (clang -x c -S -emit-llvm), for
 // x86_64-unknown-linux-gnu and x86_64-pc-windows-msvc, but where Rig's IR
-// types a SysV piece i64 or f64 for each eightbyte (c_abi.h says why). The
-// plan is docs/superpowers/plans/2026-11-29-c-structs-by-value.md, whose
-// Facts 1 and 2 list clang's lowerings.
+// types a SysV piece i64 or f64 for each eightbyte (c_abi.h says why), and
+// where an empty struct's size differs: Rig's is 0 bytes and MSVC's C's 4,
+// so the Empty and EF rows on Windows are Rig's rule, not what C does with
+// the same type. The plan is
+// docs/superpowers/plans/2026-11-29-c-structs-by-value.md, whose Facts 1
+// and 2 list clang's lowerings, and Fact 9 the empty struct's limitation.
 
 #include "test.h"
 
@@ -50,9 +53,12 @@ static const char *const C_ABI_TYPES =
     "NV :: struct { a: Vector2; b: Vector2; }\n"
     "Tagged :: union #tagged { f: float32; i: s32; }\n"
     "Tagged16 :: union #tagged { d: float64; i: s64; }\n"
+    "TF :: union #tagged { a: float32; b: float32; }\n"
+    "TD :: union #tagged { a: float64; b: float64; }\n"
     "P1 :: struct { p: *void; }\n"
     "PN :: struct { p: *void; n: s64; }\n"
     "F3I :: struct { f: [3]float32; i: s32; }\n"
+    "F4 :: struct { f: [4]float32; }\n"
     "BF :: struct { b: bool; f: float32; }\n"
     "Empty :: struct {}\n"
     "EF :: struct { e: Empty; f: float32; }\n"
@@ -178,9 +184,16 @@ TEST(c_abi_classifies_like_clang_on_linux) {
         {"NV", "pieces f64 f64"},
         {"Tagged", "pieces i64"},
         {"Tagged16", "pieces i64 i64"},
+        // A tagged union's tag (a u8 at 0, not one of its fields) makes its
+        // eightbyte INTEGER, floats beside it or not: clang's i64 for
+        // { unsigned char tag; union { float a; float b; }; }, and its i8,
+        // double for the same of two doubles.
+        {"TF", "pieces i64"},
+        {"TD", "pieces i64 f64"},
         {"P1", "pieces i64"},
         {"PN", "pieces i64 i64"},
         {"F3I", "pieces f64 i64"},
+        {"F4", "pieces f64 f64"},
         {"BF", "pieces i64"},
         {"Empty", "ignored"},
         {"EF", "pieces f64"},
@@ -197,7 +210,9 @@ TEST(c_abi_classifies_like_clang_on_windows) {
     // register, whatever their fields (Vector2 and D1 too, never in xmm0:
     // the plan's Review Focus 5); every other size, an empty struct's 0
     // included, goes as a pointer to the caller's copy, and comes back
-    // through sret.
+    // through sret. Empty and EF are Rig's rule alone: MSVC's C makes an
+    // empty struct 4 bytes, so clang passes C's Empty as an i32 and C's EF
+    // (8 bytes there) as an i64 (the plan's Facts 2 and 9).
     Arena a = arena_make();
     Ast_File *f = nullptr;
     check_c_abi_types(&a, &f);
@@ -208,6 +223,7 @@ TEST(c_abi_classifies_like_clang_on_windows) {
         {"UFD", "pieces i64"},
         {"UIF", "pieces i32"},
         {"Tagged", "pieces i64"},
+        {"TF", "pieces i64"},
         {"P1", "pieces i64"},
         {"S1", "pieces i8"},
         {"S2", "pieces i16"},
@@ -226,6 +242,8 @@ TEST(c_abi_classifies_like_clang_on_windows) {
         {"D2", "reference"},
         {"DI", "reference"},
         {"Tagged16", "reference"},
+        {"TD", "reference"},
+        {"F4", "reference"},
         {"Names", "reference"},
         {"S24", "reference"},
         {"S32", "reference"},
@@ -288,6 +306,15 @@ TEST(c_abi_runs_out_of_registers_like_clang) {
     CHECK_STR(c_signature_text(&a, f, TARGET_WINDOWS_X64, five_rects, 5, nullptr),
               "Rectangle reference, Rectangle reference, Rectangle reference, Rectangle reference, "
               "Rectangle reference -> none");
+
+    // An aggregate's integer pieces take integer registers as scalars do:
+    // three S16s fill rdi to r9, and the fourth goes on the stack (clang's
+    // i64 x6, then ptr byval(S16)).
+    static const char *const four_s16[] = {"S16", "S16", "S16", "S16"};
+    CHECK_STR(c_signature_text(&a, f, TARGET_LINUX_X64, four_s16, 4, nullptr),
+              "S16 pieces i64 i64, S16 pieces i64 i64, S16 pieces i64 i64, S16 memory -> none");
+    CHECK_STR(c_signature_text(&a, f, TARGET_WINDOWS_X64, four_s16, 4, nullptr),
+              "S16 reference, S16 reference, S16 reference, S16 reference -> none");
 
     // A scalar that finds no register left goes on the stack and takes
     // none, so the struct after it still fits in what's left of the other
