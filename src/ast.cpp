@@ -127,6 +127,16 @@ static void out_operator(Array<u8> *buffer, Token_Kind op) {
 
 static void dump_type(Array<u8> *buffer, Ast_Type *type);
 
+// A written type's name, after its qualifier and a '.' when it has one:
+// Value, J.Value.
+static void out_qualified(Array<u8> *buffer, Ast_Type *type) {
+    if (type->qualifier.count) {
+        out(buffer, type->qualifier);
+        out(buffer, ".");
+    }
+    out(buffer, type->name);
+}
+
 // " (returns int int)", or nothing when there are no results.
 static void dump_results(Array<u8> *buffer, Array<Ast_Type *> results) {
     if (!results.count) return;
@@ -145,11 +155,13 @@ static void dump_results(Array<u8> *buffer, Array<Ast_Type *> results) {
 // arguments are each a written type or an expression, dumped as either is:
 // (instance Ring int (binary + (int 4) (int 1))) for Ring(int, 4 + 1), and
 // (instance Ring T N) for Ring(T, N), whose names the parser read as types.
+// A module's type is written as it is in the source, J.Value, (instance
+// J.Map string int).
 static void dump_type(Array<u8> *buffer, Ast_Type *type) {
     switch (type->kind) {
     case AST_TYPE_INSTANCE:
         out(buffer, "(instance ");
-        out(buffer, type->name);
+        out_qualified(buffer, type);
         for (s64 i = 0; i < type->args.count; i++) {
             out(buffer, " ");
             dump(buffer, type->args[i]);
@@ -193,12 +205,43 @@ static void dump_type(Array<u8> *buffer, Ast_Type *type) {
         break;
     default:
         if (type->declares) out(buffer, "$");
-        out(buffer, type->name);
+        out_qualified(buffer, type);
         break;
     }
 }
 
+// The visibility of `node` when it's a top-level declaration of a kind that
+// has one (spec 2.14, Visibility); VISIBILITY_EXPORT for any other node.
+static Visibility declared_visibility(Ast *node) {
+    switch (node->kind) {
+    case AST_PROC: return ((Ast_Proc *)node)->visibility;
+    case AST_VAR: return ((Ast_Var *)node)->visibility;
+    case AST_CONST: return ((Ast_Const *)node)->visibility;
+    case AST_STRUCT: return ((Ast_Struct *)node)->visibility;
+    case AST_ENUM: return ((Ast_Enum *)node)->visibility;
+    case AST_LOAD: return ((Ast_Load *)node)->visibility;
+    default: return VISIBILITY_EXPORT;
+    }
+}
+
+static void dump_bare(Array<u8> *buffer, Ast *node);
+
+// A node, as dump_bare writes it; a declaration that isn't public (spec
+// 2.14) inside (scope_module ...) or (scope_file ...), as in (scope_file
+// (proc helper (params) (block))). A public one, and every node that isn't
+// a top-level declaration, is written as it is.
 static void dump(Array<u8> *buffer, Ast *node) {
+    Visibility visibility = declared_visibility(node);
+    if (visibility == VISIBILITY_EXPORT) {
+        dump_bare(buffer, node);
+        return;
+    }
+    out(buffer, visibility == VISIBILITY_MODULE ? "(scope_module " : "(scope_file ");
+    dump_bare(buffer, node);
+    out(buffer, ")");
+}
+
+static void dump_bare(Array<u8> *buffer, Ast *node) {
     switch (node->kind) {
     case AST_PROC: {
         Ast_Proc *proc = (Ast_Proc *)node;
@@ -595,9 +638,14 @@ static void dump(Array<u8> *buffer, Ast *node) {
     case AST_BREAK: out(buffer, "(break)"); break;
     case AST_CONTINUE: out(buffer, "(continue)"); break;
     case AST_LOAD: {
-        // (load "a.rig") for #load "a.rig";, (import "Basic") for #import "Basic";.
+        // (load "a.rig") for #load "a.rig";, (import "Basic") for #import "Basic";,
+        // (import J "json") for J :: #import "json";.
         Ast_Load *load = (Ast_Load *)node;
         out(buffer, load->is_import ? "(import " : "(load ");
+        if (load->alias.count) {
+            out(buffer, load->alias);
+            out(buffer, " ");
+        }
         out_quoted(buffer, load->path);
         out(buffer, ")");
         break;
@@ -790,6 +838,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         RIG_ASSERT(!from->is_broken);
         Ast_Proc *to = node_like(a, from);
         to->name = from->name;
+        to->visibility = from->visibility;  // an instance's is its generic's
         to->params = clone_list(a, from->params);
         to->is_c_variadic = from->is_c_variadic;
         to->c_dots_pos = from->c_dots_pos;
@@ -844,6 +893,8 @@ Ast *ast_clone(Arena *a, Ast *node) {
         Ast_Type *from = (Ast_Type *)node;
         Ast_Type *to = node_like(a, from);
         to->name = from->name;
+        to->qualifier = from->qualifier;
+        to->qualifier_pos = from->qualifier_pos;
         to->pointee = clone_type(a, from->pointee);
         to->count = ast_clone(a, from->count);
         to->element = clone_type(a, from->element);
@@ -908,6 +959,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         Ast_Var *from = (Ast_Var *)node;
         Ast_Var *to = node_like(a, from);
         to->name = from->name;
+        to->visibility = from->visibility;
         to->type_expr = clone_type(a, from->type_expr);
         to->value = ast_clone(a, from->value);
         to->is_uninitialized = from->is_uninitialized;
@@ -920,6 +972,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         Ast_Const *from = (Ast_Const *)node;
         Ast_Const *to = node_like(a, from);
         to->name = from->name;
+        to->visibility = from->visibility;
         to->value = ast_clone(a, from->value);
         to->levels = from->levels;
         to->end = from->end;
@@ -1146,6 +1199,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         Ast_Struct *from = (Ast_Struct *)node;
         Ast_Struct *to = node_like(a, from);
         to->name = from->name;
+        to->visibility = from->visibility;  // an instance's is its generic's
         to->fields = clone_list(a, from->fields);
         to->is_union = from->is_union;
         to->is_tagged = from->is_tagged;

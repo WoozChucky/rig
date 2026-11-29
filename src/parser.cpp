@@ -51,6 +51,11 @@ struct Parser {
     // '$' before a parameter's name: it's generic (Ast_Proc.is_generic,
     // parse_procedure).
     bool read_a_dollar;
+    // The visibility of the file's next top-level declaration (spec 2.14):
+    // the last #scope_module, #scope_file or #scope_export at its top level,
+    // VISIBILITY_EXPORT before any. A Parser reads one file, so each file
+    // starts public (parse_top_level_declaration).
+    Visibility visibility;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -141,21 +146,36 @@ static bool is_load_or_import(Token *t) {
     return is_directive(t, "load") || is_directive(t, "import");
 }
 
-// Whether token t is a directive that begins a top-level declaration of its
-// own (parse_declaration): #load, #import, #run or #if (spec 2.13, 2.14,
-// 7.8, 4.9). After a signature, or a variable's procedure type, one means
-// the declaration being read stopped short there: it begins the next one.
-static bool is_top_level_directive(Token *t) {
-    return is_load_or_import(t) || is_directive(t, "run") || is_directive(t, "if");
+// Whether token t is #scope_module, #scope_file or #scope_export (spec
+// 2.14): at a file's top level, it sets the visibility of the declarations
+// after it in the file (parse_top_level_declaration). It declares nothing
+// and takes no ';'. Where it's misplaced, or passed over by the recovery,
+// it follows a #load's rules (below), but that it names no file, so the
+// program lacks none; and one in column 1 is a top-level declaration's
+// start, as a procedure's is there (starts_declaration): it can't be a
+// statement or a field, so it ends a body or a struct never closed.
+static bool is_scope_directive(Token *t) {
+    return is_directive(t, "scope_module") || is_directive(t, "scope_file") || is_directive(t, "scope_export");
 }
 
-// A #load (or an #import, `directive`) anywhere but where a top-level
-// declaration starts, at its '#': "#load can only be at the top level",
-// naming the directive written. The file it names isn't loaded, so the
-// program lacks it.
+// Whether token t is a directive that begins a top-level declaration of its
+// own (parse_declaration): #load, #import, #run or #if (spec 2.13, 2.14,
+// 7.8, 4.9), or a #scope_ directive, which isn't a declaration but begins
+// what follows it. After a signature, or a variable's procedure type, one
+// means the declaration being read stopped short there: it begins the next
+// one.
+static bool is_top_level_directive(Token *t) {
+    return is_load_or_import(t) || is_directive(t, "run") || is_directive(t, "if") || is_scope_directive(t);
+}
+
+// A #load (or an #import, or a #scope_ directive, `directive`) anywhere but
+// where a top-level declaration starts, at its '#': "#load can only be at
+// the top level", naming the directive written. The file a #load or an
+// #import names isn't loaded, so the program lacks it; a #scope_ directive
+// names none.
 static void error_misplaced_load(Parser *p, Token *directive) {
     diag_error(p->diag, directive->pos, "#" STR_FMT " can only be at the top level", STR_ARG(directive->text));
-    p->lost_a_file = true;
+    if (is_load_or_import(directive)) p->lost_a_file = true;
 }
 
 static bool load_resumes_here(Parser *p);
@@ -165,10 +185,11 @@ static bool load_resumes_here(Parser *p);
 // top-level declaration: where an expression, a type, a parameter, a block,
 // a ';', a ')' or an operator should be. Unless the recovery resumes at it
 // (load_resumes_here), which reads it as the top-level load it is: what
-// was expected before it is then what's missing.
+// was expected before it is then what's missing. A #scope_ directive is
+// said the same way.
 static void error_expected_or_load(Parser *p, const char *expected) {
     Token *t = peek(p);
-    if (is_load_or_import(t) && !load_resumes_here(p)) {
+    if ((is_load_or_import(t) || is_scope_directive(t)) && !load_resumes_here(p)) {
         error_misplaced_load(p, t);
     } else {
         error_expected(p, expected);
@@ -521,6 +542,30 @@ static Ast *parse_literal(Parser *p, Ast_Type *type_expr, s32 type_height, Token
     return literal;
 }
 
+// Whether expression e is a member of a name, written as a module's type
+// is, J.Value (spec 2.14): neither the name nor the member in parentheses,
+// as no type is. A member in parentheses starts at the '(' before its
+// operand.
+static bool module_member(Ast *e) {
+    if (e->kind != AST_MEMBER) return false;
+    Ast *operand = ((Ast_Member *)e)->operand;
+    bool same_start = e->start.line == operand->start.line && e->start.col == operand->start.col;
+    return operand->kind == AST_NAME && !ast_in_parentheses(operand) && same_start;
+}
+
+// The written type of `kind` (AST_TYPE_NAME or AST_TYPE_INSTANCE) that
+// a module's member names (module_member): J.Value as parse_type reads it,
+// at the member's name, starting at its qualifier.
+static Ast_Type *member_type(Parser *p, Ast_Member *member, Ast_Kind kind) {
+    Ast_Name *qualifier = (Ast_Name *)member->operand;
+    Ast_Type *type = ast_new<Ast_Type>(p->arena, kind, member->pos);
+    type->start = qualifier->start;
+    type->name = member->name;
+    type->qualifier = qualifier->name;
+    type->qualifier_pos = qualifier->pos;
+    return type;
+}
+
 // postfix = primary { '(' [expression {',' expression}] ')' | '[' expression ']'
 //                   | '.' '*' | '.' IDENT | '.' '{' fields '}' | '.' '[' values ']' }
 //
@@ -531,14 +576,17 @@ static Ast *parse_literal(Parser *p, Ast_Type *type_expr, s32 type_height, Token
 // name a type, of the literal that follows: a struct's (Vec2.{1, 2}), or an
 // array's whose elements are of that type (int.[1, 2]); so does one after a
 // call of a name, which is then a generic struct's instance (spec 3.23),
-// Pair(string, int).{"ann", 36}; after anything else, a name in parentheses
-// included, (Pair)(u8, u8) and a.Pair(u8, u8) too, it's "expected a field's
-// name". The lexer reads a '*' after a '.' alone (lexer.h), so p.*=5 is
-// p.* = 5.
+// Pair(string, int).{"ann", 36}; and so does a module's type, a member of
+// a name, J.Value.{2}, or a call of one, J.Box(int).{3} (spec 2.14), a
+// qualified type as parse_type reads one (module_member); after anything
+// else, a name in parentheses included, (Pair)(u8, u8), (J.Value) and
+// a.b.Pair(u8, u8) too, it's "expected a field's name". The lexer reads a
+// '*' after a '.' alone (lexer.h), so p.*=5 is p.* = 5.
 static Ast *parse_postfix(Parser *p) {
     Ast *e = parse_primary(p);
     Ast_Call *call = nullptr;  // the last call read, and where its ')' is
     Position call_end = {};
+    s32 call_args_height = 0;  // ... and the most its arguments reach
     for (;;) {
         if (!e) return nullptr;
         if (peek(p)->kind == TOKEN_DOT) {
@@ -568,6 +616,18 @@ static Ast *parse_postfix(Parser *p) {
                 Ast_Type *type = ast_new<Ast_Type>(p->arena, AST_TYPE_NAME, e->pos);
                 type->name = ((Ast_Name *)e)->name;
                 e = parse_literal(p, type, 0, dot, e->start);
+            } else if ((after->kind == TOKEN_LBRACE || after->kind == TOKEN_LBRACKET) && module_member(e)) {
+                // A module's type, J.Value.{...} (spec 2.14), as a name's.
+                e = parse_literal(p, member_type(p, (Ast_Member *)e, AST_TYPE_NAME), 0, dot, e->start);
+            } else if ((after->kind == TOKEN_LBRACE || after->kind == TOKEN_LBRACKET) && e == call &&
+                       module_member(call->callee)) {
+                // A module's instance, J.Box(int).{...}, as below, but the
+                // member a level the instance hasn't: its height is its
+                // arguments' and its own '(' (a name's call's is the same).
+                Ast_Type *type = member_type(p, (Ast_Member *)call->callee, AST_TYPE_INSTANCE);
+                type->args = call->args;
+                type->end = call_end;
+                e = parse_literal(p, type, call_args_height + 1, dot, e->start);
             } else if ((after->kind == TOKEN_LBRACE || after->kind == TOKEN_LBRACKET) && e == call &&
                        call->callee->kind == AST_NAME && !ast_in_parentheses(call->callee)) {
                 // The call was an instance of a generic struct, the
@@ -614,6 +674,7 @@ static Ast *parse_postfix(Parser *p) {
         call->start = e->start;
         call->callee = e;
         s32 height = p->height;  // the callee's; the call is a level above it and its arguments
+        call_args_height = 0;
         if (peek(p)->kind != TOKEN_RPAREN) {
             for (;;) {
                 if (!open_level(p)) return nullptr;
@@ -621,6 +682,7 @@ static Ast *parse_postfix(Parser *p) {
                 p->levels--;
                 if (!arg) return nullptr;
                 if (p->height > height) height = p->height;
+                if (p->height > call_args_height) call_args_height = p->height;
                 array_add(&call->args, arg);
                 if (peek(p)->kind != TOKEN_COMMA) break;
                 advance(p);
@@ -938,11 +1000,14 @@ static bool type_declaration_follows(Parser *p, s64 ahead) {
 // declares a procedure or a type, or holds a #run { }
 // (branch_declares_top_level), which only a top-level #if's branch can.
 // An operator's declaration in column 1, `operator + :: (` (spec 7.13,
-// operator_at), is one too, a procedure only the top level declares.
+// operator_at), is one too, a procedure only the top level declares; and so
+// is a #scope_ directive in column 1 (spec 2.14), which only a file's top
+// level has.
 static bool branch_declares_top_level(Parser *p);
 
 static bool starts_declaration(Parser *p) {
     Token *t = peek(p);
+    if (is_scope_directive(t)) return t->pos.col == 1;
     if (is_directive(t, "run")) return t->pos.col == 1 && peek(p, 1)->kind == TOKEN_LBRACE;
     if (is_directive(t, "if")) return t->pos.col == 1 && branch_declares_top_level(p);
     if (operator_at(p, p->next)) return t->pos.col == 1;
@@ -1759,6 +1824,16 @@ static bool parse_statements(Parser *p, Ast_Block *block, bool in_case) {
             if (run < 0) report_misplaced_loads(p, &loads);
             continue;
         }
+        // A #scope_ directive, indented (one in column 1 ends the body,
+        // above), declares nothing either, and takes no ';': it alone is
+        // skipped, reported as a misplaced load is, or held with the run's
+        // when it's in a statement of the run (an #if's branch), which may
+        // be read again at the top level.
+        if (is_scope_directive(peek(p))) {
+            array_add(&loads, advance(p));
+            if (run < 0) report_misplaced_loads(p, &loads);
+            continue;
+        }
         // A statement in the run (an #if) holds its misplaced loads with the
         // run's, read again with it at the top level or reported with them.
         Array<Token *> *held_loads = p->held_loads;
@@ -1798,7 +1873,8 @@ static Ast_Block *parse_block(Parser *p) {
 }
 
 // type = '*' type | '[' expression ']' type | '[' ']' type | '[' '..' ']' type
-//        | proc_type | IDENT | IDENT '(' [argument {',' argument}] ')'
+//        | proc_type | name | name '(' [argument {',' argument}] ')'
+// name = [IDENT '.'] IDENT
 //
 // [N]T is an array of N T's, N any expression (the checker needs it to be
 // a constant); []T a view of T's; [..]T a resizable array of T's (spec
@@ -1806,6 +1882,13 @@ static Ast_Block *parse_block(Parser *p) {
 // and the allocator it came from: the allocator is Preload's, so the
 // checker needs Preload for it. The height kept for the expression around a
 // type, if any, stays as it was: a count's isn't part of it.
+//
+// A name after another and a '.' is a module's type, J.Value, J being a
+// named import's name (spec 2.14), an instance of a module's generic struct
+// too, J.Map(string, int): the type's `qualifier`, which the checker
+// resolves. A name followed by a '.' and anything else is the name alone,
+// the '.' left for what reads it: a literal's, `[]Vec2.{}` ("expected a
+// field's name" there, as a type value takes no literal).
 //
 // A type's '*', '[]', '[N]', '[..]', a procedure type's '(' and an
 // instance's (Map(K, V), spec 3.23) are a level each of the compiler's
@@ -1828,9 +1911,19 @@ static Ast_Block *parse_block(Parser *p) {
 // levels, naming it in a message, does so in a loop (type_name).
 static Ast_Type *parse_type_level(Parser *p);
 
+// Whether the token `ahead` of the next one and the two after it are a
+// qualified name, IDENT '.' IDENT, a module's type where a type is
+// written (spec 2.14).
+static bool qualified_name_follows(Parser *p, s64 ahead) {
+    return peek(p, ahead)->kind == TOKEN_IDENT && peek(p, ahead + 1)->kind == TOKEN_DOT &&
+           peek(p, ahead + 2)->kind == TOKEN_IDENT;
+}
+
 static Ast_Type *parse_type(Parser *p) {
     Token *t = peek(p);
-    bool instance = t->kind == TOKEN_IDENT && peek(p, 1)->kind == TOKEN_LPAREN;
+    bool instance = t->kind == TOKEN_IDENT &&
+                    (peek(p, 1)->kind == TOKEN_LPAREN ||
+                     (qualified_name_follows(p, 0) && peek(p, 3)->kind == TOKEN_LPAREN));
     if (t->kind != TOKEN_STAR && t->kind != TOKEN_LBRACKET && t->kind != TOKEN_LPAREN && !instance) {
         return parse_type_level(p);
     }
@@ -2028,6 +2121,11 @@ static Ast *parse_expression_in_type(Parser *p) {
 // type's or a constant's: the checker reads one where the struct takes a
 // constant as the constant it names. A '(' starts no type here, as a
 // constant's value in parentheses may.
+//
+// A module's instance, J.Map(int, string) (spec 2.14), is a written type
+// as an instance is: no expression written so is a constant. But J.Key,
+// with no '(', stays an expression, as Mode.B is: whether it names a
+// module's type or an enum's member is the checker's to say.
 static Ast *parse_instance_argument(Parser *p) {
     Token_Kind kind = peek(p)->kind;
     bool type = kind == TOKEN_STAR || kind == TOKEN_LBRACKET || kind == TOKEN_DOLLAR;
@@ -2035,6 +2133,7 @@ static Ast *parse_instance_argument(Parser *p) {
     bool builtin = string_eq(text, str("size_of")) || string_eq(text, str("type_info"));
     if (kind == TOKEN_IDENT && !(builtin && peek(p, 1)->kind == TOKEN_LPAREN)) {
         s64 after = p->next + 1;
+        if (qualified_name_follows(p, 0) && peek(p, 3)->kind == TOKEN_LPAREN) after = p->next + 3;
         if (p->tokens[after].kind == TOKEN_LPAREN) {
             s64 close = closing_paren(p, after);
             after = close < 0 ? after : close + 1;  // a token follows the ')': the last one is TOKEN_EOF
@@ -2045,7 +2144,8 @@ static Ast *parse_instance_argument(Parser *p) {
 }
 
 // An instance of a generic struct (spec 3.23), Map(string, int), the
-// parser past its name, at the '(': an AST_TYPE_INSTANCE at the name, its
+// parser past its name (a module's one's too, J.Map, whose qualifier the
+// caller sets), at the '(': an AST_TYPE_INSTANCE at the name, its
 // arguments in order (parse_instance_argument), kept with its ')'. Whether
 // the name is a generic struct's, and how many arguments it takes, is the
 // checker's to say.
@@ -2132,11 +2232,30 @@ static Ast_Type *parse_type_level(Parser *p) {
         return named;
     }
     if (t->kind == TOKEN_IDENT) {
+        // J.Value: the node at the name, as a member is at its own, starting
+        // at the qualifier.
+        Token *qualifier = nullptr;
+        Token *name = t;
+        if (qualified_name_follows(p, 0)) {
+            qualifier = advance(p);
+            advance(p);  // the '.'
+            name = peek(p);
+        }
         advance(p);
-        if (peek(p)->kind == TOKEN_LPAREN) return parse_instance(p, t);
-        Ast_Type *named = ast_new<Ast_Type>(p->arena, AST_TYPE_NAME, t->pos);
-        named->name = t->text;
-        return named;
+        Ast_Type *type = nullptr;
+        if (peek(p)->kind == TOKEN_LPAREN) {
+            type = parse_instance(p, name);
+            if (!type) return nullptr;
+        } else {
+            type = ast_new<Ast_Type>(p->arena, AST_TYPE_NAME, name->pos);
+            type->name = name->text;
+        }
+        if (qualifier) {
+            type->qualifier = qualifier->text;
+            type->qualifier_pos = qualifier->pos;
+            type->start = qualifier->pos;
+        }
+        return type;
     }
     error_expected_or_load(p, "a type");
     return nullptr;
@@ -2575,7 +2694,10 @@ static Braced_Next braced_next(Parser *p, s64 *first_load, Array<Token *> *loads
 // can't be among a struct's fields, for now" ("... among a union's members
 // ..."), at the '#if', and the declaration is given up. A #load among the
 // fields is reported and skipped, as in a body (skip_misplaced_load), and
-// the fields after it are kept.
+// the fields after it are kept. A #scope_ directive (spec 2.14) in column 1
+// ends the fields too (starts_declaration), read as the top level's;
+// anywhere else among them it's "#scope_file can only be at the top
+// level", at it, and the declaration is given up, as for an #if.
 //
 // The #loads in column 1 right before such an end are read again at the
 // top level, as after a body never closed (parse_block_rest): "expected
@@ -2632,6 +2754,10 @@ static bool parse_members(Parser *p, Ast_Struct *s) {
             diag_error(p->diag, field_name->pos,
                        members ? "#if can't be among a union's members, for now"
                                : "#if can't be among a struct's fields, for now");
+            return false;
+        }
+        if (is_scope_directive(field_name)) {
+            error_misplaced_load(p, field_name);
             return false;
         }
         if (field_name->kind == TOKEN_UNION || field_name->kind == TOKEN_STRUCT) {
@@ -2847,6 +2973,10 @@ static Ast *parse_enum(Parser *p, Token *name) {
             diag_error(p->diag, member_name->pos, "#if can't be among an enum's members, for now");
             return nullptr;
         }
+        if (is_scope_directive(member_name)) {
+            error_misplaced_load(p, member_name);
+            return nullptr;
+        }
         if (member_name->kind != TOKEN_IDENT) {
             error_expected(p, "a member's name");
             return nullptr;
@@ -2873,7 +3003,7 @@ static Ast *parse_enum(Parser *p, Token *name) {
     return e;
 }
 
-// load = '#load' STRING ';' | '#import' STRING ';'
+// load = '#load' STRING ';' | [IDENT '::'] '#import' STRING ';'
 //
 // Another file of the program, which the loader reads (parser.h): by its
 // path, or, after #import, the module of that name (spec 2.14), which the
@@ -2893,11 +3023,17 @@ static Ast *parse_enum(Parser *p, Token *name) {
 // declaration, as after any error, or to one later on the same line
 // (`#load "a.rig" main :: () {}`), as parse_top_level_declaration does
 // after stray tokens.
+//
+// A named import, `J :: #import "json";` (spec 2.14), is an #import whose
+// `alias`, the name before its '::', the caller read (parse_declaration):
+// J, through which the module's names are reached, J.x. From its '#import'
+// on, it is read as any #import is, and at it. Only an #import has a name:
+// `J :: #load "x.rig";` is a constant whose value is a misplaced #load.
 static void skip_to_next_declaration(Parser *p, s64 start);
 static s64 declaration_after_stray_tokens(Parser *p, s64 start);
 static void resume_after_stray_tokens(Parser *p, s64 from, s64 resume);
 
-static Ast *parse_load(Parser *p) {
+static Ast *parse_load(Parser *p, Token *alias) {
     s64 start = p->next;
     Token *directive = advance(p);
     bool is_import = is_directive(directive, "import");
@@ -2920,6 +3056,10 @@ static Ast *parse_load(Parser *p) {
     load->is_import = is_import;
     load->file = -1;     // none until the loader follows it
     load->imports = -1;  // nor any scope it imports
+    if (alias) {
+        load->alias = alias->text;
+        load->alias_pos = alias->pos;
+    }
     if (!expect(p, TOKEN_SEMICOLON)) {
         s64 resume = declaration_after_stray_tokens(p, start);
         if (resume >= 0) {
@@ -3025,9 +3165,11 @@ static Ast *parse_operator(Parser *p) {
 //           | IDENT '::' proc_type ';'                        a procedure type's alias
 //           | IDENT ':' type ['=' (expression | '---')] ';'   a global variable
 //           | IDENT ':=' expression ';'                       a global variable
-//           | load                                            #load or #import
+//           | load                                            #load or #import, a named one too
 //           | run
 //           | if_directive                                    its branches holding top_level*
+//
+// (A #scope_ directive, which declares nothing, is parse_top_level_declaration's.)
 //
 // After '::', a procedure's parameters start with '(' ')', '(' IDENT ':',
 // '(' IDENT ':=' or '(' '..'. Any other '(' begins a constant's value in
@@ -3064,7 +3206,7 @@ static bool variable_follows(Parser *p, s64 open);
 static Ast *parse_declaration(Parser *p) {
     if (is_directive(peek(p), "run")) return parse_run(p);
     if (is_directive(peek(p), "if")) return parse_if_directive(p, true);
-    if (is_load_or_import(peek(p))) return parse_load(p);
+    if (is_load_or_import(peek(p))) return parse_load(p, nullptr);
     if (peek(p)->kind == TOKEN_DEFER) {
         diag_error(p->diag, peek(p)->pos, "defer can only be in a body");
         return nullptr;
@@ -3095,6 +3237,7 @@ static Ast *parse_declaration(Parser *p) {
         return var;
     }
     if (!expect(p, TOKEN_COLON_COLON)) return nullptr;
+    if (is_directive(peek(p), "import")) return parse_load(p, name);
     if (procedure_follows(p, 0) && !proc_type_alias_follows(p, 0)) return parse_procedure(p, name);
     if (peek(p)->kind == TOKEN_STRUCT || peek(p)->kind == TOKEN_UNION) return parse_struct(p, name);
     if (peek(p)->kind == TOKEN_ENUM || peek(p)->kind == TOKEN_ENUM_FLAGS) return parse_enum(p, name);
@@ -3185,6 +3328,18 @@ static bool starts_if(Parser *p) {
     return is_directive(t, "if") && p->tokens[p->next - 1].pos.line != t->pos.line;
 }
 
+// Whether the next token is a #scope_ directive that starts a line (spec
+// 2.14), as starts_load asks of a #load: where the recovery resumes,
+// outside any braces, so the visibility it sets still holds for what
+// follows it. Asked after a top-level declaration's first token, so a
+// token came before it. (One in column 1 is where it resumes inside braces
+// too: starts_declaration.)
+static bool starts_scope(Parser *p) {
+    RIG_ASSERT(p->next > 0);
+    Token *t = peek(p);
+    return is_scope_directive(t) && p->tokens[p->next - 1].pos.line != t->pos.line;
+}
+
 // Whether the next token is an #if in column 1, which the recovery resumes
 // at inside braces too, as at a procedure's declaration in column 1: a
 // branch written unindented, after a body never closed, is still read.
@@ -3208,9 +3363,10 @@ static bool closes_branch(Parser *p, s64 depth) {
 // skip_to_next_declaration counts them. The load is then read again as the
 // top-level one it is, and the file it names loaded, so it isn't misplaced
 // after all: where a body, a type or a value should be (`N ::` on the line
-// before it), the error is the usual one for what's missing.
+// before it), the error is the usual one for what's missing. So it does for
+// a #scope_ directive starting a line (starts_scope).
 static bool load_resumes_here(Parser *p) {
-    if (!starts_load(p)) return false;
+    if (!starts_load(p) && !starts_scope(p)) return false;
     s64 depth = 0;
     s64 parens = 0;
     for (s64 i = p->declaration; i < p->next; i++) count_open(p, i, &depth, &parens);
@@ -3221,9 +3377,9 @@ static bool load_resumes_here(Parser *p) {
 // next token that starts a line and begins a declaration (IDENT '::', an
 // operator's `operator + ::` as IDENT '::' is, and so 'operator' followed by
 // what follows a name, `operator := 1;`, the name it can't be, a global
-// variable's IDENT ':' or ':=' in column 1, or a #load, a #run or an #if
-// outside every brace, starts_load, starts_run and starts_if), or to the
-// end. A declaration the failed one stopped right at (an unclosed block, a
+// variable's IDENT ':' or ':=' in column 1, or a #load, a #run, an #if or
+// a #scope_ directive outside every brace, starts_load, starts_run,
+// starts_if and starts_scope), or to the end. A declaration the failed one stopped right at (an unclosed block, a
 // missing ';') is kept; otherwise at least one token is skipped, so the
 // parser always moves on.
 //
@@ -3262,7 +3418,8 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
     // (inside braces too: a body never closed); outside every brace, any
     // IDENT '::' in column 1, a constant's too, 'operator' in column 1 as
     // the name it can't be (`operator := 1;`, operator_keyword_misused), and
-    // a #load, a #run or an #if starting a line; and a global's outside
+    // a #load, a #run, an #if or a #scope_ directive starting a line; and a
+    // global's outside
     // every brace and parameter list. So is the '}' of the branch the
     // declaration was in.
     Token *stop = peek(p);
@@ -3271,7 +3428,7 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
     bool outside = depth <= 0;
     if (p->next > start &&
         (if_in_column_1(p) || starts_declaration(p) || closes_branch(p, depth) ||
-         (outside && (in_column_1 || starts_load(p) || starts_run(p) || starts_if(p))) ||
+         (outside && (in_column_1 || starts_load(p) || starts_run(p) || starts_if(p) || starts_scope(p))) ||
          (outside && parens <= 0 && starts_global(p)))) {
         return;
     }
@@ -3287,7 +3444,7 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
             return;
         }
         if (!first && starts_line && depth <= 0 && parens <= 0 && starts_global(p)) return;
-        if (!first && depth <= 0 && (starts_load(p) || starts_run(p) || starts_if(p))) return;
+        if (!first && depth <= 0 && (starts_load(p) || starts_run(p) || starts_if(p) || starts_scope(p))) return;
         if (!first && closes_branch(p, depth)) return;
         if (is_load_or_import(t)) p->lost_a_file = true;
         count_open(p, p->next, &depth, &parens);
@@ -3349,12 +3506,13 @@ static Token_Kind first_on_line(Parser *p, s64 start, s64 from, const Token_Kind
 // Whether the '(' at token `open` and its ')' are a signature's parameter
 // list, not a call's arguments: the ')' that closes it, on whatever line,
 // is followed by what only follows parameters, a body's '{', a return
-// type's '->' or a directive (`#foreign`) other than #load, #run and #if,
-// which begin the next declaration (is_top_level_directive). A call is
-// followed by its ';' (`foo("x");`, `foo(#run);`, a directive inside its
-// parentheses), or by the next line's code if the ';' is missing, a #load,
-// a #run or an #if too. A '(' never closed before the next declaration (an
-// identifier starting a line, then '::') or the end shows no signature.
+// type's '->' or a directive (`#foreign`) other than #load, #run, #if and
+// the #scope_ ones, which begin the next declaration
+// (is_top_level_directive). A call is followed by its ';' (`foo("x");`,
+// `foo(#run);`, a directive inside its parentheses), or by the next line's
+// code if the ';' is missing, a #load, a #run or an #if too. A '(' never
+// closed before the next declaration (an identifier starting a line, then
+// '::') or the end shows no signature.
 static bool parameters_follow(Parser *p, s64 open) {
     s64 depth = 0;
     for (s64 i = open; p->tokens[i].kind != TOKEN_EOF; i++) {
@@ -3378,12 +3536,12 @@ static bool parameters_follow(Parser *p, s64 open) {
 // not a procedure's signature with its '::' mistyped (`greet : () {`):
 // outside every parenthesis and bracket, its '=' or ';' comes before a
 // body's '{' or a directive other than #c_call (`#foreign`, `#no_abc`), or
-// a #load, a #run or an #if comes first: that begins the next declaration,
-// as parameters_follow takes it, and the variable is missing its ';' or its
-// value. Reaching none of them before the next declaration (an identifier
-// starting a line, followed by '::') or the end, it's taken for a
-// signature, as milestone 1 took any '(' there: procedures are declared
-// more often.
+// a #load, a #run, an #if or a #scope_ directive comes first: that begins
+// the next declaration, as parameters_follow takes it, and the variable is
+// missing its ';' or its value. Reaching none of them before the next
+// declaration (an identifier starting a line, followed by '::') or the
+// end, it's taken for a signature, as milestone 1 took any '(' there:
+// procedures are declared more often.
 static bool variable_follows(Parser *p, s64 open) {
     s64 depth = 0;
     for (s64 i = open; p->tokens[i].kind != TOKEN_EOF; i++) {
@@ -3491,7 +3649,31 @@ static Ast_Proc *broken_entry(Parser *p, s64 start) {
 // when only stray tokens came before a declaration later on the line, read
 // next; or, when those tokens began a global that failed, the global's
 // broken entry, the declaration later on its line read next.
+//
+// What it yields takes the visibility the file's last #scope_ directive set
+// (take_visibility). A #scope_ directive itself (spec 2.14) yields nothing:
+// it sets the visibility of what comes after it in the file, and takes no
+// ';'. In a top-level #if's branch it's refused for now, "#scope_file can't
+// be in an #if's branch, for now", at it, and sets nothing: the branches'
+// declarations take the visibility in force before the #if, since a branch
+// that set its own would need the loader's decision to know where it holds.
+static void take_visibility(Parser *p, Ast *decl);
+
 static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
+    Token *t = peek(p);
+    if (is_scope_directive(t)) {
+        advance(p);
+        if (p->branches > 0) {
+            diag_error(p->diag, t->pos, "#" STR_FMT " can't be in an #if's branch, for now", STR_ARG(t->text));
+        } else if (is_directive(t, "scope_module")) {
+            p->visibility = VISIBILITY_MODULE;
+        } else if (is_directive(t, "scope_file")) {
+            p->visibility = VISIBILITY_FILE;
+        } else {
+            p->visibility = VISIBILITY_EXPORT;
+        }
+        return;
+    }
     s64 start = p->next;
     p->declaration = start;
     Ast *decl = parse_declaration(p);
@@ -3515,7 +3697,9 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
             RIG_ASSERT(p->next <= resume);
             Token_Kind after = p->tokens[start + 1].kind;
             if (p->tokens[start].kind == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL)) {
-                array_add(into, (Ast *)broken_entry(p, start));
+                Ast *broken = broken_entry(p, start);
+                take_visibility(p, broken);
+                array_add(into, broken);
             }
             resume_after_stray_tokens(p, start, resume);
             return;
@@ -3529,7 +3713,35 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
         decl = broken_entry(p, start);
         skip_to_next_declaration(p, start);
     }
+    take_visibility(p, decl);
     array_add(into, decl);
+}
+
+// Gives top-level declaration `decl` the visibility in force (spec 2.14,
+// Parser.visibility), when it's one that has one: a procedure, a broken
+// entry included, whose name the checker still declares, but an operator's,
+// which is in no scope (its op set, a broken operator's too); a global, a
+// constant, a struct, a union or an enum; an #import, a named one too. A
+// #load, a #run and an #if take none: what an #if's branches declare took
+// it as they were read.
+static void take_visibility(Parser *p, Ast *decl) {
+    switch (decl->kind) {
+    case AST_PROC: {
+        Ast_Proc *proc = (Ast_Proc *)decl;
+        if (proc->op == TOKEN_EOF) proc->visibility = p->visibility;
+        break;
+    }
+    case AST_VAR: ((Ast_Var *)decl)->visibility = p->visibility; break;
+    case AST_CONST: ((Ast_Const *)decl)->visibility = p->visibility; break;
+    case AST_STRUCT: ((Ast_Struct *)decl)->visibility = p->visibility; break;
+    case AST_ENUM: ((Ast_Enum *)decl)->visibility = p->visibility; break;
+    case AST_LOAD: {
+        Ast_Load *load = (Ast_Load *)decl;
+        if (load->is_import) load->visibility = p->visibility;
+        break;
+    }
+    default: break;
+    }
 }
 
 // Whether an error was reported at `pos` already.
@@ -3589,7 +3801,7 @@ static Ast_Block *parse_top_level_block(Parser *p) {
 
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
-    Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, 0, false, nullptr, false, false};
+    Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT};
     Array<Ast *> declarations = {};
     while (peek(&p)->kind != TOKEN_EOF) parse_top_level_declaration(&p, &declarations);
     for (s64 i = 0; i < declarations.count; i++) ast_add_declaration(file, declarations[i]);

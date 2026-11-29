@@ -1190,6 +1190,22 @@ check('the grammar colours #type and the type after it', () => {
     assertScopes('#if A == #type (int) -> int || N == 3 {}', { N: null });
 });
 
+// Module scopes (issue #252, spec 2.14): a named import's name is a
+// module's, coloured as #foreign's library is, and #import after it, like
+// #scope_module, #scope_file and #scope_export, is a directive as any.
+check('the grammar colours a named import and the scope directives', () => {
+    assertScopes('J :: #import "json";', {
+        J: 'entity.name.namespace.rig',
+        '::': 'keyword.operator.declaration.rig',
+        '#import': 'keyword.other.directive.rig',
+    });
+    assertScopes('#scope_file', { '#scope_file': 'keyword.other.directive.rig' });
+    assertScopes('#scope_module', { '#scope_module': 'keyword.other.directive.rig' });
+    assertScopes('#scope_export', { '#scope_export': 'keyword.other.directive.rig' });
+    // A plain #import has no name before it.
+    assertScopes('#import "Basic";', { '#import': 'keyword.other.directive.rig' });
+});
+
 // Generic procedures (issue #226, spec 7.11): the '$' that declares a type
 // parameter has a scope of its own, and the name after it is a type's, as
 // every use of it is, in a procedure type's parameters too.

@@ -110,7 +110,8 @@ struct Ast {
     Position start;    // where the node's source starts: its leftmost token, the
                        // outermost '(' around it included; a message about a whole
                        // value points here (ast_new sets it to pos, the parser
-                       // moves it left for operators, calls and parentheses)
+                       // moves it left for operators, calls, parentheses and a
+                       // module's type, J.Value)
     Type *type;        // filled in by the checker; null until then, or after an error
     Ast_Any to_any;    // set by check_convert; the value keeps its own type
     bool is_constant;  // the checker knows the value while compiling, one scalar (spec 5.9); never
@@ -123,11 +124,28 @@ struct Ast {
                        // Type * it denotes here (check_expr.cpp's type_value)
 };
 
+// Who a top-level declaration is visible to (spec 2.14), set by the
+// #scope_* directive before it in its file (parser.cpp's
+// parse_top_level_declaration): every file starts at VISIBILITY_EXPORT.
+// - VISIBILITY_EXPORT, #scope_export: its scope's files, and any file that
+//   imports the scope;
+// - VISIBILITY_MODULE, #scope_module: its scope's files alone;
+// - VISIBILITY_FILE, #scope_file: its own file alone.
+// The procedures (an operator's aside, which is in no scope), globals,
+// constants, structs, unions and enums have one, and so has an #import,
+// which after #scope_file imports for its own file alone; a #load and a
+// #run take none. Which names a lookup finds by it is the checker's to say.
+enum Visibility : u8 { VISIBILITY_EXPORT, VISIBILITY_MODULE, VISIBILITY_FILE };
+
 // A type as written. Its node is at its first token: the name (an
 // instance's too), the '*', an array's, a view's or a resizable array's
-// '[', or a procedure type's '('.
+// '[', or a procedure type's '('. A module's type, J.Value or J.Map(K, V),
+// is at its name, as a member is, and starts at its qualifier.
 struct Ast_Type : Ast {
     String name;        // AST_TYPE_NAME; AST_TYPE_INSTANCE: the generic struct's
+    String qualifier;   // AST_TYPE_NAME and AST_TYPE_INSTANCE: J in J.Value or J.Map(K, V), the name of
+                        // the named import whose type it is (spec 2.14); empty for a type not qualified
+    Position qualifier_pos;  // where that qualifier is written
     Ast_Type *pointee;  // AST_TYPE_POINTER
     Ast *count;         // AST_TYPE_ARRAY: N in [N]T, an expression the checker needs to be a constant
     Ast_Type *element;  // AST_TYPE_ARRAY, AST_TYPE_VIEW and AST_TYPE_RESIZABLE: T in [N]T, []T and [..]T
@@ -236,6 +254,8 @@ struct Ast_Var;
 // operator find it (Checker.operators).
 struct Ast_Proc : Ast {
     String name;
+    Visibility visibility;      // the #scope_* before it in its file (spec 2.14); an operator's stays
+                                // VISIBILITY_EXPORT, unread: an operator is in no scope
     Array<Ast_Param *> params;  // the named parameters (with C's '..', its fixed parameters)
     bool is_c_variadic;         // its list ends with C's bare '..': it takes more arguments after
                                 // params, as a C function declared with '...' does (spec 7.6); a
@@ -399,6 +419,7 @@ struct Ast_Instance {
 // type, and pos is its name's.
 struct Ast_Var : Ast {
     String name;
+    Visibility visibility;  // a global's: the #scope_* before it in its file (spec 2.14)
     Ast_Type *type_expr;    // null for :=
     Ast *value;             // null: zeroed, or left uninitialised (---)
     bool is_uninitialized;  // = ---
@@ -421,6 +442,7 @@ struct Ast_Var : Ast {
 // member an Ast_Int (Ast_Enum).
 struct Ast_Const : Ast {
     String name;
+    Visibility visibility;  // a top-level one's: the #scope_* before it in its file (spec 2.14)
     Ast *value;
     Ast_Proc *proc;       // a constant that names a procedure (OP :: add;), as the procedure's own
                           // type (checker.cpp's check_const_value): that procedure. It's
@@ -485,6 +507,8 @@ struct Ast_Field : Ast {
 // check_generic_struct) uses `resolve`.
 struct Ast_Struct : Ast {
     String name;                // empty for an anonymous member's
+    Visibility visibility;      // the #scope_* before it in its file (spec 2.14); an anonymous member's
+                                // stays VISIBILITY_EXPORT, unread
     Array<Ast_Field *> fields;  // in order, which is their order in memory (a union's all at 0, a
                                 // tagged union's all at one offset after its tag)
     Ast_Resolve resolve;        // its layout is worked out where first needed (checker.cpp's
@@ -533,6 +557,7 @@ struct Ast_Struct : Ast {
 // it, where it's written Mode.FREE, or .FREE where the type is known.
 struct Ast_Enum : Ast {
     String name;
+    Visibility visibility;       // the #scope_* before it in its file (spec 2.14)
     Ast_Type *type_expr;         // the integer type's name after the keyword, or null: int
     bool is_flags;               // enum_flags
     Array<Ast_Const *> members;  // in order, at their names; an implicit one's value is null until
@@ -915,15 +940,21 @@ struct Ast_Multi_Var : Ast {
 
 // `#load "PATH";` or `#import "NAME";`, a top-level declaration: the file at
 // PATH, or the module NAME's module.rig, is part of the program too, its
-// top-level declarations in the program's one top-level scope. The parser
-// only records it; the loader finds and reads the file (load.h). pos is the
-// '#load' or the '#import'.
+// top-level declarations in the program's one top-level scope. Or a named
+// import, `J :: #import "NAME";` (spec 2.14), whose module is reached as J.x.
+// The parser only records it; the loader finds and reads the file (load.h).
+// pos is the '#load' or the '#import', a named import's too.
 struct Ast_Load : Ast {
     String path;        // the string literal's bytes, escapes decoded: the path before it's resolved
                         // against the loading file's directory, or the module's name
     Position path_pos;  // the string literal, where messages about the file point
     bool is_import;     // #import "NAME": path holds NAME, a module (spec 2.14), which the loader
                         // finds; #load "PATH" otherwise
+    String alias;       // J in J :: #import "json";, a named import's name; empty for a plain #import and
+                        // a #load
+    Position alias_pos;  // where that name is written
+    Visibility visibility;  // an #import's: the #scope_* before it in its file (spec 2.14), a named
+                            // import's name's too; a #load's stays VISIBILITY_EXPORT, unread
     s32 file;           // the loader's: the file it names (Position.file), read now or known already by its
                         // identity; -1 when it failed or wasn't followed (a branch not taken)
     s32 imports;  // the scope an #import, or a #load of a module's module.rig, imports;

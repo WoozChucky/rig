@@ -207,6 +207,18 @@
                     }
                 },
                 {
+                    "comment": "NAME :: #import \"MODULE\"; is a named import (spec 2.14): NAME names the module, whose declarations are reached through it, NAME.x, so it's coloured as #foreign's library is. The #import after it is a directive as any.",
+                    "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)\\s*(?=#import\\b)",
+                    "captures": {
+                        "1": {
+                            "name": "entity.name.namespace.rig"
+                        },
+                        "2": {
+                            "name": "keyword.operator.declaration.rig"
+                        }
+                    }
+                },
+                {
                     "comment": "name :: #type ... is a type alias (spec 3.22), its value a type written where a value goes, Cb :: #type (int) -> int;. Its name is a type's, as a signature alias's is. One written without #type is the first rule's when its value is a procedure type, Cb :: (n: int) -> int;, and the next rule's when its value surely or likely names a type, P :: *Node;, V :: Vec2;; any other, VEC :: VECTOR;, is coloured as a constant.",
                     "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)\\s*(?=#type\\b)",
                     "captures": {
