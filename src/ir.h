@@ -51,10 +51,12 @@
 // any byte a cast or C left there reads as a defined bool. An aggregate
 // crosses a call as a ptr, too, but where C passes it by value (a C
 // signature, Ir_Proc.c_abi; issue #236): there its bytes are loaded as one
-// or two pieces, scalars passed and returned as any other, or it is a ptr
-// to its bytes that the call copies onto the stack (Ir_Param.byval), or a
-// hidden first ptr it is returned through (Ir_Proc.sret), as C's compiler
-// on the module's target does (Ir_Module.target, c_abi.h).
+// or two pieces, scalars passed and returned as any other, each loaded
+// from bytes aligned as its scalar is (lowering copies an aggregate
+// aligned below its pieces first), or it is a ptr to its bytes that the
+// call copies onto the stack (Ir_Param.byval), or a hidden first ptr it is
+// returned through (Ir_Proc.sret), as C's compiler on the module's target
+// does (Ir_Module.target, c_abi.h).
 //
 // Rig's procedures keep their names and are internal, except Rig's main,
 // which is C's: the program's entry point, exported, returning an i32, 0
@@ -457,7 +459,7 @@ enum Ir_Ext : u8 {
 struct Ir_Param {
     Ir_Type type;
     Ir_Ext ext;
-    u32 byval;  // a parameter that is a ptr to a Linux aggregate C passes on the stack (MEMORY), its
+    s64 byval;  // a parameter that is a ptr to a Linux aggregate C passes on the stack (MEMORY), its
                 // bytes, which the call copies there (LLVM's byval): printed ptr byval(N); 0 otherwise,
                 // and always for a result
 };

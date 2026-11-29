@@ -463,7 +463,7 @@ static void out_byte_global(Printer *p, Ir_Module *m, Ir_Global *g) {
 // byval parameter's bytes, ptr byval(64).
 static void out_param(Printer *p, Ir_Param param) {
     out(p, "%s%s", ir_type_name(param.type), ir_ext_name(param.ext));
-    if (param.byval) out(p, " byval(%u)", param.byval);
+    if (param.byval) out(p, " byval(%lld)", (long long)param.byval);
 }
 
 static const char *ir_var_kind_name(Ir_Var_Kind k) {

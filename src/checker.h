@@ -1132,9 +1132,10 @@
 // - `Shape :: union #tagged { circle: Circle; rect: Rect; empty: void; }`
 //   declares a type at the top level, as a union is: a struct with a flag
 //   (Type.is_tagged, not is_union), so copies, pointers, places, Any,
-//   arrays and fields of it, circles ("'T' contains itself; ..."), and C
-//   only through a pointer, are a struct's. Its tag comes first, then its
-//   members over each other (checker.cpp's lay_out, lay_out_tag): C's
+//   arrays and fields of it, circles ("'T' contains itself; ..."), and C,
+//   by value as the C struct of its layout or through a pointer, are a
+//   struct's. Its tag comes first, then its members over each other
+//   (checker.cpp's lay_out, lay_out_tag): C's
 //   `struct { T tag; union { ... }; }`. The tag's type is written after
 //   #tagged, any integer type ("a tagged union's tag must be an integer
 //   type, not 'float32'") holding the last member's number ("a 'u8' tag

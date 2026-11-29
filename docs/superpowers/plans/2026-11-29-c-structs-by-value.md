@@ -228,9 +228,9 @@ Read also `docs/rig-spec.md` 3.9, 3.15, 3.19, 3.20, 7.6, 10.4, 10.7 and 10.8.
    - SysV: `IR_I64` for an INTEGER eightbyte, `IR_F64` for an SSE one (Facts 9), loaded from and stored to offsets 0 and 8.
    - Windows: one piece, `IR_I8`, `IR_I16`, `IR_I32` or `IR_I64`, of the aggregate's size.
    - Pieces have `IR_EXT_NONE`.
-   - **The temporary:** on SysV a piece is read from, or written to, a temporary of the aggregate's size rounded up to 8, aligned to 8, whenever the size isn't a multiple of 8. A temporary is never needed on Windows, or when the size is a multiple of 8. So no piece reads or writes past the value's own bytes.
+   - **The temporary:** on SysV a piece is read from, or written to, a temporary of the aggregate's size rounded up to 8, aligned to 8, whenever the size isn't a multiple of 8. On either target an argument aligned below its piece's scalar (a Vector2, aligned to 4, read as an `f64` or `i64`; a Color, aligned to 1, read as an `i32`) is copied into such a temporary too, since an IR load assumes its scalar's alignment. Otherwise no temporary is needed: on Windows a piece is exactly the aggregate's size. So no piece reads or writes past the value's own bytes, or from bytes aligned less than it.
 4. **IR additions** (`ir.h`):
-   - `Ir_Param.byval` (`u32`) is the bytes of a SysV MEMORY aggregate, passed as a `ptr` to them and copied onto the stack by the call. It is 0 otherwise.
+   - `Ir_Param.byval` (`s64`, since a struct may be up to `TYPE_MAX_SIZE`) is the bytes of a SysV MEMORY aggregate, passed as a `ptr` to them and copied onto the stack by the call. It is 0 otherwise.
    - `Ir_Proc.c_abi` is true for a C signature (foreign, `#c_call` body, or a `#c_call` type's `signature_of`). `Ir_Proc.sret` means its first parameter is the hidden result pointer C passes (meaningful only with `c_abi`; a Rig procedure's stays derived from `source_results`, as today).
    - A C signature's `source_results` holds its result's Rig type, a foreign procedure's too (which has none today, Facts 6), so the backend sizes `sret([N x i8])` from `source_results[0]->size` as `mark_result_pointer` does.
    - `Ir_Module.target` is what lowering classified for. `Ir_Module.uses_c_abi` is set when any C signature has an aggregate. When `uses_c_abi` is set and `target` isn't theirs, `llvm_ir_text` and `llvm_emit_object` return false with `the module was lowered for TARGET` in `error`, and the interpreter asserts. Most tests lower once and emit for both targets, and they keep working, since they have no C aggregates.
@@ -439,7 +439,7 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
       - `foreign proc @add(f64, f64) -> f64`
       - `foreign proc @big(ptr sret, ptr byval(64))`
       - `foreign proc @mixed(i64, f64) -> f64, i64`
-      - `add`'s call loads two `f64`s from offset 0 of its arguments' addresses, and stores its `f64` result into a `local 8 align 8`.
+      - `add`'s call copies each argument, aligned to 4, into a `local 8 align 8`, loads an `f64` from each, and stores its `f64` result into a `local 8 align 8`.
     - `ir_passes_structs_to_c_on_windows`: the same source:
       - `foreign proc @add(i64, i64) -> i64`
       - `foreign proc @big(ptr sret, ptr)`

@@ -198,15 +198,16 @@ static String check_with_preload(Arena *a, const char *text, Ast_File **tree = n
 }
 
 // The same program, which must check cleanly, lowered as rig build lowers it
-// (bounds checked); the module lives in the arena.
-static Ir_Module *lower_with_preload(Arena *a, const char *text) {
+// (bounds checked), its C signatures for `target` (the host's unless a test
+// of how C passes structs says otherwise); the module lives in the arena.
+static Ir_Module *lower_with_preload(Arena *a, const char *text, Target target = target_host()) {
     Diagnostics d = {};
     Ast_File *file = load_program(a, &d, str("test.rig"), str(text));
     CHECK_STR(file->load_failure, "");
     bool ok = d.error_count == 0 && check(file, a, &d);
     if (!ok) fprintf(stderr, "lower_with_preload: doesn't check:\n%.*s", STR_ARG(messages(a, &d)));
     RIG_ASSERT(ok);
-    Ir_Module *m = ir_lower(file, &d, a, true);
+    Ir_Module *m = ir_lower(file, &d, a, true, target);
     diag_free(&d);
     return m;
 }

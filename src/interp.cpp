@@ -915,6 +915,10 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
 // The interface
 
 Interp *interp_new(Ir_Module *m) {
+    // The interpreter calls the host's C: a module whose C signatures pass
+    // an aggregate as another system's C does would hand it the wrong
+    // pieces, so it runs only one lowered for the host (issue #236).
+    RIG_ASSERT(!m->uses_c_abi || m->target == target_host());
     Interp *in = (Interp *)heap_realloc(nullptr, sizeof(Interp));
     *in = {};
     in->module = m;

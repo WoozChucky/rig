@@ -191,9 +191,12 @@
 //   loads the pieces from it after the defers (lower_statement's
 //   AST_RETURN). Every such temporary is a piece slot, its size rounded up
 //   to 8 on Linux, aligned to 8 (emit_piece_slot), so a piece's load or
-//   store never reaches past it; an argument whose size isn't a multiple
-//   of 8 is copied into one first, so its last piece reads none of the
-//   bytes after it. Rig's own procedures are passed as above (spec 10.4).
+//   store never reaches past it and is aligned as its scalar; an argument
+//   is copied into one first when its own bytes aren't so: on Linux one
+//   whose size isn't a multiple of 8, so its last piece reads none of the
+//   bytes after it (on Windows a piece is exactly the aggregate's size),
+//   and on either one aligned below its piece, a Vector2's 4 under an f64's
+//   or i64's 8. Rig's own procedures are passed as above (spec 10.4).
 // - Arrays and views (spec 6.5) are aggregates too: an array is its N
 //   elements' bytes, a view 16 bytes, its count (an i64) and then its data
 //   (a ptr). a[i] is the element's address, data + i * size (a ptradd, no
@@ -2459,7 +2462,7 @@ static void add_c_signature(Lowering *l, Ir_Proc *p, C_Signature *s, Type **para
         case C_PASS_PIECES:
             for (s32 i = 0; i < part.piece_count; i++) ir_add_param(p, part.pieces[i], IR_EXT_NONE);
             break;
-        case C_PASS_MEMORY: p->params[ir_add_param(p, IR_PTR, IR_EXT_NONE)].byval = (u32)t->size; break;
+        case C_PASS_MEMORY: p->params[ir_add_param(p, IR_PTR, IR_EXT_NONE)].byval = t->size; break;
         case C_PASS_REFERENCE: ir_add_param(p, IR_PTR, IR_EXT_NONE); break;
         case C_PASS_IGNORED: break;
         }
@@ -2524,12 +2527,16 @@ static s32 lower_argument(Lowering *l, Ast *arg, Type *t) {
 // (c_signature):
 // - a scalar: the value itself;
 // - pieces: each loaded right away, at offset 0 or 8, so they are the value
-//   as it is now, whatever the arguments after it change. On Linux an
-//   aggregate whose size isn't a multiple of 8 is copied first into a
-//   piece slot (emit_piece_slot), the size rounded up to 8, so its last
-//   piece's load reads nothing past the value's own bytes: an S3 of 3
-//   bytes, an element of an array of them, is never loaded with its
-//   neighbour's bytes;
+//   as it is now, whatever the arguments after it change. The value is
+//   copied first into a piece slot (emit_piece_slot), aligned to 8, unless
+//   its own bytes hold each piece whole and aligned as the piece's scalar
+//   is, which a load assumes (an i64 or f64 to 8, an i32 to 4). So on
+//   Linux an aggregate whose size isn't a multiple of 8 is copied, the size
+//   rounded up to 8, and its last piece's load reads nothing past the
+//   value's own bytes: an S3 of 3 bytes, an element of an array of them, is
+//   never loaded with its neighbour's bytes. And so is one aligned below
+//   its piece, on either system: a Vector2, aligned to 4, read as one f64
+//   or i64;
 // - memory, or a reference: a copy in a temporary of its own, as a Rig
 //   procedure's aggregate argument is (pass_argument), its address passed;
 //   a byval one the call copies again, onto the stack;
@@ -2539,7 +2546,8 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
     case C_PASS_SCALAR: array_add(args, value); return;
     case C_PASS_PIECES: {
         s32 from = value;
-        if (c_piece_bytes(l->target, t) != t->size) {
+        s64 bytes = c_piece_bytes(l->target, t);
+        if (bytes != t->size || t->align < (bytes < 8 ? bytes : 8)) {
             from = emit_piece_slot(l, t);
             emit_put(l, t, value, from);
         }
