@@ -416,22 +416,22 @@ Only the binding's author runs the generator. The module's users only build with
 
 Module scopes come first, since `rig-json` and raylib both build on them. #236 can run beside it, since its work is in the ABI and the thunks. After them, the two tracks run in parallel.
 
-1. **Module scopes and the program's own modules** (section 1), with Basic's and Compiler's helpers moved under `#scope_module`.
+1. **Module scopes and the program's own modules** (#252) (section 1), with Basic's and Compiler's helpers moved under `#scope_module`.
 2. **Structs and unions to and from C by value** (#236, section 6).
 
 **Packages track:**
 
-3. `rig.lock`, the cache, the checksum, offline builds, `file://` archives, and `rig fetch` from them (section 2, and section 3's local path).
-4. The network module, the hosts, and `rig get` / `rig fetch` over HTTPS (section 3).
-5. Dependencies of dependencies, `via`, `rig remove` and `rig vendor` (sections 3 and 4).
-6. *(Gate: the maintainer's go-ahead to create the repository, asked when the issue starts.)* The `rig-json` library, its repository and tag `v0.1.0`, and the CI test that fetches it (section 5).
+3. (#253) `rig.lock`, the cache, the checksum, offline builds, `file://` archives, and `rig fetch` from them (section 2, and section 3's local path).
+4. (#254) The network module, the hosts, and `rig get` / `rig fetch` over HTTPS (section 3).
+5. (#255) Dependencies of dependencies, `via`, `rig remove` and `rig vendor` (sections 3 and 4).
+6. (#256) *(Gate: the maintainer's go-ahead to create the repository, asked when the issue starts.)* The `rig-json` library, its repository and tag `v0.1.0`, and the CI test that fetches it (section 5).
 
 **C libraries track:**
 
 7. The printf family beside the Windows SDK's C objects (#217, section 7).
-8. `#library`, `#system_library`, static and dynamic linking, `--dynamic`, and `#run` loading libraries (section 8).
-9. `rig bindings`, with libclang kept and shipped (section 9).
-10. The raylib module (section 10). It needs issues 1, 2, 7, 8 and 9.
+8. (#257) `#library`, `#system_library`, static and dynamic linking, `--dynamic`, and `#run` loading libraries (section 8).
+9. (#258) `rig bindings`, with libclang kept and shipped (section 9).
+10. (#259) The raylib module (section 10). It needs issues 1, 2, 7, 8 and 9.
 
 The milestone ends with the Release workflow, as Rig 0.6.0.
 
