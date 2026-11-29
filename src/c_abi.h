@@ -14,8 +14,9 @@
 //   over 16 bytes is MEMORY: passed on the stack (byval), returned through
 //   a hidden pointer (sret). One of 16 bytes or fewer is split into
 //   eightbytes, each classed by what lies in it: INTEGER when it holds any
-//   integer, bool, enum, pointer, procedure value or a string's, view's or
-//   resizable array's count and pointers; SSE when it holds floats alone.
+//   integer, bool, enum, pointer, procedure value or a string's or view's
+//   count and pointer; SSE when it holds floats alone. (A resizable array
+//   is 40 bytes, so what holds one is MEMORY.)
 //   Each eightbyte is a piece, passed in the next integer register (rdi,
 //   rsi, rdx, rcx, r8, r9) or SSE register (xmm0 to xmm7), and returned in
 //   rax and rdx, or xmm0 and xmm1. An aggregate whose pieces don't all fit
@@ -68,9 +69,9 @@ struct C_Signature {
 };
 
 // How C passes `params` and `result` (null: none) on target t. Every
-// aggregate given is laid out. A top-level array, view or string, which the
-// checker refuses there (spec 7.6), is classified as the struct of its
-// layout. The parts are heap memory: c_signature_free frees them.
+// aggregate given is laid out. A top-level array, view, resizable array or
+// string, which the checker refuses there (spec 7.6), is classified as the
+// struct of its layout. The parts are heap memory: c_signature_free frees them.
 C_Signature c_signature(Target t, Type **params, s64 param_count, Type *result);
 void c_signature_free(C_Signature *s);
 

@@ -36,8 +36,9 @@ static void c_class_bytes(C_Class classes[2], s64 offset, s64 size, C_Class c) {
 // at 0, Type.tag_type: its fields are only its members) and its members,
 // an array by its elements, each at its own offset. A float is SSE; every
 // other scalar (an integer, bool, an enum, a pointer, a procedure value)
-// is INTEGER, and so is a string, a view or a resizable array, a count and
-// pointers, as C's struct of its layout is (spec 7.6). Something of size 0
+// is INTEGER, and so is a string or a view, a count and a pointer, as C's
+// struct of its layout is (spec 7.6); a resizable array, 40 bytes, is
+// never here, as what holds one is always MEMORY. Something of size 0
 // (a void member, an empty struct, an array of either) adds nothing, so an
 // array of a million empty structs isn't walked.
 static void c_classify(Type *t, s64 offset, C_Class classes[2]) {

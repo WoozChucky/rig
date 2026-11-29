@@ -14,8 +14,8 @@
 // The types the tests classify, each declared in Rig as its C type is in
 // clang's probes: raylib's Color, Vector2, Rectangle and Matrix, sizes that
 // aren't a multiple of 8, integers and floats sharing an eightbyte,
-// unions, tagged unions, and fields Rig has and C hasn't (a string, an
-// enum, an empty struct).
+// unions, tagged unions, and fields Rig has and C hasn't (a string, a
+// view, an enum, an empty struct).
 static const char *const C_ABI_TYPES =
     "Kind :: enum u8 { A; B; }\n"
     "Color :: struct { r: u8; g: u8; b: u8; a: u8; }\n"
@@ -65,6 +65,10 @@ static const char *const C_ABI_TYPES =
     "Names :: struct { s: string; }\n"
     "Flagged :: struct { k: Kind; f: float32; }\n"
     "Shape :: union #tagged { on: void; off: void; }\n"
+    "IA :: struct { i: s64; f: [2]float32; }\n"
+    "DT :: struct { d: float64; t: Shape; }\n"
+    "FP :: struct { f: float32; cb: () #c_call; }\n"
+    "VW :: struct { v: []float32; }\n"
     "main :: () { }\n";
 
 // C_ABI_TYPES, checked with Preload, its tree in *tree.
@@ -200,6 +204,17 @@ TEST(c_abi_classifies_like_clang_on_linux) {
         {"Names", "pieces i64 i64"},
         {"Flagged", "pieces i64"},
         {"Shape", "pieces i64"},
+        // An array's elements, and a tagged union's tag, at the offset of
+        // the field holding them: clang's i64, <2 x float> for
+        // { long long i; float f[2]; }, and its double, i8 for
+        // { double d; struct { unsigned char tag; } t; }.
+        {"IA", "pieces i64 f64"},
+        {"DT", "pieces f64 i64"},
+        // A procedure value is INTEGER, and so are a view's count and
+        // pointer: clang's float, ptr for { float f; void (*cb)(void); },
+        // and its i64, ptr for { long long count; float *data; }.
+        {"FP", "pieces f64 i64"},
+        {"VW", "pieces i64 i64"},
     };
     check_c_abi_rows(&a, f, TARGET_LINUX_X64, rows, sizeof rows / sizeof rows[0]);
     arena_free(&a);
@@ -245,6 +260,10 @@ TEST(c_abi_classifies_like_clang_on_windows) {
         {"TD", "reference"},
         {"F4", "reference"},
         {"Names", "reference"},
+        {"IA", "reference"},
+        {"DT", "reference"},
+        {"FP", "reference"},
+        {"VW", "reference"},
         {"S24", "reference"},
         {"S32", "reference"},
         {"Matrix", "reference"},
