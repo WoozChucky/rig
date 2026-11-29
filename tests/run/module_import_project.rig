@@ -1,0 +1,13 @@
+// #import of a module of the program's project (spec 2.14): tests/run has
+// no rig.lock above it, so it is its own programs' project, and
+// #import "scoped_a" finds tests/run/modules/scoped_a/module.rig, which
+// loads part.rig.
+#import "Basic";
+#import "scoped_a";
+
+main :: () {
+    print_int(scoped_a_value());
+    print_line("");
+    print_int(scoped_a_part());
+    print_line("");
+}

@@ -1,0 +1,4 @@
+// The build program's project's greet, which the workspace imports.
+puts :: (s: *u8) -> s32 #foreign libc;
+
+greet :: () { puts("greet from the build program's project"); }

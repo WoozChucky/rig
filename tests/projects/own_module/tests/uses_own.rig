@@ -1,0 +1,10 @@
+// A program of the project, below its rig.lock (spec 10.1): it imports the
+// project's own module, shapes, the lock's module line's, and util, from
+// the project's modules/ (spec 2.14).
+#import "shapes";
+#import "util";
+
+main :: () {
+    show("square_area(3) = ", square_area(3));
+    show("sides: ", SQUARE_SIDES);
+}

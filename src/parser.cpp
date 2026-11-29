@@ -2918,7 +2918,8 @@ static Ast *parse_load(Parser *p) {
     load->path = path->string_value;
     load->path_pos = path->pos;
     load->is_import = is_import;
-    load->file = -1;  // none until the loader follows it
+    load->file = -1;     // none until the loader follows it
+    load->imports = -1;  // nor any scope it imports
     if (!expect(p, TOKEN_SEMICOLON)) {
         s64 resume = declaration_after_stray_tokens(p, start);
         if (resume >= 0) {
@@ -3602,6 +3603,7 @@ void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
 
 Ast_File *parse(Array<Token> tokens, Arena *a, Diagnostics *d) {
     Ast_File *file = arena_new<Ast_File>(a);
+    file->preload_scope = -1;  // no loader, no scopes, no Preload (Ast_File)
     parse_into(file, tokens, a, d);
     return file;
 }

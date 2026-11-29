@@ -1,0 +1,6 @@
+// The project's own module, shapes, as its rig.lock's `module shapes` line
+// names it (spec 10.1): PROJECT/module.rig, found before any other place
+// (spec 2.14). It loads area.rig, its other file.
+#load "area.rig";
+
+SQUARE_SIDES :: 4;

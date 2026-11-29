@@ -140,6 +140,15 @@ bool os_file_exists(String path) {
     return exists;
 }
 
+bool os_is_file(String path) {
+    Arena scratch = arena_make(1024);
+    DWORD attributes = GetFileAttributesW(to_wide(&scratch, path));
+    if (attributes == INVALID_FILE_ATTRIBUTES) os_fail();
+    arena_free(&scratch);
+    return attributes != INVALID_FILE_ATTRIBUTES &&
+           !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE));
+}
+
 // The file is opened for its attributes alone, sharing every access, so a
 // file another program holds open (an editor's) can still be identified;
 // FILE_FLAG_BACKUP_SEMANTICS lets the open succeed on a directory too, as

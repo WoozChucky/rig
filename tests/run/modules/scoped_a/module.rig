@@ -1,0 +1,6 @@
+// A module of tests/run's project, the directory itself (no rig.lock is
+// above it), for module_import_project: found in tests/run/modules before
+// rig's own places (spec 2.14). It loads part.rig, its other file.
+#load "part.rig";
+
+scoped_a_value :: () -> int { return 1; }

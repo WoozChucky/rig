@@ -617,6 +617,25 @@ TEST(os_read_file_reads_only_files) {
     arena_free(&a);
 }
 
+TEST(os_is_file_takes_only_regular_files) {
+    // A project's rig.lock is a regular file (issue #252): a directory of
+    // that name, a missing one, and on Linux a pipe, are none.
+    os_make_directory(str(".build"));
+    os_make_directory(str(".build/tests"));
+    CHECK(os_make_directory(str(".build/tests/is_file")));
+    CHECK(os_make_directory(str(".build/tests/is_file/d.lock")));
+    CHECK(os_write_file(str(".build/tests/is_file/f.lock"), str("rig.lock 1\n")));
+    CHECK(os_is_file(str(".build/tests/is_file/f.lock")));
+    CHECK(!os_is_file(str(".build/tests/is_file/d.lock")));
+    CHECK(!os_is_file(str(".build/tests/is_file/missing.lock")));
+#ifndef _WIN32
+    unlink(".build/tests/is_file/p.lock");
+    CHECK(mkfifo(".build/tests/is_file/p.lock", 0644) == 0);
+    CHECK(!os_is_file(str(".build/tests/is_file/p.lock")));
+    unlink(".build/tests/is_file/p.lock");
+#endif
+}
+
 #ifdef _WIN32
 TEST(os_read_file_reads_a_file_open_for_writing) {
     // A file another program holds open for writing, as an editor can, is

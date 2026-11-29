@@ -1,0 +1,8 @@
+// A module of the project, in its modules/ (spec 2.14).
+#import "Basic";
+
+show :: (label: string, value: int) {
+    print_string(label);
+    print_int(value);
+    print_line("");
+}

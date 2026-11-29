@@ -2,8 +2,9 @@
 // putchar, so they come out in order with C's own printf, compiled and
 // interpreted. Basic declares putchar as c_putchar (issue #135), so this
 // program can declare C's putchar under its own name too. It #loads Basic
-// by its path on purpose, where the other basic_ tests #import it, so a
-// module loaded as a plain file stays tested.
+// by its path on purpose, where the other basic_ tests #import it by name:
+// a #load of a module's module.rig is an #import of the module (spec 2.13),
+// so that way stays tested.
 #load "../../modules/Basic/module.rig";
 
 printf :: (format: *u8, ..) -> s32 #foreign libc;

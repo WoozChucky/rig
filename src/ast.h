@@ -922,10 +922,12 @@ struct Ast_Load : Ast {
     String path;        // the string literal's bytes, escapes decoded: the path before it's resolved
                         // against the loading file's directory, or the module's name
     Position path_pos;  // the string literal, where messages about the file point
-    bool is_import;     // #import "NAME": path holds NAME, a module that ships with rig (spec 2.14),
-                        // which the loader finds; #load "PATH" otherwise
+    bool is_import;     // #import "NAME": path holds NAME, a module (spec 2.14), which the loader
+                        // finds; #load "PATH" otherwise
     s32 file;           // the loader's: the file it names (Position.file), read now or known already by its
                         // identity; -1 when it failed or wasn't followed (a branch not taken)
+    s32 imports;  // the scope an #import, or a #load of a module's module.rig, imports;
+                  // -1 for a plain #load or a failed one
 };
 
 // #run: code run while compiling (spec 7.8). pos is the '#run'.
@@ -986,6 +988,16 @@ enum System : u8 { SYSTEM_NONE = 0, SYSTEM_WINDOWS = 1, SYSTEM_LINUX = 2 };
 // The system rig runs on (_WIN32 decides, as load.cpp's HOST_IS_WINDOWS).
 System host_system();
 
+// A scope of the program (spec 2.14): the program's, or a module's. The
+// loader makes them (load.h), one for the program and one for each module
+// as its module.rig is first reached, and says which each file is in
+// (Ast_File.file_scope).
+struct Ast_Scope {   // the program's or a module's (spec 2.14)
+    String name;     // "program", or the module's name
+    s32 module_file; // its module.rig's file index; -1 for the program
+    bool is_preload;
+};
+
 // A "'X' is not a type" said of constant X where a type is written: X, and
 // the message's index in the Diagnostics, so check() can withdraw it once X
 // turns out to have failed by a mistake of its own (checker.cpp's
@@ -1033,8 +1045,18 @@ struct Constant_Not_A_Type {
 // program reached the Compiler module, which with no main makes it a build
 // program (ast_is_build_program, spec 7.9).
 //
+// scopes, file_scope and preload_scope are the loader's (load.h): the
+// program's scope, and each module's, in the order first reached, and which
+// one each file is in, by Position.file. A tree no loader made (parse(), a
+// unit test's parse_into alone) has no scopes: every file is then the
+// program's, scope 0, and preload_scope is -1 (parse() sets it so; a tree
+// made zeroed, as a test's can be, has no scopes all the same, which the
+// stages read first). Preload's scope is scopes[1], since it's reached right
+// after the main file, or the program's when the main file is its module.rig.
+//
 // load_failure is the loader's too (load.h): why the program couldn't be
-// loaded at all, Preload not found or not read, for the caller to say after
+// loaded at all, Preload not found or not read, or the project's rig.lock not
+// read or not one rig reads, for the caller to say after
 // its own prefix, "rig: error: " for rig and "unit-tests: error: " for the
 // interpret mode; empty when it was loaded. It is in the arena.
 //
@@ -1056,8 +1078,12 @@ struct Ast_File {
                             // further file (load.h)
     System system;          // what OS is (spec 2.5): SYSTEM_NONE means the host's (host_system)
     Array<s32> order;       // order[f]: file f's place in load order, as Source_File.order; empty: each file's index
-    String load_failure;    // why the program couldn't be loaded at all (above): Preload not found or not read;
-                            // empty when it was
+    String load_failure;    // why the program couldn't be loaded at all (above): Preload not found or not read,
+                            // or the project's rig.lock not read or not right; empty when it was
+    Array<Ast_Scope> scopes;  // [0] the program's, then each module as first reached
+                              // (Preload's first of them, [1]); empty for a tree no loader made
+    Array<s32> file_scope;    // file_scope[f]: file f's scope; a file past its end is the program's
+    s32 preload_scope;        // -1 without Preload
     // Preload's, found by the checker (checker.cpp's declare_top_level), spec
     // 7.10, 3.17, 7.2 and 3.16; all null without Preload, whose programs have
     // no context, no resizable arrays, no caller locations and no Type_Info:

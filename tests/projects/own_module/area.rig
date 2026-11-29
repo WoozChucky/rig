@@ -1,0 +1,3 @@
+// shapes' second file, loaded by its module.rig: a file of the module, which
+// errors/loaded_by_both.rig loads too, in vain.
+square_area :: (side: int) -> int { return side * side; }

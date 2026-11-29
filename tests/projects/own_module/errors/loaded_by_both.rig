@@ -1,0 +1,7 @@
+// A file belongs to one module (spec 2.14): this program loads area.rig,
+// which the project's own module, shapes, loads too. The program's #load is
+// followed as this file is read, before shapes' module.rig is, so area.rig
+// is the program's, and shapes' #load of it is the error, which fails, so
+// nothing is said of names shapes might have lacked.
+#import "shapes";
+#load "../area.rig";

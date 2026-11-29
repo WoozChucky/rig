@@ -1,0 +1,5 @@
+// A decoy: the greet of src/'s own rig.lock's project, which a workspace of
+// the build program in the directory above doesn't use.
+puts :: (s: *u8) -> s32 #foreign libc;
+
+greet :: () { puts("greet from src's decoy project"); }

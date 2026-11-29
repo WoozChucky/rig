@@ -1,0 +1,2 @@
+// scoped_a's second file, loaded by its module.rig: a file of the module too.
+scoped_a_part :: () -> int { return 2; }

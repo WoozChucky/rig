@@ -83,11 +83,19 @@
 // places for an interpreted run), and on Windows makes each '\' in the rest
 // of such a path '/', so `@MODULES@/Basic/array.rig:27:23:` serves both
 // hosts (with_module_placeholders). The tests assume the repository's
-// layout, bin/ beside modules/.
+// layout, bin/ beside modules/. @PROJECT@ likewise stands for the program's
+// project directory (spec 10.1), absolute, where its own modules are, as
+// rig names their files and a project's rig.lock: tests/run's, tests/errors'
+// or a tests/projects/NAME's (below), as none of them has a rig.lock above
+// it but tests/projects/NAME's own; the longest of the three that matches
+// is the one put in place.
 //
 // Only the NAME.rig files directly in tests/run, tests/errors and
 // tests/debug (below) are programs: their subdirectories, load/, hold the
-// files the programs #load, which aren't built on their own.
+// files the programs #load, and modules/ the modules of their project, the
+// directory itself, which they #import (spec 2.14), never named Basic,
+// Preload or Compiler, which would take the place of rig's own for every
+// program there; neither is built on its own.
 //
 // After tests/errors, tests/build: each subdirectory NAME holding a
 // build.rig is a build program's case (spec 7.9), with the files of the
@@ -109,6 +117,17 @@
 // its object file's (.obj or .o): a failed workspace's program and object.
 // rig is never given -o there, and none of it is interpreted:
 // bin/unit-tests --interpret refuses a build program.
+//
+// After tests/build, tests/projects: each subdirectory NAME is a project,
+// with its rig.lock and modules, its own and in NAME/modules (spec 10.1,
+// 2.14); a test that shadows rig's own Basic lives there. NAME/tests/P.rig
+// is a program as tests/run's are, its expectation files beside it, built
+// to .build/tests/projects/NAME/P, then interpreted and checked as they are;
+// NAME/errors/P.rig is a program with errors as tests/errors' are, built
+// and checked as they are. @PROJECT@ in their expectations is NAME's
+// absolute path. Each is reported as tests/projects/NAME/tests/P (or
+// errors/P), with "interpreted " or "rig check " before it
+// (project_tests).
 //
 // Then a few fixed cases: rig build sub/build.rig from its parent (a build
 // program's files, objects and programs are relative to its own directory,
@@ -180,8 +199,9 @@
 // docs/rig-spec.md but a file= one (below; its section 1.4 says so too),
 // written to .build/tests/spec/LINE/example.rig, LINE being its opening
 // fence's, and built or checked in that directory, so that its messages
-// name example.rig on every host. The .rig files an earlier run left there
-// are removed first. The words after `rig` in the fence's info string give
+// name example.rig on every host, and that directory is its project. The
+// .rig files, the modules/ and the rig.lock an earlier run left there are
+// removed first. The words after `rig` in the fence's info string give
 // its kind:
 //   ```rig                a program, built and run: it exits with 0, writes
 //                         nothing to stderr, and its stdout is its output
@@ -202,7 +222,14 @@
 //                         is ASCII letters, digits, '_', '-' and '.', and
 //                         neither example nor a Windows device's (NUL);
 //                         several blocks may come before one example, each
-//                         with its own NAME. One with no example after it
+//                         with its own NAME. file=modules/M/F.rig (each
+//                         directory and F as NAME is, none "." or "..",
+//                         at any depth below modules/M) is a file of the
+//                         example's project's module M, which it can
+//                         #import (spec 2.14), and file=rig.lock its
+//                         project's lock (spec 10.1), each written there,
+//                         under the example's directory, with the
+//                         directories on the way. One with no example after it
 //                         fails the run. One with another word is a file=
 //                         block still, so it takes no output block and
 //                         drops none of the file= blocks before it, but it
@@ -400,21 +427,25 @@ static void module_places_of(Arena *a, String program, String *modules, String *
 }
 
 // `text` with each place's text made its placeholder, @MODULES@ or
-// @BIN_MODULES@. Neither place's text is inside the other's (.../modules
-// and .../bin/modules), so the order they're tried in doesn't matter. On
-// Windows the rest of that path, up to the first ':', '\'', ')', space or
-// line break, has each '\' made '/', so one expectation serves both hosts:
+// @BIN_MODULES@, and the program's project directory's, `project`, made
+// @PROJECT@ (src/load.h: absolute, as rig names a project module's files
+// and the project's rig.lock). Where two match, the longest is taken, so a
+// project that holds a place (the repository's root holds modules/) leaves
+// the place's own placeholder. On Windows the rest of that path, up to the
+// first ':', '\'', ')', space or line break, has each '\' made '/', so
+// one expectation serves both hosts:
 // @MODULES@/Basic/array.rig:27:23: runtime error: ...
-static String with_module_placeholders(Arena *a, String text, String modules, String bin_modules) {
-    String places[2] = {bin_modules, modules};
-    const char *holders[2] = {"@BIN_MODULES@", "@MODULES@"};
+static String with_module_placeholders(Arena *a, String text, String modules, String bin_modules, String project) {
+    String places[3] = {bin_modules, modules, project};
+    const char *holders[3] = {"@BIN_MODULES@", "@MODULES@", "@PROJECT@"};
     Array<u8> out = {};
     for (s64 i = 0; i < text.count;) {
         s64 found = -1;
-        for (s64 k = 0; k < 2 && found < 0; k++) {
+        for (s64 k = 0; k < 3; k++) {
             String place = places[k];
             if (place.count && i + place.count <= text.count &&
-                memcmp(text.data + i, place.data, (size_t)place.count) == 0) {
+                memcmp(text.data + i, place.data, (size_t)place.count) == 0 &&
+                (found < 0 || place.count > places[found].count)) {
                 found = k;
             }
         }
@@ -435,6 +466,27 @@ static String with_module_placeholders(Arena *a, String text, String modules, St
     String result = string_copy(a, {out.data, out.count});
     array_free(&out);
     return result;
+}
+
+// A directory of programs: tests/run and tests/errors, and a project's
+// tests/ and errors/ (tests/projects, below). `dir` holds each NAME.rig
+// with its expectation files, `out` gets the programs built (NAME.exe or
+// NAME), and `project` is the programs' project directory (src/load.h),
+// absolute, what @PROJECT@ stands for: the directory itself for tests/run
+// and tests/errors, which have no rig.lock above them, and NAME for
+// tests/projects/NAME. main sets RUN_PROGRAMS and ERROR_PROGRAMS.
+struct Program_Dir {
+    String dir;
+    String out;
+    String project;
+};
+static Program_Dir RUN_PROGRAMS;
+static Program_Dir ERROR_PROGRAMS;
+
+// The directory `dir`, a path from here, as a Program_Dir whose programs
+// go to `out` and whose project is `project`, made absolute from here.
+static Program_Dir program_dir(Arena *a, String dir, String out, String project) {
+    return {dir, out, path_absolute(a, os_current_directory(a), project, HOST_IS_WINDOWS)};
 }
 
 // Line `index` (from 0) of s, without its "\n"; {} past the end.
@@ -539,12 +591,19 @@ static Array<String> build_command(Arena *a, String rig, const char *dir, String
     return argv;
 }
 
-// The words of tests/run/NAME.flags, added to a command line: rig build's,
-// or bin/unit-tests --interpret's for the interpreted pass. Split at spaces,
-// tabs and line breaks (a \r\n's \r too). No file, no words.
-static void add_flags(Arena *a, Array<String> *argv, String name) {
+// DIR/NAME.SUFFIX, a program's expectation file (or its flags, arguments
+// or source), for DIR a Program_Dir's.
+static String program_file(Arena *a, const Program_Dir *place, String name, const char *suffix) {
+    return string_printf(a, STR_FMT "/" STR_FMT "%s", STR_ARG(place->dir), STR_ARG(name), suffix);
+}
+
+// The words of DIR/NAME.flags (tests/run's, a project's tests/), added to a
+// command line: rig build's, or bin/unit-tests --interpret's for the
+// interpreted pass. Split at spaces, tabs and line breaks (a \r\n's \r
+// too). No file, no words.
+static void add_flags(Arena *a, Array<String> *argv, const Program_Dir *place, String name) {
     String text = {};
-    if (!os_read_file(a, string_printf(a, "tests/run/" STR_FMT ".flags", STR_ARG(name)), &text)) return;
+    if (!os_read_file(a, program_file(a, place, name, ".flags"), &text)) return;
     s64 start = 0;
     for (s64 i = 0; i <= text.count; i++) {
         bool space = i == text.count || text.data[i] == ' ' || text.data[i] == '\t' || text.data[i] == '\r' ||
@@ -555,7 +614,7 @@ static void add_flags(Arena *a, Array<String> *argv, String name) {
     }
 }
 
-// The lines of tests/run/NAME.args, the program's command-line arguments
+// The lines of DIR/NAME.args, the program's command-line arguments
 // (spec 7.4), added to a command line: after the compiled program's path,
 // or, with after_dashes, after `--` on bin/unit-tests --interpret's, which
 // passes the words after it to main as they are (spec 10.8). One argument
@@ -566,9 +625,9 @@ static void add_flags(Arena *a, Array<String> *argv, String name) {
 // byte order mark (EF BB BF) at the file's start, which some editors
 // write, is left out, so the first argument doesn't start with it. No
 // file, nothing added, not even the `--`.
-static void add_args(Arena *a, Array<String> *argv, String name, bool after_dashes) {
+static void add_args(Arena *a, Array<String> *argv, const Program_Dir *place, String name, bool after_dashes) {
     String text = {};
-    if (!os_read_file(a, string_printf(a, "tests/run/" STR_FMT ".args", STR_ARG(name)), &text)) return;
+    if (!os_read_file(a, program_file(a, place, name, ".args"), &text)) return;
     if (starts_with(text, "\xEF\xBB\xBF")) text = string_slice(text, 3, text.count - 3);
     if (after_dashes) array_add(argv, str("--"));
     s64 start = 0;
@@ -602,12 +661,12 @@ static String build_program(Arena *a, Array<String> argv, String directory, Stri
     return {};
 }
 
-// tests/run/NAME.build.out, what rig build must print to stdout: what the
+// DIR/NAME.build.out, what rig build must print to stdout: what the
 // program's top-level #runs print while compiling. Nothing when there's
 // none.
-static String read_build_out(Arena *a, String name) {
+static String read_build_out(Arena *a, const Program_Dir *place, String name) {
     String text = {};
-    if (!os_read_file(a, string_printf(a, "tests/run/" STR_FMT ".build.out", STR_ARG(name)), &text)) return {};
+    if (!os_read_file(a, program_file(a, place, name, ".build.out"), &text)) return {};
     return text;
 }
 
@@ -627,23 +686,22 @@ static String read_exit_file(Arena *a, String path, s32 *expected_exit) {
     return {};
 }
 
-// tests/run/NAME's .out, and the number in its .exit (0 when there's
-// none). {} when they're read, otherwise what's wrong.
-static String read_expected(Arena *a, String name, String *expected_out, s32 *expected_exit) {
-    if (!os_read_file(a, string_printf(a, "tests/run/" STR_FMT ".out", STR_ARG(name)), expected_out)) {
-        return str("no .out file");
-    }
-    return read_exit_file(a, string_printf(a, "tests/run/" STR_FMT ".exit", STR_ARG(name)), expected_exit);
+// DIR/NAME's .out, and the number in its .exit (0 when there's none). {}
+// when they're read, otherwise what's wrong.
+static String read_expected(Arena *a, const Program_Dir *place, String name, String *expected_out,
+                            s32 *expected_exit) {
+    if (!os_read_file(a, program_file(a, place, name, ".out"), expected_out)) return str("no .out file");
+    return read_exit_file(a, program_file(a, place, name, ".exit"), expected_exit);
 }
 
-// A run of tests/run/NAME, compiled or interpreted, held to its .out, .exit
-// and .err; its stdout to `before` then the .out (an interpreted run prints
-// its .build.out first, as it compiles). {} when it passes, otherwise why
-// not.
-static String held_to_expected(Arena *a, String name, Process_Result *ran, String before = {}) {
+// A run of DIR/NAME, compiled or interpreted, held to its .out, .exit and
+// .err; its stdout to `before` then the .out (an interpreted run prints its
+// .build.out first, as it compiles). {} when it passes, otherwise why not.
+static String held_to_expected(Arena *a, const Program_Dir *place, String name, Process_Result *ran,
+                               String before = {}) {
     String expected_out = {};
     s32 expected_exit = 0;
-    String why = read_expected(a, name, &expected_out, &expected_exit);
+    String why = read_expected(a, place, name, &expected_out, &expected_exit);
     if (why.count) return why;
     if (before.count) expected_out = string_printf(a, STR_FMT STR_FMT, STR_ARG(before), STR_ARG(expected_out));
     if (!string_eq(ran->out, expected_out)) {
@@ -658,7 +716,7 @@ static String held_to_expected(Arena *a, String name, Process_Result *ran, Strin
     // A program's .err, when it has one, is what it must write to stderr: a
     // runtime error's message, say. Without one it must write nothing.
     String expected_err = {};
-    if (os_read_file(a, string_printf(a, "tests/run/" STR_FMT ".err", STR_ARG(name)), &expected_err)) {
+    if (os_read_file(a, program_file(a, place, name, ".err"), &expected_err)) {
         if (!string_eq(ran->err, expected_err)) return first_difference(a, "stderr", expected_err, ran->err);
     } else if (ran->err.count) {
         return with_stderr(a, str("the program wrote to stderr"), ran->err);
@@ -666,60 +724,61 @@ static String held_to_expected(Arena *a, String name, Process_Result *ran, Strin
     return {};
 }
 
-// A program that must build, with --quiet, printing its .build.out (nothing
-// without one), run with its .args (add_args) and print its .out. {} when
-// it passes, otherwise why not.
-static String run_test(Arena *a, String rig, String name) {
-    String program = string_printf(a, ".build/tests/" STR_FMT "%s", STR_ARG(name), EXE);
-    Array<String> argv = build_command(a, rig, "tests/run", name, program);
-    add_flags(a, &argv, name);
+// A program of DIR (tests/run, a project's tests/) that must build, with
+// --quiet, into OUT/NAME, printing its .build.out (nothing without one),
+// run with its .args (add_args) and print its .out. {} when it passes,
+// otherwise why not.
+static String run_test(Arena *a, String rig, const Program_Dir *place, String name) {
+    String program = string_printf(a, STR_FMT "/" STR_FMT "%s", STR_ARG(place->out), STR_ARG(name), EXE);
+    Array<String> argv = build_command(a, rig, string_cstr(a, place->dir), name, program);
+    add_flags(a, &argv, place, name);
     // No report: what rig build prints is the top-level #runs' alone.
     array_add(&argv, str("--quiet"));
     String build_out = {};
     String why = build_program(a, argv, {}, program, &build_out);
     if (why.count) return why;
-    String expected_build_out = read_build_out(a, name);
+    String expected_build_out = read_build_out(a, place, name);
     if (!string_eq(build_out, expected_build_out)) {
         return first_difference(a, "rig build's stdout", expected_build_out, build_out);
     }
 
     Array<String> command = {};
     array_add(&command, program);
-    add_args(a, &command, name, false);
+    add_args(a, &command, place, name, false);
     Process_Result ran = {};
     bool started = run(a, command, {}, &ran, &why);
     array_free(&command);
     if (!started) return why;
     // A runtime error in a module names its file as rig found it.
-    ran.err = with_module_placeholders(a, ran.err, rig_modules, rig_bin_modules);
-    return held_to_expected(a, name, &ran);
+    ran.err = with_module_placeholders(a, ran.err, rig_modules, rig_bin_modules, place->project);
+    return held_to_expected(a, place, name, &ran);
 }
 
-// A program of tests/run interpreted by `unit_tests`, bin/unit-tests
+// A program of DIR interpreted by `unit_tests`, bin/unit-tests
 // --interpret, given the same .args after `--` (add_args), which must give
 // what the compiled program gives, its .build.out first (its top-level
 // #runs print it before main starts); or, with a NAME.interp.err, stop
 // with that on stderr and 101, having printed its .build.out and the first
 // lines of its .out, one at least. {} when it passes, otherwise why not.
-static String interpreted_test(Arena *a, String unit_tests, String name) {
+static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *place, String name) {
     Array<String> argv = {};
     array_add(&argv, unit_tests);
     array_add(&argv, str("--interpret"));
-    array_add(&argv, string_printf(a, "tests/run/" STR_FMT ".rig", STR_ARG(name)));
-    add_flags(a, &argv, name);
-    add_args(a, &argv, name, true);
+    array_add(&argv, program_file(a, place, name, ".rig"));
+    add_flags(a, &argv, place, name);
+    add_args(a, &argv, place, name, true);
     Process_Result ran = {};
     String why = {};
     bool started = run_within(a, argv, {}, INTERPRETED_TIMEOUT, &ran, &why);
     array_free(&argv);
     if (!started) return why;
     // A module's file named as bin/unit-tests's loader found it.
-    ran.err = with_module_placeholders(a, ran.err, unit_tests_modules, unit_tests_bin_modules);
+    ran.err = with_module_placeholders(a, ran.err, unit_tests_modules, unit_tests_bin_modules, place->project);
 
-    String build_out = read_build_out(a, name);
+    String build_out = read_build_out(a, place, name);
     String refusal = {};
-    if (!os_read_file(a, string_printf(a, "tests/run/" STR_FMT ".interp.err", STR_ARG(name)), &refusal)) {
-        return held_to_expected(a, name, &ran, build_out);
+    if (!os_read_file(a, program_file(a, place, name, ".interp.err"), &refusal)) {
+        return held_to_expected(a, place, name, &ran, build_out);
     }
     if (!string_eq(ran.err, refusal)) return first_difference(a, "stderr", refusal, ran.err);
     if (ran.exit_code != 101) {
@@ -729,7 +788,7 @@ static String interpreted_test(Arena *a, String unit_tests, String name) {
     // refusal's status is always 101.
     String expected_out = {};
     s32 unused_exit = 0;
-    String unread = read_expected(a, name, &expected_out, &unused_exit);
+    String unread = read_expected(a, place, name, &expected_out, &unused_exit);
     if (unread.count) return unread;
     // A program that prints nothing compiled would leave the check below
     // nothing to hold its stdout to.
@@ -765,10 +824,11 @@ static String no_such_file_message(Arena *a) {
     return os_error_message(a);
 }
 
-// tests/errors/NAME.err, which the program must print, its @NO_SUCH_FILE@
-// replaced (no_such_file_message); false when there's none.
-static bool read_expected_errors(Arena *a, String name, String *expected) {
-    if (!os_read_file(a, string_printf(a, "tests/errors/" STR_FMT ".err", STR_ARG(name)), expected)) return false;
+// DIR/NAME.err (tests/errors', a project's errors/), which the program must
+// print, its @NO_SUCH_FILE@ replaced (no_such_file_message); false when
+// there's none.
+static bool read_expected_errors(Arena *a, const Program_Dir *place, String name, String *expected) {
+    if (!os_read_file(a, program_file(a, place, name, ".err"), expected)) return false;
     *expected = replace_all(a, *expected, "@NO_SUCH_FILE@", no_such_file_message(a));
     return true;
 }
@@ -843,30 +903,31 @@ static bool remove_nested_build(Arena *a, String dir) {
     return !os_file_exists(nested_build);
 }
 
-// A program that must fail to build, with its .err on stderr and nothing on
-// stdout, and leave nothing behind. A build program, named build_*.rig,
-// is built without -o, which rig refuses for one (spec 7.9); it would build
-// its workspaces' objects in tests/errors/.build, beside it, which mustn't
-// appear.
-static String error_test(Arena *a, String rig, String name) {
+// A program of DIR (tests/errors, a project's errors/) that must fail to
+// build, with its .err on stderr and nothing on stdout, and leave nothing
+// behind: no OUT/NAME. A build program, named build_*.rig, is built
+// without -o, which rig refuses for one (spec 7.9); it would build its
+// workspaces' objects in DIR/.build, beside it, which mustn't appear.
+static String error_test(Arena *a, String rig, const Program_Dir *place, String name) {
     String why = {};
     String expected = {};
-    if (!read_expected_errors(a, name, &expected)) return str("no .err file");
-    String program = string_printf(a, ".build/tests/" STR_FMT "%s", STR_ARG(name), EXE);
+    if (!read_expected_errors(a, place, name, &expected)) return str("no .err file");
+    String program = string_printf(a, STR_FMT "/" STR_FMT "%s", STR_ARG(place->out), STR_ARG(name), EXE);
     String object = string_printf(a, ".build/" STR_FMT "%s", STR_ARG(name), OBJ);
+    String nested_build = string_printf(a, STR_FMT "/.build", STR_ARG(place->dir));
     remove(string_cstr(a, program));
     remove(string_cstr(a, object));
     bool build_program = starts_with(name, "build_");
-    if (build_program && !remove_nested_build(a, str("tests/errors"))) {
-        return str("couldn't remove the last run's tests/errors/.build");
+    if (build_program && !remove_nested_build(a, place->dir)) {
+        return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(nested_build));
     }
-    Array<String> argv = build_command(a, rig, "tests/errors", name, program);
+    Array<String> argv = build_command(a, rig, string_cstr(a, place->dir), name, program);
     if (build_program) argv.count -= 2;  // without -o PROGRAM
     Process_Result built = {};
     bool started = run(a, argv, {}, &built, &why);
     array_free(&argv);
     if (!started) return why;
-    built.err = with_module_placeholders(a, built.err, rig_modules, rig_bin_modules);
+    built.err = with_module_placeholders(a, built.err, rig_modules, rig_bin_modules, place->project);
     if (built.exit_code != 1) {
         return with_stderr(
             a, string_printf(a, "rig build exited with " STR_FMT ", expected 1", STR_ARG(exit_code_text(a, built.exit_code))),
@@ -878,8 +939,8 @@ static String error_test(Arena *a, String rig, String name) {
     if (built.out.count) return first_difference(a, "rig build's stdout", {}, built.out);
     if (os_file_exists(object)) return string_printf(a, "rig build failed but wrote " STR_FMT, STR_ARG(object));
     if (os_file_exists(program)) return string_printf(a, "rig build failed but wrote " STR_FMT, STR_ARG(program));
-    if (build_program && os_file_exists(str("tests/errors/.build"))) {
-        return str("rig build failed but made tests/errors/.build");
+    if (build_program && os_file_exists(nested_build)) {
+        return string_printf(a, "rig build failed but made " STR_FMT, STR_ARG(nested_build));
     }
     return {};
 }
@@ -896,17 +957,17 @@ static String error_test(Arena *a, String rig, String name) {
 static String interpreted_error_test(Arena *a, String unit_tests, const char *program) {
     String name = str(program);
     String expected = {};
-    if (!read_expected_errors(a, name, &expected)) return str("no .err file");
+    if (!read_expected_errors(a, &ERROR_PROGRAMS, name, &expected)) return str("no .err file");
     Array<String> argv = {};
     array_add(&argv, unit_tests);
     array_add(&argv, str("--interpret"));
-    array_add(&argv, string_printf(a, "tests/errors/" STR_FMT ".rig", STR_ARG(name)));
+    array_add(&argv, program_file(a, &ERROR_PROGRAMS, name, ".rig"));
     Process_Result ran = {};
     String why = {};
     bool started = run_within(a, argv, {}, INTERPRETED_TIMEOUT, &ran, &why);
     array_free(&argv);
     if (!started) return why;
-    ran.err = with_module_placeholders(a, ran.err, unit_tests_modules, unit_tests_bin_modules);
+    ran.err = with_module_placeholders(a, ran.err, unit_tests_modules, unit_tests_bin_modules, ERROR_PROGRAMS.project);
     if (ran.exit_code != 1) {
         return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 1", STR_ARG(exit_code_text(a, ran.exit_code))),
                            ran.err);
@@ -1011,7 +1072,9 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
     String expected_out = {}, expected_err = {};
     s32 status = 1;
     if (has_errors) {
-        if (!read_expected_errors(a, str("build_type_error"), &expected_err)) return str("no .err file");
+        if (!read_expected_errors(a, &ERROR_PROGRAMS, str("build_type_error"), &expected_err)) {
+            return str("no .err file");
+        }
     } else {
         String why = write_printing_build_program(a);
         if (why.count) return why;
@@ -1172,7 +1235,9 @@ static String build_directory_test(Arena *a, String rig, String name) {
 
     Process_Result built = {};
     if (!build_copy(a, rig, name, dir, false, &built, &why)) return why;
-    built.err = with_module_placeholders(a, built.err, rig_modules, rig_bin_modules);
+    // The copy, which holds its rig.lock or none above it, is its build program's project.
+    String project = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+    built.err = with_module_placeholders(a, built.err, rig_modules, rig_bin_modules, project);
     if (built.exit_code != expected_exit) {
         return with_stderr(a,
                            string_printf(a, "rig build exited with " STR_FMT ", expected %d",
@@ -1994,7 +2059,7 @@ static String no_preload_test(Arena *a, String rig, String unit_tests, const cha
     if (!started) return why;
     String modules = {}, bin_modules = {};
     module_places_of(a, copy, &modules, &bin_modules);
-    r.err = with_module_placeholders(a, r.err, modules, bin_modules);
+    r.err = with_module_placeholders(a, r.err, modules, bin_modules, RUN_PROGRAMS.project);
     String expected = string_printf(
         a, "%s: error: there's no module 'Preload' (looked in @BIN_MODULES@ and @MODULES@)\n", name);
     if (missing) expected = str("rig: error: cannot read '../../../tests/missing.rig': ");
@@ -2793,22 +2858,24 @@ static void report(const char *name, String why, s64 *passed, s64 *failed) {
     fflush(stdout);
 }
 
-// Runs one directory's tests, with `program` (rig, or bin/unit-tests for
-// the interpreted pass), each reported as `how` (empty, or "interpreted ")
-// and DIR/NAME.
-static void run_directory(Arena *a, String program, const char *how, const char *dir,
-                          String (*test)(Arena *, String, String), s64 *passed, s64 *failed) {
+// Runs the tests of one directory of programs, `place`'s, with `program`
+// (rig, or bin/unit-tests for the interpreted pass), each reported as `how`
+// (empty, "interpreted " or "rig check ") and DIR/NAME.
+static void run_directory(Arena *a, String program, const char *how, const Program_Dir *place,
+                          String (*test)(Arena *, String, const Program_Dir *, String), s64 *passed,
+                          s64 *failed) {
     Array<String> names = {};
-    if (!os_list_directory(a, str(dir), &names)) {
-        report(string_cstr(a, string_printf(a, "%s%s", how, dir)),
+    if (!os_list_directory(a, place->dir, &names)) {
+        report(string_cstr(a, string_printf(a, "%s" STR_FMT, how, STR_ARG(place->dir))),
                string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
         return;
     }
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
-        String why = test(a, program, name);
-        report(string_cstr(a, string_printf(a, "%s%s/" STR_FMT, how, dir, STR_ARG(name))), why, passed, failed);
+        String why = test(a, program, place, name);
+        report(string_cstr(a, string_printf(a, "%s" STR_FMT "/" STR_FMT, how, STR_ARG(place->dir), STR_ARG(name))),
+               why, passed, failed);
     }
     array_free(&names);
 }
@@ -2956,7 +3023,7 @@ static String check_wrote(Arena *a, String name) {
     return {};
 }
 
-// tests/DIR/NAME.rig checked twice from the repository's root: by its path,
+// DIR/NAME.rig checked twice from the repository's root: by its path,
 // and through --stdin, named by that path, as an editor checks the text it
 // has on screen. Both must exit with `exit_code` and print `err`, and write
 // nothing. The --stdin check runs where the file is named from too, since
@@ -2966,8 +3033,9 @@ static String check_wrote(Arena *a, String name) {
 // check_stdin_of_another_text_test shows that it is stdin's under the name
 // of a file that is there, and check_stdin_without_a_file_test under a name
 // that isn't.
-static String check_both_ways(Arena *a, String rig, const char *dir, String name, s32 exit_code, String err) {
-    String file = string_printf(a, "%s/" STR_FMT ".rig", dir, STR_ARG(name));
+static String check_both_ways(Arena *a, String rig, const Program_Dir *place, String name, s32 exit_code,
+                              String err) {
+    String file = program_file(a, place, name, ".rig");
     String source = {};
     if (!os_read_file(a, file, &source)) return string_printf(a, "can't read " STR_FMT, STR_ARG(file));
     // rig build put an object here earlier; rig check mustn't make one.
@@ -2976,14 +3044,14 @@ static String check_both_ways(Arena *a, String rig, const char *dir, String name
     Process_Result r = {};
     String why = {};
     if (!run_check(a, rig, file, false, {}, {}, &r, &why)) return why;
-    r.err = with_module_placeholders(a, r.err, rig_modules, rig_bin_modules);
+    r.err = with_module_placeholders(a, r.err, rig_modules, rig_bin_modules, place->project);
     why = check_result(a, "rig check", &r, exit_code, err);
     if (why.count) return why;
     String wrote = check_wrote(a, name);
     if (wrote.count) return string_printf(a, "rig check wrote " STR_FMT, STR_ARG(wrote));
 
     if (!run_check(a, rig, file, true, source, {}, &r, &why)) return why;
-    r.err = with_module_placeholders(a, r.err, rig_modules, rig_bin_modules);
+    r.err = with_module_placeholders(a, r.err, rig_modules, rig_bin_modules, place->project);
     why = check_result(a, "rig check --stdin", &r, exit_code, err);
     if (why.count) return why;
     wrote = check_wrote(a, name);
@@ -2991,28 +3059,28 @@ static String check_both_ways(Arena *a, String rig, const char *dir, String name
     return {};
 }
 
-// A program of tests/errors: exit 1 and its .err, as rig build gives. But
-// one whose errors only rig build finds (a top-level #run that fails, which
-// rig check never runs, or a #compiler call, which only lowering finds) has
-// a NAME.check.err, what rig check gives instead:
-// exit 0 when it's empty, 1 otherwise, and it on stderr (its @NO_SUCH_FILE@
-// replaced too).
-static String check_error_test(Arena *a, String rig, String name) {
+// A program of tests/errors (or a project's errors/): exit 1 and its .err,
+// as rig build gives. But one whose errors only rig build finds (a
+// top-level #run that fails, which rig check never runs, or a #compiler
+// call, which only lowering finds) has a NAME.check.err, what rig check
+// gives instead: exit 0 when it's empty, 1 otherwise, and it on stderr (its
+// @NO_SUCH_FILE@ replaced too).
+static String check_error_test(Arena *a, String rig, const Program_Dir *place, String name) {
     String expected = {};
-    if (os_read_file(a, string_printf(a, "tests/errors/" STR_FMT ".check.err", STR_ARG(name)), &expected)) {
+    if (os_read_file(a, program_file(a, place, name, ".check.err"), &expected)) {
         expected = replace_all(a, expected, "@NO_SUCH_FILE@", no_such_file_message(a));
-        return check_both_ways(a, rig, "tests/errors", name, expected.count ? 1 : 0, expected);
+        return check_both_ways(a, rig, place, name, expected.count ? 1 : 0, expected);
     }
-    if (!read_expected_errors(a, name, &expected)) return str("no .err file");
-    return check_both_ways(a, rig, "tests/errors", name, 1, expected);
+    if (!read_expected_errors(a, place, name, &expected)) return str("no .err file");
+    return check_both_ways(a, rig, place, name, 1, expected);
 }
 
-// A program of tests/run: nothing to say, exit 0. Checking runs its
-// expression #runs (which print nothing: rig check's stdout must be empty),
-// never the program or its top-level runs, so one that fails when it runs
-// still checks clean.
-static String check_run_test(Arena *a, String rig, String name) {
-    return check_both_ways(a, rig, "tests/run", name, 0, {});
+// A program of tests/run (or a project's tests/): nothing to say, exit 0.
+// Checking runs its expression #runs (which print nothing: rig check's
+// stdout must be empty), never the program or its top-level runs, so one
+// that fails when it runs still checks clean.
+static String check_run_test(Arena *a, String rig, const Program_Dir *place, String name) {
+    return check_both_ways(a, rig, place, name, 0, {});
 }
 
 // rig check, run in CHECK_DIR, where check_tests removed any .build, leaves
@@ -3151,7 +3219,9 @@ static String check_stdin_for_a_missing_file_test(Arena *a, String rig) {
     String file = str("tests/errors/load/nope.rig");
     if (os_file_exists(file)) return string_printf(a, STR_FMT " exists", STR_ARG(file));
     String expected = {};
-    if (!read_expected_errors(a, str("load_missing"), &expected)) return str("no tests/errors/load_missing.err");
+    if (!read_expected_errors(a, &ERROR_PROGRAMS, str("load_missing"), &expected)) {
+        return str("no tests/errors/load_missing.err");
+    }
     s64 start = 0;
     for (int lines = 0; lines < 3 && start < expected.count; start++) {
         if (expected.data[start] == '\n') lines++;
@@ -3317,7 +3387,7 @@ static String check_stdin_for_preload_test(Arena *a, String rig) {
     if (why.count) return why;
 
     if (!run_check_for(a, rig, main, preload, str("N :: ;\n"), {}, &r, &why)) return why;
-    r.err = with_module_placeholders(a, r.err, rig_modules, rig_bin_modules);
+    r.err = with_module_placeholders(a, r.err, rig_modules, rig_bin_modules, RUN_PROGRAMS.project);
     return check_result(a, "rig check --stdin-for Preload with an error", &r, 1,
                         str("@MODULES@/Preload/module.rig:1:6: error: expected an expression, found ';'\n"
                             "    N :: ;\n"
@@ -3449,23 +3519,8 @@ static void check_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
         report("rig check", str("couldn't remove the last run's .build/tests/check/.build"), passed, failed);
         return;
     }
-    const char *dirs[2] = {"tests/run", "tests/errors"};
-    String (*tests[2])(Arena *, String, String) = {check_run_test, check_error_test};
-    for (int d = 0; d < 2; d++) {
-        Array<String> names = {};
-        if (!os_list_directory(a, str(dirs[d]), &names)) {
-            report(dirs[d], string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
-            continue;
-        }
-        for (s64 i = 0; i < names.count; i++) {
-            if (!ends_with(names[i], ".rig")) continue;
-            String name = string_slice(names[i], 0, names[i].count - 4);
-            String why = tests[d](a, rig, name);
-            String test_name = string_printf(a, "rig check %s/" STR_FMT, dirs[d], STR_ARG(name));
-            report(string_cstr(a, test_name), why, passed, failed);
-        }
-        array_free(&names);
-    }
+    run_directory(a, rig, "rig check ", &RUN_PROGRAMS, check_run_test, passed, failed);
+    run_directory(a, rig, "rig check ", &ERROR_PROGRAMS, check_error_test, passed, failed);
     report("rig check --stdin of another text than the file's", check_stdin_of_another_text_test(a, rig), passed,
            failed);
     report("rig check --stdin of a file that isn't there", check_stdin_without_a_file_test(a, rig), passed, failed);
@@ -3486,6 +3541,46 @@ static void check_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
     }
 }
 
+// --- Projects -----------------------------------------------------------------
+//
+// tests/projects/NAME is a project (spec 10.1): a directory with a rig.lock,
+// its own module and modules/, as a program's own directory has them. Its
+// NAME/tests/*.rig are programs as tests/run's are, built (to
+// .build/tests/projects/NAME), interpreted and checked; its
+// NAME/errors/*.rig programs with errors, as tests/errors' are, built and
+// checked. @PROJECT@ in their expectations stands for NAME's absolute path.
+
+// Every project's programs, each reported as tests/projects/NAME/tests/P
+// (or errors/P), and as "interpreted " and "rig check " that.
+static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed) {
+    Array<String> names = {};
+    if (!os_list_directory(a, str("tests/projects"), &names)) {
+        report("tests/projects", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
+               failed);
+        return;
+    }
+    os_make_directory(str(".build/tests/projects"));
+    for (s64 i = 0; i < names.count; i++) {
+        String project = string_printf(a, "tests/projects/" STR_FMT, STR_ARG(names[i]));
+        String out = string_printf(a, ".build/tests/projects/" STR_FMT, STR_ARG(names[i]));
+        os_make_directory(out);
+        String tests = string_printf(a, STR_FMT "/tests", STR_ARG(project));
+        String errors = string_printf(a, STR_FMT "/errors", STR_ARG(project));
+        if (os_file_exists(tests)) {
+            Program_Dir place = program_dir(a, tests, out, project);
+            run_directory(a, rig, "", &place, run_test, passed, failed);
+            run_directory(a, unit_tests, "interpreted ", &place, interpreted_test, passed, failed);
+            run_directory(a, rig, "rig check ", &place, check_run_test, passed, failed);
+        }
+        if (os_file_exists(errors)) {
+            Program_Dir place = program_dir(a, errors, out, project);
+            run_directory(a, rig, "", &place, error_test, passed, failed);
+            run_directory(a, rig, "rig check ", &place, check_error_test, passed, failed);
+        }
+    }
+    array_free(&names);
+}
+
 // --- The specification's examples -------------------------------------------
 //
 // See the header: every ```rig block of docs/rig-spec.md but a file= one,
@@ -3500,14 +3595,14 @@ enum Example_Kind {
     EXAMPLE_RUNTIME_ERROR,  // ```rig runtime-error
     EXAMPLE_ERROR,          // ```rig error
     EXAMPLE_FRAGMENT,       // ```rig fragment
-    EXAMPLE_FILE,           // ```rig file=NAME.rig: no example, a file the next one can #load
+    EXAMPLE_FILE,           // ```rig file=NAME.rig: no example, a file the next one can #load or #import
 };
 
 struct Example {
     s64 line;  // the opening fence's, from 1
     Example_Kind kind;
     s32 exit_code;     // a program's: 0 unless exit=N
-    String file_name;  // a file='s NAME.rig
+    String file_name;  // a file='s NAME.rig, modules/M/F.rig or rig.lock
     String source;
     bool has_output;
     String output;  // the output block's text, each line ending in "\n"
@@ -3571,19 +3666,46 @@ static bool is_device_name(String name) {
     return same_file_name(prefix, str("com")) || same_file_name(prefix, str("lpt"));
 }
 
-// Whether file='s NAME is one an example's directory can hold beside
-// example.rig, on both systems: a .rig file's name, with something before
-// the .rig, of ASCII letters, digits, '_', '-' and '.' alone, so no
-// directory and nothing a system reads otherwise ("C:", "*"), not a
-// Windows device's (is_device_name), and not example.rig's, in any case
-// (Windows takes EXAMPLE.RIG as example.rig).
-static bool is_example_file_name(String name) {
-    if (name.count <= 4 || !is_rig_file(name)) return false;
+// Whether `name`, a file='s name or one directory of its path, is one both
+// systems hold: ASCII letters, digits, '_', '-' and '.' alone, so no
+// separator and nothing a system reads otherwise ("C:", "*"), neither "."
+// nor "..", and not a Windows device's (is_device_name).
+static bool is_example_segment(String name) {
+    if (!name.count || string_eq(name, str(".")) || string_eq(name, str(".."))) return false;
     for (s64 i = 0; i < name.count; i++) {
         u8 c = name.data[i];
         if (!is_ascii_letter(c) && !(c >= '0' && c <= '9') && c != '_' && c != '-' && c != '.') return false;
     }
-    return !is_device_name(name) && !same_file_name(name, str("example.rig"));
+    return !is_device_name(name);
+}
+
+// Whether `name` is a .rig file's name, with something before the .rig, of
+// is_example_segment's characters.
+static bool is_example_rig_name(String name) {
+    return name.count > 4 && is_rig_file(name) && is_example_segment(name);
+}
+
+// Whether file='s NAME is one an example's directory can hold, on both
+// systems: a .rig file's name beside example.rig (is_example_rig_name), but
+// example.rig's own, in any case (Windows takes EXAMPLE.RIG as
+// example.rig); rig.lock, the example's project's lock (spec 10.1); or
+// modules/M/F.rig, a file of a module of its project (spec 2.14), at any
+// depth below modules/M, each directory is_example_segment's.
+static bool is_example_file_name(String name) {
+    if (string_eq(name, str("rig.lock"))) return true;
+    if (starts_with(name, "modules/")) {
+        s64 segments = 0;
+        for (s64 start = 8, i = 8; i <= name.count; i++) {
+            if (i < name.count && name.data[i] != '/') continue;
+            String segment = string_slice(name, start, i - start);
+            bool last = i == name.count;
+            if (!(last ? is_example_rig_name(segment) : is_example_segment(segment))) return false;
+            segments++;
+            start = i + 1;
+        }
+        return segments >= 2;
+    }
+    return is_example_rig_name(name) && !same_file_name(name, str("example.rig"));
 }
 
 // The next word of an info string, its words separated by spaces and tabs,
@@ -3627,7 +3749,7 @@ static void read_info(Arena *a, String words, Example *ex) {
                 ex->bad = string_printf(a,
                                         "the info string's '" STR_FMT "' isn't one file= with a .rig file's name "
                                         "(ASCII letters, digits, '_', '-' and '.'; not example.rig, nor a "
-                                        "Windows device's, as NUL.rig)",
+                                        "Windows device's, as NUL.rig), modules/M/F.rig or rig.lock",
                                         STR_ARG(word));
                 return;
             }
@@ -3737,9 +3859,17 @@ static String spec_example_test(Arena *a, String rig, const Example *ex, Array<c
     String dir = string_printf(a, "%s/%lld", SPEC_DIR, (long long)ex->line);
     os_make_directory(dir);
     if (!remove_nested_build(a, dir)) return string_printf(a, "couldn't remove " STR_FMT "/.build", STR_ARG(dir));
-    // The .rig files an earlier run left go: the example at this line may
-    // have had other file= blocks then, and it mustn't #load a file the
-    // specification doesn't give it.
+    // The .rig files, the modules/ and the rig.lock an earlier run left go:
+    // the example at this line may have had other file= blocks then, and it
+    // mustn't #load or #import a file the specification doesn't give it,
+    // nor be in a project it doesn't.
+    String lock = string_printf(a, STR_FMT "/rig.lock", STR_ARG(dir));
+    String modules = string_printf(a, STR_FMT "/modules", STR_ARG(dir));
+    remove(string_cstr(a, lock));
+    remove_tree(a, modules);
+    if (os_file_exists(lock) || os_file_exists(modules)) {
+        return string_printf(a, "couldn't remove " STR_FMT " or " STR_FMT, STR_ARG(lock), STR_ARG(modules));
+    }
     Array<String> leftovers = {};
     os_list_directory(a, dir, &leftovers);
     for (s64 i = 0; i < leftovers.count; i++) {
@@ -3753,7 +3883,14 @@ static String spec_example_test(Arena *a, String rig, const Example *ex, Array<c
     }
     array_free(&leftovers);
     for (s64 i = 0; i < files.count; i++) {
-        String path = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(files[i]->file_name));
+        String name = files[i]->file_name;
+        // A module's file's directories first, each in turn: modules/,
+        // modules/M, and any below.
+        for (s64 k = 0; k < name.count; k++) {
+            if (name.data[k] != '/') continue;
+            os_make_directory(string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(string_slice(name, 0, k))));
+        }
+        String path = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(name));
         if (!os_write_file(path, files[i]->source)) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(path));
     }
     String program = string_printf(a, STR_FMT "/example%s", STR_ARG(dir), EXE);
@@ -4119,11 +4256,13 @@ int main(int argc, char **argv) {
     String unit_tests = string_printf(&a, "bin/unit-tests%s", EXE);
     module_places_of(&a, rig, &rig_modules, &rig_bin_modules);
     module_places_of(&a, unit_tests, &unit_tests_modules, &unit_tests_bin_modules);
+    RUN_PROGRAMS = program_dir(&a, str("tests/run"), str(".build/tests"), str("tests/run"));
+    ERROR_PROGRAMS = program_dir(&a, str("tests/errors"), str(".build/tests"), str("tests/errors"));
     os_make_directory(str(".build"));
     os_make_directory(str(".build/tests"));
     s64 passed = 0, failed = 0;
-    run_directory(&a, rig, "", "tests/run", run_test, &passed, &failed);
-    run_directory(&a, unit_tests, "interpreted ", "tests/run", interpreted_test, &passed, &failed);
+    run_directory(&a, rig, "", &RUN_PROGRAMS, run_test, &passed, &failed);
+    run_directory(&a, unit_tests, "interpreted ", &RUN_PROGRAMS, interpreted_test, &passed, &failed);
     report("rig build without -o, from another directory", default_output_test(&a, rig), &passed, &failed);
     report("a runtime error after the program's output, both in one pipe", merged_output_test(&a, rig), &passed,
            &failed);
@@ -4139,8 +4278,9 @@ int main(int argc, char **argv) {
     report("run_command_with_output's whole output when a signal stops its read", interrupted_read_test(&a, rig),
            &passed, &failed);
 #endif
-    run_directory(&a, rig, "", "tests/errors", error_test, &passed, &failed);
+    run_directory(&a, rig, "", &ERROR_PROGRAMS, error_test, &passed, &failed);
     build_directory_tests(&a, rig, &passed, &failed);
+    project_tests(&a, rig, unit_tests, &passed, &failed);
     report("rig build sub/build.rig from its parent", build_program_elsewhere_test(&a, rig), &passed, &failed);
     report("a workspace's optimize option reaches LLVM: its object is smaller", optimised_object_test(&a, rig),
            &passed, &failed);
