@@ -19,7 +19,7 @@
 //               | IDENT '::' expression ';'                         a constant
 //               | IDENT '::' proc_type ';'                          a procedure type's alias (spec 3.22)
 //               | '#load' STRING ';'                                another file of the program
-//               | '#import' STRING ';'                              a module that ships with rig
+//               | '#import' STRING ';'                              a module: the project's or one that ships with rig
 //               | run                                               code run while compiling
 //               | if_directive                                      conditional: its blocks hold top_level*
 //   struct_params = '(' IDENT ':' type {',' IDENT ':' type} ')'
@@ -431,12 +431,13 @@
 // does for a #load the recovery passes over, unreported, with a
 // declaration given up after another error.
 //
-// `#import "Basic";` (spec 2.14) names a module that ships with rig, which
-// the loader finds and reads (load.h). The parser records it as it records
-// a #load, an Ast_Load with is_import set, its path the module's name, and
-// every rule for a #load holds for it too, those above and the recovery's
-// below, its messages naming #import: "expected a string after #import, as
-// in #import "Basic";" and "#import can only be at the top level".
+// `#import "Basic";` (spec 2.14) names a module, which the loader finds
+// and reads (load.h): the project's or one that ships with rig. The parser
+// records it as it records a #load, an Ast_Load with is_import set, its
+// path the module's name, and every rule for a #load holds for it too,
+// those above and the recovery's below, its messages naming #import:
+// "expected a string after #import, as in #import "Basic";" and "#import
+// can only be at the top level".
 //
 // Code runs while compiling with #run (spec 7.8). #run e is a prefix
 // operator, binding as - and ! do (spec 5.2): #run f() + 1 is

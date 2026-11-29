@@ -131,8 +131,9 @@ static void interpret_mode(void *data) {
     Compilation c = {};
     c.arena = &a;
     compilation_load_text(&c, path, text, nullptr);
-    // No Preload to be found or read: nothing was parsed, so nothing is
-    // checked or run, and the loader's reason is said as rig says it, in
+    // No Preload to be found or read, or a project's rig.lock that can't be
+    // read or isn't right: nothing was parsed, so nothing is checked or
+    // run, and the loader's reason is said as rig says it, in
     // bin/unit-tests's name.
     if (c.tree->load_failure.count) {
         fprintf(stderr, "unit-tests: error: " STR_FMT "\n", STR_ARG(c.tree->load_failure));

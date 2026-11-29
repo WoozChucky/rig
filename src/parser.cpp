@@ -2876,11 +2876,11 @@ static Ast *parse_enum(Parser *p, Token *name) {
 // load = '#load' STRING ';' | '#import' STRING ';'
 //
 // Another file of the program, which the loader reads (parser.h): by its
-// path, or, after #import, the module of that name that ships with rig
-// (spec 2.14), which the loader finds (Ast_Load.is_import). The caller saw
-// the '#load' or the '#import'. The string is decoded as any string
-// literal is, by the lexer: "dir\\x.rig" names dir\x.rig. Whether it's a
-// path or a module's name is the loader's to say.
+// path, or, after #import, the module of that name (spec 2.14), which the
+// loader finds (Ast_Load.is_import): the project's or one that ships with
+// rig. The caller saw the '#load' or the '#import'. The string is decoded
+// as any string literal is, by the lexer: "dir\\x.rig" names dir\x.rig.
+// Whether it's a path or a module's name is the loader's to say.
 //
 // What follows says #load; an #import is read the same way, its message
 // for a missing string giving a module's name as the example.

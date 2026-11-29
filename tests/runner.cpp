@@ -581,7 +581,8 @@ static bool run_with_input(Arena *a, Array<String> argv, String directory, Strin
     return true;
 }
 
-// rig build DIR/NAME.rig -o .build/tests/NAME[.exe]
+// rig build DIR/NAME.rig -o PROGRAM (OUT/NAME[.exe] for a Program_Dir's
+// program, OUT its output directory)
 static Array<String> build_command(Arena *a, String rig, const char *dir, String name, String program) {
     Array<String> argv = {};
     array_add(&argv, rig);

@@ -17,7 +17,8 @@
 #include "test.h"
 
 #ifndef _WIN32
-#include <unistd.h>  // symlink, unlink
+#include <sys/stat.h>  // chmod
+#include <unistd.h>    // symlink, unlink, geteuid
 #endif
 
 // Makes .build/tests/load/NAME, and returns its path.
@@ -2899,6 +2900,46 @@ TEST(project_lock_mistakes) {
     arena_free(&a);
 }
 
+TEST(project_lock_that_cannot_be_read) {
+    // A lock that is there but can't be read (on Linux, with no permission
+    // to; on Windows, held open by another program that shares nothing) is
+    // the project's still, the walk ending there, and says so, with the
+    // lock's absolute path and the system's reason, at no line. On Linux
+    // root reads it all the same, so the check is skipped then.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "project_lock_that_cannot_be_read");
+    MAKE_DIRECTORIES(&a, dir, "p");
+    write_source(&a, dir, "p/rig.lock", "rig.lock 1\n");
+    const char *lock = in_directory(&a, dir, "p/rig.lock");
+#ifdef _WIN32
+    HANDLE holder = CreateFileW(to_wide(&a, str(lock)), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(holder != INVALID_HANDLE_VALUE);
+    bool unreadable = holder != INVALID_HANDLE_VALUE;
+#else
+    CHECK(chmod(lock, 0) == 0);
+    bool unreadable = geteuid() != 0;
+#endif
+    if (unreadable) {
+        Project project = {};
+        String why = {};
+        CHECK(!project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+        String reason = os_error_message(&a);  // the failed read's, still the last error
+        String expected =
+            string_printf(&a, "cannot read '%s': " STR_FMT, absolute_in(&a, dir, "p/rig.lock"), STR_ARG(reason));
+        CHECK_STR(why, string_cstr(&a, expected));
+        CHECK_STR(project.directory, absolute_in(&a, dir, "p"));
+        CHECK_STR(project.lock_path, absolute_in(&a, dir, "p/rig.lock"));
+    }
+#ifdef _WIN32
+    if (holder != INVALID_HANDLE_VALUE) CloseHandle(holder);
+#else
+    // Readable again, so .build can be cleaned.
+    CHECK(chmod(lock, 0644) == 0);
+#endif
+    arena_free(&a);
+}
+
 TEST(module_find_order) {
     // The project's own module first, then its modules/, then the places:
     // own is PROJECT/module.rig though modules/own is there too, util the
@@ -3275,6 +3316,94 @@ TEST(file_loaded_from_two_scopes) {
     check(tree, &a, &d);
     CHECK_EQ(d.messages.count, 1);
     diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(file_loaded_by_two_modules) {
+    // The main file imports a and b, whose module.rigs each #load the
+    // place's shared.rig: a's reads it first, so it's a's, and b's #load of
+    // it is the one error, at its string, naming both modules; that load
+    // fails.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "file_loaded_by_two_modules");
+    Module_Places places = test_places(&a, dir);
+    write_module(&a, places.places[0], "a", "#load \"../shared.rig\";\na :: 1;\n");
+    write_module(&a, places.places[0], "b", "#load \"../shared.rig\";\nb :: 1;\n");
+    String shared = string_printf(&a, STR_FMT "%cshared.rig", STR_ARG(places.places[0]), SEPARATOR);
+    CHECK(os_write_file(shared, str("shared :: 1;\n")));
+    Ast_File *tree = load_main_importing(&a, &d, dir, "#import \"a\";\n#import \"b\";\nmain :: () {}\n", &places);
+    String expected = string_printf(
+        &a, "1:7: '" STR_FMT "' is loaded by both a and b; a file belongs to one module\n", STR_ARG(shared));
+    CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
+    CHECK_EQ(d.messages.count, 1);
+    if (d.messages.count == 1) CHECK_EQ(d.messages[0].pos.file, 2);
+    CHECK(tree->lost_a_file);
+    Ast_Load *load = load_in(tree, 2, "../shared.rig");
+    CHECK(load != nullptr);
+    if (load) {
+        CHECK_EQ(load->file, -1);
+        CHECK_EQ(load->imports, -1);
+    }
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(own_file_that_is_a_modules_imports_the_programs_scope) {
+    // The main file, and a workspace's further file, are the program's even
+    // when one is a module's module.rig: an #import of that module then
+    // imports the program's scope, the one file, read once, and no scope of
+    // the module's is made. Here m's module.rig is the main file, and x.rig,
+    // which it loads, imports m.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "own_file_that_is_a_modules_imports_the_programs_scope");
+    Module_Places places = test_places(&a, dir);
+    write_module(&a, places.places[0], "m", "#load \"x.rig\";\nm :: 1;\n");
+    CHECK(os_write_file(str(module_file(&a, places.places[0], "m", "x.rig")), str("#import \"m\";\nx :: 1;\n")));
+    Load_Options options = no_preload_options();
+    options.modules = &places;
+    {
+        Diagnostics d = {};
+        const char *main_file = module_file(&a, places.places[0], "m", "module.rig");
+        Ast_File *tree = load_program(&a, &d, str(main_file), str("#load \"x.rig\";\nm :: 1;\n"), &options);
+        CHECK_STR(messages(&a, &d), "");
+        CHECK_EQ(d.files.count, 2);
+        CHECK_EQ(tree->scopes.count, 1);
+        CHECK_EQ(tree->file_scope.count, 2);
+        for (s64 f = 0; f < tree->file_scope.count; f++) CHECK_EQ(tree->file_scope[f], 0);
+        Ast_Load *import = load_in(tree, 1, "m");
+        CHECK(import != nullptr);
+        if (import) {
+            CHECK_EQ(import->file, 0);
+            CHECK_EQ(import->imports, 0);
+        }
+        diag_free(&d);
+    }
+
+    // Here n's module.rig is a further file, and the main file imports n.
+    {
+        Diagnostics d = {};
+        write_module(&a, places.places[0], "n", "n :: 1;\n");
+        const char *further = module_file(&a, places.places[0], "n", "module.rig");
+        array_add(&options.more_files, str(further));
+        array_add(&options.more_texts, str("n :: 1;\n"));
+        write_source(&a, dir, "main.rig", "#import \"n\";\nmain :: () {}\n");
+        Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "main.rig")),
+                                      str("#import \"n\";\nmain :: () {}\n"), &options);
+        CHECK_STR(messages(&a, &d), "");
+        CHECK_EQ(d.files.count, 2);
+        CHECK_EQ(tree->scopes.count, 1);
+        if (tree->file_scope.count == 2) CHECK_EQ(tree->file_scope[1], 0);
+        Ast_Load *import = load_in(tree, 0, "n");
+        CHECK(import != nullptr);
+        if (import) {
+            CHECK_EQ(import->file, 1);
+            CHECK_EQ(import->imports, 0);
+        }
+        array_free(&options.more_files);
+        array_free(&options.more_texts);
+        diag_free(&d);
+    }
     arena_free(&a);
 }
 

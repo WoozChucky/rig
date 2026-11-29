@@ -261,9 +261,10 @@ static bool compilation_load(Compilation *c, String path, bool from_stdin, Strin
     // build that stops prints no report.
     c->times.phases[PHASE_LOADING] = os_nanoseconds() - start;
     c->times.lines = program_lines(&c->d);
-    // No Preload to be found or read: the loader stopped before parsing
-    // anything, so nothing is to be checked, and what it says about
-    // stdin_for would be about a program it never read.
+    // No Preload to be found or read, or a project's rig.lock that can't be
+    // read or isn't right: the loader stopped before parsing anything, so
+    // nothing is to be checked, and what it says about stdin_for would be
+    // about a program it never read.
     if (c->tree->load_failure.count) {
         fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(c->tree->load_failure));
         return false;
