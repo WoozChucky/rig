@@ -4,20 +4,21 @@
 // added. An entity is an id, Entity, a type alias of a u32 (spec 3.22).
 // Its components are typed: a Position and a Velocity each hold a Vec2
 // through a using field (3.21), and Vec2's maths is written with operators,
-// += worked out from + (7.13). The world keeps a Table(Entity, T) of each,
-// Basic's generic table (3.23, 7.11), zeroed, so each takes the context's
-// allocator at its first set. storage, add and get take the component's
-// type as an argument, $T: Type, and storage's and component_flag's
-// #modify refuse any type that is no component (7.12). An entity's
-// signature, the components it has, is a set of enum_flags (3.18). Its
-// kind is an enum, labelled by a #complete switch with a #through (6.14).
-// What happens is a tagged union, Event (3.20), handled by a switch with a
-// case for each member, and kept, the last four, in Recent(Event, 4), a
-// generic struct with a constant parameter. The systems go over the ids,
-// sorted with a typed comparison by Basic's sort and searched by its
-// binary_search, and use its generic min, max, clamp, abs and sqrt (Basic's
-// README.md). A C union, Bits, reads the positions' float bits as a u32 for
-// the checksum. The same simulation runs while compiling, in a constant's
+// += worked out from + and a float times a Vec2 from the #symmetric Vec2
+// times a float (7.13). The world keeps a Table(Entity, T) of each, Basic's
+// generic table (3.23, 7.11), zeroed, so each takes the context's allocator
+// at its first set. storage and get take the component's type as an
+// argument, $T: Type, and add takes it from the component it is given,
+// component: $T; storage's and component_flag's #modify refuse any type
+// that is no component (7.12). An entity's signature, the components it
+// has, is a set of enum_flags (3.18). Its kind is an enum, labelled by a
+// #complete switch with a #through (6.14). What happens is a tagged union,
+// Event (3.20), handled by a switch with a case for each member, and kept,
+// the last four, in Recent(Event, 4), a generic struct with a constant
+// parameter. The systems go over the ids, sorted with a typed comparison by
+// Basic's sort and searched by its binary_search, and use its generic min,
+// max, clamp, abs and sqrt (Basic's README.md). A C union, Bits, reads the
+// positions' float bits as a u32 for the checksum. The same simulation runs while compiling, in a constant's
 // #run (7.8), and again in main, compiled and interpreted, which prints
 // every round and says the two checksums are the same. Nothing printed
 // depends on an address or on a table's order: every walk is by id.
@@ -201,7 +202,7 @@ move :: (w: *World, dt: float) {
         if taken {
             if printing { print("  {} is blocked at {}\n", mover, to); }
         } else {
-            p.at += v.by * dt;
+            p.at += dt * v.by;
         }
     }
     array_free(*movers);
@@ -256,13 +257,13 @@ handle :: (w: *World, event: Event) {
             h := get(w, it.target, Health);
             before := h.points;
             h.points = max(before - it.amount, 0);
-            if printing { print("  damaged {}: lost {}, {} of {}\n", it.target, min(it.amount, before), h.points, h.most); }
+            if printing { print("  damaged {}: lost {}, {} of {}\n", it.target, abs(h.points - before), h.points, h.most); }
             if before > 0 && h.points == 0 { array_add(*w.events, .{died = it.target}); }
         case .healed;
             h := get(w, it.target, Health);
             before := h.points;
             h.points = clamp(before + it.amount, 0, h.most);
-            if printing { print("  healed {}: gained {}, {} of {}\n", it.target, abs(h.points - before), h.points, h.most); }
+            if printing { print("  healed {}: gained {}, {} of {}\n", it.target, min(it.amount, h.most - before), h.points, h.most); }
         case .died;
             destroy(w, it);
             if printing { print("  died {}\n", it); }
@@ -272,8 +273,13 @@ handle :: (w: *World, event: Event) {
 // Handles the queued events in passes. Each pass takes the queue and leaves
 // an empty one in its place, so the events its handlers add, a death, wait
 // for the next pass, and the array a pass goes over never grows under it.
+// Each pass after the first is printed as it starts, so the output shows
+// which events waited.
 process :: (w: *World) {
+    pass := 1;
     while w.events.count > 0 {
+        if printing && pass > 1 { print("  pass {}\n", pass); }
+        pass += 1;
         queue := w.events;
         none : [..]Event;
         w.events = none;
@@ -296,7 +302,8 @@ show :: (w: *World) {
     array_free(*ids);
 }
 
-// The 32-bit FNV-1a hash of each placed entity's place, read as bits
+// FNV-1a's 32-bit offset basis and prime, applied a u32 at a time rather
+// than a byte at a time, to each placed entity's place, read as bits
 // through Bits, and its points, by id: the same world, the same number.
 checksum :: (w: *World) -> int {
     sum : u32 = 2166136261;
@@ -345,6 +352,14 @@ simulate :: (steps: int) -> int {
     }
     if printing {
         print("kinds {}, signatures {}, positions {}, velocities {}, healths {}\n", w.kinds.count, w.signatures.count, w.positions.count, w.velocities.count, w.healths.count);
+        // Where each entity there was is among the placed ones, found by
+        // binary_search: an entity that is no more isn't.
+        placed := gather(*w, .POSITION);
+        for e: 1..w.next {
+            index, found := binary_search(placed, e, compare_entity);
+            if found { print("  {} is placed at {}\n", e, index); } else { print("  {} is no more\n", e); }
+        }
+        array_free(*placed);
         print("the last {} events:\n", w.recent.count);
         for i: 0..w.recent.count - 1 { print("  {}\n", w.recent.items[i]); }
     }
