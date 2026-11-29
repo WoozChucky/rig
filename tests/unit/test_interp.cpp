@@ -216,7 +216,7 @@ TEST(interp_signed_division_by_minus_one) {
     Arena a = arena_make();
     Ir_Module *m = arena_new<Ir_Module>(&a);
     Ir_Proc *p = new_proc_returning(m, &a, "divide", IR_I64);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
     s32 b = ir_new_block(&a, p);
     s32 most_negative = emit_const(p, b, IR_I64, (u64)INT64_MIN);
     s32 minus_one = emit_const(p, b, IR_I64, ~(u64)0);
@@ -281,9 +281,9 @@ TEST(interp_shifts_mask_their_amount) {
     Arena a = arena_make();
     Ir_Module *m = arena_new<Ir_Module>(&a);
     Ir_Proc *p = new_proc_returning(m, &a, "shifts", IR_I32);
-    array_add(&p->results, {IR_I32, IR_EXT_NONE});
-    array_add(&p->results, {IR_I32, IR_EXT_NONE});
-    array_add(&p->results, {IR_I32, IR_EXT_NONE});
+    array_add(&p->results, {IR_I32, IR_EXT_NONE, 0});
+    array_add(&p->results, {IR_I32, IR_EXT_NONE, 0});
+    array_add(&p->results, {IR_I32, IR_EXT_NONE, 0});
     s32 b = ir_new_block(&a, p);
     s32 one = emit_const(p, b, IR_I32, 1);
     s32 top = emit_const(p, b, IR_I32, 0x80000000);
@@ -1190,7 +1190,7 @@ TEST(interp_call_of_an_address_that_isnt_a_procedure) {
     emit_ret(answer, b, emit_const(answer, b, IR_I64, 42));
     ir_new_proc(m, &a, str("puts"))->is_foreign = true;
     Ir_Proc *signature = arena_new<Ir_Proc>(&a);
-    array_add(&signature->results, {IR_I64, IR_EXT_NONE});
+    array_add(&signature->results, {IR_I64, IR_EXT_NONE, 0});
     Ir_Proc *caller = new_proc_returning(m, &a, "caller", IR_I64);
     caller->source_name = str("caller");
     s32 address = ir_add_param(caller, IR_PTR, IR_EXT_NONE);
@@ -1255,7 +1255,7 @@ TEST(interp_mismatched_calls_by_hand) {
     Ir_Module *m = arena_new<Ir_Module>(&a);
     s32 two = (s32)m->procs.count;
     Ir_Proc *p = new_proc_returning(m, &a, "two", IR_I64);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
     s32 b = ir_new_block(&a, p);
     s32 one = emit_const(p, b, IR_I64, 1);
     s32 second = emit_const(p, b, IR_I64, 2);
@@ -1272,9 +1272,9 @@ TEST(interp_mismatched_calls_by_hand) {
     // surplus: the load of kept is in the block after the call's but
     // numbered before it.
     Ir_Proc *one_result = arena_new<Ir_Proc>(&a);
-    array_add(&one_result->results, {IR_I64, IR_EXT_NONE});
+    array_add(&one_result->results, {IR_I64, IR_EXT_NONE, 0});
     p = new_proc_returning(m, &a, "surplus", IR_I64);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
     s32 entry = ir_new_block(&a, p);
     s32 after = ir_new_block(&a, p);
     s32 kept = ir_emit(p, entry, IR_LOCAL, IR_I64)->result;
@@ -1293,7 +1293,7 @@ TEST(interp_mismatched_calls_by_hand) {
     // wide: narrow called through a value of type (int) -> int.
     Ir_Proc *takes_int = arena_new<Ir_Proc>(&a);
     ir_add_param(takes_int, IR_I64, IR_EXT_NONE);
-    array_add(&takes_int->results, {IR_I64, IR_EXT_NONE});
+    array_add(&takes_int->results, {IR_I64, IR_EXT_NONE, 0});
     p = new_proc_returning(m, &a, "wide", IR_I64);
     b = ir_new_block(&a, p);
     address = ir_emit(p, b, IR_PROC_ADDR, IR_PTR);
@@ -1351,13 +1351,13 @@ TEST(interp_c_functions_by_hand) {
     Ir_Proc *p = ir_new_proc(m, &a, str("strlen"));
     p->is_foreign = true;
     ir_add_param(p, IR_PTR, IR_EXT_NONE);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
     s32 strlen_twice = (s32)m->procs.count;
     p = ir_new_proc(m, &a, str("strlen"));
     p->is_foreign = true;
     ir_add_param(p, IR_PTR, IR_EXT_NONE);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
 
     p = new_proc_returning(m, &a, "value", IR_PTR);
     p->source_name = str("value");
@@ -1382,10 +1382,10 @@ TEST(interp_c_functions_by_hand) {
     // pair: strlen called through its value as (s: *u8) -> u64, u64.
     Ir_Proc *two_results = arena_new<Ir_Proc>(&a);
     ir_add_param(two_results, IR_PTR, IR_EXT_NONE);
-    array_add(&two_results->results, {IR_I64, IR_EXT_NONE});
-    array_add(&two_results->results, {IR_I64, IR_EXT_NONE});
+    array_add(&two_results->results, {IR_I64, IR_EXT_NONE, 0});
+    array_add(&two_results->results, {IR_I64, IR_EXT_NONE, 0});
     p = new_proc_returning(m, &a, "pair", IR_I64);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
     s32 text = ir_add_param(p, IR_PTR, IR_EXT_NONE);
     b = ir_new_block(&a, p);
     address = ir_emit(p, b, IR_PROC_ADDR, IR_PTR);
@@ -1714,7 +1714,7 @@ TEST(interp_globals_survive_between_runs) {
     Ir_Proc *c = ir_new_proc(m, &a, str("strlen"));
     c->is_foreign = true;
     ir_add_param(c, IR_PTR, IR_EXT_NONE);
-    array_add(&c->results, {IR_I64, IR_EXT_NONE});
+    array_add(&c->results, {IR_I64, IR_EXT_NONE, 0});
     s32 text = add_string(m, "str.0", "seven!!");
     s32 holder = add_byte_global(m, "holder", 8, 8);
     array_add(&m->globals[holder].relocs, Ir_Reloc{0, strlen_proc, true});
@@ -2864,7 +2864,7 @@ TEST(interp_calls_a_native_address) {
     Ir_Module *m = arena_new<Ir_Module>(&a);
     Ir_Proc *signature = arena_new<Ir_Proc>(&a);
     ir_add_param(signature, IR_I8, IR_EXT_SIGN);
-    array_add(&signature->results, {IR_I32, IR_EXT_NONE});
+    array_add(&signature->results, {IR_I32, IR_EXT_NONE, 0});
     Ir_Proc *p = new_proc_returning(m, &a, "widen", IR_I32);
     s32 address = ir_add_param(p, IR_PTR, IR_EXT_NONE);
     s32 narrow = ir_add_param(p, IR_I8, IR_EXT_SIGN);

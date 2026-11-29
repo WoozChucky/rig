@@ -112,19 +112,22 @@ static void report_variadic_refused(Checker *c, Type *view, Position dots, const
 // A parameter's or, with `result`, a result's type t, at `at`, of `who`, "a
 // foreign procedure" or "a #c_call procedure", which C calls or is called by
 // (spec 7.6): what C can't take is reported.
-// - A struct or a union, an array, a view, a resizable array or a string:
-//   C passes a struct or a union by value by rules of its own on each
-//   platform, which come with milestone 6's bindings ("a foreign procedure
-//   can't take a 'Vec2' yet; pass a pointer to it", "... can't return a
-//   'Vec2' yet"; spec 3.19). A pointer to one is a C pointer to a C struct
-//   or union of the same layout, which passes. C has no views nor
-//   resizable arrays (spec 3.17), and takes an array as a pointer to its
-//   first element: "a foreign procedure can't take a '[3]int'; pass its
-//   .data" (or a view's or a resizable array's .data, with its count if C
-//   needs it). A C string is a pointer to bytes ending with a zero, which a
-//   literal converts to, but another string's bytes needn't end with one:
-//   "a foreign procedure can't take a 'string'; pass its .data, which may
-//   not end with a zero, or a literal".
+// - A struct, a union or a tagged union passes, by value, as the C struct
+//   or union of its layout (issue #236, spec 7.6), which lowering passes as
+//   C does on each platform (c_abi.h); so does a pointer to one, a C
+//   pointer to it. A struct named before its layout is known, in a #c_call
+//   type (`visit: (n: Node) -> int #c_call;` in Node), passes as well:
+//   nothing here needs its layout.
+// - An array, a view, a resizable array or a string, at the top level (a
+//   field of a struct passed by value is C's struct of its layout): C has
+//   no views nor resizable arrays (spec 3.17), and takes an array as a
+//   pointer to its first element: "a foreign procedure can't take a
+//   '[3]int'; pass its .data" (or a view's or a resizable array's .data,
+//   with its count if C needs it), and returns none: "... can't return a
+//   '[2]int'". A C string is a pointer to bytes ending with a zero, which
+//   a literal converts to, but another string's bytes needn't end with
+//   one: "a foreign procedure can't take a 'string'; pass its .data, which
+//   may not end with a zero, or a literal".
 // - A procedure value that isn't #c_call: a Rig procedure, which C would
 //   call as it calls its own, but which may come to expect more (#84's
 //   context): "a foreign procedure can't take a '(int) -> int', which isn't
@@ -146,9 +149,8 @@ static void check_c_part(Checker *c, Type *t, Position at, const char *who, bool
                    verb, STR_ARG(type_name(c->arena, t)), STR_ARG(type_name(c->arena, marked)));
         return;
     }
-    if (!type_is_aggregate(t)) return;
-    const char *hint = result                   ? " yet"
-                       : t->kind == TYPE_STRUCT ? " yet; pass a pointer to it"
+    if (!type_is_aggregate(t) || t->kind == TYPE_STRUCT) return;
+    const char *hint = result                   ? ""
                        : t->kind == TYPE_STRING ? "; pass its .data, which may not end with a zero, or a literal"
                                                 : "; pass its .data";
     diag_error(c->diag, at, "%s can't %s a '" STR_FMT "'%s", who, verb, STR_ARG(type_name(c->arena, t)), hint);

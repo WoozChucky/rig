@@ -3103,19 +3103,32 @@ TEST(pointers_to_an_empty_struct_dont_subtract) {
     arena_free(&a);
 }
 
-TEST(foreign_procedures_take_no_structs) {
-    // C passes structs by its own rules, which come with milestone 6's
-    // bindings; a pointer to one is a C pointer to a C struct of the same
-    // layout.
+TEST(c_takes_structs_by_value) {
+    // Issue #236: a struct, a union, a tagged union and a generic struct's
+    // instance are passed to and returned from C by value, as C passes the
+    // struct or union of the same layout (spec 7.6): by a foreign
+    // procedure, a #c_call one and a #c_call type, one a struct names
+    // before its layout is known too. A pointer to one is still a C
+    // pointer to it.
     Arena a = arena_make();
     CHECK_STR(check_source(&a,
                            "Vec2 :: struct { x: float; y: float; }\n"
-                           "draw :: (v: Vec2) #foreign libc;\n"
-                           "make :: () -> Vec2 #foreign libc;\n"
+                           "Value :: union { i: s64; f: float64; }\n"
+                           "Shape :: union #tagged { circle: float32; square: s32; }\n"
+                           "Pair :: struct (T: Type) { a: T; b: T; }\n"
+                           "f :: (v: Vec2, u: Value, s: Shape, p: Pair(int)) -> Vec2 #foreign libc;\n"
+                           "g :: (v: Vec2, s: Shape) -> Shape #c_call { return s; }\n"
+                           "T :: (v: Value) -> Pair(float32) #c_call;\n"
+                           "Node :: struct { visit: (n: Node) -> int #c_call; }\n"
                            "fill :: (p: *Vec2) -> *Vec2 #foreign libc;\n"
                            "main :: () { }\n"),
-              "2:13: a foreign procedure can't take a 'Vec2' yet; pass a pointer to it\n"
-              "3:15: a foreign procedure can't return a 'Vec2' yet\n");
+              "");
+    // A #caller_location default (spec 7.2), whose only bar on a foreign or
+    // #c_call procedure was that it couldn't take a struct, is passed by
+    // value as any struct is.
+    CHECK_STR(check_with_preload(&a, "h :: (loc: Source_Code_Location = #caller_location) #c_call { }\n"
+                                     "main :: () { h(); }\n"),
+              "");
     arena_free(&a);
 }
 
@@ -3935,8 +3948,8 @@ TEST(foreign_procedures_take_no_arrays) {
                            "main :: () { }\n"),
               "1:10: a foreign procedure can't take a '[3]int'; pass its .data\n"
               "2:10: a foreign procedure can't take a '[]u8'; pass its .data\n"
-              "3:12: a foreign procedure can't return a '[2]int' yet\n"
-              "4:12: a foreign procedure can't return a '[]int' yet\n");
+              "3:12: a foreign procedure can't return a '[2]int'\n"
+              "4:12: a foreign procedure can't return a '[]int'\n");
     arena_free(&a);
 }
 
@@ -4196,7 +4209,7 @@ TEST(foreign_procedures_take_no_strings) {
                            "main :: () { c(\"hi\"); }\n"),
               "1:10: a foreign procedure can't take a 'string'; pass its .data, which may not end with a zero, "
               "or a literal\n"
-              "2:12: a foreign procedure can't return a 'string' yet\n");
+              "2:12: a foreign procedure can't return a 'string'\n");
     arena_free(&a);
 }
 
@@ -4778,9 +4791,9 @@ TEST(calls_through_values_are_checked) {
 
 TEST(c_call_procedures_take_what_c_takes) {
     // A #c_call procedure, and a #c_call type, take and give what a foreign
-    // procedure does (spec 7.6): numbers, bools, pointers and #c_call
-    // procedures, at most one result. A foreign procedure takes a procedure
-    // only if it's #c_call.
+    // procedure does (spec 7.6): numbers, bools, pointers, structs (by
+    // value, as C's) and #c_call procedures, at most one result. A foreign
+    // procedure takes a procedure only if it's #c_call.
     Arena a = arena_make();
     CHECK_STR(check_source(&a,
                            "Vec2 :: struct { x: int; y: int; }\n"
@@ -4797,15 +4810,13 @@ TEST(c_call_procedures_take_what_c_takes) {
                            "}\n"),
               "4:13: a foreign procedure can't take a '(int) -> int', which isn't #c_call; C can call a "
               "'(int) -> int #c_call'\n"
-              "5:13: a #c_call procedure can't take a 'Vec2' yet; pass a pointer to it\n"
               "5:22: a #c_call procedure can't take a 'string'; pass its .data, which may not end with a zero, or a "
               "literal\n"
-              "5:33: a #c_call procedure can't return a 'Vec2' yet\n"
               "6:26: a #c_call procedure can return at most one value\n"
               "7:12: a #c_call procedure can't take a '(int) -> int', which isn't #c_call; C can call a "
               "'(int) -> int #c_call'\n"
               "9:13: a #c_call procedure can't take a '[2]int'; pass its .data\n"
-              "9:24: a #c_call procedure can't return a '[]int' yet\n"
+              "9:24: a #c_call procedure can't return a '[]int'\n"
               "10:24: a #c_call procedure can return at most one value\n"
               "11:19: a #c_call procedure can't return a '(int) -> int', which isn't #c_call; C can call a "
               "'(int) -> int #c_call'\n");
@@ -10839,9 +10850,9 @@ TEST(anonymous_members_braces_count_toward_the_depth_limit) {
     arena_free(&a);
 }
 
-TEST(unions_arent_compared_and_stay_out_of_c) {
-    // A union is a struct to == and to C: not compared, and passed to C
-    // only through a pointer, until C's rules for passing one by value come
+TEST(unions_arent_compared_and_pass_to_c) {
+    // A union is a struct to == and to C: not compared, and passed to and
+    // from C by value, as C's union of its layout, or through a pointer
     // (#236).
     Arena a = arena_make();
     CHECK_STR(check_source(&a,
@@ -10855,10 +10866,6 @@ TEST(unions_arent_compared_and_stay_out_of_c) {
                            "    b : Value;\n"
                            "    c := a == b;\n"
                            "}\n"),
-              "2:13: a foreign procedure can't take a 'Value' yet; pass a pointer to it\n"
-              "3:15: a foreign procedure can't return a 'Value' yet\n"
-              "5:13: a #c_call procedure can't take a 'Value' yet; pass a pointer to it\n"
-              "5:23: a #c_call procedure can't return a 'Value' yet\n"
               "9:12: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Value'\n");
     arena_free(&a);
 }

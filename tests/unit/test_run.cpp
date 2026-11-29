@@ -142,6 +142,31 @@ TEST(run_bakes_the_foreign_procedure_it_gave) {
     arena_free(&a);
 }
 
+TEST(run_calls_c_call_procedures_by_value) {
+    // Issue #236: a #run calling #c_call procedures that take and give
+    // structs by value, Rig to Rig in the interpreter, through no thunk: the
+    // compile-time world is lowered for the host, so on Linux scale takes
+    // and gives an f64 piece and grow two, and on Windows scale an i64 and
+    // grow a pointer and an sret one. 6 + 5, grow giving each field + 1.
+    Arena a = arena_make();
+    Checked c = check_src(&a,
+                          "Vector2 :: struct { x: float32; y: float32; }\n"
+                          "Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }\n"
+                          "scale :: (v: Vector2, k: float32) -> Vector2 #c_call { return .{v.x * k, v.y * k}; }\n"
+                          "grow :: (r: Rectangle) -> Rectangle #c_call {\n"
+                          "    return .{r.x + 1, r.y + 1, r.width + 1, r.height + 1};\n"
+                          "}\n"
+                          "X :: #run (scale(.{1, 2}, 3).y + grow(.{1, 2, 3, 4}).height);\n"
+                          "main :: () { }\n");
+    CHECK_STR(sorted_messages(&a, &c), "");
+    Ast *x = global_named(&c, "X");
+    CHECK(x->is_constant);
+    CHECK_EQ(x->constant, f64_bits(11.0));
+    CHECK_STR(type_name(&a, x->type), "float32");
+    token_list_free(c.list);
+    arena_free(&a);
+}
+
 TEST(run_refuses_procedure_values_of_no_procedure) {
     // A procedure value made from an integer is no procedure's: it is
     // refused as a pointer is, and what uses it says nothing more.

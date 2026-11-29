@@ -252,8 +252,8 @@ TEST(llvm_returns_several_results_as_a_struct) {
     Ir_Proc *divmod = ir_new_proc(m, &a, str("divmod"));
     s32 x = ir_add_param(divmod, IR_I64, IR_EXT_NONE);
     s32 y = ir_add_param(divmod, IR_I64, IR_EXT_NONE);
-    array_add(&divmod->results, {IR_I64, IR_EXT_NONE});
-    array_add(&divmod->results, {IR_I64, IR_EXT_NONE});
+    array_add(&divmod->results, {IR_I64, IR_EXT_NONE, 0});
+    array_add(&divmod->results, {IR_I64, IR_EXT_NONE, 0});
     s32 b = ir_new_block(&a, divmod);
     s32 q = emit_binary(divmod, b, IR_SDIV, IR_I64, x, y);
     s32 r = emit_binary(divmod, b, IR_SREM, IR_I64, x, y);

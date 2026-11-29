@@ -48,7 +48,13 @@
 // object it started in (no inbounds), a copy's two sides may overlap (it's
 // memmove's, never memcpy's), and nothing claims a ptr is non-null. A bool in
 // memory is one byte, C's _Bool: stored as 0 or 1, and read as byte != 0, so
-// any byte a cast or C left there reads as a defined bool.
+// any byte a cast or C left there reads as a defined bool. An aggregate
+// crosses a call as a ptr, too, but where C passes it by value (a C
+// signature, Ir_Proc.c_abi; issue #236): there its bytes are loaded as one
+// or two pieces, scalars passed and returned as any other, or it is a ptr
+// to its bytes that the call copies onto the stack (Ir_Param.byval), or a
+// hidden first ptr it is returned through (Ir_Proc.sret), as C's compiler
+// on the module's target does (Ir_Module.target, c_abi.h).
 //
 // Rig's procedures keep their names and are internal, except Rig's main,
 // which is C's: the program's entry point, exported, returning an i32, 0
@@ -68,6 +74,10 @@
 //                                               calls and values still name @c_free
 //   compiler proc @create_workspace(ptr, ptr)   one the compiler does itself, while compiling
 //                                               (#compiler, spec 7.9): no body
+//   foreign proc @add(f64, f64) -> f64          C taking and giving Vector2s by value, on Linux:
+//                                               each an eightbyte piece, in an SSE register
+//   foreign proc @big(ptr sret, ptr byval(64))  and Matrixes, 64 bytes, in memory: the result
+//                                               through a hidden ptr, the parameter on the stack
 //   proc @max(i64, i64) -> i64 {
 //   b0:
 //     %2 = cmp sgt i64 %0, %1
@@ -164,9 +174,11 @@
 //   scalar parameter in its stack slot (an IR_LOCAL; a parameter's is stored
 //   on entry, and every use reads it, so a debugger that changes it changes
 //   what the program reads), an aggregate parameter as the pointer it's
-//   passed as; a tagged union's case's it as a slot holding the member's
-//   address, a *M, as an aggregate parameter is described as its pointer
-//   (lower.cpp's lower_tagged_case). And the context (spec 7.10), which the
+//   passed as, but a #c_call procedure's, which C passes by value, in a
+//   slot of its own its prologue fills (lower.cpp's lower_body); a tagged
+//   union's case's it as a slot holding the member's address, a *M, as an
+//   aggregate parameter is described as its pointer (lower.cpp's
+//   lower_tagged_case). And the context (spec 7.10), which the
 //   source doesn't declare, so it's artificial (Ir_Var.artificial): the
 //   hidden parameter, the first parameter after the result pointers (arg 1,
 //   the visible ones from 2), in its slot, at the procedure's name; in main
@@ -438,9 +450,16 @@ enum Ir_Ext : u8 {
     IR_EXT_ZERO,  // u8, u16, and an enum over one
 };
 
+// A parameter or a result. A C signature's (Ir_Proc.c_abi) are what C
+// passes, which its Rig signature's aggregates are lowered to (c_abi.h,
+// lower.cpp's "Structs to and from C"): pieces of one in registers, i64s
+// or f64s on Linux, an iN of its size on Windows; or a ptr to its bytes.
 struct Ir_Param {
     Ir_Type type;
     Ir_Ext ext;
+    u32 byval;  // a parameter that is a ptr to a Linux aggregate C passes on the stack (MEMORY), its
+                // bytes, which the call copies there (LLVM's byval): printed ptr byval(N); 0 otherwise,
+                // and always for a result
 };
 
 // A lexical block of a procedure (see "Debug information" above): the part
@@ -457,7 +476,8 @@ struct Ir_Scope {
 // Where a variable lives, which says what Ir_Var.value is.
 enum Ir_Var_Kind : u8 {
     IR_VAR_SLOT,      // in memory, a stack slot: value is the IR_LOCAL's result, its address
-                      // (a local's, or a scalar parameter's)
+                      // (a local's, a scalar parameter's, or a #c_call procedure's aggregate
+                      // parameter's, which C passes by value)
     IR_VAR_ADDRESS,   // an aggregate parameter: value is the ptr parameter holding its address
                       // (the caller's copy); or a #modify block's variable (spec 7.12): value
                       // is its slot's address in the bindings block (lower_body)
@@ -496,7 +516,17 @@ struct Ir_Var {
 struct Ir_Proc {
     String name;
     Array<Ir_Param> params;    // the parameters are the values %0 ... %(count-1) (ir_add_param)
-    Array<Ir_Param> results;   // none, one, or several (several only for Rig procedures)
+    Array<Ir_Param> results;   // none, one, or several: a Rig procedure's results, or the two pieces
+                               // of a C signature's aggregate result returned in two registers
+    // A C signature (issue #236): a foreign procedure's, a #c_call one's or
+    // a #c_call procedure type's (a call's `signature`), whose parameters
+    // and results are lowered as C passes them on the module's target
+    // (c_abi.h), not as Rig passes its own (spec 10.4).
+    bool c_abi;
+    bool sret;                 // c_abi: the result is an aggregate C returns in memory, whose
+                               // address is the first parameter, a ptr the caller gives (printed
+                               // ptr sret); a Rig procedure's is derived from source_results
+                               // instead (ir_has_sret)
     bool is_foreign;           // declared, defined elsewhere (libc); no blocks
     String c_name;             // a foreign one's C function's name when its declaration
                                // writes one (#foreign libc "free"), even one equal to
@@ -524,8 +554,10 @@ struct Ir_Proc {
     Array<Ir_Scope> scopes;    // scope 0 is the body; empty without a source_name
     Array<Ir_Var> vars;        // in the order they're declared, the parameters first
     Array<Type *> source_results;  // its results' Rig types, in order, aggregates too (each of
-                                   // them is a hidden pointer parameter in the IR); none for Rig's
-                                   // main, though C's returns an int
+                                   // them is a hidden pointer parameter in the IR, or, in a C
+                                   // signature, the pieces or the sret pointer C passes it as);
+                                   // none for Rig's main, though C's returns an int. A foreign
+                                   // procedure's too, which has no body: its one result's
     bool no_debug_info;        // Preload's __runtime_init and __save_command_line: procedures of the
                                // source with no subprogram and no line table, as the compiler's own
                                // have none, so a debugger steps over main's calls of them (see
@@ -562,7 +594,21 @@ struct Ir_Module {
                                // (spec 10.7); null without Preload, and in a compile-time module
                                // made before Resizable_Array was laid out (allocator_type_of),
                                // which never gets debug information
+    Target target;             // the system lowering lowered the C signatures for (ir_lower):
+                               // what C passes an aggregate as differs between them (c_abi.h)
+    bool uses_c_abi;           // some C signature passes or returns an aggregate, so the module
+                               // runs only on `target`; one with none runs on either
 };
+
+// Whether p's first parameter is the hidden pointer its one aggregate
+// result is returned through, which the backend marks sret (spec 10.4): a C
+// signature's when C returns the aggregate in memory (Ir_Proc.sret), and a
+// Rig procedure's when it has one result, an aggregate (one with several
+// has a pointer for each, none marked).
+inline bool ir_has_sret(Ir_Proc *p) {
+    if (p->c_abi) return p->sret;
+    return p->source_results.count == 1 && type_is_aggregate(p->source_results[0]);
+}
 
 // Whether t is f32 or f64.
 inline bool ir_is_float(Ir_Type t) { return t == IR_F32 || t == IR_F64; }
@@ -640,7 +686,9 @@ bool ir_block_has_ended(Ir_Proc *p, s32 block);
 // called while compiling", at the callee's name (spec 7.9), or, in a
 // call's default value, at the statement holding the call that leaves it
 // out. The module is whole even then, but no executable may be made of it.
-Ir_Module *ir_lower(Ast_File *f, Diagnostics *d, Arena *a, bool bounds_checks);
+// Its C signatures are lowered as C passes them on `target` (c_abi.h), the
+// system the executable is for, rig's own unless a test says otherwise.
+Ir_Module *ir_lower(Ast_File *f, Diagnostics *d, Arena *a, bool bounds_checks, Target target = target_host());
 
 // Lowering on demand (#115): what the code #run runs while compiling needs,
 // lowered a piece at a time into a compile-time module of its own, which
@@ -660,7 +708,8 @@ struct Lowering;
 // context (Ast_File's context_type, default_context, runtime_init) the
 // procedures lowered use; null, or a tree without Preload, gives no
 // context. d and the tree must outlive the lowering; m and what it holds
-// live in `a`.
+// live in `a`. Its C signatures are lowered for target_host(): the
+// interpreter calls the C of the system rig runs on.
 Lowering *ir_lowering_new(Ir_Module *m, Diagnostics *d, Arena *a, Ast_File *file);
 
 // The procedure `run` runs, run.N in l's module, and everything it reaches,

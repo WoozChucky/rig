@@ -1,0 +1,26 @@
+// What C still can't take or give (spec 7.6), now that a struct, a union
+// and a tagged union pass by value (#236): an array, a view, a resizable
+// array or a string, as a foreign procedure's, a #c_call procedure's or a
+// #c_call type's parameter or result, each said once; and a struct through
+// C's '...'.
+Vec2 :: struct { x: float32; y: float32; }
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+array :: (a: [3]int) -> [3]int #foreign libc;
+view :: (v: []int) -> []int #foreign libc;
+resizable :: (r: [..]int) -> [..]int #foreign libc;
+text :: (s: string) -> string #foreign libc;
+
+c_array :: (a: [3]int) -> [3]int #c_call { return a; }
+c_view :: (v: []int) -> []int #c_call { return v; }
+c_resizable :: (r: [..]int) -> [..]int #c_call { return r; }
+c_text :: (s: string) -> string #c_call { return s; }
+
+main :: () {
+    to_array : ([3]int) -> [3]int #c_call;
+    to_view : ([]int) -> []int #c_call;
+    to_resizable : ([..]int) -> [..]int #c_call;
+    to_text : (string) -> string #c_call;
+    v: Vec2;
+    printf("%d", v);
+}
