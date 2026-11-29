@@ -39,7 +39,7 @@
 // program writes itself, without knowing which.
 
 // The modes an allocator procedure is called with, each one's work as
-// Allocator's comment says, below. An enum (spec 3.18): a call writes
+// Allocator_Proc's comment says, below. An enum (spec 3.18): a call writes
 // .FREE where the mode's type is known, and print writes a mode by its
 // name.
 Allocator_Mode :: enum { ALLOCATE; RESIZE; FREE; FREE_ALL; }
