@@ -36,15 +36,7 @@
 
 #pragma once
 
-#include "ir.h"
-
-enum Target : u8 {
-    TARGET_WINDOWS_X64,
-    TARGET_LINUX_X64,
-};
-
-// The target Rig runs on.
-Target target_host();
+#include "ir.h"  // and with it Target and target_host()
 
 // "x86_64-pc-windows-msvc", "x86_64-pc-linux-gnu".
 const char *target_triple(Target t);

@@ -319,6 +319,7 @@ int main(int argc, char **argv) {
 #include "test_load.cpp"
 #include "test_checker.cpp"
 #include "test_ir.cpp"
+#include "test_c_abi.cpp"
 #include "test_llvm.cpp"
 #include "test_link.cpp"
 #include "test_build_report.cpp"

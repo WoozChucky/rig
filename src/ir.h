@@ -230,6 +230,16 @@
 #include "ast.h"
 #include "types.h"
 
+// The systems Rig compiles for. Lowering needs one as well as the backend:
+// C passes a struct by value by each one's own rules (c_abi.h).
+enum Target : u8 {
+    TARGET_WINDOWS_X64,
+    TARGET_LINUX_X64,
+};
+
+// The target Rig runs on (defined in llvm_backend.cpp).
+Target target_host();
+
 enum Ir_Type : u8 {
     IR_VOID,  // no value
     IR_I1,    // a bool, or a comparison's result: 0 or 1
