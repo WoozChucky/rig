@@ -120,6 +120,14 @@ struct Checker {
     Modify_Check *modify_check;  // the innermost #modify block's check or run under way
                                  // (check_generic.cpp's check_modify and modify_bindings), each around
                                  // it its `outer`; null for none
+    Array<Ast_Proc *> operators[TOKEN_KIND_COUNT];  // the operators declared (spec 7.13), by token, in
+                                                    // declaration order (checker.cpp's declare_top_level),
+                                                    // which no scope has; never an instance
+    bool operators_compared[TOKEN_KIND_COUNT];  // the tokens whose operators were compared for the ones
+                                                // declared twice (checker.cpp's check_operator_duplicates)
+    bool operators_broken[TOKEN_KIND_COUNT];    // the tokens an operator's declaration the parser gave up
+                                                // on was for (Ast_Proc.op, checker.cpp's declare_top_level):
+                                                // a use of one that nothing matches says nothing more
 };
 
 // A type or constant parameter of a generic procedure (spec 7.11), $T or
@@ -250,6 +258,17 @@ bool check_member_under_way(Checker *c, Type *t, String name);
 // the call then having no type. A broken entry's is never checked: true.
 bool check_proc_signature(Checker *c, Ast_Proc *proc);
 
+// Makes sure operator proc's parameters' types are known (spec 7.13), for
+// a use choosing among the declarations and for check_operator_duplicates:
+// an operator's that isn't generic checked ahead of the rest of its
+// signature, its results' types left for check_proc_signature, so a use
+// lays out a result's type only for a declaration that may be chosen
+// (Ast_Proc.params_checked); a generic's whole signature, which lays
+// nothing out. True and false as check_proc_signature's: a circle through
+// its parameters' types is its signature's, said once, naming it by its
+// types as written.
+bool check_operator_params(Checker *c, Ast_Proc *proc);
+
 // The index of proc's '..T' parameter (spec 7.2), its one at most (the
 // parser makes sure), or -1 when it has none.
 s64 variadic_index(Ast_Proc *proc);
@@ -298,6 +317,72 @@ s32 enum_member_index(Checker *c, Ast_Enum *e, String name);
 // unsigned. For a written [N]T and for a literal's array.
 Type *check_array_type(Checker *c, Type *element, u64 count, Position at);
 
+// Operators (spec 7.13), checker.cpp's: what a declaration may be, and its
+// name and symbol.
+
+// Whether type t is one an operator may be declared for: a struct, a union,
+// a tagged union or an enum, enum_flags included, an instance of a generic
+// struct too. Null is none.
+bool type_takes_operators(Type *t);
+
+// Whether the built-in operator `op` takes operands of types left and
+// right (right null for ~ and the unary -; for a compound assignment, left
+// is the target's type, not a pointer), which an operator can't replace
+// (spec 3.18): an enum's two values, of one type, under a comparison, or
+// one and a member without its enum (.NAME) under == and !=; a flags
+// value under a comparison, | & or ^ with one of its own type, the constant
+// 0 or a .NAME (not under a comparison but == and !=); ~ of a flags value;
+// and |= &= ^= of a flags target with a value of its type, 0 or a .NAME.
+// `zero`: the operand that isn't the flags value is the constant 0, which
+// its type alone can't tell from 1 (type_untyped_int either way); false for
+// a declaration's parameter types, which are never constants.
+bool builtin_operator_takes(Token_Kind op, Type *left, Type *right, bool zero);
+
+// An operator's declaration's own rules (spec 7.13, checker.h), in
+// resolve_signature once its signature's check is done, for a declaration,
+// never an instance: each mistake said, at its 'operator' keyword unless
+// it has a place of its own. Whether it followed them: false after its own
+// mistake, a rule's or, a generic's, its signature's, which makes
+// resolve_signature refuse it (Ast_Proc.refused), so no use chooses it.
+// Then, once its parameters' types are known, its name, operator+(Vec2,
+// Vec2) (operator_name), and its symbol (operator_symbol).
+bool check_operator_declaration(Checker *c, Ast_Proc *proc);
+
+// Operator op declared twice (spec 7.13), "'operator+(Vec2, Vec2)' is
+// already declared at PATH:L:C", or one a #symmetric one already serves,
+// said at the later, which is refused (Ast_Proc.refused, and had_errors):
+// no use chooses it. It is said with no instance chain, whichever use
+// compares first. Two declarations are compared only when their
+// parameters' types as written may be one (checker.cpp's
+// may_be_declared_twice), their parameters' types checked first
+// (check_operator_params), and their whole signatures once those are found
+// one; so a pair that can't be lays out no type, a pair of other types none
+// of its results', and one refused already is compared with none. Once per
+// token (Checker.operators_compared): at its first use
+// (use_operator), which may come before every signature's turn, in a
+// top-level constant's or a global's value or a #run, and otherwise in
+// check()'s pass over the declarations, after the signatures.
+void check_operator_duplicates(Checker *c, Token_Kind op);
+
+// Operator proc's name (spec 7.13, 10.7): 'operator', its token and its
+// parameters' types in parentheses, `operator+(Vec2, Vec2)`, each named as
+// a message names it (type_name), a generic's as written
+// (written_type_text), `operator+(Vec($N), Vec(N))`. No space after
+// 'operator', which is gdb's own form for such a name.
+String operator_name(Checker *c, Ast_Proc *proc);
+
+// Operator proc's symbol, from its name (spec 7.13, 10.7): operator$, the
+// word for its token (operator_word), $, and what its name holds between
+// its outer parentheses, the spaces dropped and every other byte but a
+// letter, a digit and '_' made '$': operator$add$Vec2$Vec2. No name Rig
+// writes has a '$', and 'operator' is a keyword, so no other procedure's
+// symbol, nor a generic instance's (max$T$int), is one. Two whose names
+// differ only in such bytes, operator+(*[]int, Vec2) and operator+([]*int,
+// Vec2), are told apart as instance symbols are: the later gets $2, or
+// the next number that no other of its token's operators or their
+// instances has.
+String operator_symbol(Checker *c, Ast_Proc *proc);
+
 // check_expr.cpp
 
 // Checks an expression, filling in its type (also returned; null after an
@@ -323,8 +408,9 @@ Type *check_value(Checker *c, Ast *e);
 // given"). For a call whose callee checked.
 String callee_name(Checker *c, Ast_Call *call);
 
-// check_value for an operand of an operator, a condition, a loop's range, a
-// dereference or a field: where no type is met, so .{...} and .FREE are
+// check_value where no type is met: a dereference's, an index's, a field's
+// or a spread's operand, an index, a callee, a condition, a loop's range, a
+// switch's value or an array type's count, so .{...} and .FREE are
 // reported (check_default_type) and give null.
 Type *check_operand(Checker *c, Ast *e);
 
@@ -533,6 +619,53 @@ bool is_division(Token_Kind op);
 // as integers (spec 6.4). The others, % & | ^ << >>, take integers only.
 bool takes_floats(Token_Kind op);
 
+// The operator `op` declared for `operands` (spec 7.13, checker.h), `count`
+// of them, 1 or 2, checked as values, as written, left first, made into its
+// call at `at`, the operator: the declarations of op with `count`
+// parameters that match, any other passed over before its parameters' types
+// are checked when their written types show it can't, so no type is laid
+// out for it, and only those matching at the best rank checked further,
+// their results' types laid out (a typed operand its parameter's own type,
+// an untyped constant or a value waiting for a type one it converts to, a
+// #symmetric one's in either order; a generic one's patterns,
+// check_generic.cpp's match_operator_patterns), exact matches before those
+// that convert, and at each, declarations that aren't generic before
+// generic ones. A generic one chosen calls the instance its operands make
+// (check_instance), its #modify's refusal said at `at`. Chosen, each
+// operand converts to its parameter's type, as an argument does, and is the
+// call's argument, in parameter order (Ast_Call.reversed when swapped); the
+// call needs a context as any does (check_call_context), and has the
+// operator's result type. `written` is the operator as written, which an
+// ambiguity names: "'*' of 'Vec2' and 'int' matches 2 operators equally:
+// 'operator*(Vec2, s32)' at PATH:L:C and 'operator*(Vec2, float32)' at
+// PATH:L:C", at `at`. For an op=, the first operand is the *x made for it
+// (choose_assign_operator), which an ambiguity names by x's type, "'+=' of
+// 'Vec2' and 'int'". Null with *said false when none matches, nothing said;
+// null with *said true after an ambiguity, an operand that doesn't convert,
+// or a generic one that makes no instance (said, or its generic's mistake,
+// said); and, nothing more said, when none matches but one that can't be
+// chosen would have served: refused (Ast_Proc.refused), its operands' types
+// unknown, or in a circle, its mistake said.
+Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **operands, s64 count, Position at,
+                       bool *said);
+
+// The operator x op= e calls (spec 7.13, checker.h), its target x a place
+// of type `to`, checked, and its value e checked as a value, a literal or a
+// .NAME keeping the type it waits for: none when the built-in operator
+// takes them (builtin_operator_takes: a flags value's |= &= ^= of its own
+// type, a .NAME or 0). First a declared op=, given *x, made here, and e
+// (Ast_Assign.call); else op, as x = x op e, given x and e
+// (Ast_Assign.derived), whose result must be of x's type exactly. True when
+// the assignment is decided here, both calls null after an ambiguity, an
+// operand that doesn't convert, or an op whose result is of another type
+// or unknown, said (a call that needs a context it lacks is kept, said),
+// and, nothing said, when none matches but a declaration of op= or op the
+// parser gave up on might have (Checker.operators_broken, spec 9.2);
+// false, nothing said, when no declaration matches, or the assignment
+// doesn't look for one: checker.cpp's check_assign then says what the
+// built-in says. checker.cpp, included before check_expr.cpp, calls it.
+bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to);
+
 // check_run.cpp
 
 // An expression #run (spec 7.8): its type, and its value once it ran.
@@ -601,6 +734,67 @@ void check_signature_structs(Checker *c, Ast_Proc *generic);
 // Whether param is a $T: Type (spec 7.11), which takes a type: known by
 // its type's written name, Type, before any type is resolved.
 bool takes_a_type(Ast_Param *param);
+
+// Written type `written` as Rig writes it, `Vec($N)`, `*[]T`, `(int) ->
+// int`, in the arena, for a message or a name (checker.cpp's
+// operator_name).
+String written_type_text(Checker *c, Ast_Type *written);
+
+// Whether written type `written` of generic procedure generic's signature
+// is a name, or a pointer to one, at any depth, that names none of its
+// type or constant parameters: one its own check resolved, and one whose
+// type its name alone may tell (checker.cpp's operand_type_by_name).
+bool names_no_parameter(Checker *c, Ast_Proc *generic, Ast_Type *written);
+
+// The type written type `written` of generic procedure generic's signature
+// is, when it names none of the generic's type or constant parameters
+// (names_no_parameter): resolved as the generic's own check resolved it,
+// which said its mistakes (check_generic_signature). Null for any other
+// written type, which only an instance's check resolves, writing into its
+// own nodes (an array's count, an instance's arguments). For an operator's
+// rules (checker.cpp's check_operator_rules), once the signature's check
+// said no mistake, and for its uses' matching (match_operator_patterns,
+// below), a pattern's part that names no parameter.
+Type *generic_written_type(Checker *c, Ast_Proc *generic, Ast_Type *written);
+
+// Whether written type `written` of generic procedure generic's signature
+// has a type its own check could know: false only for one that names,
+// with nothing said, a broken entry or what a failed #load would have
+// declared: a name generic_written_type resolves to none, or an instance,
+// Vec($N), of no generic struct.
+bool generic_written_known(Checker *c, Ast_Proc *generic, Ast_Type *written);
+
+// Whether written type `pattern` of generic operator generic's parameter
+// takes operators (spec 7.13): an instance of a generic struct, Vec($N),
+// or a type that names no parameter (generic_written_type) and takes them
+// (type_takes_operators). A type parameter alone, $T, never does.
+bool pattern_takes_operators(Checker *c, Ast_Proc *generic, Ast_Type *pattern);
+
+// Whether generic operators a and b, of as many parameters, take operands
+// of one type each, read as written (spec 7.13), nothing resolved: their
+// parameters' written types alike, '$'s aside, but for the names of the
+// type and constant parameters each declares, which may differ as long as
+// each of a's stands where one of b's does, one for one, everywhere. So
+// (a: Vec($N), b: Vec(N)) and (a: Vec($M), b: Vec(M)) are alike, and
+// (a: $T, b: T) and (a: $T, b: $U) aren't. `swapped`: b's two parameters
+// in the other order, as a #symmetric one serves them. For checker.cpp's
+// check_operator_duplicates.
+bool generic_operands_alike(Checker *c, Ast_Proc *a, Ast_Proc *b, bool swapped);
+
+// Whether `operands`, checked as values, `count` of them in generic
+// operator generic's parameters' order, fit its parameters' patterns (spec
+// 7.13), asked quietly and making nothing, for check_expr.cpp's
+// use_operator (check_expr.cpp is included before check_generic.cpp): the
+// bindings match_type and infer_bindings' defaults give, an untyped
+// constant at a $T no typed operand fixes its default type; then each
+// typed operand exactly its parameter's type with them put in, compared,
+// never made, which match_type doesn't look at, so Vec(2) and Vec(3) fit
+// no (Vec($N), Vec(N)); an untyped constant, null or a waiting value one
+// it converts to, as a declaration's parameter type matches it
+// (operand_matches), a .{...}, a .NAME or null at a $T never. *exact as
+// use_operator has it: every untyped constant at its default type, none
+// waiting.
+bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 count, bool *exact);
 
 // The walk over a generic procedure's body (spec 7.11), which is
 // type-checked only as each instance's: the names it uses that are declared

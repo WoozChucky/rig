@@ -1,0 +1,73 @@
+// A debugger's view of operators (bin/run-tests runs it under gdb with
+// operators.gdb and under cdb with operators.cdb). An operator is a
+// procedure (spec 7.13), named by its token and its parameter types,
+// operator*(Vec2, int), with no space after 'operator': that is the form
+// gdb prints, so each name shows in gdb as it does in cdb and in a
+// message. A generic operator's instance is named by its own parameter
+// types, operator-(Vec(2), Vec(2)). Both debuggers list them and stop in
+// one by that name, gdb by `break 'operator*(Vec2, int)'` and cdb by
+// `bp @!"operators!operator-(Vec(2), Vec(2))"`, and `2 * b` stops in
+// operator*(Vec2, int), since #symmetric only swaps the operands into the
+// operator's order: its v is b, its s is 2. Each debugger refuses one form
+// of name, which its script pins on purpose. gdb refuses a quoted name
+// that holds '<' (it reads the closing quote as part of the name), then
+// sets a breakpoint in operator<(Vec2, Vec2) by the name unquoted and by
+// `break -function`, and, its symbols read, `break operator+` sets one in
+// operator+(Vec2, Vec2), which has run by then. cdb's `bp @!"..."`
+// refuses a name holding '*', a wildcard to it, the multiplying and the
+// compound operators' (operator+=(*Vec2, Vec2)), or '[', operator-(Vec2,
+// [2]int)'s; `bm` takes such a name as a pattern, in which '*' and '['
+// match themselves too, and stops there (gdb stops in each by its name
+// quoted). cdb's breakpoint stops at a procedure's first instruction,
+// before its parameters are stored, so its script steps to the body's
+// first line before reading them.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+Vec2 :: struct { x: int; y: int; }
+
+operator + :: (a: Vec2, b: Vec2) -> Vec2 {
+    r := Vec2.{a.x + b.x, a.y + b.y};
+    return r;
+}
+
+operator * :: (v: Vec2, s: int) -> Vec2 #symmetric {
+    r := Vec2.{v.x * s, v.y * s};
+    return r;
+}
+
+operator < :: (a: Vec2, b: Vec2) -> bool {
+    r := a.x < b.x && a.y < b.y;
+    return r;
+}
+
+Vec :: struct (N: int) { v: [N]int; }
+
+operator - :: (a: Vec($N), b: Vec(N)) -> Vec(N) {
+    r: Vec(N);
+    for i: 0..N - 1 { r.v[i] = a.v[i] - b.v[i]; }
+    return r;
+}
+
+main :: () {
+    a := Vec2.{1, 2};
+    b := a + Vec2.{3, 4};
+    c := 2 * b;
+    less := a < c;
+    p: Vec(2) = .{.[5, 6]};
+    d := p - p;
+    a += b;
+    l: [2]int = .[1, 1];
+    e := a - l;
+    printf("%lld %lld %lld %lld %lld %lld %lld %lld %lld\n", b.x, b.y, c.x, c.y, cast(int) less, d.v[0], d.v[1], e.x,
+           e.y);
+}
+
+operator += :: (a: *Vec2, b: Vec2) {
+    a.x = a.x + b.x;
+    a.y = a.y + b.y;
+}
+
+operator - :: (a: Vec2, b: [2]int) -> Vec2 {
+    r := Vec2.{a.x - b[0], a.y - b[1]};
+    return r;
+}

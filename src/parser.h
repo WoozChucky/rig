@@ -6,6 +6,7 @@
 //
 //   file        = top_level* EOF
 //   top_level   = IDENT '::' procedure
+//               | 'operator' overload_op '::' procedure            an operator (spec 7.13)
 //               | IDENT '::' ('struct' | 'union') members           a struct or a union and its fields
 //               | IDENT '::' 'struct' struct_params [modify] members
 //                                                                   a generic struct (spec 3.23)
@@ -30,10 +31,16 @@
 //               | ('struct' | 'union') members ';'                 an anonymous member
 //   run         = '#run' block | '#run' expression ';'
 //   if_directive = '#if' expression block ['else' (block | if_directive)]
+//   overload_op = '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^' | '<<' | '>>' | '==' | '!=' | '<' | '<='
+//               | '>' | '>=' | '~' | '+=' | '-=' | '*=' | '/=' | '%=' | '&=' | '|=' | '^=' | '<<=' | '>>='
 //   procedure   = '(' [params] ')' ['->' (type {',' type} | '(' type {',' type} ')')]
-//                   ({'#c_call' | '#no_abc'} [modify] block | '#foreign' IDENT [STRING] ';' | '#compiler' ';')
+//                   ({'#c_call' | '#no_abc' | '#symmetric'} [modify] block
+//                    | '#foreign' IDENT [STRING] ';' | '#compiler' ';')
 //                                                                  (the STRING: the C function's name;
-//                                                                  modify: a generic one's only)
+//                                                                  modify: a generic one's only;
+//                                                                  #symmetric: an operator's only, which
+//                                                                  takes no #c_call, #foreign or
+//                                                                  #compiler)
 //   modify      = '#modify' block                                  run while compiling before each new
 //                                                                  set of a generic's bindings makes an
 //                                                                  instance (spec 7.12)
@@ -230,6 +237,24 @@
 // be at the top level", as after a signature. Elsewhere it is no directive
 // the grammar has: "expected an expression, found directive", and so on,
 // as for #type.
+//
+// An operator (spec 7.13) is declared at the top level as a procedure is,
+// the keyword 'operator' and the operator in place of the name: `operator
+// + :: (a: Vec2, b: Vec2) -> Vec2 { ... }`, an Ast_Proc at the keyword,
+// named `operator+`, its op the operator's token. Only overload_op's
+// operators can be ("'&&' can't be overloaded; the operators that can are
+// ..."), and only with a signature after the '::' ("an operator is a
+// procedure, as in ..."). #symmetric, an operator's only ("#symmetric is
+// for an operator, as in ..." on any other procedure), goes among the
+// directives before the body, once; #foreign, #compiler and #c_call are
+// no operator's ("an operator takes no '#foreign'"). In a body, 'operator'
+// starting a statement is "an operator is declared at the top level, as in
+// ...". 'operator' is a keyword: followed by ':', ':=', '::' or '=', as a
+// program that named something operator reads, it is "'operator' is a
+// keyword; it starts an operator's declaration, as in ...", at the top
+// level and in a body; anywhere else, "expected an expression, found
+// 'operator'", and so on. The recovery takes an operator's declaration
+// wherever it takes a procedure's (parser.cpp's operator_at).
 //
 // A procedure the compiler does itself, while compiling (spec 7.9), is
 // declared with #compiler after its signature, Jai's directive, and a ';'

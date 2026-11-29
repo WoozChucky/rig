@@ -806,8 +806,39 @@ static Ast *parse_expression(Parser *p, int min_precedence) {
     return left;
 }
 
+// Whether `after`, the token after the keyword 'operator', is what follows
+// a name a declaration declares, ':', ':=', '::' or '=': a declaration of
+// the name operator, which the keyword can't be (spec 2.6,
+// operator_keyword_misused).
+static bool after_a_name(Token_Kind after) {
+    return after == TOKEN_COLON || after == TOKEN_COLON_EQUAL || after == TOKEN_COLON_COLON || after == TOKEN_EQUAL;
+}
+
+// Whether token `i` is the keyword 'operator' starting an operator's
+// declaration (spec 7.13), `operator + :: (`: followed by anything but what
+// follows a name (after_a_name). The recovery takes one wherever it takes
+// a procedure's declaration, IDENT '::' '(' ..., as the place a declaration
+// starts.
+static bool operator_at(Parser *p, s64 i) {
+    if (i >= p->tokens.count || p->tokens[i].kind != TOKEN_OPERATOR) return false;
+    return !after_a_name(p->tokens[i + 1].kind);  // a token follows: the last is TOKEN_EOF
+}
+
+// "'operator' is a keyword; it starts an operator's declaration, as in
+// operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }", at `keyword`: the
+// keyword followed by what follows a name a declaration declares
+// (after_a_name), a declaration of the name operator, at the top level,
+// as a statement and as a parameter (spec 2.6).
+static void operator_keyword_misused(Parser *p, Token *keyword) {
+    diag_error(p->diag, keyword->pos,
+               "'operator' is a keyword; it starts an operator's declaration, as in operator + :: (a: Vec2, b: "
+               "Vec2) -> Vec2 { ... }");
+}
+
 // Whether a procedure's parameter list starts `ahead` tokens on: '(' ')',
-// '(' IDENT ':', '(' IDENT ':=', '(' '..', '(' 'using' or '(' '$'. Any
+// '(' IDENT ':', '(' IDENT ':=', '(' '..', '(' 'using' or '(' '$', or a
+// parameter named operator, '(' 'operator' ':' or ':=', which parse_param
+// says is a keyword (operator_keyword_misused). Any
 // other '(' after '::' begins a constant's value in parentheses (N :: (1 +
 // 2);). A spread starts with '..' too, but a constant's value can't be one
 // (only a call's argument can), so (..) is a signature, if a wrong one:
@@ -822,7 +853,7 @@ static bool procedure_follows(Parser *p, s64 ahead) {
     Token_Kind after = peek(p, ahead + 2)->kind;
     return peek(p, ahead)->kind == TOKEN_LPAREN &&
            (next == TOKEN_RPAREN || next == TOKEN_DOT_DOT || next == TOKEN_USING || next == TOKEN_DOLLAR ||
-            (next == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL)));
+            ((next == TOKEN_IDENT || next == TOKEN_OPERATOR) && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL)));
 }
 
 // Whether the '(' `ahead` tokens on, after IDENT '::', begins a procedure
@@ -906,12 +937,15 @@ static bool type_declaration_follows(Parser *p, s64 ahead) {
 // unindented, as a constant may be (spec 4.9); unless a branch of it
 // declares a procedure or a type, or holds a #run { }
 // (branch_declares_top_level), which only a top-level #if's branch can.
+// An operator's declaration in column 1, `operator + :: (` (spec 7.13,
+// operator_at), is one too, a procedure only the top level declares.
 static bool branch_declares_top_level(Parser *p);
 
 static bool starts_declaration(Parser *p) {
     Token *t = peek(p);
     if (is_directive(t, "run")) return t->pos.col == 1 && peek(p, 1)->kind == TOKEN_LBRACE;
     if (is_directive(t, "if")) return t->pos.col == 1 && branch_declares_top_level(p);
+    if (operator_at(p, p->next)) return t->pos.col == 1;
     return t->kind == TOKEN_IDENT && t->pos.col == 1 && peek(p, 1)->kind == TOKEN_COLON_COLON &&
            ((procedure_follows(p, 2) && !proc_type_alias_follows(p, 2)) || type_declaration_follows(p, 2));
 }
@@ -919,10 +953,11 @@ static bool starts_declaration(Parser *p) {
 // Whether a branch of the #if chain at the next token declares a procedure
 // or a type (a struct, a union or an enum), or holds a #run { }, right
 // inside its braces, IDENT '::' '(' ... or IDENT '::' 'struct' (or 'union',
-// 'enum', 'enum_flags') or #run '{', indented or not: no body can hold any
-// of them (a #run in a body takes an expression), so it can only be a
-// top-level #if, its branches holding declarations, as the writer's
-// indentation says (an #if written after a body whose '}' was forgotten).
+// 'enum', 'enum_flags'), an operator's `operator + :: (` (operator_at) or
+// #run '{', indented or not: no body can hold any of them (a #run in a
+// body takes an expression), so it can only be a top-level #if, its
+// branches holding declarations, as the writer's indentation says (an #if
+// written after a body whose '}' was forgotten).
 // A branch of an #if right inside a branch counts too (`#if OS == .. {
 // #if DEBUG { f :: () {} } }`), at any depth: its braces are a branch's
 // as well. A block in a branch isn't one, nor is anything in it, nor a
@@ -957,6 +992,8 @@ static bool branch_declares_top_level(Parser *p) {
                     type_declaration_follows(p, ahead + 2))) {
             return true;
         } else if (at_branch_level && is_directive(t, "run") && peek(p, ahead + 1)->kind == TOKEN_LBRACE) {
+            return true;
+        } else if (at_branch_level && operator_at(p, p->next + ahead)) {
             return true;
         }
     }
@@ -1511,7 +1548,11 @@ static Ast *parse_push_context(Parser *p) {
 // (parse_statements). Where a statement starts anywhere else, a block or
 // an #if inside a case included, it's refused (spec 6.14), at it. So is a
 // 'using' that starts one, `using e;`: Rig's using is on a field or a
-// parameter (spec 3.21), never a statement of its own.
+// parameter (spec 3.21), never a statement of its own. So is 'operator':
+// an operator is declared at the top level only (spec 7.13), "an operator
+// is declared at the top level, as in operator + :: (a: Vec2, b: Vec2) ->
+// Vec2 { ... }"; or, followed by what follows a declared name, `operator
+// := 1;`, a name that is a keyword (operator_keyword_misused).
 static Ast *parse_statement(Parser *p) {
     Token *t = peek(p);
     if (t->kind == TOKEN_CASE) {
@@ -1525,6 +1566,16 @@ static Ast *parse_statement(Parser *p) {
     }
     if (t->kind == TOKEN_USING) {
         diag_error(p->diag, t->pos, "'using' is for a field or a parameter, as in using entity: Entity;");
+        return nullptr;
+    }
+    if (t->kind == TOKEN_OPERATOR) {
+        if (after_a_name(peek(p, 1)->kind)) {
+            operator_keyword_misused(p, t);
+        } else {
+            diag_error(p->diag, t->pos,
+                       "an operator is declared at the top level, as in operator + :: (a: Vec2, b: Vec2) -> Vec2 { "
+                       "... }");
+        }
         return nullptr;
     }
     switch (t->kind) {
@@ -1588,6 +1639,8 @@ static Ast *parse_statement(Parser *p) {
 // could also declare: a global (IDENT ':' or ':='), a constant (IDENT
 // '::'), a load (#load), a run (#run) or an #if. Inside a body that's a
 // local, unindented, a misplaced load, or a #run or an #if as a statement.
+// (An operator's declaration in column 1 is none of these: starts_declaration,
+// which parse_statements asks first, takes it as the end of the body.)
 static bool declares_in_column_1(Parser *p) {
     Token *t = peek(p);
     Token_Kind after = peek(p, 1)->kind;
@@ -1879,26 +1932,30 @@ static bool parse_results(Parser *p, Array<Ast_Type *> *results, bool whole, boo
 // proc_type = '(' [proc_param {',' proc_param}] ')' ['->' results] ['#c_call']
 // proc_param = [IDENT ':'] ['..'] type
 //
-// A procedure's type, written as its signature: (int, int) -> int, (a:
-// *void, b: *void) -> s32 #c_call, (). The parameters' names are only a
-// reader's help: dropped, as they aren't part of the type. Its last
-// parameter may be a '..T' one, as a signature's (spec 3.15): (int, ..int)
-// -> int is the type of (first: int, rest: ..int) -> int, T the last of
-// params and the type marked (Ast_Type.is_variadic); before another
-// parameter it's "'..' must be the last parameter", at the '..'. C's bare
-// '..' (one followed by ')' or ',') has no place in one, since a procedure
-// that takes it can't be a value (spec 7.6). Nor has a default value, `=
-// value` after a parameter's type: a call through a value gives every
-// argument (spec 7.2), so it's "a procedure type can't have default
-// values", at the '='. A '#c_call' after it is this type's, unless the
-// result is a procedure type written without parentheses, which took it
-// first: the innermost type with room for it.
+// A procedure's type, written as its signature: (int, int) -> int, (a: *void,
+// b: *void) -> s32 #c_call, (). The parameters' names are only a reader's
+// help: dropped, as they aren't part of the type; one named operator is a
+// keyword where a name goes (operator_keyword_misused). Its last parameter
+// may be a '..T' one, as a signature's (spec 3.15): (int, ..int) -> int is
+// the type of (first: int, rest: ..int) -> int, T the last of params and the
+// type marked (Ast_Type.is_variadic); before another parameter it's "'..'
+// must be the last parameter", at the '..'. C's bare '..' (one followed by
+// ')' or ',') has no place in one, since a procedure that takes it can't be a
+// value (spec 7.6). Nor has a default value, `= value` after a parameter's
+// type: a call through a value gives every argument (spec 7.2), so it's "a
+// procedure type can't have default values", at the '='. A '#c_call' after it
+// is this type's, unless the result is a procedure type written without
+// parentheses, which took it first: the innermost type with room for it.
 static Ast_Type *parse_proc_type(Parser *p) {
     Token *open = advance(p);
     Ast_Type *type = ast_new<Ast_Type>(p->arena, AST_TYPE_PROC, open->pos);
     if (peek(p)->kind != TOKEN_RPAREN) {
         for (;;) {
             if (peek(p)->kind == TOKEN_IDENT && peek(p, 1)->kind == TOKEN_COLON) p->next += 2;  // a name
+            if (peek(p)->kind == TOKEN_OPERATOR && peek(p, 1)->kind == TOKEN_COLON) {
+                operator_keyword_misused(p, peek(p));
+                return nullptr;
+            }
             if (peek(p)->kind == TOKEN_DOT_DOT) {
                 Token_Kind after = peek(p, 1)->kind;
                 if (after == TOKEN_RPAREN || after == TOKEN_COMMA) {
@@ -2125,10 +2182,17 @@ static Ast_Type *parse_whole_type(Parser *p) {
 //
 // Its type, and only its, may declare type parameters, `a: $T` (spec 7.11,
 // parse_type_level): Parser.in_param_type is set while it's read.
+//
+// A parameter named operator, `(operator: int)`, is a keyword where a name
+// goes: "'operator' is a keyword; ...", at it (operator_keyword_misused).
 static Ast_Param *parse_param(Parser *p) {
     bool is_using = peek(p)->kind == TOKEN_USING;
     if (is_using) advance(p);
     Token *dollar = peek(p)->kind == TOKEN_DOLLAR ? advance(p) : nullptr;
+    if (peek(p)->kind == TOKEN_OPERATOR && after_a_name(peek(p, 1)->kind)) {
+        operator_keyword_misused(p, peek(p));
+        return nullptr;
+    }
     Token *name = expect(p, TOKEN_IDENT);
     if (!name) return nullptr;
     if (peek(p)->kind == TOKEN_COLON_EQUAL) {
@@ -2238,7 +2302,8 @@ static bool parse_generic_modify(Parser *p, Ast_Modify **modify) {
 }
 
 // procedure = '(' [params] ')' ['->' (type {',' type} | '(' type {',' type} ')')]
-//               ({'#c_call' | '#no_abc'} [modify] block | '#foreign' IDENT [STRING] ';' | '#compiler' ';')
+//               ({'#c_call' | '#no_abc' | '#symmetric'} [modify] block | '#foreign' IDENT [STRING] ';'
+//                | '#compiler' ';')
 // params    = param {',' param} [',' '..']
 //
 // Several results are written as a list after the arrow, with or without
@@ -2295,9 +2360,20 @@ static bool parse_generic_modify(Parser *p, Ast_Modify **modify) {
 // #foreign, #c_call nor #compiler) is the checker's to say too, so the
 // #foreign's place is kept (Ast_Proc.foreign_pos), as #c_call's and
 // #compiler's are.
-static Ast_Proc *parse_procedure(Parser *p, Token *name) {
-    Ast_Proc *proc = ast_new<Ast_Proc>(p->arena, AST_PROC, name->pos);
-    proc->name = name->text;
+//
+// An operator's declaration (spec 7.13, parse_operator) is read here too,
+// its signature, directives and body a procedure's, with two differences.
+// Its directives may hold #symmetric, once, before any #modify block
+// (written twice, "'#symmetric' is written twice"); on any other procedure
+// that is "#symmetric is for an operator, as in operator * :: (v: Vec2, s:
+// float) -> Vec2 #symmetric { ... }", at it. And it is Rig's own, a
+// procedure a use of the operator calls: #foreign, #compiler or #c_call
+// after its signature is "an operator takes no '#foreign'" (or
+// '#compiler', '#c_call'), at the directive.
+//
+// proc is the procedure being declared, its name and place set, at its
+// signature's '('.
+static Ast_Proc *parse_procedure_rest(Parser *p, Ast_Proc *proc) {
     if (!expect(p, TOKEN_LPAREN)) return nullptr;
     bool gathers = false;  // a '..T' parameter was read
     p->read_a_dollar = false;
@@ -2337,6 +2413,26 @@ static Ast_Proc *parse_procedure(Parser *p, Token *name) {
 
     for (Token *t = peek(p); t->kind == TOKEN_DIRECTIVE; t = peek(p)) {
         bool c_call = is_directive(t, "c_call");
+        if (proc->op != TOKEN_EOF && (c_call || is_directive(t, "foreign") || is_directive(t, "compiler"))) {
+            diag_error(p->diag, t->pos, "an operator takes no '#" STR_FMT "'", STR_ARG(t->text));
+            return nullptr;
+        }
+        if (is_directive(t, "symmetric")) {
+            if (proc->op == TOKEN_EOF) {
+                diag_error(p->diag, t->pos,
+                           "#symmetric is for an operator, as in operator * :: (v: Vec2, s: float) -> Vec2 "
+                           "#symmetric { ... }");
+                return nullptr;
+            }
+            if (proc->is_symmetric) {
+                diag_error(p->diag, t->pos, "'#symmetric' is written twice");
+                return nullptr;
+            }
+            proc->is_symmetric = true;
+            proc->symmetric_pos = t->pos;
+            advance(p);
+            continue;
+        }
         if (c_call || is_directive(t, "no_abc")) {
             bool *marked = c_call ? &proc->is_c_call : &proc->no_bounds_checks;
             if (*marked) {
@@ -2413,6 +2509,14 @@ static Ast_Proc *parse_procedure(Parser *p, Token *name) {
     proc->body->proc = proc;
     proc->body_levels = p->body_deepest;
     return proc;
+}
+
+// The procedure `name` declares, the parser after its '::'
+// (parse_procedure_rest).
+static Ast_Proc *parse_procedure(Parser *p, Token *name) {
+    Ast_Proc *proc = ast_new<Ast_Proc>(p->arena, AST_PROC, name->pos);
+    proc->name = name->text;
+    return parse_procedure_rest(p, proc);
 }
 
 // What braced_next found before the next field of a struct or member of an
@@ -2857,7 +2961,63 @@ static Ast *parse_run(Parser *p) {
     return run;
 }
 
+// operator_decl = 'operator' overload_op '::' procedure
+// overload_op   = '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^' | '<<' | '>>'
+//               | '==' | '!=' | '<' | '<=' | '>' | '>=' | '~'
+//               | '+=' | '-=' | '*=' | '/=' | '%=' | '&=' | '|=' | '^=' | '<<=' | '>>='
+//
+// An operator's declaration (spec 7.13), the parser at its keyword: an
+// Ast_Proc at the keyword, its op the operator's token, named `operator`
+// and the token's text, `operator+`, its signature, directives and body
+// read as a procedure's are (parse_procedure_rest). 'operator' followed by
+// ':', ':=', '::' or '=' (after_a_name) declares a name, which can't be
+// the keyword (operator_keyword_misused). Which operators may follow it is
+// operator_can_be_declared's; another operator, a punctuation or a keyword
+// there, `operator && ::`, is "'&&' can't be overloaded; the operators
+// that can are + - * / % & | ^ << >> == != < <= > >= ~ and += -= *= /= %=
+// &= |= ^= <<= >>=", any other token "expected an operator, found
+// identifier 'foo'", at it. Then '::' must follow ("expected '::', found
+// '('"), and then the signature's '(': anything else there is "an
+// operator is a procedure, as in operator + :: (a: Vec2, b: Vec2) -> Vec2
+// { ... }", at it. After an error the declaration is given up, as any is.
+static Ast *parse_operator(Parser *p) {
+    Token *keyword = advance(p);
+    if (after_a_name(peek(p)->kind)) {
+        operator_keyword_misused(p, keyword);
+        return nullptr;
+    }
+    Token *op = peek(p);
+    if (!operator_can_be_declared(op->kind)) {
+        // The keywords and the punctuation are every kind from TOKEN_IF on
+        // (lexer.h).
+        if (op->kind >= TOKEN_IF) {
+            diag_error(p->diag, op->pos,
+                       "%s can't be overloaded; the operators that can are + - * / %% & | ^ << >> == != < <= > >= ~ "
+                       "and += -= *= /= %%= &= |= ^= <<= >>=",
+                       token_kind_name(op->kind));
+        } else {
+            error_expected_or_load(p, "an operator");
+        }
+        return nullptr;
+    }
+    advance(p);
+    if (!expect(p, TOKEN_COLON_COLON)) return nullptr;
+    Token *open = peek(p);
+    if (open->kind != TOKEN_LPAREN) {
+        if (open->kind != TOKEN_ERROR) {
+            diag_error(p->diag, open->pos,
+                       "an operator is a procedure, as in operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }");
+        }
+        return nullptr;
+    }
+    Ast_Proc *proc = ast_new<Ast_Proc>(p->arena, AST_PROC, keyword->pos);
+    proc->name = string_printf(p->arena, "operator" STR_FMT, STR_ARG(op->text));
+    proc->op = op->kind;
+    return parse_procedure_rest(p, proc);
+}
+
 // top_level = IDENT '::' procedure
+//           | operator_decl                                    an operator (spec 7.13)
 //           | IDENT '::' struct
 //           | IDENT '::' enum                                 enum or enum_flags
 //           | IDENT '::' expression ';'                       a constant
@@ -2916,6 +3076,7 @@ static Ast *parse_declaration(Parser *p) {
         diag_error(p->diag, peek(p)->pos, "'using' is for a field or a parameter, as in using entity: Entity;");
         return nullptr;
     }
+    if (peek(p)->kind == TOKEN_OPERATOR) return parse_operator(p);
     Token *name = expect(p, TOKEN_IDENT);
     if (!name) return nullptr;
     Token_Kind after = peek(p)->kind;
@@ -3056,12 +3217,14 @@ static bool load_resumes_here(Parser *p) {
 }
 
 // After an error in a declaration that began at token `start`: skips to the
-// next token that starts a line and begins a declaration (IDENT '::', a
-// global variable's IDENT ':' or ':=' in column 1, or a #load, a #run or an
-// #if outside every brace, starts_load, starts_run and starts_if), or to
-// the end. A declaration the failed one stopped right at (an unclosed
-// block, a missing ';') is kept; otherwise at least one token is skipped,
-// so the parser always moves on.
+// next token that starts a line and begins a declaration (IDENT '::', an
+// operator's `operator + ::` as IDENT '::' is, and so 'operator' followed by
+// what follows a name, `operator := 1;`, the name it can't be, a global
+// variable's IDENT ':' or ':=' in column 1, or a #load, a #run or an #if
+// outside every brace, starts_load, starts_run and starts_if), or to the
+// end. A declaration the failed one stopped right at (an unclosed block, a
+// missing ';') is kept; otherwise at least one token is skipped, so the
+// parser always moves on.
 //
 // Inside a top-level #if's branch (spec 4.9) it skips as at the top level,
 // but stops at the '}' that closes the branch (closes_branch), right where
@@ -3094,13 +3257,16 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
     s64 parens = 0;  // the same for a parameter list's parentheses
     for (s64 i = start; i < p->next; i++) count_open(p, i, &depth, &parens);
     // Where the failed declaration stopped, the declaration there is kept:
-    // a procedure's in column 1, a #run { or an #if there (inside braces
-    // too: a body never closed); outside every brace, any IDENT '::' in
-    // column 1, a constant's too, and a #load, a #run or an #if starting a
-    // line; and a global's outside every brace and parameter list. So is
-    // the '}' of the branch the declaration was in.
+    // a procedure's or an operator's in column 1, a #run { or an #if there
+    // (inside braces too: a body never closed); outside every brace, any
+    // IDENT '::' in column 1, a constant's too, 'operator' in column 1 as
+    // the name it can't be (`operator := 1;`, operator_keyword_misused), and
+    // a #load, a #run or an #if starting a line; and a global's outside
+    // every brace and parameter list. So is the '}' of the branch the
+    // declaration was in.
     Token *stop = peek(p);
-    bool in_column_1 = stop->kind == TOKEN_IDENT && stop->pos.col == 1 && peek(p, 1)->kind == TOKEN_COLON_COLON;
+    bool in_column_1 = (stop->kind == TOKEN_IDENT && stop->pos.col == 1 && peek(p, 1)->kind == TOKEN_COLON_COLON) ||
+                       (stop->kind == TOKEN_OPERATOR && stop->pos.col == 1);
     bool outside = depth <= 0;
     if (p->next > start &&
         (if_in_column_1(p) || starts_declaration(p) || closes_branch(p, depth) ||
@@ -3115,6 +3281,7 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
         bool starts_line = p->next == 0 || p->tokens[p->next - 1].pos.line != t->pos.line;
         if (!first && starts_line &&
             ((depth <= 0 && t->kind == TOKEN_IDENT && peek(p, 1)->kind == TOKEN_COLON_COLON) ||
+             (depth <= 0 && t->kind == TOKEN_OPERATOR) ||
              if_in_column_1(p) || starts_declaration(p))) {
             return;
         }
@@ -3137,7 +3304,9 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
 // skip_to_next_declaration would pass over it, since it doesn't start the
 // line. Inside a top-level #if's branch, a '}' ends the search too: it may
 // close the branch (`#if A { * } N :: 1;`), and N is then the top level's,
-// read once skip_to_next_declaration stops at that '}'.
+// read once skip_to_next_declaration stops at that '}'. An operator's
+// declaration, `* operator + :: (a: Vec2, b: Vec2) ...` (operator_at), is
+// found as IDENT '::' is, at its keyword.
 static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
     s32 line = p->tokens[start].pos.line;
     // The token after i always exists: the loop stops at TOKEN_EOF, the last.
@@ -3146,6 +3315,7 @@ static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
         if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACE) return -1;
         if (kind == TOKEN_RBRACE && p->branches > 0) return -1;
         if (kind == TOKEN_IDENT && p->tokens[i + 1].kind == TOKEN_COLON_COLON) return i > start ? i : -1;
+        if (operator_at(p, i)) return i > start ? i : -1;
     }
     return -1;
 }
@@ -3258,7 +3428,8 @@ static bool variable_follows(Parser *p, s64 open) {
 // - '(' with no '::' (`greet () {`, a C habit), when the parentheses are
 //   a signature's, as parameters_follow says, not a call's;
 // - stray tokens and then '::' on the same line (`greet * :: () {`),
-//   before any '(' or '{', which would begin a signature or a body.
+//   before any '(' or '{', which would begin a signature or a body, or an
+//   'operator', whose declaration the '::' after it is.
 static bool looks_declared(Parser *p, s64 start) {
     // start isn't TOKEN_EOF (parse_into and parse_top_level_block stop
     // there), so a token follows it.
@@ -3272,9 +3443,10 @@ static bool looks_declared(Parser *p, s64 start) {
     case TOKEN_ERROR: return true;
     case TOKEN_LPAREN: return parameters_follow(p, start + 1);
     default: {
-        // A '::' later, before anything that begins a signature or a body.
-        static const Token_Kind ENDS[] = {TOKEN_COLON_COLON, TOKEN_LPAREN, TOKEN_LBRACE};
-        return first_on_line(p, start, start + 1, ENDS, 3) == TOKEN_COLON_COLON;
+        // A '::' later, before anything that begins a signature, a body or
+        // an operator's declaration.
+        static const Token_Kind ENDS[] = {TOKEN_COLON_COLON, TOKEN_LPAREN, TOKEN_LBRACE, TOKEN_OPERATOR};
+        return first_on_line(p, start, start + 1, ENDS, 4) == TOKEN_COLON_COLON;
     }
     }
 }
@@ -3288,11 +3460,21 @@ static bool looks_declared(Parser *p, s64 start) {
 // outside any body) would hide every unknown use of foo in the program,
 // in any of its files.
 // Otherwise, and when the declaration starts with anything else (a stray
-// '}'), the entry has no name.
+// '}'), the entry has no name. One that starts with 'operator' was an
+// operator's declaration (spec 7.13), or a declaration of the name
+// operator, which no name can be: either way it declares no name, so
+// its op is set, and the checker knows no name was lost. It is the token
+// after 'operator' when that is one that can be declared, so the uses of
+// that operator the declaration might have served say nothing more
+// (checker.cpp's declare_top_level); TOKEN_OPERATOR otherwise.
 static Ast_Proc *broken_entry(Parser *p, s64 start) {
     Token *first = &p->tokens[start];
     Ast_Proc *broken = ast_new<Ast_Proc>(p->arena, AST_PROC, first->pos);
     broken->is_broken = true;
+    if (first->kind == TOKEN_OPERATOR) {
+        Token_Kind op = p->tokens[start + 1].kind;
+        broken->op = operator_can_be_declared(op) ? op : TOKEN_OPERATOR;
+    }
     bool named = first->kind == TOKEN_IDENT
                      ? looks_declared(p, start)
                      : first->kind == TOKEN_DIRECTIVE && p->tokens[start + 1].kind == TOKEN_COLON_COLON;

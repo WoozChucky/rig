@@ -1,0 +1,38 @@
+// Uses of declared operators that can't be (issue #229, spec 7.13): two
+// matching equally, each named at its keyword; an untyped operand that
+// doesn't fit its parameter; a use as a constant's value or a body's #if
+// condition, which it never is, since it runs a procedure, and in a
+// top-level #if's condition, which can't run one, though a #run of it in a
+// body's #if can; a use as a statement; a #c_call body's, which has no
+// context to give the operator; and a switch on a struct, which never
+// uses a declared ==.
+
+Vec2 :: struct { x: float; y: float; }
+
+operator + :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x + b.x, a.y + b.y}; }
+operator == :: (a: Vec2, b: Vec2) -> bool { return a.x == b.x && a.y == b.y; }
+operator * :: (v: Vec2, s: s32) -> Vec2 { return v; }
+operator * :: (v: Vec2, s: float32) -> Vec2 { return v; }
+operator / :: (v: Vec2, s: u8) -> Vec2 { return v; }
+
+A :: Vec2.{1, 2};
+X :: A + A;
+
+#if A == A { Y :: 1; }
+
+cb :: () #c_call {
+    a := Vec2.{1, 2};
+    b := a + a;
+}
+
+main :: () {
+    a := Vec2.{1, 2};
+    c := a * 2;
+    d := a / 300;
+    #if A == A { }
+    #if #run (A == A) { }
+    a + a;
+    if a == {
+    case A;
+    }
+}

@@ -84,16 +84,17 @@ static void reach_described(Reach *r, Type *t) {
 }
 
 // What expression e holds, onto `list`, the last first, so a worklist pops
-// them in source order: a call's callee and arguments, an operator's
-// operands (a spread's too), a cast's value, a field's struct, an element's
-// array and index, a literal's values. Nothing for a name, a number, a
-// string, a bool, null, size_of, type_info, context, a default
-// #caller_location, a #run, whose operand was checked as it was, or an
-// enum's member, Mode.FREE (Ast_Member.of_enum) or .FREE: a constant,
-// whose enum's name in Mode.FREE (no value, so no type) is nothing to
-// walk, and .FREE has no operand. Nor for a tagged union's member written
-// with its type's name, Shape.empty (Ast_Member.of_tagged), whose name is
-// a type's too: a value made on the spot, or a tag test's or a case's name.
+// them in source order: a call's callee and arguments, an operator's operands
+// (a spread's too), a cast's value, a field's struct, an element's array and
+// index, a literal's values. A declared operator's use (spec 7.13) holds its
+// call instead of its operands. Nothing for a name, a number, a string, a
+// bool, null, size_of, type_info, context, a default #caller_location, a
+// #run, whose operand was checked as it was, or an enum's member, Mode.FREE
+// (Ast_Member.of_enum) or .FREE: a constant, whose enum's name in Mode.FREE
+// (no value, so no type) is nothing to walk, and .FREE has no operand. Nor
+// for a tagged union's member written with its type's name, Shape.empty
+// (Ast_Member.of_tagged), whose name is a type's too: a value made on the
+// spot, or a tag test's or a case's name.
 static void push_operands(Array<Ast *> *list, Ast *e) {
     switch (e->kind) {
     case AST_CALL: {
@@ -102,12 +103,25 @@ static void push_operands(Array<Ast *> *list, Ast *e) {
         array_add(list, call->callee);
         break;
     }
-    case AST_UNARY: array_add(list, ((Ast_Unary *)e)->operand); break;
-    case AST_SPREAD: array_add(list, ((Ast_Spread *)e)->operand); break;
-    case AST_BINARY:
-        array_add(list, ((Ast_Binary *)e)->right);
-        array_add(list, ((Ast_Binary *)e)->left);
+    // A declared operator's use (spec 7.13) is the call made for it, whose
+    // arguments are its operands: so the procedure is reached, and each
+    // operand once.
+    case AST_UNARY: {
+        Ast_Unary *u = (Ast_Unary *)e;
+        array_add(list, u->call ? (Ast *)u->call : u->operand);
         break;
+    }
+    case AST_SPREAD: array_add(list, ((Ast_Spread *)e)->operand); break;
+    case AST_BINARY: {
+        Ast_Binary *b = (Ast_Binary *)e;
+        if (b->call) {
+            array_add(list, b->call);
+            break;
+        }
+        array_add(list, b->right);
+        array_add(list, b->left);
+        break;
+    }
     case AST_CAST: array_add(list, ((Ast_Cast *)e)->value); break;
     case AST_DEREF: array_add(list, ((Ast_Deref *)e)->operand); break;
     case AST_MEMBER: {
@@ -223,11 +237,12 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 // declaration: a procedure, a global or a constant (a local variable or a
 // parameter is in the body being walked); a using parameter's field, the
 // chain of members it means (Ast_Name.through). A call of a procedure
-// reaches the procedure, but never main, where the program starts: "main
-// is where the program starts; #run can't call it", at the #run ("...
-// #modify can't call it", at the #modify, in a #modify block). A #run is
-// walked through its value: one with none failed, or reached errors, said
-// already.
+// reaches the procedure, a declared operator's use through the call made
+// for it (spec 7.13, push_operands), but never main, where the program
+// starts: "main is where the program starts; #run can't call it", at the
+// #run ("... #modify can't call it", at the #modify, in a #modify block). A
+// #run is walked through its value: one with none failed, or reached
+// errors, said already.
 // type_info(T) needs T's description, and a value converted to Any its
 // type's (Ast.to_any): lowering the #run's code writes those descriptions
 // (lower.cpp's describe_type), from every type they reach, so what they
@@ -358,8 +373,15 @@ static bool walk_node(Reach *r, Ast *node) {
         return true;
     }
     case AST_ASSIGN: {
-        // p += n and p -= n move a pointer, as p + n does (walk_expression).
+        // x op= e calling a declared op=, or worked out from op (spec 7.13),
+        // is the call the checker made, its arguments *x or x, and e: so the
+        // operator is reached, and each operand once.
         Ast_Assign *assign = (Ast_Assign *)node;
+        if (assign->call || assign->derived) {
+            array_add(nodes, assign->call ? assign->call : assign->derived);
+            return true;
+        }
+        // p += n and p -= n move a pointer, as p + n does (walk_expression).
         Type *to = assign->targets[0]->type;
         bool moves = assign->op == TOKEN_PLUS_EQUAL || assign->op == TOKEN_MINUS_EQUAL;
         if (moves && to && type_is_pointer(to)) reach_type(r, to->pointee);

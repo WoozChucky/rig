@@ -5120,3 +5120,151 @@ TEST(modify_syntax_mistakes) {
     CHECK_STR(errors, "2:10: expected an expression, found directive\n");
     arena_free(&a);
 }
+
+// Issue #229: operators (spec 7.13).
+
+TEST(parses_operators) {
+    // An operator's declaration is a procedure's, at its 'operator' keyword:
+    // the parser names it 'operator' and its token, operator*, its op that
+    // token. #symmetric goes among its directives, dumped (symmetric) after
+    // (no_abc), and before a generic one's #modify block, dumped (modify
+    // ...). A compound one, and a unary one, are declared alike.
+    Arena a = arena_make();
+    Token_List *list = src("operator * :: (v: Vec2, s: float) -> Vec2 #no_abc #symmetric { return v; }\n"
+                           "operator += :: (a: *Vec2, b: Vec2) { }\n"
+                           "operator - :: (v: Vec2) -> Vec2 { return v; }\n"
+                           "operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) #symmetric #modify { return true; } "
+                           "{ return a; }\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_STR(ast_dump(&a, file),
+              "(proc operator* (params (v Vec2) (s float)) (returns Vec2) (no_abc) (symmetric) (block (return (name "
+              "v))))\n"
+              "(proc operator+= (params (a (ptr Vec2)) (b Vec2)) (block))\n"
+              "(proc operator- (params (v Vec2)) (returns Vec2) (block (return (name v))))\n"
+              "(proc operator+ (params (a (instance Vec $N)) (b (instance Vec N))) (returns (instance Vec N)) "
+              "(symmetric) (modify (block (return (bool true)))) (block (return (name a))))\n");
+    CHECK_EQ(file->procs.count, 4);
+    if (file->procs.count == 4) {
+        CHECK(file->procs[3]->is_symmetric && file->procs[3]->modify);
+        Ast_Proc *times = file->procs[0];
+        CHECK_EQ(times->op, TOKEN_STAR);
+        CHECK_EQ(times->pos.line, 1);
+        CHECK_EQ(times->pos.col, 1);
+        CHECK(times->is_symmetric);
+        CHECK_EQ(times->symmetric_pos.col, 51);
+        CHECK_EQ(file->procs[1]->op, TOKEN_PLUS_EQUAL);
+        CHECK(!file->procs[1]->is_symmetric);
+        CHECK_EQ(file->procs[2]->op, TOKEN_MINUS);
+        CHECK_EQ(file->procs[2]->pos.line, 3);
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(operator_syntax_mistakes) {
+    // Only the operators a program may declare can follow 'operator', and
+    // then '::' and a signature; an operator is Rig's own, taking no
+    // #foreign, #compiler or #c_call; #symmetric is an operator's, once; an
+    // operator is declared at the top level only. 'operator' is a keyword:
+    // a declaration of the name is refused, at the top level and in a body.
+    // Each gives the declaration up.
+    Arena a = arena_make();
+    String errors;
+    const char *overloaded = "can't be overloaded; the operators that can are + - * / % & | ^ << >> == != < <= > >= ~ "
+                             "and += -= *= /= %= &= |= ^= <<= >>=";
+    const char *example = "as in operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }";
+    struct Case {
+        const char *text;
+        s32 col;
+        String message;
+    };
+    const Case cases[] = {
+        {"operator && :: (a: Vec2, b: Vec2) -> bool { }\n", 10, string_printf(&a, "'&&' %s", overloaded)},
+        {"operator [] :: (a: Vec2, i: int) -> int { }\n", 10, string_printf(&a, "'[' %s", overloaded)},
+        {"operator cast :: (a: Vec2) -> int { }\n", 10, string_printf(&a, "'cast' %s", overloaded)},
+        {"operator foo :: (a: Vec2) { }\n", 10, str("expected an operator, found identifier 'foo'")},
+        {"operator + (a: Vec2, b: Vec2) -> Vec2 { }\n", 12, str("expected '::', found '('")},
+        {"operator + :: 5;\n", 15, string_printf(&a, "an operator is a procedure, %s", example)},
+        {"operator + :: (a: Vec2, b: Vec2) -> Vec2 #foreign libc;\n", 42, str("an operator takes no '#foreign'")},
+        {"operator + :: (a: Vec2, b: Vec2) -> Vec2 #compiler;\n", 42, str("an operator takes no '#compiler'")},
+        {"operator + :: (a: Vec2, b: Vec2) -> Vec2 #c_call { }\n", 42, str("an operator takes no '#c_call'")},
+        {"f :: (a: int) #symmetric { }\n", 15,
+         str("#symmetric is for an operator, as in operator * :: (v: Vec2, s: float) -> Vec2 #symmetric { ... }")},
+        {"operator * :: (v: Vec2, s: float) -> Vec2 #symmetric #symmetric { }\n", 54,
+         str("'#symmetric' is written twice")},
+        {"g :: (a: $T) #modify { return true; } #symmetric { }\n", 39, str("expected '{', found directive")},
+        {"operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) #modify { return true; } #symmetric { }\n", 74,
+         str("expected '{', found directive")},
+        {"main :: () { operator + :: (a: Vec2, b: Vec2) -> Vec2 { } }\n", 14,
+         string_printf(&a, "an operator is declared at the top level, %s", example)},
+        {"operator := 1;\n", 1,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"main :: () { operator := 1; }\n", 14,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"operator :: (a: int) { }\n", 1,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"operator: int;\n", 1,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"operator = 1;\n", 1,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"main :: () { operator = 2; }\n", 14,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"operator = :: (a: *Vec2, b: Vec2) { }\n", 1,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"main :: () { x := operator + 1; }\n", 19, str("expected an expression, found 'operator'")},
+        {"f :: (operator: int) { }\n", 7,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"f :: (a: int, operator := 1) { }\n", 15,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"f :: (operator: int) -> int;\n", 7,
+         string_printf(&a, "'operator' is a keyword; it starts an operator's declaration, %s", example)},
+        {"x := #symmetric;\n", 6, str("expected an expression, found directive")},
+    };
+    for (const Case &k : cases) {
+        parse_src(&a, k.text, &errors);
+        CHECK_STR(errors, string_cstr(&a, string_printf(&a, "1:%d: " STR_FMT "\n", k.col, STR_ARG(k.message))));
+    }
+    // The recovery: the one message, and the next declaration parsed. The
+    // broken entry, an operator's, has no name.
+    String dump = parse_src(&a, "operator && :: (a: Vec2) { }\nmain :: () { }\n", &errors);
+    CHECK_STR(errors, string_cstr(&a, string_printf(&a, "1:10: '&&' %s\n", overloaded)));
+    CHECK_STR(dump, "(broken)\n(proc main (params) (block))\n");
+    // An operator's declaration in column 1 ends a body never closed, as a
+    // procedure's does, and one later on a line after stray tokens is read.
+    dump = parse_src(&a, "main :: () {\n    x := 1;\noperator - :: (v: Vec2) -> Vec2 { return v; }\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found 'operator'\n");
+    CHECK_STR(dump, "(broken main)\n(proc operator- (params (v Vec2)) (returns Vec2) (block (return (name v))))\n");
+    dump = parse_src(&a, "* operator - :: (v: Vec2) -> Vec2 { return v; }\n", &errors);
+    CHECK_STR(errors, "1:1: expected identifier, found '*'\n");
+    CHECK_STR(dump, "(proc operator- (params (v Vec2)) (returns Vec2) (block (return (name v))))\n");
+    // An indented one on the line after a broken declaration is read too.
+    dump = parse_src(&a, "X :: 1 + ;\n    operator - :: (v: Vec2) -> Vec2 { return v; }\n", &errors);
+    CHECK_STR(errors, "1:10: expected an expression, found ';'\n");
+    CHECK_STR(dump, "(broken X)\n(proc operator- (params (v Vec2)) (returns Vec2) (block (return (name v))))\n");
+    // A declaration of the name operator starting a line is where the
+    // recovery resumes too, so its own mistake is said after another's.
+    const char *keyword = "'operator' is a keyword; it starts an operator's declaration";
+    dump = parse_src(&a, "operator := 3;\noperator = :: (a: Vec2, b: Vec2) { }\nX :: 1 + ;\noperator :: 4;\n"
+                         "main :: () { }\n",
+                     &errors);
+    CHECK_STR(errors, string_cstr(&a, string_printf(&a, "1:1: %s, %s\n2:1: %s, %s\n3:10: expected an expression, "
+                                                        "found ';'\n4:1: %s, %s\n",
+                                                    keyword, example, keyword, example, keyword, example)));
+    CHECK_STR(dump, "(broken)\n(broken)\n(broken X)\n(broken)\n(proc main (params) (block))\n");
+    // A top-level #if whose branch declares one ends a body never closed.
+    dump = parse_src(&a, "f :: () {\n    x := 1;\n#if true {\n    operator - :: (v: Vec2) -> Vec2 { return v; }\n}\n",
+                     &errors);
+    CHECK_STR(errors, "3:1: expected '}', found directive\n");
+    CHECK_STR(dump, "(broken f)\n(#if (bool true) (block (proc operator- (params (v Vec2)) (returns Vec2) (block "
+                    "(return (name v))))))\n");
+    // A name before stray tokens and then an 'operator' is no declaration
+    // of the name: the '::' after the keyword is the operator's, so foo is
+    // still unknown.
+    CHECK_STR(check_source(&a, "Vec2 :: struct { x: float; }\n"
+                               "foo * operator :: (v: Vec2) -> Vec2 { return v; }\n"
+                               "main :: () { foo(); }\n"),
+              "2:5: expected '::', found '*'\n"
+              "3:14: unknown identifier 'foo'\n");
+    arena_free(&a);
+}

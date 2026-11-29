@@ -1,0 +1,55 @@
+// Operators declared for enums and unions (issue #229, spec 7.13): an
+// enum has its comparisons built in and no other operator, so a program
+// may give it + - and ~; an enum_flags type may get a + beside its
+// built-in |; a union and a tagged union get the == they don't have, the
+// tagged one's tag test staying built in. A use of one baked by a #run is
+// an enum constant like any.
+#import "Basic";
+
+Mode :: enum { A; B; C; }
+
+operator + :: (m: Mode, n: int) -> Mode { return cast(Mode) ((cast(int) m + n) % 3); }
+operator - :: (a: Mode, b: Mode) -> int { return cast(int) a - cast(int) b; }
+operator ~ :: (m: Mode) -> Mode { return cast(Mode) (2 - cast(int) m); }
+
+Look :: enum_flags { R; G; B; }
+
+operator + :: (a: Look, b: Look) -> Look { return a | b; }
+
+Value :: union { i: s64; f: float64; }
+
+operator == :: (a: Value, b: Value) -> bool { return a.i == b.i; }
+
+Shape :: union #tagged { circle: float; empty: void; }
+
+operator == :: (a: Shape, b: Shape) -> bool {
+    if a == {
+        case .circle;
+            r := it;
+            if b == {
+                case .circle; return r == it;
+                case .empty;  return false;
+            }
+        case .empty; return b == .empty;
+    }
+}
+
+R :: #run (Mode.A + 2);
+
+main :: () {
+    m := Mode.B;
+    print("{} {} {}\n", m + 1, m + 2, Mode.C - Mode.A);
+    print("{} {}\n", ~m, ~Mode.A);
+    print("{} {}\n", Mode.A < Mode.B, m == .C);
+    f := Look.R + Look.G;
+    print("{} {}\n", f, f | .B);
+    v: Value;
+    v.i = 3;
+    w: Value;
+    w.f = 1;
+    print("{} {}\n", v == v, v == w);
+    s := Shape.{circle = 2};
+    t: Shape = .empty;
+    print("{} {} {} {} {} {}\n", s == s, s == Shape.{circle = 3}, s == t, t == t, s == .empty, t == .empty);
+    print("{}\n", R);
+}

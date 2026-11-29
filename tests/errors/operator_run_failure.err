@@ -1,0 +1,10 @@
+tests/errors/operator_run_failure.rig:13:6: error: #run failed: runtime error: division by zero
+    X :: #run (Money.{100} / zero());
+         ^
+    in operator/(Money, int) (tests/errors/operator_run_failure.rig:9:62)
+    in #run (tests/errors/operator_run_failure.rig:13:6)
+tests/errors/operator_run_failure.rig:19:6: error: #run failed: runtime error: division by zero
+    Y :: #run (Vec(2).{.[4, 6]} / zero());
+         ^
+    in operator/(Vec(2), int) (tests/errors/operator_run_failure.rig:17:90)
+    in #run (tests/errors/operator_run_failure.rig:19:6)

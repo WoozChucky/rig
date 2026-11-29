@@ -1296,6 +1296,24 @@ check('the grammar colours an alias of a named type as a type', () => {
     assertScopes('X :: Vec2.{1, 2};', { X: CONSTANT, Vec2: TYPE });
 });
 
+// Operators (issue #229, spec 7.13): `operator` is a keyword, and the
+// operator it declares names the procedure, coloured as a procedure's name
+// is, before its '::'. Anywhere else an operator keeps its own scope.
+check('the grammar colours an operator\'s declaration', () => {
+    assertScopes('operator + :: (a: Vec2, b: Vec2) -> Vec2 {', {
+        operator: 'keyword.other.rig',
+        '+': 'entity.name.function.rig',
+        '::': 'keyword.operator.declaration.rig',
+        Vec2: TYPE,
+    });
+    assertScopes('operator <<= :: (v: *Vec2, n: int) {', { '<<=': 'entity.name.function.rig' });
+    assertScopes('operator * :: (v: Vec2, s: float) -> Vec2 #symmetric {', {
+        '*': 'entity.name.function.rig',
+        '#symmetric': 'keyword.other.directive.rig',
+    });
+    assertScopes('    x := a + b;', { '+': 'keyword.operator.arithmetic.rig' });
+});
+
 // Every program of tests/run and tests/build (the build programs and the
 // programs they build), through the grammar: no line breaks it, the
 // parameters, fields and results written `name: Type` of every procedure and

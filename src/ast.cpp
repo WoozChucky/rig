@@ -22,6 +22,72 @@ Token_Kind compound_operator(Token_Kind op) {
     }
 }
 
+bool operator_can_be_declared(Token_Kind op) {
+    switch (op) {
+    case TOKEN_PLUS:
+    case TOKEN_MINUS:
+    case TOKEN_STAR:
+    case TOKEN_SLASH:
+    case TOKEN_PERCENT:
+    case TOKEN_AMP:
+    case TOKEN_PIPE:
+    case TOKEN_CARET:
+    case TOKEN_SHIFT_LEFT:
+    case TOKEN_SHIFT_RIGHT:
+    case TOKEN_EQUAL_EQUAL:
+    case TOKEN_BANG_EQUAL:
+    case TOKEN_LESS:
+    case TOKEN_LESS_EQUAL:
+    case TOKEN_GREATER:
+    case TOKEN_GREATER_EQUAL:
+    case TOKEN_TILDE:
+    case TOKEN_PLUS_EQUAL:
+    case TOKEN_MINUS_EQUAL:
+    case TOKEN_STAR_EQUAL:
+    case TOKEN_SLASH_EQUAL:
+    case TOKEN_PERCENT_EQUAL:
+    case TOKEN_AMP_EQUAL:
+    case TOKEN_PIPE_EQUAL:
+    case TOKEN_CARET_EQUAL:
+    case TOKEN_SHIFT_LEFT_EQUAL:
+    case TOKEN_SHIFT_RIGHT_EQUAL: return true;
+    default: return false;
+    }
+}
+
+const char *operator_word(Token_Kind op) {
+    switch (op) {
+    case TOKEN_PLUS: return "add";
+    case TOKEN_MINUS: return "sub";
+    case TOKEN_STAR: return "mul";
+    case TOKEN_SLASH: return "div";
+    case TOKEN_PERCENT: return "mod";
+    case TOKEN_AMP: return "and";
+    case TOKEN_PIPE: return "or";
+    case TOKEN_CARET: return "xor";
+    case TOKEN_SHIFT_LEFT: return "shl";
+    case TOKEN_SHIFT_RIGHT: return "shr";
+    case TOKEN_EQUAL_EQUAL: return "eq";
+    case TOKEN_BANG_EQUAL: return "ne";
+    case TOKEN_LESS: return "lt";
+    case TOKEN_LESS_EQUAL: return "le";
+    case TOKEN_GREATER: return "gt";
+    case TOKEN_GREATER_EQUAL: return "ge";
+    case TOKEN_TILDE: return "compl";
+    case TOKEN_PLUS_EQUAL: return "add_assign";
+    case TOKEN_MINUS_EQUAL: return "sub_assign";
+    case TOKEN_STAR_EQUAL: return "mul_assign";
+    case TOKEN_SLASH_EQUAL: return "div_assign";
+    case TOKEN_PERCENT_EQUAL: return "mod_assign";
+    case TOKEN_AMP_EQUAL: return "and_assign";
+    case TOKEN_PIPE_EQUAL: return "or_assign";
+    case TOKEN_CARET_EQUAL: return "xor_assign";
+    case TOKEN_SHIFT_LEFT_EQUAL: return "shl_assign";
+    case TOKEN_SHIFT_RIGHT_EQUAL: return "shr_assign";
+    default: RIG_ASSERT(!"not an operator a program can declare"); return "";
+    }
+}
+
 static void out(Array<u8> *buffer, String s) {
     for (s64 i = 0; i < s.count; i++) array_add(buffer, s.data[i]);
 }
@@ -157,6 +223,7 @@ static void dump(Array<u8> *buffer, Ast *node) {
         dump_results(buffer, proc->results);
         if (proc->is_c_call) out(buffer, " (c_call)");
         if (proc->no_bounds_checks) out(buffer, " (no_abc)");
+        if (proc->is_symmetric) out(buffer, " (symmetric)");  // an operator's (spec 7.13)
         if (proc->is_compiler) out(buffer, " (compiler)");
         if (proc->is_foreign) {
             out(buffer, " (foreign ");
@@ -743,6 +810,11 @@ Ast *ast_clone(Arena *a, Ast *node) {
         to->c_name_pos = from->c_name_pos;
         to->body_levels = from->body_levels;
         to->is_generic = from->is_generic;
+        // A generic operator's instance (spec 7.13) is an operator too. Its
+        // symbol is its own, never the generic's: not copied.
+        to->op = from->op;
+        to->is_symmetric = from->is_symmetric;
+        to->symmetric_pos = from->symmetric_pos;
         // Its #modify (spec 7.12) stays null: the block decides which
         // instance a use makes, so it's the generic's alone.
         return to;

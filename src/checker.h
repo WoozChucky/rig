@@ -176,8 +176,10 @@
 //   by the rules above: an untyped constant takes the type, an integer
 //   widens; otherwise "a value of type 'A' doesn't convert to 'B'
 //   implicitly" (an argument: "argument N of 'f' has type 'A', which can't
-//   be converted to 'B'"). A compound assignment x op= e converts e to x's
-//   type (a shift's amount: any integer).
+//   be converted to 'B'"). A compound assignment x op= e of a built-in
+//   operator converts e to x's type (a shift's amount: any integer); one
+//   that calls a declared operator converts e to its parameter's type
+//   (Operators, below).
 // - Only a place in memory can be assigned to: a variable, by its name,
 //   what a pointer points at, p.*, a field of either, or an element
 //   (check_addressable, the rule *x follows too; arrays below). Not:
@@ -334,8 +336,9 @@
 //   information and Any, below): it's copied whole by an assignment, as an
 //   argument and as a result (several results too); `x : Vec2;` is zeroed,
 //   `x : Vec2 = ---;` left as it is. A cast takes a struct only to its own
-//   type, or to Any. No operator takes a struct ("'+' needs numbers, not
-//   'Vec2'", the == rule above), nor does a condition.
+//   type, or to Any. No built-in operator takes a struct ("'+' needs
+//   numbers, not 'Vec2'", the == rule above), though a program may declare
+//   one (Operators, below); nor does a condition.
 // - size_of(Vec2) is its size.
 // - A foreign procedure takes and returns no struct, for now: "a foreign
 //   procedure can't take a 'Vec2' yet; pass a pointer to it", "a foreign
@@ -393,9 +396,10 @@
 //   value converts (a declaration, an assignment, an argument, a return, a
 //   cast); nothing else converts to or from either but its own type (and a
 //   [..]T to []T: Resizable arrays, below), and either converts to Any
-//   (Type information and Any, below). No operator takes them ("'==' needs
-//   numbers, bools, pointers, procedure values, strings or enums, not
-//   '[3]int'").
+//   (Type information and Any, below). No built-in operator takes them
+//   ("'==' needs numbers, bools, pointers, procedure values, strings or
+//   enums, not '[3]int'"), though a declared one may take one beside a
+//   struct (Operators, below).
 // - T.[a, b] is a [2]T, each value converting to T; .[a, b] takes its type
 //   where it's used, as .{...} does: an array type, whose count it must
 //   give ("'[3]int' has 3 elements, but this literal gives 2"), or a view
@@ -1030,10 +1034,12 @@
 //   and 0) as its integer type does ("mismatched types 'Mode' and 'int' for
 //   '=='; cast one of them" otherwise). | & ^ ~ and |= &= ^= take a flags
 //   type's values and give one, folding for constants with its integer's
-//   wrapping. No other operator takes an enum, as for any type that isn't
-//   its operands' ("'+' needs numbers, not 'Mode'", "'|' needs integers,
-//   not 'Mode'" for one that isn't flags); nor does a condition, nor an
-//   array's count ("an array's count must be an integer, not 'Mode'").
+//   wrapping. No other built-in operator takes an enum, as for any type
+//   that isn't its operands' ("'+' needs numbers, not 'Mode'", "'|' needs
+//   integers, not 'Mode'" for one that isn't flags), though a program may
+//   declare one, but not replace those built in (Operators, below); nor
+//   does a condition, nor an array's count ("an array's count must be an
+//   integer, not 'Mode'").
 // - What lowering may rely on: an enum is its integer type below the
 //   checker (type_integer_of), laid out, passed and compared as it; Mode.FREE
 //   and every .NAME that reaches lowering are constants, their values in
@@ -1156,8 +1162,9 @@
 //   member 'z'", as a case's, a literal's, Shape.z or s.z.
 // - s == .empty and s != .circle (Shape.empty too, either order, beside a
 //   .NAME or a Shape.NAME) test the tag, a bool, folded when s is constant
-//   data. A tagged union is compared with nothing else ("'==' compares a
-//   tagged union only with a member's name, as in s == .empty").
+//   data. No other built-in comparison takes a tagged union ("'==' compares
+//   a tagged union only with a member's name, as in s == .empty"), though a
+//   program may declare one, == of two Shapes say (Operators, below).
 // - What lowering may rely on: a tagged union is a TYPE_STRUCT with
 //   is_tagged, its tag of tag_type at offset 0, its fields its members,
 //   all at fields[0].offset, a void member's of type void (size 0). A
@@ -1784,6 +1791,129 @@
 //   *Box(Wrap(int)) given to Box's block, finds its run under way, and is
 //   said the same way, at that use, with its chain; the run fails, said no
 //   more.
+//
+// Operators (issue #229, spec 7.13).
+// - An operator's declaration, `operator + :: (a: Vec2, b: Vec2) -> Vec2 {
+//   ... }`, is a top-level procedure (parser.cpp's parse_operator), its op
+//   the operator's token. It declares no name: declare_top_level lists it in
+//   Checker.operators, by its token, in declaration order, and never in the
+//   top level, so no lookup finds it, and a broken one (its entry's op its
+//   token, or TOKEN_OPERATOR) loses no name; its token is noted
+//   (Checker.operators_broken), and a use of that operator nothing declared
+//   matches, an operand's type one that takes operators, has no type and
+//   says nothing more (spec 9.2), as a call of a broken procedure doesn't:
+//   for != a broken == too, for op= a broken op too.
+// - Its own rules follow its signature's check, in resolve_signature, for a
+//   declaration, never an instance (check_operator_declaration), each mistake
+//   said once: the count of its parameters (2 for a binary operator, 1 for ~,
+//   1 or 2 for -, 2 for a compound one); no default, '..' or '$' before a
+//   name among them; #symmetric on two operands, under + * & | ^ == or !=
+//   only; for a compound one, no results and a pointer first; one result for
+//   any other, a bool for a comparison; at least one operand of a type that
+//   takes operators (type_takes_operators: a struct, a union, a tagged union
+//   or an enum; for a generic, its written type, Vec($N) but not $T,
+//   pattern_takes_operators); no operator the language has built in for its
+//   operands' types (builtin_operator_takes: an enum's comparisons, a flags
+//   type's | & ^ ~ and |= &= ^=), which isn't asked of a generic; and
+//   #symmetric's two operands of two types. A mistake of these, or a
+//   generic's signature's, refuses it (Ast_Proc.refused): no use chooses
+//   it. The mistakes of a struct its signature lays out are that struct's,
+//   which refuse nothing, as they leave a procedure's calls as they are.
+//   The rules that read types follow only when the types they read are
+//   known, and a generic's only after a signature whose check said no
+//   mistake: one that names a broken entry, or what a failed #load would
+//   have declared, has none, its mistake said where it is (checker.cpp's
+//   operator_types_known), so nothing more is said.
+// - Once its parameters' types are known, it is named by them,
+//   operator+(Vec2, Vec2) (operator_name), a generic by its types as
+//   written, and given its symbol, operator$add$Vec2$Vec2 (operator_symbol,
+//   Ast_Proc.symbol), which lowering uses (lower.cpp's proc_symbol): its name
+//   in every message from then on, its body's included, in the debugger and
+//   in the interpreter's frames.
+// - After every signature, check_operator_duplicates says, at the later,
+//   two declarations of one operator whose operands are of the same types,
+//   two generics' written alike but for their parameters' names
+//   (check_generic.cpp's generic_operands_alike), or one a #symmetric one
+//   serves swapped, and refuses it (Ast_Proc.refused, and had_errors); one
+//   whose operands' types aren't all known is compared with none. A use
+//   checked before then, in a top-level constant's or a global's value or
+//   a #run, compares its operator's first, so it never chooses the later;
+//   only the pairs whose written types don't show them apart, by their
+//   names alone, an alias's as the type it names (checker.cpp's
+//   may_be_declared_twice), have their parameters' types checked for it
+//   (check_operator_params), and only those then found declared twice
+//   their whole signatures.
+// - A use of a binary operator, or of the unary - or ~ (check_expr.cpp's
+//   check_binary and check_unary), checks its operands as values, a .{...}
+//   or a .NAME keeping the type it waits for. The built-in operator takes
+//   them first when it can (builtin_operator_takes: an enum's comparisons, a
+//   flags type's | & ^ with its own type, 0 or a .NAME, and its ~), after a
+//   comparison of types and a tag test, which come first as ever; so these
+//   stay constants. Otherwise, when a typed operand's type takes operators
+//   and the operator has a declaration of as many parameters as the use has
+//   operands (looks_for_operator), use_operator chooses among them. One
+//   whose parameters' written types show it can't serve the use, by what
+//   their names alone tell, an alias's as the type it names and an
+//   instance's as its generic struct's (check_expr.cpp's might_serve), is
+//   passed over before its parameters' types are checked
+//   (check_operator_params); of the others, only those that match at the
+//   best rank have the rest of their signatures checked. So a use lays out
+//   a parameter's type only for an operator that may serve it, and a
+//   result's only for one it may call. Of those it checks, a typed operand
+//   matches only its parameter's own type, an untyped constant or a waiting
+//   value a type it converts to (operand_matches), a #symmetric one swapped
+//   when the written order doesn't match; an exact match, every untyped
+//   constant at its default type and none waiting, beats one that
+//   converts, then a declaration that isn't generic beats a generic one,
+//   and two left equal are said, naming each. A declaration refused, or one
+//   whose operands' types aren't all known, is never chosen; with none
+//   other matching, one of them that would have served the use
+//   (would_have_served) leaves it with no type, saying nothing more, as a
+//   call of a procedure whose signature has a mistake does. A != matching
+//   nothing calls the == that matches, negated. The chosen operator becomes
+//   an Ast_Call on the use (Ast_Binary.call, Ast_Unary.call), at the
+//   operator, its arguments the operands, each converted to its
+//   parameter's type, in parameter order (Ast_Call.reversed when swapped);
+//   it needs a context as any call does. The use is never a constant.
+//   While a top-level #if's condition is decided, a use that would look is
+//   refused instead: it would run code. With none matching, the built-in
+//   operator says what it says, of a waiting operand first
+//   (builtin_operand).
+// - A compound assignment, x op= e (checker.cpp's check_assign), checks x
+//   as a place and e as a value, then looks as a binary use does, its
+//   operands x and e (check_expr.cpp's choose_assign_operator), but for a
+//   flags value's |=, &= and ^= of a value the built-in takes, which stay
+//   built in. First a declared op=, given *x, an Ast_Unary made at x, and
+//   e: the statement is that call (Ast_Assign.call). Else x = x op e: op
+//   chosen for x and e, a #symmetric one swapped too, its result of x's
+//   type exactly (Ast_Assign.derived). An ambiguity in either names op= and
+//   x's type. With neither, the built-in operator says what it says.
+// - A generic operator, its parameters' types declaring $T or $N, as in
+//   operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N), is a candidate as any
+//   other, matched by its patterns, quietly, making nothing
+//   (check_generic.cpp's match_operator_patterns): the bindings the operands
+//   give, as a call's arguments give them, an untyped constant at a $T no
+//   typed operand fixes its default type; then each typed operand exactly
+//   its parameter's type with them put in, compared part by part, never
+//   made, so Vec(2) + Vec(3) matches no (Vec($N), Vec(N)); an untyped or
+//   waiting operand one it converts to, but at a $T, which none of .{...},
+//   .NAME and null binds. Chosen, it calls the instance its operands make
+//   (check_instance), one per set of bindings program-wide, its #modify run
+//   first: a refusal is the use's error, said at the operator, never a
+//   reason to choose another. An instance is named by its parameters'
+//   types, operator+(Vec(2), Vec(2)), its Ast_Proc's name and its
+//   Ast_Instance's, with its symbol from that name (make_instance); its
+//   chain line names the generic as written and the use, at the operator.
+// - What a later stage may rely on: an operator is a procedure as any
+//   other, in Ast_File.procs, its body checked and lowered as any; only its
+//   symbol is its own. A use with a call is that direct call: the walk of a
+//   #run's code reaches the operator through it (check_run.cpp's
+//   push_operands), and lowering lowers it, a reversed call's operands
+//   worked out left first, then passed in order, a negated one's i1
+//   flipped; its operand_type is null. An assignment with a call is that
+//   call as the statement; one with derived works out x's place once, reads
+//   x there as the call's left operand, then e, then the call, and stores
+//   its result there (lower.cpp's lower_call_results, `first`).
 //
 // The program.
 // - #foreign's only library is libc, the C runtime every program links.

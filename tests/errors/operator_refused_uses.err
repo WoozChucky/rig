@@ -1,0 +1,54 @@
+tests/errors/operator_refused_uses.rig:18:21: error: unknown type 'Unknown_A'
+    Late :: struct { x: Unknown_A; y: float; }
+                        ^
+tests/errors/operator_refused_uses.rig:19:22: error: unknown type 'Unknown_B'
+    Early :: struct { x: Unknown_B; y: float; }
+                         ^
+tests/errors/operator_refused_uses.rig:26:28: error: unknown type 'Unknown_C'
+    operator * :: (a: Vec2, b: Unknown_C) -> Vec2 { return a; }
+                               ^
+tests/errors/operator_refused_uses.rig:27:19: error: unknown type 'Unknown_D'
+    operator - :: (a: Unknown_D, b: Vec2) -> Vec2 { return b; }
+                      ^
+tests/errors/operator_refused_uses.rig:30:38: error: operator == returns a bool, not 'Vec2'
+    operator == :: (a: Vec2, b: Vec2) -> Vec2 { return a; }
+                                         ^
+tests/errors/operator_refused_uses.rig:31:37: error: operator < returns a bool, not 'Vec2'
+    operator < :: (a: Vec2, b: Vec2) -> Vec2 { return a; }
+                                        ^
+tests/errors/operator_refused_uses.rig:37:1: error: operator + returns one value, not none
+    operator + :: (a: Vec($N), b: Vec(N)) { }
+    ^
+tests/errors/operator_refused_uses.rig:38:43: error: operator == returns a bool, not 'int'
+    operator == :: (a: Vec($N), b: Vec(N)) -> int { return 1; }
+                                              ^
+tests/errors/operator_refused_uses.rig:39:44: error: operator -= returns nothing: it changes what its first parameter points at
+    operator -= :: (a: *Vec($N), b: Vec(N)) -> int { return 1; }
+                                               ^
+tests/errors/operator_refused_uses.rig:46:14: error: a value of type 'Late' doesn't convert to 'int' implicitly
+        n: int = m;
+                 ^
+tests/errors/operator_refused_uses.rig:47:14: error: a value of type 'Early' doesn't convert to 'int' implicitly
+        o: int = f;
+                 ^
+tests/errors/operator_refused_uses.rig:58:15: error: '*' needs numbers, not 'Mode'
+        h := mode * 2;
+                  ^
+tests/errors/operator_refused_uses.rig:59:15: error: mismatched types 'Mode' and 'int' for '<'; cast one of them
+        i := mode < 3;
+                  ^
+tests/errors/operator_refused_uses.rig:67:14: error: '+' needs numbers, not 'Foo'
+        j := foo + foo;
+                 ^
+tests/errors/operator_refused_uses.rig:69:14: error: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Foo'
+        p := foo == foo;
+                 ^
+tests/errors/operator_refused_uses.rig:70:14: error: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Bar(int)'
+        q := bar == bar;
+                 ^
+tests/errors/operator_refused_uses.rig:71:14: error: '!=' needs numbers, bools, pointers, procedure values, strings or enums, not 'Bar(int)'
+        r := bar != bar;
+                 ^
+tests/errors/operator_refused_uses.rig:72:9: error: '-=' needs numbers, not 'Foo'
+        foo -= foo;
+            ^

@@ -2222,6 +2222,13 @@ static void check_multi_assign(Checker *c, Ast_Assign *assign) {
 // and ~.B take it, 0 is the empty set); no other compound assignment takes
 // an enum, which the operator says of x ("'+=' needs numbers, not 'Mode'"),
 // a .NAME e having taken x's type first.
+//
+// x op= e whose typed x or e is a struct, a union or an enum calls the op=
+// a program declares, given *x and e, or else is x = x op e with op's
+// declared operator, x read once (spec 7.13, check_expr.cpp's
+// choose_assign_operator); but a flags value's |=, &= and ^= of a value
+// the built-in takes stay built in. With neither matching, the built-in
+// operator says what it says.
 static void check_assign(Checker *c, Ast_Assign *assign) {
     if (assign->targets.count > 1) {
         check_multi_assign(c, assign);
@@ -2235,8 +2242,9 @@ static void check_assign(Checker *c, Ast_Assign *assign) {
         if (!check_convert(c, assign->value, to)) report_no_conversion(c, assign->value, to);
         return;
     }
+    if (choose_assign_operator(c, assign, to)) return;
     if (value == &type_untyped_literal) {
-        check_default_type(c, assign->value);  // no operator takes a struct
+        check_default_type(c, assign->value);  // no built-in operator takes a struct
         return;
     }
     Token_Kind op = compound_operator(assign->op);
@@ -3586,6 +3594,10 @@ s64 check_default_places(Checker *c, Ast_Proc *proc, const bool *settled) {
 // #caller_location` is "a value of type 'Source_Code_Location' doesn't
 // convert to 'int' implicitly". An Any parameter doesn't take it.
 static void check_defaults(Checker *c, Ast_Proc *proc, s32 base) {
+    // An operator's parameters take no default (check_operator_rules, after
+    // this, says so): its defaults go unchecked, and no place is said, so
+    // the mistake has the one message (spec 9.2).
+    if (proc->op != TOKEN_EOF) return;
     Array<Ast_Param *> &params = proc->params;
     const char *refused = proc->is_c_variadic ? "a procedure that takes C's '..'"
                           : proc->is_compiler ? "a #compiler procedure"
@@ -3693,10 +3705,11 @@ void refuse_c_dots(Checker *c, Ast_Proc *proc) {
 // only be called (check_named). Nor has one with parameters after its '..T'
 // (issue #197): a procedure type keeps no defaults, which are all a call
 // gives them (proc_type_of_signature).
-static void check_signature(Checker *c, Ast_Proc *proc, s32 base) {
+// The parameters' part of check_signature: each one's type, and what a C
+// procedure's, a using one's and a '..T' one's need of it.
+static void check_signature_params(Checker *c, Ast_Proc *proc, s32 base) {
     bool c_side = proc->is_foreign || proc->is_c_call;
     const char *who = proc->is_foreign ? "a foreign procedure" : "a #c_call procedure";
-    bool refused = false;  // a '..T' parameter it can't take
     for (s64 i = 0; i < proc->params.count; i++) {
         Ast_Param *param = proc->params[i];
         c->levels = base + param->type_expr->levels + 1;
@@ -3708,7 +3721,6 @@ static void check_signature(Checker *c, Ast_Proc *proc, s32 base) {
         }
         param->type = resolve_variadic(c, param->type_expr);
         if (param->is_using) param->is_using = using_takes(c, param->dots, param->type);
-        refused = c_side || proc->is_compiler;
         if (!param->type) continue;  // T's own mistake, reported
         if (proc->is_foreign) {
             report_variadic_refused(c, param->type, param->dots, who,
@@ -3718,6 +3730,20 @@ static void check_signature(Checker *c, Ast_Proc *proc, s32 base) {
         } else if (proc->is_compiler) {
             report_variadic_refused(c, param->type, param->dots, "a #compiler procedure", ", for now");
         }
+    }
+}
+
+// A signature's check (resolve_signature): its parameters' types
+// (check_signature_params), unless an operator's were checked ahead of the
+// rest (check_operator_params), then its results' and the rest.
+static void check_signature(Checker *c, Ast_Proc *proc, s32 base) {
+    bool c_side = proc->is_foreign || proc->is_c_call;
+    const char *who = proc->is_foreign ? "a foreign procedure" : "a #c_call procedure";
+    if (!proc->params_checked) check_signature_params(c, proc, base);
+    proc->params_checked = true;
+    bool refused = false;  // a '..T' parameter it can't take
+    for (s64 i = 0; i < proc->params.count; i++) {
+        if (proc->params[i]->is_variadic) refused = c_side || proc->is_compiler;
     }
     for (s64 i = 0; i < proc->results.count; i++) {
         c->levels = base + proc->results[i]->levels + 1;
@@ -3742,6 +3768,14 @@ static void check_signature(Checker *c, Ast_Proc *proc, s32 base) {
     check_defaults(c, proc, base);
     proc->type = refused ? nullptr : proc_type_of_signature(proc);
 }
+
+// The name a message about procedure proc's signature says while it's
+// under way, a circle's or a too-deep one's: its own, but an operator's
+// declaration's by its parameters' types (operator_name) before its check
+// has named it, as written while any of them is unknown, so never by its
+// token alone, operator*.
+static String signature_name(Checker *c, Ast_Proc *proc);
+static bool operands_known(Ast_Proc *proc);
 
 // A procedure's signature, checked the first time it's needed: in its turn in
 // source order (check()), or earlier, by a call in a global's value, which is
@@ -3773,7 +3807,7 @@ static void check_signature(Checker *c, Ast_Proc *proc, s32 base) {
 static bool resolve_signature(Checker *c, Ast_Proc *proc) {
     if (proc->is_broken || proc->resolve == RESOLVE_DONE) return true;
     if (proc->resolve == RESOLVE_UNDER_WAY || proc->resolve == RESOLVE_CYCLE) {
-        if (proc->resolve == RESOLVE_UNDER_WAY) say_circle(c, proc, proc->name, proc->pos);
+        if (proc->resolve == RESOLVE_UNDER_WAY) say_circle(c, proc, signature_name(c, proc), proc->pos);
         mark_circle(c, proc);
         return false;
     }
@@ -3786,7 +3820,7 @@ static bool resolve_signature(Checker *c, Ast_Proc *proc) {
     for (s64 i = 0; i < proc->results.count; i++) {
         if (proc->results[i]->levels > levels) levels = proc->results[i]->levels;
     }
-    if (!open_declaration(c, proc, proc->name, levels, &outer)) {
+    if (!open_declaration(c, proc, signature_name(c, proc), levels, &outer)) {
         // An instance's signature is checked only where its call needs it
         // (make_instance): one too deep there has errors, said once, as any
         // signature's are, so its calls have no type and it's never checked
@@ -3809,6 +3843,17 @@ static bool resolve_signature(Checker *c, Ast_Proc *proc) {
         check_signature(c, proc, outer);
     }
     proc->had_errors |= c->diag->error_count != errors;
+    // An operator's declaration (spec 7.13) has rules of its own, which
+    // read what the signature's check said (had_errors), and then its name
+    // and symbol: a declaration's, never an instance's, whose generic
+    // followed the rules already. Refused for its own mistakes only: a
+    // struct its signature lays out says its own, which leave it chosen, as
+    // a procedure's leave its calls; one check_operator_duplicates found
+    // while this was under way stays refused.
+    if (proc->op != TOKEN_EOF && !proc->instance) {
+        proc->refused |= !check_operator_declaration(c, proc);
+        proc->had_errors |= c->diag->error_count != errors;
+    }
     if (proc->instance) proc->instance->had_errors = c->diag->error_count != errors;
     c->resolving.count--;
     bool in_circle = proc->resolve == RESOLVE_CYCLE;
@@ -3820,6 +3865,668 @@ static bool resolve_signature(Checker *c, Ast_Proc *proc) {
 
 bool check_proc_signature(Checker *c, Ast_Proc *proc) {
     return resolve_signature(c, proc);
+}
+
+bool check_operator_params(Checker *c, Ast_Proc *proc) {
+    if (proc->params_checked) return true;
+    if (proc->is_generic || proc->is_broken || proc->resolve != RESOLVE_NOT_YET) return check_proc_signature(c, proc);
+    s32 levels = 0, outer;
+    for (s64 i = 0; i < proc->params.count; i++) {
+        if (proc->params[i]->type_expr->levels > levels) levels = proc->params[i]->type_expr->levels;
+    }
+    if (!open_declaration(c, proc, signature_name(c, proc), levels, &outer)) return false;
+    // Under way as the signature is, so a circle through its parameters'
+    // types is the signature's (resolve_signature), then not yet checked
+    // again, for the rest.
+    Outer_Scopes scopes = leave_scopes(c);  // its types' names are the top level's
+    proc->resolve = RESOLVE_UNDER_WAY;
+    array_add(&c->resolving, (Ast *)proc);
+    s64 errors = c->diag->error_count;
+    check_signature_params(c, proc, outer);
+    proc->had_errors |= c->diag->error_count != errors;
+    c->resolving.count--;
+    bool in_circle = proc->resolve == RESOLVE_CYCLE;
+    proc->resolve = RESOLVE_NOT_YET;
+    proc->params_checked = true;
+    if (operands_known(proc)) proc->name = operator_name(c, proc);
+    c->levels = outer;
+    return_to_scopes(c, scopes);
+    return !in_circle;
+}
+
+// Operators (spec 7.13): a declaration's own rules, its name and its
+// symbol, and the operators declared twice. checker.h has the rules.
+
+bool type_takes_operators(Type *t) {
+    return t && (t->kind == TYPE_STRUCT || t->kind == TYPE_ENUM);
+}
+
+// Whether `other`, beside a value of enum type e under a built-in operator
+// that takes two (builtin_operator_takes), is one it takes: a value of e's
+// own type; a member without its enum, .NAME, where `member` says one may
+// be; or, beside a flags value, the constant 0 (`zero`), an untyped integer.
+static bool builtin_takes_beside(Type *e, Type *other, bool member, bool zero) {
+    if (other == e) return true;
+    if (member && other == &type_untyped_member) return true;
+    return e->is_flags && zero && other == &type_untyped_int;
+}
+
+// Whether t is an enum_flags type (spec 3.18).
+static bool is_flags_type(Type *t) {
+    return t && t->kind == TYPE_ENUM && t->is_flags;
+}
+
+// Whether t is a pointer type: type_is_pointer, null none.
+static bool known_pointer(Type *t) {
+    return t && type_is_pointer(t);
+}
+
+bool builtin_operator_takes(Token_Kind op, Type *left, Type *right, bool zero) {
+    switch (op) {
+    case TOKEN_EQUAL_EQUAL:
+    case TOKEN_BANG_EQUAL:
+    case TOKEN_LESS:
+    case TOKEN_LESS_EQUAL:
+    case TOKEN_GREATER:
+    case TOKEN_GREATER_EQUAL: {
+        // An enum's six comparisons, a flags type's too, its value on
+        // either side; a .NAME beside it under == and != only.
+        bool member = op == TOKEN_EQUAL_EQUAL || op == TOKEN_BANG_EQUAL;
+        if (left && left->kind == TYPE_ENUM) return builtin_takes_beside(left, right, member, zero);
+        if (right && right->kind == TYPE_ENUM) return builtin_takes_beside(right, left, member, zero);
+        return false;
+    }
+    case TOKEN_PIPE:
+    case TOKEN_AMP:
+    case TOKEN_CARET:
+        if (is_flags_type(left)) return builtin_takes_beside(left, right, true, zero);
+        if (is_flags_type(right)) return builtin_takes_beside(right, left, true, zero);
+        return false;
+    case TOKEN_TILDE: return is_flags_type(left) && !right;
+    case TOKEN_PIPE_EQUAL:
+    case TOKEN_AMP_EQUAL:
+    case TOKEN_CARET_EQUAL: return is_flags_type(left) && builtin_takes_beside(left, right, true, zero);
+    default: return false;
+    }
+}
+
+// Whether op is a compound assignment, += ... >>=, which the lexer's kinds
+// list in a row (lexer.h). check_expr.cpp's operators read it too.
+static bool is_compound_assignment(Token_Kind op) {
+    return op >= TOKEN_PLUS_EQUAL && op <= TOKEN_SHIFT_RIGHT_EQUAL;
+}
+
+// Whether op is one of the six comparisons (spec 5.6): an operator's
+// declaration returns a bool for one, and check_expr.cpp's operators read
+// it too.
+static bool is_comparison(Token_Kind op) {
+    switch (op) {
+    case TOKEN_EQUAL_EQUAL:
+    case TOKEN_BANG_EQUAL:
+    case TOKEN_LESS:
+    case TOKEN_LESS_EQUAL:
+    case TOKEN_GREATER:
+    case TOKEN_GREATER_EQUAL: return true;
+    default: return false;
+    }
+}
+
+// Operator op as it's written, +, <<=: its kind's name without the quotes
+// token_kind_name puts around it.
+static String operator_text(Token_Kind op) {
+    String quoted = str(token_kind_name(op));
+    return string_slice(quoted, 1, quoted.count - 2);
+}
+
+// What a declaration's rules know of an operand's type (spec 7.13): its
+// Type, or, a generic's whose written type names a type or constant
+// parameter, Vec($N) or $T, that written pattern, which has no type until
+// an instance binds it. Neither, after a mistake in the signature (said).
+struct Operator_Operand {
+    Type *type;
+    Ast_Type *pattern;  // a generic's, when type is null; null for a non-generic's
+};
+
+// Operand i of operator proc, whose signature's check said no mistake: its
+// parameter's type; for a compound operator's first, `pointee`, what that
+// parameter points at, or neither when it's no pointer.
+static Operator_Operand operator_operand(Checker *c, Ast_Proc *proc, s64 i, bool pointee) {
+    Ast_Param *param = proc->params[i];
+    if (!proc->is_generic) {
+        Type *t = param->type;
+        if (pointee) t = known_pointer(t) ? t->pointee : nullptr;
+        return {t, nullptr};
+    }
+    Ast_Type *written = param->type_expr;
+    if (pointee && written->kind == AST_TYPE_POINTER) {
+        written = written->pointee;
+    } else if (pointee) {
+        // A name of a pointer type, with no pattern to point at.
+        Type *t = generic_written_type(c, proc, written);
+        return {known_pointer(t) ? t->pointee : nullptr, nullptr};
+    }
+    Type *t = generic_written_type(c, proc, written);
+    return {t, t ? nullptr : written};
+}
+
+// Whether operand `o` of operator proc takes operators (type_takes_operators,
+// or a generic's pattern_takes_operators).
+static bool operand_takes_operators(Checker *c, Ast_Proc *proc, Operator_Operand o) {
+    if (o.type) return type_takes_operators(o.type);
+    return o.pattern && pattern_takes_operators(c, proc, o.pattern);
+}
+
+// Written type `written` as written_type_text writes it, without its '$'s:
+// `Vec(N)` for Vec($N), so two of a generic's parameters that a $ declares
+// in one and names in the other compare as one type.
+static String without_dollars(Checker *c, Ast_Type *written) {
+    String text = written_type_text(c, written);
+    Array<u8> kept = {};
+    for (s64 i = 0; i < text.count; i++) {
+        if (text.data[i] != '$') array_add(&kept, text.data[i]);
+    }
+    String result = string_copy(c->arena, {kept.data, kept.count});
+    array_free(&kept);
+    return result;
+}
+
+// Whether parameter i of operator a and parameter j of operator b are of
+// one type: the same Type for two that aren't generic, the same written
+// type but for its '$'s for two generics' (without_dollars), never for a
+// generic's and another's. Both signatures' checks said no mistake.
+static bool same_operand_type(Checker *c, Ast_Proc *a, s64 i, Ast_Proc *b, s64 j) {
+    if (a->is_generic != b->is_generic) return false;
+    if (!a->is_generic) return a->params[i]->type == b->params[j]->type;
+    return string_eq(without_dollars(c, a->params[i]->type_expr), without_dollars(c, b->params[j]->type_expr));
+}
+
+static Type *alias_value_by_name(Checker *c, Ast *value, s64 steps);
+
+// The type top-level name `name` is, told by the name alone, nothing worked
+// out and nothing laid out: a built-in type's, a struct's, a union's or an
+// enum's own Type (Ast_Struct.declared, Ast_Enum.declared, made with the top
+// level's names, which a struct's layout only fills in), or an alias's (spec
+// 3.22): one worked out already, the type it names (Ast_Alias.aliased), and
+// one not yet, `G :: Grid;` or `PV :: *Vec2;`, the type its value names, by
+// name in turn (alias_value_by_name). Null for a generic struct, a constant
+// under way or that is no alias, and a name the top level doesn't have. A
+// chain of `steps` aliases longer than the top level has names goes round a
+// circle, which working it out says: null.
+static Type *type_by_name(Checker *c, String name, s64 steps) {
+    Type *t = type_from_name(name);
+    if (t) return t == &type_type ? nullptr : t;
+    Ast **found = table_get(&c->top_level, name);
+    if (!found || steps > c->top_level.count) return nullptr;
+    if ((*found)->kind == AST_STRUCT && !((Ast_Struct *)*found)->is_generic) return ((Ast_Struct *)*found)->declared;
+    if ((*found)->kind == AST_ENUM) return ((Ast_Enum *)*found)->declared;
+    if ((*found)->kind != AST_CONST) return nullptr;
+    Ast_Const *constant = (Ast_Const *)*found;
+    if (constant->resolve == RESOLVE_DONE) return constant->alias ? constant->alias->aliased : nullptr;
+    if (constant->resolve != RESOLVE_NOT_YET) return nullptr;
+    return alias_value_by_name(c, constant->value, steps + 1);
+}
+
+// The type top-level constant value `value`, not yet worked out, names as
+// an alias (spec 3.22), told by name alone (type_by_name): a type's name,
+// *X, or a type written where a value goes that is a name behind any '*'s,
+// `#type *Vec2`. Null for any other value: one in parentheses, (Grid),
+// which is no type, a generic struct's instance, which only working it out
+// makes, and any other written type, `[]Vec2`.
+static Type *alias_value_by_name(Checker *c, Ast *value, s64 steps) {
+    if (ast_in_parentheses(value)) return nullptr;
+    if (value->kind == AST_NAME) return type_by_name(c, ((Ast_Name *)value)->name, steps);
+    if (value->kind == AST_UNARY && ((Ast_Unary *)value)->op == TOKEN_STAR) {
+        Type *pointee = alias_value_by_name(c, ((Ast_Unary *)value)->operand, steps);
+        return pointee ? type_pointer_to(pointee) : nullptr;
+    }
+    if (value->kind != AST_TYPE_VALUE) return nullptr;
+    Ast_Type *written = ((Ast_Type_Value *)value)->type_expr;
+    s64 pointers = 0;
+    while (written->kind == AST_TYPE_POINTER) {
+        written = written->pointee;
+        pointers++;
+    }
+    if (written->kind != AST_TYPE_NAME || written->declares) return nullptr;
+    Type *t = type_by_name(c, written->name, steps);
+    for (s64 i = 0; t && i < pointers; i++) t = type_pointer_to(t);
+    return t;
+}
+
+// The type of a parameter of operator proc written `written` that its name
+// alone tells, nothing worked out and nothing laid out (spec 7.13): a
+// type's name's (type_by_name), an alias's followed to the type it names,
+// or a pointer to one. Null for any other written type, a generic's pattern
+// or name of one of its parameters (names_no_parameter), or a name the top
+// level doesn't have as a type: what those are is known only once they're
+// worked out. A use passes over a declaration this shows can't serve it
+// unchecked (check_expr.cpp's might_serve), and check_operator_duplicates
+// checks the signatures only of the pairs it doesn't show apart
+// (may_be_declared_twice), so neither lays out a type a parameter of an
+// operator it never calls names. check_expr.cpp reads it too.
+static Type *operand_type_by_name(Checker *c, Ast_Proc *proc, Ast_Type *written) {
+    if (written->kind == AST_TYPE_POINTER) {
+        Type *pointee = operand_type_by_name(c, proc, written->pointee);
+        return pointee ? type_pointer_to(pointee) : nullptr;
+    }
+    if (written->kind != AST_TYPE_NAME || written->declares) return nullptr;
+    if (proc->is_generic && !names_no_parameter(c, proc, written)) return nullptr;
+    return type_by_name(c, written->name, 0);
+}
+
+// The kind of type written type `written` is, its shape tells: a
+// pointer's, an array's, a view's, a resizable array's, a procedure
+// type's, or a struct's for an instance, Vec(2) or Vec($N). False for a
+// name, which tells nothing of its type's kind until it's worked out.
+// check_expr.cpp reads it too.
+static bool written_kind(Ast_Type *written, Type_Kind *kind) {
+    switch (written->kind) {
+    case AST_TYPE_POINTER: *kind = TYPE_POINTER; return true;
+    case AST_TYPE_ARRAY: *kind = TYPE_ARRAY; return true;
+    case AST_TYPE_VIEW: *kind = TYPE_VIEW; return true;
+    case AST_TYPE_RESIZABLE: *kind = TYPE_RESIZABLE; return true;
+    case AST_TYPE_PROC: *kind = TYPE_PROC; return true;
+    case AST_TYPE_INSTANCE: *kind = TYPE_STRUCT; return true;
+    default: return false;
+    }
+}
+
+// Whether parameter i of operator a and parameter j of operator b, neither
+// generic, may be of one type, told without working either out: their
+// types by name (operand_type_by_name) the same, or, with either unknown,
+// their kinds, by type or by shape (written_kind), the same or not known.
+static bool may_be_same_operand(Checker *c, Ast_Proc *a, s64 i, Ast_Proc *b, s64 j) {
+    Ast_Type *a_written = a->params[i]->type_expr, *b_written = b->params[j]->type_expr;
+    Type *a_type = operand_type_by_name(c, a, a_written), *b_type = operand_type_by_name(c, b, b_written);
+    if (a_type && b_type) return a_type == b_type;
+    Type_Kind a_kind = TYPE_VOID, b_kind = TYPE_VOID;
+    bool a_known = a_type ? (a_kind = a_type->kind, true) : written_kind(a_written, &a_kind);
+    bool b_known = b_type ? (b_kind = b_type->kind, true) : written_kind(b_written, &b_kind);
+    return !a_known || !b_known || a_kind == b_kind;
+}
+
+// Whether operators a and b, of one token, may be declared twice, or one
+// served swapped by the other, told without checking their signatures: as
+// many parameters, both generic or neither; two generics' alike as written
+// (generic_operands_alike), in order or swapped; two others' each maybe of
+// one type (may_be_same_operand), in order or swapped. Only such a pair is
+// compared (check_operator_duplicates).
+static bool may_be_declared_twice(Checker *c, Ast_Proc *a, Ast_Proc *b) {
+    s64 count = a->params.count;
+    if (count != b->params.count || a->is_generic != b->is_generic) return false;
+    if (a->is_generic) {
+        return generic_operands_alike(c, a, b, false) || (count == 2 && generic_operands_alike(c, a, b, true));
+    }
+    bool same = true;
+    for (s64 k = 0; k < count && same; k++) same = may_be_same_operand(c, a, k, b, k);
+    return same || (count == 2 && may_be_same_operand(c, a, 0, b, 1) && may_be_same_operand(c, a, 1, b, 0));
+}
+
+// Whether every parameter of operator proc has its type, a generic's
+// always: one that names a broken entry, a struct with a syntax error, or
+// what a failed #load would have declared, has none, with nothing said of
+// it here, its mistake said where it is.
+static bool operands_known(Ast_Proc *proc) {
+    for (s64 i = 0; i < proc->params.count; i++) {
+        if (!proc->is_generic && !proc->params[i]->type) return false;
+    }
+    return true;
+}
+
+// Whether every parameter's type of operator proc is known: operands_known,
+// and for a generic each written type's (generic_written_known), which
+// names no broken entry nor what a failed #load would have declared.
+static bool operand_types_known(Checker *c, Ast_Proc *proc) {
+    if (!operands_known(proc)) return false;
+    if (proc->is_generic) {
+        for (s64 i = 0; i < proc->params.count; i++) {
+            if (!generic_written_known(c, proc, proc->params[i]->type_expr)) return false;
+        }
+    }
+    return true;
+}
+
+// Whether every type the rules of operator proc read is known: its
+// parameters' (operand_types_known) and a comparison's result.
+static bool operator_types_known(Checker *c, Ast_Proc *proc) {
+    if (!operand_types_known(c, proc)) return false;
+    if (!is_comparison(proc->op)) return true;
+    Ast_Type *result = proc->results[0];
+    return proc->is_generic ? generic_written_known(c, proc, result) : result->type != nullptr;
+}
+
+// The rules of operator proc's declaration (spec 7.13) but those of
+// check_operator_duplicates, each mistake said: false after one, or after
+// a generic's signature's mistake. The rules that read types follow only
+// when the types they read are known (operator_types_known): with one
+// unknown, they'd say more of a mistake said already, where one mistake
+// gives one message (spec 9.2). A generic's are read again from its
+// written types (generic_written_type), which would say its signature's
+// mistakes again, so they follow its signature's check only when it said
+// none (Ast_Proc.had_errors); that check lays nothing out. A declaration
+// that isn't generic is refused for no mistake but its own: its signature
+// lays out the structs it takes, whose own mistakes, a field's unknown
+// type, are theirs, and an unknown type of its own leaves it no type to
+// read, and to match.
+static bool check_operator_rules(Checker *c, Ast_Proc *proc) {
+    Token_Kind op = proc->op;
+    String text = operator_text(op);
+    bool compound = is_compound_assignment(op);
+    s64 count = proc->params.count;
+    // How many parameters: an operator's operands, the target's address
+    // and the value for a compound one.
+    if (compound && count != 2) {
+        diag_error(c->diag, proc->pos,
+                   "operator " STR_FMT " takes 2 parameters, what it changes and the value, not %lld", STR_ARG(text),
+                   (long long)count);
+        return false;
+    }
+    if (op == TOKEN_TILDE && count != 1) {
+        diag_error(c->diag, proc->pos, "operator ~ takes 1 parameter, its operand, not %lld", (long long)count);
+        return false;
+    }
+    if (op == TOKEN_MINUS && count != 1 && count != 2) {
+        diag_error(c->diag, proc->pos, "operator - takes 1 parameter or 2, not %lld", (long long)count);
+        return false;
+    }
+    if (!compound && op != TOKEN_TILDE && op != TOKEN_MINUS && count != 2) {
+        diag_error(c->diag, proc->pos, "operator " STR_FMT " takes 2 parameters, its operands, not %lld",
+                   STR_ARG(text), (long long)count);
+        return false;
+    }
+    // The parameters are its operands, each given by the use: none has a
+    // default, gathers the rest or is baked.
+    bool refused = false;
+    for (s64 i = 0; i < count; i++) {
+        Ast_Param *param = proc->params[i];
+        if (param->is_baked) {
+            diag_error(c->diag, param->dollar,
+                       "an operator's parameters are its operands, so none has '$' before its name; write it in the "
+                       "type, as in operator * :: (v: Vec($N), s: float)");
+            refused = true;
+        } else if (param->is_variadic) {
+            diag_error(c->diag, param->dots, "an operator's parameters are its operands, so none is '..'");
+            refused = true;
+        } else if (param->default_value) {
+            diag_error(c->diag, param->default_value->start, "an operator's parameters take no default value");
+            refused = true;
+        }
+    }
+    if (refused) return false;
+    // #symmetric swaps two operands: never a unary operator's one, nor what
+    // a compound one changes; and only where the order doesn't matter
+    // (spec 7.13).
+    if (proc->is_symmetric && (count != 2 || compound)) {
+        diag_error(c->diag, proc->symmetric_pos, "#symmetric is for an operator of two operands");
+        return false;
+    }
+    bool swaps = op == TOKEN_PLUS || op == TOKEN_STAR || op == TOKEN_AMP || op == TOKEN_PIPE || op == TOKEN_CARET ||
+                 op == TOKEN_EQUAL_EQUAL || op == TOKEN_BANG_EQUAL;
+    if (proc->is_symmetric && !swaps) {
+        diag_error(c->diag, proc->symmetric_pos,
+                   "#symmetric is for an operator whose operands may swap, + * & | ^ == or !=, not '" STR_FMT "'",
+                   STR_ARG(text));
+        return false;
+    }
+    // Its results: none for a compound one, which changes its target in
+    // place; one for any other, a bool for a comparison, which a condition
+    // and a != worked out from == need.
+    if (compound && proc->results.count) {
+        diag_error(c->diag, proc->results[0]->pos,
+                   "operator " STR_FMT " returns nothing: it changes what its first parameter points at",
+                   STR_ARG(text));
+        return false;
+    }
+    if (!compound && proc->results.count != 1) {
+        if (proc->results.count) {
+            diag_error(c->diag, proc->pos, "operator " STR_FMT " returns one value, not %lld", STR_ARG(text),
+                       (long long)proc->results.count);
+        } else {
+            diag_error(c->diag, proc->pos, "operator " STR_FMT " returns one value, not none", STR_ARG(text));
+        }
+        return false;
+    }
+    if (proc->is_generic && proc->had_errors) return false;  // the signature's mistake, said
+    if (!operator_types_known(c, proc)) return true;  // a mistake said elsewhere
+    if (compound) {
+        Ast_Type *first = proc->params[0]->type_expr;
+        bool pointer = proc->is_generic ? first->kind == AST_TYPE_POINTER ||
+                                              known_pointer(generic_written_type(c, proc, first))
+                                        : known_pointer(proc->params[0]->type);
+        if (!pointer) {
+            diag_error(c->diag, first->pos,
+                       "operator " STR_FMT " takes a pointer to what it changes first, as in operator " STR_FMT
+                       " :: (a: *Vec2, b: Vec2)",
+                       STR_ARG(text), STR_ARG(text));
+            return false;
+        }
+    }
+    if (is_comparison(op)) {
+        Ast_Type *written = proc->results[0];
+        Type *t = proc->is_generic ? generic_written_type(c, proc, written) : written->type;
+        if (t != &type_bool) {
+            diag_error(c->diag, written->pos, "operator " STR_FMT " returns a bool, not '" STR_FMT "'", STR_ARG(text),
+                       STR_ARG(t ? type_name(c->arena, t) : written_type_text(c, written)));
+            return false;
+        }
+    }
+    // One operand at least is of a type of the program's own, so no
+    // operator changes what the language's own types do.
+    Operator_Operand left = operator_operand(c, proc, 0, compound);
+    Operator_Operand right = count == 2 ? operator_operand(c, proc, 1, false) : Operator_Operand{};
+    if (!operand_takes_operators(c, proc, left) && !operand_takes_operators(c, proc, right)) {
+        diag_error(c->diag, proc->pos,
+                   "operator " STR_FMT " needs a parameter whose type is a struct, a union or an enum, as in "
+                   "operator + :: (a: Vec2, b: Vec2) -> Vec2",
+                   STR_ARG(text));
+        return false;
+    }
+    // Nor one the language has built in (spec 3.18): an enum's comparisons
+    // and a flags type's | & ^ ~, which fold while compiling. A generic's
+    // instance for those types is never asked for: the built-in takes the
+    // use first.
+    if (!proc->is_generic && builtin_operator_takes(op, left.type, right.type, false)) {
+        diag_error(c->diag, proc->pos, "'" STR_FMT "' has '" STR_FMT "' built in, which an operator can't replace",
+                   STR_ARG(type_name(c->arena, left.type)), STR_ARG(text));
+        return false;
+    }
+    // Swapped, the operands of one type would call it with the same types
+    // in the same order: nothing more to serve.
+    if (proc->is_symmetric && same_operand_type(c, proc, 0, proc, 1)) {
+        String both = proc->is_generic ? written_type_text(c, proc->params[0]->type_expr)
+                                       : type_name(c->arena, proc->params[0]->type);
+        diag_error(c->diag, proc->symmetric_pos,
+                   "#symmetric swaps operands of two types, and both of these are '" STR_FMT "'", STR_ARG(both));
+        return false;
+    }
+    return true;
+}
+
+// Operator proc's name (operator_name), its parameters' types named as
+// written (written_type_text) when `as_written`, else as messages name them.
+static String operator_name_of(Checker *c, Ast_Proc *proc, bool as_written) {
+    Array<u8> name = {};
+    add_text(&name, str("operator"));
+    add_text(&name, operator_text(proc->op));
+    array_add(&name, (u8)'(');
+    for (s64 i = 0; i < proc->params.count; i++) {
+        if (i > 0) add_text(&name, str(", "));
+        Ast_Param *param = proc->params[i];
+        add_text(&name, as_written ? written_type_text(c, param->type_expr) : type_name(c->arena, param->type));
+    }
+    array_add(&name, (u8)')');
+    String result = string_copy(c->arena, {name.data, name.count});
+    array_free(&name);
+    return result;
+}
+
+String operator_name(Checker *c, Ast_Proc *proc) {
+    return operator_name_of(c, proc, proc->is_generic);
+}
+
+static String signature_name(Checker *c, Ast_Proc *proc) {
+    if (proc->op == TOKEN_EOF || proc->instance) return proc->name;
+    return operator_name_of(c, proc, proc->is_generic || !operands_known(proc));
+}
+
+// Whether `symbol` is the symbol of an operator among c->operators[op]
+// other than proc, or of one of their instances.
+static bool operator_symbol_taken(Checker *c, Ast_Proc *proc, String symbol) {
+    Array<Ast_Proc *> &declared = c->operators[proc->op];
+    for (s64 i = 0; i < declared.count; i++) {
+        Ast_Proc *other = declared[i];
+        if (other != proc && string_eq(other->symbol, symbol)) return true;
+        for (s64 k = 0; k < other->instances.count; k++) {
+            if (other->instances[k]->proc != proc && string_eq(other->instances[k]->symbol, symbol)) return true;
+        }
+    }
+    return false;
+}
+
+// The bytes of `name` from `start` up to `end` as a symbol has them (spec
+// 10.7), onto *text: its spaces dropped, and every byte that isn't a
+// letter, a digit or '_' made '$', which no name Rig writes has. An
+// operator's symbol (operator_symbol) and a generic instance's
+// (check_generic.cpp's instance_symbol) are made so.
+static void add_symbol_bytes(Array<u8> *text, String name, s64 start, s64 end) {
+    for (s64 i = start; i < end; i++) {
+        u8 b = name.data[i];
+        if (b == ' ') continue;
+        bool kept = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
+        array_add(text, kept ? b : (u8)'$');
+    }
+}
+
+String operator_symbol(Checker *c, Ast_Proc *proc) {
+    Array<u8> text = {};
+    add_text(&text, str("operator$"));
+    add_text(&text, str(operator_word(proc->op)));
+    array_add(&text, (u8)'$');
+    // The operator's text has no '(': the first one opens the parameters,
+    // which the name's last byte closes.
+    String name = proc->name;
+    s64 open = 0;
+    while (open < name.count && name.data[open] != '(') open++;
+    add_symbol_bytes(&text, name, open + 1, name.count - 1);
+    String base = string_copy(c->arena, {text.data, text.count});
+    array_free(&text);
+    String symbol = base;
+    for (s64 number = 2; operator_symbol_taken(c, proc, symbol); number++) {
+        symbol = string_printf(c->arena, STR_FMT "$%lld", STR_ARG(base), (long long)number);
+    }
+    return symbol;
+}
+
+bool check_operator_declaration(Checker *c, Ast_Proc *proc) {
+    RIG_ASSERT(operator_can_be_declared(proc->op) && !proc->instance);
+    bool followed = check_operator_rules(c, proc);
+    // Named by its parameters' types once they're known, its mistakes said
+    // or not: every message about its body names it so, as the debugger and
+    // the interpreter's frames do.
+    if (operands_known(proc)) {
+        proc->name = operator_name(c, proc);
+        proc->symbol = operator_symbol(c, proc);
+    }
+    return followed;
+}
+
+// How later, an operator declared after earlier, is declared twice beside
+// it (check_operator_duplicates): not; with its operands of the same types
+// (same_operand_type), two generics' as written, '$'s and their
+// parameters' names aside (generic_operands_alike); or swapped, earlier
+// #symmetric serving it, or later serving earlier. Told by their
+// parameters' types alone: a pair told apart unchecked
+// (may_be_declared_twice), or with an operand's type unknown
+// (operand_types_known), which has none to compare, is not.
+enum Declared_Twice { TWICE_NOT, TWICE_SAME, TWICE_SERVED, TWICE_SERVES };
+
+static Declared_Twice declared_twice(Checker *c, Ast_Proc *earlier, Ast_Proc *later) {
+    if (!may_be_declared_twice(c, earlier, later) || !operand_types_known(c, later) ||
+        !operand_types_known(c, earlier)) {
+        return TWICE_NOT;
+    }
+    bool same = true, swapped = later->params.count == 2;
+    if (later->is_generic) {
+        same = generic_operands_alike(c, earlier, later, false);
+        swapped = swapped && generic_operands_alike(c, earlier, later, true);
+    } else {
+        for (s64 k = 0; k < later->params.count && same; k++) same = same_operand_type(c, earlier, k, later, k);
+        swapped = swapped && same_operand_type(c, earlier, 0, later, 1) && same_operand_type(c, earlier, 1, later, 0);
+    }
+    if (same) return TWICE_SAME;
+    if (swapped && earlier->is_symmetric) return TWICE_SERVED;
+    if (swapped && later->is_symmetric) return TWICE_SERVES;
+    return TWICE_NOT;
+}
+
+void check_operator_duplicates(Checker *c, Token_Kind op) {
+    if (c->operators_compared[op]) return;
+    c->operators_compared[op] = true;
+    Array<Ast_Proc *> &declared = c->operators[op];
+    // The parameters' types of the declarations that may be declared twice
+    // beside another (may_be_declared_twice), checked first, in order
+    // (check_operator_params): a pair that can't be is never compared, so no
+    // type is laid out for it. Then the whole signatures of the pairs that
+    // are (declared_twice), so one its own rules refuse is compared with
+    // none: only those lay out their results' types.
+    Array<bool> needed = {};
+    for (s64 i = 0; i < declared.count; i++) array_add(&needed, false);
+    for (s64 i = 0; i < declared.count; i++) {
+        for (s64 j = 0; j < i; j++) {
+            if (!may_be_declared_twice(c, declared[j], declared[i])) continue;
+            needed[i] = needed[j] = true;
+        }
+    }
+    for (s64 i = 0; i < declared.count; i++) {
+        if (needed[i]) check_operator_params(c, declared[i]);
+        needed[i] = false;
+    }
+    for (s64 i = 0; i < declared.count; i++) {
+        for (s64 j = 0; j < i; j++) {
+            if (declared_twice(c, declared[j], declared[i]) == TWICE_NOT) continue;
+            needed[i] = needed[j] = true;
+        }
+    }
+    for (s64 i = 0; i < declared.count; i++) {
+        if (needed[i]) check_proc_signature(c, declared[i]);
+    }
+    array_free(&needed);
+    // The declarations' mistakes, in no instance: said with no chain,
+    // whichever use compared them first, a generic's instance's included.
+    // A generic's written types name the top level's, as its own check
+    // resolved them, wherever that use is (leave_scopes).
+    String outer_context = c->diag->context;
+    Outer_Scopes scopes = leave_scopes(c);
+    c->diag->context = {};
+    for (s64 i = 0; i < declared.count; i++) {
+        // One refused already, by its own rules or found declared twice, is
+        // compared with none.
+        Ast_Proc *later = declared[i];
+        for (s64 j = 0; j < i; j++) {
+            Ast_Proc *earlier = declared[j];
+            if (later->refused || earlier->refused) continue;
+            Declared_Twice twice = declared_twice(c, earlier, later);
+            if (twice == TWICE_NOT) continue;
+            Position at = earlier->pos;
+            String path = c->diag->files[at.file].path;
+            if (twice == TWICE_SAME) {
+                diag_error(c->diag, later->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d",
+                           STR_ARG(later->name), STR_ARG(path), at.line, at.col);
+            } else if (twice == TWICE_SERVED) {
+                diag_error(c->diag, later->pos,
+                           "'" STR_FMT "' is already served by '" STR_FMT "', #symmetric, at " STR_FMT ":%d:%d",
+                           STR_ARG(later->name), STR_ARG(earlier->name), STR_ARG(path), at.line, at.col);
+            } else {
+                diag_error(c->diag, later->pos,
+                           "'" STR_FMT "' is #symmetric, so it serves '" STR_FMT "', already declared at " STR_FMT
+                           ":%d:%d",
+                           STR_ARG(later->name), STR_ARG(earlier->name), STR_ARG(path), at.line, at.col);
+            }
+            later->had_errors = later->refused = true;
+            break;
+        }
+    }
+    return_to_scopes(c, scopes);
+    c->diag->context = outer_context;
 }
 
 // The predeclared constant (spec 2.5): OS, the system the program is built
@@ -3991,30 +4698,43 @@ static Type *new_struct_type(Checker *c, Ast_Struct *s) {
     return t;
 }
 
-// The top level's names, so procedures, globals, constants, structs and
-// enums can be used before they're declared. They share one table: a global
-// can't have a procedure's name. The predeclared names, Operating_System,
-// OS and the built-in procedures, come first (declare_predeclared): a
-// top-level declaration of one of their names is refused, at its name, and
-// isn't declared, so every use means the predeclared one. (A local may hide
-// one, as it may any of the top level's names.)
-// Then the whole declarations of `declarations`, in order: a name declared
-// twice is reported at the later one. Each struct gets its Type here, if it
-// has none yet (a decider made it, and what it worked out uses it), still
-// without its layout, so a pointer can name it from anywhere; one a decider
-// found in a circle, or too big, is done, and keeps having none; a generic
-// one never has one, being no type (spec 3.23). Each enum gets its Type
-// here too, once, with its size from the start. Then the broken entries'
-// names. With report, check()'s, the mistakes are said (a built-in type's
-// name, a predeclared name, a name already declared); without, a
-// decider's, the first of a name wins, silently: check() says them once,
-// later. Returns whether a broken entry lost its name (check()'s main
+// The top level's names, so procedures, globals, constants, structs and enums
+// can be used before they're declared. They share one table: a global can't
+// have a procedure's name. The predeclared names, Operating_System, OS and
+// the built-in procedures, come first (declare_predeclared): a top-level
+// declaration of one of their names is refused, at its name, and isn't
+// declared, so every use means the predeclared one. (A local may hide one, as
+// it may any of the top level's names.) Then the whole declarations of
+// `declarations`, in order: a name declared twice is reported at the later
+// one. Each struct gets its Type here, if it has none yet (a decider made it,
+// and what it worked out uses it), still without its layout, so a pointer can
+// name it from anywhere; one a decider found in a circle, or too big, is
+// done, and keeps having none; a generic one never has one, being no type
+// (spec 3.23). Each enum gets its Type here too, once, with its size from the
+// start. An operator (spec 7.13) declares no name: it joins c->operators, by
+// its token, in order; a broken one's token is noted in c->operators_broken.
+// Then the broken entries' names. With report, check()'s, the mistakes are
+// said (a built-in type's name, a predeclared name, a name already declared);
+// without, a decider's, the first of a name wins, silently: check() says them
+// once, later. Returns whether a broken entry lost its name (check()'s main
 // rule).
 static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report) {
     declare_predeclared(c, c->file);
     for (s64 i = 0; i < declarations.count; i++) {
         Ast *decl = declarations[i];
-        if (decl->kind == AST_PROC && ((Ast_Proc *)decl)->is_broken) continue;
+        // A broken operator's token is noted, for the uses it might have
+        // served to say nothing more (spec 9.2).
+        if (decl->kind == AST_PROC && ((Ast_Proc *)decl)->is_broken) {
+            Token_Kind op = ((Ast_Proc *)decl)->op;
+            if (op != TOKEN_EOF && op != TOKEN_OPERATOR) c->operators_broken[op] = true;
+            continue;
+        }
+        // An operator declares no name (spec 7.13): it's listed by its
+        // token, for the uses of its operator to choose from.
+        if (decl->kind == AST_PROC && ((Ast_Proc *)decl)->op != TOKEN_EOF) {
+            array_add(&c->operators[((Ast_Proc *)decl)->op], (Ast_Proc *)decl);
+            continue;
+        }
         if (decl->kind == AST_STRUCT) {
             Ast_Struct *s = (Ast_Struct *)decl;
             if (!s->declared && s->resolve == RESOLVE_NOT_YET && !s->is_generic) new_struct_type(c, s);
@@ -4132,12 +4852,14 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
     // checked against the whole declaration, wherever it is. One with no
     // name could have declared anything, main included. One with a
     // predeclared name isn't declared either, silently: the name is the
-    // predeclared enum's, constant's or built-in's.
+    // predeclared enum's, constant's or built-in's. A broken operator's
+    // (spec 7.13), whose first token is 'operator', loses no name: an
+    // operator declares none.
     bool lost_a_name = false;
     for (s64 i = 0; i < declarations.count; i++) {
         if (declarations[i]->kind != AST_PROC) continue;
         Ast_Proc *proc = (Ast_Proc *)declarations[i];
-        if (!proc->is_broken) continue;
+        if (!proc->is_broken || proc->op != TOKEN_EOF) continue;
         if (!proc->name.count) {
             lost_a_name = true;
         } else if (!table_get(&c->top_level, proc->name)) {
@@ -4190,6 +4912,7 @@ static void free_checker_fields(Checker *c) {
     array_free(&c->too_deep);
     for (s64 i = 0; i < c->indexed.count; i++) table_free(&c->indexed[i]->member_index);
     array_free(&c->indexed);
+    for (s32 op = 0; op < TOKEN_KIND_COUNT; op++) array_free(&c->operators[op]);
 }
 
 void check_decider_free(Checker *c) {
@@ -4419,6 +5142,12 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             resolve_global(&c, decl);
         }
     }
+    // Every operator's signature is checked by here, so the operators
+    // declared twice are found (spec 7.13), each said at the later, which
+    // no use then chooses. A token a use in this pass compared already
+    // (use_operator) is passed over (Checker.operators_compared); this
+    // compares every other token's.
+    for (s32 op = 0; op < TOKEN_KIND_COUNT; op++) check_operator_duplicates(&c, (Token_Kind)op);
     for (s64 i = 0; i < file->globals.count; i++) {
         Ast *decl = file->globals[i];
         if (decl->kind == AST_STRUCT && !((Ast_Struct *)decl)->is_generic) resolve_late_fields(&c, (Ast_Struct *)decl);

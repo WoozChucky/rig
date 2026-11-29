@@ -1,0 +1,24 @@
+tests/errors/operator_uses.rig:19:6: error: the value of constant 'X' isn't known while compiling
+    X :: A + A;
+         ^
+tests/errors/operator_uses.rig:21:7: error: a top-level #if's condition can't run code while compiling, for now
+    #if A == A { Y :: 1; }
+          ^
+tests/errors/operator_uses.rig:25:12: error: 'operator+(Vec2, Vec2)' needs a context; a #c_call procedure has none until it pushes one, as in push_context default_context { ... }
+        b := a + a;
+               ^
+tests/errors/operator_uses.rig:30:12: error: '*' of 'Vec2' and 'int' matches 2 operators equally: 'operator*(Vec2, s32)' at tests/errors/operator_uses.rig:14:1 and 'operator*(Vec2, float32)' at tests/errors/operator_uses.rig:15:1
+        c := a * 2;
+               ^
+tests/errors/operator_uses.rig:31:14: error: 300 doesn't fit in 'u8'
+        d := a / 300;
+                 ^
+tests/errors/operator_uses.rig:32:9: error: the condition of '#if' must be known while compiling
+        #if A == A { }
+            ^
+tests/errors/operator_uses.rig:34:5: error: only a call can be a statement, for now
+        a + a;
+        ^
+tests/errors/operator_uses.rig:35:8: error: a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not 'Vec2'
+        if a == {
+           ^

@@ -1,0 +1,89 @@
+// Operators declared for a program's own types (issue #229, spec 7.13): a
+// use whose operand is a struct calls the operator declared for its
+// operands' types, a + b, a * 2, its #symmetric 2 * a, the unary -a beside
+// the binary b - a, and a == b, with a != b worked out from it. Its result
+// is a value as a call's is: a field of it, an operand of another operator,
+// an argument, an Any of it, a constant baked by a #run. The operands are
+// worked out left to right, each once, and then the operator runs,
+// #symmetric or not, and a != too: Meters' operators and the helpers say
+// when. Vec2's four orderings, each its own, decide a value, an if and a
+// while; its << and >> scale it, a declared <<= is called for v <<= 1, and
+// v >>= 1 is v = v >> 1. The same compiled, interpreted and in a top-level
+// #run.
+#import "Basic";
+
+Vec2 :: struct { x: float; y: float; }
+
+operator + :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x + b.x, a.y + b.y}; }
+operator * :: (v: Vec2, s: float) -> Vec2 #symmetric { return .{v.x * s, v.y * s}; }
+operator == :: (a: Vec2, b: Vec2) -> bool { return a.x == b.x && a.y == b.y; }
+operator - :: (v: Vec2) -> Vec2 { return .{-v.x, -v.y}; }
+operator - :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x - b.x, a.y - b.y}; }
+operator < :: (a: Vec2, b: Vec2) -> bool { return a.x < b.x || (a.x == b.x && a.y < b.y); }
+operator <= :: (a: Vec2, b: Vec2) -> bool { return !(b < a); }
+operator > :: (a: Vec2, b: Vec2) -> bool { return b < a; }
+operator >= :: (a: Vec2, b: Vec2) -> bool { return !(a < b); }
+operator << :: (v: Vec2, n: int) -> Vec2 { return v * cast(float) (1 << n); }
+operator >> :: (v: Vec2, n: int) -> Vec2 { return v * (1 / cast(float) (1 << n)); }
+operator <<= :: (v: *Vec2, n: int) {
+    print("<<= ");
+    v.* = v.* << n;
+}
+
+twice :: (v: Vec2) -> Vec2 { return v + v; }
+
+A :: Vec2.{1, 2};
+B :: Vec2.{3, 4};
+X :: #run (A + B);
+N :: #run (-A);
+
+Meters :: struct { m: float; }
+
+operator * :: (d: Meters, s: float) -> Meters #symmetric {
+    print("op");
+    return .{d.m * s};
+}
+operator == :: (a: Meters, b: Meters) -> bool {
+    print("==");
+    return a.m == b.m;
+}
+
+next :: (n: int) -> float {
+    print("{} ", n);
+    return cast(float) n;
+}
+at :: (n: int) -> Meters {
+    print("{} ", n);
+    return .{cast(float) n};
+}
+
+#run {
+    print("{} {}\n", A + B, 2 * A);
+}
+
+main :: () {
+    a := Vec2.{1, 2};
+    b := Vec2.{3, 4};
+    print("{} {} {} {}\n", a + b, a * 2, 2 * a, -a);
+    print("{} {} {} {}\n", a == b, a != b, a == a, a + b == Vec2.{4, 6});
+    print("{} {}\n", (a + b).x, -(a + b) * 2);
+    print("{}\n", twice(a + b));
+    print("{}\n", X);
+    print("{} {}\n", N, b - a);
+    m := next(1) * at(2);
+    print("\n");
+    m = at(3) * next(4);
+    print("\n");
+    same := at(5) != at(6);
+    print(" {} {}\n", same, m.m);
+    print("{} {} {} {}\n", a < b, a < a, a <= a, b <= a);
+    print("{} {} {} {}\n", a > b, b > a, a >= a, a >= b);
+    if a < b { print("less\n"); }
+    v := a;
+    while v <= b { v = v + a; }
+    print("{} {} {}\n", v, a << 2, b >> 1);
+    v <<= 1;
+    print("{}\n", v);
+    v >>= 2;
+    print("{}\n", v);
+}

@@ -918,23 +918,29 @@ Type *check_value(Checker *c, Ast *e) {
     return t;
 }
 
-Type *check_operand(Checker *c, Ast *e) {
-    Type *t = check_value(c, e);
-    if (!t || !type_waits_for_one(t)) return t;
-    check_default_type(c, e);  // reports it
+// The type of operand e of a built-in operator, e checked as a value to
+// type t (null after a mistake): a literal, or a member without its enum
+// unless `members` (== != | & ^ and ~ take one, spec 3.18), waits for a
+// type no built-in operator gives it, said (check_default_type: .{...}
+// meets no type here), and is null then. check_operand and
+// check_member_operand are it, of e checked as a value.
+static Type *builtin_operand(Checker *c, Ast *e, Type *t, bool members) {
+    if (!t || !type_waits_for_one(t) || (members && t == &type_untyped_member)) return t;
+    check_default_type(c, e);
     return nullptr;
 }
 
-// check_operand for an operand that may be a member without its enum,
-// which then keeps type_untyped_member, to take the type of the other
-// operand or of where the whole goes (spec 3.18): of == and != and of
-// | & ^, and ~'s.
+Type *check_operand(Checker *c, Ast *e) {
+    return builtin_operand(c, e, check_value(c, e), false);
+}
+
+// check_operand for the value beside a member's name in an == or a !=
+// (check_binary's names_a_member path), a tag test when the value is a
+// tagged union: the value may be a member without its enum itself, which
+// then keeps type_untyped_member, to take the other operand's type (spec
+// 3.18). The built-in operators' other operands are builtin_operand's.
 static Type *check_member_operand(Checker *c, Ast *e) {
-    Type *t = check_value(c, e);
-    if (t == &type_untyped_member) return t;
-    if (!t || !type_waits_for_one(t)) return t;
-    check_default_type(c, e);  // .{...} meets no type here
-    return nullptr;
+    return builtin_operand(c, e, check_value(c, e), true);
 }
 
 // An integer literal (spec 6.4): up to int's largest value it's an untyped
@@ -1818,6 +1824,477 @@ static Type *check_call(Checker *c, Ast_Call *call) {
     return &type_void;
 }
 
+// Operators (spec 7.13): a use of an operator whose typed operand is of a
+// type of the program's own, a struct's, a union's or an enum's, calls the
+// operator declared for its operands' types, once the built-in operator
+// has had them (checker.cpp's builtin_operator_takes). The call is made
+// here, an ordinary direct call from then on. checker.h has the rules.
+
+// Whether e, of type_untyped_member, would become a value of type t
+// (convert_member), asked quietly: a .NAME, a member of enum t, or of
+// tagged union t one that holds nothing (spec 3.20); ~ and | & ^ over
+// them, which wait for a flags type (spec 3.18), when t is one and each
+// .NAME in them is its member. What else convert_member refuses, .A | 1
+// meeting t, it says once the operator is chosen.
+static bool member_fits(Checker *c, Ast *e, Type *t) {
+    if (e->kind == AST_DOT_NAME) {
+        String name = ((Ast_Dot_Name *)e)->name;
+        if (t->kind == TYPE_ENUM) return check_enum_values(c, t) && enum_member_index(c, t->enum_decl, name) >= 0;
+        if (t->kind != TYPE_STRUCT || !t->is_tagged || !check_layout(c, t)) return false;
+        for (s64 i = 0; i < t->fields.count; i++) {
+            if (!string_eq(t->fields[i].name, name)) continue;
+            check_late_field(c, t, (s32)i);
+            return t->fields[i].type == &type_void;
+        }
+        return false;
+    }
+    if (t->kind != TYPE_ENUM || !t->is_flags) return false;
+    if (e->kind == AST_UNARY) return member_fits(c, ((Ast_Unary *)e)->operand, t);
+    // The operand that isn't a member is an untyped constant (first_dot_name).
+    Ast_Binary *b = (Ast_Binary *)e;
+    bool left = b->left->type != &type_untyped_member || member_fits(c, b->left, t);
+    return left && (b->right->type != &type_untyped_member || member_fits(c, b->right, t));
+}
+
+// Whether operand e, checked as a value, matches parameter type t of an
+// operator (spec 7.13), quietly: a typed operand only t itself, never a
+// type it would convert to, a narrower integer or a pointer to a struct
+// holding t's through a using field; an untyped integer constant an
+// integer or float type; an untyped float a float type; a .NAME a type it
+// names a member of (member_fits); a .{...} a struct or a union, a .[...]
+// an array or a view, and null a pointer or a procedure type. *exact is
+// cleared when the match converts: an untyped constant at a type but its
+// default one, int or float32, or a value that waits for a type, null
+// included. A generic operator's pattern that is a name is matched so too
+// (check_generic.cpp's waiting_operand_fits, included after this file).
+static bool operand_matches(Checker *c, Ast *e, Type *t, bool *exact) {
+    Type *from = e->type;
+    if (!t) return false;  // a parameter whose type is unknown, said with its declaration
+    if (from == &type_untyped_int) {
+        if (t != &type_int) *exact = false;
+        return t->kind == TYPE_INTEGER || t->kind == TYPE_FLOAT;
+    }
+    if (from == &type_untyped_float) {
+        if (t != &type_float32) *exact = false;
+        return t->kind == TYPE_FLOAT;
+    }
+    if (from == &type_untyped_member) {
+        *exact = false;
+        return member_fits(c, e, t);
+    }
+    if (from == &type_untyped_literal) {
+        *exact = false;
+        if (((Ast_Literal *)e)->is_array) return t->kind == TYPE_ARRAY || t->kind == TYPE_VIEW;
+        return t->kind == TYPE_STRUCT;
+    }
+    if (from == &type_null) {
+        *exact = false;
+        return type_is_pointer(t) || t->kind == TYPE_PROC;
+    }
+    return from == t;
+}
+
+// Whether operator proc's parameters match `operands`, `count` of them as
+// written, left first (operand_matches each, in order), or, `swapped`, the
+// two in the other order, for a #symmetric one; *exact whether every one
+// matches exactly.
+static bool operands_match(Checker *c, Ast_Proc *proc, Ast **operands, s64 count, bool swapped, bool *exact) {
+    *exact = true;
+    for (s64 i = 0; i < count; i++) {
+        Ast *operand = operands[swapped ? count - 1 - i : i];
+        if (!operand_matches(c, operand, proc->params[i]->type, exact)) return false;
+    }
+    return true;
+}
+
+// Whether type t, a typed operand's, may be of written type `written` of
+// operator proc's parameter, whose name alone doesn't tell its type
+// (operand_type_by_name), told without working it out: of the kind its
+// shape tells (written_kind); a pointer's pointee as its written pointee
+// tells, by name or by shape; and an instance's, Vec($N) or Vec(2), an
+// instance of the generic struct it names (Ast_Instance.generic_struct),
+// so no other struct is. One naming no generic struct, its signature's
+// mistake, may be any struct. A name that tells nothing, $T or an alias
+// under way, may be anything.
+static bool type_may_be_written(Checker *c, Ast_Proc *proc, Type *t, Ast_Type *written) {
+    Type_Kind kind;
+    if (!written_kind(written, &kind)) return true;
+    if (t->kind != kind) return false;
+    if (kind == TYPE_POINTER) {
+        Type *pointee = operand_type_by_name(c, proc, written->pointee);
+        return pointee ? t->pointee == pointee : type_may_be_written(c, proc, t->pointee, written->pointee);
+    }
+    if (written->kind != AST_TYPE_INSTANCE) return true;
+    Ast **found = type_from_name(written->name) ? nullptr : table_get(&c->top_level, written->name);
+    if (!found || (*found)->kind != AST_STRUCT || !((Ast_Struct *)*found)->is_generic) return true;
+    Ast_Struct *s = t->decl;
+    return s && s->instance && s->instance->structure == s && s->instance->generic_struct == (Ast_Struct *)*found;
+}
+
+// Whether operand e may match a parameter of operator proc written
+// `written`, told without working that type out, so nothing is laid out
+// for a declaration the use can't call (spec 7.13): by the type its name
+// tells (checker.cpp's operand_type_by_name), as operand_matches matches
+// it, but a .NAME, whose enum's members or tagged union's fields are read
+// only once the type is worked out; else by what its shape tells: a typed
+// operand's type as type_may_be_written has it, an untyped constant's
+// never, a .NAME's or a .{...}'s only an instance's, a .[...]'s an
+// array's or a view's, null's a pointer's or a procedure type's. A name
+// that tells nothing, $T or an alias under way, may be anything.
+static bool operand_may_match(Checker *c, Ast_Proc *proc, Ast *e, Ast_Type *written) {
+    Type *from = e->type;
+    Type *t = operand_type_by_name(c, proc, written);
+    if (t) {
+        if (from == &type_untyped_member) return t->kind == TYPE_ENUM || t->kind == TYPE_STRUCT;
+        bool exact;
+        return operand_matches(c, e, t, &exact);
+    }
+    Type_Kind kind;
+    if (!written_kind(written, &kind)) return true;
+    if (from == &type_untyped_int || from == &type_untyped_float) return false;
+    if (from == &type_untyped_member) return kind == TYPE_STRUCT;
+    if (from == &type_untyped_literal) {
+        return ((Ast_Literal *)e)->is_array ? kind == TYPE_ARRAY || kind == TYPE_VIEW : kind == TYPE_STRUCT;
+    }
+    if (from == &type_null) return kind == TYPE_POINTER || kind == TYPE_PROC;
+    return from && type_may_be_written(c, proc, from, written);
+}
+
+// Whether operator proc may serve `operands`, `count` of them as written,
+// or, `swapped`, the two in the other order: each may match its parameter
+// as written (operand_may_match). One that can't is passed over before its
+// signature is checked.
+static bool might_serve(Checker *c, Ast_Proc *proc, Ast **operands, s64 count, bool swapped) {
+    for (s64 i = 0; i < count; i++) {
+        Ast *operand = operands[swapped ? count - 1 - i : i];
+        if (!operand_may_match(c, proc, operand, proc->params[i]->type_expr)) return false;
+    }
+    return true;
+}
+
+// Whether operator proc, which no use chooses, refused (Ast_Proc.refused)
+// or with an operand's type unknown, its mistake said, would have served
+// `operands`, `count` of them, had it been sound, as written or, a
+// #symmetric one, swapped: each operand matches its parameter's type where
+// that's known (operand_matches), quietly, an unknown one matching any. A
+// generic one's patterns aren't matched, which could say its signature's
+// mistakes again: one its parameters' written types may serve
+// (might_serve, which the use asked already: an instance's operand only
+// if it's an instance of that generic struct) would have. Its use then
+// says nothing more (spec 7.13), as a call of a procedure whose signature
+// has a mistake doesn't.
+static bool would_have_served(Checker *c, Ast_Proc *proc, Ast **operands, s64 count) {
+    if (proc->is_generic) return true;
+    for (s64 order = 0; order < (proc->is_symmetric ? 2 : 1); order++) {
+        bool matches = true, exact;
+        for (s64 i = 0; i < count && matches; i++) {
+            Type *t = proc->params[i]->type;
+            matches = !t || operand_matches(c, operands[order ? count - 1 - i : i], t, &exact);
+        }
+        if (matches) return true;
+    }
+    return false;
+}
+
+// A declaration that matches a use (use_operator): whether its operands
+// are swapped, #symmetric, and whether it matches exactly.
+struct Operator_Match {
+    Ast_Proc *proc;
+    bool swapped;
+    bool exact;
+};
+
+// Whether operator proc matches `operands`, `count` of them as written,
+// left first, or, `swapped`, the two in the other order: a declaration
+// that isn't generic by its parameters' types (operands_match), a generic
+// one by its patterns (check_generic.cpp's match_operator_patterns, which
+// takes them in its parameters' order). *exact as each says.
+static bool operator_matches(Checker *c, Ast_Proc *proc, Ast **operands, s64 count, bool swapped, bool *exact) {
+    if (!proc->is_generic) return operands_match(c, proc, operands, count, swapped, exact);
+    Ast *ordered[2] = {operands[0], count == 2 ? operands[1] : nullptr};
+    if (swapped) {
+        ordered[0] = operands[1];
+        ordered[1] = operands[0];
+    }
+    return match_operator_patterns(c, proc, ordered, count, exact);
+}
+
+// How a match ranks (spec 7.13): an exact one above one that converts, and
+// at each, a declaration that isn't generic above a generic one.
+static s32 match_rank(Operator_Match match) {
+    return (match.exact ? 2 : 0) + (match.proc->is_generic ? 0 : 1);
+}
+
+// "'*' of 'Vec2' and 'int' matches 2 operators equally: 'operator*(Vec2,
+// s32)' at PATH:L:C and 'operator*(Vec2, float32)' at PATH:L:C", at `at`:
+// the operator as written, its operands' types as messages name them, an
+// untyped integer's int (type_name), and every match left at the best
+// rank, in declaration order, each at its 'operator' keyword. An op=
+// (`op`)'s first operand is the *x made for it (choose_assign_operator),
+// named by x's type, as the op it may be worked out from names it: "'+='
+// of 'Vec2' and 'int'" either way.
+static void report_operators_equal(Checker *c, Token_Kind op, Token_Kind written, Ast **operands, s64 count,
+                                   Array<Operator_Match> matches, Position at) {
+    Array<u8> text = {};
+    for (s64 i = 0; i < count; i++) {
+        if (i > 0) add_text(&text, str(" and "));
+        Ast *operand = i == 0 && is_compound_assignment(op) ? ((Ast_Unary *)operands[0])->operand : operands[i];
+        add_text(&text, string_printf(c->arena, "'" STR_FMT "'", STR_ARG(type_name(c->arena, operand->type))));
+    }
+    add_text(&text, string_printf(c->arena, " matches %lld operators equally: ", (long long)matches.count));
+    for (s64 i = 0; i < matches.count; i++) {
+        if (i > 0) add_text(&text, str(i == matches.count - 1 ? " and " : ", "));
+        Position p = matches[i].proc->pos;
+        add_text(&text, string_printf(c->arena, "'" STR_FMT "' at " STR_FMT ":%d:%d", STR_ARG(matches[i].proc->name),
+                                      STR_ARG(c->diag->files[p.file].path), p.line, p.col));
+    }
+    diag_error(c->diag, at, "%s of %.*s", token_kind_name(written), (int)text.count, (const char *)text.data);
+    array_free(&text);
+}
+
+Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **operands, s64 count, Position at,
+                       bool *said) {
+    *said = false;
+    // The candidates: op's declarations of `count` parameters, those
+    // declared twice found first, a use in check()'s pass over the
+    // declarations coming before that pass compares them. One whose
+    // parameters' written types show it can't serve the use (might_serve)
+    // is passed over before its parameters' types are checked, so a use
+    // lays out no type only a parameter of an operator it doesn't call
+    // names; any other's parameters' types are checked
+    // (check_operator_params). One its declaration refused
+    // (Ast_Proc.refused), or found declared twice, is never chosen, nor is
+    // one whose operands' types aren't all known; one of those that would
+    // have served the use (would_have_served), or one in a circle, said,
+    // leaves the use quiet, when none other matches.
+    check_operator_duplicates(c, op);
+    Array<Operator_Match> matches = {};
+    bool quiet = false;
+    Array<Ast_Proc *> &declared = c->operators[op];
+    for (s64 i = 0; i < declared.count; i++) {
+        Ast_Proc *proc = declared[i];
+        if (proc->params.count != count) continue;
+        if (!might_serve(c, proc, operands, count, false) &&
+            !(proc->is_symmetric && might_serve(c, proc, operands, count, true))) {
+            continue;
+        }
+        if (!check_operator_params(c, proc)) {
+            quiet = true;
+            continue;
+        }
+        if (proc->refused || !operand_types_known(c, proc)) {
+            quiet = quiet || would_have_served(c, proc, operands, count);
+            continue;
+        }
+        // #symmetric serves the other order when the written one doesn't
+        // match, so a declaration matches once.
+        Operator_Match match = {proc, false, true};
+        bool matched = operator_matches(c, proc, operands, count, false, &match.exact);
+        if (!matched && proc->is_symmetric) {
+            match.swapped = true;
+            matched = operator_matches(c, proc, operands, count, true, &match.exact);
+        }
+        if (matched) array_add(&matches, match);
+    }
+    // The best are kept (match_rank): an exact match beats one that
+    // converts, and then one that isn't generic beats a generic one, so a
+    // generic makes no instance for a use another serves. Only those at
+    // the best rank have the rest of their signatures checked, their
+    // results' types laid out: one its rules refuse then, which matched,
+    // leaves the use quiet if none is left, and the next rank's are taken.
+    Array<Operator_Match> best = {};
+    while (best.count == 0 && matches.count) {
+        s32 top = 0;
+        for (s64 i = 0; i < matches.count; i++) {
+            if (match_rank(matches[i]) > top) top = match_rank(matches[i]);
+        }
+        s64 kept = 0;
+        for (s64 i = 0; i < matches.count; i++) {
+            Operator_Match match = matches[i];
+            if (match_rank(match) != top) {
+                matches[kept++] = match;
+            } else if (!check_proc_signature(c, match.proc) || match.proc->refused) {
+                quiet = true;
+            } else {
+                array_add(&best, match);
+            }
+        }
+        matches.count = kept;
+    }
+    array_free(&matches);
+    if (best.count == 0) {
+        *said = quiet;
+        return nullptr;
+    }
+    if (best.count > 1) {
+        report_operators_equal(c, op, written, operands, count, best, at);
+        array_free(&best);
+        *said = true;
+        return nullptr;
+    }
+    Operator_Match chosen = best[0];
+    array_free(&best);
+    // The call, at the operator, starting where the use does, its arguments
+    // the operands in the parameters' order; its callee names the operator,
+    // never checked as a value, as any call's isn't.
+    Ast_Proc *proc = chosen.proc;
+    Ast_Call *call = ast_new<Ast_Call>(c->arena, AST_CALL, at);
+    call->start = count == 2 ? operands[0]->start : at;
+    Ast_Name *callee = ast_new<Ast_Name>(c->arena, AST_NAME, at);
+    call->callee = callee;
+    call->reversed = chosen.swapped;
+    for (s64 i = 0; i < count; i++) array_add(&call->args, operands[chosen.swapped ? count - 1 - i : i]);
+    // A generic one calls the instance its operands make, as a call's
+    // arguments make a generic's (check_generic.cpp's check_instance): one
+    // per set of bindings, program-wide, its #modify run first. Its
+    // refusal, said at the operator, is the use's error, never a reason to
+    // choose another (spec 7.13); so is any reason it makes none, said.
+    if (proc->is_generic) {
+        proc = check_instance(c, proc, call->args, callee, at);
+        if (!proc) {
+            *said = true;
+            return nullptr;
+        }
+    }
+    callee->name = proc->name;
+    callee->decl = proc;
+    call->proc = proc;
+    // Each operand converts to its parameter's type, an untyped one or one
+    // waiting as an argument does: 300 doesn't fit in a u8.
+    s64 errors = c->diag->error_count;
+    for (s64 i = 0; i < count; i++) {
+        Type *t = proc->params[i]->type;
+        if (!check_convert(c, call->args[i], t)) report_no_conversion(c, call->args[i], t);
+    }
+    if (c->diag->error_count != errors) {
+        *said = true;
+        return nullptr;
+    }
+    check_call_context(c, call, proc->name, count);
+    call->type = proc->results.count ? proc->results[0]->type : &type_void;
+    return call;
+}
+
+// Whether operator op has a declaration of `count` parameters.
+static bool declares_operator(Checker *c, Token_Kind op, s64 count) {
+    Array<Ast_Proc *> &declared = c->operators[op];
+    for (s64 i = 0; i < declared.count; i++) {
+        if (declared[i]->params.count == count) return true;
+    }
+    return false;
+}
+
+// Whether one of a use's `count` operands is typed, of a type that takes
+// operators (type_takes_operators, which no untyped constant, .NAME,
+// .{...} or null has).
+static bool has_own_operand(Ast **operands, s64 count) {
+    bool own = false;
+    for (s64 i = 0; i < count; i++) own = own || type_takes_operators(operands[i]->type);
+    return own;
+}
+
+// Whether a use of `op` with `count` operands as written looks for a
+// declared operator (spec 7.13): one of them is of a type that takes
+// operators (has_own_operand), and op has a declaration of `count`
+// parameters, or, for !=, == has one, which != is worked out from. && and
+// || never look: neither can be declared.
+static bool looks_for_operator(Checker *c, Token_Kind op, Ast **operands, s64 count) {
+    if (!has_own_operand(operands, count)) return false;
+    return declares_operator(c, op, count) ||
+           (op == TOKEN_BANG_EQUAL && declares_operator(c, TOKEN_EQUAL_EQUAL, count));
+}
+
+// Whether a use of `op` as written that no declared operator serves might
+// have called a declaration of op the parser gave up on
+// (Checker.operators_broken), or for !=, of ==: one of its operands is of
+// a type that takes operators. It then says nothing more (spec 9.2), as a
+// call of a broken procedure doesn't, its syntax error said.
+static bool broken_operator_might_serve(Checker *c, Token_Kind op, Ast **operands, s64 count) {
+    bool broken = c->operators_broken[op] || (op == TOKEN_BANG_EQUAL && c->operators_broken[TOKEN_EQUAL_EQUAL]);
+    return broken && has_own_operand(operands, count);
+}
+
+// The declared operator a use of `op` calls (spec 7.13), its `count` operands
+// checked as values, as written, none null, the built-in operator not taking
+// them: *call (use_operator); for a != only, *negated is set when it's worked
+// out as !(a == b), no != matching but an == doing so, a declared != that
+// matches coming first (negated may be null for a unary use). True when the
+// use is decided here, *call null after a mistake, said: an ambiguity, an
+// operand that doesn't convert, or, while a top-level #if's condition is
+// decided, any use that looks for one (looks_for_operator), which would run
+// code; and, *call null, nothing more said, when none matches but one that
+// can't be chosen would have served (use_operator), or a broken declaration
+// might have (broken_operator_might_serve). False, nothing said, when none
+// matches, or the use doesn't look: the built-in operator then says what it
+// says.
+static bool choose_operator(Checker *c, Token_Kind op, Ast **operands, s64 count, Position at, Ast_Call **call,
+                            bool *negated) {
+    if (!looks_for_operator(c, op, operands, count)) return broken_operator_might_serve(c, op, operands, count);
+    if (c->deciding) {
+        diag_error(c->diag, at, "a top-level #if's condition can't run code while compiling, for now");
+        return true;
+    }
+    bool said;
+    *call = use_operator(c, op, op, operands, count, at, &said);
+    if (!*call && !said && op == TOKEN_BANG_EQUAL) {
+        *call = use_operator(c, TOKEN_EQUAL_EQUAL, op, operands, count, at, &said);
+        *negated = *call != nullptr;
+    }
+    return *call || said || broken_operator_might_serve(c, op, operands, count);
+}
+
+// Whether e is the constant 0 untyped, which a flags type's built-in
+// operators take as its empty set (spec 3.18).
+static bool is_untyped_zero(Ast *e) {
+    return e->type == &type_untyped_int && e->constant == 0;
+}
+
+bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to) {
+    Ast *target = assign->targets[0], *value = assign->value;
+    if (builtin_operator_takes(assign->op, to, value->type, is_untyped_zero(value))) return false;
+    // The operands as written, x and e, which make the search as a binary
+    // use's do: one of them typed, of a type of the program's own, and op=
+    // or op declared with two parameters. With neither matching, a broken
+    // declaration of op= or op that might have says nothing more
+    // (broken_operator_might_serve).
+    Token_Kind op = compound_operator(assign->op);
+    Ast *operands[2] = {target, value};
+    bool broken = broken_operator_might_serve(c, assign->op, operands, 2) ||
+                  broken_operator_might_serve(c, op, operands, 2);
+    bool declared = looks_for_operator(c, assign->op, operands, 2);
+    if (!declared && !looks_for_operator(c, op, operands, 2)) return broken;
+    bool said = false;
+    if (declared) {
+        // A declared op= changes what its first parameter points at: it is
+        // given *x, made here at x, never checked again (check_target has
+        // found x a place, which has an address), then e. x's address is
+        // worked out first, then e, then the call (spec 5.18).
+        Ast_Unary *address = ast_new<Ast_Unary>(c->arena, AST_UNARY, target->pos);
+        address->start = target->start;
+        address->op = TOKEN_STAR;
+        address->operand = target;
+        address->type = type_pointer_to(to);
+        Ast *pointed[2] = {address, value};
+        assign->call = use_operator(c, assign->op, assign->op, pointed, 2, assign->pos, &said);
+        if (assign->call || said) return true;
+    }
+    // x = x op e, x read once (lowering's): op's call, a #symmetric one's
+    // operands swapped too, x still worked out first. Its result is stored
+    // back in x, so it must be of x's type, not one that converts to it.
+    Ast_Call *call = use_operator(c, op, assign->op, operands, 2, assign->pos, &said);
+    if (!call) return said || broken;
+    if (!call->type) return true;  // the operator's result type is unknown, said with its declaration
+    if (call->type != to) {
+        diag_error(c->diag, assign->pos,
+                   "%s needs an operator that returns a '" STR_FMT "', and '" STR_FMT "' returns a '" STR_FMT "'",
+                   token_kind_name(assign->op), STR_ARG(type_name(c->arena, to)), STR_ARG(call->proc->name),
+                   STR_ARG(type_name(c->arena, call->type)));
+        return true;
+    }
+    assign->derived = call;
+    return true;
+}
+
 // "constant overflows 'int'": untyped arithmetic is exact, and its result
 // must still be one of int's values (spec 6.4).
 static Type *overflows(Checker *c, Ast *e) {
@@ -1836,7 +2313,10 @@ static Type *overflows(Checker *c, Ast *e) {
 // ~.A waits for its flags type as .A does (check_convert). In a #modify
 // block (spec 7.12), a variable of type Type has no address to take: no
 // *Type exists, so *T is "can't take the address of 'T': it's a 'Type'",
-// at T.
+// at T. A unary - or ~ of a struct, a union or an enum calls the operator
+// a program declares for it (spec 7.13, choose_operator), when one
+// matches, but ~ of a flags value, which is built in: the use is then that
+// call, u->call, never a constant.
 static Type *check_unary(Checker *c, Ast_Unary *u) {
     if (u->op == TOKEN_STAR) {
         if (!check_addressable(c, u->operand, false)) return nullptr;
@@ -1852,7 +2332,15 @@ static Type *check_unary(Checker *c, Ast_Unary *u) {
         }
         return type_pointer_to(u->operand->type);
     }
-    Type *t = u->op == TOKEN_TILDE ? check_member_operand(c, u->operand) : check_operand(c, u->operand);
+    // A declared - or ~ (spec 7.13) takes an operand of a type of the
+    // program's own, but ~ of a flags value, which is built in.
+    Type *t = check_value(c, u->operand);
+    bool declarable = u->op == TOKEN_MINUS || u->op == TOKEN_TILDE;
+    if (t && declarable && !builtin_operator_takes(u->op, t, nullptr, false) &&
+        choose_operator(c, u->op, &u->operand, 1, u->pos, &u->call, nullptr)) {
+        return u->call ? u->call->type : nullptr;
+    }
+    t = builtin_operand(c, u->operand, t, u->op == TOKEN_TILDE);
     if (!t || t == &type_untyped_member) return t;
     if (u->op == TOKEN_BANG) {
         if (t != &type_bool) {
@@ -2088,18 +2576,6 @@ Type *check_unify_numbers(Checker *c, Ast *left, Ast *right, Position at, const 
     diag_error(c->diag, at, "mismatched types '" STR_FMT "' and '" STR_FMT "' for %s; cast one of them",
                STR_ARG(type_name(c->arena, l)), STR_ARG(type_name(c->arena, r)), op_name);
     return nullptr;
-}
-
-static bool is_comparison(Token_Kind op) {
-    switch (op) {
-    case TOKEN_EQUAL_EQUAL:
-    case TOKEN_BANG_EQUAL:
-    case TOKEN_LESS:
-    case TOKEN_LESS_EQUAL:
-    case TOKEN_GREATER:
-    case TOKEN_GREATER_EQUAL: return true;
-    default: return false;
-    }
 }
 
 // The pointer type two operands of a comparison meet at, when either is a
@@ -2696,32 +3172,41 @@ static bool names_type_variable(Checker *c, Ast *e) {
 // (lowering's job). A float divided by zero is IEEE 754's: an infinity, or
 // NaN for 0 / 0, with no check.
 //
-// Enums (spec 3.18): | & ^ take two values of one flags type, or one and
-// the untyped 0, and give that type (check_unify_enums), folded as its
-// integer type wraps; no other of these operators takes an enum, and says
-// so as it says it of any type ("'+' needs numbers, not 'Mode'", "'|'
-// needs integers, not 'Mode'" for an enum that isn't flags). A member
-// without its enum may be an operand of == and != and of | & ^: it takes
-// the other operand's type (check_convert says when it can't); with one on
-// each side, .A | .B waits for its type as .A does, as 1 | 2 stays untyped,
-// and .A == .B has none to take, which is said at the left one, nor has
-// .A == 0 or .A == null, an untyped constant having no type to give. .A | 0
-// waits too, the untyped 0 being the empty set of the flags type it meets,
-// and so do .A | 1 and .A | 1.5, which that type then refuses as it
-// refuses f | 1 (convert_member). Anywhere else, it meets no type.
+// Enums (spec 3.18): | & ^ take two values of one flags type, or one and the
+// untyped 0, and give that type (check_unify_enums), folded as its integer
+// type wraps; no other built-in one of these operators takes an enum, and
+// says so as it says it of any type ("'+' needs numbers, not 'Mode'", "'|'
+// needs integers, not 'Mode'" for an enum that isn't flags), but where a
+// program declares one (below). A member without its enum may be an operand
+// of == and != and of | & ^: it takes the other operand's type (check_convert
+// says when it can't); with one on each side, .A | .B waits for its type as
+// .A does, as 1 | 2 stays untyped, and .A == .B has none to take, which is
+// said at the left one, nor has .A == 0 or .A == null, an untyped constant
+// having no type to give. .A | 0 waits too, the untyped 0 being the empty set
+// of the flags type it meets, and so do .A | 1 and .A | 1.5, which that type
+// then refuses as it refuses f | 1 (convert_member). Anywhere else, it meets
+// no type.
 //
 // A tag test (spec 3.20), == or != between a tagged union and a member's
 // name, .NAME or Shape.NAME, either order, any member, void or not, is a
-// bool: whether the union holds that member (check_tag_test). The union
-// may itself be written Shape.empty, beside a .NAME or a Shape.NAME. A
-// member's name beside a pointer to one is "'.circle' needs an enum type,
-// not '*Shape'; write p.* == .circle" (report_member_on_pointer).
+// bool: whether the union holds that member (check_tag_test), whatever
+// operators a program declares (spec 7.13), so a .NAME it has no member of is
+// "'Shape' has no member 'other'", never a declared operator's operand. The
+// union may itself be written Shape.empty, beside a .NAME or a Shape.NAME. A
+// member's name beside a pointer to one is "'.circle' needs an enum type, not
+// '*Shape'; write p.* == .circle" (report_member_on_pointer).
 //
 // == and != with an operand that names a type compare types (spec 5.20,
 // check_type_comparison), before anything else is looked at; so do they
 // with a #modify block's variable of type Type (spec 7.12). The other
 // operators take no type: a type operand is said to be one, as a value
 // anywhere is ("'int' is a type, not a value").
+//
+// Any other use whose typed operand is a struct, a union or an enum, but
+// those the built-in operator takes (builtin_operator_takes), calls the
+// operator a program declares for its operands' types (spec 7.13,
+// choose_operator), when one matches: the use is then that call, b->call,
+// never a constant, and != may be !(a == b), b->negated.
 static Type *check_binary(Checker *c, Ast_Binary *b) {
     bool equality = b->op == TOKEN_EQUAL_EQUAL || b->op == TOKEN_BANG_EQUAL;
     bool bitwise = b->op == TOKEN_PIPE || b->op == TOKEN_AMP || b->op == TOKEN_CARET;
@@ -2772,8 +3257,25 @@ static Type *check_binary(Checker *c, Ast_Binary *b) {
         *(left_names ? &right : &left) = t;
         *(left_names ? &right_checked : &left_checked) = true;
     }
-    if (!left_checked) left = equality || bitwise ? check_member_operand(c, b->left) : check_operand(c, b->left);
-    if (!right_checked) right = equality || bitwise ? check_member_operand(c, b->right) : check_operand(c, b->right);
+    // Each operand is checked as a value, a literal or a .NAME keeping the
+    // type it waits for, which a declared operator may give it (spec
+    // 7.13). What the built-in operator takes is its: an enum's
+    // comparisons, a flags type's | & ^ (builtin_operator_takes). Any
+    // other use whose typed operand is of a type of the program's own
+    // calls the operator declared for its operands, if one matches
+    // (choose_operator). Otherwise the built-in operator says what it
+    // does, of a waiting operand first (builtin_operand).
+    if (!left_checked) left = check_value(c, b->left);
+    if (!right_checked) right = check_value(c, b->right);
+    bool zero = is_untyped_zero(b->left) || is_untyped_zero(b->right);
+    if (left && right && !builtin_operator_takes(b->op, left, right, zero)) {
+        Ast *operands[2] = {b->left, b->right};
+        if (choose_operator(c, b->op, operands, 2, b->pos, &b->call, &b->negated)) {
+            return b->call ? b->call->type : nullptr;
+        }
+    }
+    left = builtin_operand(c, b->left, left, equality || bitwise);
+    right = builtin_operand(c, b->right, right, equality || bitwise);
     if (!left || !right) return nullptr;
     if (left == &type_untyped_member || right == &type_untyped_member) {
         Ast *other = left == &type_untyped_member ? b->right : b->left;

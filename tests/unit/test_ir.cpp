@@ -8013,3 +8013,66 @@ TEST(modify_has_no_code_in_the_program) {
     CHECK(ir_proc_named(m, "widen$T$int") != nullptr);
     arena_free(&a);
 }
+
+// Issue #229: operators (spec 7.13).
+
+TEST(operators_are_named_by_their_operands) {
+    // An operator is a procedure under its symbol, operator$, its word and
+    // its operands' types, which no other procedure can have; its name for
+    // a debugger and the interpreter's frames is its name in messages.
+    Arena a = arena_make();
+    Ir_Module *m = lower_with_preload(&a, DECLARES_OPERATORS);
+    const char *symbols[] = {"operator$add$Vec2$Vec2", "operator$sub$Vec2", "operator$add_assign$$Vec2$Vec2",
+                             "operator$mul$Vec2$float32", "operator$add$Mode$int"};
+    const char *names[] = {"operator+(Vec2, Vec2)", "operator-(Vec2)", "operator+=(*Vec2, Vec2)",
+                           "operator*(Vec2, float32)", "operator+(Mode, int)"};
+    for (s64 i = 0; i < 5; i++) {
+        Ir_Proc *proc = ir_proc_named(m, symbols[i]);
+        CHECK(proc);
+        if (proc) CHECK_STR(proc->source_name, names[i]);
+    }
+    CHECK(!ir_proc_named(m, "operator+"));
+    arena_free(&a);
+}
+
+TEST(operator_symbols_that_collide_are_numbered) {
+    // Each of the bytes but letters, digits and '_' of an operator's
+    // operands' types is a '$' in its symbol, so two operators can map to
+    // one: the later is numbered, $2, and each is a procedure of its own.
+    Arena a = arena_make();
+    Ir_Module *m = lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                          "operator + :: (a: *[]int, b: Vec2) -> int { return 1; }\n"
+                                          "operator + :: (a: []*int, b: Vec2) -> int { return 2; }\n"
+                                          "main :: () { }\n");
+    Ir_Proc *first = ir_proc_named(m, "operator$add$$$$int$Vec2");
+    Ir_Proc *second = ir_proc_named(m, "operator$add$$$$int$Vec2$2");
+    CHECK(first && second && first != second);
+    if (first) CHECK_STR(first->source_name, "operator+(*[]int, Vec2)");
+    if (second) CHECK_STR(second->source_name, "operator+([]*int, Vec2)");
+    arena_free(&a);
+}
+
+TEST(symmetric_operands_are_worked_out_left_to_right) {
+    // f() * v calls the #symmetric operator*(Vec2, float32) with its
+    // operands swapped, but works them out as written (spec 5.18): f's
+    // call first, then v's copy, the argument an aggregate is passed as;
+    // then the operator's call, after its result's slot and the context,
+    // v's copy before f's result.
+    Arena a = arena_make();
+    String ir = proc_ir(ir_print(&a, lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                           "operator * :: (v: Vec2, s: float) -> Vec2 #symmetric "
+                                                           "{ return v; }\n"
+                                                           "f :: () -> float { return 2; }\n"
+                                                           "main :: () { v := Vec2.{1, 2}; d := f() * v; }\n")),
+                        "main");
+    CHECK(contains(ir, "  %10 = local 8 align 4\n"  // d
+                       "  %11 = local 8 align 4\n"  // the operator's result
+                       "  %12 = load ptr %2\n"      // the context, for the operator
+                       "  %13 = load ptr %2\n"      // and for f
+                       "  %14 = call @f(%13)\n"
+                       "  %15 = local 8 align 4\n"  // v's copy
+                       "  copy %15, %4, 8\n"
+                       "  call @operator$mul$Vec2$float32(%11, %12, %15, %14)\n"
+                       "  copy %10, %11, 8\n"));
+    arena_free(&a);
+}

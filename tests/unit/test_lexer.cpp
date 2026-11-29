@@ -164,6 +164,15 @@ TEST(enum_flags_is_one_keyword) {
     lexed_free(l);
 }
 
+TEST(operator_is_a_keyword) {
+    // Issue #229: operator starts an operator's declaration (spec 2.6,
+    // 7.13), a keyword read whole: a longer name that has it in it is a
+    // name.
+    Lexed *l = lex_text("operator operators _operator operator_add");
+    CHECK_KINDS(l, TOKEN_OPERATOR, TOKEN_IDENT, TOKEN_IDENT, TOKEN_IDENT, TOKEN_EOF);
+    lexed_free(l);
+}
+
 TEST(context_and_push_context_are_keywords) {
     // Issue #156: the context's two keywords (spec 2.6). A longer name
     // that starts with one is a name.
