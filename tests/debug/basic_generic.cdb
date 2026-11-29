@@ -1,0 +1,14 @@
+l+t
+l+s
+l+l
+x basic_generic!table_set*
+bp @!"basic_generic!table_set(K = string, V = int)"
+bp @!"basic_generic!sort(T = int)"
+g
+p
+k 2
+dv /t
+g
+p
+k 2
+q

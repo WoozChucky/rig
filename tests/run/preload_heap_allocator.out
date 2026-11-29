@@ -2,4 +2,5 @@ allocated, resized and freed on the heap
 and while compiling
 64 bytes from the heap
 FREE_ALL gives null
+the heap's procedure is an Allocator_Proc
 the modes are 0 to 3

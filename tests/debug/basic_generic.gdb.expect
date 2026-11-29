@@ -1,0 +1,25 @@
+table_set(K = string, V = int) (context=
+table.rig:259
+259	    key_hash := hash(key);
+#0  table_set(K = string, V = int) (context=
+#1
+in main () at
+basic_generic.rig:23
+type = struct Table(string, int)
+struct Table(*void, Memory_Debugger_Record);
+struct Table(string, int);
+{count = 3, data =
+"ada"}
+sort(T = int) (context=
+sort.rig:151
+$2 = 3
+min(T = u8) (context=
+a=3
+b=4
+math.rig:58
+#0  min(T = u8) (context=
+in main () at
+basic_generic.rig:26
+Value returned is $3 = 3
+1 [1, 2, 3] 3 1.414214
+exited normally

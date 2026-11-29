@@ -4553,10 +4553,13 @@ static const char *const OPERATING_SYSTEM_MEANING = "the systems a program can b
 
 // The resizable arrays' procedures (spec 3.17), built into the language
 // before Rig had generic procedures (spec 7.11) to write them in, when no
-// Rig procedure's parameter took both a *[..]int and a *[..]Vec2; issue
-// #230 moves them into Preload as generics. Each call is typed by its array's
-// element type (check_expr.cpp's check_builtin_call), and calls the helper
-// of Preload's named here, which does the work, in Rig. The names and the
+// Rig procedure's parameter took both a *[..]int and a *[..]Vec2. They stay
+// built in now that generics could write their signatures (issue #230): a
+// caller's #no_abc turns off their bounds checks (spec 7.7), and a failing
+// check names the caller's line, neither of which a procedure of Preload's
+// would do, its checks and their places being its own body's. Each call is
+// typed by its array's element type (check_expr.cpp's check_builtin_call),
+// and calls the helper of Preload's named here, which does the work, in Rig. The names and the
 // order of array_insert's arguments are Basic v0's, whose untyped Array
 // they replace. Each entry's flags are in Builtin_Procedure's order:
 // takes_int, takes_item, returns_item, indexes, places, may_fail.

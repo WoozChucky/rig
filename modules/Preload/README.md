@@ -25,7 +25,8 @@ Every name Preload declares for its own use starts with two underscores (`__mall
 An allocator is passed to whatever needs memory, as Jai has it: an `Allocator` holds a procedure and the data it works on, and the procedure is called with a mode, an `Allocator_Mode`: `.ALLOCATE`, `.RESIZE`, `.FREE` or `.FREE_ALL`. Preload holds the shape, the modes and the heap, so every program has them; Basic (`modules/Basic`) adds the helpers `alloc`, `resize`, `free` and `free_all`, an arena and a pool, all over these.
 
 - `Allocator_Mode :: enum { ALLOCATE; RESIZE; FREE; FREE_ALL; }`: the modes (spec 3.18), 0 to 3, over `int`. A call writes `.FREE` where the mode's type is known, as an allocator procedure's parameter is, and Basic's `print` writes a mode by its name.
-- `Allocator`: `proc: (mode: Allocator_Mode, size: int, old_size: int, old_memory: *void, data: *void) -> *void` and `data: *void`. The procedure is called as `proc(mode, size, old_size, old_memory, data)`: `.ALLOCATE` gives `size` bytes, or null; `.RESIZE` gives `old_memory`, which holds `old_size` bytes, made `size` bytes long, moved or not, its first bytes kept, or null with `old_memory` as it was; `.FREE` gives `old_memory` back and `.FREE_ALL` everything the allocator gave, each returning null.
+- `Allocator_Proc :: (mode: Allocator_Mode, size: int, old_size: int, old_memory: *void, data: *void) -> *void;`: an allocator procedure's type, Jai's name for it, a type alias (spec 3.22), so a procedure of that signature is one with no cast. A procedure is declared with a signature, not a type, so `heap_allocator_proc` and Basic's allocator procedures still write theirs out.
+- `Allocator`: `proc: Allocator_Proc` and `data: *void`. The procedure is called as `proc(mode, size, old_size, old_memory, data)`: `.ALLOCATE` gives `size` bytes, or null; `.RESIZE` gives `old_memory`, which holds `old_size` bytes, made `size` bytes long, moved or not, its first bytes kept, or null with `old_memory` as it was; `.FREE` gives `old_memory` back and `.FREE_ALL` everything the allocator gave, each returning null.
 - `heap_allocator_proc`, `HEAP_ALLOCATOR`: C's heap, through Preload's own `__malloc`, `__realloc` and `__free`. Its memory is aligned for any type, as C's `malloc` aligns it. `.FREE_ALL` does nothing and gives null: the heap doesn't know what it gave, so each piece goes back with `.FREE`.
 
 Calling an allocator's procedure directly asks it for exactly what it's given: the heap's passes a size of 0, or a null to resize or free, on to C, whose answer is C's business (what `malloc` and `realloc` give for 0 is left to each C library). Basic's `alloc`, `resize`, `free` and `free_all` settle those edges, so an allocator is only ever asked for more than 0 bytes and only ever given memory that isn't null to resize or free.
@@ -233,7 +234,3 @@ A parameter whose default value is `#caller_location` (issue #194, spec 7.2), as
   - `line: int`, `column: int`: where the callee's name is in the call, counted from 1 (spec 2.2), so two calls on one line have two places.
 
 A zeroed `Source_Code_Location`, `file` empty and `line` 0, is no place. The context's `allocation_location` is one (The context, above).
-
-## Waiting on the language
-
-- No type aliases, so the allocator's procedure type is written out, in `Allocator` and in each allocator procedure.

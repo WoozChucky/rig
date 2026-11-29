@@ -44,8 +44,11 @@
 // name.
 Allocator_Mode :: enum { ALLOCATE; RESIZE; FREE; FREE_ALL; }
 
-// Jai's shape: one procedure and its data. The procedure type is written
-// out, since Rig has no type aliases yet.
+// The type of an allocator's procedure, Jai's name for it: a type alias
+// (spec 3.22), the procedure type under a second name, so a procedure of
+// that signature is an Allocator_Proc and needs no cast. The allocator
+// procedures below, and Basic's, are still declared with the signature
+// written out, since a procedure is declared with a signature, not a type.
 //
 // The procedure is called as proc(mode, size, old_size, old_memory, data):
 //
@@ -55,8 +58,12 @@ Allocator_Mode :: enum { ALLOCATE; RESIZE; FREE; FREE_ALL; }
 //   old_memory is as it was.
 // - .FREE: gives old_memory back. Returns null.
 // - .FREE_ALL: gives back everything the allocator gave. Returns null.
+Allocator_Proc :: (mode: Allocator_Mode, size: int, old_size: int, old_memory: *void, data: *void) -> *void;
+
+// Jai's shape: one procedure and its data, which the procedure is given as
+// its last argument.
 Allocator :: struct {
-    proc: (mode: Allocator_Mode, size: int, old_size: int, old_memory: *void, data: *void) -> *void;
+    proc: Allocator_Proc;
     data: *void;
 }
 

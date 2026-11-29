@@ -1,0 +1,29 @@
+// A debugger's view of Basic's generics (bin/run-tests runs it under gdb
+// with basic_generic.gdb and under cdb with basic_generic.cdb; issue #230).
+// Basic's tables, sorting and maths are generic procedures and structs
+// (spec 7.11, 3.23), so each instance a program makes is a procedure or a
+// struct type of its own, as a program's own generics are (generics.rig,
+// generic_structs.rig): table_set(K = string, V = int), sort(T = int) and
+// min(T = u8), each called by main, and Table(string, int), the struct
+// table_set's table points at. gdb's `break 'table_set(K = string, V =
+// int)'`, the name quoted, stops in that instance; cdb's `bp
+// @!"basic_generic!table_set(K = string, V = int)"` does, at its first
+// instruction, before its parameters are stored, so its script steps to
+// the first line with `p`. Basic's memory debugger keeps its records in a
+// Table(*void, Memory_Debugger_Record), so every program that imports
+// Basic has that instance too, and both debuggers list it as written, a
+// pointer argument and all, beside the program's own: gdb's `info types
+// Table(` and cdb's `x basic_generic!table_set*`. Each statement of main is
+// a line of its own, so each stop's caller is a line of main's: gdb names
+// the call's line, cdb the line after it, where the call returns to.
+#import "Basic";
+
+main :: () {
+    ages: Table(string, int);
+    table_set(*ages, "ada", 36);
+    numbers := int.[3, 1, 2];
+    sort(numbers, less_int);
+    small := min(cast(u8) 3, 4);
+    root := sqrt(cast(float64) 2);
+    print("{} {} {} {}\n", ages.count, numbers, small, root);
+}
