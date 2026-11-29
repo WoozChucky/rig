@@ -9,6 +9,7 @@ builder_to_string true
 array_add true
 table_init true
 table_init (int keys) true
+table_set (zeroed) true
 to_c_string true
 join true
 replace true
@@ -22,4 +23,7 @@ get_environment true
 run_command true
 run_command_with_output true
 sort true
+table_set (zeroed, after the push) true
+table_free (zeroed) true
+table_free (never set) true true
 from_c_call true

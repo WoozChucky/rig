@@ -543,8 +543,17 @@ main :: () {
     print_bool(table_remove(*z, 0));
     print_byte(10);
 
+    // A set returns the address of the value in the table: the one a find
+    // gives, and one a write through changes.
+    set_at := table_set(*e, "x", 0);
+    print_string("set at: ");
+    print_bool(set_at == table_find(e, "x"));
+    set_at.* = 5;
+    print_byte(32);
+    print_int(table_find(e, "x").*);
+    print_byte(10);
+
     // An entry that holds no key gives false, the empty string and null.
-    table_set(*e, "x", 0);
     unused := 0;
     while unused < e.capacity {
         used, key, value := table_entry(e, unused);

@@ -26,15 +26,18 @@ Shape :: union #tagged { circle: Circle; side: int; none: void; }
 // Things found by name, a generic struct whose field is a table of its T.
 Index :: struct (T: Type) { by_name: Table(string, T); }
 
-// Sets key to 7 and other to 8 in a new table, then finds key, removes it
-// twice, finds it missing, finds other, and counts with table_entry the
-// entries that hold other and its 8: one line, headed name.
+// Sets key to 6 in a new table, checks that the set returned the address
+// a find gives, and writes 7 there; then sets other to 8, finds key,
+// removes it twice, finds it missing, finds other, and counts with
+// table_entry the entries that hold other and its 8: one line, headed name.
 check_key :: (name: string, key: $K, other: K) {
     t : Table(K, int);
     table_init(*t);
-    table_set(*t, key, 7);
+    at := table_set(*t, key, 6);
+    found_at := at == table_find(t, key);
+    at.* = 7;
     table_set(*t, other, 8);
-    print("{}: found {}", name, table_find(t, key).*);
+    print("{}: set at {}, found {}", name, found_at, table_find(t, key).*);
     print(", removed {} {}", table_remove(*t, key), table_remove(*t, key));
     print(", missing {}", table_find(t, key) == null);
     print(", other {}", table_find(t, other).*);

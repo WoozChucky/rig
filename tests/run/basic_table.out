@@ -31,6 +31,7 @@ own value set while growing: 50 32, allocations 2, frees 2
 string removed entry taken again: 1 0 4
 own string value set while growing: 50 32, allocations 16, frees 16
 no entries: false true false
+set at: true 5
 unused entry: false 0 true true
 own allocator: allocations 4, frees 1, after free 4
 set after free: 4 1 16

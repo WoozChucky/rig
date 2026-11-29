@@ -8,7 +8,10 @@
 // with the allocator left out too, so it goes back to the allocator that
 // gave it. The built-in array_add (issue #158, spec 3.17) grows a zeroed
 // resizable array from context.allocator too; where array_free gives that
-// memory back, resizable_arrays' remembered case checks. Last, a #c_call
+// memory back, resizable_arrays' remembered case checks. A zeroed table,
+// never given to table_init, takes context.allocator at its first set,
+// under the push, and keeps it: growing it after the push counts too, and
+// freeing it gives back to the counting allocator. Last, a #c_call
 // procedure, which has no context until it pushes one, pushes the default
 // context and leaves the allocator out inside the push. The other basic_*
 // tests, which pass their allocators, still pass as they are.
@@ -68,6 +71,8 @@ main :: () {
     write_entire_file(PATH, "data");
     make_directory(DIRECTORY);
     make_directory(CHILD);
+    // Set first under the push, and grown and freed after it.
+    zeroed : Table(int, int);
     push_context counting {
         before := count;
         p := alloc(8);
@@ -126,6 +131,9 @@ main :: () {
         table_set(*u, 1, n);
         grew("table_init (int keys)", before);
         table_free(*u);
+        before = count;
+        table_set(*zeroed, 1, n);
+        grew("table_set (zeroed)", before);
 
         before = count;
         c := to_c_string("abc");
@@ -185,6 +193,19 @@ main :: () {
         sort(values, less_int);
         grew("sort", before);
     }
+    // More keys than its 16 entries hold, so the table grows, from the
+    // allocator it took under the push.
+    before := count;
+    for 2..20 { table_set(*zeroed, it, it); }
+    grew("table_set (zeroed, after the push)", before);
+    before = freed;
+    table_free(*zeroed);
+    gave_back("table_free (zeroed)", before);
+    // A zeroed table never set has no allocator, and no entries to give
+    // back to one.
+    never : Table(string, int);
+    table_free(*never);
+    print("table_free (never set) {} {}\n", never.allocator.proc == null, never.entries == null);
     from_c_call();
     delete_file(PATH);
     delete_directory(CHILD);

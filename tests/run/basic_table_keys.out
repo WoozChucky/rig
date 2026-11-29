@@ -1,10 +1,10 @@
-string: found 7, removed true false, missing true, other 8, entries 1, count 1
-u8: found 7, removed true false, missing true, other 8, entries 1, count 1
-s64: found 7, removed true false, missing true, other 8, entries 1, count 1
-Entity: found 7, removed true false, missing true, other 8, entries 1, count 1
-Mode: found 7, removed true false, missing true, other 8, entries 1, count 1
-Look: found 7, removed true false, missing true, other 8, entries 1, count 1
-*int: found 7, removed true false, missing true, other 8, entries 1, count 1
+string: set at true, found 7, removed true false, missing true, other 8, entries 1, count 1
+u8: set at true, found 7, removed true false, missing true, other 8, entries 1, count 1
+s64: set at true, found 7, removed true false, missing true, other 8, entries 1, count 1
+Entity: set at true, found 7, removed true false, missing true, other 8, entries 1, count 1
+Mode: set at true, found 7, removed true false, missing true, other 8, entries 1, count 1
+Look: set at true, found 7, removed true false, missing true, other 8, entries 1, count 1
+*int: set at true, found 7, removed true false, missing true, other 8, entries 1, count 1
 hash: a u8's byte true, a u8 and an int apart true, an alias its type true
 [3]int: [1, 2, 3] [7, 8, 9]
 Shape: .circle({r = 2}) .side(3) .none

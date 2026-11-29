@@ -83,8 +83,8 @@ hash_bytes :: (data: *u8, count: int) -> u64 {
 // Whether hash takes a key of the type info describes, and so whether a
 // table may have it as its K: a string, an integer, an enum, enum_flags
 // types among them, or a pointer, whose == compares their bytes. A #modify
-// block can't pass a Type to a procedure, so Table's and hash's pass
-// type_info(T) (spec 3.16).
+// block can't pass a Type to a procedure, so hash's passes type_info(T),
+// and Table's type_info(K) (spec 3.16).
 hash_takes :: (info: *Type_Info) -> bool {
     tag := info.tag;
     return tag == .STRING || tag == .INTEGER || tag == .ENUM || tag == .POINTER;
@@ -295,7 +295,8 @@ table_find :: (table: Table($K, $V), key: K) -> *V {
 // and says whether it was there. Its entry is marked removed rather than
 // emptied: a key further along the same chain is found by stepping past
 // it, and would be lost behind an empty entry. Its key is zeroed, so a
-// removed entry holds no copy and no pointer it was set with.
+// removed entry holds no copy of a string key and no pointer key it was
+// set with; its value stays until a set takes the entry again.
 table_remove :: (table: *Table($K, $V), key: K, loc: Source_Code_Location = #caller_location) -> bool {
     found := table_probe(table.*, hash(key), key);
     if found < 0 { return false; }
