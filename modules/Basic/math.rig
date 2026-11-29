@@ -9,14 +9,14 @@
 // min(1, 2.5) is float32's and sqrt(2.0) too, so sin(PI) is a float32
 // unless an argument says otherwise, sin(cast(float64) PI).
 //
-// min, max and clamp take any type whose < and > their bodies can use:
-// every integer and float type, an enum, and a struct that declares the two
-// operators (spec 7.13). They have no #modify: a type without them is the
-// body's error, '<' needs numbers, not 'Vec2', followed by the instance and
-// the call that made it. abs and the float functions have one (spec 7.12),
-// which refuses at the call any type their bodies aren't written for: abs
-// takes an integer or a float type, and the float functions a float32 or a
-// float64.
+// min, max and clamp take any type whose < (min), > (max) or both (clamp)
+// their bodies can use: every integer and float type, a pointer (spec 5.6),
+// an enum, and a struct or a union that declares them (spec 7.13). They
+// have no #modify: a type without them is the body's error, '<' needs
+// numbers, not 'Vec2', followed by the instance and the call that made it.
+// abs and the float functions have one (spec 7.12), which refuses at the
+// call any type their bodies aren't written for: abs takes an integer or a
+// float type, and the float functions a float32 or a float64.
 //
 // The comparisons are written so that their edge cases are plain:
 //

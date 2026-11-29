@@ -1,19 +1,21 @@
 // Basic's maths as generic procedures (issue #230, spec 7.11): one min,
 // max, clamp and abs, and one of each of C's math functions, for whatever
-// types a call gives them. min, max and clamp take any type their bodies'
-// < and > take: an integer or a float type, an enum, and a struct that
-// declares the two operators (spec 7.13). abs takes an integer or a float
-// type: a signed integer below 0 is negated, so s8's -128 wraps to itself
-// (spec 5.8), an unsigned one comes back as it is, and a float has its sign
-// bit cleared. Each float function has an instance for float32, which calls
-// C's float function, and one for float64, which calls its double one:
-// each is called here with both, since a generic's body is only checked as
-// its instances' are, so that both branches of its #if are compiled and
-// run. Untyped arguments alone give their default type: min(1, 2.5) is
-// float32's, sqrt(2.0) is too, and so is sqrt(2), whose int the #modify
-// makes a float32 (spec 7.12). The results pinned to a type would not
-// compile as another. The same compiled, interpreted, in a top-level #run
-// and in a constant's.
+// types a call gives them. min, max and clamp take any type whose < (min),
+// > (max) or both (clamp) their bodies can use: an integer or a float type,
+// a pointer (spec 5.6), an enum, and a struct or a union that declares them
+// (spec 7.13), of which the numbers, an enum and a struct are here. abs
+// takes an integer or a float type: a signed integer below 0 is negated,
+// so s8's -128 wraps to itself (spec 5.8), an unsigned one comes back as it
+// is, and a float has its sign bit cleared. Each float function has an
+// instance for float32, which calls C's float function, and one for
+// float64, which calls its double one: each is called here with both,
+// since a generic's body is only checked as its instances' are, so that
+// both branches of its #if are compiled and run. Untyped arguments alone
+// give their default type: min(1, 2.5) is float32's, sqrt(2.0) is too, and
+// so is sqrt(2), whose int the #modify makes a float32 (spec 7.12). The
+// results pinned to s8 or float32 would not compile as another type, since
+// no wider type narrows to them implicitly (spec 3.13). The same compiled,
+// interpreted, in a top-level #run and in a constant's.
 #import "Basic";
 
 Mode :: enum { A; B; C; }
@@ -80,9 +82,8 @@ main :: () {
     print_byte(10);
 
     // Untyped arguments alone take their default type, float32 for each of
-    // these (spec 7.11, 7.12).
-    two64 : float64 = 2;
-    d: float64 = sqrt(two64);
+    // these (spec 7.11, 7.12), an int too: each float function's #modify
+    // makes it a float32, so each is called with one.
     f: float32 = sqrt(2.0);
     g: float32 = sqrt(2);
     m: float32 = min(1, 2.5);
@@ -94,7 +95,39 @@ main :: () {
     show32(f);
     show32(g);
     show32(m);
-    show64(d);
+    print_byte(10);
+    i1: float32 = cbrt(8);
+    i2: float32 = sin(0);
+    i3: float32 = cos(0);
+    i4: float32 = tan(0);
+    i5: float32 = asin(1);
+    i6: float32 = acos(1);
+    i7: float32 = atan(1);
+    i8: float32 = atan2(1, 1);
+    i9: float32 = exp(0);
+    i10: float32 = exp2(3);
+    i11: float32 = log(1);
+    i12: float32 = log2(8);
+    i13: float32 = log10(100);
+    i14: float32 = pow(2, 3);
+    i15: float32 = hypot(3, 4);
+    i16: float32 = floor(2);
+    i17: float32 = ceil(2);
+    i18: float32 = round(2);
+    i19: float32 = trunc(2);
+    i20: float32 = mod(7, 4);
+    start_line("untyped int");
+    show32(i1); show32(i2); show32(i3); show32(i4); show32(i5);
+    show32(i6); show32(i7); show32(i8); show32(i9); show32(i10);
+    show32(i11); show32(i12); show32(i13); show32(i14); show32(i15);
+    show32(i16); show32(i17); show32(i18); show32(i19); show32(i20);
+    print_byte(10);
+
+    // A typed argument fixes the instance: two64's is float64's, which a
+    // float32 parameter wouldn't take.
+    two64 : float64 = 2;
+    start_line("typed");
+    show64(sqrt(two64));
     print_byte(10);
 
     // Each float function's float32 instance, then its float64 one.

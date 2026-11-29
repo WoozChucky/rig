@@ -107,12 +107,14 @@ check('no problem matcher shares its owner with the live check\'s collection', (
 // tests/errors/NAME.err is what `rig build tests/errors/NAME.rig` prints,
 // run from the repository root: for each error a line
 // `FILE:LINE:COLUMN: error: MESSAGE`, then the source line and a caret under
-// the column, both indented by four spaces. FILE is NAME.rig, or a file it
-// #loads, in tests/errors/load/. The matcher must take each first line,
-// with the file, line and column the source and caret lines confirm, and no
-// indented line. A NAME.check.err, what `rig check` prints instead for a
-// program whose errors only `rig build` finds, may be empty, and is left
-// out (buildErrFiles).
+// the column, both indented by four spaces. FILE is NAME.rig, a file it
+// #loads in tests/errors/load/, or a module's file, written
+// @MODULES@/MODULE/FILE.rig (an error inside an instance of one of a
+// module's generics). The matcher must take each first line, with the
+// file, line and column the source and caret lines confirm, and no indented
+// line. A NAME.check.err, what `rig check` prints instead for a program
+// whose errors only `rig build` finds, may be empty, and is left out
+// (buildErrFiles).
 function buildErrFiles(dir) {
     return fs.readdirSync(dir).filter((f) => f.endsWith('.err') && !f.endsWith('.check.err'));
 }
