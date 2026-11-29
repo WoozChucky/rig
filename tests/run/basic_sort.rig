@@ -12,9 +12,10 @@
 // that is no order, which loses no element and touches nothing around
 // them. Then binary search, a lower bound, before the first element, among
 // equal ones, between two and after the last, of nothing and of elements of
-// no size, of strings, and of pairs by an int key, a key of another type
-// than the elements; the elements it hands compare, and when it calls it
-// not at all; compare_int at int's extremes; and a sort while compiling.
+// no size, of strings, of pairs by an int key, a key of another type than
+// the elements, and of bytes by untyped keys, whose type is compare's; the
+// elements it hands compare, and when it calls it not at all; compare_int
+// at int's extremes; and a sort while compiling.
 #import "Basic";
 
 // What a counting allocator was asked to do: how many allocations and
@@ -56,6 +57,15 @@ less_key :: (a: Pair, b: Pair) -> bool {
 // elements.
 compare_key :: (key: int, element: Pair) -> int {
     return compare_int(key, element.key);
+}
+
+// -1, 0 or 1 as key is below, equal to or above element, for binary_search
+// of bytes: given an untyped key, binary_search takes K from here, u8, and
+// not from the key's own default type, int.
+compare_u8 :: (key: u8, element: u8) -> int {
+    if key < element { return -1; }
+    if key > element { return 1; }
+    return 0;
 }
 
 // How many comparisons less_counted, never_less, always_less and
@@ -345,6 +355,7 @@ main :: () {
     blank : Counter;
     counting = Allocator.{counting_allocator_proc, *blank};
     empties : [4]Empty;
+    comparisons = 0;
     sort(empties, never_less, counting);
     sort(six, never_less, counting);
     index, found := binary_search(empties, Empty.{}, never_equal);
@@ -458,6 +469,16 @@ main :: () {
         index, found = binary_search(pairs, it, compare_key);
         show_search(index, found);
     }
+    print_line("");
+
+    // Bytes searched by untyped keys, whose type, u8, is compare_u8's: 4 is
+    // at 1, and 5 would go before 6, at 2.
+    bytes := u8.[2, 4, 6];
+    print_string("search by u8 key:");
+    index, found = binary_search(bytes, 4, compare_u8);
+    show_search(index, found);
+    index, found = binary_search(bytes, 5, compare_u8);
+    show_search(index, found);
     print_line("");
 
     // binary_search hands compare only elements among the ones it is

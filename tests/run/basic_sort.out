@@ -26,6 +26,7 @@ search empty: 0/false
 search no size: 0/false
 search strings: 4/true 6/false 0/true
 search by key: 3/true 7/false
+search by u8 key: 1/true 2/false
 search inside: outside false, calls for none 0
 compare_int: -1 0 1 -1 1
 search extremes: 0/true 1/false 1/true

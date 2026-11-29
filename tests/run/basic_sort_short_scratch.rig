@@ -1,0 +1,20 @@
+// Basic's sort_by_merging (issues #145, #230) given a scratch shorter than
+// half the elements. Elements already in order merge nothing, so the
+// scratch is never touched, and an empty one sorts them. Elements that need
+// a merge copy their left half out to the scratch through its view, so the
+// copy stops the program at the view's bounds check, at the line of
+// sort.rig this .err names, rather than writing past the scratch's end.
+#import "Basic";
+
+main :: () {
+    nothing : []int;
+    in_order := int.[0, 1, 2, 3, 4, 5, 6, 7];
+    sort_by_merging(in_order, nothing, less_int);
+    print("in order, no scratch: {}\n", in_order);
+
+    // Three to copy out, into a scratch of one.
+    items := int.[5, 4, 3, 2, 1, 0];
+    short : [1]int;
+    sort_by_merging(items, short, less_int);
+    print_line("not reached");
+}
