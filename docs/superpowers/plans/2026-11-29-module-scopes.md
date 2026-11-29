@@ -43,7 +43,7 @@ Then read `docs/rig-spec.md`:
   - `#import "NAME"` looks in the project first: its own module, then `PROJECT/modules/NAME`, then Rig's places. "there's no module" lists every place it looked.
   - `rig build` and `rig check` read the nearest `rig.lock` above the main file. A malformed one is an error.
   - A `#load` of a module's `module.rig` is now an `#import`. A file loaded from two scopes is an error.
-  - In cdb and Visual Studio, Basic's declarations are named `Basic::print_line`, so the breakpoint is `bp app!Basic::print_line`. gdb is unchanged (Fact 9).
+  - In cdb and Visual Studio, Basic's declarations are named `Basic::print_line`, so the breakpoint is `bp app!Basic::print_line`, and a Basic constant is printed with `?? Basic::TIME_TEXT_MAX`. gdb is unchanged (Fact 9).
   - The frames of a failed `#run` name a module's procedures qualified: `in Basic::assert (...)`.
   - A module's linker symbols are `MODULE.name`.
   - A diagnostic qualifies two types that read alike: `'paint.Color'`.
@@ -78,14 +78,14 @@ Then read `docs/rig-spec.md`:
   - Branch `issue/252-module-scopes`, worktree `C:\dev\rig-wt\252`, from `main` at 2facc45 or later. This plan is the first commit, as `docs/superpowers/plans/2026-11-29-module-scopes.md`.
   - Push and open a draft PR at once:
     - Body: `Fixes #252` and the `## Changed` list.
-    - Labels `compiler` and `language`, the issue's own. Milestone `6: Libraries`.
+    - Labels `compiler` and `language`, the issue's own, plus `editor` (Task 2 changes the extension, as #249 had it) and `library` (Task 6 changes Basic, as #250 had it). Milestone `6: Libraries`.
   - Push after each commit. If anything merges into `main`, run `git merge origin/main` (a merge commit, never a rebase).
   - **Commits:**
     - A summary line of at most 72 characters, in the imperative, then a blank line, an optional body, and nothing else.
     - Commit as `Nuno Silva` with the personal address. Check `git config user.name` and `git config user.email` before the first commit: never the work address.
     - Mention no assistant, no tool that wrote the code and no session anywhere: code, comments, tests, docs, commits, the PR. No `Co-Authored-By`, no trailers, no session links.
   - After each task, a reviewer checks it before the next one starts. After the last task, an independent review of the whole branch runs before the PR is marked ready. Every finding in code and tests gets fixed, minor ones included, and so does any wrong comment. Doc polish never holds the PR: it becomes issues labelled `documentation`.
-  - Tasks 1 and 2 touch different files, except for one field each in `src/ast.h` (`Ast_Load`), and may run in parallel worktrees. Tasks 3 to 6 run in order.
+  - Tasks 1 and 2 touch different files, except for one field each in `src/ast.h` (`Ast_Load`) and `docs/rig-spec.md`, where both rewrite 2.13 and 2.14 (and 9.3's message list), so running them in parallel worktrees means merging those sections by hand. Tasks 3 to 6 run in order.
 
 ## Facts (verified at 2facc45)
 
@@ -114,8 +114,10 @@ Then read `docs/rig-spec.md`:
 
      Every caller has a node with a `pos` at hand.
    - The deciding checker (`check_decider_new`, `:4920`) runs `declare_top_level` too.
-   - Operators are listed program-wide in `Checker.operators` (`check.h:136-145`).
-3. **`main` is recognised by name alone** at `ast.cpp:1271` (`ast_is_build_program`), `check_expr.cpp:1063, 1389`, `check_run.cpp:307`, `checker.cpp:3234, 3436, 5288` and `lower.cpp:1066, 1078, 5134`.
+   - Operators are listed program-wide in `Checker.operators` (`check.h:123-125`).
+   - Besides the #230 rule and the Preload finds, `in_module` decides which operator serves when the program's and a module's are declared twice (`checker.cpp:4514-4515`), and where `#compiler` is allowed (`checker.cpp:3765`, `check_generic.cpp:894`).
+   - Trees the unit tests parse without the loader (`tests/unit/helpers.cpp`'s `src`, `parse_into` alone) go to `check()` too, so they will have no scopes.
+3. **`main` is recognised by name alone** at `ast.cpp:1271` (`ast_is_build_program`), `check_expr.cpp:1063, 1389`, `check_run.cpp:307`, `checker.cpp:3234, 5288` and `lower.cpp:1066, 1078, 5134, 5205` (`is_entry`). `checker.cpp:3436` is another thing: a foreign procedure's C name may not be `main`, which stays a check of the name.
 4. **Symbols.**
    - `proc_symbol` (`lower.cpp:949-952`) gives an operator's or an instance's symbol, or else the plain name.
    - `proc_index` is keyed by symbol (`:440`).
@@ -124,7 +126,7 @@ Then read `docs/rig-spec.md`:
    - Internal globals already carry a `.` in their names (`type_info.N`, `lower.cpp:4171`; `const.N`, `:4643`). No Rig name has a `.` or a `$`.
    - `compiler_module_call` matches a `#compiler` procedure by `Ir_Proc.name`, its symbol (`compiler_module.cpp:188`).
    - The interpreter finds a foreign procedure by `ir_c_name` (`interp.cpp:341`). It names a frame by `Ir_Proc.source_name` (`interp.cpp:482`).
-5. **No `rig.lock` exists** in the repository or above `C:\dev\rig`. So a `tests/run` program's project would be `tests/run`, a `tests/errors` program's `tests/errors`, and so on. A spec example's is `.build/tests/spec/LINE` (runner header, `runner.cpp:177-216`). A unit test's `test.rig` sits in the repository's root, whose `modules/` is Rig's own place 2, so its project modules and Rig's are the same directory.
+5. **No `rig.lock` exists** in the repository or above `C:\dev\rig`, `C:\dev\rig-wt\252` or WSL's `~/rig-wt/252`. So a `tests/run` program's project would be `tests/run`, a `tests/errors` program's `tests/errors`, and so on. A spec example's is `.build/tests/spec/LINE` (runner header, `runner.cpp:177-216`). A unit test's `test.rig` sits in the repository's root, whose `modules/` is Rig's own place 2, so its project modules and Rig's are the same directory.
 6. **Today's compiler** (`C:\dev\rig\bin\rig.exe`, rig 0.5.0, 8d23d08):
    - `#scope_file` at the top level gives `expected identifier, found directive`.
    - `B :: #import "Basic";` gives `#import can only be at the top level`, at the `#import`.
@@ -133,21 +135,22 @@ Then read `docs/rig-spec.md`:
 7. **Tests that rely on today's rules:**
    - `tests/run/basic_import_and_load.rig` and `basic_print.rig` `#load "../../modules/Basic/module.rig"`. After this issue that is an import, and both still pass. `basic_print` declares C's `putchar` itself, which still works.
    - `tests/run/preload_imported_too.rig` imports Preload twice and `#load`s it by path.
-   - `tests/errors/basic_name_taken.rig` (with `load/basic_name_taken_outer.rig` and `_inner.rig`) pins #230's rule. Task 3 moves it to `tests/run`.
-   - `tests/errors/import_unknown_module.err` gains the project's place.
+   - `tests/errors/basic_name_taken.rig` (with `load/basic_name_taken_outer.rig` and `_inner.rig`) pins #230's rule, and so does the unit test `a_module_keeps_a_name_against_the_program` (`tests/unit/test_load.cpp:2420`). Task 3 moves the first to `tests/run` and rewrites the second. Its neighbour `a_module_keeps_an_operator_against_the_program` (`:2458`) pins Decision 10's kept rule.
+   - `tests/errors/import_unknown_module.err` and `import_wrong_case.err` gain the project's place, and so do the three "there's no module" expectations of `tests/unit/test_load.cpp` (`:1220, 1312, 1345`), whose main files are in their test directories. The Preload one (`:2671`, and `runner.cpp:1999`) stays: Preload is looked for in Rig's places alone (Decision 3).
    - `tests/errors/basic_assert_run.err:4,10` and `generic_run.err:4` show `in assert (@MODULES@/Basic/assert.rig:66:5)`.
-   - `tests/debug/basic_generic.cdb:4-10` uses `x basic_generic!table_set*` and `bp @!"basic_generic!table_set(K = string, V = int)"`. `break_at_allocation.cdb:4` uses `bp break_at_allocation!memory_debugger_break`.
-   - Eight `.cdb.expect` files name Preload's `Context` (`aggregates`, `basic_generic`, `constants`, `generics`, `implicit_context`, `operators`, `procedure_constant`, `procedure_values`).
+   - `tests/debug/basic_generic.cdb:4-10` uses `x basic_generic!table_set*` and `bp @!"basic_generic!table_set(K = string, V = int)"`. `break_at_allocation.cdb:4` uses `bp break_at_allocation!memory_debugger_break`, and its `.cdb.expect` names Basic's `alloc`, `sprint`, `free`, `resize` and memory debugger procedures in `k`. `constants.cdb` prints Basic's `TIME_TEXT_MAX` (`?? TIME_TEXT_MAX`, `time.rig:36`), and `constants.gdb` prints it too (`print TIME_TEXT_MAX`). Only these three debugger tests import Basic.
+   - Seven `.cdb.expect` files name Preload's `Context` (`aggregates`, `basic_generic`, `generics`, `implicit_context`, `operators`, `procedure_constant`, `procedure_values`), and two more name its `Allocator` or `heap_allocator_proc` (`constants`, `resizable_array`): nine name a Preload declaration.
 8. **The DWARF unit's language is C99** (`llvm_backend.cpp:756`; spec 10.7 at `rig-spec.md:5475`).
    - Functions are made at `:1404-1405` with the file as their scope and no linkage name.
-   - Structs are made at `:945-972`, with the file as their scope and an empty unique id.
+   - Structs are made at `:945-972`, with the file as their scope and an empty unique id; a struct's stand-in, a forward declaration of its name, at `:909`; an enum at `:1163`.
+   - Globals' debug names are `Ir_Global.name` (`:2235`), and top-level constants' are their `Ir_Var.name` in `Ir_Module.constants` (`:2115`), both scoped in the unit.
    - The C API has `LLVMDIBuilderCreateNameSpace`.
 9. **gdb with a C99 unit ignores namespaces.** Probe: IR with `DINamespace`s for `json`, `paint` and `Basic`, linked with clang 23.1.5 and run under gdb 17.1 in WSL (`~/rig-scratch/probe252`).
    - With `DW_LANG_C99`:
      - `break skip_spaces` sets 2 locations, and `break print_line` works.
      - `break json::skip_spaces` is `Function "json::skip_spaces" not defined`.
      - Backtraces and `info functions` show plain names (`skip_spaces (x=1)`).
-     - `print json::red` is `No symbol "red" in namespace "json"`, so the namespace exists but holds nothing gdb can name.
+     - `print json::red` is `No symbol "red" in namespace "json"`, so the namespace exists but holds nothing gdb can name; `print red` and `ptype red` find json's global (probe `ns2c`, `c3.gdb`).
      - `ptype struct Color` with two modules' `Color` shows one of them.
    - With `DW_LANG_C99` and a qualified `DW_AT_name` (`json::skip_spaces`), the backtrace is qualified, but `break skip_spaces` and `break print_line` fail.
    - With `DW_LANG_C_plus_plus` and parameterless Itanium linkage names (`_ZN4json11skip_spacesE`):
@@ -175,6 +178,8 @@ Then read `docs/rig-spec.md`:
 12. **Basic's README lists about every top-level name** of Basic's 333. Among the names that no test, spec example or site page uses are:
     - the C layer, documented as public;
     - helpers of Basic's own procedures: `format_u64_after`, `format_float_word`, `gather_directory_name`, `memory_debugger_bad_call`, `memory_debugger_gives_back_all`, `memory_debugger_less`, `memory_debugger_plural`, `memory_debugger_write`, `run_through_shell`, `shell_command_line`, `to_wide_path`, `print_formatted`, `print_enum`, `Arena_Block`, `Pool_Slot`, `Table_Entry_State`, `FILE_PIECE_MAX`, `PCG_MULTIPLIER`.
+    - Three of them are in a top-level `#if OS == .WINDOWS` branch: `shell_command_line` and `run_through_shell` alone in `environment.rig:266-385`'s, and `to_wide_path` in `wide.rig:44-117`'s, beside the public `to_wide_string` and `from_wide_string`.
+    - `memory_debugger_bad_call` is a frame name in `break_at_allocation`'s `.gdb.expect` and `.cdb.expect`, no use of the name.
 
     Tests use some of the per-system C layer: `c_get_file_attributes_w`, `C_INVALID_FILE_ATTRIBUTES` and `C_FILE_ATTRIBUTE_DIRECTORY` in `basic_directory` and `basic_file_utf8`, and `c_fileno` in `basic_directory` and `basic_file`. Compiler's six names are all public.
 13. **The runner** (`tests/runner.cpp`):
@@ -197,7 +202,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
    - `project_find(path)` makes the main file's directory absolute and walks up to the root, taking the first directory that holds a regular file named `rig.lock`. A directory named `rig.lock` doesn't count.
    - With none found, the project is the main file's own directory, which needn't exist (`rig check --stdin`).
    - `rig build` with no file uses `build.rig`, so the walk starts from the current directory.
-   - A workspace takes its build program's `Project`, passed in `Load_Options.project`.
+   - A workspace takes its build program's `Project`, passed in `Load_Options.project`. The driver learns the build program's through `Load_Options.project_found`, which `load_program` fills in, and keeps it in its `Compilation`.
 2. **`rig.lock`, read in this issue:**
    - Blank lines and lines whose first non-blank character is `#` are skipped.
    - The first other line must be `rig.lock 1`, words separated by spaces or tabs.
@@ -223,13 +228,15 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
 5. **Scopes on the tree.**
    - Scope 0 is the program's, named `program`.
    - Each module gets its scope when its `module.rig` is first reached, named after the module. A project's own module is named by its lock line.
-   - Preload's scope is marked, and is first in load order.
+   - Preload's scope is marked, and is first in load order. Preload is reached right after the main file (`add_preload`, before any `#load` is followed), so it is `scopes[1]`, before every other module.
    - A file's scope is the scope of the load that first reads it:
      - a `#load`'s holder's scope;
      - for an `#import`, or a `#load` whose target is by identity the `module.rig` that `module_find` gives for its directory's name, or the project's own module, the module's scope.
-6. **A file reached from two scopes** is an error at the later load's string, and that load fails: `'PATH' is loaded by both json and the program; a file belongs to one module` (`by both json and paint` for two modules). The scope that has the file comes first. The failed load sets `lost_a_file`, so no names cascade.
+     - The main file and a workspace's further files are the program's. A main file that is Preload's `module.rig` (`rig check modules/Preload/module.rig`) makes `preload_scope` 0.
+   - A tree no loader made (a unit test's `parse_into` alone) has no `scopes`: every file is then the program's, scope 0, and `preload_scope` is -1. Every stage that reads a file's scope reads it so.
+6. **A file reached from two scopes** is an error at the later load's string, and that load fails: `'PATH' is loaded by both json and the program; a file belongs to one module` (`by both json and paint` for two modules). PATH is the file's absolute path (`Source_File.absolute_path`), so one message serves however each load spells it. "Later" is in reading order (`follow_load`): a file's own loads are followed when it is parsed, so the main file's `#load` reads a file before a module that the main file imports is parsed, whatever their order in the main file. The scope that has the file comes first. The failed load sets `lost_a_file`, so no names cascade.
 7. **Visibility in the parser.**
-   - Each file starts at `VISIBILITY_EXPORT`. `#scope_module`, `#scope_file` and `#scope_export` at a file's top level each set the visibility of every declaration after them in that file: procedures, structs, unions, enums, constants, globals, named imports, and `#import`s (which become file-only).
+   - Each file starts at `VISIBILITY_EXPORT`. `#scope_module`, `#scope_file` and `#scope_export` at a file's top level each set the visibility of every declaration after them in that file: procedures, structs, unions, enums, constants, globals, named imports, and `#import`s (which become file-only after `#scope_file`). That includes the declarations inside a later top-level `#if`'s branches, which take the visibility in force before the `#if`.
    - Operators, `#load`s and `#run`s ignore it. An operator is in no scope.
    - A directive takes no `;`.
    - Anywhere but a file's top level, the message is `#scope_file can only be at the top level` (and the same for `#scope_module` and `#scope_export`).
@@ -252,7 +259,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
    - Any scope's declaration of a Preload name or a predeclared name is today's error, at the declaration.
    - Names of different scopes never clash.
    - A named import's name is a declaration of its scope, with its visibility.
-10. **Operators** stay program-wide. 7.13's "declared twice" rule is kept as it is today: between the program and a module, it is said at the program's and the module's serves. Its wording stops citing 4.6's replaced rule.
+10. **Operators** stay program-wide. 7.13's "declared twice" rule is kept as it is today: between the program and a module, it is said at the program's and the module's serves. Its wording stops citing 4.6's replaced rule. "A module's" is now a file outside the program's scope (`Ast_File.file_scope`), not `Source_File.in_module` (`checker.cpp:4514`), so a project's module serves as Rig's do.
 11. **`main`.**
     - The entry point is the program scope's `main`, whatever its visibility. A module's `main` is an ordinary procedure.
     - The checker sets `Ast_Proc.is_program_main`, and Fact 3's sites read it.
@@ -288,7 +295,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
     - each is reported as `tests/projects/NAME/tests/P`;
     - `@PROJECT@` stands for `NAME`'s absolute path;
     - outputs go to `.build/tests/projects/NAME/`.
-19. **Spec examples** may write `file=modules/NAME/F.rig` (segments of letters, digits, `_`, `-` and `.`, never `..`) and `file=rig.lock`. Each is written under the example's directory.
+19. **Spec examples** may write `file=modules/NAME/F.rig` (segments of letters, digits, `_`, `-` and `.`, never `..`) and `file=rig.lock`. Each is written under the example's directory. The `modules/` and `rig.lock` an earlier run left there are removed first, as its `.rig` files are (`runner.cpp:183`).
 
 ## Review Focus
 
@@ -339,8 +346,8 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
   - `tests/projects/shadow_basic/`: `rig.lock` (`rig.lock 1` only), `modules/Basic/module.rig`, `tests/project_basic.rig` with its `.out`;
   - `tests/projects/bad_lock/`: `rig.lock` (`rig.lock 2`), `errors/any.rig` with its `.err`;
   - `tests/build/workspace_project/`: `rig.lock`, `modules/greet/module.rig`, `build.rig`, `src/main.rig`, a decoy `src/rig.lock` naming `module decoy`, a decoy `src/modules/greet/module.rig`, `expected.programs` and `main.out`.
-- Modify: `tests/errors/import_unknown_module.err`.
-- Test: `tests/unit/test_load.cpp`.
+- Modify: `tests/errors/import_unknown_module.err` and `import_wrong_case.err`.
+- Test: `tests/unit/test_load.cpp`, whose three "there's no module" expectations (Fact 7) gain the project's place.
 
 **Interfaces:**
 - Produces:
@@ -363,6 +370,8 @@ bool project_read_lock(Arena *a, String lock_path, String text, Project *project
 String module_find(Arena *a, const Project *project, const Module_Places *places, String name,
                    Array<String> *looked);
 // Load_Options gains:  const Project *project;  // null: project_find on the main file's path
+//                      Project *project_found;  // when given, set to the project used (the one given or found),
+//                                               // its strings in the tree's arena
 
 // ast.h
 struct Ast_Scope {   // the program's or a module's (spec 2.14)
@@ -371,7 +380,8 @@ struct Ast_Scope {   // the program's or a module's (spec 2.14)
     bool is_preload;
 };
 // Ast_File gains: Array<Ast_Scope> scopes;  // [0] the program's, then each module as first reached
-//                 Array<s32> file_scope;    // file_scope[f]: file f's scope
+//                                           // (Preload's first of them, [1]); empty for a tree no loader made
+//                 Array<s32> file_scope;    // file_scope[f]: file f's scope; a file past its end is the program's
 //                 s32 preload_scope;        // -1 without Preload
 // Ast_Load gains: s32 imports;  // the scope an #import, or a #load of a module's module.rig, imports;
 //                               // -1 for a plain #load or a failed one
@@ -392,7 +402,7 @@ struct Ast_Scope {   // the program's or a module's (spec 2.14)
     - `Basic` → place 1's;
     - `Nope` → `{}`, with `looked` holding `PROJECT/modules` and the two places.
     - `Preload` through `load_program` is the places' own even with `PROJECT/modules/Preload/module.rig` present.
-  - `scopes_of_files`: `main.rig` loads `b.rig` and imports `m`, whose `module.rig` loads `c.rig` and `../shared/d.rig`. `scopes` is `program`, `m` and Preload's, and `file_scope` puts main and b in 0, and `module.rig`, c and d in `m`'s. `Ast_Load.imports` is set on the `#import` and -1 on the `#load`s.
+  - `scopes_of_files`: `main.rig` loads `b.rig` and imports `m`, whose `module.rig` loads `c.rig` and `../shared/d.rig`. `scopes` is `program`, `Preload` and `m`, in that order (Decision 5), and `file_scope` puts main and b in 0, and `module.rig`, c and d in `m`'s. `Ast_Load.imports` is set on the `#import` and -1 on the `#load`s.
   - `load_of_a_module_file_is_an_import`: `#load "modules/m/module.rig";` beside `#import "m";` reads one file, and both loads have `imports` set to `m`'s scope.
   - `file_loaded_from_two_scopes`: main loads `shared.rig` and imports `m`, whose `module.rig` loads `../../shared.rig`. That gives exactly one error, at `m`'s `#load` string: `'.../shared.rig' is loaded by both the program and m; a file belongs to one module`. `lost_a_file` is set.
   - `workspace_uses_the_given_project`: `Load_Options.project` pointing at `p` makes `p/q/main.rig`'s `#import "util"` find `p/modules/util`, though `p/q/rig.lock` exists.
@@ -416,11 +426,11 @@ struct Ast_Scope {   // the program's or a module's (spec 2.14)
   - `tests/projects/own_module`:
     - its lock is `# rig.lock\nrig.lock 1\nmodule shapes\n`, and its `module.rig` loads `area.rig`;
     - `tests/uses_own.rig` imports `shapes` and `util` and prints `square_area(3)`;
-    - `errors/loaded_by_both.rig` holds `#import "shapes"; #load "../area.rig";`, and its `.err` is Decision 6's message at the `#load` string, with `@PROJECT@/area.rig`.
+    - `errors/loaded_by_both.rig` holds `#import "shapes"; #load "../area.rig";`. The program's `#load` reads `area.rig` first (Decision 6's reading order), so its `.err` is Decision 6's message at `@PROJECT@/module.rig`'s `#load "area.rig"` string: `'@PROJECT@/area.rig' is loaded by both the program and shapes; a file belongs to one module`.
   - `tests/projects/shadow_basic`: `#import "Basic"; main :: () { greet(); }` prints the project Basic's `greet` line, and Rig's Basic isn't read.
   - `tests/projects/bad_lock/errors/any.rig`: the `.err` is `rig: error: @PROJECT@/rig.lock:1: rig.lock format 2 isn't one this rig reads; it reads 1`, alone, with exit 1.
   - `tests/build/workspace_project`: the workspace's `src/main.rig` imports `greet` and prints `greet from the build program's project`. The decoys print something else, and the lock's `module decoy` isn't found.
-  - `import_unknown_module.err` becomes `... (looked in @PROJECT@/modules, @BIN_MODULES@ and @MODULES@)`.
+  - `import_unknown_module.err` and `import_wrong_case.err` become `... (looked in @PROJECT@/modules, @BIN_MODULES@ and @MODULES@)`.
 - [ ] **Step 5: Write the spec, then run the tests.** Write the spec sections above, with a ```` ```rig ```` example using `file=modules/greet/module.rig` (Decision 19). Then run both hosts' full commands (Global Constraints). Expected: everything passes, and `basic_import_and_load`, `basic_print` and `preload_imported_too` are unchanged.
 - [ ] **Step 6: Commit.** `git commit -m "Find a project's modules and give each file a scope"`, then push.
 
@@ -465,7 +475,7 @@ enum Visibility : u8 { VISIBILITY_EXPORT, VISIBILITY_MODULE, VISIBILITY_FILE }; 
   - `scope_directive_mistakes`, each alone, exactly:
     - in a body → `#scope_file can only be at the top level`, at the `#`;
     - in a top-level `#if` branch → `#scope_module can't be in an #if's branch, for now`;
-    - among a struct's fields → `#scope_export can only be at the top level`, and the struct is given up unless the directive is in column 1, where it is the next declaration;
+    - among a struct's fields → `#scope_export can only be at the top level`, and the struct is given up unless the directive is in column 1, where it is the next declaration and the struct's message is today's `expected '}', found directive`, as for a `#load` there;
     - after a signature → `expected '{', found directive`;
     - `J :: #import;` → `expected a string after #import, as in #import "Basic";`;
     - `J : #import "x";` → today's message for `:` followed by a directive.
@@ -509,7 +519,7 @@ enum Visibility : u8 { VISIBILITY_EXPORT, VISIBILITY_MODULE, VISIBILITY_FILE }; 
   - `tests/errors/module_names.rig` with its `.err`.
 - Delete:
   - `tests/errors/basic_name_taken.rig` and `.err`, and `tests/errors/load/basic_name_taken_outer.rig` and `_inner.rig`. Move the `load/` files to `tests/run/load/`.
-- Test: `tests/unit/test_checker.cpp`.
+- Test: `tests/unit/test_checker.cpp`; and `tests/unit/test_load.cpp`, whose `a_module_keeps_a_name_against_the_program` (`:2420`, #230's rule) becomes `the_program_keeps_its_names_against_a_module`: the same files, but the program's `widget` and `gadget` taking and returning an `int` (today's take nothing, which only Alpha's taking the calls made work); no messages, main's calls finding the program's, and Alpha's `use_both` Alpha's own.
 
 **Interfaces:**
 - Consumes:
@@ -541,7 +551,7 @@ s32 check_scope_of(Checker *c, s32 file);
     - `m` declares `pub :: () {}` and `#scope_module hid :: () {}`, plus `#scope_file own :: () {}` in its `part.rig`.
     - In main, `#import "m";` and `main :: () { pub(); hid(); own(); }` give `unknown identifier 'hid'` and `unknown identifier 'own'`.
     - Inside `m`, `module.rig` calling `hid()` and `part.rig` calling `own()` say nothing. `module.rig` calling `own()` is `unknown identifier 'own'`.
-  - `program_name_precedes_import` (replaces #230): `#import "Basic"; min :: (a: int, b: int) -> int { return a; } main :: () { x := min(1, 2); }` gives no messages. The call's `proc` is the program's `min`, and Basic's `clamp` instance still calls Basic's generic `min`.
+  - `program_name_precedes_import` (replaces #230): `#import "Basic"; min :: (a: int, b: int) -> int { return a; } hash :: (x: int) -> int { return x; } main :: () { x := min(1, 2); t: Table(string, int); table_set(*t, "a", 1); }` gives no messages. The call's `proc` is the program's `min`, and Basic's `table_set(K = string, V = int)` instance still calls Basic's generic `hash` (its `hash(T = string)` instance), not the program's. (No Basic procedure calls `min`: `clamp` compares directly.)
   - `imports_not_passed_on`: `m` imports `n`, whose `deep` is public. main imports `m` and calls `deep()` → `unknown identifier 'deep'`. Code inside `m` calling `deep()` says nothing.
   - `import_ambiguity`: `m` and `n` each declare public `Color :: struct { v: int; }`. main imports both, and `c: Color;` gives exactly:
     ```
@@ -574,10 +584,11 @@ s32 check_scope_of(Checker *c, s32 file);
     - A top-level `#run` calls `shapes`' public procedure, and its `.build.out` holds what that prints.
     - `main` prints each module's result and the program's own.
   - `tests/run/module_generics.rig` covers Review Focus 3's run cases, a `#run` among them.
-  - `tests/run/basic_name_free.rig`, the old `basic_name_taken` program:
-    - its `min`, `Table`, `sort` (outer) and `hash` (inner) are the program's;
-    - Basic's `table_set` still hashes with Basic's own `hash`;
-    - `main` prints `min(1, 2)`, `Table.{7}.x`, `sort_me()` and `table_find`'s result.
+  - `tests/run/basic_name_free.rig`, the old `basic_name_taken` program, rewritten to run:
+    - its `min`, `Table`, `sort` (outer) and `hash` (inner) are the program's. Its `Table` is `#scope_file` in the main file, so `load/basic_name_taken_inner.rig` can still name Basic's `Table(string, int)` (Decision 8's step 3 then step 4), there being no named import before Task 4;
+    - the inner file's procedure fills a Basic `Table(string, int)` with `table_set` and gives `table_find`'s result: Basic's `table_set` still hashes with Basic's own `hash`;
+    - `sort_me` calls the program's own `sort`, which now takes precedence over Basic's (the old one called Basic's `sort(items, less_int)`), while Basic's own calls of its `sort` still find Basic's;
+    - `main` prints `min(1, 2)`, `Table.{7}.x`, `sort_me()` and the inner procedure's `table_find` result.
   - `tests/errors/module_names.rig` holds the ambiguity message and one each of `hid` and `own` unknown.
 - [ ] **Step 5: Write the spec, then run the tests.** Write the sections above, and add this task's `## Changed` entries (Global Constraints). Then run both hosts' full commands. Expected: everything passes, `basic_*` unchanged.
 - [ ] **Step 6: Commit.** `git commit -m "Give each module and the program a scope of its own"`, then push.
@@ -631,7 +642,7 @@ void check_type_names(Checker *c, Type *a, Type *b, String *a_name, String *b_na
     - `t: J.Nope;` → `'Nope' isn't one of m's public names`.
   - `plain_and_named_together`: `#import "m"; J :: #import "m";`, then `parse("1")` and `J.parse("1")` give no messages.
   - `messages_qualify_alike_types`, each exactly:
-    - `m` and the program each declare `Color :: struct { v: int; }`, and the program's `a: Color = m_color();` (with `M :: #import "m"; m_color :: () -> M.Color`) gives `can't convert 'm.Color' to 'program.Color'`, in today's conversion wording;
+    - `m` and the program each declare `Color :: struct { v: int; }`, and the program's `a: Color = m_color();` (with `M :: #import "m"; m_color :: () -> M.Color`) gives today's conversion message, qualified: `a value of type 'm.Color' doesn't convert to 'program.Color' implicitly`;
     - with the program's type renamed `Hue`, the message is today's plain one;
     - `*m.Color` against `*program.Color` is qualified at depth.
 - [ ] **Step 2: Run them to see them fail.** Run `bin\unit-tests.exe named_import`. Expected: FAIL.
@@ -639,12 +650,12 @@ void check_type_names(Checker *c, Type *a, Type *b, String *a_name, String *b_na
   - `check_member` resolves `J.x` through the alias's scope, public names only.
   - `resolve_type_or_void` and the instance resolution handle a `qualifier`.
   - Fact 2's names-a-type sites call `check_named_decl`.
-  - `check_type_names` goes into every diagnostic that formats two or more `type_name()` results. Find them with `grep -n 'type_name(c->arena' src/check*.cpp`: the conversion, argument, assignment, return, operand-mismatch, cast, switch and `#symmetric` messages, about 20 in all.
+  - `check_type_names` goes into every diagnostic that formats two or more `type_name()` results. Find them with `grep -n 'type_name(c->arena' src/check*.cpp` (98 calls at 2facc45, 67 in `check_expr.cpp`, 27 in `checker.cpp`, 4 in `check_generic.cpp`; many messages span lines, so read each): the conversion, argument, assignment, return, operand-mismatch, cast, switch and `#symmetric` messages among them.
   - `Type.scope_name` is set in `new_struct_type`, `declare_enum_type` and `make_struct_instance`.
 - [ ] **Step 4: Write the end-to-end tests.**
   - `tests/run/module_named_import.rig` imports `tests/run/modules/paint` by name as `P` and plainly, and uses every form of Step 1, printing each.
   - `tests/errors/module_named_mistakes.rig` holds one of each mistake from Step 1.
-  - `tests/errors/module_generic_mistakes.rig`, Review Focus 3's error: a generic of `shapes` instantiated with the program's `Item`, whose body assigns an `Item` (the program's) to a `shapes.Item`. It gives `can't convert 'program.Item' to 'shapes.Item'`, then `    in 'make' with T = Item, called at ...`.
+  - `tests/errors/module_generic_mistakes.rig`, Review Focus 3's error: a generic of `shapes` instantiated with the program's `Item`, whose body assigns an `Item` (the program's) to a `shapes.Item`. It gives `a value of type 'program.Item' doesn't convert to 'shapes.Item' implicitly`, then `    in 'make' with T = Item, called at ...`.
 - [ ] **Step 5: Write the spec, then run the tests.** Run both hosts' full commands. Expected: everything passes.
 - [ ] **Step 6: Commit.** `git commit -m "Reach a module by name, and qualify types that read alike"`, then push.
 
@@ -664,26 +675,28 @@ void check_type_names(Checker *c, Type *a, Type *b, String *a_name, String *b_na
 **Files:**
 - Modify:
   - `src/lower.cpp`: `proc_symbol`, `declare_proc`, `lower_global`, `constant_index`, `hides_a_name`, a program-wide symbol table;
-  - `src/ir.h`: `Ir_Proc.debug_scope`, and `Ir_Global.debug_scope` and `.source_name`;
-  - `src/llvm_backend.cpp`: namespaces at `:1404`, `:945-972`, `:1800`, `:2115` and `:2235`;
+  - `src/ir.h`: `Ir_Proc.debug_scope`, `Ir_Global.debug_scope` and `.source_name`, and `Ir_Var.debug_scope` (a top-level constant's, in `Ir_Module.constants`);
+  - `src/llvm_backend.cpp`: namespaces at `:1404` (functions), `:909` (a struct's stand-in), `:945-972` (structs and unions), `:1163` (enums), `:2115` (constants) and `:2235` (globals, named by `source_name`); `:1800`, a procedure's own data constant, stays in its block;
   - `src/interp.cpp:482`;
   - `src/compiler_module.cpp:188`.
 - Modify:
   - `tests/errors/basic_assert_run.err:4,10` and `generic_run.err:4` (`in Basic::assert`);
-  - `tests/debug/basic_generic.cdb` (`x basic_generic!Basic::table_set*`, `bp @!"basic_generic!Basic::table_set(K = string, V = int)"` and the rest) and its `.cdb.expect`, `tests/debug/break_at_allocation.cdb` (`bp break_at_allocation!Basic::memory_debugger_break`) and its `.cdb.expect`. Only the qualified names change.
+  - `tests/debug/basic_generic.cdb` (`x basic_generic!Basic::table_set*`, `bp @!"basic_generic!Basic::table_set(K = string, V = int)"` and the rest) and its `.cdb.expect`, `tests/debug/break_at_allocation.cdb` (`bp break_at_allocation!Basic::memory_debugger_break`) and its `.cdb.expect`, and `tests/debug/constants.cdb` (`?? Basic::TIME_TEXT_MAX`; its `.cdb.expect` should stay, and `constants.gdb`'s `print TIME_TEXT_MAX` keeps working, Fact 9). Only the qualified names change.
 - Create:
   - `tests/run/module_same_names.rig` with its `.out` and `.build.out`, using `tests/run/modules/shapes` and `paint` grown as Review Focus 2 says;
   - `tests/debug/module_scopes.rig` with its `.gdb`, `.gdb.expect`, `.cdb` and `.cdb.expect`, and `tests/debug/modules/shapes/` and `tests/debug/modules/paint/`.
 - Test: `tests/unit/test_ir.cpp`, `tests/unit/test_llvm.cpp`.
 
 **Interfaces:**
-- Consumes: Task 3's `check_scope_of` and Task 4's `Type.scope_name`.
+- Consumes: Task 1's `Ast_File.scopes`, `.file_scope` and `.preload_scope` (lowering has the tree but no `Checker`, so it can't call Task 3's `check_scope_of`), Task 3's `Ast_Proc.is_program_main`, and Task 4's `Type.scope_name`.
 - Produces:
 ```cpp
 // ir.h
 // Ir_Proc gains:   String debug_scope;  // the namespace a debugger names it in: its module's name; empty for
 //                                       // the program's and Preload's (Decision 15)
 // Ir_Global gains: String debug_scope; String source_name;  // name stays the symbol
+// Ir_Var gains:    String debug_scope;  // a top-level constant's (Ir_Module.constants), as Ir_Global's; empty
+//                                       // for every other variable
 ```
 
 - [ ] **Step 1: Write the failing unit tests.**
@@ -704,7 +717,7 @@ void check_type_names(Checker *c, Type *a, Type *b, String *a_name, String *b_na
   - `compiler_module_call` matches `ir_c_name(proc)`.
 - [ ] **Step 4: Write the end-to-end and debugger tests.**
   - `tests/run/module_same_names.rig` covers Review Focus 2, compiled and interpreted. Its top-level `#run` calls each module's `helper` and each `pick` instance.
-  - `tests/debug/module_scopes.rig`: `shapes` and `paint` each declare a `#scope_module helper`, a `Color` of a different layout, a `#scope_file` `Node`, and a global pointer to each. `main` calls both helpers.
+  - `tests/debug/module_scopes.rig`: `shapes` and `paint` each declare a `#scope_module helper`, a `Color` of a different layout, a `#scope_file` `Node`, and a global pointer to each. `shapes` has a second file with its own `#scope_file` `Node` of another layout (`Node$2`). The program declares a generic `Box :: struct (T: Type)` and, through `S :: #import "shapes";` and `P :: #import "paint";`, globals pointing at a `Box(S.Color)` and a `Box(P.Color)`, debug-named `Box(shapes::Color)` and `Box(paint::Color)` (Review Focus 5, Decision 15). `main` calls a public procedure of each module, which calls its `#scope_module` helper: `main` itself can't name the helpers.
     - The gdb script:
       - `break helper` → `Breakpoint 1 at ...: helper. (2 locations)`;
       - `run` and `bt` → `helper (...) at .../tests/debug/modules/shapes/module.rig:L`;
@@ -715,8 +728,8 @@ void check_type_names(Checker *c, Type *a, Type *b, String *a_name, String *b_na
       - `bp module_scopes!shapes::helper`, `g` and `k` → `module_scopes!shapes::helper`;
       - `?? shapes::shapes_color->r2` → shapes' field;
       - `?? paint::paint_color->g` → paint's field;
-      - the same for each module's `Node` pointer. This pins Fact 11.
-  - Update the four `.cdb`/`.cdb.expect` files and the two `.err` files (Files). Diff each against `git show HEAD:...` and confirm that only qualified names changed.
+      - the same for each `Node` pointer, `Node$2`'s included, and each `Box(Color)` pointer. This pins Fact 11.
+  - Update the five `.cdb`/`.cdb.expect` files and the two `.err` files (Files). Diff each against `git show HEAD:...` and confirm that only qualified names changed.
 - [ ] **Step 5: Write the spec, then run the tests.** Run both hosts' full commands, with `RIG_DEBUGGER_TESTS=required`. Expected: everything passes, and every other `.gdb.expect` and `.cdb.expect` is unchanged (Q 2's recommendation).
 - [ ] **Step 6: Commit.** `git commit -m "Give module declarations unique symbols and debug namespaces"`, then push.
 
@@ -750,12 +763,14 @@ Array<String> ast_public_names(Ast_File *file, s32 scope, Arena *a);
 
 - [ ] **Step 1: Write the failing test** `module_readmes_list_their_public_names`. It loads a program importing `Basic` and `Compiler` with rig's own places. For each module:
   - every name from `ast_public_names` appears in the module's `README.md` as a code span starting with it: `` `NAME` ``, `` `NAME(``, `` `NAME :: `` or `` `NAME: ``;
-  - no `#scope_module` name of the module appears as such a code span.
+  - no `#scope_module` name of the module appears as such a code span;
+  - each of Decision 17's 18 names is a `#scope_module` declaration of Basic's, none of them in `ast_public_names`.
 
-  It fails on Basic today, since Fact 12's helpers are public and listed.
+  It fails on Basic today through the last check, since Fact 12's helpers are public. (The first two alone pass today: the README lists every top-level name, and nothing is `#scope_module` yet.)
 - [ ] **Step 2: Run it to see it fail.** Run `bin\unit-tests.exe module_readmes`. Expected: FAIL, naming `format_u64_after` first.
 - [ ] **Step 3: Move Decision 17's names under `#scope_module`, and rewrite the READMEs.**
   - Group the private declarations at each file's end where they can move, so one `#scope_module` serves a file. Where a private declaration must stay in place for its comment's sake, use `#scope_module` before it and `#scope_export` after it.
+  - The three in `#if` branches (Fact 12) can't have a directive inside the branch (Decision 7, Settled 4). `environment.rig`'s branch holds only its two, so `#scope_module` goes before that `#if` and `#scope_export` after it. `wide.rig`'s branch also holds public procedures, so `to_wide_path` moves into an `#if OS == .WINDOWS` of its own, after a `#scope_module`.
   - Add the `## Changed` entry listing the private names.
 - [ ] **Step 4: Run the tests.** Run both hosts' full commands, then both release builds with both test programs, then `cd site && npm ci && npm run docs:build`. Expected: everything passes, and no `tests/run` program needed a change: none uses a private name (Fact 12).
 - [ ] **Step 5: Commit.** `git commit -m "Hide Basic's internal helpers under #scope_module"`, then push. Mark the PR ready after the independent review.
@@ -784,8 +799,8 @@ Array<String> ast_public_names(Ast_File *file, s32 scope, Arena *a);
    - **(c) Qualified `DW_AT_name`s under C99.** gdb's backtraces show `json::skip_spaces`, but `break skip_spaces` and `break print_line` stop working, against the issue.
    - **Recommendation: (a).** It meets every binding decision, keeps the debugger tests stable, and leaves (b) open as a later issue if gdb's display matters.
 2. **Does Preload get a namespace in the debug information?** The issue says "a module's declarations are in a namespace", and Preload is a module. But its names are reserved everywhere, so they never need telling apart.
-   - **(a) No namespace.** cdb keeps `struct Context *`, `heap_allocator_proc` and so on, and eight `.cdb.expect` files stay as they are.
-   - **(b) `Preload::`.** cdb shows `struct Preload::Context * context` in every frame of every program, and those eight files change.
+   - **(a) No namespace.** cdb keeps `struct Context *`, `heap_allocator_proc` and so on, and nine `.cdb.expect` files stay as they are (Fact 7).
+   - **(b) `Preload::`.** cdb shows `struct Preload::Context * context` in every frame of every program, and those nine files change.
    - **Recommendation: (a).** Preload's names are the language's own, written without a qualifier everywhere.
 3. **Which of Basic's names become private?** The issue says "internal helpers", and today the README lists about every name (Fact 12).
    - **(a) Only the helpers of Basic's own procedures** that no test, spec example or site page uses (Fact 12's list of 18). No program in the repository changes.
