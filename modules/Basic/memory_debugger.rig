@@ -11,16 +11,17 @@
 // and a resize to more than 0 bytes given another old_size than the
 // allocation's size, are written as they happen, at the place of the call.
 //
-// The records are kept by the allocation's address in an Int_Table, so a
-// free or a resize finds its record at once however many there are. Their
-// memory is the heap's, HEAP_ALLOCATOR, whatever the debugger wraps: not
-// the context's, since an allocator procedure is given its caller's
-// context (spec 7.10), whose allocator is the debugger itself when the
-// program pushed it, so the records would be allocations of their own, or
-// recurse; and not the wrapped allocator's, since an arena's or the
-// temporary storage's .FREE_ALL would take them back from under it. Every
-// call here that takes an allocator is given one for the same reason, and
-// so the allocations the debugger counts are the program's alone.
+// The records are kept by the allocation's address, a *void, in a
+// Table(*void, Memory_Debugger_Record), so a free or a resize finds its
+// record at once however many there are. Their memory is the heap's,
+// HEAP_ALLOCATOR, whatever the debugger wraps: not the context's, since an
+// allocator procedure is given its caller's context (spec 7.10), whose
+// allocator is the debugger itself when the program pushed it, so the
+// records would be allocations of their own, or recurse; and not the
+// wrapped allocator's, since an arena's or the temporary storage's
+// .FREE_ALL would take them back from under it. Every call here that takes
+// an allocator is given one for the same reason, and so the allocations the
+// debugger counts are the program's alone.
 //
 // Each allocation has a number, from 1, in the order the debugger gave
 // them, and the place it was asked for at: context.allocation_location
@@ -66,7 +67,7 @@ Memory_Debugger_Record :: struct {
 // number of the allocation to call memory_debugger_break at, 0 for none.
 Memory_Debugger :: struct {
     wrapped: Allocator;
-    records: Int_Table;
+    records: Table(*void, Memory_Debugger_Record);
     allocations: int;
     bad_calls: int;
     output: *String_Builder;
@@ -90,7 +91,7 @@ memory_debugger_init :: (debugger: *Memory_Debugger, wrapped: Allocator = contex
         under = (cast(*Memory_Debugger) under.data).wrapped;
     }
     if under.proc != memory_debugger_allocator_proc { debugger.wrapped = wrapped; }
-    int_table_init(*debugger.records, size_of(Memory_Debugger_Record), HEAP_ALLOCATOR);
+    table_init(*debugger.records, HEAP_ALLOCATOR);
     debugger.allocations = 0;
     debugger.bad_calls = 0;
     debugger.output = null;
@@ -228,12 +229,12 @@ memory_debugger_allocator_proc :: (mode: Allocator_Mode, size: int, old_size: in
         if memory == null { return null; }
         debugger.allocations += 1;
         record := Memory_Debugger_Record.{debugger.allocations, size, false, at};
-        int_table_set(*debugger.records, cast(int) memory, *record);
+        table_set(*debugger.records, memory, record);
         if debugger.allocations == debugger.break_at { memory_debugger_break(debugger); }
         return memory;
     }
     if mode == .RESIZE {
-        found := cast(*Memory_Debugger_Record) int_table_find(debugger.records, cast(int) old_memory);
+        found := table_find(debugger.records, old_memory);
         if found == null || found.freed {
             memory_debugger_bad_call(debugger, at, "resize", found);
             return null;
@@ -261,16 +262,16 @@ memory_debugger_allocator_proc :: (mode: Allocator_Mode, size: int, old_size: in
         memory := wrapped.proc(.RESIZE, size, old_size, old_memory, wrapped.data);
         if memory == null { return null; }
         if memory != old_memory {
-            moved := cast(*Memory_Debugger_Record) int_table_find(debugger.records, cast(int) old_memory);
+            moved := table_find(debugger.records, old_memory);
             if moved.number == record.number { moved.freed = true; }
         }
         record.size = size;
-        int_table_set(*debugger.records, cast(int) memory, *record);
+        table_set(*debugger.records, memory, record);
         return memory;
     }
     if mode == .FREE {
         if old_memory == null { return null; }
-        found := cast(*Memory_Debugger_Record) int_table_find(debugger.records, cast(int) old_memory);
+        found := table_find(debugger.records, old_memory);
         if found == null || found.freed {
             memory_debugger_bad_call(debugger, at, "free", found);
             return null;
@@ -289,9 +290,8 @@ memory_debugger_allocator_proc :: (mode: Allocator_Mode, size: int, old_size: in
         if memory_debugger_gives_back_all(wrapped) {
             records := debugger.records;
             for 0..records.capacity - 1 {
-                used, key, value := int_table_entry(records, it);
+                used, key, record := table_entry(records, it);
                 if used {
-                    record := cast(*Memory_Debugger_Record) value;
                     if record.number <= given { record.freed = true; }
                 }
             }
@@ -305,9 +305,9 @@ memory_debugger_allocator :: (debugger: *Memory_Debugger) -> Allocator {
     return Allocator.{memory_debugger_allocator_proc, debugger};
 }
 
-// Whether the record at a goes before the one at b, by number, for sort.
-memory_debugger_less :: (a: *void, b: *void) -> bool {
-    return (cast(*Memory_Debugger_Record) a).number < (cast(*Memory_Debugger_Record) b).number;
+// Whether record a goes before record b, by number, for sort.
+memory_debugger_less :: (a: Memory_Debugger_Record, b: Memory_Debugger_Record) -> bool {
+    return a.number < b.number;
 }
 
 // Writes what debugger gave and hasn't taken back, one line per
@@ -327,9 +327,8 @@ memory_debugger_report :: (debugger: *Memory_Debugger) -> bool {
     count := 0;
     bytes := 0;
     for 0..records.capacity - 1 {
-        used, key, value := int_table_entry(records, it);
+        used, key, record := table_entry(records, it);
         if used {
-            record := cast(*Memory_Debugger_Record) value;
             if !record.freed {
                 live[count] = record.*;
                 count += 1;
@@ -337,7 +336,10 @@ memory_debugger_report :: (debugger: *Memory_Debugger) -> bool {
             }
         }
     }
-    sort(live, count, size_of(Memory_Debugger_Record), memory_debugger_less, HEAP_ALLOCATOR);
+    not_freed : []Memory_Debugger_Record;
+    not_freed.data = live;
+    not_freed.count = count;
+    sort(not_freed, memory_debugger_less, HEAP_ALLOCATOR);
     for 0..count - 1 {
         record := live[it];
         memory_debugger_write(debugger, record.location, "memory debugger: allocation {} ({} byte{}) isn't freed\n", record.number, record.size, memory_debugger_plural(record.size));
@@ -353,5 +355,5 @@ memory_debugger_report :: (debugger: *Memory_Debugger) -> bool {
 // debugger forgets every allocation; memory_debugger_init makes it ready
 // again.
 memory_debugger_free :: (debugger: *Memory_Debugger) {
-    int_table_free(*debugger.records);
+    table_free(*debugger.records);
 }

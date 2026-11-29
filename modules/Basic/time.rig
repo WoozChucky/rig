@@ -3,8 +3,9 @@
 //
 // A time is an int of nanoseconds since 1970-01-01T00:00:00Z, the Unix
 // epoch, wrapped in a struct of its own, Time, so a procedure's signature
-// says it takes a time and not any int (Rig has no type aliases yet). An
-// int of nanoseconds reaches from 1677-09-21T00:12:43.145224192Z to
+// says it takes a time and not any int (a type alias, spec 3.22, would be
+// int itself under a second name, so any int would be one). An int of
+// nanoseconds reaches from 1677-09-21T00:12:43.145224192Z to
 // 2262-04-11T23:47:16.854775807Z, so that is every Time's range. A
 // difference of two times is an int of nanoseconds too.
 //

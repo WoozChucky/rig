@@ -1,8 +1,8 @@
 // Preload (spec 2.14): every program imports it, so this one, with no
-// #import, has Allocator, its modes and the heap allocator. It declares
-// C's free itself: Preload's own C declarations are __malloc, __realloc
-// and __free, which leave the name to the program, and both reach C's
-// one free.
+// #import, has Allocator, its procedure's type, Allocator_Proc, its modes
+// and the heap allocator. It declares C's free itself: Preload's own C
+// declarations are __malloc, __realloc and __free, which leave the name
+// to the program, and both reach C's one free.
 puts :: (s: *u8) -> s32 #foreign libc;
 free :: (memory: *void) #foreign libc;
 
@@ -32,6 +32,8 @@ main :: () {
     if p != null { puts("64 bytes from the heap"); }
     free(p);
     if a.proc(.FREE_ALL, 0, 0, null, a.data) == null { puts("FREE_ALL gives null"); }
+    proc: Allocator_Proc = heap_allocator_proc;
+    if proc == a.proc { puts("the heap's procedure is an Allocator_Proc"); }
     if cast(int) Allocator_Mode.ALLOCATE == 0 && cast(int) Allocator_Mode.RESIZE == 1 && cast(int) Allocator_Mode.FREE == 2 &&
        cast(int) Allocator_Mode.FREE_ALL == 3 { puts("the modes are 0 to 3"); }
 }

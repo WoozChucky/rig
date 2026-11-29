@@ -1,0 +1,73 @@
+tests/errors/basic_math_refusals.rig:14:10: error: 'sqrt' refused T = string: sqrt takes a float32 or a float64
+        s := sqrt("x");
+             ^
+tests/errors/basic_math_refusals.rig:15:10: error: 'pow' refused T = bool: pow takes a float32 or a float64
+        p := pow(true, true);
+             ^
+tests/errors/basic_math_refusals.rig:16:10: error: 'abs' refused T = Vec2: abs takes an integer or a float
+        a := abs(Vec2.{});
+             ^
+tests/errors/basic_math_refusals.rig:18:15: error: argument 1 of 'sqrt' has type 'int', which can't be converted to 'float32'
+        r := sqrt(n);
+                  ^
+tests/errors/basic_math_refusals.rig:20:11: error: 'cbrt' refused T = bool: cbrt takes a float32 or a float64
+        c1 := cbrt(true);
+              ^
+tests/errors/basic_math_refusals.rig:21:11: error: 'sin' refused T = string: sin takes a float32 or a float64
+        c2 := sin("x");
+              ^
+tests/errors/basic_math_refusals.rig:22:11: error: 'cos' refused T = bool: cos takes a float32 or a float64
+        c3 := cos(true);
+              ^
+tests/errors/basic_math_refusals.rig:23:11: error: 'tan' refused T = string: tan takes a float32 or a float64
+        c4 := tan("x");
+              ^
+tests/errors/basic_math_refusals.rig:24:11: error: 'asin' refused T = bool: asin takes a float32 or a float64
+        c5 := asin(true);
+              ^
+tests/errors/basic_math_refusals.rig:25:11: error: 'acos' refused T = string: acos takes a float32 or a float64
+        c6 := acos("x");
+              ^
+tests/errors/basic_math_refusals.rig:26:11: error: 'atan' refused T = bool: atan takes a float32 or a float64
+        c7 := atan(true);
+              ^
+tests/errors/basic_math_refusals.rig:27:11: error: 'atan2' refused T = bool: atan2 takes a float32 or a float64
+        c8 := atan2(true, true);
+              ^
+tests/errors/basic_math_refusals.rig:28:11: error: 'exp' refused T = string: exp takes a float32 or a float64
+        c9 := exp("x");
+              ^
+tests/errors/basic_math_refusals.rig:29:12: error: 'exp2' refused T = bool: exp2 takes a float32 or a float64
+        c10 := exp2(true);
+               ^
+tests/errors/basic_math_refusals.rig:30:12: error: 'log' refused T = string: log takes a float32 or a float64
+        c11 := log("x");
+               ^
+tests/errors/basic_math_refusals.rig:31:12: error: 'log2' refused T = bool: log2 takes a float32 or a float64
+        c12 := log2(true);
+               ^
+tests/errors/basic_math_refusals.rig:32:12: error: 'log10' refused T = string: log10 takes a float32 or a float64
+        c13 := log10("x");
+               ^
+tests/errors/basic_math_refusals.rig:33:12: error: 'hypot' refused T = bool: hypot takes a float32 or a float64
+        c14 := hypot(true, true);
+               ^
+tests/errors/basic_math_refusals.rig:34:12: error: 'floor' refused T = string: floor takes a float32 or a float64
+        c15 := floor("x");
+               ^
+tests/errors/basic_math_refusals.rig:35:12: error: 'ceil' refused T = bool: ceil takes a float32 or a float64
+        c16 := ceil(true);
+               ^
+tests/errors/basic_math_refusals.rig:36:12: error: 'round' refused T = string: round takes a float32 or a float64
+        c17 := round("x");
+               ^
+tests/errors/basic_math_refusals.rig:37:12: error: 'trunc' refused T = bool: trunc takes a float32 or a float64
+        c18 := trunc(true);
+               ^
+tests/errors/basic_math_refusals.rig:38:12: error: 'mod' refused T = bool: mod takes a float32 or a float64
+        c19 := mod(true, true);
+               ^
+@MODULES@/Basic/math.rig:62:10: error: '<' needs numbers, not 'Vec2'
+        if b < a { return b; }
+             ^
+    in 'min' with T = Vec2, called at tests/errors/basic_math_refusals.rig:19:10

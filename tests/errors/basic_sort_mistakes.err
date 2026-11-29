@@ -1,0 +1,12 @@
+tests/errors/basic_sort_mistakes.rig:17:17: error: argument 2 of 'sort' has type '(int, int) -> bool', which can't be converted to '(u8, u8) -> bool'
+        sort(bytes, less_int);
+                    ^
+tests/errors/basic_sort_mistakes.rig:18:19: error: 'larger' is generic; call it, or wrap one instance in a procedure
+        sort(numbers, larger);
+                      ^
+tests/errors/basic_sort_mistakes.rig:19:19: error: argument 2 of 'sort' has type '(*int, *int) -> bool', which can't be converted to '(int, int) -> bool'
+        sort(numbers, by_pointer);
+                      ^
+tests/errors/basic_sort_mistakes.rig:20:49: error: argument 3 of 'binary_search' has type '(int, int) -> int', which can't be converted to '(string, int) -> int'
+        index, found := binary_search(numbers, "x", compare_int);
+                                                    ^

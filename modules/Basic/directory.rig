@@ -240,10 +240,10 @@ list_directory :: (path: string, allocator: Allocator = context.allocator, loc: 
         views[i].count = length;
         at += length + 1;
     }
-    sort(views, count, size_of(string), less_string, HEAP_ALLOCATOR);
 
     names : []string;
     names.data = views;
     names.count = count;
+    sort(names, less_string, HEAP_ALLOCATOR);
     return names, true;
 }

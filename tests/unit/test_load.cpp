@@ -2417,6 +2417,97 @@ TEST(preload_wins_a_clash_with_the_files_it_loads) {
     arena_free(&a);
 }
 
+TEST(a_module_keeps_a_name_against_the_program) {
+    // Issue #230, spec 4.6: a name both the program and a module declare
+    // is the module's, as Preload's is, whichever comes first in load
+    // order: the main file's widget comes before Alpha's, deep.rig's gadget
+    // (main.rig #loads near.rig, which #loads it) after. Each clash is one
+    // error, at the program's declaration, naming Alpha's, and Alpha's own
+    // use_both, and the program's calls, which only Alpha's take, find
+    // Alpha's: nothing else is said.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "a_module_keeps_a_name_against_the_program");
+    Module_Places places = test_places(&a, dir);
+    write_module(&a, places.places[0], "Alpha",
+                 "widget :: (x: int) -> int { return x; }\n"
+                 "gadget :: (x: int) -> int { return x; }\n"
+                 "use_both :: () -> int { return widget(1) + gadget(2); }\n");
+    write_source(&a, dir, "near.rig", "#load \"deep.rig\";\n");
+    write_source(&a, dir, "deep.rig", "gadget :: () {}\n");
+    Ast_File *tree = load_main_importing(&a, &d, dir,
+                                         "widget :: () {}\n"
+                                         "#import \"Alpha\";\n"
+                                         "#load \"near.rig\";\n"
+                                         "main :: () { n := widget(3) + gadget(4) + use_both(); }\n",
+                                         &places);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK(!check(tree, &a, &d));
+    const char *alpha = module_file(&a, places.places[0], "Alpha", "module.rig");
+    String expected = string_printf(&a,
+                                    "1:1: 'widget' is already declared at %s:1:1\n"
+                                    "1:1: 'gadget' is already declared at %s:2:1\n",
+                                    alpha, alpha);
+    CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
+    CHECK_EQ(d.messages.count, 2);
+    for (s64 i = 0; i < d.messages.count; i++) CHECK(!d.files[d.messages[i].pos.file].in_module);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(a_module_keeps_an_operator_against_the_program) {
+    // Issue #230, spec 7.13: an operator both the program and a module
+    // declare is said at the program's, naming the module's, which serves
+    // on, as a module's name is kept (the test above), though the main
+    // file's come first in load order: the same
+    // types (+), the module's #symmetric serving the program's (*), and the
+    // program's #symmetric serving the module's (&), each message said from
+    // the program's side. Vecs's own uses of the three choose its own,
+    // quietly, and the program's are refused, the module's not.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "a_module_keeps_an_operator_against_the_program");
+    Module_Places places = test_places(&a, dir);
+    write_module(&a, places.places[0], "Vecs",
+                 "V :: struct { x: int; }\n"
+                 "operator + :: (a: V, b: V) -> V { return V.{a.x + b.x}; }\n"
+                 "operator * :: (a: V, b: int) -> V #symmetric { return V.{a.x * b}; }\n"
+                 "operator & :: (a: V, b: int) -> V { return V.{a.x & b}; }\n"
+                 "twice :: (v: V) -> V { return v + v; }\n"
+                 "scaled :: (v: V) -> V { return 2 * v; }\n"
+                 "masked :: (v: V) -> V { return v & 1; }\n");
+    Ast_File *tree = load_main_importing(&a, &d, dir,
+                                         "#import \"Vecs\";\n"
+                                         "operator + :: (a: V, b: V) -> V { return V.{a.x * b.x}; }\n"
+                                         "operator * :: (a: int, b: V) -> V { return V.{a * b.x}; }\n"
+                                         "operator & :: (a: int, b: V) -> V #symmetric { return V.{a & b.x}; }\n"
+                                         "main :: () { w := masked(scaled(twice(V.{3}))); }\n",
+                                         &places);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK(!check(tree, &a, &d));
+    diag_sort(&d);
+    const char *vecs = module_file(&a, places.places[0], "Vecs", "module.rig");
+    String expected = string_printf(
+        &a,
+        "2:1: 'operator+(V, V)' is already declared at %s:2:1\n"
+        "3:1: 'operator*(int, V)' is already served by 'operator*(V, int)', #symmetric, at %s:3:1\n"
+        "4:1: 'operator&(int, V)' is #symmetric, so it serves 'operator&(V, int)', already declared at %s:4:1\n",
+        vecs, vecs, vecs);
+    CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
+    CHECK_EQ(d.messages.count, 3);
+    for (s64 i = 0; i < d.messages.count; i++) CHECK_EQ(d.messages[i].pos.file, 0);
+    s64 operators = 0;
+    for (s64 i = 0; i < tree->procs.count; i++) {
+        Ast_Proc *proc = tree->procs[i];
+        if (proc->op == TOKEN_EOF) continue;
+        operators++;
+        CHECK_EQ(proc->refused, !d.files[proc->pos.file].in_module);
+    }
+    CHECK_EQ(operators, 6);
+    diag_free(&d);
+    arena_free(&a);
+}
+
 TEST(preload_and_the_main_file_load_an_unreadable_file) {
     // A file that both Preload and the main file load, there but unreadable
     // (a directory), is reported once, at its first #load in reading order,

@@ -1,0 +1,47 @@
+  spawned 1, you, with POSITION | VELOCITY | HEALTH
+  spawned 2, hostile, solid, with POSITION | VELOCITY | HEALTH
+  spawned 3, hostile, solid, with POSITION | VELOCITY | HEALTH
+  spawned 4, solid, with POSITION
+round 1
+  2 is 4.00 from 1
+  3 is 2.24 from 1
+  healed 1: gained 0, 10 of 10
+  damaged 1: lost 2, 8 of 10
+  damaged 3: lost 3, 1 of 4
+  1 you: at {x = 0.5, y = 0.0}, 8 of 10
+  2 hostile, solid: at {x = 4.5, y = 0.0}, 6 of 6
+  3 hostile, solid: at {x = -1.5, y = 1.0}, 1 of 4
+  4 solid: at {x = 3.5, y = 0.0}
+round 2
+  2 is 3.00 from 1
+  3 is 2.24 from 1
+  healed 1: gained 1, 9 of 10
+  damaged 1: lost 2, 7 of 10
+  damaged 1: lost 2, 5 of 10
+  damaged 3: lost 1, 0 of 4
+  pass 2
+  died 3
+  1 you: at {x = 1.0, y = 0.0}, 5 of 10
+  2 hostile, solid: at {x = 4.0, y = 0.0}, 6 of 6
+  4 solid: at {x = 3.5, y = 0.0}
+round 3
+  2 is blocked at {x = 3.5, y = 0.0}
+  2 is 2.50 from 1
+  healed 1: gained 1, 6 of 10
+  damaged 1: lost 2, 4 of 10
+  damaged 2: lost 3, 3 of 6
+  1 you: at {x = 1.5, y = 0.0}, 4 of 10
+  2 hostile, solid: at {x = 4.0, y = 0.0}, 3 of 6
+  4 solid: at {x = 3.5, y = 0.0}
+kinds 3, signatures 3, positions 3, velocities 2, healths 2
+  1 is placed at 0
+  2 is placed at 1
+  3 is no more
+  4 is placed at 2
+the last 4 events:
+  .died(3)
+  .healed({target = 1, amount = 1})
+  .damaged({target = 1, amount = 2})
+  .damaged({target = 2, amount = 3})
+checksum 695564192
+same as while compiling: true

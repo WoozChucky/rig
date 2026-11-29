@@ -1,18 +1,20 @@
 // Basic: Rig's first library, written in Rig over a thin layer of C
 // (libc.rig). It gathers what most programs need first: for now, the class
-// and case of a byte, min, max, clamp and abs, π and C's math functions
-// (roots, trigonometry, exponentials and logarithms, powers, rounding),
+// and case of a byte, min, max and clamp for any ordered type and abs for
+// any number, π and C's math functions (roots, trigonometry, exponentials
+// and logarithms, powers, rounding), one name each for float32 and float64,
 // copying, setting and comparing bytes in memory, numbers to text and back,
 // views and copies of strings and their UTF-8, allocators (an arena and a
 // pool, over Preload's heap), the context's temporary storage, a string
-// builder, hash tables, sorting and searching, paths, files, directories,
+// builder, hash tables typed by key and value, Table(K, V), sorting and
+// searching over any view, by a typed comparison, paths, files, directories,
 // the clock, the calendar and sleeping, random numbers, the environment's
 // variables, commands run by the system's shell, with or without their
 // output, and the command-line arguments, formatted printing to standard
 // output and standard error, to a string builder and to a string, assert,
-// and a memory debugger, an allocator that records what it gives and
-// reports what isn't freed. Whatever hands back memory it allocates takes
-// it from the context's allocator unless it is given another (spec 7.10);
+// and a memory debugger, an allocator that records what it gives and reports
+// what isn't freed. Whatever hands back memory it allocates takes it from
+// the context's allocator unless it is given another (spec 7.10);
 // talloc and tprint take theirs from the context's temporary storage
 // instead. sprint's, print_to_builder's and print_error's scratch builders,
 // the file and directory procedures' copies of a path for the system,

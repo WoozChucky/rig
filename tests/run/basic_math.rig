@@ -1,9 +1,15 @@
-// Basic's math (issue #134): min, max, abs and clamp for each type, with
-// int's and u64's extremes, positive and negative arguments to abs, -0.0,
-// the infinities and NaN. And (issue #148) PI, TAU and C's math functions
-// over <math.h>, each with its edges: zeros of both signs, the infinities,
-// NaN, domain errors, atan2 in each quadrant and on the axes, round at
-// halves, and mod with negative operands.
+// Basic's math (issue #134): min, max, abs and clamp over int, u64, float32
+// and float64, with int's and u64's extremes, positive and negative
+// arguments to abs, -0.0, the infinities and NaN. And (issue #148) PI, TAU
+// and C's math functions over <math.h>, each with its edges: zeros of both
+// signs, the infinities, NaN, domain errors, atan2 in each quadrant and on
+// the axes, round at halves, and mod with negative operands. Each is one
+// generic procedure (issue #230), so a call's arguments choose its type:
+// one typed argument where the rest are untyped, cast(float64) 2 or
+// cast(u64) 7 (a literal past int's largest is a u64 already, spec 3.12),
+// and where all are untyped their default, int or float32 (spec 7.11); the
+// float functions' #modify gives an integer type the float32 instance (spec
+// 7.12). Each line's label names the type it is about.
 #import "Basic";
 
 MIN :: -9223372036854775808;
@@ -29,128 +35,128 @@ show32 :: (value: float32) {
 }
 
 main :: () {
-    print_int(min_int(3, -7));
+    print_int(min(3, -7));
     print_byte(32);
-    print_int(max_int(3, -7));
+    print_int(max(3, -7));
     print_byte(10);
 
-    print_int(min_int(MIN, MAX));
+    print_int(min(MIN, MAX));
     print_byte(32);
-    print_int(max_int(MIN, MAX));
+    print_int(max(MIN, MAX));
     print_byte(10);
 
-    print_int(abs_int(-5));
+    print_int(abs(-5));
     print_byte(32);
-    print_int(abs_int(MIN));
+    print_int(abs(MIN));
     print_byte(32);
-    print_int(abs_int(5));
+    print_int(abs(5));
     print_byte(10);
 
-    print_int(clamp_int(15, 0, 10));
+    print_int(clamp(15, 0, 10));
     print_byte(32);
-    print_int(clamp_int(-3, 0, 10));
+    print_int(clamp(-3, 0, 10));
     print_byte(32);
-    print_int(clamp_int(4, 0, 10));
+    print_int(clamp(4, 0, 10));
     print_byte(10);
 
-    print_bool(max_u64(18446744073709551615, 1) == 18446744073709551615);
+    print_bool(max(18446744073709551615, 1) == 18446744073709551615);
     print_byte(32);
-    print_bool(min_u64(0, 18446744073709551615) == 0);
+    print_bool(min(0, 18446744073709551615) == 0);
     print_byte(32);
-    print_bool(clamp_u64(7, 10, 20) == 10);
+    print_bool(clamp(cast(u64) 7, 10, 20) == 10);
     print_byte(32);
-    print_bool(clamp_u64(18446744073709551615, 10, 20) == 20);
+    print_bool(clamp(18446744073709551615, 10, 20) == 20);
     print_byte(10);
 
-    print_bool(max_u64(1, 18446744073709551615) == 18446744073709551615);
+    print_bool(max(1, 18446744073709551615) == 18446744073709551615);
     print_byte(32);
-    print_bool(min_u64(18446744073709551615, 0) == 0);
+    print_bool(min(18446744073709551615, 0) == 0);
     print_byte(32);
-    print_bool(clamp_u64(15, 10, 20) == 15);
+    print_bool(clamp(cast(u64) 15, 10, 20) == 15);
     print_byte(10);
 
-    print_float(min_float64(1.5, -2.25), 2);
+    print_float(min(cast(float64) 1.5, -2.25), 2);
     print_byte(32);
-    print_float(max_float64(1.5, -2.25), 2);
+    print_float(max(cast(float64) 1.5, -2.25), 2);
     print_byte(10);
 
-    print_float(abs_float64(-3.5), 2);
+    print_float(abs(cast(float64) -3.5), 2);
     print_byte(32);
-    print_float(abs_float64(-0.0), 2);
+    print_float(abs(cast(float64) -0.0), 2);
     print_byte(32);
     print_float(-0.0, 2);
     print_byte(32);
-    print_float(abs_float64(2.5), 2);
+    print_float(abs(cast(float64) 2.5), 2);
     print_byte(10);
 
-    print_float(clamp_float64(7.5, 0, 5), 2);
+    print_float(clamp(cast(float64) 7.5, 0, 5), 2);
     print_byte(32);
-    print_float(clamp_float64(-1, 0, 5), 2);
+    print_float(clamp(cast(float64) -1, 0, 5), 2);
     print_byte(32);
-    print_float(clamp_float64(2.5, 0, 5), 2);
+    print_float(clamp(cast(float64) 2.5, 0, 5), 2);
     print_byte(10);
 
     zero : float64 = 0;
     nan := zero / zero;
-    print_float(min_float64(nan, 1), 2);
+    print_float(min(nan, 1), 2);
     print_byte(32);
-    print_float(min_float64(1, nan), 2);
+    print_float(min(1, nan), 2);
     print_byte(32);
-    print_float(max_float64(nan, 1), 2);
+    print_float(max(nan, 1), 2);
     print_byte(32);
-    print_float(max_float64(1, nan), 2);
+    print_float(max(1, nan), 2);
     print_byte(32);
-    print_float(clamp_float64(nan, 0, 5), 2);
+    print_float(clamp(nan, 0, 5), 2);
     print_byte(10);
 
     inf := 1 / zero;
-    print_float(abs_float64(-inf), 2);
+    print_float(abs(-inf), 2);
     print_byte(32);
-    print_float(min_float64(-inf, inf), 2);
+    print_float(min(-inf, inf), 2);
     print_byte(32);
-    print_float(max_float64(-inf, inf), 2);
+    print_float(max(-inf, inf), 2);
     print_byte(32);
-    print_float(abs_float64(nan), 2);
+    print_float(abs(nan), 2);
     print_byte(10);
 
     // Of two equal operands the first comes back, and 0.0 and -0.0 are equal.
-    print_float(min_float64(-0.0, 0), 2);
+    print_float(min(cast(float64) -0.0, 0), 2);
     print_byte(32);
-    print_float(min_float64(0, -0.0), 2);
+    print_float(min(cast(float64) 0, -0.0), 2);
     print_byte(32);
-    print_float(max_float64(-0.0, 0), 2);
+    print_float(max(cast(float64) -0.0, 0), 2);
     print_byte(32);
-    print_float(max_float64(0, -0.0), 2);
+    print_float(max(cast(float64) 0, -0.0), 2);
     print_byte(10);
 
-    print_float(min_float32(0.5, 0.25), 2);
+    print_float(min(0.5, 0.25), 2);
     print_byte(32);
-    print_float(max_float32(0.5, 0.25), 2);
+    print_float(max(0.5, 0.25), 2);
     print_byte(32);
-    print_float(abs_float32(-1.5), 2);
+    print_float(abs(-1.5), 2);
     print_byte(32);
-    print_float(clamp_float32(0.75, 0, 1), 2);
+    print_float(clamp(0.75, 0, 1), 2);
     print_byte(10);
 
-    print_float(max_float32(0.25, 0.5), 2);
+    print_float(max(0.25, 0.5), 2);
     print_byte(32);
-    print_float(clamp_float32(1.5, 0, 1), 2);
+    print_float(clamp(1.5, 0, 1), 2);
     print_byte(32);
-    print_float(clamp_float32(-0.5, 0, 1), 2);
+    print_float(clamp(-0.5, 0, 1), 2);
     print_byte(10);
 
     minus_zero32 : float32 = -0.0;
     zero32 : float32 = 0;
     nan32 := zero32 / zero32;
-    print_float(abs_float32(1.5), 2);
+    print_float(abs(1.5), 2);
     print_byte(32);
-    print_float(abs_float32(minus_zero32), 2);
+    print_float(abs(minus_zero32), 2);
     print_byte(32);
-    print_float(abs_float32(nan32), 2);
+    print_float(abs(nan32), 2);
     print_byte(32);
-    print_float(min_float32(nan32, 1), 2);
+    print_float(min(nan32, 1), 2);
     print_byte(32);
-    print_float(max_float32(1, nan32), 2);
+    print_float(max(1, nan32), 2);
     print_byte(10);
 
     // PI and TAU are untyped: each takes float32 or float64 where it meets
@@ -166,122 +172,122 @@ main :: () {
     show32(PI);
     show64(TAU - 2 * PI);
     print_byte(32);
-    print_bool(PI == atan2_float64(0, -1));
+    print_bool(PI == atan2(cast(float64) 0, -1));
     print_byte(32);
     print_bool(TAU == 2 * PI);
     print_byte(10);
 
     start_line("sqrt_float64");
-    show64(sqrt_float64(2));
-    show64(sqrt_float64(0));
-    show64(sqrt_float64(minus_zero));
-    show64(sqrt_float64(inf));
-    show64(sqrt_float64(-1));
+    show64(sqrt(cast(float64) 2));
+    show64(sqrt(cast(float64) 0));
+    show64(sqrt(minus_zero));
+    show64(sqrt(inf));
+    show64(sqrt(cast(float64) -1));
     print_byte(10);
 
     start_line("cbrt_float64");
-    show64(cbrt_float64(27));
-    show64(cbrt_float64(-8));
-    show64(cbrt_float64(2));
-    show64(cbrt_float64(minus_zero));
-    show64(cbrt_float64(-inf));
+    show64(cbrt(cast(float64) 27));
+    show64(cbrt(cast(float64) -8));
+    show64(cbrt(cast(float64) 2));
+    show64(cbrt(minus_zero));
+    show64(cbrt(-inf));
     print_byte(10);
 
     start_line("sin_float64");
-    show64(sin_float64(PI / 6));
-    show64(sin_float64(minus_zero));
-    show64(sin_float64(PI / 2));
-    show64(sin_float64(inf));
+    show64(sin(cast(float64) PI / 6));
+    show64(sin(minus_zero));
+    show64(sin(cast(float64) PI / 2));
+    show64(sin(inf));
     print_byte(10);
 
     start_line("cos_float64");
-    show64(cos_float64(0));
-    show64(cos_float64(PI / 3));
-    show64(cos_float64(PI));
-    show64(cos_float64(inf));
+    show64(cos(cast(float64) 0));
+    show64(cos(cast(float64) PI / 3));
+    show64(cos(cast(float64) PI));
+    show64(cos(inf));
     print_byte(10);
 
     start_line("tan_float64");
-    show64(tan_float64(PI / 4));
-    show64(tan_float64(minus_zero));
-    show64(tan_float64(1));
+    show64(tan(cast(float64) PI / 4));
+    show64(tan(minus_zero));
+    show64(tan(cast(float64) 1));
     print_byte(10);
 
     start_line("asin_float64");
-    show64(asin_float64(1));
-    show64(asin_float64(-0.5));
-    show64(asin_float64(minus_zero));
-    show64(asin_float64(2));
+    show64(asin(cast(float64) 1));
+    show64(asin(cast(float64) -0.5));
+    show64(asin(minus_zero));
+    show64(asin(cast(float64) 2));
     print_byte(10);
 
     start_line("acos_float64");
-    show64(acos_float64(1));
-    show64(acos_float64(0));
-    show64(acos_float64(-1));
-    show64(acos_float64(2));
+    show64(acos(cast(float64) 1));
+    show64(acos(cast(float64) 0));
+    show64(acos(cast(float64) -1));
+    show64(acos(cast(float64) 2));
     print_byte(10);
 
     start_line("atan_float64");
-    show64(atan_float64(1));
-    show64(atan_float64(minus_zero));
-    show64(atan_float64(inf));
-    show64(atan_float64(-inf));
+    show64(atan(cast(float64) 1));
+    show64(atan(minus_zero));
+    show64(atan(inf));
+    show64(atan(-inf));
     print_byte(10);
 
     // One point in each quadrant, y first, then the axes, where the zeros'
     // signs choose between 0 and -0.0, and between π and -π.
     start_line("atan2_float64");
-    show64(atan2_float64(1, 1));
-    show64(atan2_float64(1, -1));
-    show64(atan2_float64(-1, -1));
-    show64(atan2_float64(-1, 1));
+    show64(atan2(cast(float64) 1, 1));
+    show64(atan2(cast(float64) 1, -1));
+    show64(atan2(cast(float64) -1, -1));
+    show64(atan2(cast(float64) -1, 1));
     print_byte(10);
 
     start_line("atan2_float64 on the axes");
-    show64(atan2_float64(0, 0));
-    show64(atan2_float64(minus_zero, 0));
-    show64(atan2_float64(0, minus_zero));
-    show64(atan2_float64(minus_zero, minus_zero));
-    show64(atan2_float64(1, 0));
-    show64(atan2_float64(-1, 0));
-    show64(atan2_float64(nan, 1));
+    show64(atan2(cast(float64) 0, 0));
+    show64(atan2(minus_zero, 0));
+    show64(atan2(0, minus_zero));
+    show64(atan2(minus_zero, minus_zero));
+    show64(atan2(cast(float64) 1, 0));
+    show64(atan2(cast(float64) -1, 0));
+    show64(atan2(nan, 1));
     print_byte(10);
 
     start_line("exp_float64");
-    show64(exp_float64(0));
-    show64(exp_float64(1));
-    show64(exp_float64(-inf));
-    show64(exp_float64(inf));
-    show64(exp_float64(-1000));
+    show64(exp(cast(float64) 0));
+    show64(exp(cast(float64) 1));
+    show64(exp(-inf));
+    show64(exp(inf));
+    show64(exp(cast(float64) -1000));
     print_byte(10);
 
     start_line("exp2_float64");
-    show64(exp2_float64(10));
-    show64(exp2_float64(-1));
-    show64(exp2_float64(0.5));
-    show64(exp2_float64(-inf));
+    show64(exp2(cast(float64) 10));
+    show64(exp2(cast(float64) -1));
+    show64(exp2(cast(float64) 0.5));
+    show64(exp2(-inf));
     print_byte(10);
 
     start_line("log_float64");
-    show64(log_float64(1));
-    show64(log_float64(10));
-    show64(log_float64(0));
-    show64(log_float64(-1));
-    show64(log_float64(inf));
+    show64(log(cast(float64) 1));
+    show64(log(cast(float64) 10));
+    show64(log(cast(float64) 0));
+    show64(log(cast(float64) -1));
+    show64(log(inf));
     print_byte(10);
 
     start_line("log2_float64");
-    show64(log2_float64(1024));
-    show64(log2_float64(0.5));
-    show64(log2_float64(0));
-    show64(log2_float64(-1));
+    show64(log2(cast(float64) 1024));
+    show64(log2(cast(float64) 0.5));
+    show64(log2(cast(float64) 0));
+    show64(log2(cast(float64) -1));
     print_byte(10);
 
     start_line("log10_float64");
-    show64(log10_float64(1000));
-    show64(log10_float64(0.001));
-    show64(log10_float64(0));
-    show64(log10_float64(-1));
+    show64(log10(cast(float64) 1000));
+    show64(log10(cast(float64) 0.001));
+    show64(log10(cast(float64) 0));
+    show64(log10(cast(float64) -1));
     print_byte(10);
 
     // A finite negative base to a finite power that isn't whole is NaN; 0
@@ -289,245 +295,248 @@ main :: () {
     // -0.0 to a positive odd power is -0.0; and an exponent of 0, or a base
     // of 1, gives 1 even with a NaN.
     start_line("pow_float64");
-    show64(pow_float64(2, 10));
-    show64(pow_float64(2, 0.5));
-    show64(pow_float64(2, -1));
-    show64(pow_float64(-2, 3));
-    show64(pow_float64(-8, 1.0 / 3));
-    show64(pow_float64(0, -1));
-    show64(pow_float64(minus_zero, -1));
-    show64(pow_float64(minus_zero, 3));
-    show64(pow_float64(nan, 0));
-    show64(pow_float64(1, nan));
+    show64(pow(cast(float64) 2, 10));
+    show64(pow(cast(float64) 2, 0.5));
+    show64(pow(cast(float64) 2, -1));
+    show64(pow(cast(float64) -2, 3));
+    show64(pow(cast(float64) -8, 1.0 / 3));
+    show64(pow(cast(float64) 0, -1));
+    show64(pow(minus_zero, -1));
+    show64(pow(minus_zero, 3));
+    show64(pow(nan, 0));
+    show64(pow(1, nan));
     print_byte(10);
 
     // An infinity wins over a NaN; 3e200 and 4e200 have squares past
     // float64's largest but a hypotenuse of 5e200, divided back to 5; and
     // 1.5e308 twice has a hypotenuse past float64's largest.
     start_line("hypot_float64");
-    show64(hypot_float64(3, 4));
-    show64(hypot_float64(-5, 12));
-    show64(hypot_float64(inf, nan));
-    show64(hypot_float64(3e200, 4e200) / 1e200);
-    show64(hypot_float64(1.5e308, 1.5e308));
+    show64(hypot(cast(float64) 3, 4));
+    show64(hypot(cast(float64) -5, 12));
+    show64(hypot(inf, nan));
+    show64(hypot(cast(float64) 3e200, 4e200) / 1e200);
+    show64(hypot(cast(float64) 1.5e308, 1.5e308));
     print_byte(10);
 
     start_line("floor_float64");
-    show64(floor_float64(2.5));
-    show64(floor_float64(-2.5));
-    show64(floor_float64(-0.5));
-    show64(floor_float64(minus_zero));
+    show64(floor(cast(float64) 2.5));
+    show64(floor(cast(float64) -2.5));
+    show64(floor(cast(float64) -0.5));
+    show64(floor(minus_zero));
     print_byte(10);
 
     start_line("ceil_float64");
-    show64(ceil_float64(2.5));
-    show64(ceil_float64(-2.5));
-    show64(ceil_float64(-0.5));
+    show64(ceil(cast(float64) 2.5));
+    show64(ceil(cast(float64) -2.5));
+    show64(ceil(cast(float64) -0.5));
     print_byte(10);
 
     // Halves go away from zero. 0.49999999999999994 is the float64 just
     // below 0.5, which rounds to 0, where adding 0.5 and taking the floor
     // would give 1.
     start_line("round_float64");
-    show64(round_float64(0.5));
-    show64(round_float64(1.5));
-    show64(round_float64(2.5));
-    show64(round_float64(-0.5));
-    show64(round_float64(-2.5));
-    show64(round_float64(-0.4));
-    show64(round_float64(0.49999999999999994));
+    show64(round(cast(float64) 0.5));
+    show64(round(cast(float64) 1.5));
+    show64(round(cast(float64) 2.5));
+    show64(round(cast(float64) -0.5));
+    show64(round(cast(float64) -2.5));
+    show64(round(cast(float64) -0.4));
+    show64(round(cast(float64) 0.49999999999999994));
     print_byte(10);
 
     start_line("trunc_float64");
-    show64(trunc_float64(2.7));
-    show64(trunc_float64(-2.7));
-    show64(trunc_float64(-0.5));
+    show64(trunc(cast(float64) 2.7));
+    show64(trunc(cast(float64) -2.7));
+    show64(trunc(cast(float64) -0.5));
     print_byte(10);
 
     // The remainder takes a's sign, whatever b's.
     start_line("mod_float64");
-    show64(mod_float64(5.5, 2));
-    show64(mod_float64(-5.5, 2));
-    show64(mod_float64(5.5, -2));
-    show64(mod_float64(-5.5, -2));
-    show64(mod_float64(-4, 2));
-    show64(mod_float64(1, 0));
-    show64(mod_float64(1, inf));
+    show64(mod(cast(float64) 5.5, 2));
+    show64(mod(cast(float64) -5.5, 2));
+    show64(mod(cast(float64) 5.5, -2));
+    show64(mod(cast(float64) -5.5, -2));
+    show64(mod(cast(float64) -4, 2));
+    show64(mod(cast(float64) 1, 0));
+    show64(mod(1, inf));
     print_byte(10);
 
     // The same for float32, each given by C's float function (sqrtf for
-    // sqrt_float32), not its double one narrowed. 0.49999997 is the float32
-    // just below 0.5; 3e30 and 4e30 have squares past float32's largest, and
-    // 3e38 and 3e38 have a hypotenuse past it.
+    // sqrt's float32 instance), not its double one narrowed. Untyped
+    // arguments alone make that instance: an untyped float's default is
+    // float32, and an untyped integer's int becomes it in the functions'
+    // #modify. 0.49999997 is the float32 just below 0.5; 3e30 and 4e30 have
+    // squares past float32's largest, and 3e38 and 3e38 have a hypotenuse
+    // past it.
     inf32 := 1 / zero32;
     start_line("sqrt_float32");
-    show32(sqrt_float32(2));
-    show32(sqrt_float32(0));
-    show32(sqrt_float32(minus_zero32));
-    show32(sqrt_float32(inf32));
-    show32(sqrt_float32(-1));
+    show32(sqrt(2));
+    show32(sqrt(0));
+    show32(sqrt(minus_zero32));
+    show32(sqrt(inf32));
+    show32(sqrt(-1));
     print_byte(10);
 
     start_line("cbrt_float32");
-    show32(cbrt_float32(27));
-    show32(cbrt_float32(-8));
-    show32(cbrt_float32(2));
-    show32(cbrt_float32(minus_zero32));
-    show32(cbrt_float32(-inf32));
+    show32(cbrt(27));
+    show32(cbrt(-8));
+    show32(cbrt(2));
+    show32(cbrt(minus_zero32));
+    show32(cbrt(-inf32));
     print_byte(10);
 
     start_line("sin_float32");
-    show32(sin_float32(PI / 6));
-    show32(sin_float32(minus_zero32));
-    show32(sin_float32(PI / 2));
-    show32(sin_float32(inf32));
+    show32(sin(PI / 6));
+    show32(sin(minus_zero32));
+    show32(sin(PI / 2));
+    show32(sin(inf32));
     print_byte(10);
 
     start_line("cos_float32");
-    show32(cos_float32(0));
-    show32(cos_float32(PI / 3));
-    show32(cos_float32(PI));
-    show32(cos_float32(inf32));
+    show32(cos(0));
+    show32(cos(PI / 3));
+    show32(cos(PI));
+    show32(cos(inf32));
     print_byte(10);
 
     start_line("tan_float32");
-    show32(tan_float32(PI / 4));
-    show32(tan_float32(minus_zero32));
-    show32(tan_float32(1));
+    show32(tan(PI / 4));
+    show32(tan(minus_zero32));
+    show32(tan(1));
     print_byte(10);
 
     start_line("asin_float32");
-    show32(asin_float32(1));
-    show32(asin_float32(-0.5));
-    show32(asin_float32(minus_zero32));
-    show32(asin_float32(2));
+    show32(asin(1));
+    show32(asin(-0.5));
+    show32(asin(minus_zero32));
+    show32(asin(2));
     print_byte(10);
 
     start_line("acos_float32");
-    show32(acos_float32(1));
-    show32(acos_float32(0));
-    show32(acos_float32(-1));
-    show32(acos_float32(2));
+    show32(acos(1));
+    show32(acos(0));
+    show32(acos(-1));
+    show32(acos(2));
     print_byte(10);
 
     start_line("atan_float32");
-    show32(atan_float32(1));
-    show32(atan_float32(minus_zero32));
-    show32(atan_float32(inf32));
-    show32(atan_float32(-inf32));
+    show32(atan(1));
+    show32(atan(minus_zero32));
+    show32(atan(inf32));
+    show32(atan(-inf32));
     print_byte(10);
 
     start_line("atan2_float32");
-    show32(atan2_float32(1, 1));
-    show32(atan2_float32(1, -1));
-    show32(atan2_float32(-1, -1));
-    show32(atan2_float32(-1, 1));
+    show32(atan2(1, 1));
+    show32(atan2(1, -1));
+    show32(atan2(-1, -1));
+    show32(atan2(-1, 1));
     print_byte(10);
 
     start_line("atan2_float32 on the axes");
-    show32(atan2_float32(0, 0));
-    show32(atan2_float32(minus_zero32, 0));
-    show32(atan2_float32(0, minus_zero32));
-    show32(atan2_float32(minus_zero32, minus_zero32));
-    show32(atan2_float32(1, 0));
-    show32(atan2_float32(-1, 0));
-    show32(atan2_float32(nan32, 1));
+    show32(atan2(0, 0));
+    show32(atan2(minus_zero32, 0));
+    show32(atan2(0, minus_zero32));
+    show32(atan2(minus_zero32, minus_zero32));
+    show32(atan2(1, 0));
+    show32(atan2(-1, 0));
+    show32(atan2(nan32, 1));
     print_byte(10);
 
     start_line("exp_float32");
-    show32(exp_float32(0));
-    show32(exp_float32(1));
-    show32(exp_float32(-inf32));
-    show32(exp_float32(inf32));
-    show32(exp_float32(-1000));
+    show32(exp(0));
+    show32(exp(1));
+    show32(exp(-inf32));
+    show32(exp(inf32));
+    show32(exp(-1000));
     print_byte(10);
 
     start_line("exp2_float32");
-    show32(exp2_float32(10));
-    show32(exp2_float32(-1));
-    show32(exp2_float32(0.5));
-    show32(exp2_float32(-inf32));
+    show32(exp2(10));
+    show32(exp2(-1));
+    show32(exp2(0.5));
+    show32(exp2(-inf32));
     print_byte(10);
 
     start_line("log_float32");
-    show32(log_float32(1));
-    show32(log_float32(10));
-    show32(log_float32(0));
-    show32(log_float32(-1));
-    show32(log_float32(inf32));
+    show32(log(1));
+    show32(log(10));
+    show32(log(0));
+    show32(log(-1));
+    show32(log(inf32));
     print_byte(10);
 
     start_line("log2_float32");
-    show32(log2_float32(1024));
-    show32(log2_float32(0.5));
-    show32(log2_float32(0));
-    show32(log2_float32(-1));
+    show32(log2(1024));
+    show32(log2(0.5));
+    show32(log2(0));
+    show32(log2(-1));
     print_byte(10);
 
     start_line("log10_float32");
-    show32(log10_float32(1000));
-    show32(log10_float32(0.001));
-    show32(log10_float32(0));
-    show32(log10_float32(-1));
+    show32(log10(1000));
+    show32(log10(0.001));
+    show32(log10(0));
+    show32(log10(-1));
     print_byte(10);
 
     start_line("pow_float32");
-    show32(pow_float32(2, 10));
-    show32(pow_float32(2, 0.5));
-    show32(pow_float32(2, -1));
-    show32(pow_float32(-2, 3));
-    show32(pow_float32(-8, 1.0 / 3));
-    show32(pow_float32(0, -1));
-    show32(pow_float32(minus_zero32, -1));
-    show32(pow_float32(minus_zero32, 3));
-    show32(pow_float32(nan32, 0));
-    show32(pow_float32(1, nan32));
+    show32(pow(2, 10));
+    show32(pow(2, 0.5));
+    show32(pow(2, -1));
+    show32(pow(-2, 3));
+    show32(pow(-8, 1.0 / 3));
+    show32(pow(0, -1));
+    show32(pow(minus_zero32, -1));
+    show32(pow(minus_zero32, 3));
+    show32(pow(nan32, 0));
+    show32(pow(1, nan32));
     print_byte(10);
 
     start_line("hypot_float32");
-    show32(hypot_float32(3, 4));
-    show32(hypot_float32(-5, 12));
-    show32(hypot_float32(inf32, nan32));
-    show32(hypot_float32(3e30, 4e30) / 1e30);
-    show32(hypot_float32(3e38, 3e38));
+    show32(hypot(3, 4));
+    show32(hypot(-5, 12));
+    show32(hypot(inf32, nan32));
+    show32(hypot(3e30, 4e30) / 1e30);
+    show32(hypot(3e38, 3e38));
     print_byte(10);
 
     start_line("floor_float32");
-    show32(floor_float32(2.5));
-    show32(floor_float32(-2.5));
-    show32(floor_float32(-0.5));
-    show32(floor_float32(minus_zero32));
+    show32(floor(2.5));
+    show32(floor(-2.5));
+    show32(floor(-0.5));
+    show32(floor(minus_zero32));
     print_byte(10);
 
     start_line("ceil_float32");
-    show32(ceil_float32(2.5));
-    show32(ceil_float32(-2.5));
-    show32(ceil_float32(-0.5));
+    show32(ceil(2.5));
+    show32(ceil(-2.5));
+    show32(ceil(-0.5));
     print_byte(10);
 
     start_line("round_float32");
-    show32(round_float32(0.5));
-    show32(round_float32(1.5));
-    show32(round_float32(2.5));
-    show32(round_float32(-0.5));
-    show32(round_float32(-2.5));
-    show32(round_float32(-0.4));
-    show32(round_float32(0.49999997));
+    show32(round(0.5));
+    show32(round(1.5));
+    show32(round(2.5));
+    show32(round(-0.5));
+    show32(round(-2.5));
+    show32(round(-0.4));
+    show32(round(0.49999997));
     print_byte(10);
 
     start_line("trunc_float32");
-    show32(trunc_float32(2.7));
-    show32(trunc_float32(-2.7));
-    show32(trunc_float32(-0.5));
+    show32(trunc(2.7));
+    show32(trunc(-2.7));
+    show32(trunc(-0.5));
     print_byte(10);
 
     start_line("mod_float32");
-    show32(mod_float32(5.5, 2));
-    show32(mod_float32(-5.5, 2));
-    show32(mod_float32(5.5, -2));
-    show32(mod_float32(-5.5, -2));
-    show32(mod_float32(-4, 2));
-    show32(mod_float32(1, 0));
-    show32(mod_float32(1, inf32));
+    show32(mod(5.5, 2));
+    show32(mod(-5.5, 2));
+    show32(mod(5.5, -2));
+    show32(mod(-5.5, -2));
+    show32(mod(-4, 2));
+    show32(mod(1, 0));
+    show32(mod(1, inf32));
     print_byte(10);
 }

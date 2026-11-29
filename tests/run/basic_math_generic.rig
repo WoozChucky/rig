@@ -1,0 +1,188 @@
+// Basic's maths as generic procedures (issue #230, spec 7.11): one min,
+// max, clamp and abs, and one of each of C's math functions, for whatever
+// types a call gives them. min, max and clamp take any type whose < (min),
+// > (max) or both (clamp) their bodies can use: an integer or a float type,
+// a pointer (spec 5.6), an enum, and a struct or a union that declares them
+// (spec 7.13), each of which is here. abs takes an integer or a float type:
+// a signed integer below 0 is negated, so s8's -128 wraps to itself (spec
+// 5.8), an unsigned one comes back as it is, and a float has its sign bit
+// cleared. Each float function has an instance for float32, which calls C's
+// float function, and one for float64, which calls its double one: each is
+// called here with both, since a generic's body is only checked as its
+// instances' are, so that both branches of its #if are compiled and run.
+// Untyped arguments alone give their default type: min(1, 2.5) is
+// float32's, sqrt(2.0) is too, and so is sqrt(2), whose int the #modify
+// makes a float32 (spec 7.12). The results pinned to s8 or float32 would
+// not compile as another type, since no wider type narrows to them
+// implicitly (spec 3.13). The same compiled, interpreted, in a top-level
+// #run and in a constant's.
+#import "Basic";
+
+Mode :: enum { A; B; C; }
+
+Money :: struct { cents: int; }
+
+operator < :: (a: Money, b: Money) -> bool { return a.cents < b.cents; }
+operator > :: (a: Money, b: Money) -> bool { return a.cents > b.cents; }
+
+// A union ordered by its whole member, read as an int.
+Score :: union { whole: int; bits: u64; }
+
+operator < :: (a: Score, b: Score) -> bool { return a.whole < b.whole; }
+operator > :: (a: Score, b: Score) -> bool { return a.whole > b.whole; }
+
+// The Score of whole.
+score :: (whole: int) -> Score {
+    s : Score;
+    s.whole = whole;
+    return s;
+}
+
+R :: #run clamp(12, 0, 10);
+
+#run { print("{} {}\n", min(3, 4), sqrt(cast(float64) 16)); }
+
+// A line starts with its label, and each result follows it after a space:
+// a float64 with 6 decimals and a float32 with 4, as in basic_math.
+start_line :: (label: string) {
+    print_string(label);
+    print_string(":");
+}
+
+show64 :: (value: float64) {
+    print_byte(32);
+    print_float(value, 6);
+}
+
+show32 :: (value: float32) {
+    print_byte(32);
+    print_float(value, 4);
+}
+
+main :: () {
+    a8 : u8 = 200;
+    b8 : u8 = 7;
+    print("u8: {} {} {} {}\n", min(a8, b8), max(a8, b8), clamp(a8, 10, 100), clamp(b8, 10, 100));
+
+    a32 : s32 = -5;
+    b32 : s32 = 3;
+    print("s32: {} {} {} {}\n", min(a32, b32), max(a32, b32), clamp(a32, -2, 2), clamp(b32, -2, 2));
+
+    f1 : float32 = 1.5;
+    f2 : float32 = -2.25;
+    start_line("float32");
+    show32(min(f1, f2));
+    show32(max(f1, f2));
+    show32(clamp(f2, -1, 1));
+    print_byte(10);
+
+    print("Mode: {} {} ", min(Mode.C, Mode.B), max(Mode.A, Mode.B));
+    print("{}\n", clamp(Mode.C, Mode.A, Mode.B));
+
+    cheap := Money.{150};
+    dear := Money.{4200};
+    print("Money: {} {} ", min(dear, cheap).cents, max(cheap, dear).cents);
+    print("{}\n", clamp(Money.{9000}, cheap, dear).cents);
+
+    // Pointers into one array are ordered by address, so by index: the
+    // results are compared, not printed, since an address differs from
+    // run to run.
+    cells := int.[10, 20, 30];
+    first := *cells[0];
+    last := *cells[2];
+    print("pointer: {} {} ", min(last, first) == first, max(first, last) == last);
+    print("{} {}\n", clamp(last, first, *cells[1]) == *cells[1], clamp(*cells[1], first, last).*);
+
+    print("Score: {} {} ", min(score(9), score(-3)).whole, max(score(9), score(-3)).whole);
+    print("{}\n", clamp(score(50), score(0), score(10)).whole);
+
+    // abs of s8's most negative value is itself, its negation wrapping; of
+    // a u64 the value; of -0.0 0.0.
+    x8 : s8 = -128;
+    a: s8 = abs(x8);
+    five : u64 = 5;
+    minus_zero32 : float32 = -0.0;
+    start_line("abs");
+    print(" {} {} {}", abs(cast(s8) -128), a, abs(five));
+    show32(abs(minus_zero32));
+    show64(abs(cast(float64) -2.5));
+    print_byte(10);
+
+    // Untyped arguments alone take their default type, float32 for each of
+    // these (spec 7.11, 7.12), an int too: each float function's #modify
+    // makes it a float32, so each is called with one.
+    f: float32 = sqrt(2.0);
+    g: float32 = sqrt(2);
+    m: float32 = min(1, 2.5);
+    start_line("untyped");
+    print_byte(32);
+    print_float(sqrt(2), 4);
+    print_byte(32);
+    print_float(sqrt(2.0), 4);
+    show32(f);
+    show32(g);
+    show32(m);
+    print_byte(10);
+    i1: float32 = cbrt(8);
+    i2: float32 = sin(0);
+    i3: float32 = cos(0);
+    i4: float32 = tan(0);
+    i5: float32 = asin(1);
+    i6: float32 = acos(1);
+    i7: float32 = atan(1);
+    i8: float32 = atan2(1, 1);
+    i9: float32 = exp(0);
+    i10: float32 = exp2(3);
+    i11: float32 = log(1);
+    i12: float32 = log2(8);
+    i13: float32 = log10(100);
+    i14: float32 = pow(2, 3);
+    i15: float32 = hypot(3, 4);
+    i16: float32 = floor(2);
+    i17: float32 = ceil(2);
+    i18: float32 = round(2);
+    i19: float32 = trunc(2);
+    i20: float32 = mod(7, 4);
+    start_line("untyped int");
+    show32(i1); show32(i2); show32(i3); show32(i4); show32(i5);
+    show32(i6); show32(i7); show32(i8); show32(i9); show32(i10);
+    show32(i11); show32(i12); show32(i13); show32(i14); show32(i15);
+    show32(i16); show32(i17); show32(i18); show32(i19); show32(i20);
+    print_byte(10);
+
+    // A typed argument fixes the instance: two64's is float64's, which a
+    // float32 parameter wouldn't take.
+    two64 : float64 = 2;
+    start_line("typed");
+    show64(sqrt(two64));
+    print_byte(10);
+
+    // Each float function's float32 instance, then its float64 one.
+    h32 : float32 = 0.5;
+    h64 : float64 = 0.5;
+    w32 : float32 = 2.5;
+    w64 : float64 = 2.5;
+    start_line("sqrt"); show32(sqrt(h32)); show64(sqrt(h64)); print_byte(10);
+    start_line("cbrt"); show32(cbrt(h32)); show64(cbrt(h64)); print_byte(10);
+    start_line("sin"); show32(sin(h32)); show64(sin(h64)); print_byte(10);
+    start_line("cos"); show32(cos(h32)); show64(cos(h64)); print_byte(10);
+    start_line("tan"); show32(tan(h32)); show64(tan(h64)); print_byte(10);
+    start_line("asin"); show32(asin(h32)); show64(asin(h64)); print_byte(10);
+    start_line("acos"); show32(acos(h32)); show64(acos(h64)); print_byte(10);
+    start_line("atan"); show32(atan(h32)); show64(atan(h64)); print_byte(10);
+    start_line("atan2"); show32(atan2(h32, -1)); show64(atan2(h64, -1)); print_byte(10);
+    start_line("exp"); show32(exp(h32)); show64(exp(h64)); print_byte(10);
+    start_line("exp2"); show32(exp2(h32)); show64(exp2(h64)); print_byte(10);
+    start_line("log"); show32(log(h32)); show64(log(h64)); print_byte(10);
+    start_line("log2"); show32(log2(h32)); show64(log2(h64)); print_byte(10);
+    start_line("log10"); show32(log10(h32)); show64(log10(h64)); print_byte(10);
+    start_line("pow"); show32(pow(w32, 3)); show64(pow(w64, 3)); print_byte(10);
+    start_line("hypot"); show32(hypot(w32, 6)); show64(hypot(w64, 6)); print_byte(10);
+    start_line("floor"); show32(floor(w32)); show64(floor(w64)); print_byte(10);
+    start_line("ceil"); show32(ceil(w32)); show64(ceil(w64)); print_byte(10);
+    start_line("round"); show32(round(w32)); show64(round(w64)); print_byte(10);
+    start_line("trunc"); show32(trunc(w32)); show64(trunc(w64)); print_byte(10);
+    start_line("mod"); show32(mod(w32, 1)); show64(mod(w64, 1)); print_byte(10);
+
+    print("run: {}\n", R);
+}

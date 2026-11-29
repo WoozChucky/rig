@@ -141,34 +141,34 @@ main :: () {
         // memory.
         values := int.[7, 6, 5, 4, 3, 2, 1];
         print("{}\n", "sort");
-        sort(values.data, 7, size_of(int), less_int);
+        sort(values, less_int);
 
         // The first set gives the table its 16 entries, and the loop's
         // eleven more fill three quarters of them, so the set after grows
         // the table and frees its old entries. table_free then frees the
         // keys' copies left in it, and its entries.
         n := 7;
-        t : Table;
-        table_init(*t, size_of(int));
+        t : Table(string, int);
+        table_init(*t);
         print("{}\n", "table_set");
-        table_set(*t, "k", *n);
+        table_set(*t, "k", n);
         keys := string.["b", "c", "d", "e", "f", "g", "h", "i", "j", "l", "m"];
         print("{}\n", "table_set");
-        for keys { table_set(*t, it, *n); }
+        for keys { table_set(*t, it, n); }
         print("{}\n", "table_set");
-        table_set(*t, "o", *n);
+        table_set(*t, "o", n);
         print("{}\n", "table_remove");
         table_remove(*t, "k");
         print("{}\n", "table_free");
         table_free(*t);
-        u : Int_Table;
-        int_table_init(*u, size_of(int));
-        print("{}\n", "int_table_set");
-        for 1..12 { int_table_set(*u, it, *n); }
-        print("{}\n", "int_table_set");
-        int_table_set(*u, 13, *n);
-        print("{}\n", "int_table_free");
-        int_table_free(*u);
+        u : Table(int, int);
+        table_init(*u);
+        print("{}\n", "table_set (int keys)");
+        for 1..12 { table_set(*u, it, n); }
+        print("{}\n", "table_set (int keys)");
+        table_set(*u, 13, n);
+        print("{}\n", "table_free (int keys)");
+        table_free(*u);
 
         // The builder's growth is append_string's, given the caller's place.
         builder_init(*b);

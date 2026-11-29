@@ -107,12 +107,14 @@ check('no problem matcher shares its owner with the live check\'s collection', (
 // tests/errors/NAME.err is what `rig build tests/errors/NAME.rig` prints,
 // run from the repository root: for each error a line
 // `FILE:LINE:COLUMN: error: MESSAGE`, then the source line and a caret under
-// the column, both indented by four spaces. FILE is NAME.rig, or a file it
-// #loads, in tests/errors/load/. The matcher must take each first line,
-// with the file, line and column the source and caret lines confirm, and no
-// indented line. A NAME.check.err, what `rig check` prints instead for a
-// program whose errors only `rig build` finds, may be empty, and is left
-// out (buildErrFiles).
+// the column, both indented by four spaces. FILE is NAME.rig, a file it
+// #loads in tests/errors/load/, or a module's file, written
+// @MODULES@/MODULE/FILE.rig (an error inside an instance of one of a
+// module's generics). The matcher must take each first line, with the
+// file, line and column the source and caret lines confirm, and no indented
+// line. A NAME.check.err, what `rig check` prints instead for a program
+// whose errors only `rig build` finds, may be empty, and is left out
+// (buildErrFiles).
 function buildErrFiles(dir) {
     return fs.readdirSync(dir).filter((f) => f.endsWith('.err') && !f.endsWith('.check.err'));
 }
@@ -137,8 +139,13 @@ check('the problem matcher reads every diagnostic of tests/errors', () => {
             const d = match(first);
             assert.ok(d, `${where}: the matcher misses ${JSON.stringify(first)}`);
             assert.strictEqual(d.severity, 'error', where);
+            // A diagnostic is in the test's own file, in a file it loads, or
+            // in a module's, where the runner writes @MODULES@ for the
+            // repository's modules directory (an error inside an instance of
+            // one of Basic's generics, say).
             const own = `tests/errors/${name.replace(/\.err$/, '.rig')}`;
-            assert.ok(d.file === own || /^tests\/errors\/load\/[^/]+\.rig$/.test(d.file), `${where}: ${d.file}`);
+            const module = /^@MODULES@\/[^/]+\/[^/]+\.rig$/.test(d.file);
+            assert.ok(d.file === own || /^tests\/errors\/load\/[^/]+\.rig$/.test(d.file) || module, `${where}: ${d.file}`);
             assert.ok(d.message.length > 0, where);
 
             // When the source and caret lines follow (they do in every file
@@ -148,7 +155,8 @@ check('the problem matcher reads every diagnostic of tests/errors', () => {
             // caret line copies the source line's tabs, so one character
             // is one column here).
             if (source === undefined || caret === undefined || !/^ {4}/.test(source) || !/^ {4}/.test(caret)) continue;
-            const text = fs.readFileSync(path.join(root, d.file), 'utf8').replace(/^\uFEFF/, '');
+            const file = module ? path.join(root, 'modules', d.file.slice('@MODULES@/'.length)) : path.join(root, d.file);
+            const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
             const sourceLine = text.split('\n')[d.line - 1].replace(/\r$/, '');
             assert.strictEqual(source, `    ${sourceLine}`, `${where}: line ${d.line} of ${d.file}`);
             assert.strictEqual(caret.indexOf('^') - 4 + 1, d.column, `${where}: the caret's column`);
@@ -1397,7 +1405,14 @@ check('the grammar colours the types in every program of tests/run and tests/bui
     // doesn't let another colour its x as a type.
     const shared = new Set(typeNames);
     learnAliases(modules, shared);
-    assert.ok(!shared.has('TABLE_VALUE_OFFSET'), 'TABLE_VALUE_OFFSET is learned as a type');
+    // Preload's Allocator_Proc, a procedure type's alias, is learned from
+    // its signature, so a program's own parameter of that type colours it.
+    assert.ok(shared.has('Allocator_Proc'), 'Preload\'s Allocator_Proc is not learned as a type');
+    // A constant whose value starts with a parenthesis, as a value offset
+    // Basic's tables once had, is no signature.
+    const offset = new Set();
+    learnAliases(['VALUE_OFFSET :: (size_of(Entry) + 7) & ~7;'], offset);
+    assert.ok(!offset.has('VALUE_OFFSET'), 'VALUE_OFFSET is learned as a type');
 
     const typeScopes = new Set([TYPE, PRIMITIVE, 'support.type.rig']);
     const checked = {};   // file -> procedure -> the parameters and results checked

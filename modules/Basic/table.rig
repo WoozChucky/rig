@@ -1,35 +1,50 @@
-// Basic's hash tables: values found by their key, a string or an int, in
-// about the same time however many there are. A table is untyped: it knows
-// only how many bytes a value is, copies values in by that many bytes, and
-// hands out a value's address as a *void, which the caller casts to a
-// pointer to its own type:
+// Basic's hash tables: values found by their key in about the same time
+// however many there are. There is one table type, Table(K, V), a generic
+// struct (spec 3.23) of the keys' type and the values' type, and one of
+// each of its procedures, generic over the table's K and V (spec 7.11;
+// issue #230), so a table is typed: a key is a K, a value is set as a V,
+// by value, and found as a *V:
 //
-//     ages : Table;
-//     table_init(*ages, size_of(int));    // the context's allocator
-//     age := 36;
-//     table_set(*ages, "ada", *age);
+//     ages : Table(string, int);        // zeroed: the context's allocator
+//     table_set(*ages, "ada", 36);
 //     found := table_find(ages, "ada");
-//     if found != null { print_int((cast(*int) found).*); }
-//
-// There are two kinds, Table for string keys and Int_Table for int keys,
-// each with its procedures named by it, table_ and int_table_, since Rig
-// has no generic structs (issue #227) or overloading yet. Both lay out
-// their entries the same way and share the probing and the growing, and
-// differ only in the key: how it is hashed, compared, kept and given back.
+//     if found != null { print_int(found.*); }
 //
 // A table's entries, a power of two of them, are one run of memory from its
-// allocator, the one its init is given, the context's unless another is.
-// Each is a header (the key's hash, the entry's state and the key) followed
-// by the value. A key's entry is found by open addressing with linear
-// probing: the probe starts at the entry the key's hash picks and steps one
-// entry at a time, wrapping at the end, until it finds the key or an empty
-// entry. Keys whose probes start at the same entry, or run into each other,
-// sit one after another: a chain. A set rehashes the table rather than
-// leave more than three quarters of its entries used or removed, so a probe
-// meets an empty entry soon.
+// allocator: the one table_init is given, the context's unless another is,
+// or, for a zeroed table never given to table_init, the context's at its
+// first set, which it then keeps, as a zeroed resizable array does (spec
+// 3.17). Each entry is a Table_Entry(K, V): the key's hash, the entry's
+// state, the key and the value, laid out as any struct's fields are (spec
+// 3.11), so each is aligned to what its type needs, and so is the next
+// entry. A key's entry is found by open addressing with linear probing: the
+// probe starts at the entry the key's hash picks and steps one entry at a
+// time, wrapping at the end, until it finds the key or an empty entry. Keys
+// whose probes start at the same entry, or run into each other, sit one
+// after another: a chain. A set rehashes the table rather than leave more
+// than three quarters of its entries used or removed, so a probe meets an
+// empty entry soon.
 //
-// Each procedure that allocates or frees, the sets, table_remove and the
-// frees, takes loc last, the place of the call that leaves it out
+// A key is hashed by hash, below, and compared with == (spec 5.6): a string
+// by its count and bytes, and any other key by its value. So a key is a
+// string, an integer, an enum or a pointer, whose == compares their bytes,
+// a string's that its view gives: equal keys have equal bytes, and so equal
+// hashes. A float isn't one, since its 0.0 and -0.0 are equal with
+// different bytes, and a NaN equals nothing, itself included; nor is a
+// struct, whose padding bytes may differ between two equal values, and
+// which has no built-in ==. Table's #modify (spec 7.12) refuses any other
+// key at the type as written, used or not, and hash's refuses it at the
+// call, both through hash_takes.
+//
+// A string key is the one kind that isn't all in its entry: its bytes are
+// elsewhere, and may change once the set is done. So a table keeps its own
+// copy of each string key, in memory from its allocator, given back when
+// the key is removed or the table freed. That is the only place the
+// table's procedures tell kinds of key apart, under #if K == string; hash
+// tells a string from the rest the same way.
+//
+// Each procedure that allocates or frees, table_set, table_remove and
+// table_free, takes loc last, the place of the call that leaves it out
 // (#caller_location, spec 7.2), and passes it down to the helpers that call
 // the allocator (allocators.rig): so an allocator that records where it is
 // asked from sees the program's line, not this file's.
@@ -66,94 +81,70 @@ hash_bytes :: (data: *u8, count: int) -> u64 {
     return hash;
 }
 
-// The hash of a string's bytes. The empty string, zeroed or not, hashes no
-// bytes.
-hash_string :: (s: string) -> u64 {
-    return hash_bytes(s.data, s.count);
+// Whether hash takes a key of the type info describes, and so whether a
+// table may have it as its K: a string, an integer, an enum, enum_flags
+// types among them, or a pointer, whose == compares their bytes. A #modify
+// block can't pass a Type to a procedure, so hash's passes type_info(T),
+// and Table's type_info(K) (spec 3.16).
+hash_takes :: (info: *Type_Info) -> bool {
+    tag := info.tag;
+    return tag == .STRING || tag == .INTEGER || tag == .ENUM || tag == .POINTER;
 }
 
-// The hash of an int's 8 bytes, in the order memory holds them. A
-// parameter has no address, so they're read from a copy.
-hash_int :: (key: int) -> u64 {
-    copy := key;
-    return hash_bytes(cast(*u8) *copy, size_of(int));
+// The 64-bit FNV-1a hash of key: of a string's bytes, so the empty string,
+// zeroed or not, hashes no bytes; and of any other key's size_of(T) bytes,
+// in the order memory holds them, so an int's 8 and a u8's 1, and a u8 and
+// an int of the same value hash apart. A parameter has no address (spec
+// 7.2), so those bytes are read from a copy. Any other type is refused at
+// the call: 'hash' refused T = float32: hash takes a string, an integer, an
+// enum or a pointer.
+hash :: (key: $T) -> u64 #modify {
+    return hash_takes(type_info(T)), "hash takes a string, an integer, an enum or a pointer";
+} {
+    #if T == string {
+        // tests/debug/basic_generic's .gdb.expect and .cdb.expect name this
+        // line.
+        return hash_bytes(key.data, key.count);
+    } else {
+        copy := key;
+        return hash_bytes(cast(*u8) *copy, size_of(T));
+    }
 }
 
-// What both kinds of entry start with: the key's full hash and the entry's
-// state. The hash is kept so that a probe compares keys only when their
-// hashes are equal, and growing never hashes a key again. The probing and
-// growing both kinds share read an entry through this, whichever kind it
-// is, and so never its key.
-Table_Entry_Header :: struct {
+// An entry of a Table(K, V): the key's full hash, the entry's state, the
+// key and its value. The hash is kept so that a probe compares keys only
+// when their hashes are equal, and growing never hashes a key again. A
+// string key is the table's own copy, in memory from the table's
+// allocator: zeroed, with no memory, for the empty key and for an entry
+// that holds none.
+Table_Entry :: struct (K: Type, V: Type) {
     hash: u64;
     state: Table_Entry_State;
+    key: K;
+    value: V;
 }
 
-// The header of a string-keyed entry: the header both kinds share, taken
-// in with using (spec 3.21), so entry.hash and entry.state are read as its
-// own, then key. key is the table's own copy of the key, in memory from
-// the table's allocator: zeroed, with no memory, for the empty key.
-Table_Entry :: struct {
-    using header: Table_Entry_Header;
-    key: string;
-}
-
-// The header of an int-keyed entry: the shared header, taken in the same
-// way, then key.
-Int_Table_Entry :: struct {
-    using header: Table_Entry_Header;
-    key: int;
-}
-
-// Where the value starts in each kind's entry: after the header, at a
-// multiple of 8.
-TABLE_VALUE_OFFSET :: (size_of(Table_Entry) + 7) & ~7;
-INT_TABLE_VALUE_OFFSET :: (size_of(Int_Table_Entry) + 7) & ~7;
-
-// A table of string keys, each with a value of value_size bytes. Its
-// capacity entries, entry_size bytes each, are at entries, from allocator:
-// count of them hold a key, and removed are marked removed. entries is
-// null, and count and capacity 0, until the first set.
-Table :: struct {
-    value_size: int;
-    entry_size: int;
+// A table of K keys, each with a V value. Its capacity entries are at
+// entries, from allocator: count of them hold a key, and removed are marked
+// removed. entries is null, and count and capacity 0, until the first set.
+// A key hash doesn't take is refused where the type is written, used or
+// not: 'Table' refused K = float64, V = int: a table's key is a string, an
+// integer, an enum or a pointer.
+Table :: struct (K: Type, V: Type) #modify {
+    return hash_takes(type_info(K)), "a table's key is a string, an integer, an enum or a pointer";
+} {
     count: int;
     removed: int;
     capacity: int;
-    entries: *u8;
+    entries: *Table_Entry(K, V);
     allocator: Allocator;
 }
 
-// A table of int keys, laid out as a Table.
-Int_Table :: struct {
-    value_size: int;
-    entry_size: int;
-    count: int;
-    removed: int;
-    capacity: int;
-    entries: *u8;
-    allocator: Allocator;
-}
-
-// The bytes of an entry whose value starts at value_offset, a multiple of
-// 8, and is value_size bytes: the value's size is rounded up to 8 too, so
-// every entry's size is a multiple of 8 and every value is aligned to 8, as
-// any Rig type needs (spec 3.11), when the entries' memory is, as the
-// heap's is. An entry too big for its size to be an int is given the
-// largest multiple of 8 an int holds, and no allocator gives memory for
-// even one of those.
-table_entry_size :: (value_offset: int, value_size: int) -> int {
-    LARGEST :: 9223372036854775807; // int's largest value
-    if value_size > LARGEST - 7 - value_offset { return LARGEST - 7; }
-    return value_offset + ((value_size + 7) & ~7);
-}
-
-// Looks for a key in capacity entries of entry_size bytes at entries, by
-// its hash. same_key says whether an entry whose hash is the key's holds
-// the key, given the entry and key, the key's address. Gives the index of
-// the key's entry, or -1, and where the key would go if it were set: the
+// Looks for key in table's entries, by its hash, key_hash. Gives the index
+// of the key's entry, or -1, and where the key would go if it were set: the
 // first removed entry the probe passed, or else the empty entry it stopped
 // at. Both are -1 when there are no entries, which are then never touched.
+// An entry whose hash is key_hash holds the key when its key is == to it.
 //
 // The probe starts at the entry the hash's low bits pick: capacity is a
 // power of two, so hash & (capacity - 1) is the hash modulo the capacity.
@@ -161,22 +152,21 @@ table_entry_size :: (value_offset: int, value_size: int) -> int {
 // be further along the same chain, and stops at an empty one, past which no
 // key of the chain was ever put. A set keeps a quarter of the entries
 // empty, so the probe always meets one before it has been round them all.
-table_probe :: (entries: *u8, capacity: int, entry_size: int, hash: u64, key: *void, same_key: (entry: *u8, key: *void) -> bool) -> int, int {
+table_probe :: (table: Table($K, $V), key_hash: u64, key: K) -> int, int {
     found := -1;
     slot := -1;
-    if capacity == 0 { return found, slot; }
-    mask := capacity - 1;
-    index := cast(int) (hash & cast(u64) mask);
-    for 1..capacity {
-        entry := entries + index * entry_size;
-        header := cast(*Table_Entry_Header) entry;
-        if header.state == .EMPTY {
+    if table.capacity == 0 { return found, slot; }
+    mask := table.capacity - 1;
+    index := cast(int) (key_hash & cast(u64) mask);
+    for 1..table.capacity {
+        entry := table.entries + index;
+        if entry.state == .EMPTY {
             if slot < 0 { slot = index; }
             return found, slot;
         }
-        if header.state == .REMOVED {
+        if entry.state == .REMOVED {
             if slot < 0 { slot = index; }
-        } else if header.hash == hash && same_key(entry, key) {
+        } else if entry.hash == key_hash && entry.key == key {
             return index, slot;
         }
         index = (index + 1) & mask;
@@ -184,80 +174,73 @@ table_probe :: (entries: *u8, capacity: int, entry_size: int, hash: u64, key: *v
     return found, slot;
 }
 
-// Makes room for a set's key, before the set looks for it, in capacity
-// entries of entry_size bytes at entries, from allocator, of which count
-// hold a key and removed are marked removed. Gives the entries, their
-// capacity and how many are removed: as they were, while one more key
-// leaves at most three quarters of the entries used or removed, and
-// otherwise rehashed into new entries. Removed entries are counted, since
-// a probe steps past them as past a key: a table whose keys come and go
-// would otherwise fill with them, and its probes grow long.
+// Makes room for a set's key, before the set looks for it: nothing changes
+// while one more key leaves at most three quarters of the entries used or
+// removed, and otherwise the table is rehashed into new entries. Removed
+// entries are counted, since a probe steps past them as past a key: a
+// table whose keys come and go would otherwise fill with them, and its
+// probes grow long. A zeroed table, with no allocator, takes the context's
+// here, the first time it needs entries.
 //
 // The new capacity is 16 for a table with no entries, and twice the old
 // one when the keys and the new one would fill more than half the entries.
 // Otherwise it stays the same, and the rehash only clears the removed
-// entries.
+// entries. No capacity's bytes overflow an int: a type is at most 2^40
+// bytes (spec 3.11), and a table holds at most as many keys as memory has
+// room for.
 //
-// Rehashing copies every used entry, header, key and value, to where its
+// Rehashing copies every used entry, hash, key and value, to where its
 // stored hash puts it among the new entries, past any used one: the keys
 // are all different, so none is compared or hashed again. A string key in
 // an entry is a view of the table's own copy, so the view is copied and
-// the copy's bytes stay where they are. The old entries aren't given back
-// here: a set's value may be one of their values, so the set gives them
-// back once its value is copied.
+// the copy's bytes stay where they are.
+//
+// The old entries aren't given back here: they are returned, null when
+// nothing moved, for table_set to give back once it is done. The key it
+// was given may view bytes inside one of the table's own values, as a
+// string key viewing a name a value holds in place does, and table_set
+// still compares that key and copies its bytes after the rehash. The value
+// is passed by value, so it is never one of theirs.
 //
 // The new entries are asked for with loc, the place of the set that needs
-// them. Like allocator, it has no default: the sets always pass theirs.
-table_make_room :: (entries: *u8, capacity: int, count: int, removed: int, entry_size: int, allocator: Allocator, loc: Source_Code_Location) -> *u8, int, int {
-    LARGEST :: 9223372036854775807; // int's largest value
-    if (count + removed + 1) * 4 <= capacity * 3 { return entries, capacity, removed; }
-    new_capacity := capacity;
-    if capacity == 0 {
+// them. It has no default: table_set always passes its own.
+table_make_room :: (table: *Table($K, $V), loc: Source_Code_Location) -> *Table_Entry(K, V) {
+    if (table.count + table.removed + 1) * 4 <= table.capacity * 3 { return null; }
+    new_capacity := table.capacity;
+    if table.capacity == 0 {
         new_capacity = 16;
-    } else if (count + 1) * 2 > capacity {
-        new_capacity = capacity * 2;
+    } else if (table.count + 1) * 2 > table.capacity {
+        new_capacity = table.capacity * 2;
     }
-    // Entries that many bytes have no int size: asking for int's largest
-    // gives null.
-    bytes := LARGEST;
-    if new_capacity <= LARGEST / entry_size { bytes = new_capacity * entry_size; }
-    new_entries := cast(*u8) alloc(bytes, allocator, loc);
+    if table.allocator.proc == null { table.allocator = context.allocator; }
+    bytes := new_capacity * size_of(Table_Entry(K, V));
+    new_entries := cast(*Table_Entry(K, V)) alloc(bytes, table.allocator, loc);
     set_memory(new_entries, 0, bytes);
 
     mask := new_capacity - 1;
-    for i: 0..capacity - 1 {
-        from := entries + i * entry_size;
-        header := cast(*Table_Entry_Header) from;
-        if header.state == .USED {
-            index := cast(int) (header.hash & cast(u64) mask);
-            while (cast(*Table_Entry_Header) (new_entries + index * entry_size)).state != .EMPTY {
+    for i: 0..table.capacity - 1 {
+        from := table.entries + i;
+        if from.state == .USED {
+            index := cast(int) (from.hash & cast(u64) mask);
+            while (new_entries + index).state != .EMPTY {
                 index = (index + 1) & mask;
             }
-            copy_memory(new_entries + index * entry_size, from, entry_size);
+            (new_entries + index).* = from.*;
         }
     }
-    return new_entries, new_capacity, 0;
+    old_entries := table.entries;
+    table.entries = new_entries;
+    table.capacity = new_capacity;
+    table.removed = 0;
+    return old_entries;
 }
 
-// Whether the string-keyed entry at entry holds the string at key: the
-// same count and the same bytes.
-table_same_key :: (entry: *u8, key: *void) -> bool {
-    held := (cast(*Table_Entry) entry).key;
-    wanted := (cast(*string) key).*;
-    return held.count == wanted.count && compare_memory(held.data, wanted.data, held.count) == 0;
-}
-
-// Makes table an empty table of string keys with values of value_size
-// bytes, whose memory comes from allocator, the context's unless given,
-// which the table keeps. Nothing is taken until the first set. It doesn't
-// give back memory a table already had: table_free does.
-//
-// Values of 0 bytes take no memory beyond their entries' headers, and a
-// negative value_size, which no type has, is taken as 0.
-table_init :: (table: *Table, value_size: int, allocator: Allocator = context.allocator) {
-    table.value_size = value_size;
-    if value_size < 0 { table.value_size = 0; }
-    table.entry_size = table_entry_size(TABLE_VALUE_OFFSET, table.value_size);
+// Makes table an empty table whose memory comes from allocator, the
+// context's unless given, which the table keeps. Nothing is taken until the
+// first set. A zeroed table needs no table_init, unless it is to take its
+// memory from another allocator than the context's at its first set. It
+// doesn't give back memory a table already had: table_free does.
+table_init :: (table: *Table($K, $V), allocator: Allocator = context.allocator) {
     table.count = 0;
     table.removed = 0;
     table.capacity = 0;
@@ -265,76 +248,77 @@ table_init :: (table: *Table, value_size: int, allocator: Allocator = context.al
     table.allocator = allocator;
 }
 
-// Sets key's value to a copy of the value_size bytes at value, or to zeroed
-// bytes when value is null, and returns the value's address in the table,
+// Sets key's value to value, and returns the value's address in the table,
 // valid until the table's next set or free: a set may rehash the table,
 // which moves every value even when the capacity stays the same, and a
-// remove moves none. A key that isn't there yet is added: the table keeps a
-// copy of it, in memory from its allocator, so the bytes key views may
+// remove moves none. A key that isn't there yet is added, and a string key
+// copied, in memory from the table's allocator, so the bytes key views may
 // change or go once the set is done. A new key takes the first removed
 // entry its probe passed, if any, and an empty one if not.
 //
-// value may be one of the table's own values, to set another key to what
-// one holds already: growing moves them, so the old entries are given back
-// only once the value is copied.
+// value is passed by value, so it may be read from one of the table's own
+// values, table_find(t, a).*, to set another key to what one holds already:
+// it is read before the set begins, and growing moves nothing it holds. A
+// string key may view bytes inside one of the table's own values too: the
+// entries a rehash leaves are given back only at the end, once the key has
+// been compared and copied.
 //
 // An allocator that has no more memory gives null, and the table doesn't
-// test for it: the zeroing of new entries, or the copy of a new key, then
-// stops the program with the language's null pointer dereference.
-table_set :: (table: *Table, key: string, value: *void, loc: Source_Code_Location = #caller_location) -> *void {
-    hash := hash_string(key);
-    old_entries := table.entries;
-    table.entries, table.capacity, table.removed = table_make_room(table.entries, table.capacity, table.count, table.removed, table.entry_size, table.allocator, loc);
-
-    wanted := key;
-    found, slot := table_probe(table.entries, table.capacity, table.entry_size, hash, *wanted, table_same_key);
+// test for it: the zeroing of new entries, or the copy of a new string key,
+// then stops the program with the language's null pointer dereference.
+table_set :: (table: *Table($K, $V), key: K, value: V, loc: Source_Code_Location = #caller_location) -> *V {
+    // tests/debug/basic_generic's .gdb.expect and .cdb.expect name this line.
+    key_hash := hash(key);
+    old_entries := table_make_room(table, loc);
+    found, slot := table_probe(table.*, key_hash, key);
     at := found;
     if found < 0 {
         at = slot;
-        entry := cast(*Table_Entry) (table.entries + at * table.entry_size);
+        entry := table.entries + at;
         if entry.state == .REMOVED { table.removed -= 1; }
-        entry.hash = hash;
+        entry.hash = key_hash;
         entry.state = .USED;
-        entry.key.data = cast(*u8) alloc(key.count, table.allocator, loc);
-        entry.key.count = key.count;
-        copy_memory(entry.key.data, key.data, key.count);
+        #if K == string {
+            entry.key.data = cast(*u8) alloc(key.count, table.allocator, loc);
+            entry.key.count = key.count;
+            copy_memory(entry.key.data, key.data, key.count);
+        } else {
+            entry.key = key;
+        }
         table.count += 1;
     }
-
-    to := table.entries + at * table.entry_size + TABLE_VALUE_OFFSET;
-    if value == null {
-        set_memory(to, 0, table.value_size);
-    } else {
-        copy_memory(to, value, table.value_size);
-    }
-    if table.entries != old_entries { free(old_entries, table.allocator, loc); }
-    return to;
+    entry := table.entries + at;
+    entry.value = value;
+    free(old_entries, table.allocator, loc);
+    return *entry.value;
 }
 
 // The address of key's value in the table, valid until the table's next
 // set or free, or null when key isn't there. A table with no entries,
 // before its first set or after table_free, has no keys.
-table_find :: (table: Table, key: string) -> *void {
-    wanted := key;
+table_find :: (table: Table($K, $V), key: K) -> *V {
     // A call used as a value is its first result (spec 5.10), so only the
     // key's entry is taken, without a name for where it would go.
-    found := table_probe(table.entries, table.capacity, table.entry_size, hash_string(key), *wanted, table_same_key);
+    found := table_probe(table, hash(key), key);
     if found < 0 { return null; }
-    return table.entries + found * table.entry_size + TABLE_VALUE_OFFSET;
+    return *(table.entries + found).value;
 }
 
-// Removes key, giving its copy back to the table's allocator, and says
-// whether it was there. Its entry is marked removed rather than emptied: a
-// key further along the same chain is found by stepping past it, and would
-// be lost behind an empty entry.
-table_remove :: (table: *Table, key: string, loc: Source_Code_Location = #caller_location) -> bool {
-    wanted := key;
-    found := table_probe(table.entries, table.capacity, table.entry_size, hash_string(key), *wanted, table_same_key);
+// Removes key, giving a string key's copy back to the table's allocator,
+// and says whether it was there. Its entry is marked removed rather than
+// emptied: a key further along the same chain is found by stepping past
+// it, and would be lost behind an empty entry. Its key is zeroed, so a
+// removed entry holds no copy of a string key and no pointer key it was
+// set with; its value stays until a set takes the entry again.
+table_remove :: (table: *Table($K, $V), key: K, loc: Source_Code_Location = #caller_location) -> bool {
+    found := table_probe(table.*, hash(key), key);
     if found < 0 { return false; }
-    entry := cast(*Table_Entry) (table.entries + found * table.entry_size);
-    free(entry.key.data, table.allocator, loc);
-    entry.key.data = null;
-    entry.key.count = 0;
+    entry := table.entries + found;
+    #if K == string {
+        free(entry.key.data, table.allocator, loc);
+    }
+    none : K;
+    entry.key = none;
     entry.state = .REMOVED;
     table.count -= 1;
     table.removed += 1;
@@ -343,117 +327,33 @@ table_remove :: (table: *Table, key: string, loc: Source_Code_Location = #caller
 
 // Entry index of the table, for going over every key and value: whether it
 // holds a key, the key and the value's address. One that holds none gives
-// false, the zeroed string and null. index must be from 0 to the capacity
-// less one, or the program stops with the language's own bounds check,
-// through check_index, so a table with no entries has none to give. Built
-// with --no-bounds-checks, nothing is checked.
+// false, a zeroed K (the empty string, 0, null) and null. index must be
+// from 0 to the capacity less one, or the program stops with the
+// language's own bounds check, through check_index, so a table with no
+// entries has none to give. Built with --no-bounds-checks, nothing is
+// checked.
 //
-// The key is the table's own copy, valid until it is removed or the table
-// freed, and the value's address is valid until the table's next set or
-// free.
-table_entry :: (table: Table, index: int) -> bool, string, *void {
+// A string key is the table's own copy, valid until it is removed or the
+// table freed, and the value's address is valid until the table's next
+// set or free.
+table_entry :: (table: Table($K, $V), index: int) -> bool, K, *V {
     check_index(index, table.capacity);
-    entry := cast(*Table_Entry) (table.entries + index * table.entry_size);
-    none : string;
+    entry := table.entries + index;
+    none : K;
     if entry.state != .USED { return false, none, null; }
-    return true, entry.key, cast(*u8) entry + TABLE_VALUE_OFFSET;
+    return true, entry.key, *entry.value;
 }
 
-// Gives every key's copy and the entries back to the table's allocator.
-// The table is empty, with entries null and count and capacity 0, and
-// keeps its value size and its allocator, so it can be set again.
-table_free :: (table: *Table, loc: Source_Code_Location = #caller_location) {
-    for i: 0..table.capacity - 1 {
-        entry := cast(*Table_Entry) (table.entries + i * table.entry_size);
-        if entry.state == .USED { free(entry.key.data, table.allocator, loc); }
+// Gives every string key's copy and the entries back to the table's
+// allocator. The table is empty, with entries null and count and capacity
+// 0, and keeps its allocator, so it can be set again.
+table_free :: (table: *Table($K, $V), loc: Source_Code_Location = #caller_location) {
+    #if K == string {
+        for i: 0..table.capacity - 1 {
+            entry := table.entries + i;
+            if entry.state == .USED { free(entry.key.data, table.allocator, loc); }
+        }
     }
-    free(table.entries, table.allocator, loc);
-    table.entries = null;
-    table.count = 0;
-    table.removed = 0;
-    table.capacity = 0;
-}
-
-// Whether the int-keyed entry at entry holds the int at key.
-int_table_same_key :: (entry: *u8, key: *void) -> bool {
-    return (cast(*Int_Table_Entry) entry).key == (cast(*int) key).*;
-}
-
-// Makes table an empty table of int keys, as table_init does for strings.
-int_table_init :: (table: *Int_Table, value_size: int, allocator: Allocator = context.allocator) {
-    table.value_size = value_size;
-    if value_size < 0 { table.value_size = 0; }
-    table.entry_size = table_entry_size(INT_TABLE_VALUE_OFFSET, table.value_size);
-    table.count = 0;
-    table.removed = 0;
-    table.capacity = 0;
-    table.entries = null;
-    table.allocator = allocator;
-}
-
-// Sets key's value, as table_set does for strings. An int key is kept in
-// its entry, so it takes no memory of its own.
-int_table_set :: (table: *Int_Table, key: int, value: *void, loc: Source_Code_Location = #caller_location) -> *void {
-    hash := hash_int(key);
-    old_entries := table.entries;
-    table.entries, table.capacity, table.removed = table_make_room(table.entries, table.capacity, table.count, table.removed, table.entry_size, table.allocator, loc);
-
-    wanted := key;
-    found, slot := table_probe(table.entries, table.capacity, table.entry_size, hash, *wanted, int_table_same_key);
-    at := found;
-    if found < 0 {
-        at = slot;
-        entry := cast(*Int_Table_Entry) (table.entries + at * table.entry_size);
-        if entry.state == .REMOVED { table.removed -= 1; }
-        entry.hash = hash;
-        entry.state = .USED;
-        entry.key = key;
-        table.count += 1;
-    }
-
-    to := table.entries + at * table.entry_size + INT_TABLE_VALUE_OFFSET;
-    if value == null {
-        set_memory(to, 0, table.value_size);
-    } else {
-        copy_memory(to, value, table.value_size);
-    }
-    if table.entries != old_entries { free(old_entries, table.allocator, loc); }
-    return to;
-}
-
-// The address of key's value, or null, as table_find gives for strings.
-int_table_find :: (table: Int_Table, key: int) -> *void {
-    wanted := key;
-    found := table_probe(table.entries, table.capacity, table.entry_size, hash_int(key), *wanted, int_table_same_key);
-    if found < 0 { return null; }
-    return table.entries + found * table.entry_size + INT_TABLE_VALUE_OFFSET;
-}
-
-// Removes key and says whether it was there, as table_remove does for
-// strings.
-int_table_remove :: (table: *Int_Table, key: int) -> bool {
-    wanted := key;
-    found := table_probe(table.entries, table.capacity, table.entry_size, hash_int(key), *wanted, int_table_same_key);
-    if found < 0 { return false; }
-    entry := cast(*Int_Table_Entry) (table.entries + found * table.entry_size);
-    entry.state = .REMOVED;
-    table.count -= 1;
-    table.removed += 1;
-    return true;
-}
-
-// Entry index of the table, as table_entry gives for strings: one that
-// holds no key gives false, 0 and null.
-int_table_entry :: (table: Int_Table, index: int) -> bool, int, *void {
-    check_index(index, table.capacity);
-    entry := cast(*Int_Table_Entry) (table.entries + index * table.entry_size);
-    if entry.state != .USED { return false, 0, null; }
-    return true, entry.key, cast(*u8) entry + INT_TABLE_VALUE_OFFSET;
-}
-
-// Gives the entries back to the table's allocator, as table_free does for
-// strings: an int table has no keys' copies to give back.
-int_table_free :: (table: *Int_Table, loc: Source_Code_Location = #caller_location) {
     free(table.entries, table.allocator, loc);
     table.entries = null;
     table.count = 0;

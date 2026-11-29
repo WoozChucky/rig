@@ -1,0 +1,397 @@
+// Milestone 5's end-to-end check (issue #230; the milestone design's
+// Intent): a small entity-component system, the kind of library the
+// milestone's type system was measured by, written with every feature it
+// added. An entity is an id, Entity, a type alias of a u32 (spec 3.22). Its
+// components are typed: a Position and a Velocity each hold a Vec2 through
+// a using field (3.21), and Vec2's maths is written with operators, +=
+// worked out from + and a float times a Vec2 from the #symmetric Vec2 times
+// a float (7.13). The world keeps a Table(Entity, T) of each, Basic's
+// generic table (3.23, 7.11), zeroed, so each takes the context's allocator
+// at its first set. storage and get take the component's type as an
+// argument, $T: Type, and add takes it from the component it is given,
+// component: $T; storage's and component_flag's #modify refuse any type
+// that is no component (7.12). An entity's signature, the components it
+// has, is a set of enum_flags (3.18). Its kind is an enum, labelled by a
+// #complete switch with a #through (6.14). What happens is a tagged union,
+// Event (3.20), handled by a switch with a case for each member, and kept,
+// the last four, in Recent(Event, 4), a generic struct with a constant
+// parameter (3.23). The systems go over the ids, sorted with a typed
+// comparison by Basic's sort and searched by its binary_search, and use its
+// generic min, max, clamp, abs and sqrt (Basic's README.md). A C union,
+// Bits (3.19), reads the positions' float bits as a u32 for the checksum.
+// The same simulation runs while compiling, in a constant's #run (7.8), and
+// again in main, compiled and interpreted, which prints every round and
+// says the two checksums are the same. Nothing printed depends on an
+// address or on a table's order: every walk is by id.
+#import "Basic";
+
+Entity :: u32;
+
+Vec2 :: struct { x: float; y: float; }
+
+operator + :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x + b.x, a.y + b.y}; }
+operator - :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x - b.x, a.y - b.y}; }
+operator * :: (v: Vec2, s: float) -> Vec2 #symmetric { return .{v.x * s, v.y * s}; }
+operator == :: (a: Vec2, b: Vec2) -> bool { return a.x == b.x && a.y == b.y; }
+
+Position :: struct { using at: Vec2; }
+Velocity :: struct { using by: Vec2; }
+Health :: struct { points: int; most: int; }
+
+// The components an entity has, its signature: one flag for each.
+Components :: enum_flags { POSITION; VELOCITY; HEALTH; }
+
+Kind :: enum { PLAYER; ENEMY; ROCK; }
+
+Damage :: struct { target: Entity; amount: int; }
+
+// What happens to entities: queued by the systems, handled by process.
+// .healed's amount is the points given back.
+Event :: union #tagged { spawned: Entity; damaged: Damage; healed: Damage; died: Entity; }
+
+// A float32's bits as a u32, read through the member not written.
+Bits :: union { f: float32; u: u32; }
+
+// The last N items kept, the oldest first: items[0] to items[count - 1].
+Recent :: struct (T: Type, N: int) { items: [N]T; count: int; }
+
+World :: struct {
+    next: Entity;
+    kinds: Table(Entity, Kind);
+    signatures: Table(Entity, Components);
+    positions: Table(Entity, Position);
+    velocities: Table(Entity, Velocity);
+    healths: Table(Entity, Health);
+    events: [..]Event;
+    recent: Recent(Event, 4);
+}
+
+// How near an enemy must be to the player, for the two to fight.
+REACH :: 3.0;
+
+// Whether simulate prints as it goes: main's run does, the #run's doesn't,
+// so the .build.out holds the #run's summary alone.
+printing := false;
+
+// The world's table of T, the components of type T: one #if per type, so
+// each instance has one return.
+storage :: (w: *World, $T: Type) -> *Table(Entity, T) #modify {
+    return T == Position || T == Velocity || T == Health,
+        "a component is a Position, a Velocity or a Health";
+} {
+    #if T == Position {
+        return *w.positions;
+    } else #if T == Velocity {
+        return *w.velocities;
+    } else {
+        return *w.healths;
+    }
+}
+
+// The signature's flag of the components of type T.
+component_flag :: ($T: Type) -> Components #modify {
+    return T == Position || T == Velocity || T == Health,
+        "a component is a Position, a Velocity or a Health";
+} {
+    #if T == Position {
+        return .POSITION;
+    } else #if T == Velocity {
+        return .VELOCITY;
+    } else {
+        return .HEALTH;
+    }
+}
+
+// Gives e the component, or sets the one it has, and adds its flag to e's
+// signature. T comes from the component's type, so add(w, e, 5) is no
+// component's, refused at both of add's calls that take T, storage's and
+// component_flag's, each with the chain to add's call
+// (tests/errors/ecs_mistakes.rig).
+add :: (w: *World, e: Entity, component: $T) {
+    table_set(storage(w, T), e, component);
+    signature := table_find(w.signatures, e);
+    signature.* |= component_flag(T);
+}
+
+// e's component of type T, or null when e has none.
+get :: (w: *World, e: Entity, $T: Type) -> *T {
+    return table_find(storage(w, T).*, e);
+}
+
+less_entity :: (a: Entity, b: Entity) -> bool { return a < b; }
+
+compare_entity :: (key: Entity, element: Entity) -> int {
+    if key < element { return -1; }
+    if key > element { return 1; }
+    return 0;
+}
+
+// The entities with every component of needed, those whose signature
+// holds each of its flags, sorted by id: a table's entries are in its
+// hash's order, and the systems go in id order, so the same world always
+// does the same.
+gather :: (w: *World, needed: Components) -> [..]Entity {
+    ids : [..]Entity;
+    for 0..w.signatures.capacity - 1 {
+        used, e, signature := table_entry(w.signatures, it);
+        if used && (signature.* & needed) == needed { array_add(*ids, e); }
+    }
+    sort(ids, less_entity);
+    return ids;
+}
+
+// A new entity of kind, with no components yet: its spawned event is
+// handled once its components are added.
+spawn :: (w: *World, kind: Kind) -> Entity {
+    w.next += 1;
+    e := w.next;
+    table_set(*w.kinds, e, kind);
+    table_set(*w.signatures, e, 0);
+    array_add(*w.events, .{spawned = e});
+    return e;
+}
+
+// Takes e out of every table, its signature's among them.
+destroy :: (w: *World, e: Entity) {
+    table_remove(*w.kinds, e);
+    table_remove(*w.signatures, e);
+    table_remove(*w.positions, e);
+    table_remove(*w.velocities, e);
+    table_remove(*w.healths, e);
+}
+
+// Keeps item as the last of r's items, dropping the oldest once there are
+// N.
+remember :: (r: *Recent($T, $N), item: T) {
+    if r.count < N {
+        r.items[r.count] = item;
+        r.count += 1;
+        return;
+    }
+    for i: 1..N - 1 { r.items[i - 1] = r.items[i]; }
+    r.items[N - 1] = item;
+}
+
+// Prints what kind of thing an entity is. An enemy is solid as a rock is,
+// so its case goes on into the rock's; #complete makes a kind with no case
+// here a mistake.
+describe :: (kind: Kind) {
+    if #complete kind == {
+        case .PLAYER; print("you");
+        case .ENEMY;  print("hostile, "); #through;
+        case .ROCK;   print("solid");
+    }
+}
+
+// Moves each entity with a velocity by it for dt, in id order, unless that
+// would put it on another entity's place, where it stays.
+move :: (w: *World, dt: float) {
+    movers := gather(w, .POSITION | .VELOCITY);
+    placed := gather(w, .POSITION);
+    for movers {
+        p := get(w, it, Position);
+        v := get(w, it, Velocity);
+        to := p.at + v.by * dt;
+        mover := it;
+        taken := false;
+        for placed {
+            if it != mover && get(w, it, Position).at == to { taken = true; }
+        }
+        if taken {
+            if printing { print("  {} is blocked at {}\n", mover, to); }
+        } else {
+            p.at += dt * v.by;
+        }
+    }
+    array_free(*movers);
+    array_free(*placed);
+}
+
+// Each enemy within REACH of the player hits it for 2, and the player hits
+// the nearest of them for 3, the first by id of two as near: events, for
+// process. A player that is no more fights nothing.
+fight :: (w: *World, player: Entity) {
+    ids := gather(w, .POSITION | .HEALTH);
+    index, alive := binary_search(ids, player, compare_entity);
+    if alive {
+        at := get(w, player, Position).at;
+        nearest : Entity = 0;
+        nearest_distance : float = 0;
+        for ids {
+            if table_find(w.kinds, it).* != .ENEMY { continue; }
+            d := get(w, it, Position).at - at;
+            distance := sqrt(d.x * d.x + d.y * d.y);
+            if printing {
+                print("  {} is ", it);
+                print_float(distance, 2);
+                print(" from {}\n", ids[index]);
+            }
+            if distance > REACH { continue; }
+            array_add(*w.events, .{damaged = .{player, 2}});
+            if nearest == 0 || distance < nearest_distance {
+                nearest = it;
+                nearest_distance = distance;
+            }
+        }
+        if nearest != 0 { array_add(*w.events, .{damaged = .{nearest, 3}}); }
+    }
+    array_free(*ids);
+}
+
+// One event: points lost to damage stop at 0, and an entity brought to 0
+// dies, an event of its own, for the next pass; points healed stop at the
+// most. The switch has a case for every member, so it is complete with no
+// case;.
+handle :: (w: *World, event: Event) {
+    remember(*w.recent, event);
+    if event == {
+        case .spawned;
+            if printing {
+                print("  spawned {}, ", it);
+                describe(table_find(w.kinds, it).*);
+                print(", with {}\n", table_find(w.signatures, it).*);
+            }
+        case .damaged;
+            h := get(w, it.target, Health);
+            before := h.points;
+            h.points = max(before - it.amount, 0);
+            if printing {
+                print("  damaged {}: lost {}, ", it.target, abs(h.points - before));
+                print("{} of {}\n", h.points, h.most);
+            }
+            if before > 0 && h.points == 0 { array_add(*w.events, .{died = it.target}); }
+        case .healed;
+            h := get(w, it.target, Health);
+            before := h.points;
+            h.points = clamp(before + it.amount, 0, h.most);
+            if printing {
+                print("  healed {}: gained {}, ", it.target, min(it.amount, h.most - before));
+                print("{} of {}\n", h.points, h.most);
+            }
+        case .died;
+            destroy(w, it);
+            if printing { print("  died {}\n", it); }
+    }
+}
+
+// Handles the queued events in passes. Each pass takes the queue and leaves
+// an empty one in its place, so the events its handlers add, a death, wait
+// for the next pass, and the array a pass goes over never grows under it.
+// Each pass after the first is printed as it starts, so the output shows
+// which events waited.
+process :: (w: *World) {
+    pass := 1;
+    while w.events.count > 0 {
+        if printing && pass > 1 { print("  pass {}\n", pass); }
+        pass += 1;
+        queue := w.events;
+        none : [..]Event;
+        w.events = none;
+        for queue { handle(w, it); }
+        array_free(*queue);
+    }
+}
+
+// Each entity with a place, by id: its kind, its place and its points.
+show :: (w: *World) {
+    ids := gather(w, .POSITION);
+    for ids {
+        print("  {} ", it);
+        describe(table_find(w.kinds, it).*);
+        print(": at {}", get(w, it, Position).at);
+        h := get(w, it, Health);
+        if h != null { print(", {} of {}", h.points, h.most); }
+        print("\n");
+    }
+    array_free(*ids);
+}
+
+// FNV-1a's 32-bit offset basis and prime, applied a u32 at a time rather
+// than a byte at a time, to each placed entity's place, read as bits
+// through Bits, and its points, by id: the same world, the same number.
+checksum :: (w: *World) -> int {
+    sum : u32 = 2166136261;
+    bits : Bits;
+    ids := gather(w, .POSITION);
+    for ids {
+        at := get(w, it, Position).at;
+        bits.f = at.x;
+        sum = (sum ^ bits.u) * 16777619;
+        bits.f = at.y;
+        sum = (sum ^ bits.u) * 16777619;
+        h := get(w, it, Health);
+        if h != null { sum = (sum ^ cast(u32) h.points) * 16777619; }
+    }
+    array_free(*ids);
+    return sum;
+}
+
+// Spawns a player, two enemies and a rock, and runs steps rounds of
+// healing, moving and fighting, each round's events handled at its end.
+// Returns the world's checksum after the last.
+simulate :: (steps: int) -> int {
+    w : World;
+    player := spawn(*w, .PLAYER);
+    add(*w, player, Position.{at = .{0, 0}});
+    add(*w, player, Velocity.{by = .{1, 0}});
+    add(*w, player, Health.{10, 10});
+    first := spawn(*w, .ENEMY);
+    add(*w, first, Position.{at = .{5, 0}});
+    add(*w, first, Velocity.{by = .{-1, 0}});
+    add(*w, first, Health.{6, 6});
+    second := spawn(*w, .ENEMY);
+    add(*w, second, Position.{at = .{-2, 1}});
+    add(*w, second, Velocity.{by = .{1, 0}});
+    add(*w, second, Health.{4, 4});
+    rock := spawn(*w, .ROCK);
+    add(*w, rock, Position.{at = .{3.5, 0}});
+    process(*w);
+    for round: 1..steps {
+        if printing { print("round {}\n", round); }
+        array_add(*w.events, .{healed = .{player, 1}});
+        move(*w, 0.5);
+        fight(*w, player);
+        process(*w);
+        if printing { show(*w); }
+    }
+    if printing {
+        print("kinds {}, signatures {}, ", w.kinds.count, w.signatures.count);
+        print("positions {}, velocities {}, ", w.positions.count, w.velocities.count);
+        print("healths {}\n", w.healths.count);
+        // Where each entity there was is among the placed ones, found by
+        // binary_search: an entity that is no more isn't.
+        placed := gather(*w, .POSITION);
+        for e: 1..w.next {
+            index, found := binary_search(placed, e, compare_entity);
+            if found {
+                print("  {} is placed at {}\n", e, index);
+            } else {
+                print("  {} is no more\n", e);
+            }
+        }
+        array_free(*placed);
+        print("the last {} events:\n", w.recent.count);
+        for i: 0..w.recent.count - 1 { print("  {}\n", w.recent.items[i]); }
+    }
+    sum := checksum(*w);
+    table_free(*w.kinds);
+    table_free(*w.signatures);
+    table_free(*w.positions);
+    table_free(*w.velocities);
+    table_free(*w.healths);
+    array_free(*w.events);
+    return sum;
+}
+
+SUMMARY :: #run simulate(3);
+
+#run {
+    print("while compiling: {}\n", SUMMARY);
+}
+
+main :: () {
+    printing = true;
+    sum := simulate(3);
+    print("checksum {}\n", sum);
+    print("same as while compiling: {}\n", sum == SUMMARY);
+}

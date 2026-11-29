@@ -4,7 +4,7 @@
 // untyped constant taking the type another fixes, or its default. Each set
 // of types makes one instance, shared by every call, the program's own, a
 // #run's and another instance's, each checked and compiled on its own:
-// max(T = int), max(T = float32). A pattern reads through types, []$T
+// larger(T = int), larger(T = float32). A pattern reads through types, []$T
 // taking an array's, a view's or a resizable array's elements, *$T a
 // pointer's target, ($T) -> T a procedure's parameter. In an instance, T is
 // the type it's bound to: a variable's type, size_of(T), type_info(T), T.A,
@@ -23,7 +23,7 @@ Vec2 :: struct { x: float; y: float; }
 
 Mode :: enum { A; B; }
 
-max :: (a: $T, b: T) -> T {
+larger :: (a: $T, b: T) -> T {
     if a > b { return a; }
     return b;
 }
@@ -56,7 +56,7 @@ count_down :: (n: $T) -> T {
     return count_down(n - 1);
 }
 
-outer :: (x: $T) -> T { return max(x, x); }
+outer :: (x: $T) -> T { return larger(x, x); }
 
 reset :: (m: *$T) { m.* = T.A; }
 
@@ -90,7 +90,7 @@ move :: (using e: *$T, by: int) -> int {
     return position;
 }
 
-G :: #run max(10, 20);
+G :: #run larger(10, 20);
 
 SIZE :: #run size_and_b(cast(*Later) null);
 
@@ -107,10 +107,10 @@ pick :: (p: *$T, n: *[K]T) -> int { return K; }
 
 K :: 3;
 
-#run { print("{}\n", max(1, 2)); }
+#run { print("{}\n", larger(1, 2)); }
 
 main :: () {
-    print("{} {} {}\n", max(3, 7), max(2.5, 1.5), max(cast(u8) 9, 4));
+    print("{} {} {}\n", larger(3, 7), larger(2.5, 1.5), larger(cast(u8) 9, 4));
     names: [..]string;
     array_add(*names, "ann");
     array_add(*names, "bob");
@@ -135,5 +135,5 @@ main :: () {
     y: int = 3;
     x: s32 = 9;
     e := Entity.{3};
-    print("{} {} {}\n", max(y, x), move(*e, 4), e.position);
+    print("{} {} {}\n", larger(y, x), move(*e, 4), e.position);
 }

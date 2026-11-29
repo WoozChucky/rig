@@ -950,19 +950,21 @@
 //   array_remove_ordered(array, index), array_remove_unordered(array,
 //   index), array_reserve(array, count), array_resize(array, count),
 //   array_reset(array) and array_free(array), each array a *[..]T. They're
-//   the language's, not Basic's, because they came before generic
-//   procedures (spec 7.11; #230 moves them into Preload): a parameter
-//   had one type, so no procedure written in Rig took both a *[..]int
-//   and a *[..]Vec2; a '..T' gathers values of the one T its procedure
-//   names; and an Any says a value's type only at run time, so
-//   array_add(*numbers, "x") would compile, and 3 added to a [..]u8 would
-//   be an int. So the checker types each call. Each is predeclared
-//   (checker.cpp's BUILTIN_PROCEDURES, declare_predeclared), an Ast_Builtin
-//   at 0:0 in the top level, refused as a top-level declaration's name, as
-//   OS and Operating_System are; a local may hide one. It's no value:
-//   "'array_add' can't be a value: it's built into the language". Its name
-//   is a procedure's where a place is wanted: "can't assign to
-//   'array_reset': it's a procedure".
+//   the language's, not Basic's, because they came before generic procedures
+//   (spec 7.11): a parameter had one type, so no procedure written in Rig
+//   took both a *[..]int and a *[..]Vec2; a '..T' gathers values of the one
+//   T its procedure names; and an Any says a value's type only at run time,
+//   so array_add(*numbers, "x") would compile, and 3 added to a [..]u8 would
+//   be an int. They stay built in now that generics could write their
+//   signatures (spec 3.17, #230), since a generic of Preload's would lose
+//   two things: a caller's #no_abc turning their bounds checks off (spec
+//   7.7), and a failing check naming the caller's line. So the checker types
+//   each call. Each is predeclared (checker.cpp's BUILTIN_PROCEDURES,
+//   declare_predeclared), an Ast_Builtin at 0:0 in the top level, refused as
+//   a top-level declaration's name, as OS and Operating_System are; a local
+//   may hide one. It's no value: "'array_add' can't be a value: it's built
+//   into the language". Its name is a procedure's where a place is wanted:
+//   "can't assign to 'array_reset': it's a procedure".
 // - A call of one (check_expr.cpp's check_builtin_call) checks its
 //   arguments as values first, as any call's, and refuses a spread among
 //   them ("only the arguments of a '..' parameter can be spread, as in

@@ -166,15 +166,15 @@ C_TIME_UTC :: 1;
 // (issue #161, spec 10.6).
 c_timespec_get :: (time: *C_Timespec, base: s32) -> s32 #foreign libc "timespec_get";
 
-// C's <math.h> of a double, each called by math.rig's procedure of the
-// same name for float64 (c_sqrt by sqrt_float64). fmod's f only says it
-// is for floating point, which _float64 says already, so c_fmod's is
-// mod_float64. The results are the C library's: glibc's libm on Linux and
-// the UCRT's on Windows, which may differ in the last bit, and on Windows a
-// compiled program's (ucrtbase.dll's) may differ in it from an interpreted
-// one's (the compiler's own copy, spec 10.8). A domain error, such as the
-// square root of -1, gives NaN; C's errno, which would tell it apart,
-// isn't reachable.
+// C's <math.h> of a double, each called by the float64 instance of
+// math.rig's procedure of the same name (c_sqrt by sqrt(T = float64)).
+// fmod's f only says it is for floating point, which every one of them is,
+// so c_fmod's is mod. The results are the C library's: glibc's libm on
+// Linux and the UCRT's on Windows, which may differ in the last bit, and on
+// Windows a compiled program's (ucrtbase.dll's) may differ in it from an
+// interpreted one's (the compiler's own copy, spec 10.8). A domain error,
+// such as the square root of -1, gives NaN; C's errno, which would tell it
+// apart, isn't reachable.
 c_sqrt :: (x: float64) -> float64 #foreign libc "sqrt";
 c_cbrt :: (x: float64) -> float64 #foreign libc "cbrt";
 c_sin :: (x: float64) -> float64 #foreign libc "sin";
@@ -207,9 +207,9 @@ c_trunc :: (x: float64) -> float64 #foreign libc "trunc";
 // -1.5.
 c_fmod :: (x: float64, y: float64) -> float64 #foreign libc "fmod";
 
-// C's <math.h> of a float, each called by math.rig's procedure of the same
-// name for float32 (c_sqrtf by sqrt_float32, c_fmodf by mod_float32, named
-// as mod_float64 is), and each taking and giving a float, rather than the
+// C's <math.h> of a float, each called by the float32 instance of
+// math.rig's procedure of the same name (c_sqrtf by sqrt(T = float32),
+// c_fmodf by mod's), and each taking and giving a float, rather than the
 // double one with its result narrowed. Their results are the C library's,
 // as the double ones' above are.
 c_sqrtf :: (x: float32) -> float32 #foreign libc "sqrtf";

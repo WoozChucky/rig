@@ -1,14 +1,16 @@
-// Basic's allocators default to the context's (issue #156, spec 7.10):
-// each procedure of Basic's that takes an allocator, but the tables' own
-// table_make_room, takes context.allocator when it's left out. Under a
-// pushed context whose allocator counts the memory it gives, each is
-// called without one, and prints its name and whether the count grew
-// during the call; free and free_all, which give memory back, print
-// whether the count of what was given back grew. What each gave is freed
-// with the allocator left out too, so it goes back to the allocator that
-// gave it. The built-in array_add (issue #158, spec 3.17) grows a zeroed
-// resizable array from context.allocator too; where array_free gives that
-// memory back, resizable_arrays' remembered case checks. Last, a #c_call
+// Basic's allocators default to the context's (issue #156, spec 7.10): each
+// procedure of Basic's that takes an allocator takes context.allocator when
+// it's left out. Under a pushed context whose allocator counts the memory
+// it gives, each is called without one, and prints its name and whether the
+// count grew during the call; free and free_all, which give memory back,
+// print whether the count of what was given back grew. What each gave is
+// freed with the allocator left out too, so it goes back to the allocator
+// that gave it. The built-in array_add (issue #158, spec 3.17) grows a
+// zeroed resizable array from context.allocator too; where array_free gives
+// that memory back, resizable_arrays' remembered case checks. A zeroed
+// table, never given to table_init, takes context.allocator at its first
+// set, under the push, and keeps it: growing it after the push counts too,
+// and freeing it gives back to the counting allocator. Last, a #c_call
 // procedure, which has no context until it pushes one, pushes the default
 // context and leaves the allocator out inside the push. The other basic_*
 // tests, which pass their allocators, still pass as they are.
@@ -68,6 +70,8 @@ main :: () {
     write_entire_file(PATH, "data");
     make_directory(DIRECTORY);
     make_directory(CHILD);
+    // Set first under the push, and grown and freed after it.
+    zeroed : Table(int, int);
     push_context counting {
         before := count;
         p := alloc(8);
@@ -114,18 +118,21 @@ main :: () {
         array_add(*numbers, n);
         grew("array_add", before);
         array_free(*numbers);
-        t : Table;
+        t : Table(string, int);
         before = count;
-        table_init(*t, size_of(int));
-        table_set(*t, "k", *n);
+        table_init(*t);
+        table_set(*t, "k", n);
         grew("table_init", before);
         table_free(*t);
-        u : Int_Table;
+        u : Table(int, int);
         before = count;
-        int_table_init(*u, size_of(int));
-        int_table_set(*u, 1, *n);
-        grew("int_table_init", before);
-        int_table_free(*u);
+        table_init(*u);
+        table_set(*u, 1, n);
+        grew("table_init (int keys)", before);
+        table_free(*u);
+        before = count;
+        table_set(*zeroed, 1, n);
+        grew("table_set (zeroed)", before);
 
         before = count;
         c := to_c_string("abc");
@@ -182,9 +189,22 @@ main :: () {
         // memory.
         values := int.[6, 5, 4, 3, 2, 1];
         before = count;
-        sort(values.data, 6, size_of(int), less_int);
+        sort(values, less_int);
         grew("sort", before);
     }
+    // More keys than its 16 entries hold, so the table grows, from the
+    // allocator it took under the push.
+    before := count;
+    for 2..20 { table_set(*zeroed, it, it); }
+    grew("table_set (zeroed, after the push)", before);
+    before = freed;
+    table_free(*zeroed);
+    gave_back("table_free (zeroed)", before);
+    // A zeroed table never set has no allocator, and no entries to give
+    // back to one.
+    never : Table(string, int);
+    table_free(*never);
+    print("table_free (never set) {} {}\n", never.allocator.proc == null, never.entries == null);
     from_c_call();
     delete_file(PATH);
     delete_directory(CHILD);

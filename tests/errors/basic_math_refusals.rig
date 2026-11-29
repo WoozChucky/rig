@@ -1,0 +1,39 @@
+// Calls of Basic's generic maths that it refuses (issue #230, spec 7.11,
+// 7.12): a float function's #modify takes a float32 or a float64, and an
+// integer's default int it makes a float32, so a string or a bool is
+// refused at the call, and abs's takes an integer or a float type. Each
+// float function has its own #modify, so each is refused here once. A typed
+// int isn't refused but converts to the float32 instance's parameter, which
+// it can't. min has no #modify, so a struct without a < is its body's
+// error, at math.rig, followed by the instance and the call that made it.
+#import "Basic";
+
+Vec2 :: struct { x: float; y: float; }
+
+main :: () {
+    s := sqrt("x");
+    p := pow(true, true);
+    a := abs(Vec2.{});
+    n := 2;
+    r := sqrt(n);
+    m := min(Vec2.{}, Vec2.{});
+    c1 := cbrt(true);
+    c2 := sin("x");
+    c3 := cos(true);
+    c4 := tan("x");
+    c5 := asin(true);
+    c6 := acos("x");
+    c7 := atan(true);
+    c8 := atan2(true, true);
+    c9 := exp("x");
+    c10 := exp2(true);
+    c11 := log("x");
+    c12 := log2(true);
+    c13 := log10("x");
+    c14 := hypot(true, true);
+    c15 := floor("x");
+    c16 := ceil(true);
+    c17 := round("x");
+    c18 := trunc(true);
+    c19 := mod(true, true);
+}

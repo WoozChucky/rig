@@ -1,20 +1,21 @@
-// Basic's sorting and searching (issue #145): a stable merge sort through
-// procedure values, of ints at int's extremes, of pairs with equal keys
-// (seven, and a thousand), of strings and of floats with NaNs and
-// infinities, of zeros of either sign; the comparisons, none of which
-// takes equal values for less; the scratch memory it asks for and gives
-// back; no elements, one, elements of no size and four elements, which ask
-// for nothing, five, which ask for scratch, elements too large for it and
-// ones whose scratch is exactly int's largest number of bytes;
-// sort_by_merging and sort_by_insertion checking their own arguments; a
-// thousand ints scrambled, in order and the other way round, and the
-// comparisons each takes; the same sort without memory, still stable; and
-// a less that is no order, which loses no element and touches nothing
-// around them. Then binary search, a lower bound, before the first
-// element, among equal ones, between two and after the last, of nothing
-// and of elements of no size or a negative one, and of strings; the
-// elements it hands compare, and when it calls it not at all; and
-// compare_int at int's extremes.
+// Basic's sorting and searching (issues #145, #230): a stable merge sort of
+// a typed view by a typed comparison, of ints at int's extremes, of pairs
+// with equal keys (seven, and a thousand), of strings and of floats with
+// NaNs and infinities, of zeros of either sign; the comparisons, none of
+// which takes equal values for less; the scratch memory it asks for and
+// gives back; no elements, one and four elements, which ask for nothing,
+// five, which ask for scratch, and elements of no size, which are neither
+// compared nor moved; sort_by_merging and sort_by_insertion checking their
+// own arguments; a thousand ints scrambled, in order and the other way
+// round, and the comparisons each takes; the same sort without memory,
+// still stable; a resizable array, which converts to a view; and a less
+// that is no order, which loses no element and touches nothing around
+// them. Then binary search, a lower bound, before the first element, among
+// equal ones, between two and after the last, of nothing and of elements of
+// no size, of strings, of pairs by an int key, a key of another type than
+// the elements, and of bytes by untyped keys, whose type is compare's; the
+// elements it hands compare, and when it calls it not at all; compare_int
+// at int's extremes; and a sort while compiling.
 #import "Basic";
 
 // What a counting allocator was asked to do: how many allocations and
@@ -37,26 +38,34 @@ null_allocator_proc :: (mode: Allocator_Mode, size: int, old_size: int, old_memo
     return null;
 }
 
-// Counts allocations and frees as counting_allocator_proc does, but gives
-// no memory, so a request of any size can be made of it.
-counting_null_allocator_proc :: (mode: Allocator_Mode, size: int, old_size: int, old_memory: *void, data: *void) -> *void {
-    counter := cast(*Counter) data;
-    if mode == .ALLOCATE {
-        counter.allocations += 1;
-        counter.last_size = size;
-    }
-    if mode == .FREE { counter.frees += 1; }
-    return null;
-}
-
 // A key to sort by, and the order the pair had before the sort, which a
 // stable sort keeps among equal keys.
 Pair :: struct { key: int; order: int; }
 
+// A type of no size: there is nothing in it to order, so sort and
+// binary_search compare and move none of it.
+Empty :: struct {}
+
 // Whether a's key is below b's, the order left out, so that pairs of one
 // key are equal to the sort.
-less_key :: (a: *void, b: *void) -> bool {
-    return (cast(*Pair) a).key < (cast(*Pair) b).key;
+less_key :: (a: Pair, b: Pair) -> bool {
+    return a.key < b.key;
+}
+
+// -1, 0 or 1 as key is below, equal to or above element's key, for
+// binary_search of pairs by an int: the key is of another type than the
+// elements.
+compare_key :: (key: int, element: Pair) -> int {
+    return compare_int(key, element.key);
+}
+
+// -1, 0 or 1 as key is below, equal to or above element, for binary_search
+// of bytes: given an untyped key, binary_search takes K from here, u8, and
+// not from the key's own default type, int.
+compare_u8 :: (key: u8, element: u8) -> int {
+    if key < element { return -1; }
+    if key > element { return 1; }
+    return 0;
 }
 
 // How many comparisons less_counted, never_less, always_less and
@@ -64,50 +73,59 @@ less_key :: (a: *void, b: *void) -> bool {
 comparisons : int;
 
 // less_int, counting each call.
-less_counted :: (a: *void, b: *void) -> bool {
+less_counted :: (a: int, b: int) -> bool {
     comparisons += 1;
     return less_int(a, b);
 }
 
-// Says of no element that it goes before another, counting each call, and
-// looks at neither, so it can be handed elements that aren't there.
-never_less :: (a: *void, b: *void) -> bool {
+// Says of no element that it goes before another, counting each call: a
+// comparison of elements of no size, which sort and its two ways never
+// call.
+never_less :: (a: Empty, b: Empty) -> bool {
     comparisons += 1;
     return false;
+}
+
+// Says of every element that the key goes after it, counting each call: a
+// comparison of elements of no size, which binary_search never calls.
+never_equal :: (key: Empty, element: Empty) -> int {
+    comparisons += 1;
+    return 1;
 }
 
 // Says of every element that it goes before any other, itself included,
 // counting each call: no strict weak order, since nothing may be less than
 // itself.
-always_less :: (a: *void, b: *void) -> bool {
+always_less :: (a: int, b: int) -> bool {
     comparisons += 1;
     return true;
 }
 
 // Says no and yes in turn, whatever the elements, counting each call: no
 // order at all.
-alternating_less :: (a: *void, b: *void) -> bool {
+alternating_less :: (a: int, b: int) -> bool {
     comparisons += 1;
     return comparisons % 2 == 0;
 }
 
-// The bytes binary_search is searching, from search_start up to
-// search_end, whether compare_checked has been given an element outside
-// them, and how many times it has been called.
-search_start : *u8;
-search_end : *u8;
+// The ints binary_search is searching, whether compare_checked has been
+// given an element that isn't one of them, and how many times it has been
+// called. A read outside the elements would stop the program at the view's
+// bounds check, so an element compare_checked doesn't know would be one
+// read from somewhere else.
+searched : []int;
 outside : bool;
 compare_calls : int;
 
-// compare_int, counting each call and noting an element outside
-// search_start..search_end, which it then doesn't read.
-compare_checked :: (key: *void, element: *void) -> int {
+// compare_int, counting each call and noting an element that isn't one of
+// searched's.
+compare_checked :: (key: int, element: int) -> int {
     compare_calls += 1;
-    at := cast(*u8) element;
-    if at < search_start || at >= search_end {
-        outside = true;
-        return 0;
+    known := false;
+    for searched {
+        if it == element { known = true; }
     }
+    if !known { outside = true; }
     return compare_int(key, element);
 }
 
@@ -141,30 +159,33 @@ show_pairs :: (pairs: []Pair) {
     }
 }
 
-// Whether the count ints at data run from 0 up by one.
-counts_up :: (data: *int, count: int) -> bool {
-    for 0..count - 1 {
-        if data[it] != it { return false; }
+// Whether values run from 0 up by one.
+counts_up :: (values: []int) -> bool {
+    for values {
+        if it != it_index { return false; }
     }
     return true;
 }
 
 // Fills the thousand ints between guarded's first and last, two sentinels
-// of -1, with 0 to 999 in a scrambled order, sorts them by less with
-// allocator, and prints whether the sentinels are still -1 and whether
+// of -1, with 0 to 999 in a scrambled order, sorts a view of them by less
+// with allocator, and prints whether the sentinels are still -1 and whether
 // each of 0 to 999 is still there once, which sorting the thousand again
 // by less_int shows.
-show_unordered_sort :: (guarded: *int, less: (a: *void, b: *void) -> bool, allocator: Allocator) {
+show_unordered_sort :: (guarded: []int, less: (a: int, b: int) -> bool, allocator: Allocator) {
     guarded[0] = -1;
     guarded[1001] = -1;
     for 0..999 { guarded[it + 1] = (it * 7919) % 1000; }
+    inner := guarded;
+    inner.data = *guarded[1];
+    inner.count = 1000;
     comparisons = 0;
-    sort(*guarded[1], 1000, size_of(int), less, allocator);
+    sort(inner, less, allocator);
     print_string(" sentinels");
     show_bool(guarded[0] == -1 && guarded[1001] == -1);
-    sort(*guarded[1], 1000, size_of(int), less_int, HEAP_ALLOCATOR);
+    sort(inner, less_int, HEAP_ALLOCATOR);
     print_string(", each once");
-    show_bool(counts_up(*guarded[1], 1000));
+    show_bool(counts_up(inner));
 }
 
 // Whether the pairs are in order of key and, among equal keys, in the
@@ -179,6 +200,20 @@ in_stable_order :: (pairs: []Pair) -> bool {
     return true;
 }
 
+// Four ints sorted while compiling, by R's #run: the smallest in the
+// thousands and the largest in the units, or -1 if any two are out of
+// order.
+sorted :: () -> int {
+    values := int.[9, 3, 1, 5];
+    sort(values, less_int);
+    for 1..values.count - 1 {
+        if values[it] < values[it - 1] { return -1; }
+    }
+    return values[0] * 1000 + values[3];
+}
+
+R :: #run sorted();
+
 main :: () {
     // Ints, int's extremes and two equal ones among them, sorted with
     // scratch memory from an allocator that counts: one allocation, given
@@ -186,7 +221,7 @@ main :: () {
     counter : Counter;
     counting := Allocator.{counting_allocator_proc, *counter};
     numbers := int.[5, -3, 9, 0, -3, 7, 2, 9223372036854775807, -9223372036854775808, 1];
-    sort(numbers.data, 10, size_of(int), less_int, counting);
+    sort(numbers, less_int, counting);
     print_string("ints:");
     for numbers { show_int(it); }
     print_line("");
@@ -203,7 +238,7 @@ main :: () {
     pairs : [7]Pair;
     keys := int.[3, 1, 2, 1, 3, 2, 1];
     for 0..6 { pairs[it] = Pair.{keys[it], it}; }
-    sort(pairs.data, 7, size_of(Pair), less_key, HEAP_ALLOCATOR);
+    sort(pairs, less_key, HEAP_ALLOCATOR);
     print_string("stable:");
     show_pairs(pairs);
     print_line("");
@@ -212,7 +247,7 @@ main :: () {
     // of long runs.
     many : [1000]Pair;
     for 0..999 { many[it] = Pair.{(it * 7919) % 10, it}; }
-    sort(many.data, 1000, size_of(Pair), less_key, HEAP_ALLOCATOR);
+    sort(many, less_key, HEAP_ALLOCATOR);
     print_string("1000 stable:");
     show_bool(in_stable_order(many));
     print_line("");
@@ -220,7 +255,7 @@ main :: () {
     // Strings, by their bytes: the empty one first, a capital before a
     // small letter, and a prefix before the longer string.
     words := string.["pear", "apple", "fig", "", "apple pie", "Apple"];
-    sort(words.data, 6, size_of(string), less_string, HEAP_ALLOCATOR);
+    sort(words, less_string, HEAP_ALLOCATOR);
     print_string("strings:");
     for words {
         print_string(" [");
@@ -234,7 +269,7 @@ main :: () {
     zero : float64 = 0;
     nan := zero / zero;
     floats := float64.[3.5, nan, -1, 1 / zero, -1 / zero, 0, nan, 2.25];
-    sort(floats.data, 8, size_of(float64), less_float64, HEAP_ALLOCATOR);
+    sort(floats, less_float64, HEAP_ALLOCATOR);
     print_string("floats:");
     for floats {
         print_string(" ");
@@ -245,7 +280,7 @@ main :: () {
     // Zeros of either sign are equal, and keep their order.
     negative_zero := -zero;
     zeros := float64.[0, negative_zero, 1, negative_zero, 0];
-    sort(zeros.data, 5, size_of(float64), less_float64, HEAP_ALLOCATOR);
+    sort(zeros, less_float64, HEAP_ALLOCATOR);
     print_string("zeros:");
     for zeros {
         print_string(" ");
@@ -258,22 +293,20 @@ main :: () {
     seven := 7;
     fig := "fig";
     print_string("equal not less:");
-    show_bool(less_int(*seven, *seven));
-    show_bool(less_string(*fig, *fig));
-    show_bool(less_float64(*nan, *nan));
-    show_bool(less_float64(*negative_zero, *zero));
-    show_bool(less_float64(*zero, *negative_zero));
+    show_bool(less_int(seven, seven));
+    show_bool(less_string(fig, fig));
+    show_bool(less_float64(nan, nan));
+    show_bool(less_float64(negative_zero, zero));
+    show_bool(less_float64(zero, negative_zero));
     print_line("");
 
-    // No elements, one, and elements of no size or a negative one ask for
-    // no memory and change nothing.
+    // No elements and one ask for no memory and change nothing.
     fresh : Counter;
     counting = Allocator.{counting_allocator_proc, *fresh};
-    sort(null, 0, 8, less_int, counting);
+    nothing : []int;
+    sort(nothing, less_int, counting);
     single := int.[42];
-    sort(single.data, 1, 8, less_int, counting);
-    sort(single.data, 5, 0, less_int, counting);
-    sort(single.data, 5, -8, less_int, counting);
+    sort(single, less_int, counting);
     print_string("none and one: [");
     print_int(single[0]);
     print_string("] allocations ");
@@ -283,14 +316,14 @@ main :: () {
     // Up to four elements are sorted by insertion, asking for no memory;
     // five are merged, with scratch for two of them.
     four := int.[4, 2, 3, 1];
-    sort(four.data, 4, size_of(int), less_int, counting);
+    sort(four, less_int, counting);
     print_string("four:");
     for four { show_int(it); }
     print_string(", allocations ");
     print_int(fresh.allocations);
     print_line("");
     five := int.[4, 5, 2, 3, 1];
-    sort(five.data, 5, size_of(int), less_int, counting);
+    sort(five, less_int, counting);
     print_string("five:");
     for five { show_int(it); }
     print_string(", allocations ");
@@ -299,52 +332,35 @@ main :: () {
     print_int(fresh.last_size);
     print_line("");
 
-    // Eight elements so large that the scratch for four of them, 4 times
-    // 4611686018427387905 bytes, would wrap past int's largest to 4 bytes
-    // without sort's guard: sort asks for no memory and sorts by insertion
-    // instead. never_less looks at no element, so none is read or written,
-    // with the guard or without it.
-    huge : Counter;
-    counting = Allocator.{counting_allocator_proc, *huge};
-    lone := 0;
-    sort(*lone, 8, 4611686018427387905, never_less, counting);
-    print_string("too large for scratch: allocations ");
-    print_int(huge.allocations);
-    print_line("");
-
-    // Fourteen elements of 1317624576693539401 bytes, int's largest over 7:
-    // the scratch for seven of them is exactly int's largest number of
-    // bytes, which an int can count, so sort asks for it. The allocator has
-    // none, and the elements are sorted by insertion, 13 comparisons for
-    // never_less, which looks at no element.
-    largest : Counter;
-    counting = Allocator.{counting_null_allocator_proc, *largest};
-    comparisons = 0;
-    sort(*lone, 14, 1317624576693539401, never_less, counting);
-    print_string("largest scratch: allocations ");
-    print_int(largest.allocations);
-    print_string(", size ");
-    print_int(largest.last_size);
-    print_string(", comparisons ");
-    print_int(comparisons);
-    print_line("");
-
     // sort_by_merging and sort_by_insertion check their own arguments:
-    // elements of no size, or a negative one, and a single element, are not
-    // compared.
+    // elements of no size, and a single element, are not compared.
     comparisons = 0;
-    six := int.[6, 5, 4, 3, 2, 1];
-    spare := int.[0, 0, 0];
-    sort_by_merging(six.data, spare.data, 6, 0, never_less);
-    sort_by_merging(six.data, spare.data, 6, -8, never_less);
+    six : [6]Empty;
+    spare : [3]Empty;
+    sort_by_merging(six, spare, never_less);
+    sort_by_merging(single, nothing, less_counted);
     print_string("merging no size: comparisons ");
     print_int(comparisons);
     print_line("");
-    sort_by_insertion(six.data, 6, 0, never_less);
-    sort_by_insertion(six.data, 6, -8, never_less);
-    sort_by_insertion(null, 1, 8, never_less);
+    sort_by_insertion(six, never_less);
+    sort_by_insertion(single, less_counted);
     print_string("insertion no size: comparisons ");
     print_int(comparisons);
+    print_line("");
+
+    // Nor are they by sort or binary_search, which ask for no memory for
+    // them either: not for four, which would be sorted by insertion, nor
+    // for six, which would be merged, and whose scratch's bytes sort would
+    // otherwise check by dividing by the elements' size.
+    blank : Counter;
+    counting = Allocator.{counting_allocator_proc, *blank};
+    empties : [4]Empty;
+    comparisons = 0;
+    sort(empties, never_less, counting);
+    sort(six, never_less, counting);
+    index, found := binary_search(empties, Empty.{}, never_equal);
+    print_string("empty elements: ");
+    if comparisons == 0 && blank.allocations == 0 && index == 0 && !found { print_string("done"); }
     print_line("");
 
     // A thousand ints, every one of 0 to 999 once, in a scrambled order (7919
@@ -356,24 +372,24 @@ main :: () {
     big : [1000]int;
     for 0..999 { big[it] = (it * 7919) % 1000; }
     comparisons = 0;
-    sort(big.data, 1000, size_of(int), less_counted, HEAP_ALLOCATOR);
+    sort(big, less_counted, HEAP_ALLOCATOR);
     print_string("1000 scrambled:");
-    show_bool(counts_up(big.data, 1000));
+    show_bool(counts_up(big));
     print_string(", comparisons at most 10000:");
     show_bool(comparisons <= 1000 * 10);
     print_line("");
     comparisons = 0;
-    sort(big.data, 1000, size_of(int), less_counted, HEAP_ALLOCATOR);
+    sort(big, less_counted, HEAP_ALLOCATOR);
     print_string("1000 in order:");
-    show_bool(counts_up(big.data, 1000));
+    show_bool(counts_up(big));
     print_string(", comparisons");
     show_int(comparisons);
     print_line("");
     for 0..999 { big[it] = 999 - it; }
     comparisons = 0;
-    sort(big.data, 1000, size_of(int), less_counted, HEAP_ALLOCATOR);
+    sort(big, less_counted, HEAP_ALLOCATOR);
     print_string("1000 reversed:");
-    show_bool(counts_up(big.data, 1000));
+    show_bool(counts_up(big));
     print_string(", comparisons at most 10000:");
     show_bool(comparisons <= 1000 * 10);
     print_line("");
@@ -381,15 +397,25 @@ main :: () {
     // Without memory the sort is done in place, and is still stable.
     none := Allocator.{null_allocator_proc, null};
     few := int.[5, 3, 1, 4, 2];
-    sort(few.data, 5, size_of(int), less_int, none);
+    sort(few, less_int, none);
     print_string("without memory:");
     for few { show_int(it); }
     print_line("");
     for 0..6 { pairs[it] = Pair.{keys[it], it}; }
-    sort(pairs.data, 7, size_of(Pair), less_key, none);
+    sort(pairs, less_key, none);
     print_string("stable without memory:");
     show_pairs(pairs);
     print_line("");
+
+    // A resizable array converts to a view of its elements, which sort
+    // sorts in place.
+    dynamic : [..]int;
+    array_add(*dynamic, 3);
+    array_add(*dynamic, 1);
+    array_add(*dynamic, 2);
+    sort(dynamic, less_int);
+    print("dynamic: {}\n", dynamic);
+    array_free(*dynamic);
 
     // A less that is no strict weak order, one that says every element
     // goes first and one that says no and yes in turn, with scratch memory
@@ -397,68 +423,79 @@ main :: () {
     // order, each still there once, and the sentinels are untouched.
     guarded : [1002]int;
     print_string("always less:");
-    show_unordered_sort(guarded.data, always_less, HEAP_ALLOCATOR);
+    show_unordered_sort(guarded, always_less, HEAP_ALLOCATOR);
     print_string(";");
-    show_unordered_sort(guarded.data, always_less, none);
+    show_unordered_sort(guarded, always_less, none);
     print_line("");
     print_string("alternating less:");
-    show_unordered_sort(guarded.data, alternating_less, HEAP_ALLOCATOR);
+    show_unordered_sort(guarded, alternating_less, HEAP_ALLOCATOR);
     print_string(";");
-    show_unordered_sort(guarded.data, alternating_less, none);
+    show_unordered_sort(guarded, alternating_less, none);
     print_line("");
 
     // The first index whose element isn't below the key, and whether the
     // key is there: before the first element, at it, the first of three
     // equal ones, between two, the last, and after it.
-    sorted := int.[1, 3, 3, 3, 5, 7];
+    ascending := int.[1, 3, 3, 3, 5, 7];
     print_string("search:");
     for int.[0, 1, 3, 4, 7, 8] {
-        wanted := it;
-        index, found := binary_search(sorted.data, 6, size_of(int), *wanted, compare_int);
+        index, found = binary_search(ascending, it, compare_int);
         show_search(index, found);
     }
     print_line("");
 
-    // Nothing to search, and elements of no size or a negative one, find
-    // nothing at 0.
-    key := 3;
-    index, found := binary_search(null, 0, 8, *key, compare_int);
+    // Nothing to search, and elements of no size, find nothing at 0.
+    index, found = binary_search(nothing, 3, compare_int);
     print_string("search empty:");
     show_search(index, found);
     print_line("");
-    index, found = binary_search(sorted.data, 6, 0, *key, compare_int);
+    index, found = binary_search(six, Empty.{}, never_equal);
     print_string("search no size:");
-    show_search(index, found);
-    index, found = binary_search(sorted.data, 6, -8, *key, compare_int);
     show_search(index, found);
     print_line("");
 
-    // The sorted words, searched with compare_string, which takes pointers
-    // to two strings.
+    // The sorted words, searched with compare_string.
     print_string("search strings:");
     for string.["fig", "zz", ""] {
-        word := it;
-        index, found = binary_search(words.data, 6, size_of(string), *word, compare_string);
+        index, found = binary_search(words, it, compare_string);
         show_search(index, found);
     }
+    print_line("");
+
+    // The pairs sorted by key, 1 1 1 2 2 3 3, searched by an int key: the
+    // first 2 is at 3, and a 4 would go after the last.
+    print_string("search by key:");
+    for int.[2, 4] {
+        index, found = binary_search(pairs, it, compare_key);
+        show_search(index, found);
+    }
+    print_line("");
+
+    // Bytes searched by untyped keys, whose type, u8, is compare_u8's: 4 is
+    // at 1, and 5 would go before 6, at 2.
+    bytes := u8.[2, 4, 6];
+    print_string("search by u8 key:");
+    index, found = binary_search(bytes, 4, compare_u8);
+    show_search(index, found);
+    index, found = binary_search(bytes, 5, compare_u8);
+    show_search(index, found);
     print_line("");
 
     // binary_search hands compare only elements among the ones it is
     // given: for keys before them, among them and after the last, where it
-    // doesn't look past the end. Nothing to search, and elements of no size
-    // or a negative one, call compare not at all.
-    search_start = cast(*u8) sorted.data;
-    search_end = search_start + 6 * size_of(int);
+    // doesn't look past the end. Nothing to search, the zeroed view and
+    // one of no elements at ascending's data, calls compare not at all.
+    searched = ascending;
     for int.[0, 1, 3, 4, 7, 8] {
-        wanted := it;
-        index, found = binary_search(sorted.data, 6, size_of(int), *wanted, compare_checked);
+        index, found = binary_search(ascending, it, compare_checked);
     }
     print_string("search inside: outside");
     show_bool(outside);
     compare_calls = 0;
-    index, found = binary_search(null, 0, 8, *key, compare_checked);
-    index, found = binary_search(sorted.data, 6, 0, *key, compare_checked);
-    index, found = binary_search(sorted.data, 6, -8, *key, compare_checked);
+    index, found = binary_search(nothing, 3, compare_checked);
+    none_of_sorted := searched;
+    none_of_sorted.count = 0;
+    index, found = binary_search(none_of_sorted, 3, compare_checked);
     print_string(", calls for none");
     show_int(compare_calls);
     print_line("");
@@ -466,23 +503,23 @@ main :: () {
     // compare_int gives -1, 0 or 1, at int's extremes too, where the
     // difference of the two would overflow; and a search among the
     // extremes finds them, and 1 between them.
-    one := 1;
-    three := 3;
     smallest : int = -9223372036854775808;
     largest_int : int = 9223372036854775807;
     print_string("compare_int:");
-    show_int(compare_int(*one, *three));
-    show_int(compare_int(*three, *three));
-    show_int(compare_int(*three, *one));
-    show_int(compare_int(*smallest, *largest_int));
-    show_int(compare_int(*largest_int, *smallest));
+    show_int(compare_int(1, 3));
+    show_int(compare_int(3, 3));
+    show_int(compare_int(3, 1));
+    show_int(compare_int(smallest, largest_int));
+    show_int(compare_int(largest_int, smallest));
     print_line("");
     extremes := int.[-9223372036854775808, 9223372036854775807];
     print_string("search extremes:");
     for int.[-9223372036854775808, 1, 9223372036854775807] {
-        wanted := it;
-        index, found = binary_search(extremes.data, 2, size_of(int), *wanted, compare_int);
+        index, found = binary_search(extremes, it, compare_int);
         show_search(index, found);
     }
     print_line("");
+
+    // Four ints sorted while compiling: 1 and 9, in order.
+    print("run: {}\n", R);
 }
