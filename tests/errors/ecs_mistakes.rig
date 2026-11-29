@@ -1,9 +1,12 @@
 // Mistakes in tests/run/ecs.rig's entity-component system (issue #230),
 // each said where it is written: a type that is no component, asked of
 // get, refused by storage's #modify inside get's instance, which has no
-// block of its own, with the chain to get's call; a switch on Event that
-// leaves out a member and has no case;; a table keyed by a struct, refused
-// by Table's own #modify; and a Vec2 times a Vec2, which has no operator.
+// block of its own, with the chain to get's call; one given to add, whose
+// T comes from the component, refused twice inside add's instance, by
+// storage's #modify and by component_flag's, each with the chain to add's
+// call; a switch on Event that leaves out a member and has no case;; a
+// table keyed by a struct, refused by Table's own #modify; and a Vec2
+// times a Vec2, which has no operator.
 #import "Basic";
 
 Entity :: u32;
@@ -16,17 +19,21 @@ Position :: struct { using at: Vec2; }
 Velocity :: struct { using by: Vec2; }
 Health :: struct { points: int; most: int; }
 
+Components :: enum_flags { POSITION; VELOCITY; HEALTH; }
+
 Damage :: struct { target: Entity; amount: int; }
 Event :: union #tagged { spawned: Entity; damaged: Damage; healed: Damage; died: Entity; }
 
 World :: struct {
+    signatures: Table(Entity, Components);
     positions: Table(Entity, Position);
     velocities: Table(Entity, Velocity);
     healths: Table(Entity, Health);
 }
 
 storage :: (w: *World, $T: Type) -> *Table(Entity, T) #modify {
-    return T == Position || T == Velocity || T == Health, "a component is a Position, a Velocity or a Health";
+    return T == Position || T == Velocity || T == Health,
+        "a component is a Position, a Velocity or a Health";
 } {
     #if T == Position {
         return *w.positions;
@@ -37,6 +44,25 @@ storage :: (w: *World, $T: Type) -> *Table(Entity, T) #modify {
     }
 }
 
+component_flag :: ($T: Type) -> Components #modify {
+    return T == Position || T == Velocity || T == Health,
+        "a component is a Position, a Velocity or a Health";
+} {
+    #if T == Position {
+        return .POSITION;
+    } else #if T == Velocity {
+        return .VELOCITY;
+    } else {
+        return .HEALTH;
+    }
+}
+
+add :: (w: *World, e: Entity, component: $T) {
+    table_set(storage(w, T), e, component);
+    signature := table_find(w.signatures, e);
+    signature.* |= component_flag(T);
+}
+
 get :: (w: *World, e: Entity, $T: Type) -> *T {
     return table_find(storage(w, T).*, e);
 }
@@ -45,6 +71,7 @@ main :: () {
     w : World;
     e : Entity = 1;
     n := get(*w, e, int);
+    add(*w, e, 5);
     event := Event.{died = e};
     if event == { case .spawned; case .damaged; case .healed; }
     positions : Table(Vec2, int);

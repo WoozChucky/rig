@@ -1405,6 +1405,9 @@ check('the grammar colours the types in every program of tests/run and tests/bui
     // doesn't let another colour its x as a type.
     const shared = new Set(typeNames);
     learnAliases(modules, shared);
+    // Preload's Allocator_Proc, a procedure type's alias, is learned from
+    // its signature, so a program's own parameter of that type colours it.
+    assert.ok(shared.has('Allocator_Proc'), 'Preload\'s Allocator_Proc is not learned as a type');
     // A constant whose value starts with a parenthesis, as a value offset
     // Basic's tables once had, is no signature.
     const offset = new Set();

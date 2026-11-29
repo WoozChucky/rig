@@ -436,10 +436,10 @@ main :: () {
     // The first index whose element isn't below the key, and whether the
     // key is there: before the first element, at it, the first of three
     // equal ones, between two, the last, and after it.
-    sorted := int.[1, 3, 3, 3, 5, 7];
+    ascending := int.[1, 3, 3, 3, 5, 7];
     print_string("search:");
     for int.[0, 1, 3, 4, 7, 8] {
-        index, found = binary_search(sorted, it, compare_int);
+        index, found = binary_search(ascending, it, compare_int);
         show_search(index, found);
     }
     print_line("");
@@ -484,10 +484,10 @@ main :: () {
     // binary_search hands compare only elements among the ones it is
     // given: for keys before them, among them and after the last, where it
     // doesn't look past the end. Nothing to search, the zeroed view and
-    // one of no elements at sorted's data, calls compare not at all.
-    searched = sorted;
+    // one of no elements at ascending's data, calls compare not at all.
+    searched = ascending;
     for int.[0, 1, 3, 4, 7, 8] {
-        index, found = binary_search(sorted, it, compare_checked);
+        index, found = binary_search(ascending, it, compare_checked);
     }
     print_string("search inside: outside");
     show_bool(outside);

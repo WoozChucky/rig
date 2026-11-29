@@ -43,8 +43,8 @@ check_key :: (name: string, key: $K, other: K) {
     print(", other {}", table_find(t, other).*);
     held := 0;
     for 0..t.capacity - 1 {
-        used, at, value := table_entry(t, it);
-        if used && at == other && value.* == 8 { held += 1; }
+        used, entry_key, value := table_entry(t, it);
+        if used && entry_key == other && value.* == 8 { held += 1; }
     }
     print(", entries {}, count {}\n", held, t.count);
     table_free(*t);
@@ -70,7 +70,9 @@ main :: () {
     check_key("*int", *a, *b);
 
     one : u8 = 1;
-    print("hash: a u8's byte {}, a u8 and an int apart {}, an alias its type {}\n", hash(one) == hash_bytes(*one, 1), hash(cast(u8) 1) != hash(1), hash(cast(Entity) 1) == hash(cast(u32) 1));
+    print("hash: a u8's byte {}, ", hash(one) == hash_bytes(*one, 1));
+    print("a u8 and an int apart {}, ", hash(cast(u8) 1) != hash(1));
+    print("an alias its type {}\n", hash(cast(Entity) 1) == hash(cast(u32) 1));
 
     arrays : Table(string, [3]int);
     table_set(*arrays, "abc", int.[1, 2, 3]);
@@ -82,7 +84,8 @@ main :: () {
     table_set(*shapes, 1, .{circle = .{2}});
     table_set(*shapes, 2, .{side = 3});
     table_set(*shapes, 3, .none);
-    print("Shape: {} {} {}\n", table_find(shapes, 1).*, table_find(shapes, 2).*, table_find(shapes, 3).*);
+    print("Shape: {} {} ", table_find(shapes, 1).*, table_find(shapes, 2).*);
+    print("{}\n", table_find(shapes, 3).*);
     table_free(*shapes);
 
     // Values of no size: each entry is its hash, state and key alone.
@@ -98,13 +101,15 @@ main :: () {
         used, key, value := table_entry(marks, it);
         if used { entries += 1; }
     }
-    print("Empty: found {}, entries {}, count {}, entry size {}\n", found, entries, marks.count, size_of(Table_Entry(int, Empty)));
+    print("Empty: found {}, entries {}, count {}, ", found, entries, marks.count);
+    print("entry size {}\n", size_of(Table_Entry(int, Empty)));
     table_free(*marks);
 
     index : Index(float64);
     table_set(*index.by_name, "half", 0.5);
     table_set(*index.by_name, "quarter", 0.25);
-    print("Index: {} {}, count {}\n", table_find(index.by_name, "half").*, table_find(index.by_name, "quarter").*, index.by_name.count);
+    print("Index: {} ", table_find(index.by_name, "half").*);
+    print("{}, count {}\n", table_find(index.by_name, "quarter").*, index.by_name.count);
     table_free(*index.by_name);
 
     // A zeroed table takes context.allocator, the heap's in main, at its
@@ -112,6 +117,7 @@ main :: () {
     zeroed : Table(Mode, string);
     print("zeroed: {}", zeroed.allocator.proc == null);
     table_set(*zeroed, .B, "bee");
-    print(" {} {}, count {}\n", zeroed.allocator.proc == heap_allocator_proc, table_find(zeroed, .B).*, zeroed.count);
+    print(" {} ", zeroed.allocator.proc == heap_allocator_proc);
+    print("{}, count {}\n", table_find(zeroed, .B).*, zeroed.count);
     table_free(*zeroed);
 }

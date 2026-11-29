@@ -3,19 +3,19 @@
 // types a call gives them. min, max and clamp take any type whose < (min),
 // > (max) or both (clamp) their bodies can use: an integer or a float type,
 // a pointer (spec 5.6), an enum, and a struct or a union that declares them
-// (spec 7.13), of which the numbers, an enum and a struct are here. abs
-// takes an integer or a float type: a signed integer below 0 is negated,
-// so s8's -128 wraps to itself (spec 5.8), an unsigned one comes back as it
-// is, and a float has its sign bit cleared. Each float function has an
-// instance for float32, which calls C's float function, and one for
-// float64, which calls its double one: each is called here with both,
-// since a generic's body is only checked as its instances' are, so that
-// both branches of its #if are compiled and run. Untyped arguments alone
-// give their default type: min(1, 2.5) is float32's, sqrt(2.0) is too, and
-// so is sqrt(2), whose int the #modify makes a float32 (spec 7.12). The
-// results pinned to s8 or float32 would not compile as another type, since
-// no wider type narrows to them implicitly (spec 3.13). The same compiled,
-// interpreted, in a top-level #run and in a constant's.
+// (spec 7.13), each of which is here. abs takes an integer or a float type:
+// a signed integer below 0 is negated, so s8's -128 wraps to itself (spec
+// 5.8), an unsigned one comes back as it is, and a float has its sign bit
+// cleared. Each float function has an instance for float32, which calls C's
+// float function, and one for float64, which calls its double one: each is
+// called here with both, since a generic's body is only checked as its
+// instances' are, so that both branches of its #if are compiled and run.
+// Untyped arguments alone give their default type: min(1, 2.5) is
+// float32's, sqrt(2.0) is too, and so is sqrt(2), whose int the #modify
+// makes a float32 (spec 7.12). The results pinned to s8 or float32 would
+// not compile as another type, since no wider type narrows to them
+// implicitly (spec 3.13). The same compiled, interpreted, in a top-level
+// #run and in a constant's.
 #import "Basic";
 
 Mode :: enum { A; B; C; }
@@ -24,6 +24,19 @@ Money :: struct { cents: int; }
 
 operator < :: (a: Money, b: Money) -> bool { return a.cents < b.cents; }
 operator > :: (a: Money, b: Money) -> bool { return a.cents > b.cents; }
+
+// A union ordered by its whole member, read as an int.
+Score :: union { whole: int; bits: u64; }
+
+operator < :: (a: Score, b: Score) -> bool { return a.whole < b.whole; }
+operator > :: (a: Score, b: Score) -> bool { return a.whole > b.whole; }
+
+// The Score of whole.
+score :: (whole: int) -> Score {
+    s : Score;
+    s.whole = whole;
+    return s;
+}
 
 R :: #run clamp(12, 0, 10);
 
@@ -63,11 +76,25 @@ main :: () {
     show32(clamp(f2, -1, 1));
     print_byte(10);
 
-    print("Mode: {} {} {}\n", min(Mode.C, Mode.B), max(Mode.A, Mode.B), clamp(Mode.C, Mode.A, Mode.B));
+    print("Mode: {} {} ", min(Mode.C, Mode.B), max(Mode.A, Mode.B));
+    print("{}\n", clamp(Mode.C, Mode.A, Mode.B));
 
     cheap := Money.{150};
     dear := Money.{4200};
-    print("Money: {} {} {}\n", min(dear, cheap).cents, max(cheap, dear).cents, clamp(Money.{9000}, cheap, dear).cents);
+    print("Money: {} {} ", min(dear, cheap).cents, max(cheap, dear).cents);
+    print("{}\n", clamp(Money.{9000}, cheap, dear).cents);
+
+    // Pointers into one array are ordered by address, so by index: the
+    // results are compared, not printed, since an address differs from
+    // run to run.
+    cells := int.[10, 20, 30];
+    first := *cells[0];
+    last := *cells[2];
+    print("pointer: {} {} ", min(last, first) == first, max(first, last) == last);
+    print("{} {}\n", clamp(last, first, *cells[1]) == *cells[1], clamp(*cells[1], first, last).*);
+
+    print("Score: {} {} ", min(score(9), score(-3)).whole, max(score(9), score(-3)).whole);
+    print("{}\n", clamp(score(50), score(0), score(10)).whole);
 
     // abs of s8's most negative value is itself, its negation wrapping; of
     // a u64 the value; of -0.0 0.0.

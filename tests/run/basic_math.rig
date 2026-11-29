@@ -7,9 +7,9 @@
 // generic procedure (issue #230), so a call's arguments choose its type:
 // one typed argument where the rest are untyped, cast(float64) 2 or
 // cast(u64) 7 (a literal past int's largest is a u64 already, spec 3.12),
-// and where all are untyped their default, int or float32 (spec 7.11),
-// which the float functions take an integer's to as well (spec 7.12).
-// Each line's label names the type it is about.
+// and where all are untyped their default, int or float32 (spec 7.11); the
+// float functions' #modify gives an integer type the float32 instance (spec
+// 7.12). Each line's label names the type it is about.
 #import "Basic";
 
 MIN :: -9223372036854775808;

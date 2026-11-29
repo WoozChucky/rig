@@ -1,11 +1,11 @@
 // Milestone 5's end-to-end check (issue #230; the milestone design's
 // Intent): a small entity-component system, the kind of library the
 // milestone's type system was measured by, written with every feature it
-// added. An entity is an id, Entity, a type alias of a u32 (spec 3.22).
-// Its components are typed: a Position and a Velocity each hold a Vec2
-// through a using field (3.21), and Vec2's maths is written with operators,
-// += worked out from + and a float times a Vec2 from the #symmetric Vec2
-// times a float (7.13). The world keeps a Table(Entity, T) of each, Basic's
+// added. An entity is an id, Entity, a type alias of a u32 (spec 3.22). Its
+// components are typed: a Position and a Velocity each hold a Vec2 through
+// a using field (3.21), and Vec2's maths is written with operators, +=
+// worked out from + and a float times a Vec2 from the #symmetric Vec2 times
+// a float (7.13). The world keeps a Table(Entity, T) of each, Basic's
 // generic table (3.23, 7.11), zeroed, so each takes the context's allocator
 // at its first set. storage and get take the component's type as an
 // argument, $T: Type, and add takes it from the component it is given,
@@ -15,13 +15,14 @@
 // #complete switch with a #through (6.14). What happens is a tagged union,
 // Event (3.20), handled by a switch with a case for each member, and kept,
 // the last four, in Recent(Event, 4), a generic struct with a constant
-// parameter. The systems go over the ids, sorted with a typed comparison by
-// Basic's sort and searched by its binary_search, and use its generic min,
-// max, clamp, abs and sqrt (Basic's README.md). A C union, Bits, reads the
-// positions' float bits as a u32 for the checksum. The same simulation runs while compiling, in a constant's
-// #run (7.8), and again in main, compiled and interpreted, which prints
-// every round and says the two checksums are the same. Nothing printed
-// depends on an address or on a table's order: every walk is by id.
+// parameter (3.23). The systems go over the ids, sorted with a typed
+// comparison by Basic's sort and searched by its binary_search, and use its
+// generic min, max, clamp, abs and sqrt (Basic's README.md). A C union,
+// Bits (3.19), reads the positions' float bits as a u32 for the checksum.
+// The same simulation runs while compiling, in a constant's #run (7.8), and
+// again in main, compiled and interpreted, which prints every round and
+// says the two checksums are the same. Nothing printed depends on an
+// address or on a table's order: every walk is by id.
 #import "Basic";
 
 Entity :: u32;
@@ -75,7 +76,8 @@ printing := false;
 // The world's table of T, the components of type T: one #if per type, so
 // each instance has one return.
 storage :: (w: *World, $T: Type) -> *Table(Entity, T) #modify {
-    return T == Position || T == Velocity || T == Health, "a component is a Position, a Velocity or a Health";
+    return T == Position || T == Velocity || T == Health,
+        "a component is a Position, a Velocity or a Health";
 } {
     #if T == Position {
         return *w.positions;
@@ -88,7 +90,8 @@ storage :: (w: *World, $T: Type) -> *Table(Entity, T) #modify {
 
 // The signature's flag of the components of type T.
 component_flag :: ($T: Type) -> Components #modify {
-    return T == Position || T == Velocity || T == Health, "a component is a Position, a Velocity or a Health";
+    return T == Position || T == Velocity || T == Health,
+        "a component is a Position, a Velocity or a Health";
 } {
     #if T == Position {
         return .POSITION;
@@ -101,7 +104,9 @@ component_flag :: ($T: Type) -> Components #modify {
 
 // Gives e the component, or sets the one it has, and adds its flag to e's
 // signature. T comes from the component's type, so add(w, e, 5) is no
-// component's, refused at add's call of storage.
+// component's, refused at both of add's calls that take T, storage's and
+// component_flag's, each with the chain to add's call
+// (tests/errors/ecs_mistakes.rig).
 add :: (w: *World, e: Entity, component: $T) {
     table_set(storage(w, T), e, component);
     signature := table_find(w.signatures, e);
@@ -113,14 +118,6 @@ get :: (w: *World, e: Entity, $T: Type) -> *T {
     return table_find(storage(w, T).*, e);
 }
 
-// Whether e has every component of needed: false for an entity that is no
-// more.
-has :: (w: *World, e: Entity, needed: Components) -> bool {
-    signature := table_find(w.signatures, e);
-    if signature == null { return false; }
-    return (signature.* & needed) == needed;
-}
-
 less_entity :: (a: Entity, b: Entity) -> bool { return a < b; }
 
 compare_entity :: (key: Entity, element: Entity) -> int {
@@ -129,14 +126,15 @@ compare_entity :: (key: Entity, element: Entity) -> int {
     return 0;
 }
 
-// The entities with every component of needed, sorted by id: a table's
-// entries are in its hash's order, and the systems go in id order, so the
-// same world always does the same.
+// The entities with every component of needed, those whose signature
+// holds each of its flags, sorted by id: a table's entries are in its
+// hash's order, and the systems go in id order, so the same world always
+// does the same.
 gather :: (w: *World, needed: Components) -> [..]Entity {
     ids : [..]Entity;
     for 0..w.signatures.capacity - 1 {
         used, e, signature := table_entry(w.signatures, it);
-        if used && has(w, e, needed) { array_add(*ids, e); }
+        if used && (signature.* & needed) == needed { array_add(*ids, e); }
     }
     sort(ids, less_entity);
     return ids;
@@ -257,13 +255,19 @@ handle :: (w: *World, event: Event) {
             h := get(w, it.target, Health);
             before := h.points;
             h.points = max(before - it.amount, 0);
-            if printing { print("  damaged {}: lost {}, {} of {}\n", it.target, abs(h.points - before), h.points, h.most); }
+            if printing {
+                print("  damaged {}: lost {}, ", it.target, abs(h.points - before));
+                print("{} of {}\n", h.points, h.most);
+            }
             if before > 0 && h.points == 0 { array_add(*w.events, .{died = it.target}); }
         case .healed;
             h := get(w, it.target, Health);
             before := h.points;
             h.points = clamp(before + it.amount, 0, h.most);
-            if printing { print("  healed {}: gained {}, {} of {}\n", it.target, min(it.amount, h.most - before), h.points, h.most); }
+            if printing {
+                print("  healed {}: gained {}, ", it.target, min(it.amount, h.most - before));
+                print("{} of {}\n", h.points, h.most);
+            }
         case .died;
             destroy(w, it);
             if printing { print("  died {}\n", it); }
@@ -351,13 +355,19 @@ simulate :: (steps: int) -> int {
         if printing { show(*w); }
     }
     if printing {
-        print("kinds {}, signatures {}, positions {}, velocities {}, healths {}\n", w.kinds.count, w.signatures.count, w.positions.count, w.velocities.count, w.healths.count);
+        print("kinds {}, signatures {}, ", w.kinds.count, w.signatures.count);
+        print("positions {}, velocities {}, ", w.positions.count, w.velocities.count);
+        print("healths {}\n", w.healths.count);
         // Where each entity there was is among the placed ones, found by
         // binary_search: an entity that is no more isn't.
         placed := gather(*w, .POSITION);
         for e: 1..w.next {
             index, found := binary_search(placed, e, compare_entity);
-            if found { print("  {} is placed at {}\n", e, index); } else { print("  {} is no more\n", e); }
+            if found {
+                print("  {} is placed at {}\n", e, index);
+            } else {
+                print("  {} is no more\n", e);
+            }
         }
         array_free(*placed);
         print("the last {} events:\n", w.recent.count);
