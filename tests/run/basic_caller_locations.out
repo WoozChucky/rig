@@ -88,8 +88,8 @@ table_set
     ALLOCATE 157:20
 table_set
     ALLOCATE 159:9
-    FREE 159:9
     ALLOCATE 159:9
+    FREE 159:9
 table_remove
     FREE 161:9
 table_free

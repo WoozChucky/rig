@@ -39,11 +39,12 @@
 // A string key is the one kind that isn't all in its entry: its bytes are
 // elsewhere, and may change once the set is done. So a table keeps its own
 // copy of each string key, in memory from its allocator, given back when
-// the key is removed or the table freed; that is the only difference
-// between kinds of key, under #if K == string.
+// the key is removed or the table freed. That is the only place the
+// table's procedures tell kinds of key apart, under #if K == string; hash
+// tells a string from the rest the same way.
 //
-// Each procedure that allocates or frees, the sets, table_remove and the
-// frees, takes loc last, the place of the call that leaves it out
+// Each procedure that allocates or frees, table_set, table_remove and
+// table_free, takes loc last, the place of the call that leaves it out
 // (#caller_location, spec 7.2), and passes it down to the helpers that call
 // the allocator (allocators.rig): so an allocator that records where it is
 // asked from sees the program's line, not this file's.
@@ -101,6 +102,8 @@ hash :: (key: $T) -> u64 #modify {
     return hash_takes(type_info(T)), "hash takes a string, an integer, an enum or a pointer";
 } {
     #if T == string {
+        // tests/debug/basic_generic's .gdb.expect and .cdb.expect name this
+        // line.
         return hash_bytes(key.data, key.count);
     } else {
         copy := key;
@@ -190,15 +193,19 @@ table_probe :: (table: Table($K, $V), key_hash: u64, key: K) -> int, int {
 // stored hash puts it among the new entries, past any used one: the keys
 // are all different, so none is compared or hashed again. A string key in
 // an entry is a view of the table's own copy, so the view is copied and
-// the copy's bytes stay where they are. Then the old entries are given
-// back: a set's value is its own, passed by value, so it is never one of
-// theirs.
+// the copy's bytes stay where they are.
 //
-// The new entries are asked for, and the old ones given back, with loc, the
-// place of the set that needs them. It has no default: the sets always pass
-// theirs.
-table_make_room :: (table: *Table($K, $V), loc: Source_Code_Location) {
-    if (table.count + table.removed + 1) * 4 <= table.capacity * 3 { return; }
+// The old entries aren't given back here: they are returned, null when
+// nothing moved, for table_set to give back once it is done. The key it
+// was given may view bytes inside one of the table's own values, as a
+// string key viewing a name a value holds in place does, and table_set
+// still compares that key and copies its bytes after the rehash. The value
+// is passed by value, so it is never one of theirs.
+//
+// The new entries are asked for with loc, the place of the set that needs
+// them. It has no default: table_set always passes its own.
+table_make_room :: (table: *Table($K, $V), loc: Source_Code_Location) -> *Table_Entry(K, V) {
+    if (table.count + table.removed + 1) * 4 <= table.capacity * 3 { return null; }
     new_capacity := table.capacity;
     if table.capacity == 0 {
         new_capacity = 16;
@@ -221,10 +228,11 @@ table_make_room :: (table: *Table($K, $V), loc: Source_Code_Location) {
             (new_entries + index).* = from.*;
         }
     }
-    free(table.entries, table.allocator, loc);
+    old_entries := table.entries;
     table.entries = new_entries;
     table.capacity = new_capacity;
     table.removed = 0;
+    return old_entries;
 }
 
 // Makes table an empty table whose memory comes from allocator, the
@@ -250,14 +258,18 @@ table_init :: (table: *Table($K, $V), allocator: Allocator = context.allocator) 
 //
 // value is passed by value, so it may be read from one of the table's own
 // values, table_find(t, a).*, to set another key to what one holds already:
-// it is read before the set begins, and growing moves nothing it holds.
+// it is read before the set begins, and growing moves nothing it holds. A
+// string key may view bytes inside one of the table's own values too: the
+// entries a rehash leaves are given back only at the end, once the key has
+// been compared and copied.
 //
 // An allocator that has no more memory gives null, and the table doesn't
 // test for it: the zeroing of new entries, or the copy of a new string key,
 // then stops the program with the language's null pointer dereference.
 table_set :: (table: *Table($K, $V), key: K, value: V, loc: Source_Code_Location = #caller_location) -> *V {
+    // tests/debug/basic_generic's .gdb.expect and .cdb.expect name this line.
     key_hash := hash(key);
-    table_make_room(table, loc);
+    old_entries := table_make_room(table, loc);
     found, slot := table_probe(table.*, key_hash, key);
     at := found;
     if found < 0 {
@@ -277,6 +289,7 @@ table_set :: (table: *Table($K, $V), key: K, value: V, loc: Source_Code_Location
     }
     entry := table.entries + at;
     entry.value = value;
+    free(old_entries, table.allocator, loc);
     return *entry.value;
 }
 

@@ -30,6 +30,9 @@ removed entries cleared: 3 16 0 true
 own value set while growing: 50 32, allocations 2, frees 2
 string removed entry taken again: 1 0 4
 own string value set while growing: 50 32, allocations 16, frees 16
+string key viewing a value set while growing: true false 13 32
+own key set while growing: true false 24 64
+string key viewing a value removed: true true 23, allocations 27, frees 27
 no entries: false true false
 set at: true 5
 unused entry: false 0 true true

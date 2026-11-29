@@ -1,25 +1,44 @@
 table_set(K = string, V = int) (context=
-table.rig:259
-259	    key_hash := hash(key);
+table.rig:271
+271	    key_hash := hash(key);
 #0  table_set(K = string, V = int) (context=
 #1
 in main () at
-basic_generic.rig:23
+basic_generic.rig:27
 type = struct Table(string, int)
 struct Table(*void, Memory_Debugger_Record);
 struct Table(string, int);
 {count = 3, data =
 "ada"}
+hash(T = string) (context=
+table.rig:107
+107	        return hash_bytes(key.data, key.count);
+#0  hash(T = string) (context=
+#1
+in table_set(K = string, V = int) (context=
+table.rig:271
+{count = 3, data =
+"ada"}
 sort(T = int) (context=
-sort.rig:151
-$2 = 3
+sort.rig:153
+$3 = 3
 min(T = u8) (context=
 a=3
 b=4
-math.rig:58
+math.rig:62
 #0  min(T = u8) (context=
 in main () at
-basic_generic.rig:26
-Value returned is $3 = 3
-1 [1, 2, 3] 3 1.414214
+basic_generic.rig:30
+Value returned is $4 = 3
+sqrt(T = float64) (context=
+x=2
+math.rig:126
+#0  sqrt(T = float64) (context=
+$5 = 2
+binary_search(T = int, K = int) (context=
+key=2
+sort.rig:201
+#0  binary_search(T = int, K = int) (context=
+$6 = 2
+1 [1, 2, 3] 3 1.414214 1 true
 exited normally

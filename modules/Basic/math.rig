@@ -13,7 +13,8 @@
 // their bodies can use: every integer and float type, a pointer (spec 5.6),
 // an enum, and a struct or a union that declares them (spec 7.13). They
 // have no #modify: a type without them is the body's error, '<' needs
-// numbers, not 'Vec2', followed by the instance and the call that made it.
+// numbers, not 'Vec2' ('>' for max), followed by the instance and the call
+// that made it.
 // abs and the float functions have one (spec 7.12), which refuses at the
 // call any type their bodies aren't written for: abs takes an integer or a
 // float type, and the float functions a float32 or a float64.
@@ -54,7 +55,10 @@
 #load "libc.rig";
 
 // The smaller of a and b; a when they're equal or either is NaN.
+// tests/errors/basic_name_taken.err names this line.
 min :: (a: $T, b: T) -> T {
+    // tests/errors/basic_math_refusals.err and tests/debug/basic_generic's
+    // .gdb.expect and .cdb.expect name this line.
     if b < a { return b; }
     return a;
 }
@@ -118,6 +122,7 @@ sqrt :: (x: $T) -> T #modify {
     if type_info(T).tag == .INTEGER { T = float32; }
     return T == float32 || T == float64, "sqrt takes a float32 or a float64";
 } {
+    // tests/debug/basic_generic's .gdb.expect and .cdb.expect name this line.
     #if T == float32 { return c_sqrtf(x); } else { return c_sqrt(x); }
 }
 

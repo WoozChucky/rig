@@ -25,7 +25,6 @@
 // them (--no-bounds-checks). A type of no size, an empty struct's, has
 // nothing to order, so nothing of it is compared or moved.
 #load "allocators.rig";
-#load "memory.rig";
 #load "string.rig";
 
 // The most elements sorted by insertion rather than by merging. For a
@@ -97,6 +96,8 @@ sort_by_merging :: (items: []$T, scratch: []T, less: (a: T, b: T) -> bool) {
     sort_by_merging(right, scratch, less);
     if !less(items[half], items[half - 1]) { return; }
 
+    // tests/run/basic_sort_short_scratch.err names this line and column,
+    // the [ of scratch, where a short scratch stops the program.
     for 0..half - 1 { scratch[it] = items[it]; }
     i := 0;
     j := half;
@@ -148,6 +149,7 @@ sort_by_merging :: (items: []$T, scratch: []T, less: (a: T, b: T) -> bool) {
 // (allocators.rig).
 sort :: (items: []$T, less: (a: T, b: T) -> bool, allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location) {
     LARGEST :: 9223372036854775807; // int's largest value
+    // tests/debug/basic_generic's .gdb.expect and .cdb.expect name this line.
     count := items.count;
     if count <= 1 || size_of(T) == 0 { return; }
     if count <= SORT_INSERTION_MAX {
@@ -160,6 +162,9 @@ sort :: (items: []$T, less: (a: T, b: T) -> bool, allocator: Allocator = context
     // division by zero there, though it is never reached.
     size := size_of(T);
     scratch : []T;
+    // No test reaches the guard's other side: a type is at most 2^40 bytes
+    // (spec 3.11), so it takes a count past 2^23 elements of that size,
+    // which no system's memory holds, each compared by value on the stack.
     if half <= LARGEST / size { scratch.data = alloc(half * size, allocator, loc); }
     if scratch.data == null {
         sort_by_insertion(items, less);
@@ -192,6 +197,7 @@ sort :: (items: []$T, less: (a: T, b: T) -> bool, allocator: Allocator = context
 // No elements, or elements of no size, have none to find: 0 and false,
 // without calling compare.
 binary_search :: (items: []$T, key: $K, compare: (key: K, element: T) -> int) -> int, bool {
+    // tests/debug/basic_generic's .gdb.expect and .cdb.expect name this line.
     count := items.count;
     if count <= 0 || size_of(T) == 0 { return 0, false; }
     // The answer is always from low to high, both included: every element

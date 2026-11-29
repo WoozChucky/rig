@@ -3,8 +3,9 @@
 // going over the entries, and values of one byte, whose entries are still
 // aligned. It also shows the empty-string key, a key that is a prefix of
 // another, int's extreme values as keys, a rehash that only clears removed
-// entries, a zeroed table set without table_init, and memory that comes
-// from the table's allocator and goes back to it, keys included.
+// entries, a zeroed table set without table_init, a string key that views
+// bytes inside the table's own values across a rehash, and memory that
+// comes from the table's allocator and goes back to it, keys included.
 #import "Basic";
 
 WORDS :: string.["apple", "banana", "cherry", "date", "elderberry", "fig", "grape", "honeydew", "kiwi", "lemon", "mango", "nectarine", "orange", "papaya", "quince", "raspberry", "strawberry", "tangerine", "ugli", "vanilla"];
@@ -73,6 +74,37 @@ same_string_key :: (table: Table(string, int), held: string, key: string) -> boo
 same_int_key :: (table: Table(int, int), held: int, key: int) -> bool {
     found := table_probe(table, hash(held), key);
     return found >= 0;
+}
+
+// A name held inside a value, in place, as a fixed buffer of up to 8
+// bytes and their count, so a string viewing it views the table's entries.
+Name :: struct { bytes: [8]u8; count: int; }
+
+// The Name of text's first 8 bytes at most.
+name_of :: (text: string) -> Name {
+    name : Name;
+    name.count = text.count;
+    if name.count > 8 { name.count = 8; }
+    for 0..name.count - 1 { name.bytes[it] = text[it]; }
+    return name;
+}
+
+// A string viewing the bytes name holds.
+name_view :: (name: *Name) -> string {
+    view : string;
+    view.data = *name.bytes[0];
+    view.count = name.count;
+    return view;
+}
+
+// Whether a key of table starts with the byte 255, the spoiling
+// allocator's, so was copied from memory given back.
+spoiled_key :: (table: Table(string, Name)) -> bool {
+    for 0..table.capacity - 1 {
+        used, key, value := table_entry(table, it);
+        if used && key.count > 0 && key[0] == 255 { return true; }
+    }
+    return false;
 }
 
 // Prints a table's count and capacity, separated by a space.
@@ -161,8 +193,7 @@ main :: () {
     table_free(*five);
 
     // Setting a key that is there changes its value, and adds nothing.
-    hundred := 100;
-    table_set(*t, "apple", hundred);
+    table_set(*t, "apple", 100);
     print_string("apple: ");
     print_int(int_value(table_find(t, "apple")));
     print_string(", count ");
@@ -191,8 +222,7 @@ main :: () {
     // was set from changes nothing in the table.
     buffer := u8.["z"[0], "e"[0], "s"[0], "t"[0]];
     view : []u8 = buffer;
-    seven := 7;
-    table_set(*t, cast(string) view, seven);
+    table_set(*t, cast(string) view, 7);
     buffer[0] = "b"[0];
     print_string("key copied: ");
     print_bool(holds_int(table_find(t, "zest"), 7));
@@ -256,12 +286,9 @@ main :: () {
     k1 := 0;
     k2 := same_slot_after(k1, 1);
     k3 := same_slot_after(k1, k2 + 1);
-    one := 1;
-    two := 2;
-    three := 3;
-    table_set(*n, k1, one);
-    table_set(*n, k2, two);
-    table_set(*n, k3, three);
+    table_set(*n, k1, 1);
+    table_set(*n, k2, 2);
+    table_set(*n, k3, 3);
     print_string("same slot: ");
     print_bool((hash(k2) & 15) == (hash(k1) & 15));
     print_byte(32);
@@ -270,7 +297,7 @@ main :: () {
 
     // Setting a key that is there changes its value and adds nothing. k1
     // is found first in its chain, with no removed entry passed.
-    table_set(*n, k1, hundred);
+    table_set(*n, k1, 100);
     print_string("k1 set again: ");
     print_int(int_value(table_find(n, k1)));
     print_string(", count ");
@@ -296,8 +323,7 @@ main :: () {
     // rather than taking the removed entry: k3's value changes, nothing is
     // added, and k2's entry, the one after k1's, still holds no key, the
     // removed one included.
-    thirty_three := 33;
-    table_set(*n, k3, thirty_three);
+    table_set(*n, k3, 33);
     k2_used, k2_key, k2_value := table_entry(n, cast(int) ((hash(k1) + 1) & 15));
     print_string("set past a removed key: ");
     print_int(int_value(table_find(n, k3)));
@@ -313,8 +339,7 @@ main :: () {
     print_bool(k2_value == null);
     print_byte(10);
 
-    twenty_two := 22;
-    table_set(*n, k2, twenty_two);
+    table_set(*n, k2, 22);
     print_int(int_value(table_find(n, k1)));
     print_byte(32);
     print_int(int_value(table_find(n, k2)));
@@ -324,12 +349,9 @@ main :: () {
     print_int(n.count);
     print_byte(10);
 
-    ten := 10;
-    eleven := 11;
-    twelve := 12;
-    table_set(*n, -1, ten);
-    table_set(*n, -9223372036854775808, eleven);
-    table_set(*n, 9223372036854775807, twelve);
+    table_set(*n, -1, 10);
+    table_set(*n, -9223372036854775808, 11);
+    table_set(*n, 9223372036854775807, 12);
     print_int(int_value(table_find(n, -1)));
     print_byte(32);
     print_int(int_value(table_find(n, -9223372036854775808)));
@@ -372,10 +394,10 @@ main :: () {
     // setting "A" again changes its value and adds nothing.
     p : Table(string, int);
     table_init(*p, HEAP_ALLOCATOR);
-    table_set(*p, "a", one);
-    table_set(*p, "A", two);
+    table_set(*p, "a", 1);
+    table_set(*p, "A", 2);
     table_remove(*p, "a");
-    table_set(*p, "A", three);
+    table_set(*p, "A", 3);
     print_string("string set past a removed key: ");
     print_bool((hash("a") & 15) == (hash("A") & 15));
     print_byte(32);
@@ -509,7 +531,7 @@ main :: () {
     print_string("string removed entry taken again: ");
     print_int(u.removed);
     print_byte(32);
-    table_set(*u, WORDS[1], ten);
+    table_set(*u, WORDS[1], 10);
     print_int(u.removed);
     print_byte(32);
     print_int(u.count);
@@ -527,6 +549,54 @@ main :: () {
     print_int(spoiled.allocations);
     print_string(", frees ");
     print_int(spoiled.frees);
+    print_byte(10);
+
+    // A string key that views bytes inside one of the table's own values,
+    // while the set grows the table: 12 keys fill 16 entries, and the 13th
+    // is a view of the name key 5's value holds in place, "n5". The set
+    // compares and copies the key after the rehash, so the old entries,
+    // whose bytes the spoiling allocator sets to 255, go back only once it
+    // is done. Then 11 more keys fill 24 of 32 entries, and a set of a key
+    // the table holds, from table_entry, grows them to 64: that key is the
+    // table's own copy, which a rehash leaves where it is. A remove of a
+    // key that views a value, "n5" again, finds it too. Every allocation is given back
+    // by the time the table is freed.
+    spoiled_names : Counter;
+    v : Table(string, Name);
+    table_init(*v, Allocator.{spoiling_allocator_proc, *spoiled_names});
+    for 0..11 { table_set(*v, WORDS[it], name_of(tprint("n{}", it))); }
+    table_set(*v, name_view(table_find(v, WORDS[5])), name_of("x"));
+    print_string("string key viewing a value set while growing: ");
+    print_bool(table_find(v, "n5") != null && table_find(v, "n5").count == 1);
+    print_byte(32);
+    print_bool(spoiled_key(v));
+    print_byte(32);
+    show_sizes(v.count, v.capacity);
+    print_byte(10);
+    for 12..19 { table_set(*v, WORDS[it], name_of(WORDS[it])); }
+    for 0..2 { table_set(*v, tprint("m{}", it), name_of("m")); }
+    held := 0;
+    while !table_entry(v, held) { held += 1; }
+    held_used, held_key, held_value := table_entry(v, held);
+    table_set(*v, held_key, name_of("y"));
+    print_string("own key set while growing: ");
+    print_bool(table_find(v, held_key) != null && table_find(v, held_key).bytes[0] == "y"[0]);
+    print_byte(32);
+    print_bool(spoiled_key(v));
+    print_byte(32);
+    show_sizes(v.count, v.capacity);
+    print_byte(10);
+    print_string("string key viewing a value removed: ");
+    print_bool(table_remove(*v, name_view(table_find(v, WORDS[5]))));
+    print_byte(32);
+    print_bool(table_find(v, "n5") == null);
+    print_byte(32);
+    print_int(v.count);
+    table_free(*v);
+    print_string(", allocations ");
+    print_int(spoiled_names.allocations);
+    print_string(", frees ");
+    print_int(spoiled_names.frees);
     print_byte(10);
 
     // A table that was never set, or was freed, has no entries: a find or
