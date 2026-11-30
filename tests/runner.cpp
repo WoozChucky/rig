@@ -64,7 +64,9 @@
 // program whose #run calls a --link file's function, which the interpreter
 // can't find (link_not_at_compile_time_test); and bin/unit-tests
 // --interpret of one given two --c-library libraries, searched after the C
-// library, in the order given (c_libraries_test), twice too.
+// library, in the order given (c_libraries_test), twice too; and of one
+// whose #run calls a --c-library's C that overflows its stack
+// (c_stack_overflow_test).
 //
 // Then four fixed cases: rig build without -o from another directory
 // (default_output_test), a runtime error's order after the program's
@@ -349,6 +351,7 @@
 #include <direct.h>  // _rmdir
 #else
 #include "../src/os_linux.cpp"
+#include <sys/resource.h>  // getrlimit and setrlimit, for c_stack_overflow_test
 #endif
 
 #ifdef _WIN32
@@ -811,8 +814,11 @@ static String c_build_step(Arena *a, const char *what, Array<String> argv) {
 
 // clang's command line for the C at `source`, into `object`: C17 at -O2,
 // freestanding, every warning an error, RIG_TEST_EXPORT defined as
-// `exported`; on Windows for the target rig builds for, and position
-// independent when `pic` (a Linux shared library's).
+// `exported`; on Windows for the target rig builds for, with the unwind
+// information C has there (.pdata), which -ffreestanding leaves out and
+// without which an exception can't pass through C's frames to the crash
+// hook's filter (c_stack_overflow_test); and position independent when
+// `pic` (a Linux shared library's).
 static Array<String> c_compile_command(Arena *a, String clang, String source, const char *exported, bool pic,
                                        String object) {
     Array<String> argv = {};
@@ -821,6 +827,7 @@ static Array<String> c_compile_command(Arena *a, String clang, String source, co
     for (const char *flag : flags) array_add(&argv, str(flag));
 #ifdef _WIN32
     array_add(&argv, str("--target=x86_64-pc-windows-msvc"));
+    array_add(&argv, str("-fasynchronous-unwind-tables"));
 #endif
     if (pic) array_add(&argv, str("-fPIC"));
     array_add(&argv, string_printf(a, "-DRIG_TEST_EXPORT=%s", exported));
@@ -1338,6 +1345,90 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
     if (ran.exit_code != 0 || ran.err.count) {
         String code = exit_code_text(a, ran.exit_code);
         return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
+    }
+    return {};
+}
+
+// bin/unit-tests --interpret of a program whose top-level #run prints
+// "kept" and then calls C that recurses until its stack runs out, in a
+// --c-library library, .build/tests/c-link/recurse.dll (librecurse.so on
+// Linux): a volatile local read after each call keeps every frame, so no
+// optimisation makes it a loop. The process dies of the overflow, with the
+// status it has with no crash hook (os_flush_streams_on_crash), and never
+// prints "lost". On Windows the hook's filter flushes C's streams first,
+// in what is left of the stack past its guard page, so "kept" comes out,
+// and the status is the overflow's, 0xC00000FD: a filter that faulted
+// again there would lose "kept", or give another status. On Linux the
+// hook's handler has no stack to run on, so the process dies of SIGSEGV
+// with nothing flushed: stdout is empty (spec 10.8). No core file lands in
+// the repository there: the child inherits a soft core limit of 0, put
+// back once it ends.
+static String c_stack_overflow_test(Arena *a, String unit_tests) {
+    String why = {};
+    String recurse_c = c_link_file(a, "recurse.c",
+                                   "RIG_TEST_EXPORT long long rig_test_recurse(volatile long long n) {\n"
+                                   "    volatile char frame[256];\n"
+                                   "    frame[0] = (char)n;\n"
+                                   "    if (n == 0) return frame[0];\n"
+                                   "    return rig_test_recurse(n + 1) + frame[0];\n"
+                                   "}\n",
+                                   &why);
+    String source = c_link_file(a, "recurse.rig",
+                                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                "rig_test_recurse :: (n: s64) -> s64 #foreign libc;\n"
+                                "#run {\n"
+                                "    printf(\"kept\\n\");\n"
+                                "    n := rig_test_recurse(1);\n"
+                                "    printf(\"lost\\n\");\n"
+                                "}\n"
+                                "main :: () {}\n",
+                                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, recurse_c, &clang);
+    if (why.count) return why;
+#ifdef _WIN32
+    String library = str(".build/tests/c-link/recurse.dll");
+#else
+    String library = str(".build/tests/c-link/librecurse.so");
+#endif
+    why = c_library(a, runner_rig, clang, recurse_c, string_printf(a, ".build/tests/c-link/recurse%s", OBJ), library);
+    if (why.count) return why;
+
+    Array<String> argv = {};
+    array_add(&argv, unit_tests);
+    array_add(&argv, str("--interpret"));
+    array_add(&argv, source);
+    array_add(&argv, str("--c-library"));
+    array_add(&argv, library);
+#ifndef _WIN32
+    struct rlimit core = {};
+    getrlimit(RLIMIT_CORE, &core);
+    struct rlimit no_core = {0, core.rlim_max};
+    setrlimit(RLIMIT_CORE, &no_core);
+#endif
+    Process_Result ran = {};
+    bool started = run_within(a, argv, {}, INTERPRETED_TIMEOUT, &ran, &why);
+#ifndef _WIN32
+    setrlimit(RLIMIT_CORE, &core);
+#endif
+    array_free(&argv);
+    if (!started) return why;
+#ifdef _WIN32
+    String expected = str("kept\n");
+    s32 status = (s32)0xC00000FD;
+#else
+    String expected = {};
+    s32 status = 128 + SIGSEGV;
+#endif
+    String out = normalise_newlines(a, ran.out);
+    if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
+    if (ran.exit_code != status || ran.err.count) {
+        String code = exit_code_text(a, ran.exit_code);
+        return with_stderr(a,
+                           string_printf(a, "exit code " STR_FMT ", expected " STR_FMT, STR_ARG(code),
+                                         STR_ARG(exit_code_text(a, status))),
+                           ran.err);
     }
     return {};
 }
@@ -4933,6 +5024,8 @@ int main(int argc, char **argv) {
            c_libraries_test(&a, unit_tests, false), &passed, &failed);
     report("interpret mode searches two --c-library libraries in the other order",
            c_libraries_test(&a, unit_tests, true), &passed, &failed);
+    report("interpret mode dies of a C stack overflow, its output kept on Windows",
+           c_stack_overflow_test(&a, unit_tests), &passed, &failed);
     report("rig build without -o, from another directory", default_output_test(&a, rig), &passed, &failed);
     report("a runtime error after the program's output, both in one pipe", merged_output_test(&a, rig), &passed,
            &failed);

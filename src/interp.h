@@ -110,7 +110,9 @@ struct Interp;
 
 // A new interpreter of m: reserves the range Rig procedures' addresses come
 // from, and allocates the RIG_STACK_SIZE data stack. Nothing of m is mapped
-// until a run.
+// until a run. Also installs, once per process, the crash hook that flushes
+// C's streams when C crashes the compiler (os_flush_streams_on_crash): its
+// signal handlers, and on Windows its exception filter, are process-wide.
 Interp *interp_new(Ir_Module *m);
 void interp_free(Interp *in);
 
