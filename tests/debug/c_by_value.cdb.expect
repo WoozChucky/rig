@@ -1,0 +1,16 @@
+25:     s := Vector2.{v.x * k, v.y * k};
+struct Vector2 v = struct Vector2
+float k = 3
+?? v.y
+float 2
+35:     t := m;
+struct Matrix * m = 0x
+struct Matrix t = struct Matrix
+?? m->m15
+float 16
+scale  Vector2 (
+Vector2,
+float)
+!Type is not struct
+!Memory access error
+!value unavailable

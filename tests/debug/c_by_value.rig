@@ -1,0 +1,49 @@
+// A debugger's view of #c_call procedures that take and return structs by
+// value (bin/run-tests runs it under gdb with c_by_value.gdb and under cdb
+// with c_by_value.cdb). Across C's boundary a struct is passed as C passes
+// it on the platform (spec 10.4), and the debug information says so as C's
+// does (spec 10.7): a parameter v of a Vector2 is the struct, shown by value
+// (v.x, not v->x), and a procedure returning one returns it, with no
+// result$. So a debugger shows the value a `finish` returns, and gdb calls
+// one by value, as C would (scale(v, 3)): on Linux a Vector2 in xmm0, a
+// Rectangle in xmm0 and xmm1, and a Matrix copied onto the stack and
+// returned through a pointer the caller passes. cdb's .call can't pass a
+// struct by value, so the cdb script only stops in them. On Windows a
+// Matrix is passed by a pointer to a copy, and cdb shows such a parameter
+// as that pointer (struct Matrix * m, m->m15), while a Vector2, passed in
+// a register, is the struct (v.y).
+Vector2 :: struct { x: float32; y: float32; }
+Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }
+Matrix :: struct {
+    m0: float32; m1: float32; m2: float32; m3: float32;
+    m4: float32; m5: float32; m6: float32; m7: float32;
+    m8: float32; m9: float32; m10: float32; m11: float32;
+    m12: float32; m13: float32; m14: float32; m15: float32;
+}
+
+scale :: (v: Vector2, k: float32) -> Vector2 #c_call {
+    s := Vector2.{v.x * k, v.y * k};
+    return s;
+}
+
+grow :: (r: Rectangle) -> Rectangle #c_call {
+    g := Rectangle.{r.x + 1, r.y + 1, r.width + 1, r.height + 1};
+    return g;
+}
+
+twice :: (m: Matrix) -> Matrix #c_call {
+    t := m;
+    t.m0 = m.m0 * 2;
+    t.m15 = m.m15 * 2;
+    return t;
+}
+
+main :: () {
+    v := Vector2.{1, 2};
+    r := Rectangle.{1, 2, 3, 4};
+    m := Matrix.{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 16};
+    s := scale(v, 3);
+    g := grow(r);
+    t := twice(m);
+    done := s.x + g.height + t.m15;
+}

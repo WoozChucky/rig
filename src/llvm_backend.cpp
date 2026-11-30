@@ -4,6 +4,7 @@
 #include "version.h"  // the debug information's producer
 
 #include "ast.h"  // a struct type's declaration (Type.decl): where it and its fields are
+#include "c_abi.h"  // which struct parameters C passes by reference (referenced_parameters)
 
 #include <llvm-c/Analysis.h>
 #include <llvm-c/Core.h>
@@ -1207,11 +1208,11 @@ static Debug_Type debug_enum(Backend *b, Type *t) {
 }
 
 // The subroutine type of a signature: its parameters' types and its
-// results' (spec 10.4). How a procedure of it is called, which isn't how C
-// would pass the same types: an aggregate is never passed or returned in
-// registers. A struct, array, view, resizable array or string parameter is
-// a pointer to the caller's copy, so its type here is a pointer to the
-// aggregate. An aggregate result isn't returned at all: the caller passes a
+// results' (spec 10.4). How a procedure of it is called, which for Rig's
+// own convention isn't how C would pass the same types: an aggregate is
+// never passed or returned in registers. A struct, array, view, resizable
+// array or string parameter is a pointer to the caller's copy, so its type
+// here is a pointer to the aggregate. An aggregate result isn't returned at all: the caller passes a
 // pointer to a temporary, which `return` copies the value into, a hidden
 // parameter before the visible ones (one per aggregate result, in order).
 // So the list is the result's type first, the one scalar result when
@@ -1223,29 +1224,43 @@ static Debug_Type debug_enum(Backend *b, Type *t) {
 // which raises *levels), or, with depth -1, as a procedure's own
 // (debug_type: begin_procedure_debug_info, whose context, when it takes
 // one, is its first parameter variable, so among `params` already).
+//
+// With by_value, the signature is C's (a #c_call or foreign procedure's,
+// or a #c_call type's: Ir_Proc.c_abi), whose structs, unions and tagged
+// unions cross as C passes them (c_abi.h), and it describes them as C's
+// debug information does: a parameter of the struct's own type, and the
+// struct as the result, with no pointer before the parameters. How the
+// struct then travels, in registers, copied onto the stack, by a pointer
+// to a copy or through an sret pointer, is the platform's C rule, which
+// the debugger applies itself, as it does to C's own functions. Such a
+// signature has one result at most and takes no context (checker.cpp's
+// check_c_part refuses the other aggregates, and spec 7.10 gives C none).
 static LLVMMetadataRef debug_signature(Backend *b, Type **params, s64 param_count, Type **results,
-                                       s64 result_count, Type *context, s32 depth, s32 *levels) {
-    s64 pointers = 0, scalars = 0;
-    Type *scalar = nullptr;
+                                       s64 result_count, Type *context, bool by_value, s32 depth, s32 *levels) {
+    // The results returned (rather than through a pointer), and the one,
+    // when there's exactly one.
+    s64 pointers = 0, returned = 0;
+    Type *direct = nullptr;
     for (s64 i = 0; i < result_count; i++) {
-        if (type_is_aggregate(results[i])) {
+        if (type_is_aggregate(results[i]) && !by_value) {
             pointers++;
         } else {
-            scalars++;
-            scalar = results[i];
+            returned++;
+            direct = results[i];
         }
     }
     LLVMMetadataRef *types = arena_new_array<LLVMMetadataRef>(b->arena, 2 + pointers + param_count);
     s64 count = 0;
-    types[count++] = scalars == 1 ? (depth < 0 ? debug_type_at(b, scalar, 0).node
-                                               : part_debug_type(b, scalar, depth, levels))
-                                  : nullptr;
-    // The aggregate results' pointers, the context, the parameters.
+    types[count++] = returned == 1 ? (depth < 0 ? debug_type_at(b, direct, 0).node
+                                                : part_debug_type(b, direct, depth, levels))
+                                   : nullptr;
+    // The aggregate results' pointers, the context, the parameters (each
+    // aggregate a pointer to it, unless by_value).
     for (s64 i = 0; i <= result_count + param_count; i++) {
         Type *t = i < result_count ? results[i] : i == result_count ? context : params[i - result_count - 1];
-        if (!t || (i < result_count && !type_is_aggregate(t))) continue;
+        if (!t || (i < result_count && (by_value || !type_is_aggregate(t)))) continue;
         LLVMMetadataRef type = depth < 0 ? debug_type_at(b, t, 0).node : part_debug_type(b, t, depth, levels);
-        types[count++] = type_is_aggregate(t) ? debug_pointer(b, type) : type;
+        types[count++] = type_is_aggregate(t) && !by_value ? debug_pointer(b, type) : type;
     }
     // A signature is in no file (many procedures, in any files, share
     // one), and LLVM keeps none for it: the file given is the main one.
@@ -1348,12 +1363,13 @@ static Debug_Type debug_type_at(Backend *b, Type *t, s32 depth) {
         // A type that isn't #c_call is one of procedures that take the
         // context (spec 7.10), so its signature lists the *Context after the
         // result pointers, and a debugger's call through a value of it passes
-        // one (gdb's `print f(context, 10, 20)`). (Context holds an
-        // Allocator, whose procedure type takes a *Context: a cycle through
-        // a struct, which debug_struct breaks.)
+        // one (gdb's `print f(context, 10, 20)`). A #c_call type's is C's,
+        // its structs by value, as a call through it passes them (spec
+        // 10.4). (Context holds an Allocator, whose procedure type takes a
+        // *Context: a cycle through a struct, which debug_struct breaks.)
         Type *context = b->context_type && !t->is_c_call ? type_pointer_to(b->context_type) : nullptr;
-        LLVMMetadataRef signature =
-            debug_signature(b, t->params, t->param_count, t->results, t->result_count, context, depth, &levels);
+        LLVMMetadataRef signature = debug_signature(b, t->params, t->param_count, t->results, t->result_count,
+                                                    context, t->is_c_call, depth, &levels);
         made = cached_debug_type(b, t);
         if (made.node) return made;
         return remember_debug_type(b, t, Debug_Type{debug_pointer(b, signature), levels});
@@ -1428,6 +1444,16 @@ static void begin_procedure_debug_info(Backend *b, Arena *a, Ir_Proc *p, LLVMVal
     // result pointer, then the context when the procedure takes it (its
     // first Ir_Var, arg 1), then each visible parameter, an aggregate one as
     // the pointer it is.
+    //
+    // A #c_call procedure (Ir_Proc.c_abi) is called by C, which passes its
+    // structs as C does, and so does a debugger told so: its type is C's,
+    // a struct parameter of the struct's type and a struct result the
+    // result (debug_signature's by_value), as clang describes the same C
+    // function. Its parameters are its own variables, a struct one in the
+    // slot the prologue filled (declare_variables), with no result$: gdb's
+    // `print scale(v, 3)` passes v in xmm0 on Linux, as C would, and a
+    // `finish` shows the Vector2 scale returned there. (cdb's `.call` can't
+    // pass a struct by value at all, so it can't call one.)
     s64 params = 0;
     while (params < p->vars.count && p->vars[params].arg > 0) params++;
     Type **param_types = arena_new_array<Type *>(a, params);
@@ -1436,7 +1462,7 @@ static void begin_procedure_debug_info(Backend *b, Arena *a, Ir_Proc *p, LLVMVal
         param_types[i] = p->vars[i].type;
     }
     LLVMMetadataRef type = debug_signature(b, param_types, params, p->source_results.data, p->source_results.count,
-                                           nullptr, -1, nullptr);
+                                           nullptr, p->c_abi, -1, nullptr);
     // Its Rig name, and no linkage name (the symbol's): given one, gdb
     // names the procedure by it, so a Rig `write` that LLVM renamed write.1
     // (C's write was taken first) would be write.1 to `break` and `bt`.
@@ -1703,6 +1729,29 @@ static u64 debug_constant_bits(Type *t, u64 bits) {
     return narrow;
 }
 
+// Which of procedure p's variables, by index in p->vars, are parameters C
+// passes by a pointer to the caller's copy (C_PASS_REFERENCE): on Windows,
+// a C signature's (Ir_Proc.c_abi) struct of any size but 1, 2, 4 and 8.
+// Every entry is false for a Rig procedure, and on Linux, which passes no
+// struct so. The parameters are the first variables, those with an arg
+// (begin_procedure_debug_info), classified as lowering classified them, by
+// c_signature on b->target: the module's own target whenever a struct
+// crosses to C in it (llvm_ir_text and llvm_emit_object refuse another),
+// and a module where none does has no struct parameter to find.
+static bool *referenced_parameters(Backend *b, Arena *a, Ir_Proc *p) {
+    bool *referenced = arena_new_array<bool>(a, p->vars.count ? p->vars.count : 1);  // zeroed: none
+    if (!p->c_abi) return referenced;
+    s64 params = 0;
+    while (params < p->vars.count && p->vars[params].arg > 0) params++;
+    Type **types = arena_new_array<Type *>(a, params ? params : 1);
+    for (s64 i = 0; i < params; i++) types[i] = p->vars[i].type;
+    Type *result = p->source_results.count ? p->source_results[0] : nullptr;
+    C_Signature s = c_signature(b->target, types, params, result);
+    for (s64 i = 0; i < params; i++) referenced[i] = s.params[i].pass == C_PASS_REFERENCE;
+    c_signature_free(&s);
+    return referenced;
+}
+
 // Procedure p's variables (Ir_Var), each a DILocalVariable in its scope,
 // at its line, of its type, and declared where it lives: a declare record
 // (#dbg_declare) says the variable is the memory a stack slot (an alloca)
@@ -1718,7 +1767,22 @@ static u64 debug_constant_bits(Type *t, u64 bits) {
 //   lives in its own slot: lowering stores a parameter there on entry and
 //   reads it from there, as clang does at -O0, so the slot is where the
 //   program itself keeps it. A parameter's is a parameter variable, with
-//   its place among the parameters (ArgNo).
+//   its place among the parameters (ArgNo). So is a C signature's struct
+//   parameter (Ir_Proc.c_abi): lowering's prologue stores its pieces into
+//   a slot of the struct's, or copies the struct there from C's pointer,
+//   so the variable is the struct, by value, as its procedure's type says
+//   (begin_procedure_debug_info), and as clang's -O0 keeps a struct C
+//   passed in registers. But on Windows a struct parameter of any size but
+//   1, 2, 4 and 8 (referenced_parameters) is passed by a pointer to a copy,
+//   and cdb reads a parameter of such a struct as that pointer: where the
+//   variable is, it takes the first 8 bytes for the struct's address
+//   (measured: a Matrix slot holding 1.0 in m0 was shown as `struct Matrix
+//   * m = 0x3f800000`). So the variable is a slot holding the address of
+//   the struct's own slot, stored here, of the struct's type: cdb shows
+//   `struct Matrix * m` at that address, and takes `m->m15`, the body's
+//   copy as the body changes it. (clang declares a C parameter passed so
+//   on a slot holding the caller's pointer, with DW_OP_deref; this slot
+//   declared with DW_OP_deref, cdb followed the address twice: measured.)
 // - An aggregate parameter (IR_VAR_ADDRESS) is the address of the caller's
 //   copy, which arrives in a register, and a register is soon used for
 //   something else (gdb would say <optimized out>). So the address is
@@ -1789,6 +1853,7 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
     if (!body->scopes) return;
     LLVMContextRef c = b->context;
     LLVMBuilderRef builder = body->builder;
+    bool *referenced = referenced_parameters(b, a, p);
     // The slots of the aggregate parameters' addresses and of the result
     // pointers first, every alloca together at the top, then the stores into
     // them. The result pointers are the IR's first parameters, %0 on (spec
@@ -1797,10 +1862,11 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
     for (s64 i = 0; i < p->vars.count; i++) {
         Ir_Var *v = &p->vars[i];
         if (v->kind == IR_VAR_CONSTANT || v->kind == IR_VAR_GLOBAL) continue;
-        if (v->kind == IR_VAR_SLOT) {
+        if (v->kind == IR_VAR_SLOT && !referenced[i]) {
             storage[i] = value(body, v->value);
         } else {
-            RIG_ASSERT(v->value >= 0 && v->value < p->params.count && p->params[v->value].type == IR_PTR);
+            RIG_ASSERT(v->kind == IR_VAR_SLOT ||
+                       (v->value >= 0 && v->value < p->params.count && p->params[v->value].type == IR_PTR));
             storage[i] = LLVMBuildAlloca(builder, llvm_type(c, IR_PTR), "");
         }
     }
@@ -1811,7 +1877,10 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
         pointer_slots[i] = LLVMBuildAlloca(builder, llvm_type(c, IR_PTR), "");
     }
     for (s64 i = 0; i < p->vars.count; i++) {
-        if (p->vars[i].kind == IR_VAR_ADDRESS) LLVMBuildStore(builder, value(body, p->vars[i].value), storage[i]);
+        // An aggregate parameter's address, or a referenced one's own slot's.
+        if (p->vars[i].kind == IR_VAR_ADDRESS || referenced[i]) {
+            LLVMBuildStore(builder, value(body, p->vars[i].value), storage[i]);
+        }
     }
     for (s64 i = 0; i < pointers; i++) LLVMBuildStore(builder, value(body, (s32)i), pointer_slots[i]);
 

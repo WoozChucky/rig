@@ -2949,7 +2949,8 @@ TEST(llvm_procedure_values_are_function_pointers) {
     // is the one a procedure of the type has (spec 10.4, 10.7): aggregates
     // as pointers, a hidden pointer per aggregate result first, the one
     // scalar result or none. One type is one node, wherever it's used, and
-    // #c_call changes nothing a debugger sees.
+    // #c_call changes nothing a debugger sees of scalars (a #c_call type's
+    // structs are C's, by value: llvm_describes_c_signatures_by_value).
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "Pair :: struct { a: int; b: int; }\n"
@@ -3005,6 +3006,97 @@ TEST(llvm_procedure_values_are_function_pointers) {
         CHECK(string_eq(attached(&a, line_with(text, "!DILocalVariable(name: \"g\""), "type:"), f));
         CHECK(string_eq(attached(&a, line_with(text, "!DIDerivedType(tag: DW_TAG_member, name: \"op\""), "baseType:"),
                         f));
+    }
+    arena_free(&a);
+}
+
+// The slot variable `node` ("!30") is declared on: "%2" from
+// "#dbg_declare(ptr %2, !30, !DIExpression(), !31)"; {} for none.
+static String declared_slot(Arena *a, String text, String node) {
+    String declare =
+        line_with(text, string_cstr(a, string_printf(a, ", " STR_FMT ", !DIExpression(), !", STR_ARG(node))));
+    s64 from = index_of(declare, "#dbg_declare(ptr ");
+    if (node.count == 0 || from < 0) return {};
+    from += (s64)strlen("#dbg_declare(ptr ");
+    s64 to = from;
+    while (to < declare.count && declare.data[to] != ',') to++;
+    return string_slice(declare, from, to - from);
+}
+
+TEST(llvm_describes_c_signatures_by_value) {
+    // A C signature, a #c_call procedure's and a #c_call type's, describes
+    // its structs by value, as C's debug information does (spec 10.7): a
+    // Vector2 parameter is the struct, the result is the struct, and there
+    // is no result$, so a debugger calls the procedure as C would, and C's
+    // registers are where the struct is (Decision 6 of issue #236's plan).
+    // The same on both targets, though on Windows grow's Rectangle is passed
+    // by reference and returned through sret: the debugger knows C's rules,
+    // and the sret pointer is no parameter variable, so r is arg 1.
+    Arena a = arena_make();
+    const char *source = "Vector2 :: struct { x: float32; y: float32; }\n"
+                         "Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }\n"
+                         "scale :: (v: Vector2, k: float32) -> Vector2 #c_call { return .{v.x * k, v.y * k}; }\n"
+                         "grow :: (r: Rectangle) -> Rectangle #c_call { return r; }\n"
+                         "apply : (Vector2, float32) -> Vector2 #c_call = scale;\n"
+                         "main :: () {\n"
+                         "    v := apply(.{1, 2}, 3);\n"
+                         "    r := grow(.{1, 2, 3, 4});\n"
+                         "}\n";
+    for (int t = 0; t < 2; t++) {
+        String text = llvm_text(&a, lower_source(&a, source, (Target)t), (Target)t);
+        String vector2 =
+            defined_node(line_with(text, "!DICompositeType(tag: DW_TAG_structure_type, name: \"Vector2\""));
+        String rectangle =
+            defined_node(line_with(text, "!DICompositeType(tag: DW_TAG_structure_type, name: \"Rectangle\""));
+        String float32 = defined_node(line_with(text, "!DIBasicType(name: \"float32\""));
+        CHECK(vector2.count > 0 && rectangle.count > 0 && float32.count > 0);
+        String scale_types = string_printf(&a, "!{" STR_FMT ", " STR_FMT ", " STR_FMT "}", STR_ARG(vector2),
+                                           STR_ARG(vector2), STR_ARG(float32));
+        String grow_types = string_printf(&a, "!{" STR_FMT ", " STR_FMT "}", STR_ARG(rectangle), STR_ARG(rectangle));
+        struct Expected {
+            const char *name;
+            String types;
+        };
+        Expected expected[] = {{"scale", scale_types}, {"grow", grow_types}};
+        for (Expected &e : expected) {
+            String subprogram =
+                line_with(text, string_cstr(&a, string_printf(&a, "!DISubprogram(name: \"%s\"", e.name)));
+            String type = node_line(&a, text, attached(&a, subprogram, "type:"));
+            String types = node_line(&a, text, attached(&a, type, "types:"));
+            String list = string_printf(&a, " = " STR_FMT, STR_ARG(e.types));
+            if (!contains(types, string_cstr(&a, list))) {
+                printf("    %s: " STR_FMT ", not" STR_FMT "\n", e.name, STR_ARG(types), STR_ARG(list));
+            }
+            CHECK(contains(types, string_cstr(&a, list)));
+        }
+        // v and r are parameters 1, of their structs, by value.
+        String v = line_with(text, "!DILocalVariable(name: \"v\", arg: 1, ");
+        String r = line_with(text, "!DILocalVariable(name: \"r\", arg: 1, ");
+        CHECK(string_eq(attached(&a, v, "type:"), vector2));
+        CHECK(string_eq(attached(&a, r, "type:"), rectangle));
+        CHECK(!contains(text, "result$"));
+        // Each is declared on its own slot, the struct, except r on Windows,
+        // passed by reference there: a slot holding its slot's address, as
+        // cdb reads such a parameter (declare_variables).
+        String v_slot = declared_slot(&a, text, defined_node(v));
+        String r_slot = declared_slot(&a, text, defined_node(r));
+        CHECK(v_slot.count > 0 && r_slot.count > 0);
+        CHECK(contains(text, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca [8 x i8], align 8\n",
+                                                            STR_ARG(v_slot)))));
+        const char *r_alloca = t == TARGET_WINDOWS_X64 ? "alloca ptr, align 8" : "alloca [16 x i8], align 8";
+        CHECK(contains(text, string_cstr(&a, string_printf(&a, "  " STR_FMT " = %s\n", STR_ARG(r_slot), r_alloca))));
+        if (t == TARGET_WINDOWS_X64) {
+            CHECK(contains(text, string_cstr(&a, string_printf(&a, ", ptr " STR_FMT ", align 8\n", STR_ARG(r_slot)))));
+        }
+        // apply, a global of the #c_call type, is a pointer to a subroutine
+        // type of the same list as scale's.
+        String global = line_with(text, "!DIGlobalVariable(name: \"apply\"");
+        String pointer = node_line(&a, text, attached(&a, global, "type:"));
+        CHECK(contains(pointer, "!DIDerivedType(tag: DW_TAG_pointer_type, baseType: "));
+        String signature = node_line(&a, text, attached(&a, pointer, "baseType:"));
+        CHECK(contains(signature, "!DISubroutineType("));
+        String types = node_line(&a, text, attached(&a, signature, "types:"));
+        CHECK(contains(types, string_cstr(&a, string_printf(&a, " = " STR_FMT, STR_ARG(scale_types)))));
     }
     arena_free(&a);
 }
