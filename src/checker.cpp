@@ -539,18 +539,32 @@ bool check_said_ambiguous(Checker *c, Position at) {
     return table_get(&c->ambiguous, position_key(at, bytes)) != nullptr;
 }
 
+// The name an #import gives scope `scope`: its module's. The program's
+// scope is imported only when the main file is a module's module.rig (spec
+// 2.14), by that module's name, which its #imports hold; "program" is no
+// module's.
+static String imported_name(Checker *c, s32 scope) {
+    if (scope != 0) return c->file->scopes[scope].name;
+    for (s64 i = 0; i < c->file->loads.count; i++) {
+        Ast_Load *load = c->file->loads[i];
+        if (load->is_import && load->imports == 0) return load->path;
+    }
+    return c->file->scopes[0].name;
+}
+
 // Says, once per use, that `name` at `at` is both `first`'s and
 // `second`'s, two imports' public declarations, first the earlier in load
 // order: "'Color' is both raylib's (at PATH:L:C) and paint's (at PATH:L:C);
 // import one by name, as in R :: #import "raylib";", the letter the first
-// module's name's, uppercased.
+// module's name's, uppercased, each module named as its #import names it
+// (imported_name).
 static void say_ambiguous(Checker *c, String name, Position at, Ast *first, Ast *second) {
     s32 bytes[3];
     String key = position_key(at, bytes);
     if (table_get(&c->ambiguous, key)) return;
     table_put(&c->ambiguous, string_copy(c->arena, key), true);
-    String one = c->file->scopes[check_scope_of(c, first->pos.file)].name;
-    String other = c->file->scopes[check_scope_of(c, second->pos.file)].name;
+    String one = imported_name(c, check_scope_of(c, first->pos.file));
+    String other = imported_name(c, check_scope_of(c, second->pos.file));
     Position a = first->pos, b = second->pos;
     char letter = one.count ? (char)one.data[0] : 'M';
     if (letter >= 'a' && letter <= 'z') letter = (char)(letter - 'a' + 'A');
@@ -4860,7 +4874,9 @@ static void declare_imports(Checker *c) {
         s32 holder = load->pos.file;
         s32 scope = check_scope_of(c, holder);
         if (load->imports == scope || load->imports >= c->check_scopes.count) continue;
-        bool file_only = load->visibility == VISIBILITY_FILE && holder < c->file_imports.count;
+        // declare_top_level made a list for every file read.
+        RIG_ASSERT(holder < c->file_imports.count);
+        bool file_only = load->visibility == VISIBILITY_FILE;
         Array<s32> *imports = file_only ? &c->file_imports[holder] : &c->check_scopes[scope].imports;
         bool listed = false;
         for (s64 k = 0; k < imports->count && !listed; k++) listed = (*imports)[k] == load->imports;

@@ -18670,6 +18670,16 @@ TEST(import_ambiguity) {
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\";\n#import \"n\";\nColor :: struct { v: int; }\nc: Color;\nmain :: () {}\n"),
               "");
+    // Three imports' Color: the message names the first two in load order,
+    // whichever import a use's lookup meets first. a.rig's own import of k,
+    // looked in before its scope's of m and n, is the last read: the main
+    // file's #imports and #load are read in its order, then a.rig's.
+    write_scope_module(&a, dir, "k", "module.rig", "Color :: struct { v: int; }\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)),
+                        str("#scope_file\n#import \"k\";\nc: Color;\n")));
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#load \"a.rig\";\n#import \"n\";\nmain :: () {}\n"),
+              "a.rig:3:4: 'Color' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
+              "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n");
     arena_free(&a);
 }
 
@@ -18706,6 +18716,11 @@ TEST(scope_clashes) {
               "b.rig:1:1: 'x' is already declared at DIR/a.rig:2:1\n");
     CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)), str("#scope_file\nx :: 2;\n")));
     CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\n#load \"b.rig\";\nmain :: () {}\n"), "");
+    // The other order, the public name first: the later #scope_file one
+    // meets it too.
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)), str("x :: 1;\n")));
+    CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\n#load \"b.rig\";\nmain :: () {}\n"),
+              "b.rig:2:1: 'x' is already declared at DIR/a.rig:1:1\n");
 
     String other = checker_test_directory(&a, "scope_clashes_preload");
     write_scope_module(&a, other, "m", "module.rig", "Allocator :: struct {}\n");
@@ -18847,6 +18862,29 @@ TEST(decider_sees_only_what_its_file_sees) {
                            "main :: () {}\n"),
               "main.rig:2:5: unknown identifier 'deep'\n"
               "main.rig:3:5: 'shown' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    // Within the program's scope, each alone (a failed #if hides the
+    // unknown names after it): a.rig's #scope_file own is a.rig's, seen
+    // there and unseen from main.rig; a.rig's file-only import of m shows
+    // m's shown to a.rig, and b.rig, another file of the program, never
+    // sees it.
+    const char *program = "#load \"a.rig\";\n#load \"b.rig\";\nmain :: () {}\n";
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)), str("\n")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)),
+                        str("#scope_file\n#if OS == .WINDOWS { own :: 1; } else { own :: 2; }\n")));
+    CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\n#load \"b.rig\";\n#if own > 0 { X :: 1; }\nmain :: () {}\n"),
+              "main.rig:3:5: unknown identifier 'own'\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)),
+                        str("#scope_file\n#if OS == .WINDOWS { own :: 1; } else { own :: 2; }\n"
+                            "#if own > 0 { A :: 1; }\n")));
+    CHECK_STR(check_scoped(&a, dir, program),
+              "a.rig:3:5: 'own' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)),
+                        str("#scope_file\n#import \"m\";\n#if shown > 0 { B :: 1; }\n")));
+    CHECK_STR(check_scoped(&a, dir, program),
+              "a.rig:3:5: 'shown' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)), str("#scope_file\n#import \"m\";\n")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)), str("#if shown > 0 { C :: 1; }\n")));
+    CHECK_STR(check_scoped(&a, dir, program), "b.rig:1:5: unknown identifier 'shown'\n");
     arena_free(&a);
 }
 
@@ -18893,5 +18931,22 @@ TEST(a_main_file_module_shows_its_scope_module_names) {
                            "#scope_module\nhid :: () {}\n",
                            nullptr, "modules/m/module.rig"),
               "modules/n/module.rig:3:17: unknown identifier 'own'\n");
+    arena_free(&a);
+}
+
+TEST(a_main_file_module_is_named_as_imported) {
+    // An ambiguity between the program's scope, imported because its main
+    // file is m's module.rig, and k names it m, as n's #import does, and
+    // suggests importing m: "program" is no module's name.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_main_file_module_is_named_as_imported");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/rig.lock", STR_ARG(dir)), str("rig.lock 1\n")));
+    write_scope_module(&a, dir, "n", "module.rig", "#import \"m\";\n#import \"k\";\nc: Color;\n");
+    write_scope_module(&a, dir, "k", "module.rig", "Color :: struct { v: int; }\n");
+    os_make_directory(string_printf(&a, STR_FMT "/modules/m", STR_ARG(dir)));
+    CHECK_STR(check_scoped(&a, dir, "#import \"n\";\nColor :: struct { v: int; }\nmain :: () {}\n", nullptr,
+                           "modules/m/module.rig"),
+              "modules/n/module.rig:3:4: 'Color' is both m's (at DIR/modules/m/module.rig:2:1) and k's (at "
+              "DIR/modules/k/module.rig:1:1); import one by name, as in M :: #import \"m\";\n");
     arena_free(&a);
 }

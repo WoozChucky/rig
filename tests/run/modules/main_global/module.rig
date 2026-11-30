@@ -1,0 +1,9 @@
+// main_global, a module of tests/run's project imported by
+// module_mains.rig: a global named main, which a module may declare (spec
+// 7.4), as the program, whose main is a procedure, may not.
+main := 4;
+
+main_global_value :: () -> int {
+    main += 1;
+    return main;
+}

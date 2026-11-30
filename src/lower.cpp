@@ -437,6 +437,8 @@ struct Lowering {
                               // lowering reports: a call in the program of a #compiler procedure but
                               // __runtime_error (lower_call_results)
     Ir_Module *module;
+    Ast_File *file;           // the tree, whose scopes name a module's main (top_level_symbol); null on
+                              // demand without one
     Table<s32> proc_index;    // a Rig or foreign procedure's index in module->procs, by its node
                               // (declaration_key): two scopes may each declare a procedure of one
                               // name (spec 2.14), so neither its name nor its symbol tells them apart
@@ -951,14 +953,31 @@ static s32 address_of(Lowering *l, Ast *decl) {
     return addr->result;
 }
 
+// The symbol of a top-level procedure or global named `name`, declared at
+// `pos`: its name, but a module's main is MODULE.main, shapes.main (spec
+// 10.7). The bare main is the program's main alone, exported, the entry
+// point the program's start-up code calls by that name: a module's main
+// procedure or global, met by the backend first, would take that name and
+// leave the program's main.1, and the program wouldn't link. No Rig name
+// has a '.', so no other symbol is MODULE.main. (The program scope has one
+// main, the checker's is_program_main, and a tree no loader made has the
+// program's scope alone.)
+static String top_level_symbol(Lowering *l, String name, Position pos) {
+    if (!l->file || !string_eq(name, str("main"))) return name;
+    s32 scope = ast_scope_of(l->file, pos.file);
+    if (scope == 0) return name;
+    return string_printf(l->arena, STR_FMT ".main", STR_ARG(l->file->scopes[scope].name));
+}
+
 // The symbol of procedure `proc`, its Ir_Proc's name: an operator's (spec
 // 7.13, 10.7), operator$add$Vec2$Vec2, which its check gave it; an instance
-// of a generic procedure's (spec 7.11, 10.7), max$T$int; any other's name.
-// Two scopes' declarations of one name, or their generics' instances, have
-// one (spec 2.14), so proc_index knows a procedure by its node instead.
-static String proc_symbol(Ast_Proc *proc) {
+// of a generic procedure's (spec 7.11, 10.7), max$T$int; any other's name,
+// a module's main's its module's too (top_level_symbol). Two scopes'
+// declarations of one name, or their generics' instances, have one (spec
+// 2.14), so proc_index knows a procedure by its node instead.
+static String proc_symbol(Lowering *l, Ast_Proc *proc) {
     if (proc->symbol.count) return proc->symbol;
-    return proc->instance ? proc->instance->symbol : proc->name;
+    return proc->instance ? proc->instance->symbol : top_level_symbol(l, proc->name, proc->pos);
 }
 
 // The index in module->procs of procedure `proc`, a Rig or foreign one of
@@ -5061,7 +5080,7 @@ static void set_source(Lowering *l, s32 index, Ast_Proc *source) {
 // type_info.N) come before it.
 static s32 lower_global(Lowering *l, Ast_Var *var) {
     Ir_Global g = {};
-    g.name = var->name;
+    g.name = top_level_symbol(l, var->name, var->pos);
     g.rig_type = var->type;
     g.pos = var->pos;
     bool address = var->value && (literal_address(var->value) || procedure_address(var->value) ||
@@ -5103,7 +5122,7 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
     // a TOKEN_ERROR the parser stopped at): rig build stops before lowering
     // a program with errors, and a #run reaching one doesn't run.
     RIG_ASSERT(!source->is_broken && !source->is_generic);
-    Ir_Proc *p = ir_new_proc(l->module, l->arena, proc_symbol(source));
+    Ir_Proc *p = ir_new_proc(l->module, l->arena, proc_symbol(l, source));
     p->is_foreign = source->is_foreign;
     // A #compiler procedure (spec 7.9) is declared alone, as a foreign one
     // is: it has no body here, since the compiler does it.
@@ -5168,7 +5187,7 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
     s32 index = (s32)(l->module->procs.count - 1);
     Ast *node = source;
     table_put(&l->proc_index, declaration_key(l, &node, true), index);
-    table_put(&l->shown_names, proc_symbol(source), true);
+    table_put(&l->shown_names, proc_symbol(l, source), true);
     set_source(l, index, source);
     if (l->on_demand && has_body) array_add(&l->waiting, index);
     return index;
@@ -5366,6 +5385,7 @@ Ir_Module *ir_lower(Ast_File *f, Diagnostics *d, Arena *a, bool bounds_checks) {
     Lowering l = {};
     l.arena = a;
     l.diag = d;
+    l.file = f;
     l.bounds_checks = bounds_checks;
     l.bounds_failed = -1;
     l.string_equal = -1;
@@ -5419,7 +5439,7 @@ Ir_Module *ir_lower(Ast_File *f, Diagnostics *d, Arena *a, bool bounds_checks) {
     for (s64 i = 0; i < procs.count; i++) {
         Ast *node = procs[i];
         table_put(&l.proc_index, declaration_key(&l, &node, true), (s32)i);
-        table_put(&l.shown_names, proc_symbol(procs[i]), true);
+        table_put(&l.shown_names, proc_symbol(&l, procs[i]), true);
     }
     for (s64 i = 0; i < f->globals.count; i++) {
         if (f->globals[i]->kind == AST_VAR) lower_global(&l, (Ast_Var *)f->globals[i]);
@@ -5469,6 +5489,7 @@ Lowering *ir_lowering_new(Ir_Module *m, Diagnostics *d, Arena *a, Ast_File *file
     l->arena = a;
     l->diag = d;
     l->module = m;
+    l->file = file;
     l->on_demand = true;
     l->bounds_checks = true;  // rig build's --no-bounds-checks is the program's, not the compiler's
     l->bounds_failed = -1;

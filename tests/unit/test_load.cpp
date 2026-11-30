@@ -1517,18 +1517,21 @@ TEST(the_compiler_module_makes_a_build_program) {
     // #import, in file 1), or loaded by its path; named again, it's still
     // at the #import or #load that named it first. A main, even a broken
     // one, makes the program an ordinary one; a global called main is no
-    // procedure, and doesn't. A program that never reaches the module is
-    // never a build program.
+    // procedure, and doesn't, nor does a module's main, with_main's, which
+    // is no program's (spec 7.4). A program that never reaches the module
+    // is never a build program.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "the_compiler_module_makes_a_build_program");
     Module_Places places = test_places(&a, dir);
     write_module(&a, places.places[0], "Compiler", "// The Compiler module, for the tests.\n");
     write_module(&a, places.places[0], "Basic", "basic :: () {}\n");
+    write_module(&a, places.places[0], "with_main", "main :: () {}\n");
     write_source(&a, dir, "helper.rig", "#import \"Compiler\";\n");
     const Build_Program_Case cases[] = {
         {"#import \"Compiler\";\n", true, {0, 1, 1}, true},
         {"#import \"Compiler\";\nmain :: () {}\n", true, {0, 1, 1}, false},
         {"#import \"Compiler\";\nmain := 1;\n", true, {0, 1, 1}, true},
+        {"#import \"Compiler\";\n#import \"with_main\";\n", true, {0, 1, 1}, true},
         {"#import \"Compiler\";\nmain :: () {\n", true, {0, 1, 1}, false},
         {"#load \"helper.rig\";\n", true, {1, 1, 1}, true},
         {"#load \"first/Compiler/module.rig\";\n", true, {0, 1, 1}, true},
@@ -1568,14 +1571,17 @@ TEST(the_compiler_module_makes_a_build_program) {
 
 TEST(build_programs_need_no_main) {
     // The checker wants main in an ordinary program only: a build program
-    // is never an executable. Without the import, the same program is an
-    // ordinary one, and needs main.
+    // is never an executable, nor is one that imports a module declaring a
+    // main of its own, an ordinary procedure (spec 7.4). Without the
+    // import, the same program is an ordinary one, and needs main.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "build_programs_need_no_main");
     Module_Places places = test_places(&a, dir);
     write_module(&a, places.places[0], "Compiler", "// The Compiler module, for the tests.\n");
+    write_module(&a, places.places[0], "with_main", "main :: () {}\n");
     bool lost = false;
     CHECK_STR(import_messages(&a, dir, "#import \"Compiler\";\n", &places, &lost), "");
+    CHECK_STR(import_messages(&a, dir, "#import \"Compiler\";\n#import \"with_main\";\n", &places, &lost), "");
     CHECK_STR(import_messages(&a, dir, "x := 1;\n", &places, &lost), "1:1: a procedure called 'main' is needed\n");
     arena_free(&a);
 }
@@ -2387,6 +2393,32 @@ TEST(preload_wins_a_clash) {
     arena_free(&a);
 }
 
+TEST(the_decider_sees_preloads_public_names) {
+    // Preload's public names are every file's, without an #import (spec
+    // 2.14): its shown, declared in a top-level #if, is one a condition
+    // can't name. Its #scope_module hid is Preload's alone, an unknown
+    // identifier in the program. Each alone, as a failed #if hides the
+    // unknown names after it.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "the_decider_sees_preloads_public_names");
+    Module_Places places = preload_places(&a, dir,
+                                          "#if OS == .WINDOWS { shown :: 1; } else { shown :: 2; }\n"
+                                          "#scope_module\n"
+                                          "#if OS == .WINDOWS { hid :: 1; } else { hid :: 2; }\n");
+    const char *texts[2] = {"#if shown > 0 { X :: 1; }\nmain :: () {}\n", "#if hid > 0 { Y :: 1; }\nmain :: () {}\n"};
+    const char *said[2] = {"1:5: 'shown' is declared in a top-level #if, so it can't decide another top-level #if\n",
+                           "1:5: unknown identifier 'hid'\n"};
+    for (s64 i = 0; i < 2; i++) {
+        Diagnostics d = {};
+        Ast_File *tree = load_main_importing(&a, &d, dir, texts[i], &places, true);
+        check(tree, &a, &d);
+        diag_sort(&d);
+        CHECK_STR(messages(&a, &d), said[i]);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
 TEST(preload_wins_a_clash_with_the_files_it_loads) {
     // The files Preload reaches, by a #load or by a taken #if's, come before
     // the main file in load order too: Preload's walk ends before the main
@@ -2464,8 +2496,13 @@ TEST(the_program_keeps_its_names_against_a_module) {
         if (string_eq(tree->procs[i]->name, str("main"))) main_proc = tree->procs[i];
         if (string_eq(tree->procs[i]->name, str("use_both"))) use_both = tree->procs[i];
     }
+    // A body of another shape is a failure too, not a test of nothing.
     CHECK(main_proc && use_both);
-    if (main_proc && use_both && main_proc->body->statements.count == 3) {
+    if (main_proc && use_both) {
+        CHECK_EQ(main_proc->body->statements.count, 3);
+        CHECK_EQ(use_both->body->statements.count, 1);
+    }
+    if (main_proc && use_both && main_proc->body->statements.count == 3 && use_both->body->statements.count == 1) {
         Ast_Proc *widget = called(((Ast_Var *)main_proc->body->statements[0])->value);
         Ast_Proc *gadget = called(((Ast_Var *)main_proc->body->statements[1])->value);
         CHECK(widget && widget->pos.file == 0);
