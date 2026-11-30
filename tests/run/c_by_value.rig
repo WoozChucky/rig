@@ -1,0 +1,413 @@
+// Structs, unions and tagged unions to and from C's own code by value
+// (issue #236, spec 7.6, 10.4), every shape the classifier tells apart,
+// against c_by_value.c, built by the pinned clang: linked into the program
+// (rig build's --link) and loaded by the interpreted run (--c-library), so
+// both are held to what C itself does with each one. Its functions are
+// declared #foreign libc, the only library name there is: the linker, or
+// the interpreter after the C library, finds them in the test's C.
+//
+// For each shape a line: its name, then rig_test_check_X of the values
+// c_by_value.c writes, written here too (1 when C got them all), then the
+// fields rig_test_make_X returns, then those of rig_test_next_X of that
+// result (each field + 1), and for a tagged union of its other member
+// too. Then the checksums of the functions that run out of registers on
+// Linux, and a struct before C's `...`.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+Color :: struct { r: u8; g: u8; b: u8; a: u8; }
+Vector2 :: struct { x: float32; y: float32; }
+Vector3 :: struct { x: float32; y: float32; z: float32; }
+Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }
+Matrix :: struct {
+    m0: float32; m1: float32; m2: float32; m3: float32;
+    m4: float32; m5: float32; m6: float32; m7: float32;
+    m8: float32; m9: float32; m10: float32; m11: float32;
+    m12: float32; m13: float32; m14: float32; m15: float32;
+}
+S1 :: struct { b: [1]u8; }
+S2 :: struct { b: [2]u8; }
+S3 :: struct { b: [3]u8; }
+S5 :: struct { b: [5]u8; }
+S6 :: struct { s: [3]s16; }
+S7 :: struct { b: [7]u8; }
+S8 :: struct { a: s64; }
+S12 :: struct { a: s64; b: s32; }
+S16 :: struct { a: s64; b: s64; }
+S24 :: struct { a: s64; b: s64; c: s32; }
+S32 :: struct { a: s64; b: s64; c: s64; d: s64; }
+D1 :: struct { d: float64; }
+D2 :: struct { a: float64; b: float64; }
+ID :: struct { i: s64; d: float64; }
+DI :: struct { d: float64; i: s64; }
+FI :: struct { f: float32; i: s32; }
+IFD :: struct { i: s32; f: float32; d: float64; }
+Pad :: struct { c: u8; d: float64; }
+UIF :: union { i: s32; f: float32; }
+UDI :: union { d: float64; i: s64; }
+UFD :: union { f: [2]float32; d: float64; }
+SU :: struct { union { f: float32; i: s32; }; g: float32; }
+NV :: struct { a: Vector2; b: Vector2; }
+Named :: struct { s: string; }
+Tagged :: union #tagged { f: float32; i: s32; }
+Tagged16 :: union #tagged { d: float64; i: s64; }
+PN :: struct { p: *void; n: s64; }
+F3I :: struct { f: [3]float32; i: s32; }
+BF :: struct { b: bool; f: float32; }
+
+rig_test_check_color :: (v: Color) -> s32 #foreign libc;
+rig_test_make_color :: () -> Color #foreign libc;
+rig_test_next_color :: (v: Color) -> Color #foreign libc;
+rig_test_check_vector2 :: (v: Vector2) -> s32 #foreign libc;
+rig_test_make_vector2 :: () -> Vector2 #foreign libc;
+rig_test_next_vector2 :: (v: Vector2) -> Vector2 #foreign libc;
+rig_test_check_vector3 :: (v: Vector3) -> s32 #foreign libc;
+rig_test_make_vector3 :: () -> Vector3 #foreign libc;
+rig_test_next_vector3 :: (v: Vector3) -> Vector3 #foreign libc;
+rig_test_check_rectangle :: (v: Rectangle) -> s32 #foreign libc;
+rig_test_make_rectangle :: () -> Rectangle #foreign libc;
+rig_test_next_rectangle :: (v: Rectangle) -> Rectangle #foreign libc;
+rig_test_check_matrix :: (v: Matrix) -> s32 #foreign libc;
+rig_test_make_matrix :: () -> Matrix #foreign libc;
+rig_test_next_matrix :: (v: Matrix) -> Matrix #foreign libc;
+rig_test_check_s1 :: (v: S1) -> s32 #foreign libc;
+rig_test_make_s1 :: () -> S1 #foreign libc;
+rig_test_next_s1 :: (v: S1) -> S1 #foreign libc;
+rig_test_check_s2 :: (v: S2) -> s32 #foreign libc;
+rig_test_make_s2 :: () -> S2 #foreign libc;
+rig_test_next_s2 :: (v: S2) -> S2 #foreign libc;
+rig_test_check_s3 :: (v: S3) -> s32 #foreign libc;
+rig_test_make_s3 :: () -> S3 #foreign libc;
+rig_test_next_s3 :: (v: S3) -> S3 #foreign libc;
+rig_test_check_s5 :: (v: S5) -> s32 #foreign libc;
+rig_test_make_s5 :: () -> S5 #foreign libc;
+rig_test_next_s5 :: (v: S5) -> S5 #foreign libc;
+rig_test_check_s6 :: (v: S6) -> s32 #foreign libc;
+rig_test_make_s6 :: () -> S6 #foreign libc;
+rig_test_next_s6 :: (v: S6) -> S6 #foreign libc;
+rig_test_check_s7 :: (v: S7) -> s32 #foreign libc;
+rig_test_make_s7 :: () -> S7 #foreign libc;
+rig_test_next_s7 :: (v: S7) -> S7 #foreign libc;
+rig_test_check_s8 :: (v: S8) -> s32 #foreign libc;
+rig_test_make_s8 :: () -> S8 #foreign libc;
+rig_test_next_s8 :: (v: S8) -> S8 #foreign libc;
+rig_test_check_s12 :: (v: S12) -> s32 #foreign libc;
+rig_test_make_s12 :: () -> S12 #foreign libc;
+rig_test_next_s12 :: (v: S12) -> S12 #foreign libc;
+rig_test_check_s16 :: (v: S16) -> s32 #foreign libc;
+rig_test_make_s16 :: () -> S16 #foreign libc;
+rig_test_next_s16 :: (v: S16) -> S16 #foreign libc;
+rig_test_check_s24 :: (v: S24) -> s32 #foreign libc;
+rig_test_make_s24 :: () -> S24 #foreign libc;
+rig_test_next_s24 :: (v: S24) -> S24 #foreign libc;
+rig_test_check_s32 :: (v: S32) -> s32 #foreign libc;
+rig_test_make_s32 :: () -> S32 #foreign libc;
+rig_test_next_s32 :: (v: S32) -> S32 #foreign libc;
+rig_test_check_d1 :: (v: D1) -> s32 #foreign libc;
+rig_test_make_d1 :: () -> D1 #foreign libc;
+rig_test_next_d1 :: (v: D1) -> D1 #foreign libc;
+rig_test_check_d2 :: (v: D2) -> s32 #foreign libc;
+rig_test_make_d2 :: () -> D2 #foreign libc;
+rig_test_next_d2 :: (v: D2) -> D2 #foreign libc;
+rig_test_check_id :: (v: ID) -> s32 #foreign libc;
+rig_test_make_id :: () -> ID #foreign libc;
+rig_test_next_id :: (v: ID) -> ID #foreign libc;
+rig_test_check_di :: (v: DI) -> s32 #foreign libc;
+rig_test_make_di :: () -> DI #foreign libc;
+rig_test_next_di :: (v: DI) -> DI #foreign libc;
+rig_test_check_fi :: (v: FI) -> s32 #foreign libc;
+rig_test_make_fi :: () -> FI #foreign libc;
+rig_test_next_fi :: (v: FI) -> FI #foreign libc;
+rig_test_check_ifd :: (v: IFD) -> s32 #foreign libc;
+rig_test_make_ifd :: () -> IFD #foreign libc;
+rig_test_next_ifd :: (v: IFD) -> IFD #foreign libc;
+rig_test_check_pad :: (v: Pad) -> s32 #foreign libc;
+rig_test_make_pad :: () -> Pad #foreign libc;
+rig_test_next_pad :: (v: Pad) -> Pad #foreign libc;
+rig_test_check_uif :: (v: UIF) -> s32 #foreign libc;
+rig_test_make_uif :: () -> UIF #foreign libc;
+rig_test_next_uif :: (v: UIF) -> UIF #foreign libc;
+rig_test_check_udi :: (v: UDI) -> s32 #foreign libc;
+rig_test_make_udi :: () -> UDI #foreign libc;
+rig_test_next_udi :: (v: UDI) -> UDI #foreign libc;
+rig_test_check_ufd :: (v: UFD) -> s32 #foreign libc;
+rig_test_make_ufd :: () -> UFD #foreign libc;
+rig_test_next_ufd :: (v: UFD) -> UFD #foreign libc;
+rig_test_check_su :: (v: SU) -> s32 #foreign libc;
+rig_test_make_su :: () -> SU #foreign libc;
+rig_test_next_su :: (v: SU) -> SU #foreign libc;
+rig_test_check_nv :: (v: NV) -> s32 #foreign libc;
+rig_test_make_nv :: () -> NV #foreign libc;
+rig_test_next_nv :: (v: NV) -> NV #foreign libc;
+rig_test_check_named :: (v: Named) -> s32 #foreign libc;
+rig_test_make_named :: () -> Named #foreign libc;
+rig_test_next_named :: (v: Named) -> Named #foreign libc;
+rig_test_check_tagged :: (v: Tagged) -> s32 #foreign libc;
+rig_test_make_tagged :: () -> Tagged #foreign libc;
+rig_test_next_tagged :: (v: Tagged) -> Tagged #foreign libc;
+rig_test_check_tagged16 :: (v: Tagged16) -> s32 #foreign libc;
+rig_test_make_tagged16 :: () -> Tagged16 #foreign libc;
+rig_test_next_tagged16 :: (v: Tagged16) -> Tagged16 #foreign libc;
+rig_test_check_pn :: (v: PN) -> s32 #foreign libc;
+rig_test_make_pn :: () -> PN #foreign libc;
+rig_test_next_pn :: (v: PN) -> PN #foreign libc;
+rig_test_check_f3i :: (v: F3I) -> s32 #foreign libc;
+rig_test_make_f3i :: () -> F3I #foreign libc;
+rig_test_next_f3i :: (v: F3I) -> F3I #foreign libc;
+rig_test_check_bf :: (v: BF) -> s32 #foreign libc;
+rig_test_make_bf :: () -> BF #foreign libc;
+rig_test_next_bf :: (v: BF) -> BF #foreign libc;
+
+rig_test_late :: (a: s64, b: s64, c: s64, d: s64, e: s64, s: S16, t: S8) -> u64 #foreign libc;
+rig_test_mixed :: (a: float64, b: float64, c: float64, d: float64, e: float64, f: float64, g: float64, i: s64,
+                   x: DI, y: DI) -> u64 #foreign libc;
+rig_test_sret_regs :: (a: s64, b: s64, c: s64, d: s64, e: s64, s: S16) -> S24 #foreign libc;
+rig_test_sret_four :: (a: s64, b: s64, c: s64, d: s64, s: S16) -> S24 #foreign libc;
+rig_test_five_rects :: (a: Rectangle, b: Rectangle, c: Rectangle, d: Rectangle, e: Rectangle) -> u64 #foreign libc;
+rig_test_vfix :: (v: Vector2, s: *u8, ..) -> s32 #foreign libc;
+
+// Each shape's fields, after a space each.
+show_color :: (v: Color) { printf(" %d %d %d %d", v.r, v.g, v.b, v.a); }
+show_vector2 :: (v: Vector2) { printf(" %g %g", v.x, v.y); }
+show_vector3 :: (v: Vector3) { printf(" %g %g %g", v.x, v.y, v.z); }
+show_rectangle :: (v: Rectangle) { printf(" %g %g %g %g", v.x, v.y, v.width, v.height); }
+show_matrix :: (v: Matrix) {
+    printf(" %g %g %g %g %g %g %g %g %g %g %g %g %g %g %g %g", v.m0, v.m1, v.m2, v.m3, v.m4, v.m5, v.m6, v.m7,
+           v.m8, v.m9, v.m10, v.m11, v.m12, v.m13, v.m14, v.m15);
+}
+show_bytes :: (b: []u8) { for b { printf(" %d", it); } }
+show_s6 :: (v: S6) { printf(" %d %d %d", v.s[0], v.s[1], v.s[2]); }
+show_s8 :: (v: S8) { printf(" %lld", v.a); }
+show_s12 :: (v: S12) { printf(" %lld %d", v.a, v.b); }
+show_s16 :: (v: S16) { printf(" %lld %lld", v.a, v.b); }
+show_s24 :: (v: S24) { printf(" %lld %lld %d", v.a, v.b, v.c); }
+show_s32 :: (v: S32) { printf(" %lld %lld %lld %lld", v.a, v.b, v.c, v.d); }
+show_d1 :: (v: D1) { printf(" %g", v.d); }
+show_d2 :: (v: D2) { printf(" %g %g", v.a, v.b); }
+show_id :: (v: ID) { printf(" %lld %g", v.i, v.d); }
+show_di :: (v: DI) { printf(" %g %lld", v.d, v.i); }
+show_fi :: (v: FI) { printf(" %g %d", v.f, v.i); }
+show_ifd :: (v: IFD) { printf(" %d %g %g", v.i, v.f, v.d); }
+show_pad :: (v: Pad) { printf(" %d %g", v.c, v.d); }
+show_uif :: (v: UIF) { printf(" %g", v.f); }
+show_udi :: (v: UDI) { printf(" %g", v.d); }
+show_ufd :: (v: UFD) { printf(" %g %g", v.f[0], v.f[1]); }
+show_su :: (v: SU) { printf(" %g %g", v.f, v.g); }
+show_nv :: (v: NV) { printf(" %g %g %g %g", v.a.x, v.a.y, v.b.x, v.b.y); }
+show_named :: (v: Named) { printf(" %lld %.*s", v.s.count, cast(s32) v.s.count, v.s.data); }
+show_tagged :: (v: Tagged) {
+    if v == {
+        case .f; printf(" f %g", it);
+        case .i; printf(" i %d", it);
+    }
+}
+show_tagged16 :: (v: Tagged16) {
+    if v == {
+        case .d; printf(" d %g", it);
+        case .i; printf(" i %lld", it);
+    }
+}
+show_pn :: (v: PN) { printf(" %lld %lld", cast(s64) v.p, v.n); }
+show_f3i :: (v: F3I) { printf(" %g %g %g %d", v.f[0], v.f[1], v.f[2], v.i); }
+show_bf :: (v: BF) { printf(" %d %g", cast(s32) v.b, v.f); }
+
+// The start of a shape's line: its name and what its check said.
+start :: (name: *u8, check: s32) { printf("%s %d", name, check); }
+
+main :: () {
+    start("Color", rig_test_check_color(.{10, 20, 30, 40}));
+    show_color(rig_test_make_color());
+    show_color(rig_test_next_color(rig_test_make_color()));
+    printf("\n");
+
+    start("Vector2", rig_test_check_vector2(.{1.5, 2.5}));
+    show_vector2(rig_test_make_vector2());
+    show_vector2(rig_test_next_vector2(rig_test_make_vector2()));
+    printf("\n");
+
+    start("Vector3", rig_test_check_vector3(.{1.5, 2.5, 3.5}));
+    show_vector3(rig_test_make_vector3());
+    show_vector3(rig_test_next_vector3(rig_test_make_vector3()));
+    printf("\n");
+
+    start("Rectangle", rig_test_check_rectangle(.{1.5, 2.5, 3.5, 4.5}));
+    show_rectangle(rig_test_make_rectangle());
+    show_rectangle(rig_test_next_rectangle(rig_test_make_rectangle()));
+    printf("\n");
+
+    start("Matrix", rig_test_check_matrix(.{0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5,
+                                             13.5, 14.5, 15.5}));
+    show_matrix(rig_test_make_matrix());
+    show_matrix(rig_test_next_matrix(rig_test_make_matrix()));
+    printf("\n");
+
+    start("S1", rig_test_check_s1(.{u8.[11]}));
+    s1 := rig_test_make_s1();
+    show_bytes(s1.b);
+    s1 = rig_test_next_s1(s1);
+    show_bytes(s1.b);
+    printf("\n");
+
+    start("S2", rig_test_check_s2(.{u8.[11, 12]}));
+    s2 := rig_test_make_s2();
+    show_bytes(s2.b);
+    s2 = rig_test_next_s2(s2);
+    show_bytes(s2.b);
+    printf("\n");
+
+    start("S3", rig_test_check_s3(.{u8.[11, 12, 13]}));
+    s3 := rig_test_make_s3();
+    show_bytes(s3.b);
+    s3 = rig_test_next_s3(s3);
+    show_bytes(s3.b);
+    printf("\n");
+
+    start("S5", rig_test_check_s5(.{u8.[11, 12, 13, 14, 15]}));
+    s5 := rig_test_make_s5();
+    show_bytes(s5.b);
+    s5 = rig_test_next_s5(s5);
+    show_bytes(s5.b);
+    printf("\n");
+
+    start("S6", rig_test_check_s6(.{s16.[-300, 400, -500]}));
+    show_s6(rig_test_make_s6());
+    show_s6(rig_test_next_s6(rig_test_make_s6()));
+    printf("\n");
+
+    start("S7", rig_test_check_s7(.{u8.[11, 12, 13, 14, 15, 16, 17]}));
+    s7 := rig_test_make_s7();
+    show_bytes(s7.b);
+    s7 = rig_test_next_s7(s7);
+    show_bytes(s7.b);
+    printf("\n");
+
+    start("S8", rig_test_check_s8(.{-5000000000}));
+    show_s8(rig_test_make_s8());
+    show_s8(rig_test_next_s8(rig_test_make_s8()));
+    printf("\n");
+
+    start("S12", rig_test_check_s12(.{6000000000, -7}));
+    show_s12(rig_test_make_s12());
+    show_s12(rig_test_next_s12(rig_test_make_s12()));
+    printf("\n");
+
+    start("S16", rig_test_check_s16(.{8000000000, -9000000000}));
+    show_s16(rig_test_make_s16());
+    show_s16(rig_test_next_s16(rig_test_make_s16()));
+    printf("\n");
+
+    start("S24", rig_test_check_s24(.{10000000001, 10000000002, -3}));
+    show_s24(rig_test_make_s24());
+    show_s24(rig_test_next_s24(rig_test_make_s24()));
+    printf("\n");
+
+    start("S32", rig_test_check_s32(.{1000000000001, 2, 3, -4}));
+    show_s32(rig_test_make_s32());
+    show_s32(rig_test_next_s32(rig_test_make_s32()));
+    printf("\n");
+
+    start("D1", rig_test_check_d1(.{0.25}));
+    show_d1(rig_test_make_d1());
+    show_d1(rig_test_next_d1(rig_test_make_d1()));
+    printf("\n");
+
+    start("D2", rig_test_check_d2(.{0.25, 0.75}));
+    show_d2(rig_test_make_d2());
+    show_d2(rig_test_next_d2(rig_test_make_d2()));
+    printf("\n");
+
+    start("ID", rig_test_check_id(.{-42, 3.5}));
+    show_id(rig_test_make_id());
+    show_id(rig_test_next_id(rig_test_make_id()));
+    printf("\n");
+
+    start("DI", rig_test_check_di(.{4.5, 43}));
+    show_di(rig_test_make_di());
+    show_di(rig_test_next_di(rig_test_make_di()));
+    printf("\n");
+
+    start("FI", rig_test_check_fi(.{5.5, -44}));
+    show_fi(rig_test_make_fi());
+    show_fi(rig_test_next_fi(rig_test_make_fi()));
+    printf("\n");
+
+    start("IFD", rig_test_check_ifd(.{45, 6.5, 7.25}));
+    show_ifd(rig_test_make_ifd());
+    show_ifd(rig_test_next_ifd(rig_test_make_ifd()));
+    printf("\n");
+
+    start("Pad", rig_test_check_pad(.{65, 8.75}));
+    show_pad(rig_test_make_pad());
+    show_pad(rig_test_next_pad(rig_test_make_pad()));
+    printf("\n");
+
+    start("UIF", rig_test_check_uif(.{f = 9.5}));
+    show_uif(rig_test_make_uif());
+    show_uif(rig_test_next_uif(rig_test_make_uif()));
+    printf("\n");
+
+    start("UDI", rig_test_check_udi(.{d = 10.25}));
+    show_udi(rig_test_make_udi());
+    show_udi(rig_test_next_udi(rig_test_make_udi()));
+    printf("\n");
+
+    start("UFD", rig_test_check_ufd(.{f = float32.[11.5, 12.5]}));
+    show_ufd(rig_test_make_ufd());
+    show_ufd(rig_test_next_ufd(rig_test_make_ufd()));
+    printf("\n");
+
+    start("SU", rig_test_check_su(.{f = 13.5, g = 14.5}));
+    show_su(rig_test_make_su());
+    show_su(rig_test_next_su(rig_test_make_su()));
+    printf("\n");
+
+    start("NV", rig_test_check_nv(.{.{15.5, 16.5}, .{17.5, 18.5}}));
+    show_nv(rig_test_make_nv());
+    show_nv(rig_test_next_nv(rig_test_make_nv()));
+    printf("\n");
+
+    start("Named", rig_test_check_named(.{"hello"}));
+    show_named(rig_test_make_named());
+    show_named(rig_test_next_named(rig_test_make_named()));
+    printf("\n");
+
+    // A tagged union's next once more, of its other member, so each tag
+    // crosses both ways.
+    start("Tagged", rig_test_check_tagged(.{f = 19.5}));
+    show_tagged(rig_test_make_tagged());
+    show_tagged(rig_test_next_tagged(rig_test_make_tagged()));
+    show_tagged(rig_test_next_tagged(.{i = -19}));
+    printf("\n");
+
+    start("Tagged16", rig_test_check_tagged16(.{i = -6000000000}));
+    show_tagged16(rig_test_make_tagged16());
+    show_tagged16(rig_test_next_tagged16(rig_test_make_tagged16()));
+    show_tagged16(rig_test_next_tagged16(.{d = 20.25}));
+    printf("\n");
+
+    start("PN", rig_test_check_pn(.{cast(*void) 0x1000, 48}));
+    show_pn(rig_test_make_pn());
+    show_pn(rig_test_next_pn(rig_test_make_pn()));
+    printf("\n");
+
+    start("F3I", rig_test_check_f3i(.{float32.[21.5, 22.5, 23.5], 49}));
+    show_f3i(rig_test_make_f3i());
+    show_f3i(rig_test_next_f3i(rig_test_make_f3i()));
+    printf("\n");
+
+    start("BF", rig_test_check_bf(.{true, 24.5}));
+    show_bf(rig_test_make_bf());
+    show_bf(rig_test_next_bf(rig_test_make_bf()));
+    printf("\n");
+
+    // Each field a number of its own, 1 on, in order, so the checksum
+    // (c_by_value.c's mix) shows one lost or out of place.
+    printf("late %llu\n", rig_test_late(1, 2, 3, 4, 5, .{6, 7}, .{8}));
+    printf("mixed %llu\n", rig_test_mixed(1, 2, 3, 4, 5, 6, 7, 8, .{9, 10}, .{11, 12}));
+    regs := rig_test_sret_regs(1, 2, 3, 4, 5, .{6, 7});
+    printf("sret_regs %lld %lld %d\n", regs.a, regs.b, regs.c);
+    four := rig_test_sret_four(1, 2, 3, 4, .{5, 6});
+    printf("sret_four %lld %lld %d\n", four.a, four.b, four.c);
+    printf("five_rects %llu\n", rig_test_five_rects(.{1, 2, 3, 4}, .{5, 6, 7, 8}, .{9, 10, 11, 12},
+                                                     .{13, 14, 15, 16}, .{17, 18, 19, 20}));
+    printf("vfix %d\n", rig_test_vfix(.{25.5, 26.5}, "%d %g", 1, 2.5));
+}

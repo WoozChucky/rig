@@ -83,8 +83,10 @@ struct Interp {
     // in arrays kept from one to the next, and the thunk's stack arguments.
     Array<Ir_Type> c_types;
     Array<Ir_Ext> c_exts;
+    Array<s64> c_byvals;  // each one's Ir_Param.byval: 0 but for a ptr byval, its struct's bytes
     Array<u64> c_values;
     Array<u64> c_stack;
+    bool c_given_rig;     // an argument's struct holds a Rig procedure's value (interp_c_argument)
     // What does the #compiler procedures' calls (interp_set_compiler), and
     // what it's given with each; null: nothing, and each call fails.
     Interp_Compiler_Call *compiler;
@@ -324,6 +326,15 @@ static bool interp_in_proc_range(Interp *in, u64 address) {
 // ---------------------------------------------------------------------------
 // Calling C
 
+// The libraries interp_add_c_library added, in order. Process-wide, as the
+// libraries stay loaded for the process's life: every interpreter searches
+// them. Never freed, for the same reason.
+static Array<void *> interp_c_libraries;
+
+void interp_add_c_library(void *library) {
+    array_add(&interp_c_libraries, library);
+}
+
 // Foreign procedure k's C function, found by its C name (ir_c_name: the
 // one #foreign libc "free" gives, or else the procedure's own) the first
 // time it's needed and kept: the compiler's own copy of a standard C
@@ -332,7 +343,9 @@ static bool interp_in_proc_range(Interp *in, u64 address) {
 // (os_find_c_function). On Windows the system's is looked up by the name
 // the backend declares (ir_windows_c_name): ucrtbase.dll exports a time
 // function of a time_t only as its 64-bit one, _mkgmtime as _mkgmtime64.
-// Null when neither has it, which isn't kept, so a later run looks again.
+// After both, each library interp_add_c_library added, in order, by that
+// same name, the one a compiled program's linker resolves. Null when none
+// has it, which isn't kept, so a later run looks again.
 static void *interp_c_function(Interp *in, s32 k) {
     void *f = in->c_functions[k];
     if (f) return f;
@@ -341,10 +354,14 @@ static void *interp_c_function(Interp *in, s32 k) {
     String c_name = ir_c_name(p);
     f = interp_c_library_function(c_name);
 #ifdef _WIN32
-    if (!f) f = os_find_c_function(ir_windows_c_name(c_name));
+    String system_name = ir_windows_c_name(c_name);
 #else
-    if (!f) f = os_find_c_function(c_name);
+    String system_name = c_name;
 #endif
+    if (!f) f = os_find_c_function(system_name);
+    for (s64 i = 0; !f && i < interp_c_libraries.count; i++) {
+        f = os_library_function(interp_c_libraries[i], system_name);
+    }
     in->c_functions[k] = f;
     return f;
 }
@@ -358,46 +375,100 @@ static String interp_not_in_c(Arena *a, Ir_Proc *p) {
 
 // Starts gathering a C call's arguments.
 static void interp_c_start(Interp *in) {
+    in->c_given_rig = false;
     in->c_types.count = 0;
     in->c_exts.count = 0;
+    in->c_byvals.count = 0;
     in->c_values.count = 0;
 }
 
 // Adds argument k of a C call of `callee` (a foreign procedure, or an
 // indirect call's signature), whose value has type value_type. An argument
 // of a fixed parameter goes as the parameter types it, with its extension
-// (which thunk_place applies on SysV); one past them, a variadic call's,
+// (which thunk_place applies on SysV) and its byval: a struct's piece is
+// one more scalar, and a ptr byval is the address of the struct's bytes,
+// which the thunk copies onto the stack. One past them, a variadic call's,
 // goes as its value's type says, one of C's promoted types already
-// (lowering converts it): i32, i64, f64 or ptr.
+// (lowering converts it): i32, i64, f64 or ptr. A struct's part whose
+// pointers and procedure values (Ir_Param.addresses) hold an address in
+// the Rig procedures' range, a piece itself or what a ptr part points to,
+// marks the call as giving C a Rig procedure (interp_call_c).
 static void interp_c_argument(Interp *in, Ir_Proc *callee, s64 k, u64 value, Ir_Type value_type) {
     Ir_Type type = value_type;
     Ir_Ext ext = IR_EXT_NONE;
+    s64 byval = 0;
     if (k < callee->params.count) {
-        type = callee->params[k].type;
-        ext = callee->params[k].ext;
+        const Ir_Param *param = &callee->params[k];
+        type = param->type;
+        ext = param->ext;
+        byval = param->byval;
+        for (s64 r = 0; r < param->address_count && !in->c_given_rig; r++) {
+            Ir_Address_Run run = param->addresses[r];
+            for (s64 i = 0; i < run.count && !in->c_given_rig; i++) {
+                s64 offset = run.offset + i * run.stride;
+                u64 address = value;
+                if (type == IR_PTR) {
+                    memcpy(&address, (const u8 *)(uintptr_t)value + offset, sizeof address);
+                } else {
+                    RIG_ASSERT(offset == 0);
+                }
+                if (interp_in_proc_range(in, address)) in->c_given_rig = true;
+            }
+        }
     }
     array_add(&in->c_types, type);
     array_add(&in->c_exts, ext);
+    array_add(&in->c_byvals, byval);
     array_add(&in->c_values, interp_truncate(value, type));
 }
 
+// How many of a C call's results, as signature p gives them, come back
+// from C. A C signature's (Ir_Proc.c_abi: a foreign procedure's, a #c_call
+// one's or a #c_call type's, as lowering makes them) all do, two at most: a
+// scalar, or a struct's pieces, in rax and rdx, xmm0 and xmm1. Any other
+// signature, a Rig procedure type's that a C function's address was cast
+// to, or a foreign procedure's in IR made some other way, gets one at most,
+// the scalar C returns: what it expects past that is 0.
+static s64 interp_c_results(Ir_Proc *p) {
+    if (p->c_abi) {
+        RIG_ASSERT(p->results.count <= 2);
+        return p->results.count;
+    }
+    return p->results.count > 0 ? 1 : 0;
+}
+
 // Calls the C function at `target` with the arguments gathered, through the
-// thunk, and gives its result's canonical bits in *out, as type `result`
-// (0 for IR_VOID). False, with nothing called, when a pointer argument lies
-// in the Rig procedures' range (a procedure's value, or any other address
-// there, all of which C would fault on, at once or when it keeps one and
-// calls it later: interp.h). A procedure value is a ptr, through a
-// procedure type or a *void alike, so only pointers are looked at: an
-// integer, a count or a size, may lie in the range by chance.
-static bool interp_call_c(Interp *in, void *target, Ir_Type result, u64 *out) {
+// thunk, and gives the canonical bits of its `count` results, typed
+// `results`, in out[0] to out[count - 1]: none, one, or a struct's two
+// pieces (thunk_results). False, with nothing called, when a pointer
+// argument lies in the Rig procedures' range (a procedure's value, or any
+// other address there, all of which C would fault on, at once or when it
+// keeps one and calls it later: interp.h). A procedure value is a ptr,
+// through a procedure type or a *void alike, so only pointers are looked
+// at: an integer, a count or a size, may lie in the range by chance. A
+// struct C takes by value is looked into the same way, at its pointers and
+// procedure values alone, wherever they lie in it (interp_c_argument), so
+// its integer fields aren't. A Rig procedure C is given some other way,
+// stored in memory a pointer argument points to, faults when C calls it
+// (spec 10.8).
+//
+// When the test mode has loaded a library of its own (interp_add_c_library,
+// a test's C), what the program printed is flushed before each call, so
+// that output survives a fault in that C, which would end the process
+// with it still in the buffer. rig itself loads none, and its C calls,
+// printf's in a loop among them, keep their buffering.
+static bool interp_call_c(Interp *in, void *target, const Ir_Param *results, s64 count, u64 *out) {
+    if (in->c_given_rig) return false;
     for (s64 k = 0; k < in->c_values.count; k++) {
         if (in->c_types[k] == IR_PTR && interp_in_proc_range(in, in->c_values[k])) return false;
     }
+    if (interp_c_libraries.count) fflush(nullptr);
     Thunk_Call call = {};
     call.target = target;
-    thunk_place(&call, in->c_types.data, in->c_exts.data, in->c_values.data, in->c_values.count, &in->c_stack);
+    thunk_place(&call, in->c_types.data, in->c_exts.data, in->c_byvals.data, in->c_values.data,
+                in->c_values.count, &in->c_stack);
     rig_thunk_call(&call);
-    *out = thunk_result(&call, result);
+    thunk_results(&call, results, count, out);
     return true;
 }
 
@@ -626,10 +697,10 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
                 // The arguments as the callee types them, the extra ones
                 // of a variadic call by their values' types (the running
                 // procedure's Interp_Proc, made before its frame was
-                // pushed). C gives one result at most (spec 7.6); a call
-                // through a value cast from another type may expect more,
-                // which are 0 here, as a Rig procedure's missing results
-                // are.
+                // pushed). A C signature's results are what C returns in
+                // registers (interp_c_results); a call through a value
+                // cast from another type may expect more, which are 0
+                // here, as a Rig procedure's missing results are.
                 Ir_Proc *q = instr->op == IR_CALL ? m->procs.data[callee] : instr->signature;
                 Ir_Type *types = in->procs.data[frame->proc]->value_types;
                 interp_c_start(in);
@@ -637,12 +708,13 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
                     s32 arg = instr->args.data[k];
                     interp_c_argument(in, q, k, v[arg], types[arg]);
                 }
-                u64 r;
-                if (!interp_call_c(in, c_function, q->results.count ? q->results.data[0].type : IR_VOID, &r)) {
+                s64 count = interp_c_results(q);
+                u64 r[2] = {};
+                if (!interp_call_c(in, c_function, q->results.data, count, r)) {
                     interp_fail(in, frame, block, index, a, result, str(INTERP_RIG_TO_C));
                     return;
                 }
-                for (s64 k = 0; k < q->results.count; k++) v[instr->result + k] = k == 0 ? r : 0;
+                for (s64 k = 0; k < q->results.count; k++) v[instr->result + k] = k < count ? r[k] : 0;
                 break;
             }
             // A Rig procedure with no blocks is only declared: on-demand
@@ -915,6 +987,10 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
 // The interface
 
 Interp *interp_new(Ir_Module *m) {
+    // The interpreter calls the host's C: a module whose C signatures pass
+    // an aggregate as another system's C does would hand it the wrong
+    // pieces, so it runs only one lowered for the host (issue #236).
+    RIG_ASSERT(!m->uses_c_abi || m->target == target_host());
     Interp *in = (Interp *)heap_realloc(nullptr, sizeof(Interp));
     *in = {};
     in->module = m;
@@ -935,6 +1011,7 @@ void interp_free(Interp *in) {
     array_free(&in->c_functions);
     array_free(&in->c_types);
     array_free(&in->c_exts);
+    array_free(&in->c_byvals);
     array_free(&in->c_values);
     array_free(&in->c_stack);
     os_release_inaccessible(in->proc_base, INTERP_PROC_RANGE);
@@ -969,12 +1046,13 @@ void interp_run(Interp *in, s32 proc, Array<u64> args, Arena *a, Interp_Result *
         }
         interp_c_start(in);
         for (s64 k = 0; k < args.count; k++) interp_c_argument(in, p, k, args[k], p->params[k].type);
-        u64 r;
-        if (!interp_call_c(in, f, p->results.count ? p->results[0].type : IR_VOID, &r)) {
+        s64 count = interp_c_results(p);
+        u64 r[2] = {};
+        if (!interp_call_c(in, f, p->results.data, count, r)) {
             result->message = string_copy(a, str(INTERP_RIG_TO_C));
             return;
         }
-        for (s64 k = 0; k < p->results.count; k++) array_add(&result->results, k == 0 ? r : 0);
+        for (s64 k = 0; k < p->results.count; k++) array_add(&result->results, k < count ? r[k] : 0);
         result->ok = true;
         return;
     }

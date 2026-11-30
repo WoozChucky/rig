@@ -1,0 +1,44 @@
+scale (v=...
+k=3) at
+c_by_value.rig:28
+v = {x = 1, y = 2}
+k = 3
+main () at
+c_by_value.rig:48
+s := scale(v, 3);
+Value returned is
+{x = 3, y = 6}
+twice (m=...) at
+c_by_value.rig:38
+= {m0 = 1, m1 = 0,
+m15 = 16}
+= 16
+main () at
+c_by_value.rig:50
+t := twice(m);
+Value returned is
+m0 = 2,
+m15 = 32}
+pick (u=..., s=...) at
+c_by_value.rig:61
+u = {i = 41, f =
+i = -7}}
+n := pick(u, sh);
+Value returned is
+= 34
+type = struct Vector2 {
+float32 x;
+float32 y;
+} (struct Vector2, float32)
+type = struct Rectangle {
+float32 height;
+} (struct Rectangle)
+{x = 3, y = 6}
+{x = 2, y = 3, width = 4, height = 5}
+= {m0 = 2, m1 = 0,
+m15 = 32}
+!result$
+!The program being debugged
+!Cannot access memory
+!syntax error
+!optimized out

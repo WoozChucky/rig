@@ -340,10 +340,10 @@
 //   numbers, not 'Vec2'", the == rule above), though a program may declare
 //   one (Operators, below); nor does a condition.
 // - size_of(Vec2) is its size.
-// - A foreign procedure takes and returns no struct, for now: "a foreign
-//   procedure can't take a 'Vec2' yet; pass a pointer to it", "a foreign
-//   procedure can't return a 'Vec2' yet", at the type. A pointer to a
-//   struct passes, as a C pointer to a C struct of the same layout.
+// - A foreign or #c_call procedure takes and returns a struct by value, as
+//   the C struct of its layout, which lowering passes as C does (#236,
+//   c_abi.h). A pointer to a struct passes too, as a C pointer to a C
+//   struct of the same layout.
 // - A struct larger than any type may be, 2^40 bytes (TYPE_MAX_SIZE), is
 //   "'Huge' is too big", at its name.
 //
@@ -417,7 +417,7 @@
 //   view or a string, not a range".
 // - A foreign procedure takes no array or view: "a foreign procedure can't
 //   take a '[3]int'; pass its .data", and returns none ("... can't return a
-//   '[]int' yet").
+//   '[]int'").
 //
 // Strings (spec 3.8).
 // - string is a view of bytes, laid out as []u8, { count: int; data: *u8; },
@@ -445,7 +445,7 @@
 //   writes them, a memory error (spec 6.4), not caught.
 // - A foreign procedure takes no string: "a foreign procedure can't take a
 //   'string'; pass its .data, which may not end with a zero, or a literal",
-//   and returns none ("... can't return a 'string' yet").
+//   and returns none ("... can't return a 'string'").
 //
 // Globals and top-level constants.
 // - A global variable is declared as a local one is. Its value must be
@@ -1092,10 +1092,10 @@
 //   member's rounded up to that (checker.cpp's lay_out): C's layout. So
 //   everything a struct value does a union's does (copies, pointers,
 //   places, Any, arrays and fields of it, circles: "'U' contains itself;
-//   it can hold a pointer to itself, *U"), and nothing a struct can't
-//   (comparisons, C by value: "a foreign procedure can't take a 'Value'
-//   yet; pass a pointer to it"). Any member can be read or written at any
-//   time, the bytes reinterpreted, unchecked, as in C.
+//   it can hold a pointer to itself, *U", C by value, as C's union of its
+//   layout), and nothing a struct can't (comparisons). Any member can be
+//   read or written at any time, the bytes reinterpreted, unchecked, as in
+//   C.
 // - Among a struct's or a union's fields, `union { ... };` or `struct {
 //   ... };` is an anonymous member: a field with no name, of a type of its
 //   own, also with no name ("union", "struct" in messages), made by its
@@ -1133,14 +1133,15 @@
 // - `Shape :: union #tagged { circle: Circle; rect: Rect; empty: void; }`
 //   declares a type at the top level, as a union is: a struct with a flag
 //   (Type.is_tagged, not is_union), so copies, pointers, places, Any,
-//   arrays and fields of it, circles ("'T' contains itself; ..."), and C
-//   only through a pointer, are a struct's. Its tag comes first, then its
-//   members over each other (checker.cpp's lay_out, lay_out_tag): C's
-//   `struct { T tag; union { ... }; }`. The tag's type is written after
-//   #tagged, any integer type ("a tagged union's tag must be an integer
-//   type, not 'float32'") holding the last member's number ("a 'u8' tag
-//   can't count the 257 members of 'Big'"), or else the smallest unsigned
-//   type that does. A member may be void, holding nothing.
+//   arrays and fields of it, circles ("'T' contains itself; ..."), and C,
+//   by value as the C struct of its layout or through a pointer, are a
+//   struct's. Its tag comes first, then its members over each other, as
+//   in C's `struct { T tag; union { ... }; }` (checker.cpp's lay_out,
+//   lay_out_tag). The tag's type is written after #tagged, any integer
+//   type ("a tagged union's tag must be an integer type, not 'float32'")
+//   holding the last member's number ("a 'u8' tag can't count the 257
+//   members of 'Big'"), or else the smallest unsigned type that does. A
+//   member may be void, holding nothing.
 // - A value is made with one member by name: Shape.{circle = c}, .{rect =
 //   r} where the type is known ("a tagged union's literal names its one
 //   member, as in Shape.{circle = c}"; "a tagged union's literal gives one

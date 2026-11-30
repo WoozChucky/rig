@@ -1905,7 +1905,9 @@ void check_generic_modify(Checker *c, Ast *generic) {
 //    run given the same bindings, compared as find_instance compares an
 //    instance's (same_bindings). With none, the bindings given are made
 //    (make_bindings), the cache's key, and the block runs for them
-//    (run.cpp's compile_time_modify). While it runs, the checker's chain
+//    (run.cpp's compile_time_modify), unless a C part sized only now is of
+//    size 0 or holds one (check_c_sizes): said there, false, and the block
+//    doesn't run, nor joins the cache. While it runs, the checker's chain
 //    (Diagnostics.context) starts with the line of the instance the given
 //    bindings would make, "    in 'sum' with T = string, called at
 //    PATH:L:C", so a failure there names them. The run joins the cache
@@ -1935,6 +1937,10 @@ static bool modify_bindings(Checker *c, Ast_Modify *modify, String name, Array<G
         if (same_bindings(modify->runs[i]->given, given)) run = modify->runs[i];
     }
     if (!run) {
+        // A C part sized only now, of size 0 or holding one, is refused
+        // (check_c_sizes) before the block's code is lowered: the block
+        // doesn't run.
+        if (!check_c_sizes(c, false)) return false;
         run = arena_new<Modify_Run>(c->arena);
         make_bindings(c, given, &run->given);
         for (s64 k = 0; k < given.count; k++) array_add(&run->result, given[k]);

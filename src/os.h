@@ -19,6 +19,12 @@
 // a device, which could make the reading wait forever.
 bool os_read_file(Arena *a, String path, String *out);
 
+// True if os_read_file could read the file, which is opened to see and
+// closed, never read: for rig build's --link files, which the linker reads
+// (a static library can be hundreds of megabytes). False, with the reason
+// os_read_file would give, if it can't be.
+bool os_file_readable(String path);
+
 // Everything on standard input, to its end, into the arena: the bytes as
 // they come, with no text-mode translation (a "\r\n" stays two bytes, as
 // os_read_file would read it from the file). False if it can't be read.
@@ -85,6 +91,19 @@ Array<String> os_arguments(Arena *a, int argc, char **argv);
 // The current directory, without a trailing separator. On Linux, by the
 // name it was reached by, $PWD, when that names it (os_linux.cpp says why).
 String os_current_directory(Arena *a);
+
+// `path` made absolute, from the current directory, in the system's own
+// form, into the arena; nothing on disk is looked at, so it needn't exist.
+// Windows: GetFullPathNameW's, so "/x.obj" is the current drive's root's
+// x.obj, "C:x.obj" C:'s current directory's, and every '/' a '\'; Linux:
+// one starting with '/' as it is, any other after os_current_directory and
+// a '/', its ".." segments left for the system to follow, as it would have
+// (base.h's path_absolute takes them away by the text, which through a
+// symbolic link names another directory). For rig build's --link files,
+// which the linker is given so: a name starting with '-', '@' or, on
+// Windows, '/' would otherwise be read as an option or a response file of
+// its own.
+String os_absolute_path(Arena *a, String path);
 
 // os_run, with the program started in `directory`. A relative path in
 // argv[0] is still relative to the caller's directory.
@@ -178,3 +197,24 @@ void os_release_inaccessible(void *p, u64 size);
 // before this, in the compiler's own table. Null isn't a failure: a name
 // nothing has leaves os_error_message as it was.
 void *os_find_c_function(String name);
+
+// Loads the dynamic library at `path`, its handle in *library, for the
+// process's life (nothing unloads it). A path with a directory in it (a
+// slash, either kind on Windows, or there a drive's ':', as in C:lib.dll)
+// is that file, relative to the current directory (C:'s, for C:lib.dll);
+// a bare name (kernel32.dll, libm.so.6) is searched for as the system
+// searches for a library. Windows: LoadLibraryExW, of the path made
+// absolute, with LOAD_WITH_ALTERED_SEARCH_PATH, so the libraries it needs
+// are looked for beside it first; Linux: dlopen with RTLD_NOW, so a symbol
+// it needs and nothing has fails here rather than at its first call, and
+// RTLD_LOCAL, so its names are found only through its handle. False, with
+// *library null and the system's reason in *error (dlerror's, on Linux,
+// without the path it starts with; on Windows with `path` for the %1 of a
+// message that has one, "PATH is not a valid Win32 application"), in the
+// arena. For bin/unit-tests --interpret's --c-library
+// (interp_add_c_library).
+bool os_load_library(Arena *a, String path, void **library, String *error);
+
+// The function, or other symbol, `name` that `library` (os_load_library's)
+// exports, or null: GetProcAddress, dlsym.
+void *os_library_function(void *library, String name);

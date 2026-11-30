@@ -14,7 +14,7 @@ s32 ir_add_param(Ir_Proc *p, Ir_Type type, Ir_Ext ext) {
     // The parameters' numbers come first, so none can be added once an
     // instruction has taken the next number.
     RIG_ASSERT(p->value_count == p->params.count);
-    array_add(&p->params, {type, ext});
+    array_add(&p->params, {type, ext, 0});
     return p->value_count++;
 }
 
@@ -459,9 +459,11 @@ static void out_byte_global(Printer *p, Ir_Module *m, Ir_Global *g) {
     out(p, "\n");
 }
 
-// A parameter's or result's type, with its extension if it has one.
+// A parameter's or result's type, with its extension if it has one, and a
+// byval parameter's bytes, ptr byval(64).
 static void out_param(Printer *p, Ir_Param param) {
     out(p, "%s%s", ir_type_name(param.type), ir_ext_name(param.ext));
+    if (param.byval) out(p, " byval(%lld)", (long long)param.byval);
 }
 
 static const char *ir_var_kind_name(Ir_Var_Kind k) {
@@ -569,6 +571,9 @@ static String print_module(Arena *a, Ir_Module *m, bool debug) {
         for (s64 k = 0; k < proc->params.count; k++) {
             if (k) out(&p, ", ");
             out_param(&p, proc->params[k]);
+            // A C signature's hidden result pointer, ptr sret; a Rig
+            // procedure's prints as any ptr, as it always has.
+            if (k == 0 && proc->c_abi && proc->sret) out(&p, " sret");
         }
         // A variadic procedure has a fixed parameter (the parser made sure),
         // so the '...' always follows one.

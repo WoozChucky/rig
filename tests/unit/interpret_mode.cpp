@@ -1,12 +1,22 @@
 // interpret_mode.cpp: bin/unit-tests --interpret FILE.rig [--no-bounds-checks]
-// [-- ARGS...], a program run by the IR interpreter (interp.h) instead of
-// being compiled, with ARGS its command-line arguments.
+// [--c-library PATH]... [-- ARGS...], a program run by the IR interpreter
+// (interp.h) instead of being compiled, with ARGS its command-line
+// arguments.
 // bin/run-tests runs every tests/run program this way too, and holds it to
 // the same .out, .err and .exit as the compiled program: the interpreter
 // must give the same results (but for one with a NAME.interp.err, which the
 // interpreter refuses: runner.cpp). It lives in bin/unit-tests because the
 // runner has no compiler in it, and it is a process of its own because a
 // program's exit really exits.
+//
+// Each --c-library PATH is a dynamic library, loaded first, before FILE is
+// read (os_load_library: a path, or a bare name the system searches for),
+// whose functions the program's foreign procedures are then found in,
+// after the C library's (interp_add_c_library): the runner builds a
+// tests/run program's own C, NAME.c, into one, as it links that C into the
+// compiled program with rig build's --link. One that can't be loaded stops
+// it, with exit status 1: "unit-tests: error: cannot load 'PATH': REASON",
+// the system's reason.
 //
 // It reads, lexes, parses, checks and lowers FILE, then Preload, the module
 // every program imports (spec 2.14), then every file they #load and every
@@ -42,18 +52,21 @@
 
 // The usage, on stderr, and exit status 2: a malformed command line.
 static void interpret_mode_usage(Interpret_Mode *mode) {
-    fprintf(stderr, "usage: unit-tests --interpret FILE.rig [--no-bounds-checks] [-- ARGS...]\n");
+    fprintf(stderr, "usage: unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]\n");
     mode->status = 2;
 }
 
 static void interpret_mode(void *data) {
     Interpret_Mode *mode = (Interpret_Mode *)data;
-    // The words after --interpret: FILE.rig [--no-bounds-checks], in either
-    // order, each once, until a --, which ends them: every word after it is
-    // the program's, as it is, a -- or --no-bounds-checks included, so a
-    // FILE after it is no FILE. In UTF-8, as rig reads its own (main.cpp):
-    // on Windows, main's argv is in the ANSI code page, which can't name
-    // every file, nor every argument.
+    // The words after --interpret: FILE.rig [--no-bounds-checks]
+    // [--c-library PATH]..., in any order, FILE and --no-bounds-checks once
+    // each, --c-library as often as wanted, each with a PATH that isn't
+    // empty (whatever word it is, as rig build's -o takes any word for its
+    // name), until a --, which ends them: every word after it is the
+    // program's, as it is, a -- or --no-bounds-checks included, so a FILE
+    // after it is no FILE. In UTF-8, as rig reads its own (main.cpp): on
+    // Windows, main's argv is in the ANSI code page, which can't name every
+    // file, nor every argument.
     Arena a = arena_make();
     Array<String> args = os_arguments(&a, mode->argc, mode->argv);
     String path = {};
@@ -61,7 +74,8 @@ static void interpret_mode(void *data) {
     bool bounds_checks = true;
     bool malformed = false;
     bool dashes = false;
-    Array<String> words = {};  // the program's, after the --
+    Array<String> words = {};      // the program's, after the --
+    Array<String> libraries = {};  // --c-library's, in order
     for (s64 i = 2; i < args.count && !malformed; i++) {
         String word = args[i];
         bool is_option = word.count >= 2 && word.data[0] == '-' && word.data[1] == '-';
@@ -71,6 +85,12 @@ static void interpret_mode(void *data) {
             dashes = true;
         } else if (string_eq(word, str("--no-bounds-checks")) && bounds_checks) {
             bounds_checks = false;
+        } else if (string_eq(word, str("--c-library"))) {
+            if (i + 1 >= args.count || args[i + 1].count == 0) {
+                malformed = true;
+            } else {
+                array_add(&libraries, args[++i]);
+            }
         } else if (!is_option && !have_path) {
             path = word;
             have_path = true;
@@ -82,9 +102,27 @@ static void interpret_mode(void *data) {
     if (malformed || !have_path) {
         interpret_mode_usage(mode);
         array_free(&words);
+        array_free(&libraries);
         arena_free(&a);
         return;
     }
+    // Each library, before FILE is read, as rig build checks its --link
+    // files first; kept loaded, as the interpreter searches them.
+    for (s64 i = 0; i < libraries.count; i++) {
+        void *library = nullptr;
+        String error = {};
+        if (!os_load_library(&a, libraries[i], &library, &error)) {
+            fprintf(stderr, "unit-tests: error: cannot load '" STR_FMT "': " STR_FMT "\n", STR_ARG(libraries[i]),
+                    STR_ARG(error));
+            array_free(&words);
+            array_free(&libraries);
+            arena_free(&a);
+            mode->status = 1;
+            return;
+        }
+        interp_add_c_library(library);
+    }
+    array_free(&libraries);
     // C's argc and argv, as a compiled program's start-up gives them to
     // main: FILE as given, then the words after --, each a zero-ended copy
     // in the arena, argv[argc] null. The interpreter's memory is native

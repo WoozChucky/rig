@@ -41,22 +41,29 @@ static String from_wide(Arena *a, const wchar_t *w, int length = -1) {
 // FILE_FLAG_BACKUP_SEMANTICS CreateFileW refuses a directory, so a
 // directory isn't read as a file (os.h); its reason, access denied, would
 // send the user to the file's permissions, so a directory's is
-// ERROR_DIRECTORY_NOT_SUPPORTED instead, as Linux's is EISDIR.
-bool os_read_file(Arena *a, String path, String *out) {
+// ERROR_DIRECTORY_NOT_SUPPORTED instead, as Linux's is EISDIR, and so is
+// that of a directory named with a trailing '\' ("dir\"), which CreateFileW
+// refuses as a path not found. The file opened to read, or
+// INVALID_HANDLE_VALUE with the reason remembered: for os_read_file and
+// os_file_readable.
+static HANDLE open_to_read(Arena *a, String path) {
     wchar_t *wpath = to_wide(a, path);
     HANDLE file = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         DWORD error = GetLastError();
-        if (error == ERROR_ACCESS_DENIED) {
-            DWORD attributes = GetFileAttributesW(wpath);
-            if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-                error = ERROR_DIRECTORY_NOT_SUPPORTED;
-            }
+        DWORD attributes = GetFileAttributesW(wpath);
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            error = ERROR_DIRECTORY_NOT_SUPPORTED;
         }
         os_last_error = error;
-        return false;
     }
+    return file;
+}
+
+bool os_read_file(Arena *a, String path, String *out) {
+    HANDLE file = open_to_read(a, path);
+    if (file == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER size;
     if (!GetFileSizeEx(file, &size)) {
         os_fail();
@@ -78,6 +85,15 @@ bool os_read_file(Arena *a, String path, String *out) {
     }
     CloseHandle(file);
     *out = {data, done};
+    return true;
+}
+
+bool os_file_readable(String path) {
+    Arena scratch = arena_make(1024);
+    HANDLE file = open_to_read(&scratch, path);
+    arena_free(&scratch);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(file);
     return true;
 }
 
@@ -590,6 +606,18 @@ String os_current_directory(Arena *a) {
     return from_wide(a, path, (int)n);
 }
 
+// GetFullPathNameW fails only for a path too long for it (32,767
+// characters), or an empty one, which --link's caller never gives; the path
+// as given is then the best there is.
+String os_absolute_path(Arena *a, String path) {
+    wchar_t *wpath = to_wide(a, path);
+    DWORD n = GetFullPathNameW(wpath, 0, nullptr, nullptr);
+    wchar_t *full = n ? arena_new_array<wchar_t>(a, n) : nullptr;
+    DWORD written = full ? GetFullPathNameW(wpath, n, full, nullptr) : 0;
+    if (!written || written >= n) return path;
+    return from_wide(a, full, (int)written);
+}
+
 String os_error_message(Arena *a) {
     wchar_t *message = nullptr;
     DWORD n = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
@@ -667,6 +695,56 @@ void *os_find_c_function(String name) {
     const char *c_name = string_cstr(&scratch, name);
     void *f = (void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), c_name);
     if (!f && ucrtbase) f = (void *)GetProcAddress(ucrtbase, c_name);
+    arena_free(&scratch);
+    return f;
+}
+
+// LoadLibraryW of a relative path with a directory in it searches the
+// standard places for it too, and wants backslashes; GetFullPathNameW makes
+// it the one file the caller means, from the current directory, with every
+// '/' a '\'. LOAD_WITH_ALTERED_SEARCH_PATH, which takes only an absolute
+// path, then looks for the libraries it imports in its own directory first,
+// as Windows does for a program's. A name with no directory in it (no
+// slash, and no drive's ':') is the system's to search for, as LoadLibraryW
+// searches.
+bool os_load_library(Arena *a, String path, void **library, String *error) {
+    bool has_directory = false;
+    for (s64 i = 0; i < path.count; i++) {
+        if (path.data[i] == '/' || path.data[i] == '\\' || path.data[i] == ':') has_directory = true;
+    }
+    wchar_t *wpath = to_wide(a, path);
+    HMODULE handle = nullptr;
+    if (has_directory) {
+        DWORD n = GetFullPathNameW(wpath, 0, nullptr, nullptr);
+        wchar_t *full = n ? arena_new_array<wchar_t>(a, n) : nullptr;
+        if (full && GetFullPathNameW(wpath, n, full, nullptr)) {
+            handle = LoadLibraryExW(full, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        }
+    } else {
+        handle = LoadLibraryW(wpath);
+    }
+    *library = handle;
+    if (!handle) {
+        os_fail();
+        *error = os_error_message(a);
+        // A system message with an insert, as ERROR_BAD_EXE_FORMAT's "%1 is
+        // not a valid Win32 application", has it as written
+        // (FORMAT_MESSAGE_IGNORE_INSERTS, os_error_message): the %1 is the
+        // file, so it's put there.
+        for (s64 i = 0; i + 1 < error->count; i++) {
+            if (error->data[i] != '%' || error->data[i + 1] != '1') continue;
+            *error = string_printf(a, STR_FMT STR_FMT STR_FMT, STR_ARG(string_slice(*error, 0, i)), STR_ARG(path),
+                                   STR_ARG(string_slice(*error, i + 2, error->count - i - 2)));
+            break;
+        }
+        return false;
+    }
+    return true;
+}
+
+void *os_library_function(void *library, String name) {
+    Arena scratch = arena_make(1024);
+    void *f = (void *)GetProcAddress((HMODULE)library, string_cstr(&scratch, name));
     arena_free(&scratch);
     return f;
 }

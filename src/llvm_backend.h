@@ -9,16 +9,18 @@
 // its C name (#foreign libc "free"), or on Windows, for a few of the C
 // runtime's functions (the time functions of a time_t, hypotf), under the
 // Universal C Runtime's name for them (declare_foreign_functions), one
-// declaration per C function; a
-// procedure with several results returns them as one LLVM struct. A
-// #compiler procedure (spec 7.9) is no function of the module: the
-// compiler does it, while compiling, and a module that reaches the backend
-// calls none (lowering refuses such a call). Constant bytes are private
-// constant arrays, Rig's global variables internal globals. No instruction
-// carries nsw, nuw or exact: Rig's integers wrap (spec 6.4). On Linux, i8
-// and i16 parameters and results are marked signext or zeroext, on every
-// function and call, as clang marks them; on Windows they aren't; an i1 is
-// zeroext on both.
+// declaration per C function; a procedure with several results returns
+// them as one LLVM struct, as does a C signature whose aggregate result C
+// returns in two registers; and a C signature's aggregates that C passes
+// in memory are marked as clang marks them, sret for a result and, on
+// Linux, byval for a parameter. A #compiler procedure (spec 7.9) is no
+// function of the module: the compiler does it, while compiling, and a
+// module that reaches the backend calls none (lowering refuses such a
+// call). Constant bytes are private constant arrays, Rig's global
+// variables internal globals. No instruction carries nsw, nuw or exact:
+// Rig's integers wrap (spec 6.4). On Linux, i8 and i16 parameters and
+// results are marked signext or zeroext, on every function and call, as
+// clang marks them; on Windows they aren't; an i1 is zeroext on both.
 //
 // A module with a panic also gets the runtime's __rig_panic, which writes
 // the message to stderr with C's write (_write on Windows) and exits with
@@ -36,22 +38,16 @@
 
 #pragma once
 
-#include "ir.h"
-
-enum Target : u8 {
-    TARGET_WINDOWS_X64,
-    TARGET_LINUX_X64,
-};
-
-// The target Rig runs on.
-Target target_host();
+#include "ir.h"  // and with it Target and target_host()
 
 // "x86_64-pc-windows-msvc", "x86_64-pc-linux-gnu".
 const char *target_triple(Target t);
 
 // The LLVM module as text (LLVMPrintModuleToString), optimised when
 // `optimize` is set. False with `error` set when it doesn't verify or, with
-// optimize, when LLVM refuses the optimisation pipeline.
+// optimize, when LLVM refuses the optimisation pipeline; and when its C
+// signatures pass an aggregate (Ir_Module.uses_c_abi) and it was lowered
+// for another target than t, "the module was lowered for '...'".
 bool llvm_ir_text(Arena *a, Ir_Module *m, Target t, String *text, String *error, bool optimize = false);
 
 // The names of one of a module's source files (its Ir_Source's path, and
@@ -75,7 +71,8 @@ struct Llvm_Times {
 // Writes an object file (COFF on Windows, ELF on Linux) for the CPU x86-64,
 // optimised when `optimize` is set. False with `error` set when the module
 // doesn't verify, when LLVM refuses the optimisation pipeline (with
-// optimize), or when LLVM can't write the file. When `times` is given, it
-// gets the time each part took, a part that wasn't reached 0.
+// optimize), when LLVM can't write the file, or when the module was
+// lowered for another target than t, as llvm_ir_text says. When `times`
+// is given, it gets the time each part took, a part that wasn't reached 0.
 bool llvm_emit_object(Ir_Module *m, Target t, String path, bool optimize, Arena *a, String *error,
                       Llvm_Times *times = nullptr);

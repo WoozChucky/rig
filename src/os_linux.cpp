@@ -32,21 +32,32 @@ static bool os_fail() {
 // refused, after the fstat: a directory with EISDIR, the reason read()
 // gives where it refuses one, anything else (a pipe, a device) with
 // EINVAL. O_NONBLOCK so a pipe's open doesn't wait for a writer; on a
-// regular file it changes nothing.
-bool os_read_file(Arena *a, String path, String *out) {
+// regular file it changes nothing. The file opened to read, its stat in
+// *st, or -1 with the reason remembered: for os_read_file and
+// os_file_readable.
+static int open_to_read(Arena *a, String path, struct stat *st) {
     int fd = open(string_cstr(a, path), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    if (fd < 0) return os_fail();
-    struct stat st;
-    if (fstat(fd, &st) < 0) {
+    if (fd < 0) {
+        os_fail();
+        return -1;
+    }
+    if (fstat(fd, st) < 0) {
         os_fail();
         close(fd);
-        return false;
+        return -1;
     }
-    if (!S_ISREG(st.st_mode)) {
-        os_last_error = S_ISDIR(st.st_mode) ? EISDIR : EINVAL;
+    if (!S_ISREG(st->st_mode)) {
+        os_last_error = S_ISDIR(st->st_mode) ? EISDIR : EINVAL;
         close(fd);
-        return false;
+        return -1;
     }
+    return fd;
+}
+
+bool os_read_file(Arena *a, String path, String *out) {
+    struct stat st;
+    int fd = open_to_read(a, path, &st);
+    if (fd < 0) return false;
     u8 *data = (u8 *)arena_alloc(a, (u64)st.st_size + 1, 1);  // + 1: a zero after, for C
     s64 done = 0;
     while (done < st.st_size) {
@@ -62,6 +73,16 @@ bool os_read_file(Arena *a, String path, String *out) {
     }
     close(fd);
     *out = {data, done};
+    return true;
+}
+
+bool os_file_readable(String path) {
+    Arena scratch = arena_make(1024);
+    struct stat st;
+    int fd = open_to_read(&scratch, path, &st);
+    arena_free(&scratch);
+    if (fd < 0) return false;
+    close(fd);
     return true;
 }
 
@@ -449,6 +470,11 @@ String os_current_directory(Arena *a) {
     return s;
 }
 
+String os_absolute_path(Arena *a, String path) {
+    if (path.count && path.data[0] == '/') return path;
+    return string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(os_current_directory(a)), STR_ARG(path));
+}
+
 String os_error_message(Arena *a) {
     return string_copy(a, str(strerror(os_last_error)));
 }
@@ -534,6 +560,34 @@ void *os_find_c_function(String name) {
     const char *c_name = string_cstr(&scratch, name);
     void *f = libc ? dlsym(libc, c_name) : nullptr;
     if (!f && libm) f = dlsym(libm, c_name);
+    arena_free(&scratch);
+    return f;
+}
+
+// dlopen takes a name with a slash in it as a path, from the current
+// directory, and searches for any other as the dynamic loader searches
+// (LD_LIBRARY_PATH, the cache, the system's directories). Its failure
+// isn't in errno but in dlerror's sentence, "PATH: cannot open shared
+// object file: No such file or directory", whose PATH, which the caller
+// says already, is left out.
+bool os_load_library(Arena *a, String path, void **library, String *error) {
+    *library = dlopen(string_cstr(a, path), RTLD_NOW | RTLD_LOCAL);
+    if (!*library) {
+        const char *message = dlerror();
+        String reason = string_copy(a, str(message ? message : "dlopen failed"));
+        if (reason.count > path.count + 2 && memcmp(reason.data, path.data, (size_t)path.count) == 0 &&
+            reason.data[path.count] == ':' && reason.data[path.count + 1] == ' ') {
+            reason = string_slice(reason, path.count + 2, reason.count - path.count - 2);
+        }
+        *error = reason;
+        return false;
+    }
+    return true;
+}
+
+void *os_library_function(void *library, String name) {
+    Arena scratch = arena_make(1024);
+    void *f = dlsym(library, string_cstr(&scratch, name));
     arena_free(&scratch);
     return f;
 }

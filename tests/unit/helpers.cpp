@@ -159,21 +159,24 @@ static String check_source(Arena *a, const char *text, System system = SYSTEM_NO
 
 // Parses, checks and lowers `text`, lexed as the file `path` (src_named),
 // which must check cleanly, with or without bounds checks (rig build's
-// --no-bounds-checks); the module lives in the arena.
-static Ir_Module *lower_file(Arena *a, const char *path, const char *text, bool bounds_checks) {
+// --no-bounds-checks), its C signatures for `target` (the host's unless a
+// test of how C passes structs says otherwise); the module lives in the
+// arena.
+static Ir_Module *lower_file(Arena *a, const char *path, const char *text, bool bounds_checks,
+                             Target target = target_host()) {
     Token_List *list = src_named(path, text);
     Ast_File *file = parse(list->tokens, a, &list->diag);
     bool ok = check(file, a, &list->diag);
     if (!ok) fprintf(stderr, "lower_file: doesn't check:\n%.*s", STR_ARG(messages(a, &list->diag)));
     RIG_ASSERT(ok);
-    Ir_Module *m = ir_lower(file, &list->diag, a, bounds_checks);
+    Ir_Module *m = ir_lower(file, &list->diag, a, bounds_checks, target);
     token_list_free(list);
     return m;
 }
 
 // lower_file as test.rig, bounds checked, as rig build lowers by default.
-static Ir_Module *lower_source(Arena *a, const char *text) {
-    return lower_file(a, "test.rig", text, true);
+static Ir_Module *lower_source(Arena *a, const char *text, Target target = target_host()) {
+    return lower_file(a, "test.rig", text, true, target);
 }
 
 // A program whose main file, test.rig, is `text` (it needn't exist), loaded
@@ -195,15 +198,16 @@ static String check_with_preload(Arena *a, const char *text, Ast_File **tree = n
 }
 
 // The same program, which must check cleanly, lowered as rig build lowers it
-// (bounds checked); the module lives in the arena.
-static Ir_Module *lower_with_preload(Arena *a, const char *text) {
+// (bounds checked), its C signatures for `target` (the host's unless a test
+// of how C passes structs says otherwise); the module lives in the arena.
+static Ir_Module *lower_with_preload(Arena *a, const char *text, Target target = target_host()) {
     Diagnostics d = {};
     Ast_File *file = load_program(a, &d, str("test.rig"), str(text));
     CHECK_STR(file->load_failure, "");
     bool ok = d.error_count == 0 && check(file, a, &d);
     if (!ok) fprintf(stderr, "lower_with_preload: doesn't check:\n%.*s", STR_ARG(messages(a, &d)));
     RIG_ASSERT(ok);
-    Ir_Module *m = ir_lower(file, &d, a, true);
+    Ir_Module *m = ir_lower(file, &d, a, true, target);
     diag_free(&d);
     return m;
 }
@@ -257,14 +261,14 @@ static Ast_Proc *operator_named(Ast_File *f, const char *name) {
     return nullptr;
 }
 
-// Parses, checks and lowers the tokens, which must check cleanly; the module
-// lives in the arena.
-static Ir_Module *lower_tokens(Arena *a, const char *description) {
+// Parses, checks and lowers the tokens, which must check cleanly, the C
+// signatures for `target`; the module lives in the arena.
+static Ir_Module *lower_tokens(Arena *a, const char *description, Target target = target_host()) {
     Token_List *list = toks(description);
     Ast_File *file = parse(list->tokens, a, &list->diag);
     bool ok = check(file, a, &list->diag);
     RIG_ASSERT(ok);
-    Ir_Module *m = ir_lower(file, &list->diag, a, true);
+    Ir_Module *m = ir_lower(file, &list->diag, a, true, target);
     token_list_free(list);
     return m;
 }
@@ -472,7 +476,7 @@ static s32 add_read_only_global(Ir_Module *m, const char *name, s64 size, u32 al
 // A procedure returning one value of type `result`, or nothing (IR_VOID).
 static Ir_Proc *new_proc_returning(Ir_Module *m, Arena *a, const char *name, Ir_Type result) {
     Ir_Proc *p = ir_new_proc(m, a, str(name));
-    if (result != IR_VOID) array_add(&p->results, {result, IR_EXT_NONE});
+    if (result != IR_VOID) array_add(&p->results, {result, IR_EXT_NONE, 0});
     return p;
 }
 

@@ -142,6 +142,64 @@ TEST(run_bakes_the_foreign_procedure_it_gave) {
     arena_free(&a);
 }
 
+TEST(run_calls_c_call_procedures_by_value) {
+    // Issue #236: a #run calling #c_call procedures that take and give
+    // structs by value, Rig to Rig in the interpreter, through no thunk: the
+    // compile-time world is lowered for the host, so on Linux scale takes
+    // and gives an f64 piece and grow two, and on Windows scale an i64 and
+    // grow a pointer and an sret one. after's k and n are found past r's
+    // parts and m's, a ptr byval on Linux and a pointer on Windows. 6 + 5 +
+    // 16, grow giving each field + 1, after 4 * 2 + 5 + 3.
+    Arena a = arena_make();
+    Checked c = check_src(&a,
+                          "Vector2 :: struct { x: float32; y: float32; }\n"
+                          "Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }\n"
+                          "S24 :: struct { a: s64; b: s64; c: s64; }\n"
+                          "scale :: (v: Vector2, k: float32) -> Vector2 #c_call { return .{v.x * k, v.y * k}; }\n"
+                          "grow :: (r: Rectangle) -> Rectangle #c_call {\n"
+                          "    return .{r.x + 1, r.y + 1, r.width + 1, r.height + 1};\n"
+                          "}\n"
+                          "after :: (r: Rectangle, k: float32, m: S24, n: int) -> float32 #c_call {\n"
+                          "    return r.height * k + cast(float32) (n + m.c);\n"
+                          "}\n"
+                          "X :: #run (scale(.{1, 2}, 3).y + grow(.{1, 2, 3, 4}).height\n"
+                          "           + after(.{1, 2, 3, 4}, 2, .{1, 2, 3}, 5));\n"
+                          "main :: () { }\n");
+    CHECK_STR(sorted_messages(&a, &c), "");
+    Ast *x = global_named(&c, "X");
+    CHECK(x->is_constant);
+    CHECK_EQ(x->constant, f64_bits(27.0));
+    CHECK_STR(type_name(&a, x->type), "float32");
+    token_list_free(c.list);
+    arena_free(&a);
+}
+
+TEST(run_passes_left_out_defaults_to_c_call_procedures) {
+    // A #run calling #c_call procedures that leave defaults out, each
+    // passed as C takes it: the #caller_location, its call's place, line 4;
+    // a Vector2 literal, 10 and 20.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 "Vector2 :: struct { x: float32; y: float32; }\n"
+                                 "h :: (loc: Source_Code_Location = #caller_location) -> int #c_call "
+                                 "{ return loc.line; }\n"
+                                 "d :: (k: s32, v: Vector2 = .{10, 20}) -> float32 #c_call "
+                                 "{ return v.y * cast(float32) k; }\n"
+                                 "LINE :: #run h();\n"
+                                 "D :: #run d(2);\n"
+                                 "main :: () { }\n",
+                                 &tree),
+              "");
+    Ast *line = top_level_named(tree, "LINE");
+    CHECK(line->is_constant);
+    CHECK_EQ(line->constant, 4u);
+    Ast *d = top_level_named(tree, "D");
+    CHECK(d->is_constant);
+    CHECK_EQ(d->constant, f64_bits(40.0));
+    arena_free(&a);
+}
+
 TEST(run_refuses_procedure_values_of_no_procedure) {
     // A procedure value made from an integer is no procedure's: it is
     // refused as a pointer is, and what uses it says nothing more.

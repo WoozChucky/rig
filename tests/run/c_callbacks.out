@@ -1,0 +1,27 @@
+callbacks
+add_vector2 1.5 2.5 3
+vector2 1
+add_color 10 20 30 40 3
+color 1
+add_id -42 3.5 3
+id 1
+add_rectangle 1.5 2.5 3.5 4.5 3
+rectangle 1
+add_matrix 0.5 1.5 2.5 3.5 4.5 5.5 6.5 7.5 8.5 9.5 10.5 11.5 12.5 13.5 14.5 15.5 3
+matrix 1
+add_tagged16 d 20.25 3
+tagged16 1
+add_tagged16 i -6000000000 3
+tagged16 1
+add_uif 41 3
+uif 1
+add_s1 250 3
+s1 1
+add_s2 200 7 3
+s2 1
+add_s3 1 2 3 3
+s3 1
+add_s12 -7000000000 9 3
+s12 1
+late 1 2 3 4 5 6 7 8
+late 1

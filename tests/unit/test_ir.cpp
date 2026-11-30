@@ -408,8 +408,8 @@ TEST(ir_call_with_two_results_defines_two_values) {
     Ir_Proc *divmod = ir_new_proc(m, &a, str("divmod"));
     s32 x = ir_add_param(divmod, IR_I64, IR_EXT_NONE);
     s32 y = ir_add_param(divmod, IR_I64, IR_EXT_NONE);
-    array_add(&divmod->results, {IR_I64, IR_EXT_NONE});
-    array_add(&divmod->results, {IR_I64, IR_EXT_NONE});
+    array_add(&divmod->results, {IR_I64, IR_EXT_NONE, 0});
+    array_add(&divmod->results, {IR_I64, IR_EXT_NONE, 0});
     s32 b = ir_new_block(&a, divmod);
     emit_const(divmod, b, IR_I64, 1);  // %2, %3, %4: values before the call
     emit_const(divmod, b, IR_I64, 2);
@@ -3805,7 +3805,8 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
     // another file, which a runtime error or a debugger would name) and in
     // one of its scopes; so is each variable, and each scope is in its file.
     // The prologue's work is the exception: each scalar parameter's slot and
-    // the store into it, first in the entry block, have no position. A
+    // the store into it, and a #c_call procedure's aggregate parameter's
+    // slot and what fills it, first in the entry block, have no position. A
     // procedure the compiler makes has no positions at all; a #compiler one
     // (compiler_types_in_a_program imports Compiler), as a foreign one, has
     // no blocks, nor a source name, which only a body brings.
@@ -3860,14 +3861,47 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
             // and the store (issue #156): its variable is the artificial one
             // in the body's scope 0 that isn't a parameter, where a
             // push_context block's is in the block's own scope.
+            // A #c_call procedure's aggregate parameter (issue #236) is a
+            // slot too, filled as C passes it (lower.cpp's
+            // receive_c_parameter): its pieces stored, the second at offset
+            // 8, a constant and a ptradd before it; a byval's or a
+            // reference's bytes copied; nothing for one of size 0 on Linux.
             Ir_Op ops[64];
             s64 prologue = 0;
-            for (s64 v = 0; v < p->vars.count && prologue + 2 <= 64; v++) {
-                if (p->vars[v].arg > 0 && p->vars[v].kind == IR_VAR_SLOT) {
-                    ops[prologue++] = IR_LOCAL;
-                    ops[prologue++] = IR_STORE;
-                }
+            Type *param_types[64];
+            s64 param_count = 0;
+            for (s64 v = 0; v < p->vars.count && param_count < 64; v++) {
+                if (p->vars[v].arg > 0 && !p->vars[v].artificial) param_types[param_count++] = p->vars[v].type;
             }
+            C_Signature c = {};
+            if (p->c_abi && from_source) {
+                c = c_signature(m->target, param_types, param_count,
+                                p->source_results.count ? p->source_results[0] : nullptr);
+            }
+            s64 visible = 0;
+            for (s64 v = 0; v < p->vars.count && prologue + 5 <= 64; v++) {
+                if (p->vars[v].arg == 0 || p->vars[v].kind != IR_VAR_SLOT) continue;
+                ops[prologue++] = IR_LOCAL;
+                bool by_value = p->c_abi && from_source && !p->vars[v].artificial &&
+                                type_is_aggregate(p->vars[v].type) && visible < c.params.count;
+                if (!by_value) {
+                    ops[prologue++] = IR_STORE;
+                } else {
+                    C_Part part = c.params[visible];
+                    if (part.pass == C_PASS_PIECES) {
+                        ops[prologue++] = IR_STORE;
+                        if (part.piece_count == 2) {
+                            ops[prologue++] = IR_CONST;
+                            ops[prologue++] = IR_PTRADD;
+                            ops[prologue++] = IR_STORE;
+                        }
+                    } else {
+                        ops[prologue++] = IR_COPY;
+                    }
+                }
+                if (!p->vars[v].artificial) visible++;
+            }
+            if (p->c_abi && from_source) c_signature_free(&c);
             bool saves_command_line = string_eq(p->source_name, str("main")) && p->params.count == 2;
             for (s64 v = 0; v < p->vars.count && prologue + 5 <= 64; v++) {
                 if (p->vars[v].artificial && p->vars[v].arg == 0 && p->vars[v].scope == 0) {
@@ -8074,5 +8108,459 @@ TEST(symmetric_operands_are_worked_out_left_to_right) {
                        "  copy %15, %4, 8\n"
                        "  call @operator$mul$Vec2$float32(%11, %12, %15, %14)\n"
                        "  copy %10, %11, 8\n"));
+    arena_free(&a);
+}
+
+// Issue #236: structs to and from C by value. Three foreign procedures, as
+// raylib's and C's own take them: two Vector2s, each one eightbyte of two
+// floats; a Matrix of 64 bytes; an ID, an integer then a double, giving a
+// DI, the two the other way round.
+static const char *const C_BY_VALUE = "Vector2 :: struct { x: float32; y: float32; }\n"
+                                      "Matrix :: struct {\n"
+                                      "    m0: float32; m1: float32; m2: float32; m3: float32;\n"
+                                      "    m4: float32; m5: float32; m6: float32; m7: float32;\n"
+                                      "    m8: float32; m9: float32; m10: float32; m11: float32;\n"
+                                      "    m12: float32; m13: float32; m14: float32; m15: float32;\n"
+                                      "}\n"
+                                      "ID :: struct { i: s64; d: float64; }\n"
+                                      "DI :: struct { d: float64; i: s64; }\n"
+                                      "add :: (a: Vector2, b: Vector2) -> Vector2 #foreign libc;\n"
+                                      "big :: (m: Matrix) -> Matrix #foreign libc;\n"
+                                      "mixed :: (i: ID) -> DI #foreign libc;\n"
+                                      "main :: () {\n"
+                                      "    a := Vector2.{1, 2};\n"
+                                      "    b := Vector2.{3, 4};\n"
+                                      "    c := add(a, b);\n"
+                                      "    m: Matrix;\n"
+                                      "    n := big(m);\n"
+                                      "    i: ID;\n"
+                                      "    d := mixed(i);\n"
+                                      "}\n";
+
+TEST(ir_passes_structs_to_c_on_linux) {
+    // As clang passes them on x86_64-unknown-linux-gnu: a Vector2 as one
+    // SSE eightbyte, an f64 piece (clang's <2 x float>, the same xmm
+    // register), and returned in one, stored into a piece slot; a Matrix on
+    // the stack (byval) and returned through a hidden pointer (sret); an ID
+    // as an INTEGER and an SSE eightbyte, and a DI returned as an SSE and an
+    // INTEGER one, two IR results.
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a, C_BY_VALUE, TARGET_LINUX_X64);
+    String ir = ir_print(&a, m);
+    CHECK(contains(ir, "foreign proc @add(f64, f64) -> f64\n"));
+    CHECK(contains(ir, "foreign proc @big(ptr sret, ptr byval(64))\n"));
+    CHECK(contains(ir, "foreign proc @mixed(i64, f64) -> f64, i64\n"));
+    CHECK(m->target == TARGET_LINUX_X64 && m->uses_c_abi);
+    // a in %0, b in %6, each aligned to 4 only, so each is copied into a
+    // piece slot, aligned to 8, before its f64 is loaded: a load assumes
+    // its scalar's alignment.
+    CHECK(contains(ir, "  %12 = local 8 align 4\n"  // c
+                       "  %13 = local 8 align 8\n"
+                       "  copy %13, %0, 8\n"
+                       "  %14 = load f64 %13\n"
+                       "  %15 = local 8 align 8\n"
+                       "  copy %15, %6, 8\n"
+                       "  %16 = load f64 %15\n"
+                       "  %17 = call @add(%14, %16)\n"
+                       "  %18 = local 8 align 8\n"  // the result's piece slot
+                       "  store f64 %17, %18\n"
+                       "  copy %12, %18, 8\n"));
+    // m in %19: the result's temporary, then m's copy, its address passed,
+    // aligned to 8 though a Matrix is to 4: the call's byval says align 8,
+    // which promises the pointer is.
+    CHECK(contains(ir, "  %20 = local 64 align 4\n"  // n
+                       "  %21 = local 64 align 4\n"  // the result, through sret
+                       "  %22 = local 64 align 8\n"  // m's copy, byval
+                       "  copy %22, %19, 64\n"
+                       "  call @big(%21, %22)\n"
+                       "  copy %20, %21, 64\n"));
+    // i in %23, aligned to 8: its pieces loaded from 0 and 8 where it is,
+    // the result's stored into a piece slot there.
+    CHECK(contains(ir, "  %24 = local 16 align 8\n"  // d
+                       "  %25 = load i64 %23\n"
+                       "  %26 = const i64 8\n"
+                       "  %27 = ptradd %23, %26\n"
+                       "  %28 = load f64 %27\n"
+                       "  %29, %30 = call @mixed(%25, %28)\n"
+                       "  %31 = local 16 align 8\n"
+                       "  store f64 %29, %31\n"
+                       "  %32 = const i64 8\n"
+                       "  %33 = ptradd %31, %32\n"
+                       "  store i64 %30, %33\n"
+                       "  copy %24, %31, 16\n"));
+    arena_free(&a);
+}
+
+TEST(ir_passes_structs_to_c_on_windows) {
+    // As clang passes them on x86_64-pc-windows-msvc: a Vector2, 8 bytes,
+    // as one i64, whatever its fields; a Matrix and an ID, neither 1, 2, 4
+    // nor 8 bytes, by reference to the caller's copy, and a Matrix and a DI
+    // returned through a hidden pointer (sret). No byval: Windows never
+    // copies a struct's bytes into the argument area.
+    Arena a = arena_make();
+    String ir = ir_print(&a, lower_source(&a, C_BY_VALUE, TARGET_WINDOWS_X64));
+    CHECK(contains(ir, "foreign proc @add(i64, i64) -> i64\n"));
+    CHECK(contains(ir, "foreign proc @big(ptr sret, ptr)\n"));
+    CHECK(contains(ir, "foreign proc @mixed(ptr sret, ptr)\n"));
+    CHECK(!contains(ir, "byval"));
+    String main = proc_ir(ir, "main");
+    // a in %0, b in %6, each aligned to 4 only, copied into a piece slot,
+    // aligned to 8, before its i64 is loaded; the result's i64 stored into
+    // one of its own.
+    CHECK(contains(main, "  %12 = local 8 align 4\n"  // c
+                         "  %13 = local 8 align 8\n"
+                         "  copy %13, %0, 8\n"
+                         "  %14 = load i64 %13\n"
+                         "  %15 = local 8 align 8\n"
+                         "  copy %15, %6, 8\n"
+                         "  %16 = load i64 %15\n"
+                         "  %17 = call @add(%14, %16)\n"
+                         "  %18 = local 8 align 8\n"
+                         "  store i64 %17, %18\n"
+                         "  copy %12, %18, 8\n"));
+    // m in %19 and i in %23: the result's temporary, through sret, then the
+    // argument's own copy, whose address is passed, so C, which may write
+    // what it's given, never reaches m or i.
+    CHECK(contains(main, "  %20 = local 64 align 4\n"  // n
+                         "  %21 = local 64 align 4\n"  // the result, through sret
+                         "  %22 = local 64 align 4\n"  // m's copy
+                         "  copy %22, %19, 64\n"
+                         "  call @big(%21, %22)\n"
+                         "  copy %20, %21, 64\n"));
+    CHECK(contains(main, "  %24 = local 16 align 8\n"  // d
+                         "  %25 = local 16 align 8\n"  // the result, through sret
+                         "  %26 = local 16 align 8\n"  // i's copy
+                         "  copy %26, %23, 16\n"
+                         "  call @mixed(%25, %26)\n"
+                         "  copy %24, %25, 16\n"));
+    arena_free(&a);
+}
+
+TEST(ir_passes_huge_structs_byval) {
+    // A byval parameter's bytes are a type's size, which may pass 4 GiB
+    // (TYPE_MAX_SIZE): kept whole, never cut to 32 bits, which would make
+    // 4 GiB 0, no byval.
+    Arena a = arena_make();
+    String ir = ir_print(&a, lower_source(&a,
+                                          "Huge :: struct { a: [1 << 32]u8; }\n"
+                                          "g :: (h: Huge) #foreign libc;\n"
+                                          "main :: () { }\n",
+                                          TARGET_LINUX_X64));
+    CHECK(contains(ir, "foreign proc @g(ptr byval(4294967296))\n"));
+    arena_free(&a);
+}
+
+TEST(ir_reads_short_aggregates_through_a_temporary) {
+    // An S3 of 3 bytes is one i64 piece on Linux, whose load would read the
+    // 5 bytes after it, here xs[1]'s and xs[2]'s: the argument is copied
+    // into a piece slot of 8 first, and loaded from there; the result is
+    // stored into one of its own, and only its 3 bytes are copied into
+    // xs[1], so xs[0] and xs[2] are left alone.
+    Arena a = arena_make();
+    String all = ir_print(&a, lower_source(&a,
+                                           "S3 :: struct { a: [3]u8; }\n"
+                                           "f :: (s: S3) -> S3 #foreign libc;\n"
+                                           "main :: () {\n"
+                                           "    xs: [3]S3;\n"
+                                           "    xs[1] = f(xs[0]);\n"
+                                           "}\n",
+                                           TARGET_LINUX_X64));
+    CHECK(contains(all, "foreign proc @f(i64) -> i64\n"));
+    String ir = proc_ir(all, "main");
+    // xs is %0, so xs[0] too; xs[1] is %3.
+    CHECK(contains(ir, "  %5 = local 8 align 8\n"
+                       "  copy %5, %0, 3\n"
+                       "  %6 = load i64 %5\n"
+                       "  %7 = call @f(%6)\n"
+                       "  %8 = local 8 align 8\n"
+                       "  store i64 %7, %8\n"
+                       "  copy %3, %8, 3\n"));
+    arena_free(&a);
+}
+
+// A #c_call procedure C calls with Vector2s by value, and one with a
+// Rectangle, 16 bytes: two SSE pieces on Linux, by reference on Windows;
+// and a main that calls the first through a #c_call value.
+static const char *const C_CALL_BY_VALUE =
+    "Vector2 :: struct { x: float32; y: float32; }\n"
+    "Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }\n"
+    "scale :: (v: Vector2, k: float32) -> Vector2 #c_call { return .{v.x * k, v.y * k}; }\n"
+    "grow :: (r: Rectangle) -> Rectangle #c_call {\n"
+    "    return .{r.x + 1, r.y + 1, r.width + 1, r.height + 1};\n"
+    "}\n"
+    "main :: () {\n"
+    "    f : (Vector2, float32) -> Vector2 #c_call = scale;\n"
+    "    v := f(.{1, 2}, 3);\n"
+    "}\n";
+
+TEST(ir_lowers_c_call_bodies_by_value) {
+    // On Linux scale takes v as an f64 piece, stored in its prologue into
+    // a piece slot that is v, a variable in a slot, by value, arg 1; its
+    // return copies the literal into a piece slot, then gives the f64 piece
+    // loaded from it.
+    Arena a = arena_make();
+    String linux = ir_print_debug(&a, lower_source(&a, C_CALL_BY_VALUE, TARGET_LINUX_X64));
+    String scale = proc_ir(linux, "scale");
+    CHECK(contains(scale, "proc @scale(f64, f32) -> f64 {\n"));
+    CHECK(contains(scale, "  ; var v Vector2 slot %2 arg 1 in 0 at 3:11\n"
+                          "  ; var k float32 slot %3 arg 2 in 0 at 3:23\n"
+                          "b0:\n"
+                          "  %2 = local 8 align 8\n"
+                          "  store f64 %0, %2\n"
+                          "  %3 = local f32\n"
+                          "  store f32 %1, %3\n"));
+    // The literal, built in %4, copied into the return's piece slot.
+    CHECK(contains(scale, "  %15 = local 8 align 8  ; 3:56 s0\n"
+                          "  copy %15, %4, 8  ; 3:56 s0\n"
+                          "  %16 = load f64 %15  ; 3:56 s0\n"
+                          "  ret %16  ; 3:56 s0\n"));
+    // A Rectangle is two SSE pieces, stored at 0 and 8, and returned so.
+    String grow = proc_ir(linux, "grow");
+    CHECK(contains(grow, "proc @grow(f64, f64) -> f64, f64 {\n"));
+    CHECK(contains(grow, "b0:\n"
+                         "  %2 = local 16 align 8\n"
+                         "  store f64 %0, %2\n"
+                         "  %3 = const i64 8\n"
+                         "  %4 = ptradd %2, %3\n"
+                         "  store f64 %1, %4\n"));
+    CHECK(contains(grow, "  %31 = load f64 %30  ; 5:5 s0\n"
+                         "  %32 = const i64 8  ; 5:5 s0\n"
+                         "  %33 = ptradd %30, %32  ; 5:5 s0\n"
+                         "  %34 = load f64 %33  ; 5:5 s0\n"
+                         "  ret %31, %34  ; 5:5 s0\n"));
+    // On Windows a Vector2 is an i64 piece, and a Rectangle is passed by
+    // reference and returned through sret.
+    String windows = ir_print(&a, lower_source(&a, C_CALL_BY_VALUE, TARGET_WINDOWS_X64));
+    CHECK(contains(windows, "proc @scale(i64, f32) -> i64 {\n"
+                            "b0:\n"
+                            "  %2 = local 8 align 8\n"
+                            "  store i64 %0, %2\n"));
+    // r, the caller's copy, copied into a slot of its own; the literal
+    // copied through the sret pointer, %0.
+    CHECK(contains(windows, "proc @grow(ptr sret, ptr) {\n"
+                            "b0:\n"
+                            "  %2 = local 16 align 4\n"
+                            "  copy %2, %1, 16\n"));
+    CHECK(contains(windows, "  copy %0, %3, 16\n"
+                            "  ret\n"));
+    // A call through a #c_call value passes what the procedure takes: v's
+    // literal, in %4, aligned to 4, copied into a piece slot and loaded as
+    // its piece, an f64 on Linux, an i64 on Windows, and its result's piece
+    // stored into a piece slot, v's value.
+    String main = proc_ir(ir_print(&a, lower_source(&a, C_CALL_BY_VALUE, TARGET_LINUX_X64)), "main");
+    CHECK(contains(main, "  %9 = local 8 align 8\n"
+                         "  copy %9, %4, 8\n"
+                         "  %10 = load f64 %9\n"));
+    CHECK(contains(main, "  %14 = call %3(%10, %11)\n"
+                         "  %15 = local 8 align 8\n"
+                         "  store f64 %14, %15\n"
+                         "  copy %2, %15, 8\n"));
+    main = proc_ir(windows, "main");
+    CHECK(contains(main, "  %9 = local 8 align 8\n"
+                         "  copy %9, %4, 8\n"
+                         "  %10 = load i64 %9\n"));
+    CHECK(contains(main, "  %14 = call %3(%10, %11)\n"
+                         "  %15 = local 8 align 8\n"
+                         "  store i64 %14, %15\n"
+                         "  copy %2, %15, 8\n"));
+    arena_free(&a);
+}
+
+TEST(ir_numbers_c_call_parameters_by_their_parts) {
+    // A #c_call body's visible parameter k is the IR values C passes the
+    // ones before it as, not the k-th: on Linux r is two f64 pieces, %0 and
+    // %1, so k is %2; m, in memory, is one ptr byval, %3, so n is %4, the
+    // last.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_source(&a,
+                                                "Rectangle :: struct { x: float32; y: float32; width: float32; "
+                                                "height: float32; }\n"
+                                                "S24 :: struct { a: s64; b: s64; c: s64; }\n"
+                                                "after :: (r: Rectangle, k: float32, m: S24, n: int) -> float32 "
+                                                "#c_call {\n"
+                                                "    return r.height * k + cast(float32) (n + m.c);\n"
+                                                "}\n"
+                                                "main :: () { }\n",
+                                                TARGET_LINUX_X64));
+    CHECK(contains(ir, "proc @after(f64, f64, f32, ptr byval(24), i64) -> f32 {\n"
+                       "  ; source after at 3:1, body 3:72\n"
+                       "  ; var r Rectangle slot %5 arg 1 in 0 at 3:11\n"
+                       "  ; var k float32 slot %8 arg 2 in 0 at 3:25\n"
+                       "  ; var m S24 slot %9 arg 3 in 0 at 3:37\n"
+                       "  ; var n int slot %10 arg 4 in 0 at 3:45\n"
+                       "b0:\n"
+                       "  %5 = local 16 align 8\n"
+                       "  store f64 %0, %5\n"
+                       "  %6 = const i64 8\n"
+                       "  %7 = ptradd %5, %6\n"
+                       "  store f64 %1, %7\n"
+                       "  %8 = local f32\n"
+                       "  store f32 %2, %8\n"
+                       "  %9 = local 24 align 8\n"
+                       "  copy %9, %3, 24\n"
+                       "  %10 = local i64\n"
+                       "  store i64 %4, %10\n"));
+    arena_free(&a);
+}
+
+TEST(ir_marks_modules_that_pass_aggregates_to_c) {
+    // Ir_Module.uses_c_abi is set once a C signature passes or returns an
+    // aggregate, whatever the target: by a foreign procedure's result
+    // alone, and by a call through a #c_call value alone. A module whose C
+    // signatures are all scalars never sets it, so it may be emitted for
+    // either target.
+    Arena a = arena_make();
+    const char *scalars = "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                          "twice :: (n: int) -> int #c_call { return n * 2; }\n"
+                          "main :: () { puts(\"hi\"); f := twice; n := f(2); }\n";
+    const char *result = "Vec2 :: struct { x: float32; y: float32; }\n"
+                         "make :: () -> Vec2 #foreign libc;\n"
+                         "main :: () { }\n";
+    const char *value = "Vec2 :: struct { x: float32; y: float32; }\n"
+                        "main :: () { f : (Vec2) -> int #c_call; n := f(.{1, 2}); }\n";
+    Target targets[] = {TARGET_LINUX_X64, TARGET_WINDOWS_X64};
+    for (Target target : targets) {
+        CHECK(!lower_source(&a, scalars, target)->uses_c_abi);
+        CHECK(lower_source(&a, result, target)->uses_c_abi);
+        CHECK(lower_source(&a, value, target)->uses_c_abi);
+    }
+    arena_free(&a);
+}
+
+// The first call through a value in p, or null.
+static Ir_Instr *first_indirect_call(Ir_Proc *p) {
+    for (s64 b = 0; b < p->blocks.count; b++) {
+        for (s64 i = 0; i < p->blocks[b]->instrs.count; i++) {
+            if (p->blocks[b]->instrs[i].op == IR_CALL_INDIRECT) return &p->blocks[b]->instrs[i];
+        }
+    }
+    return nullptr;
+}
+
+// A call through a #c_call value of a procedure taking and giving a Matrix
+// of 64 bytes.
+static const char *const C_CALL_MATRIX_VALUE = "Matrix :: struct { m: [16]float32; }\n"
+                                               "main :: () {\n"
+                                               "    f : (Matrix) -> Matrix #c_call;\n"
+                                               "    m: Matrix;\n"
+                                               "    n := f(m);\n"
+                                               "}\n";
+
+TEST(ir_calls_c_call_values_with_their_own_signature) {
+    // A call through a #c_call value passes what C takes, and its signature
+    // says so, for the backend's function type: the result's temporary
+    // first, through sret, then m's copy, byval on Linux, aligned to 8 as
+    // byval's align says, by reference on Windows, aligned as a Matrix is.
+    // f is in %0 and m in %2.
+    const char *passed = "  %3 = local 64 align 4\n"  // n
+                         "  %4 = load ptr %0\n"
+                         "  %5 = local 64 align 4\n";  // the result, through sret
+    const char *copied[] = {"  %6 = local 64 align 8\n"  // m's copy
+                            "  copy %6, %2, 64\n",
+                            "  %6 = local 64 align 4\n"
+                            "  copy %6, %2, 64\n"};
+    const char *called = "  call %4(%5, %6)\n"
+                         "  copy %3, %5, 64\n";
+    Arena a = arena_make();
+    Target targets[] = {TARGET_LINUX_X64, TARGET_WINDOWS_X64};
+    s64 byvals[] = {64, 0};
+    for (s64 i = 0; i < 2; i++) {
+        Ir_Module *m = lower_source(&a, C_CALL_MATRIX_VALUE, targets[i]);
+        String ir = ir_print(&a, m);
+        CHECK(contains(ir, passed));
+        CHECK(contains(ir, copied[i]));
+        CHECK(contains(ir, called));
+        Ir_Instr *call = first_indirect_call(ir_proc_named(m, "main"));
+        CHECK(call != nullptr);
+        if (!call) continue;
+        Ir_Proc *s = call->signature;
+        CHECK(s->c_abi && s->sret && s->results.count == 0);
+        CHECK_EQ(s->params.count, 2);
+        if (s->params.count != 2) continue;
+        CHECK(s->params[0].type == IR_PTR && s->params[0].byval == 0);
+        CHECK(s->params[1].type == IR_PTR && s->params[1].byval == byvals[i]);
+    }
+    arena_free(&a);
+}
+
+TEST(lowering_on_demand_lowers_c_signatures_for_the_host) {
+    // The interpreter calls the host's C, so a #run's world is lowered for
+    // target_host() whatever the program's target: scale takes and gives
+    // its Vector2 as an f64 piece on Linux, an i64 on Windows.
+    Arena a = arena_make();
+    Lowered_Runs r = lower_runs_of(&a,
+                                   "Vector2 :: struct { x: float32; y: float32; }\n"
+                                   "scale :: (v: Vector2, k: float32) -> Vector2 #c_call "
+                                   "{ return .{v.x * k, v.y * k}; }\n"
+                                   "X :: #run scale(.{1, 2}, 3).y;\n"
+                                   "main :: () { }\n");
+    ir_lower_run(r.lowering, constant_run(r.file, "X"));
+    CHECK(r.module->target == target_host() && r.module->uses_c_abi);
+    String ir = ir_print(&a, r.module);
+    if (target_host() == TARGET_LINUX_X64) {
+        CHECK(contains(ir, "proc @scale(f64, f32) -> f64 {\n"));
+    } else {
+        CHECK(contains(ir, "proc @scale(i64, f32) -> i64 {\n"));
+    }
+    lowered_runs_free(&r);
+    arena_free(&a);
+}
+
+TEST(ir_passes_left_out_defaults_to_c) {
+    // A call that leaves a C signature's defaults out passes each as C
+    // takes it: the #caller_location temporary, 32 bytes, filled with the
+    // call's place, 5:10, is copied once more and passed as that copy,
+    // byval on Linux, by reference on Windows; the Vector2 literal, aligned
+    // to 4, is copied into a piece slot and its one piece loaded.
+    Arena a = arena_make();
+    const char *source = "Vector2 :: struct { x: float32; y: float32; }\n"
+                         "h :: (loc: Source_Code_Location = #caller_location) -> int #c_call { return loc.line; }\n"
+                         "d :: (k: s32, v: Vector2 = .{10, 20}) -> float32 #c_call { return v.y; }\n"
+                         "main :: () {\n"
+                         "    n := h();\n"
+                         "    f := d(1);\n"
+                         "}\n";
+    const char *location = "  %5 = local 32 align 8\n"
+                           "  %6 = const i64 8\n"
+                           "  store i64 %6, %5\n";
+    const char *place = "  %10 = const i64 5\n"
+                        "  %11 = const i64 16\n"
+                        "  %12 = ptradd %5, %11\n"
+                        "  store i64 %10, %12\n"
+                        "  %13 = const i64 10\n"
+                        "  %14 = const i64 24\n"
+                        "  %15 = ptradd %5, %14\n"
+                        "  store i64 %13, %15\n"
+                        "  %16 = local 32 align 8\n"
+                        "  copy %16, %5, 32\n"
+                        "  %17 = call @h(%16)\n";
+    const char *literal = "  %20 = local 8 align 4\n"
+                          "  zero %20, 8\n"
+                          "  %21 = const f32 10\n"
+                          "  store f32 %21, %20\n"
+                          "  %22 = const i64 4\n"
+                          "  %23 = ptradd %20, %22\n"
+                          "  %24 = const f32 20\n"
+                          "  store f32 %24, %23\n"
+                          "  %25 = local 8 align 8\n"
+                          "  copy %25, %20, 8\n";
+    String linux = ir_print(&a, lower_with_preload(&a, source, TARGET_LINUX_X64));
+    CHECK(contains(linux, "proc @h(ptr byval(32)) -> i64 {\n"));
+    CHECK(contains(linux, "proc @d(i32, f64) -> f32 {\n"));
+    String main = proc_ir(linux, "main");
+    CHECK(contains(main, location));
+    CHECK(contains(main, place));
+    CHECK(contains(main, literal));
+    CHECK(contains(main, "  %26 = load f64 %25\n"
+                         "  %27 = call @d(%19, %26)\n"));
+    String windows = ir_print(&a, lower_with_preload(&a, source, TARGET_WINDOWS_X64));
+    CHECK(contains(windows, "proc @h(ptr) -> i64 {\n"));
+    CHECK(contains(windows, "proc @d(i32, i64) -> f32 {\n"));
+    main = proc_ir(windows, "main");
+    CHECK(contains(main, location));
+    CHECK(contains(main, place));
+    CHECK(contains(main, literal));
+    CHECK(contains(main, "  %26 = load i64 %25\n"
+                         "  %27 = call @d(%19, %26)\n"));
     arena_free(&a);
 }
