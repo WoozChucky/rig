@@ -32,21 +32,32 @@ static bool os_fail() {
 // refused, after the fstat: a directory with EISDIR, the reason read()
 // gives where it refuses one, anything else (a pipe, a device) with
 // EINVAL. O_NONBLOCK so a pipe's open doesn't wait for a writer; on a
-// regular file it changes nothing.
-bool os_read_file(Arena *a, String path, String *out) {
+// regular file it changes nothing. The file opened to read, its stat in
+// *st, or -1 with the reason remembered: for os_read_file and
+// os_file_readable.
+static int open_to_read(Arena *a, String path, struct stat *st) {
     int fd = open(string_cstr(a, path), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    if (fd < 0) return os_fail();
-    struct stat st;
-    if (fstat(fd, &st) < 0) {
+    if (fd < 0) {
+        os_fail();
+        return -1;
+    }
+    if (fstat(fd, st) < 0) {
         os_fail();
         close(fd);
-        return false;
+        return -1;
     }
-    if (!S_ISREG(st.st_mode)) {
-        os_last_error = S_ISDIR(st.st_mode) ? EISDIR : EINVAL;
+    if (!S_ISREG(st->st_mode)) {
+        os_last_error = S_ISDIR(st->st_mode) ? EISDIR : EINVAL;
         close(fd);
-        return false;
+        return -1;
     }
+    return fd;
+}
+
+bool os_read_file(Arena *a, String path, String *out) {
+    struct stat st;
+    int fd = open_to_read(a, path, &st);
+    if (fd < 0) return false;
     u8 *data = (u8 *)arena_alloc(a, (u64)st.st_size + 1, 1);  // + 1: a zero after, for C
     s64 done = 0;
     while (done < st.st_size) {
@@ -62,6 +73,16 @@ bool os_read_file(Arena *a, String path, String *out) {
     }
     close(fd);
     *out = {data, done};
+    return true;
+}
+
+bool os_file_readable(String path) {
+    Arena scratch = arena_make(1024);
+    struct stat st;
+    int fd = open_to_read(&scratch, path, &st);
+    arena_free(&scratch);
+    if (fd < 0) return false;
+    close(fd);
     return true;
 }
 

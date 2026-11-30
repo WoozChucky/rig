@@ -41,8 +41,10 @@ static String from_wide(Arena *a, const wchar_t *w, int length = -1) {
 // FILE_FLAG_BACKUP_SEMANTICS CreateFileW refuses a directory, so a
 // directory isn't read as a file (os.h); its reason, access denied, would
 // send the user to the file's permissions, so a directory's is
-// ERROR_DIRECTORY_NOT_SUPPORTED instead, as Linux's is EISDIR.
-bool os_read_file(Arena *a, String path, String *out) {
+// ERROR_DIRECTORY_NOT_SUPPORTED instead, as Linux's is EISDIR. The file
+// opened to read, or INVALID_HANDLE_VALUE with the reason remembered: for
+// os_read_file and os_file_readable.
+static HANDLE open_to_read(Arena *a, String path) {
     wchar_t *wpath = to_wide(a, path);
     HANDLE file = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -55,8 +57,13 @@ bool os_read_file(Arena *a, String path, String *out) {
             }
         }
         os_last_error = error;
-        return false;
     }
+    return file;
+}
+
+bool os_read_file(Arena *a, String path, String *out) {
+    HANDLE file = open_to_read(a, path);
+    if (file == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER size;
     if (!GetFileSizeEx(file, &size)) {
         os_fail();
@@ -78,6 +85,15 @@ bool os_read_file(Arena *a, String path, String *out) {
     }
     CloseHandle(file);
     *out = {data, done};
+    return true;
+}
+
+bool os_file_readable(String path) {
+    Arena scratch = arena_make(1024);
+    HANDLE file = open_to_read(&scratch, path);
+    arena_free(&scratch);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(file);
     return true;
 }
 

@@ -707,19 +707,15 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
         fprintf(stderr, "rig: error: the output '" STR_FMT "' ends in .rig; is it the source file?\n", STR_ARG(output));
         return 1;
     }
-    // Read whole, as the linker will read it, into an arena of its own,
-    // freed at once: os_read_file says why a file can't be read, a
-    // directory's included, as for the main file.
+    // Opened, not read: the linker reads it. os_file_readable says why a
+    // file can't be read as os_read_file does, a directory's included, as
+    // for the main file.
     for (s64 i = 0; i < links.count; i++) {
-        Arena scratch = arena_make();
-        String bytes = {};
-        bool readable = os_read_file(&scratch, links[i], &bytes);
-        if (!readable) {
+        if (!os_file_readable(links[i])) {
             fprintf(stderr, "rig: error: cannot read '" STR_FMT "': " STR_FMT "\n", STR_ARG(links[i]),
                     STR_ARG(os_error_message(a)));
+            return 1;
         }
-        arena_free(&scratch);
-        if (!readable) return 1;
     }
     return build(a, path, output, bounds_checks, quiet, links);
 }

@@ -9,7 +9,8 @@
 // For each shape a line: its name, then rig_test_check_X of the values
 // c_by_value.c writes, written here too (1 when C got them all), then the
 // fields rig_test_make_X returns, then those of rig_test_next_X of that
-// result (each field + 1). Then the checksums of the functions that run
+// result (each field + 1), and for a tagged union of its other member
+// too. Then the checksums of the functions that run
 // out of registers on Linux, and a struct before C's `...`.
 printf :: (format: *u8, ..) -> s32 #foreign libc;
 
@@ -156,6 +157,7 @@ rig_test_late :: (a: s64, b: s64, c: s64, d: s64, e: s64, s: S16, t: S8) -> u64 
 rig_test_mixed :: (a: float64, b: float64, c: float64, d: float64, e: float64, f: float64, g: float64, i: s64,
                    x: DI, y: DI) -> u64 #foreign libc;
 rig_test_sret_regs :: (a: s64, b: s64, c: s64, d: s64, e: s64, s: S16) -> S24 #foreign libc;
+rig_test_sret_four :: (a: s64, b: s64, c: s64, d: s64, s: S16) -> S24 #foreign libc;
 rig_test_five_rects :: (a: Rectangle, b: Rectangle, c: Rectangle, d: Rectangle, e: Rectangle) -> u64 #foreign libc;
 rig_test_vfix :: (v: Vector2, s: *u8, ..) -> s32 #foreign libc;
 
@@ -358,14 +360,18 @@ main :: () {
     show_nv(rig_test_next_nv(rig_test_make_nv()));
     printf("\n");
 
+    // A tagged union's next once more, of its other member, so each tag
+    // crosses both ways.
     start("Tagged", rig_test_check_tagged(.{f = 19.5}));
     show_tagged(rig_test_make_tagged());
     show_tagged(rig_test_next_tagged(rig_test_make_tagged()));
+    show_tagged(rig_test_next_tagged(.{i = -19}));
     printf("\n");
 
-    start("Tagged16", rig_test_check_tagged16(.{d = 20.25}));
+    start("Tagged16", rig_test_check_tagged16(.{i = -6000000000}));
     show_tagged16(rig_test_make_tagged16());
     show_tagged16(rig_test_next_tagged16(rig_test_make_tagged16()));
+    show_tagged16(rig_test_next_tagged16(.{d = 20.25}));
     printf("\n");
 
     start("PN", rig_test_check_pn(.{cast(*void) 0x1000, 48}));
@@ -389,6 +395,8 @@ main :: () {
     printf("mixed %llu\n", rig_test_mixed(1, 2, 3, 4, 5, 6, 7, 8, .{9, 10}, .{11, 12}));
     regs := rig_test_sret_regs(1, 2, 3, 4, 5, .{6, 7});
     printf("sret_regs %lld %lld %d\n", regs.a, regs.b, regs.c);
+    four := rig_test_sret_four(1, 2, 3, 4, .{5, 6});
+    printf("sret_four %lld %lld %d\n", four.a, four.b, four.c);
     printf("five_rects %llu\n", rig_test_five_rects(.{1, 2, 3, 4}, .{5, 6, 7, 8}, .{9, 10, 11, 12},
                                                      .{13, 14, 15, 16}, .{17, 18, 19, 20}));
     printf("vfix %d\n", rig_test_vfix(.{25.5, 26.5}, "%d %g", 1, 2.5));

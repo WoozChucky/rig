@@ -48,9 +48,12 @@ RIG_TEST_EXPORT int rig_test_call_matrix(Matrix (*f)(Matrix, int), Matrix v) {
     return 1;
 }
 
-RIG_TEST_EXPORT int rig_test_call_tagged16(Tagged16 (*f)(Tagged16, int), Tagged16 v) {
+// The program calls it with each member, d and i: r must have v's tag, and
+// v's tag must be `tag`, the one the program sent.
+RIG_TEST_EXPORT int rig_test_call_tagged16(Tagged16 (*f)(Tagged16, int), Tagged16 v, int tag) {
     Tagged16 r = f(v, 3);
-    return v.tag == 0 && r.tag == 0 && r.d == v.d + 3;
+    if (v.tag != tag || r.tag != tag) return 0;
+    return tag ? r.i == v.i + 3 : r.d == v.d + 3;
 }
 
 // After five integers, s needs two integer registers and only one is left,

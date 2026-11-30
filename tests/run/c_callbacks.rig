@@ -29,7 +29,7 @@ rig_test_call_color :: (f: (Color, s32) -> Color #c_call, v: Color) -> s32 #fore
 rig_test_call_id :: (f: (ID, s32) -> ID #c_call, v: ID) -> s32 #foreign libc;
 rig_test_call_rectangle :: (f: (Rectangle, s32) -> Rectangle #c_call, v: Rectangle) -> s32 #foreign libc;
 rig_test_call_matrix :: (f: (Matrix, s32) -> Matrix #c_call, v: Matrix) -> s32 #foreign libc;
-rig_test_call_tagged16 :: (f: (Tagged16, s32) -> Tagged16 #c_call, v: Tagged16) -> s32 #foreign libc;
+rig_test_call_tagged16 :: (f: (Tagged16, s32) -> Tagged16 #c_call, v: Tagged16, tag: s32) -> s32 #foreign libc;
 rig_test_call_late :: (f: (s64, s64, s64, s64, s64, S16, S8) -> s64 #c_call) -> s32 #foreign libc;
 
 add_vector2 :: (v: Vector2, k: s32) -> Vector2 #c_call {
@@ -86,6 +86,7 @@ main :: () {
     printf("rectangle %d\n", rig_test_call_rectangle(add_rectangle, .{1.5, 2.5, 3.5, 4.5}));
     printf("matrix %d\n", rig_test_call_matrix(add_matrix, .{0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5,
                                                               11.5, 12.5, 13.5, 14.5, 15.5}));
-    printf("tagged16 %d\n", rig_test_call_tagged16(add_tagged16, .{d = 20.25}));
+    printf("tagged16 %d\n", rig_test_call_tagged16(add_tagged16, .{d = 20.25}, 0));
+    printf("tagged16 %d\n", rig_test_call_tagged16(add_tagged16, .{i = -6000000000}, 1));
     printf("late %d\n", rig_test_call_late(late));
 }

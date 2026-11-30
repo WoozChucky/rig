@@ -19,6 +19,12 @@
 // a device, which could make the reading wait forever.
 bool os_read_file(Arena *a, String path, String *out);
 
+// True if os_read_file could read the file, which is opened to see and
+// closed, never read: for rig build's --link files, which the linker reads
+// (a static library can be hundreds of megabytes). False, with the reason
+// os_read_file would give, if it can't be.
+bool os_file_readable(String path);
+
 // Everything on standard input, to its end, into the arena: the bytes as
 // they come, with no text-mode translation (a "\r\n" stays two bytes, as
 // os_read_file would read it from the file). False if it can't be read.

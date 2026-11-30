@@ -106,7 +106,7 @@ static void interpret_mode(void *data) {
         arena_free(&a);
         return;
     }
-    // Each library, before FILE is read, as rig build reads its --link
+    // Each library, before FILE is read, as rig build checks its --link
     // files first; kept loaded, as the interpreter searches them.
     for (s64 i = 0; i < libraries.count; i++) {
         void *library = nullptr;

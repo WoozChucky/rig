@@ -12,7 +12,7 @@
 // - rig_test_make_X() returns those values: C returning it to Rig;
 // - rig_test_next_X(v) returns v with each field + 1 (a bool flipped, a
 //   pointer a byte on): both ways in one call.
-// Then four functions that run out of registers on Linux (Fact 1 of the
+// Then five functions that run out of registers on Linux (Fact 1 of the
 // plan, Review Focus 1), each giving a checksum of every field it gets, in
 // order, so a field lost, moved or swapped shows; and one struct before
 // C's `...`.
@@ -226,14 +226,21 @@ RIG_TEST_EXPORT int rig_test_check_nv(NV v) { return v.a.x == 15.5f && v.a.y == 
 RIG_TEST_EXPORT NV rig_test_make_nv(void) { return (NV){{15.5f, 16.5f}, {17.5f, 18.5f}}; }
 RIG_TEST_EXPORT NV rig_test_next_nv(NV v) { return (NV){{v.a.x + 1, v.a.y + 1}, {v.b.x + 1, v.b.y + 1}}; }
 
-// Each holds its float member, tag 0.
+// Tagged holds its float member, tag 0; Tagged16 its integer one, tag 1,
+// so a tag that crosses as 0 shows. next reads the tag C was given and
+// keeps it, + 1 to the member it names, which the program calls with
+// either member.
 RIG_TEST_EXPORT int rig_test_check_tagged(Tagged v) { return v.tag == 0 && v.f == 19.5f; }
 RIG_TEST_EXPORT Tagged rig_test_make_tagged(void) { return (Tagged){0, {.f = 19.5f}}; }
-RIG_TEST_EXPORT Tagged rig_test_next_tagged(Tagged v) { return (Tagged){v.tag, {.f = v.f + 1}}; }
+RIG_TEST_EXPORT Tagged rig_test_next_tagged(Tagged v) {
+    return v.tag ? (Tagged){1, {.i = v.i + 1}} : (Tagged){0, {.f = v.f + 1}};
+}
 
-RIG_TEST_EXPORT int rig_test_check_tagged16(Tagged16 v) { return v.tag == 0 && v.d == 20.25; }
-RIG_TEST_EXPORT Tagged16 rig_test_make_tagged16(void) { return (Tagged16){0, {.d = 20.25}}; }
-RIG_TEST_EXPORT Tagged16 rig_test_next_tagged16(Tagged16 v) { return (Tagged16){v.tag, {.d = v.d + 1}}; }
+RIG_TEST_EXPORT int rig_test_check_tagged16(Tagged16 v) { return v.tag == 1 && v.i == -6000000000; }
+RIG_TEST_EXPORT Tagged16 rig_test_make_tagged16(void) { return (Tagged16){1, {.i = -6000000000}}; }
+RIG_TEST_EXPORT Tagged16 rig_test_next_tagged16(Tagged16 v) {
+    return v.tag ? (Tagged16){1, {.i = v.i + 1}} : (Tagged16){0, {.d = v.d + 1}};
+}
 
 // The pointer is an address no one reads, 0x1000, printed as a number.
 RIG_TEST_EXPORT int rig_test_check_pn(PN v) { return v.p == (void *)0x1000 && v.n == 48; }
@@ -283,8 +290,8 @@ RIG_TEST_EXPORT unsigned long long rig_test_mixed(double a, double b, double c, 
     return mix(h, y.i);
 }
 
-// The result's hidden pointer takes rdi on Linux, so after five integers
-// s finds one register left and goes on the stack. The result is the
+// The result's hidden pointer takes rdi on Linux, and the five integers the
+// other five, so s finds none left and goes on the stack. The result is the
 // checksum, its negation and 24.
 RIG_TEST_EXPORT S24 rig_test_sret_regs(long long a, long long b, long long c, long long d, long long e, S16 s) {
     unsigned long long h = 0;
@@ -293,6 +300,21 @@ RIG_TEST_EXPORT S24 rig_test_sret_regs(long long a, long long b, long long c, lo
     h = mix(h, c);
     h = mix(h, d);
     h = mix(h, e);
+    h = mix(h, s.a);
+    h = mix(h, s.b);
+    return (S24){(long long)h, -(long long)h, 24};
+}
+
+// After the hidden pointer and four integers one register is left, r9, so
+// on Linux s, which needs two, goes on the stack; were the pointer not
+// counted, s would take r8 and r9, where C doesn't look. The result is as
+// rig_test_sret_regs's.
+RIG_TEST_EXPORT S24 rig_test_sret_four(long long a, long long b, long long c, long long d, S16 s) {
+    unsigned long long h = 0;
+    h = mix(h, a);
+    h = mix(h, b);
+    h = mix(h, c);
+    h = mix(h, d);
     h = mix(h, s.a);
     h = mix(h, s.b);
     return (S24){(long long)h, -(long long)h, 24};

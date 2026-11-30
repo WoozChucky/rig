@@ -56,6 +56,13 @@
 // whole, and one at least (its NAME.exit is the compiled run's).
 // The interpreter is always bin/unit-tests's, whatever RIG is given.
 //
+// Then C of the runner's own, built as a NAME.c is: rig build of a program
+// given an object and two static libraries with --link, each linked, in
+// the order given (link_order_test), and bin/unit-tests --interpret of one
+// given two --c-library libraries, searched after the C library, in the
+// order given (c_libraries_test), each twice, the libraries in either
+// order.
+//
 // Then four fixed cases: rig build without -o from another directory
 // (default_output_test), a runtime error's order after the program's
 // output when stdout and stderr are one pipe (merged_output_test),
@@ -781,6 +788,48 @@ static String fltused_object(Arena *a, String clang, String *why) {
 }
 #endif
 
+// The pinned clang (find_clang) in *clang, to build the C at `source` with.
+// {} when there is one, otherwise why not.
+static String clang_for(Arena *a, String source, String *clang) {
+    *clang = find_clang(a);
+    if (clang->count) return {};
+    return string_printf(a, "no %s to build " STR_FMT " with in $RIG_LLVM_DIR/bin or %s/bin", CLANG, STR_ARG(source),
+                         LLVM_DEPS);
+}
+
+// The C at `source` built into the dynamic library `library`, by way of the
+// object `compiled`, for bin/unit-tests --interpret's --c-library, linked
+// by the linker beside rig. {} when it's built, otherwise why not (which
+// step failed, with what it wrote).
+static String c_library(Arena *a, String rig, String clang, String source, String compiled, String library) {
+    Array<String> argv = {};
+#ifdef _WIN32
+    String why =
+        c_build_step(a, "clang", c_compile_command(a, clang, source, "__declspec(dllexport)", false, compiled));
+    if (why.count) return why;
+    String fltused = fltused_object(a, clang, &why);
+    if (why.count) return why;
+    array_add(&argv, load_path(a, rig, str("lld-link.exe"), HOST_IS_WINDOWS));
+    const char *flags[] = {"/nologo", "/dll", "/noentry", "/nodefaultlib"};
+    for (const char *flag : flags) array_add(&argv, str(flag));
+    array_add(&argv, string_printf(a, "/out:" STR_FMT, STR_ARG(library)));
+    array_add(&argv, compiled);
+    array_add(&argv, fltused);
+    array_add(&argv, load_path(a, rig, str("ucrtbase.lib"), HOST_IS_WINDOWS));
+    array_add(&argv, load_path(a, rig, str("kernel32.lib"), HOST_IS_WINDOWS));
+    return c_build_step(a, "lld-link", argv);
+#else
+    String why = c_build_step(a, "clang", c_compile_command(a, clang, source, "", true, compiled));
+    if (why.count) return why;
+    array_add(&argv, load_path(a, rig, str("ld.lld"), HOST_IS_WINDOWS));
+    array_add(&argv, str("-shared"));
+    array_add(&argv, str("-o"));
+    array_add(&argv, library);
+    array_add(&argv, compiled);
+    return c_build_step(a, "ld.lld", argv);
+#endif
+}
+
 // Builds tests/run/NAME.c, when there is one, with the pinned clang: into
 // *object, .build/tests/NAME_c.obj or .o, for rig build's --link, when
 // object isn't null; into *library, .build/tests/NAME_c.dll or
@@ -793,12 +842,9 @@ static bool build_test_c(Arena *a, String rig, String name, String *object, Stri
     *why = {};
     String source = string_printf(a, "tests/run/" STR_FMT ".c", STR_ARG(name));
     if (!os_file_exists(source)) return false;
-    String clang = find_clang(a);
-    if (!clang.count) {
-        *why = string_printf(a, "no %s to build " STR_FMT " with in $RIG_LLVM_DIR/bin or %s/bin", CLANG,
-                             STR_ARG(source), LLVM_DEPS);
-        return false;
-    }
+    String clang = {};
+    *why = clang_for(a, source, &clang);
+    if (why->count) return false;
     if (object) {
         *object = string_printf(a, ".build/tests/" STR_FMT "_c%s", STR_ARG(name), OBJ);
         *why = c_build_step(a, "clang", c_compile_command(a, clang, source, "", false, *object));
@@ -806,37 +852,53 @@ static bool build_test_c(Arena *a, String rig, String name, String *object, Stri
     }
     if (library) {
         String compiled = string_printf(a, ".build/tests/" STR_FMT "_c_library%s", STR_ARG(name), OBJ);
-        Array<String> argv = {};
 #ifdef _WIN32
         *library = string_printf(a, ".build/tests/" STR_FMT "_c.dll", STR_ARG(name));
-        *why = c_build_step(a, "clang",
-                            c_compile_command(a, clang, source, "__declspec(dllexport)", false, compiled));
-        if (why->count) return false;
-        String fltused = fltused_object(a, clang, why);
-        if (why->count) return false;
-        array_add(&argv, load_path(a, rig, str("lld-link.exe"), HOST_IS_WINDOWS));
-        const char *flags[] = {"/nologo", "/dll", "/noentry", "/nodefaultlib"};
-        for (const char *flag : flags) array_add(&argv, str(flag));
-        array_add(&argv, string_printf(a, "/out:" STR_FMT, STR_ARG(*library)));
-        array_add(&argv, compiled);
-        array_add(&argv, fltused);
-        array_add(&argv, load_path(a, rig, str("ucrtbase.lib"), HOST_IS_WINDOWS));
-        array_add(&argv, load_path(a, rig, str("kernel32.lib"), HOST_IS_WINDOWS));
-        *why = c_build_step(a, "lld-link", argv);
 #else
         *library = string_printf(a, ".build/tests/lib" STR_FMT "_c.so", STR_ARG(name));
-        *why = c_build_step(a, "clang", c_compile_command(a, clang, source, "", true, compiled));
-        if (why->count) return false;
-        array_add(&argv, load_path(a, rig, str("ld.lld"), HOST_IS_WINDOWS));
-        array_add(&argv, str("-shared"));
-        array_add(&argv, str("-o"));
-        array_add(&argv, *library);
-        array_add(&argv, compiled);
-        *why = c_build_step(a, "ld.lld", argv);
 #endif
+        *why = c_library(a, rig, clang, source, compiled, *library);
         if (why->count) return false;
     }
     return true;
+}
+
+// The static library `archive` holding the one object `object`, for rig
+// build's --link. On Windows lld-link /lib makes it, the linker beside rig.
+// On Linux the runner writes it, as the pinned LLVM has no ar: an ar
+// archive ("!<arch>\n", then each member's 60-byte header, its name, a
+// date, owner, group and mode no linker reads, and its size, then its
+// bytes, padded to an even length), with no symbol index, which ld.lld
+// doesn't need: it reads the members' symbols itself. {} when it's made,
+// otherwise why not.
+static String c_archive(Arena *a, String rig, String object, String archive) {
+#ifdef _WIN32
+    Array<String> argv = {};
+    array_add(&argv, load_path(a, rig, str("lld-link.exe"), HOST_IS_WINDOWS));
+    array_add(&argv, str("/lib"));
+    array_add(&argv, str("/nologo"));
+    array_add(&argv, string_printf(a, "/out:" STR_FMT, STR_ARG(archive)));
+    array_add(&argv, object);
+    return c_build_step(a, "lld-link /lib", argv);
+#else
+    (void)rig;
+    String bytes = {};
+    if (!os_read_file(a, object, &bytes)) {
+        return string_printf(a, "couldn't read " STR_FMT ": " STR_FMT, STR_ARG(object), STR_ARG(os_error_message(a)));
+    }
+    String header = string_printf(a, "!<arch>\n%-16s%-12s%-6s%-6s%-8s%-10lld`\n", "member.o/", "0", "0", "0", "644",
+                                  (long long)bytes.count);
+    // Copied, not printed: an object's bytes hold zeros, where %.*s stops.
+    s64 count = header.count + bytes.count + bytes.count % 2;
+    u8 *data = (u8 *)arena_alloc(a, (u64)count, 1);
+    memcpy(data, header.data, (size_t)header.count);
+    memcpy(data + header.count, bytes.data, (size_t)bytes.count);
+    if (bytes.count % 2) data[count - 1] = '\n';
+    if (!os_write_file(archive, String{data, count})) {
+        return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(archive), STR_ARG(os_error_message(a)));
+    }
+    return {};
+#endif
 }
 
 // A program that must build, with --quiet, printing its .build.out (nothing
@@ -937,6 +999,161 @@ static String interpreted_test(Arena *a, String unit_tests, String name) {
     String start = string_slice(whole, 0, end);
     if (!string_eq(ran.out, start)) {
         return first_difference(a, "stdout (the .build.out, then the start of the .out)", start, ran.out);
+    }
+    return {};
+}
+
+// `text` written to .build/tests/c-link/NAME, for link_order_test and
+// c_libraries_test: its path, or {} with *why set.
+static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
+    os_make_directory(str(".build/tests/c-link"));
+    String path = string_printf(a, ".build/tests/c-link/%s", name);
+    if (os_write_file(path, str(text))) return path;
+    *why = string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(path), STR_ARG(os_error_message(a)));
+    return {};
+}
+
+// rig build of a program calling C in three --link files: the object
+// .build/tests/c-link/first.obj (.o on Linux), whose rig_test_link_first
+// gives x * 10, then two static libraries (c_archive), one.lib and two.lib
+// (.a), each with a rig_test_link_which of its own, giving 1 and 2. The
+// program prints first(4) and which(): 40, and the first library's which,
+// as the linker takes a symbol from the first archive that has it and
+// leaves the others: 1, or 2 when `reversed` gives two first. So every
+// --link reaches the linker, a static library's too, in the order given
+// (spec 10.1).
+static String link_order_test(Arena *a, String rig, bool reversed) {
+    String why = {};
+    String first_c = c_link_file(a, "first.c", "int rig_test_link_first(int x) { return x * 10; }\n", &why);
+    String one_c = c_link_file(a, "one.c", "int rig_test_link_which(void) { return 1; }\n", &why);
+    String two_c = c_link_file(a, "two.c", "int rig_test_link_which(void) { return 2; }\n", &why);
+    String source = c_link_file(a, "order.rig",
+                                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                "rig_test_link_first :: (x: s32) -> s32 #foreign libc;\n"
+                                "rig_test_link_which :: () -> s32 #foreign libc;\n"
+                                "main :: () { printf(\"%d %d\\n\", rig_test_link_first(4), rig_test_link_which()); }\n",
+                                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, first_c, &clang);
+    if (why.count) return why;
+#ifdef _WIN32
+    const char *library = ".lib";
+#else
+    const char *library = ".a";
+#endif
+    String first = string_printf(a, ".build/tests/c-link/first%s", OBJ);
+    String one = string_printf(a, ".build/tests/c-link/one%s", library);
+    String two = string_printf(a, ".build/tests/c-link/two%s", library);
+    String one_object = string_printf(a, ".build/tests/c-link/one%s", OBJ);
+    String two_object = string_printf(a, ".build/tests/c-link/two%s", OBJ);
+    why = c_build_step(a, "clang", c_compile_command(a, clang, first_c, "", false, first));
+    if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, one_c, "", false, one_object));
+    if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, two_c, "", false, two_object));
+    if (!why.count) why = c_archive(a, rig, one_object, one);
+    if (!why.count) why = c_archive(a, rig, two_object, two);
+    if (why.count) return why;
+
+    String program = string_printf(a, ".build/tests/c-link/order%s", EXE);
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, source);
+    array_add(&argv, str("-o"));
+    array_add(&argv, program);
+    array_add(&argv, str("--quiet"));
+    String links[] = {first, reversed ? two : one, reversed ? one : two};
+    for (String link : links) {
+        array_add(&argv, str("--link"));
+        array_add(&argv, link);
+    }
+    why = build_program(a, argv, {}, program);
+    if (why.count) return why;
+    Array<String> command = {};
+    array_add(&command, program);
+    Process_Result ran = {};
+    bool started = run(a, command, {}, &ran, &why);
+    array_free(&command);
+    if (!started) return why;
+    String expected = str(reversed ? "40 2\n" : "40 1\n");
+    String out = normalise_newlines(a, ran.out);
+    if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
+    if (ran.exit_code != 0 || ran.err.count) {
+        String code = exit_code_text(a, ran.exit_code);
+        return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
+    }
+    return {};
+}
+
+// bin/unit-tests --interpret of a program calling C in two --c-library
+// libraries, .build/tests/c-link/library_one.dll and library_two.dll (.so
+// on Linux), each with a rig_test_link_which of its own, giving 1 and 2,
+// and a function the C library has too, giving 999 for any text:
+// kernel32.dll's lstrlenA on Windows, libc's strlen on Linux. The program
+// prints that function's length of "abc" and which(): 3, the C library's,
+// which a library can't shadow, and the first library's which: 1, or 2
+// when `reversed` loads library_two first. So the C library is searched
+// first, then each library in the order given (spec 10.8,
+// interp_add_c_library).
+static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
+#ifdef _WIN32
+    const char *shadow = "RIG_TEST_EXPORT int lstrlenA(const char *s) { (void)s; return 999; }\n";
+    const char *length = "length :: (s: *u8) -> s32 #foreign libc \"lstrlenA\";\n";
+    const char *library = ".dll";
+#else
+    const char *shadow = "RIG_TEST_EXPORT unsigned long strlen(const char *s) { (void)s; return 999; }\n";
+    const char *length = "length :: (s: *u8) -> u64 #foreign libc \"strlen\";\n";
+    const char *library = ".so";
+#endif
+    String why = {};
+    String one_c = c_link_file(
+        a, "library_one.c",
+        string_cstr(a, string_printf(a, "RIG_TEST_EXPORT int rig_test_link_which(void) { return 1; }\n%s", shadow)),
+        &why);
+    String two_c = c_link_file(
+        a, "library_two.c",
+        string_cstr(a, string_printf(a, "RIG_TEST_EXPORT int rig_test_link_which(void) { return 2; }\n%s", shadow)),
+        &why);
+    String source = c_link_file(
+        a, "libraries.rig",
+        string_cstr(a, string_printf(a,
+                                     "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                     "%s"
+                                     "rig_test_link_which :: () -> s32 #foreign libc;\n"
+                                     "main :: () { printf(\"%%d %%d\\n\", cast(s32) length(\"abc\"), "
+                                     "rig_test_link_which()); }\n",
+                                     length)),
+        &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, one_c, &clang);
+    if (why.count) return why;
+    String one = string_printf(a, ".build/tests/c-link/library_one%s", library);
+    String two = string_printf(a, ".build/tests/c-link/library_two%s", library);
+    why = c_library(a, runner_rig, clang, one_c, string_printf(a, ".build/tests/c-link/library_one%s", OBJ), one);
+    if (!why.count) {
+        why = c_library(a, runner_rig, clang, two_c, string_printf(a, ".build/tests/c-link/library_two%s", OBJ), two);
+    }
+    if (why.count) return why;
+
+    Array<String> argv = {};
+    array_add(&argv, unit_tests);
+    array_add(&argv, str("--interpret"));
+    array_add(&argv, source);
+    array_add(&argv, str("--c-library"));
+    array_add(&argv, reversed ? two : one);
+    array_add(&argv, str("--c-library"));
+    array_add(&argv, reversed ? one : two);
+    Process_Result ran = {};
+    bool started = run_within(a, argv, {}, INTERPRETED_TIMEOUT, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String expected = str(reversed ? "3 2\n" : "3 1\n");
+    String out = normalise_newlines(a, ran.out);
+    if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
+    if (ran.exit_code != 0 || ran.err.count) {
+        String code = exit_code_text(a, ran.exit_code);
+        return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
     }
     return {};
 }
@@ -1116,8 +1333,9 @@ static const char *PRINTING_BUILD_PROGRAM = ".build/tests/printing_build_program
 static const char *PRINTED_WHILE_CHECKING = "checked\n";
 
 // The file build_program_options_test gives a build program with --link:
-// an empty one, which rig reads, as it reads every --link file before the
-// program, and never links, as it refuses the build program first.
+// an empty one, which rig can read, as every --link file must be before
+// the program is read, and never links, as it refuses the build program
+// first.
 static const char *NOT_LINKED = ".build/tests/not_linked.o";
 
 // Writes PRINTING_BUILD_PROGRAM: {} when it's written, otherwise why not.
@@ -2348,7 +2566,17 @@ static const Command_Case COMMAND_CASES[] = {
      "rig: error: cannot read 'tests/missing.o': "},
     {"--link of a directory", {"build", "tests/run/hello.rig", "--link", "tests/run"}, 1,
      "rig: error: cannot read 'tests/run': "},
-    // The files to link are read before anything of the program is.
+    // Each --link file is checked, in the order given: the first that
+    // can't be read is said.
+    {"--link twice, the second of a file that isn't there",
+     {"build", "tests/run/hello.rig", "--link", "tests/run/hello.rig", "--link", "tests/missing.o"},
+     1,
+     "rig: error: cannot read 'tests/missing.o': "},
+    {"--link twice, of two files that aren't there",
+     {"build", "tests/run/hello.rig", "--link", "tests/missing1.o", "--link", "tests/missing2.o"},
+     1,
+     "rig: error: cannot read 'tests/missing1.o': "},
+    // The files to link are checked before anything of the program is read.
     {"--link of a file that isn't there, before the main file",
      {"build", "tests/missing.rig", "--link", "tests/missing.o"},
      1,
@@ -4358,6 +4586,14 @@ int main(int argc, char **argv) {
     s64 passed = 0, failed = 0;
     run_directory(&a, rig, "", "tests/run", run_test, &passed, &failed);
     run_directory(&a, unit_tests, "interpreted ", "tests/run", interpreted_test, &passed, &failed);
+    report("rig build links an object and two static libraries, in the order given", link_order_test(&a, rig, false),
+           &passed, &failed);
+    report("rig build links two static libraries in the other order", link_order_test(&a, rig, true), &passed,
+           &failed);
+    report("interpret mode finds the C library's functions first, then each --c-library's in order",
+           c_libraries_test(&a, unit_tests, false), &passed, &failed);
+    report("interpret mode searches two --c-library libraries in the other order",
+           c_libraries_test(&a, unit_tests, true), &passed, &failed);
     report("rig build without -o, from another directory", default_output_test(&a, rig), &passed, &failed);
     report("a runtime error after the program's output, both in one pipe", merged_output_test(&a, rig), &passed,
            &failed);

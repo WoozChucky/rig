@@ -3778,8 +3778,11 @@ TEST(interpret_mode_loads_c_libraries) {
     // anything is read, for the program's foreign procedures to be found
     // in after the C library's (spec 10.8): a system library by its bare
     // name loads, and the program runs. One that can't be loaded is said,
-    // exit status 1, and the program doesn't run; --c-library with no
-    // path, or an empty one, is the usage.
+    // exit status 1, and the program doesn't run, nor is read; --c-library
+    // with no path, or an empty one, is the usage. Which library a foreign
+    // procedure is found in, the C library first and then each in order,
+    // is the runner's to check: it builds libraries to load
+    // (c_libraries_test).
     Arena a = arena_make();
     String path = interpret_test_file(&a, "libraries",
                                       "puts :: (s: *u8) -> s32 #foreign libc;\n"
@@ -3805,6 +3808,14 @@ TEST(interpret_mode_loads_c_libraries) {
     CHECK_EQ(r.err.count ? r.err.data[r.err.count - 1] : 0, '\n');
     CHECK_STR(r.out, "");
     CHECK_EQ(r.exit_code, 1);
+    // Loaded before FILE is read: with no FILE either, the library is
+    // said, alone.
+    String loaded_first[] = {str(".build/tests/interp/no-such-file.rig"), option,
+                             str(".build/tests/interp/no-such-library")};
+    Process_Result first = interpret_test_run(&a, loaded_first, 3, false);
+    CHECK_STR(first.err, string_cstr(&a, r.err));
+    CHECK_STR(first.out, "");
+    CHECK_EQ(first.exit_code, 1);
 
     const char *usage =
         "usage: unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]\n";
