@@ -500,6 +500,10 @@ static void *thread_start(void *start) {
     return nullptr;
 }
 
+// The signals the crash hook catches (os_flush_streams_on_crash): a fault's,
+// a bad instruction's, a division by zero's and abort's.
+static const int os_crash_signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+
 bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data) {
     Thread_Start start = {fn, data};
     pthread_attr_t attributes;
@@ -512,7 +516,19 @@ bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data) {
         os_last_error = error;
         return false;
     }
+    // A crash signal sent to the whole process, with kill, goes to a thread
+    // that doesn't block it, the main thread first, which would run the
+    // crash hook's handler (os_flush_streams_on_crash) while the new thread
+    // went on running. Blocked here while it runs, it goes to the new
+    // thread, the one doing the work, which dies of it as of a raise. The
+    // new thread doesn't block them: it was made before, and a thread
+    // starts with its creator's mask.
+    sigset_t crashes, before;
+    sigemptyset(&crashes);
+    for (int crash : os_crash_signals) sigaddset(&crashes, crash);
+    pthread_sigmask(SIG_BLOCK, &crashes, &before);
     pthread_join(thread, nullptr);
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
     return true;
 }
 
@@ -553,7 +569,11 @@ void os_release_inaccessible(void *p, u64 size) {
 // as this returns. Returning alone isn't enough: a fault would happen again
 // at the same instruction, but a signal sent with raise or kill, which C
 // the compiler runs may call, isn't sent again, and the process would go
-// on. A fault inside the flush ends the process with the default action.
+// on. raise sends it to this thread alone, so this must run on the thread
+// doing the work, which would otherwise go on: a signal sent with kill, to
+// the whole process, comes here on that thread too, as os_run_on_stack's
+// waiting thread blocks these signals. A fault inside the flush ends the
+// process with the default action.
 static void os_flush_on_signal(int crash) {
     fflush(nullptr);
     raise(crash);
@@ -564,8 +584,7 @@ static bool os_install_crash_flush() {
     flush.sa_handler = os_flush_on_signal;
     flush.sa_flags = SA_RESETHAND;
     sigemptyset(&flush.sa_mask);
-    const int crashes[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
-    for (int crash : crashes) sigaction(crash, &flush, nullptr);
+    for (int crash : os_crash_signals) sigaction(crash, &flush, nullptr);
     return true;
 }
 

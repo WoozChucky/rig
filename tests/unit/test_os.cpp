@@ -9,10 +9,13 @@
 #include <time.h>  // time(), for the timeouts
 #ifndef _WIN32
 #include <errno.h>     // errno, EISDIR, EINVAL, ENOENT, ENOMEM (mincore's), ENOTDIR
+#include <fcntl.h>     // O_WRONLY, for the crash hook's child
 #include <signal.h>    // SIGSEGV, the touched reservation's death
+#include <spawn.h>     // posix_spawn, for the crash hook's child
 #include <stdlib.h>    // realpath, setenv, unsetenv
 #include <sys/mman.h>  // mincore
 #include <sys/stat.h>  // mkfifo
+#include <sys/wait.h>  // waitpid, WIFSIGNALED and WTERMSIG, for the crash hook's child
 #include <unistd.h>    // symlink, unlink, sysconf
 #endif
 
@@ -868,20 +871,50 @@ TEST(crash_hook_installed_twice_flushes_once_and_dies_of_the_fault) {
     // the hook, and the process dies of the fault, with the status it has
     // without the hook. Installed twice for real, the Windows filter would
     // be its own previous one and call itself until the stack ran out, a
-    // stack overflow's status in place of the access violation's.
+    // stack overflow's status in place of the access violation's. On
+    // Windows the child installs a filter of its own first, which prints
+    // "previous": the hook, once it has flushed, calls the filter it
+    // replaced. A hook that loops, a handler that runs again and again,
+    // would leave the child running, so it has a minute.
     Arena a = arena_make();
     Array<String> argv = {};
     array_add(&argv, unit_tests_path(&a));
     array_add(&argv, str("--crash-after-two-hooks"));
     Process_Result result = {};
-    CHECK(os_run(&a, argv, &result));
+    CHECK(os_run_for(&a, argv, {}, 60, &result));
+    CHECK(!result.timed_out);
 #ifdef _WIN32
     CHECK_EQ(result.exit_code, (s32)EXCEPTION_ACCESS_VIOLATION);
+    CHECK_STR(result.out, "kept\nprevious\n");
 #else
     CHECK_EQ(result.exit_code, 128 + SIGSEGV);
-#endif
     CHECK_STR(result.out, "kept\n");
+#endif
     CHECK_STR(result.err, "");
+
+#ifndef _WIN32
+    // os_run's status is 128 + the signal for a process the signal ended,
+    // the same as an exit with that status, so the child is run again here
+    // to see how it ended: the hook raises the signal again, and the
+    // process dies of it, as with no hook (a core file where allowed, the
+    // shell's "Segmentation fault"), rather than exiting with 128 + it.
+    // Its stdout is /dev/null, so "kept" doesn't land in this one's. Only
+    // once the first run ended: waitpid has no time limit.
+    if (!result.timed_out) {
+        char *child[] = {(char *)string_cstr(&a, argv[0]), (char *)"--crash-after-two-hooks", nullptr};
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+        pid_t pid = 0;
+        int status = 0;
+        bool spawned = posix_spawn(&pid, child[0], &actions, nullptr, child, environ) == 0;
+        CHECK(spawned);
+        CHECK(spawned && waitpid(pid, &status, 0) == pid);
+        CHECK(WIFSIGNALED(status));
+        CHECK_EQ(WTERMSIG(status), SIGSEGV);
+        posix_spawn_file_actions_destroy(&actions);
+    }
+#endif
     array_free(&argv);
     arena_free(&a);
 }

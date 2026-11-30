@@ -98,6 +98,17 @@ static int self_test() {
     return wrong ? 1 : 0;
 }
 
+#ifdef _WIN32
+// --crash-after-two-hooks's own top-level filter, the one the crash hook
+// replaces: it says it ran, on a line it flushes at once, and lets the
+// exception go on.
+static LONG WINAPI print_previous(EXCEPTION_POINTERS *) {
+    fputs("previous\n", stdout);
+    fflush(stdout);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 // Helper modes for test_os.cpp, which runs this program as a child process.
 static int helper_mode(int argc, char **argv) {
 #ifdef _WIN32
@@ -241,9 +252,13 @@ static int helper_mode(int argc, char **argv) {
         // Installs the crash hook twice, prints "kept" to its stdout, a
         // pipe, so still in C's buffer, then faults as --touch-reserved
         // does: the hook must flush the line, and the second install must
-        // change nothing, so the process dies of the fault itself.
+        // change nothing, so the process dies of the fault itself. On
+        // Windows a filter of its own goes first, which prints "previous"
+        // and lets the exception go on: the hook must call it once it has
+        // flushed, after "kept".
 #ifdef _WIN32
         SetErrorMode(SEM_NOGPFAULTERRORBOX);
+        SetUnhandledExceptionFilter(print_previous);
 #else
         struct rlimit no_core = {0, 0};
         setrlimit(RLIMIT_CORE, &no_core);

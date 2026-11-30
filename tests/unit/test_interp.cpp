@@ -4179,6 +4179,22 @@ TEST(interpret_mode_keeps_output_when_c_crashes) {
     CHECK_STR(r.out, "kept\n");
 #ifdef _WIN32
     CHECK_EQ(r.exit_code, (s32)0xC0000409);
+
+    // A C function given an invalid argument, fclose(null), calls the C
+    // runtime's invalid-parameter handler, whose default ends the process
+    // with a fail-fast, the same 0xC0000409, raising no exception and no
+    // SIGABRT: the hook's own handler flushes first.
+    String invalid = interpret_test_file(&a, "invalid",
+                                         "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                         "fclose :: (f: *void) -> s32 #foreign libc;\n"
+                                         "main :: () {\n"
+                                         "    printf(\"kept\\n\");\n"
+                                         "    r := fclose(null);\n"
+                                         "    printf(\"lost\\n\");\n"
+                                         "}\n");
+    r = interpret_test_run(&a, &invalid, 1, false);
+    CHECK_STR(r.out, "kept\n");
+    CHECK_EQ(r.exit_code, (s32)0xC0000409);
 #else
     CHECK_EQ(r.exit_code, 128 + SIGABRT);
 
@@ -4186,9 +4202,13 @@ TEST(interpret_mode_keeps_output_when_c_crashes) {
     // nothing sends it again once the handler returns, as a fault is
     // repeated and abort raises again, so the hook raises it itself, and
     // the process dies of it, its output flushed, rather than going on to
-    // print "lost" and exit 0. Linux only: there a program's raise is the
-    // compiler's own C library's, the one the hook is installed in, while
-    // on Windows it is ucrtbase.dll's, whose signals are its own.
+    // print "lost" and exit 0. Then the same signal sent with kill, to the
+    // whole process rather than to the thread that runs the program: the
+    // thread os_run_on_stack waits in blocks it, so it is the program's
+    // thread that takes it, and nothing after kill runs. Linux only: there
+    // a program's raise is the compiler's own C library's, the one the
+    // hook is installed in, while on Windows it is ucrtbase.dll's, whose
+    // signals are its own.
     const int crashes[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
     for (int crash : crashes) {
         char name[32], text[256];
@@ -4206,8 +4226,62 @@ TEST(interpret_mode_keeps_output_when_c_crashes) {
         r = interpret_test_run(&a, &raises, 1, false);
         CHECK_STR(r.out, "kept\n");
         CHECK_EQ(r.exit_code, 128 + crash);
+
+        snprintf(name, sizeof name, "kill%d", crash);
+        snprintf(text, sizeof text,
+                 "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                 "getpid :: () -> s32 #foreign libc;\n"
+                 "kill :: (pid: s32, sig: s32) -> s32 #foreign libc;\n"
+                 "main :: () {\n"
+                 "    printf(\"kept\\n\");\n"
+                 "    r := kill(getpid(), %d);\n"
+                 "    printf(\"lost\\n\");\n"
+                 "}\n",
+                 crash);
+        String kills = interpret_test_file(&a, name, text);
+        r = interpret_test_run(&a, &kills, 1, false);
+        CHECK_STR(r.out, "kept\n");
+        CHECK_EQ(r.exit_code, 128 + crash);
     }
 #endif
+    arena_free(&a);
+}
+
+TEST(interpret_mode_leaves_c_output_buffered) {
+    // A C call doesn't flush C's streams first, not even with a library
+    // loaded (--c-library), which interp_call_c once did so that output
+    // survived a crash, now the crash hook's work. printf's "a" stays in
+    // stdout's buffer, a pipe's, so fully buffered, while "b", written to
+    // the descriptor itself, past that buffer, comes out at once: "ba",
+    // the "a" flushed only at exit. A flush before each call would give
+    // "ab".
+    Arena a = arena_make();
+#ifdef _WIN32
+    const char *text = "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                       "GetStdHandle :: (which: s32) -> *void #foreign libc;\n"
+                       "WriteFile :: (handle: *void, data: *u8, count: u32, written: *u32, overlapped: *void) "
+                       "-> s32 #foreign libc;\n"
+                       "main :: () {\n"
+                       "    printf(\"a\");\n"
+                       "    written : u32;\n"
+                       "    r := WriteFile(GetStdHandle(-11), \"b\", 1, *written, null);\n"
+                       "}\n";
+    String system = str("kernel32.dll");
+#else
+    const char *text = "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                       "write :: (fd: s32, data: *u8, count: u64) -> s64 #foreign libc;\n"
+                       "main :: () {\n"
+                       "    printf(\"a\");\n"
+                       "    r := write(1, \"b\", 1);\n"
+                       "}\n";
+    String system = str("libm.so.6");
+#endif
+    String path = interpret_test_file(&a, "buffered", text);
+    String words[] = {path, str("--c-library"), system};
+    Process_Result r = interpret_test_run(&a, words, 3, false);
+    CHECK_STR(r.out, "ba");
+    CHECK_STR(r.err, "");
+    CHECK_EQ(r.exit_code, 0);
     arena_free(&a);
 }
 

@@ -8,7 +8,7 @@
 #include <windows.h>
 #include <corecrt_startup.h>  // _configure_wide_argv
 #include <signal.h>           // signal and SIGABRT, for os_flush_streams_on_crash
-#include <stdlib.h>           // __p___argc, __p___wargv
+#include <stdlib.h>           // __p___argc, __p___wargv; _set_invalid_parameter_handler, for os_flush_streams_on_crash
 
 // GetLastError() of the last failing os_ function.
 static DWORD os_last_error;
@@ -730,9 +730,21 @@ static void os_flush_on_abort(int) {
     fflush(nullptr);
 }
 
+// A C runtime function given an invalid argument, fclose(null) or
+// printf(null), calls the invalid-parameter handler. The default one ends
+// the process with a fail-fast, which raises no exception and no SIGABRT,
+// so neither of the others would see it. This one flushes and then fails
+// fast as the default does, with the same status (0xC0000409). It must not
+// return: the function that called it would go on, returning EINVAL.
+static void os_flush_on_invalid_parameter(const wchar_t *, const wchar_t *, const wchar_t *, unsigned, uintptr_t) {
+    fflush(nullptr);
+    __fastfail(FAST_FAIL_INVALID_ARG);
+}
+
 static bool os_install_crash_flush() {
     os_previous_crash_filter = SetUnhandledExceptionFilter(os_flush_on_exception);
     signal(SIGABRT, os_flush_on_abort);
+    _set_invalid_parameter_handler(os_flush_on_invalid_parameter);
     return true;
 }
 
