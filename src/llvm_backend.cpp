@@ -271,9 +271,12 @@ static void mark_extensions(Backend *b, Ir_Proc *p, LLVMValueRef function_or_cal
 // and LLVM copies them into the argument area, each argument there aligned
 // to 8 as the System V convention lays it out, where the callee finds
 // them, as clang's ptr byval(%struct.Matrix) align 8. In a definition the
-// ptr is the address of that copy, the callee's own. Without the mark LLVM
-// would pass the pointer itself, in a register, where C looks for the
-// bytes on the stack. Windows has none: there a struct C passes in memory
+// ptr is the address of that copy, the callee's own. At a call the align
+// also promises LLVM the ptr is aligned to 8, so the caller's copy it
+// points at is, whatever the aggregate's own alignment (lower.cpp's
+// pass_c_argument), as clang aligns its. Without the mark LLVM would pass
+// the pointer itself, in a register, where C looks for the bytes on the
+// stack. Windows has none: there a struct C passes in memory
 // is passed by reference, a plain ptr to the caller's copy (lowering made
 // it), as clang passes it.
 static void mark_c_parameters(Backend *b, Ir_Proc *p, LLVMValueRef function_or_call, bool is_call) {
@@ -1735,19 +1738,21 @@ static u64 debug_constant_bits(Type *t, u64 bits) {
 //   A C++ reference, `[]int &`, would be closer to a parameter, but LLVM-C
 //   makes a reference type without a size, and CodeView would then call it a
 //   32-bit pointer.)
-// - Each hidden result pointer (one per aggregate result, the IR's first
-//   parameters) is a parameter variable too, the first ones, so a debugger
-//   shows it and calls the procedure with it, before the context: gdb's
-//   `print make(&q, context, 7)`, cdb's `.call make(&q, context, 7)`. It's
-//   stored into a slot of its own like an aggregate parameter's address,
-//   and the variable is the slot: a pointer to the result's type. It's
-//   named result$ (result$1, result$2, ... for several), which can't be a
-//   Rig name (Rig's names are C's: letters, digits and '_'), but which both
-//   debuggers take in an expression (gdb's `print result$`, cdb's `??
-//   result$`), where gdb would take $result for one of its own convenience
-//   variables. (What it points at, the caller's temporary, holds the result
-//   once `return` has copied it there.) It's artificial (DW_AT_artificial):
-//   made by the compiler, not declared in the source.
+// - Each hidden result pointer of a Rig procedure (one per aggregate
+//   result, the IR's first parameters; a C signature's sret pointer is
+//   none, result_pointers) is a parameter variable too, the first ones, so
+//   a debugger shows it and calls the procedure with it, before the
+//   context: gdb's `print make(&q, context, 7)`, cdb's `.call make(&q,
+//   context, 7)`. It's stored into a slot of its own like an aggregate
+//   parameter's address, and the variable is the slot: a pointer to the
+//   result's type. It's named result$ (result$1, result$2, ... for
+//   several), which can't be a Rig name (Rig's names are C's: letters,
+//   digits and '_'), but which both debuggers take in an expression (gdb's
+//   `print result$`, cdb's `?? result$`), where gdb would take $result for
+//   one of its own convenience variables. (What it points at, the caller's
+//   temporary, holds the result once `return` has copied it there.) It's
+//   artificial (DW_AT_artificial): made by the compiler, not declared in
+//   the source.
 // - The context (spec 7.10) is a variable in a slot (IR_VAR_SLOT) named
 //   context, artificial too (Ir_Var.artificial): in a procedure that takes
 //   it, the hidden parameter after the result pointers, its ArgNo the one
@@ -2371,7 +2376,8 @@ static void backend_free(Backend *b) {
 
 // The module llvm_ir_text prints: built and verified, then optimised when
 // `optimize` is set. False with `error` set when LLVM doesn't know the
-// target, the module doesn't verify or LLVM refuses the pipeline; either way
+// target, the module doesn't verify, it was lowered for another target
+// than t (backend_build) or LLVM refuses the pipeline; either way
 // the caller calls backend_free. llvm_emit_object takes the same two steps
 // itself, to time each.
 static bool backend_prepare(Backend *b, Ir_Module *m, Target t, bool optimize, Arena *a, String *error) {

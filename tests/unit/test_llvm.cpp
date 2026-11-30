@@ -2840,7 +2840,8 @@ TEST(llvm_passes_structs_to_c_on_windows) {
     // On x86_64-pc-windows-msvc: a Vector2, 8 bytes, in an integer register
     // whatever its fields; a Matrix and an ID by a pointer to the caller's
     // copy, a Matrix and a DI returned through sret. Nothing is byval:
-    // Windows never copies an argument onto the stack.
+    // Windows never copies a struct's bytes into the argument area; one it
+    // doesn't pass as an integer goes as a pointer to the caller's copy.
     Arena a = arena_make();
     String text = llvm_text(&a, lower_source(&a, C_BY_VALUE, TARGET_WINDOWS_X64), TARGET_WINDOWS_X64);
     CHECK(contains(text, "declare i64 @add(i64, i64)"));
@@ -2882,11 +2883,12 @@ TEST(llvm_module_target_must_match) {
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a, C_BY_VALUE, TARGET_LINUX_X64);
     String text = {}, error = {};
+    String expected = str("the module was lowered for 'x86_64-pc-linux-gnu', not 'x86_64-pc-windows-msvc'");
     CHECK(!llvm_ir_text(&a, m, TARGET_WINDOWS_X64, &text, &error));
-    CHECK(contains(error, "lowered for"));
+    CHECK(string_eq(error, expected));
     error = {};
     CHECK(!llvm_emit_object(m, TARGET_WINDOWS_X64, str("no-such-directory/never.obj"), false, &a, &error));
-    CHECK(contains(error, "lowered for"));
+    CHECK(string_eq(error, expected));
     CHECK(llvm_ir_text(&a, m, TARGET_LINUX_X64, &text, &error));
     arena_free(&a);
 }

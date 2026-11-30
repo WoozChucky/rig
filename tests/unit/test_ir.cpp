@@ -8165,10 +8165,12 @@ TEST(ir_passes_structs_to_c_on_linux) {
                        "  %18 = local 8 align 8\n"  // the result's piece slot
                        "  store f64 %17, %18\n"
                        "  copy %12, %18, 8\n"));
-    // m in %19: the result's temporary, then m's copy, its address passed.
+    // m in %19: the result's temporary, then m's copy, its address passed,
+    // aligned to 8 though a Matrix is to 4: the call's byval says align 8,
+    // which promises the pointer is.
     CHECK(contains(ir, "  %20 = local 64 align 4\n"  // n
                        "  %21 = local 64 align 4\n"  // the result, through sret
-                       "  %22 = local 64 align 4\n"  // m's copy, byval
+                       "  %22 = local 64 align 8\n"  // m's copy, byval
                        "  copy %22, %19, 64\n"
                        "  call @big(%21, %22)\n"
                        "  copy %20, %21, 64\n"));
@@ -8194,7 +8196,7 @@ TEST(ir_passes_structs_to_c_on_windows) {
     // as one i64, whatever its fields; a Matrix and an ID, neither 1, 2, 4
     // nor 8 bytes, by reference to the caller's copy, and a Matrix and a DI
     // returned through a hidden pointer (sret). No byval: Windows never
-    // copies onto the stack.
+    // copies a struct's bytes into the argument area.
     Arena a = arena_make();
     String ir = ir_print(&a, lower_source(&a, C_BY_VALUE, TARGET_WINDOWS_X64));
     CHECK(contains(ir, "foreign proc @add(i64, i64) -> i64\n"));
@@ -8492,13 +8494,16 @@ static const char *const C_CALL_MATRIX_VALUE = "Matrix :: struct { m: [16]float3
 TEST(ir_calls_c_call_values_with_their_own_signature) {
     // A call through a #c_call value passes what C takes, and its signature
     // says so, for the backend's function type: the result's temporary
-    // first, through sret, then m's copy, byval on Linux, by reference on
-    // Windows. f is in %0 and m in %2.
+    // first, through sret, then m's copy, byval on Linux, aligned to 8 as
+    // byval's align says, by reference on Windows, aligned as a Matrix is.
+    // f is in %0 and m in %2.
     const char *passed = "  %3 = local 64 align 4\n"  // n
                          "  %4 = load ptr %0\n"
-                         "  %5 = local 64 align 4\n"  // the result, through sret
-                         "  %6 = local 64 align 4\n"  // m's copy
-                         "  copy %6, %2, 64\n";
+                         "  %5 = local 64 align 4\n";  // the result, through sret
+    const char *copied[] = {"  %6 = local 64 align 8\n"  // m's copy
+                            "  copy %6, %2, 64\n",
+                            "  %6 = local 64 align 4\n"
+                            "  copy %6, %2, 64\n"};
     const char *called = "  call %4(%5, %6)\n"
                          "  copy %3, %5, 64\n";
     Arena a = arena_make();
@@ -8508,6 +8513,7 @@ TEST(ir_calls_c_call_values_with_their_own_signature) {
         Ir_Module *m = lower_source(&a, C_CALL_MATRIX_VALUE, targets[i]);
         String ir = ir_print(&a, m);
         CHECK(contains(ir, passed));
+        CHECK(contains(ir, copied[i]));
         CHECK(contains(ir, called));
         Ir_Instr *call = first_indirect_call(ir_proc_named(m, "main"));
         CHECK(call != nullptr);

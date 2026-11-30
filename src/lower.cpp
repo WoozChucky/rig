@@ -2538,9 +2538,13 @@ static s32 lower_argument(Lowering *l, Ast *arg, Type *t) {
 //   never loaded with its neighbour's bytes. And so is one aligned below
 //   its piece, on either system: a Vector2, aligned to 4, read as one f64
 //   or i64;
-// - memory, or a reference: a copy in a temporary of its own, as a Rig
-//   procedure's aggregate argument is (pass_argument), its address passed;
-//   a byval one the call copies again, onto the stack;
+// - a reference: a copy in a temporary of its own, as a Rig procedure's
+//   aggregate argument is (pass_argument), its address passed;
+// - memory: the same, but the temporary aligned to 8 at least, whatever
+//   t's alignment: the call copies it again, onto the stack, and its
+//   byval's align 8 (llvm_backend.cpp's mark_c_parameters) promises LLVM
+//   the address it's given is aligned so, as clang aligns its copy. A
+//   Matrix, aligned to 4, is copied into a local 64 align 8;
 // - ignored, of size 0: nothing.
 static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<s32> *args) {
     switch (part.pass) {
@@ -2557,7 +2561,15 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
         }
         return;
     }
-    case C_PASS_MEMORY:
+    case C_PASS_MEMORY: {
+        Ir_Instr *local = emit(l, IR_LOCAL, IR_VOID);
+        local->constant = (u64)t->size;
+        local->align = (u32)(t->align < 8 ? 8 : t->align);
+        s32 copy = local->result;
+        emit_put(l, t, value, copy);
+        array_add(args, copy);
+        return;
+    }
     case C_PASS_REFERENCE: array_add(args, pass_argument(l, value, t)); return;
     case C_PASS_IGNORED: return;
     }
@@ -5508,9 +5520,11 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
     // caller's copy, but a #c_call procedure's, which C passes by value, is
     // a slot too, filled from what C passed. The hidden result pointers
     // before them (or a #c_call procedure's one sret pointer) are no variable
-    // here, and don't count in `arg` (the backend describes each to a
-    // debugger as the artificial parameter result$, from source_results:
-    // llvm_backend.cpp's declare_variables). The context, when it's the
+    // here, and don't count in `arg` (the backend describes a Rig
+    // procedure's to a debugger as the artificial parameter result$, from
+    // source_results; a #c_call procedure's sret pointer as C describes it,
+    // with no result$: llvm_backend.cpp's result_pointers and
+    // declare_variables). The context, when it's the
     // hidden parameter after them, is the first variable, arg 1, kept in a
     // slot as a scalar parameter is, which holds the current context from
     // here on (Lowering.context): context, artificial, at the procedure's

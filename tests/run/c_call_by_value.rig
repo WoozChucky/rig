@@ -1,9 +1,12 @@
 // Rig's own #c_call procedures taking and returning structs, unions and
-// tagged unions by value (issue #236, spec 7.6, 10.4), each called directly
-// and then through a #c_call value, on its first call's result. Both sides
-// are Rig's, lowered as the host's C passes the types: pieces in registers,
-// a copy on the stack (byval) or by reference, through sret, or nothing at
-// all. No C of its own, so it runs compiled and interpreted alike.
+// tagged unions by value (issue #236, spec 7.6, 10.4). Each next_X is
+// called directly and then through a #c_call value, on the first call's
+// result (Tagged16's on its other member, so both cross); late and
+// five_rects both ways on the same arguments; the rest once, as their
+// comments say. Both sides are Rig's, lowered as the host's C passes the
+// types: pieces in registers, a copy on the stack (byval) or by reference,
+// through sret, or nothing at all. No C of its own, so it runs compiled and
+// interpreted alike.
 printf :: (format: *u8, ..) -> s32 #foreign libc;
 
 Color :: struct { r: u8; g: u8; b: u8; a: u8; }
