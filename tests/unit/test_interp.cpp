@@ -1345,8 +1345,12 @@ TEST(interp_c_functions_by_hand) {
     // result at most: a call, or a direct run, that expects two gets 0 for
     // the second, not whatever C left in rdx. dirty runs first and leaves
     // its values on the stack where pair's frame goes, so a result left
-    // unwritten would show.
-    // stack where pair's frame goes, so a result left unwritten would show.
+    // unwritten would show. A C signature's two results are a struct's
+    // pieces, and a direct run gives both: lldiv's and csqrt's, made by
+    // hand as lowering makes them on the host (on SysV lldiv's quot and rem
+    // in rax and rdx, csqrt's re and im in xmm0 and xmm1; on Windows both
+    // 16-byte structs come back through the pointer passed first, sret, and
+    // csqrt's argument goes as a pointer to a copy).
     Arena a = arena_make();
     Ir_Module *m = arena_new<Ir_Module>(&a);
     s32 nope = (s32)m->procs.count;
@@ -1362,6 +1366,33 @@ TEST(interp_c_functions_by_hand) {
     ir_add_param(p, IR_PTR, IR_EXT_NONE);
     array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
     array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
+    s32 lldiv_proc = (s32)m->procs.count;
+    p = ir_new_proc(m, &a, str("lldiv"));
+    p->is_foreign = true;
+    p->c_abi = true;
+#ifdef _WIN32
+    p->sret = true;
+    ir_add_param(p, IR_PTR, IR_EXT_NONE);
+#else
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
+#endif
+    ir_add_param(p, IR_I64, IR_EXT_NONE);
+    ir_add_param(p, IR_I64, IR_EXT_NONE);
+    s32 csqrt_proc = (s32)m->procs.count;
+    p = ir_new_proc(m, &a, str("csqrt"));
+    p->is_foreign = true;
+    p->c_abi = true;
+#ifdef _WIN32
+    p->sret = true;
+    ir_add_param(p, IR_PTR, IR_EXT_NONE);
+    ir_add_param(p, IR_PTR, IR_EXT_NONE);
+#else
+    ir_add_param(p, IR_F64, IR_EXT_NONE);
+    ir_add_param(p, IR_F64, IR_EXT_NONE);
+    array_add(&p->results, {IR_F64, IR_EXT_NONE, 0});
+    array_add(&p->results, {IR_F64, IR_EXT_NONE, 0});
+#endif
 
     p = new_proc_returning(m, &a, "value", IR_PTR);
     p->source_name = str("value");
@@ -1425,6 +1456,40 @@ TEST(interp_c_functions_by_hand) {
         CHECK_EQ(r.results[1], 0);
     }
     interp_test_free(&r);
+    // lldiv(17, 5) = {3, 2}, csqrt(-9 + 0i) = 0 + 3i.
+    s64 quotient[2] = {};
+    f64 root[2] = {};
+    f64 minus_nine[2] = {-9.0, 0.0};
+    Array<u64> division = {};
+    Array<u64> square = {};
+#ifdef _WIN32
+    s64 pieces = 0;
+    array_add(&division, (u64)(uintptr_t)quotient);
+    array_add(&square, (u64)(uintptr_t)root);
+    array_add(&square, (u64)(uintptr_t)minus_nine);
+#else
+    s64 pieces = 2;
+    array_add(&square, f64_bits(minus_nine[0]));
+    array_add(&square, f64_bits(minus_nine[1]));
+#endif
+    array_add(&division, 17);
+    array_add(&division, 5);
+    interp_run(in, lldiv_proc, division, &a, &r);
+    CHECK(r.ok);
+    CHECK_EQ(r.results.count, pieces);
+    if (r.results.count == 2) memcpy(quotient, r.results.data, sizeof quotient);
+    CHECK_EQ(quotient[0], 3);
+    CHECK_EQ(quotient[1], 2);
+    interp_test_free(&r);
+    interp_run(in, csqrt_proc, square, &a, &r);
+    CHECK(r.ok);
+    CHECK_EQ(r.results.count, pieces);
+    if (r.results.count == 2) memcpy(root, r.results.data, sizeof root);
+    CHECK(root[0] == 0.0);
+    CHECK(root[1] == 3.0);
+    interp_test_free(&r);
+    array_free(&division);
+    array_free(&square);
     interp_test_run(in, m, "dirty", &a, &r);
     CHECK(r.ok);
     interp_test_free(&r);
@@ -2381,6 +2446,10 @@ struct Thunk_Test_Vector2 {
     float x, y;
 };
 
+struct Thunk_Test_Vector3 {
+    float x, y, z;
+};
+
 struct Thunk_Test_ID {
     s64 i;
     double d;
@@ -2419,6 +2488,19 @@ static double thunk_test_matrix(Thunk_Test_Matrix v) {
     double sum = 0;
     for (int i = 0; i < 16; i++) sum += (double)(i + 1) * (double)v.m[i];
     return sum;
+}
+
+static double thunk_test_around_matrix(s64 a, s64 b, s64 c, s64 d, s64 e, s64 f, s64 g, Thunk_Test_Matrix m,
+                                       s64 h) {
+    double sum = (double)(a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 24 * h);
+    for (int i = 0; i < 16; i++) sum += (double)(i + 8) * (double)m.m[i];
+    return sum;
+}
+
+static double thunk_test_around_vector3(double d0, double d1, double d2, double d3, double d4, double d5,
+                                        double d6, double d7, double e, Thunk_Test_Vector3 v, double g) {
+    return d0 + 2 * d1 + 3 * d2 + 4 * d3 + 5 * d4 + 6 * d5 + 7 * d6 + 8 * d7 + 9 * e + 10 * (double)v.x +
+           11 * (double)v.y + 12 * (double)v.z + 13 * g;
 }
 
 static s64 thunk_test_late(s64 a, s64 b, s64 c, s64 d, s64 e, Thunk_Test_S16 s, Thunk_Test_S8 t) {
@@ -2571,6 +2653,57 @@ TEST(thunk_passes_structs_by_value) {
     thunk_test_add_aggregate(&args, s.params[9], &y, sizeof y);
     CHECK_EQ(thunk_test_call((void *)thunk_test_mixed_structs, &args, IR_F64, &stack_count), f64_bits(551.25));
     CHECK_EQ(stack_count, thunk_test_host(6, 2));
+    c_signature_free(&s);
+
+    // Among other stack arguments: a byval struct's slots go where it comes
+    // in order, after the scalars before it and before those after it.
+    // around_matrix: six integers in registers, then g, the Matrix's 8
+    // slots and h on the stack, 10 slots on SysV. On Windows the Matrix is
+    // by reference, and the 5th argument on is on the stack, 5 slots.
+    // 1 + 2*2 + ... + 7*7 = 140, 8*1 + 9*2 + ... + 23*16 = 2448, 24*24 =
+    // 576: 3164.
+    const char *const around_matrix[] = {"s64", "s64", "s64", "s64", "s64", "s64", "s64", "Matrix", "s64"};
+    s = thunk_test_signature(f, around_matrix, 9, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[7]), thunk_test_host("reference", "memory"));
+    args = {};
+    for (s64 k = 1; k <= 7; k++) thunk_test_add(&args, IR_I64, (u64)k);
+    thunk_test_add_aggregate(&args, s.params[7], &m, sizeof m);
+    thunk_test_add(&args, IR_I64, 24);
+    CHECK_EQ(thunk_test_call((void *)thunk_test_around_matrix, &args, IR_F64, &stack_count), f64_bits(3164.0));
+    CHECK_EQ(stack_count, thunk_test_host(5, 10));
+    c_signature_free(&s);
+
+    // A byval struct whose size isn't a multiple of 8, between stack
+    // scalars. around_vector3: eight doubles in xmm0 to xmm7, so the
+    // Vector3's two SSE pieces don't fit and it goes on the stack whole,
+    // between e and g: 12 bytes in 2 slots, the second holding only z, its
+    // upper 4 bytes 0 though the 4 bytes after the struct aren't (thunk.h).
+    // 4 slots on SysV; on Windows the Vector3 is by reference, 7 slots.
+    // 1 + 2*2 + ... + 8*8 = 204, 9*9 = 81, 10*10 + 11*11 + 12*12 = 365,
+    // 13*13 = 169: 819.
+    const char *const around_vector3[] = {"float64", "float64", "float64", "float64", "float64", "float64",
+                                          "float64", "float64", "float64", "Vector3", "float64"};
+    s = thunk_test_signature(f, around_vector3, 11, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[9]), thunk_test_host("reference", "memory"));
+    struct {
+        Thunk_Test_Vector3 v;
+        u32 after;
+    } padded = {{10.0f, 11.0f, 12.0f}, 0xFFFFFFFF};
+    args = {};
+    for (s64 k = 1; k <= 9; k++) thunk_test_add(&args, IR_F64, f64_bits((f64)k));
+    thunk_test_add_aggregate(&args, s.params[9], &padded.v, sizeof padded.v);
+    thunk_test_add(&args, IR_F64, f64_bits(13.0));
+    Thunk_Call call = {};
+    call.target = (void *)thunk_test_around_vector3;
+    Array<u64> stack = {};
+    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    CHECK_EQ((s64)call.stack_count, thunk_test_host(7, 4));
+#ifndef _WIN32
+    if (call.stack_count == 4) CHECK_EQ(call.stack[2], (u64)interp_f32_bits(12.0f));
+#endif
+    rig_thunk_call(&call);
+    array_free(&stack);
+    CHECK_EQ(thunk_test_result(&call, IR_F64), f64_bits(819.0));
     c_signature_free(&s);
     arena_free(&a);
 }

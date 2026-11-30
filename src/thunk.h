@@ -49,9 +49,11 @@ struct Thunk_Call {
 
 // Calls call->target with the registers and stack arguments *call holds,
 // and writes rax, rdx, xmm0 and xmm1 back into it. Whatever the function
-// returns is in those: a scalar in rax or xmm0, and on SysV a struct's
-// second piece in rdx or xmm1. extern "C": the assembly defines the symbol
-// by its plain name, which a C++ declaration would mangle.
+// returns is in those: a scalar in rax or xmm0, and on SysV a struct's two
+// pieces each in the next of its kind, rax then rdx, xmm0 then xmm1 (an
+// integer and a float piece are rax and xmm0). extern "C": the assembly
+// defines the symbol by its plain name, which a C++ declaration would
+// mangle.
 extern "C" void rig_thunk_call(Thunk_Call *call);
 
 // Lays out C call arguments for the host's convention: argument i has IR
