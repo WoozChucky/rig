@@ -670,3 +670,43 @@ void *os_find_c_function(String name) {
     arena_free(&scratch);
     return f;
 }
+
+// LoadLibraryW of a relative path with a directory in it searches the
+// standard places for it too, and wants backslashes; GetFullPathNameW makes
+// it the one file the caller means, from the current directory, with every
+// '/' a '\'. LOAD_WITH_ALTERED_SEARCH_PATH, which takes only an absolute
+// path, then looks for the libraries it imports in its own directory first,
+// as Windows does for a program's. A name with no directory in it (no
+// slash, and no drive's ':') is the system's to search for, as LoadLibraryW
+// searches.
+bool os_load_library(Arena *a, String path, void **library, String *error) {
+    bool has_directory = false;
+    for (s64 i = 0; i < path.count; i++) {
+        if (path.data[i] == '/' || path.data[i] == '\\' || path.data[i] == ':') has_directory = true;
+    }
+    wchar_t *wpath = to_wide(a, path);
+    HMODULE handle = nullptr;
+    if (has_directory) {
+        DWORD n = GetFullPathNameW(wpath, 0, nullptr, nullptr);
+        wchar_t *full = n ? arena_new_array<wchar_t>(a, n) : nullptr;
+        if (full && GetFullPathNameW(wpath, n, full, nullptr)) {
+            handle = LoadLibraryExW(full, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        }
+    } else {
+        handle = LoadLibraryW(wpath);
+    }
+    *library = handle;
+    if (!handle) {
+        os_fail();
+        *error = os_error_message(a);
+        return false;
+    }
+    return true;
+}
+
+void *os_library_function(void *library, String name) {
+    Arena scratch = arena_make(1024);
+    void *f = (void *)GetProcAddress((HMODULE)library, string_cstr(&scratch, name));
+    arena_free(&scratch);
+    return f;
+}

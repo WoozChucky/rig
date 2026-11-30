@@ -3715,7 +3715,8 @@ TEST(interpret_mode_command_line) {
                                       "    exit(cast(s32) h.a[i]);\n"
                                       "}\n");
     String flag = str("--no-bounds-checks");
-    const char *usage = "usage: unit-tests --interpret FILE.rig [--no-bounds-checks] [-- ARGS...]\n";
+    const char *usage =
+        "usage: unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]\n";
 
     String checked[] = {path};
     Process_Result r = interpret_test_run(&a, checked, 1, false);
@@ -3769,6 +3770,52 @@ TEST(interpret_mode_command_line) {
     CHECK_EQ(r.err.count ? r.err.data[r.err.count - 1] : 0, '\n');
     CHECK_STR(r.out, "");
     CHECK_EQ(r.exit_code, 1);
+    arena_free(&a);
+}
+
+TEST(interpret_mode_loads_c_libraries) {
+    // --c-library PATH, any number of times, loads each library before
+    // anything is read, for the program's foreign procedures to be found
+    // in after the C library's (spec 10.8): a system library by its bare
+    // name loads, and the program runs. One that can't be loaded is said,
+    // exit status 1, and the program doesn't run; --c-library with no
+    // path, or an empty one, is the usage.
+    Arena a = arena_make();
+    String path = interpret_test_file(&a, "libraries",
+                                      "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                                      "main :: () { puts(\"ran\"); }\n");
+    String option = str("--c-library");
+#ifdef _WIN32
+    String system = str("kernel32.dll");
+#else
+    String system = str("libm.so.6");
+#endif
+    String twice[] = {path, option, system, option, system};
+    Process_Result r = interpret_test_run(&a, twice, 5, false);
+    CHECK_STR(r.out, "ran\n");
+    CHECK_STR(r.err, "");
+    CHECK_EQ(r.exit_code, 0);
+
+    String missing[] = {path, option, str(".build/tests/interp/no-such-library")};
+    r = interpret_test_run(&a, missing, 3, false);
+    const char *cannot = "unit-tests: error: cannot load '.build/tests/interp/no-such-library': ";
+    s64 n = (s64)strlen(cannot);
+    CHECK(r.err.count > n + 1);
+    CHECK_STR(string_slice(r.err, 0, r.err.count < n ? r.err.count : n), cannot);
+    CHECK_EQ(r.err.count ? r.err.data[r.err.count - 1] : 0, '\n');
+    CHECK_STR(r.out, "");
+    CHECK_EQ(r.exit_code, 1);
+
+    const char *usage =
+        "usage: unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]\n";
+    String no_path[] = {path, option};
+    String empty_path[] = {path, option, str("")};
+    r = interpret_test_run(&a, no_path, 2, false);
+    CHECK_STR(r.err, usage);
+    CHECK_EQ(r.exit_code, 2);
+    r = interpret_test_run(&a, empty_path, 3, false);
+    CHECK_STR(r.err, usage);
+    CHECK_EQ(r.exit_code, 2);
     arena_free(&a);
 }
 

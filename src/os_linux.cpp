@@ -537,3 +537,31 @@ void *os_find_c_function(String name) {
     arena_free(&scratch);
     return f;
 }
+
+// dlopen takes a name with a slash in it as a path, from the current
+// directory, and searches for any other as the dynamic loader searches
+// (LD_LIBRARY_PATH, the cache, the system's directories). Its failure
+// isn't in errno but in dlerror's sentence, "PATH: cannot open shared
+// object file: No such file or directory", whose PATH, which the caller
+// says already, is left out.
+bool os_load_library(Arena *a, String path, void **library, String *error) {
+    *library = dlopen(string_cstr(a, path), RTLD_NOW | RTLD_LOCAL);
+    if (!*library) {
+        const char *message = dlerror();
+        String reason = string_copy(a, str(message ? message : "dlopen failed"));
+        if (reason.count > path.count + 2 && memcmp(reason.data, path.data, (size_t)path.count) == 0 &&
+            reason.data[path.count] == ':' && reason.data[path.count + 1] == ' ') {
+            reason = string_slice(reason, path.count + 2, reason.count - path.count - 2);
+        }
+        *error = reason;
+        return false;
+    }
+    return true;
+}
+
+void *os_library_function(void *library, String name) {
+    Arena scratch = arena_make(1024);
+    void *f = dlsym(library, string_cstr(&scratch, name));
+    arena_free(&scratch);
+    return f;
+}

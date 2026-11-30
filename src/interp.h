@@ -38,6 +38,8 @@
 //   ucrtbase.dll's on Windows (a time function of a time_t by its 64-bit
 //   name, which the backend declares: ir_windows_c_name), libc's (and the
 //   dynamic loader's it depends on), then libm's, on Linux;
+// - then each library interp_add_c_library added, in order, by the same
+//   name (bin/unit-tests --interpret's --c-library, a test's own C);
 // - a name found nowhere fails, "'NAME' isn't in the C library at compile
 //   time".
 // A call of one, or of any non-null address outside the Rig procedures'
@@ -163,6 +165,14 @@ bool interp_map(Interp *in, Arena *a, String *error);
 // The mapped global whose bytes start at `address`, or -1: an address
 // inside a global's bytes but not at their start is none.
 s32 interp_global_at(Interp *in, u64 address);
+
+// A library (os_load_library's handle) whose functions every interpreter
+// finds after the C library's, for bin/unit-tests --interpret's
+// --c-library: process-wide, searched in the order added, and kept for the
+// process's life. A foreign procedure the C library has is always the C
+// library's, so a test's library can't shadow one. rig itself adds none,
+// so a #run of rig build finds only what spec 10.8 says.
+void interp_add_c_library(void *library);
 
 // "    in NAME (PATH:L:C)\n" for each frame, PATH from paths[pos.file].
 String interp_frames_text(Arena *a, Array<Interp_Frame> frames, Array<String> paths);

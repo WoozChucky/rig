@@ -325,6 +325,15 @@ static bool interp_in_proc_range(Interp *in, u64 address) {
 // ---------------------------------------------------------------------------
 // Calling C
 
+// The libraries interp_add_c_library added, in order. Process-wide, as the
+// libraries stay loaded for the process's life: every interpreter searches
+// them. Never freed, for the same reason.
+static Array<void *> interp_c_libraries;
+
+void interp_add_c_library(void *library) {
+    array_add(&interp_c_libraries, library);
+}
+
 // Foreign procedure k's C function, found by its C name (ir_c_name: the
 // one #foreign libc "free" gives, or else the procedure's own) the first
 // time it's needed and kept: the compiler's own copy of a standard C
@@ -333,7 +342,9 @@ static bool interp_in_proc_range(Interp *in, u64 address) {
 // (os_find_c_function). On Windows the system's is looked up by the name
 // the backend declares (ir_windows_c_name): ucrtbase.dll exports a time
 // function of a time_t only as its 64-bit one, _mkgmtime as _mkgmtime64.
-// Null when neither has it, which isn't kept, so a later run looks again.
+// After both, each library interp_add_c_library added, in order, by that
+// same name, the one a compiled program's linker resolves. Null when none
+// has it, which isn't kept, so a later run looks again.
 static void *interp_c_function(Interp *in, s32 k) {
     void *f = in->c_functions[k];
     if (f) return f;
@@ -342,10 +353,14 @@ static void *interp_c_function(Interp *in, s32 k) {
     String c_name = ir_c_name(p);
     f = interp_c_library_function(c_name);
 #ifdef _WIN32
-    if (!f) f = os_find_c_function(ir_windows_c_name(c_name));
+    String system_name = ir_windows_c_name(c_name);
 #else
-    if (!f) f = os_find_c_function(c_name);
+    String system_name = c_name;
 #endif
+    if (!f) f = os_find_c_function(system_name);
+    for (s64 i = 0; !f && i < interp_c_libraries.count; i++) {
+        f = os_library_function(interp_c_libraries[i], system_name);
+    }
     in->c_functions[k] = f;
     return f;
 }

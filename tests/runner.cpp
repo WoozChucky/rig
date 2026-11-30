@@ -18,6 +18,11 @@
 // compiling only from its top-level #runs: rig check runs its expression
 // #runs too, and must print nothing (check_tests); it reads no NAME.args,
 // as no program runs.
+// A program with C of its own has a NAME.c, which the runner builds with
+// the pinned clang (in $RIG_LLVM_DIR/bin, or else deps/llvm-windows/bin or
+// deps/llvm-linux/bin) into .build/tests/NAME_c.obj or .o, given to rig
+// build after the flags as `--link .build/tests/NAME_c.obj`; a build that
+// fails fails the test, with clang's or the linker's output (build_test_c).
 // On Windows the program's newlines are normalised first, since C's
 // text-mode streams write \r\n for each \n: every \r\n in its stdout and
 // stderr becomes \n (normalise_newlines). The rest is compared byte for
@@ -33,8 +38,10 @@
 //
 // Then every program of tests/run again, interpreted: `bin/unit-tests
 // --interpret tests/run/NAME.rig`, with the words of NAME.flags after it,
-// and then, when there is a NAME.args, `--` and its lines, which interpret
-// mode passes to main after the file's path, as the compiled program's
+// then, when there is a NAME.c, `--c-library` and the library built from
+// it, .build/tests/NAME_c.dll or libNAME_c.so, linked by the linker beside
+// RIG, and then, when there is a NAME.args, `--` and its lines, which
+// interpret mode passes to main after the file's path, as the compiled program's
 // are after its own (spec 10.8), runs it on the compiler's IR interpreter
 // (tests/unit/interpret_mode.cpp; the runner has no compiler in it), which
 // must give what the compiled program gives, held to the same NAME.out,
@@ -140,9 +147,10 @@
 // as rig build refuses it, with nothing run), of a build program with
 // errors (said as rig build says them), and of one without (which it
 // refuses on stderr before its top-level #runs: there's no main to run),
-// rig build of a build program with -o, --no-bounds-checks or both (refused
-// on stderr before its top-level #runs, -o's refusal alone when both are
-// given, but after its errors), a failed top-level #run's error after the
+// rig build of a build program with -o, --no-bounds-checks, --link or two
+// of them (refused on stderr before its top-level #runs, the first one's
+// refusal alone, in that order, but after its errors), a failed top-level
+// #run's error after the
 // runs' output, and after a later run's exit(), when stdout and stderr are
 // one pipe (run_output_order_test), rig check's output of a constant's #run
 // and of a #modify block before its diagnostics, in one pipe
@@ -666,13 +674,186 @@ static String held_to_expected(Arena *a, String name, Process_Result *ran, Strin
     return {};
 }
 
+// --- A test's own C ----------------------------------------------------------
+//
+// tests/run/NAME.c, when there is one, is C of the test's own that its
+// program calls (c_by_value, c_callbacks), built with the pinned clang, the
+// one the build scripts build Rig with, never another installed: so what
+// Rig passes C is held to what that C compiler does. It includes no header,
+// and is compiled -ffreestanding, so it needs nothing of a C library's
+// development files, on any system. Once with RIG_TEST_EXPORT empty, into
+// an object the compiled run links (rig build --link); once with
+// RIG_TEST_EXPORT __declspec(dllexport) on Windows (an export in the
+// object would give the program an export table) and empty on Linux, into
+// a dynamic library the interpreted run loads (bin/unit-tests --interpret
+// --c-library), linked by the linker beside rig, the one rig links with. On
+// Windows the library has no C runtime of its own (/noentry
+// /nodefaultlib), only the import libraries beside rig, and a one-line
+// _fltused, which every object using floating point names: rig_runtime.lib
+// has one, but in the object that holds mainCRTStartup too, which a DLL
+// can't take.
+
+#ifdef _WIN32
+// The pinned bin has no clang.exe: clang++.exe, given -x c, compiles C.
+static const char *CLANG = "clang++.exe";
+static const char *LLVM_DEPS = "deps/llvm-windows";
+#else
+static const char *CLANG = "clang";
+static const char *LLVM_DEPS = "deps/llvm-linux";
+#endif
+
+// rig, as the runner was given it: the test's C library is linked by the
+// linker beside it, with the import libraries beside it, for the
+// interpreted run too, whose tests are given bin/unit-tests.
+static String runner_rig;
+
+// The pinned clang: in $RIG_LLVM_DIR/bin, where the build scripts take
+// LLVM from when it's set, or else in the repository's deps (LLVM_DEPS).
+// {} when neither has it.
+static String find_clang(Arena *a) {
+    const char *llvm = getenv("RIG_LLVM_DIR");
+    if (llvm && *llvm) {
+        String clang = string_printf(a, "%s/bin/%s", llvm, CLANG);
+        if (os_file_exists(clang)) return clang;
+    }
+    String clang = string_printf(a, "%s/bin/%s", LLVM_DEPS, CLANG);
+    return os_file_exists(clang) ? clang : String{};
+}
+
+// Runs one step of building a test's C, `what` (clang, the linker), with
+// argv, which it frees. {} when it exits 0, otherwise why not, with what
+// the step wrote (lld-link says its errors on stdout).
+static String c_build_step(Arena *a, const char *what, Array<String> argv) {
+    Process_Result r = {};
+    String why = {};
+    bool started = run(a, argv, {}, &r, &why);
+    array_free(&argv);
+    if (!started) return why;
+    if (r.exit_code == 0) return {};
+    String said = string_printf(a, STR_FMT STR_FMT, STR_ARG(r.out), STR_ARG(r.err));
+    return with_stderr(a, string_printf(a, "%s exited with " STR_FMT, what, STR_ARG(exit_code_text(a, r.exit_code))),
+                       said);
+}
+
+// clang's command line for the C at `source`, into `object`: C17 at -O2,
+// freestanding, every warning an error, RIG_TEST_EXPORT defined as
+// `exported`; on Windows for the target rig builds for, and position
+// independent when `pic` (a Linux shared library's).
+static Array<String> c_compile_command(Arena *a, String clang, String source, const char *exported, bool pic,
+                                       String object) {
+    Array<String> argv = {};
+    array_add(&argv, clang);
+    const char *flags[] = {"-x", "c", "-std=c17", "-O2", "-ffreestanding", "-Wall", "-Werror"};
+    for (const char *flag : flags) array_add(&argv, str(flag));
+#ifdef _WIN32
+    array_add(&argv, str("--target=x86_64-pc-windows-msvc"));
+#endif
+    if (pic) array_add(&argv, str("-fPIC"));
+    array_add(&argv, string_printf(a, "-DRIG_TEST_EXPORT=%s", exported));
+    array_add(&argv, str("-c"));
+    array_add(&argv, source);
+    array_add(&argv, str("-o"));
+    array_add(&argv, object);
+    return argv;
+}
+
+#ifdef _WIN32
+// .build/tests/c_fltused.obj, the DLLs' _fltused, compiled the first time
+// one is needed and then kept for the run: its path, or {} with *why set
+// (every later call says the same).
+static String fltused_object(Arena *a, String clang, String *why) {
+    static String object, failure;
+    static bool built = false;
+    if (!built) {
+        built = true;
+        String source = str(".build/tests/c_fltused.c");
+        if (!os_write_file(source, str("int _fltused = 0x9875;\n"))) {
+            failure = string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(source),
+                                    STR_ARG(os_error_message(a)));
+        } else {
+            String path = str(".build/tests/c_fltused.obj");
+            failure = c_build_step(a, "clang", c_compile_command(a, clang, source, "", false, path));
+            if (!failure.count) object = path;
+        }
+    }
+    *why = failure;
+    return object;
+}
+#endif
+
+// Builds tests/run/NAME.c, when there is one, with the pinned clang: into
+// *object, .build/tests/NAME_c.obj or .o, for rig build's --link, when
+// object isn't null; into *library, .build/tests/NAME_c.dll or
+// libNAME_c.so, for bin/unit-tests --interpret's --c-library, when library
+// isn't null (by way of NAME_c_library.obj or .o). Each run of the test
+// builds what it needs, so a failed build fails both, each with the
+// reason. False when there's no NAME.c ({} in why) or a step failed (why
+// says which, with what it wrote).
+static bool build_test_c(Arena *a, String rig, String name, String *object, String *library, String *why) {
+    *why = {};
+    String source = string_printf(a, "tests/run/" STR_FMT ".c", STR_ARG(name));
+    if (!os_file_exists(source)) return false;
+    String clang = find_clang(a);
+    if (!clang.count) {
+        *why = string_printf(a, "no %s to build " STR_FMT " with in $RIG_LLVM_DIR/bin or %s/bin", CLANG,
+                             STR_ARG(source), LLVM_DEPS);
+        return false;
+    }
+    if (object) {
+        *object = string_printf(a, ".build/tests/" STR_FMT "_c%s", STR_ARG(name), OBJ);
+        *why = c_build_step(a, "clang", c_compile_command(a, clang, source, "", false, *object));
+        if (why->count) return false;
+    }
+    if (library) {
+        String compiled = string_printf(a, ".build/tests/" STR_FMT "_c_library%s", STR_ARG(name), OBJ);
+        Array<String> argv = {};
+#ifdef _WIN32
+        *library = string_printf(a, ".build/tests/" STR_FMT "_c.dll", STR_ARG(name));
+        *why = c_build_step(a, "clang",
+                            c_compile_command(a, clang, source, "__declspec(dllexport)", false, compiled));
+        if (why->count) return false;
+        String fltused = fltused_object(a, clang, why);
+        if (why->count) return false;
+        array_add(&argv, load_path(a, rig, str("lld-link.exe"), HOST_IS_WINDOWS));
+        const char *flags[] = {"/nologo", "/dll", "/noentry", "/nodefaultlib"};
+        for (const char *flag : flags) array_add(&argv, str(flag));
+        array_add(&argv, string_printf(a, "/out:" STR_FMT, STR_ARG(*library)));
+        array_add(&argv, compiled);
+        array_add(&argv, fltused);
+        array_add(&argv, load_path(a, rig, str("ucrtbase.lib"), HOST_IS_WINDOWS));
+        array_add(&argv, load_path(a, rig, str("kernel32.lib"), HOST_IS_WINDOWS));
+        *why = c_build_step(a, "lld-link", argv);
+#else
+        *library = string_printf(a, ".build/tests/lib" STR_FMT "_c.so", STR_ARG(name));
+        *why = c_build_step(a, "clang", c_compile_command(a, clang, source, "", true, compiled));
+        if (why->count) return false;
+        array_add(&argv, load_path(a, rig, str("ld.lld"), HOST_IS_WINDOWS));
+        array_add(&argv, str("-shared"));
+        array_add(&argv, str("-o"));
+        array_add(&argv, *library);
+        array_add(&argv, compiled);
+        *why = c_build_step(a, "ld.lld", argv);
+#endif
+        if (why->count) return false;
+    }
+    return true;
+}
+
 // A program that must build, with --quiet, printing its .build.out (nothing
-// without one), run with its .args (add_args) and print its .out. {} when
-// it passes, otherwise why not.
+// without one), run with its .args (add_args) and print its .out. With a
+// NAME.c, its object (build_test_c) is linked in, --link after the flags.
+// {} when it passes, otherwise why not.
 static String run_test(Arena *a, String rig, String name) {
     String program = string_printf(a, ".build/tests/" STR_FMT "%s", STR_ARG(name), EXE);
+    String object = {}, built_why = {};
+    bool has_c = build_test_c(a, rig, name, &object, nullptr, &built_why);
+    if (built_why.count) return built_why;
     Array<String> argv = build_command(a, rig, "tests/run", name, program);
     add_flags(a, &argv, name);
+    if (has_c) {
+        array_add(&argv, str("--link"));
+        array_add(&argv, object);
+    }
     // No report: what rig build prints is the top-level #runs' alone.
     array_add(&argv, str("--quiet"));
     String build_out = {};
@@ -700,13 +881,22 @@ static String run_test(Arena *a, String rig, String name) {
 // what the compiled program gives, its .build.out first (its top-level
 // #runs print it before main starts); or, with a NAME.interp.err, stop
 // with that on stderr and 101, having printed its .build.out and the first
-// lines of its .out, one at least. {} when it passes, otherwise why not.
+// lines of its .out, one at least. With a NAME.c, its library
+// (build_test_c) is loaded, --c-library before the `--`. {} when it
+// passes, otherwise why not.
 static String interpreted_test(Arena *a, String unit_tests, String name) {
+    String library = {}, built_why = {};
+    bool has_c = build_test_c(a, runner_rig, name, nullptr, &library, &built_why);
+    if (built_why.count) return built_why;
     Array<String> argv = {};
     array_add(&argv, unit_tests);
     array_add(&argv, str("--interpret"));
     array_add(&argv, string_printf(a, "tests/run/" STR_FMT ".rig", STR_ARG(name)));
     add_flags(a, &argv, name);
+    if (has_c) {
+        array_add(&argv, str("--c-library"));
+        array_add(&argv, library);
+    }
     add_args(a, &argv, name, true);
     Process_Result ran = {};
     String why = {};
@@ -925,6 +1115,11 @@ static String interpreted_error_test(Arena *a, String unit_tests, const char *pr
 static const char *PRINTING_BUILD_PROGRAM = ".build/tests/printing_build_program.rig";
 static const char *PRINTED_WHILE_CHECKING = "checked\n";
 
+// The file build_program_options_test gives a build program with --link:
+// an empty one, which rig reads, as it reads every --link file before the
+// program, and never links, as it refuses the build program first.
+static const char *NOT_LINKED = ".build/tests/not_linked.o";
+
 // Writes PRINTING_BUILD_PROGRAM: {} when it's written, otherwise why not.
 static String write_printing_build_program(Arena *a) {
     String text = str("#import \"Compiler\";\n"
@@ -996,17 +1191,20 @@ static String interpreted_build_program_test(Arena *a, String unit_tests) {
 }
 
 // rig build of a build program (spec 7.9) with -o .build/tests/output (when
-// `output`), then --no-bounds-checks (when `no_bounds_checks`): its build
-// options decide what these would, so rig refuses them, once the program
-// has checked. PRINTING_BUILD_PROGRAM, which checks clean, must be refused
-// before its top-level #run runs, exit 2: its stdout and stderr in one pipe
-// are the line its expression #run printed while checking, then -o's
-// refusal, or with only --no-bounds-checks that one's. With `has_errors`,
+// `output`), then --no-bounds-checks (when `no_bounds_checks`), then
+// --link NOT_LINKED (when `link`): its build options decide what the first
+// two would, and a workspace can't be given an object to link yet, so rig
+// refuses them, once the program has checked. PRINTING_BUILD_PROGRAM,
+// which checks clean, must be refused before its top-level #run runs, exit
+// 2: its stdout and stderr in one pipe are the line its expression #run
+// printed while checking, then the first given's refusal: -o's, else
+// --no-bounds-checks', else --link's. With `has_errors`,
 // tests/errors/build_type_error.rig's errors come first, and alone: its
 // .err, exit 1, and no refusal after. Apart, stdout must be what was
 // printed while checking alone and stderr the rest (separate_streams_test).
 // Either way rig writes no program. {} when it does, otherwise why not.
-static String build_program_options_test(Arena *a, String rig, bool has_errors, bool output, bool no_bounds_checks) {
+static String build_program_options_test(Arena *a, String rig, bool has_errors, bool output, bool no_bounds_checks,
+                                         bool link = false) {
     String source = str("tests/errors/build_type_error.rig");
     String expected_out = {}, expected_err = {};
     s32 status = 1;
@@ -1017,10 +1215,11 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
         if (why.count) return why;
         source = str(PRINTING_BUILD_PROGRAM);
         expected_out = str(PRINTED_WHILE_CHECKING);
-        expected_err = str(output ? "rig: error: -o can't be used with a build program; its build options set the "
-                                    "output\n"
-                                  : "rig: error: --no-bounds-checks can't be used with a build program; its build "
-                                    "options set the bounds checks\n");
+        expected_err = str(output             ? "rig: error: -o can't be used with a build program; its build options "
+                                                "set the output\n"
+                           : no_bounds_checks ? "rig: error: --no-bounds-checks can't be used with a build program; its "
+                                                "build options set the bounds checks\n"
+                                              : "rig: error: --link can't be used with a build program, for now\n");
         status = 2;
     }
     String expected = string_printf(a, STR_FMT STR_FMT, STR_ARG(expected_out), STR_ARG(expected_err));
@@ -1035,6 +1234,16 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
         array_add(&argv, str(".build/tests/output"));
     }
     if (no_bounds_checks) array_add(&argv, str("--no-bounds-checks"));
+    if (link) {
+        // A file that can be read, as --link's must be before anything is
+        // loaded; never linked, as the build program is refused.
+        if (!os_write_file(str(NOT_LINKED), {})) {
+            array_free(&argv);
+            return string_printf(a, "couldn't write %s: " STR_FMT, NOT_LINKED, STR_ARG(os_error_message(a)));
+        }
+        array_add(&argv, str("--link"));
+        array_add(&argv, str(NOT_LINKED));
+    }
     Process_Result built = {};
     bool started = os_run_merged(a, argv, {}, TIMEOUT, &built);
     if (!started) {
@@ -2105,8 +2314,14 @@ struct Command_Case {
 };
 
 static const Command_Case COMMAND_CASES[] = {
-    {"no command", {nullptr}, 2, "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet]\n"},
-    {"an unknown command", {"frob"}, 2, "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet]\n"},
+    {"no command",
+     {nullptr},
+     2,
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"},
+    {"an unknown command",
+     {"frob"},
+     2,
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"},
     // Run in the repository's root, which has no build.rig.
     {"rig build with no file", {"build"}, 1, "rig: error: no file given and no build.rig in the current directory\n"},
     {"--no-bounds-checks twice", {"build", "tests/run/hello.rig", "--no-bounds-checks", "--no-bounds-checks"}, 2,
@@ -2125,6 +2340,19 @@ static const Command_Case COMMAND_CASES[] = {
     {"rig version with a word after it", {"version", "build"}, 2, "usage: "},
     {"rig version --verbose twice", {"version", "--verbose", "--verbose"}, 2, "usage: "},
     {"a file that isn't there", {"build", "tests/missing.rig"}, 1, "rig: error: cannot read 'tests/missing.rig': "},
+    {"--link with no file", {"build", "tests/run/hello.rig", "--link"}, 2, "usage: "},
+    {"--link with an empty name", {"build", "tests/run/hello.rig", "--link", ""}, 2, "usage: "},
+    {"--link of a file that isn't there",
+     {"build", "tests/run/hello.rig", "--link", "tests/missing.o"},
+     1,
+     "rig: error: cannot read 'tests/missing.o': "},
+    {"--link of a directory", {"build", "tests/run/hello.rig", "--link", "tests/run"}, 1,
+     "rig: error: cannot read 'tests/run': "},
+    // The files to link are read before anything of the program is.
+    {"--link of a file that isn't there, before the main file",
+     {"build", "tests/missing.rig", "--link", "tests/missing.o"},
+     1,
+     "rig: error: cannot read 'tests/missing.o': "},
     {"an output ending in .rig",
      {"build", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"},
      1,
@@ -3333,10 +3561,15 @@ static const Command_Case CHECK_CASES[] = {
     {"rig check with no file",
      {"check"},
      2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet]\n"
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"
      "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"},
     {"rig check with two files", {"check", "tests/run/hello.rig", "tests/run/hello.rig"}, 2, "usage: "},
     {"rig check with -o", {"check", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"}, 2, "usage: "},
+    // The second notices what the first can't: were --link skipped, it
+    // would check hello.rig and exit 0; were it taken for the file, it
+    // would say '--link' isn't a .rig file and exit 1.
+    {"rig check with --link", {"check", "tests/run/hello.rig", "--link", "a.o"}, 2, "usage: "},
+    {"rig check with --link before the file", {"check", "--link", "tests/run/hello.rig"}, 2, "usage: "},
     // Each --quiet case notices what the other misses: were --quiet skipped,
     // the first would check hello.rig and exit 0; were it taken for the
     // file, the second would say '--quiet' isn't a .rig file and exit 1.
@@ -4116,6 +4349,7 @@ int main(int argc, char **argv) {
     Array<String> args = os_arguments(&a, argc, argv);
     String rig = args.count >= 2 ? args[1] : string_printf(&a, "bin/rig%s", EXE);
     array_free(&args);
+    runner_rig = rig;
     String unit_tests = string_printf(&a, "bin/unit-tests%s", EXE);
     module_places_of(&a, rig, &rig_modules, &rig_bin_modules);
     module_places_of(&a, unit_tests, &unit_tests_modules, &unit_tests_bin_modules);
@@ -4177,6 +4411,12 @@ int main(int argc, char **argv) {
            build_program_options_test(&a, rig, false, false, true), &passed, &failed);
     report("rig build refuses -o and --no-bounds-checks with a build program, saying -o's alone",
            build_program_options_test(&a, rig, false, true, true), &passed, &failed);
+    report("rig build refuses --link with a build program",
+           build_program_options_test(&a, rig, false, false, false, true), &passed, &failed);
+    report("rig build refuses --no-bounds-checks and --link with a build program, saying --no-bounds-checks' alone",
+           build_program_options_test(&a, rig, false, false, true, true), &passed, &failed);
+    report("rig build of a build program with errors, given --link: the errors, not the refusal",
+           build_program_options_test(&a, rig, true, false, false, true), &passed, &failed);
     report("rig build of a build program with errors, given -o: the errors, not the refusal",
            build_program_options_test(&a, rig, true, true, false), &passed, &failed);
     report("rig build of a build program with errors, given --no-bounds-checks: the errors, not the refusal",

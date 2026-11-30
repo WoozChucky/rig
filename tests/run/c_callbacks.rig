@@ -1,0 +1,91 @@
+// C calling Rig's #c_call procedures that take and return structs and
+// tagged unions by value (issue #236, spec 7.6), against c_callbacks.c,
+// built by the pinned clang: each rig_test_call_X calls the add_X it's
+// given with v and 3, and is 1 when add_X gave back v with each field + 3.
+// Each add_X prints what C passed it, so a field lost on the way shows
+// here, and one lost on the way back in C's 0.
+//
+// Compiled only: C can't call into the interpreter, so interpreted, the
+// first call that hands C a Rig procedure stops the program (spec 10.8),
+// after the line printed before it.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+Vector2 :: struct { x: float32; y: float32; }
+Color :: struct { r: u8; g: u8; b: u8; a: u8; }
+ID :: struct { i: s64; d: float64; }
+Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }
+Matrix :: struct {
+    m0: float32; m1: float32; m2: float32; m3: float32;
+    m4: float32; m5: float32; m6: float32; m7: float32;
+    m8: float32; m9: float32; m10: float32; m11: float32;
+    m12: float32; m13: float32; m14: float32; m15: float32;
+}
+Tagged16 :: union #tagged { d: float64; i: s64; }
+S16 :: struct { a: s64; b: s64; }
+S8 :: struct { a: s64; }
+
+rig_test_call_vector2 :: (f: (Vector2, s32) -> Vector2 #c_call, v: Vector2) -> s32 #foreign libc;
+rig_test_call_color :: (f: (Color, s32) -> Color #c_call, v: Color) -> s32 #foreign libc;
+rig_test_call_id :: (f: (ID, s32) -> ID #c_call, v: ID) -> s32 #foreign libc;
+rig_test_call_rectangle :: (f: (Rectangle, s32) -> Rectangle #c_call, v: Rectangle) -> s32 #foreign libc;
+rig_test_call_matrix :: (f: (Matrix, s32) -> Matrix #c_call, v: Matrix) -> s32 #foreign libc;
+rig_test_call_tagged16 :: (f: (Tagged16, s32) -> Tagged16 #c_call, v: Tagged16) -> s32 #foreign libc;
+rig_test_call_late :: (f: (s64, s64, s64, s64, s64, S16, S8) -> s64 #c_call) -> s32 #foreign libc;
+
+add_vector2 :: (v: Vector2, k: s32) -> Vector2 #c_call {
+    printf("add_vector2 %g %g %d\n", v.x, v.y, k);
+    return .{v.x + cast(float32) k, v.y + cast(float32) k};
+}
+
+add_color :: (v: Color, k: s32) -> Color #c_call {
+    printf("add_color %d %d %d %d %d\n", v.r, v.g, v.b, v.a, k);
+    n := cast(u8) k;
+    return .{v.r + n, v.g + n, v.b + n, v.a + n};
+}
+
+add_id :: (v: ID, k: s32) -> ID #c_call {
+    printf("add_id %lld %g %d\n", v.i, v.d, k);
+    return .{v.i + k, v.d + cast(float64) k};
+}
+
+add_rectangle :: (v: Rectangle, k: s32) -> Rectangle #c_call {
+    printf("add_rectangle %g %g %g %g %d\n", v.x, v.y, v.width, v.height, k);
+    n := cast(float32) k;
+    return .{v.x + n, v.y + n, v.width + n, v.height + n};
+}
+
+add_matrix :: (v: Matrix, k: s32) -> Matrix #c_call {
+    printf("add_matrix %g %g %g %g %g %g %g %g %g %g %g %g %g %g %g %g %d\n", v.m0, v.m1, v.m2, v.m3, v.m4, v.m5,
+           v.m6, v.m7, v.m8, v.m9, v.m10, v.m11, v.m12, v.m13, v.m14, v.m15, k);
+    n := cast(float32) k;
+    return .{v.m0 + n, v.m1 + n, v.m2 + n, v.m3 + n, v.m4 + n, v.m5 + n, v.m6 + n, v.m7 + n,
+             v.m8 + n, v.m9 + n, v.m10 + n, v.m11 + n, v.m12 + n, v.m13 + n, v.m14 + n, v.m15 + n};
+}
+
+add_tagged16 :: (v: Tagged16, k: s32) -> Tagged16 #c_call {
+    if v == {
+        case .d;
+            printf("add_tagged16 d %g %d\n", it, k);
+            return .{d = it + cast(float64) k};
+        case .i;
+            printf("add_tagged16 i %lld %d\n", it, k);
+            return .{i = it + k};
+    }
+}
+
+late :: (a: s64, b: s64, c: s64, d: s64, e: s64, s: S16, t: S8) -> s64 #c_call {
+    printf("late %lld %lld %lld %lld %lld %lld %lld %lld\n", a, b, c, d, e, s.a, s.b, t.a);
+    return a + b + c + d + e + s.a + s.b + t.a;
+}
+
+main :: () {
+    printf("callbacks\n");
+    printf("vector2 %d\n", rig_test_call_vector2(add_vector2, .{1.5, 2.5}));
+    printf("color %d\n", rig_test_call_color(add_color, .{10, 20, 30, 40}));
+    printf("id %d\n", rig_test_call_id(add_id, .{-42, 3.5}));
+    printf("rectangle %d\n", rig_test_call_rectangle(add_rectangle, .{1.5, 2.5, 3.5, 4.5}));
+    printf("matrix %d\n", rig_test_call_matrix(add_matrix, .{0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5,
+                                                              11.5, 12.5, 13.5, 14.5, 15.5}));
+    printf("tagged16 %d\n", rig_test_call_tagged16(add_tagged16, .{d = 20.25}));
+    printf("late %d\n", rig_test_call_late(late));
+}

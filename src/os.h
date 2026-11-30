@@ -178,3 +178,21 @@ void os_release_inaccessible(void *p, u64 size);
 // before this, in the compiler's own table. Null isn't a failure: a name
 // nothing has leaves os_error_message as it was.
 void *os_find_c_function(String name);
+
+// Loads the dynamic library at `path`, its handle in *library, for the
+// process's life (nothing unloads it). A path with a directory in it (a
+// slash, either kind on Windows) is that file, relative to the current
+// directory; a bare name (kernel32.dll, libm.so.6) is searched for as the
+// system searches for a library. Windows: LoadLibraryExW, of the path made
+// absolute, with LOAD_WITH_ALTERED_SEARCH_PATH, so the libraries it needs
+// are looked for beside it first; Linux: dlopen with RTLD_NOW, so a symbol
+// it needs and nothing has fails here rather than at its first call, and
+// RTLD_LOCAL, so its names are found only through its handle. False, with
+// *library null and the system's reason in *error (dlerror's, on Linux,
+// without the path it starts with), in the arena. For bin/unit-tests
+// --interpret's --c-library (interp_add_c_library).
+bool os_load_library(Arena *a, String path, void **library, String *error);
+
+// The function, or other symbol, `name` that `library` (os_load_library's)
+// exports, or null: GetProcAddress, dlsym.
+void *os_library_function(void *library, String name);

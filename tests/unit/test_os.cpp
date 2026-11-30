@@ -812,3 +812,34 @@ TEST(ticks_to_nanoseconds_after_a_month_of_uptime) {
     CHECK_EQ(ticks_to_nanoseconds(1, 3), 333333333);
 }
 #endif
+
+TEST(os_loads_a_library) {
+    // A library that isn't there is false, with the system's reason. A
+    // system library by its bare name is searched for as the system
+    // searches, and its function, called, is the system's: on Windows
+    // kernel32.dll's GetCurrentProcessId gives this process's id, on Linux
+    // libm.so.6's cos gives 1 for 0.
+    Arena a = arena_make();
+    void *library = nullptr;
+    String error = {};
+    CHECK(!os_load_library(&a, str(".build/tests/no-such-library.so"), &library, &error));
+    CHECK(library == nullptr);
+    CHECK(error.count > 0);
+#ifdef _WIN32
+    error = {};
+    CHECK(os_load_library(&a, str("kernel32.dll"), &library, &error));
+    CHECK_STR(error, "");
+    DWORD (*process_id)() = (DWORD (*)())os_library_function(library, str("GetCurrentProcessId"));
+    CHECK(process_id != nullptr);
+    if (process_id) CHECK_EQ((s64)process_id(), (s64)GetCurrentProcessId());
+#else
+    error = {};
+    CHECK(os_load_library(&a, str("libm.so.6"), &library, &error));
+    CHECK_STR(error, "");
+    double (*cosine)(double) = (double (*)(double))os_library_function(library, str("cos"));
+    CHECK(cosine != nullptr);
+    if (cosine) CHECK(cosine(0) == 1);
+#endif
+    CHECK(os_library_function(library, str("no_such_function_anywhere")) == nullptr);
+    arena_free(&a);
+}

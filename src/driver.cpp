@@ -11,22 +11,26 @@
 // it fails. bin/unit-tests --interpret takes the same steps
 // (tests/unit/interpret_mode.cpp).
 //
-// rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] reads the
-// file (by default build.rig in the current directory), then Preload, the
-// module every program imports (spec 2.14), then the files they #load and the
-// modules they #import, lexes, parses and checks them, and stops there with
-// the diagnostics on stderr if anything was wrong (exit 1); a Preload it
-// can't find or read stops it before anything is parsed, said alone ("rig:
-// error: ...", compilation_load), and so does rig check. Otherwise it lowers
-// the program (without the bounds checks of a[i] with --no-bounds-checks,
-// spec 8.5). Lowering finds errors of its own, a call of a #compiler
-// procedure the program would make (spec 7.9), printed as the others are,
-// and then rig stops there too, writing no object (exit 1). Preload's
-// __runtime_error is no such error: each call of it is a panic. Otherwise
-// it has LLVM write the object file .build/NAME.obj (Windows) or
-// .build/NAME.o (Linux) in the current directory, and links it into OUTPUT,
-// by default NAME.exe or NAME in the current directory, NAME being FILE.rig's
-// name (the main file's) without its directory and .rig (exit 0).
+// rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet]
+// [--link FILE]... reads the file (by default build.rig in the current
+// directory), once each --link file is known to be readable, then Preload,
+// the module every program imports (spec 2.14), then the files they #load
+// and the modules they #import, lexes, parses and checks them, and stops
+// there with the diagnostics on stderr if anything was wrong (exit 1); a
+// Preload it can't find or read stops it before anything is parsed, said
+// alone ("rig: error: ...", compilation_load), and so does rig check.
+// Otherwise it lowers the program (without the bounds checks of a[i] with
+// --no-bounds-checks, spec 8.5). Lowering finds errors of its own, a call
+// of a #compiler procedure the program would make (spec 7.9), printed as
+// the others are, and then rig stops there too, writing no object (exit
+// 1). Preload's __runtime_error is no such error: each call of it is a
+// panic. Otherwise it has LLVM write the object file .build/NAME.obj
+// (Windows) or .build/NAME.o (Linux) in the current directory, and links
+// it, then each --link file in the order given (an object or a static
+// library of the user's: C the program's foreign procedures call, spec
+// 10.1), into OUTPUT, by default NAME.exe or NAME in the current
+// directory, NAME being FILE.rig's name (the main file's) without its
+// directory and .rig (exit 0).
 //
 // The checker runs the program's expression #runs while it checks, where it
 // first needs their values (spec 7.8), in rig check too: what they print
@@ -43,8 +47,9 @@
 // and declares no procedure called main (ast_is_build_program): it builds
 // others, and is no executable itself. rig build checks it as any program,
 // refuses -o and --no-bounds-checks for it, since its build options decide
-// what they would (exit 2), and runs its top-level #runs, which make
-// workspaces through the Compiler module's procedures (compiler_module.h).
+// what they would, and --link, which no workspace can take yet (exit 2),
+// and runs its top-level #runs, which make workspaces through the Compiler
+// module's procedures (compiler_module.h).
 // A build program that made none is an error, at its #import "Compiler"
 // (or the #load that reached the module), and so is each workspace with no
 // files, at the call that made it (exit 1). Then each workspace with files
@@ -347,13 +352,14 @@ static const char *object_extension(Target t) {
 // c's checked and run program, lowered (compilation_lower) with
 // bounds_checks, written by LLVM, optimised with `optimize` (spec 10.2), to
 // the object file `object` in the directory `objects`, made if it isn't
-// there, and linked into the executable `executable`; returns the exit
-// code. Lowering's errors are printed as diagnostics, and nothing is
-// written; the rest are said as "rig: error: ...". c->times gets LLVM's
-// parts' times (Llvm_Times) and linking's, and says it was lowered, and
-// optimised when it was.
+// there, and linked into the executable `executable`, with the objects and
+// static libraries of `links` after it, in their order (rig build's
+// --link: spec 10.1, 10.6); returns the exit code. Lowering's errors are
+// printed as diagnostics, and nothing is written; the rest are said as
+// "rig: error: ...". c->times gets LLVM's parts' times (Llvm_Times) and
+// linking's, and says it was lowered, and optimised when it was.
 static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, String objects, String object,
-                         String executable) {
+                         Array<String> links, String executable) {
     // stdout is buffered when it's a pipe: what the #runs printed comes out
     // before any error said here, as diag_print has it.
     fflush(stdout);
@@ -386,6 +392,7 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
     }
     Array<String> object_files = {};
     array_add(&object_files, object);
+    for (s64 i = 0; i < links.count; i++) array_add(&object_files, links[i]);
     s64 start = os_nanoseconds();
     bool linked = link_executable(a, target, object_files, executable, &error);
     c->times.phases[PHASE_LINKING] = os_nanoseconds() - start;
@@ -402,15 +409,17 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
 
 // An ordinary program, checked and run, emitted and linked (emit_and_link)
 // in the current directory: its object .build/NAME.obj or .build/NAME.o,
-// and its executable `output`, by default NAME.exe or NAME (executable_path);
-// returns the exit code. `output` may be {}: the default.
-static int build_executable(Compilation *c, String path, String output, bool bounds_checks) {
+// then the files of `links`, into its executable `output`, by default
+// NAME.exe or NAME (executable_path); returns the exit code. `output` may be
+// {}: the default.
+static int build_executable(Compilation *c, String path, String output, bool bounds_checks, Array<String> links) {
     Arena *a = c->arena;
     Target target = target_host();
     String name = program_name(path);
     String object = string_printf(a, ".build/" STR_FMT "%s", STR_ARG(name), object_extension(target));
     // Not optimised: rig build of a file never is (spec 10.2).
-    return emit_and_link(c, bounds_checks, false, str(".build"), object, executable_path(a, output, name, target));
+    return emit_and_link(c, bounds_checks, false, str(".build"), object, links,
+                         executable_path(a, output, name, target));
 }
 
 // Workspace w's steps on c, its own compilation, in order (build_workspace);
@@ -453,7 +462,7 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
     String executable = w->output_name.count
                             ? executable_path(a, load_path(a, program, w->output_name, HOST_IS_WINDOWS), {}, target)
                             : executable_path(a, {}, load_path(a, program, name, HOST_IS_WINDOWS), target);
-    return emit_and_link(c, w->bounds_checks, w->optimize, objects, object, executable) == 0;
+    return emit_and_link(c, w->bounds_checks, w->optimize, objects, object, {}, executable) == 0;
 }
 
 // Workspace w of the build program in `build`, compiled and linked as a
@@ -533,14 +542,16 @@ static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
 // rig build's steps on c, in order; returns the exit code, c left for the
 // caller to free. A program with errors has them printed, exit 1, whatever
 // the command line says. A build program (spec 7.9) then refuses -o and
-// --no-bounds-checks, since its build options decide what they would (exit
-// 2, said for -o alone when both are given), before anything runs. A
-// failed top-level #run stops the build there (exit 1): no workspace is
-// built. `report` gets the program's block of rig build's report, titled
-// `path`, its total from here to its executable written; or a build
-// program's, its total from here to its #runs' end, and then each
+// --no-bounds-checks, since its build options decide what they would, and
+// --link, since its workspaces have no way to be given one yet (exit 2,
+// said for the first of them given alone, in that order), before anything
+// runs. A failed top-level #run stops the build there (exit 1): no
+// workspace is built. `report` gets the program's block of rig build's
+// report, titled `path`, its total from here to its executable written; or
+// a build program's, its total from here to its #runs' end, and then each
 // workspace's (build_workspaces).
-static int build_steps(Compilation *c, String path, String output, bool bounds_checks, Array<Report_Block> *report) {
+static int build_steps(Compilation *c, String path, String output, bool bounds_checks, Array<String> links,
+                       Array<Report_Block> *report) {
     s64 start = os_nanoseconds();
     if (!compilation_load(c, path, false, {})) return 1;
     if (!compilation_check(c)) {
@@ -548,7 +559,7 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         return 1;
     }
     bool build_program = c->build.is_build_program;
-    if (build_program && (output.count || !bounds_checks)) {
+    if (build_program && (output.count || !bounds_checks || links.count)) {
         compilation_end_runs(c);
         // stdout is buffered when it's a pipe: what the expression #runs
         // printed while checking comes out before the refusal, as
@@ -556,9 +567,11 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         fflush(stdout);
         if (output.count) {
             fprintf(stderr, "rig: error: -o can't be used with a build program; its build options set the output\n");
-        } else {
+        } else if (!bounds_checks) {
             fprintf(stderr, "rig: error: --no-bounds-checks can't be used with a build program; its build options "
                             "set the bounds checks\n");
+        } else {
+            fprintf(stderr, "rig: error: --link can't be used with a build program, for now\n");
         }
         return 2;
     }
@@ -572,23 +585,24 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         array_add(report, {path, c->times});
         return build_workspaces(c, report);
     }
-    int status = build_executable(c, path, output, bounds_checks);
+    int status = build_executable(c, path, output, bounds_checks, links);
     c->times.total = os_nanoseconds() - start;
     array_add(report, {path, c->times});
     return status;
 }
 
-// rig build's work; returns the exit code. `output` may be {}: the default.
-// A build that succeeds ends with its report (build_report.h) on stdout,
-// unless `quiet`: after everything the #runs printed, every workspace's
-// included, and, for a build program, with the whole build's time last
-// (the all line), from here to its end.
-static int build(Arena *a, String path, String output, bool bounds_checks, bool quiet) {
+// rig build's work; returns the exit code. `output` may be {}: the default,
+// and `links` empty: no file but the program's object to link. A build
+// that succeeds ends with its report (build_report.h) on stdout, unless
+// `quiet`: after everything the #runs printed, every workspace's included,
+// and, for a build program, with the whole build's time last (the all
+// line), from here to its end.
+static int build(Arena *a, String path, String output, bool bounds_checks, bool quiet, Array<String> links) {
     s64 start = os_nanoseconds();
     Compilation c = {};
     c.arena = a;
     Array<Report_Block> report = {};
-    int status = build_steps(&c, path, output, bounds_checks, &report);
+    int status = build_steps(&c, path, output, bounds_checks, links, &report);
     if (status == 0 && !quiet) {
         String text = build_report_text(a, report, os_nanoseconds() - start);
         fwrite(text.data, 1, (size_t)text.count, stdout);
@@ -612,18 +626,25 @@ static bool source_named_rig(String path) {
 }
 
 // rig build's command line: the words after "build", [FILE.rig] [-o OUTPUT]
-// [--no-bounds-checks] [--quiet], in any order; --quiet leaves out the
-// report (build), and a build program may be given it, as it isn't a build
-// option. Returns the exit code; 2 with the usage for a malformed line (two
-// files, -o with no name or an empty one, -o twice, --no-bounds-checks
-// twice, --quiet twice, or rig check's --stdin-for anywhere, -o's name
-// included: a build is of the files on disk, and the word is a mistake for
-// rig check, not a file's name). With no file, it builds build.rig in the
-// current directory, the build program's usual name (spec 7.9), and says
-// when there's none (exit 1). A source not ending in .rig is refused
+// [--no-bounds-checks] [--quiet] [--link FILE]..., in any order; --quiet
+// leaves out the report (build), and a build program may be given it, as it
+// isn't a build option. Each --link names an object file or a static
+// library to link into the program after its own object, in the order
+// given (emit_and_link; spec 10.1, 10.6), any number of times, the same
+// file twice included, as the linker takes it. Returns the exit code; 2
+// with the usage for a malformed line (two files, -o or --link with no
+// name or an empty one, -o twice, --no-bounds-checks twice, --quiet twice,
+// or rig check's --stdin-for anywhere, -o's and --link's names included: a
+// build is of the files on disk, and the word is a mistake for rig check,
+// not a file's name). With no file, it builds build.rig in the current
+// directory, the build program's usual name (spec 7.9), and says when
+// there's none (exit 1). A source not ending in .rig is refused
 // (source_named_rig), and so is an output ending in .rig: it's a mistake
 // for the source's name, and the linker would overwrite the source with the
-// program.
+// program. Then each --link file must be one rig can read (exit 1 at the
+// first that isn't, said as a main file that can't be read is), before the
+// program is read: a mistyped name is said at once, not after the program
+// has been compiled for nothing.
 int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
     for (s64 i = 0; i < words.count; i++) {
         if (string_eq(words[i], str("--stdin-for"))) {
@@ -633,8 +654,21 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
     }
     String path = {}, output = {};
     bool have_path = false, have_output = false, bounds_checks = true, quiet = false;
+    // The --link files, in the arena, which outlives the build: a view,
+    // never grown or freed, of room for as many as there are --link words.
+    s64 link_words = 0;
     for (s64 i = 0; i < words.count; i++) {
-        if (string_eq(words[i], str("--no-bounds-checks"))) {
+        if (string_eq(words[i], str("--link"))) link_words++;
+    }
+    Array<String> links = {arena_new_array<String>(a, link_words ? link_words : 1), 0, link_words};
+    for (s64 i = 0; i < words.count; i++) {
+        if (string_eq(words[i], str("--link"))) {
+            if (i + 1 >= words.count || words[i + 1].count == 0) {
+                print_usage();
+                return 2;
+            }
+            links.data[links.count++] = words[++i];
+        } else if (string_eq(words[i], str("--no-bounds-checks"))) {
             if (!bounds_checks) {
                 print_usage();
                 return 2;
@@ -673,7 +707,21 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
         fprintf(stderr, "rig: error: the output '" STR_FMT "' ends in .rig; is it the source file?\n", STR_ARG(output));
         return 1;
     }
-    return build(a, path, output, bounds_checks, quiet);
+    // Read whole, as the linker will read it, into an arena of its own,
+    // freed at once: os_read_file says why a file can't be read, a
+    // directory's included, as for the main file.
+    for (s64 i = 0; i < links.count; i++) {
+        Arena scratch = arena_make();
+        String bytes = {};
+        bool readable = os_read_file(&scratch, links[i], &bytes);
+        if (!readable) {
+            fprintf(stderr, "rig: error: cannot read '" STR_FMT "': " STR_FMT "\n", STR_ARG(links[i]),
+                    STR_ARG(os_error_message(a)));
+        }
+        arena_free(&scratch);
+        if (!readable) return 1;
+    }
+    return build(a, path, output, bounds_checks, quiet, links);
 }
 
 // rig check's command line: the words after "check", FILE.rig [--stdin |
@@ -686,8 +734,9 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
 // twice, --stdin-for with no name or an empty one, twice, or with --stdin,
 // or -o: check writes nothing, so there is no output to name, nor
 // --no-bounds-checks: it is the program's, which is never lowered, not a
-// #run's code's, nor --quiet: check prints no report to leave out), with
-// the usage. The word after --stdin-for is its file whatever it is, as -o's
+// #run's code's, nor --quiet: check prints no report to leave out, nor
+// --link: check links nothing), with the usage. The word after --stdin-for
+// is its file whatever it is, as -o's
 // is its output: in --stdin-for --stdin, the file is named --stdin, which
 // isn't a .rig file.
 //
@@ -734,7 +783,7 @@ int command_check(Arena *a, Array<String> words, void (*print_usage)()) {
             from_stdin = true;
         } else if (string_eq(words[i], str("--stdin")) || string_eq(words[i], str("-o")) ||
                    string_eq(words[i], str("--no-bounds-checks")) || string_eq(words[i], str("--quiet")) ||
-                   have_path) {
+                   string_eq(words[i], str("--link")) || have_path) {
             print_usage();
             return 2;
         } else {
