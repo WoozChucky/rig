@@ -382,6 +382,36 @@ static void interp_c_start(Interp *in) {
     in->c_values.count = 0;
 }
 
+// Looks at the pointers and procedure values entry `first` of parameter
+// param's addresses (Ir_Param.addresses) says lie in its value `value`,
+// its offsets taken from `base`, and marks the call as giving C a Rig
+// procedure when one holds an address in the Rig procedures' range
+// (interp_call_c). A run's are read where they lie: in the bytes a ptr
+// part points to, or, for a piece, the piece itself, whose one pointer is
+// at 0. A group's entries, the nested ones after it, are walked once per
+// element, at base + offset + i x stride (a group of groups' inner ones
+// once per inner element of each). Stops once one is found. Gives the
+// index past the entry's group, the next entry at its depth.
+static s64 interp_look_at_runs(Interp *in, const Ir_Param *param, u64 value, s64 base, s64 first) {
+    Ir_Address_Run run = param->addresses[first];
+    s64 end = first + 1 + run.nested;
+    for (s64 i = 0; i < run.count && !in->c_given_rig; i++) {
+        s64 offset = base + run.offset + i * run.stride;
+        if (run.nested) {
+            for (s64 r = first + 1; r < end && !in->c_given_rig;) r = interp_look_at_runs(in, param, value, offset, r);
+            continue;
+        }
+        u64 address = value;
+        if (param->type == IR_PTR) {
+            memcpy(&address, (const u8 *)(uintptr_t)value + offset, sizeof address);
+        } else {
+            RIG_ASSERT(offset == 0);
+        }
+        if (interp_in_proc_range(in, address)) in->c_given_rig = true;
+    }
+    return end;
+}
+
 // Adds argument k of a C call of `callee` (a foreign procedure, or an
 // indirect call's signature), whose value has type value_type. An argument
 // of a fixed parameter goes as the parameter types it, with its extension
@@ -392,7 +422,10 @@ static void interp_c_start(Interp *in) {
 // (lowering converts it): i32, i64, f64 or ptr. A struct's part whose
 // pointers and procedure values (Ir_Param.addresses) hold an address in
 // the Rig procedures' range, a piece itself or what a ptr part points to,
-// marks the call as giving C a Rig procedure (interp_call_c).
+// marks the call as giving C a Rig procedure (interp_call_c): each
+// top-level entry is walked in turn (interp_look_at_runs), a group's
+// elements one by one, so an array of a thousand structs is read whole,
+// however few entries describe it.
 static void interp_c_argument(Interp *in, Ir_Proc *callee, s64 k, u64 value, Ir_Type value_type) {
     Ir_Type type = value_type;
     Ir_Ext ext = IR_EXT_NONE;
@@ -402,19 +435,7 @@ static void interp_c_argument(Interp *in, Ir_Proc *callee, s64 k, u64 value, Ir_
         type = param->type;
         ext = param->ext;
         byval = param->byval;
-        for (s64 r = 0; r < param->address_count && !in->c_given_rig; r++) {
-            Ir_Address_Run run = param->addresses[r];
-            for (s64 i = 0; i < run.count && !in->c_given_rig; i++) {
-                s64 offset = run.offset + i * run.stride;
-                u64 address = value;
-                if (type == IR_PTR) {
-                    memcpy(&address, (const u8 *)(uintptr_t)value + offset, sizeof address);
-                } else {
-                    RIG_ASSERT(offset == 0);
-                }
-                if (interp_in_proc_range(in, address)) in->c_given_rig = true;
-            }
-        }
+        for (s64 r = 0; r < param->address_count && !in->c_given_rig;) r = interp_look_at_runs(in, param, value, 0, r);
     }
     array_add(&in->c_types, type);
     array_add(&in->c_exts, ext);

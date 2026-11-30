@@ -3480,9 +3480,11 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
     // of an 8-byte struct on both. An array's elements' are runs
     // (Ir_Address_Run), each looked at whole: in Ptrs, the last of an
     // array of pointers, one run; in Pairs, the last pointer of the last
-    // Pair, whose array of two among an integer is a run per element; and
-    // in NP, past an integer, in the second piece on Linux, where the run
-    // is cut to that piece. strlen is never called: given these, it
+    // Pair, whose array of two among an integer makes the array a group,
+    // walked once per element; in Many, the last Pair of a thousand, and
+    // in Grid, the last of an array of arrays of them, a group of groups;
+    // and in NP, past an integer, in the second piece on Linux, where the
+    // run is cut to that piece. strlen is never called: given these, it
     // would read the procedure's address, which is never accessible. A
     // struct whose integer field holds the address, PI, isn't refused: as
     // an integer argument, it may lie in the range by chance; llabs, given
@@ -3517,6 +3519,20 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
                                 "    return strlen_pairs(.{.[.{.[null, null], 1}, .{.[null, cast(*void) plus1], 2}]});\n"
                                 "}\n"
                                 "np :: () -> u64 { return strlen_np(.{5, cast(*void) plus1}); }\n"
+                                "Many :: struct { xs: [1000]Pair; }\n"
+                                "Grid :: struct { rows: [3][4]Pair; }\n"
+                                "strlen_many :: (v: Many) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_grid :: (v: Grid) -> u64 #foreign libc \"strlen\";\n"
+                                "many :: () -> u64 {\n"
+                                "    m: Many;\n"
+                                "    m.xs[999].ps[1] = cast(*void) plus1;\n"
+                                "    return strlen_many(m);\n"
+                                "}\n"
+                                "grid :: () -> u64 {\n"
+                                "    g: Grid;\n"
+                                "    g.rows[2][3].ps[1] = cast(*void) plus1;\n"
+                                "    return strlen_grid(g);\n"
+                                "}\n"
                                 "main :: () { }\n");
     Interp *in = interp_new(m);
     interp_test_fails_at(in, m, "pieces", &a, INTERP_TEST_REFUSED, 10, 23);
@@ -3525,6 +3541,8 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
     interp_test_fails_at(in, m, "ptrs", &a, INTERP_TEST_REFUSED, 24, 21);
     interp_test_fails_at(in, m, "pairs", &a, INTERP_TEST_REFUSED, 26, 5);
     interp_test_fails_at(in, m, "np", &a, INTERP_TEST_REFUSED, 28, 19);
+    interp_test_fails_at(in, m, "many", &a, INTERP_TEST_REFUSED, 36, 5);
+    interp_test_fails_at(in, m, "grid", &a, INTERP_TEST_REFUSED, 41, 5);
     Interp_Result r = {};
     interp_test_run(in, m, "integer", &a, &r);
     CHECK(r.ok);

@@ -8651,6 +8651,125 @@ TEST(ir_calls_c_call_values_with_their_own_signature) {
     arena_free(&a);
 }
 
+TEST(ir_calls_c_call_values_reading_their_signature_once) {
+    // A call through a #c_call value whose result C returns in registers:
+    // the call's signature (signature_of), made once before the arguments,
+    // says how r crosses, its 16 bytes as two f64 pieces loaded from a
+    // piece slot (it's aligned to 4 only, below an f64's 8), and how the
+    // result comes back, its two pieces stored into a piece slot of its
+    // own that is the call's value, copied into apply's result through %0.
+    // f is in the slot %3 and r in %2.
+    const char *passed = "  %4 = load ptr %3\n"
+                         "  %5 = local 16 align 8\n"
+                         "  copy %5, %2, 16\n"
+                         "  %6 = load f64 %5\n"
+                         "  %7 = const i64 8\n"
+                         "  %8 = ptradd %5, %7\n"
+                         "  %9 = load f64 %8\n";
+    const char *called = "  %12, %13 = call %4(%6, %9)\n"
+                         "  %14 = local 16 align 8\n"
+                         "  store f64 %12, %14\n"
+                         "  %15 = const i64 8\n"
+                         "  %16 = ptradd %14, %15\n"
+                         "  store f64 %13, %16\n"
+                         "  copy %0, %14, 16\n";
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a,
+                                "Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }\n"
+                                "apply :: (f: (r: Rectangle) -> Rectangle #c_call, r: Rectangle) -> Rectangle {\n"
+                                "    return f(r);\n"
+                                "}\n"
+                                "main :: () { }\n",
+                                TARGET_LINUX_X64);
+    String ir = ir_print(&a, m);
+    CHECK(contains(ir, passed));
+    CHECK(contains(ir, called));
+    arena_free(&a);
+}
+
+TEST(ir_keeps_the_c_parts_of_a_c_signature) {
+    // A C signature keeps how C passes each of its parameters
+    // (Ir_Proc.c_params), which its body and its calls read: Window's
+    // one i64 piece, n a scalar, and S24, over 16 bytes, on the stack on
+    // Linux and by reference on Windows. A Rig procedure has none.
+    Arena a = arena_make();
+    Target targets[] = {TARGET_LINUX_X64, TARGET_WINDOWS_X64};
+    C_Pass big[] = {C_PASS_MEMORY, C_PASS_REFERENCE};
+    for (s64 i = 0; i < 2; i++) {
+        Ir_Module *m = lower_source(&a,
+                                    "Window :: struct { p: *void; }\n"
+                                    "S24 :: struct { a: s64; b: s64; c: s64; }\n"
+                                    "cb :: (w: Window, n: s32, m: S24) -> Window #c_call { return w; }\n"
+                                    "twice :: (n: int) -> int { return n * 2; }\n"
+                                    "main :: () { }\n",
+                                    targets[i]);
+        Ir_Proc *cb = ir_proc_named(m, "cb"), *twice = ir_proc_named(m, "twice");
+        CHECK(cb != nullptr && twice != nullptr);
+        if (!cb || !twice) continue;
+        CHECK(twice->c_params == nullptr);
+        CHECK(cb->c_params != nullptr);
+        if (!cb->c_params) continue;
+        CHECK(cb->c_params[0].pass == C_PASS_PIECES);
+        CHECK_EQ(cb->c_params[0].piece_count, 1);
+        CHECK(cb->c_params[0].pieces[0] == IR_I64);
+        CHECK(cb->c_params[1].pass == C_PASS_SCALAR);
+        CHECK(cb->c_params[2].pass == big[i]);
+    }
+    arena_free(&a);
+}
+
+// Whether run r is {offset, stride, count, nested}.
+static bool address_run_is(Ir_Address_Run r, s64 offset, s64 stride, s64 count, s64 nested) {
+    return r.offset == offset && r.stride == stride && r.count == count && r.nested == nested;
+}
+
+TEST(ir_groups_the_addresses_of_repeated_elements) {
+    // An array whose element holds a run of several pointers among other
+    // fields is one group, the element's own entries after it, repeated
+    // per element: Many's 1000 Pairs are two entries, not 1000, and
+    // Grid's [3][4]Pair a group of a group. A piece keeps only what lies
+    // in its 8 bytes: NP's pointer is in its second piece, at 0 there.
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a,
+                                "Pair :: struct { ps: [2]*void; n: s64; }\n"
+                                "Many :: struct { xs: [1000]Pair; }\n"
+                                "Grid :: struct { rows: [3][4]Pair; }\n"
+                                "NP :: struct { n: s64; p: *void; }\n"
+                                "strlen_many :: (v: Many) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_grid :: (v: Grid) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_np :: (v: NP) -> u64 #foreign libc \"strlen\";\n"
+                                "main :: () { }\n",
+                                TARGET_LINUX_X64);
+    Ir_Proc *many = ir_proc_named(m, "strlen_many");
+    Ir_Proc *grid = ir_proc_named(m, "strlen_grid");
+    Ir_Proc *np = ir_proc_named(m, "strlen_np");
+    CHECK(many != nullptr && grid != nullptr && np != nullptr);
+    if (!many || !grid || !np) {
+        arena_free(&a);
+        return;
+    }
+    const Ir_Param *p = &many->params[0];
+    CHECK_EQ(p->address_count, 2);
+    if (p->address_count == 2) {
+        CHECK(address_run_is(p->addresses[0], 0, 24, 1000, 1));
+        CHECK(address_run_is(p->addresses[1], 0, 8, 2, 0));
+    }
+    p = &grid->params[0];
+    CHECK_EQ(p->address_count, 3);
+    if (p->address_count == 3) {
+        CHECK(address_run_is(p->addresses[0], 0, 96, 3, 2));
+        CHECK(address_run_is(p->addresses[1], 0, 24, 4, 1));
+        CHECK(address_run_is(p->addresses[2], 0, 8, 2, 0));
+    }
+    CHECK_EQ(np->params.count, 2);
+    if (np->params.count == 2) {
+        CHECK_EQ(np->params[0].address_count, 0);
+        CHECK_EQ(np->params[1].address_count, 1);
+        if (np->params[1].address_count == 1) CHECK(address_run_is(np->params[1].addresses[0], 0, 8, 1, 0));
+    }
+    arena_free(&a);
+}
+
 TEST(lowering_on_demand_lowers_c_signatures_for_the_host) {
     // The interpreter calls the host's C, so a #run's world is lowered for
     // target_host() whatever the program's target: scale takes and gives

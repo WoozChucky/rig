@@ -338,6 +338,7 @@ enum Ir_Pred : u8 {
 };
 
 struct Ir_Proc;
+struct C_Part;  // c_abi.h: how C passes one parameter, which only lowering reads (Ir_Proc.c_params)
 
 // One case of an IR_SWITCH: the value that goes to its block.
 struct Ir_Case {
@@ -465,13 +466,21 @@ enum Ir_Ext : u8 {
 };
 
 // Where some of the pointers and procedure values of an aggregate C takes
-// by value lie (Ir_Param.addresses): count of them, 8 bytes each, the
-// first at offset and each next stride bytes on, so an array's elements'
-// are one run however many there are. stride is above 0.
+// by value lie (Ir_Param.addresses), an entry of a list of them. A leaf
+// (nested 0) is a run: count of them, 8 bytes each, the first at offset
+// and each next stride bytes on, so an array's elements' are one run
+// however many there are. A group (nested above 0) is an array whose
+// element holds a run of several among other fields (an array of
+// `struct { a: [2]*void; n: s64; }`): the nested entries after it, at any
+// depth (a group of groups' inner entries included), are the element's,
+// their offsets into the element, and they repeat count times, the first
+// element at offset and each next stride bytes on. So the list grows with
+// the type's shape, never with an element count. stride is above 0.
 struct Ir_Address_Run {
     s64 offset;
     s64 stride;
     s64 count;
+    s64 nested = 0;
 };
 
 // A parameter or a result. A C signature's (Ir_Proc.c_abi) are what C
@@ -486,13 +495,15 @@ struct Ir_Param {
                 // and always for a result
     // A C signature's parameter that is part of an aggregate C takes by
     // value: where in it its pointers and procedure values lie, at any depth
-    // (a field's, an element's, a union's member's), address_count runs of
-    // offsets into the bytes a ptr parameter points to (a byval's, or the
-    // caller's copy on Windows), or, for a piece, into the piece, whose
-    // pointer can only be the whole of it (one run, of one, at 0). In the
-    // lowering's arena; null with none, and for every other parameter. Not
-    // printed: only the interpreter reads them, to refuse a C call that
-    // would give C a Rig procedure inside a struct (interp.h).
+    // (a field's, an element's, a union's member's), address_count entries
+    // (Ir_Address_Run: runs, and groups of them an array repeats) of offsets
+    // into the bytes a ptr parameter points to (a byval's, or the caller's
+    // copy on Windows), or, for a piece, into the piece, whose pointer can
+    // only be the whole of it (one run, of one, at 0; a piece has no group,
+    // as the aggregates that need one are over 16 bytes). In the lowering's
+    // arena; null with none, and for every other parameter. Not printed:
+    // only the interpreter reads them, to refuse a C call that would give C
+    // a Rig procedure inside a struct (interp.h).
     const Ir_Address_Run *addresses = nullptr;
     s64 address_count = 0;
 };
@@ -571,6 +582,12 @@ struct Ir_Proc {
                                // address is the first parameter, a ptr the caller gives (printed
                                // ptr sret); a Rig procedure's is derived from source_results
                                // instead (ir_has_sret)
+    const C_Part *c_params = nullptr;  // c_abi: how C passes each Rig parameter, one per parameter in
+                                       // order, as c_abi.h's classifier said once (lower.cpp's
+                                       // add_c_signature), which its body's prologue and every call
+                                       // of it read; in the lowering's arena. Null for any other
+                                       // procedure, and for a C signature with no parameters. Not
+                                       // printed: params already says what crosses
     bool is_foreign;           // declared, defined elsewhere (libc); no blocks
     String c_name;             // a foreign one's C function's name when its declaration
                                // writes one (#foreign libc "free"), even one equal to
