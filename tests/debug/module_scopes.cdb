@@ -1,0 +1,27 @@
+l+t
+l+s
+l+l
+x module_scopes!*helper*
+x module_scopes!*helper*
+x module_scopes!*_color
+x module_scopes!*_color
+bp module_scopes!shapes::helper
+g
+k
+?? shapes::shapes_color->r2
+?? shapes::shapes_node->b
+?? shapes::shapes_node2->a
+?? box_s
+?? box_s->held.r2
+?? box_p
+?? box_p->held.r
+dt module_scopes!shapes::Node
+dt module_scopes!shapes::Node$2
+bc *
+bp module_scopes!paint::helper
+g
+k
+?? paint::paint_color->g
+?? paint::paint_color->r
+?? paint::paint_node->b
+q

@@ -1599,9 +1599,10 @@ static String float_text(Arena *a, f64 value, Type *t) {
 // enum's value its first member of it, Mode.B, or else a cast, cast(Mode) 7
 // (an enum_flags' set of several members, say); a string in quotes, its
 // bytes escaped as a message shows a C name (checker.cpp's shown_c_name).
-// Qualified, an enum is written as type_name_qualified writes it,
-// m.Mode.B.
-static String constant_text(Arena *a, Ast_Const *constant, bool qualified) {
+// An enum's type is written by `name_of`: type_name, Mode.B, or for a
+// qualified name type_name_qualified, m.Mode.B, or for a debugger
+// type_name_debug, m::Mode.B.
+static String constant_text(Arena *a, Ast_Const *constant, String (*name_of)(Arena *, Type *)) {
     Type *t = constant->type;
     u64 bits = constant->constant;
     switch (t->kind) {
@@ -1611,7 +1612,7 @@ static String constant_text(Arena *a, Ast_Const *constant, bool qualified) {
         return string_printf(a, "%llu", (unsigned long long)bits);
     case TYPE_FLOAT: return float_text(a, f64_from_bits(bits), t);
     case TYPE_ENUM: {
-        String type = qualified ? type_name_qualified(a, t) : type_name(a, t);
+        String type = name_of(a, t);
         Ast_Enum *e = t->enum_decl;
         for (s64 i = 0; i < e->members.count; i++) {
             Ast_Const *member = e->members[i];
@@ -1629,10 +1630,11 @@ static String constant_text(Arena *a, Ast_Const *constant, bool qualified) {
 }
 
 // The bindings as bindings_text writes them, or, without `named`, their
-// values alone, as a struct instance's name has them: "string, int";
-// `qualified`, their types as type_name_qualified writes them, as a struct
-// instance's qualified name has them (Type.qualified_name).
-static String bindings_written(Arena *a, Array<Ast *> bindings, bool named, bool qualified) {
+// values alone, as a struct instance's name has them: "string, int"; each
+// type as `name_of` writes it: type_name, or type_name_qualified, as a
+// struct instance's qualified name has them (Type.qualified_name), or
+// type_name_debug, as its debug name has them (Type.debug_name).
+static String bindings_written(Arena *a, Array<Ast *> bindings, bool named, String (*name_of)(Arena *, Type *)) {
     Array<u8> text = {};
     for (s64 i = 0; i < bindings.count; i++) {
         Ast *b = bindings[i];
@@ -1643,9 +1645,9 @@ static String bindings_written(Arena *a, Array<Ast *> bindings, bool named, bool
         }
         if (b->kind == AST_ALIAS) {
             Type *aliased = ((Ast_Alias *)b)->aliased;
-            add_text(&text, qualified ? type_name_qualified(a, aliased) : type_name(a, aliased));
+            add_text(&text, name_of(a, aliased));
         } else {
-            add_text(&text, constant_text(a, (Ast_Const *)b, qualified));
+            add_text(&text, constant_text(a, (Ast_Const *)b, name_of));
         }
     }
     String result = string_copy(a, {text.data, text.count});
@@ -1654,7 +1656,7 @@ static String bindings_written(Arena *a, Array<Ast *> bindings, bool named, bool
 }
 
 String bindings_text(Arena *a, Array<Ast *> bindings) {
-    return bindings_written(a, bindings, true, false);
+    return bindings_written(a, bindings, true, type_name);
 }
 
 // How many of an instance chain's innermost instances are shown, and as many
@@ -2815,17 +2817,26 @@ static Ast_Instance *make_struct_instance(Checker *c, Ast_Struct *generic, Array
     make_bindings(c, bindings, &inst->bindings);
     inst->shown = bindings_text(c->arena, inst->bindings);
     inst->name = string_printf(c->arena, STR_FMT "(" STR_FMT ")", STR_ARG(generic->name),
-                               STR_ARG(bindings_written(c->arena, inst->bindings, false, false)));
+                               STR_ARG(bindings_written(c->arena, inst->bindings, false, type_name)));
     inst->structure->name = inst->name;
     Type *t = new_struct_type(c, inst->structure);
     // Its scope is its generic's, and its qualified name writes its
     // arguments qualified too (spec 9.1): Basic.Table(string, program.Item).
     // A #scope_file generic named as another file's has its $2 after its
-    // name (checker.cpp's alike_suffix), m.Box$2(int).
+    // name (checker.cpp's alike_suffix), m.Box$2(int). Its debug name, in
+    // its generic's namespace (new_struct_type gave it that), writes them as
+    // a debugger names them (spec 10.7): Box(json::Color) and Box(Color),
+    // two instances a debugger tells apart, as it must, since cdb finds the
+    // layout behind a pointer by the struct's name.
     if (t->scope_name.count) {
+        String suffix = alike_suffix(c, generic);
         t->qualified_name = string_printf(c->arena, STR_FMT "." STR_FMT STR_FMT "(" STR_FMT ")", STR_ARG(t->scope_name),
-                                          STR_ARG(generic->name), STR_ARG(alike_suffix(c, generic)),
-                                          STR_ARG(bindings_written(c->arena, inst->bindings, false, true)));
+                                          STR_ARG(generic->name), STR_ARG(suffix),
+                                          STR_ARG(bindings_written(c->arena, inst->bindings, false,
+                                                                   type_name_qualified)));
+        t->debug_name = string_printf(c->arena, STR_FMT STR_FMT "(" STR_FMT ")", STR_ARG(generic->name),
+                                      STR_ARG(suffix),
+                                      STR_ARG(bindings_written(c->arena, inst->bindings, false, type_name_debug)));
     }
     inst->called_at = used_at;
     inst->made_in = c->instance;

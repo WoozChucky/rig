@@ -1,9 +1,12 @@
 // shapes, a module of tests/run's project (spec 2.14), imported by
-// module_scopes.rig and module_generics.rig. It is a scope of its own: its
+// module_scopes.rig, module_generics.rig and module_same_names.rig. It is a
+// scope of its own: its
 // helper (#scope_module, in parts.rig) and its count (#scope_file, here)
 // are no other scope's, though the program and paint declare names of
-// their own alike, and its code always finds its own.
+// their own alike, and its code always finds its own. same.rig holds
+// shapes' part of module_same_names.rig.
 #load "parts.rig";
+#load "same.rig";
 
 // count, 1, grown by 2 for each call, times 10: 30 the first time.
 shapes_total :: () -> int {

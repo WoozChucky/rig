@@ -1,7 +1,7 @@
 tests/errors/generic_run.rig:17:34: error: #run failed: runtime error: assertion failed: too big
     limit :: (v: $T) -> int { return #run check_size(size_of(T)); }
                                      ^
-    in assert (@MODULES@/Basic/assert.rig:66:5)
+    in Basic::assert (@MODULES@/Basic/assert.rig:66:5)
     in check_size (tests/errors/generic_run.rig:13:5)
     in #run (tests/errors/generic_run.rig:17:34)
     in 'limit' with T = Big, called at tests/errors/generic_run.rig:25:10

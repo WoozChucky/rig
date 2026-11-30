@@ -1,0 +1,50 @@
+// shapes' own of the names module_same_names.rig gives every scope (spec
+// 2.14, 10.7): a count of this file's, a Color with an operator + on it, a
+// generic pick, C's puts and qsort, and a #c_call comparison handed to
+// qsort. paint and the program declare their own of each, and so does
+// module.rig its own count: each is a declaration of its own, under a
+// symbol of its own (shapes.count$2 for this file's count), so they all
+// link side by side, and shapes' code finds shapes'. helper is parts.rig's.
+
+#scope_module
+
+// shapes' + adds the two and one more.
+Color :: struct { r: int; }
+operator + :: (a: Color, b: Color) -> Color { return .{a.r + b.r + 1}; }
+
+// shapes' pick picks the first.
+pick :: (a: $T, b: T) -> T { return a; }
+
+puts :: (s: *u8) -> s32 #foreign libc;
+qsort :: (base: *void, count: u64, size: u64, compare: (a: *void, b: *void) -> s32 #c_call) #foreign libc;
+
+// Ascending.
+compare :: (a: *void, b: *void) -> s32 #c_call {
+    x := (cast(*int) a).*;
+    y := (cast(*int) b).*;
+    if x < y { return -1; }
+    if x > y { return 1; }
+    return 0;
+}
+
+#scope_export
+
+// Says so with shapes' puts, then gives count, grown by 1, through helper
+// (times 10), picked by pick, plus Color.{1} + Color.{2}, 4: 84 the first
+// time.
+shapes_same :: () -> int {
+    puts("shapes' own");
+    count += 1;
+    c := Color.{1} + Color.{2};
+    return pick(helper(count), 0) + c.r;
+}
+
+// 3, 1, 2 sorted by shapes' compare, read as one number: 123.
+shapes_sorted :: () -> int {
+    n := int.[3, 1, 2];
+    qsort(n.data, cast(u64) n.count, size_of(int), compare);
+    return n[0] * 100 + n[1] * 10 + n[2];
+}
+
+#scope_file
+count := 7;

@@ -3280,3 +3280,106 @@ TEST(llvm_switch) {
     }
     arena_free(&a);
 }
+
+// Issue #252: a module's declarations are in a namespace named after the
+// module (spec 10.7), the program's in none: written under
+// .build/tests/checker/NAME/ as test_checker.cpp's scope tests are, and
+// lowered with test_ir.cpp's lower_program.
+
+// How many lines of `text` start a node with `start` (`!DISubprogram(name:
+// "helper"`) scoped in `scope` ("!12").
+static s64 count_scoped(Arena *a, String text, const char *start, String scope) {
+    return count_of(text, string_cstr(a, string_printf(a, "%s, scope: " STR_FMT ",", start, STR_ARG(scope))));
+}
+
+TEST(module_declarations_in_namespaces) {
+    // m's procedure, global, constant, struct and enum are in one
+    // namespace, m, made once, beside the program's of the same names in
+    // their files; an instance of the program's generic Box made with m's
+    // Color is the program's, named with its argument qualified,
+    // Box(m::Color), apart from the program's Box(Color). Two #scope_file
+    // Nodes of the program's, in two files, are Node and Node$2, so a
+    // debugger tells their layouts apart.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "module_declarations_in_namespaces");
+    write_scope_module(&a, dir, "m", "module.rig",
+                       "Color :: struct { r: int; g: int; }\n"
+                       "Mode :: enum { A; B; }\n"
+                       "LIMIT :: 3;\n"
+                       "count := 0;\n"
+                       "mode: Mode;\n"
+                       "helper :: () -> int { c: Color; count += 1; return c.r + LIMIT; }\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
+                        str("#scope_file\nNode :: struct { b: s8; }\nb_node: Node;\n")));
+    const char *main_text = "M :: #import \"m\";\n#load \"b.rig\";\n"
+                            "Color :: struct { v: u8; }\n"
+                            "Mode :: enum { C; }\n"
+                            "LIMIT :: 4;\n"
+                            "count := 1;\n"
+                            "mode: Mode;\n"
+                            "Box :: struct (T: Type) { held: T; }\n"
+                            "theirs: Box(M.Color);\n"
+                            "ours: Box(Color);\n"
+                            "helper :: () -> int { c: Color; return count + LIMIT + cast(int) c.v; }\n"
+                            "main :: () { helper(); M.helper(); }\n"
+                            "#scope_file\nNode :: struct { a: int; }\na_node: Node;\n";
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, str(main_text)));
+    Ast_File *tree = nullptr;
+    Ir_Module *m = lower_program(&a, path, &tree);
+    CHECK(m != nullptr);
+    if (!m) {
+        arena_free(&a);
+        return;
+    }
+    for (int t = 0; t < 2; t++) {
+        String text = llvm_text(&a, m, (Target)t);
+        CHECK_EQ(count_of(text, "!DINamespace(name: \"m\""), 1);
+        CHECK_EQ(count_of(text, "!DINamespace("), 1);  // Preload's and the program's are in none
+        String ns = defined_node(line_with(text, "!DINamespace(name: \"m\""));
+        CHECK(ns.count > 0);
+        const char *in_m[] = {
+            "!DISubprogram(name: \"helper\"",
+            "!DICompositeType(tag: DW_TAG_structure_type, name: \"Color\"",
+            "!DICompositeType(tag: DW_TAG_enumeration_type, name: \"Mode\"",
+            "!DIGlobalVariable(name: \"count\"",
+            "!DIGlobalVariable(name: \"mode\"",
+            "!DIGlobalVariable(name: \"LIMIT\"",
+        };
+        for (const char *start : in_m) {
+            s64 count = count_scoped(&a, text, start, ns);
+            if (count != 1) {
+                fprintf(stderr, "  %s: %s in m %lld times\n", target_triple((Target)t), start, (long long)count);
+            }
+            CHECK_EQ(count, 1);
+            // The program's of the same name is in no namespace: a
+            // procedure and a type in its file, a global in the unit.
+            String other = {};
+            for (s64 at = 0; at < text.count;) {
+                String rest = string_slice(text, at, text.count - at);
+                s64 found = index_of(rest, start);
+                if (found < 0) break;
+                String line = line_with(string_slice(rest, found, rest.count - found), start);
+                if (!string_eq(attached(&a, line, "scope:"), ns)) other = line;
+                at += found + (s64)strlen(start);
+            }
+            CHECK(other.count > 0);
+            String scope = node_line(&a, text, attached(&a, other, "scope:"));
+            bool global = string_eq(string_slice(str(start), 0, 18), str("!DIGlobalVariable("));
+            CHECK(contains(scope, global ? "!DICompileUnit(" : "!DIFile("));
+        }
+        // The program's instances: Box(m::Color), m's argument qualified, and
+        // Box(Color), each in the program's file, no namespace.
+        String theirs = struct_line(&a, text, "Box(m::Color)");
+        String ours = struct_line(&a, text, "Box(Color)");
+        CHECK(theirs.count > 0 && ours.count > 0);
+        CHECK(contains(node_line(&a, text, attached(&a, theirs, "scope:")), "!DIFile("));
+        CHECK(contains(node_line(&a, text, attached(&a, ours, "scope:")), "!DIFile("));
+        // The two Nodes, in load order.
+        String first = struct_line(&a, text, "Node");
+        String second = struct_line(&a, text, "Node$2");
+        CHECK(contains(first, "size: 64"));
+        CHECK(contains(second, "size: 8"));
+    }
+    arena_free(&a);
+}

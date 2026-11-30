@@ -1,0 +1,30 @@
+module_scopes!shapes::helper (struct Context *, int64)
+module_scopes!paint::helper (struct Context *, int64)
+module_scopes!shapes::shapes_color =
+module_scopes!paint::paint_color =
+module_scopes!shapes::helper:
+module_scopes!shapes::helper [@ROOT@\tests\debug\modules\shapes\module.rig @ 23]
+module_scopes!shapes::shapes_run+
+[@ROOT@\tests\debug\modules\shapes\module.rig @ 19]
+module_scopes!main+
+[@ROOT@\tests\debug\module_scopes.rig @ 27]
+int64 0n2
+int64 0n6
+char 0n8
+struct Box(shapes::Color) *
+int64 0n12
+struct Box(paint::Color) *
+int64 0n14
++0x000 a                : Int8B
++0x008 b                : Int8B
++0x000 b                : Char
++0x001 a                : Char
+module_scopes!paint::helper:
+module_scopes!paint::helper [@ROOT@\tests\debug\modules\paint\module.rig @ 18]
+module_scopes!paint::paint_run+
+[@ROOT@\tests\debug\modules\paint\module.rig @ 14]
+int64 0n3
+int64 0n4
+short 0n10
+!Type does not have given member
+!Couldn't resolve error

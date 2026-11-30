@@ -1,9 +1,12 @@
 // paint, a module of tests/run's project (spec 2.14), imported by
-// module_scopes.rig beside shapes, and by name by module_named_import.rig.
+// module_scopes.rig and module_same_names.rig beside shapes, and by name by
+// module_named_import.rig.
 // It imports scoped_a by name itself.
 // Its helper (#scope_module, in mix.rig) and its count (#scope_file, here)
-// are its own, as shapes' are shapes'.
+// are its own, as shapes' are shapes'. same.rig holds paint's part of
+// module_same_names.rig.
 #load "mix.rig";
+#load "same.rig";
 
 // count, 5, grown by 2 for each call, plus 100: 107 the first time.
 paint_total :: () -> int {

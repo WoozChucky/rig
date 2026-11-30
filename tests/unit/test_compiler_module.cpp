@@ -427,3 +427,37 @@ TEST(compiler_procedures_unknown_to_the_compiler_fail) {
     build_state_free(&state);
     arena_free(&a);
 }
+
+TEST(compiler_procedures_by_rig_name) {
+    // The compiler finds a #compiler procedure by its Rig name, its C name
+    // (ir_c_name), not by its symbol, Compiler.create_workspace (spec 10.7).
+    // A module of the program's own declaring a create_workspace, an
+    // ordinary procedure under its own symbol, m.create_workspace, changes
+    // nothing: the build program's call makes a workspace, and m's own
+    // code's call is m's.
+    Arena a = arena_make();
+    String dir = compiler_test_directory(&a, "compiler_procedures_by_rig_name");
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
+    write_build_file(&a, dir, "modules/m", "modules/m/module.rig",
+                     "create_workspace :: (n: int) -> int { return n + 1; }\n"
+                     "m_value :: () -> int { return create_workspace(41); }\n");
+    Build_State state = {};
+    state.is_build_program = true;
+    Ast_File *tree = nullptr;
+    CHECK_STR(run_build_program(&a, "compiler_procedures_by_rig_name",
+                                "#import \"Compiler\";\n"
+                                "M :: #import \"m\";\n"
+                                "#run { create_workspace(\"game\"); }\n"
+                                "V :: #run M.m_value();\n"
+                                "main :: () {}\n",
+                                &state, nullptr, &tree),
+              "");
+    CHECK_EQ(state.workspaces.count, 1);
+    if (state.workspaces.count == 1) CHECK_STR(state.workspaces[0].name, "game");
+    Checked c = {nullptr, tree, true};
+    Ast *v = global_named(&c, "V");
+    CHECK(v->is_constant);
+    CHECK_EQ(v->constant, 42);
+    build_state_free(&state);
+    arena_free(&a);
+}

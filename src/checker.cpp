@@ -4720,11 +4720,20 @@ static String signature_name(Checker *c, Ast_Proc *proc) {
 }
 
 // Whether `symbol` is the symbol of an operator among c->operators[op]
-// other than proc, or of one of their instances.
+// other than proc, or of one of their instances, declared in proc's scope:
+// lowering puts a module's name before the symbol of each of its
+// declarations (spec 10.7), so two modules' operator+(Color, Color), on
+// their own Colors, are json.operator$add$Color$Color and
+// paint.operator$add$Color$Color, and only one scope's need telling apart.
+// (The program's and Preload's, which have no name before them, lowering
+// tells apart itself, should they meet: lower.cpp's symbol_of.) An
+// instance is its generic's scope's (its node is in its generic's file).
 static bool operator_symbol_taken(Checker *c, Ast_Proc *proc, String symbol) {
     Array<Ast_Proc *> &declared = c->operators[proc->op];
+    s32 scope = check_scope_of(c, proc->pos.file);
     for (s64 i = 0; i < declared.count; i++) {
         Ast_Proc *other = declared[i];
+        if (check_scope_of(c, other->pos.file) != scope) continue;
         if (other != proc && string_eq(other->symbol, symbol)) return true;
         for (s64 k = 0; k < other->instances.count; k++) {
             if (other->instances[k]->proc != proc && string_eq(other->instances[k]->symbol, symbol)) return true;
@@ -5006,12 +5015,20 @@ static String alike_suffix(Checker *c, Ast *decl) {
 // Type t's scope (Type.scope_name), a struct's or an enum's, `decl`: its
 // scope's name, "program" in a tree no loader made, and its qualified name,
 // SCOPE.Name (alike_suffix's after it), which a message naming two types
-// that read alike writes (spec 9.1, types.h's type_name_qualified).
+// that read alike writes (spec 9.1, types.h's type_name_qualified). And how
+// a debugger names it (spec 10.7): Name, alike_suffix's after it too
+// (Node$2), in its module's namespace, or in none for the program's and
+// Preload's (Type.debug_name, debug_scope). An instance's names are made
+// again from its generic's (check_generic.cpp's make_struct_instance).
 static void name_scope(Checker *c, Type *t, Ast *decl) {
-    s32 file = decl->pos.file;
-    t->scope_name = c->file->scopes.count ? c->file->scopes[check_scope_of(c, file)].name : str("program");
+    s32 scope = c->file->scopes.count ? check_scope_of(c, decl->pos.file) : 0;
+    String suffix = alike_suffix(c, decl);
+    t->scope_name = c->file->scopes.count ? c->file->scopes[scope].name : str("program");
     t->qualified_name = string_printf(c->arena, STR_FMT "." STR_FMT STR_FMT, STR_ARG(t->scope_name), STR_ARG(t->name),
-                                      STR_ARG(alike_suffix(c, decl)));
+                                      STR_ARG(suffix));
+    t->debug_name = t->name;
+    if (suffix.count) t->debug_name = string_printf(c->arena, STR_FMT STR_FMT, STR_ARG(t->name), STR_ARG(suffix));
+    if (scope != 0 && scope != c->file->preload_scope) t->debug_scope = c->file->scopes[scope].name;
 }
 
 // Makes enum e's Type, e->declared, over integer type `integer`, whose

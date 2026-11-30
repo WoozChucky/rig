@@ -1,0 +1,29 @@
+: helper. (2 locations)
+helper (context=
+n=2) at @ROOT@/tests/debug/modules/shapes/module.rig:24
+doubled := n * 2;
+#0  helper (context=
+#1
+in shapes_run (context=
+modules/shapes/module.rig:19
+#2
+in main () at
+module_scopes.rig:27
+{r = 1, r2 = 2}
+{a = 5, b = 6}
+{b = 7
+a = 8
+{r = 11, r2 = 12}
+{g = 13, r = 14}
+modules/paint/module.rig:
+static int helper(
+modules/shapes/module.rig:
+static int helper(
+helper (context=
+n=4) at @ROOT@/tests/debug/modules/paint/module.rig:19
+more := n + 1;
+#0  helper (context=
+{g = 3, r = 4}
+{a = 9, b = 10}
+exited normally
+!.debug_names not created by gdb

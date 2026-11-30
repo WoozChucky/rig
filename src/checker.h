@@ -1876,7 +1876,8 @@
 // - Once its parameters' types are known, it is named by them,
 //   operator+(Vec2, Vec2) (operator_name), a generic by its types as
 //   written, and given its symbol, operator$add$Vec2$Vec2 (operator_symbol,
-//   Ast_Proc.symbol), which lowering uses (lower.cpp's proc_symbol): its name
+//   Ast_Proc.symbol), which lowering uses, a module's after its module's
+//   name (lower.cpp's symbol_of): its name
 //   in every message from then on, its body's included, in the debugger and
 //   in the interpreter's frames.
 // - After every signature, check_operator_duplicates says, at the later,

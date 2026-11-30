@@ -6,7 +6,7 @@ table.rig:271
 in main () at
 basic_generic.rig:27
 type = struct Table(string, int)
-struct Table(*void, Memory_Debugger_Record);
+struct Table(*void, Basic::Memory_Debugger_Record);
 struct Table(string, int);
 {count = 3, data =
 "ada"}

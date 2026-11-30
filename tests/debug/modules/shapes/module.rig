@@ -1,0 +1,31 @@
+// shapes, a module of tests/debug's project (spec 2.14), for
+// module_scopes.rig: a debugger's view of its declarations, in its
+// namespace (spec 10.7). Its Color and its Node are laid out otherwise
+// than paint's, and nodes.rig has a Node of its own too, Node$2 to a
+// debugger; a global pointer to each lets the debugger show which layout
+// it finds behind it. helper is shapes' alone, and paint has one too.
+#load "nodes.rig";
+
+Color :: struct { r: int; r2: int; }
+
+shapes_color: *Color;
+shapes_node: *Node;
+
+// Points shapes' pointers at shapes' values, then calls helper.
+shapes_run :: () -> int {
+    shapes_color = *color;
+    shapes_node = *node;
+    point_nodes();
+    return helper(shapes_color.r2);
+}
+
+#scope_module
+helper :: (n: int) -> int {
+    doubled := n * 2;
+    return doubled;
+}
+
+#scope_file
+Node :: struct { a: int; b: int; }
+color := Color.{1, 2};
+node := Node.{5, 6};

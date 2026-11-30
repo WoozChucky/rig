@@ -115,6 +115,16 @@ struct Type {
     String qualified_name;  // ... and its name with its scope's before it, written as type_name_qualified
                             // writes it: paint.Color, Basic.Table(string, program.Item), an instance's
                             // arguments so too; empty when scope_name is
+    // How a debugger names it (spec 10.7): a declared struct's, union's or
+    // enum's debug_name is its name, with the $2, $3, ... that tells a
+    // #scope_file one from another file's of its scope (Node$2); an
+    // instance's, its generic's so, then its arguments as type_name_debug
+    // writes them, Box(json::Color). debug_scope is the namespace it is in,
+    // its module's name (an instance's, its generic's), empty for the
+    // program's and Preload's, which are in none. Both are empty for the
+    // language's own types and an anonymous member's struct.
+    String debug_name;
+    String debug_scope;
 };
 
 // The largest size a type may have, 2^40 bytes (a terabyte): an array over
@@ -273,6 +283,15 @@ String type_name(Arena *a, Type *t);
 // that names two different types that read alike (spec 9.1, check_expr.cpp's
 // check_type_names).
 String type_name_qualified(Arena *a, Type *t);
+
+// type_name as a debugger names t (spec 10.7), for an instance's debug name:
+// every declared type in it by its debug_name, a module's after its
+// namespace and "::", as cdb writes it, at every depth: "json::Color",
+// "*json::Color", "Node$2", "Basic::Table(string, json::Value)". The
+// program's and Preload's types, in no namespace, have their debug_name
+// alone; a built-in type, or any type with no scope, as type_name writes
+// it.
+String type_name_debug(Arena *a, Type *t);
 
 // t's alignment, in bytes: where in memory a value of type t may start.
 s32 type_align(Type *t);

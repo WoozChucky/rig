@@ -479,7 +479,10 @@ void check_operator_names(Checker *c, Ast_Proc **procs, s64 count, String *names
 // differ only in such bytes, operator+(*[]int, Vec2) and operator+([]*int,
 // Vec2), are told apart as instance symbols are: the later gets $2, or
 // the next number that no other of its token's operators or their
-// instances has.
+// instances of its scope has. Another scope's needn't be told apart here:
+// lowering puts a module's name before each of its symbols
+// (json.operator$add$Color$Color), and numbers any that still meet
+// (lower.cpp's symbol_of).
 String operator_symbol(Checker *c, Ast_Proc *proc);
 
 // check_expr.cpp

@@ -1,0 +1,11 @@
+// shapes' second file, for module_scopes.rig: a Node of this file's own,
+// laid out otherwise than module.rig's, which a debugger names Node$2, the
+// second in load order (spec 10.7).
+shapes_node2: *Node;
+
+#scope_module
+point_nodes :: () { shapes_node2 = *node; }
+
+#scope_file
+Node :: struct { b: s8; a: s8; }
+node := Node.{7, 8};
