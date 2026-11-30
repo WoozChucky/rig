@@ -1202,8 +1202,8 @@ bool ast_in_parentheses(Ast *e);
 // alone and any other callee, and with the qualifier written when callee
 // is a module's name, J.x, reached through named import J (spec 2.14,
 // Ast_Name.module). The name is then decl's own, J.declared, when J.declared
-// is decl, a public declaration of J's module, m: J.p, for m's constant p
-// :: parse, is "J.parse", as a plain p is "parse". Otherwise, decl being
+// is decl, a public declaration of J's module, m: J.p, for m's constant
+// p :: parse, is "J.parse", as a plain p is "parse". Otherwise, decl being
 // another module's, p :: K.parse, or one m keeps to itself, or null, it is
 // x, as written, "J.p": J.declared would name another declaration, or none.
 // Made in arena a when qualified. The checker's messages and lowering's
