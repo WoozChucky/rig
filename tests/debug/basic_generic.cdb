@@ -2,6 +2,7 @@ l+t
 l+s
 l+l
 x basic_generic!Basic::table_set*
+x basic_generic!Basic::table_set*
 bp @!"basic_generic!Basic::table_set(K = string, V = int)"
 bp @!"basic_generic!Basic::hash(T = string)"
 bp @!"basic_generic!Basic::sort(T = int)"

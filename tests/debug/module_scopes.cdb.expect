@@ -7,7 +7,7 @@ module_scopes!shapes::helper [@ROOT@\tests\debug\modules\shapes\module.rig @ 29]
 module_scopes!shapes::shapes_run+
 [@ROOT@\tests\debug\modules\shapes\module.rig @ 25]
 module_scopes!main+
-[@ROOT@\tests\debug\module_scopes.rig @ 28]
+[@ROOT@\tests\debug\module_scopes.rig @ 30]
 int64 0n2
 int64 0n6
 char 0n8

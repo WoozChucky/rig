@@ -5,7 +5,7 @@ basic_generic!Basic::table_set(K = string, V = int):
 basic_generic!Basic::table_set(K = string, V = int)+
 [@ROOT@\modules\Basic\table.rig @ 271]
 basic_generic!main+
-[@ROOT@\tests\debug\basic_generic.rig @ 28]
+[@ROOT@\tests\debug\basic_generic.rig @ 31]
 struct Basic::Table(string, int) * table
 struct string * key
 int64 value = 0n36
@@ -20,13 +20,13 @@ basic_generic!Basic::sort(T = int):
 basic_generic!Basic::sort(T = int)+
 [@ROOT@\modules\Basic\sort.rig @ 153]
 basic_generic!main+
-[@ROOT@\tests\debug\basic_generic.rig @ 30]
+[@ROOT@\tests\debug\basic_generic.rig @ 33]
 basic_generic!Basic::min(T = u8):
 61:     if b < a { return b; }
 basic_generic!Basic::min(T = u8)+
 [@ROOT@\modules\Basic\math.rig @ 61]
 basic_generic!main+
-[@ROOT@\tests\debug\basic_generic.rig @ 30]
+[@ROOT@\tests\debug\basic_generic.rig @ 33]
 unsigned char a = 0x03
 unsigned char b = 0x04
 basic_generic!Basic::sqrt(T = float64):
@@ -34,14 +34,14 @@ basic_generic!Basic::sqrt(T = float64):
 basic_generic!Basic::sqrt(T = float64)+
 [@ROOT@\modules\Basic\math.rig @ 125]
 basic_generic!main+
-[@ROOT@\tests\debug\basic_generic.rig @ 31]
+[@ROOT@\tests\debug\basic_generic.rig @ 34]
 double x = 2
 basic_generic!Basic::binary_search(T = int, K = int):
 201:     count := items.count;
 basic_generic!Basic::binary_search(T = int, K = int)+
 [@ROOT@\modules\Basic\sort.rig @ 201]
 basic_generic!main+
-[@ROOT@\tests\debug\basic_generic.rig @ 32]
+[@ROOT@\tests\debug\basic_generic.rig @ 35]
 struct []int * items
 int64 key = 0n2
 1 [1, 2, 3] 3 1.414214 1 true

@@ -102,7 +102,8 @@ memory_debugger_init :: (debugger: *Memory_Debugger, wrapped: Allocator = contex
 // calls it when it makes the allocation its break_at names, after
 // recording it, and after writing each bad call. It does nothing itself. A
 // breakpoint on it, break memory_debugger_break in gdb or
-// bp PROGRAM!memory_debugger_break in cdb, shows the whole stack there,
+// bp PROGRAM!Basic::memory_debugger_break in cdb (a module's procedures are
+// in its namespace to cdb, spec 10.7), shows the whole stack there,
 // every caller, where the place an allocation records is only the
 // innermost call that passed one down. The debugger is its parameter,
 // though it reads nothing of it, so that a debugger stopped there can show

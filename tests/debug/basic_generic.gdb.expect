@@ -4,7 +4,7 @@ table.rig:271
 #0  table_set(K = string, V = int) (context=
 #1
 in main () at
-basic_generic.rig:27
+basic_generic.rig:30
 type = struct Table(string, int)
 struct Table(*void, Basic::Memory_Debugger_Record);
 struct Table(string, int);
@@ -28,7 +28,7 @@ b=4
 math.rig:61
 #0  min(T = u8) (context=
 in main () at
-basic_generic.rig:30
+basic_generic.rig:33
 Value returned is $4 = 3
 sqrt(T = float64) (context=
 x=2

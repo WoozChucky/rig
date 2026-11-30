@@ -18760,6 +18760,18 @@ TEST(module_main_is_no_entry) {
     arena_free(&a);
 }
 
+TEST(module_compiler_procedure_without_a_compiler) {
+    // The Compiler module's #compiler procedure, called by a #run with no
+    // compiler's hook (check() given no world), is named by its Rig name,
+    // create_workspace, not by its symbol, Compiler.create_workspace, as
+    // compiler_module_call names one too.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "module_compiler_procedure_without_a_compiler");
+    CHECK_STR(check_scoped(&a, dir, "#import \"Compiler\";\nN :: #run create_workspace(\"game\").id;\nmain :: () {}\n"),
+              "main.rig:2:6: #run failed: runtime error: 'create_workspace' can only be called while compiling\n");
+    arena_free(&a);
+}
+
 TEST(program_main_is_one_name) {
     // The program scope has one main, whatever its visibility: two files'
     // #scope_file mains, which would otherwise never meet, clash, said at

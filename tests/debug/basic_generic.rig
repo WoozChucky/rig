@@ -9,13 +9,16 @@
 // is given, and binary_search(T = int, K = int), each but hash called by
 // main, and Table(string, int), the struct table_set's table points at.
 // gdb's `break 'table_set(K = string, V = int)'`, the name quoted, stops
-// in that instance; cdb's `bp @!"basic_generic!table_set(K = string, V =
-// int)"` does, at its first instruction, before its parameters are stored,
-// so its script steps to the first line with `p`. Basic's memory debugger
-// keeps its records in a Table(*void, Memory_Debugger_Record), so every
-// program that imports Basic has that instance too, and both debuggers
-// list it as written, a pointer argument and all, beside the program's
-// own: gdb's `info types Table(` and cdb's `x basic_generic!table_set*`.
+// in that instance; cdb's `bp @!"basic_generic!Basic::table_set(K =
+// string, V = int)"`, in Basic's namespace (spec 10.7), does, at its first
+// instruction, before its parameters are stored, so its script steps to
+// the first line with `p`. Basic's memory debugger keeps its records in a
+// Table(*void, Memory_Debugger_Record), so every program that imports
+// Basic has that instance too, and both debuggers list it beside the
+// program's own, its argument in Basic's namespace, Table(*void,
+// Basic::Memory_Debugger_Record): gdb's `info types Table(` and cdb's `x
+// basic_generic!Basic::table_set*`, twice, since cdb lists in an order a
+// test can't rely on, so each instance is found whichever comes first.
 // Each statement of main is a line of its own, so each stop's caller is a
 // line of main's: gdb names the call's line, cdb the line the call returns
 // to, the next one after a call whose result isn't used and the call's own

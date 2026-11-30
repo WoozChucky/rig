@@ -3326,7 +3326,7 @@ TEST(module_declarations_in_namespaces) {
     CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
                         str("#scope_file\nNode :: struct { b: s8; }\nb_node: Node;\nb_nodes: []Node;\n"
                             "Kind :: enum { Y; Z; }\nb_kind: Kind;\n"
-                            "Pair :: struct (T: Type) { b: T; }\nb_pair: Pair(int);\n")));
+                            "Pair :: struct (T: Type) { b: T; c: s8; }\nb_pair: Pair(int);\n")));
     const char *main_text = "M :: #import \"m\";\n#load \"b.rig\";\n"
                             "Color :: struct { v: u8; }\n"
                             "Mode :: enum { C; }\n"
@@ -3405,15 +3405,25 @@ TEST(module_declarations_in_namespaces) {
             if (struct_line(&a, text, name).count == 0) fprintf(stderr, "  no struct %s\n", name);
             CHECK(struct_line(&a, text, name).count > 0);
         }
-        // The two Nodes, in load order, and the two Kinds and Pairs so too.
+        // The two Nodes, in load order, and the two Kinds and Pairs so too:
+        // main.rig's, loaded first, keep the plain name and b.rig's, told
+        // apart by their members, get the $2.
         String first = struct_line(&a, text, "Node");
         String second = struct_line(&a, text, "Node$2");
         CHECK(contains(first, "size: 64"));
         CHECK(contains(second, "size: 8"));
-        CHECK(contains(line_with(text, "DW_TAG_enumeration_type, name: \"Kind\", "), "elements: !"));
-        CHECK(contains(line_with(text, "DW_TAG_enumeration_type, name: \"Kind$2\", "), "elements: !"));
+        String x = defined_node(line_with(text, "!DIEnumerator(name: \"X\", "));
+        String y = defined_node(line_with(text, "!DIEnumerator(name: \"Y\", "));
+        String z = defined_node(line_with(text, "!DIEnumerator(name: \"Z\", "));
+        CHECK(x.count > 0 && y.count > 0 && z.count > 0);
+        String kind = line_with(text, "DW_TAG_enumeration_type, name: \"Kind\", ");
+        String kind_2 = line_with(text, "DW_TAG_enumeration_type, name: \"Kind$2\", ");
+        CHECK(contains(node_line(&a, text, attached(&a, kind, "elements:")),
+                       string_cstr(&a, string_printf(&a, "!{" STR_FMT "}", STR_ARG(x)))));
+        CHECK(contains(node_line(&a, text, attached(&a, kind_2, "elements:")),
+                       string_cstr(&a, string_printf(&a, "!{" STR_FMT ", " STR_FMT "}", STR_ARG(y), STR_ARG(z)))));
         CHECK(contains(struct_line(&a, text, "Pair(int)"), "size: 64"));
-        CHECK(contains(struct_line(&a, text, "Pair$2(int)"), "size: 64"));
+        CHECK(contains(struct_line(&a, text, "Pair$2(int)"), "size: 128"));
         // Views and resizable arrays, each named apart.
         const char *views[] = {"[]m::Color", "[]Color", "[..]m::Color", "[..]Color", "[]Node", "[]Node$2"};
         for (const char *name : views) {

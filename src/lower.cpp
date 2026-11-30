@@ -5200,7 +5200,7 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
     // is: it has no body here, since the compiler does it.
     p->is_compiler = source->is_compiler;
     bool has_body = !source->is_foreign && !source->is_compiler;
-    // #foreign libc "free": the symbol, the Rig name staying p's. The module
+    // #foreign libc "free": its C name, p's name being its symbol. The module
     // keeps its own copy of the string's bytes, as it does a literal's
     // (add_bytes), so it doesn't depend on the arena the lexer decoded them
     // into: rig build's is the compilation's, which the module lives in too

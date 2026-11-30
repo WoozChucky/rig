@@ -520,7 +520,7 @@ static bool interp_call_compiler(Interp *in, Interp_Record *frame, s32 block, s3
     if (!in->compiler) {
         interp_fail(in, frame, block, index, a, result, {});
         result->message = string_printf(a, "'" STR_FMT "' can only be called while compiling",
-                                        STR_ARG(callee->name));
+                                        STR_ARG(ir_c_name(callee)));
         return false;
     }
     Array<u64> args = {};
