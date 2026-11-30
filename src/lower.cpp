@@ -2531,18 +2531,23 @@ static Type *extra_argument_type(Ast *arg) {
 // `offset`: each field's, member's (a tagged union's, past its tag, and a
 // union's, all at 0) and element's, at any depth. Nothing inside a string,
 // a view or a resizable array is one of them: their data pointers point at
-// Rig's own memory, never a procedure. An array's element is walked once,
-// and each of its runs of one becomes one run over all the elements, so an
-// array of a million pointers is one run, and one of a million floats
-// none; one whose element is a single run filling it ([N][M]*void) is one
-// run too. Any other element, one holding a run of several among other
-// fields (an array of `struct { a: [2]*void; n: s64; }`), or a group of
-// its own, makes the array a group: one entry for its elements, followed
-// by the element's entries as they are, relative to the element. So the
-// entries grow with the type's shape, never with an element count: an
-// array of a thousand such structs is two, and an array of arrays of them
-// three (a group of a group). The first two cases take runs alone (nested
-// 0): an element holding a group always makes its array a group too.
+// Rig's own memory, never a procedure. An array of one is its element, at
+// the same offset. Any other array's element is walked once, and each of
+// its runs of one becomes one run over all the elements, so an array of a
+// million pointers is one run, and one of a million floats none; one whose
+// element is a single run filling it ([N][M]*void) is one run too. Any
+// other element, one holding a run of several among other fields (an
+// array of `struct { a: [2]*void; n: s64; }`), or a group of its own, or
+// members whose runs overlap (a union's), makes the array a group: one
+// entry for its elements, followed by the element's entries as they are,
+// relative to the element. So the entries grow with the type's shape,
+// never with an element count: an array of a thousand such structs is
+// two, and an array of arrays of them three (a group of a group). The
+// first two cases take runs alone (nested 0): an element holding a group
+// always makes its array a group too. A group's element holds a run of
+// several, or a group, so is 16 bytes or more, and a group has two
+// elements or more, so its array is 32 bytes or more: never in a piece
+// (set_piece_addresses).
 static void add_addresses(Type *t, s64 offset, Array<Ir_Address_Run> *out) {
     if (!t) return;
     switch (t->kind) {
@@ -2553,6 +2558,10 @@ static void add_addresses(Type *t, s64 offset, Array<Ir_Address_Run> *out) {
         return;
     case TYPE_ARRAY: {
         if (t->count == 0) return;
+        if (t->count == 1) {
+            add_addresses(t->element, offset, out);
+            return;
+        }
         Array<Ir_Address_Run> element = {};
         add_addresses(t->element, 0, &element);
         s64 size = t->element->size;
@@ -2594,9 +2603,9 @@ static void set_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addres
 // Gives parameter q, the piece of an aggregate at `from` (8 x i), the part
 // of the entries `addresses` (add_addresses) that lies in its 8 bytes,
 // from `from`. A run is cut to the offsets in it, whose first and last are
-// worked out, not walked to. Every entry is a run: a group needs an array
-// of an element over 16 bytes (Ir_Param.addresses), which no aggregate C
-// passes in pieces holds.
+// worked out, not walked to. Every entry is a run: a group's array is 32
+// bytes or more (add_addresses), and no aggregate C passes in pieces, 16
+// bytes at most, holds one.
 static void set_piece_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addresses, s64 from) {
     Array<Ir_Address_Run> kept = {};
     for (s64 i = 0; i < addresses.count; i++) {

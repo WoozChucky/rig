@@ -499,8 +499,8 @@ struct Ir_Param {
     // (Ir_Address_Run: runs, and groups of them an array repeats) of offsets
     // into the bytes a ptr parameter points to (a byval's, or the caller's
     // copy on Windows), or, for a piece, into the piece, whose pointer can
-    // only be the whole of it (one run, of one, at 0; a piece has no group,
-    // as the aggregates that need one are over 16 bytes). In the lowering's
+    // only be the whole of it (runs of one, at 0; a piece has no group, as
+    // a group's array is 32 bytes or more, add_addresses). In the lowering's
     // arena; null with none, and for every other parameter. Not printed:
     // only the interpreter reads them, to refuse a C call that would give C
     // a Rig procedure inside a struct (interp.h).
