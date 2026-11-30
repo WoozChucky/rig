@@ -19429,6 +19429,66 @@ static bool readme_has_span(Arena *a, String readme, String name) {
     return false;
 }
 
+// The names of `names`, each followed by a space.
+static String joined_names(Arena *a, Array<String> names) {
+    String joined = string_printf(a, "");
+    for (s64 i = 0; i < names.count; i++) {
+        joined = string_printf(a, STR_FMT STR_FMT " ", STR_ARG(joined), STR_ARG(names[i]));
+    }
+    return joined;
+}
+
+TEST(public_names_are_sorted_once_each) {
+    // ast_public_names gives m's public names, of every kind, its #loaded
+    // part.rig's and its taken #if branch's among them, each once (dup is
+    // declared twice, apart), in byte order (an upper-case letter first,
+    // pick before picker), not in the order they're declared in; and none
+    // of its #scope_module or #scope_file names, its
+    // operator, its broken entry, its named import or its untaken branch's.
+    // The program's list holds its own main alone, none of m's.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "public_names_are_sorted_once_each");
+    write_scope_module(&a, dir, "m", "module.rig",
+                       "#load \"part.rig\";\n"
+                       "zeta :: () {}\n"
+                       "dup :: (x: int) {}\n"
+                       "Point :: struct { x: int; }\n"
+                       "Shape :: union { a: int; b: float; }\n"
+                       "Color :: enum { RED; }\n"
+                       "LIMIT :: 3;\n"
+                       "count: int;\n"
+                       "operator + :: (a: Point, b: Point) -> Point { return a; }\n"
+                       "B :: #import \"Basic\";\n"
+                       "#if true { taken :: 1; } else { untaken :: 2; }\n"
+                       "#scope_module\n"
+                       "hidden :: () {}\n"
+                       "#scope_export\n"
+                       "picker :: 1;\n");
+    write_scope_module(&a, dir, "m", "part.rig",
+                       "dup :: (x: float) {}\n"
+                       "pick :: () {}\n"
+                       "#scope_file\n"
+                       "own :: () {}\n"
+                       "#scope_export\n"
+                       "broken :: (;\n");
+    const char *text = "#import \"m\";\nmain :: () {}\n";
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, str(text)));
+    Diagnostics d = {};
+    Ast_File *tree = load_program(&a, &d, path, str(text));
+    CHECK_STR(tree->load_failure, "");
+    s32 scope = -1;
+    for (s32 i = 0; i < (s32)tree->scopes.count; i++) {
+        if (string_eq(tree->scopes[i].name, str("m"))) scope = i;
+    }
+    CHECK(scope > 0);
+    CHECK_STR(joined_names(&a, ast_public_names(tree, scope, &a)),
+              "Color LIMIT Point Shape count dup pick picker taken zeta ");
+    CHECK_STR(joined_names(&a, ast_public_names(tree, 0, &a)), "main ");
+    diag_free(&d);
+    arena_free(&a);
+}
+
 TEST(module_readmes_list_their_public_names) {
     // Each module that ships with rig lists in its README.md its public
     // names, every one ast_public_names gives, for Windows and for Linux,
@@ -19439,7 +19499,7 @@ TEST(module_readmes_list_their_public_names) {
     const char *text = "#import \"Basic\";\n#import \"Compiler\";\nmain :: () {}\n";
     String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
     CHECK(os_write_file(path, str(text)));
-    const char *modules[] = {"Basic", "Compiler"};
+    const char *modules[] = {"Basic", "Compiler", "Preload"};
     const char *helpers[] = {"format_u64_after", "format_float_word", "gather_directory_name",
                              "memory_debugger_bad_call", "memory_debugger_gives_back_all", "memory_debugger_less",
                              "memory_debugger_plural", "memory_debugger_write", "run_through_shell",
@@ -19458,7 +19518,7 @@ TEST(module_readmes_list_their_public_names) {
         Ast_File *tree = load_program(&a, &d, path, str(text), &options);
         CHECK_STR(tree->load_failure, "");
         CHECK_EQ(d.messages.count, 0);
-        for (s64 m = 0; m < 2; m++) {
+        for (s64 m = 0; m < 3; m++) {
             s32 scope = -1;
             for (s32 i = 0; i < (s32)tree->scopes.count; i++) {
                 if (string_eq(tree->scopes[i].name, str(modules[m]))) scope = i;

@@ -16,7 +16,7 @@ rig finds `Basic/module.rig` in the `modules` directory beside it, or in the one
 
 - its own names first: a name the program declares itself takes precedence there, while Basic's own code keeps using Basic's. So a program may declare its own `min :: (a: int, b: int) -> int` beside Basic's, and its calls of `min` are its own;
 - then Basic's public names, every one listed below, the C layer's included;
-- and none of Basic's private ones: the helpers of Basic's own procedures are `#scope_module`, each file's at its end or beside the procedures it serves, as the file's header says. They aren't listed here, and a program that names one gets `unknown identifier`, as for a name declared nowhere.
+- and none of Basic's private ones: the helpers of Basic's own procedures are `#scope_module`, each file's at its end or beside the procedures it serves, as the file's header says. They aren't listed here, and a program that names one gets what it gets for a name declared nowhere, `unknown identifier`, or `unknown type` for one of its private types where a type goes; through a named import, `B :: #import "Basic";`, `B.PCG_MULTIPLIER` is `'PCG_MULTIPLIER' isn't one of Basic's public names; it's #scope_module, at PATH:L:C`.
 
 ## Its C layer
 
