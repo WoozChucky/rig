@@ -2817,7 +2817,7 @@ TEST(llvm_c_calls_procedures_given_and_held) {
 // C_CALL_BY_VALUE lowered for each target, as clang passes the same C.
 
 TEST(llvm_passes_structs_to_c_on_linux) {
-    // On x86_64-unknown-linux-gnu: a Vector2 as one SSE eightbyte, a double
+    // On x86_64-pc-linux-gnu: a Vector2 as one SSE eightbyte, a double
     // (clang's <2 x float>, the same xmm register: Decision 3 of the plan,
     // a piece is an eightbyte's i64 or f64); a Matrix copied onto the stack
     // (byval, aligned to 8, as clang's ptr byval(%struct.Matrix) align 8)
@@ -2871,6 +2871,41 @@ TEST(llvm_c_call_bodies_by_value) {
     CHECK(contains(text, "define internal i64 @scale(i64 %0, float %1)"));
     // 16 bytes: by reference, and returned through sret.
     CHECK(contains(text, "define internal void @grow(ptr sret([16 x i8]) %0, ptr %1)"));
+    arena_free(&a);
+}
+
+TEST(llvm_c_call_bodies_and_values_mark_byval_and_sret) {
+    // A #c_call procedure C calls with a Matrix, and a call through a
+    // #c_call value of its type, carry the attributes a foreign one's
+    // declaration and call do: on Linux the Matrix C copies onto the stack
+    // (byval, aligned to 8) and the one returned through sret. Without them
+    // the definition would read a pointer in rdi where C left its copy, and
+    // a call through the value would pass one where the procedure reads its
+    // copy; Rig calling Rig, both sides would agree, and only C would see it.
+    // On Windows the Matrix is passed by a pointer to the caller's copy, and
+    // returned through sret, both ways.
+    Arena a = arena_make();
+    const char *source = "Matrix :: struct {\n"
+                         "    m0: float32; m1: float32; m2: float32; m3: float32;\n"
+                         "    m4: float32; m5: float32; m6: float32; m7: float32;\n"
+                         "    m8: float32; m9: float32; m10: float32; m11: float32;\n"
+                         "    m12: float32; m13: float32; m14: float32; m15: float32;\n"
+                         "}\n"
+                         "next_matrix :: (m: Matrix) -> Matrix #c_call { return m; }\n"
+                         "main :: () {\n"
+                         "    f : (Matrix) -> Matrix #c_call = next_matrix;\n"
+                         "    m: Matrix;\n"
+                         "    n := f(m);\n"
+                         "}\n";
+    String text = llvm_text(&a, lower_source(&a, source, TARGET_LINUX_X64), TARGET_LINUX_X64);
+    CHECK(contains(text, "define internal void @next_matrix(ptr sret([64 x i8]) %0, ptr byval([64 x i8]) align 8 %1)"));
+    String call = line_with(text, "call void %");
+    CHECK(contains(call, "(ptr sret([64 x i8]) %"));
+    CHECK(contains(call, ", ptr byval([64 x i8]) align 8 %"));
+    text = llvm_text(&a, lower_source(&a, source, TARGET_WINDOWS_X64), TARGET_WINDOWS_X64);
+    CHECK(contains(text, "define internal void @next_matrix(ptr sret([64 x i8]) %0, ptr %1)"));
+    CHECK(contains(line_with(text, "call void %"), "(ptr sret([64 x i8]) %"));
+    CHECK(!contains(text, "byval"));
     arena_free(&a);
 }
 

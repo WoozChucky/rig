@@ -149,12 +149,14 @@ static LLVMTypeRef bytes_type(LLVMContextRef c, s64 n) {
 // whole. A Rig procedure's several results are its own: how the struct is
 // passed is LLVM's business, and both sides of every call agree because
 // LLVM builds both. A C signature has two only for an aggregate C returns
-// in two registers (Ir_Proc.c_abi, c_abi.h), and there the struct is what
-// clang returns for it: { i64, i64 } comes back in rax and rdx,
-// { double, double } in xmm0 and xmm1, { i64, double } in rax and xmm0
-// and { double, i64 } in xmm0 and rax, as the System V convention returns
-// a struct of those two eightbytes, so the C on the other side reads it
-// where it looks.
+// in two registers (Ir_Proc.c_abi, c_abi.h), and there the struct is of its
+// two eightbytes' pieces, each an i64 or a double, not clang's own type for
+// it (a Rectangle's { <2 x float>, <2 x float> }, an S12's { i64, i32 }),
+// but returned in the registers that type is: { i64, i64 } comes back in
+// rax and rdx, { double, double } in xmm0 and xmm1, { i64, double } in rax
+// and xmm0 and { double, i64 } in xmm0 and rax, as the System V convention
+// returns a struct of those two eightbytes, so the C on the other side
+// reads it where it looks.
 static LLVMTypeRef return_type(LLVMContextRef c, Ir_Proc *p, Arena *a) {
     if (p->results.count == 0) return LLVMVoidTypeInContext(c);
     if (p->results.count == 1) return llvm_type(c, p->results[0].type);
