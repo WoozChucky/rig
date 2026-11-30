@@ -8104,7 +8104,9 @@ TEST(module_symbols_are_unique) {
     // name in its module's namespace (debug_scope, source_name), and a
     // foreign one links to its C function by its C name. The first of the
     // program's helpers in load order, main.rig's on line 6, is helper, and
-    // b.rig's, on line 3, helper$2. The program's main stays main,
+    // b.rig's, on line 3, helper$2. c.rig's #scope_file global helper, a
+    // global named as those procedures are, is helper$3: procedures and
+    // globals share one numbering. The program's main stays main,
     // exported.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "module_symbols_are_unique");
@@ -8126,8 +8128,10 @@ TEST(module_symbols_are_unique) {
     }
     CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
                         str("b_use :: () { helper(); count += 1; }\n#scope_file\nhelper :: () {}\ncount := 0;\n")));
-    const char *main_text = "#import \"m\";\n#import \"n\";\n#load \"b.rig\";\n"
-                            "main :: () { helper(); m_use(); n_use(); b_use(); count += 1; }\n"
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/c.rig", STR_ARG(dir)),
+                        str("c_use :: () { helper += 1; }\n#scope_file\nhelper := 0;\n")));
+    const char *main_text = "#import \"m\";\n#import \"n\";\n#load \"b.rig\";\n#load \"c.rig\";\n"
+                            "main :: () { helper(); m_use(); n_use(); b_use(); c_use(); count += 1; }\n"
                             "#scope_file\nhelper :: () {}\ncount := 0;\n";
     String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
     CHECK(os_write_file(path, str(main_text)));
@@ -8172,8 +8176,11 @@ TEST(module_symbols_are_unique) {
     if (puts) CHECK_STR(puts->c_name, "puts");
     // The program's helpers in load order: main.rig's, then b.rig's.
     Ir_Proc *first = ir_proc_named(m, "helper"), *second = ir_proc_named(m, "helper$2");
-    if (first) CHECK_EQ(first->pos.line, 6);
+    if (first) CHECK_EQ(first->pos.line, 7);
     if (second) CHECK_EQ(second->pos.line, 3);
+    Ir_Global *helper_global = ir_global_named(m, "helper$3");
+    CHECK(helper_global != nullptr);
+    if (helper_global) CHECK_STR(helper_global->source_name, "helper");
     const char *globals[] = {"m.count", "n.count"};
     for (s64 i = 0; i < 2; i++) {
         Ir_Global *g = ir_global_named(m, globals[i]);
@@ -8204,5 +8211,35 @@ TEST(module_symbols_are_unique) {
         table_put(&seen, name, true);
     }
     table_free(&seen);
+    arena_free(&a);
+}
+
+TEST(a_variable_that_hides_a_modules_name_starts_a_scope) {
+    // A debugger shows a module's global m.count and procedure m.helper by
+    // their Rig names, count and helper (spec 10.7): a local of the
+    // program named as one hides it, and starts a scope at its declaration
+    // (see a_declaration_that_hides_a_name_starts_a_scope); x, which hides
+    // nothing, stays in the body's.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_variable_that_hides_a_modules_name_starts_a_scope");
+    write_scope_module(&a, dir, "m", "module.rig", "count := 0;\nhelper :: () {}\n");
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, str("#import \"m\";\n"
+                                  "main :: () {\n"
+                                  "    x := 1;\n"
+                                  "    count := 2;\n"
+                                  "    helper := 3;\n"
+                                  "}\n")));
+    Ast_File *tree = nullptr;
+    Ir_Module *m = lower_program(&a, path, &tree);
+    CHECK(m != nullptr);
+    if (m) {
+        String main = proc_ir(ir_print_debug(&a, m), "main");
+        CHECK(contains(main, "  ; scope 1 in 0 at 4:5\n"
+                             "  ; scope 2 in 1 at 5:5\n"));
+        CHECK(contains(main, "  ; var x int slot %4 in 0 at 3:5\n"
+                             "  ; var count int slot %6 in 1 at 4:5\n"
+                             "  ; var helper int slot %8 in 2 at 5:5\n"));
+    }
     arena_free(&a);
 }

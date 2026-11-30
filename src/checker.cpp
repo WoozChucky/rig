@@ -611,15 +611,13 @@ bool check_said_ambiguous(Checker *c, Position at) {
 
 // The name an #import gives scope `scope`: its module's. The program's
 // scope is imported only when the main file is a module's module.rig (spec
-// 2.14), by that module's name, which its #imports hold; "program" is no
-// module's.
+// 2.14), by that module's name, which the loader records
+// (Ast_Scope.imported_as) whether an #import or a #load of the file
+// imports it; "program" is no module's.
 static String imported_name(Checker *c, s32 scope) {
     if (scope != 0) return c->file->scopes[scope].name;
-    for (s64 i = 0; i < c->file->loads.count; i++) {
-        Ast_Load *load = c->file->loads[i];
-        if (load->is_import && load->imports == 0) return load->path;
-    }
-    return c->file->scopes[0].name;
+    Ast_Scope *program = &c->file->scopes[0];
+    return program->imported_as.count ? program->imported_as : program->name;
 }
 
 // Says, once per use, that `name` at `at` is both `first`'s and

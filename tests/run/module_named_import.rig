@@ -17,6 +17,7 @@
 P :: #import "paint";
 
 Swatch :: struct { label: int; }
+Box :: struct (T: Type) { v: T; }
 
 Paint_Swatch :: P.Swatch;
 Pot_Int :: P.Pot(int);
@@ -36,6 +37,8 @@ reach :: (v: $T) -> int {
     print_line("");
     print_int(P.parts());
     print_line("");
+    print("{} {}\n", (cast(*Type_Info_Struct) type_info(P.Swatch)).name,
+          (cast(*Type_Info_Struct) type_info(Box(P.Swatch))).name);
 }
 
 main :: () {
@@ -96,4 +99,7 @@ main :: () {
     // paint's code reaching scoped_a by its own named import: 3.
     print_int(P.parts());
     print_line("");
+    // The Type_Info names, plain: Swatch and Box(Swatch).
+    print("{} {}\n", (cast(*Type_Info_Struct) type_info(P.Swatch)).name,
+          (cast(*Type_Info_Struct) type_info(Box(P.Swatch))).name);
 }

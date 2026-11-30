@@ -1335,6 +1335,12 @@ TEST(import_reports_names_and_missing_modules) {
     CHECK_STR(import_messages(&a, dir, "#import \"Alpha\\0\";\n", &places, &lost),
               "1:9: 'Alpha\\0' isn't a module's name\n");
     CHECK(lost);
+    // Nor is program, what messages call the program's own scope: a
+    // module of that name would write its types as the program's.
+    lost = false;
+    CHECK_STR(import_messages(&a, dir, "#import \"program\";\n", &places, &lost),
+              "1:9: 'program' isn't a module's name: it names the program's own scope\n");
+    CHECK(lost);
     arena_free(&a);
 }
 
@@ -2949,6 +2955,7 @@ TEST(project_lock_mistakes) {
         {"rig.lock 1\nmodule a b\n", "LOCK:2: expected 'module NAME'"},
         {"rig.lock 1\nmodule x-y", "LOCK:2: 'x-y' isn't a module's name"},
         {"rig.lock 1\n\nmodule 9lives\n", "LOCK:3: '9lives' isn't a module's name"},
+        {"rig.lock 1\nmodule program\n", "LOCK:2: 'program' isn't a module's name: it names the program's own scope"},
     };
     for (const Lock_Case &c : cases) {
         Project project = {};
@@ -3170,7 +3177,6 @@ TEST(scopes_of_files) {
         for (s64 i = 0; i < 3; i++) {
             CHECK_STR(tree->scopes[i].name, names[i]);
             CHECK_EQ(tree->scopes[i].module_file, module_files[i]);
-            CHECK_EQ(tree->scopes[i].is_preload, i == 1);
         }
     }
     CHECK_EQ(tree->preload_scope, 1);

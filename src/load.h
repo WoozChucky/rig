@@ -71,8 +71,9 @@
 // PROJECT/modules/NAME/module.rig; then NAME/module.rig in the first of the
 // places beside rig that has it (Module_Places, module_lookup). Preload is
 // always rig's own, looked for in the places alone. A module's name is
-// letters, digits and '_', a letter first, so it's never a path, and it's
-// matched as written, on Windows too. The file found is named by its
+// letters, digits and '_', a letter first, so it's never a path, and never
+// program, what messages call the program's scope; it's matched as
+// written, on Windows too. The file found is named by its
 // absolute path, and from there it's a #load of that path: the same
 // identity, so a module imported twice (Preload, which every program
 // imports, below, and imports again with #import "Preload"; is the usual
@@ -81,22 +82,24 @@
 // when it can't be read. Its errors, at the #import's string, each also
 // losing the file:
 //   '../x' isn't a module's name
+//   'program' isn't a module's name: it names the program's own scope
 //   there's no module 'Nope' (looked in DIR1, DIR2 and DIR3)   (every place looked, module_find)
 //
 // Each file belongs to one scope (spec 2.14, Ast_Scope): the program's, or
 // a module's. The main file and a workspace's further files are the
 // program's; a module's module.rig is its module's, which is made when the
 // file is first reached, named after the module (a project's own module by
-// its lock's line), Preload's marked; and any other file is the scope of
-// the load that first reads it, its holder's. A #load whose file is, by its
-// identity, the module.rig that module_find gives for the name of the
-// directory holding it, or the project's own module, is an #import of that
-// module: `#load "modules/json/module.rig";` imports json. Each #import
-// records the scope it imports (Ast_Load.imports): the program's when the
-// module.rig is the main file or a further file. A file that a load from
-// another scope reaches once it's read is an error at that load's string,
-// which fails, losing the file, so the names its scope would have seen
-// aren't reported as unknown:
+// its lock's line), Preload's being the tree's preload_scope; and any other
+// file is the scope of the load that first reads it, its holder's. A #load
+// whose file is, by its identity, the module.rig that module_find gives for
+// the name of the directory holding it, or the project's own module, is an
+// #import of that module: `#load "modules/json/module.rig";` imports json.
+// Each #import records the scope it imports (Ast_Load.imports): the
+// program's when the module.rig is the main file or a further file, which
+// then takes the module's name (Ast_Scope.imported_as). A file that a
+// load from another scope reaches once it's read is an error at that
+// load's string, which fails, losing the file, so the names its scope
+// would have seen aren't reported as unknown:
 //   'PATH' is loaded by both json and the program; a file belongs to one module
 // PATH the file's absolute path, the scope that has it named first. A #load
 // naming json's module.rig under another directory's name (on Windows in
@@ -259,13 +262,14 @@ bool project_find(Arena *a, String path, Project *project, String *why);
 // whose first word starts with '#', are skipped; the first other line is
 // `rig.lock 1`, the format; when the next such line's first word is
 // `module`, its second is the project's own module's name, which must be a
-// module's (letters, digits and '_', a letter first). Every line after
-// those is the dependencies' (#253), not read here. The messages, LINE the
-// line's number from 1:
+// module's (letters, digits and '_', a letter first, not program). Every
+// line after those is the dependencies' (#253), not read here. The
+// messages, LINE the line's number from 1:
 //   LOCK:1: expected 'rig.lock 1', the lock file's format   (at 1 when it has no other line)
 //   LOCK:LINE: rig.lock format 2 isn't one this rig reads; it reads 1
 //   LOCK:LINE: expected 'module NAME'                       (module with no name, or with more)
 //   LOCK:LINE: 'x-y' isn't a module's name
+//   LOCK:LINE: 'program' isn't a module's name: it names the program's own scope
 // own_module is copied into the arena; *why is in it.
 bool project_read_lock(Arena *a, String lock_path, String text, Project *project, String *why);
 

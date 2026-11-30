@@ -101,9 +101,11 @@ String module_lookup(Arena *a, const Module_Places *places, String name) {
 
 // Whether `name` is a module's name: ASCII letters, digits and '_', a
 // letter first. Such a name is a single directory's, never a path (no
-// separator, no "..", nothing absolute), and holds no zero byte.
+// separator, no "..", nothing absolute), and holds no zero byte. program
+// isn't one: it's what messages call the program's own scope (spec 9.1),
+// so a module of that name would write its types as the program's.
 static bool is_module_name(String name) {
-    if (name.count == 0) return false;
+    if (name.count == 0 || string_eq(name, str("program"))) return false;
     for (s64 i = 0; i < name.count; i++) {
         u8 c = name.data[i];
         bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
@@ -111,6 +113,13 @@ static bool is_module_name(String name) {
         if (!letter && (i == 0 || (!digit && c != '_'))) return false;
     }
     return true;
+}
+
+// The message for `name`, which isn't a module's name (is_module_name),
+// shown as a string writes it, in the arena: program's says why it isn't.
+static String not_a_module_name(Arena *a, String name) {
+    if (string_eq(name, str("program"))) return str("'program' isn't a module's name: it names the program's own scope");
+    return string_printf(a, "'" STR_FMT "' isn't a module's name", STR_ARG(load_shown_name(a, name)));
 }
 
 // The words of a lock's `line`, separated by spaces and tabs (and a \r,
@@ -175,8 +184,8 @@ bool project_read_lock(Arena *a, String lock_path, String text, Project *project
                 return false;
             }
             if (!is_module_name(words[1])) {
-                *why = string_printf(a, STR_FMT ":%lld: '" STR_FMT "' isn't a module's name", STR_ARG(lock_path),
-                                     (long long)number, STR_ARG(load_shown_name(a, words[1])));
+                *why = string_printf(a, STR_FMT ":%lld: " STR_FMT, STR_ARG(lock_path), (long long)number,
+                                     STR_ARG(not_a_module_name(a, words[1])));
                 return false;
             }
             project->own_module = string_copy(a, words[1]);
@@ -384,8 +393,8 @@ static s32 add_file(Loading *l, String path, String text, File_Key key, const Po
 // A new scope of the program, the module NAME's, copied into the tree's
 // arena (the name may be in the loading's), its module.rig not yet known
 // (-1, which the caller sets once the file is added); its index.
-static s32 new_scope(Loading *l, String name, bool is_preload) {
-    Ast_Scope scope = {string_copy(l->a, name), -1, is_preload};
+static s32 new_scope(Loading *l, String name) {
+    Ast_Scope scope = {string_copy(l->a, name), {}, -1};
     array_add(&l->tree->scopes, scope);
     return (s32)(l->tree->scopes.count - 1);
 }
@@ -450,8 +459,7 @@ static String load_target(Loading *l, Ast_Load *load, s32 holder, String *why) {
         // #load of that path. A name that isn't a module's is looked for
         // nowhere, so "../x" can't reach outside the places.
         if (!is_module_name(load->path)) {
-            *why = string_printf(arena, "'" STR_FMT "' isn't a module's name",
-                                 STR_ARG(load_shown_name(arena, load->path)));
+            *why = not_a_module_name(arena, load->path);
             return {};
         }
         Array<String> looked = {};
@@ -534,7 +542,13 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
             tree->lost_a_file = true;
             return -1;
         }
+        // The program's scope, imported, takes the module's name the first
+        // load that imports it gives, an #import's or a #load's
+        // (Ast_Scope.imported_as).
         if (module.count) load->imports = has;
+        if (module.count && has == 0 && !tree->scopes[0].imported_as.count) {
+            tree->scopes[0].imported_as = string_copy(l->a, module);
+        }
         load->file = file;
         return load->file;
     }
@@ -553,7 +567,7 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     // module.rig in a new scope, its module's, any other file in its
     // holder's.
     if (module.count) {
-        s32 scope = new_scope(l, module, false);
+        s32 scope = new_scope(l, module);
         load->file = add_file(l, loaded, loaded_text, key, &load->pos, scope);
         tree->scopes[scope].module_file = load->file;
         load->imports = scope;
@@ -570,9 +584,9 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
 // main file, seen already; its text the stdin-for text when it's that file,
 // else read. No load names it, so it's added at no load (named_at null).
 // *preload is its index, the main file's when it's the main file. Its
-// scope, Preload's, marked so, is the first module's, the tree's
-// preload_scope; or the program's when it's the main file. False when the
-// places have none or it can't be read: no #import's string can say so, so
+// scope, Preload's, is the first module's, the tree's preload_scope; or
+// the program's when it's the main file. False when the places have none
+// or it can't be read: no #import's string can say so, so
 // l->tree->load_failure says why, in l->a, the tree's arena, for the driver
 // to say.
 static bool add_preload(Loading *l, s32 *preload) {
@@ -596,7 +610,7 @@ static bool add_preload(Loading *l, s32 *preload) {
                                               STR_ARG(os_error_message(&l->arena)));
         return false;
     }
-    s32 scope = new_scope(l, str("Preload"), true);
+    s32 scope = new_scope(l, str("Preload"));
     *preload = add_file(l, module, text, key, nullptr, scope);
     l->tree->scopes[scope].module_file = *preload;
     l->tree->preload_scope = scope;
@@ -799,7 +813,7 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
     l.tree->system = options->system;
     l.tree->preload_scope = -1;
     // Scope 0, the program's, which the main file and the further files are in.
-    new_scope(&l, str("program"), false);
+    new_scope(&l, str("program"));
     l.arena = arena_make();
     l.directory = os_current_directory(&l.arena);
     Module_Places own_places = {};

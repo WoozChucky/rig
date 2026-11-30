@@ -1041,10 +1041,10 @@ System host_system();
 // loader makes them (load.h), one for the program and one for each module
 // as its module.rig is first reached, and says which each file is in
 // (Ast_File.file_scope).
-struct Ast_Scope {   // the program's or a module's (spec 2.14)
-    String name;     // "program", or the module's name
-    s32 module_file; // its module.rig's file index; -1 for the program
-    bool is_preload;
+struct Ast_Scope {
+    String name;         // "program", or the module's name
+    String imported_as;  // the program's, when a load imports it as a module's (spec 2.14): that module's name
+    s32 module_file;     // its module.rig's file index; -1 for the program
 };
 
 // A "'X' is not a type" said of constant X where a type is written: X, and

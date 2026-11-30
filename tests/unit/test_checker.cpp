@@ -18703,6 +18703,22 @@ TEST(file_only_import) {
     arena_free(&a);
 }
 
+TEST(module_import_reaches_its_scope) {
+    // Only #scope_file makes an #import its file's alone: one after
+    // #scope_module imports into the whole scope, so part.rig, another file
+    // of n, sees k's kpub. The program, importing n, doesn't: an import
+    // isn't passed on.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "module_import_reaches_its_scope");
+    write_scope_module(&a, dir, "k", "module.rig", "kpub :: () {}\n");
+    write_scope_module(&a, dir, "n", "module.rig",
+                       "#load \"part.rig\";\n#scope_module\n#import \"k\";\nown :: () { kpub(); }\n");
+    write_scope_module(&a, dir, "n", "part.rig", "npub :: () { kpub(); }\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"n\";\nmain :: () { npub(); kpub(); }\n"),
+              "main.rig:2:22: unknown identifier 'kpub'\n");
+    arena_free(&a);
+}
+
 TEST(scope_clashes) {
     // A file's #scope_file name and another file's public name of one scope
     // share one set, said at the later in load order; two files' #scope_file
@@ -18956,6 +18972,13 @@ TEST(a_main_file_module_is_named_as_imported) {
     write_scope_module(&a, dir, "n", "module.rig", "#import \"m\";\n#import \"k\";\nc: Color;\n");
     write_scope_module(&a, dir, "k", "module.rig", "Color :: struct { v: int; }\n");
     os_make_directory(string_printf(&a, STR_FMT "/modules/m", STR_ARG(dir)));
+    CHECK_STR(check_scoped(&a, dir, "#import \"n\";\nColor :: struct { v: int; }\nmain :: () {}\n", nullptr,
+                           "modules/m/module.rig"),
+              "modules/n/module.rig:3:4: 'Color' is both m's (at DIR/modules/m/module.rig:2:1) and k's (at "
+              "DIR/modules/k/module.rig:1:1); import one by name, as in M :: #import \"m\";\n");
+    // A #load of m's module.rig imports it as #import "m"; does, and names
+    // it m too.
+    write_scope_module(&a, dir, "n", "module.rig", "#load \"../m/module.rig\";\n#import \"k\";\nc: Color;\n");
     CHECK_STR(check_scoped(&a, dir, "#import \"n\";\nColor :: struct { v: int; }\nmain :: () {}\n", nullptr,
                            "modules/m/module.rig"),
               "modules/n/module.rig:3:4: 'Color' is both m's (at DIR/modules/m/module.rig:2:1) and k's (at "

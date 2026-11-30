@@ -5310,6 +5310,7 @@ TEST(scope_directives_set_visibility) {
     Token_List *list = src("a :: 1;\n"
                            "#scope_module\n"
                            "b :: () {}\n"
+                           "#import \"k\";\n"
                            "#scope_file\n"
                            "S :: struct { x: int; }\n"
                            "#import \"m\";\n"
@@ -5321,6 +5322,7 @@ TEST(scope_directives_set_visibility) {
     CHECK_STR(ast_dump(&a, file),
               "(const a (int 1))\n"
               "(scope_module (proc b (params) (block)))\n"
+              "(scope_module (import \"k\"))\n"
               "(scope_file (struct S (x int)))\n"
               "(scope_file (import \"m\"))\n"
               "(proc operator+ (params (x S) (y S)) (returns S) (block (return (name x))))\n"
@@ -5336,8 +5338,11 @@ TEST(scope_directives_set_visibility) {
         CHECK_EQ(file->procs[0]->visibility, VISIBILITY_MODULE);
         CHECK_EQ(file->procs[1]->visibility, VISIBILITY_EXPORT);
     }
-    CHECK_EQ(file->loads.count, 1);
-    if (file->loads.count == 1) CHECK_EQ(file->loads[0]->visibility, VISIBILITY_FILE);
+    CHECK_EQ(file->loads.count, 2);
+    if (file->loads.count == 2) {
+        CHECK_EQ(file->loads[0]->visibility, VISIBILITY_MODULE);
+        CHECK_EQ(file->loads[1]->visibility, VISIBILITY_FILE);
+    }
     token_list_free(list);
 
     // A global variable takes it too, and so does a broken entry, whose name
