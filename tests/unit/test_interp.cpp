@@ -3774,10 +3774,11 @@ TEST(interpret_mode_command_line) {
 }
 
 TEST(interpret_mode_loads_c_libraries) {
-    // --c-library PATH, any number of times, loads each library before
-    // anything is read, for the program's foreign procedures to be found
-    // in after the C library's (spec 10.8): a system library by its bare
-    // name loads, and the program runs. One that can't be loaded is said,
+    // --c-library PATH, any number of times, before FILE or after it but
+    // not after a --, loads each library before anything is read, for the
+    // program's foreign procedures to be found in after the C library's
+    // (spec 10.8): a system library by its bare name loads, and the program
+    // runs. One that can't be loaded is said,
     // exit status 1, and the program doesn't run, nor is read; --c-library
     // with no path, or an empty one, is the usage. Which library a foreign
     // procedure is found in, the C library first and then each in order,
@@ -3795,6 +3796,19 @@ TEST(interpret_mode_loads_c_libraries) {
 #endif
     String twice[] = {path, option, system, option, system};
     Process_Result r = interpret_test_run(&a, twice, 5, false);
+    CHECK_STR(r.out, "ran\n");
+    CHECK_STR(r.err, "");
+    CHECK_EQ(r.exit_code, 0);
+    // Before FILE too, as the mode's words come in any order.
+    String option_first[] = {option, system, path};
+    r = interpret_test_run(&a, option_first, 3, false);
+    CHECK_STR(r.out, "ran\n");
+    CHECK_STR(r.err, "");
+    CHECK_EQ(r.exit_code, 0);
+    // After --, --c-library and its path are the program's arguments, not
+    // the mode's: nothing is loaded, and the program runs.
+    String option_after_dashes[] = {path, str("--"), option, str(".build/tests/interp/no-such-library")};
+    r = interpret_test_run(&a, option_after_dashes, 4, false);
     CHECK_STR(r.out, "ran\n");
     CHECK_STR(r.err, "");
     CHECK_EQ(r.exit_code, 0);

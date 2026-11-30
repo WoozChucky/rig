@@ -390,9 +390,14 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
         fprintf(stderr, "rig: error: cannot write '" STR_FMT "': " STR_FMT "\n", STR_ARG(object), STR_ARG(error));
         return 1;
     }
+    // A --link file whose name starts with '-' is given as ./NAME, the same
+    // file, which the linker can't take for one of its options.
     Array<String> object_files = {};
     array_add(&object_files, object);
-    for (s64 i = 0; i < links.count; i++) array_add(&object_files, links[i]);
+    for (s64 i = 0; i < links.count; i++) {
+        bool dashed = links[i].count && links[i].data[0] == '-';
+        array_add(&object_files, dashed ? string_printf(a, "./" STR_FMT, STR_ARG(links[i])) : links[i]);
+    }
     s64 start = os_nanoseconds();
     bool linked = link_executable(a, target, object_files, executable, &error);
     c->times.phases[PHASE_LINKING] = os_nanoseconds() - start;

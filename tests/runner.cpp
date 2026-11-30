@@ -863,7 +863,7 @@ static bool build_test_c(Arena *a, String rig, String name, String *object, Stri
     return true;
 }
 
-// The static library `archive` holding the one object `object`, for rig
+// The static library `archive` holding the objects `objects`, for rig
 // build's --link. On Windows lld-link /lib makes it, the linker beside rig.
 // On Linux the runner writes it, as the pinned LLVM has no ar: an ar
 // archive ("!<arch>\n", then each member's 60-byte header, its name, a
@@ -871,29 +871,42 @@ static bool build_test_c(Arena *a, String rig, String name, String *object, Stri
 // bytes, padded to an even length), with no symbol index, which ld.lld
 // doesn't need: it reads the members' symbols itself. {} when it's made,
 // otherwise why not.
-static String c_archive(Arena *a, String rig, String object, String archive) {
+static String c_archive(Arena *a, String rig, Array<String> objects, String archive) {
 #ifdef _WIN32
     Array<String> argv = {};
     array_add(&argv, load_path(a, rig, str("lld-link.exe"), HOST_IS_WINDOWS));
     array_add(&argv, str("/lib"));
     array_add(&argv, str("/nologo"));
     array_add(&argv, string_printf(a, "/out:" STR_FMT, STR_ARG(archive)));
-    array_add(&argv, object);
+    for (s64 i = 0; i < objects.count; i++) array_add(&argv, objects[i]);
     return c_build_step(a, "lld-link /lib", argv);
 #else
     (void)rig;
-    String bytes = {};
-    if (!os_read_file(a, object, &bytes)) {
-        return string_printf(a, "couldn't read " STR_FMT ": " STR_FMT, STR_ARG(object), STR_ARG(os_error_message(a)));
+    // Each member's header and bytes, read first, for the archive's size.
+    String *headers = arena_new_array<String>(a, objects.count);
+    String *members = arena_new_array<String>(a, objects.count);
+    s64 count = 8;
+    for (s64 i = 0; i < objects.count; i++) {
+        if (!os_read_file(a, objects[i], &members[i])) {
+            return string_printf(a, "couldn't read " STR_FMT ": " STR_FMT, STR_ARG(objects[i]),
+                                 STR_ARG(os_error_message(a)));
+        }
+        const char *name = string_cstr(a, string_printf(a, "member%lld.o/", (long long)i));
+        headers[i] = string_printf(a, "%-16s%-12s%-6s%-6s%-8s%-10lld`\n", name, "0", "0", "0", "644",
+                                   (long long)members[i].count);
+        count += headers[i].count + members[i].count + members[i].count % 2;
     }
-    String header = string_printf(a, "!<arch>\n%-16s%-12s%-6s%-6s%-8s%-10lld`\n", "member.o/", "0", "0", "0", "644",
-                                  (long long)bytes.count);
     // Copied, not printed: an object's bytes hold zeros, where %.*s stops.
-    s64 count = header.count + bytes.count + bytes.count % 2;
     u8 *data = (u8 *)arena_alloc(a, (u64)count, 1);
-    memcpy(data, header.data, (size_t)header.count);
-    memcpy(data + header.count, bytes.data, (size_t)bytes.count);
-    if (bytes.count % 2) data[count - 1] = '\n';
+    memcpy(data, "!<arch>\n", 8);
+    s64 at = 8;
+    for (s64 i = 0; i < objects.count; i++) {
+        memcpy(data + at, headers[i].data, (size_t)headers[i].count);
+        at += headers[i].count;
+        memcpy(data + at, members[i].data, (size_t)members[i].count);
+        at += members[i].count;
+        if (members[i].count % 2) data[at++] = '\n';
+    }
     if (!os_write_file(archive, String{data, count})) {
         return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(archive), STR_ARG(os_error_message(a)));
     }
@@ -1013,26 +1026,38 @@ static String c_link_file(Arena *a, const char *name, const char *text, String *
     return {};
 }
 
-// rig build of a program calling C in three --link files: the object
-// .build/tests/c-link/first.obj (.o on Linux), whose rig_test_link_first
-// gives x * 10, then two static libraries (c_archive), one.lib and two.lib
-// (.a), each with a rig_test_link_which of its own, giving 1 and 2. The
-// program prints first(4) and which(): 40, and the first library's which,
-// as the linker takes a symbol from the first archive that has it and
-// leaves the others: 1, or 2 when `reversed` gives two first. So every
-// --link reaches the linker, a static library's too, in the order given
-// (spec 10.1).
+// rig build, in .build/tests/c-link, of a program calling C in three
+// --link files: the object -first.obj (.o on Linux), whose
+// rig_test_link_first gives x * 10, then two static libraries (c_archive),
+// one.lib and two.lib (.a), each with a member whose rig_test_link_which
+// gives 1 and 2, and another whose rig_test_link_only_one or
+// rig_test_link_only_two, which no other file has, gives 11 or 22. The
+// program prints first(4), which(), only_one() and only_two(): 40, the
+// first library's which, as the linker takes a symbol from the first
+// archive that has it and leaves the others (and the member with the
+// other which with them): 1, or 2 when `reversed` gives two first, then 11
+// and 22, from each library, whichever comes last. So every --link
+// reaches the linker, a static library's too, in the order given (spec
+// 10.1), the object's named by a word starting with '-' too, which the
+// linker would take for an option were rig to give it as it is.
 static String link_order_test(Arena *a, String rig, bool reversed) {
     String why = {};
     String first_c = c_link_file(a, "first.c", "int rig_test_link_first(int x) { return x * 10; }\n", &why);
     String one_c = c_link_file(a, "one.c", "int rig_test_link_which(void) { return 1; }\n", &why);
+    String one_only_c = c_link_file(a, "one_only.c", "int rig_test_link_only_one(void) { return 11; }\n", &why);
     String two_c = c_link_file(a, "two.c", "int rig_test_link_which(void) { return 2; }\n", &why);
-    String source = c_link_file(a, "order.rig",
-                                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
-                                "rig_test_link_first :: (x: s32) -> s32 #foreign libc;\n"
-                                "rig_test_link_which :: () -> s32 #foreign libc;\n"
-                                "main :: () { printf(\"%d %d\\n\", rig_test_link_first(4), rig_test_link_which()); }\n",
-                                &why);
+    String two_only_c = c_link_file(a, "two_only.c", "int rig_test_link_only_two(void) { return 22; }\n", &why);
+    c_link_file(a, "order.rig",
+                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                "rig_test_link_first :: (x: s32) -> s32 #foreign libc;\n"
+                "rig_test_link_which :: () -> s32 #foreign libc;\n"
+                "rig_test_link_only_one :: () -> s32 #foreign libc;\n"
+                "rig_test_link_only_two :: () -> s32 #foreign libc;\n"
+                "main :: () {\n"
+                "    printf(\"%d %d %d %d\\n\", rig_test_link_first(4), rig_test_link_which(), "
+                "rig_test_link_only_one(), rig_test_link_only_two());\n"
+                "}\n",
+                &why);
     if (why.count) return why;
     String clang = {};
     why = clang_for(a, first_c, &clang);
@@ -1042,32 +1067,39 @@ static String link_order_test(Arena *a, String rig, bool reversed) {
 #else
     const char *library = ".a";
 #endif
-    String first = string_printf(a, ".build/tests/c-link/first%s", OBJ);
-    String one = string_printf(a, ".build/tests/c-link/one%s", library);
-    String two = string_printf(a, ".build/tests/c-link/two%s", library);
-    String one_object = string_printf(a, ".build/tests/c-link/one%s", OBJ);
-    String two_object = string_printf(a, ".build/tests/c-link/two%s", OBJ);
-    why = c_build_step(a, "clang", c_compile_command(a, clang, first_c, "", false, first));
-    if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, one_c, "", false, one_object));
-    if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, two_c, "", false, two_object));
-    if (!why.count) why = c_archive(a, rig, one_object, one);
-    if (!why.count) why = c_archive(a, rig, two_object, two);
+    // Each file's name as rig, run in .build/tests/c-link, is given it, and
+    // its path from here, for clang and c_archive.
+    const char *dir = ".build/tests/c-link";
+    String first = string_printf(a, "-first%s", OBJ);
+    String one = string_printf(a, "one%s", library);
+    String two = string_printf(a, "two%s", library);
+    String one_objects[] = {string_printf(a, "%s/one%s", dir, OBJ), string_printf(a, "%s/one_only%s", dir, OBJ)};
+    String two_objects[] = {string_printf(a, "%s/two%s", dir, OBJ), string_printf(a, "%s/two_only%s", dir, OBJ)};
+    String first_path = string_printf(a, "%s/" STR_FMT, dir, STR_ARG(first));
+    why = c_build_step(a, "clang", c_compile_command(a, clang, first_c, "", false, first_path));
+    if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, one_c, "", false, one_objects[0]));
+    if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, one_only_c, "", false, one_objects[1]));
+    if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, two_c, "", false, two_objects[0]));
+    if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, two_only_c, "", false, two_objects[1]));
+    if (!why.count) why = c_archive(a, rig, {one_objects, 2, 2}, string_printf(a, "%s/" STR_FMT, dir, STR_ARG(one)));
+    if (!why.count) why = c_archive(a, rig, {two_objects, 2, 2}, string_printf(a, "%s/" STR_FMT, dir, STR_ARG(two)));
     if (why.count) return why;
 
-    String program = string_printf(a, ".build/tests/c-link/order%s", EXE);
+    String executable = string_printf(a, "order%s", EXE);
+    String program = string_printf(a, "%s/" STR_FMT, dir, STR_ARG(executable));
     Array<String> argv = {};
     array_add(&argv, rig);
     array_add(&argv, str("build"));
-    array_add(&argv, source);
+    array_add(&argv, str("order.rig"));
     array_add(&argv, str("-o"));
-    array_add(&argv, program);
+    array_add(&argv, executable);
     array_add(&argv, str("--quiet"));
     String links[] = {first, reversed ? two : one, reversed ? one : two};
     for (String link : links) {
         array_add(&argv, str("--link"));
         array_add(&argv, link);
     }
-    why = build_program(a, argv, {}, program);
+    why = build_program(a, argv, str(dir), program);
     if (why.count) return why;
     Array<String> command = {};
     array_add(&command, program);
@@ -1075,7 +1107,7 @@ static String link_order_test(Arena *a, String rig, bool reversed) {
     bool started = run(a, command, {}, &ran, &why);
     array_free(&command);
     if (!started) return why;
-    String expected = str(reversed ? "40 2\n" : "40 1\n");
+    String expected = str(reversed ? "40 2 11 22\n" : "40 1 11 22\n");
     String out = normalise_newlines(a, ran.out);
     if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
     if (ran.exit_code != 0 || ran.err.count) {
@@ -1087,14 +1119,16 @@ static String link_order_test(Arena *a, String rig, bool reversed) {
 
 // bin/unit-tests --interpret of a program calling C in two --c-library
 // libraries, .build/tests/c-link/library_one.dll and library_two.dll (.so
-// on Linux), each with a rig_test_link_which of its own, giving 1 and 2,
-// and a function the C library has too, giving 999 for any text:
-// kernel32.dll's lstrlenA on Windows, libc's strlen on Linux. The program
-// prints that function's length of "abc" and which(): 3, the C library's,
-// which a library can't shadow, and the first library's which: 1, or 2
-// when `reversed` loads library_two first. So the C library is searched
-// first, then each library in the order given (spec 10.8,
-// interp_add_c_library).
+// on Linux), each with a rig_test_link_which of its own, giving 1 and 2, a
+// function no other has, rig_test_link_only_one or rig_test_link_only_two,
+// giving 11 or 22, and a function the C library has too, giving 999 for
+// any text: kernel32.dll's lstrlenA on Windows, libc's strlen on Linux.
+// The program prints that function's length of "abc", which(), only_one()
+// and only_two(): 3, the C library's, which a library can't shadow, the
+// first library's which: 1, or 2 when `reversed` loads library_two first,
+// then 11 and 22, from each library, whichever is loaded last. So the C
+// library is searched first, then each library in the order given (spec
+// 10.8, interp_add_c_library).
 static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
 #ifdef _WIN32
     const char *shadow = "RIG_TEST_EXPORT int lstrlenA(const char *s) { (void)s; return 999; }\n";
@@ -1108,11 +1142,17 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
     String why = {};
     String one_c = c_link_file(
         a, "library_one.c",
-        string_cstr(a, string_printf(a, "RIG_TEST_EXPORT int rig_test_link_which(void) { return 1; }\n%s", shadow)),
+        string_cstr(a, string_printf(a,
+                                     "RIG_TEST_EXPORT int rig_test_link_which(void) { return 1; }\n"
+                                     "RIG_TEST_EXPORT int rig_test_link_only_one(void) { return 11; }\n%s",
+                                     shadow)),
         &why);
     String two_c = c_link_file(
         a, "library_two.c",
-        string_cstr(a, string_printf(a, "RIG_TEST_EXPORT int rig_test_link_which(void) { return 2; }\n%s", shadow)),
+        string_cstr(a, string_printf(a,
+                                     "RIG_TEST_EXPORT int rig_test_link_which(void) { return 2; }\n"
+                                     "RIG_TEST_EXPORT int rig_test_link_only_two(void) { return 22; }\n%s",
+                                     shadow)),
         &why);
     String source = c_link_file(
         a, "libraries.rig",
@@ -1120,8 +1160,12 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
                                      "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
                                      "%s"
                                      "rig_test_link_which :: () -> s32 #foreign libc;\n"
-                                     "main :: () { printf(\"%%d %%d\\n\", cast(s32) length(\"abc\"), "
-                                     "rig_test_link_which()); }\n",
+                                     "rig_test_link_only_one :: () -> s32 #foreign libc;\n"
+                                     "rig_test_link_only_two :: () -> s32 #foreign libc;\n"
+                                     "main :: () {\n"
+                                     "    printf(\"%%d %%d %%d %%d\\n\", cast(s32) length(\"abc\"), "
+                                     "rig_test_link_which(), rig_test_link_only_one(), rig_test_link_only_two());\n"
+                                     "}\n",
                                      length)),
         &why);
     if (why.count) return why;
@@ -1148,7 +1192,7 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
     bool started = run_within(a, argv, {}, INTERPRETED_TIMEOUT, &ran, &why);
     array_free(&argv);
     if (!started) return why;
-    String expected = str(reversed ? "3 2\n" : "3 1\n");
+    String expected = str(reversed ? "3 2 11 22\n" : "3 1 11 22\n");
     String out = normalise_newlines(a, ran.out);
     if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
     if (ran.exit_code != 0 || ran.err.count) {
@@ -2560,6 +2604,13 @@ static const Command_Case COMMAND_CASES[] = {
     {"a file that isn't there", {"build", "tests/missing.rig"}, 1, "rig: error: cannot read 'tests/missing.rig': "},
     {"--link with no file", {"build", "tests/run/hello.rig", "--link"}, 2, "usage: "},
     {"--link with an empty name", {"build", "tests/run/hello.rig", "--link", ""}, 2, "usage: "},
+    // The word after --link is its name, whatever it is: --quiet there is
+    // a file to read, not the option, and --stdin-for is still refused.
+    {"--link of --quiet",
+     {"build", "tests/run/hello.rig", "--link", "--quiet"},
+     1,
+     "rig: error: cannot read '--quiet': "},
+    {"--link of --stdin-for", {"build", "tests/run/hello.rig", "--link", "--stdin-for"}, 2, "usage: "},
     {"--link of a file that isn't there",
      {"build", "tests/run/hello.rig", "--link", "tests/missing.o"},
      1,
@@ -3793,11 +3844,15 @@ static const Command_Case CHECK_CASES[] = {
      "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"},
     {"rig check with two files", {"check", "tests/run/hello.rig", "tests/run/hello.rig"}, 2, "usage: "},
     {"rig check with -o", {"check", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"}, 2, "usage: "},
-    // The second notices what the first can't: were --link skipped, it
-    // would check hello.rig and exit 0; were it taken for the file, it
-    // would say '--link' isn't a .rig file and exit 1.
+    // Each --link case notices what the others miss: were --link skipped
+    // with the word after it, as rig build takes its name, the first would
+    // check hello.rig and exit 0; were it skipped alone, the second would;
+    // were it taken for the file, the third would say '--link' isn't a .rig
+    // file and exit 1 (in the other two, a word beside it is a second file:
+    // the usage either way).
     {"rig check with --link", {"check", "tests/run/hello.rig", "--link", "a.o"}, 2, "usage: "},
     {"rig check with --link before the file", {"check", "--link", "tests/run/hello.rig"}, 2, "usage: "},
+    {"rig check with only --link", {"check", "--link"}, 2, "usage: "},
     // Each --quiet case notices what the other misses: were --quiet skipped,
     // the first would check hello.rig and exit 0; were it taken for the
     // file, the second would say '--quiet' isn't a .rig file and exit 1.
