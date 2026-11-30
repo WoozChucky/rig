@@ -19430,6 +19430,24 @@ TEST(named_import_calls_name_the_callee_as_written) {
     arena_free(&a);
 }
 
+TEST(named_import_depth_message_names_the_generic_as_declared) {
+    // m's f and n's g call each other through named imports, each instance
+    // making the next, deeper, one: the call refused for being too deep,
+    // M.f in n's file, names the generic as declared, f, as its chain lines
+    // do (spec 2.14), not as that call wrote it.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "named_import_depth_message_names_the_generic_as_declared");
+    write_scope_module(&a, dir, "m", "module.rig", "N :: #import \"n\";\nf :: (v: $T) { p: *T; N.g(p); }\n");
+    write_scope_module(&a, dir, "n", "module.rig", "M :: #import \"m\";\ng :: (v: $T) { p: *T; M.f(p); }\n");
+    String messages = check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { J.f(1); }\n");
+    s64 end = 0;
+    while (end < messages.count && messages.data[end] != '\n') end++;
+    CHECK_STR(string_slice(messages, 0, end),
+              "modules/n/module.rig:2:23: 'f' is instantiated more than 1000 levels deep, each instance's body "
+              "making the next");
+    arena_free(&a);
+}
+
 TEST(named_import_modify_refusal_names_it_as_written) {
     // A #modify block's refusal is said at the use, and names the generic
     // as the use wrote it, a procedure's and a generic struct's alike, with

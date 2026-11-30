@@ -569,11 +569,13 @@ void os_release_inaccessible(void *p, u64 size) {
 // as this returns. Returning alone isn't enough: a fault would happen again
 // at the same instruction, but a signal sent with raise or kill, which C
 // the compiler runs may call, isn't sent again, and the process would go
-// on. raise sends it to this thread alone, so this must run on the thread
-// doing the work, which would otherwise go on: a signal sent with kill, to
-// the whole process, comes here on that thread too, as os_run_on_stack's
-// waiting thread blocks these signals. A fault inside the flush ends the
-// process with the default action.
+// on. The default action ends every thread, whichever one the signal is
+// raised on; but run on another thread, this would leave the thread doing
+// the work going on while it flushes, racing the flush and printing past
+// the kill. So a signal sent with kill, to the whole process, comes here on
+// that thread too, as os_run_on_stack's waiting thread blocks these
+// signals. A fault inside the flush ends the process with the default
+// action.
 static void os_flush_on_signal(int crash) {
     fflush(nullptr);
     raise(crash);
