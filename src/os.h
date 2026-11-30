@@ -167,6 +167,8 @@ const u64 RIG_STACK_SIZE = 8 * 1024 * 1024;
 
 // Runs fn(data) on a new thread with a stack of stack_size bytes, and waits
 // for it to end. False, with nothing run, when the thread can't be made.
+// Linux: the waiting thread blocks the crash hook's signals while it waits
+// (os_flush_streams_on_crash), so one sent to the process goes to fn's.
 bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data);
 
 // The size of the calling thread's stack, as the system reports it: the
@@ -191,6 +193,41 @@ void *os_reserve_inaccessible(u64 size);
 // Gives back what os_reserve_inaccessible reserved: `p` as it returned it,
 // and the same size.
 void os_release_inaccessible(void *p, u64 size);
+
+// Has a crash of the process flush every C stream first (issue #264): when
+// C that compile-time code calls faults or calls abort, what it and the
+// code printed before is still in C's buffers, stdout's and those of files
+// the code opened, and would be lost with the process. These are the
+// compiler's own C library's streams, the ones the interpreter's C writes
+// through (spec 10.8). The flush runs in the crash's own thread and then
+// lets the crash go on unchanged, so the process still dies of the same
+// fault or signal, with the same status. Windows: a top-level exception
+// filter (SetUnhandledExceptionFilter), which calls the one it replaced;
+// a SIGABRT handler (signal), as the C runtime's abort reports through
+// SIGABRT, not an exception (the only SIGABRT this runtime sees: C the
+// compiler runs calls its abort, interp_c_functions.cpp's table's, but
+// ucrtbase.dll's raise, not in that table, with signals of its own); and
+// an invalid-parameter handler (_set_invalid_parameter_handler), for a C
+// runtime function given an invalid argument, which fails fast as the
+// default handler does. Linux: one handler for SIGSEGV, SIGBUS, SIGILL,
+// SIGFPE and SIGABRT (sigaction, SA_RESETHAND), which flushes and raises
+// the signal again, now with the default action, so a signal sent with
+// raise or kill ends the process as surely as a fault or abort does; a
+// signal sent with kill goes to the whole process, and runs the handler in
+// the thread doing the work because os_run_on_stack's waiting thread
+// blocks these signals. Process-wide and idempotent: the first call
+// installs it, from any thread, and later ones do nothing.
+//
+// Three crashes it can't help: one inside stdio itself (printf faulting on
+// a bad string while it holds stdout's lock), where the flush re-enters the
+// stream on the same thread, whose lock is recursive, so it doesn't
+// deadlock but may write the partial line garbled, and a second fault there
+// ends the process with the default action, as with no hook; a C stack
+// overflow on Linux, where the handler has no stack to run on (no
+// sigaltstack), so the process dies as it would with no hook; and any
+// other fail-fast on Windows (a corrupt heap, a stack buffer overrun's
+// check), which ends the process at once, running no handler.
+void os_flush_streams_on_crash();
 
 // A function of the system's C library or of the OS, by name, for
 // compile-time C calls, or null. Linux: dlsym on dlopen("libc.so.6",

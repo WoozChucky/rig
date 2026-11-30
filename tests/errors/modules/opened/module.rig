@@ -1,0 +1,6 @@
+// opened, a module of tests/errors' project (spec 2.14), imported by
+// compiler_called_in_a_module_default.rig: open's default value calls a
+// #compiler procedure through opened's own named import, C.
+C :: #import "Compiler";
+
+open :: (w: C.Workspace = C.create_workspace("default")) {}

@@ -1339,6 +1339,17 @@ bool ast_in_parentheses(Ast *e) {
     return e->start.line != at.line || e->start.col != at.col;
 }
 
+String ast_written_as(Ast_File *file, Arena *a, Ast *callee, Ast *decl, String declared) {
+    if (callee->kind != AST_NAME || !((Ast_Name *)callee)->module) return declared;
+    Ast_Name *name = (Ast_Name *)callee;
+    // J.declared only when it reaches decl, a public declaration of the
+    // scope J imports; else J.x as written, which does.
+    bool own = decl && ast_scope_of(file, decl->pos.file) == name->module->imports &&
+               ast_visibility(decl) == VISIBILITY_EXPORT;
+    String shown = own ? declared : name->name;
+    return string_printf(a, STR_FMT "." STR_FMT, STR_ARG(name->module->alias), STR_ARG(shown));
+}
+
 bool ast_is_build_program(Ast_File *file) {
     if (!file->reaches_compiler) return false;
     for (s64 i = 0; i < file->procs.count; i++) {

@@ -1,0 +1,13 @@
+tests/errors/module_named_calls.rig:9:10: error: 'C.parse' takes 1 argument, but 2 were given
+        n := C.parse("1", 2);
+             ^
+tests/errors/module_named_calls.rig:10:16: error: can't work out 'T' for 'C.max': argument 1 has no type of its own
+        m := C.max(null, null);
+                   ^
+tests/errors/module_named_calls.rig:11:12: error: 'C.max' is generic; call it, or wrap one instance in a procedure
+        f := C.max;
+               ^
+@PROJECT@/modules/called/module.rig:10:30: error: a value of type 'int' doesn't convert to 'string' implicitly
+    bad :: (v: $T) { s: string = v; }
+                                 ^
+    in 'bad' with T = int, called at tests/errors/module_named_calls.rig:12:5

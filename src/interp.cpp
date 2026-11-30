@@ -382,6 +382,36 @@ static void interp_c_start(Interp *in) {
     in->c_values.count = 0;
 }
 
+// Looks at the pointers and procedure values in argument `value` of
+// parameter param that its entry `first` (Ir_Param.addresses) names, the
+// entry's offsets taken from `base`, and marks the call as giving C a Rig
+// procedure when one holds an address in the Rig procedures' range
+// (interp_call_c). A run's are read where they lie: in the bytes a ptr
+// part points to, or, for a piece, the piece itself, whose one pointer is
+// at 0. A group's entries, the nested ones after it, are walked once per
+// element, at base + offset + i x stride (a group of groups' inner ones
+// once per inner element of each). Stops once one is found. Gives the
+// index past the entry's group, the next entry at its depth.
+static s64 interp_look_at_runs(Interp *in, const Ir_Param *param, u64 value, s64 base, s64 first) {
+    Ir_Address_Run run = param->addresses[first];
+    s64 end = first + 1 + run.nested;
+    for (s64 i = 0; i < run.count && !in->c_given_rig; i++) {
+        s64 offset = base + run.offset + i * run.stride;
+        if (run.nested) {
+            for (s64 r = first + 1; r < end && !in->c_given_rig;) r = interp_look_at_runs(in, param, value, offset, r);
+            continue;
+        }
+        u64 address = value;
+        if (param->type == IR_PTR) {
+            memcpy(&address, (const u8 *)(uintptr_t)value + offset, sizeof address);
+        } else {
+            RIG_ASSERT(offset == 0);
+        }
+        if (interp_in_proc_range(in, address)) in->c_given_rig = true;
+    }
+    return end;
+}
+
 // Adds argument k of a C call of `callee` (a foreign procedure, or an
 // indirect call's signature), whose value has type value_type. An argument
 // of a fixed parameter goes as the parameter types it, with its extension
@@ -392,7 +422,10 @@ static void interp_c_start(Interp *in) {
 // (lowering converts it): i32, i64, f64 or ptr. A struct's part whose
 // pointers and procedure values (Ir_Param.addresses) hold an address in
 // the Rig procedures' range, a piece itself or what a ptr part points to,
-// marks the call as giving C a Rig procedure (interp_call_c).
+// marks the call as giving C a Rig procedure (interp_call_c): each
+// top-level entry is walked in turn (interp_look_at_runs), a group's
+// elements one by one, so an array of a thousand structs is read whole,
+// however few entries describe it.
 static void interp_c_argument(Interp *in, Ir_Proc *callee, s64 k, u64 value, Ir_Type value_type) {
     Ir_Type type = value_type;
     Ir_Ext ext = IR_EXT_NONE;
@@ -402,19 +435,7 @@ static void interp_c_argument(Interp *in, Ir_Proc *callee, s64 k, u64 value, Ir_
         type = param->type;
         ext = param->ext;
         byval = param->byval;
-        for (s64 r = 0; r < param->address_count && !in->c_given_rig; r++) {
-            Ir_Address_Run run = param->addresses[r];
-            for (s64 i = 0; i < run.count && !in->c_given_rig; i++) {
-                s64 offset = run.offset + i * run.stride;
-                u64 address = value;
-                if (type == IR_PTR) {
-                    memcpy(&address, (const u8 *)(uintptr_t)value + offset, sizeof address);
-                } else {
-                    RIG_ASSERT(offset == 0);
-                }
-                if (interp_in_proc_range(in, address)) in->c_given_rig = true;
-            }
-        }
+        for (s64 r = 0; r < param->address_count && !in->c_given_rig;) r = interp_look_at_runs(in, param, value, 0, r);
     }
     array_add(&in->c_types, type);
     array_add(&in->c_exts, ext);
@@ -452,17 +473,15 @@ static s64 interp_c_results(Ir_Proc *p) {
 // stored in memory a pointer argument points to, faults when C calls it
 // (spec 10.8).
 //
-// When the test mode has loaded a library of its own (interp_add_c_library,
-// a test's C), what the program printed is flushed before each call, so
-// that output survives a fault in that C, which would end the process
-// with it still in the buffer. rig itself loads none, and its C calls,
-// printf's in a loop among them, keep their buffering.
+// Nothing is flushed before the call, so C's calls, printf's in a loop
+// among them, keep their buffering. What the program printed survives a
+// fault or an abort in C all the same: the crash hook interp_new installs
+// (os_flush_streams_on_crash) flushes C's streams before the process dies.
 static bool interp_call_c(Interp *in, void *target, const Ir_Param *results, s64 count, u64 *out) {
     if (in->c_given_rig) return false;
     for (s64 k = 0; k < in->c_values.count; k++) {
         if (in->c_types[k] == IR_PTR && interp_in_proc_range(in, in->c_values[k])) return false;
     }
-    if (interp_c_libraries.count) fflush(nullptr);
     Thunk_Call call = {};
     call.target = target;
     thunk_place(&call, in->c_types.data, in->c_exts.data, in->c_byvals.data, in->c_values.data,
@@ -991,6 +1010,10 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
 // The interface
 
 Interp *interp_new(Ir_Module *m) {
+    // What runs here may call C, and C that crashes takes the compiler with
+    // it: C's streams are flushed first, so what was printed before the
+    // crash isn't lost with the process (issue #264). Once per process.
+    os_flush_streams_on_crash();
     // The interpreter calls the host's C: a module whose C signatures pass
     // an aggregate as another system's C does would hand it the wrong
     // pieces, so it runs only one lowered for the host (issue #236).

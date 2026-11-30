@@ -1355,7 +1355,8 @@ static String baked_text(Checker *c, Ast_Param *param) {
 }
 
 // Binds constant parameter b, of type b->type, to argument `arg`, the
-// index-th of `who` (a generic procedure or a generic struct), checked
+// index-th of `who` (a generic procedure or a generic struct, as the use
+// wrote it, J.fill for a module's reached through named import J), checked
 // already; false after saying why it can't be, or when the argument's own
 // check failed (said). The argument converts to the parameter's type as
 // any argument does (check_argument, its messages: "300 doesn't fit in
@@ -1385,21 +1386,22 @@ static bool bake_constant(Checker *c, Ast *arg, Generic_Binding *b, s64 index, S
     return true;
 }
 
-// Binds baked parameter `param` of generic (spec 7.11), its binding b, to
-// argument `arg`, the call's index-th, checked already; false after saying
-// why it can't be, or when the argument's own check failed (said):
+// Binds a baked parameter `param` (spec 7.11), its binding b, to argument
+// `arg`, the index-th of a call of the generic `shown`, named as the call
+// wrote it (infer_bindings), checked already; false after saying why it
+// can't be, or when the argument's own check failed (said):
 // - a $T: Type takes a type, checked as a type value (check_expr.cpp's
 //   check_generic_call): anything else is "argument 2 of 'get' must be a
 //   type, for '$T: Type'", at it, and a #modify block's variable of type
 //   Type (spec 7.12), whose type is known only when the block runs, is
 //   "argument 1 of 'get' must be known while compiling, for '$T: Type'";
 // - a $N: int takes a constant (bake_constant).
-static bool bake_argument(Checker *c, Ast_Proc *generic, Ast_Param *param, Ast *arg, s64 index, Generic_Binding *b) {
+static bool bake_argument(Checker *c, String shown, Ast_Param *param, Ast *arg, s64 index, Generic_Binding *b) {
     if (!arg->type) return false;
     if (b->is_type) {
         if (arg->type != &type_type) {
             diag_error(c->diag, arg->start, "argument %lld of '" STR_FMT "' must be a type, for '" STR_FMT "'",
-                       (long long)(index + 1), STR_ARG(generic->name), STR_ARG(baked_text(c, param)));
+                       (long long)(index + 1), STR_ARG(shown), STR_ARG(baked_text(c, param)));
             return false;
         }
         // A #modify block's Type value that no written type gives (spec
@@ -1407,18 +1409,20 @@ static bool bake_argument(Checker *c, Ast_Proc *generic, Ast_Param *param, Ast *
         if (!type_value(arg)) {
             diag_error(c->diag, arg->start,
                        "argument %lld of '" STR_FMT "' must be known while compiling, for '" STR_FMT "'",
-                       (long long)(index + 1), STR_ARG(generic->name), STR_ARG(baked_text(c, param)));
+                       (long long)(index + 1), STR_ARG(shown), STR_ARG(baked_text(c, param)));
             return false;
         }
         b->type = type_value(arg);
         return true;
     }
-    return bake_constant(c, arg, b, index, generic->name, baked_text(c, param));
+    return bake_constant(c, arg, b, index, shown, baked_text(c, param));
 }
 
 // Binds generic's type and constant parameters (in `bindings`) from args,
 // checked already, as spec 7.11 says, saying why when one can't be: false
-// then.
+// then. The messages name the generic `shown`, as the call wrote it,
+// 'J.max' for a module's reached through named import J (spec 2.14), the
+// arguments' positions and the callee's being where they point.
 // - Each baked parameter's argument, first, gives its type or constant
 //   (bake_argument). They're all before any '..' parameter, so argument i
 //   is parameter i's.
@@ -1447,11 +1451,11 @@ static bool bake_argument(Checker *c, Ast_Proc *generic, Ast_Param *param, Ast *
 // An argument whose own check failed (no type, said) may have been the one
 // to fix a type parameter, so one left unbound with such an argument at
 // its places says nothing more; so does a refused spread.
-static bool infer_bindings(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *callee,
+static bool infer_bindings(Checker *c, Ast_Proc *generic, String shown, Array<Ast *> args, Ast *callee,
                            Array<Generic_Binding> *bindings) {
     for (s64 i = 0; i < generic->params.count && i < args.count; i++) {
         Ast_Param *param = generic->params[i];
-        if (param->is_baked && !bake_argument(c, generic, param, args[i], i, binding_named(bindings, param->name))) {
+        if (param->is_baked && !bake_argument(c, shown, param, args[i], i, binding_named(bindings, param->name))) {
             return false;
         }
     }
@@ -1467,7 +1471,7 @@ static bool infer_bindings(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast
             diag_error(c->diag, args[i]->start,
                        "a value of type 'Type' can't be an argument of '" STR_FMT
                        "'; type_info(T) describes the type",
-                       STR_ARG(generic->name));
+                       STR_ARG(shown));
             return false;
         }
         bool lost = false;
@@ -1476,7 +1480,7 @@ static bool infer_bindings(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast
         String t_name = instance_reads_alike(c, pattern, t) ? type_name_qualified(c->arena, t) : type_name(c->arena, t);
         diag_error(c->diag, args[i]->start,
                    "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which doesn't fit '" STR_FMT "'",
-                   (long long)(i + 1), STR_ARG(generic->name), STR_ARG(t_name), STR_ARG(written_type_text(c, pattern)));
+                   (long long)(i + 1), STR_ARG(shown), STR_ARG(t_name), STR_ARG(written_type_text(c, pattern)));
         return false;
     }
     for (s64 k = 0; k < bindings->count; k++) {
@@ -1510,7 +1514,7 @@ static bool infer_bindings(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast
         if (failed) return false;
         if (!any) {
             diag_error(c->diag, callee->start, "can't work out '" STR_FMT "' for '" STR_FMT "': no argument gives it",
-                       STR_ARG(b->name), STR_ARG(generic->name));
+                       STR_ARG(b->name), STR_ARG(shown));
             return false;
         }
         if (no_sequence) {
@@ -1524,7 +1528,7 @@ static bool infer_bindings(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast
         if (no_type) {
             diag_error(c->diag, no_type->start,
                        "can't work out '" STR_FMT "' for '" STR_FMT "': argument %lld has no type of its own",
-                       STR_ARG(b->name), STR_ARG(generic->name), (long long)(no_type_index + 1));
+                       STR_ARG(b->name), STR_ARG(shown), (long long)(no_type_index + 1));
             return false;
         }
         // Only an instance binds a constant parameter of an instance's
@@ -1978,13 +1982,13 @@ void check_generic_modify(Checker *c, Ast *generic) {
     array_free(&declared);
 }
 
-// Which bindings a use of generic `name` makes its instance of, when the
-// generic has #modify block `modify` (spec 7.12): *bindings, the ones the
-// use's arguments bound, at `at`, where its messages point, used at
-// `used_at`, where the would-be instance's chain line says it was used;
-// `of_struct` for a generic struct's, whose use is a written type, `used
-// at` in a chain. True with *bindings the block's result; false after
-// saying why there's no instance. In order:
+// Which bindings a use of generic `name`, written `shown` (4, below), makes
+// its instance of, when the generic has #modify block `modify` (spec
+// 7.12): *bindings, the ones the use's arguments bound, at `at`, where its
+// messages point, used at `used_at`, where the would-be instance's chain
+// line says it was used; `of_struct` for a generic struct's, whose use is
+// a written type, `used at` in a chain. True with *bindings the block's
+// result; false after saying why there's no instance. In order:
 // 1. The block's check (check_modify), whose declared parameters' names,
 //    places, kinds and constant types are those of *bindings: false when it
 //    refuses a use while a top-level #if's condition is decided, when the
@@ -2016,10 +2020,13 @@ void check_generic_modify(Checker *c, Ast *generic) {
 // 4. A run that refused is said at each use that gives those bindings,
 //    with the caller's chain: "'sum' refused T = string: sum needs
 //    numbers", or "'sum' refused T = string" for an empty message, the
-//    bindings given written as an instance's are (bindings_text). False.
+//    bindings given written as an instance's are (bindings_text). The
+//    generic is `shown` there, as the use wrote it, 'J.sum' for a module's
+//    reached through named import J (spec 2.14), where the chain and the
+//    block's own messages name it `name`, as declared. False.
 // 5. A run that accepted rewrites *bindings to the bindings it left: true.
-static bool modify_bindings(Checker *c, Ast_Modify *modify, String name, Array<Generic_Binding> *bindings,
-                            Position at, Position used_at, bool of_struct) {
+static bool modify_bindings(Checker *c, Ast_Modify *modify, String name, String shown,
+                            Array<Generic_Binding> *bindings, Position at, Position used_at, bool of_struct) {
     if (!check_modify(c, modify, name, at, *bindings)) return false;
     Array<Generic_Binding> &given = *bindings;
     Modify_Run *run = nullptr;
@@ -2051,12 +2058,12 @@ static bool modify_bindings(Checker *c, Ast_Modify *modify, String name, Array<G
     }
     if (!run->ran) return false;
     if (!run->accepted) {
-        String shown = bindings_text(c->arena, run->given);
+        String given_text = bindings_text(c->arena, run->given);
         if (run->message.count) {
-            diag_error(c->diag, at, "'" STR_FMT "' refused " STR_FMT ": " STR_FMT, STR_ARG(name), STR_ARG(shown),
+            diag_error(c->diag, at, "'" STR_FMT "' refused " STR_FMT ": " STR_FMT, STR_ARG(shown), STR_ARG(given_text),
                        STR_ARG(run->message));
         } else {
-            diag_error(c->diag, at, "'" STR_FMT "' refused " STR_FMT, STR_ARG(name), STR_ARG(shown));
+            diag_error(c->diag, at, "'" STR_FMT "' refused " STR_FMT, STR_ARG(shown), STR_ARG(given_text));
         }
         return false;
     }
@@ -2073,9 +2080,10 @@ Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *
     // more; a refusal or a failure, said, makes none either. The instance
     // is then the one of the bindings the block left, found or made as any
     // other, named and chained by them.
-    bool inferred = infer_bindings(c, generic, args, callee, &bindings);
+    String shown = ast_written_as(c->file, c->arena, callee, generic, generic->name);
+    bool inferred = infer_bindings(c, generic, shown, args, callee, &bindings);
     if (inferred && generic->modify &&
-        !modify_bindings(c, generic->modify, generic->name, &bindings, called_at, called_at, false)) {
+        !modify_bindings(c, generic->modify, generic->name, shown, &bindings, called_at, called_at, false)) {
         generic->had_errors |= generic->modify->had_errors;
         inferred = false;
     }
@@ -2893,7 +2901,7 @@ Type *check_struct_instance(Checker *c, Ast_Struct *generic, String qualifier, A
     // the block left, found or made as any other, and named by them, so
     // Box(u8) and Box(int) may be one type, Box(int), wherever written.
     if (bound && generic->modify &&
-        !modify_bindings(c, generic->modify, generic->name, &bindings, at, used_at, true)) {
+        !modify_bindings(c, generic->modify, generic->name, shown, &bindings, at, used_at, true)) {
         generic->had_errors |= generic->modify->had_errors;
         bound = false;
     }

@@ -12,7 +12,7 @@
 #include <sys/mman.h>  // mmap, for os_reserve_inaccessible
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <signal.h>  // kill
+#include <signal.h>  // kill; sigaction, also for os_flush_streams_on_crash, as raise is
 #include <time.h>    // clock_gettime
 #include <unistd.h>
 
@@ -500,6 +500,10 @@ static void *thread_start(void *start) {
     return nullptr;
 }
 
+// The signals the crash hook catches (os_flush_streams_on_crash): a fault's,
+// a bad instruction's, a division by zero's and abort's.
+static const int os_crash_signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+
 bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data) {
     Thread_Start start = {fn, data};
     pthread_attr_t attributes;
@@ -512,7 +516,19 @@ bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data) {
         os_last_error = error;
         return false;
     }
+    // A crash signal sent to the whole process, with kill, goes to a thread
+    // that doesn't block it, the main thread first, which would run the
+    // crash hook's handler (os_flush_streams_on_crash) while the new thread
+    // went on running. Blocked here while it runs, it goes to the new
+    // thread, the one doing the work, which dies of it as of a raise. The
+    // new thread doesn't block them: it was made before, and a thread
+    // starts with its creator's mask.
+    sigset_t crashes, before;
+    sigemptyset(&crashes);
+    for (int crash : os_crash_signals) sigaddset(&crashes, crash);
+    pthread_sigmask(SIG_BLOCK, &crashes, &before);
     pthread_join(thread, nullptr);
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
     return true;
 }
 
@@ -544,6 +560,41 @@ void *os_reserve_inaccessible(u64 size) {
 
 void os_release_inaccessible(void *p, u64 size) {
     munmap(p, (size_t)size);
+}
+
+// Flushes, then raises the same signal again. SA_RESETHAND has put back
+// the default action before this ran, and the signal is blocked while it
+// runs (no SA_NODEFER), so the one raised here waits, and ends the process
+// as it would have with no handler, 128 + the signal to the shell, as soon
+// as this returns. Returning alone isn't enough: a fault would happen again
+// at the same instruction, but a signal sent with raise or kill, which C
+// the compiler runs may call, isn't sent again, and the process would go
+// on. The default action ends every thread, whichever one the signal is
+// raised on; but run on another thread, this would leave the thread doing
+// the work going on while it flushes, racing the flush and printing past
+// the kill. So a signal sent with kill, to the whole process, comes here on
+// that thread too, as os_run_on_stack's waiting thread blocks these
+// signals. A fault inside the flush ends the process with the default
+// action.
+static void os_flush_on_signal(int crash) {
+    fflush(nullptr);
+    raise(crash);
+}
+
+static bool os_install_crash_flush() {
+    struct sigaction flush = {};
+    flush.sa_handler = os_flush_on_signal;
+    flush.sa_flags = SA_RESETHAND;
+    sigemptyset(&flush.sa_mask);
+    for (int crash : os_crash_signals) sigaction(crash, &flush, nullptr);
+    return true;
+}
+
+// A static's initializer runs once, the first time, even when threads call
+// at the same time.
+void os_flush_streams_on_crash() {
+    static bool installed = os_install_crash_flush();
+    (void)installed;
 }
 
 // The compiler is linked with libc and libm dynamically (build.sh's -lm,

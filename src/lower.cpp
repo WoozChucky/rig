@@ -1167,24 +1167,20 @@ static bool is_c_signature(Ast_Proc *proc) { return proc->is_foreign || proc->is
 // foreign or #c_call one, on the target lowering is for (c_abi.h): its
 // fixed parameters (a variadic one's extra arguments are passed as C's
 // default argument promotions make them), and its one result at most, as
-// the checker made sure. The caller frees it (c_signature_free). With
-// `params`, the parameters' types are left there, in order, for the caller
-// to free too (declare_proc's add_c_signature needs them).
-static C_Signature c_signature_of_proc(Lowering *l, Ast_Proc *proc, Array<Type *> *params = nullptr) {
-    Array<Type *> types = {};
-    for (s64 k = 0; k < proc->params.count; k++) array_add(&types, proc->params[k]->type);
+// the checker made sure. The parameters' types are left in *params, in
+// order, which add_c_signature needs too. The caller frees both
+// (c_signature_free, array_free). Only declare_proc classifies a procedure:
+// what it says is kept on the procedure (Ir_Proc.c_params, sret, params
+// and results), which its body and its calls read.
+static C_Signature c_signature_of_proc(Lowering *l, Ast_Proc *proc, Array<Type *> *params) {
+    for (s64 k = 0; k < proc->params.count; k++) array_add(params, proc->params[k]->type);
     Type *result = proc->results.count ? proc->results[0]->type : nullptr;
-    C_Signature s = c_signature(l->target, types.data, types.count, result);
-    if (params) {
-        *params = types;
-    } else {
-        array_free(&types);
-    }
-    return s;
+    return c_signature(l->target, params->data, params->count, result);
 }
 
 // The same for #c_call procedure type t, which a call through a value of
-// it passes as C does: what any procedure of the type expects.
+// it passes as C does: what any procedure of the type expects. Only
+// signature_of classifies a type, once per call through a value.
 static C_Signature c_signature_of_type(Lowering *l, Type *t) {
     return c_signature(l->target, t->params, t->param_count, t->result_count ? t->results[0] : nullptr);
 }
@@ -2530,18 +2526,30 @@ static Type *extra_argument_type(Ast *arg) {
     return type_c_promoted(arg->type);
 }
 
-// Adds to *out the runs of offsets (Ir_Address_Run) of the pointers and
-// procedure values in a value of type t that starts at `offset`: each
-// field's, member's (a tagged union's, past its tag, and a union's, all at
-// 0) and element's, at any depth. Nothing inside a string, a view or a
-// resizable array is one of them: their data pointers point at Rig's own
-// memory, never a procedure. An array's element is walked once, and each
-// of its runs of one becomes one run over all the elements, so an array of
-// a million pointers is one run, and one of a million floats none; one
-// whose element is a single run filling it ([N][M]*void) is one run too.
-// Any other element, one holding a run of several among other fields (an
-// array of `struct { a: [2]*void; n: s64; }`), is repeated, a run per
-// element and run of it: one per element still, but not one per pointer.
+// Adds to *out the entries (Ir_Address_Run) for the offsets of the
+// pointers and procedure values in a value of type t that starts at
+// `offset`: each field's, member's (a tagged union's, past its tag, and a
+// union's, all at 0) and element's, at any depth. Nothing inside a string,
+// a view or a resizable array is one of them: their data pointers point at
+// Rig's own memory, never a procedure. An array of one is its element, at
+// the same offset. Any other array's element is walked once, and each of
+// its runs of one becomes one run over all the elements, so an array of a
+// million pointers is one run, and one of a million floats none; one whose
+// element is a single run filling it ([N][M]*void) is one run too. Any
+// other element, one holding a run of several among other fields (an
+// array of `struct { a: [2]*void; n: s64; }`) or among a union's other
+// members (`union { a: [2]*void; p: *void; }`), or a group of its own,
+// makes the array a group: one entry for its elements, followed by the
+// element's entries as they are, relative to the element. (A union whose
+// members are single pointers holds runs of one, overlapping or not, so
+// its array takes the runs of one.) So the entries grow with the type's
+// shape, never with an element count: an array of a thousand such structs
+// is two, and an array of arrays of them three (a group of a group). The
+// first two cases take runs alone (nested 0): an element holding a group
+// always makes its array a group too. A group's element holds a run of
+// several, or a group, so is 16 bytes or more, and a group has two
+// elements or more, so its array is 32 bytes or more: never in a piece
+// (set_piece_addresses).
 static void add_addresses(Type *t, s64 offset, Array<Ir_Address_Run> *out) {
     if (!t) return;
     switch (t->kind) {
@@ -2552,22 +2560,22 @@ static void add_addresses(Type *t, s64 offset, Array<Ir_Address_Run> *out) {
         return;
     case TYPE_ARRAY: {
         if (t->count == 0) return;
+        if (t->count == 1) {
+            add_addresses(t->element, offset, out);
+            return;
+        }
         Array<Ir_Address_Run> element = {};
         add_addresses(t->element, 0, &element);
         s64 size = t->element->size;
         bool singles = true;
-        for (s64 k = 0; k < element.count; k++) singles = singles && element[k].count == 1;
-        if (element.count == 1 && element[0].stride * element[0].count == size) {
+        for (s64 k = 0; k < element.count; k++) singles = singles && element[k].count == 1 && element[k].nested == 0;
+        if (element.count == 1 && element[0].nested == 0 && element[0].stride * element[0].count == size) {
             array_add(out, {offset + element[0].offset, element[0].stride, element[0].count * t->count});
         } else if (singles) {
             for (s64 k = 0; k < element.count; k++) array_add(out, {offset + element[k].offset, size, t->count});
         } else {
-            for (s64 i = 0; element.count && i < t->count; i++) {
-                for (s64 k = 0; k < element.count; k++) {
-                    Ir_Address_Run run = element[k];
-                    array_add(out, {offset + i * size + run.offset, run.stride, run.count});
-                }
-            }
+            array_add(out, {offset, size, t->count, element.count});
+            for (s64 k = 0; k < element.count; k++) array_add(out, element[k]);
         }
         array_free(&element);
         return;
@@ -2576,29 +2584,38 @@ static void add_addresses(Type *t, s64 offset, Array<Ir_Address_Run> *out) {
     }
 }
 
-// Gives parameter q the part of the runs `addresses` (add_addresses) that
-// lies in [from, from + size), from `from`: a piece's (8 bytes at 8 x i),
-// or the whole aggregate's for a ptr to its bytes. A run is cut to the
-// offsets in it, whose first and last are worked out, not walked to.
-// Copied into the lowering's arena, as Ir_Param.addresses is kept with the
-// IR.
-static void set_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addresses, s64 from, s64 size) {
+// Gives parameter q the entries `addresses`, copied into the lowering's
+// arena, as Ir_Param.addresses is kept with the IR. With none, q keeps
+// none. A ptr to an aggregate's bytes (MEMORY, REFERENCE) is given all of
+// the aggregate's (add_addresses), as every offset in them lies in what it
+// points to; a piece, the part of them in its 8 bytes (set_piece_addresses).
+static void set_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addresses) {
+    if (!addresses.count) return;
+    Ir_Address_Run *runs = arena_new_array<Ir_Address_Run>(l->arena, addresses.count);
+    memcpy(runs, addresses.data, (size_t)addresses.count * sizeof *runs);
+    q->addresses = runs;
+    q->address_count = addresses.count;
+}
+
+// Gives parameter q, the piece of an aggregate at `from` (8 x i), the part
+// of the entries `addresses` (add_addresses) that lies in its 8 bytes,
+// from `from`. A run is cut to the offsets in it, whose first and last are
+// worked out, not walked to. Every entry is a run: a group's array is 32
+// bytes or more (add_addresses), and no aggregate C passes in pieces, 16
+// bytes at most, holds one.
+static void set_piece_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addresses, s64 from) {
     Array<Ir_Address_Run> kept = {};
     for (s64 i = 0; i < addresses.count; i++) {
         Ir_Address_Run run = addresses[i];
+        RIG_ASSERT(run.nested == 0);
         // The first offset at or past from, and the first at or past its
-        // end: the elements between, in the window.
+        // end: the elements between, in the piece.
         s64 first = run.offset >= from ? 0 : (from - run.offset + run.stride - 1) / run.stride;
-        s64 end = run.offset >= from + size ? 0 : (from + size - run.offset + run.stride - 1) / run.stride;
+        s64 end = run.offset >= from + 8 ? 0 : (from + 8 - run.offset + run.stride - 1) / run.stride;
         if (end > run.count) end = run.count;
         if (end > first) array_add(&kept, {run.offset + first * run.stride - from, run.stride, end - first});
     }
-    if (kept.count) {
-        Ir_Address_Run *runs = arena_new_array<Ir_Address_Run>(l->arena, kept.count);
-        memcpy(runs, kept.data, (size_t)kept.count * sizeof *runs);
-        q->addresses = runs;
-        q->address_count = kept.count;
-    }
+    set_addresses(l, q, kept);
     array_free(&kept);
 }
 
@@ -2610,16 +2627,23 @@ static void set_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addres
 // aggregate's one or two pieces (with no extension), a ptr byval of its
 // bytes (MEMORY) or a ptr to the caller's copy (REFERENCE), each with the
 // offsets of the aggregate's pointers and procedure values in it
-// (Ir_Param.addresses, set_addresses); then the result: a scalar, an
-// aggregate's pieces, or nothing (sret, none). The result's Rig type is
-// p's one source result, a foreign procedure's too. Marks p c_abi and
-// sret, and the module as one that runs only on its target once an
-// aggregate crosses (Ir_Module.uses_c_abi). declare_proc and signature_of
-// both call it, so a direct call and a call through a #c_call value
-// agree.
+// (Ir_Param.addresses, set_addresses and set_piece_addresses); then the
+// result: a scalar, an aggregate's pieces, or nothing (sret, none). The
+// result's Rig type is p's one source result, a foreign procedure's too.
+// Marks p c_abi and sret, keeps s's parts of the parameters in the
+// lowering's arena (Ir_Proc.c_params; none without parameters), and marks
+// the module as one that runs only on its target once an aggregate
+// crosses (Ir_Module.uses_c_abi). declare_proc and signature_of both call
+// it, so a direct call and a call through a #c_call value agree, and what
+// it keeps is all a body or a call needs: s is the caller's to free.
 static void add_c_signature(Lowering *l, Ir_Proc *p, C_Signature *s, Type **params, s64 count, Type *result) {
     p->c_abi = true;
     p->sret = s->sret;
+    if (count) {
+        C_Part *parts = arena_new_array<C_Part>(l->arena, count);
+        memcpy(parts, s->params.data, (size_t)count * sizeof *parts);
+        p->c_params = parts;
+    }
     if (s->sret) ir_add_param(p, IR_PTR, IR_EXT_NONE);
     bool aggregate = result && type_is_aggregate(result);
     for (s64 k = 0; k < count; k++) {
@@ -2633,18 +2657,16 @@ static void add_c_signature(Lowering *l, Ir_Proc *p, C_Signature *s, Type **para
         case C_PASS_PIECES:
             for (s32 i = 0; i < part.piece_count; i++) {
                 s32 piece = ir_add_param(p, part.pieces[i], IR_EXT_NONE);
-                set_addresses(l, &p->params[piece], addresses, 8 * i, 8);
+                set_piece_addresses(l, &p->params[piece], addresses, 8 * i);
             }
             break;
         case C_PASS_MEMORY: {
             s32 pointer = ir_add_param(p, IR_PTR, IR_EXT_NONE);
             p->params[pointer].byval = t->size;
-            set_addresses(l, &p->params[pointer], addresses, 0, t->size);
+            set_addresses(l, &p->params[pointer], addresses);
             break;
         }
-        case C_PASS_REFERENCE:
-            set_addresses(l, &p->params[ir_add_param(p, IR_PTR, IR_EXT_NONE)], addresses, 0, t->size);
-            break;
+        case C_PASS_REFERENCE: set_addresses(l, &p->params[ir_add_param(p, IR_PTR, IR_EXT_NONE)], addresses); break;
         }
         array_free(&addresses);
     }
@@ -2663,8 +2685,10 @@ static void add_c_signature(Lowering *l, Ir_Proc *p, C_Signature *s, Type **para
 // same way), so the call passes what the procedure expects, whichever it
 // is: the result pointers, the context's ptr when t isn't #c_call
 // (type_takes_context), then the visible parameters; or, for a #c_call t,
-// what C passes for its parameters and result (add_c_signature). The Rig
-// results are kept too, for the backend's sret.
+// what C passes for its parameters and result (add_c_signature), whose
+// parts (Ir_Proc.c_params) the call then passes its arguments by. The Rig
+// results are kept too, for the backend's sret. A call makes it once,
+// before its arguments (lower_call_results).
 static Ir_Proc *signature_of(Lowering *l, Type *t) {
     Ir_Proc *p = arena_new<Ir_Proc>(l->arena);  // in no module: only a call's signature
     if (t->is_c_call) {
@@ -2754,12 +2778,13 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
 }
 
 // Appends to args what a call passes for the k-th parameter, of type t,
-// given the argument's value `value`, worked out: as C takes it, when c is
-// the callee's C signature (pass_c_argument), and otherwise as a Rig
-// procedure does, an aggregate in a copy of its own (pass_argument).
-static void add_argument(Lowering *l, C_Signature *c, s64 k, s32 value, Type *t, Array<s32> *args) {
-    if (c) {
-        pass_c_argument(l, value, t, c->params[k], args);
+// given the argument's value `value`, worked out: as C takes it, when
+// c_params are the callee's C parts (Ir_Proc.c_params, pass_c_argument),
+// and otherwise, with null, as a Rig procedure does, an aggregate in a
+// copy of its own (pass_argument).
+static void add_argument(Lowering *l, const C_Part *c_params, s64 k, s32 value, Type *t, Array<s32> *args) {
+    if (c_params) {
+        pass_c_argument(l, value, t, c_params[k], args);
     } else {
         array_add(args, pass_argument(l, value, t));
     }
@@ -3181,12 +3206,17 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //   aggregate there).
 // - A C signature's call (issue #236: a foreign procedure's, a #c_call
 //   one's, or one through a #c_call value) passes its aggregates as C does
-//   (c_signature, the header's "Structs to and from C"): an argument's
-//   pieces loaded once its value is worked out, or a copy's address, or
-//   nothing (pass_c_argument); a result C returns in memory through a
-//   temporary, the hidden first argument, as a Rig procedure's; and one in
-//   registers stored, once the call is done, into a piece slot of its own
-//   that is the call's value (emit_piece_slot).
+//   (the header's "Structs to and from C"), as the callee's IR signature
+//   says, classified once when it was made (Ir_Proc.c_params, sret and
+//   results; add_c_signature): an argument's pieces loaded once its value
+//   is worked out, or a copy's address, or nothing (pass_c_argument); a
+//   result C returns in memory through a temporary, the hidden first
+//   argument, as a Rig procedure's; and one in registers stored, once the
+//   call is done, into a piece slot of its own that is the call's value
+//   (emit_piece_slot). So a direct call of a foreign or #c_call procedure
+//   names its callee before its arguments (proc_index_of, which on demand
+//   declares it), and a call through a value makes its signature then
+//   (signature_of), once.
 // - The scalar results are the call's values, consecutive (ir_emit_call).
 //
 // (The calls below but the first are of procedures that take no context,
@@ -3265,14 +3295,21 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
     s32 function = callee ? lower_value(l, call->callee, callee) : -1;
     s64 params = proc ? proc->params.count : callee->param_count, count = call_result_count(call);
     // A C signature's call, a foreign or #c_call procedure's or one through
-    // a #c_call value, passes its arguments and takes its result as C does
-    // (c_signature): `c` says how, and is null for a Rig procedure's.
-    C_Signature signature = {};
-    C_Signature *c = nullptr;
-    if (proc ? is_c_signature(proc) : callee->is_c_call) {
-        signature = proc ? c_signature_of_proc(l, proc) : c_signature_of_type(l, callee);
-        c = &signature;
+    // a #c_call value, passes its arguments and takes its result as C does:
+    // `c` is the callee's IR signature, which says how (its c_params, sret
+    // and results, add_c_signature), and is null for a Rig procedure's. A
+    // procedure's is the one declare_proc made, so a direct call of one
+    // names it here, before its arguments (proc_index_of, which on demand
+    // declares it); a value's is made once (signature_of), and is the call's
+    // signature too.
+    Ir_Proc *signature = callee ? signature_of(l, callee) : nullptr;
+    Ir_Proc *c = nullptr;
+    if (proc && is_c_signature(proc)) {
+        c = l->module->procs[proc_index_of(l, proc)];
+    } else if (!proc && callee->is_c_call) {
+        c = signature;
     }
+    const C_Part *c_params = c ? c->c_params : nullptr;
     Array<s32> args = {};  // the call instruction keeps it
     for (s64 i = 0; i < count; i++) {
         Type *t = call_result_type(call, i);
@@ -3315,7 +3352,7 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
                 continue;
             }
             Type *t = proc ? proc->params[i]->type : callee->params[i];
-            add_argument(l, c, i, i == 0 && first >= 0 ? first : lower_value(l, call->args[i], t), t, &args);
+            add_argument(l, c_params, i, i == 0 && first >= 0 ? first : lower_value(l, call->args[i], t), t, &args);
         }
     }
     if (view) array_add(&args, lower_variadic_argument(l, call, fixed, view));
@@ -3347,9 +3384,9 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
             if (value->kind == AST_CALLER_LOCATION && !c) {
                 array_add(&args, lower_source_location(l, call->callee->pos));
             } else if (value->kind == AST_CALLER_LOCATION) {
-                pass_c_argument(l, lower_source_location(l, call->callee->pos), t, c->params[i], &args);
+                pass_c_argument(l, lower_source_location(l, call->callee->pos), t, c_params[i], &args);
             } else {
-                add_argument(l, c, i, lower_value(l, value, t), t, &args);
+                add_argument(l, c_params, i, lower_value(l, value, t), t, &args);
             }
         }
         l->filling = outer;
@@ -3372,12 +3409,17 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
         // In a call's default value, the call and the message are at the
         // statement holding that call (emitted_at): each call that leaves
         // the default out is one the executable would make there. While
-        // compiling, the call stays at the name (fail_in_place).
+        // compiling, the call stays at the name (fail_in_place). Said at
+        // the call, the message names the procedure as the call wrote it,
+        // as the checker's do: C.create_workspace through named import C
+        // (spec 2.14, ast_written_as). Said for a default, it names it as
+        // declared: the statement may be in another file, a module's
+        // default's C naming nothing there, or another module.
         Position outer = l->pos;
         l->pos = call->callee->pos;
         if (!l->on_demand && !l->repeating) {
-            diag_error(l->diag, emitted_at(l), "'" STR_FMT "' can only be called while compiling",
-                       STR_ARG(proc->name));
+            String name = l->filling ? proc->name : ast_written_as(l->file, l->arena, call->callee, proc, proc->name);
+            diag_error(l->diag, emitted_at(l), "'" STR_FMT "' can only be called while compiling", STR_ARG(name));
         }
         bool filling = fail_in_place(l);
         next = emit_call(l, proc_index_of(l, proc), args)->result;
@@ -3390,15 +3432,15 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
         // procedure value is a runtime error at the call's '('.
         emit_runtime_check(l, emit_compare(l, IR_EQ, IR_PTR, function, emit_constant(l, IR_PTR, 0)), call->pos,
                            str("null procedure call"));
-        next = emit_call_indirect(l, function, signature_of(l, callee), args)->result;
+        next = emit_call_indirect(l, function, signature, args)->result;
     }
     if (c && count > 0 && !c->sret && type_is_aggregate(call_result_type(call, 0))) {
         // A C result in registers, its pieces stored into a piece slot
         // (emit_piece_slot) that is the call's value.
         Type *t = call_result_type(call, 0);
         s32 slot = emit_piece_slot(l, t);
-        for (s32 i = 0; i < c->result.piece_count; i++) {
-            emit_store(l, c->result.pieces[i], next + i, emit_field_address(l, slot, 8 * i));
+        for (s32 i = 0; i < c->results.count; i++) {
+            emit_store(l, c->results[i].type, next + i, emit_field_address(l, slot, 8 * i));
         }
         array_add(results, slot);
     } else {
@@ -3412,7 +3454,6 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
         }
         RIG_ASSERT(temporary == hidden);
     }
-    c_signature_free(&signature);
 }
 
 // A call whose first result (if any) is wanted: its value, or -1 when the
@@ -5581,7 +5622,8 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
         // A foreign or #c_call procedure's parameters and result are what
         // C passes (add_c_signature): a struct, a union or a tagged union
         // by value (issue #236), the only aggregates the checker lets
-        // cross; neither takes the context.
+        // cross; neither takes the context. Classified here alone: p keeps
+        // the parts (Ir_Proc.c_params), which its body and calls read.
         Array<Type *> params = {};
         C_Signature s = c_signature_of_proc(l, source, &params);
         Type *result = source->results.count ? source->results[0]->type : nullptr;
@@ -5745,11 +5787,11 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
         add_context_var(l, source->pos, 0, slot, 1);
         first++;
     }
-    // A #c_call procedure's parameters are what C passes (c_signature): a
-    // scalar one value, an aggregate its pieces, a ptr or nothing, each in
-    // a slot of its own (receive_c_parameter), so they aren't first + k.
-    C_Signature c = {};
-    if (l->proc->c_abi) c = c_signature_of_proc(l, source);
+    // A #c_call procedure's parameters are what C passes, as declare_proc
+    // classified them (Ir_Proc.c_params): a scalar one value, an aggregate
+    // its pieces, a ptr or nothing, each in a slot of its own
+    // (receive_c_parameter), so they aren't first + k.
+    const C_Part *parts = l->proc->c_params;
     s32 value = first;  // the next visible parameter's first value
     for (s64 k = 0; k < source->params.count; k++) {
         Ast_Param *param = source->params[k];
@@ -5757,10 +5799,10 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
         // before it, the context's included.
         s32 arg = first - hidden + (s32)k + 1;
         if (l->proc->c_abi && type_is_aggregate(param->type)) {
-            s32 slot = receive_c_parameter(l, param->type, c.params[k], &value);
+            s32 slot = receive_c_parameter(l, param->type, parts[k], &value);
             array_add(&l->locals, {(Ast *)param, slot});
             Ir_Var var = {param->name, param->type, param->pos, 0, IR_VAR_SLOT, slot, arg, 0, false, {}};
-            var.by_reference = c.params[k].pass == C_PASS_REFERENCE;
+            var.by_reference = parts[k].pass == C_PASS_REFERENCE;
             array_add(&l->proc->vars, var);
             continue;
         }
@@ -5778,7 +5820,6 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
         array_add(&l->proc->vars,
                   Ir_Var{param->name, param->type, param->pos, 0, IR_VAR_SLOT, slot, arg, 0, false, {}});
     }
-    c_signature_free(&c);
     // A #modify block's variables (spec 7.12) live in the bindings block,
     // the one parameter after the hidden pointer to its message
     // (ir_lower_modify): each in a slot of MODIFY_SLOT_SIZE bytes there, in

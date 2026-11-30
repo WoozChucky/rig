@@ -93,9 +93,16 @@ static Ast *lookup_name(Checker *c, Ast_Name *name, Using_Name *through) {
 }
 
 // How `name` is written, for a message: x, or J.x for a module's name
-// (name_as_written).
+// (ast_written_as).
 static String written_name(Checker *c, Ast_Name *name) {
-    return name_as_written(c, name->module ? name->module->alias : String{}, name->name);
+    return ast_written_as(c->file, c->arena, name, nullptr, name->name);
+}
+
+// How a message names procedure `proc`, which `name` names
+// (ast_written_as): J.max for one reached through named import J, max for
+// any other.
+static String written_proc_name(Checker *c, Ast_Name *name, Ast_Proc *proc) {
+    return ast_written_as(c->file, c->arena, name, proc, proc->name);
 }
 
 Ast *check_named_decl(Checker *c, Ast *e) {
@@ -1197,14 +1204,17 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
     case AST_PROC: {
         // A broken declaration may not even be a procedure (x :: 5 6; or
         // x : int = 1 2;): its type is unknown, so there's nothing to say.
-        // Nor is there about a signature in a circle, said already.
+        // Nor is there about a signature in a circle, said already. Each
+        // refusal below names the procedure as written, J.max for a
+        // module's reached through named import J (spec 2.14,
+        // written_proc_name).
         Ast_Proc *proc = (Ast_Proc *)decl;
         if (proc->is_broken || !check_proc_signature(c, proc)) return nullptr;
         // A generic procedure (spec 7.11) is none of its instances until a
         // call says which, so it has no procedure type to be a value of.
         if (proc->is_generic) {
             diag_error(c->diag, name->pos, "'" STR_FMT "' is generic; call it, or wrap one instance in a procedure",
-                       STR_ARG(proc->name));
+                       STR_ARG(written_proc_name(c, name, proc)));
             return nullptr;
         }
         // main is C's main, returning C's int to the program's start-up
@@ -1223,17 +1233,17 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
         if (proc->is_compiler) {
             if (proc == c->file->runtime_error) {
                 diag_error(c->diag, name->pos, "'" STR_FMT "' can't be a value: it has no code of its own, only calls",
-                           STR_ARG(proc->name));
+                           STR_ARG(written_proc_name(c, name, proc)));
             } else {
                 diag_error(c->diag, name->pos, "'" STR_FMT "' can't be a value: the compiler does it",
-                           STR_ARG(proc->name));
+                           STR_ARG(written_proc_name(c, name, proc)));
             }
             return nullptr;
         }
         if (proc->is_c_variadic) {
             diag_error(c->diag, name->pos,
                        "'" STR_FMT "' can't be a value: it takes C's '..', which no procedure type can say",
-                       STR_ARG(proc->name));
+                       STR_ARG(written_proc_name(c, name, proc)));
         } else if (has_params_after_dots(proc) && !proc->is_foreign && !proc->is_c_call &&
                    proc->params[variadic_index(proc)]->type) {
             // A call through a value gives every parameter, but nothing
@@ -1244,7 +1254,7 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
             diag_error(c->diag, name->pos,
                        "'" STR_FMT "' can't be a value: its parameters after '..' take only their default values, "
                        "which a procedure type doesn't keep",
-                       STR_ARG(proc->name));
+                       STR_ARG(written_proc_name(c, name, proc)));
         }
         return proc->type;  // null when a part of its signature was an error, reported
     }
@@ -1302,21 +1312,21 @@ static void give_extra_argument_a_type(Checker *c, Ast *arg) {
     }
 }
 
-// Argument `index` (from 0) of a call of `proc`, a foreign procedure that
-// takes C's '..', one after its fixed parameters, checked already
-// (check_value): what C's '...' receives. No parameter gives it a type, so
-// it keeps its own, or takes a default (give_extra_argument_a_type), which
-// must be one C can take: a number, an enum (as its integer type, spec
-// 3.18), a bool or a pointer, which lowering passes after C's default
-// argument promotions (type_c_promoted). A string literal goes as a C
-// string, its bytes' address, as it does to a *u8 (lowering looks at the
-// literal, whose type stays string), and so does constant data holding one
-// (is_literal_string): a constant, or a string field or element of one. C
-// passes structs by rules Rig doesn't follow, and has no views or other Rig
-// strings: each is refused, with what to pass instead. So is a compound
-// literal without its type: being told to write its type would only lead to
-// the same refusal.
-static void check_extra_argument(Checker *c, Ast_Proc *proc, Ast *arg, s64 index) {
+// Argument `index` (from 0), one after its fixed parameters, checked already
+// (check_value), of a call of a foreign procedure that takes C's '..', named
+// `name` as the call writes it (callee_name): what C's '...' receives. No
+// parameter gives it a type, so it keeps its own, or takes a default
+// (give_extra_argument_a_type), which must be one C can take: a number, an
+// enum (as its integer type, spec 3.18), a bool or a pointer, which lowering
+// passes after C's default argument promotions (type_c_promoted). A string
+// literal goes as a C string, its bytes' address, as it does to a *u8
+// (lowering looks at the literal, whose type stays string), and so does
+// constant data holding one (is_literal_string): a constant, or a string
+// field or element of one. C passes structs by rules Rig doesn't follow, and
+// has no views or other Rig strings: each is refused, with what to pass
+// instead. So is a compound literal without its type: being told to write
+// its type would only lead to the same refusal.
+static void check_extra_argument(Checker *c, String name, Ast *arg, s64 index) {
     Type *t = arg->type;
     if (!t) return;  // its own mistake, reported already
     if (t == &type_untyped_literal) {
@@ -1324,7 +1334,7 @@ static void check_extra_argument(Checker *c, Ast_Proc *proc, Ast *arg, s64 index
         diag_error(c->diag, arg->start,
                    "argument %lld of '" STR_FMT "' is %s literal, which C's '...' can't take; pass %s a variable that "
                    "holds it",
-                   (long long)(index + 1), STR_ARG(proc->name), is_array ? "an array" : "a struct",
+                   (long long)(index + 1), STR_ARG(name), is_array ? "an array" : "a struct",
                    is_array ? "the .data of" : "a pointer to");
         arg->type = nullptr;
         return;
@@ -1337,13 +1347,15 @@ static void check_extra_argument(Checker *c, Ast_Proc *proc, Ast *arg, s64 index
                                                     : "pass its .data";
         diag_error(c->diag, arg->start,
                    "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which C's '...' can't take; %s",
-                   (long long)(index + 1), STR_ARG(proc->name), STR_ARG(type_name(c->arena, t)), hint);
+                   (long long)(index + 1), STR_ARG(name), STR_ARG(type_name(c->arena, t)), hint);
     }
 }
 
 String callee_name(Checker *c, Ast_Call *call) {
-    if (call->proc) return call->proc->name;
-    if (call->callee->kind == AST_NAME) return ((Ast_Name *)call->callee)->name;
+    if (call->proc) return ast_written_as(c->file, c->arena, call->callee, call->proc, call->proc->name);
+    if (call->callee->kind == AST_NAME) {
+        return ast_written_as(c->file, c->arena, call->callee, nullptr, ((Ast_Name *)call->callee)->name);
+    }
     return type_name(c->arena, call->callee_type);
 }
 
@@ -1782,7 +1794,7 @@ static bool check_generic_call(Checker *c, Ast_Call *call) {
         if (call->args[i]->kind == AST_SPREAD && !kept) refuse_spread(c, call->args[i]);
     }
     bool spreads;
-    if (!count_arguments(c, call, generic->name, generic, n, given, dots, dots >= 0, &spreads)) return false;
+    if (!count_arguments(c, call, callee_name(c, call), generic, n, given, dots, dots >= 0, &spreads)) return false;
     Ast_Proc *instance = check_instance(c, generic, call->args, call->callee, call->start);
     if (!instance) return false;
     call->proc = instance;
@@ -1979,7 +1991,7 @@ static Type *check_call(Checker *c, Ast_Call *call) {
             for (s64 i = n; i < given; i++) {
                 Ast *arg = call->args[i];
                 if (proc->is_foreign) {
-                    check_extra_argument(c, proc, arg, i);
+                    check_extra_argument(c, name, arg, i);
                 } else if (arg->type && type_waits_for_one(arg->type)) {
                     arg->type = nullptr;
                 } else {

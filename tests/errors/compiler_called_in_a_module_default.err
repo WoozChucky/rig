@@ -1,0 +1,3 @@
+tests/errors/compiler_called_in_a_module_default.rig:8:14: error: 'create_workspace' can only be called while compiling
+    main :: () { O.open(); }
+                 ^

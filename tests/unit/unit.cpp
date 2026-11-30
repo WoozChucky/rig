@@ -20,7 +20,7 @@
 #include <fcntl.h>
 #include <io.h>
 #else
-#include <sys/resource.h>  // setrlimit, for --touch-reserved
+#include <sys/resource.h>  // setrlimit, for --touch-reserved and --crash-after-two-hooks
 #endif
 
 static const int MAX_TESTS = 4096;
@@ -97,6 +97,17 @@ static int self_test() {
     printf(wrong ? "the harness is broken\n" : "the harness works\n");
     return wrong ? 1 : 0;
 }
+
+#ifdef _WIN32
+// --crash-after-two-hooks's own top-level filter, the one the crash hook
+// replaces: it says it ran, on a line it flushes at once, and lets the
+// exception go on.
+static LONG WINAPI print_previous(EXCEPTION_POINTERS *) {
+    fputs("previous\n", stdout);
+    fflush(stdout);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
 
 // Helper modes for test_os.cpp, which runs this program as a child process.
 static int helper_mode(int argc, char **argv) {
@@ -233,6 +244,30 @@ static int helper_mode(int argc, char **argv) {
             fprintf(stderr, "can't reserve: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
             return 1;
         }
+        u8 byte = p[0];
+        printf("survived %d\n", byte);
+        return 0;
+    }
+    if (strcmp(argv[1], "--crash-after-two-hooks") == 0) {
+        // Installs the crash hook twice, prints "kept" to its stdout, a
+        // pipe, so still in C's buffer, then faults as --touch-reserved
+        // does: the hook must flush the line, and the second install must
+        // change nothing, so the process dies of the fault itself. On
+        // Windows a filter of its own goes first, which prints "previous"
+        // and lets the exception go on: the hook must call it once it has
+        // flushed, after "kept".
+#ifdef _WIN32
+        SetErrorMode(SEM_NOGPFAULTERRORBOX);
+        SetUnhandledExceptionFilter(print_previous);
+#else
+        struct rlimit no_core = {0, 0};
+        setrlimit(RLIMIT_CORE, &no_core);
+#endif
+        os_flush_streams_on_crash();
+        os_flush_streams_on_crash();
+        volatile u8 *p = (volatile u8 *)os_reserve_inaccessible(1024 * 1024);
+        if (!p) return 1;
+        printf("kept\n");
         u8 byte = p[0];
         printf("survived %d\n", byte);
         return 0;

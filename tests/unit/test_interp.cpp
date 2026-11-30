@@ -22,12 +22,14 @@
 #include <errno.h>    // ERANGE, for interp_windows_shares_the_compilers_streams_and_errno
 #include <process.h>  // _getpid, for interp_calls_a_windows_function
 #else
-#include <dlfcn.h>     // dlopen, dlsym, RTLD_LAZY, RTLD_NOLOAD and RTLD_DEFAULT, for interp_finds_c_functions_by_name
-#include <errno.h>     // errno, ENOMEM, for interp_procedure_values
-#include <execinfo.h>  // backtrace, for thunk_unwinds_through_the_thunk
-#include <pthread.h>   // pthread_atfork, for interp_finds_c_functions_by_name
-#include <sys/mman.h>  // mincore, for interp_procedure_values
-#include <unwind.h>    // _Unwind_Backtrace, for thunk_unwinds_the_callers_registers
+#include <dlfcn.h>         // dlopen, dlsym, RTLD_LAZY, RTLD_NOLOAD and RTLD_DEFAULT, for interp_finds_c_functions_by_name
+#include <errno.h>         // errno, ENOMEM, for interp_procedure_values
+#include <execinfo.h>      // backtrace, for thunk_unwinds_through_the_thunk
+#include <pthread.h>       // pthread_atfork, for interp_finds_c_functions_by_name
+#include <signal.h>        // the crash signals, for interpret_mode_keeps_output_when_c_crashes
+#include <sys/mman.h>      // mincore, for interp_procedure_values
+#include <sys/resource.h>  // getrlimit and setrlimit, for interpret_mode_keeps_output_when_c_crashes
+#include <unwind.h>        // _Unwind_Backtrace, for thunk_unwinds_the_callers_registers
 #endif
 
 // The index of m's procedure `name`, which must be there.
@@ -3480,13 +3482,28 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
     // of an 8-byte struct on both. An array's elements' are runs
     // (Ir_Address_Run), each looked at whole: in Ptrs, the last of an
     // array of pointers, one run; in Pairs, the last pointer of the last
-    // Pair, whose array of two among an integer is a run per element; and
-    // in NP, past an integer, in the second piece on Linux, where the run
-    // is cut to that piece. strlen is never called: given these, it
+    // Pair, whose array of two among an integer makes the array a group,
+    // walked once per element; in Many, the last Pair of a thousand, and
+    // in Grid, the last of an array of arrays of them, a group of groups;
+    // in NP, past an integer, in the second piece on Linux, where the
+    // run is cut to that piece; in Tail, the last pointer of the last of
+    // an array of Qs past an integer, a group at 8, and the pointer after
+    // it, walked once the group is done; in Cells, the pointer after its
+    // second Cell's own group of Pairs; and in US, an array of one union
+    // whose members overlap, the 16 bytes of two pieces on Linux, in the
+    // pointer that lies in the first and in the second pointer of its
+    // member a, in the second. strlen is never called: given these, it
     // would read the procedure's address, which is never accessible. A
     // struct whose integer field holds the address, PI, isn't refused: as
     // an integer argument, it may lie in the range by chance; llabs, given
-    // PI by value (8 bytes, an integer piece on both), gives it back.
+    // PI by value (8 bytes, an integer piece on both), gives it back. Nor
+    // is a Tail whose first Q's integer holds it, at 8, where its group
+    // starts, nor a Tails, an array of two Tails (a group of groups), whose
+    // second Tail's first Q's does: a group's entries are read once per
+    // element at their own offsets, never as a leaf themselves nor again
+    // from the top. llabs, given these by reference on Windows and on the
+    // stack on Linux, reads only their address or garbage, so only that the
+    // call ran is checked.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "PF :: struct { f: (x: s32) -> s32 #c_call; k: s32; }\n"
@@ -3517,6 +3534,67 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
                                 "    return strlen_pairs(.{.[.{.[null, null], 1}, .{.[null, cast(*void) plus1], 2}]});\n"
                                 "}\n"
                                 "np :: () -> u64 { return strlen_np(.{5, cast(*void) plus1}); }\n"
+                                "Many :: struct { xs: [1000]Pair; }\n"
+                                "Grid :: struct { rows: [3][4]Pair; }\n"
+                                "strlen_many :: (v: Many) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_grid :: (v: Grid) -> u64 #foreign libc \"strlen\";\n"
+                                "many :: () -> u64 {\n"
+                                "    m: Many;\n"
+                                "    m.xs[999].ps[1] = cast(*void) plus1;\n"
+                                "    return strlen_many(m);\n"
+                                "}\n"
+                                "grid :: () -> u64 {\n"
+                                "    g: Grid;\n"
+                                "    g.rows[2][3].ps[1] = cast(*void) plus1;\n"
+                                "    return strlen_grid(g);\n"
+                                "}\n"
+                                "Q :: struct { n: s64; ps: [2]*void; }\n"
+                                "Tail :: struct { n: s64; xs: [3]Q; p: *void; }\n"
+                                "Cell :: struct { a: [2]Pair; p: *void; }\n"
+                                "Cells :: struct { cs: [2]Cell; }\n"
+                                "U :: union { a: [2]*void; p: *void; }\n"
+                                "US :: struct { xs: [1]U; }\n"
+                                "strlen_tail :: (v: Tail) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_cells :: (v: Cells) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_us :: (v: US) -> u64 #foreign libc \"strlen\";\n"
+                                "tail_inside :: () -> u64 {\n"
+                                "    t: Tail;\n"
+                                "    t.xs[2].ps[1] = cast(*void) plus1;\n"
+                                "    return strlen_tail(t);\n"
+                                "}\n"
+                                "tail_after :: () -> u64 {\n"
+                                "    t: Tail;\n"
+                                "    t.p = cast(*void) plus1;\n"
+                                "    return strlen_tail(t);\n"
+                                "}\n"
+                                "cells_after :: () -> u64 {\n"
+                                "    c: Cells;\n"
+                                "    c.cs[1].p = cast(*void) plus1;\n"
+                                "    return strlen_cells(c);\n"
+                                "}\n"
+                                "union_first :: () -> u64 {\n"
+                                "    u: US;\n"
+                                "    u.xs[0].p = cast(*void) plus1;\n"
+                                "    return strlen_us(u);\n"
+                                "}\n"
+                                "union_second :: () -> u64 {\n"
+                                "    u: US;\n"
+                                "    u.xs[0].a[1] = cast(*void) plus1;\n"
+                                "    return strlen_us(u);\n"
+                                "}\n"
+                                "Tails :: struct { ts: [2]Tail; }\n"
+                                "llabs_tail :: (v: Tail) -> s64 #foreign libc \"llabs\";\n"
+                                "llabs_tails :: (v: Tails) -> s64 #foreign libc \"llabs\";\n"
+                                "tail_integer :: () -> s64 {\n"
+                                "    t: Tail;\n"
+                                "    t.xs[0].n = cast(s64) cast(*void) plus1;\n"
+                                "    return llabs_tail(t);\n"
+                                "}\n"
+                                "tails_integer :: () -> s64 {\n"
+                                "    t: Tails;\n"
+                                "    t.ts[1].xs[0].n = cast(s64) cast(*void) plus1;\n"
+                                "    return llabs_tails(t);\n"
+                                "}\n"
                                 "main :: () { }\n");
     Interp *in = interp_new(m);
     interp_test_fails_at(in, m, "pieces", &a, INTERP_TEST_REFUSED, 10, 23);
@@ -3525,12 +3603,27 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
     interp_test_fails_at(in, m, "ptrs", &a, INTERP_TEST_REFUSED, 24, 21);
     interp_test_fails_at(in, m, "pairs", &a, INTERP_TEST_REFUSED, 26, 5);
     interp_test_fails_at(in, m, "np", &a, INTERP_TEST_REFUSED, 28, 19);
+    interp_test_fails_at(in, m, "many", &a, INTERP_TEST_REFUSED, 36, 5);
+    interp_test_fails_at(in, m, "grid", &a, INTERP_TEST_REFUSED, 41, 5);
+    interp_test_fails_at(in, m, "tail_inside", &a, INTERP_TEST_REFUSED, 55, 5);
+    interp_test_fails_at(in, m, "tail_after", &a, INTERP_TEST_REFUSED, 60, 5);
+    interp_test_fails_at(in, m, "cells_after", &a, INTERP_TEST_REFUSED, 65, 5);
+    interp_test_fails_at(in, m, "union_first", &a, INTERP_TEST_REFUSED, 70, 5);
+    interp_test_fails_at(in, m, "union_second", &a, INTERP_TEST_REFUSED, 75, 5);
     Interp_Result r = {};
     interp_test_run(in, m, "integer", &a, &r);
     CHECK(r.ok);
     CHECK_EQ(r.results.count, 1);
     if (r.results.count == 1) CHECK(r.results[0] == interp_proc_address(in, interp_test_proc(m, "plus1")));
     interp_test_free(&r);
+    Interp_Result tail = {};
+    interp_test_run(in, m, "tail_integer", &a, &tail);
+    CHECK(tail.ok);
+    interp_test_free(&tail);
+    Interp_Result tails = {};
+    interp_test_run(in, m, "tails_integer", &a, &tails);
+    CHECK(tails.ok);
+    interp_test_free(&tails);
     interp_free(in);
     arena_free(&a);
 }
@@ -4031,6 +4124,177 @@ TEST(interpret_mode_flushes_before_failing) {
     Process_Result r = interpret_test_run(&a, &path, 1, true);
     CHECK_STR(r.out, "before\n.build/tests/interp/fail.rig:5:12: runtime error: division by zero\n");
     CHECK_EQ(r.exit_code, 101);
+    arena_free(&a);
+}
+
+TEST(interpret_mode_keeps_output_when_c_crashes) {
+    // C that crashes the compiler (issue #264): strlen reading address 16
+    // faults, and abort ends the process. stdout is a pipe, so fully
+    // buffered: what printf wrote before is still in C's buffer when the
+    // crash comes, and comes out only because the crash hook
+    // (os_flush_streams_on_crash, which interp_new installs) flushes it
+    // first. The process still dies of the crash itself, with the status
+    // it had without the hook. The interpreter's thunk is on the stack when
+    // C faults, so on Windows the exception reaches the top-level filter
+    // through the thunk's unwind information.
+    //
+    // No crash dialog waits for a click on Windows, and no core file lands
+    // in the repository on Linux (where `ulimit -c` allows one): the
+    // children inherit both settings, set here for the test's length and
+    // then put back, so that a later crash of bin/unit-tests itself still
+    // leaves its dialog, its report or its core file (--touch-reserved sets
+    // them in the child, for itself; these children are --interpret's,
+    // which has no such setting). Only the soft core limit is lowered: the
+    // hard one, once lowered, couldn't be raised again.
+#ifdef _WIN32
+    UINT error_mode = GetErrorMode();
+    SetErrorMode(error_mode | SEM_NOGPFAULTERRORBOX);
+#else
+    struct rlimit core = {};
+    getrlimit(RLIMIT_CORE, &core);
+    struct rlimit no_core = {0, core.rlim_max};
+    setrlimit(RLIMIT_CORE, &no_core);
+#endif
+    Arena a = arena_make();
+    String crash = interpret_test_file(&a, "crash",
+                                       "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                       "strlen :: (s: *u8) -> u64 #foreign libc;\n"
+                                       "main :: () {\n"
+                                       "    printf(\"kept\\n\");\n"
+                                       "    n := strlen(cast(*u8) 16);\n"
+                                       "}\n");
+    Process_Result r = interpret_test_run(&a, &crash, 1, false);
+    CHECK_STR(r.out, "kept\n");
+    CHECK_STR(r.err, "");
+#ifdef _WIN32
+    CHECK_EQ(r.exit_code, (s32)EXCEPTION_ACCESS_VIOLATION);
+#else
+    CHECK_EQ(r.exit_code, 128 + SIGSEGV);
+#endif
+
+    // abort: once the hook's SIGABRT handler returns, the Universal C
+    // Runtime's ends the process with a fail-fast (0xC0000409, as with no
+    // handler); on Linux the hook raises SIGABRT again, now with its
+    // default action.
+    String aborts = interpret_test_file(&a, "abort",
+                                        "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                        "abort :: () #foreign libc;\n"
+                                        "main :: () {\n"
+                                        "    printf(\"kept\\n\");\n"
+                                        "    abort();\n"
+                                        "}\n");
+    r = interpret_test_run(&a, &aborts, 1, false);
+    CHECK_STR(r.out, "kept\n");
+#ifdef _WIN32
+    CHECK_EQ(r.exit_code, (s32)0xC0000409);
+
+    // A C function given an invalid argument, fclose(null), calls the C
+    // runtime's invalid-parameter handler, whose default ends the process
+    // with a fail-fast, the same 0xC0000409, raising no exception and no
+    // SIGABRT: the hook's own handler flushes first.
+    String invalid = interpret_test_file(&a, "invalid",
+                                         "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                         "fclose :: (f: *void) -> s32 #foreign libc;\n"
+                                         "main :: () {\n"
+                                         "    printf(\"kept\\n\");\n"
+                                         "    r := fclose(null);\n"
+                                         "    printf(\"lost\\n\");\n"
+                                         "}\n");
+    r = interpret_test_run(&a, &invalid, 1, false);
+    CHECK_STR(r.out, "kept\n");
+    CHECK_EQ(r.exit_code, (s32)0xC0000409);
+#else
+    CHECK_EQ(r.exit_code, 128 + SIGABRT);
+
+    // Each signal the hook catches, sent with raise, as C may send one:
+    // nothing sends it again once the handler returns, as a fault is
+    // repeated and abort raises again, so the hook raises it itself, and
+    // the process dies of it, its output flushed, rather than going on to
+    // print "lost" and exit 0. Then the same signal sent with kill, to the
+    // whole process rather than to the thread that runs the program: the
+    // thread os_run_on_stack waits in blocks it, so it is the program's
+    // thread that takes it, and nothing after kill runs. Linux only: there
+    // a program's raise is the compiler's own C library's, the one the
+    // hook is installed in, while on Windows it is ucrtbase.dll's, whose
+    // signals are its own.
+    const int crashes[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+    for (int crash : crashes) {
+        char name[32], text[256];
+        snprintf(name, sizeof name, "raise%d", crash);
+        snprintf(text, sizeof text,
+                 "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                 "raise :: (sig: s32) -> s32 #foreign libc;\n"
+                 "main :: () {\n"
+                 "    printf(\"kept\\n\");\n"
+                 "    r := raise(%d);\n"
+                 "    printf(\"lost\\n\");\n"
+                 "}\n",
+                 crash);
+        String raises = interpret_test_file(&a, name, text);
+        r = interpret_test_run(&a, &raises, 1, false);
+        CHECK_STR(r.out, "kept\n");
+        CHECK_EQ(r.exit_code, 128 + crash);
+
+        snprintf(name, sizeof name, "kill%d", crash);
+        snprintf(text, sizeof text,
+                 "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                 "getpid :: () -> s32 #foreign libc;\n"
+                 "kill :: (pid: s32, sig: s32) -> s32 #foreign libc;\n"
+                 "main :: () {\n"
+                 "    printf(\"kept\\n\");\n"
+                 "    r := kill(getpid(), %d);\n"
+                 "    printf(\"lost\\n\");\n"
+                 "}\n",
+                 crash);
+        String kills = interpret_test_file(&a, name, text);
+        r = interpret_test_run(&a, &kills, 1, false);
+        CHECK_STR(r.out, "kept\n");
+        CHECK_EQ(r.exit_code, 128 + crash);
+    }
+#endif
+    arena_free(&a);
+#ifdef _WIN32
+    SetErrorMode(error_mode);
+#else
+    setrlimit(RLIMIT_CORE, &core);
+#endif
+}
+
+TEST(interpret_mode_leaves_c_output_buffered) {
+    // A C call doesn't flush C's streams first, not even with a library
+    // loaded (--c-library), which interp_call_c once did so that output
+    // survived a crash, now the crash hook's work. printf's "a" stays in
+    // stdout's buffer, a pipe's, so fully buffered, while "b", written to
+    // the descriptor itself, past that buffer, comes out at once: "ba",
+    // the "a" flushed only at exit. A flush before each call would give
+    // "ab".
+    Arena a = arena_make();
+#ifdef _WIN32
+    const char *text = "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                       "GetStdHandle :: (which: s32) -> *void #foreign libc;\n"
+                       "WriteFile :: (handle: *void, data: *u8, count: u32, written: *u32, overlapped: *void) "
+                       "-> s32 #foreign libc;\n"
+                       "main :: () {\n"
+                       "    printf(\"a\");\n"
+                       "    written : u32;\n"
+                       "    r := WriteFile(GetStdHandle(-11), \"b\", 1, *written, null);\n"
+                       "}\n";
+    String system = str("kernel32.dll");
+#else
+    const char *text = "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                       "write :: (fd: s32, data: *u8, count: u64) -> s64 #foreign libc;\n"
+                       "main :: () {\n"
+                       "    printf(\"a\");\n"
+                       "    r := write(1, \"b\", 1);\n"
+                       "}\n";
+    String system = str("libm.so.6");
+#endif
+    String path = interpret_test_file(&a, "buffered", text);
+    String words[] = {path, str("--c-library"), system};
+    Process_Result r = interpret_test_run(&a, words, 3, false);
+    CHECK_STR(r.out, "ba");
+    CHECK_STR(r.err, "");
+    CHECK_EQ(r.exit_code, 0);
     arena_free(&a);
 }
 

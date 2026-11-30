@@ -19293,6 +19293,182 @@ TEST(named_import_mistakes) {
     arena_free(&a);
 }
 
+// m's procedures for the call messages of a named import (issue #265):
+// plain, generic, taking '..', a constant naming one of them, C's printf,
+// a procedure-typed global, one that needs a context, a #c_call one whose
+// default value needs one, one C can't call, a constant naming k's parse,
+// not m's, and a public constant naming a #scope_module procedure.
+static void write_called_module(Arena *a, String dir) {
+    write_scope_module(a, dir, "k", "module.rig", "parse :: (s: string, t: string) -> int { return 1; }\n");
+    write_scope_module(a, dir, "m", "module.rig",
+                       "parse :: (s: string) -> int { return 1; }\n"
+                       "greet :: () {}\n"
+                       "divmod :: (a: int, b: int) -> int, int { return a / b, a % b; }\n"
+                       "max :: (a: $T, b: T) -> T { return a; }\n"
+                       "first :: (v: []$T) -> T { return v[0]; }\n"
+                       "get :: ($T: Type) -> int { return 1; }\n"
+                       "fill :: ($N: int) -> int { return N; }\n"
+                       "gather :: (xs: ..$T) -> int { return 0; }\n"
+                       "sum :: (xs: ..int) -> int { return 0; }\n"
+                       "log :: (xs: ..int, loc: Source_Code_Location = #caller_location) {}\n"
+                       "p :: parse;\n"
+                       "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                       "handler : (x: int) -> int;\n"
+                       "needs :: () {}\n"
+                       "twice :: (x: int) -> int { return x * 2; }\n"
+                       "sized :: (n: int = twice(1)) #c_call {}\n"
+                       "cb :: (x: int) -> int { return x; }\n"
+                       "K :: #import \"k\";\n"
+                       "q :: K.parse;\n"
+                       "h :: hidden;\n"
+                       "#scope_module\n"
+                       "hidden :: (s: string) -> int { return 1; }\n");
+}
+
+TEST(named_import_calls_name_the_callee_as_written) {
+    // Every message about a call of m's procedure, or about its use as a
+    // value, names it as the program wrote it, J.parse, as the other messages
+    // about J.x do (spec 2.14): its count, an argument's conversion, its
+    // results, a generic's count, inference and baking, its '..' arguments,
+    // C's '..', a call through m's procedure-typed global, the context a
+    // #c_call body lacks, and the value uses, Preload's and Compiler's
+    // procedures' too. A constant naming a procedure, J.p, is named by the
+    // procedure it names, as a plain p is, when J.parse is that procedure;
+    // when it is another module's, J.q naming K.parse, or one m keeps to
+    // itself, J.h naming a #scope_module procedure, it is named as written,
+    // J.q, as J.parse would name another declaration or none.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "named_import_calls_name_the_callee_as_written");
+    write_called_module(&a, dir);
+    struct Case {
+        const char *statement;
+        const char *message;
+    };
+    Case cases[] = {
+        {"J.parse(1, 2);", "main.rig:2:14: 'J.parse' takes 1 argument, but 2 were given\n"},
+        {"J.parse(1);",
+         "main.rig:2:22: argument 1 of 'J.parse' has type 'int', which can't be converted to 'string'\n"},
+        {"x := J.greet();", "main.rig:2:19: 'J.greet' returns nothing, so it has no value\n"},
+        {"a, b, c := J.divmod(1, 2);", "main.rig:2:25: 'J.divmod' returns 2 values, but 3 names receive them\n"},
+        {"J.max();", "main.rig:2:14: 'J.max' takes 2 arguments, but 0 were given\n"},
+        {"J.max(null, null);", "main.rig:2:20: can't work out 'T' for 'J.max': argument 1 has no type of its own\n"},
+        {"J.gather();", "main.rig:2:14: can't work out 'T' for 'J.gather': no argument gives it\n"},
+        {"J.first(5);", "main.rig:2:22: argument 1 of 'J.first' has type 'int', which doesn't fit '[]$T'\n"},
+        {"J.get(1);", "main.rig:2:20: argument 1 of 'J.get' must be a type, for '$T: Type'\n"},
+        {"n := 3; J.fill(n);", "main.rig:2:29: argument 1 of 'J.fill' must be known while compiling, for '$N: int'\n"},
+        {"J.fill(\"a\");",
+         "main.rig:2:21: argument 1 of 'J.fill' has type 'string', which can't be converted to 'int'\n"},
+        {"J.sum(1, \"a\");",
+         "main.rig:2:23: argument 2 of 'J.sum' has type 'string', which can't be converted to 'int'\n"},
+        {"xs: [2]int; J.sum(1, ..xs);",
+         "main.rig:2:35: 'J.sum' takes its '..' arguments one by one or as one spread view, not both\n"},
+        {"xs: [2]int; J.log(..xs, 1);",
+         "main.rig:2:38: 'J.log' takes no argument after a spread: 'loc', after its '..' parameter, takes only its "
+         "default value\n"},
+        {"J.p(1, 2);", "main.rig:2:14: 'J.parse' takes 1 argument, but 2 were given\n"},
+        {"J.q(1);", "main.rig:2:14: 'J.q' takes 2 arguments, but 1 was given\n"},
+        {"J.h(1, 2);", "main.rig:2:14: 'J.h' takes 1 argument, but 2 were given\n"},
+        {"J.printf(\"%d\", .{1});",
+         "main.rig:2:29: argument 2 of 'J.printf' is a struct literal, which C's '...' can't take; pass a pointer to "
+         "a variable that holds it\n"},
+        {"s: string; J.printf(\"%s\", s);",
+         "main.rig:2:40: argument 2 of 'J.printf' has type 'string', which C's '...' can't take; pass its .data, "
+         "which may not end with a zero, or a literal\n"},
+        {"J.handler(1, 2);", "main.rig:2:14: 'J.handler' takes 1 argument, but 2 were given\n"},
+        {"f := J.max;", "main.rig:2:21: 'J.max' is generic; call it, or wrap one instance in a procedure\n"},
+        {"f := J.printf;",
+         "main.rig:2:21: 'J.printf' can't be a value: it takes C's '..', which no procedure type can say\n"},
+        {"f := J.log;",
+         "main.rig:2:21: 'J.log' can't be a value: its parameters after '..' take only their default values, which "
+         "a procedure type doesn't keep\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String program = string_printf(&a, "J :: #import \"m\";\nmain :: () { %s }\n", cases[i].statement);
+        CHECK_STR(check_scoped(&a, dir, (const char *)program.data), cases[i].message);
+    }
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\ncb :: () #c_call { J.needs(); }\nmain :: () {}\n"),
+              "main.rig:2:20: 'J.needs' needs a context; a #c_call procedure has none until it pushes one, as in "
+              "push_context default_context { ... }\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\ncb :: () #c_call { J.sized(); }\nmain :: () {}\n"),
+              "main.rig:2:20: 'J.sized' leaves out 'n', whose default value needs a context; a #c_call procedure has "
+              "none until it pushes one, as in push_context default_context { ... }\n");
+    // The hint naming the declaration to change names it as declared, in
+    // m's own file, where the #c_call goes (spec 2.14).
+    CHECK_STR(check_scoped(&a, dir,
+                           "J :: #import \"m\";\ntake :: (f: (x: int) -> int #c_call) {}\n"
+                           "main :: () { take(J.cb); }\n"),
+              "main.rig:3:19: argument 1 of 'take' has type '(int) -> int', which can't be converted to "
+              "'(int) -> int #c_call'; mark 'cb' #c_call for C to call it\n");
+    // In a #modify block, where a type parameter is a value of type Type:
+    // one given to a generic's '$T' is no argument of it, and one given to
+    // a '$T: Type' is no type known while compiling.
+    CHECK_STR(check_scoped(&a, dir,
+                           "J :: #import \"m\";\n"
+                           "f :: (v: $T) #modify { n := J.max(T, T); t: Type = T; k := J.get(t); return true; } {}\n"
+                           "main :: () {}\n"),
+              "main.rig:2:35: a value of type 'Type' can't be an argument of 'J.max'; type_info(T) describes the type\n"
+              "main.rig:2:66: argument 1 of 'J.get' must be known while compiling, for '$T: Type'\n");
+    // Preload's __runtime_error and Compiler's #compiler procedure, named
+    // imports too, as values.
+    CHECK_STR(check_scoped(&a, dir,
+                           "P :: #import \"Preload\";\nC :: #import \"Compiler\";\n"
+                           "main :: () { f := P.__runtime_error; g := C.create_workspace; }\n"),
+              "main.rig:3:21: 'P.__runtime_error' can't be a value: it has no code of its own, only calls\n"
+              "main.rig:3:45: 'C.create_workspace' can't be a value: the compiler does it\n");
+    // The program's own procedures, and a plain import's, keep their bare
+    // names.
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nmain :: () { parse(1, 2); }\n"),
+              "main.rig:2:14: 'parse' takes 1 argument, but 2 were given\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nmain :: () { max(null, null); }\n"),
+              "main.rig:2:18: can't work out 'T' for 'max': argument 1 has no type of its own\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nmain :: () { f := printf; }\n"),
+              "main.rig:2:19: 'printf' can't be a value: it takes C's '..', which no procedure type can say\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "J :: #import \"m\";\nmax :: (a: $T, b: T) -> T { return a; }\nmain :: () { max(); }\n"),
+              "main.rig:3:14: 'max' takes 2 arguments, but 0 were given\n");
+    arena_free(&a);
+}
+
+TEST(named_import_depth_message_names_the_generic_as_declared) {
+    // m's f and n's g call each other through named imports, each instance
+    // making the next, deeper, one: the call refused for being too deep,
+    // M.f in n's file, names the generic as declared, f, as its chain lines
+    // do (spec 2.14), not as that call wrote it.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "named_import_depth_message_names_the_generic_as_declared");
+    write_scope_module(&a, dir, "m", "module.rig", "N :: #import \"n\";\nf :: (v: $T) { p: *T; N.g(p); }\n");
+    write_scope_module(&a, dir, "n", "module.rig", "M :: #import \"m\";\ng :: (v: $T) { p: *T; M.f(p); }\n");
+    String messages = check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { J.f(1); }\n");
+    s64 end = 0;
+    while (end < messages.count && messages.data[end] != '\n') end++;
+    CHECK_STR(string_slice(messages, 0, end),
+              "modules/n/module.rig:2:23: 'f' is instantiated more than 1000 levels deep, each instance's body "
+              "making the next");
+    arena_free(&a);
+}
+
+TEST(named_import_modify_refusal_names_it_as_written) {
+    // A #modify block's refusal is said at the use, and names the generic
+    // as the use wrote it, a procedure's and a generic struct's alike, with
+    // the block's message or without one; a refusal at a use outside any
+    // instance, as here, has no chain line. A plain import's stays bare.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "named_import_modify_refusal_names_it_as_written");
+    write_scope_module(&a, dir, "m", "module.rig",
+                       "sum :: (a: $T) -> T #modify { return T == int, \"sum needs ints\"; } { return a; }\n"
+                       "only :: (a: $T) -> T #modify { return T == int; } { return a; }\n"
+                       "Box :: struct (T: Type) #modify { return T != string, \"Box takes no strings\"; } { v: T; }\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { J.sum(\"a\"); }\n"),
+              "main.rig:2:14: 'J.sum' refused T = string: sum needs ints\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { J.only(\"a\"); }\n"),
+              "main.rig:2:14: 'J.only' refused T = string\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { b: J.Box(string); }\n"),
+              "main.rig:2:19: 'J.Box' refused T = string: Box takes no strings\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nmain :: () { sum(\"a\"); }\n"),
+              "main.rig:2:14: 'sum' refused T = string: sum needs ints\n");
+    arena_free(&a);
+}
+
 TEST(a_file_only_named_import) {
     // A named import after #scope_file is its file's alone: a.rig reaches
     // k as K.x, and b.rig, of the same module, knows no K.
