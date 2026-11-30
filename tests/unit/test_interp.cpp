@@ -3494,7 +3494,14 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
     // would read the procedure's address, which is never accessible. A
     // struct whose integer field holds the address, PI, isn't refused: as
     // an integer argument, it may lie in the range by chance; llabs, given
-    // PI by value (8 bytes, an integer piece on both), gives it back.
+    // PI by value (8 bytes, an integer piece on both), gives it back. Nor
+    // is a Tail whose first Q's integer holds it, at 8, where its group
+    // starts, nor a Tails, an array of two Tails (a group of groups), whose
+    // second Tail's first Q's does: a group's entries are read once per
+    // element at their own offsets, never as a leaf themselves nor again
+    // from the top. llabs, given these by reference on Windows and on the
+    // stack on Linux, reads only their address or garbage, so only that the
+    // call ran is checked.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "PF :: struct { f: (x: s32) -> s32 #c_call; k: s32; }\n"
@@ -3573,6 +3580,19 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
                                 "    u.xs[0].a[1] = cast(*void) plus1;\n"
                                 "    return strlen_us(u);\n"
                                 "}\n"
+                                "Tails :: struct { ts: [2]Tail; }\n"
+                                "llabs_tail :: (v: Tail) -> s64 #foreign libc \"llabs\";\n"
+                                "llabs_tails :: (v: Tails) -> s64 #foreign libc \"llabs\";\n"
+                                "tail_integer :: () -> s64 {\n"
+                                "    t: Tail;\n"
+                                "    t.xs[0].n = cast(s64) cast(*void) plus1;\n"
+                                "    return llabs_tail(t);\n"
+                                "}\n"
+                                "tails_integer :: () -> s64 {\n"
+                                "    t: Tails;\n"
+                                "    t.ts[1].xs[0].n = cast(s64) cast(*void) plus1;\n"
+                                "    return llabs_tails(t);\n"
+                                "}\n"
                                 "main :: () { }\n");
     Interp *in = interp_new(m);
     interp_test_fails_at(in, m, "pieces", &a, INTERP_TEST_REFUSED, 10, 23);
@@ -3594,6 +3614,14 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
     CHECK_EQ(r.results.count, 1);
     if (r.results.count == 1) CHECK(r.results[0] == interp_proc_address(in, interp_test_proc(m, "plus1")));
     interp_test_free(&r);
+    Interp_Result tail = {};
+    interp_test_run(in, m, "tail_integer", &a, &tail);
+    CHECK(tail.ok);
+    interp_test_free(&tail);
+    Interp_Result tails = {};
+    interp_test_run(in, m, "tails_integer", &a, &tails);
+    CHECK(tails.ok);
+    interp_test_free(&tails);
     interp_free(in);
     arena_free(&a);
 }

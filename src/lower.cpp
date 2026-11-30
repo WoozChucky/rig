@@ -2537,12 +2537,14 @@ static Type *extra_argument_type(Ast *arg) {
 // million pointers is one run, and one of a million floats none; one whose
 // element is a single run filling it ([N][M]*void) is one run too. Any
 // other element, one holding a run of several among other fields (an
-// array of `struct { a: [2]*void; n: s64; }`), or a group of its own, or
-// members whose runs overlap (a union's), makes the array a group: one
-// entry for its elements, followed by the element's entries as they are,
-// relative to the element. So the entries grow with the type's shape,
-// never with an element count: an array of a thousand such structs is
-// two, and an array of arrays of them three (a group of a group). The
+// array of `struct { a: [2]*void; n: s64; }`) or among a union's other
+// members (`union { a: [2]*void; p: *void; }`), or a group of its own,
+// makes the array a group: one entry for its elements, followed by the
+// element's entries as they are, relative to the element. (A union whose
+// members are single pointers holds runs of one, overlapping or not, so
+// its array takes the runs of one.) So the entries grow with the type's
+// shape, never with an element count: an array of a thousand such structs
+// is two, and an array of arrays of them three (a group of a group). The
 // first two cases take runs alone (nested 0): an element holding a group
 // always makes its array a group too. A group's element holds a run of
 // several, or a group, so is 16 bytes or more, and a group has two
