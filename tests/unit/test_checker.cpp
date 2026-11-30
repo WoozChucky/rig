@@ -19320,7 +19320,8 @@ TEST(named_import_calls_name_the_callee_as_written) {
     // messages about J.x do (spec 2.14): its count, an argument's
     // conversion, its results, a generic's count, inference and baking, its
     // '..' arguments, C's '..', a call through m's procedure-typed global,
-    // the context a #c_call body lacks, and the value uses. A constant
+    // the context a #c_call body lacks, and the value uses, Preload's and
+    // Compiler's procedures' too. A constant
     // naming a procedure, J.p, is named by the procedure it names, as a
     // plain p is.
     Arena a = arena_make();
@@ -19373,6 +19374,22 @@ TEST(named_import_calls_name_the_callee_as_written) {
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\ncb :: () #c_call { J.needs(); }\nmain :: () {}\n"),
               "main.rig:2:20: 'J.needs' needs a context; a #c_call procedure has none until it pushes one, as in "
               "push_context default_context { ... }\n");
+    // In a #modify block, where a type parameter is a value of type Type:
+    // one given to a generic's '$T' is no argument of it, and one given to
+    // a '$T: Type' is no type known while compiling.
+    CHECK_STR(check_scoped(&a, dir,
+                           "J :: #import \"m\";\n"
+                           "f :: (v: $T) #modify { n := J.max(T, T); t: Type = T; k := J.get(t); return true; } {}\n"
+                           "main :: () {}\n"),
+              "main.rig:2:35: a value of type 'Type' can't be an argument of 'J.max'; type_info(T) describes the type\n"
+              "main.rig:2:66: argument 1 of 'J.get' must be known while compiling, for '$T: Type'\n");
+    // Preload's __runtime_error and Compiler's #compiler procedure, named
+    // imports too, as values.
+    CHECK_STR(check_scoped(&a, dir,
+                           "P :: #import \"Preload\";\nC :: #import \"Compiler\";\n"
+                           "main :: () { f := P.__runtime_error; g := C.create_workspace; }\n"),
+              "main.rig:3:21: 'P.__runtime_error' can't be a value: it has no code of its own, only calls\n"
+              "main.rig:3:45: 'C.create_workspace' can't be a value: the compiler does it\n");
     // The program's own procedures, and a plain import's, keep their bare
     // names.
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nmain :: () { parse(1, 2); }\n"),

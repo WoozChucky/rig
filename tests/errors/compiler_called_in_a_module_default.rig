@@ -1,0 +1,8 @@
+// A #compiler call in a module's default value (spec 7.9) is refused at
+// each statement that leaves the default out, here in the program's file,
+// so it is named as declared, create_workspace. Named as the default
+// writes it, C.create_workspace, it would read as the program's own C's,
+// a module with no create_workspace.
+C :: #import "called";
+O :: #import "opened";
+main :: () { O.open(); }

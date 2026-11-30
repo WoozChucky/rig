@@ -3414,15 +3414,17 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
         // In a call's default value, the call and the message are at the
         // statement holding that call (emitted_at): each call that leaves
         // the default out is one the executable would make there. While
-        // compiling, the call stays at the name (fail_in_place). The
-        // message names the procedure as the call wrote it, as the
-        // checker's do: C.create_workspace through named import C (spec
-        // 2.14, ast_written_as).
+        // compiling, the call stays at the name (fail_in_place). Said at
+        // the call, the message names the procedure as the call wrote it,
+        // as the checker's do: C.create_workspace through named import C
+        // (spec 2.14, ast_written_as). Said for a default, it names it as
+        // declared: the statement may be in another file, a module's
+        // default's C naming nothing there, or another module.
         Position outer = l->pos;
         l->pos = call->callee->pos;
         if (!l->on_demand && !l->repeating) {
-            diag_error(l->diag, emitted_at(l), "'" STR_FMT "' can only be called while compiling",
-                       STR_ARG(ast_written_as(l->arena, call->callee, proc->name)));
+            String name = l->filling ? proc->name : ast_written_as(l->arena, call->callee, proc->name);
+            diag_error(l->diag, emitted_at(l), "'" STR_FMT "' can only be called while compiling", STR_ARG(name));
         }
         bool filling = fail_in_place(l);
         next = emit_call(l, proc_index_of(l, proc), args)->result;
