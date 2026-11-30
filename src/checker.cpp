@@ -972,10 +972,12 @@ static bool check_var_value(Checker *c, Ast_Var *var) {
 
 // Whether local var's whole written type is Type in a #modify block (spec
 // 7.12), where a variable may hold a type: a Type value is the block's
-// alone. Type itself, not hidden: a built-in type's name always means it.
+// alone. Type itself, not hidden: a built-in type's name always means it,
+// and a module's J.Type (spec 2.14) is never it.
 static bool is_type_local(Checker *c, Ast_Var *var) {
     Ast_Type *written = var->type_expr;
-    return c->modify && written && written->kind == AST_TYPE_NAME && type_from_name(written->name) == &type_type;
+    return c->modify && written && written->kind == AST_TYPE_NAME && !written->qualifier.count &&
+           type_from_name(written->name) == &type_type;
 }
 
 // A local variable. It's declared after its value is checked, so
@@ -4672,8 +4674,9 @@ static bool check_operator_rules(Checker *c, Ast_Proc *proc) {
 }
 
 // Operator proc's name (operator_name), its parameters' types named as
-// written (written_type_text) when `as_written`, else as messages name them.
-static String operator_name_of(Checker *c, Ast_Proc *proc, bool as_written) {
+// written (written_type_text) when `as_written`, else as messages name them,
+// `qualified` as type_name_qualified does.
+static String operator_name_of(Checker *c, Ast_Proc *proc, bool as_written, bool qualified) {
     Array<u8> name = {};
     add_text(&name, str("operator"));
     add_text(&name, operator_text(proc->op));
@@ -4681,7 +4684,10 @@ static String operator_name_of(Checker *c, Ast_Proc *proc, bool as_written) {
     for (s64 i = 0; i < proc->params.count; i++) {
         if (i > 0) add_text(&name, str(", "));
         Ast_Param *param = proc->params[i];
-        add_text(&name, as_written ? written_type_text(c, param->type_expr) : type_name(c->arena, param->type));
+        Type *t = param->type;
+        add_text(&name, as_written  ? written_type_text(c, param->type_expr)
+                        : qualified ? type_name_qualified(c->arena, t)
+                                    : type_name(c->arena, t));
     }
     array_add(&name, (u8)')');
     String result = string_copy(c->arena, {name.data, name.count});
@@ -4690,12 +4696,27 @@ static String operator_name_of(Checker *c, Ast_Proc *proc, bool as_written) {
 }
 
 String operator_name(Checker *c, Ast_Proc *proc) {
-    return operator_name_of(c, proc, proc->is_generic);
+    return operator_name_of(c, proc, proc->is_generic, false);
+}
+
+// A generic's name is as written, a module's type's qualifier in it, and so
+// is one whose operands' types aren't known: only any other is named again,
+// its types qualified.
+void check_operator_names(Checker *c, Ast_Proc **procs, s64 count, String *names) {
+    for (s64 i = 0; i < count; i++) {
+        names[i] = procs[i]->name;
+        if (procs[i]->is_generic || !operands_known(procs[i])) continue;
+        for (s64 k = 0; k < count; k++) {
+            if (k == i || !string_eq(procs[i]->name, procs[k]->name)) continue;
+            names[i] = operator_name_of(c, procs[i], false, true);
+            break;
+        }
+    }
 }
 
 static String signature_name(Checker *c, Ast_Proc *proc) {
     if (proc->op == TOKEN_EOF || proc->instance) return proc->name;
-    return operator_name_of(c, proc, proc->is_generic || !operands_known(proc));
+    return operator_name_of(c, proc, proc->is_generic || !operands_known(proc), false);
 }
 
 // Whether `symbol` is the symbol of an operator among c->operators[op]
@@ -4855,18 +4876,23 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
             }
             Position at = there->pos;
             String path = c->diag->files[at.file].path;
+            // Swapped, the two may read alike, of two scopes' Color: then
+            // each is named with its types qualified (check_operator_names).
+            Ast_Proc *pair[2] = {here, there};
+            String names[2];
+            check_operator_names(c, pair, 2, names);
             if (twice == TWICE_SAME) {
                 diag_error(c->diag, here->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d",
                            STR_ARG(here->name), STR_ARG(path), at.line, at.col);
             } else if (twice == TWICE_SERVED) {
                 diag_error(c->diag, here->pos,
                            "'" STR_FMT "' is already served by '" STR_FMT "', #symmetric, at " STR_FMT ":%d:%d",
-                           STR_ARG(here->name), STR_ARG(there->name), STR_ARG(path), at.line, at.col);
+                           STR_ARG(names[0]), STR_ARG(names[1]), STR_ARG(path), at.line, at.col);
             } else {
                 diag_error(c->diag, here->pos,
                            "'" STR_FMT "' is #symmetric, so it serves '" STR_FMT "', already declared at " STR_FMT
                            ":%d:%d",
-                           STR_ARG(here->name), STR_ARG(there->name), STR_ARG(path), at.line, at.col);
+                           STR_ARG(names[0]), STR_ARG(names[1]), STR_ARG(path), at.line, at.col);
             }
             here->had_errors = here->refused = true;
             if (module_serves) continue;
@@ -4953,13 +4979,39 @@ static Ast_Const *operating_system_member(Arena *a, const char *name, System val
     return member;
 }
 
-// Type t's scope (Type.scope_name), a struct's or an enum's declared in
-// file `file`: its scope's name, "program" in a tree no loader made, and
-// its qualified name, SCOPE.Name, which a message naming two types that
-// read alike writes (spec 9.1, types.h's type_name_qualified).
-static void name_scope(Checker *c, Type *t, s32 file) {
+// What tells top-level type declaration `decl`, a struct's, a union's, a
+// generic struct's or an enum's, from the others of its scope that have its
+// name, in its qualified name (spec 9.1): only #scope_file ones of other
+// files can have it, as two files' #scope_file names never meet, so each
+// after the first of them in load order has $2, $3, ... after its name, as
+// the debugger names such a type (spec 10.7): m.Node, then m.Node$2. Empty
+// for any other declaration.
+static String alike_suffix(Checker *c, Ast *decl) {
+    if (decl->kind != AST_STRUCT && decl->kind != AST_ENUM) return {};
+    if (visibility_of(decl) != VISIBILITY_FILE) return {};
+    String name = decl->kind == AST_STRUCT ? ((Ast_Struct *)decl)->name : ((Ast_Enum *)decl)->name;
+    s32 scope = check_scope_of(c, decl->pos.file);
+    s64 earlier = 0;
+    for (s64 i = 0; i < c->file->globals.count; i++) {
+        Ast *other = c->file->globals[i];
+        if (other->kind != AST_STRUCT && other->kind != AST_ENUM) continue;
+        if (other->pos.file == decl->pos.file || visibility_of(other) != VISIBILITY_FILE) continue;
+        if (check_scope_of(c, other->pos.file) != scope) continue;
+        String other_name = other->kind == AST_STRUCT ? ((Ast_Struct *)other)->name : ((Ast_Enum *)other)->name;
+        if (string_eq(other_name, name) && ast_before(c->file, other->pos, decl->pos)) earlier++;
+    }
+    return earlier ? string_printf(c->arena, "$%lld", (long long)(earlier + 1)) : String{};
+}
+
+// Type t's scope (Type.scope_name), a struct's or an enum's, `decl`: its
+// scope's name, "program" in a tree no loader made, and its qualified name,
+// SCOPE.Name (alike_suffix's after it), which a message naming two types
+// that read alike writes (spec 9.1, types.h's type_name_qualified).
+static void name_scope(Checker *c, Type *t, Ast *decl) {
+    s32 file = decl->pos.file;
     t->scope_name = c->file->scopes.count ? c->file->scopes[check_scope_of(c, file)].name : str("program");
-    t->qualified_name = string_printf(c->arena, STR_FMT "." STR_FMT, STR_ARG(t->scope_name), STR_ARG(t->name));
+    t->qualified_name = string_printf(c->arena, STR_FMT "." STR_FMT STR_FMT, STR_ARG(t->scope_name), STR_ARG(t->name),
+                                      STR_ARG(alike_suffix(c, decl)));
 }
 
 // Makes enum e's Type, e->declared, over integer type `integer`, whose
@@ -5072,7 +5124,7 @@ static Type *new_struct_type(Checker *c, Ast_Struct *s) {
     Type *t = arena_new<Type>(c->arena);
     t->kind = TYPE_STRUCT;
     t->name = s->name;
-    name_scope(c, t, s->pos.file);
+    name_scope(c, t, s);
     t->align = 1;
     t->decl = s;
     t->arena = c->arena;  // so its pointer types are freed with it (type_pointer_to)
@@ -5213,7 +5265,7 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
                 Type *integer = e->type_expr ? type_from_name(e->type_expr->name) : &type_int;
                 if (!integer || integer->kind != TYPE_INTEGER) integer = &type_int;
                 declare_enum_type(c, e, integer);
-                name_scope(c, e->declared, e->pos.file);
+                name_scope(c, e->declared, e);
             }
         }
         // A built-in type's name always means the built-in type

@@ -2579,17 +2579,42 @@ static String struct_parameter_text(Checker *c, Ast_Param *param) {
 // check says is no value, or takes as a generic procedure's type argument.
 static Ast *call_argument(Checker *c, Ast *arg);
 
+// The generic struct the name of written instance `written` names where a
+// value goes, or null, nothing said: looked up as a value's name is
+// (check_expr.cpp's generic_struct_named), or for a module's, J.Box in
+// J.Box(int) (spec 2.14), among its module's public names (find_qualified).
+static Ast_Struct *instance_struct_named(Checker *c, Ast_Type *written) {
+    if (!written->qualifier.count) return generic_struct_named(c, written->name, written->pos);
+    Ast *decl = find_qualified(c, written);
+    if (!decl || decl->kind != AST_STRUCT || !((Ast_Struct *)decl)->is_generic) return nullptr;
+    return (Ast_Struct *)decl;
+}
+
 // Written type `written`, a name with arguments that names no generic
 // struct, as the call it is: its name the callee, at its place, and its
 // arguments the call's (call_argument), so the call is checked as any is
 // (check_expr.cpp's check_call), its callee's and its arguments' mistakes
 // said ("unknown identifier 'Nope'", "'Mode' isn't a procedure, so it
-// can't be called").
+// can't be called"). A module's, J.size(2), has the member J.size as its
+// callee, as the parser reads one where a value goes, which the call's
+// check makes the module's name it is.
 static Ast_Call *instance_as_call(Checker *c, Ast_Type *written) {
-    Ast_Name *name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
-    name->name = written->name;
     Ast_Call *call = ast_new<Ast_Call>(c->arena, AST_CALL, written->pos);
-    call->callee = name;
+    call->start = written->start;
+    if (written->qualifier.count) {
+        Ast_Name *qualifier = ast_new<Ast_Name>(c->arena, AST_NAME, written->qualifier_pos);
+        qualifier->name = written->qualifier;
+        Ast_Member *member = ast_new<Ast_Member>(c->arena, AST_MEMBER, written->pos);
+        member->start = written->start;
+        member->operand = qualifier;
+        member->name = written->name;
+        member->index = -1;
+        call->callee = member;
+    } else {
+        Ast_Name *name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
+        name->name = written->name;
+        call->callee = name;
+    }
     for (s64 i = 0; i < written->args.count; i++) array_add(&call->args, call_argument(c, written->args[i]));
     return call;
 }
@@ -2602,7 +2627,7 @@ static Ast *call_argument(Checker *c, Ast *arg) {
         name->name = written->name;
         return name;
     }
-    if (written->kind == AST_TYPE_INSTANCE && !generic_struct_named(c, written->name, written->pos)) {
+    if (written->kind == AST_TYPE_INSTANCE && !instance_struct_named(c, written)) {
         return instance_as_call(c, written);
     }
     Ast_Type_Value *value = ast_new<Ast_Type_Value>(c->arena, AST_TYPE_VALUE, written->pos);
@@ -2663,7 +2688,7 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, Ast *arg, s64 
     }
     if (is_written_type(arg)) {
         Ast_Type *written = (Ast_Type *)arg;
-        if (written->kind == AST_TYPE_INSTANCE && !generic_struct_named(c, written->name, written->pos)) {
+        if (written->kind == AST_TYPE_INSTANCE && !instance_struct_named(c, written)) {
             arg = instance_as_call(c, written);  // checked below, as any call
         } else if (written->kind != AST_TYPE_NAME) {
             diag_error(c->diag, written->pos, "'" STR_FMT "' is a type, not a value",
@@ -2751,9 +2776,11 @@ static Ast_Instance *make_struct_instance(Checker *c, Ast_Struct *generic, Array
     Type *t = new_struct_type(c, inst->structure);
     // Its scope is its generic's, and its qualified name writes its
     // arguments qualified too (spec 9.1): Basic.Table(string, program.Item).
+    // A #scope_file generic named as another file's has its $2 after its
+    // name (checker.cpp's alike_suffix), m.Box$2(int).
     if (t->scope_name.count) {
-        t->qualified_name = string_printf(c->arena, STR_FMT "." STR_FMT "(" STR_FMT ")", STR_ARG(t->scope_name),
-                                          STR_ARG(generic->name),
+        t->qualified_name = string_printf(c->arena, STR_FMT "." STR_FMT STR_FMT "(" STR_FMT ")", STR_ARG(t->scope_name),
+                                          STR_ARG(generic->name), STR_ARG(alike_suffix(c, generic)),
                                           STR_ARG(bindings_written(c->arena, inst->bindings, false, true)));
     }
     inst->called_at = used_at;

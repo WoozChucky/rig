@@ -463,6 +463,13 @@ void check_operator_duplicates(Checker *c, Token_Kind op);
 // 'operator', which is gdb's own form for such a name.
 String operator_name(Checker *c, Ast_Proc *proc);
 
+// The names of operators `procs`, `count` of them, all different, for one
+// message, in *names: each one's own (Ast_Proc.name), but one that reads as
+// another does, as two scopes' Color make 'operator+(Vec2, Color)' twice,
+// with its parameters' types written as type_name_qualified writes them
+// (spec 9.1), 'operator+(Vec2, m.Color)'.
+void check_operator_names(Checker *c, Ast_Proc **procs, s64 count, String *names);
+
 // Operator proc's symbol, from its name (spec 7.13, 10.7): operator$, the
 // word for its token (operator_word), $, and what its name holds between
 // its outer parentheses, the spaces dropped and every other byte but a

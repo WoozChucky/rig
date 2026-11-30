@@ -641,8 +641,13 @@ static s32 tagged_member_index(Checker *c, Type *t, String name, Position at) {
 // is written so: any other is "'Shape.circle' holds a 'Circle'; make one
 // with Shape.{circle = ...}", at its name, and a name t has no member of
 // is "'Shape' has no member 'z'"; null after either, and when t has no
-// layout (said). *index is the member's, or -1.
-static Ast_Literal *void_member_value(Checker *c, Type *t, String name, Position at, Ast *e, s32 *index) {
+// layout (said). *index is the member's, or -1. `written` is how the use
+// wrote the union's name when it reached a module's, J.Shape (spec 2.14),
+// which the program can write where it can't write Shape; empty otherwise.
+// The hint's code is written so, and so is its quoted member, unless the
+// member's type reads as the union does, which qualifies both (spec 9.1).
+static Ast_Literal *void_member_value(Checker *c, Type *t, String name, Position at, Ast *e, s32 *index,
+                                      String written) {
     *index = -1;
     if (!check_layout(c, t)) return nullptr;
     *index = tagged_member_index(c, t, name, at);
@@ -655,10 +660,12 @@ static Ast_Literal *void_member_value(Checker *c, Type *t, String name, Position
         if (member) {
             String union_name, member_name;
             check_type_names(c, t, member, &union_name, &member_name);
+            String code = written.count ? written : type_name(c->arena, t);
+            if (written.count && string_eq(union_name, type_name(c->arena, t))) union_name = written;
             diag_error(c->diag, at,
                        "'" STR_FMT "." STR_FMT "' holds a '" STR_FMT "'; make one with " STR_FMT ".{" STR_FMT
                        " = ...}",
-                       STR_ARG(union_name), STR_ARG(name), STR_ARG(member_name), STR_ARG(union_name), STR_ARG(name));
+                       STR_ARG(union_name), STR_ARG(name), STR_ARG(member_name), STR_ARG(code), STR_ARG(name));
         }
         return nullptr;
     }
@@ -741,7 +748,7 @@ static void convert_member(Checker *c, Ast *e, Type *to) {
     if (e->kind == AST_DOT_NAME && tagged) {
         Ast_Dot_Name *dot = (Ast_Dot_Name *)e;
         s32 index;
-        dot->made = void_member_value(c, to, dot->name, dot->name_pos, e, &index);
+        dot->made = void_member_value(c, to, dot->name, dot->name_pos, e, &index, {});
         if (dot->made) e->type = to;
         return;
     }
@@ -2123,7 +2130,8 @@ static s32 match_rank(Operator_Match match) {
 // s32)' at PATH:L:C and 'operator*(Vec2, float32)' at PATH:L:C", at `at`:
 // the operator as written, its operands' types as messages name them, an
 // untyped integer's int (type_name), and every match left at the best
-// rank, in declaration order, each at its 'operator' keyword. An op=
+// rank, in declaration order, each at its 'operator' keyword, two whose
+// names read alike with their types qualified (spec 9.1). An op=
 // (`op`)'s first operand is the *x made for it (choose_assign_operator),
 // named by x's type, as the op it may be worked out from names it: "'+='
 // of 'Vec2' and 'int'" either way.
@@ -2144,13 +2152,19 @@ static void report_operators_equal(Checker *c, Token_Kind op, Token_Kind written
         add_text(&text, string_printf(c->arena, "'" STR_FMT "'", STR_ARG(names[i])));
     }
     add_text(&text, string_printf(c->arena, " matches %lld operators equally: ", (long long)matches.count));
+    // The matches' names, two that read alike qualified (check_operator_names).
+    Array<Ast_Proc *> procs = {};
+    for (s64 i = 0; i < matches.count; i++) array_add(&procs, matches[i].proc);
+    String *names_of = arena_new_array<String>(c->arena, matches.count);
+    check_operator_names(c, procs.data, procs.count, names_of);
     for (s64 i = 0; i < matches.count; i++) {
         if (i > 0) add_text(&text, str(i == matches.count - 1 ? " and " : ", "));
         Position p = matches[i].proc->pos;
-        add_text(&text, string_printf(c->arena, "'" STR_FMT "' at " STR_FMT ":%d:%d", STR_ARG(matches[i].proc->name),
+        add_text(&text, string_printf(c->arena, "'" STR_FMT "' at " STR_FMT ":%d:%d", STR_ARG(names_of[i]),
                                       STR_ARG(c->diag->files[p.file].path), p.line, p.col));
     }
     diag_error(c->diag, at, "%s of %.*s", token_kind_name(written), (int)text.count, (const char *)text.data);
+    array_free(&procs);
     array_free(&text);
 }
 
@@ -4057,11 +4071,13 @@ static Type *check_size_of(Checker *c, Ast_Size_Of *size_of) {
 // as a value, and the block describes types (Ast_Modify.describes), so the
 // types it's given are described before each run. Its argument is where a
 // type goes, so a built-in type's name means that type there, as in `x:
-// int;` (resolve_type_name), even after `int := u8;`.
+// int;` (resolve_type_name), even after `int := u8;`, and a module's type,
+// J.T (spec 2.14), is that type, never a variable named T.
 static Type *check_type_info(Checker *c, Ast_Type_Info *info) {
     Ast_Type *written = info->type_expr;
     Ast *variable = nullptr;
-    if (c->modify && written->kind == AST_TYPE_NAME && !written->declares && !type_from_name(written->name)) {
+    if (c->modify && written->kind == AST_TYPE_NAME && !written->declares && !written->qualifier.count &&
+        !type_from_name(written->name)) {
         Ast_Name *name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
         name->name = written->name;
         if (names_type_variable(c, name)) variable = name;
@@ -4618,7 +4634,8 @@ static Type *check_member(Checker *c, Ast_Member *m) {
             m->of_tagged = s;
             if (!s->declared) return nullptr;  // its layout failed, said: a circle, too big, or a tag too small
             t = s->declared;
-            m->made = void_member_value(c, t, m->name, m->pos, m, &m->index);
+            String written = name->module ? written_name(c, name) : String{};
+            m->made = void_member_value(c, t, m->name, m->pos, m, &m->index, written);
             return m->made ? t : nullptr;
         }
         // Any other name is an operand, checked as check_operand checks
@@ -4752,7 +4769,13 @@ static void check_stray_value(Checker *c, Ast *value) {
 // 'entity', as in Player.{entity = ...}", at the name: the struct's own
 // using field the name is reached through is what the literal gives. An
 // anonymous member's group has no type to write: "as in .{key = ...}".
+//
+// A hint's code names the type as the literal wrote it when it wrote a
+// module's, J.Player (spec 2.14), which the program can write where it
+// can't write Player.
 static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
+    Ast_Type *before = literal->type_expr;
+    String type_code = before && before->qualifier.count ? written_type_text(c, before) : type_name(c->arena, t);
     Array<Ast *> values = {};  // the literal's, grouped
     Array<String> names = {};
     Array<Position> positions = {};
@@ -4789,7 +4812,7 @@ static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
                     outer = in->fields[through[k]].name;
                     in = in->fields[through[k]].type;
                 }
-                String type = t->decl && !t->decl->name.count ? String{} : type_name(c->arena, t);
+                String type = t->decl && !t->decl->name.count ? String{} : type_code;
                 diag_error(c->diag, at,
                            "a literal can't name '" STR_FMT "', reached through '" STR_FMT "'; name '" STR_FMT
                            "', as in " STR_FMT ".{" STR_FMT " = ...}",
@@ -4805,8 +4828,7 @@ static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
                        t->is_tagged ? "tagged " : "", STR_ARG(first_name));
         } else if (t->is_tagged && t->fields[path[0]].type == &type_void) {
             diag_error(c->diag, at, "'" STR_FMT "." STR_FMT "' holds nothing; write " STR_FMT "." STR_FMT,
-                       STR_ARG(type_name(c->arena, t)), STR_ARG(name), STR_ARG(type_name(c->arena, t)),
-                       STR_ARG(name));
+                       STR_ARG(type_code), STR_ARG(name), STR_ARG(type_code), STR_ARG(name));
         } else {
             field = path[0];
         }

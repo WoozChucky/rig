@@ -5,7 +5,12 @@
 // it, an alias, a type compared and size_of. paint is imported plainly too,
 // one module both ways: paint_total is one procedure, palette_size one
 // global. The program's own Swatch stays the program's. The top-level #run
-// calls P.shine while compiling, the line the .build.out holds.
+// calls P.shine while compiling, the line the .build.out holds. Generics
+// reach paint by name too: in a signature beside a type parameter, one
+// named as paint's type is (P.Swatch binds nothing), an instance of paint's
+// generic that binds T, and a body, cloned for each instance, reaching
+// paint's global and literal; and aliases of paint's instance and of a
+// pointer to its type.
 #import "Basic";
 #import "paint";
 P :: #import "paint";
@@ -13,6 +18,17 @@ P :: #import "paint";
 Swatch :: struct { label: int; }
 
 Paint_Swatch :: P.Swatch;
+Pot_Int :: P.Pot(int);
+Swatch_Pointer :: *P.Swatch;
+
+first :: (a: $T, b: P.Swatch) -> int { return b.r; }
+named_alike :: (a: $Swatch, b: P.Swatch) -> int { return b.g; }
+held :: (p: P.Pot($T)) -> T { return p.held; }
+
+reach :: (v: $T) -> int {
+    s := P.Swatch.{v, 0};
+    return P.palette_size + s.r;
+}
 
 #run {
     print_int(P.shine(P.Swatch.{1, 1}, .GLOSS));
@@ -56,5 +72,20 @@ main :: () {
     // paint's Swatch isn't the program's: 0.
     same := P.Swatch == Swatch;
     print_int(cast(int) same);
+    print_line("");
+    // The generics: 3, 4, 8, then 4 + 2.
+    print_int(first(true, s));
+    print_line("");
+    print_int(named_alike(true, s));
+    print_line("");
+    eight: Pot_Int;
+    eight.held = 8;
+    print_int(held(eight));
+    print_line("");
+    print_int(reach(2));
+    print_line("");
+    // Through the pointer's alias: 3.
+    to: Swatch_Pointer = *s;
+    print_int(to.r);
     print_line("");
 }

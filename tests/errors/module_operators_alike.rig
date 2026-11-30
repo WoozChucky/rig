@@ -1,0 +1,12 @@
+// Two operators that read alike (spec 7.13, 9.1): the program's Color and
+// left's, of tests/errors/modules, reached by name as L, make both
+// operator+'s read 'operator+(Color, Color)', so the message naming the two
+// writes each with its types qualified.
+L :: #import "left";
+
+Color :: struct { v: int; }
+
+operator + :: (a: Color, b: L.Color) -> int #symmetric { return 1; }
+operator + :: (a: L.Color, b: Color) -> int { return 2; }
+
+main :: () {}

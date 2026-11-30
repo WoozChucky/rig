@@ -7,7 +7,7 @@ tests/errors/module_named_mistakes.rig:10:6: error: 'Nope' isn't one of left's p
 tests/errors/module_named_mistakes.rig:13:7: error: 'nope' isn't one of left's public names
         L.nope();
           ^
-tests/errors/module_named_mistakes.rig:14:7: error: 'hid' isn't one of left's public names; it's #scope_module, at @PROJECT@/modules/left/module.rig:11:1
+tests/errors/module_named_mistakes.rig:14:7: error: 'hid' isn't one of left's public names; it's #scope_module, at @PROJECT@/modules/left/module.rig:12:1
         L.hid();
           ^
 tests/errors/module_named_mistakes.rig:15:7: error: 'own' isn't one of left's public names; it's #scope_file, at @PROJECT@/modules/left/inside.rig:5:1
