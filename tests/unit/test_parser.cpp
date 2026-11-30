@@ -4941,6 +4941,12 @@ TEST(instances_nest_at_most_max_depth) {
     CHECK_STR(errors, "");
     parse_src(&a, nested_source(&a, "x: ", "W(", MAX_DEPTH + 1, "int", ")", ";\n"), &errors);
     CHECK_STR(errors, types_too_deep(&a, 1, 4 + 2 * MAX_DEPTH));
+    // A module's instance, J.W(...) (spec 2.14), is a level too, the one too
+    // many said at its qualifier, where the type starts.
+    parse_src(&a, nested_source(&a, "x: ", "J.W(", MAX_DEPTH, "int", ")", ";\n"), &errors);
+    CHECK_STR(errors, "");
+    parse_src(&a, nested_source(&a, "x: ", "J.W(", MAX_DEPTH + 1, "int", ")", ";\n"), &errors);
+    CHECK_STR(errors, types_too_deep(&a, 1, 4 + 4 * MAX_DEPTH));
     arena_free(&a);
 }
 
@@ -5028,6 +5034,25 @@ TEST(parses_instance_literals) {
     CHECK_STR(check_source(&a, nested_source(&a, "main :: () {\n    y := 1;\n    x := Box(", inner, 1, chain, "",
                                              ").{};\n}\nBox :: struct (N: int) { }\n")),
               TOO_DEEP);
+    // So is a module's instance's, J.Box(...).{} (qualified_types): its
+    // member, J.Box, is no level of the literal's, which is as high as an
+    // instance's of a name, a level above the call's '(' and its arguments.
+    const char *qualified = nested_source(&a, "J.Box(y", " + y", 600, "", "", ").{}");
+    parse_src(&a,
+              nested_source(&a, "main :: () {\n    y := 1;\n    x := J.Box(", qualified, 1, chain, "", ").{};\n}\n"),
+              &errors);
+    CHECK_STR(errors, TOO_DEEP);
+    list = src("x := J.Box(1).{};\ny := Box(1).{};\nz := J.Box(N + 1).{};\nw := Box(N + 1).{};\n");
+    file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_EQ(file->globals.count, 4);
+    if (file->globals.count == 4) {
+        CHECK_EQ(((Ast_Var *)file->globals[0])->levels, 2);
+        CHECK_EQ(((Ast_Var *)file->globals[1])->levels, 2);
+        CHECK_EQ(((Ast_Var *)file->globals[2])->levels, 3);
+        CHECK_EQ(((Ast_Var *)file->globals[3])->levels, 3);
+    }
+    token_list_free(list);
     arena_free(&a);
 }
 
@@ -5351,6 +5376,20 @@ TEST(scope_directives_set_visibility) {
     }
     token_list_free(list);
 
+    // A global variable broken before a declaration later on its line takes
+    // it too, as that declaration does.
+    list = src("#scope_file\ng : int = 1 2; f :: () {}\n");
+    file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "2:13: expected ';', found integer literal\n");
+    CHECK_STR(ast_dump(&a, file), "(scope_file (broken g))\n(scope_file (proc f (params) (block)))\n");
+    CHECK_EQ(file->procs.count, 2);
+    if (file->procs.count == 2) {
+        CHECK(file->procs[0]->is_broken);
+        CHECK_EQ(file->procs[0]->visibility, VISIBILITY_FILE);
+        CHECK_EQ(file->procs[1]->visibility, VISIBILITY_FILE);
+    }
+    token_list_free(list);
+
     // Each file starts public: a directive holds in its own file only.
     list = src("#scope_file\n");
     file = parse(list->tokens, &a, &list->diag);
@@ -5462,10 +5501,18 @@ TEST(qualified_types) {
     }
     token_list_free(list);
 
-    // In parentheses, a member is no literal's type, as a name isn't; nor
-    // is a member of anything but a name.
+    // An array literal's elements may be of a module's type too.
     String errors;
+    CHECK_STR(parse_src(&a, "a := J.Value.[1, 2];\nc := J.Box(int).[1];\n", &errors),
+              "(var a _ (literal-array J.Value (int 1) (int 2)))\n"
+              "(var c _ (literal-array (instance J.Box (name int)) (int 1)))\n");
+    CHECK_STR(errors, "");
+    // In parentheses, a member is no literal's type, as a name isn't, and
+    // neither is a member of a qualifier in parentheses; nor is a member of
+    // anything but a name.
     parse_src(&a, "w := (J.Value).{2};\n", &errors);
+    CHECK_STR(errors, "1:16: expected a field's name, found '{'\n");
+    parse_src(&a, "w := (J).Value.{2};\n", &errors);
     CHECK_STR(errors, "1:16: expected a field's name, found '{'\n");
     parse_src(&a, "w := a.b.C.{2};\n", &errors);
     CHECK_STR(errors, "1:12: expected a field's name, found '{'\n");
@@ -5476,12 +5523,18 @@ TEST(scope_directive_mistakes) {
     // Anywhere but a file's top level a #scope_ directive is "#scope_file
     // can only be at the top level"; in a top-level #if's branch, "can't be
     // in an #if's branch, for now". In a body it's skipped, as a misplaced
-    // #load is; among a struct's fields the struct is given up, but one in
-    // column 1 is the top level's, after fields never closed, as after a
-    // body never closed. Where the recovery resumes at it, starting a line
-    // outside every brace (after a signature, a value that stopped short),
-    // the message is what's missing before it, as for a #load; on the
-    // signature's own line it's misplaced, and passed over.
+    // #load is, but in the branch of a column-1 #if after a body never
+    // closed it's held with the #if's misplaced loads and said once, as the
+    // branch's, when the #if is read again at the top level; among a
+    // struct's fields or an enum's members the declaration is given up, but
+    // one in column 1 is the top level's, after fields or members never
+    // closed, as after a body never closed. Where the recovery resumes at
+    // it, starting a line outside every brace (after a signature, a value
+    // that stopped short), the message is what's missing before it, as for
+    // a #load; on the signature's own line it's misplaced, and passed over.
+    // Only an #import takes a name, and only at the top level: `J :: #load
+    // "x.rig";`, and a named import in a body, are a constant whose value is
+    // a misplaced directive.
     Arena a = arena_make();
     struct Case {
         const char *text;
@@ -5501,8 +5554,13 @@ TEST(scope_directive_mistakes) {
          "(broken S)\n(scope_module (const E (int 1)))\n"},
         {"E :: enum {\n    #scope_file\n    A;\n}\nmain :: () {}\n", "2:5: #scope_file can only be at the top level\n",
          "(broken E)\n(proc main (params) (block))\n"},
+        {"E :: enum {\n    A;\n#scope_file\nB :: 1;\n", "3:1: expected '}', found directive\n",
+         "(broken E)\n(scope_file (const B (int 1)))\n"},
         {"f :: () {\n    x := 1;\n#scope_file\ng :: 1;\n", "3:1: expected '}', found directive\n",
          "(broken f)\n(scope_file (const g (int 1)))\n"},
+        {"f :: () {\n    x := 1;\n#if A {\n    #scope_file\n    N :: 1;\n}\n",
+         "3:1: expected '}', found directive\n4:5: #scope_file can't be in an #if's branch, for now\n",
+         "(broken f)\n(#if (name A) (block (const N (int 1))))\n"},
         {"f :: ()\n#scope_file\ng :: () {}\n", "2:1: expected '{', found directive\n",
          "(broken f)\n(scope_file (proc g (params) (block)))\n"},
         {"f :: () #scope_file\ng :: () {}\n", "1:9: #scope_file can only be at the top level\n",
@@ -5512,6 +5570,10 @@ TEST(scope_directive_mistakes) {
         {"J :: #import;\n", "1:13: expected a string after #import, as in #import \"Basic\";\n", "(broken J)\n"},
         {"J : #import \"x\";\nmain :: () {}\n", "1:5: #import can only be at the top level\n",
          "(broken J)\n(proc main (params) (block))\n"},
+        {"J :: #load \"x.rig\";\nmain :: () {}\n", "1:6: #load can only be at the top level\n",
+         "(broken J)\n(proc main (params) (block))\n"},
+        {"main :: () {\n    J :: #import \"json\";\n}\n", "2:10: #import can only be at the top level\n",
+         "(broken main)\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -5522,6 +5584,11 @@ TEST(scope_directive_mistakes) {
     Token_List *list = src("main :: () {\n    #scope_file\n}\n");
     Ast_File *file = parse(list->tokens, &a, &list->diag);
     CHECK(!file->lost_a_file);
+    token_list_free(list);
+    // A #load given a name is a misplaced one, whose file is lost.
+    list = src("J :: #load \"x.rig\";\n");
+    file = parse(list->tokens, &a, &list->diag);
+    CHECK(file->lost_a_file);
     token_list_free(list);
     arena_free(&a);
 }

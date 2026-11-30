@@ -12676,8 +12676,9 @@ static bool same_place(Position p, Position q) {
 // Whether node `to`, a copy of `from`, keeps every place the parser gave
 // it, and the levels it counted: its pos and start, and what its kind keeps
 // besides, a directive's place, a '..', an '=', an '==', a '}', a
-// '#through', a literal's field names and theirs, a .NAME's name. A message
-// about an instance's code points where one about the generic's would.
+// '#through', a literal's field names and theirs, a .NAME's name, a module's
+// type's qualifier (J in J.Value). A message about an instance's code
+// points where one about the generic's would.
 static bool same_places(Ast *to, Ast *from) {
     if (!same_place(to->pos, from->pos) || !same_place(to->start, from->start)) return false;
     switch (from->kind) {
@@ -12701,7 +12702,8 @@ static bool same_places(Ast *to, Ast *from) {
     case AST_TYPE_PROC:
     case AST_TYPE_INSTANCE: {
         Ast_Type *t = (Ast_Type *)to, *f = (Ast_Type *)from;
-        return same_place(t->dots, f->dots) && same_place(t->end, f->end) && t->levels == f->levels;
+        return same_place(t->dots, f->dots) && same_place(t->end, f->end) &&
+               same_place(t->qualifier_pos, f->qualifier_pos) && t->levels == f->levels;
     }
     case AST_BLOCK: return same_place(((Ast_Block *)to)->end, ((Ast_Block *)from)->end);
     case AST_BINARY: return same_place(((Ast_Binary *)to)->end, ((Ast_Binary *)from)->end);
@@ -12854,6 +12856,63 @@ TEST(clones_are_deep_and_unchecked) {
         array_free(&copy_nodes[n]);
     }
     diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(clones_keep_scopes_and_qualifiers) {
+    // A copy keeps what spec 2.14 adds: the visibility a #scope_ directive
+    // gave its declaration, so an instance of a #scope_module generic isn't
+    // public, and a written type's qualifier and its place, so a parameter
+    // of type J.Value stays the module's Value. Copied as the parser made
+    // them, unchecked: the copy dumps as the original does, (scope_module
+    // ...) and J.Value included, with every place the same (same_places).
+    Arena a = arena_make();
+    Token_List *list = src("#scope_module\n"
+                           "f :: (v: $T, w: *J.Value) -> J.Box(T) {}\n"
+                           "Box :: struct (T: Type) { v: J.Value; }\n"
+                           "#scope_file\n"
+                           "g: J.Value;\n"
+                           "K :: 1;\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_EQ(file->procs.count, 1);
+    CHECK_EQ(file->globals.count, 3);
+    if (file->procs.count == 1 && file->globals.count == 3) {
+        Ast *originals[] = {file->procs[0], file->globals[0], file->globals[1], file->globals[2]};
+        Ast *copies[4];
+        for (s64 n = 0; n < 4; n++) {
+            copies[n] = ast_clone(&a, originals[n]);
+            CHECK_STR(ast_dump_node(&a, copies[n]), string_cstr(&a, ast_dump_node(&a, originals[n])));
+            Array<Ast *> original_nodes = {}, copy_nodes = {};
+            Array<const void *> original_buffers = {}, copy_buffers = {};
+            tree_parts(originals[n], &original_nodes, &original_buffers);
+            tree_parts(copies[n], &copy_nodes, &copy_buffers);
+            CHECK_EQ(copy_nodes.count, original_nodes.count);
+            for (s64 i = 0; i < copy_nodes.count && i < original_nodes.count; i++) {
+                CHECK_EQ(copy_nodes[i]->kind, original_nodes[i]->kind);
+                if (copy_nodes[i]->kind == original_nodes[i]->kind) {
+                    CHECK(same_places(copy_nodes[i], original_nodes[i]));
+                }
+            }
+            array_free(&original_nodes);
+            array_free(&copy_nodes);
+            array_free(&original_buffers);
+            array_free(&copy_buffers);
+        }
+        CHECK_STR(ast_dump_node(&a, copies[0]),
+                  "(scope_module (proc f (params (v $T) (w (ptr J.Value))) (returns (instance J.Box T)) (block)))");
+        CHECK_EQ(((Ast_Proc *)copies[0])->visibility, VISIBILITY_MODULE);
+        CHECK_EQ(((Ast_Struct *)copies[1])->visibility, VISIBILITY_MODULE);
+        CHECK_EQ(((Ast_Var *)copies[2])->visibility, VISIBILITY_FILE);
+        CHECK_EQ(((Ast_Const *)copies[3])->visibility, VISIBILITY_FILE);
+        Ast_Type *w = ((Ast_Proc *)copies[0])->params[1]->type_expr->pointee;
+        CHECK_STR(w->qualifier, "J");
+        CHECK_EQ(w->qualifier_pos.line, 2);
+        CHECK_EQ(w->qualifier_pos.col, 18);
+        CHECK_STR(((Ast_Proc *)copies[0])->results[0]->qualifier, "J");
+        CHECK_STR(((Ast_Var *)copies[2])->type_expr->qualifier, "J");
+    }
+    token_list_free(list);
     arena_free(&a);
 }
 

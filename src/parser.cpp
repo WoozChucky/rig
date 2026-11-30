@@ -1895,7 +1895,8 @@ static Ast_Block *parse_block(Parser *p) {
 // limit (MAX_DEPTH), counted with the levels of the types and expressions
 // the type is inside: the one level too many is "types are nested too
 // deeply (more than 1000 levels)", at its '*', its '[', or an instance's
-// name. That needs >= below, not ==: parse_type_below opens size_of's,
+// name, or its qualifier for a module's (J.Map(K, V)), where each starts.
+// That needs >= below, not ==: parse_type_below opens size_of's,
 // type_info's and a cast's level unchecked, so the levels may already be
 // one over when a type is read there; a name alone is fine, a '*' or an
 // instance isn't. A count is read inside its '[N]' level, so [1][1]...int
@@ -2946,11 +2947,13 @@ static Ast *parse_struct(Parser *p, Token *name) {
 // and its value, and ends with its ';', the last too: an Ast_Const at its
 // name, its value null when none is written. The braces end as a struct's
 // do (parse_members, braced_next): a column-1 declaration, #run or #if
-// before the '}' means they were never closed, and a #load among the
+// before the '}' means they were never closed, and so does a #scope_
+// directive in column 1 (spec 2.14, starts_declaration); a #load among the
 // members is reported and skipped. An #if anywhere else is "#if can't be
-// among an enum's members, for now", at the '#if', and anything else where
-// a member's name goes "expected a member's name"; the enum is given up
-// either way.
+// among an enum's members, for now", at the '#if', a #scope_ directive
+// anywhere else "#scope_file can only be at the top level", at it, and
+// anything else where a member's name goes "expected a member's name"; the
+// enum is given up in each case.
 static Ast *parse_enum(Parser *p, Token *name) {
     Token *keyword = advance(p);  // 'enum' or 'enum_flags'
     Ast_Enum *e = ast_new<Ast_Enum>(p->arena, AST_ENUM, name->pos);
