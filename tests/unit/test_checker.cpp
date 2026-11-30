@@ -18950,3 +18950,144 @@ TEST(a_main_file_module_is_named_as_imported) {
               "DIR/modules/k/module.rig:1:1); import one by name, as in M :: #import \"m\";\n");
     arena_free(&a);
 }
+
+// Issue #252: named imports (spec 2.14). J :: #import "m"; reaches m's
+// public names as J.x alone, in values, calls, types and literals, and a
+// message naming two types that read alike qualifies them (spec 9.1).
+
+// m's names for the named import tests: a procedure, a struct, an enum, a
+// generic struct, a #scope_module constant, and a #scope_file one in
+// part.rig.
+static void write_named_module(Arena *a, String dir) {
+    write_scope_module(a, dir, "m", "module.rig",
+                       "parse :: (s: string) -> int { return 1; }\n"
+                       "Value :: struct { n: int; }\n"
+                       "Mode :: enum { A; B; }\n"
+                       "Box :: struct (T: Type) { v: T; }\n"
+                       "#scope_module\n"
+                       "hidden :: 1;\n"
+                       "#load \"part.rig\";\n");
+    write_scope_module(a, dir, "m", "part.rig", "#scope_file\nown :: 2;\n");
+}
+
+TEST(named_import_reaches_public_names) {
+    // Every form J.x takes: a call, a type, a literal's type, an enum's
+    // member, an instance, a procedure value, a pointer's target. Each is
+    // m's own declaration, J.x made the module's name it is.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "named_import_reaches_public_names");
+    write_named_module(&a, dir);
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_scoped(&a, dir,
+                           "J :: #import \"m\";\n"
+                           "main :: () {\n"
+                           "    n := J.parse(\"1\");\n"
+                           "    v: J.Value;\n"
+                           "    w := J.Value.{2};\n"
+                           "    k := J.Mode.B;\n"
+                           "    b: J.Box(int);\n"
+                           "    f := J.parse;\n"
+                           "    p: *J.Value;\n"
+                           "}\n",
+                           &tree),
+              "");
+    Ast_Proc *parse = (Ast_Proc *)top_level_named(tree, "parse");
+    Type *value = ((Ast_Struct *)top_level_named(tree, "Value"))->declared;
+    CHECK(tree->file_scope[parse->pos.file] != 0);
+    Ast *n = main_value(tree, "n");
+    CHECK(n->kind == AST_CALL && ((Ast_Call *)n)->proc == parse);
+    Ast_Proc *main = (Ast_Proc *)top_level_named(tree, "main");
+    CHECK(find_local(main->body, "v")->type == value);
+    CHECK(main_value(tree, "w")->type == value);
+    Ast *k = main_value(tree, "k");
+    CHECK(k->is_constant && k->constant == 1 && k->type == ((Ast_Enum *)top_level_named(tree, "Mode"))->declared);
+    Type *box = find_local(main->body, "b")->type;
+    CHECK(box && box->kind == TYPE_STRUCT);
+    if (box) {
+        CHECK_STR(box->name, "Box(int)");
+        CHECK_STR(box->qualified_name, "m.Box(int)");
+    }
+    Ast *f = main_value(tree, "f");
+    CHECK(f->kind == AST_NAME && ((Ast_Name *)f)->module && ((Ast_Name *)f)->decl == parse);
+    CHECK(find_local(main->body, "p")->type == type_pointer_to(value));
+    CHECK_STR(value->scope_name, "m");
+    CHECK_STR(value->qualified_name, "m.Value");
+    arena_free(&a);
+}
+
+TEST(named_import_mistakes) {
+    // Each alone: a name m doesn't have, one it hides, by #scope_module or
+    // #scope_file, J alone as a value and as a type, (J).x, J declared
+    // twice, a type m lacks, a qualifier that names no named import, and a
+    // name of m's used plainly, which a named import doesn't import.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "named_import_mistakes");
+    write_named_module(&a, dir);
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { J.nope(); }\n"),
+              "main.rig:2:16: 'nope' isn't one of m's public names\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { x := J.hidden; }\n"),
+              "main.rig:2:21: 'hidden' isn't one of m's public names; it's #scope_module, at "
+              "DIR/modules/m/module.rig:6:1\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { x := J.own; }\n"),
+              "main.rig:2:21: 'own' isn't one of m's public names; it's #scope_file, at DIR/modules/m/part.rig:2:1\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { x := J; }\n"),
+              "main.rig:2:19: 'J' is a module, not a value; name one of its declarations, as in J.name\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { x := (J).parse; }\n"),
+              "main.rig:2:20: 'J' is a module, not a value; name one of its declarations, as in J.parse\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nt: J;\nmain :: () {}\n"),
+              "main.rig:2:4: 'J' is a module, not a type; name one of its declarations, as in J.name\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nJ :: 1;\nmain :: () {}\n"),
+              "main.rig:2:1: 'J' is already declared at DIR/main.rig:1:1\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nt: J.Nope;\nmain :: () {}\n"),
+              "main.rig:2:6: 'Nope' isn't one of m's public names\n");
+    CHECK_STR(check_scoped(&a, dir, "n :: 1;\nt: n.Value;\nmain :: () {}\n"),
+              "main.rig:2:4: 'n' isn't a named import, so 'n.Value' names no type\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { parse(\"1\"); }\n"),
+              "main.rig:2:14: unknown identifier 'parse'\n");
+    arena_free(&a);
+}
+
+TEST(plain_and_named_together) {
+    // One module imported plainly and by name is one module: its names are
+    // reached both ways, as one declaration.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "plain_and_named_together");
+    write_named_module(&a, dir);
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nJ :: #import \"m\";\n"
+                           "main :: () { x := parse(\"1\"); y := J.parse(\"1\"); }\n",
+                           &tree),
+              "");
+    Ast *x = main_value(tree, "x"), *y = main_value(tree, "y");
+    CHECK(x->kind == AST_CALL && y->kind == AST_CALL && ((Ast_Call *)x)->proc == ((Ast_Call *)y)->proc);
+    arena_free(&a);
+}
+
+TEST(messages_qualify_alike_types) {
+    // m's Color and the program's read alike, so a message naming both
+    // qualifies each, at every depth; the program's Hue and m's Color
+    // don't, and stay plain.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "messages_qualify_alike_types");
+    write_scope_module(&a, dir, "m", "module.rig", "Color :: struct { v: int; }\nBox :: struct (T: Type) { v: T; }\n");
+    const char *m_color = "M :: #import \"m\";\nm_color :: () -> M.Color { c: M.Color; return c; }\n";
+    CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%sColor :: struct { v: int; }\n"
+                                                                      "main :: () { a: Color = m_color(); }\n",
+                                                                  m_color))),
+              "main.rig:4:25: a value of type 'm.Color' doesn't convert to 'program.Color' implicitly\n");
+    CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%sHue :: struct { v: int; }\n"
+                                                                      "main :: () { a: Hue = m_color(); }\n",
+                                                                  m_color))),
+              "main.rig:4:23: a value of type 'Color' doesn't convert to 'Hue' implicitly\n");
+    CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%sColor :: struct { v: int; }\n"
+                                                                      "main :: () { c: M.Color; p: *Color = *c; }\n",
+                                                                  m_color))),
+              "main.rig:4:38: a value of type '*m.Color' doesn't convert to '*program.Color' implicitly\n");
+    CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%sColor :: struct { v: int; }\n"
+                                                                      "main :: () { b: M.Box(M.Color); d: M.Box(Color) = b; }\n",
+                                                                  m_color))),
+              "main.rig:4:51: a value of type 'm.Box(m.Color)' doesn't convert to 'm.Box(program.Color)' "
+              "implicitly\n");
+    arena_free(&a);
+}

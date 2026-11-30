@@ -34,9 +34,11 @@ struct Modify_Check {
 struct Check_Scope {
     Table<Ast *> names;    // its own names, public and #scope_module, visible in all its files: each
                            // procedure, global variable, top-level constant, struct and enum (Ast_Proc,
-                           // Ast_Var, Ast_Const, Ast_Struct, Ast_Enum) its files declare, by name
+                           // Ast_Var, Ast_Const, Ast_Struct, Ast_Enum) its files declare, by name, and
+                           // each named import's name (its Ast_Load), never public (public_name)
     Array<s32> imports;    // the scopes its plain, scope-wide #imports import, each once, in the order
-                           // met; never itself (named ones too, for now: spec 2.14)
+                           // met; never itself, and never a named import's (J :: #import "json";),
+                           // whose J is one of `names` (spec 2.14)
     s64 file_only;         // how many #scope_file names its files hold (Checker.file_names): with none,
                            // a name of the scope's meets none of them, and no file is looked in
 };
@@ -209,7 +211,8 @@ struct Using_Name {
 // (check_expr.cpp's check_using_name, which frees its paths); else the
 // binding of the instance being checked; else the top level's that at's
 // file sees (check_top_level_name: a procedure, a global, a constant, a
-// struct or an enum); null when there's none, or when two imports have it
+// struct, an enum or a named import's Ast_Load); null when there's none, or
+// when two imports have it
 // (said there, once per use). For all but a using parameter's field, a
 // block's, the top level's or none, *through's found is 0 and it holds
 // nothing to free. A global or constant found at the top level is checked
@@ -235,6 +238,41 @@ Ast *check_top_level_name(Checker *c, String name, Position at);
 // The scope of file `file` (Ast_File.file_scope, ast_scope_of): 0, the
 // program's, for a file past its end and in a tree no loader made.
 s32 check_scope_of(Checker *c, s32 file);
+
+// Named imports (spec 2.14): J :: #import "json"; declares J, an Ast_Load
+// that check_lookup and check_top_level_name find as they find any name,
+// which is no value and no type; json's public names are reached through
+// it alone, J.x.
+
+// The declaration `name` means as J.x, `module` the named import J: its
+// module's public one (no #scope_module or #scope_file one, nor a named
+// import's name, never passed on), a global or a constant worked out first
+// as check_lookup works out what it finds, or, `as_type`, only a constant
+// that may be an alias, as a written type's name is (checker.cpp's
+// find_name); an alias found in its constant's place. Null when it has
+// none, or the import failed (Ast_Load.imports -1). Nothing said.
+Ast *check_module_name(Checker *c, Ast_Load *module, String name, bool as_type);
+
+// The top-level declaration written type `written`'s name, an
+// AST_TYPE_NAME's or an AST_TYPE_INSTANCE's, means, as check_top_level_name
+// finds it, nothing worked out: for a qualified one, J.Value
+// (Ast_Type.qualifier), J's module's public one, J looked up so too; null
+// when J names no named import. For the places that read a signature's
+// written types by name at the top level, whose blocks are set aside.
+Ast *check_written_top_level(Checker *c, Ast_Type *written);
+
+// "'x' isn't one of json's public names", at `at`, a use of J.x whose
+// module, `module`'s, has no public x (check_module_name), followed by what
+// hides one it has: "; it's #scope_module, at PATH:L:C", "; it's
+// #scope_file, at PATH:L:C" (its first in load order) or "; it's a named
+// import, at PATH:L:C". Nothing for a failed import, said already.
+void report_not_public(Checker *c, Ast_Load *module, String name, Position at);
+
+// "'J' is a module, not a value; name one of its declarations, as in
+// J.name", at `at`, named import `module`'s name where a value goes, or
+// "not a type" where a type goes (`as_type`); the example names `member`,
+// the member that followed J, when one did, (J).x, else "name".
+void report_module_as_value(Checker *c, Ast_Load *module, Position at, String member, bool as_type);
 
 // Whether a use at `at` found its name in two imports, said there
 // (check_top_level_name): it means nothing, and the callers that would say
@@ -462,6 +500,15 @@ Type *check_value(Checker *c, Ast *e);
 // given"). For a call whose callee checked.
 String callee_name(Checker *c, Ast_Call *call);
 
+// The declaration that e names, when e is a name or a module's name J.x
+// (spec 2.14: an Ast_Member whose operand, a name not in parentheses,
+// names a named import, which this makes the Ast_Name it is, in place,
+// Ast_Name.module): what its lookup finds, J's module's public one for
+// J.x; null for any other e, and for a name nothing declares. Nothing is
+// said. What the places that ask whether e names a type, an enum or a
+// tagged union call.
+Ast *check_named_decl(Checker *c, Ast *e);
+
 // check_value where no type is met: a dereference's, an index's, a field's
 // or a spread's operand, an index, a callee, a condition, a loop's range, a
 // switch's value or an array type's count, so .{...} and .FREE are
@@ -491,6 +538,14 @@ bool check_convert(Checker *c, Ast *e, Type *to);
 
 // "a value of type 'A' doesn't convert to 'B' implicitly", at the value.
 void report_no_conversion(Checker *c, Ast *value, Type *to);
+
+// Two types' names for one message (spec 9.1), in *a_name and *b_name:
+// each as type_name writes it, unless they are different types that read
+// alike, then both as type_name_qualified writes them, each declared type
+// in them SCOPE.Name, so 'paint.Color' doesn't convert to 'program.Color'.
+// A message naming one type never qualifies it. What every message that
+// names two types calls.
+void check_type_names(Checker *c, Type *a, Type *b, String *a_name, String *b_name);
 
 // Whether a value of type `from`, not an untyped constant, converts
 // implicitly to `to`: the same type, an integer that widens, a float32 to a
@@ -639,16 +694,26 @@ Type *check_unify_numbers(Checker *c, Ast *left, Ast *right, Position at, const 
 // int), a call whose callee, a name not in parentheses, finds a generic
 // struct, its instance (spec 3.23, `Map(string, int)`), or *X of such an
 // X; never one in parentheses, which is a value, as (Vec2).{1} is no
-// literal. Looks only: nothing is checked or said (a global the lookup
+// literal. A module's name, J.Value or J.Box(int) (spec 2.14), is one when
+// J's module's public declaration is (check_named_decl, which makes it the
+// name it is). Looks only: nothing is checked or said (a global the lookup
 // finds is worked out, as any lookup of it does: check_lookup).
 bool expr_names_type(Checker *c, Ast *e);
 
 // Whether e is written as a type may be where a value goes, whatever its
-// name stands for: an Ast_Type_Value, a name, a call of a name (an
-// instance's shape, spec 3.23), or *X of such an X, never in parentheses;
-// expr_names_type's shape, looking nothing up. A constant whose value
-// isn't is never an alias (spec 3.22, checker.cpp's find_name).
+// name stands for: an Ast_Type_Value, a name or a module's, J.Value
+// (written_as_name), a call of one (an instance's shape, spec 3.23), or *X
+// of such an X, never in parentheses: expr_names_type's shape, looking
+// nothing up. A constant whose value isn't is never an alias (spec 3.22,
+// checker.cpp's find_name).
 bool written_as_type(Ast *e);
+
+// Whether e is written as a name, not in parentheses: x, or a module's name
+// J.x as written, an Ast_Member whose operand is a name in no parentheses
+// either, or the Ast_Name made from one (check_named_decl). Nothing is
+// looked up: whether J names a named import, or v.x is a field, is the
+// lookup's to say.
+bool written_as_name(Ast *e);
 
 // The type e, which expr_names_type holds for, denotes, resolved as a
 // written type is, with its messages ("unknown type 'Foo'", "'Type' only

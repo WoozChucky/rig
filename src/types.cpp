@@ -10,7 +10,7 @@
      nullptr, {},      nullptr, nullptr,   nullptr, 0,                                    nullptr, \
      nullptr, nullptr, nullptr, nullptr,   0,       nullptr,                              0,       \
      false,   false,   nullptr, nullptr,   nullptr, false,                                nullptr, false,   \
-     false,   nullptr}
+     false,   nullptr, {},      {}}
 // The numbers' alignment is their size, as in C on x86-64.
 #define INTEGER(name, size, is_signed) BUILT_IN(TYPE_INTEGER, name, size, size, is_signed)
 #define FLOAT(name, size) BUILT_IN(TYPE_FLOAT, name, size, size, false)
@@ -29,7 +29,7 @@ static Type integer_types[] = {
 Type type_string = {
     TYPE_STRING, 16, 8, false, nullptr, {(const u8 *)"string", 6}, nullptr, nullptr, {}, nullptr, nullptr,
     &integer_types[4], 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, false, false, nullptr, nullptr,
-    nullptr, false, nullptr, false, false, nullptr,
+    nullptr, false, nullptr, false, false, nullptr, {}, {},
 };
 
 // void's size is 0 (size_of says it has none) and its alignment 1, so a
@@ -65,7 +65,7 @@ Type type_type = BUILT_IN(TYPE_TYPE, "Type", 8, 8, false);
 static Type float_name = {
     TYPE_FLOAT, 4, 4,       false,   nullptr, {(const u8 *)"float", 5}, nullptr, &type_float32, {}, nullptr, nullptr,
     nullptr,    0, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, false, false, nullptr, nullptr,
-    nullptr,    false, nullptr, false, false, nullptr,
+    nullptr,    false, nullptr, false, false, nullptr, {}, {},
 };
 
 // Every type a program can name, by its built-in name: the one list
@@ -458,6 +458,8 @@ static String own_name(Type *t) {
     return str(t->is_union ? "union" : "struct");
 }
 
+static String proc_type_name_of(Arena *a, Type *t, bool qualified);
+
 // The prefixes, outermost first, then the innermost type's name: **[3]u8 is
 // "*", "*", "[3]" and "u8". Written in a loop, down the chain twice, once
 // to measure and once to write, rather than by naming what t is made of and
@@ -470,11 +472,17 @@ static String own_name(Type *t) {
 // STR_ARG uses its argument twice, so each level named the rest twice,
 // doubling the time per level: a message about a type 30 levels deep never
 // came.)
-String type_name(Arena *a, Type *t) {
+//
+// Qualified (type_name_qualified), the innermost type's own name is its
+// qualified_name when it has one, and a procedure type's signature is made
+// again from its parts' qualified names, its kept name being the plain one.
+static String type_name_of(Arena *a, Type *t, bool qualified) {
     s64 length = 0;
     Type *inner = t;
     for (; named_after(inner); inner = named_after(inner)) length += name_prefix(inner, nullptr, 0);
     String name_of_inner = own_name(inner);
+    if (qualified && inner->qualified_name.count) name_of_inner = inner->qualified_name;
+    if (qualified && inner->kind == TYPE_PROC) name_of_inner = proc_type_name_of(a, inner, true);
     if (inner == t) return name_of_inner;
     length += name_of_inner.count;
     char *name = (char *)arena_alloc(a, (u64)length + 1, 1);
@@ -484,6 +492,14 @@ String type_name(Arena *a, Type *t) {
     }
     if (name_of_inner.count > 0) memcpy(name + at, name_of_inner.data, (size_t)name_of_inner.count);
     return {(const u8 *)name, length};
+}
+
+String type_name(Arena *a, Type *t) {
+    return type_name_of(a, t, false);
+}
+
+String type_name_qualified(Arena *a, Type *t) {
+    return type_name_of(a, t, true);
 }
 
 // Appends text to a name being built: a type's here, a written type's in
@@ -511,17 +527,18 @@ static bool ends_with_proc_type(Type *t) {
 // (`() -> ((int) -> int) #c_call`; without them the #c_call would be the
 // result's). Made once, when the type is (type_proc_of), from its parts'
 // names, which are known by then. A procedure type nests only as deep as a
-// program writes it (MAX_DEPTH): none is inferred.
-static String proc_type_name(Arena *a, Type *t) {
+// program writes it (MAX_DEPTH): none is inferred. Qualified, its parts'
+// names are type_name_qualified's, for a message (type_name_of).
+static String proc_type_name_of(Arena *a, Type *t, bool qualified) {
     Array<u8> name = {};
     array_add(&name, (u8)'(');
     for (s64 i = 0; i < t->param_count; i++) {
         if (i > 0) add_text(&name, str(", "));
         if (t->is_variadic && i == t->param_count - 1) {
             add_text(&name, str(".."));
-            add_text(&name, type_name(a, t->params[i]->element));
+            add_text(&name, type_name_of(a, t->params[i]->element, qualified));
         } else {
-            add_text(&name, type_name(a, t->params[i]));
+            add_text(&name, type_name_of(a, t->params[i], qualified));
         }
     }
     array_add(&name, (u8)')');
@@ -533,7 +550,7 @@ static String proc_type_name(Arena *a, Type *t) {
         if (parenthesised) array_add(&name, (u8)'(');
         for (s64 i = 0; i < t->result_count; i++) {
             if (i > 0) add_text(&name, str(", "));
-            add_text(&name, type_name(a, t->results[i]));
+            add_text(&name, type_name_of(a, t->results[i], qualified));
         }
         if (parenthesised) array_add(&name, (u8)')');
     }
@@ -541,4 +558,8 @@ static String proc_type_name(Arena *a, Type *t) {
     String result = string_copy(a, {name.data, name.count});
     array_free(&name);
     return result;
+}
+
+static String proc_type_name(Arena *a, Type *t) {
+    return proc_type_name_of(a, t, false);
 }

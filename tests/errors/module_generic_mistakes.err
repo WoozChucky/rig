@@ -1,0 +1,4 @@
+@PROJECT@/modules/shapes/module.rig:8:18: error: a value of type 'program.Item' doesn't convert to 'shapes.Item' implicitly
+        made: Item = v;
+                     ^
+    in 'make' with T = Item, called at tests/errors/module_generic_mistakes.rig:10:10

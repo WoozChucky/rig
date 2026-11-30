@@ -75,7 +75,7 @@ struct Type {
     Type *pointee;   // TYPE_POINTER
     String name;     // a built-in type's name, or a struct's or an enum's (its declaration's);
                      // empty for an anonymous member's struct (spec 3.19)
-    Type *pointer;   // the type *this, once asked for
+    Type *pointer;  // the type *this, once asked for
     Type *alias_of;  // a second name for another type (float for float32): the type it names
     Array<Type_Field> fields;  // TYPE_STRUCT: in order, which is their order in memory (a
                                // union's all at 0); an anonymous member is a field with no name,
@@ -109,6 +109,12 @@ struct Type {
     bool is_tagged;       // TYPE_STRUCT: a tagged union (spec 3.20); fields are its members, all at
                           // fields[0].offset, a void member's of type void
     Type *tag_type;       // is_tagged: the tag's integer type, at offset 0
+    String scope_name;      // TYPE_STRUCT, TYPE_ENUM: the scope that declares it (spec 2.14, Ast_Scope.name:
+                            // "program" or the module's), an instance's its generic's; empty for the
+                            // language's own types (Operating_System's too) and an anonymous member's struct
+    String qualified_name;  // ... and its name with its scope's before it, written as type_name_qualified
+                            // writes it: paint.Color, Basic.Table(string, program.Item), an instance's
+                            // arguments so too; empty when scope_name is
 };
 
 // The largest size a type may have, 2^40 bytes (a terabyte): an array over
@@ -258,6 +264,15 @@ bool type_proc_same_but_c_call(Type *a, Type *b);
 // "(*void, *void) -> s32 #c_call", "(int, ..int)", "()"; an anonymous
 // member's struct, which has no name, "union" or "struct" (spec 3.19).
 String type_name(Arena *a, Type *t);
+
+// type_name with every declared type in it written SCOPE.Name, its scope's
+// name before its own (Type.qualified_name: "paint.Color",
+// "program.Color"), at every depth: "*paint.Color", "[]program.Item",
+// "(paint.Color) -> int", "Basic.Table(string, program.Item)". A built-in
+// type, or any type with no scope, as type_name writes it. For a message
+// that names two different types that read alike (spec 9.1, check_expr.cpp's
+// check_type_names).
+String type_name_qualified(Arena *a, Type *t);
 
 // t's alignment, in bytes: where in memory a value of type t may start.
 s32 type_align(Type *t);

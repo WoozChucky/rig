@@ -1,0 +1,10 @@
+// shapes, a module of tests/errors' project (spec 2.14), imported by
+// module_generic_mistakes.rig: an Item of its own, and a generic that makes
+// one of whatever it's given, checked in shapes' scope (spec 7.11), where
+// Item is shapes'.
+Item :: struct { size: int; }
+
+make :: (v: $T) -> Item {
+    made: Item = v;
+    return made;
+}

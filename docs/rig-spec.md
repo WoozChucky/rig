@@ -333,7 +333,7 @@ Hello from Basic
 `print_line` is Basic's: it writes a string and a line break to standard output.
 
 - **The declaration.** `#import` is a top-level declaration, as `#load` is: anywhere else it is `#import can only be at the top level`, at its `#`, and it imports nothing. Every rule of section 2.13 about where a `#load` may be, and about a `#load` that starts a line after a declaration left unfinished, holds for an `#import` too, its message naming `#import`. An `#import` followed by anything but a string is `expected a string after #import, as in #import "Basic";`.
-- **A named import.** `J :: #import "json";` is an `#import` with a name, `J`. It is read as any `#import` is, from its `#import` on, where its messages are. The name is the module's, to reach its declarations by: `J.parse(text)` where a value goes, and where a type is written `J.Value`, or `J.Box(int)` for an instance of the module's generic struct (section 3.23), a literal's type too, `J.Value.{2}`. The parser reads each of those, but for now a named import makes its module's public names visible as a plain `#import` does (Scopes, below), and its name reaches nothing yet. `J : #import "json";`, with one `:`, is a variable whose type is a misplaced `#import`, `#import can only be at the top level`, and in a body `J :: #import "json";` is a constant whose value is one. In an instance's arguments, `J.Key` with no `(` after it is read as an expression, as `Mode.B` is there (section 3.23), for the checker to say which of the two it is.
+- **A named import.** `J :: #import "json";` is an `#import` with a name, `J`. It is read as any `#import` is, from its `#import` on, where its messages are. The name is the module's, to reach its declarations by: `J.parse(text)` where a value goes, and where a type is written `J.Value`, or `J.Box(int)` for an instance of the module's generic struct (section 3.23), a literal's type too, `J.Value.{2}`. A named import makes nothing visible plainly: `json`'s names are reached through `J` alone (Named imports, below). `J : #import "json";`, with one `:`, is a variable whose type is a misplaced `#import`, `#import can only be at the top level`, and in a body `J :: #import "json";` is a constant whose value is one. In an instance's arguments, `J.Key` with no `(` after it is read as an expression, as `Mode.B` is there (section 3.23), for the checker to say which of the two it is.
 - **Visibility.** `#scope_module`, `#scope_file` and `#scope_export` at a file's top level, each by itself with no `;`, set the visibility of every declaration after them in that file, up to the next of them: `#scope_export`, every file of the scope and every file that imports it; `#scope_module`, the scope's own files; `#scope_file`, the file alone. Every file starts at `#scope_export`, whatever the file that loads it said. It is the visibility of the procedures, global variables, constants, structs, unions, enums and `#import`s (named ones too) after it, those in a later top-level `#if`'s branches included, which take the visibility in force before the `#if`. An operator is in no scope (section 7.13), and a `#load` and a `#run` declare nothing, so none of them takes one. Where a directive may be written is section 2.7's: in a top-level `#if`'s branch it is `#scope_file can't be in an #if's branch, for now`, since which branch is taken, and so where the visibility would hold, is decided after the file is read (section 4.9). What each lets a file see is the scopes' rule (Scopes, below). In the program's own files `#scope_module` means what `#scope_export` does, even to an `#import` of a module whose `module.rig` is the main file, which imports the program's scope (below).
 - **Finding a module.** rig looks for module NAME in these places, in this order, and the first that has it is the one:
   1. the project's own module: `PROJECT/module.rig`, beside the project's `rig.lock`, when the lock's `module` line names NAME (section 10.1);
@@ -373,9 +373,10 @@ Hello, project
 
 - **An `#import` that fails**, with one of the errors above, leaves the program without the module, as a `#load` that fails leaves it without its file: while one has failed, no name anywhere in the program is reported as unknown, nor `main` as missing (section 2.13).
 - **Scopes.** Each module is a scope, the files its `module.rig` reaches, and so is the program, its main file and the files it loads (above). Each scope has a top level of its own, the procedures, global variables, constants, structs, unions and enums its files declare (section 4.6). A module sees its own names, the public names of the modules it imports, and Preload's, which every scope sees; it never sees the program's names. The program sees its own, its imports' public names and Preload's.
-  - **Imports.** An `#import` makes its module's public names, those it declares under `#scope_export`, visible to every file of the importing scope, or, after `#scope_file`, to its own file alone. Imports aren't passed on: a program that imports `greeter`, which imports `words`, sees none of `words`' names unless it imports `words` too. A module imported twice, plainly or by name, is imported once, and a module's `#import` of its own name adds nothing.
+  - **Imports.** An `#import` makes its module's public names, those it declares under `#scope_export`, visible to every file of the importing scope, or, after `#scope_file`, to its own file alone; a named import makes none visible plainly, reaching them through its name (Named imports, below). Imports aren't passed on: a program that imports `greeter`, which imports `words`, sees none of `words`' names unless it imports `words` too. A module imported twice, plainly or by name, is imported once, and a module's `#import` of its own name adds nothing.
   - **Lookup.** A name that no block, `using` parameter or instance's parameter declares (section 4.7) is looked for, in this order: among the predeclared names (section 2.5), which no scope can take; among its file's `#scope_file` names, then its scope's own names, public and `#scope_module`, from every one of the scope's files; among the public names of every scope its file's and its scope's imports import, all together; and then among Preload's public names. So a scope's own name takes precedence over an imported one: a program may declare its own `min` beside `#import "Basic";`, and the program's code calls the program's `min`, while Basic's own code, which never sees the program's names, still calls Basic's.
   - **Two imports.** A name found in the imports of two different modules, used where nothing before them in the order has it, is `'Color' is both raylib's (at PATH:L:C) and paint's (at PATH:L:C); import one by name, as in R :: #import "raylib";`, at the use, naming the first two in load order, the letter the first one's name's first letter, in upper case. It is said once at each use, which then means neither, nothing more being said of it. A clash that no use reaches is no error, and a declaration of the name in the scope or the file itself settles it.
+  - **Named imports.** `J :: #import "json";` declares `J` in the importing scope, or after `#scope_file` in its file alone, a name as any other there: `J :: 1;` beside it is `'J' is already declared at PATH:L:C`, at the later, and a local of the name hides it (section 4.7). It imports nothing plainly, and its name is never public: imports aren't passed on, by name or not. `J.x` is `json`'s public declaration `x` and nothing else: where a value, a callee or a place goes (`J.parse(text)`, `f := J.parse;`, `J.count += 1;`), as an enum's or a tagged union's name before its member (`J.Mode.A`, sections 3.18, 3.20), and wherever a type is written (`v: J.Value;`, `*J.Value`, `J.Box(int)`, `J.Value.{2}`, `size_of(J.Value)`), a type where a value goes too (`V :: J.Value;`, `T == J.Value`, section 5.20). It is the one declaration that `x` is in `json`'s own files, so a plain and a named import of one module reach the same names. A name `json` declares nowhere is `'x' isn't one of json's public names`, at `x`; one it keeps to itself is the same, followed by what hides it: `; it's #scope_module, at PATH:L:C`, `; it's #scope_file, at PATH:L:C` (the first in load order), or `; it's a named import, at PATH:L:C`. `J` alone is no value: `'J' is a module, not a value; name one of its declarations, as in J.name`, and where a type goes `'J' is a module, not a type; ...`; in parentheses, `(J).x`, the example names the member, `as in J.x`. A qualified type whose qualifier names no named import, `n.Value` with `n` a constant, is `'n' isn't a named import, so 'n.Value' names no type`, at `n`, and one whose qualifier is declared nowhere is `unknown identifier 'n'`; where a value goes, `v.x` with `v` a variable is a field, as ever (section 5.12).
   - **Declaring.** A scope's own names, and its files' `#scope_file` names, share one set per file: a `#scope_file` name in one file and a public or `#scope_module` name in another file of the same scope are `'x' is already declared at PATH:L:C`, at the later in load order (section 2.13), naming the earlier, while two files' `#scope_file` names never meet, but for the program's `main`, which is one name however it is declared (section 7.4). Names of different scopes never clash. Preload's public names are taken in every scope, as the predeclared ones are (section 2.5): any other scope's declaration of one is `'Allocator' is already declared at .../Preload/module.rig:L:C`, at its own declaration, and every use of the name finds Preload's.
   - **main** is the program scope's, whatever its visibility (section 7.4). A module's `main` is an ordinary procedure: it is no program's start, and a program without one of its own is `a procedure called 'main' is needed`.
   - **Generics and operators.** A generic procedure or struct is checked, instantiated, and its `#modify` run, in the scope that declares it (sections 7.11, 7.12, 3.23): an instance's signature and body find the generic's scope's names and its file's, `#scope_module` and `#scope_file` ones too, whichever scope the use that made it is in, while the types it was given are the ones that use named. A type is one type everywhere, whichever scope names it. Operators are in no scope: every operator is the whole program's, as section 7.13 says.
@@ -461,6 +462,66 @@ example.rig:5:8: error: 'Color' is both raylib's (at PROJECT/modules/raylib/modu
 ```
 
 A module's file is named by its absolute path (above): `PROJECT` here is the example's directory.
+
+A named import reaches its module through its name, in values, calls, types and literals, and beside a plain `#import` of the same module it is that module still: `Mode.A` and `J.Mode.A` are one member.
+
+```rig file=modules/json/module.rig
+Value :: struct { number: int; }
+Mode :: enum { A; B; }
+Vec2 :: struct { x: int; y: int; }
+Box :: struct (T: Type) { held: T; }
+
+parse :: (text: string) -> Value { return .{cast(int) text.count}; }
+
+#scope_module
+skip_spaces :: (text: string) -> string { return text; }
+```
+
+```rig
+#import "Basic";
+#import "json";
+J :: #import "json";
+
+main :: () {
+    v: J.Value = J.parse("12345");
+    p := J.Vec2.{1, 2};
+    b: J.Box(int);
+    b.held = v.number + p.x + p.y;
+    print_int(b.held);
+    print_line("");
+    if J.Mode.A == Mode.A { print_line("one module"); }
+}
+```
+
+The program prints:
+
+```text
+8
+one module
+```
+
+What the module keeps to itself is no name of `J`'s:
+
+```rig file=modules/json/module.rig
+parse :: (text: string) -> int { return skip_spaces(text).count; }
+
+#scope_module
+skip_spaces :: (text: string) -> string { return text; }
+```
+
+```rig error
+J :: #import "json";
+
+main :: () {
+    text := J.skip_spaces(" x");
+}
+```
+
+```text
+example.rig:4:15: error: 'skip_spaces' isn't one of json's public names; it's #scope_module, at PROJECT/modules/json/module.rig:4:1
+        text := J.skip_spaces(" x");
+                  ^
+```
 
 - **The modules that ship with rig** are three. `Preload` is what the language itself refers to, and every program imports it (below). `Basic` is Rig's first library, written in Rig over a thin layer of C. `Compiler` is what a build program uses to build other programs (section 7.9). The `README.md` in the directories of `Preload` and `Basic` lists what each declares.
 - **Preload.** Every program imports `Preload` without an `#import`: an ordinary program, a build program and each of its workspaces (section 7.9), a program `rig check` checks, with `--stdin` and `--stdin-for` too (section 10.1), and one the test mode runs interpreted (section 10.8); the compile-time world where `#run` runs has it too (section 7.8). For now it holds the allocator's shape, `Allocator`, its procedure's type, `Allocator_Proc` (a type alias, section 3.22), its modes, the enum `Allocator_Mode`, and the heap allocator, `HEAP_ALLOCATOR`, type information and `Any` (section 3.16), the context: `Context`, the default context, and the temporary storage with its allocator (section 7.10), the resizable arrays' layout, `Resizable_Array`, with the procedures that do the work of their built-in procedures (section 3.17), `Source_Code_Location`, a place in the program's source, what a default `#caller_location` is (section 7.2), the program's command-line arguments, saved before `main`'s first line (section 7.4), and the runtime error a program's own code may end with (section 8.1). In load order it comes first (section 2.13), before the main file, and so before a workspace's other files (section 7.9) and the files the main file's own `#load`s and `#import`s reach: its declarations come before every other scope's, so a program or a module that declares one of its public names is told so at its own declaration, `'Allocator' is already declared at .../Preload/module.rig:L:C`, and every use of the name, in any scope, finds Preload's (Scopes, above). Its `module.rig` is read right after the main file. An `#import "Preload";`, or a `#load` of its `module.rig` by its path, reads nothing more, as for any module. Its files are a module's, named by their absolute paths, and its public names are visible in every scope (above); every name it declares for its own use starts with two underscores (`__malloc`; `__runtime_init`, which sets the default context up, section 7.10; `__save_command_line` and `__command_line_arguments`, which save and hold the command-line arguments, section 7.4; `__runtime_error`, the runtime error Basic's `assert` ends with, section 8.1; and `__array_add` and the other helpers the resizable arrays' built-in procedures call, section 3.17), and its plain names (`Allocator`, `Allocator_Proc`, `Allocator_Mode`, `heap_allocator_proc` and `HEAP_ALLOCATOR`; `Any`, the `Type_Info` structs, `Type_Info_Enum` among them, and the enums `Type_Info_Tag` (the tags, its members) and `Array_Kind`; `Context`, `default_context`, `Temporary_Storage`, `Temporary_Storage_Page`, `TEMPORARY_STORAGE_SIZE`, `temporary_allocator_proc` and `TEMPORARY_ALLOCATOR`; `Resizable_Array`; `Source_Code_Location`) are the ones for programs to use, a convention the compiler doesn't enforce. It is looked for beside rig and above it alone, never in the program's project (above), so a project's `modules/Preload`, or a lock naming `module Preload`, doesn't take its place; and before anything is checked: one in neither place is `rig: error: there's no module 'Preload' (looked in DIR1 and DIR2)`, and a `module.rig` that is there but can't be read is `rig: error: cannot read 'PATH': MESSAGE`, PATH its absolute path, each said alone, with status 1 (section 10.1), since no `#import` names it for the message to be at and nothing of the program means anything without it.
@@ -1813,7 +1874,7 @@ example.rig:6:10: error: 'V' is a type, not a value
 
 ### 3.23 Generic structs
 
-A struct may take **parameters**, in parentheses after `struct`: `Map :: struct (K: Type, V: Type) { ... }` declares a **generic struct**. It is no type itself: each set of arguments a type gives it, `Map(string, int)`, names one of its **instances**, a struct laid out from its fields with its parameters bound to those arguments. This is Jai's generic struct. A parameter `NAME: Type` is a type parameter, which each instance gives a type; any other is a constant parameter, `N: int`, which each instance gives a constant of its type: a number's, a `bool`'s, an enum's or a `string`'s, as for a generic procedure's `$N` (section 7.11). Any other type is `a struct's parameter is a type, 'T: Type', or a constant of a number, bool, enum or string type, not '[]int'`, at it.
+A struct may take **parameters**, in parentheses after `struct`: `Map :: struct (K: Type, V: Type) { ... }` declares a **generic struct**. It is no type itself: each set of arguments a type gives it, `Map(string, int)`, names one of its **instances**, a struct laid out from its fields with its parameters bound to those arguments. This is Jai's generic struct. A parameter `NAME: Type` is a type parameter, which each instance gives a type; any other is a constant parameter, `N: int`, which each instance gives a constant of its type: a number's, a `bool`'s, an enum's or a `string`'s, as for a generic procedure's `$N` (section 7.11). Any other type is `a struct's parameter is a type, 'T: Type', or a constant of a number, bool, enum or string type, not '[]int'`, at it. A module's generic struct is written through a named import (section 2.14), `J.Map(string, int)`, wherever an instance is, its arguments as any instance's, and `J.Key` among them a module's type too.
 
 ```ebnf
 StructDecl  = identifier "::" ( "struct" [ "(" StructParam { "," StructParam } ")" [ "#modify" Block ] ] | "union" )
@@ -2485,6 +2546,8 @@ An element of an array is a place when the array is one, so an array constant's 
 
 **Fields.** When `e` is a struct, or a pointer to one, `e.x` is its field `x`. Through a pointer, `p.x` means `p.*.x`, and the pointer is checked not to be null (section 8.4). Only one pointer is followed: a `**Node` needs `.*` first, `pp.*.x`. A field that does not exist is `'Vec2' has no field 'z'`; a member of anything else is `'.x' needs a struct or a pointer to one, not 'int'`. A field is a place when its struct is one, and always when reached through a pointer. A field of constant data is a constant when it is a number, a `bool` or `null`, and folds (section 5.9): for `ORIGIN :: Vec2.{3, 4};`, `ORIGIN.y` is 4. A field of a constant is not a place (section 5.1).
 
+**A module's names.** When `e` is a named import's name, `J`, not in parentheses, `J.x` is no member but its module's public declaration `x` (section 2.14), a name as any other: a value, a callee, a place, or a type's or an enum's name, so `J.Mode.FREE` is the member `FREE` of the module's enum `Mode`. In parentheses, `(J).x`, `J` is a value, which a module isn't.
+
 **Members of unions, and fields of anonymous members.** A union's members are reached as a struct's fields are, by the same rules; one the union does not have is `'Value' has no member 'z'` (section 3.19). The fields of a struct's or a union's anonymous members are its own (section 3.19): `e.key` is looked for among `e`'s own fields, then among its anonymous members' fields, depth by depth, and is the field it finds, through every anonymous member on the way. Through a pointer, `p.key`, the pointer is followed once, and checked not to be null at `key`.
 
 **Fields reached through `using`.** When `e`'s struct has no field `x` of its own, nor its anonymous members, `x` is looked for in the structs its `using` fields hold or point at, depth by depth, and is the field found there, through every field on the way (section 3.21): `p.position` is `p.entity.position`, and through `using transform: *Transform`, `s.x` is `s.transform.x`, the pointer followed and checked not to be null at `x`. Two at the first depth that has one are `'x' is ambiguous: 'a.x' or 'b.x'`, at the name.
@@ -2545,9 +2608,9 @@ A cast is a prefix operator: `cast(T) e`, `cast,trunc(T) e`. Section 3.14 gives 
 ### 5.17 Compound literals
 
 ```ebnf
-StructLiteral = [ identifier [ Arguments ] ] "." "{" [ Field { "," Field } [ "," ] ] "}" .
+StructLiteral = [ TypeName [ Arguments ] ] "." "{" [ Field { "," Field } [ "," ] ] "}" .
 Field         = [ identifier "=" ] Expression .
-ArrayLiteral  = [ identifier [ Arguments ] ] "." "[" [ Expression { "," Expression } [ "," ] ] "]" .
+ArrayLiteral  = [ TypeName [ Arguments ] ] "." "[" [ Expression { "," Expression } [ "," ] ] "]" .
 ```
 
 **Struct literals.** `Vec2.{1, 2}` makes a `Vec2` from values for its fields in order; `Vec2.{y = 2}` gives fields by name. A literal's values are either all named or all in order (`a struct literal's fields are all named or all in order, not both`). Fields not given are zero. Each value converts implicitly to its field's type. A literal must not give more values than the struct has fields (`'Vec2' has 2 fields, but this literal gives 3`), nor a field twice (`field 'x' is given twice`), nor a field the struct lacks (`'Vec2' has no field 'z'`). The type before the `.` must be a struct or a union (`a '.{' literal needs a struct type, not 'int'`). A name may reach through anonymous members, `Event.{kind = 1, key = k}`, as C's designated initializers do; in order, an anonymous member is one field, given a value of its type, `Event.{1, .{key = k}}` (section 3.19). A literal names its struct's own fields only, never one reached through a `using` field, which is given its struct's value as any field is, `Player.{entity = .{id = 1}}`: `Player.{position = p}` is `a literal can't name 'position', reached through 'entity'; name 'entity', as in Player.{entity = ...}` (section 3.21).
@@ -2558,7 +2621,7 @@ ArrayLiteral  = [ identifier [ Arguments ] ] "." "[" [ Expression { "," Expressi
 
 **Array literals.** `int.[1, 2, 3]` makes a `[3]int`: the name before the `.` is the elements' type, and each value converts implicitly to it. An array literal's values are always in order. The `.` is part of an array literal: one written as C writes it, `x := [1, 2, 3];` or `x := [];`, is `an array literal starts with '.', as in .[1, 2, 3] or int.[1, 2, 3]`, at the `[` (section 5.20 says which `[` begin a type).
 
-The type before the `.` is a name written directly before it, never a name in parentheses: `(Vec2).{1}` is not a literal. It may be a generic struct's instance, its name and its arguments (section 3.23): `Pair(string, int).{"ann", 36}` is a `Pair(string, int)`, and `Pair(u8, u8).[.{1, 2}, .{3, 4}]` a `[2]Pair(u8, u8)`. Its arguments are read as an instance's are where a value goes (section 5.20); the parser can't tell them from a call's, so a name with arguments before a literal's `.` is always an instance's, and one that names no generic struct is said to be no type, as anywhere a type is written: `f().{1}` is `'f' is not a type`. Neither its name nor the whole instance is in parentheses, and neither is reached through a `.`: `(Pair)(u8, u8).{}` and `a.Pair(u8, u8).{}` are `expected a field's name, found '{'`. A comma may follow the last value.
+The type before the `.` is a name written directly before it, never a name in parentheses: `(Vec2).{1}` is not a literal. It may be a generic struct's instance, its name and its arguments (section 3.23): `Pair(string, int).{"ann", 36}` is a `Pair(string, int)`, and `Pair(u8, u8).[.{1, 2}, .{3, 4}]` a `[2]Pair(u8, u8)`. Its arguments are read as an instance's are where a value goes (section 5.20); the parser can't tell them from a call's, so a name with arguments before a literal's `.` is always an instance's, and one that names no generic struct is said to be no type, as anywhere a type is written: `f().{1}` is `'f' is not a type`. Neither its name nor the whole instance is in parentheses: `(Pair)(u8, u8).{}` is `expected a field's name, found '{'`. The one `.` it may have is a named import's (section 2.14), before a module's type, `J.Vec2.{1, 2}` or `J.Pair(u8, u8).{}`, as one is written anywhere else: `a.Vec2.{1, 2}` and `a.Pair(u8, u8).{}`, `a` no named import, are `'a' isn't a named import, so 'a.Vec2' names no type` (`'a.Pair'`), at `a`. A comma may follow the last value.
 
 **Literals without a type.** `.{1, 2}` and `.[1, 2]` take their type from where they are used: a variable's declared type, an assignment's target, a parameter, a result, a field or element of an enclosing literal, or a cast (`cast([]int) .[1, 2]`). `.{...}` must meet a struct or a union type. `.[...]` must meet an array type, whose count it must give exactly (`'[3]int' has 3 elements, but this literal gives 2`), or a view type `[]T`, for which it makes a `[N]T` of its `N` values, and the view is of that array. Meeting anything else is `a '.[' literal needs an array or a view type, not 'int'`. With nothing to take a type from, as in `x := .{1, 2};` or an operator's operand, a literal is `this literal's type isn't known; write it before the '.', as in Vec2.{1, 2}` (`int.[1, 2]` for an array literal). So is a literal without its type that meets `Any`, a cast to `Any` included (`d : Any = .{null, null};`, `cast(Any) .{1, 2}`): `Any` is a struct, but it holds a value of any type, so it gives the literal no type to take (section 3.16).
 
@@ -5090,6 +5153,30 @@ PATH:LINE:COL: error: MESSAGE
 
 `PATH` names the source file the message is about, and `LINE:COL` the position in it (section 2.2). The main file is named by its path as given on the command line. A loaded file (section 2.13) is named by the path of the file whose `#load` loaded it, up to and including its last separator, followed by the path the `#load`'s string gives, its escapes decoded: `src/main.rig`'s `#load "world/map.rig";` names `src/world/map.rig`, and `main.rig`'s names `world/map.rig`. On Windows a file named with a drive and no separator, `C:main.rig`, has that drive, `C:`, as its directory, so its `#load "a.rig";` names `C:a.rig`. On Windows a file named with the `\\?\` prefix has the paths of the files it loads resolved, each `/` made `\`, and each `.` and `..` taken away: `\\?\C:\x\main.rig`'s `#load "../sub/a.rig";` names `\\?\C:\sub\a.rig`. A `#load` with an absolute path names the file by that path. A module's `module.rig`, reached by an `#import` or, for Preload, by none, is named by its absolute path, so the files it loads are too (section 2.14). The source line follows, indented by four spaces, and under it a caret at the column. Each byte before the column becomes a space under it, except a tab, which stays a tab, so the caret lines up however tabs are shown. A few messages have more lines after the caret, each indented by four spaces: a failed `#run`'s frames (section 7.8), and, after them, for an error inside an instance of a generic procedure or struct, the instances it's in and the calls or the written types that made them, one a line (sections 7.11, 3.23).
 
+A message that names two different types that read alike, two scopes' `Color`s say (section 2.14), writes each with its scope's name before it, `paint.Color`, the program's as `program.Color`, at every depth: `'*paint.Color'`, `'Basic.Table(string, program.Item)'`, `'(paint.Color) -> int'`. A message that names one type, or two that read differently, never does: `a value of type 'Color' doesn't convert to 'Hue' implicitly`. An instance's bindings in its chain are written plain, `in 'make' with T = Item`.
+
+```rig file=modules/paint/module.rig
+Color :: struct { name: string; }
+
+favourite :: () -> Color { return .{"teal"}; }
+```
+
+```rig error
+P :: #import "paint";
+
+Color :: struct { name: string; }
+
+main :: () {
+    c: Color = P.favourite();
+}
+```
+
+```text
+example.rig:6:16: error: a value of type 'paint.Color' doesn't convert to 'program.Color' implicitly
+        c: Color = P.favourite();
+                   ^
+```
+
 The compiler reports every error it finds in the program, in all its files, not only the first, sorted by position: file by file in load order (section 2.13), then by line, then column. Diagnostics go to the standard error stream, and the compiler then exits with status 1 without writing any file.
 
 ```rig error
@@ -5136,7 +5223,10 @@ The sections defining each construct give its messages. Some of those met most o
 | `unknown type 'foo'` | 3.1 |
 | `'x' is already declared at PATH:L:C` | 4.6, 4.7, 3.23, 2.14 |
 | `'Color' is both raylib's (at PATH:L:C) and paint's (at PATH:L:C); import one by name, as in R :: #import "raylib";` | 2.14 |
+| `'skip_spaces' isn't one of json's public names; it's #scope_module, at PATH:L:C` | 2.14 |
+| `'J' is a module, not a value; name one of its declarations, as in J.name` | 2.14 |
 | `a value of type 'int' doesn't convert to 'u8' implicitly` | 3.13 |
+| `a value of type 'paint.Color' doesn't convert to 'program.Color' implicitly` | 9.1 |
 | `300 doesn't fit in 'u8'` | 3.12 |
 | `mismatched types 'u32' and 's32' for '+'; cast one of them` | 5.3 |
 | `the condition of 'if' must be a bool, not 'int'` | 6.5 |

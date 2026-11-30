@@ -806,14 +806,26 @@ struct Ast_Call : Ast {
                         // first, then args[0], then they're passed in order
 };
 
+struct Ast_Load;
+
+// A name, or a module's name reached through a named import, J.x (spec
+// 2.14). The parser can't tell J.x from a field, v.x, and reads it as an
+// Ast_Member; the checker, which knows J names a named import, makes that
+// member this name, in place (check_expr.cpp's name_module_member), so
+// every later stage reads it as any name: module the import, pos at x,
+// start where the member started. An Ast_Member has room for it.
 struct Ast_Name : Ast {
     String name;
     Ast *decl;  // what it means, found by the checker: an Ast_Var, Ast_Const, Ast_Param or Ast_Proc,
                 // or an Ast_Struct, an Ast_Enum, an instance's Ast_Alias (spec 7.11) or a type
                 // alias's (spec 3.22), whose name is a type, not a value (reported),
-                // or an Ast_Builtin, which only a call's callee may name (spec 3.17)
+                // or an Ast_Builtin, which only a call's callee may name (spec 3.17); or a named
+                // import's Ast_Load, J alone, which is no value (reported)
     Ast *through;  // a using parameter's field (spec 3.21): the chain it means, e.position, whose innermost
                    // operand is an Ast_Name naming the parameter; decl is the parameter. Null otherwise
+    Ast_Load *module;     // J.x: the named import J it's reached through, whose module's public names
+                          // alone it's looked up in; null for a name written alone
+    Position module_pos;  // J.x: where J is written
 };
 
 struct Ast_String : Ast {

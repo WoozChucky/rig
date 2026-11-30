@@ -334,7 +334,12 @@ static void dump_bare(Array<u8> *buffer, Ast *node) {
         Ast_Call *call = (Ast_Call *)node;
         out(buffer, "(call ");
         if (call->callee->kind == AST_NAME) {
-            out(buffer, ((Ast_Name *)call->callee)->name);
+            Ast_Name *callee = (Ast_Name *)call->callee;
+            if (callee->module) {
+                out(buffer, callee->module->alias);
+                out(buffer, ".");
+            }
+            out(buffer, callee->name);
         } else {
             dump(buffer, call->callee);
         }
@@ -345,11 +350,19 @@ static void dump_bare(Array<u8> *buffer, Ast *node) {
         out(buffer, ")");
         break;
     }
-    case AST_NAME:
+    case AST_NAME: {
+        // (name x), or (name J.x) for a module's name the checker found
+        // through named import J (Ast_Name.module).
+        Ast_Name *name = (Ast_Name *)node;
         out(buffer, "(name ");
-        out(buffer, ((Ast_Name *)node)->name);
+        if (name->module) {
+            out(buffer, name->module->alias);
+            out(buffer, ".");
+        }
+        out(buffer, name->name);
         out(buffer, ")");
         break;
+    }
     case AST_STRING:
         out(buffer, "(string ");
         out_quoted(buffer, ((Ast_String *)node)->value);
@@ -928,6 +941,8 @@ Ast *ast_clone(Arena *a, Ast *node) {
         Ast_Name *from = (Ast_Name *)node;
         Ast_Name *to = node_like(a, from);
         to->name = from->name;
+        to->module = from->module;
+        to->module_pos = from->module_pos;
         return to;
     }
     case AST_STRING: {
@@ -1318,8 +1333,10 @@ System host_system() {
 
 bool ast_in_parentheses(Ast *e) {
     // A call is at its '(', and starts where its callee does unless it is
-    // in parentheses itself.
+    // in parentheses itself; a module's name, J.x, is at x and starts at J
+    // (Ast_Name.module).
     Position at = e->kind == AST_CALL ? ((Ast_Call *)e)->callee->start : e->pos;
+    if (e->kind == AST_NAME && ((Ast_Name *)e)->module) at = ((Ast_Name *)e)->module_pos;
     return e->start.line != at.line || e->start.col != at.col;
 }
 

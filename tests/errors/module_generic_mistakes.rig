@@ -1,0 +1,11 @@
+// A generic across scopes (spec 2.14, 7.11, 9.1): shapes' make, of
+// tests/errors/modules, instantiated with the program's Item, assigns it
+// to one of shapes' own. The two Items read alike, so the message qualifies
+// both, and the chain names the instance.
+#import "shapes";
+
+Item :: struct { size: int; }
+
+main :: () {
+    m := make(Item.{1});
+}

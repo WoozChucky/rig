@@ -1,12 +1,26 @@
 // paint, a module of tests/run's project (spec 2.14), imported by
-// module_scopes.rig beside shapes. Its helper (#scope_module, in mix.rig)
-// and its count (#scope_file, here) are its own, as shapes' are shapes'.
+// module_scopes.rig beside shapes, and by name by module_named_import.rig.
+// Its helper (#scope_module, in mix.rig) and its count (#scope_file, here)
+// are its own, as shapes' are shapes'.
 #load "mix.rig";
 
 // count, 5, grown by 2 for each call, plus 100: 107 the first time.
 paint_total :: () -> int {
     count += 2;
     return helper(count);
+}
+
+// What module_named_import.rig reaches as P.x: a struct, an enum, a generic
+// struct, a procedure taking the first two, and a global.
+Swatch :: struct { r: int; g: int; }
+Finish :: enum { MATTE; GLOSS; }
+Pot :: struct (T: Type) { held: T; }
+palette_size := 3;
+
+// A gloss shows both of a swatch's parts, a matte its first.
+shine :: (s: Swatch, f: Finish) -> int {
+    if f == .GLOSS { return s.r + s.g; }
+    return s.r;
 }
 
 #scope_file

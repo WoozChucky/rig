@@ -1,0 +1,60 @@
+// Named imports (spec 2.14): P :: #import "paint"; reaches paint, of
+// tests/run/modules, as P.x, in every place a name goes: a call, a
+// procedure value, a literal's type, an enum's member, a written type and a
+// pointer to one, a generic struct's instance, a global assigned through
+// it, an alias, a type compared and size_of. paint is imported plainly too,
+// one module both ways: paint_total is one procedure, palette_size one
+// global. The program's own Swatch stays the program's. The top-level #run
+// calls P.shine while compiling, the line the .build.out holds.
+#import "Basic";
+#import "paint";
+P :: #import "paint";
+
+Swatch :: struct { label: int; }
+
+Paint_Swatch :: P.Swatch;
+
+#run {
+    print_int(P.shine(P.Swatch.{1, 1}, .GLOSS));
+    print_line("");
+}
+
+main :: () {
+    s := P.Swatch.{3, 4};
+    f := P.Finish.GLOSS;
+    print_int(P.shine(s, f));
+    print_line("");
+    // Through a procedure value, a matte: the first part.
+    shown := P.shine;
+    t: P.Swatch = s;
+    print_int(shown(t, P.Finish.MATTE));
+    print_line("");
+    pot: P.Pot(int);
+    pot.held = 5;
+    print_int(pot.held);
+    print_line("");
+    q: *P.Swatch = *s;
+    print_int(q.g);
+    print_line("");
+    // One global, by name and plainly: 3, then 4.
+    P.palette_size += 1;
+    print_int(palette_size);
+    print_line("");
+    // One procedure, by name and plainly: 107, then 109.
+    print_int(paint_total());
+    print_line("");
+    print_int(P.paint_total());
+    print_line("");
+    mine := Swatch.{9};
+    print_int(mine.label);
+    print_line("");
+    a: Paint_Swatch = s;
+    print_int(a.r);
+    print_line("");
+    print_int(size_of(P.Swatch));
+    print_line("");
+    // paint's Swatch isn't the program's: 0.
+    same := P.Swatch == Swatch;
+    print_int(cast(int) same);
+    print_line("");
+}

@@ -44,6 +44,20 @@
 //   Checker.ambiguous); the use means neither, and nothing more is said of
 //   it (check_said_ambiguous). In the program's files #scope_module is
 //   #scope_export.
+// - A named import, J :: #import "json";, declares J, a name of its scope
+//   (or of its file, after #scope_file) as any other, never public, and
+//   imports nothing plainly: J.x is json's public x, a name wherever a value,
+//   a callee, a place or an enum's name goes (check_expr.cpp makes the
+//   member the Ast_Name it is, Ast_Name.module), and J.Value a type
+//   (Ast_Type.qualifier). One json lacks, or hides, is "'x' isn't one of
+//   json's public names", with "; it's #scope_module, at PATH:L:C" when it
+//   hides one (report_not_public); J alone is "'J' is a module, not a
+//   value; name one of its declarations, as in J.name".
+// - A message that names two different types that read alike, two scopes'
+//   Color, writes each with its scope's name before it, at every depth:
+//   'paint.Color' and 'program.Color', '*paint.Color' (check_type_names,
+//   spec 9.1). One naming one type, or two that read differently, never
+//   does.
 // - Preload's public names are taken in every scope, as the predeclared
 //   ones are: another scope's declaration of one is "'Allocator' is already
 //   declared at .../Preload/module.rig:L:C", at it, and isn't declared.
