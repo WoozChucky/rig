@@ -42,6 +42,13 @@
 // writes is its own, in whatever encoding it chooses: on Windows cmd's
 // echo writes its text in the console's code page, not in UTF-8, where
 // its type writes a file's bytes as they are.
+//
+// Two names here are the module's own (#scope_module, spec 2.14), on
+// Windows alone: shell_command_line and run_through_shell, the steps of
+// run_command and run_command_with_output there, which a program runs a
+// command with. They are a top-level #if's branch's, which can't hold a
+// #scope_* of its own (spec 2.7), so the #scope_module is before the #if
+// and a #scope_export after it.
 #load "libc.rig";
 #load "string.rig";
 #load "allocators.rig";
@@ -263,6 +270,10 @@ run_command_with_output :: (command: string, allocator: Allocator = context.allo
     return output, status;
 }
 
+// The module's own, up to the #scope_export after it (spec 2.14): the
+// Windows branch's steps of run_command and run_command_with_output.
+#scope_module
+
 #if OS == .WINDOWS {
     // The command line Windows runs command with, for run_command and
     // run_command_with_output: "SHELL" /c COMMAND, in UTF-16 with a zero
@@ -383,6 +394,8 @@ run_command_with_output :: (command: string, allocator: Allocator = context.allo
         return cast(int) cast,trunc(s32) code;
     }
 }
+
+#scope_export
 
 // The program's command-line arguments (spec 7.4): the name it was started
 // by first, then each argument. On Windows they are UTF-8: a compiled

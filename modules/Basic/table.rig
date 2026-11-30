@@ -48,13 +48,13 @@
 // (#caller_location, spec 7.2), and passes it down to the helpers that call
 // the allocator (allocators.rig): so an allocator that records where it is
 // asked from sees the program's line, not this file's.
+//
+// One name here is the module's own (#scope_module, spec 2.14), at the
+// file's end: Table_Entry_State, the type of an entry's state, which only
+// the table's procedures read, as a program reads a table through them.
 #load "allocators.rig";
 #load "memory.rig";
 #load "array.rig";
-
-// An entry's state, an enum (spec 3.18). New entries' memory is zeroed,
-// so every entry starts .EMPTY, the first member's 0.
-Table_Entry_State :: enum { EMPTY; USED; REMOVED; }
 
 // The 64-bit FNV-1a hash of count bytes from data. From the offset basis,
 // each byte is mixed in with an exclusive or and spread over the hash's
@@ -360,3 +360,11 @@ table_free :: (table: *Table($K, $V), loc: Source_Code_Location = #caller_locati
     table.removed = 0;
     table.capacity = 0;
 }
+
+// The module's own from here on (spec 2.14): the type of a Table_Entry's
+// state.
+#scope_module
+
+// An entry's state, an enum (spec 3.18). New entries' memory is zeroed,
+// so every entry starts .EMPTY, the first member's 0.
+Table_Entry_State :: enum { EMPTY; USED; REMOVED; }

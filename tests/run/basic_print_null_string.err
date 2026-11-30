@@ -1,1 +1,1 @@
-@MODULES@/Basic/print.rig:112:9: runtime error: null pointer dereference
+@MODULES@/Basic/print.rig:119:9: runtime error: null pointer dereference

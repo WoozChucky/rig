@@ -35,6 +35,11 @@
 // caller's line rather than the procedure's. An arena and a pool pass on
 // the place they are asked from to their parent, so a block or the slots
 // have the place of the request that needed them.
+//
+// Two names here are the module's own (#scope_module, spec 2.14), at the
+// file's end: Arena_Block and Pool_Slot, what an arena's blocks and a
+// pool's free slots hold. A program reaches them only as the types of an
+// Arena's block and a Pool's free_list, and has no need to name them.
 #load "memory.rig";
 
 // size bytes from allocator, the context's unless given, or null when it
@@ -107,14 +112,6 @@ free_all :: (allocator: Allocator = context.allocator, loc: Source_Code_Location
     context.allocation_location = loc;
     defer context.allocation_location = saved;
     allocator.proc(.FREE_ALL, 0, 0, null, allocator.data);
-}
-
-// The header at the start of each of an arena's blocks: the block made
-// before it, and how many bytes follow the header. The header is 16 bytes,
-// a multiple of 8, so the bytes after it start as aligned as the block.
-Arena_Block :: struct {
-    previous: *Arena_Block;
-    size: int;
 }
 
 // An arena: memory handed out from the front of a block, one allocation
@@ -230,12 +227,6 @@ arena_reset :: (arena: *Arena) {
         newest.previous = null;
     }
     arena.used = 0;
-}
-
-// A free slot of a pool, which holds the next free slot in its own first
-// bytes: the free list costs no memory beyond the slots.
-Pool_Slot :: struct {
-    next: *Pool_Slot;
 }
 
 // A pool: slot_count slots of slot_size bytes each, in one piece of memory
@@ -402,4 +393,22 @@ set_temporary_storage_mark :: (mark: Temporary_Storage_Mark) {
     }
     storage.overflow_pages = mark.page;
     storage.occupied = mark.occupied;
+}
+
+// The module's own from here on (spec 2.14): the layouts an arena's
+// blocks and a pool's free slots have inside their memory.
+#scope_module
+
+// The header at the start of each of an arena's blocks: the block made
+// before it, and how many bytes follow the header. The header is 16 bytes,
+// a multiple of 8, so the bytes after it start as aligned as the block.
+Arena_Block :: struct {
+    previous: *Arena_Block;
+    size: int;
+}
+
+// A free slot of a pool, which holds the next free slot in its own first
+// bytes: the free list costs no memory beyond the slots.
+Pool_Slot :: struct {
+    next: *Pool_Slot;
 }

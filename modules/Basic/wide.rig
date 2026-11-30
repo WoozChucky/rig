@@ -37,6 +37,13 @@
 // get_environment, run_command and run_command_with_output give the
 // allocator their own caller gives, as they do for a name's or a
 // command's C copy on Linux.
+//
+// One name here is the module's own (#scope_module, spec 2.14), on Windows
+// alone: to_wide_path, the heap's copy of a path that the file procedures
+// give kernel32. A program has to_wide_string, which takes the allocator
+// it chooses. It is in an #if of its own at the file's end, under the
+// #scope_module, since a top-level #if's branch can't hold a #scope_*
+// (spec 2.7), and this file's first #if holds public names too.
 #load "libc.rig";
 #load "string.rig";
 #load "allocators.rig";
@@ -75,16 +82,6 @@
         return wide;
     }
 
-    // path in UTF-16, followed by a zero unit, from the heap, which the
-    // caller gives back with free(wide, HEAP_ALLOCATOR): the copy Basic's
-    // file procedures give kernel32's calls. Null, with nothing allocated,
-    // for an empty path, which names nothing, and for every string
-    // to_wide_string refuses.
-    to_wide_path :: (path: string) -> *u16 {
-        if path.count <= 0 { return null; }
-        return to_wide_string(path, HEAP_ALLOCATOR);
-    }
-
     // units UTF-16 units at wide, with no zero after them needed, as UTF-8,
     // in one allocation from allocator at loc of the exact size, which the
     // caller gives back with free(s.data, allocator, loc), and true. An
@@ -113,5 +110,22 @@
         s.data = data;
         s.count = cast(int) count;
         return s, true;
+    }
+}
+
+// The module's own from here on (spec 2.14): the copy of a path Basic's
+// file procedures give kernel32, in an #if of its own, since a #scope_*
+// can't be in an #if's branch (spec 2.7).
+#scope_module
+
+#if OS == .WINDOWS {
+    // path in UTF-16, followed by a zero unit, from the heap, which the
+    // caller gives back with free(wide, HEAP_ALLOCATOR): the copy Basic's
+    // file procedures give kernel32's calls. Null, with nothing allocated,
+    // for an empty path, which names nothing, and for every string
+    // to_wide_string refuses.
+    to_wide_path :: (path: string) -> *u16 {
+        if path.count <= 0 { return null; }
+        return to_wide_string(path, HEAP_ALLOCATOR);
     }
 }

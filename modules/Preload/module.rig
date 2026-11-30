@@ -18,11 +18,11 @@
 // layout) and its built-ins' helpers, Source_Code_Location, the command-line
 // arguments, and __runtime_error, the runtime error Basic's assert ends with.
 //
-// What Preload declares joins the program's one top level, so a program
-// can't declare those names. README.md lists the ones that are for
-// programs. Every name Preload declares for its own use starts with two
-// underscores (__malloc, say), which leaves the plain names to programs:
-// a convention, which the compiler doesn't enforce.
+// What Preload declares is visible in every scope, and its names are
+// taken in all of them (spec 2.14): neither a program nor a module can
+// declare one. README.md lists the ones that are for programs. Every name
+// Preload declares for its own use starts with two underscores (__malloc,
+// say), which leaves the plain names to programs: a convention only.
 
 // The allocator: where memory comes from. Whatever needs memory takes an
 // allocator, so the caller decides where it comes from and how it goes

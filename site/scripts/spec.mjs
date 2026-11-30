@@ -273,28 +273,40 @@ function rewriteSectionColumn(spec, line, where, errors) {
 // its output, the first `text` block after it before the next heading or
 // `rig` block (spec section 1.4), into an "Output" block, attached to the
 // example when nothing but blank lines lies between them. A `rig
-// file=NAME.rig` block, a file the next example loads, is labelled with its
-// name.
+// file=NAME` block, another file of the next example's program, is
+// labelled with its name.
 function exampleLabel(kind, where, errors) {
   if (kind === '') return null
   if (kindLabels[kind]) return { cls: kind, text: kindLabels[kind] }
   const exit = /^exit=(\d+)$/.exec(kind)
   if (exit) return { cls: 'exit', text: `Exits with status ${exit[1]}` }
-  // Another file of the next example's program, which it #loads. Its name
-  // is held to the test runner's rule (tests/runner.cpp's
-  // is_example_file_name), so it needs no escaping in the label: `file=` as
-  // written, ASCII letters, digits, '_', '-' and '.', ending in .rig in any
-  // case, and neither example.rig nor a Windows device's (NUL.rig), in any
-  // case.
-  const file = /^file=([A-Za-z0-9_.-]+\.[Rr][Ii][Gg])$/.exec(kind)
-  if (file) {
-    const stem = file[1].split('.')[0]
-    if (!/^example\.rig$/i.test(file[1]) && !/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(stem)) {
-      return { cls: 'file', text: `File ${file[1]}` }
-    }
-  }
+  const file = /^file=(.*)$/.exec(kind)
+  if (file && isExampleFileName(file[1])) return { cls: 'file', text: `File ${file[1]}` }
   errors.push(`${where}: unknown kind of rig block '${kind}'`)
   return null
+}
+
+// Whether a `file=` block's NAME is one the test runner takes (tests/
+// runner.cpp's is_example_file_name), so it needs no escaping in the label:
+// rig.lock, the example's project's lock (spec 10.1); modules/M/F.rig, a
+// file of a module of its project (spec 2.14), at any depth below
+// modules/M; or a .rig file beside example.rig, which the example #loads,
+// but example.rig's own, in any case. Each directory and the file are
+// ASCII letters, digits, '_', '-' and '.', neither . nor .., and no
+// Windows device's (NUL.rig), in any case; a file's name ends in .rig, in
+// any case, with something before it.
+function isExampleFileName(name) {
+  const isSegment = (s) =>
+    /^[A-Za-z0-9_.-]+$/.test(s) && s !== '.' && s !== '..' &&
+    !/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(s.split('.')[0])
+  const isRigName = (s) => s.length > 4 && /\.rig$/i.test(s) && isSegment(s)
+  if (name === 'rig.lock') return true
+  if (name.startsWith('modules/')) {
+    const segments = name.slice('modules/'.length).split('/')
+    return segments.length >= 2 &&
+      segments.every((s, i) => (i === segments.length - 1 ? isRigName(s) : isSegment(s)))
+  }
+  return isRigName(name) && !/^example\.rig$/i.test(name)
 }
 
 function exampleHtml(label, code, output) {

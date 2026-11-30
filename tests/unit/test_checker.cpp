@@ -19395,3 +19395,114 @@ TEST(messages_qualify_alike_types_everywhere) {
               "main.rig:3:25: 'program.Color.c' holds a 'm.Color'; make one with Color.{c = ...}\n");
     arena_free(&a);
 }
+// The names of scope `scope` of `tree` declared #scope_module in its own
+// files: what its README must not list.
+static Array<String> scope_module_names(Ast_File *tree, s32 scope) {
+    Array<String> names = {};
+    Array<Ast *> declarations = ast_declarations(tree);
+    for (s64 i = 0; i < declarations.count; i++) {
+        Ast *decl = declarations[i];
+        if (ast_scope_of(tree, decl->pos.file) != scope) continue;
+        String name = {};
+        Visibility visibility = VISIBILITY_EXPORT;
+        switch (decl->kind) {
+        case AST_PROC: name = ((Ast_Proc *)decl)->name; visibility = ((Ast_Proc *)decl)->visibility; break;
+        case AST_VAR: name = ((Ast_Var *)decl)->name; visibility = ((Ast_Var *)decl)->visibility; break;
+        case AST_CONST: name = ((Ast_Const *)decl)->name; visibility = ((Ast_Const *)decl)->visibility; break;
+        case AST_STRUCT: name = ((Ast_Struct *)decl)->name; visibility = ((Ast_Struct *)decl)->visibility; break;
+        case AST_ENUM: name = ((Ast_Enum *)decl)->name; visibility = ((Ast_Enum *)decl)->visibility; break;
+        default: break;
+        }
+        if (visibility == VISIBILITY_MODULE && name.count) array_add(&names, name);
+    }
+    array_free(&declarations);
+    return names;
+}
+
+// Whether `readme` has a code span that starts with `name` as a README
+// lists a name: `NAME`, `NAME(...`, `NAME :: ...` or `NAME: ...`.
+static bool readme_has_span(Arena *a, String readme, String name) {
+    const char *forms[] = {"`" STR_FMT "`", "`" STR_FMT "(", "`" STR_FMT " :: ", "`" STR_FMT ": "};
+    for (s64 i = 0; i < (s64)(sizeof forms / sizeof forms[0]); i++) {
+        if (contains(readme, string_cstr(a, string_printf(a, forms[i], STR_ARG(name))))) return true;
+    }
+    return false;
+}
+
+TEST(module_readmes_list_their_public_names) {
+    // Each module that ships with rig lists in its README.md its public
+    // names, every one ast_public_names gives, for Windows and for Linux,
+    // and none of its #scope_module ones; and Basic's internal helpers are
+    // #scope_module (spec 2.14), so a program sees none of them.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "module_readmes_list_their_public_names");
+    const char *text = "#import \"Basic\";\n#import \"Compiler\";\nmain :: () {}\n";
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, str(text)));
+    const char *modules[] = {"Basic", "Compiler"};
+    const char *helpers[] = {"format_u64_after", "format_float_word", "gather_directory_name",
+                             "memory_debugger_bad_call", "memory_debugger_gives_back_all", "memory_debugger_less",
+                             "memory_debugger_plural", "memory_debugger_write", "run_through_shell",
+                             "shell_command_line", "to_wide_path", "print_formatted", "print_enum", "Arena_Block",
+                             "Pool_Slot", "Table_Entry_State", "FILE_PIECE_MAX", "PCG_MULTIPLIER"};
+    const s64 helper_count = (s64)(sizeof helpers / sizeof helpers[0]);
+    CHECK_EQ(helper_count, 18);
+    bool hidden[18] = {};
+    const System systems[] = {SYSTEM_WINDOWS, SYSTEM_LINUX};
+    String wrong = string_printf(&a, "");
+    for (s64 s = 0; s < 2; s++) {
+        const char *system = systems[s] == SYSTEM_WINDOWS ? "Windows" : "Linux";
+        Diagnostics d = {};
+        Load_Options options = {};
+        options.system = systems[s];
+        Ast_File *tree = load_program(&a, &d, path, str(text), &options);
+        CHECK_STR(tree->load_failure, "");
+        CHECK_EQ(d.messages.count, 0);
+        for (s64 m = 0; m < 2; m++) {
+            s32 scope = -1;
+            for (s32 i = 0; i < (s32)tree->scopes.count; i++) {
+                if (string_eq(tree->scopes[i].name, str(modules[m]))) scope = i;
+            }
+            CHECK(scope > 0);
+            if (scope <= 0) continue;
+            String readme = {};
+            CHECK(os_read_file(&a, string_printf(&a, "modules/%s/README.md", modules[m]), &readme));
+            Array<String> public_names = ast_public_names(tree, scope, &a);
+            CHECK(public_names.count > 0);
+            for (s64 i = 0; i < public_names.count; i++) {
+                if (i > 0) CHECK(!string_eq(public_names[i - 1], public_names[i]));
+                if (!readme_has_span(&a, readme, public_names[i])) {
+                    wrong = string_printf(&a, STR_FMT "%s's README doesn't list " STR_FMT " (%s)\n", STR_ARG(wrong),
+                                          modules[m], STR_ARG(public_names[i]), system);
+                }
+            }
+            Array<String> private_names = scope_module_names(tree, scope);
+            for (s64 i = 0; i < private_names.count; i++) {
+                if (readme_has_span(&a, readme, private_names[i])) {
+                    wrong = string_printf(&a, STR_FMT "%s's README lists #scope_module " STR_FMT " (%s)\n",
+                                          STR_ARG(wrong), modules[m], STR_ARG(private_names[i]), system);
+                }
+            }
+            if (m == 0) {
+                for (s64 h = 0; h < helper_count; h++) {
+                    for (s64 i = 0; i < public_names.count; i++) {
+                        if (string_eq(public_names[i], str(helpers[h]))) {
+                            wrong = string_printf(&a, STR_FMT "%s is public (%s)\n", STR_ARG(wrong), helpers[h],
+                                                  system);
+                        }
+                    }
+                    for (s64 i = 0; i < private_names.count; i++) {
+                        if (string_eq(private_names[i], str(helpers[h]))) hidden[h] = true;
+                    }
+                }
+            }
+            array_free(&private_names);
+        }
+        diag_free(&d);
+    }
+    for (s64 h = 0; h < helper_count; h++) {
+        if (!hidden[h]) wrong = string_printf(&a, STR_FMT "%s isn't #scope_module\n", STR_ARG(wrong), helpers[h]);
+    }
+    CHECK_STR(wrong, "");
+    arena_free(&a);
+}

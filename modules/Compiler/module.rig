@@ -21,14 +21,16 @@
 //     #run build();
 //
 // Compiler ships with rig, so a program imports it by the module's name
-// (spec 2.14), and its names join the program's one top level, as Basic's
-// do. Its procedures are #compiler procedures: they have no body, since the
-// compiler does them itself, while compiling. So a build program calls them
-// from code its #runs reach. A call that a program's executable would make
-// is an error ("'create_workspace' can only be called while compiling"),
-// and none of them can be a value. A program with main that creates a
-// workspace fails there, as a runtime error does: a program builds others,
-// or is built, never both.
+// (spec 2.14). It is a scope of its own, as Basic is, and keeps none of its
+// names to itself: a program that imports it sees every one, and a name it
+// declares itself takes precedence in the program's files. Its procedures
+// are #compiler procedures: they have no body, since the compiler does them
+// itself, while compiling. So a build program calls them from code its
+// #runs reach. A call that a program's executable would make is an error
+// ("'create_workspace' can only be called while compiling"), and none of
+// them can be a value. A program with main that creates a workspace fails
+// there, as a runtime error does: a program builds others, or is built,
+// never both.
 //
 // The paths a build program gives, its files and its output's name, are
 // relative to the build program's own directory, as the .build directory

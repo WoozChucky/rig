@@ -11,6 +11,11 @@
 //
 // Parsing takes the whole string or nothing: a number with anything around
 // it, spaces included, isn't one, and the bool result says which it was.
+//
+// Two names here are the module's own (#scope_module, spec 2.14), at the
+// file's end: format_u64_after and format_float_word, steps of format_int,
+// format_u64 and format_float that write after bytes their caller wrote
+// already. A program writes a number with those three.
 #load "char.rig";
 
 // The most bytes format_int writes: 64 binary digits and a sign. format_u64
@@ -69,37 +74,6 @@ format_u64 :: (buffer: []u8, value: u64, base: int) -> string {
     return format_u64_after(buffer, 0, value, base);
 }
 
-// Writes value in base into buffer after the count bytes already there,
-// with lowercase digits, and returns the text written, at the buffer's
-// start: format_int's digits, after its "-" or not, and format_u64's. A
-// base outside 2 to 36 writes nothing and returns "".
-format_u64_after :: (buffer: []u8, count: int, value: u64, base: int) -> string {
-    DIGITS :: "0123456789abcdefghijklmnopqrstuvwxyz";
-    if base < 2 || base > 36 { return ""; }
-    radix := cast(u64) base;
-
-    // The digits come from the least significant, by % and /, so they're
-    // counted first and then written from the last place back, each where
-    // it belongs: 0 is one digit.
-    digits := 1;
-    rest := value / radix;
-    while rest != 0 {
-        digits += 1;
-        rest /= radix;
-    }
-    left := value;
-    for 1..digits {
-        buffer[count + digits - it] = DIGITS[left % radix];
-        left /= radix;
-    }
-    // A buffer too small stops at the write above, which
-    // tests/run/basic_format_int_too_small.err names: keep it on its line.
-
-    text := cast(string) buffer;
-    text.count = count + digits;
-    return text;
-}
-
 // Reads s as an integer in base: an optional "+" or "-", then one digit or
 // more of the base, in either case, and nothing else, so no spaces, no
 // prefix such as 0x and no "_". Gives the value and true, or 0 and false
@@ -136,20 +110,6 @@ parse_int :: (s: string, base: int) -> int, bool {
     // negative value through the u64, as format_int's does the other way.
     if negative { return cast,trunc(int) (0 - magnitude), true; }
     return cast(int) magnitude, true;
-}
-
-// Writes word into buffer after the count bytes already there, and returns
-// the text written, at the buffer's start: format_float's "nan" and "inf",
-// the latter after a "-" or not.
-format_float_word :: (buffer: []u8, count: int, word: string) -> string {
-    end := count;
-    for word {
-        buffer[end] = it;
-        end += 1;
-    }
-    text := cast(string) buffer;
-    text.count = end;
-    return text;
 }
 
 // Writes value into buffer with decimals digits after the point, from 0 to
@@ -420,4 +380,53 @@ parse_float :: (s: string) -> float64, bool {
 
     if negative { value = -value; }
     return value, true;
+}
+
+// The module's own from here on (spec 2.14): format_int's, format_u64's
+// and format_float's steps.
+#scope_module
+
+// Writes value in base into buffer after the count bytes already there,
+// with lowercase digits, and returns the text written, at the buffer's
+// start: format_int's digits, after its "-" or not, and format_u64's. A
+// base outside 2 to 36 writes nothing and returns "".
+format_u64_after :: (buffer: []u8, count: int, value: u64, base: int) -> string {
+    DIGITS :: "0123456789abcdefghijklmnopqrstuvwxyz";
+    if base < 2 || base > 36 { return ""; }
+    radix := cast(u64) base;
+
+    // The digits come from the least significant, by % and /, so they're
+    // counted first and then written from the last place back, each where
+    // it belongs: 0 is one digit.
+    digits := 1;
+    rest := value / radix;
+    while rest != 0 {
+        digits += 1;
+        rest /= radix;
+    }
+    left := value;
+    for 1..digits {
+        buffer[count + digits - it] = DIGITS[left % radix];
+        left /= radix;
+    }
+    // A buffer too small stops at the write above, which
+    // tests/run/basic_format_int_too_small.err names: keep it on its line.
+
+    text := cast(string) buffer;
+    text.count = count + digits;
+    return text;
+}
+
+// Writes word into buffer after the count bytes already there, and returns
+// the text written, at the buffer's start: format_float's "nan" and "inf",
+// the latter after a "-" or not.
+format_float_word :: (buffer: []u8, count: int, word: string) -> string {
+    end := count;
+    for word {
+        buffer[end] = it;
+        end += 1;
+    }
+    text := cast(string) buffer;
+    text.count = end;
+    return text;
 }

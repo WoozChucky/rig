@@ -1199,6 +1199,17 @@ bool ast_is_build_program(Ast_File *file);
 // past its end and in a tree no loader made, which has no scopes.
 s32 ast_scope_of(Ast_File *file, s32 f);
 
+// The top-level names that scope `scope` of `file` makes public (visibility EXPORT, its files' alone),
+// sorted, in the arena: what a README lists.
+//
+// They are the names of its procedures, globals, constants (type aliases among them), structs, unions
+// and enums declared under #scope_export, or before any #scope_* (spec 2.14), in the files of that
+// scope, the taken branches of its top-level #ifs included, each once, in byte order. An operator is
+// in no scope, so it has none, nor has a broken entry, which the parser gave up on; nor is a named
+// import's name among them, which is never public. The list's elements are in the arena too, so the
+// caller neither frees it nor adds to it.
+Array<String> ast_public_names(Ast_File *file, s32 scope, Arena *a);
+
 // Whether position a comes before position b in the program: file by file
 // in load order (Ast_File.order), then line and column.
 bool ast_before(Ast_File *file, Position a, Position b);

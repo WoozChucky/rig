@@ -1,8 +1,9 @@
 // ast.cpp: dumping the syntax tree as S-expressions, what the tree's
 // operators mean, the order of a file's declarations: by position, file by
 // file in load order (before), which ast_declarations merges them in and
-// ast_sort_declarations puts each list in (see ast.h), and copying a
-// procedure's tree for an instance of a generic procedure (ast_clone).
+// ast_sort_declarations puts each list in (see ast.h), copying a
+// procedure's tree for an instance of a generic procedure (ast_clone), and
+// the names a scope makes public (ast_public_names).
 
 #include "ast.h"
 
@@ -1352,6 +1353,60 @@ bool ast_is_build_program(Ast_File *file) {
 s32 ast_scope_of(Ast_File *file, s32 f) {
     if (!file->scopes.count || f < 0 || f >= file->file_scope.count) return 0;
     return file->file_scope[f];
+}
+
+// The name top-level declaration `node` makes public in its scope (spec
+// 2.14): its name when it's of a kind that has one and is declared under
+// #scope_export; empty for any other, an operator and a broken entry
+// included.
+static String public_name(Ast *node) {
+    if (declared_visibility(node) != VISIBILITY_EXPORT) return {};
+    switch (node->kind) {
+    case AST_PROC: {
+        Ast_Proc *proc = (Ast_Proc *)node;
+        if (proc->op != TOKEN_EOF || proc->is_broken) return {};
+        return proc->name;
+    }
+    case AST_VAR: return ((Ast_Var *)node)->name;
+    case AST_CONST: return ((Ast_Const *)node)->name;
+    case AST_STRUCT: return ((Ast_Struct *)node)->name;
+    case AST_ENUM: return ((Ast_Enum *)node)->name;
+    default: return {};
+    }
+}
+
+// Whether name a comes before name b in byte order, a shorter name before
+// the longer one it starts.
+static bool name_before(String a, String b) {
+    s64 common = a.count < b.count ? a.count : b.count;
+    int order = memcmp(a.data, b.data, (size_t)common);
+    return order != 0 ? order < 0 : a.count < b.count;
+}
+
+// Adds the name `node` makes public (public_name) to `names`, which is
+// sorted and has room for it, when `node` is in scope `scope` and the name
+// isn't there already. An insertion sort: a module's public names are a few
+// hundred at most, and each goes in past the names before it.
+static void add_public_name(Ast_File *file, s32 scope, Ast *node, Array<String> *names) {
+    String name = public_name(node);
+    if (!name.count || ast_scope_of(file, node->pos.file) != scope) return;
+    s64 at = names->count;
+    while (at > 0 && name_before(name, names->data[at - 1])) at--;
+    if (at > 0 && string_eq(names->data[at - 1], name)) return;
+    memmove(names->data + at + 1, names->data + at, (size_t)(names->count - at) * sizeof(String));
+    names->data[at] = name;
+    names->count++;
+}
+
+Array<String> ast_public_names(Ast_File *file, s32 scope, Arena *a) {
+    // Room for every declaration's name, in the arena, so the list is never
+    // grown, which would realloc it.
+    Array<String> names = {};
+    names.capacity = file->procs.count + file->globals.count;
+    names.data = arena_new_array<String>(a, names.capacity ? names.capacity : 1);
+    for (s64 i = 0; i < file->procs.count; i++) add_public_name(file, scope, file->procs[i], &names);
+    for (s64 i = 0; i < file->globals.count; i++) add_public_name(file, scope, file->globals[i], &names);
+    return names;
 }
 
 void ast_add_declaration(Ast_File *file, Ast *decl) {

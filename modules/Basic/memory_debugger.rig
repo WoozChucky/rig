@@ -43,6 +43,14 @@
 // The debugger changes nothing a program does but refuse its mistakes: a
 // call it takes as good reaches the wrapped allocator as the helpers would
 // have made it, and gives back what that allocator gives.
+//
+// Five names here are the module's own (#scope_module, spec 2.14), at the
+// file's end: memory_debugger_plural, memory_debugger_write,
+// memory_debugger_bad_call, memory_debugger_gives_back_all and
+// memory_debugger_less, steps of the debugger's procedure and of its
+// report, which a program reaches through the debugger's allocator and
+// memory_debugger_report. A debugger stopped at memory_debugger_break
+// still shows memory_debugger_bad_call's frame, by its name.
 #load "allocators.rig";
 #load "builder.rig";
 #load "table.rig";
@@ -110,67 +118,6 @@ memory_debugger_init :: (debugger: *Memory_Debugger, wrapped: Allocator = contex
 // it: print *debugger in gdb gives its counts and break_at. A program built
 // unoptimised, the default, keeps the call; interpreted, nothing stops.
 memory_debugger_break :: (debugger: *Memory_Debugger) {
-}
-
-// The ending of a count's noun: "" for 1, "s" for any other count, so the
-// debugger writes "1 byte" and "2 bytes".
-memory_debugger_plural :: (n: int) -> string {
-    if n == 1 { return ""; }
-    return "s";
-}
-
-// Writes a line of the debugger's: at's place first, as PATH:LINE:COL: ,
-// when it has one (a line above 0), as a diagnostic or a runtime error
-// starts (spec 8.1), and then format with its {}s replaced by args, as
-// print does. It writes to standard output when the debugger's output is
-// null, as all of Basic does, and otherwise appends to output, whose
-// allocator must not be the debugger. Every line the debugger writes goes
-// through here, so where it writes is this procedure's choice alone.
-//
-// print allocates nothing, and print_to_builder takes only the heap's
-// memory and output's own allocator's, so writing is no allocation of the
-// debugger's.
-memory_debugger_write :: (debugger: *Memory_Debugger, at: Source_Code_Location, format: string, args: ..Any) {
-    if debugger.output == null {
-        if at.line > 0 { print("{}:{}:{}: ", at.file, at.line, at.column); }
-        print(format, ..args);
-    } else {
-        if at.line > 0 { print_to_builder(debugger.output, "{}:{}:{}: ", at.file, at.line, at.column); }
-        print_to_builder(debugger.output, format, ..args);
-    }
-}
-
-// Counts a bad call the debugger was given, a "free" or a "resize" (what),
-// and writes it at its place, at: of memory it never gave out when found
-// is null, named by the allocation the debugger will give next, since it
-// has no number of its own; otherwise of the allocation found is the
-// record of, which is already freed. Then it calls memory_debugger_break,
-// where a debugger attached stops. The caller doesn't pass the call on.
-memory_debugger_bad_call :: (debugger: *Memory_Debugger, at: Source_Code_Location, what: string, found: *Memory_Debugger_Record) {
-    debugger.bad_calls += 1;
-    if found == null {
-        memory_debugger_write(debugger, at, "memory debugger: {} of memory it never gave out, before allocation {}\n", what, debugger.allocations + 1);
-    } else {
-        memory_debugger_write(debugger, at, "memory debugger: {} of allocation {} ({} byte{}), which is already freed\n", what, found.number, found.size, memory_debugger_plural(found.size));
-    }
-    memory_debugger_break(debugger);
-}
-
-// Whether allocator's .FREE_ALL gives back everything it gave, so that a
-// debugger over it takes every allocation as freed at .FREE_ALL. The
-// protocol says .FREE_ALL gives back everything (Preload's README), and an
-// arena, a pool and the temporary storage do; the heap doesn't, as it
-// doesn't know what it gave, so it is false for the heap. A debugger gives
-// back what the allocator it wraps gives back, so for a debugger it is the
-// answer for its wrapped allocator, followed down a debugger over a
-// debugger. Any other allocator is taken at the protocol's word: one of the
-// program's own whose .FREE_ALL gives nothing back is taken as giving all.
-memory_debugger_gives_back_all :: (allocator: Allocator) -> bool {
-    if allocator.proc == heap_allocator_proc { return false; }
-    if allocator.proc == memory_debugger_allocator_proc {
-        return memory_debugger_gives_back_all((cast(*Memory_Debugger) allocator.data).wrapped);
-    }
-    return true;
 }
 
 // A memory debugger's allocator procedure; data is its *Memory_Debugger.
@@ -306,11 +253,6 @@ memory_debugger_allocator :: (debugger: *Memory_Debugger) -> Allocator {
     return Allocator.{memory_debugger_allocator_proc, debugger};
 }
 
-// Whether record a goes before record b, by number, for sort.
-memory_debugger_less :: (a: Memory_Debugger_Record, b: Memory_Debugger_Record) -> bool {
-    return a.number < b.number;
-}
-
 // Writes what debugger gave and hasn't taken back, one line per
 // allocation, at the place it was asked for at, in the order they were
 // given, then a line that counts the allocations, those not freed and
@@ -357,4 +299,73 @@ memory_debugger_report :: (debugger: *Memory_Debugger) -> bool {
 // again.
 memory_debugger_free :: (debugger: *Memory_Debugger) {
     table_free(*debugger.records);
+}
+
+// The module's own from here on (spec 2.14): the debugger's steps.
+#scope_module
+
+// The ending of a count's noun: "" for 1, "s" for any other count, so the
+// debugger writes "1 byte" and "2 bytes".
+memory_debugger_plural :: (n: int) -> string {
+    if n == 1 { return ""; }
+    return "s";
+}
+
+// Writes a line of the debugger's: at's place first, as PATH:LINE:COL: ,
+// when it has one (a line above 0), as a diagnostic or a runtime error
+// starts (spec 8.1), and then format with its {}s replaced by args, as
+// print does. It writes to standard output when the debugger's output is
+// null, as all of Basic does, and otherwise appends to output, whose
+// allocator must not be the debugger. Every line the debugger writes goes
+// through here, so where it writes is this procedure's choice alone.
+//
+// print allocates nothing, and print_to_builder takes only the heap's
+// memory and output's own allocator's, so writing is no allocation of the
+// debugger's.
+memory_debugger_write :: (debugger: *Memory_Debugger, at: Source_Code_Location, format: string, args: ..Any) {
+    if debugger.output == null {
+        if at.line > 0 { print("{}:{}:{}: ", at.file, at.line, at.column); }
+        print(format, ..args);
+    } else {
+        if at.line > 0 { print_to_builder(debugger.output, "{}:{}:{}: ", at.file, at.line, at.column); }
+        print_to_builder(debugger.output, format, ..args);
+    }
+}
+
+// Counts a bad call the debugger was given, a "free" or a "resize" (what),
+// and writes it at its place, at: of memory it never gave out when found
+// is null, named by the allocation the debugger will give next, since it
+// has no number of its own; otherwise of the allocation found is the
+// record of, which is already freed. Then it calls memory_debugger_break,
+// where a debugger attached stops. The caller doesn't pass the call on.
+memory_debugger_bad_call :: (debugger: *Memory_Debugger, at: Source_Code_Location, what: string, found: *Memory_Debugger_Record) {
+    debugger.bad_calls += 1;
+    if found == null {
+        memory_debugger_write(debugger, at, "memory debugger: {} of memory it never gave out, before allocation {}\n", what, debugger.allocations + 1);
+    } else {
+        memory_debugger_write(debugger, at, "memory debugger: {} of allocation {} ({} byte{}), which is already freed\n", what, found.number, found.size, memory_debugger_plural(found.size));
+    }
+    memory_debugger_break(debugger);
+}
+
+// Whether allocator's .FREE_ALL gives back everything it gave, so that a
+// debugger over it takes every allocation as freed at .FREE_ALL. The
+// protocol says .FREE_ALL gives back everything (Preload's README), and an
+// arena, a pool and the temporary storage do; the heap doesn't, as it
+// doesn't know what it gave, so it is false for the heap. A debugger gives
+// back what the allocator it wraps gives back, so for a debugger it is the
+// answer for its wrapped allocator, followed down a debugger over a
+// debugger. Any other allocator is taken at the protocol's word: one of the
+// program's own whose .FREE_ALL gives nothing back is taken as giving all.
+memory_debugger_gives_back_all :: (allocator: Allocator) -> bool {
+    if allocator.proc == heap_allocator_proc { return false; }
+    if allocator.proc == memory_debugger_allocator_proc {
+        return memory_debugger_gives_back_all((cast(*Memory_Debugger) allocator.data).wrapped);
+    }
+    return true;
+}
+
+// Whether record a goes before record b, by number, for sort.
+memory_debugger_less :: (a: Memory_Debugger_Record, b: Memory_Debugger_Record) -> bool {
+    return a.number < b.number;
 }
