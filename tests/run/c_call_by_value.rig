@@ -84,6 +84,21 @@ show_tagged16 :: (how: *u8, v: Tagged16) {
     }
 }
 
+// A defer runs after return has its value (spec 6.12), so what it changes
+// is no longer what's returned: not r's x when the result comes back in
+// registers (a Vector2, on both hosts), nor its m0 when it goes through the
+// hidden pointer (a Matrix, on both).
+deferred_vector2 :: (v: Vector2) -> Vector2 #c_call {
+    r := v;
+    defer r.x = 100;
+    return r;
+}
+deferred_matrix :: (v: Matrix) -> Matrix #c_call {
+    r := v;
+    defer r.m0 = 100;
+    return r;
+}
+
 // A struct named in a #c_call type inside its own declaration, before its
 // layout is known (Review Focus 4 of the plan).
 Node :: struct { value: int; visit: (n: Node) -> int #c_call; }
@@ -182,6 +197,9 @@ main :: () {
     xs[1] = next_s3(xs[0]);
     printf("array %d %d %d %d %d %d %d %d %d\n", xs[0].a[0], xs[0].a[1], xs[0].a[2], xs[1].a[0], xs[1].a[1],
            xs[1].a[2], xs[2].a[0], xs[2].a[1], xs[2].a[2]);
+
+    show_vector2("defer", deferred_vector2(.{1, 2}));
+    show_matrix("defer", deferred_matrix(.{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}));
 
     n := Node.{21, visit_node};
     printf("node %lld\n", n.visit(n));

@@ -1,0 +1,23 @@
+// Structs crossing to C by value, optimised (issue #236, spec 7.6, 10.2):
+// copies of tests/run's c_call_by_value.rig and foreign_by_value.rig, kept
+// the same, each built with optimize, so LLVM's O2 pipeline runs over their
+// pieces, byval copies and sret results, and each must print what the
+// unoptimised one prints. rig build of a file is never optimised, and a
+// build program takes no --link, so C's own side of c_by_value.rig isn't
+// here: these two have no C of their own. Each executable takes its file's
+// name.
+#import "Compiler";
+
+#run {
+    c_call := create_workspace("c_call_by_value");
+    o := get_build_options(c_call);
+    o.optimize = true;
+    set_build_options(c_call, o);
+    add_build_file(c_call, "c_call_by_value.rig");
+
+    foreign := create_workspace("foreign_by_value");
+    o = get_build_options(foreign);
+    o.optimize = true;
+    set_build_options(foreign, o);
+    add_build_file(foreign, "foreign_by_value.rig");
+}

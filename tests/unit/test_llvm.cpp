@@ -2909,6 +2909,33 @@ TEST(llvm_c_call_bodies_and_values_mark_byval_and_sret) {
     arena_free(&a);
 }
 
+TEST(llvm_optimises_structs_to_c) {
+    // C_BY_VALUE and C_CALL_BY_VALUE, lowered for each target, verify and
+    // make an object through LLVM's O2 pipeline (spec 10.2), as unoptimised:
+    // their pieces, byval copies and sret results are what the optimiser
+    // rewrites. tests/build/optimised_c runs what such a build makes.
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    const char *sources[] = {C_BY_VALUE, C_CALL_BY_VALUE};
+    const char *paths[] = {".build/by-value-windows.obj", ".build/by-value-linux.o"};
+    for (const char *source : sources) {
+        for (int optimize = 0; optimize < 2; optimize++) {
+            for (int t = 0; t < 2; t++) {
+                remove(paths[t]);
+                String error = {};
+                bool ok = llvm_emit_object(lower_source(&a, source, (Target)t), (Target)t, str(paths[t]), optimize,
+                                           &a, &error);
+                CHECK(ok);
+                if (!ok) fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
+                String bytes = {};
+                CHECK(os_read_file(&a, str(paths[t]), &bytes));
+                CHECK(bytes.count > 64);
+            }
+        }
+    }
+    arena_free(&a);
+}
+
 TEST(llvm_module_target_must_match) {
     // A module whose C signatures pass a struct was lowered for one target's
     // C: a Vector2 is a double on Linux, an i64 on Windows. Built for the
