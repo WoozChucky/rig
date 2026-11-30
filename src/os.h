@@ -192,6 +192,31 @@ void *os_reserve_inaccessible(u64 size);
 // and the same size.
 void os_release_inaccessible(void *p, u64 size);
 
+// Has a crash of the process flush every C stream first (issue #264): when
+// C that compile-time code calls faults or calls abort, what it and the
+// code printed before is still in C's buffers, stdout's and those of files
+// the code opened, and would be lost with the process. These are the
+// compiler's own C library's streams, the ones the interpreter's C writes
+// through (spec 10.8). The flush runs in the crash's own thread and then
+// lets the crash go on unchanged, so the process still dies of the same
+// fault or signal, with the same status. Windows: a top-level exception
+// filter (SetUnhandledExceptionFilter), which calls the one it replaced,
+// and a SIGABRT handler (signal), as the C runtime's abort reports through
+// SIGABRT, not an exception. Linux: one handler for SIGSEGV, SIGBUS,
+// SIGILL, SIGFPE and SIGABRT (sigaction, SA_RESETHAND), which flushes and
+// returns: the faulting instruction runs again, or abort raises SIGABRT
+// again, now with the default action. Process-wide and idempotent: the
+// first call installs it, from any thread, and later ones do nothing.
+//
+// Two crashes it can't help: one inside stdio itself (printf faulting on a
+// bad string while it holds stdout's lock), where the flush re-enters the
+// stream on the same thread, whose lock is recursive, so it doesn't
+// deadlock but may write the partial line garbled, and a second fault there
+// ends the process with the default action, as with no hook; and a C stack
+// overflow on Linux, where the handler has no stack to run on (no
+// sigaltstack), so the process dies as it would with no hook.
+void os_flush_streams_on_crash();
+
 // A function of the system's C library or of the OS, by name, for
 // compile-time C calls, or null. Linux: dlsym on dlopen("libc.so.6",
 // RTLD_LAZY | RTLD_NOLOAD), then on libm.so.6's, taken the same way (libc,

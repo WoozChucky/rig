@@ -7,6 +7,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <corecrt_startup.h>  // _configure_wide_argv
+#include <signal.h>           // signal and SIGABRT, for os_flush_streams_on_crash
 #include <stdlib.h>           // __p___argc, __p___wargv
 
 // GetLastError() of the last failing os_ function.
@@ -701,6 +702,43 @@ void *os_reserve_inaccessible(u64 size) {
 // MEM_RELEASE frees the whole reservation, and takes a size of 0.
 void os_release_inaccessible(void *p, [[maybe_unused]] u64 size) {
     VirtualFree(p, 0, MEM_RELEASE);
+}
+
+// The top-level exception filter os_flush_streams_on_crash replaced, null
+// if there was none.
+static LPTOP_LEVEL_EXCEPTION_FILTER os_previous_crash_filter;
+
+// Windows calls the top-level filter for an exception nothing handled, a
+// fault in any thread (the compiler's work runs on os_run_on_stack's, which
+// the C runtime's own handler around main doesn't cover), before it ends
+// the process. Flushed, the exception goes on as it would have: to the
+// filter this one replaced, or, with EXCEPTION_CONTINUE_SEARCH, to
+// Windows, which ends the process with the exception's code as its status.
+static LONG WINAPI os_flush_on_exception(EXCEPTION_POINTERS *exception) {
+    fflush(nullptr);
+    if (os_previous_crash_filter) return os_previous_crash_filter(exception);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// The C runtime's abort raises SIGABRT, which raises no exception, and
+// once this returns ends the process as it would with no handler, by a
+// fail-fast (0xC0000409).
+static void os_flush_on_abort(int) {
+    fflush(nullptr);
+}
+
+static bool os_install_crash_flush() {
+    os_previous_crash_filter = SetUnhandledExceptionFilter(os_flush_on_exception);
+    signal(SIGABRT, os_flush_on_abort);
+    return true;
+}
+
+// A static's initializer runs once, the first time, even when threads call
+// at the same time: installing twice would make the filter its own
+// previous one, which would call itself until the stack ran out.
+void os_flush_streams_on_crash() {
+    static bool installed = os_install_crash_flush();
+    (void)installed;
 }
 
 // kernel32.dll is in every process. ucrtbase.dll isn't the compiler's (its

@@ -12,7 +12,7 @@
 #include <sys/mman.h>  // mmap, for os_reserve_inaccessible
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <signal.h>  // kill
+#include <signal.h>  // kill; sigaction, for os_flush_streams_on_crash
 #include <time.h>    // clock_gettime
 #include <unistd.h>
 
@@ -544,6 +544,32 @@ void *os_reserve_inaccessible(u64 size) {
 
 void os_release_inaccessible(void *p, u64 size) {
     munmap(p, (size_t)size);
+}
+
+// Flushes, and returns. SA_RESETHAND has put back the default action
+// before this ran, so a fault happens again at the same instruction and
+// abort raises SIGABRT again, each now ending the process as it would have
+// with no handler, 128 + the signal to the shell. A fault inside the flush
+// does the same.
+static void os_flush_on_signal(int) {
+    fflush(nullptr);
+}
+
+static bool os_install_crash_flush() {
+    struct sigaction flush = {};
+    flush.sa_handler = os_flush_on_signal;
+    flush.sa_flags = SA_RESETHAND;
+    sigemptyset(&flush.sa_mask);
+    const int crashes[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+    for (int crash : crashes) sigaction(crash, &flush, nullptr);
+    return true;
+}
+
+// A static's initializer runs once, the first time, even when threads call
+// at the same time.
+void os_flush_streams_on_crash() {
+    static bool installed = os_install_crash_flush();
+    (void)installed;
 }
 
 // The compiler is linked with libc and libm dynamically (build.sh's -lm,

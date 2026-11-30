@@ -22,12 +22,14 @@
 #include <errno.h>    // ERANGE, for interp_windows_shares_the_compilers_streams_and_errno
 #include <process.h>  // _getpid, for interp_calls_a_windows_function
 #else
-#include <dlfcn.h>     // dlopen, dlsym, RTLD_LAZY, RTLD_NOLOAD and RTLD_DEFAULT, for interp_finds_c_functions_by_name
-#include <errno.h>     // errno, ENOMEM, for interp_procedure_values
-#include <execinfo.h>  // backtrace, for thunk_unwinds_through_the_thunk
-#include <pthread.h>   // pthread_atfork, for interp_finds_c_functions_by_name
-#include <sys/mman.h>  // mincore, for interp_procedure_values
-#include <unwind.h>    // _Unwind_Backtrace, for thunk_unwinds_the_callers_registers
+#include <dlfcn.h>         // dlopen, dlsym, RTLD_LAZY, RTLD_NOLOAD and RTLD_DEFAULT, for interp_finds_c_functions_by_name
+#include <errno.h>         // errno, ENOMEM, for interp_procedure_values
+#include <execinfo.h>      // backtrace, for thunk_unwinds_through_the_thunk
+#include <pthread.h>       // pthread_atfork, for interp_finds_c_functions_by_name
+#include <signal.h>        // SIGSEGV and SIGABRT, for interpret_mode_keeps_output_when_c_crashes
+#include <sys/mman.h>      // mincore, for interp_procedure_values
+#include <sys/resource.h>  // setrlimit, for interpret_mode_keeps_output_when_c_crashes
+#include <unwind.h>        // _Unwind_Backtrace, for thunk_unwinds_the_callers_registers
 #endif
 
 // The index of m's procedure `name`, which must be there.
@@ -4122,6 +4124,63 @@ TEST(interpret_mode_flushes_before_failing) {
     Process_Result r = interpret_test_run(&a, &path, 1, true);
     CHECK_STR(r.out, "before\n.build/tests/interp/fail.rig:5:12: runtime error: division by zero\n");
     CHECK_EQ(r.exit_code, 101);
+    arena_free(&a);
+}
+
+TEST(interpret_mode_keeps_output_when_c_crashes) {
+    // C that crashes the compiler (issue #264): strlen reading address 16
+    // faults, and abort ends the process. stdout is a pipe, so fully
+    // buffered: what printf wrote before is still in C's buffer when the
+    // crash comes, and comes out only because the crash hook
+    // (os_flush_streams_on_crash, which interp_new installs) flushes it
+    // first. The process still dies of the crash itself, with the status
+    // it had without the hook. The interpreter's thunk is on the stack when
+    // C faults, so on Windows the exception reaches the top-level filter
+    // through the thunk's unwind information.
+    //
+    // No crash dialog waits for a click on Windows, and no core file lands
+    // in the repository on Linux (where `ulimit -c` allows one): the child
+    // inherits both settings, as --touch-reserved sets them for itself.
+#ifdef _WIN32
+    SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
+#else
+    struct rlimit no_core = {0, 0};
+    setrlimit(RLIMIT_CORE, &no_core);
+#endif
+    Arena a = arena_make();
+    String crash = interpret_test_file(&a, "crash",
+                                       "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                       "strlen :: (s: *u8) -> u64 #foreign libc;\n"
+                                       "main :: () {\n"
+                                       "    printf(\"kept\\n\");\n"
+                                       "    n := strlen(cast(*u8) 16);\n"
+                                       "}\n");
+    Process_Result r = interpret_test_run(&a, &crash, 1, false);
+    CHECK_STR(r.out, "kept\n");
+    CHECK_STR(r.err, "");
+#ifdef _WIN32
+    CHECK_EQ(r.exit_code, (s32)EXCEPTION_ACCESS_VIOLATION);
+#else
+    CHECK_EQ(r.exit_code, 128 + SIGSEGV);
+#endif
+
+    // abort: once the hook's SIGABRT handler returns, the Universal C
+    // Runtime's ends the process with a fail-fast (0xC0000409, as with no
+    // handler), and glibc's raises SIGABRT again, with its default action.
+    String aborts = interpret_test_file(&a, "abort",
+                                        "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                        "abort :: () #foreign libc;\n"
+                                        "main :: () {\n"
+                                        "    printf(\"kept\\n\");\n"
+                                        "    abort();\n"
+                                        "}\n");
+    r = interpret_test_run(&a, &aborts, 1, false);
+    CHECK_STR(r.out, "kept\n");
+#ifdef _WIN32
+    CHECK_EQ(r.exit_code, (s32)0xC0000409);
+#else
+    CHECK_EQ(r.exit_code, 128 + SIGABRT);
+#endif
     arena_free(&a);
 }
 

@@ -473,17 +473,15 @@ static s64 interp_c_results(Ir_Proc *p) {
 // stored in memory a pointer argument points to, faults when C calls it
 // (spec 10.8).
 //
-// When the test mode has loaded a library of its own (interp_add_c_library,
-// a test's C), what the program printed is flushed before each call, so
-// that output survives a fault in that C, which would end the process
-// with it still in the buffer. rig itself loads none, and its C calls,
-// printf's in a loop among them, keep their buffering.
+// Nothing is flushed before the call, so C's calls, printf's in a loop
+// among them, keep their buffering. What the program printed survives a
+// fault or an abort in C all the same: the crash hook interp_new installs
+// (os_flush_streams_on_crash) flushes C's streams before the process dies.
 static bool interp_call_c(Interp *in, void *target, const Ir_Param *results, s64 count, u64 *out) {
     if (in->c_given_rig) return false;
     for (s64 k = 0; k < in->c_values.count; k++) {
         if (in->c_types[k] == IR_PTR && interp_in_proc_range(in, in->c_values[k])) return false;
     }
-    if (interp_c_libraries.count) fflush(nullptr);
     Thunk_Call call = {};
     call.target = target;
     thunk_place(&call, in->c_types.data, in->c_exts.data, in->c_byvals.data, in->c_values.data,
@@ -1012,6 +1010,10 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
 // The interface
 
 Interp *interp_new(Ir_Module *m) {
+    // What runs here may call C, and C that crashes takes the compiler with
+    // it: C's streams are flushed first, so what was printed before the
+    // crash isn't lost with the process (issue #264). Once per process.
+    os_flush_streams_on_crash();
     // The interpreter calls the host's C: a module whose C signatures pass
     // an aggregate as another system's C does would hand it the wrong
     // pieces, so it runs only one lowered for the host (issue #236).
