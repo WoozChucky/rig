@@ -22,11 +22,13 @@
 // every function of <stdio.h>, <stdlib.h>, <string.h>, <math.h>, <ctype.h>
 // and <time.h> (7.21, 7.22, 7.24, 7.12, 7.4, 7.27), but the ones C defines
 // only as macros (math.h's isnan and signbit, ...), which have no address,
-// and aligned_alloc, which UCRT doesn't have. gets is gone since C11. A few
-// can't be used from Rig: div, ldiv and lldiv return a struct, which a
-// foreign procedure can't (Rig's spec, 7.6). They are C's, so they're here.
-// The v... functions can: their va_list is, on Windows, a pointer to 8-byte
-// argument slots, which a Rig program can build itself.
+// and aligned_alloc, which UCRT doesn't have. gets is gone since C11. div,
+// ldiv and lldiv return a struct, which a foreign procedure takes back by
+// value as C does (Rig's spec, 7.6): the 8-byte div_t and ldiv_t in rax,
+// the 16-byte lldiv_t through a pointer the caller passes, as the thunk
+// calls them (thunk.h). The v... functions can be called from Rig too:
+// their va_list is, on Windows, a pointer to 8-byte argument slots, which a
+// Rig program can build itself.
 //
 // Three more aren't C17's functions but UCRT's behind C17's macros, which
 // a Rig program can only reach by calling them: __acrt_iob_func, which

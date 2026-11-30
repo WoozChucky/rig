@@ -44,13 +44,18 @@
 // range, goes through a thunk (thunk.h), the arguments typed by the
 // callee's parameters and, past them, a variadic call's by their values'
 // types; a null address fails, "null procedure call", as the compiled
-// program's check does. C can't call back into the interpreter, so a C
+// program's check does. A struct C takes or returns by value crosses as
+// lowering made it for the host (c_abi.h, issue #236): its pieces are
+// scalar arguments and results like any other, a ptr byval's bytes the
+// thunk copies onto the stack, and a struct returned in memory comes back
+// through the pointer passed first, so the thunk takes every result from
+// rax, rdx, xmm0 and xmm1. C can't call back into the interpreter, so a C
 // call given a Rig procedure, as any pointer argument, fixed or variadic,
 // fails: "a Rig procedure can't be passed to C at compile time, for now".
 // The IR can't tell a procedure-typed parameter from a *void, so both are
-// refused; one C gets some other way (in memory, as an integer) faults
-// when C calls it. A C function that ends the process (exit) ends the
-// compiler.
+// refused; one C gets some other way (in memory, inside a struct passed by
+// value, as an integer) faults when C calls it. A C function that ends the
+// process (exit) ends the compiler.
 //
 // A #compiler procedure (spec 7.9) has no body and no C function: the
 // compiler does it, in C++ (compiler_module.h does the Compiler module's).

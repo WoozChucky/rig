@@ -27,7 +27,8 @@
 //      lowest address; one push at a time touches the stack in order, so a
 //      Windows guard page is never jumped over, however many there are;
 //   4. on Windows, leave the 32 bytes of shadow space below them;
-//   5. load the argument registers, call, and store rax and xmm0;
+//   5. load the argument registers, call, and store rax, xmm0, rdx and
+//      xmm1, all four whatever the function returns;
 //   6. restore the stack pointer from rbp, and rbx and rbp from the stack.
 // They differ in step 1's order. Windows' unwind codes ask for the frame
 // register to be set after the pushes, so the unwinder can find them from
@@ -55,6 +56,8 @@ static_assert(offsetof(Thunk_Call, stack_count) == 128);
 static_assert(offsetof(Thunk_Call, vector_count) == 136);
 static_assert(offsetof(Thunk_Call, rax) == 144);
 static_assert(offsetof(Thunk_Call, xmm0) == 152);
+static_assert(offsetof(Thunk_Call, rdx) == 160);
+static_assert(offsetof(Thunk_Call, xmm1) == 168);
 
 #ifdef _WIN32
 
@@ -104,6 +107,8 @@ rig_thunk_call:
     callq *(%rbx)                 # call target
     movq %rax, 144(%rbx)          # rax: an integer or pointer result
     movq %xmm0, 152(%rbx)         # xmm0: a float result
+    movq %rdx, 160(%rbx)          # rdx and xmm1: nothing Windows returns in, kept as on SysV
+    movq %xmm1, 168(%rbx)
     leaq 0(%rbp), %rsp            # drop the shadow space, the stack arguments and the padding
     popq %rbx                     # restore the caller's rbx
     popq %rbp                     # and rbp
@@ -163,6 +168,8 @@ rig_thunk_call:
     callq *(%rbx)                 # call target
     movq %rax, 144(%rbx)          # rax: an integer or pointer result
     movq %xmm0, 152(%rbx)         # xmm0: a float result
+    movq %rdx, 160(%rbx)          # rdx: a struct's second integer piece
+    movq %xmm1, 168(%rbx)         # xmm1: a struct's second float piece
     leaq -8(%rbp), %rsp           # drop the stack arguments and the padding, back to the saved rbx
     popq %rbx                     # restore the caller's rbx
     popq %rbp                     # and rbp
@@ -195,8 +202,8 @@ static u64 thunk_widen(u64 v, Ir_Type type, Ir_Ext ext) {
 
 #endif
 
-void thunk_place(Thunk_Call *call, const Ir_Type *types, [[maybe_unused]] const Ir_Ext *exts, const u64 *values,
-                 s64 count, Array<u64> *stack) {
+void thunk_place(Thunk_Call *call, const Ir_Type *types, [[maybe_unused]] const Ir_Ext *exts,
+                 [[maybe_unused]] const s64 *byvals, const u64 *values, s64 count, Array<u64> *stack) {
     memset(call->ints, 0, sizeof call->ints);
     memset(call->floats, 0, sizeof call->floats);
     call->vector_count = 0;
@@ -207,8 +214,10 @@ void thunk_place(Thunk_Call *call, const Ir_Type *types, [[maybe_unused]] const 
     // (printf) reads it from the integer register, a fixed parameter from
     // the xmm one, and the thunk doesn't know which this is. A narrow
     // integer's upper bits are the callee's to ignore, so canonical values
-    // go as they are.
+    // go as they are. A struct is never byval here: C passes one of 1, 2, 4
+    // or 8 bytes as an integer and any other as a ptr to a copy (c_abi.h).
     for (s64 i = 0; i < count; i++) {
+        RIG_ASSERT(byvals[i] == 0);
         if (i < 4) {
             call->ints[i] = values[i];
             if (ir_is_float(types[i])) call->floats[i] = values[i];
@@ -219,10 +228,22 @@ void thunk_place(Thunk_Call *call, const Ir_Type *types, [[maybe_unused]] const 
 #else
     // Integers and floats counted apart: each takes the next register of
     // its kind while there is one, and the stack once they run out, in the
-    // order of the arguments, whatever kind went there before.
+    // order of the arguments, whatever kind went there before. A byval
+    // argument's bytes go on the stack at once, 8 to a slot, in that same
+    // order, taking no register: the classifier sent the struct there
+    // because its pieces didn't fit, or it is over 16 bytes, and C reads it
+    // from its place among the stack arguments. Rig has no type aligned
+    // above 8, so no slot needs padding before it.
     s64 ints = 0, floats = 0;
     for (s64 i = 0; i < count; i++) {
-        if (ir_is_float(types[i])) {
+        if (byvals[i] > 0) {
+            const u8 *bytes = (const u8 *)(uintptr_t)values[i];
+            for (s64 at = 0; at < byvals[i]; at += 8) {
+                u64 slot = 0;
+                memcpy(&slot, bytes + at, (size_t)(byvals[i] - at < 8 ? byvals[i] - at : 8));
+                array_add(stack, slot);
+            }
+        } else if (ir_is_float(types[i])) {
             if (floats < 8) {
                 call->floats[floats++] = values[i];
             } else {
@@ -243,24 +264,42 @@ void thunk_place(Thunk_Call *call, const Ir_Type *types, [[maybe_unused]] const 
     call->stack_count = (u64)stack->count;
 }
 
-u64 thunk_result(Thunk_Call *call, Ir_Type type) {
-    // The callee sets only its result's own bits, on both conventions: a
-    // narrow integer's, leaving the bits above it undefined, and an f32's,
-    // xmm0's low 32. (clang marks an s8 or s16 result signext on SysV, but
-    // the ABI doesn't ask the callee to widen it, and LLVM's x86-64 backend
-    // doesn't.) So every narrow integer is masked here; a bool is 0 or 1 in
-    // al, so rax & 1.
+// A result's canonical bits from the register it came back in, of IR type
+// `type`. The callee sets only its result's own bits, on both conventions:
+// a narrow integer's, leaving the bits above it undefined, and an f32's,
+// the register's low 32. (clang marks an s8 or s16 result signext on SysV,
+// but the ABI doesn't ask the callee to widen it, and LLVM's x86-64 backend
+// doesn't.) So every narrow integer is masked here; a bool is 0 or 1 in
+// al, so the register & 1.
+static u64 thunk_bits(u64 reg, Ir_Type type) {
     switch (type) {
-    case IR_VOID: return 0;
-    case IR_I1: return call->rax & 1;
-    case IR_I8: return call->rax & 0xFF;
-    case IR_I16: return call->rax & 0xFFFF;
-    case IR_I32: return call->rax & 0xFFFFFFFF;
+    case IR_VOID: break;
+    case IR_I1: return reg & 1;
+    case IR_I8: return reg & 0xFF;
+    case IR_I16: return reg & 0xFFFF;
+    case IR_I32:
+    case IR_F32: return reg & 0xFFFFFFFF;
     case IR_I64:
-    case IR_PTR: return call->rax;
-    case IR_F32: return call->xmm0 & 0xFFFFFFFF;
-    case IR_F64: return call->xmm0;
+    case IR_PTR:
+    case IR_F64: return reg;
     }
-    RIG_ASSERT(!"not an IR type");
+    RIG_ASSERT(!"not a result's IR type");
     return 0;
+}
+
+void thunk_results(Thunk_Call *call, const Ir_Param *results, s64 count, u64 *out) {
+    // The registers of each kind in the order C fills them: a struct's
+    // first integer piece in rax and its second in rdx, its first float
+    // piece in xmm0 and its second in xmm1, whichever kind comes first
+    // (SysV's {double, long} is xmm0 then rax). A lone result is rax or
+    // xmm0, on both conventions.
+    RIG_ASSERT(count >= 0 && count <= 2);
+    u64 ints[2] = {call->rax, call->rdx};
+    u64 floats[2] = {call->xmm0, call->xmm1};
+    s64 next_int = 0, next_float = 0;
+    for (s64 i = 0; i < count; i++) {
+        Ir_Type type = results[i].type;
+        u64 reg = ir_is_float(type) ? floats[next_float++] : ints[next_int++];
+        out[i] = thunk_bits(reg, type);
+    }
 }

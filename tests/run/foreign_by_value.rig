@@ -1,0 +1,77 @@
+// The C library's own functions that take or return a struct by value
+// (issue #236, spec 7.6): div, ldiv, lldiv and imaxdiv return a struct of
+// a quotient and a remainder, and csqrt, csqrtf, cabs and cabsf take or
+// return a complex number, which C lays out as a struct of two floats, as
+// Complex and Complexf are. Each is called directly and then through a
+// #c_call value taken from it. Only the C library's, so it runs compiled
+// and interpreted alike, the interpreter calling C through its thunks.
+// What crosses differs between the hosts: on Linux Div and Complexf come
+// back in one register, Lldiv in two integer ones and Complex in two SSE
+// ones; on Windows Div, Complexf and Ldiv are 8 bytes, in one integer
+// register, and Lldiv and Complex 16, so a Complex is passed by reference
+// and every 16-byte result comes back through a hidden pointer.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+Div :: struct { quot: s32; rem: s32; }
+Lldiv :: struct { quot: s64; rem: s64; }
+Complex :: struct { re: float64; im: float64; }
+Complexf :: struct { re: float32; im: float32; }
+
+div :: (numerator: s32, denominator: s32) -> Div #foreign libc;
+lldiv :: (numerator: s64, denominator: s64) -> Lldiv #foreign libc;
+imaxdiv :: (numerator: s64, denominator: s64) -> Lldiv #foreign libc;
+csqrt :: (z: Complex) -> Complex #foreign libc;
+csqrtf :: (z: Complexf) -> Complexf #foreign libc;
+cabs :: (z: Complex) -> float64 #foreign libc;
+cabsf :: (z: Complexf) -> float32 #foreign libc;
+
+// C's long is 32 bits on Windows and 64 on Linux, so ldiv_t is 8 bytes on
+// one and 16 on the other.
+#if OS == .WINDOWS {
+    Ldiv :: struct { quot: s32; rem: s32; }
+    ldiv :: (numerator: s32, denominator: s32) -> Ldiv #foreign libc;
+} else {
+    Ldiv :: struct { quot: s64; rem: s64; }
+    ldiv :: (numerator: s64, denominator: s64) -> Ldiv #foreign libc;
+}
+
+main :: () {
+    d := div(-17, 5);
+    printf("div(-17, 5) = %d %d\n", d.quot, d.rem);
+    l := ldiv(-17, 5);
+    printf("ldiv(-17, 5) = %lld %lld\n", cast(s64) l.quot, cast(s64) l.rem);
+    ll := lldiv(17, 5);
+    printf("lldiv(17, 5) = %lld %lld\n", ll.quot, ll.rem);
+    m := imaxdiv(17, 5);
+    printf("imaxdiv(17, 5) = %lld %lld\n", m.quot, m.rem);
+    z := csqrt(.{-9, 0});
+    printf("csqrt(-9) = %g %g\n", z.re, z.im);
+    printf("cabs(3+4i) = %g\n", cabs(.{3, 4}));
+    zf := csqrtf(.{-4, 0});
+    printf("csqrtf(-4) = %g %g\n", zf.re, zf.im);
+    printf("cabsf(6+8i) = %g\n", cabsf(.{6, 8}));
+
+    // The same through each one's value.
+    div_value := div;
+    d = div_value(-17, 5);
+    printf("value div(-17, 5) = %d %d\n", d.quot, d.rem);
+    ldiv_value := ldiv;
+    l = ldiv_value(-17, 5);
+    printf("value ldiv(-17, 5) = %lld %lld\n", cast(s64) l.quot, cast(s64) l.rem);
+    lldiv_value := lldiv;
+    ll = lldiv_value(17, 5);
+    printf("value lldiv(17, 5) = %lld %lld\n", ll.quot, ll.rem);
+    imaxdiv_value := imaxdiv;
+    m = imaxdiv_value(17, 5);
+    printf("value imaxdiv(17, 5) = %lld %lld\n", m.quot, m.rem);
+    csqrt_value := csqrt;
+    z = csqrt_value(.{-9, 0});
+    printf("value csqrt(-9) = %g %g\n", z.re, z.im);
+    cabs_value := cabs;
+    printf("value cabs(3+4i) = %g\n", cabs_value(.{3, 4}));
+    csqrtf_value := csqrtf;
+    zf = csqrtf_value(.{-4, 0});
+    printf("value csqrtf(-4) = %g %g\n", zf.re, zf.im);
+    cabsf_value := cabsf;
+    printf("value cabsf(6+8i) = %g\n", cabsf_value(.{6, 8}));
+}
