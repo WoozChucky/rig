@@ -55,9 +55,11 @@
 // call given a Rig procedure, as any pointer argument, fixed or variadic,
 // fails: "a Rig procedure can't be passed to C at compile time, for now".
 // The IR can't tell a procedure-typed parameter from a *void, so both are
-// refused; one C gets some other way (in memory, inside a struct passed by
-// value, as an integer) faults when C calls it. A C function that ends the
-// process (exit) ends the compiler.
+// refused, and so is a pointer or a procedure value inside a struct C takes
+// by value, wherever it lies in it (Ir_Param.addresses); one C gets some
+// other way (in memory a pointer argument points to, as an integer) faults
+// when C calls it. A C function that ends the process (exit) ends the
+// compiler.
 //
 // A #compiler procedure (spec 7.9) has no body and no C function: the
 // compiler does it, in C++ (compiler_module.h does the Compiler module's).

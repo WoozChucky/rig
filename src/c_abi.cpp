@@ -57,8 +57,8 @@ static void c_classify(Type *t, s64 offset, C_Class classes[2]) {
 }
 
 s32 c_sysv_pieces(Type *t, Ir_Type pieces[2]) {
-    RIG_ASSERT(type_is_aggregate(t));
-    if (t->size == 0 || t->size > 16) return 0;
+    RIG_ASSERT(type_is_aggregate(t) && t->size > 0);
+    if (t->size > 16) return 0;
     C_Class classes[2] = {C_CLASS_NONE, C_CLASS_NONE};
     c_classify(t, 0, classes);
     s32 count = (s32)((t->size + 7) / 8);
@@ -76,7 +76,8 @@ s64 c_piece_bytes(Target t, Type *aggregate) {
 }
 
 // The integer register of a Windows aggregate of `size` bytes, 1, 2, 4 or
-// 8: i8, i16, i32 or i64; IR_VOID for any other size, passed by reference.
+// 8: i8, i16, i32 or i64; IR_VOID for any other size (above 0), passed by
+// reference.
 static Ir_Type c_windows_piece(s64 size) {
     switch (size) {
     case 1: return IR_I8;
@@ -93,6 +94,7 @@ static Ir_Type c_windows_piece(s64 size) {
 // Parameters go by position, so none depends on the ones before it.
 static C_Part c_windows_part(Type *t) {
     if (!type_is_aggregate(t)) return {C_PASS_SCALAR, 0, {}};
+    RIG_ASSERT(t->size > 0);
     Ir_Type piece = c_windows_piece(t->size);
     if (piece == IR_VOID) return {C_PASS_REFERENCE, 0, {}};
     return {C_PASS_PIECES, 1, {piece, IR_VOID}};
@@ -104,15 +106,14 @@ static C_Part c_windows_part(Type *t) {
 // is left, and goes on the stack, taking none, when none is; an aggregate
 // takes all its pieces' registers when they all fit, and otherwise goes to
 // MEMORY, on the stack whole, taking none, so a later argument may still
-// fit in what's left. Size 0 is ignored. A result's part is the same, with
-// registers enough (rax and rdx, xmm0 and xmm1 are always free for it).
+// fit in what's left. A result's part is the same, with registers enough
+// (rax and rdx, xmm0 and xmm1 are always free for it).
 static C_Part c_sysv_part(Type *t, s32 *ints, s32 *sses) {
     if (!type_is_aggregate(t)) {
         s32 *left = t->kind == TYPE_FLOAT ? sses : ints;
         if (*left > 0) (*left)--;
         return {C_PASS_SCALAR, 0, {}};
     }
-    if (t->size == 0) return {C_PASS_IGNORED, 0, {}};
     C_Part part = {C_PASS_PIECES, 0, {}};
     part.piece_count = c_sysv_pieces(t, part.pieces);
     if (part.piece_count == 0) return {C_PASS_MEMORY, 0, {}};
@@ -134,7 +135,7 @@ C_Signature c_signature(Target t, Type **params, s64 param_count, Type *result) 
         s32 ints = 2, sses = 2;  // rax and rdx, xmm0 and xmm1
         s.result = windows ? c_windows_part(result) : c_sysv_part(result, &ints, &sses);
         s.sret = s.result.pass == C_PASS_MEMORY || s.result.pass == C_PASS_REFERENCE;
-        s.has_result = s.result.pass != C_PASS_IGNORED;
+        s.has_result = true;
     }
     // SysV's six integer and eight SSE argument registers; the sret
     // pointer, a hidden first argument, takes rdi.

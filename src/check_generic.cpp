@@ -1935,6 +1935,9 @@ static bool modify_bindings(Checker *c, Ast_Modify *modify, String name, Array<G
         if (same_bindings(modify->runs[i]->given, given)) run = modify->runs[i];
     }
     if (!run) {
+        // A C part sized only now, of size 0, is refused (check_c_sizes)
+        // before the block's code is lowered: the block doesn't run.
+        if (!check_c_sizes(c, false)) return false;
         run = arena_new<Modify_Run>(c->arena);
         make_bindings(c, given, &run->given);
         for (s64 k = 0; k < given.count; k++) array_add(&run->result, given[k]);

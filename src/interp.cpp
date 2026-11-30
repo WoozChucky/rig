@@ -86,6 +86,7 @@ struct Interp {
     Array<s64> c_byvals;  // each one's Ir_Param.byval: 0 but for a ptr byval, its struct's bytes
     Array<u64> c_values;
     Array<u64> c_stack;
+    bool c_given_rig;     // an argument's struct holds a Rig procedure's value (interp_c_argument)
     // What does the #compiler procedures' calls (interp_set_compiler), and
     // what it's given with each; null: nothing, and each call fails.
     Interp_Compiler_Call *compiler;
@@ -374,6 +375,7 @@ static String interp_not_in_c(Arena *a, Ir_Proc *p) {
 
 // Starts gathering a C call's arguments.
 static void interp_c_start(Interp *in) {
+    in->c_given_rig = false;
     in->c_types.count = 0;
     in->c_exts.count = 0;
     in->c_byvals.count = 0;
@@ -387,15 +389,28 @@ static void interp_c_start(Interp *in) {
 // one more scalar, and a ptr byval is the address of the struct's bytes,
 // which the thunk copies onto the stack. One past them, a variadic call's,
 // goes as its value's type says, one of C's promoted types already
-// (lowering converts it): i32, i64, f64 or ptr.
+// (lowering converts it): i32, i64, f64 or ptr. A struct's part whose
+// pointers and procedure values (Ir_Param.addresses) hold an address in
+// the Rig procedures' range, a piece itself or what a ptr part points to,
+// marks the call as giving C a Rig procedure (interp_call_c).
 static void interp_c_argument(Interp *in, Ir_Proc *callee, s64 k, u64 value, Ir_Type value_type) {
     Ir_Type type = value_type;
     Ir_Ext ext = IR_EXT_NONE;
     s64 byval = 0;
     if (k < callee->params.count) {
-        type = callee->params[k].type;
-        ext = callee->params[k].ext;
-        byval = callee->params[k].byval;
+        const Ir_Param *param = &callee->params[k];
+        type = param->type;
+        ext = param->ext;
+        byval = param->byval;
+        for (s64 i = 0; i < param->address_count; i++) {
+            u64 address = value;
+            if (type == IR_PTR) {
+                memcpy(&address, (const u8 *)(uintptr_t)value + param->addresses[i], sizeof address);
+            } else {
+                RIG_ASSERT(param->addresses[i] == 0);
+            }
+            if (interp_in_proc_range(in, address)) in->c_given_rig = true;
+        }
     }
     array_add(&in->c_types, type);
     array_add(&in->c_exts, ext);
@@ -426,14 +441,24 @@ static s64 interp_c_results(Ir_Proc *p) {
 // other address there, all of which C would fault on, at once or when it
 // keeps one and calls it later: interp.h). A procedure value is a ptr,
 // through a procedure type or a *void alike, so only pointers are looked
-// at: an integer, a count or a size, may lie in the range by chance, and so
-// may a struct's integer piece. A struct's bytes, which a ptr byval points
-// to, aren't looked into either, as no memory is: a procedure C is given
-// inside a struct faults when C calls it (spec 10.8).
+// at: an integer, a count or a size, may lie in the range by chance. A
+// struct C takes by value is looked into the same way, at its pointers and
+// procedure values alone, wherever they lie in it (interp_c_argument), so
+// its integer fields aren't. A Rig procedure C is given some other way,
+// stored in memory a pointer argument points to, faults when C calls it
+// (spec 10.8).
+//
+// When the test mode has loaded a library of its own (interp_add_c_library,
+// a test's C), what the program printed is flushed before each call, so
+// that output survives a fault in that C, which would end the process
+// with it still in the buffer. rig itself loads none, and its C calls,
+// printf's in a loop among them, keep their buffering.
 static bool interp_call_c(Interp *in, void *target, const Ir_Param *results, s64 count, u64 *out) {
+    if (in->c_given_rig) return false;
     for (s64 k = 0; k < in->c_values.count; k++) {
         if (in->c_types[k] == IR_PTR && interp_in_proc_range(in, in->c_values[k])) return false;
     }
+    if (interp_c_libraries.count) fflush(nullptr);
     Thunk_Call call = {};
     call.target = target;
     thunk_place(&call, in->c_types.data, in->c_exts.data, in->c_byvals.data, in->c_values.data,

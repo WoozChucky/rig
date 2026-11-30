@@ -864,6 +864,17 @@ TEST(os_loads_a_library) {
     CHECK_STR(error, string_cstr(&a, string_printf(&a, "cannot open shared object file: %s", reason(&a, ENOENT))));
 #endif
 #ifdef _WIN32
+    // A file that is no library: the system's "%1 is not a valid Win32
+    // application", with the file put in for the %1, as given.
+    String text_file = str(".build/tests/not-a-library.dll");
+    CHECK(os_write_file(text_file, str("text\n")));
+    error = {};
+    CHECK(!os_load_library(&a, text_file, &library, &error));
+    String bad_format = str(reason(&a, ERROR_BAD_EXE_FORMAT));
+    CHECK(bad_format.count > 2 && bad_format.data[0] == '%' && bad_format.data[1] == '1');
+    CHECK_STR(error, string_cstr(&a, string_printf(&a, STR_FMT STR_FMT, STR_ARG(text_file),
+                                                   STR_ARG(string_slice(bad_format, 2, bad_format.count - 2)))));
+    remove(string_cstr(&a, text_file));
     error = {};
     CHECK(os_load_library(&a, str("kernel32.dll"), &library, &error));
     CHECK_STR(error, "");

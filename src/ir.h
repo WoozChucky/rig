@@ -180,8 +180,8 @@
 //   slot of its own its prologue fills (lower.cpp's lower_body); a tagged
 //   union's case's it as a slot holding the member's address, a *M, as an
 //   aggregate parameter is described as its pointer (lower.cpp's
-//   lower_tagged_case). And the context (spec 7.10), which the
-//   source doesn't declare, so it's artificial (Ir_Var.artificial): the
+//   lower_tagged_case). And the context (spec 7.10), which the source
+//   doesn't declare, so it's artificial (Ir_Var.artificial): the
 //   hidden parameter, the first parameter after the result pointers (arg 1,
 //   the visible ones from 2), in its slot, at the procedure's name; in main
 //   and a run's procedure, the slot holding default_context's address, a
@@ -462,6 +462,17 @@ struct Ir_Param {
     s64 byval;  // a parameter that is a ptr to a Linux aggregate C passes on the stack (MEMORY), its
                 // bytes, which the call copies there (LLVM's byval): printed ptr byval(N); 0 otherwise,
                 // and always for a result
+    // A C signature's parameter that is part of an aggregate C takes by
+    // value: where in it its pointers and procedure values lie, at any depth
+    // (a field's, an element's, a union's member's), address_count offsets
+    // into the bytes a ptr parameter points to (a byval's, or the caller's
+    // copy on Windows), or, for a piece, into the piece, whose pointer can
+    // only be the whole of it (offset 0). In the lowering's arena; null with
+    // none, and for every other parameter. Not printed: only the
+    // interpreter reads them, to refuse a C call that would give C a Rig
+    // procedure inside a struct (interp.h).
+    const s64 *addresses = nullptr;
+    s64 address_count = 0;
 };
 
 // A lexical block of a procedure (see "Debug information" above): the part
@@ -513,6 +524,11 @@ struct Ir_Var {
                        // 32 bits: debug_constant_bits); 0 for the other kinds
     bool artificial;   // made by the compiler, not declared in the source: the context (spec
                        // 10.7), the hidden parameter or a slot holding the current one
+    bool by_reference = false;  // a C signature's struct, union or tagged union parameter that C
+                                // passed by a pointer to a copy (c_abi.h's C_PASS_REFERENCE: on
+                                // Windows, any size but 1, 2, 4 and 8), its slot the prologue's
+                                // copy of it (lower.cpp's receive_c_parameter), which the backend
+                                // describes as cdb reads it (llvm_backend.cpp's declare_variables)
 };
 
 struct Ir_Proc {

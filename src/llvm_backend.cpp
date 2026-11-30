@@ -4,7 +4,6 @@
 #include "version.h"  // the debug information's producer
 
 #include "ast.h"  // a struct type's declaration (Type.decl): where it and its fields are
-#include "c_abi.h"  // which struct parameters C passes by reference (referenced_parameters)
 
 #include <llvm-c/Analysis.h>
 #include <llvm-c/Core.h>
@@ -279,9 +278,9 @@ static void mark_extensions(Backend *b, Ir_Proc *p, LLVMValueRef function_or_cal
 // points at is, whatever the aggregate's own alignment (lower.cpp's
 // pass_c_argument), as clang aligns its. Without the mark LLVM would pass
 // the pointer itself, in a register, where C looks for the bytes on the
-// stack. Windows has none: there a struct C passes in memory
-// is passed by reference, a plain ptr to the caller's copy (lowering made
-// it), as clang passes it.
+// stack. Windows has none: there a struct C passes in memory is passed by
+// reference, a plain ptr to the caller's copy (lowering made it), as clang
+// passes it.
 static void mark_c_parameters(Backend *b, Ir_Proc *p, LLVMValueRef function_or_call, bool is_call) {
     LLVMContextRef c = b->context;
     if (ir_has_sret(p)) {
@@ -1212,9 +1211,10 @@ static Debug_Type debug_enum(Backend *b, Type *t) {
 // own convention isn't how C would pass the same types: an aggregate is
 // never passed or returned in registers. A struct, array, view, resizable
 // array or string parameter is a pointer to the caller's copy, so its type
-// here is a pointer to the aggregate. An aggregate result isn't returned at all: the caller passes a
-// pointer to a temporary, which `return` copies the value into, a hidden
-// parameter before the visible ones (one per aggregate result, in order).
+// here is a pointer to the aggregate. An aggregate result isn't returned
+// at all: the caller passes a pointer to a temporary, which `return`
+// copies the value into, a hidden parameter before the visible ones (one
+// per aggregate result, in order).
 // So the list is the result's type first, the one scalar result when
 // there's exactly one, and none (null) otherwise: no scalar result, or
 // several, which LLVM returns together in a way no C type describes; then
@@ -1233,8 +1233,9 @@ static Debug_Type debug_enum(Backend *b, Type *t) {
 // struct then travels, in registers, copied onto the stack, by a pointer
 // to a copy or through an sret pointer, is the platform's C rule, which
 // the debugger applies itself, as it does to C's own functions. Such a
-// signature has one result at most and takes no context (checker.cpp's
-// check_c_part refuses the other aggregates, and spec 7.10 gives C none).
+// signature has one result at most and takes no context (the checker
+// refuses several results, "can return at most one value", and spec 7.10
+// gives C no context).
 static LLVMMetadataRef debug_signature(Backend *b, Type **params, s64 param_count, Type **results,
                                        s64 result_count, Type *context, bool by_value, s32 depth, s32 *levels) {
     // The results returned (rather than through a pointer), and the one,
@@ -1729,29 +1730,6 @@ static u64 debug_constant_bits(Type *t, u64 bits) {
     return narrow;
 }
 
-// Which of procedure p's variables, by index in p->vars, are parameters C
-// passes by a pointer to the caller's copy (C_PASS_REFERENCE): on Windows,
-// a C signature's (Ir_Proc.c_abi) struct of any size but 1, 2, 4 and 8.
-// Every entry is false for a Rig procedure, and on Linux, which passes no
-// struct so. The parameters are the first variables, those with an arg
-// (begin_procedure_debug_info), classified as lowering classified them, by
-// c_signature on b->target: the module's own target whenever a struct
-// crosses to C in it (llvm_ir_text and llvm_emit_object refuse another),
-// and a module where none does has no struct parameter to find.
-static bool *referenced_parameters(Backend *b, Arena *a, Ir_Proc *p) {
-    bool *referenced = arena_new_array<bool>(a, p->vars.count ? p->vars.count : 1);  // zeroed: none
-    if (!p->c_abi) return referenced;
-    s64 params = 0;
-    while (params < p->vars.count && p->vars[params].arg > 0) params++;
-    Type **types = arena_new_array<Type *>(a, params ? params : 1);
-    for (s64 i = 0; i < params; i++) types[i] = p->vars[i].type;
-    Type *result = p->source_results.count ? p->source_results[0] : nullptr;
-    C_Signature s = c_signature(b->target, types, params, result);
-    for (s64 i = 0; i < params; i++) referenced[i] = s.params[i].pass == C_PASS_REFERENCE;
-    c_signature_free(&s);
-    return referenced;
-}
-
 // Procedure p's variables (Ir_Var), each a DILocalVariable in its scope,
 // at its line, of its type, and declared where it lives: a declare record
 // (#dbg_declare) says the variable is the memory a stack slot (an alloca)
@@ -1772,22 +1750,26 @@ static bool *referenced_parameters(Backend *b, Arena *a, Ir_Proc *p) {
 //   a slot of the struct's, or copies the struct there from C's pointer,
 //   so the variable is the struct, by value, as its procedure's type says
 //   (begin_procedure_debug_info), and as clang's -O0 keeps a struct C
-//   passed in registers. But on Windows a struct parameter of any size but
-//   1, 2, 4 and 8 (referenced_parameters) is passed by a pointer to a copy,
-//   and cdb reads a parameter of such a struct as that pointer: where the
-//   variable is, it takes the first 8 bytes for the struct's address
-//   (measured: a Matrix slot holding 1.0 in m0 was shown as `struct Matrix
-//   * m = 0x3f800000`). So the variable is a slot holding the address of
-//   the struct's own slot, stored here, of the struct's type: cdb shows
-//   `struct Matrix * m` at that address, and takes `m->m15`, the body's
-//   own copy, the one it reads (so a value a debugger writes there is the
-//   one the program goes on with). (clang declares a C parameter passed so
-//   on a slot holding the caller's pointer, with DW_OP_deref, and cdb shows
-//   a C program's by value. But not from Rig's producer
-//   (begin_debug_info): this slot declared with DW_OP_deref, cdb followed
-//   the address twice, showing `struct Matrix * m = 0x3f800000` again, and
-//   so it does for clang's own C given Rig's producer, or linked into a
-//   Rig program: measured.)
+//   passed in registers. But on Windows a struct, union or tagged union
+//   parameter of any size but 1, 2, 4 and 8 (Ir_Var.by_reference, which
+//   lowering marks) is passed by a pointer to a copy, and cdb reads a
+//   parameter of such a struct as that pointer: where the variable is, it
+//   takes the first 8 bytes for the struct's address (measured: a Matrix
+//   slot holding 1.0 in m0 was shown as `struct Matrix * m = 0x3f800000`).
+//   So the variable is a slot holding the address of the struct's own
+//   slot, stored here, of the struct's type: cdb shows `struct Matrix * m`
+//   at that address, and takes `m->m15`, the body's own copy, the one it
+//   reads (so a value a debugger writes there is the one the program goes
+//   on with).
+//   Why not as clang does: clang declares such a C parameter on the slot
+//   that holds C's pointer, with the expression DW_OP_deref, and cdb then
+//   shows the struct by value. That depends on the PDB's producer, though.
+//   Measured with this backend's producer (begin_debug_info): the address
+//   slot declared with DW_OP_deref, cdb read the address once more than
+//   the expression says, and showed `struct Matrix * m = 0x3f800000`
+//   again; and clang's own C, so declared, showed the same when its
+//   producer was made Rig's, or when it was linked into a Rig program. So
+//   the slot here holds the address cdb expects, with no expression.
 // - An aggregate parameter (IR_VAR_ADDRESS) is the address of the caller's
 //   copy, which arrives in a register, and a register is soon used for
 //   something else (gdb would say <optimized out>). So the address is
@@ -1858,7 +1840,6 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
     if (!body->scopes) return;
     LLVMContextRef c = b->context;
     LLVMBuilderRef builder = body->builder;
-    bool *referenced = referenced_parameters(b, a, p);
     // The slots of the aggregate parameters' addresses and of the result
     // pointers first, every alloca together at the top, then the stores into
     // them. The result pointers are the IR's first parameters, %0 on (spec
@@ -1867,7 +1848,7 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
     for (s64 i = 0; i < p->vars.count; i++) {
         Ir_Var *v = &p->vars[i];
         if (v->kind == IR_VAR_CONSTANT || v->kind == IR_VAR_GLOBAL) continue;
-        if (v->kind == IR_VAR_SLOT && !referenced[i]) {
+        if (v->kind == IR_VAR_SLOT && !v->by_reference) {
             storage[i] = value(body, v->value);
         } else {
             RIG_ASSERT(v->kind == IR_VAR_SLOT ||
@@ -1883,7 +1864,7 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
     }
     for (s64 i = 0; i < p->vars.count; i++) {
         // An aggregate parameter's address, or a referenced one's own slot's.
-        if (p->vars[i].kind == IR_VAR_ADDRESS || referenced[i]) {
+        if (p->vars[i].kind == IR_VAR_ADDRESS || p->vars[i].by_reference) {
             LLVMBuildStore(builder, value(body, p->vars[i].value), storage[i]);
         }
     }

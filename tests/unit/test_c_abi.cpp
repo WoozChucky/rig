@@ -3,11 +3,13 @@
 // lowering of the same C types (clang -x c -S -emit-llvm), for
 // x86_64-unknown-linux-gnu and x86_64-pc-windows-msvc, but where Rig's IR
 // types a SysV piece i64 or f64 for each eightbyte (c_abi.h says why), and
-// where an empty struct's size differs: Rig's is 0 bytes and MSVC's C's 4,
-// so the Empty and EF rows on Windows are Rig's rule, not what C does with
-// the same type. The plan is
-// docs/superpowers/plans/2026-11-29-c-structs-by-value.md, whose Facts 1
-// and 2 list clang's lowerings, and Fact 9 the empty struct's limitation.
+// where an empty struct's size differs: Rig's is 0 bytes and MSVC's C's 4.
+// An empty struct alone is never classified, as the checker refuses it as
+// a C part (spec 7.6); a struct holding one is, by Rig's layout, so the EF
+// row on Windows is Rig's rule, not what C does with the same type. The
+// plan is docs/superpowers/plans/2026-11-29-c-structs-by-value.md, whose
+// Facts 1 and 2 list clang's lowerings, and Fact 9 the empty struct's
+// sizes.
 
 #include "test.h"
 
@@ -15,7 +17,7 @@
 // clang's probes: raylib's Color, Vector2, Rectangle and Matrix, sizes that
 // aren't a multiple of 8, integers and floats sharing an eightbyte,
 // unions, tagged unions, and fields Rig has and C hasn't (a string, a
-// view, an enum, an empty struct).
+// view, an enum, an empty struct inside another).
 static const char *const C_ABI_TYPES =
     "Kind :: enum u8 { A; B; }\n"
     "Color :: struct { r: u8; g: u8; b: u8; a: u8; }\n"
@@ -88,14 +90,13 @@ static Type *c_abi_type(Ast_File *f, const char *name) {
     return ((Ast_Struct *)decl)->declared;
 }
 
-// A part as the tests write it: "scalar", "pieces i64 f64", "memory",
-// "reference" or "ignored".
+// A part as the tests write it: "scalar", "pieces i64 f64", "memory" or
+// "reference".
 static String c_part_text(Arena *a, C_Part part) {
     switch (part.pass) {
     case C_PASS_SCALAR: return str("scalar");
     case C_PASS_MEMORY: return str("memory");
     case C_PASS_REFERENCE: return str("reference");
-    case C_PASS_IGNORED: return str("ignored");
     case C_PASS_PIECES: break;
     }
     String text = str("pieces");
@@ -134,13 +135,13 @@ struct C_Abi_Row {
 
 // Each row's type classified alone, as a parameter and as a result: the
 // same part both ways, but a result in memory (or by reference) goes
-// through sret, and an ignored one is no result. A row that fails names
+// through sret. A row that fails names
 // its type in what was got and what was expected.
 static void check_c_abi_rows(Arena *a, Ast_File *f, Target t, const C_Abi_Row *rows, s64 count) {
     for (s64 i = 0; i < count; i++) {
         const char *part = rows[i].part;
         bool sret = strcmp(part, "memory") == 0 || strcmp(part, "reference") == 0;
-        const char *result = sret ? "sret" : strcmp(part, "ignored") == 0 ? "none" : part;
+        const char *result = sret ? "sret" : part;
         String expected = string_printf(a, "%s %s -> none", rows[i].type, part);
         CHECK_STR(c_signature_text(a, f, t, &rows[i].type, 1, nullptr), string_cstr(a, expected));
         expected = string_printf(a, " -> %s", result);
@@ -199,7 +200,6 @@ TEST(c_abi_classifies_like_clang_on_linux) {
         {"F3I", "pieces f64 i64"},
         {"F4", "pieces f64 f64"},
         {"BF", "pieces i64"},
-        {"Empty", "ignored"},
         {"EF", "pieces f64"},
         {"Names", "pieces i64 i64"},
         {"Flagged", "pieces i64"},
@@ -223,11 +223,10 @@ TEST(c_abi_classifies_like_clang_on_linux) {
 TEST(c_abi_classifies_like_clang_on_windows) {
     // The plan's Fact 2: sizes 1, 2, 4 and 8 go whole in an integer
     // register, whatever their fields (Vector2 and D1 too, never in xmm0:
-    // the plan's Review Focus 5); every other size, an empty struct's 0
-    // included, goes as a pointer to the caller's copy, and comes back
-    // through sret. Empty and EF are Rig's rule alone: MSVC's C makes an
-    // empty struct 4 bytes, so clang passes C's Empty as an i32 and C's EF
-    // (8 bytes there) as an i64 (the plan's Facts 2 and 9).
+    // the plan's Review Focus 5); every other size goes as a pointer to the
+    // caller's copy, and comes back through sret. EF is Rig's rule alone:
+    // MSVC's C makes an empty struct 4 bytes, so clang passes C's EF (8
+    // bytes there) as an i64 (the plan's Facts 2 and 9).
     Arena a = arena_make();
     Ast_File *f = nullptr;
     check_c_abi_types(&a, &f);
@@ -267,7 +266,6 @@ TEST(c_abi_classifies_like_clang_on_windows) {
         {"S24", "reference"},
         {"S32", "reference"},
         {"Matrix", "reference"},
-        {"Empty", "reference"},
         {"EF", "pieces i32"},
     };
     check_c_abi_rows(&a, f, TARGET_WINDOWS_X64, rows, sizeof rows / sizeof rows[0]);
@@ -389,10 +387,9 @@ TEST(c_abi_piece_bytes) {
     CHECK_EQ(c_piece_bytes(TARGET_WINDOWS_X64, c_abi_type(f, "S1")), 1);
     CHECK_EQ(c_piece_bytes(TARGET_WINDOWS_X64, c_abi_type(f, "Vector2")), 8);
 
-    // c_sysv_pieces alone: 0 for a struct in memory, and for an empty one.
+    // c_sysv_pieces alone: 0 for a struct in memory.
     Ir_Type pieces[2] = {};
     CHECK_EQ(c_sysv_pieces(c_abi_type(f, "Matrix"), pieces), 0);
-    CHECK_EQ(c_sysv_pieces(c_abi_type(f, "Empty"), pieces), 0);
     CHECK_EQ(c_sysv_pieces(c_abi_type(f, "DI"), pieces), 2);
     CHECK_EQ(pieces[0], IR_F64);
     CHECK_EQ(pieces[1], IR_I64);

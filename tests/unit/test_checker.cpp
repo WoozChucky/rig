@@ -3132,6 +3132,54 @@ TEST(c_takes_structs_by_value) {
     arena_free(&a);
 }
 
+TEST(c_refuses_empty_structs) {
+    // A struct or a union of size 0, which C has no way to pass (standard C
+    // has no empty struct; MSVC's C makes one 4 bytes, where Rig's is 0), is
+    // refused as a foreign or #c_call procedure's parameter or result, and a
+    // #c_call type's: on both systems alike (spec 7.6). A struct holding one
+    // among other fields still passes, by Rig's layout. One a #c_call type
+    // names before its layout is known (g, before E's turn) is sized once
+    // it's laid out, and refused then; so is one in a struct's own field
+    // (Node, whose visit is made once Node is laid out).
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "Empty :: struct { }\n"
+                           "Nothing :: union { }\n"
+                           "Voids :: struct { e: Empty; }\n"
+                           "Holds :: struct { e: Empty; f: float32; }\n"
+                           "take :: (e: Empty) #foreign libc;\n"
+                           "give :: () -> Empty #foreign libc;\n"
+                           "on :: (n: Nothing) -> Voids #c_call { return .{}; }\n"
+                           "T :: (e: Empty) -> Empty #c_call;\n"
+                           "fine :: (h: Holds) -> Holds #foreign libc;\n"
+                           "main :: () { }\n"),
+              "5:13: a foreign procedure can't take 'Empty', a struct of size 0, which C has no way to pass\n"
+              "6:15: a foreign procedure can't return 'Empty', a struct of size 0, which C has no way to return\n"
+              "7:11: a #c_call procedure can't take 'Nothing', a union of size 0, which C has no way to pass\n"
+              "7:23: a #c_call procedure can't return 'Voids', a struct of size 0, which C has no way to return\n"
+              "8:10: a #c_call procedure can't take 'Empty', a struct of size 0, which C has no way to pass\n"
+              "8:20: a #c_call procedure can't return 'Empty', a struct of size 0, which C has no way to "
+              "return\n");
+    CHECK_STR(check_source(&a,
+                           "g : (e: E) #c_call;\n"
+                           "E :: struct { }\n"
+                           "Node :: struct { visit: (n: Node, e: E) #c_call; }\n"
+                           "main :: () { }\n"),
+              "1:9: a #c_call procedure can't take 'E', a struct of size 0, which C has no way to pass\n"
+              "3:38: a #c_call procedure can't take 'E', a struct of size 0, which C has no way to pass\n");
+    // A #run whose code may call one is refused before it runs, so its
+    // lowering never meets the empty struct: it has no value, and says
+    // nothing more.
+    CHECK_STR(check_source(&a,
+                           "g : (e: E) #c_call;\n"
+                           "E :: struct { }\n"
+                           "call :: () -> int { g(.{}); return 1; }\n"
+                           "X :: #run call();\n"
+                           "main :: () { }\n"),
+              "1:9: a #c_call procedure can't take 'E', a struct of size 0, which C has no way to pass\n");
+    arena_free(&a);
+}
+
 TEST(global_struct_literal_must_be_constant) {
     // A global struct starts zeroed, or as a literal whose values are all
     // known while compiling, which is written into the program's file.

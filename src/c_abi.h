@@ -21,16 +21,17 @@
 //   rsi, rdx, rcx, r8, r9) or SSE register (xmm0 to xmm7), and returned in
 //   rax and rdx, or xmm0 and xmm1. An aggregate whose pieces don't all fit
 //   in the registers still free goes on the stack whole, and later
-//   arguments still take registers. An aggregate of size 0 is passed and
-//   returned as nothing.
+//   arguments still take registers.
 // - Windows x64 (Microsoft's rule): an aggregate of 1, 2, 4 or 8 bytes is
 //   one integer of its size, whatever its fields (a struct of two floats
-//   is an i64, in rcx or rax, never in xmm0). Any other size, 0 included,
-//   is passed as a pointer to a copy the caller makes, and returned through
-//   a hidden pointer. Registers go by position, so none runs out. An empty
-//   struct is 4 bytes in MSVC's C, passed as an i32, and 0 in Rig, so
-//   Rig's size-0 aggregates, and the structs holding them, don't match C
-//   there (the plan's Fact 9).
+//   is an i64, in rcx or rax, never in xmm0). Any other size is passed as
+//   a pointer to a copy the caller makes, and returned through a hidden
+//   pointer. Registers go by position, so none runs out.
+//
+// No aggregate of size 0 is ever here: the checker refuses one as a C part
+// (checker.cpp's check_c_part, spec 7.6), since C has no empty struct (an
+// extension of size 0, passed as nothing, on Linux, and 4 bytes, an i32,
+// in clang's C for Windows, the plan's Fact 9).
 //
 // A piece's IR type is i64 or f64 on SysV, one per eightbyte, where clang
 // writes i24, i40 or <2 x float>: the IR has no such types, and the
@@ -51,7 +52,6 @@ enum C_Pass : u8 {
     C_PASS_PIECES,     // in registers: piece_count IR scalars at offsets 0 and 8
     C_PASS_MEMORY,     // SysV: a parameter as ptr byval(size); a result through sret
     C_PASS_REFERENCE,  // Windows: a parameter as a ptr to the caller's copy; a result through sret
-    C_PASS_IGNORED,    // SysV, size 0: nothing passed or returned
 };
 
 struct C_Part {
@@ -63,20 +63,20 @@ struct C_Part {
 struct C_Signature {
     Array<C_Part> params;  // one per Rig parameter, in order
     C_Part result;         // C_PASS_SCALAR with no type when there's none
-    bool has_result;       // a result crosses: in a register, or through sret; false with none, void, or
-                           // an ignored one
+    bool has_result;       // a result crosses: in a register, or through sret; false with none or void
     bool sret;             // result is MEMORY or REFERENCE: a hidden first ptr parameter
 };
 
 // How C passes `params` and `result` (null: none) on target t. Every
-// aggregate given is laid out. A top-level array, view, resizable array or
-// string, which the checker refuses there (spec 7.6), is classified as the
-// struct of its layout. The parts are heap memory: c_signature_free frees them.
+// aggregate given is laid out, and of size above 0 (asserted). A top-level
+// array, view, resizable array or string, which the checker refuses there
+// (spec 7.6), is classified as the struct of its layout. The parts are
+// heap memory: c_signature_free frees them.
 C_Signature c_signature(Target t, Type **params, s64 param_count, Type *result);
 void c_signature_free(C_Signature *s);
 
-// SysV alone: the eightbytes' pieces of aggregate t, 1 or 2; 0 for MEMORY
-// (over 16 bytes), and for size 0.
+// SysV alone: the eightbytes' pieces of aggregate t, of size above 0
+// (asserted), 1 or 2; 0 for MEMORY (over 16 bytes).
 s32 c_sysv_pieces(Type *t, Ir_Type pieces[2]);
 
 // The bytes a PIECES aggregate's temporary has: its size rounded up to 8 on

@@ -1093,8 +1093,9 @@
 //   everything a struct value does a union's does (copies, pointers,
 //   places, Any, arrays and fields of it, circles: "'U' contains itself;
 //   it can hold a pointer to itself, *U", C by value, as C's union of its
-//   layout), and nothing a struct can't (comparisons). Any member can be read or written at any
-//   time, the bytes reinterpreted, unchecked, as in C.
+//   layout), and nothing a struct can't (comparisons). Any member can be
+//   read or written at any time, the bytes reinterpreted, unchecked, as in
+//   C.
 // - Among a struct's or a union's fields, `union { ... };` or `struct {
 //   ... };` is an anonymous member: a field with no name, of a type of its
 //   own, also with no name ("union", "struct" in messages), made by its
@@ -1134,13 +1135,13 @@
 //   (Type.is_tagged, not is_union), so copies, pointers, places, Any,
 //   arrays and fields of it, circles ("'T' contains itself; ..."), and C,
 //   by value as the C struct of its layout or through a pointer, are a
-//   struct's. Its tag comes first, then its members over each other
-//   (checker.cpp's lay_out, lay_out_tag): C's
-//   `struct { T tag; union { ... }; }`. The tag's type is written after
-//   #tagged, any integer type ("a tagged union's tag must be an integer
-//   type, not 'float32'") holding the last member's number ("a 'u8' tag
-//   can't count the 257 members of 'Big'"), or else the smallest unsigned
-//   type that does. A member may be void, holding nothing.
+//   struct's. Its tag comes first, then its members over each other, as
+//   in C's `struct { T tag; union { ... }; }` (checker.cpp's lay_out,
+//   lay_out_tag). The tag's type is written after #tagged, any integer
+//   type ("a tagged union's tag must be an integer type, not 'float32'")
+//   holding the last member's number ("a 'u8' tag can't count the 257
+//   members of 'Big'"), or else the smallest unsigned type that does. A
+//   member may be void, holding nothing.
 // - A value is made with one member by name: Shape.{circle = c}, .{rect =
 //   r} where the type is known ("a tagged union's literal names its one
 //   member, as in Shape.{circle = c}"; "a tagged union's literal gives one

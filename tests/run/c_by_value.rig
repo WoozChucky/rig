@@ -10,8 +10,8 @@
 // c_by_value.c writes, written here too (1 when C got them all), then the
 // fields rig_test_make_X returns, then those of rig_test_next_X of that
 // result (each field + 1), and for a tagged union of its other member
-// too. Then the checksums of the functions that run
-// out of registers on Linux, and a struct before C's `...`.
+// too. Then the checksums of the functions that run out of registers on
+// Linux, and a struct before C's `...`.
 printf :: (format: *u8, ..) -> s32 #foreign libc;
 
 Color :: struct { r: u8; g: u8; b: u8; a: u8; }
@@ -47,6 +47,7 @@ UDI :: union { d: float64; i: s64; }
 UFD :: union { f: [2]float32; d: float64; }
 SU :: struct { union { f: float32; i: s32; }; g: float32; }
 NV :: struct { a: Vector2; b: Vector2; }
+Named :: struct { s: string; }
 Tagged :: union #tagged { f: float32; i: s32; }
 Tagged16 :: union #tagged { d: float64; i: s64; }
 PN :: struct { p: *void; n: s64; }
@@ -137,6 +138,9 @@ rig_test_next_su :: (v: SU) -> SU #foreign libc;
 rig_test_check_nv :: (v: NV) -> s32 #foreign libc;
 rig_test_make_nv :: () -> NV #foreign libc;
 rig_test_next_nv :: (v: NV) -> NV #foreign libc;
+rig_test_check_named :: (v: Named) -> s32 #foreign libc;
+rig_test_make_named :: () -> Named #foreign libc;
+rig_test_next_named :: (v: Named) -> Named #foreign libc;
 rig_test_check_tagged :: (v: Tagged) -> s32 #foreign libc;
 rig_test_make_tagged :: () -> Tagged #foreign libc;
 rig_test_next_tagged :: (v: Tagged) -> Tagged #foreign libc;
@@ -189,6 +193,7 @@ show_udi :: (v: UDI) { printf(" %g", v.d); }
 show_ufd :: (v: UFD) { printf(" %g %g", v.f[0], v.f[1]); }
 show_su :: (v: SU) { printf(" %g %g", v.f, v.g); }
 show_nv :: (v: NV) { printf(" %g %g %g %g", v.a.x, v.a.y, v.b.x, v.b.y); }
+show_named :: (v: Named) { printf(" %lld %.*s", v.s.count, cast(s32) v.s.count, v.s.data); }
 show_tagged :: (v: Tagged) {
     if v == {
         case .f; printf(" f %g", it);
@@ -358,6 +363,11 @@ main :: () {
     start("NV", rig_test_check_nv(.{.{15.5, 16.5}, .{17.5, 18.5}}));
     show_nv(rig_test_make_nv());
     show_nv(rig_test_next_nv(rig_test_make_nv()));
+    printf("\n");
+
+    start("Named", rig_test_check_named(.{"hello"}));
+    show_named(rig_test_make_named());
+    show_named(rig_test_next_named(rig_test_make_named()));
     printf("\n");
 
     // A tagged union's next once more, of its other member, so each tag

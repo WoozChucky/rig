@@ -43,8 +43,8 @@
 //   caller's copy, used as it is (the backend keeps the pointer in a slot for
 //   the debugger), but a #c_call procedure's, which C passes by value, is a
 //   slot filled on entry, as a scalar's (below: "Structs to and from C").
-//   A '..T' parameter (spec 7.2) is a []T one, to the callee
-//   and to a debugger alike: only the caller does anything more
+//   A '..T' parameter (spec 7.2) is a []T one, to the callee and to a
+//   debugger alike: only the caller does anything more
 //   (lower_call_results). A parameter's default value (spec 7.2) is the
 //   caller's code too: a call that leaves the parameter out works the value
 //   out and passes it, as if it were written there, so the callee never
@@ -1077,13 +1077,19 @@ static bool is_c_signature(Ast_Proc *proc) { return proc->is_foreign || proc->is
 // foreign or #c_call one, on the target lowering is for (c_abi.h): its
 // fixed parameters (a variadic one's extra arguments are passed as C's
 // default argument promotions make them), and its one result at most, as
-// the checker made sure. The caller frees it (c_signature_free).
-static C_Signature c_signature_of_proc(Lowering *l, Ast_Proc *proc) {
-    Array<Type *> params = {};
-    for (s64 k = 0; k < proc->params.count; k++) array_add(&params, proc->params[k]->type);
+// the checker made sure. The caller frees it (c_signature_free). With
+// `params`, the parameters' types are left there, in order, for the caller
+// to free too (declare_proc's add_c_signature needs them).
+static C_Signature c_signature_of_proc(Lowering *l, Ast_Proc *proc, Array<Type *> *params = nullptr) {
+    Array<Type *> types = {};
+    for (s64 k = 0; k < proc->params.count; k++) array_add(&types, proc->params[k]->type);
     Type *result = proc->results.count ? proc->results[0]->type : nullptr;
-    C_Signature s = c_signature(l->target, params.data, params.count, result);
-    array_free(&params);
+    C_Signature s = c_signature(l->target, types.data, types.count, result);
+    if (params) {
+        *params = types;
+    } else {
+        array_free(&types);
+    }
     return s;
 }
 
@@ -1093,20 +1099,16 @@ static C_Signature c_signature_of_type(Lowering *l, Type *t) {
     return c_signature(l->target, t->params, t->param_count, t->result_count ? t->results[0] : nullptr);
 }
 
-// How many hidden result pointers procedure `proc`'s IR takes first, before
-// the context and the visible parameters, which are numbered from this
-// count: the context, when the procedure takes it (takes_context), first,
-// and the visible ones after it (lower_body). A Rig procedure has one per
-// aggregate result; a C signature one when C returns its aggregate result
-// in memory (sret), and none when it comes back in registers, or there's
-// none.
-static s32 result_pointers(Lowering *l, Ast_Proc *proc) {
-    if (is_c_signature(proc)) {
-        C_Signature s = c_signature_of_proc(l, proc);
-        s32 count = s.sret ? 1 : 0;
-        c_signature_free(&s);
-        return count;
-    }
+// How many hidden result pointers procedure `proc`'s IR, p as declare_proc
+// made it, takes first, before the context and the visible parameters,
+// which are numbered from this count: the context, when the procedure
+// takes it (takes_context), first, and the visible ones after it
+// (lower_body). A Rig procedure has one per aggregate result; a C
+// signature one when C returns its aggregate result in memory, which
+// declare_proc marked (Ir_Proc.sret), and none when it comes back in
+// registers, or there's none.
+static s32 result_pointers(Ir_Proc *p, Ast_Proc *proc) {
+    if (p->c_abi) return p->sret ? 1 : 0;
     s32 count = 0;
     for (s64 i = 0; i < proc->results.count; i++) {
         if (type_is_aggregate(proc->results[i]->type)) count++;
@@ -1118,8 +1120,8 @@ static s32 result_pointers(Lowering *l, Ast_Proc *proc) {
 // of c_piece_bytes(t) bytes, aligned to 8, its size rounded up to 8 on
 // Linux, so each piece (an i64 or an f64 at offset 0 or 8 on Linux, the
 // one iN of its size at 0 on Windows) is loaded or stored whole inside it
-// and aligned; the bytes past the value's are
-// undefined, as C leaves the rest of an eightbyte. Its address:
+// and aligned; the bytes past the value's are undefined, as C leaves the
+// rest of an eightbyte. Its address:
 //
 //     %n = local 8 align 8       (a Vector2, or an S3 of 3 bytes on Linux)
 static s32 emit_piece_slot(Lowering *l, Type *t) {
@@ -1134,9 +1136,9 @@ static s32 emit_piece_slot(Lowering *l, Type *t) {
 // body reads it and a debugger shows it by value, as clang's -O0 keeps an
 // argument C passes in pieces. Its pieces are stored into a piece slot
 // (emit_piece_slot), at offsets 0 and 8; a byval's bytes (MEMORY), or the
-// caller's copy's (REFERENCE), are copied from the ptr into a slot of t's;
-// an ignored one, of size 0, gets an empty slot and nothing else. *value is
-// the first IR value C passes it as, and is moved past those it takes.
+// caller's copy's (REFERENCE), are copied from the ptr into a slot of t's.
+// *value is the first IR value C passes it as, and is moved past those it
+// takes.
 static s32 receive_c_parameter(Lowering *l, Type *t, C_Part part, s32 *value) {
     if (part.pass == C_PASS_PIECES) {
         s32 slot = emit_piece_slot(l, t);
@@ -1145,8 +1147,9 @@ static s32 receive_c_parameter(Lowering *l, Type *t, C_Part part, s32 *value) {
         }
         return slot;
     }
+    RIG_ASSERT(part.pass == C_PASS_MEMORY || part.pass == C_PASS_REFERENCE);
     s32 slot = emit_slot(l, t);
-    if (part.pass == C_PASS_MEMORY || part.pass == C_PASS_REFERENCE) emit_put(l, t, (*value)++, slot);
+    emit_put(l, t, (*value)++, slot);
     return slot;
 }
 
@@ -2436,19 +2439,66 @@ static Type *extra_argument_type(Ast *arg) {
     return type_c_promoted(arg->type);
 }
 
+// Adds to *out the offsets of the pointers and procedure values in a value
+// of type t that starts at `offset`, in order: each field's, member's (a
+// tagged union's, past its tag, and a union's, all at 0) and element's, at
+// any depth. Nothing inside a string, a view or a resizable array is one of
+// them: their data pointers point at Rig's own memory, never a procedure.
+// An array's element is walked once, and its offsets repeated, so an array
+// of a million floats costs one walk.
+static void add_addresses(Type *t, s64 offset, Array<s64> *out) {
+    if (!t) return;
+    switch (t->kind) {
+    case TYPE_POINTER:
+    case TYPE_PROC: array_add(out, offset); return;
+    case TYPE_STRUCT:
+        for (s64 i = 0; i < t->fields.count; i++) add_addresses(t->fields[i].type, offset + t->fields[i].offset, out);
+        return;
+    case TYPE_ARRAY: {
+        Array<s64> element = {};
+        add_addresses(t->element, 0, &element);
+        for (s64 i = 0; element.count && i < t->count; i++) {
+            for (s64 k = 0; k < element.count; k++) array_add(out, offset + i * t->element->size + element[k]);
+        }
+        array_free(&element);
+        return;
+    }
+    default: return;
+    }
+}
+
+// Gives parameter q the offsets of `addresses` (add_addresses) in
+// [from, from + size), from `from`: a piece's (8 bytes at 8 x i), or the
+// whole aggregate's for a ptr to its bytes. Copied into the lowering's
+// arena, as Ir_Param.addresses is kept with the IR.
+static void set_addresses(Lowering *l, Ir_Param *q, Array<s64> addresses, s64 from, s64 size) {
+    s64 count = 0;
+    for (s64 i = 0; i < addresses.count; i++) count += addresses[i] >= from && addresses[i] < from + size;
+    if (count == 0) return;
+    s64 *offsets = arena_new_array<s64>(l->arena, count);
+    s64 n = 0;
+    for (s64 i = 0; i < addresses.count; i++) {
+        if (addresses[i] >= from && addresses[i] < from + size) offsets[n++] = addresses[i] - from;
+    }
+    q->addresses = offsets;
+    q->address_count = count;
+}
+
 // Adds to p the IR parameters and results C passes for the parameters
 // `params` (count of them) and the result `result` (null for none), as
 // signature s says (c_signature): first the hidden pointer the result is
 // returned through when C returns it in memory (s->sret); then each
 // parameter's part: a scalar as Rig passes it (ir_type_of, ir_ext_of), an
 // aggregate's one or two pieces (with no extension), a ptr byval of its
-// bytes (MEMORY), a ptr to the caller's copy (REFERENCE), or nothing
-// (IGNORED); then the result: a scalar, an aggregate's pieces, or nothing
-// (sret, ignored, none). The result's Rig type is p's one source result,
-// a foreign procedure's too. Marks p c_abi and sret, and the module as one
-// that runs only on its target once an aggregate crosses
-// (Ir_Module.uses_c_abi). declare_proc and signature_of both call it, so a
-// direct call and a call through a #c_call value agree.
+// bytes (MEMORY) or a ptr to the caller's copy (REFERENCE), each with the
+// offsets of the aggregate's pointers and procedure values in it
+// (Ir_Param.addresses, set_addresses); then the result: a scalar, an
+// aggregate's pieces, or nothing (sret, none). The result's Rig type is
+// p's one source result, a foreign procedure's too. Marks p c_abi and
+// sret, and the module as one that runs only on its target once an
+// aggregate crosses (Ir_Module.uses_c_abi). declare_proc and signature_of
+// both call it, so a direct call and a call through a #c_call value
+// agree.
 static void add_c_signature(Lowering *l, Ir_Proc *p, C_Signature *s, Type **params, s64 count, Type *result) {
     p->c_abi = true;
     p->sret = s->sret;
@@ -2458,15 +2508,27 @@ static void add_c_signature(Lowering *l, Ir_Proc *p, C_Signature *s, Type **para
         Type *t = params[k];
         C_Part part = s->params[k];
         aggregate = aggregate || type_is_aggregate(t);
+        Array<s64> addresses = {};
+        if (part.pass != C_PASS_SCALAR) add_addresses(t, 0, &addresses);
         switch (part.pass) {
         case C_PASS_SCALAR: ir_add_param(p, ir_type_of(t), ir_ext_of(t)); break;
         case C_PASS_PIECES:
-            for (s32 i = 0; i < part.piece_count; i++) ir_add_param(p, part.pieces[i], IR_EXT_NONE);
+            for (s32 i = 0; i < part.piece_count; i++) {
+                s32 piece = ir_add_param(p, part.pieces[i], IR_EXT_NONE);
+                set_addresses(l, &p->params[piece], addresses, 8 * i, 8);
+            }
             break;
-        case C_PASS_MEMORY: p->params[ir_add_param(p, IR_PTR, IR_EXT_NONE)].byval = t->size; break;
-        case C_PASS_REFERENCE: ir_add_param(p, IR_PTR, IR_EXT_NONE); break;
-        case C_PASS_IGNORED: break;
+        case C_PASS_MEMORY: {
+            s32 pointer = ir_add_param(p, IR_PTR, IR_EXT_NONE);
+            p->params[pointer].byval = t->size;
+            set_addresses(l, &p->params[pointer], addresses, 0, t->size);
+            break;
         }
+        case C_PASS_REFERENCE:
+            set_addresses(l, &p->params[ir_add_param(p, IR_PTR, IR_EXT_NONE)], addresses, 0, t->size);
+            break;
+        }
+        array_free(&addresses);
     }
     if (s->has_result && s->result.pass == C_PASS_SCALAR) {
         array_add(&p->results, {ir_type_of(result), ir_ext_of(result), 0});
@@ -2544,8 +2606,7 @@ static s32 lower_argument(Lowering *l, Ast *arg, Type *t) {
 //   t's alignment: the call copies it again, onto the stack, and its
 //   byval's align 8 (llvm_backend.cpp's mark_c_parameters) promises LLVM
 //   the address it's given is aligned so, as clang aligns its copy. A
-//   Matrix, aligned to 4, is copied into a local 64 align 8;
-// - ignored, of size 0: nothing.
+//   Matrix, aligned to 4, is copied into a local 64 align 8.
 static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<s32> *args) {
     switch (part.pass) {
     case C_PASS_SCALAR: array_add(args, value); return;
@@ -2571,7 +2632,6 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
         return;
     }
     case C_PASS_REFERENCE: array_add(args, pass_argument(l, value, t)); return;
-    case C_PASS_IGNORED: return;
     }
 }
 
@@ -3123,15 +3183,13 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
     if (call->reversed) {
         // A #symmetric operator's operands swapped (spec 7.13): the left
         // one, args[1], is worked out first, as written (spec 5.18), then
-        // they're passed in the parameters' order.
-        // What it passes for the left one waits in `left`, taken (copied,
-        // or its pieces loaded) before the right one is worked out.
-        Type *t = proc->params[1]->type, *right = proc->params[0]->type;
-        Array<s32> left = {};
-        add_argument(l, c, 1, first >= 0 ? first : lower_value(l, call->args[1], t), t, &left);
-        add_argument(l, c, 0, lower_value(l, call->args[0], right), right, &args);
-        for (s64 i = 0; i < left.count; i++) array_add(&args, left[i]);
-        array_free(&left);
+        // they're passed in the parameters' order. An operator is never
+        // foreign nor #c_call (spec 7.13), so they're Rig's arguments.
+        RIG_ASSERT(!c);
+        Type *t = proc->params[1]->type;
+        s32 left = first >= 0 ? pass_argument(l, first, t) : lower_argument(l, call->args[1], t);
+        array_add(&args, lower_argument(l, call->args[0], proc->params[0]->type));
+        array_add(&args, left);
     } else {
         for (s64 i = 0; i < fixed; i++) {
             if (i >= params) {
@@ -3218,11 +3276,10 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
     }
     if (c && count > 0 && !c->sret && type_is_aggregate(call_result_type(call, 0))) {
         // A C result in registers, its pieces stored into a piece slot
-        // (emit_piece_slot) that is the call's value; one of size 0, which
-        // C returns as nothing, an empty slot.
+        // (emit_piece_slot) that is the call's value.
         Type *t = call_result_type(call, 0);
-        s32 slot = c->has_result ? emit_piece_slot(l, t) : emit_slot(l, t);
-        for (s32 i = 0; c->has_result && i < c->result.piece_count; i++) {
+        s32 slot = emit_piece_slot(l, t);
+        for (s32 i = 0; i < c->result.piece_count; i++) {
             emit_store(l, c->result.pieces[i], next + i, emit_field_address(l, slot, 8 * i));
         }
         array_add(results, slot);
@@ -4254,8 +4311,7 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
         // results are its pieces) is copied into a piece slot instead
         // (emit_piece_slot), and its pieces loaded from there after the
         // defers, the ret's values; one C takes in memory is copied into the
-        // sret pointer, parameter 0, as a Rig procedure's is; one of size 0,
-        // which C takes as nothing, is worked out and dropped.
+        // sret pointer, parameter 0, as a Rig procedure's is.
         Ast_Return *ret = (Ast_Return *)s;
         if (l->is_entry) {
             lower_defers(l, 0, source);
@@ -4271,7 +4327,7 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
                 array_add(&values, value);
             } else if (!l->proc->c_abi || l->proc->sret) {
                 emit_put(l, t, value, hidden++);
-            } else if (l->proc->results.count > 0) {
+            } else {
                 pieces = emit_piece_slot(l, t);
                 emit_put(l, t, value, pieces);
             }
@@ -5389,9 +5445,8 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
         // by value (issue #236), the only aggregates the checker lets
         // cross; neither takes the context.
         Array<Type *> params = {};
-        for (s64 k = 0; k < source->params.count; k++) array_add(&params, source->params[k]->type);
+        C_Signature s = c_signature_of_proc(l, source, &params);
         Type *result = source->results.count ? source->results[0]->type : nullptr;
-        C_Signature s = c_signature(l->target, params.data, params.count, result);
         add_c_signature(l, p, &s, params.data, params.count, result);
         c_signature_free(&s);
         array_free(&params);
@@ -5538,7 +5593,7 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
     // after it, at the first instruction with a line).
     l->scope = -1;
     s32 body_scope = new_scope(l, source->body->pos);
-    s32 hidden = result_pointers(l, source);
+    s32 hidden = result_pointers(l->proc, source);
     place(l, {}, -1);
     s32 first = hidden;  // the first visible parameter's value
     if (from == CONTEXT_PARAM) {
@@ -5562,8 +5617,9 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
         if (l->proc->c_abi && type_is_aggregate(param->type)) {
             s32 slot = receive_c_parameter(l, param->type, c.params[k], &value);
             array_add(&l->locals, {(Ast *)param, slot});
-            array_add(&l->proc->vars,
-                      Ir_Var{param->name, param->type, param->pos, 0, IR_VAR_SLOT, slot, arg, 0, false});
+            Ir_Var var = {param->name, param->type, param->pos, 0, IR_VAR_SLOT, slot, arg, 0, false};
+            var.by_reference = c.params[k].pass == C_PASS_REFERENCE;
+            array_add(&l->proc->vars, var);
             continue;
         }
         if (type_is_aggregate(param->type)) {

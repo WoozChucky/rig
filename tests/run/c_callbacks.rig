@@ -1,9 +1,12 @@
-// C calling Rig's #c_call procedures that take and return structs and
-// tagged unions by value (issue #236, spec 7.6), against c_callbacks.c,
-// built by the pinned clang: each rig_test_call_X calls the add_X it's
-// given with v and 3, and is 1 when add_X gave back v with each field + 3.
-// Each add_X prints what C passed it, so a field lost on the way shows
-// here, and one lost on the way back in C's 0.
+// C calling Rig's #c_call procedures that take and return structs, unions
+// and tagged unions by value (issue #236, spec 7.6), against c_callbacks.c,
+// built by the pinned clang, whose header says how each shape crosses:
+// each rig_test_call_X calls the add_X it's given with v and 3, and is 1
+// when add_X gave back v with each field + 3 (UIF's through i). Each add_X
+// prints what C passed it, so a field lost on the way shows here, and one
+// lost on the way back in C's 0. rig_test_call_late calls late with the
+// integers 1 to 8, an S16 and an S8 among them, and is 1 when late gives
+// back their sum, 36.
 //
 // Compiled only: C can't call into the interpreter, so interpreted, the
 // first call that hands C a Rig procedure stops the program (spec 10.8),
@@ -23,6 +26,11 @@ Matrix :: struct {
 Tagged16 :: union #tagged { d: float64; i: s64; }
 S16 :: struct { a: s64; b: s64; }
 S8 :: struct { a: s64; }
+UIF :: union { i: s32; f: float32; }
+S1 :: struct { b: [1]u8; }
+S2 :: struct { b: [2]u8; }
+S3 :: struct { b: [3]u8; }
+S12 :: struct { a: s64; b: s32; }
 
 rig_test_call_vector2 :: (f: (Vector2, s32) -> Vector2 #c_call, v: Vector2) -> s32 #foreign libc;
 rig_test_call_color :: (f: (Color, s32) -> Color #c_call, v: Color) -> s32 #foreign libc;
@@ -30,6 +38,11 @@ rig_test_call_id :: (f: (ID, s32) -> ID #c_call, v: ID) -> s32 #foreign libc;
 rig_test_call_rectangle :: (f: (Rectangle, s32) -> Rectangle #c_call, v: Rectangle) -> s32 #foreign libc;
 rig_test_call_matrix :: (f: (Matrix, s32) -> Matrix #c_call, v: Matrix) -> s32 #foreign libc;
 rig_test_call_tagged16 :: (f: (Tagged16, s32) -> Tagged16 #c_call, v: Tagged16, tag: s32) -> s32 #foreign libc;
+rig_test_call_uif :: (f: (UIF, s32) -> UIF #c_call, v: UIF) -> s32 #foreign libc;
+rig_test_call_s1 :: (f: (S1, s32) -> S1 #c_call, v: S1) -> s32 #foreign libc;
+rig_test_call_s2 :: (f: (S2, s32) -> S2 #c_call, v: S2) -> s32 #foreign libc;
+rig_test_call_s3 :: (f: (S3, s32) -> S3 #c_call, v: S3) -> s32 #foreign libc;
+rig_test_call_s12 :: (f: (S12, s32) -> S12 #c_call, v: S12) -> s32 #foreign libc;
 rig_test_call_late :: (f: (s64, s64, s64, s64, s64, S16, S8) -> s64 #c_call) -> s32 #foreign libc;
 
 add_vector2 :: (v: Vector2, k: s32) -> Vector2 #c_call {
@@ -73,6 +86,34 @@ add_tagged16 :: (v: Tagged16, k: s32) -> Tagged16 #c_call {
     }
 }
 
+add_uif :: (v: UIF, k: s32) -> UIF #c_call {
+    printf("add_uif %d %d\n", v.i, k);
+    return .{i = v.i + k};
+}
+
+add_s1 :: (v: S1, k: s32) -> S1 #c_call {
+    printf("add_s1 %d %d\n", v.b[0], k);
+    n := cast(u8) k;
+    return .{u8.[v.b[0] + n]};
+}
+
+add_s2 :: (v: S2, k: s32) -> S2 #c_call {
+    printf("add_s2 %d %d %d\n", v.b[0], v.b[1], k);
+    n := cast(u8) k;
+    return .{u8.[v.b[0] + n, v.b[1] + n]};
+}
+
+add_s3 :: (v: S3, k: s32) -> S3 #c_call {
+    printf("add_s3 %d %d %d %d\n", v.b[0], v.b[1], v.b[2], k);
+    n := cast(u8) k;
+    return .{u8.[v.b[0] + n, v.b[1] + n, v.b[2] + n]};
+}
+
+add_s12 :: (v: S12, k: s32) -> S12 #c_call {
+    printf("add_s12 %lld %d %d\n", v.a, v.b, k);
+    return .{v.a + k, v.b + k};
+}
+
 late :: (a: s64, b: s64, c: s64, d: s64, e: s64, s: S16, t: S8) -> s64 #c_call {
     printf("late %lld %lld %lld %lld %lld %lld %lld %lld\n", a, b, c, d, e, s.a, s.b, t.a);
     return a + b + c + d + e + s.a + s.b + t.a;
@@ -88,5 +129,10 @@ main :: () {
                                                               11.5, 12.5, 13.5, 14.5, 15.5}));
     printf("tagged16 %d\n", rig_test_call_tagged16(add_tagged16, .{d = 20.25}, 0));
     printf("tagged16 %d\n", rig_test_call_tagged16(add_tagged16, .{i = -6000000000}, 1));
+    printf("uif %d\n", rig_test_call_uif(add_uif, .{i = 41}));
+    printf("s1 %d\n", rig_test_call_s1(add_s1, .{u8.[250]}));
+    printf("s2 %d\n", rig_test_call_s2(add_s2, .{u8.[200, 7]}));
+    printf("s3 %d\n", rig_test_call_s3(add_s3, .{u8.[1, 2, 3]}));
+    printf("s12 %d\n", rig_test_call_s12(add_s12, .{-7000000000, 9}));
     printf("late %d\n", rig_test_call_late(late));
 }

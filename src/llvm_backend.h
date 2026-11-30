@@ -9,8 +9,8 @@
 // its C name (#foreign libc "free"), or on Windows, for a few of the C
 // runtime's functions (the time functions of a time_t, hypotf), under the
 // Universal C Runtime's name for them (declare_foreign_functions), one
-// declaration per C function; a
-// procedure with several results returns them as one LLVM struct, as does
+// declaration per C function; a procedure with several results returns
+// them as one LLVM struct, as does
 // a C signature whose aggregate result C returns in two registers; and a
 // C signature's aggregates that C passes in memory are marked as clang
 // marks them, sret for a result and, on Linux, byval for a parameter. A

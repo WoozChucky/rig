@@ -3895,7 +3895,7 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
                             ops[prologue++] = IR_PTRADD;
                             ops[prologue++] = IR_STORE;
                         }
-                    } else if (part.pass != C_PASS_IGNORED) {
+                    } else {
                         ops[prologue++] = IR_COPY;
                     }
                 }
@@ -8369,82 +8369,37 @@ TEST(ir_lowers_c_call_bodies_by_value) {
 TEST(ir_numbers_c_call_parameters_by_their_parts) {
     // A #c_call body's visible parameter k is the IR values C passes the
     // ones before it as, not the k-th: on Linux r is two f64 pieces, %0 and
-    // %1, so k is %2; e, of size 0, is none, so n is %3, the last.
+    // %1, so k is %2; m, in memory, is one ptr byval, %3, so n is %4, the
+    // last.
     Arena a = arena_make();
     String ir = ir_print_debug(&a, lower_source(&a,
                                                 "Rectangle :: struct { x: float32; y: float32; width: float32; "
                                                 "height: float32; }\n"
-                                                "Empty :: struct { }\n"
-                                                "after :: (r: Rectangle, k: float32, e: Empty, n: int) -> float32 "
+                                                "S24 :: struct { a: s64; b: s64; c: s64; }\n"
+                                                "after :: (r: Rectangle, k: float32, m: S24, n: int) -> float32 "
                                                 "#c_call {\n"
-                                                "    return r.height * k + cast(float32) n;\n"
+                                                "    return r.height * k + cast(float32) (n + m.c);\n"
                                                 "}\n"
                                                 "main :: () { }\n",
                                                 TARGET_LINUX_X64));
-    CHECK(contains(ir, "proc @after(f64, f64, f32, i64) -> f32 {\n"
-                       "  ; source after at 3:1, body 3:74\n"
-                       "  ; var r Rectangle slot %4 arg 1 in 0 at 3:11\n"
-                       "  ; var k float32 slot %7 arg 2 in 0 at 3:25\n"
-                       "  ; var e Empty slot %8 arg 3 in 0 at 3:37\n"
-                       "  ; var n int slot %9 arg 4 in 0 at 3:47\n"
+    CHECK(contains(ir, "proc @after(f64, f64, f32, ptr byval(24), i64) -> f32 {\n"
+                       "  ; source after at 3:1, body 3:72\n"
+                       "  ; var r Rectangle slot %5 arg 1 in 0 at 3:11\n"
+                       "  ; var k float32 slot %8 arg 2 in 0 at 3:25\n"
+                       "  ; var m S24 slot %9 arg 3 in 0 at 3:37\n"
+                       "  ; var n int slot %10 arg 4 in 0 at 3:45\n"
                        "b0:\n"
-                       "  %4 = local 16 align 8\n"
-                       "  store f64 %0, %4\n"
-                       "  %5 = const i64 8\n"
-                       "  %6 = ptradd %4, %5\n"
-                       "  store f64 %1, %6\n"
-                       "  %7 = local f32\n"
-                       "  store f32 %2, %7\n"
-                       "  %8 = local 0 align 1\n"
-                       "  %9 = local i64\n"
-                       "  store i64 %3, %9\n"));
-    arena_free(&a);
-}
-
-// An Empty, of size 0, given to Rig by a foreign procedure and by a #c_call
-// one.
-static const char *const C_EMPTY_RESULT = "Empty :: struct { }\n"
-                                          "none :: (k: int) -> Empty #foreign libc;\n"
-                                          "give :: (k: int) -> Empty #c_call { return .{}; }\n"
-                                          "main :: () {\n"
-                                          "    e := none(1);\n"
-                                          "    g := give(2);\n"
-                                          "}\n";
-
-TEST(ir_lowers_empty_c_results) {
-    // On Linux C returns an Empty as nothing (IGNORED): none and give have
-    // no result and no hidden pointer, and each call passes k alone, its
-    // value an empty slot of its own; give's return works the literal out
-    // and drops it, a bare ret, putting nothing through %0, which is k.
-    Arena a = arena_make();
-    String ir = ir_print(&a, lower_source(&a, C_EMPTY_RESULT, TARGET_LINUX_X64));
-    CHECK(contains(ir, "foreign proc @none(i64)\n"));
-    CHECK(contains(ir, "proc @give(i64) {\n"
-                       "b0:\n"
-                       "  %1 = local i64\n"
-                       "  store i64 %0, %1\n"
-                       "  %2 = local 0 align 1\n"  // the literal
-                       "  zero %2, 0\n"
-                       "  ret\n"
-                       "}\n"));
-    CHECK(contains(proc_ir(ir, "main"), "  %0 = local 0 align 1\n"  // e
-                                        "  %1 = const i64 1\n"
-                                        "  call @none(%1)\n"
-                                        "  %2 = local 0 align 1\n"  // the call's value
-                                        "  copy %0, %2, 0\n"
-                                        "  %3 = local 0 align 1\n"  // g
-                                        "  %4 = const i64 2\n"
-                                        "  call @give(%4)\n"
-                                        "  %5 = local 0 align 1\n"
-                                        "  copy %3, %5, 0\n"));
-    // On Windows an Empty, neither 1, 2, 4 nor 8 bytes, is returned
-    // through a hidden pointer (sret), the first parameter, before k.
-    ir = ir_print(&a, lower_source(&a, C_EMPTY_RESULT, TARGET_WINDOWS_X64));
-    CHECK(contains(ir, "foreign proc @none(ptr sret, i64)\n"));
-    CHECK(contains(ir, "proc @give(ptr sret, i64) {\n"));
-    CHECK(contains(proc_ir(ir, "give"), "  copy %0, %3, 0\n"
-                                        "  ret\n"));
-    CHECK(contains(proc_ir(ir, "main"), "  call @give(%4, %5)\n"));
+                       "  %5 = local 16 align 8\n"
+                       "  store f64 %0, %5\n"
+                       "  %6 = const i64 8\n"
+                       "  %7 = ptradd %5, %6\n"
+                       "  store f64 %1, %7\n"
+                       "  %8 = local f32\n"
+                       "  store f32 %2, %8\n"
+                       "  %9 = local 24 align 8\n"
+                       "  copy %9, %3, 24\n"
+                       "  %10 = local i64\n"
+                       "  store i64 %4, %10\n"));
     arena_free(&a);
 }
 
@@ -8535,7 +8490,8 @@ TEST(lowering_on_demand_lowers_c_signatures_for_the_host) {
     Arena a = arena_make();
     Lowered_Runs r = lower_runs_of(&a,
                                    "Vector2 :: struct { x: float32; y: float32; }\n"
-                                   "scale :: (v: Vector2, k: float32) -> Vector2 #c_call { return .{v.x * k, v.y * k}; }\n"
+                                   "scale :: (v: Vector2, k: float32) -> Vector2 #c_call "
+                                   "{ return .{v.x * k, v.y * k}; }\n"
                                    "X :: #run scale(.{1, 2}, 3).y;\n"
                                    "main :: () { }\n");
     ir_lower_run(r.lowering, constant_run(r.file, "X"));

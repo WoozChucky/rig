@@ -26,6 +26,18 @@ struct Modify_Check {
     bool said;            // say_circle has said the use: a circle through it
 };
 
+// A struct, a union or a tagged union taken or returned by a foreign or
+// #c_call procedure, or a #c_call procedure type, whose size check_c_part
+// couldn't know when it met it: named in a #c_call type before its layout
+// was worked out (`g: (e: E) #c_call;` before E's turn). It's sized once it
+// is (check_c_sizes).
+struct Unsized_C_Part {
+    Type *type;
+    Position at;      // its written type
+    const char *who;  // "a foreign procedure", "a #c_call procedure"
+    bool result;      // returned, not taken
+};
+
 struct Checker {
     Arena *arena;
     Diagnostics *diag;
@@ -128,6 +140,7 @@ struct Checker {
     bool operators_broken[TOKEN_KIND_COUNT];    // the tokens an operator's declaration the parser gave up
                                                 // on was for (Ast_Proc.op, checker.cpp's declare_top_level):
                                                 // a use of one that nothing matches says nothing more
+    Array<Unsized_C_Part> unsized_c_parts;  // the C parts not sized yet (check_c_part, check_c_sizes)
 };
 
 // A type or constant parameter of a generic procedure (spec 7.11), $T or
@@ -226,6 +239,16 @@ s64 check_default_places(Checker *c, Ast_Proc *proc, const bool *settled);
 // array's count, checked in the pass before every layout is done, needs it
 // before resolve_late_fields gets to it. Anything else's already is.
 void check_late_field(Checker *c, Type *t, s32 index);
+
+// The parts c->unsized_c_parts holds whose layouts are known now, and with
+// `finish`, every one, each laid out first (check_layout): those of size 0
+// refused, as check_c_part refuses one it can size (C has no way to pass
+// one), and all of them dropped from the list. False when one was refused.
+// check() finishes them, once every struct is laid out; a #run and a
+// #modify block, which may call C while the program is checked, ask first
+// for those they may meet, so that no size-0 one reaches lowering
+// (c_abi.h).
+bool check_c_sizes(Checker *c, bool finish);
 
 // Makes sure struct t's layout is worked out before its fields are looked
 // at: a global's value may reach a struct through a pointer before its turn

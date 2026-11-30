@@ -2957,9 +2957,11 @@ TEST(llvm_module_target_must_match) {
 
 // The subroutine type a procedure-typed variable named `name` points at,
 // and the list of its types: "!{!9, !9, !9}" from the variable's
-// "type: !12", whose pointer's "baseType: !11", whose "types: !10".
-static String pointed_signature(Arena *a, String text, const char *name) {
-    String variable = line_with(text, string_cstr(a, string_printf(a, "!DILocalVariable(name: \"%s\"", name)));
+// "type: !12", whose pointer's "baseType: !11", whose "types: !10". A
+// local variable's or a parameter's, or with `global` a global's.
+static String pointed_signature(Arena *a, String text, const char *name, bool global = false) {
+    const char *kind = global ? "DIGlobalVariable" : "DILocalVariable";
+    String variable = line_with(text, string_cstr(a, string_printf(a, "!%s(name: \"%s\"", kind, name)));
     String pointer = node_line(a, text, attached(a, variable, "type:"));
     if (!contains(pointer, "!DIDerivedType(tag: DW_TAG_pointer_type, baseType: ")) return {};
     String signature = node_line(a, text, attached(a, pointer, "baseType:"));
@@ -3162,13 +3164,7 @@ TEST(llvm_describes_c_signatures_by_value) {
                                                             STR_ARG(r_struct), r_align))));
         // apply, a global of the #c_call type, is a pointer to a subroutine
         // type of the same list as scale's.
-        String global = line_with(text, "!DIGlobalVariable(name: \"apply\"");
-        String pointer = node_line(&a, text, attached(&a, global, "type:"));
-        CHECK(contains(pointer, "!DIDerivedType(tag: DW_TAG_pointer_type, baseType: "));
-        String signature = node_line(&a, text, attached(&a, pointer, "baseType:"));
-        CHECK(contains(signature, "!DISubroutineType("));
-        String types = node_line(&a, text, attached(&a, signature, "types:"));
-        CHECK(contains(types, string_cstr(&a, string_printf(&a, " = " STR_FMT, STR_ARG(scale_types)))));
+        CHECK_STR(pointed_signature(&a, text, "apply", true), string_cstr(&a, scale_types));
     }
     arena_free(&a);
 }

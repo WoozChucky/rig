@@ -11,7 +11,10 @@
 // struct by value, so the cdb script only stops in them. On Windows a
 // Matrix is passed by a pointer to a copy, and cdb shows such a parameter
 // as that pointer (struct Matrix * m, m->m15), while a Vector2, passed in
-// a register, is the struct (v.y).
+// a register, is the struct (v.y). A union and a tagged union are shown by
+// value the same way (pick's u and s): a UIF in a register on both, a
+// Tagged16 in two on Linux, and on Windows by a pointer to a copy, which
+// cdb shows as the pointer (struct Tagged16 * s, s->i).
 Vector2 :: struct { x: float32; y: float32; }
 Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }
 Matrix :: struct {
@@ -45,5 +48,20 @@ main :: () {
     s := scale(v, 3);
     g := grow(r);
     t := twice(m);
-    done := s.x + g.height + t.m15;
+    u := UIF.{i = 41};
+    sh := Tagged16.{i = -7};
+    n := pick(u, sh);
+    done := s.x + g.height + t.m15 + cast(float32) n;
+}
+
+UIF :: union { i: s32; f: float32; }
+Tagged16 :: union #tagged { d: float64; i: s64; }
+
+pick :: (u: UIF, s: Tagged16) -> s64 #c_call {
+    n : s64 = u.i;
+    if s == {
+        case .d; n = 0;
+        case .i; n += it;
+    }
+    return n;
 }

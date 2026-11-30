@@ -7,6 +7,10 @@ continue
 print m
 print m.m15
 finish
+break pick
+continue
+info args
+finish
 delete
 ptype scale
 ptype grow

@@ -390,14 +390,13 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
         fprintf(stderr, "rig: error: cannot write '" STR_FMT "': " STR_FMT "\n", STR_ARG(object), STR_ARG(error));
         return 1;
     }
-    // A --link file whose name starts with '-' is given as ./NAME, the same
-    // file, which the linker can't take for one of its options.
+    // Each --link file is given by its absolute path (os_absolute_path), the
+    // same file, which no linker takes for an option or a response file of
+    // its own, as it would a name starting with '-' or '@' (lld-link a '/'
+    // too: /debug).
     Array<String> object_files = {};
     array_add(&object_files, object);
-    for (s64 i = 0; i < links.count; i++) {
-        bool dashed = links[i].count && links[i].data[0] == '-';
-        array_add(&object_files, dashed ? string_printf(a, "./" STR_FMT, STR_ARG(links[i])) : links[i]);
-    }
+    for (s64 i = 0; i < links.count; i++) array_add(&object_files, os_absolute_path(a, links[i]));
     s64 start = os_nanoseconds();
     bool linked = link_executable(a, target, object_files, executable, &error);
     c->times.phases[PHASE_LINKING] = os_nanoseconds() - start;
@@ -737,9 +736,8 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
 // --no-bounds-checks: it is the program's, which is never lowered, not a
 // #run's code's, nor --quiet: check prints no report to leave out, nor
 // --link: check links nothing), with the usage. The word after --stdin-for
-// is its file whatever it is, as -o's
-// is its output: in --stdin-for --stdin, the file is named --stdin, which
-// isn't a .rig file.
+// is its file whatever it is, as -o's is its output: in --stdin-for
+// --stdin, the file is named --stdin, which isn't a .rig file.
 //
 // It runs rig build's first steps, loading and checking (Compilation), and
 // stops: the program isn't lowered, LLVM and the linker aren't involved,

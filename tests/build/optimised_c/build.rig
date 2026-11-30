@@ -1,8 +1,9 @@
 // Structs crossing to C by value, optimised (issue #236, spec 7.6, 10.2):
-// copies of tests/run's c_call_by_value.rig and foreign_by_value.rig, kept
-// the same, each built with optimize, so LLVM's O2 pipeline runs over their
-// pieces, byval copies and sret results, and each must print what the
-// unoptimised one prints. rig build of a file is never optimised, and a
+// copies of tests/run's c_call_by_value.rig and foreign_by_value.rig (and
+// their .out files), which the runner checks are the same byte for byte
+// (optimised_copies_test), each built with optimize, so LLVM's O2 pipeline
+// runs over their pieces, byval copies and sret results, and each must
+// print what the unoptimised one prints. rig build of a file is never optimised, and a
 // build program takes no --link, so C's own side of c_by_value.rig isn't
 // here: these two have no C of their own. Each executable takes its file's
 // name.

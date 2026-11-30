@@ -50,6 +50,9 @@ typedef union { double d; long long i; } UDI;
 typedef union { float f[2]; double d; } UFD;
 typedef struct { union { float f; int i; }; float g; } SU;
 typedef struct { Vector2 a, b; } NV;
+// Rig's string, a count and a pointer to bytes (spec 7.6), as a field.
+typedef struct { long long count; const unsigned char *data; } String;
+typedef struct { String s; } Named;
 // A tagged union is the C struct of its tag, the smallest unsigned type
 // that numbers its members, and an anonymous union of its members (spec
 // 3.20). Its members are numbered from 0: f is 0, i is 1.
@@ -222,9 +225,20 @@ RIG_TEST_EXPORT int rig_test_check_su(SU v) { return v.f == 13.5f && v.g == 14.5
 RIG_TEST_EXPORT SU rig_test_make_su(void) { return (SU){.f = 13.5f, .g = 14.5f}; }
 RIG_TEST_EXPORT SU rig_test_next_su(SU v) { return (SU){.f = v.f + 1, .g = v.g + 1}; }
 
-RIG_TEST_EXPORT int rig_test_check_nv(NV v) { return v.a.x == 15.5f && v.a.y == 16.5f && v.b.x == 17.5f && v.b.y == 18.5f; }
+RIG_TEST_EXPORT int rig_test_check_nv(NV v) {
+    return v.a.x == 15.5f && v.a.y == 16.5f && v.b.x == 17.5f && v.b.y == 18.5f;
+}
 RIG_TEST_EXPORT NV rig_test_make_nv(void) { return (NV){{15.5f, 16.5f}, {17.5f, 18.5f}}; }
 RIG_TEST_EXPORT NV rig_test_next_nv(NV v) { return (NV){{v.a.x + 1, v.a.y + 1}, {v.b.x + 1, v.b.y + 1}}; }
+
+// The string "hello" from Rig; "abc" from C, a literal's bytes; next drops
+// the first byte, a count one less and the pointer a byte on.
+RIG_TEST_EXPORT int rig_test_check_named(Named v) {
+    const unsigned char *d = v.s.data;
+    return v.s.count == 5 && d[0] == 'h' && d[1] == 'e' && d[2] == 'l' && d[3] == 'l' && d[4] == 'o';
+}
+RIG_TEST_EXPORT Named rig_test_make_named(void) { return (Named){{3, (const unsigned char *)"abc"}}; }
+RIG_TEST_EXPORT Named rig_test_next_named(Named v) { return (Named){{v.s.count - 1, v.s.data + 1}}; }
 
 // Tagged holds its float member, tag 0; Tagged16 its integer one, tag 1,
 // so a tag that crosses as 0 shows. next reads the tag C was given and

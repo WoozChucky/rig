@@ -109,15 +109,59 @@ static void report_variadic_refused(Checker *c, Type *view, Position dots, const
                why);
 }
 
+// Whether struct t's layout is worked out, so its size is known: false
+// while it's under way or its turn hasn't come, and for one whose layout
+// failed (said), which has no size to know.
+static bool layout_known(Type *t) {
+    Ast_Struct *s = t->decl;
+    return !s || (s->resolve == RESOLVE_DONE && s->declared == t);
+}
+
+// Struct t, laid out, as check_c_part's part: refused when it's of size 0
+// (a struct with no fields, or only empty structs, or a union with no
+// members), which C has no way to pass: standard C has no empty struct.
+// MSVC's C refuses one, and clang's for Windows makes it 4 bytes, passed
+// as an i32, where Rig's is 0 (spec 3.9); GCC's and clang's extension on
+// Linux makes it 0, passed as nothing. Refused on both, a program means
+// the same on each: "a foreign procedure can't take 'Empty', a struct of
+// size 0, which C has no way to pass" ("... can't return 'Empty', ... no
+// way to return"). A struct holding one among other fields passes, sized
+// by Rig's layout, in which the empty one takes no room.
+static void refuse_empty_c_part(Checker *c, Type *t, Position at, const char *who, bool result) {
+    if (t->size != 0) return;
+    diag_error(c->diag, at, "%s can't %s '" STR_FMT "', a %s of size 0, which C has no way to %s", who,
+               result ? "return" : "take", STR_ARG(type_name(c->arena, t)), t->is_union ? "union" : "struct",
+               result ? "return" : "pass");
+}
+
+bool check_c_sizes(Checker *c, bool finish) {
+    bool fine = true;
+    s64 kept = 0;
+    for (s64 i = 0; i < c->unsized_c_parts.count; i++) {
+        Unsized_C_Part part = c->unsized_c_parts[i];
+        if (finish) check_layout(c, part.type);
+        if (!finish && !layout_known(part.type)) {
+            c->unsized_c_parts[kept++] = part;
+            continue;
+        }
+        if (!layout_known(part.type) || part.type->size != 0) continue;
+        refuse_empty_c_part(c, part.type, part.at, part.who, part.result);
+        fine = false;
+    }
+    c->unsized_c_parts.count = kept;
+    return fine;
+}
+
 // A parameter's or, with `result`, a result's type t, at `at`, of `who`, "a
 // foreign procedure" or "a #c_call procedure", which C calls or is called by
 // (spec 7.6): what C can't take is reported.
 // - A struct, a union or a tagged union passes, by value, as the C struct
 //   or union of its layout (issue #236, spec 7.6), which lowering passes as
 //   C does on each platform (c_abi.h); so does a pointer to one, a C
-//   pointer to it. A struct named before its layout is known, in a #c_call
-//   type (`visit: (n: Node) -> int #c_call;` in Node), passes as well:
-//   nothing here needs its layout.
+//   pointer to it. But not one of size 0 (refuse_empty_c_part): C has no
+//   empty struct to pass. A struct named before its layout is known, in a
+//   #c_call type (`visit: (n: Node) -> int #c_call;` in Node), passes as
+//   well, and is sized once it's laid out (check_c_sizes).
 // - An array, a view, a resizable array or a string, at the top level (a
 //   field of a struct passed by value is C's struct of its layout): C has
 //   no views nor resizable arrays (spec 3.17), and takes an array as a
@@ -149,7 +193,15 @@ static void check_c_part(Checker *c, Type *t, Position at, const char *who, bool
                    verb, STR_ARG(type_name(c->arena, t)), STR_ARG(type_name(c->arena, marked)));
         return;
     }
-    if (!type_is_aggregate(t) || t->kind == TYPE_STRUCT) return;
+    if (t->kind == TYPE_STRUCT) {
+        if (layout_known(t)) {
+            refuse_empty_c_part(c, t, at, who, result);
+        } else if (t->decl->resolve != RESOLVE_DONE) {
+            array_add(&c->unsized_c_parts, {t, at, who, result});
+        }
+        return;
+    }
+    if (!type_is_aggregate(t)) return;
     const char *hint = result                   ? ""
                        : t->kind == TYPE_STRING ? "; pass its .data, which may not end with a zero, or a literal"
                                                 : "; pass its .data";
@@ -4945,6 +4997,7 @@ void check_decide(Checker *c, Ast_If_Directive *first) {
 // decider has none.
 static void free_checker_fields(Checker *c) {
     table_free(&c->top_level);
+    array_free(&c->unsized_c_parts);
     array_free(&c->scopes);
     array_free(&c->loops);
     array_free(&c->resolving);
@@ -5280,6 +5333,9 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             if (proc->body && proc->body_resolve == RESOLVE_NOT_YET) check_body(&c, proc);
         }
     }
+    // The C parts named before their layouts were known, every struct now
+    // laid out: one of size 0 is refused, as it would have been then.
+    check_c_sizes(&c, true);
 
     // A broken main, a broken declaration whose name was lost, a file a
     // #load failed to load, or a top-level #if whose condition failed

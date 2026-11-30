@@ -13,5 +13,15 @@ add_tagged16 d 20.25 3
 tagged16 1
 add_tagged16 i -6000000000 3
 tagged16 1
+add_uif 41 3
+uif 1
+add_s1 250 3
+s1 1
+add_s2 200 7 3
+s2 1
+add_s3 1 2 3 3
+s3 1
+add_s12 -7000000000 9 3
+s12 1
 late 1 2 3 4 5 6 7 8
 late 1

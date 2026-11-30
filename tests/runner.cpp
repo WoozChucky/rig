@@ -41,12 +41,12 @@
 // then, when there is a NAME.c, `--c-library` and the library built from
 // it, .build/tests/NAME_c.dll or libNAME_c.so, linked by the linker beside
 // RIG, and then, when there is a NAME.args, `--` and its lines, which
-// interpret mode passes to main after the file's path, as the compiled program's
-// are after its own (spec 10.8), runs it on the compiler's IR interpreter
-// (tests/unit/interpret_mode.cpp; the runner has no compiler in it), which
-// must give what the compiled program gives, held to the same NAME.out,
-// NAME.exit and NAME.err (or nothing on stderr), its newlines normalised
-// alike (interpreted_test).
+// interpret mode passes to main after the file's path, as the compiled
+// program's are after its own (spec 10.8), runs it on the compiler's IR
+// interpreter (tests/unit/interpret_mode.cpp; the runner has no compiler
+// in it), which must give what the compiled program gives, held to the
+// same NAME.out, NAME.exit and NAME.err (or nothing on stderr), its
+// newlines normalised alike (interpreted_test).
 // Interpret mode runs the top-level #runs too, before main, so its stdout
 // is NAME.build.out followed by NAME.out. It is reported as `interpreted
 // tests/run/NAME`. A program the interpreter can't run, one that hands C a
@@ -57,11 +57,13 @@
 // The interpreter is always bin/unit-tests's, whatever RIG is given.
 //
 // Then C of the runner's own, built as a NAME.c is: rig build of a program
-// given an object and two static libraries with --link, each linked, in
-// the order given (link_order_test), and bin/unit-tests --interpret of one
-// given two --c-library libraries, searched after the C library, in the
-// order given (c_libraries_test), each twice, the libraries in either
-// order.
+// given three objects and two static libraries with --link, each linked,
+// in the order given, an object's name starting with '-', '@' or '/'
+// (link_order_test), twice, the libraries in either order; rig build of a
+// program whose #run calls a --link file's function, which the interpreter
+// can't find (link_not_at_compile_time_test); and bin/unit-tests
+// --interpret of one given two --c-library libraries, searched after the C
+// library, in the order given (c_libraries_test), twice too.
 //
 // Then four fixed cases: rig build without -o from another directory
 // (default_output_test), a runtime error's order after the program's
@@ -124,59 +126,59 @@
 // rig is never given -o there, and none of it is interpreted:
 // bin/unit-tests --interpret refuses a build program.
 //
-// Then a few fixed cases: rig build sub/build.rig from its parent (a build
-// program's files, objects and programs are relative to its own directory,
-// build_program_elsewhere_test), tests/build/options again, where the
-// optimised workspace's object must be smaller than the unoptimised one's
-// (optimised_object_test), tests/build/workspace_errors with stdout and
-// stderr in one pipe, a workspace's errors before the next one's #run's
-// output, and tests/build/workspace_unreadable so, the build program's #run
-// output before a workspace's file that can't be read is said
+// Then a few fixed cases: tests/build/optimised_c's copies of tests/run's
+// programs, the same byte for byte (optimised_copies_test), rig build
+// sub/build.rig from its parent (a build program's files, objects and
+// programs are relative to its own directory, build_program_elsewhere_test),
+// tests/build/options again, where the optimised workspace's object must be
+// smaller than the unoptimised one's (optimised_object_test),
+// tests/build/workspace_errors with stdout and stderr in one pipe, a
+// workspace's errors before the next one's #run's output, and
+// tests/build/workspace_unreadable so, the build program's #run output before
+// a workspace's file that can't be read is said
 // (workspace_output_order_test), tests/build/options once more, where the
 // workspaces whose bounds checks are left on by default, unoptimised and
 // optimised, stop at their index past the end, and the one optimised with
 // bounds_checks false at its failing assert (checked_workspace_test), rig
-// build's report, without --quiet, checked by its shape, its times adding
-// up and its lines counted: of tests/run/hello.rig, its lines and Preload's
-// (hello_report_test), of tests/run/run_slow.rig, whose slow constant's
-// #run is counted once, in #run and not in checking too
-// (slow_run_report_test), of tests/run/basic_string.rig, whose Basic makes
-// checking and lowering take measurable time (basic_report_test), of
-// tests/build/two_workspaces, after what its #runs print, the build
-// program's block, each workspace's, then all (build_program_report_test),
-// and of tests/build/options, whose optimised workspaces have an optimising
-// line (optimised_report_test), no report from
-// tests/build/workspace_failures, which fails though a workspace of it
-// built (failed_workspace_report_test), nor from tests/build/exit_fails and
+// build's report, without --quiet, checked by its shape, its times adding up
+// and its lines counted: of tests/run/hello.rig, its lines and Preload's
+// (hello_report_test), of tests/run/run_slow.rig, whose slow constant's #run
+// is counted once, in #run and not in checking too (slow_run_report_test), of
+// tests/run/basic_string.rig, whose Basic makes checking and lowering take
+// measurable time (basic_report_test), of tests/build/two_workspaces, after
+// what its #runs print, the build program's block, each workspace's, then all
+// (build_program_report_test), and of tests/build/options, whose optimised
+// workspaces have an optimising line (optimised_report_test), no report from
+// tests/build/workspace_failures, which fails though a workspace of it built
+// (failed_workspace_report_test), nor from tests/build/exit_fails and
 // tests/build/workspace_exit, whose #runs end rig with exit()
-// (exit_report_test), bin/unit-tests --interpret of two programs that call
-// a #compiler procedure, at run time and in a constant's #run (each refused
-// as rig build refuses it, with nothing run), of a build program with
-// errors (said as rig build says them), and of one without (which it
-// refuses on stderr before its top-level #runs: there's no main to run),
-// rig build of a build program with -o, --no-bounds-checks, --link or two
-// of them (refused on stderr before its top-level #runs, the first one's
-// refusal alone, in that order, but after its errors), a failed top-level
-// #run's error after the
-// runs' output, and after a later run's exit(), when stdout and stderr are
-// one pipe (run_output_order_test), rig check's output of a constant's #run
-// and of a #modify block before its diagnostics, in one pipe
+// (exit_report_test), bin/unit-tests --interpret of two programs that call a
+// #compiler procedure, at run time and in a constant's #run (each refused as
+// rig build refuses it, with nothing run), of a build program with errors
+// (said as rig build says them), and of one without (which it refuses on
+// stderr before its top-level #runs: there's no main to run), rig build of a
+// build program with -o, --no-bounds-checks, --link or two of them (refused
+// on stderr before its top-level #runs, the first one's refusal alone, in
+// that order, but after its errors), a failed top-level #run's error after
+// the runs' output, and after a later run's exit(), when stdout and stderr
+// are one pipe (run_output_order_test), rig check's output of a constant's
+// #run and of a #modify block before its diagnostics, in one pipe
 // (check_run_output_test), a .build/ or an object file rig can't write, a
 // workspace's .build/ that it can't make, said after what the workspace's
 // #run printed when both are in one pipe (workspace_unwritable_test), rig
 // check (alone, and with --stdin-for a file it doesn't load), rig build and
 // bin/unit-tests --interpret of tests/run/hello.rig by copies of rig and
-// bin/unit-tests in .build/tests/no-preload/bin, with no modules/ beside
-// them or above: each says there's no module 'Preload', alone on stderr
-// (not that the program doesn't load the --stdin-for file), exit 1, and the
-// build makes nothing, and rig check by such a copy of a main file that
-// isn't there says that file can't be read instead (no_preload_test), rig
-// build of tests/run/hello.rig by a copy of rig in
-// .build/tests/no-runtime/bin with Preload beside it but not the linker nor
-// Rig's runtime: it names the missing linker and says how to get it back,
-// then that linking failed, exit 1, and makes no program (no_runtime_test),
-// the command line's mistakes, and rig version's output, by its shape
-// (version_test: it names the commit rig was built from).
+// bin/unit-tests in .build/tests/no-preload/bin, with no modules/ beside them
+// or above: each says there's no module 'Preload', alone on stderr (not that
+// the program doesn't load the --stdin-for file), exit 1, and the build makes
+// nothing, and rig check by such a copy of a main file that isn't there says
+// that file can't be read instead (no_preload_test), rig build of
+// tests/run/hello.rig by a copy of rig in .build/tests/no-runtime/bin with
+// Preload beside it but not the linker nor Rig's runtime: it names the
+// missing linker and says how to get it back, then that linking failed, exit
+// 1, and makes no program (no_runtime_test), the command line's mistakes, and
+// rig version's output, by its shape (version_test: it names the commit rig
+// was built from).
 //
 // Then rig check on every program of tests/run and tests/errors (not
 // tests/build's), from a file and from stdin under the file's name, a loaded
@@ -1026,23 +1028,30 @@ static String c_link_file(Arena *a, const char *name, const char *text, String *
     return {};
 }
 
-// rig build, in .build/tests/c-link, of a program calling C in three
-// --link files: the object -first.obj (.o on Linux), whose
-// rig_test_link_first gives x * 10, then two static libraries (c_archive),
-// one.lib and two.lib (.a), each with a member whose rig_test_link_which
-// gives 1 and 2, and another whose rig_test_link_only_one or
-// rig_test_link_only_two, which no other file has, gives 11 or 22. The
-// program prints first(4), which(), only_one() and only_two(): 40, the
-// first library's which, as the linker takes a symbol from the first
-// archive that has it and leaves the others (and the member with the
-// other which with them): 1, or 2 when `reversed` gives two first, then 11
-// and 22, from each library, whichever comes last. So every --link
-// reaches the linker, a static library's too, in the order given (spec
-// 10.1), the object's named by a word starting with '-' too, which the
-// linker would take for an option were rig to give it as it is.
+// rig build, in .build/tests/c-link, of a program calling C in five
+// --link files: three objects, then two static libraries (c_archive). The
+// objects are -first.obj (.o on Linux), whose rig_test_link_first gives
+// x * 10, @second.obj, whose rig_test_link_second gives x * 100, and
+// third.obj, whose rig_test_link_third gives x * 1000, named by its path
+// from the root, starting with '/' (on Windows the current drive's root,
+// without its letter). The libraries are one.lib and two.lib (.a), each
+// with a member whose rig_test_link_which gives 1 and 2, and another whose
+// rig_test_link_only_one or rig_test_link_only_two, which no other file
+// has, gives 11 or 22. The program prints first(4), second(5), third(6),
+// which(), only_one() and only_two(): 40 500 6000, the first library's
+// which, as the linker takes a symbol from the first archive that has it
+// and leaves the others (and the member with the other which with them):
+// 1, or 2 when `reversed` gives two first, then 11 and 22, from each
+// library, whichever comes last. So every --link reaches the linker, a
+// static library's too, in the order given (spec 10.1), each object's
+// named by a word the linker would read as something else were rig to
+// give it as it is: an option ('-', and lld-link's '/') or a file of more
+// arguments ('@').
 static String link_order_test(Arena *a, String rig, bool reversed) {
     String why = {};
     String first_c = c_link_file(a, "first.c", "int rig_test_link_first(int x) { return x * 10; }\n", &why);
+    String second_c = c_link_file(a, "second.c", "int rig_test_link_second(int x) { return x * 100; }\n", &why);
+    String third_c = c_link_file(a, "third.c", "int rig_test_link_third(int x) { return x * 1000; }\n", &why);
     String one_c = c_link_file(a, "one.c", "int rig_test_link_which(void) { return 1; }\n", &why);
     String one_only_c = c_link_file(a, "one_only.c", "int rig_test_link_only_one(void) { return 11; }\n", &why);
     String two_c = c_link_file(a, "two.c", "int rig_test_link_which(void) { return 2; }\n", &why);
@@ -1050,12 +1059,15 @@ static String link_order_test(Arena *a, String rig, bool reversed) {
     c_link_file(a, "order.rig",
                 "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
                 "rig_test_link_first :: (x: s32) -> s32 #foreign libc;\n"
+                "rig_test_link_second :: (x: s32) -> s32 #foreign libc;\n"
+                "rig_test_link_third :: (x: s32) -> s32 #foreign libc;\n"
                 "rig_test_link_which :: () -> s32 #foreign libc;\n"
                 "rig_test_link_only_one :: () -> s32 #foreign libc;\n"
                 "rig_test_link_only_two :: () -> s32 #foreign libc;\n"
                 "main :: () {\n"
-                "    printf(\"%d %d %d %d\\n\", rig_test_link_first(4), rig_test_link_which(), "
-                "rig_test_link_only_one(), rig_test_link_only_two());\n"
+                "    printf(\"%d %d %d %d %d %d\\n\", rig_test_link_first(4), rig_test_link_second(5),\n"
+                "           rig_test_link_third(6), rig_test_link_which(), rig_test_link_only_one(),\n"
+                "           rig_test_link_only_two());\n"
                 "}\n",
                 &why);
     if (why.count) return why;
@@ -1071,12 +1083,26 @@ static String link_order_test(Arena *a, String rig, bool reversed) {
     // its path from here, for clang and c_archive.
     const char *dir = ".build/tests/c-link";
     String first = string_printf(a, "-first%s", OBJ);
+    String second = string_printf(a, "@second%s", OBJ);
+    String third_path = string_printf(a, "%s/third%s", dir, OBJ);
+    // third's path from the root: on Windows its absolute path without the
+    // drive's letter and ':', and with '/' for every '\'.
+    String third = os_absolute_path(a, third_path);
+#ifdef _WIN32
+    if (third.count > 2 && third.data[1] == ':') third = string_slice(third, 2, third.count - 2);
+    u8 *slashed = (u8 *)arena_alloc(a, (u64)third.count, 1);
+    for (s64 i = 0; i < third.count; i++) slashed[i] = third.data[i] == '\\' ? '/' : third.data[i];
+    third = {slashed, third.count};
+#endif
     String one = string_printf(a, "one%s", library);
     String two = string_printf(a, "two%s", library);
     String one_objects[] = {string_printf(a, "%s/one%s", dir, OBJ), string_printf(a, "%s/one_only%s", dir, OBJ)};
     String two_objects[] = {string_printf(a, "%s/two%s", dir, OBJ), string_printf(a, "%s/two_only%s", dir, OBJ)};
     String first_path = string_printf(a, "%s/" STR_FMT, dir, STR_ARG(first));
+    String second_path = string_printf(a, "%s/" STR_FMT, dir, STR_ARG(second));
     why = c_build_step(a, "clang", c_compile_command(a, clang, first_c, "", false, first_path));
+    if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, second_c, "", false, second_path));
+    if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, third_c, "", false, third_path));
     if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, one_c, "", false, one_objects[0]));
     if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, one_only_c, "", false, one_objects[1]));
     if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, two_c, "", false, two_objects[0]));
@@ -1094,7 +1120,7 @@ static String link_order_test(Arena *a, String rig, bool reversed) {
     array_add(&argv, str("-o"));
     array_add(&argv, executable);
     array_add(&argv, str("--quiet"));
-    String links[] = {first, reversed ? two : one, reversed ? one : two};
+    String links[] = {first, second, third, reversed ? two : one, reversed ? one : two};
     for (String link : links) {
         array_add(&argv, str("--link"));
         array_add(&argv, link);
@@ -1107,12 +1133,58 @@ static String link_order_test(Arena *a, String rig, bool reversed) {
     bool started = run(a, command, {}, &ran, &why);
     array_free(&command);
     if (!started) return why;
-    String expected = str(reversed ? "40 2 11 22\n" : "40 1 11 22\n");
+    String expected = str(reversed ? "40 500 6000 2 11 22\n" : "40 500 6000 1 11 22\n");
     String out = normalise_newlines(a, ran.out);
     if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
     if (ran.exit_code != 0 || ran.err.count) {
         String code = exit_code_text(a, ran.exit_code);
         return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
+    }
+    return {};
+}
+
+// rig build, in .build/tests/c-link, of a program whose constant is a
+// #run of rig_test_link_first, from the object first_run.obj it is given
+// with --link: the #run, in the compiler's interpreter, can't call it
+// (spec 7.6, 10.1: a --link file never reaches the interpreter), so rig
+// says so and stops, status 1, and links nothing.
+static String link_not_at_compile_time_test(Arena *a, String rig) {
+    String why = {};
+    String c = c_link_file(a, "first_run.c", "int rig_test_link_first(int x) { return x * 10; }\n", &why);
+    c_link_file(a, "at_run.rig",
+                "rig_test_link_first :: (x: s32) -> s32 #foreign libc;\n"
+                "X :: #run rig_test_link_first(4);\n"
+                "main :: () { }\n",
+                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, c, &clang);
+    if (why.count) return why;
+    String object = string_printf(a, "first_run%s", OBJ);
+    why = c_build_step(a, "clang",
+                       c_compile_command(a, clang, c, "", false, string_printf(a, ".build/tests/c-link/" STR_FMT,
+                                                                                STR_ARG(object))));
+    if (why.count) return why;
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, str("at_run.rig"));
+    array_add(&argv, str("--quiet"));
+    array_add(&argv, str("--link"));
+    array_add(&argv, object);
+    Process_Result ran = {};
+    bool started = run(a, argv, str(".build/tests/c-link"), &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String expected = str("at_run.rig:2:6: error: #run failed: runtime error: 'rig_test_link_first' isn't in the C "
+                          "library at compile time\n"
+                          "    X :: #run rig_test_link_first(4);\n"
+                          "         ^\n"
+                          "    in #run (at_run.rig:2:6)\n");
+    if (!string_eq(ran.err, expected)) return first_difference(a, "stderr", expected, ran.err);
+    if (ran.exit_code != 1 || ran.out.count) {
+        return string_printf(a, "exit code " STR_FMT " and %lld bytes on stdout, expected 1 and none",
+                             STR_ARG(exit_code_text(a, ran.exit_code)), (long long)ran.out.count);
     }
     return {};
 }
@@ -1213,6 +1285,17 @@ static String no_such_file_message(Arena *a) {
     const char *missing = "tests/errors/load/no-such-file.rig";
     String text = {};
     if (os_read_file(a, str(missing), &text)) return string_printf(a, "(%s is there)", missing);
+    return os_error_message(a);
+}
+
+// The system's reason a directory can't be read as a file (os.h's
+// os_read_file: "Is a directory" on Linux, on Windows in English "The
+// specified operation is not supported on a directory"), asked of the
+// system, as no_such_file_message asks: what @DIRECTORY@ stands for in a
+// command case's stderr.
+static String directory_message(Arena *a) {
+    String text = {};
+    if (os_read_file(a, str("tests/run"), &text)) return str("(tests/run is read as a file)");
     return os_error_message(a);
 }
 
@@ -1479,8 +1562,8 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
         expected_out = str(PRINTED_WHILE_CHECKING);
         expected_err = str(output             ? "rig: error: -o can't be used with a build program; its build options "
                                                 "set the output\n"
-                           : no_bounds_checks ? "rig: error: --no-bounds-checks can't be used with a build program; its "
-                                                "build options set the bounds checks\n"
+                           : no_bounds_checks ? "rig: error: --no-bounds-checks can't be used with a build program; "
+                                                "its build options set the bounds checks\n"
                                               : "rig: error: --link can't be used with a build program, for now\n");
         status = 2;
     }
@@ -2572,7 +2655,7 @@ struct Command_Case {
     const char *what;
     const char *args[7];  // up to the first nullptr
     s32 exit_code;
-    const char *err_start;  // what stderr must start with
+    const char *err_start;  // what stderr must start with, its @DIRECTORY@ replaced (directory_message)
 };
 
 static const Command_Case COMMAND_CASES[] = {
@@ -2616,7 +2699,15 @@ static const Command_Case COMMAND_CASES[] = {
      1,
      "rig: error: cannot read 'tests/missing.o': "},
     {"--link of a directory", {"build", "tests/run/hello.rig", "--link", "tests/run"}, 1,
-     "rig: error: cannot read 'tests/run': "},
+     "rig: error: cannot read 'tests/run': @DIRECTORY@\n"},
+    // Named with a trailing separator, it's still a directory, with the same
+    // reason (Windows' CreateFileW would say the path wasn't found).
+    {"--link of a directory with a trailing '/'", {"build", "tests/run/hello.rig", "--link", "tests/run/"}, 1,
+     "rig: error: cannot read 'tests/run/': @DIRECTORY@\n"},
+#ifdef _WIN32
+    {"--link of a directory with a trailing '\\'", {"build", "tests/run/hello.rig", "--link", "tests\\run\\"}, 1,
+     "rig: error: cannot read 'tests\\run\\': @DIRECTORY@\n"},
+#endif
     // Each --link file is checked, in the order given: the first that
     // can't be read is said.
     {"--link twice, the second of a file that isn't there",
@@ -2679,8 +2770,10 @@ static String command_test(Arena *a, String rig, const Command_Case *c) {
                                          STR_ARG(exit_code_text(a, result.exit_code)), c->exit_code),
                            result.err);
     }
-    if (!starts_with(result.err, c->err_start)) {
-        return string_printf(a, "stderr: expected \"%s...\", got \"" STR_FMT "\"", c->err_start, STR_ARG(result.err));
+    String start = replace_all(a, str(c->err_start), "@DIRECTORY@", directory_message(a));
+    if (!starts_with(result.err, string_cstr(a, start))) {
+        return string_printf(a, "stderr: expected \"" STR_FMT "...\", got \"" STR_FMT "\"", STR_ARG(start),
+                             STR_ARG(result.err));
     }
     if (os_file_exists(str(".build/tests/output.RIG"))) return str("rig wrote .build/tests/output.RIG");
     return {};
@@ -3336,6 +3429,41 @@ static void build_directory_tests(Arena *a, String rig, s64 *passed, s64 *failed
         report(string_cstr(a, string_printf(a, "tests/build/" STR_FMT, STR_ARG(names[i]))), why, passed, failed);
     }
     array_free(&names);
+}
+
+// tests/build/optimised_c's programs, NAME.rig and NAME.out (but its
+// build.rig), are copies of tests/run's, built optimised there: each must
+// be the tests/run file of its name, byte for byte, so the two can't drift
+// apart when tests/run's is changed. {} when they all are, otherwise the
+// first that isn't, and how.
+static String optimised_copies_test(Arena *a) {
+    Array<String> names = {};
+    if (!os_list_directory(a, str("tests/build/optimised_c"), &names)) {
+        return string_printf(a, "can't list tests/build/optimised_c: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = {};
+    s64 copies = 0;
+    for (s64 i = 0; i < names.count && !why.count; i++) {
+        String name = names[i];
+        bool rig = name.count > 4 && string_eq(string_slice(name, name.count - 4, 4), str(".rig"));
+        bool out = name.count > 4 && string_eq(string_slice(name, name.count - 4, 4), str(".out"));
+        if ((!rig && !out) || string_eq(name, str("build.rig"))) continue;
+        copies++;
+        String copy = {}, original = {};
+        String copy_path = string_printf(a, "tests/build/optimised_c/" STR_FMT, STR_ARG(name));
+        String original_path = string_printf(a, "tests/run/" STR_FMT, STR_ARG(name));
+        if (!os_read_file(a, copy_path, &copy)) {
+            why = string_printf(a, "can't read " STR_FMT, STR_ARG(copy_path));
+        } else if (!os_read_file(a, original_path, &original)) {
+            why = string_printf(a, STR_FMT " has no original: can't read " STR_FMT, STR_ARG(copy_path),
+                                STR_ARG(original_path));
+        } else if (!string_eq(copy, original)) {
+            why = first_difference(a, string_cstr(a, copy_path), original, copy);
+        }
+    }
+    array_free(&names);
+    if (!why.count && copies == 0) why = str("tests/build/optimised_c has no copies to compare");
+    return why;
 }
 
 // --- rig check ---------------------------------------------------------------
@@ -4645,6 +4773,7 @@ int main(int argc, char **argv) {
            &passed, &failed);
     report("rig build links two static libraries in the other order", link_order_test(&a, rig, true), &passed,
            &failed);
+    report("a #run can't call a function of a --link file", link_not_at_compile_time_test(&a, rig), &passed, &failed);
     report("interpret mode finds the C library's functions first, then each --c-library's in order",
            c_libraries_test(&a, unit_tests, false), &passed, &failed);
     report("interpret mode searches two --c-library libraries in the other order",
@@ -4666,6 +4795,8 @@ int main(int argc, char **argv) {
 #endif
     run_directory(&a, rig, "", "tests/errors", error_test, &passed, &failed);
     build_directory_tests(&a, rig, &passed, &failed);
+    report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,
+           &failed);
     report("rig build sub/build.rig from its parent", build_program_elsewhere_test(&a, rig), &passed, &failed);
     report("a workspace's optimize option reaches LLVM: its object is smaller", optimised_object_test(&a, rig),
            &passed, &failed);

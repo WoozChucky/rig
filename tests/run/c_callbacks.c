@@ -6,8 +6,13 @@
 // aggregate: Vector2 (on Linux an SSE piece, on Windows an integer one),
 // Color (an integer piece), ID (rax and xmm0 on Linux), Rectangle (two SSE
 // pieces on Linux, by reference on Windows), Matrix (in memory, and through
-// a hidden pointer, on both), Tagged16 (two integer pieces on Linux), and
-// rig_test_call_late, whose S16 runs out of registers on Linux.
+// a hidden pointer, on both), Tagged16 (two integer pieces on Linux), UIF
+// (a union of an int and a float, an integer piece on both, never xmm0),
+// S1 and S2 (on Windows an i8 and an i16), S3 and S12 (sizes that aren't a
+// multiple of 8: on Linux one and two integer pieces, the last only partly
+// theirs, on Windows by reference). rig_test_call_late is the other kind:
+// it calls f with integers 1 to 8, an S16 that runs out of registers on
+// Linux among them, and is 1 when f gives back their sum.
 
 typedef struct { float x, y; } Vector2;
 typedef struct { unsigned char r, g, b, a; } Color;
@@ -19,6 +24,11 @@ typedef struct { float m[16]; } Matrix;
 typedef struct { unsigned char tag; union { double d; long long i; }; } Tagged16;
 typedef struct { long long a, b; } S16;
 typedef struct { long long a; } S8;
+typedef union { int i; float f; } UIF;
+typedef struct { unsigned char b[1]; } S1;
+typedef struct { unsigned char b[2]; } S2;
+typedef struct { unsigned char b[3]; } S3;
+typedef struct { long long a; int b; } S12;
 
 RIG_TEST_EXPORT int rig_test_call_vector2(Vector2 (*f)(Vector2, int), Vector2 v) {
     Vector2 r = f(v, 3);
@@ -54,6 +64,33 @@ RIG_TEST_EXPORT int rig_test_call_tagged16(Tagged16 (*f)(Tagged16, int), Tagged1
     Tagged16 r = f(v, 3);
     if (v.tag != tag || r.tag != tag) return 0;
     return tag ? r.i == v.i + 3 : r.d == v.d + 3;
+}
+
+// Through i, so f must have found the int where C put it, in an integer
+// register.
+RIG_TEST_EXPORT int rig_test_call_uif(UIF (*f)(UIF, int), UIF v) {
+    UIF r = f(v, 3);
+    return r.i == v.i + 3;
+}
+
+RIG_TEST_EXPORT int rig_test_call_s1(S1 (*f)(S1, int), S1 v) {
+    S1 r = f(v, 3);
+    return r.b[0] == v.b[0] + 3;
+}
+
+RIG_TEST_EXPORT int rig_test_call_s2(S2 (*f)(S2, int), S2 v) {
+    S2 r = f(v, 3);
+    return r.b[0] == v.b[0] + 3 && r.b[1] == v.b[1] + 3;
+}
+
+RIG_TEST_EXPORT int rig_test_call_s3(S3 (*f)(S3, int), S3 v) {
+    S3 r = f(v, 3);
+    return r.b[0] == v.b[0] + 3 && r.b[1] == v.b[1] + 3 && r.b[2] == v.b[2] + 3;
+}
+
+RIG_TEST_EXPORT int rig_test_call_s12(S12 (*f)(S12, int), S12 v) {
+    S12 r = f(v, 3);
+    return r.a == v.a + 3 && r.b == v.b + 3;
 }
 
 // After five integers, s needs two integer registers and only one is left,

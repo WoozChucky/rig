@@ -2558,8 +2558,7 @@ static void thunk_test_add_aggregate(Thunk_Test_Args *args, C_Part part, const v
     }
     case C_PASS_MEMORY: thunk_test_add(args, IR_PTR, (u64)(uintptr_t)bytes, IR_EXT_NONE, size); break;
     case C_PASS_REFERENCE: thunk_test_add(args, IR_PTR, (u64)(uintptr_t)bytes); break;
-    case C_PASS_SCALAR:
-    case C_PASS_IGNORED: RIG_ASSERT(!"not an aggregate's part"); break;
+    case C_PASS_SCALAR: RIG_ASSERT(!"not an aggregate's part"); break;
     }
 }
 
@@ -3471,6 +3470,51 @@ TEST(interp_refuses_a_rig_procedure_to_c) {
     arena_free(&a);
 }
 
+TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
+    // A struct C takes by value is looked into at its pointers and
+    // procedure values (Ir_Param.addresses): a Rig procedure in one is
+    // refused before C runs, as one given alone is, at the call. In PF,
+    // in two pieces on Linux and by reference on Windows; in Deep, past an
+    // integer field and inside an array of PFs, on the stack (byval) on
+    // Linux; and in Window, a pointer field holding one, in the one piece
+    // of an 8-byte struct on both. strlen is never called: given these, it
+    // would read the procedure's address, which is never accessible. A
+    // struct whose integer field holds the address, PI, isn't refused: as
+    // an integer argument, it may lie in the range by chance; llabs, given
+    // PI by value (8 bytes, an integer piece on both), gives it back.
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a,
+                                "PF :: struct { f: (x: s32) -> s32 #c_call; k: s32; }\n"
+                                "Deep :: struct { n: s64; pfs: [2]PF; }\n"
+                                "Window :: struct { p: *void; }\n"
+                                "PI :: struct { i: s64; }\n"
+                                "plus1 :: (x: s32) -> s32 #c_call { return x + 1; }\n"
+                                "strlen_pf :: (p: PF) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_deep :: (d: Deep) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_window :: (w: Window) -> u64 #foreign libc \"strlen\";\n"
+                                "llabs_pi :: (p: PI) -> s64 #foreign libc \"llabs\";\n"
+                                "pieces :: () -> u64 { return strlen_pf(.{plus1, 41}); }\n"
+                                "deep :: () -> u64 {\n"
+                                "    d := Deep.{7, .[.{null, 1}, .{plus1, 2}]};\n"
+                                "    return strlen_deep(d);\n"
+                                "}\n"
+                                "window :: () -> u64 { return strlen_window(.{cast(*void) plus1}); }\n"
+                                "integer :: () -> s64 { return llabs_pi(.{cast(s64) cast(*void) plus1}); }\n"
+                                "main :: () { }\n");
+    Interp *in = interp_new(m);
+    interp_test_fails_at(in, m, "pieces", &a, INTERP_TEST_REFUSED, 10, 23);
+    interp_test_fails_at(in, m, "deep", &a, INTERP_TEST_REFUSED, 13, 5);
+    interp_test_fails_at(in, m, "window", &a, INTERP_TEST_REFUSED, 15, 23);
+    Interp_Result r = {};
+    interp_test_run(in, m, "integer", &a, &r);
+    CHECK(r.ok);
+    CHECK_EQ(r.results.count, 1);
+    if (r.results.count == 1) CHECK(r.results[0] == interp_proc_address(in, interp_test_proc(m, "plus1")));
+    interp_test_free(&r);
+    interp_free(in);
+    arena_free(&a);
+}
+
 TEST(interp_missing_c_function) {
     // A C function the C library doesn't have fails the run where it's
     // needed: at its call, or where its value is taken.
@@ -3778,12 +3822,11 @@ TEST(interpret_mode_loads_c_libraries) {
     // not after a --, loads each library before anything is read, for the
     // program's foreign procedures to be found in after the C library's
     // (spec 10.8): a system library by its bare name loads, and the program
-    // runs. One that can't be loaded is said,
-    // exit status 1, and the program doesn't run, nor is read; --c-library
-    // with no path, or an empty one, is the usage. Which library a foreign
-    // procedure is found in, the C library first and then each in order,
-    // is the runner's to check: it builds libraries to load
-    // (c_libraries_test).
+    // runs. One that can't be loaded is said, exit status 1, and the
+    // program doesn't run, nor is read; --c-library with no path, or an
+    // empty one, is the usage. Which library a foreign procedure is found
+    // in, the C library first and then each in order, is the runner's to
+    // check: it builds libraries to load (c_libraries_test).
     Arena a = arena_make();
     String path = interpret_test_file(&a, "libraries",
                                       "puts :: (s: *u8) -> s32 #foreign libc;\n"

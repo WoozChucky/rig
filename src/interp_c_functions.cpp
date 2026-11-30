@@ -24,9 +24,9 @@
 // only as macros (math.h's isnan and signbit, ...), which have no address,
 // and aligned_alloc, which UCRT doesn't have. gets is gone since C11. div,
 // ldiv and lldiv return a struct, which a foreign procedure takes back by
-// value as C does (Rig's spec, 7.6): the 8-byte div_t and ldiv_t in rax,
-// the 16-byte lldiv_t through a pointer the caller passes, as the thunk
-// calls them (thunk.h). The v... functions can be called from Rig too:
+// value as C does (Rig's spec, 7.6): on Windows, the 8-byte div_t and
+// ldiv_t in rax (a long is 32 bits there), the 16-byte lldiv_t through a
+// pointer the caller passes, as the thunk calls them (thunk.h). The v... functions can be called from Rig too:
 // their va_list is, on Windows, a pointer to 8-byte argument slots, which a
 // Rig program can build itself.
 //

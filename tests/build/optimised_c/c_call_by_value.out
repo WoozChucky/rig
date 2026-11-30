@@ -22,8 +22,6 @@ direct uif 42
 value uif 43
 direct tagged16 d 2.5
 value tagged16 i 8
-direct empty
-value empty
 array 1 2 3 2 3 4 7 8 9
 defer vector2 1 2
 defer matrix 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
@@ -31,6 +29,7 @@ node 42
 pair 3
 using 7
 default 2 4
+caller line 205
 direct late 87615
 value late 87615
 direct five_rects 43220
