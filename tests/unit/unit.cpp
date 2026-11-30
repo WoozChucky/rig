@@ -20,7 +20,7 @@
 #include <fcntl.h>
 #include <io.h>
 #else
-#include <sys/resource.h>  // setrlimit, for --touch-reserved
+#include <sys/resource.h>  // setrlimit, for --touch-reserved and --crash-after-two-hooks
 #endif
 
 static const int MAX_TESTS = 4096;
@@ -233,6 +233,26 @@ static int helper_mode(int argc, char **argv) {
             fprintf(stderr, "can't reserve: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
             return 1;
         }
+        u8 byte = p[0];
+        printf("survived %d\n", byte);
+        return 0;
+    }
+    if (strcmp(argv[1], "--crash-after-two-hooks") == 0) {
+        // Installs the crash hook twice, prints "kept" to its stdout, a
+        // pipe, so still in C's buffer, then faults as --touch-reserved
+        // does: the hook must flush the line, and the second install must
+        // change nothing, so the process dies of the fault itself.
+#ifdef _WIN32
+        SetErrorMode(SEM_NOGPFAULTERRORBOX);
+#else
+        struct rlimit no_core = {0, 0};
+        setrlimit(RLIMIT_CORE, &no_core);
+#endif
+        os_flush_streams_on_crash();
+        os_flush_streams_on_crash();
+        volatile u8 *p = (volatile u8 *)os_reserve_inaccessible(1024 * 1024);
+        if (!p) return 1;
+        printf("kept\n");
         u8 byte = p[0];
         printf("survived %d\n", byte);
         return 0;

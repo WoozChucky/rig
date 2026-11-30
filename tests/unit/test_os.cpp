@@ -2,7 +2,7 @@
 // this same program, bin/unit-tests, with the helper flags of unit.cpp
 // (--echo-args, --echo-crt-args, --echo-stdin, --cwd, --fail-with,
 // --interleave, --spam, --sleep, --close-and-sleep, --spawn-sleeper,
-// --touch-reserved).
+// --touch-reserved, --crash-after-two-hooks).
 
 #include "test.h"
 
@@ -857,6 +857,30 @@ TEST(touching_reserved_addresses_faults) {
     CHECK_EQ(result.exit_code, 128 + SIGSEGV);
 #endif
     CHECK_STR(result.out, "");
+    CHECK_STR(result.err, "");
+    array_free(&argv);
+    arena_free(&a);
+}
+
+TEST(crash_hook_installed_twice_flushes_once_and_dies_of_the_fault) {
+    // A child installs os_flush_streams_on_crash's hook twice, prints a
+    // line to its piped stdout and faults: the line comes out, flushed by
+    // the hook, and the process dies of the fault, with the status it has
+    // without the hook. Installed twice for real, the Windows filter would
+    // be its own previous one and call itself until the stack ran out, a
+    // stack overflow's status in place of the access violation's.
+    Arena a = arena_make();
+    Array<String> argv = {};
+    array_add(&argv, unit_tests_path(&a));
+    array_add(&argv, str("--crash-after-two-hooks"));
+    Process_Result result = {};
+    CHECK(os_run(&a, argv, &result));
+#ifdef _WIN32
+    CHECK_EQ(result.exit_code, (s32)EXCEPTION_ACCESS_VIOLATION);
+#else
+    CHECK_EQ(result.exit_code, 128 + SIGSEGV);
+#endif
+    CHECK_STR(result.out, "kept\n");
     CHECK_STR(result.err, "");
     array_free(&argv);
     arena_free(&a);

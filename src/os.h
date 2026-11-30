@@ -202,11 +202,14 @@ void os_release_inaccessible(void *p, u64 size);
 // fault or signal, with the same status. Windows: a top-level exception
 // filter (SetUnhandledExceptionFilter), which calls the one it replaced,
 // and a SIGABRT handler (signal), as the C runtime's abort reports through
-// SIGABRT, not an exception. Linux: one handler for SIGSEGV, SIGBUS,
-// SIGILL, SIGFPE and SIGABRT (sigaction, SA_RESETHAND), which flushes and
-// returns: the faulting instruction runs again, or abort raises SIGABRT
-// again, now with the default action. Process-wide and idempotent: the
-// first call installs it, from any thread, and later ones do nothing.
+// SIGABRT, not an exception (the only SIGABRT this runtime sees: C the
+// compiler runs calls ucrtbase.dll's raise, with signals of its own).
+// Linux: one handler for SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGABRT
+// (sigaction, SA_RESETHAND), which flushes and raises the signal again,
+// now with the default action, so a signal sent with raise or kill ends
+// the process as surely as a fault or abort does. Process-wide and
+// idempotent: the first call installs it, from any thread, and later ones
+// do nothing.
 //
 // Two crashes it can't help: one inside stdio itself (printf faulting on a
 // bad string while it holds stdout's lock), where the flush re-enters the

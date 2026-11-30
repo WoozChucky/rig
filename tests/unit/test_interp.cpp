@@ -26,7 +26,7 @@
 #include <errno.h>         // errno, ENOMEM, for interp_procedure_values
 #include <execinfo.h>      // backtrace, for thunk_unwinds_through_the_thunk
 #include <pthread.h>       // pthread_atfork, for interp_finds_c_functions_by_name
-#include <signal.h>        // SIGSEGV and SIGABRT, for interpret_mode_keeps_output_when_c_crashes
+#include <signal.h>        // the crash signals, for interpret_mode_keeps_output_when_c_crashes
 #include <sys/mman.h>      // mincore, for interp_procedure_values
 #include <sys/resource.h>  // setrlimit, for interpret_mode_keeps_output_when_c_crashes
 #include <unwind.h>        // _Unwind_Backtrace, for thunk_unwinds_the_callers_registers
@@ -4166,7 +4166,8 @@ TEST(interpret_mode_keeps_output_when_c_crashes) {
 
     // abort: once the hook's SIGABRT handler returns, the Universal C
     // Runtime's ends the process with a fail-fast (0xC0000409, as with no
-    // handler), and glibc's raises SIGABRT again, with its default action.
+    // handler); on Linux the hook raises SIGABRT again, now with its
+    // default action.
     String aborts = interpret_test_file(&a, "abort",
                                         "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
                                         "abort :: () #foreign libc;\n"
@@ -4180,6 +4181,32 @@ TEST(interpret_mode_keeps_output_when_c_crashes) {
     CHECK_EQ(r.exit_code, (s32)0xC0000409);
 #else
     CHECK_EQ(r.exit_code, 128 + SIGABRT);
+
+    // Each signal the hook catches, sent with raise, as C may send one:
+    // nothing sends it again once the handler returns, as a fault is
+    // repeated and abort raises again, so the hook raises it itself, and
+    // the process dies of it, its output flushed, rather than going on to
+    // print "lost" and exit 0. Linux only: there a program's raise is the
+    // compiler's own C library's, the one the hook is installed in, while
+    // on Windows it is ucrtbase.dll's, whose signals are its own.
+    const int crashes[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+    for (int crash : crashes) {
+        char name[32], text[256];
+        snprintf(name, sizeof name, "raise%d", crash);
+        snprintf(text, sizeof text,
+                 "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                 "raise :: (sig: s32) -> s32 #foreign libc;\n"
+                 "main :: () {\n"
+                 "    printf(\"kept\\n\");\n"
+                 "    r := raise(%d);\n"
+                 "    printf(\"lost\\n\");\n"
+                 "}\n",
+                 crash);
+        String raises = interpret_test_file(&a, name, text);
+        r = interpret_test_run(&a, &raises, 1, false);
+        CHECK_STR(r.out, "kept\n");
+        CHECK_EQ(r.exit_code, 128 + crash);
+    }
 #endif
     arena_free(&a);
 }

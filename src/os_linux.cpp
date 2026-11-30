@@ -12,7 +12,7 @@
 #include <sys/mman.h>  // mmap, for os_reserve_inaccessible
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <signal.h>  // kill; sigaction, for os_flush_streams_on_crash
+#include <signal.h>  // kill; sigaction and raise, for os_flush_streams_on_crash
 #include <time.h>    // clock_gettime
 #include <unistd.h>
 
@@ -546,13 +546,17 @@ void os_release_inaccessible(void *p, u64 size) {
     munmap(p, (size_t)size);
 }
 
-// Flushes, and returns. SA_RESETHAND has put back the default action
-// before this ran, so a fault happens again at the same instruction and
-// abort raises SIGABRT again, each now ending the process as it would have
-// with no handler, 128 + the signal to the shell. A fault inside the flush
-// does the same.
-static void os_flush_on_signal(int) {
+// Flushes, then raises the same signal again. SA_RESETHAND has put back
+// the default action before this ran, and the signal is blocked while it
+// runs (no SA_NODEFER), so the one raised here waits, and ends the process
+// as it would have with no handler, 128 + the signal to the shell, as soon
+// as this returns. Returning alone isn't enough: a fault would happen again
+// at the same instruction, but a signal sent with raise or kill, which C
+// the compiler runs may call, isn't sent again, and the process would go
+// on. A fault inside the flush ends the process with the default action.
+static void os_flush_on_signal(int crash) {
     fflush(nullptr);
+    raise(crash);
 }
 
 static bool os_install_crash_flush() {
