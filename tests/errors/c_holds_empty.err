@@ -1,0 +1,33 @@
+tests/errors/c_holds_empty.rig:15:13: error: a foreign procedure can't take 'Holds': it holds 'Empty', a struct of size 0, which C has no way to pass
+    take :: (h: Holds) #foreign libc;
+                ^
+tests/errors/c_holds_empty.rig:16:15: error: a foreign procedure can't return 'Holds': it holds 'Empty', a struct of size 0, which C has no way to return
+    give :: () -> Holds #foreign libc;
+                  ^
+tests/errors/c_holds_empty.rig:17:15: error: a foreign procedure can't take 'Nested': it holds 'Empty', a struct of size 0, which C has no way to pass
+    nested :: (v: Nested) #foreign libc;
+                  ^
+tests/errors/c_holds_empty.rig:18:17: error: a foreign procedure can't take 'Elements': it holds 'Empty', a struct of size 0, which C has no way to pass
+    elements :: (v: Elements) #foreign libc;
+                    ^
+tests/errors/c_holds_empty.rig:19:15: error: a foreign procedure can't take 'Member': it holds 'Empty', a struct of size 0, which C has no way to pass
+    member :: (v: Member) #foreign libc;
+                  ^
+tests/errors/c_holds_empty.rig:20:15: error: a foreign procedure can't take 'Tagged': it holds 'Empty', a struct of size 0, which C has no way to pass
+    tagged :: (v: Tagged) #foreign libc;
+                  ^
+tests/errors/c_holds_empty.rig:21:18: error: a foreign procedure can't take 'Anonymous': it holds an anonymous struct of size 0, which C has no way to pass
+    anonymous :: (v: Anonymous) #foreign libc;
+                     ^
+tests/errors/c_holds_empty.rig:24:17: error: a #c_call procedure can't take 'Holds': it holds 'Empty', a struct of size 0, which C has no way to pass
+    callback :: (h: Holds) -> Holds #c_call { return h; }
+                    ^
+tests/errors/c_holds_empty.rig:24:27: error: a #c_call procedure can't return 'Holds': it holds 'Empty', a struct of size 0, which C has no way to return
+    callback :: (h: Holds) -> Holds #c_call { return h; }
+                              ^
+tests/errors/c_holds_empty.rig:27:16: error: a #c_call procedure can't take 'Nested': it holds 'Empty', a struct of size 0, which C has no way to pass
+        through : (Nested) -> Holds #c_call;
+                   ^
+tests/errors/c_holds_empty.rig:27:27: error: a #c_call procedure can't return 'Holds': it holds 'Empty', a struct of size 0, which C has no way to return
+        through : (Nested) -> Holds #c_call;
+                              ^

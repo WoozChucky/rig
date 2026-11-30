@@ -2439,26 +2439,44 @@ static Type *extra_argument_type(Ast *arg) {
     return type_c_promoted(arg->type);
 }
 
-// Adds to *out the offsets of the pointers and procedure values in a value
-// of type t that starts at `offset`, in order: each field's, member's (a
-// tagged union's, past its tag, and a union's, all at 0) and element's, at
-// any depth. Nothing inside a string, a view or a resizable array is one of
-// them: their data pointers point at Rig's own memory, never a procedure.
-// An array's element is walked once, and its offsets repeated, so an array
-// of a million floats costs one walk.
-static void add_addresses(Type *t, s64 offset, Array<s64> *out) {
+// Adds to *out the runs of offsets (Ir_Address_Run) of the pointers and
+// procedure values in a value of type t that starts at `offset`: each
+// field's, member's (a tagged union's, past its tag, and a union's, all at
+// 0) and element's, at any depth. Nothing inside a string, a view or a
+// resizable array is one of them: their data pointers point at Rig's own
+// memory, never a procedure. An array's element is walked once, and each
+// of its runs of one becomes one run over all the elements, so an array of
+// a million pointers is one run, and one of a million floats none; one
+// whose element is a single run filling it ([N][M]*void) is one run too.
+// Any other element, one holding a run of several among other fields (an
+// array of `struct { a: [2]*void; n: s64; }`), is repeated, a run per
+// element and run of it: one per element still, but not one per pointer.
+static void add_addresses(Type *t, s64 offset, Array<Ir_Address_Run> *out) {
     if (!t) return;
     switch (t->kind) {
     case TYPE_POINTER:
-    case TYPE_PROC: array_add(out, offset); return;
+    case TYPE_PROC: array_add(out, {offset, 8, 1}); return;
     case TYPE_STRUCT:
         for (s64 i = 0; i < t->fields.count; i++) add_addresses(t->fields[i].type, offset + t->fields[i].offset, out);
         return;
     case TYPE_ARRAY: {
-        Array<s64> element = {};
+        if (t->count == 0) return;
+        Array<Ir_Address_Run> element = {};
         add_addresses(t->element, 0, &element);
-        for (s64 i = 0; element.count && i < t->count; i++) {
-            for (s64 k = 0; k < element.count; k++) array_add(out, offset + i * t->element->size + element[k]);
+        s64 size = t->element->size;
+        bool singles = true;
+        for (s64 k = 0; k < element.count; k++) singles = singles && element[k].count == 1;
+        if (element.count == 1 && element[0].stride * element[0].count == size) {
+            array_add(out, {offset + element[0].offset, element[0].stride, element[0].count * t->count});
+        } else if (singles) {
+            for (s64 k = 0; k < element.count; k++) array_add(out, {offset + element[k].offset, size, t->count});
+        } else {
+            for (s64 i = 0; element.count && i < t->count; i++) {
+                for (s64 k = 0; k < element.count; k++) {
+                    Ir_Address_Run run = element[k];
+                    array_add(out, {offset + i * size + run.offset, run.stride, run.count});
+                }
+            }
         }
         array_free(&element);
         return;
@@ -2467,21 +2485,30 @@ static void add_addresses(Type *t, s64 offset, Array<s64> *out) {
     }
 }
 
-// Gives parameter q the offsets of `addresses` (add_addresses) in
-// [from, from + size), from `from`: a piece's (8 bytes at 8 x i), or the
-// whole aggregate's for a ptr to its bytes. Copied into the lowering's
-// arena, as Ir_Param.addresses is kept with the IR.
-static void set_addresses(Lowering *l, Ir_Param *q, Array<s64> addresses, s64 from, s64 size) {
-    s64 count = 0;
-    for (s64 i = 0; i < addresses.count; i++) count += addresses[i] >= from && addresses[i] < from + size;
-    if (count == 0) return;
-    s64 *offsets = arena_new_array<s64>(l->arena, count);
-    s64 n = 0;
+// Gives parameter q the part of the runs `addresses` (add_addresses) that
+// lies in [from, from + size), from `from`: a piece's (8 bytes at 8 x i),
+// or the whole aggregate's for a ptr to its bytes. A run is cut to the
+// offsets in it, whose first and last are worked out, not walked to.
+// Copied into the lowering's arena, as Ir_Param.addresses is kept with the
+// IR.
+static void set_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addresses, s64 from, s64 size) {
+    Array<Ir_Address_Run> kept = {};
     for (s64 i = 0; i < addresses.count; i++) {
-        if (addresses[i] >= from && addresses[i] < from + size) offsets[n++] = addresses[i] - from;
+        Ir_Address_Run run = addresses[i];
+        // The first offset at or past from, and the first at or past its
+        // end: the elements between, in the window.
+        s64 first = run.offset >= from ? 0 : (from - run.offset + run.stride - 1) / run.stride;
+        s64 end = run.offset >= from + size ? 0 : (from + size - run.offset + run.stride - 1) / run.stride;
+        if (end > run.count) end = run.count;
+        if (end > first) array_add(&kept, {run.offset + first * run.stride - from, run.stride, end - first});
     }
-    q->addresses = offsets;
-    q->address_count = count;
+    if (kept.count) {
+        Ir_Address_Run *runs = arena_new_array<Ir_Address_Run>(l->arena, kept.count);
+        memcpy(runs, kept.data, (size_t)kept.count * sizeof *runs);
+        q->addresses = runs;
+        q->address_count = kept.count;
+    }
+    array_free(&kept);
 }
 
 // Adds to p the IR parameters and results C passes for the parameters
@@ -2508,7 +2535,7 @@ static void add_c_signature(Lowering *l, Ir_Proc *p, C_Signature *s, Type **para
         Type *t = params[k];
         C_Part part = s->params[k];
         aggregate = aggregate || type_is_aggregate(t);
-        Array<s64> addresses = {};
+        Array<Ir_Address_Run> addresses = {};
         if (part.pass != C_PASS_SCALAR) add_addresses(t, 0, &addresses);
         switch (part.pass) {
         case C_PASS_SCALAR: ir_add_param(p, ir_type_of(t), ir_ext_of(t)); break;

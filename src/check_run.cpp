@@ -651,9 +651,9 @@ bool reach_descriptions(Checker *c, Position at, Array<Type *> types) {
 //    operand had errors isn't walked: only the locals in it are said.
 // 5. Then it runs, in the compilation's compile-time world (run.cpp's
 //    compile_time_run), which bakes its result into its value, unless a C
-//    part sized since it was met is of size 0 (check_c_sizes): refused, it
-//    leaves the #run without a value. One that fails, said there, has no
-//    value either.
+//    part sized since it was met is of size 0 or holds one (check_c_sizes):
+//    refused, it leaves the #run without a value. One that fails, said
+//    there, has no value either.
 Type *check_run(Checker *c, Ast_Run *run) {
     if (run->checked) return run->type;
     run->checked = true;
@@ -701,8 +701,9 @@ Type *check_run(Checker *c, Ast_Run *run) {
         return t;
     }
     if (!reach_run(c, run, t)) return t;
-    // A C part sized only now, of size 0, refused (check_c_sizes), would
-    // reach lowering if the run called it: it doesn't run, and has no value.
+    // A C part sized only now, of size 0 or holding one, refused
+    // (check_c_sizes), would reach lowering if the run called it: it
+    // doesn't run, and has no value.
     if (!check_c_sizes(c, false)) return t;
     // Its type first: lowering gives its procedure the result it has.
     run->type = t;

@@ -4,20 +4,18 @@
 // x86_64-unknown-linux-gnu and x86_64-pc-windows-msvc, but where Rig's IR
 // types a SysV piece i64 or f64 for each eightbyte (c_abi.h says why), and
 // where an empty struct's size differs: Rig's is 0 bytes and MSVC's C's 4.
-// An empty struct alone is never classified, as the checker refuses it as
-// a C part (spec 7.6); a struct holding one is, by Rig's layout, so the EF
-// row on Windows is Rig's rule, not what C does with the same type. The
-// plan is docs/superpowers/plans/2026-11-29-c-structs-by-value.md, whose
-// Facts 1 and 2 list clang's lowerings, and Fact 9 the empty struct's
-// sizes.
+// An empty struct is never classified, alone or inside another, as the
+// checker refuses both as C parts (spec 7.6). The plan is
+// docs/superpowers/plans/2026-11-29-c-structs-by-value.md, whose Facts 1
+// and 2 list clang's lowerings, and Fact 9 the empty struct's sizes.
 
 #include "test.h"
 
 // The types the tests classify, each declared in Rig as its C type is in
 // clang's probes: raylib's Color, Vector2, Rectangle and Matrix, sizes that
 // aren't a multiple of 8, integers and floats sharing an eightbyte,
-// unions, tagged unions, and fields Rig has and C hasn't (a string, a
-// view, an enum, an empty struct inside another).
+// unions, tagged unions, fields Rig has and C hasn't (a string, a view,
+// an enum), and a zero-length array, which takes no room in C either.
 static const char *const C_ABI_TYPES =
     "Kind :: enum u8 { A; B; }\n"
     "Color :: struct { r: u8; g: u8; b: u8; a: u8; }\n"
@@ -62,8 +60,7 @@ static const char *const C_ABI_TYPES =
     "F3I :: struct { f: [3]float32; i: s32; }\n"
     "F4 :: struct { f: [4]float32; }\n"
     "BF :: struct { b: bool; f: float32; }\n"
-    "Empty :: struct {}\n"
-    "EF :: struct { e: Empty; f: float32; }\n"
+    "ZA :: struct { i: s32; z: [0]s64; }\n"
     "Names :: struct { s: string; }\n"
     "Flagged :: struct { k: Kind; f: float32; }\n"
     "Shape :: union #tagged { on: void; off: void; }\n"
@@ -200,7 +197,10 @@ TEST(c_abi_classifies_like_clang_on_linux) {
         {"F3I", "pieces f64 i64"},
         {"F4", "pieces f64 f64"},
         {"BF", "pieces i64"},
-        {"EF", "pieces f64"},
+        // A zero-length array takes no room, but aligns the struct as its
+        // element: clang's i32 for { int i; long long z[0]; } (8 bytes),
+        // the eightbyte Rig's i64.
+        {"ZA", "pieces i64"},
         {"Names", "pieces i64 i64"},
         {"Flagged", "pieces i64"},
         {"Shape", "pieces i64"},
@@ -224,9 +224,8 @@ TEST(c_abi_classifies_like_clang_on_windows) {
     // The plan's Fact 2: sizes 1, 2, 4 and 8 go whole in an integer
     // register, whatever their fields (Vector2 and D1 too, never in xmm0:
     // the plan's Review Focus 5); every other size goes as a pointer to the
-    // caller's copy, and comes back through sret. EF is Rig's rule alone:
-    // MSVC's C makes an empty struct 4 bytes, so clang passes C's EF (8
-    // bytes there) as an i64 (the plan's Facts 2 and 9).
+    // caller's copy, and comes back through sret. ZA's zero-length array
+    // takes no room, as in clang's C: 8 bytes, its i64.
     Arena a = arena_make();
     Ast_File *f = nullptr;
     check_c_abi_types(&a, &f);
@@ -266,7 +265,7 @@ TEST(c_abi_classifies_like_clang_on_windows) {
         {"S24", "reference"},
         {"S32", "reference"},
         {"Matrix", "reference"},
-        {"EF", "pieces i32"},
+        {"ZA", "pieces i64"},
     };
     check_c_abi_rows(&a, f, TARGET_WINDOWS_X64, rows, sizeof rows / sizeof rows[0]);
     arena_free(&a);

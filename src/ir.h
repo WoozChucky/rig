@@ -452,6 +452,16 @@ enum Ir_Ext : u8 {
     IR_EXT_ZERO,  // u8, u16, and an enum over one
 };
 
+// Where some of the pointers and procedure values of an aggregate C takes
+// by value lie (Ir_Param.addresses): count of them, 8 bytes each, the
+// first at offset and each next stride bytes on, so an array's elements'
+// are one run however many there are. stride is above 0.
+struct Ir_Address_Run {
+    s64 offset;
+    s64 stride;
+    s64 count;
+};
+
 // A parameter or a result. A C signature's (Ir_Proc.c_abi) are what C
 // passes, which its Rig signature's aggregates are lowered to (c_abi.h,
 // lower.cpp's "Structs to and from C"): pieces of one in registers, i64s
@@ -464,14 +474,14 @@ struct Ir_Param {
                 // and always for a result
     // A C signature's parameter that is part of an aggregate C takes by
     // value: where in it its pointers and procedure values lie, at any depth
-    // (a field's, an element's, a union's member's), address_count offsets
-    // into the bytes a ptr parameter points to (a byval's, or the caller's
-    // copy on Windows), or, for a piece, into the piece, whose pointer can
-    // only be the whole of it (offset 0). In the lowering's arena; null with
-    // none, and for every other parameter. Not printed: only the
-    // interpreter reads them, to refuse a C call that would give C a Rig
-    // procedure inside a struct (interp.h).
-    const s64 *addresses = nullptr;
+    // (a field's, an element's, a union's member's), address_count runs of
+    // offsets into the bytes a ptr parameter points to (a byval's, or the
+    // caller's copy on Windows), or, for a piece, into the piece, whose
+    // pointer can only be the whole of it (one run, of one, at 0). In the
+    // lowering's arena; null with none, and for every other parameter. Not
+    // printed: only the interpreter reads them, to refuse a C call that
+    // would give C a Rig procedure inside a struct (interp.h).
+    const Ir_Address_Run *addresses = nullptr;
     s64 address_count = 0;
 };
 
@@ -575,7 +585,9 @@ struct Ir_Proc {
                                    // them is a hidden pointer parameter in the IR, or, in a C
                                    // signature, the pieces or the sret pointer C passes it as);
                                    // none for Rig's main, though C's returns an int. A foreign
-                                   // procedure's too, which has no body: its one result's
+                                   // procedure's too, which has no body: its one result's Rig
+                                   // type, which the backend sizes sret([N x i8]) from and
+                                   // describes to the debugger
     bool no_debug_info;        // Preload's __runtime_init and __save_command_line: procedures of the
                                // source with no subprogram and no line table, as the compiler's own
                                // have none, so a debugger steps over main's calls of them (see

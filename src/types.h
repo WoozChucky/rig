@@ -109,6 +109,10 @@ struct Type {
     bool is_tagged;       // TYPE_STRUCT: a tagged union (spec 3.20); fields are its members, all at
                           // fields[0].offset, a void member's of type void
     Type *tag_type;       // is_tagged: the tag's integer type, at offset 0
+    Type *empty_inside;   // TYPE_STRUCT: the first struct or union of size 0 it holds by value, at
+                          // any depth (a field, a member, an array's elements, whatever their
+                          // count), which C has no struct like (spec 7.6); null when none. Set by
+                          // its layout (checker.cpp's lay_out)
 };
 
 // The largest size a type may have, 2^40 bytes (a terabyte): an array over

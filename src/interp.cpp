@@ -402,14 +402,18 @@ static void interp_c_argument(Interp *in, Ir_Proc *callee, s64 k, u64 value, Ir_
         type = param->type;
         ext = param->ext;
         byval = param->byval;
-        for (s64 i = 0; i < param->address_count; i++) {
-            u64 address = value;
-            if (type == IR_PTR) {
-                memcpy(&address, (const u8 *)(uintptr_t)value + param->addresses[i], sizeof address);
-            } else {
-                RIG_ASSERT(param->addresses[i] == 0);
+        for (s64 r = 0; r < param->address_count && !in->c_given_rig; r++) {
+            Ir_Address_Run run = param->addresses[r];
+            for (s64 i = 0; i < run.count && !in->c_given_rig; i++) {
+                s64 offset = run.offset + i * run.stride;
+                u64 address = value;
+                if (type == IR_PTR) {
+                    memcpy(&address, (const u8 *)(uintptr_t)value + offset, sizeof address);
+                } else {
+                    RIG_ASSERT(offset == 0);
+                }
+                if (interp_in_proc_range(in, address)) in->c_given_rig = true;
             }
-            if (interp_in_proc_range(in, address)) in->c_given_rig = true;
         }
     }
     array_add(&in->c_types, type);

@@ -28,10 +28,12 @@
 //   a pointer to a copy the caller makes, and returned through a hidden
 //   pointer. Registers go by position, so none runs out.
 //
-// No aggregate of size 0 is ever here: the checker refuses one as a C part
-// (checker.cpp's check_c_part, spec 7.6), since C has no empty struct (an
-// extension of size 0, passed as nothing, on Linux, and 4 bytes, an i32,
-// in clang's C for Windows, the plan's Fact 9).
+// No aggregate of size 0 is ever here, nor one holding a struct or union
+// of size 0 at any depth (Type.empty_inside): the checker refuses both as
+// C parts (checker.cpp's check_c_part, spec 7.6), since C has no empty
+// struct (an extension of size 0, passed as nothing, on Linux, and 4
+// bytes, an i32, in clang's C for Windows, the plan's Fact 9), so what
+// holds one is laid out differently there.
 //
 // A piece's IR type is i64 or f64 on SysV, one per eightbyte, where clang
 // writes i24, i40 or <2 x float>: the IR has no such types, and the
@@ -75,8 +77,9 @@ struct C_Signature {
 C_Signature c_signature(Target t, Type **params, s64 param_count, Type *result);
 void c_signature_free(C_Signature *s);
 
-// SysV alone: the eightbytes' pieces of aggregate t, of size above 0
-// (asserted), 1 or 2; 0 for MEMORY (over 16 bytes).
+// SysV alone: the eightbytes' pieces of aggregate t, of size above 0 and
+// holding no empty struct (asserted), 1 or 2; 0 for MEMORY (over 16
+// bytes).
 s32 c_sysv_pieces(Type *t, Ir_Type pieces[2]);
 
 // The bytes a PIECES aggregate's temporary has: its size rounded up to 8 on

@@ -241,13 +241,13 @@ s64 check_default_places(Checker *c, Ast_Proc *proc, const bool *settled);
 void check_late_field(Checker *c, Type *t, s32 index);
 
 // The parts c->unsized_c_parts holds whose layouts are known now, and with
-// `finish`, every one, each laid out first (check_layout): those of size 0
-// refused, as check_c_part refuses one it can size (C has no way to pass
-// one), and all of them dropped from the list. False when one was refused.
-// check() finishes them, once every struct is laid out; a #run and a
-// #modify block, which may call C while the program is checked, ask first
-// for those they may meet, so that no size-0 one reaches lowering
-// (c_abi.h).
+// `finish`, every one, each laid out first (check_layout): those of size 0,
+// or holding a struct or union of size 0 (Type.empty_inside), refused, as
+// check_c_part refuses one it can size (C has no way to pass one), and all
+// of them dropped from the list. False when one was refused. check()
+// finishes them, once every struct is laid out; a #run and a #modify
+// block, which may call C while the program is checked, ask first for
+// those they may meet, so that no such one reaches lowering (c_abi.h).
 bool check_c_sizes(Checker *c, bool finish);
 
 // Makes sure struct t's layout is worked out before its fields are looked

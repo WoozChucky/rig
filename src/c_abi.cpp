@@ -38,9 +38,9 @@ static void c_class_bytes(C_Class classes[2], s64 offset, s64 size, C_Class c) {
 // other scalar (an integer, bool, an enum, a pointer, a procedure value)
 // is INTEGER, and so is a string or a view, a count and a pointer, as C's
 // struct of its layout is (spec 7.6); a resizable array, 40 bytes, is
-// never here, as what holds one is always MEMORY. Something of size 0
-// (a void member, an empty struct, an array of either) adds nothing, so an
-// array of a million empty structs isn't walked.
+// never here, as what holds one is always MEMORY. Something of size 0 (a
+// void member, a [0]T) adds nothing; an empty struct never comes, as the
+// checker refuses what holds one (Type.empty_inside).
 static void c_classify(Type *t, s64 offset, C_Class classes[2]) {
     if (!t || t->size == 0) return;  // a field's type null: its own mistake, reported
     switch (t->kind) {
@@ -57,7 +57,7 @@ static void c_classify(Type *t, s64 offset, C_Class classes[2]) {
 }
 
 s32 c_sysv_pieces(Type *t, Ir_Type pieces[2]) {
-    RIG_ASSERT(type_is_aggregate(t) && t->size > 0);
+    RIG_ASSERT(type_is_aggregate(t) && t->size > 0 && !t->empty_inside);
     if (t->size > 16) return 0;
     C_Class classes[2] = {C_CLASS_NONE, C_CLASS_NONE};
     c_classify(t, 0, classes);
@@ -94,7 +94,7 @@ static Ir_Type c_windows_piece(s64 size) {
 // Parameters go by position, so none depends on the ones before it.
 static C_Part c_windows_part(Type *t) {
     if (!type_is_aggregate(t)) return {C_PASS_SCALAR, 0, {}};
-    RIG_ASSERT(t->size > 0);
+    RIG_ASSERT(t->size > 0 && !t->empty_inside);
     Ir_Type piece = c_windows_piece(t->size);
     if (piece == IR_VOID) return {C_PASS_REFERENCE, 0, {}};
     return {C_PASS_PIECES, 1, {piece, IR_VOID}};

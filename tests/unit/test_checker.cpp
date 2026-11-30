@@ -3136,11 +3136,12 @@ TEST(c_refuses_empty_structs) {
     // A struct or a union of size 0, which C has no way to pass (standard C
     // has no empty struct; MSVC's C makes one 4 bytes, where Rig's is 0), is
     // refused as a foreign or #c_call procedure's parameter or result, and a
-    // #c_call type's: on both systems alike (spec 7.6). A struct holding one
-    // among other fields still passes, by Rig's layout. One a #c_call type
-    // names before its layout is known (g, before E's turn) is sized once
-    // it's laid out, and refused then; so is one in a struct's own field
-    // (Node, whose visit is made once Node is laid out).
+    // #c_call type's: on both systems alike (spec 7.6). So is one holding
+    // one among other fields, at any depth, as Holds does: its layout isn't
+    // C's on Windows. One a #c_call type names before its layout is known
+    // (g, before E's turn) is sized once it's laid out, and refused then;
+    // so is one in a struct's own field (Node, whose visit is made once Node
+    // is laid out).
     Arena a = arena_make();
     CHECK_STR(check_source(&a,
                            "Empty :: struct { }\n"
@@ -3151,7 +3152,7 @@ TEST(c_refuses_empty_structs) {
                            "give :: () -> Empty #foreign libc;\n"
                            "on :: (n: Nothing) -> Voids #c_call { return .{}; }\n"
                            "T :: (e: Empty) -> Empty #c_call;\n"
-                           "fine :: (h: Holds) -> Holds #foreign libc;\n"
+                           "held :: (h: Holds) -> Holds #foreign libc;\n"
                            "main :: () { }\n"),
               "5:13: a foreign procedure can't take 'Empty', a struct of size 0, which C has no way to pass\n"
               "6:15: a foreign procedure can't return 'Empty', a struct of size 0, which C has no way to return\n"
@@ -3159,7 +3160,68 @@ TEST(c_refuses_empty_structs) {
               "7:23: a #c_call procedure can't return 'Voids', a struct of size 0, which C has no way to return\n"
               "8:10: a #c_call procedure can't take 'Empty', a struct of size 0, which C has no way to pass\n"
               "8:20: a #c_call procedure can't return 'Empty', a struct of size 0, which C has no way to "
-              "return\n");
+              "return\n"
+              "9:13: a foreign procedure can't take 'Holds': it holds 'Empty', a struct of size 0, which C has "
+              "no way to pass\n"
+              "9:23: a foreign procedure can't return 'Holds': it holds 'Empty', a struct of size 0, which C "
+              "has no way to return\n");
+    // Held at any depth: through a field's struct, an array of any count,
+    // [0]Empty too, a union's or a tagged union's member, an anonymous
+    // member (named so, having no name), and a generic struct's instance.
+    // A [0]T of any other T takes no room, as C's zero-length array does,
+    // and passes (Fine); a struct of only one is of size 0, refused, and so
+    // is what holds it. The first held is named.
+    CHECK_STR(check_source(&a,
+                           "Empty :: struct { }\n"
+                           "Inner :: struct { a: s32; e: Empty; }\n"
+                           "Outer :: struct { i: Inner; b: s32; }\n"
+                           "Many :: struct { es: [3]Empty; b: s32; }\n"
+                           "None :: struct { es: [0]Empty; b: s32; }\n"
+                           "U :: union { e: Empty; b: s32; }\n"
+                           "Tag :: union #tagged { e: Empty; b: s32; }\n"
+                           "Anon :: struct { union { }; b: s32; }\n"
+                           "Zero :: struct { z: [0]s64; }\n"
+                           "HoldsZero :: struct { z: Zero; b: s32; }\n"
+                           "Fine :: struct { b: s32; z: [0]s64; }\n"
+                           "G :: struct (T: Type) { t: T; b: s32; }\n"
+                           "a :: (v: Outer) #foreign libc;\n"
+                           "b :: (v: Many) #foreign libc;\n"
+                           "c :: (v: None) #foreign libc;\n"
+                           "d :: (v: U) #foreign libc;\n"
+                           "e :: (v: Tag) #foreign libc;\n"
+                           "f :: (v: Anon) #foreign libc;\n"
+                           "g :: (v: HoldsZero) #foreign libc;\n"
+                           "h :: (v: Fine) -> Fine #foreign libc;\n"
+                           "i :: (v: G(Empty)) #foreign libc;\n"
+                           "j :: (v: *Outer) -> Outer #c_call { return v.*; }\n"
+                           "main :: () { }\n"),
+              "13:10: a foreign procedure can't take 'Outer': it holds 'Empty', a struct of size 0, which C has "
+              "no way to pass\n"
+              "14:10: a foreign procedure can't take 'Many': it holds 'Empty', a struct of size 0, which C has "
+              "no way to pass\n"
+              "15:10: a foreign procedure can't take 'None': it holds 'Empty', a struct of size 0, which C has "
+              "no way to pass\n"
+              "16:10: a foreign procedure can't take 'U': it holds 'Empty', a struct of size 0, which C has no "
+              "way to pass\n"
+              "17:10: a foreign procedure can't take 'Tag': it holds 'Empty', a struct of size 0, which C has no "
+              "way to pass\n"
+              "18:10: a foreign procedure can't take 'Anon': it holds an anonymous union of size 0, which C has "
+              "no way to pass\n"
+              "19:10: a foreign procedure can't take 'HoldsZero': it holds 'Zero', a struct of size 0, which C "
+              "has no way to pass\n"
+              "21:10: a foreign procedure can't take 'G(Empty)': it holds 'Empty', a struct of size 0, which C "
+              "has no way to pass\n"
+              "22:21: a #c_call procedure can't return 'Outer': it holds 'Empty', a struct of size 0, which C "
+              "has no way to return\n");
+    // Named in a #c_call type before its layout is known, a holder is
+    // refused once it's laid out, as an empty struct is.
+    CHECK_STR(check_source(&a,
+                           "k : (h: H) #c_call;\n"
+                           "H :: struct { e: E; f: float32; }\n"
+                           "E :: struct { }\n"
+                           "main :: () { }\n"),
+              "1:9: a #c_call procedure can't take 'H': it holds 'E', a struct of size 0, which C has no way to "
+              "pass\n");
     CHECK_STR(check_source(&a,
                            "g : (e: E) #c_call;\n"
                            "E :: struct { }\n"

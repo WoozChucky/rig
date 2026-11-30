@@ -3477,7 +3477,12 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
     // in two pieces on Linux and by reference on Windows; in Deep, past an
     // integer field and inside an array of PFs, on the stack (byval) on
     // Linux; and in Window, a pointer field holding one, in the one piece
-    // of an 8-byte struct on both. strlen is never called: given these, it
+    // of an 8-byte struct on both. An array's elements' are runs
+    // (Ir_Address_Run), each looked at whole: in Ptrs, the last of an
+    // array of pointers, one run; in Pairs, the last pointer of the last
+    // Pair, whose array of two among an integer is a run per element; and
+    // in NP, past an integer, in the second piece on Linux, where the run
+    // is cut to that piece. strlen is never called: given these, it
     // would read the procedure's address, which is never accessible. A
     // struct whose integer field holds the address, PI, isn't refused: as
     // an integer argument, it may lie in the range by chance; llabs, given
@@ -3500,11 +3505,26 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
                                 "}\n"
                                 "window :: () -> u64 { return strlen_window(.{cast(*void) plus1}); }\n"
                                 "integer :: () -> s64 { return llabs_pi(.{cast(s64) cast(*void) plus1}); }\n"
+                                "Ptrs :: struct { ps: [3]*void; }\n"
+                                "Pair :: struct { ps: [2]*void; n: s64; }\n"
+                                "Pairs :: struct { xs: [2]Pair; }\n"
+                                "NP :: struct { n: s64; p: *void; }\n"
+                                "strlen_ptrs :: (v: Ptrs) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_pairs :: (v: Pairs) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_np :: (v: NP) -> u64 #foreign libc \"strlen\";\n"
+                                "ptrs :: () -> u64 { return strlen_ptrs(.{.[null, null, cast(*void) plus1]}); }\n"
+                                "pairs :: () -> u64 {\n"
+                                "    return strlen_pairs(.{.[.{.[null, null], 1}, .{.[null, cast(*void) plus1], 2}]});\n"
+                                "}\n"
+                                "np :: () -> u64 { return strlen_np(.{5, cast(*void) plus1}); }\n"
                                 "main :: () { }\n");
     Interp *in = interp_new(m);
     interp_test_fails_at(in, m, "pieces", &a, INTERP_TEST_REFUSED, 10, 23);
     interp_test_fails_at(in, m, "deep", &a, INTERP_TEST_REFUSED, 13, 5);
     interp_test_fails_at(in, m, "window", &a, INTERP_TEST_REFUSED, 15, 23);
+    interp_test_fails_at(in, m, "ptrs", &a, INTERP_TEST_REFUSED, 24, 21);
+    interp_test_fails_at(in, m, "pairs", &a, INTERP_TEST_REFUSED, 26, 5);
+    interp_test_fails_at(in, m, "np", &a, INTERP_TEST_REFUSED, 28, 19);
     Interp_Result r = {};
     interp_test_run(in, m, "integer", &a, &r);
     CHECK(r.ok);

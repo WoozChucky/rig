@@ -125,13 +125,29 @@ static bool layout_known(Type *t) {
 // Linux makes it 0, passed as nothing. Refused on both, a program means
 // the same on each: "a foreign procedure can't take 'Empty', a struct of
 // size 0, which C has no way to pass" ("... can't return 'Empty', ... no
-// way to return"). A struct holding one among other fields passes, sized
-// by Rig's layout, in which the empty one takes no room.
-static void refuse_empty_c_part(Checker *c, Type *t, Position at, const char *who, bool result) {
-    if (t->size != 0) return;
-    diag_error(c->diag, at, "%s can't %s '" STR_FMT "', a %s of size 0, which C has no way to %s", who,
-               result ? "return" : "take", STR_ARG(type_name(c->arena, t)), t->is_union ? "union" : "struct",
-               result ? "return" : "pass");
+// way to return"). So is one that holds one, at any depth, among other
+// fields (Type.empty_inside), whose layout is then not C's on Windows,
+// where clang gives the empty one 4 bytes: "a foreign procedure can't take
+// 'Holds': it holds 'Empty', a struct of size 0, which C has no way to
+// pass", or "... it holds an anonymous union of size 0, ..." for an
+// anonymous member, which has no name. True when t is refused.
+static bool refuse_empty_c_part(Checker *c, Type *t, Position at, const char *who, bool result) {
+    const char *verb = result ? "return" : "take";
+    const char *pass = result ? "return" : "pass";
+    if (t->size == 0) {
+        diag_error(c->diag, at, "%s can't %s '" STR_FMT "', a %s of size 0, which C has no way to %s", who, verb,
+                   STR_ARG(type_name(c->arena, t)), t->is_union ? "union" : "struct", pass);
+        return true;
+    }
+    Type *inside = t->empty_inside;
+    if (!inside) return false;
+    const char *kind = inside->is_union ? "union" : "struct";
+    String held = inside->name.count
+                      ? string_printf(c->arena, "'" STR_FMT "', a %s", STR_ARG(type_name(c->arena, inside)), kind)
+                      : string_printf(c->arena, "an anonymous %s", kind);
+    diag_error(c->diag, at, "%s can't %s '" STR_FMT "': it holds " STR_FMT " of size 0, which C has no way to %s",
+               who, verb, STR_ARG(type_name(c->arena, t)), STR_ARG(held), pass);
+    return true;
 }
 
 bool check_c_sizes(Checker *c, bool finish) {
@@ -144,9 +160,9 @@ bool check_c_sizes(Checker *c, bool finish) {
             c->unsized_c_parts[kept++] = part;
             continue;
         }
-        if (!layout_known(part.type) || part.type->size != 0) continue;
-        refuse_empty_c_part(c, part.type, part.at, part.who, part.result);
-        fine = false;
+        if (layout_known(part.type) && refuse_empty_c_part(c, part.type, part.at, part.who, part.result)) {
+            fine = false;
+        }
     }
     c->unsized_c_parts.count = kept;
     return fine;
@@ -158,10 +174,11 @@ bool check_c_sizes(Checker *c, bool finish) {
 // - A struct, a union or a tagged union passes, by value, as the C struct
 //   or union of its layout (issue #236, spec 7.6), which lowering passes as
 //   C does on each platform (c_abi.h); so does a pointer to one, a C
-//   pointer to it. But not one of size 0 (refuse_empty_c_part): C has no
-//   empty struct to pass. A struct named before its layout is known, in a
-//   #c_call type (`visit: (n: Node) -> int #c_call;` in Node), passes as
-//   well, and is sized once it's laid out (check_c_sizes).
+//   pointer to it. But not one of size 0, nor one holding one at any depth
+//   (refuse_empty_c_part): C has no empty struct to pass. A struct named
+//   before its layout is known, in a #c_call type (`visit: (n: Node) ->
+//   int #c_call;` in Node), passes as well, and is sized once it's laid
+//   out (check_c_sizes).
 // - An array, a view, a resizable array or a string, at the top level (a
 //   field of a struct passed by value is C's struct of its layout): C has
 //   no views nor resizable arrays (spec 3.17), and takes an array as a
@@ -1707,6 +1724,20 @@ static bool using_takes(Checker *c, Position pos, Type *type) {
     return false;
 }
 
+// The struct or union of size 0 that a field of type `type` holds by value
+// (Type.empty_inside), itself or at any depth inside it, under any arrays,
+// whatever their counts ([0]Empty too): null when it holds none, and for a
+// type that was an error (null). A late field, behind a pointer or a view,
+// has no type yet (null here), and holds none. A [0]T of any other T holds
+// none: it takes no room, aligned as a T, as C's zero-length array does on
+// both systems. Kept in each struct's Type as it's laid out, from its
+// fields' (laid out before it), so a deep nest is never walked again.
+static Type *empty_held_by(Type *type) {
+    while (type && type->kind == TYPE_ARRAY) type = type->element;
+    if (!type || type->kind != TYPE_STRUCT) return nullptr;
+    return type->size == 0 ? type : type->empty_inside;
+}
+
 // Struct s's fields, offsets, size and alignment, into its Type: each field
 // at the next offset that is a multiple of its alignment, the struct's
 // alignment its largest field's (1 when it has none), its size rounded up to
@@ -1718,7 +1749,9 @@ static bool using_takes(Checker *c, Position pos, Type *type) {
 // room, then moved past its tag by resolve_struct (lay_out_tag). A late
 // field (holds_pointer_or_view) is laid out from what's written, its type
 // made later; any other's type is worked out here. A field whose type was
-// an error is kept, so its uses say nothing more, but takes no room.
+// an error is kept, so its uses say nothing more, but takes no room. The
+// first struct or union of size 0 a field holds, at any depth, is kept as
+// s's Type.empty_inside (empty_held_by), which C can't take (spec 7.6).
 //
 // An anonymous member is a field with no name, of a type of its own made
 // here (make_anonymous_type), whose fields are laid out first, as s's are;
@@ -1793,6 +1826,7 @@ static void lay_out(Checker *c, Ast_Struct *s, s32 base, Array<Ast_Field *> *rea
         field->index = (s32)t->fields.count;
         array_add(&t->fields, Type_Field{field->name, type, offset, is_using});
         field->type = type;
+        if (!t->empty_inside) t->empty_inside = empty_held_by(type);
         if (offset + size > end) end = offset + size;
         if (field_align > align) align = field_align;
     }
@@ -5334,7 +5368,8 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
         }
     }
     // The C parts named before their layouts were known, every struct now
-    // laid out: one of size 0 is refused, as it would have been then.
+    // laid out: one of size 0, or holding one, is refused, as it would have
+    // been then.
     check_c_sizes(&c, true);
 
     // A broken main, a broken declaration whose name was lost, a file a
