@@ -6,9 +6,10 @@
 // Universal C Runtime's names, the time functions' 64-bit ones (#161) and
 // _hypotf (#148); globals and floats (#32 to #37) and memory (#56); then
 // milestone 2c's line tables (#71), on modules lowered from source, with
-// the debug information of a program of several files (#112) among them;
-// last, the optimiser (#116). Uses test_ir.cpp's HELLO, max_module and
-// lower_program, test_parser.cpp's nested_source, test_checker.cpp's
+// the debug information of a program of several files (#112) and structs
+// to and from C by value (#236) among them; last, the optimiser (#116).
+// Uses test_ir.cpp's HELLO, max_module, lower_program, C_BY_VALUE and
+// C_CALL_BY_VALUE, test_parser.cpp's nested_source, test_checker.cpp's
 // chain_of and joined, test_load.cpp's load_test_directory, write_source
 // and in_directory, and test_base.cpp's md5_hex.
 
@@ -252,8 +253,8 @@ TEST(llvm_returns_several_results_as_a_struct) {
     Ir_Proc *divmod = ir_new_proc(m, &a, str("divmod"));
     s32 x = ir_add_param(divmod, IR_I64, IR_EXT_NONE);
     s32 y = ir_add_param(divmod, IR_I64, IR_EXT_NONE);
-    array_add(&divmod->results, {IR_I64, IR_EXT_NONE});
-    array_add(&divmod->results, {IR_I64, IR_EXT_NONE});
+    array_add(&divmod->results, {IR_I64, IR_EXT_NONE, 0});
+    array_add(&divmod->results, {IR_I64, IR_EXT_NONE, 0});
     s32 b = ir_new_block(&a, divmod);
     s32 q = emit_binary(divmod, b, IR_SDIV, IR_I64, x, y);
     s32 r = emit_binary(divmod, b, IR_SREM, IR_I64, x, y);
@@ -2812,11 +2813,155 @@ TEST(llvm_c_calls_procedures_given_and_held) {
     arena_free(&a);
 }
 
+// Issue #236: structs to and from C by value, test_ir.cpp's C_BY_VALUE and
+// C_CALL_BY_VALUE lowered for each target, as clang passes the same C.
+
+TEST(llvm_passes_structs_to_c_on_linux) {
+    // On x86_64-pc-linux-gnu: a Vector2 as one SSE eightbyte, a double
+    // (clang's <2 x float>, the same xmm register: Decision 3 of the plan,
+    // a piece is an eightbyte's i64 or f64); a Matrix copied onto the stack
+    // (byval, aligned to 8, as clang's ptr byval(%struct.Matrix) align 8)
+    // and returned through sret; a DI returned in xmm0 and rax, a literal
+    // struct of the two pieces. The calls carry the same attributes, or LLVM
+    // would pass a pointer where big reads its copy.
+    Arena a = arena_make();
+    String text = llvm_text(&a, lower_source(&a, C_BY_VALUE, TARGET_LINUX_X64), TARGET_LINUX_X64);
+    CHECK(contains(text, "declare double @add(double, double)"));
+    CHECK(contains(text, "declare void @big(ptr sret([64 x i8]), ptr byval([64 x i8]) align 8)"));
+    CHECK(contains(text, "declare { double, i64 } @mixed(i64, double)"));
+    CHECK(contains(text, "call double @add(double %"));
+    CHECK(contains(line_with(text, "call void @big("), "(ptr sret([64 x i8]) %"));
+    CHECK(contains(line_with(text, "call void @big("), ", ptr byval([64 x i8]) align 8 %"));
+    CHECK(contains(text, "call { double, i64 } @mixed(i64 %"));
+    arena_free(&a);
+}
+
+TEST(llvm_passes_structs_to_c_on_windows) {
+    // On x86_64-pc-windows-msvc: a Vector2, 8 bytes, in an integer register
+    // whatever its fields; a Matrix and an ID by a pointer to the caller's
+    // copy, a Matrix and a DI returned through sret. Nothing is byval:
+    // Windows never copies a struct's bytes into the argument area; one it
+    // doesn't pass as an integer goes as a pointer to the caller's copy.
+    Arena a = arena_make();
+    String text = llvm_text(&a, lower_source(&a, C_BY_VALUE, TARGET_WINDOWS_X64), TARGET_WINDOWS_X64);
+    CHECK(contains(text, "declare i64 @add(i64, i64)"));
+    CHECK(contains(text, "declare void @big(ptr sret([64 x i8]), ptr)"));
+    CHECK(contains(text, "declare void @mixed(ptr sret([16 x i8]), ptr)"));
+    CHECK(contains(text, "call i64 @add(i64 %"));
+    CHECK(contains(text, "call void @big(ptr sret([64 x i8]) %"));
+    CHECK(contains(text, "call void @mixed(ptr sret([16 x i8]) %"));
+    CHECK(!contains(text, "byval"));
+    arena_free(&a);
+}
+
+TEST(llvm_c_call_bodies_by_value) {
+    // A #c_call procedure C calls takes and returns its structs as C passes
+    // them, a definition as a declaration does.
+    Arena a = arena_make();
+    String text = llvm_text(&a, lower_source(&a, C_CALL_BY_VALUE, TARGET_LINUX_X64), TARGET_LINUX_X64);
+    // clang's scale is <2 x float> @scale(<2 x float>, float): a double is
+    // the same eightbyte in the same xmm register, both floats in it.
+    CHECK(contains(text, "define internal double @scale(double %0, float %1)"));
+    // clang's grow is { <2 x float>, <2 x float> } @grow(<2 x float>,
+    // <2 x float>): two eightbytes in xmm0 and xmm1, both ways.
+    CHECK(contains(text, "define internal { double, double } @grow(double %0, double %1)"));
+    CHECK(contains(text, "ret { double, double } %"));
+    text = llvm_text(&a, lower_source(&a, C_CALL_BY_VALUE, TARGET_WINDOWS_X64), TARGET_WINDOWS_X64);
+    // clang's scale is i64 @scale(i64, float): the 8 bytes in rcx and rax.
+    CHECK(contains(text, "define internal i64 @scale(i64 %0, float %1)"));
+    // 16 bytes: by reference, and returned through sret.
+    CHECK(contains(text, "define internal void @grow(ptr sret([16 x i8]) %0, ptr %1)"));
+    arena_free(&a);
+}
+
+TEST(llvm_c_call_bodies_and_values_mark_byval_and_sret) {
+    // A #c_call procedure C calls with a Matrix, and a call through a
+    // #c_call value of its type, carry the attributes a foreign one's
+    // declaration and call do: on Linux the Matrix C copies onto the stack
+    // (byval, aligned to 8) and the one returned through sret. Without them
+    // the definition would read a pointer in rdi where C left its copy, and
+    // a call through the value would pass one where the procedure reads its
+    // copy; Rig calling Rig, both sides would agree, and only C would see it.
+    // On Windows the Matrix is passed by a pointer to the caller's copy, and
+    // returned through sret, both ways.
+    Arena a = arena_make();
+    const char *source = "Matrix :: struct {\n"
+                         "    m0: float32; m1: float32; m2: float32; m3: float32;\n"
+                         "    m4: float32; m5: float32; m6: float32; m7: float32;\n"
+                         "    m8: float32; m9: float32; m10: float32; m11: float32;\n"
+                         "    m12: float32; m13: float32; m14: float32; m15: float32;\n"
+                         "}\n"
+                         "next_matrix :: (m: Matrix) -> Matrix #c_call { return m; }\n"
+                         "main :: () {\n"
+                         "    f : (Matrix) -> Matrix #c_call = next_matrix;\n"
+                         "    m: Matrix;\n"
+                         "    n := f(m);\n"
+                         "}\n";
+    String text = llvm_text(&a, lower_source(&a, source, TARGET_LINUX_X64), TARGET_LINUX_X64);
+    CHECK(contains(text, "define internal void @next_matrix(ptr sret([64 x i8]) %0, ptr byval([64 x i8]) align 8 %1)"));
+    String call = line_with(text, "call void %");
+    CHECK(contains(call, "(ptr sret([64 x i8]) %"));
+    CHECK(contains(call, ", ptr byval([64 x i8]) align 8 %"));
+    text = llvm_text(&a, lower_source(&a, source, TARGET_WINDOWS_X64), TARGET_WINDOWS_X64);
+    CHECK(contains(text, "define internal void @next_matrix(ptr sret([64 x i8]) %0, ptr %1)"));
+    CHECK(contains(line_with(text, "call void %"), "(ptr sret([64 x i8]) %"));
+    CHECK(!contains(text, "byval"));
+    arena_free(&a);
+}
+
+TEST(llvm_optimises_structs_to_c) {
+    // C_BY_VALUE and C_CALL_BY_VALUE, lowered for each target, verify and
+    // make an object through LLVM's O2 pipeline (spec 10.2), as unoptimised:
+    // their pieces, byval copies and sret results are what the optimiser
+    // rewrites. tests/build/optimised_c runs what such a build makes.
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    const char *sources[] = {C_BY_VALUE, C_CALL_BY_VALUE};
+    const char *paths[] = {".build/by-value-windows.obj", ".build/by-value-linux.o"};
+    for (const char *source : sources) {
+        for (int optimize = 0; optimize < 2; optimize++) {
+            for (int t = 0; t < 2; t++) {
+                remove(paths[t]);
+                String error = {};
+                bool ok = llvm_emit_object(lower_source(&a, source, (Target)t), (Target)t, str(paths[t]), optimize,
+                                           &a, &error);
+                CHECK(ok);
+                if (!ok) fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
+                String bytes = {};
+                CHECK(os_read_file(&a, str(paths[t]), &bytes));
+                CHECK(bytes.count > 64);
+            }
+        }
+    }
+    arena_free(&a);
+}
+
+TEST(llvm_module_target_must_match) {
+    // A module whose C signatures pass a struct was lowered for one target's
+    // C: a Vector2 is a double on Linux, an i64 on Windows. Built for the
+    // other, it would pass the struct where C doesn't look, so the backend
+    // refuses, before LLVM writes anything. A module with no struct crossing
+    // to C builds for either (llvm_ir_of_hello_world).
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a, C_BY_VALUE, TARGET_LINUX_X64);
+    String text = {}, error = {};
+    String expected = str("the module was lowered for 'x86_64-pc-linux-gnu', not 'x86_64-pc-windows-msvc'");
+    CHECK(!llvm_ir_text(&a, m, TARGET_WINDOWS_X64, &text, &error));
+    CHECK(string_eq(error, expected));
+    error = {};
+    CHECK(!llvm_emit_object(m, TARGET_WINDOWS_X64, str("no-such-directory/never.obj"), false, &a, &error));
+    CHECK(string_eq(error, expected));
+    CHECK(llvm_ir_text(&a, m, TARGET_LINUX_X64, &text, &error));
+    arena_free(&a);
+}
+
 // The subroutine type a procedure-typed variable named `name` points at,
 // and the list of its types: "!{!9, !9, !9}" from the variable's
-// "type: !12", whose pointer's "baseType: !11", whose "types: !10".
-static String pointed_signature(Arena *a, String text, const char *name) {
-    String variable = line_with(text, string_cstr(a, string_printf(a, "!DILocalVariable(name: \"%s\"", name)));
+// "type: !12", whose pointer's "baseType: !11", whose "types: !10". A
+// local variable's or a parameter's, or with `global` a global's.
+static String pointed_signature(Arena *a, String text, const char *name, bool global = false) {
+    const char *kind = global ? "DIGlobalVariable" : "DILocalVariable";
+    String variable = line_with(text, string_cstr(a, string_printf(a, "!%s(name: \"%s\"", kind, name)));
     String pointer = node_line(a, text, attached(a, variable, "type:"));
     if (!contains(pointer, "!DIDerivedType(tag: DW_TAG_pointer_type, baseType: ")) return {};
     String signature = node_line(a, text, attached(a, pointer, "baseType:"));
@@ -2833,7 +2978,8 @@ TEST(llvm_procedure_values_are_function_pointers) {
     // is the one a procedure of the type has (spec 10.4, 10.7): aggregates
     // as pointers, a hidden pointer per aggregate result first, the one
     // scalar result or none. One type is one node, wherever it's used, and
-    // #c_call changes nothing a debugger sees.
+    // #c_call changes nothing a debugger sees of scalars (a #c_call type's
+    // structs are C's, by value: llvm_describes_c_signatures_by_value).
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "Pair :: struct { a: int; b: int; }\n"
@@ -2889,6 +3035,136 @@ TEST(llvm_procedure_values_are_function_pointers) {
         CHECK(string_eq(attached(&a, line_with(text, "!DILocalVariable(name: \"g\""), "type:"), f));
         CHECK(string_eq(attached(&a, line_with(text, "!DIDerivedType(tag: DW_TAG_member, name: \"op\""), "baseType:"),
                         f));
+    }
+    arena_free(&a);
+}
+
+// The slot variable `node` ("!30") is declared on: "%2" from
+// "#dbg_declare(ptr %2, !30, !DIExpression(), !31)"; {} for none.
+static String declared_slot(Arena *a, String text, String node) {
+    String declare =
+        line_with(text, string_cstr(a, string_printf(a, ", " STR_FMT ", !DIExpression(), !", STR_ARG(node))));
+    s64 from = index_of(declare, "#dbg_declare(ptr ");
+    if (node.count == 0 || from < 0) return {};
+    from += (s64)strlen("#dbg_declare(ptr ");
+    s64 to = from;
+    while (to < declare.count && declare.data[to] != ',') to++;
+    return string_slice(declare, from, to - from);
+}
+
+// The procedure `name`'s definition, from its "define" line to its closing
+// "}"; {} for none. Value names like "%2" repeat in every function, so a
+// check of one of them looks only here.
+static String function_body(Arena *a, String text, const char *name) {
+    const char *callee = string_cstr(a, string_printf(a, "@%s(", name));
+    s64 at = 0;
+    while (at < text.count) {
+        s64 i = index_of(string_slice(text, at, text.count - at), "\ndefine ");
+        if (i < 0) return {};
+        at += i + 1;
+        if (!contains(line_with(string_slice(text, at, text.count - at), "define "), callee)) continue;
+        s64 end = index_of(string_slice(text, at, text.count - at), "\n}\n");
+        if (end < 0) return {};
+        return string_slice(text, at, end + 2);
+    }
+    return {};
+}
+
+TEST(llvm_describes_c_signatures_by_value) {
+    // A C signature, a #c_call procedure's and a #c_call type's, describes
+    // its structs by value, as C's debug information does (spec 10.7): a
+    // Vector2 parameter is the struct, the result is the struct, and there
+    // is no result$, so a debugger calls the procedure as C would, and C's
+    // registers are where the struct is (Decision 6 of issue #236's plan).
+    // The same on both targets, though on Windows grow's Rectangle is passed
+    // by reference and returned through sret: the debugger knows C's rules,
+    // and the sret pointer is no parameter variable, so r is arg 1.
+    Arena a = arena_make();
+    const char *source = "Vector2 :: struct { x: float32; y: float32; }\n"
+                         "Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }\n"
+                         "scale :: (v: Vector2, k: float32) -> Vector2 #c_call { return .{v.x * k, v.y * k}; }\n"
+                         "grow :: (r: Rectangle) -> Rectangle #c_call { return r; }\n"
+                         "apply : (Vector2, float32) -> Vector2 #c_call = scale;\n"
+                         "main :: () {\n"
+                         "    v := apply(.{1, 2}, 3);\n"
+                         "    r := grow(.{1, 2, 3, 4});\n"
+                         "}\n";
+    for (int t = 0; t < 2; t++) {
+        String text = llvm_text(&a, lower_source(&a, source, (Target)t), (Target)t);
+        String vector2 =
+            defined_node(line_with(text, "!DICompositeType(tag: DW_TAG_structure_type, name: \"Vector2\""));
+        String rectangle =
+            defined_node(line_with(text, "!DICompositeType(tag: DW_TAG_structure_type, name: \"Rectangle\""));
+        String float32 = defined_node(line_with(text, "!DIBasicType(name: \"float32\""));
+        CHECK(vector2.count > 0 && rectangle.count > 0 && float32.count > 0);
+        String scale_types = string_printf(&a, "!{" STR_FMT ", " STR_FMT ", " STR_FMT "}", STR_ARG(vector2),
+                                           STR_ARG(vector2), STR_ARG(float32));
+        String grow_types = string_printf(&a, "!{" STR_FMT ", " STR_FMT "}", STR_ARG(rectangle), STR_ARG(rectangle));
+        struct Expected {
+            const char *name;
+            String types;
+        };
+        Expected expected[] = {{"scale", scale_types}, {"grow", grow_types}};
+        for (Expected &e : expected) {
+            String subprogram =
+                line_with(text, string_cstr(&a, string_printf(&a, "!DISubprogram(name: \"%s\"", e.name)));
+            String type = node_line(&a, text, attached(&a, subprogram, "type:"));
+            String types = node_line(&a, text, attached(&a, type, "types:"));
+            String list = string_printf(&a, " = " STR_FMT, STR_ARG(e.types));
+            if (!contains(types, string_cstr(&a, list))) {
+                printf("    %s: " STR_FMT ", not" STR_FMT "\n", e.name, STR_ARG(types), STR_ARG(list));
+            }
+            CHECK(contains(types, string_cstr(&a, list)));
+        }
+        // v and r are parameters 1, of their structs, by value.
+        String v = line_with(text, "!DILocalVariable(name: \"v\", arg: 1, ");
+        String r = line_with(text, "!DILocalVariable(name: \"r\", arg: 1, ");
+        CHECK(string_eq(attached(&a, v, "type:"), vector2));
+        CHECK(string_eq(attached(&a, r, "type:"), rectangle));
+        CHECK(!contains(text, "result$"));
+        // Each is declared on its own slot, the struct, except r on Windows,
+        // passed by reference there: a slot holding its slot's address, as
+        // cdb reads such a parameter (declare_variables). That address is
+        // the struct's own slot, the copy the prologue made and the body
+        // reads (so a value a debugger writes is the one the body goes on
+        // with), not C's pointer, which is one of grow's parameters. Linux's
+        // slot is aligned to 8 for the pieces the prologue stores into it
+        // from xmm0 and xmm1 (emit_piece_slot); Windows' has the struct's
+        // own alignment, 4. The slots are looked for in scale's and grow's
+        // own bodies (function_body).
+        String scale = function_body(&a, text, "scale");
+        String grow = function_body(&a, text, "grow");
+        CHECK(scale.count > 0 && grow.count > 0);
+        String v_slot = declared_slot(&a, scale, defined_node(v));
+        String r_slot = declared_slot(&a, grow, defined_node(r));
+        CHECK(v_slot.count > 0 && r_slot.count > 0);
+        CHECK(contains(scale, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca [8 x i8], align 8\n",
+                                                             STR_ARG(v_slot)))));
+        String r_struct = r_slot;
+        const char *r_align = "8";
+        if (t == TARGET_WINDOWS_X64) {
+            r_align = "4";
+            CHECK(contains(grow, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca ptr, align 8\n",
+                                                                STR_ARG(r_slot)))));
+            // The slot's store: "store ptr %4, ptr %5, align 8" gives "%4".
+            String store = line_with(grow, string_cstr(&a, string_printf(&a, ", ptr " STR_FMT ", align 8\n",
+                                                                          STR_ARG(r_slot))));
+            s64 from = index_of(store, "store ptr ");
+            CHECK(from >= 0);
+            r_struct = {};
+            if (from >= 0) {
+                from += (s64)strlen("store ptr ");
+                s64 to = from;
+                while (to < store.count && store.data[to] != ',') to++;
+                r_struct = string_slice(store, from, to - from);
+            }
+        }
+        CHECK(r_struct.count > 0);
+        CHECK(contains(grow, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca [16 x i8], align %s\n",
+                                                            STR_ARG(r_struct), r_align))));
+        // apply, a global of the #c_call type, is a pointer to a subroutine
+        // type of the same list as scale's.
+        CHECK_STR(pointed_signature(&a, text, "apply", true), string_cstr(&a, scale_types));
     }
     arena_free(&a);
 }

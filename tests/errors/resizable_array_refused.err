@@ -1,7 +1,7 @@
 tests/errors/resizable_array_refused.rig:7:14: error: a foreign procedure can't take a '[..]int'; pass its .data
     takes :: (a: [..]int) #foreign libc "puts";
                  ^
-tests/errors/resizable_array_refused.rig:8:16: error: a foreign procedure can't return a '[..]int' yet
+tests/errors/resizable_array_refused.rig:8:16: error: a foreign procedure can't return a '[..]int'
     gives :: () -> [..]int #foreign libc "malloc";
                    ^
 tests/errors/resizable_array_refused.rig:9:15: error: a #c_call procedure can't take a '[..]int'; pass its .data

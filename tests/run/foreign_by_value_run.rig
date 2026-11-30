@@ -1,0 +1,26 @@
+// C's functions that take or return a struct by value, called while
+// compiling (issue #236, spec 7.8): a constant worked out by div, whose
+// Div the interpreter's thunk reads from rax, and a top-level #run printing
+// a field of csqrt's Complex and of lldiv's Lldiv, which come back in two
+// registers on Linux and through a hidden pointer on Windows. The program
+// prints the constant, baked in.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+Div :: struct { quot: s32; rem: s32; }
+Lldiv :: struct { quot: s64; rem: s64; }
+Complex :: struct { re: float64; im: float64; }
+
+div :: (numerator: s32, denominator: s32) -> Div #foreign libc;
+lldiv :: (numerator: s64, denominator: s64) -> Lldiv #foreign libc;
+csqrt :: (z: Complex) -> Complex #foreign libc;
+
+Q :: #run div(17, 5);
+
+#run {
+    printf("%g\n", csqrt(.{-16, 0}).im);
+    printf("%lld\n", lldiv(9, 4).rem);
+}
+
+main :: () {
+    printf("%d %d\n", Q.quot, Q.rem);
+}

@@ -216,7 +216,7 @@ TEST(interp_signed_division_by_minus_one) {
     Arena a = arena_make();
     Ir_Module *m = arena_new<Ir_Module>(&a);
     Ir_Proc *p = new_proc_returning(m, &a, "divide", IR_I64);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
     s32 b = ir_new_block(&a, p);
     s32 most_negative = emit_const(p, b, IR_I64, (u64)INT64_MIN);
     s32 minus_one = emit_const(p, b, IR_I64, ~(u64)0);
@@ -281,9 +281,9 @@ TEST(interp_shifts_mask_their_amount) {
     Arena a = arena_make();
     Ir_Module *m = arena_new<Ir_Module>(&a);
     Ir_Proc *p = new_proc_returning(m, &a, "shifts", IR_I32);
-    array_add(&p->results, {IR_I32, IR_EXT_NONE});
-    array_add(&p->results, {IR_I32, IR_EXT_NONE});
-    array_add(&p->results, {IR_I32, IR_EXT_NONE});
+    array_add(&p->results, {IR_I32, IR_EXT_NONE, 0});
+    array_add(&p->results, {IR_I32, IR_EXT_NONE, 0});
+    array_add(&p->results, {IR_I32, IR_EXT_NONE, 0});
     s32 b = ir_new_block(&a, p);
     s32 one = emit_const(p, b, IR_I32, 1);
     s32 top = emit_const(p, b, IR_I32, 0x80000000);
@@ -1190,7 +1190,7 @@ TEST(interp_call_of_an_address_that_isnt_a_procedure) {
     emit_ret(answer, b, emit_const(answer, b, IR_I64, 42));
     ir_new_proc(m, &a, str("puts"))->is_foreign = true;
     Ir_Proc *signature = arena_new<Ir_Proc>(&a);
-    array_add(&signature->results, {IR_I64, IR_EXT_NONE});
+    array_add(&signature->results, {IR_I64, IR_EXT_NONE, 0});
     Ir_Proc *caller = new_proc_returning(m, &a, "caller", IR_I64);
     caller->source_name = str("caller");
     s32 address = ir_add_param(caller, IR_PTR, IR_EXT_NONE);
@@ -1255,7 +1255,7 @@ TEST(interp_mismatched_calls_by_hand) {
     Ir_Module *m = arena_new<Ir_Module>(&a);
     s32 two = (s32)m->procs.count;
     Ir_Proc *p = new_proc_returning(m, &a, "two", IR_I64);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
     s32 b = ir_new_block(&a, p);
     s32 one = emit_const(p, b, IR_I64, 1);
     s32 second = emit_const(p, b, IR_I64, 2);
@@ -1272,9 +1272,9 @@ TEST(interp_mismatched_calls_by_hand) {
     // surplus: the load of kept is in the block after the call's but
     // numbered before it.
     Ir_Proc *one_result = arena_new<Ir_Proc>(&a);
-    array_add(&one_result->results, {IR_I64, IR_EXT_NONE});
+    array_add(&one_result->results, {IR_I64, IR_EXT_NONE, 0});
     p = new_proc_returning(m, &a, "surplus", IR_I64);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
     s32 entry = ir_new_block(&a, p);
     s32 after = ir_new_block(&a, p);
     s32 kept = ir_emit(p, entry, IR_LOCAL, IR_I64)->result;
@@ -1293,7 +1293,7 @@ TEST(interp_mismatched_calls_by_hand) {
     // wide: narrow called through a value of type (int) -> int.
     Ir_Proc *takes_int = arena_new<Ir_Proc>(&a);
     ir_add_param(takes_int, IR_I64, IR_EXT_NONE);
-    array_add(&takes_int->results, {IR_I64, IR_EXT_NONE});
+    array_add(&takes_int->results, {IR_I64, IR_EXT_NONE, 0});
     p = new_proc_returning(m, &a, "wide", IR_I64);
     b = ir_new_block(&a, p);
     address = ir_emit(p, b, IR_PROC_ADDR, IR_PTR);
@@ -1340,9 +1340,17 @@ TEST(interp_c_functions_by_hand) {
     // directly too, given its arguments as its parameters type them:
     // strlen, called with a string, and refused, with no frames, a Rig
     // procedure's value or any other address in the Rig procedures' range.
-    // C gives one result at most: a call, or a direct run, that expects two
-    // gets 0 for the second. dirty runs first and leaves its values on the
-    // stack where pair's frame goes, so a result left unwritten would show.
+    // A foreign procedure made by hand isn't a C signature (Ir_Proc.c_abi),
+    // whose two results would be a struct's pieces, so C gives it one
+    // result at most: a call, or a direct run, that expects two gets 0 for
+    // the second, not whatever C left in rdx. dirty runs first and leaves
+    // its values on the stack where pair's frame goes, so a result left
+    // unwritten would show. A C signature's two results are a struct's
+    // pieces, and a direct run gives both: lldiv's and csqrt's, made by
+    // hand as lowering makes them on the host (on SysV lldiv's quot and rem
+    // in rax and rdx, csqrt's re and im in xmm0 and xmm1; on Windows both
+    // 16-byte structs come back through the pointer passed first, sret, and
+    // csqrt's argument goes as a pointer to a copy).
     Arena a = arena_make();
     Ir_Module *m = arena_new<Ir_Module>(&a);
     s32 nope = (s32)m->procs.count;
@@ -1351,13 +1359,40 @@ TEST(interp_c_functions_by_hand) {
     Ir_Proc *p = ir_new_proc(m, &a, str("strlen"));
     p->is_foreign = true;
     ir_add_param(p, IR_PTR, IR_EXT_NONE);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
     s32 strlen_twice = (s32)m->procs.count;
     p = ir_new_proc(m, &a, str("strlen"));
     p->is_foreign = true;
     ir_add_param(p, IR_PTR, IR_EXT_NONE);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
+    s32 lldiv_proc = (s32)m->procs.count;
+    p = ir_new_proc(m, &a, str("lldiv"));
+    p->is_foreign = true;
+    p->c_abi = true;
+#ifdef _WIN32
+    p->sret = true;
+    ir_add_param(p, IR_PTR, IR_EXT_NONE);
+#else
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
+#endif
+    ir_add_param(p, IR_I64, IR_EXT_NONE);
+    ir_add_param(p, IR_I64, IR_EXT_NONE);
+    s32 csqrt_proc = (s32)m->procs.count;
+    p = ir_new_proc(m, &a, str("csqrt"));
+    p->is_foreign = true;
+    p->c_abi = true;
+#ifdef _WIN32
+    p->sret = true;
+    ir_add_param(p, IR_PTR, IR_EXT_NONE);
+    ir_add_param(p, IR_PTR, IR_EXT_NONE);
+#else
+    ir_add_param(p, IR_F64, IR_EXT_NONE);
+    ir_add_param(p, IR_F64, IR_EXT_NONE);
+    array_add(&p->results, {IR_F64, IR_EXT_NONE, 0});
+    array_add(&p->results, {IR_F64, IR_EXT_NONE, 0});
+#endif
 
     p = new_proc_returning(m, &a, "value", IR_PTR);
     p->source_name = str("value");
@@ -1382,10 +1417,10 @@ TEST(interp_c_functions_by_hand) {
     // pair: strlen called through its value as (s: *u8) -> u64, u64.
     Ir_Proc *two_results = arena_new<Ir_Proc>(&a);
     ir_add_param(two_results, IR_PTR, IR_EXT_NONE);
-    array_add(&two_results->results, {IR_I64, IR_EXT_NONE});
-    array_add(&two_results->results, {IR_I64, IR_EXT_NONE});
+    array_add(&two_results->results, {IR_I64, IR_EXT_NONE, 0});
+    array_add(&two_results->results, {IR_I64, IR_EXT_NONE, 0});
     p = new_proc_returning(m, &a, "pair", IR_I64);
-    array_add(&p->results, {IR_I64, IR_EXT_NONE});
+    array_add(&p->results, {IR_I64, IR_EXT_NONE, 0});
     s32 text = ir_add_param(p, IR_PTR, IR_EXT_NONE);
     b = ir_new_block(&a, p);
     address = ir_emit(p, b, IR_PROC_ADDR, IR_PTR);
@@ -1421,6 +1456,40 @@ TEST(interp_c_functions_by_hand) {
         CHECK_EQ(r.results[1], 0);
     }
     interp_test_free(&r);
+    // lldiv(17, 5) = {3, 2}, csqrt(-9 + 0i) = 0 + 3i.
+    s64 quotient[2] = {};
+    f64 root[2] = {};
+    f64 minus_nine[2] = {-9.0, 0.0};
+    Array<u64> division = {};
+    Array<u64> square = {};
+#ifdef _WIN32
+    s64 pieces = 0;
+    array_add(&division, (u64)(uintptr_t)quotient);
+    array_add(&square, (u64)(uintptr_t)root);
+    array_add(&square, (u64)(uintptr_t)minus_nine);
+#else
+    s64 pieces = 2;
+    array_add(&square, f64_bits(minus_nine[0]));
+    array_add(&square, f64_bits(minus_nine[1]));
+#endif
+    array_add(&division, 17);
+    array_add(&division, 5);
+    interp_run(in, lldiv_proc, division, &a, &r);
+    CHECK(r.ok);
+    CHECK_EQ(r.results.count, pieces);
+    if (r.results.count == 2) memcpy(quotient, r.results.data, sizeof quotient);
+    CHECK_EQ(quotient[0], 3);
+    CHECK_EQ(quotient[1], 2);
+    interp_test_free(&r);
+    interp_run(in, csqrt_proc, square, &a, &r);
+    CHECK(r.ok);
+    CHECK_EQ(r.results.count, pieces);
+    if (r.results.count == 2) memcpy(root, r.results.data, sizeof root);
+    CHECK(root[0] == 0.0);
+    CHECK(root[1] == 3.0);
+    interp_test_free(&r);
+    array_free(&division);
+    array_free(&square);
     interp_test_run(in, m, "dirty", &a, &r);
     CHECK(r.ok);
     interp_test_free(&r);
@@ -1714,7 +1783,7 @@ TEST(interp_globals_survive_between_runs) {
     Ir_Proc *c = ir_new_proc(m, &a, str("strlen"));
     c->is_foreign = true;
     ir_add_param(c, IR_PTR, IR_EXT_NONE);
-    array_add(&c->results, {IR_I64, IR_EXT_NONE});
+    array_add(&c->results, {IR_I64, IR_EXT_NONE, 0});
     s32 text = add_string(m, "str.0", "seven!!");
     s32 holder = add_byte_global(m, "holder", 8, 8);
     array_add(&m->globals[holder].relocs, Ir_Reloc{0, strlen_proc, true});
@@ -1908,30 +1977,54 @@ static const s64 THUNK_TEST_TEXT_SIZE = 128;
 struct Thunk_Test_Args {
     Ir_Type types[THUNK_TEST_MAX_ARGS];
     Ir_Ext exts[THUNK_TEST_MAX_ARGS];
+    s64 byvals[THUNK_TEST_MAX_ARGS];
     u64 values[THUNK_TEST_MAX_ARGS];
     s64 count;
 };
 
-static void thunk_test_add(Thunk_Test_Args *args, Ir_Type type, u64 value, Ir_Ext ext = IR_EXT_NONE) {
+// Adds an argument; one with a byval, a ptr to that many bytes, which the
+// thunk copies onto the stack (Ir_Param.byval).
+static void thunk_test_add(Thunk_Test_Args *args, Ir_Type type, u64 value, Ir_Ext ext = IR_EXT_NONE,
+                           s64 byval = 0) {
     RIG_ASSERT(args->count < THUNK_TEST_MAX_ARGS);
     args->types[args->count] = type;
     args->exts[args->count] = ext;
+    args->byvals[args->count] = byval;
     args->values[args->count] = value;
     args->count++;
 }
 
-// `function` called with args through rig_thunk_call: its result's
-// canonical bits, as type `result`. *stack_count, when asked for, is how
-// many of the arguments went on the stack.
-static u64 thunk_test_call(void *function, Thunk_Test_Args *args, Ir_Type result, s64 *stack_count = nullptr) {
+// `function` called with args through rig_thunk_call: the canonical bits of
+// its `count` results, typed `results`, in out. *stack_count, when asked
+// for, is how many stack slots the arguments took.
+static void thunk_test_call_results(void *function, Thunk_Test_Args *args, const Ir_Param *results, s64 count,
+                                    u64 *out, s64 *stack_count = nullptr) {
     Thunk_Call call = {};
     call.target = function;
     Array<u64> stack = {};
-    thunk_place(&call, args->types, args->exts, args->values, args->count, &stack);
+    thunk_place(&call, args->types, args->exts, args->byvals, args->values, args->count, &stack);
     if (stack_count) *stack_count = (s64)call.stack_count;
     rig_thunk_call(&call);
     array_free(&stack);
-    return thunk_result(&call, result);
+    thunk_results(&call, results, count, out);
+}
+
+// The same with one result, of type `result`, or none for IR_VOID: its
+// canonical bits, 0 for none.
+static u64 thunk_test_call(void *function, Thunk_Test_Args *args, Ir_Type result, s64 *stack_count = nullptr) {
+    Ir_Param param = {result, IR_EXT_NONE, 0};
+    u64 out = 0;
+    thunk_test_call_results(function, args, &param, result == IR_VOID ? 0 : 1, &out, stack_count);
+    return out;
+}
+
+// Only the result of type `type` in registers *call holds, as thunk_results
+// reads it.
+static u64 thunk_test_result(Thunk_Call *call, Ir_Type type) {
+    Ir_Param param = {type, IR_EXT_NONE, 0};
+    u64 out = 0;
+    thunk_results(call, &param, 1, &out);
+    return out;
 }
 
 // snprintf(text, THUNK_TEST_TEXT_SIZE, format, ...)'s first three
@@ -2053,7 +2146,7 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     thunk_test_add(&args, IR_I32, 15);
     memset(text, 0, sizeof text);
     call.target = (void *)&snprintf;
-    thunk_place(&call, args.types, args.exts, args.values, args.count, &stack);
+    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
 #ifdef _WIN32
     CHECK_EQ(call.stack_count, 14);
 #else
@@ -2068,7 +2161,7 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     thunk_test_add(&args, IR_F64, f64_bits(2.5));
     thunk_test_add(&args, IR_I32, 7);
     memset(text, 0, sizeof text);
-    thunk_place(&call, args.types, args.exts, args.values, args.count, &stack);
+    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
 #ifdef _WIN32
     CHECK_EQ(call.stack_count, 1);
 #else
@@ -2078,19 +2171,19 @@ TEST(thunk_reuses_a_call_and_its_stack) {
 #endif
     rig_thunk_call(&call);
     CHECK_STR(text, "2.500000 7");
-    CHECK_EQ(thunk_result(&call, IR_I32), 10);
+    CHECK_EQ(thunk_test_result(&call, IR_I32), 10);
 
     args = {};
     thunk_test_add(&args, IR_PTR, (u64)(uintptr_t) "hello");
     call.target = (void *)&strlen;
-    thunk_place(&call, args.types, args.exts, args.values, args.count, &stack);
+    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
     CHECK_EQ(call.stack_count, 0);
     CHECK_EQ(stack.count, 0);
     CHECK_EQ(call.vector_count, 0);
     for (s64 i = 1; i < 6; i++) CHECK_EQ(call.ints[i], 0);
     for (s64 i = 0; i < 8; i++) CHECK_EQ(call.floats[i], 0);
     rig_thunk_call(&call);
-    CHECK_EQ(thunk_result(&call, IR_I64), 5);
+    CHECK_EQ(thunk_test_result(&call, IR_I64), 5);
     array_free(&stack);
 }
 
@@ -2163,7 +2256,7 @@ TEST(thunk_passes_fixed_float_parameters) {
 
 // C functions of narrow types for thunk_narrow_results_and_arguments. A
 // narrow result's upper bits are whatever the callee left there, on either
-// convention, so thunk_result masks them. Which build leaves what depends
+// convention, so thunk_results masks them. Which build leaves what depends
 // on the compiler: at -O0 (on both hosts) thunk_test_negate negates the
 // whole widened int, so negating 1 leaves 0xFFFFFFFF in eax; at -O2 it
 // negates al alone, which on SysV leaves the argument's upper bits, all
@@ -2282,30 +2375,394 @@ TEST(thunk_narrow_results_and_arguments) {
     CHECK_EQ(thunk_test_call((void *)thunk_test_same, &args, IR_I64), 0);
 }
 
-TEST(thunk_result_masks_what_the_callee_left) {
-    // thunk_result alone, on registers whose bits above each narrow type
-    // are not zero: only the type's own bits come back.
+TEST(thunk_results_mask_what_the_callee_left) {
+    // thunk_results alone, one result each, on registers whose bits above
+    // each narrow type are not zero: only the type's own bits come back.
+    // No result is nothing: out is left alone.
     Thunk_Call call = {};
     call.rax = 0xDEADBEEF12345601;
     call.xmm0 = 0xFFFFFFFF40400000;
-    CHECK_EQ(thunk_result(&call, IR_VOID), 0);
-    CHECK_EQ(thunk_result(&call, IR_I1), 1);
-    CHECK_EQ(thunk_result(&call, IR_I8), 0x01);
-    CHECK_EQ(thunk_result(&call, IR_I16), 0x5601);
-    CHECK_EQ(thunk_result(&call, IR_I32), 0x12345601);
-    CHECK_EQ(thunk_result(&call, IR_I64), 0xDEADBEEF12345601);
-    CHECK_EQ(thunk_result(&call, IR_PTR), 0xDEADBEEF12345601);
-    CHECK_EQ(thunk_result(&call, IR_F32), 0x40400000);
-    CHECK_EQ(thunk_result(&call, IR_F64), 0xFFFFFFFF40400000);
+    u64 untouched = 7;
+    thunk_results(&call, nullptr, 0, &untouched);
+    CHECK_EQ(untouched, 7);
+    CHECK_EQ(thunk_test_result(&call, IR_I1), 1);
+    CHECK_EQ(thunk_test_result(&call, IR_I8), 0x01);
+    CHECK_EQ(thunk_test_result(&call, IR_I16), 0x5601);
+    CHECK_EQ(thunk_test_result(&call, IR_I32), 0x12345601);
+    CHECK_EQ(thunk_test_result(&call, IR_I64), 0xDEADBEEF12345601);
+    CHECK_EQ(thunk_test_result(&call, IR_PTR), 0xDEADBEEF12345601);
+    CHECK_EQ(thunk_test_result(&call, IR_F32), 0x40400000);
+    CHECK_EQ(thunk_test_result(&call, IR_F64), 0xFFFFFFFF40400000);
     // A bool is bit 0 alone: 0 however many bits above it are set, in al
     // too, and 1 whatever is above it.
     call.rax = 0xDEADBEEF12345600;
-    CHECK_EQ(thunk_result(&call, IR_I1), 0);
+    CHECK_EQ(thunk_test_result(&call, IR_I1), 0);
     call.rax = 0xDEADBEEF123456FE;
-    CHECK_EQ(thunk_result(&call, IR_I1), 0);
-    CHECK_EQ(thunk_result(&call, IR_I8), 0xFE);
+    CHECK_EQ(thunk_test_result(&call, IR_I1), 0);
+    CHECK_EQ(thunk_test_result(&call, IR_I8), 0xFE);
     call.rax = 0xDEADBEEF12345603;
-    CHECK_EQ(thunk_result(&call, IR_I1), 1);
+    CHECK_EQ(thunk_test_result(&call, IR_I1), 1);
+}
+
+TEST(thunk_results_reads_each_register) {
+    // Two results, as a struct's two pieces come back on SysV: each from
+    // the next register of its kind, integers from rax then rdx, floats
+    // from xmm0 then xmm1, whatever kind came before; a narrow one masked
+    // as a lone result is.
+    Thunk_Call call = {};
+    call.rax = 0x1111111111111111;
+    call.rdx = 0x2222222222222222;
+    call.xmm0 = 0x3333333333333333;
+    call.xmm1 = 0x4444444444444444;
+    struct Row {
+        Ir_Type types[2];
+        s64 count;
+        u64 expected[2];
+    };
+    static const Row rows[] = {
+        {{IR_I64, IR_F64}, 2, {0x1111111111111111, 0x3333333333333333}},
+        {{IR_F64, IR_I64}, 2, {0x3333333333333333, 0x1111111111111111}},
+        {{IR_F64, IR_F64}, 2, {0x3333333333333333, 0x4444444444444444}},
+        {{IR_I64, IR_I64}, 2, {0x1111111111111111, 0x2222222222222222}},
+        {{IR_PTR, IR_I32}, 2, {0x1111111111111111, 0x22222222}},
+        {{IR_F32, IR_F32}, 2, {0x33333333, 0x44444444}},
+        {{IR_I8, IR_VOID}, 1, {0x11, 0}},
+    };
+    for (s64 i = 0; i < (s64)(sizeof rows / sizeof rows[0]); i++) {
+        Ir_Param results[2] = {{rows[i].types[0], IR_EXT_NONE, 0}, {rows[i].types[1], IR_EXT_NONE, 0}};
+        u64 out[2] = {};
+        thunk_results(&call, results, rows[i].count, out);
+        CHECK_EQ(out[0], rows[i].expected[0]);
+        CHECK_EQ(out[1], rows[i].expected[1]);
+    }
+}
+
+// C-layout structs, C_ABI_TYPES' (test_c_abi.cpp) of the same names, and
+// clang-built functions taking and returning them by value, for
+// thunk_passes_structs_by_value and thunk_returns_two_registers. Each
+// function weighs its arguments' fields by their places, so a piece in the
+// wrong register, or bytes from the wrong place, change the sum.
+struct Thunk_Test_Vector2 {
+    float x, y;
+};
+
+struct Thunk_Test_Vector3 {
+    float x, y, z;
+};
+
+struct Thunk_Test_ID {
+    s64 i;
+    double d;
+};
+
+struct Thunk_Test_DI {
+    double d;
+    s64 i;
+};
+
+struct Thunk_Test_S8 {
+    s64 a;
+};
+
+struct Thunk_Test_S16 {
+    s64 a, b;
+};
+
+struct Thunk_Test_D2 {
+    double a, b;
+};
+
+struct Thunk_Test_Matrix {
+    float m[16];
+};
+
+static double thunk_test_vector2(Thunk_Test_Vector2 v) {
+    return (double)v.x + 2.0 * (double)v.y;
+}
+
+static double thunk_test_id(Thunk_Test_ID v) {
+    return (double)v.i + 2.0 * v.d;
+}
+
+static double thunk_test_matrix(Thunk_Test_Matrix v) {
+    double sum = 0;
+    for (int i = 0; i < 16; i++) sum += (double)(i + 1) * (double)v.m[i];
+    return sum;
+}
+
+static double thunk_test_around_matrix(s64 a, s64 b, s64 c, s64 d, s64 e, s64 f, s64 g, Thunk_Test_Matrix m,
+                                       s64 h) {
+    double sum = (double)(a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 24 * h);
+    for (int i = 0; i < 16; i++) sum += (double)(i + 8) * (double)m.m[i];
+    return sum;
+}
+
+static double thunk_test_around_vector3(double d0, double d1, double d2, double d3, double d4, double d5,
+                                        double d6, double d7, double e, Thunk_Test_Vector3 v, double g) {
+    return d0 + 2 * d1 + 3 * d2 + 4 * d3 + 5 * d4 + 6 * d5 + 7 * d6 + 8 * d7 + 9 * e + 10 * (double)v.x +
+           11 * (double)v.y + 12 * (double)v.z + 13 * g;
+}
+
+static s64 thunk_test_late(s64 a, s64 b, s64 c, s64 d, s64 e, Thunk_Test_S16 s, Thunk_Test_S8 t) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * s.a + 7 * s.b + 8 * t.a;
+}
+
+static double thunk_test_mixed_structs(double d0, double d1, double d2, double d3, double d4, double d5,
+                                       double d6, s64 i, Thunk_Test_DI x, Thunk_Test_DI y) {
+    return d0 + 2 * d1 + 3 * d2 + 4 * d3 + 5 * d4 + 6 * d5 + 7 * d6 + 8 * (double)i + 9 * x.d +
+           10 * (double)x.i + 11 * y.d + 12 * (double)y.i;
+}
+
+static Thunk_Test_ID thunk_test_make_id(s64 n) {
+    return {n, (double)n + 0.5};
+}
+
+static Thunk_Test_DI thunk_test_make_di(s64 n) {
+    return {(double)n + 0.5, n};
+}
+
+static Thunk_Test_S16 thunk_test_make_s16(s64 n) {
+    return {n, -n};
+}
+
+static Thunk_Test_D2 thunk_test_make_d2(s64 n) {
+    return {(double)n + 0.25, (double)n + 0.5};
+}
+
+static Thunk_Test_S8 thunk_test_make_s8(s64 n) {
+    return {n};
+}
+
+// What the host's C passes C_ABI_TYPES' types named `names` as, and the
+// one named `result` (null for none): c_signature on target_host().
+static C_Signature thunk_test_signature(Ast_File *f, const char *const *names, s64 param_count,
+                                        const char *result) {
+    Type *params[16];
+    RIG_ASSERT(param_count <= 16);
+    for (s64 i = 0; i < param_count; i++) params[i] = c_abi_type(f, names[i]);
+    return c_signature(target_host(), params, param_count, result ? c_abi_type(f, result) : nullptr);
+}
+
+// Adds an aggregate argument, `size` bytes at `bytes`, as `part` says, as
+// lowering's code does: its pieces, loaded from offsets 0 and 8 of a copy
+// whose bytes past the value are 0 (so each piece is canonical: on Windows
+// the one piece is the value's size); a ptr byval of its size; or a ptr to
+// it, by reference.
+static void thunk_test_add_aggregate(Thunk_Test_Args *args, C_Part part, const void *bytes, s64 size) {
+    switch (part.pass) {
+    case C_PASS_PIECES: {
+        u64 pieces[2] = {};
+        memcpy(pieces, bytes, (size_t)(size < 16 ? size : 16));
+        for (s32 i = 0; i < part.piece_count; i++) thunk_test_add(args, part.pieces[i], pieces[i]);
+        break;
+    }
+    case C_PASS_MEMORY: thunk_test_add(args, IR_PTR, (u64)(uintptr_t)bytes, IR_EXT_NONE, size); break;
+    case C_PASS_REFERENCE: thunk_test_add(args, IR_PTR, (u64)(uintptr_t)bytes); break;
+    case C_PASS_SCALAR: RIG_ASSERT(!"not an aggregate's part"); break;
+    }
+}
+
+// The host's own of two expectations: `windows` on Windows, `linux` on
+// Linux.
+template <typename T> static T thunk_test_host([[maybe_unused]] T windows, [[maybe_unused]] T linux) {
+#ifdef _WIN32
+    return windows;
+#else
+    return linux;
+#endif
+}
+
+TEST(thunk_passes_structs_by_value) {
+    // Structs as the classifier says the host's C passes them, laid out by
+    // thunk_place and read by clang-built C: pieces in registers, a copy on
+    // the stack (byval, SysV), or a ptr to the caller's copy (Windows). On
+    // Windows an 8-byte struct of floats goes in an integer register (the
+    // plan's Review Focus 5).
+    Arena a = arena_make();
+    Ast_File *f = nullptr;
+    check_c_abi_types(&a, &f);
+    const char *const vector2[] = {"Vector2"};
+    C_Signature s = thunk_test_signature(f, vector2, 1, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("pieces i64", "pieces f64"));
+    Thunk_Test_Vector2 v = {1.5f, -4.0f};
+    Thunk_Test_Args args = {};
+    thunk_test_add_aggregate(&args, s.params[0], &v, sizeof v);
+    CHECK_EQ(thunk_test_call((void *)thunk_test_vector2, &args, IR_F64), f64_bits(-6.5));
+    c_signature_free(&s);
+
+    // An integer and a float in one 16-byte struct: rdi and xmm0 on SysV,
+    // by reference on Windows. -3 + 2*0.25 = -2.5.
+    const char *const id[] = {"ID"};
+    s = thunk_test_signature(f, id, 1, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("reference", "pieces i64 f64"));
+    Thunk_Test_ID i = {-3, 0.25};
+    args = {};
+    thunk_test_add_aggregate(&args, s.params[0], &i, sizeof i);
+    CHECK_EQ(thunk_test_call((void *)thunk_test_id, &args, IR_F64), f64_bits(-2.5));
+    c_signature_free(&s);
+
+    // A Matrix, 64 bytes from a local array: on SysV a copy in 8 stack
+    // slots; on Windows a ptr to it, in rcx. 1*1 + 2*2 + ... + 16*16 = 1496.
+    const char *const matrix[] = {"Matrix"};
+    s = thunk_test_signature(f, matrix, 1, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("reference", "memory"));
+    Thunk_Test_Matrix m = {};
+    for (int k = 0; k < 16; k++) m.m[k] = (float)(k + 1);
+    args = {};
+    thunk_test_add_aggregate(&args, s.params[0], &m, sizeof m);
+    s64 stack_count = 0;
+    CHECK_EQ(thunk_test_call((void *)thunk_test_matrix, &args, IR_F64, &stack_count), f64_bits(1496.0));
+    CHECK_EQ(stack_count, thunk_test_host(0, 8));
+    c_signature_free(&s);
+
+    // Out of registers (the plan's Review Focus 1). late: after five
+    // integers, the S16 needs two integer registers and only r9 is left, so
+    // it goes on the stack whole, 2 slots, and the S8 still takes r9. On
+    // Windows the S16 is by reference, and the 5th argument on is on the
+    // stack, 3 slots. 1 + 2*2 + 3*3 + 4*4 + 5*5 + 6*6 + 7*7 + 8*8 = 204.
+    const char *const late[] = {"s64", "s64", "s64", "s64", "s64", "S16", "S8"};
+    s = thunk_test_signature(f, late, 7, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[5]), thunk_test_host("reference", "memory"));
+    CHECK_STR(c_part_text(&a, s.params[6]), "pieces i64");
+    Thunk_Test_S16 s16 = {6, 7};
+    Thunk_Test_S8 s8 = {8};
+    args = {};
+    for (s64 k = 1; k <= 5; k++) thunk_test_add(&args, IR_I64, (u64)k);
+    thunk_test_add_aggregate(&args, s.params[5], &s16, sizeof s16);
+    thunk_test_add_aggregate(&args, s.params[6], &s8, sizeof s8);
+    CHECK_EQ(thunk_test_call((void *)thunk_test_late, &args, IR_I64, &stack_count), 204);
+    CHECK_EQ(stack_count, thunk_test_host(3, 2));
+    c_signature_free(&s);
+
+    // mixed: seven doubles in xmm0 to xmm6 and an integer in rdi; the first
+    // DI takes xmm7 and rsi, and the second, with no SSE register left, goes
+    // on the stack, 2 slots. On Windows both are by reference, and the 5th
+    // argument on is on the stack, 6 slots. 1 + 2*2 + ... + 7*7 = 140, 8*8
+    // = 64, 9*0.5 + 10*10 = 104.5, 11*0.25 + 12*20 = 242.75: 551.25.
+    const char *const mixed[] = {"float64", "float64", "float64", "float64", "float64",
+                                 "float64", "float64", "s64",     "DI",      "DI"};
+    s = thunk_test_signature(f, mixed, 10, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[8]), thunk_test_host("reference", "pieces f64 i64"));
+    CHECK_STR(c_part_text(&a, s.params[9]), thunk_test_host("reference", "memory"));
+    Thunk_Test_DI x = {0.5, 10}, y = {0.25, 20};
+    args = {};
+    for (s64 k = 1; k <= 7; k++) thunk_test_add(&args, IR_F64, f64_bits((f64)k));
+    thunk_test_add(&args, IR_I64, 8);
+    thunk_test_add_aggregate(&args, s.params[8], &x, sizeof x);
+    thunk_test_add_aggregate(&args, s.params[9], &y, sizeof y);
+    CHECK_EQ(thunk_test_call((void *)thunk_test_mixed_structs, &args, IR_F64, &stack_count), f64_bits(551.25));
+    CHECK_EQ(stack_count, thunk_test_host(6, 2));
+    c_signature_free(&s);
+
+    // Among other stack arguments: a byval struct's slots go where it comes
+    // in order, after the scalars before it and before those after it.
+    // around_matrix: six integers in registers, then g, the Matrix's 8
+    // slots and h on the stack, 10 slots on SysV. On Windows the Matrix is
+    // by reference, and the 5th argument on is on the stack, 5 slots.
+    // 1 + 2*2 + ... + 7*7 = 140, 8*1 + 9*2 + ... + 23*16 = 2448, 24*24 =
+    // 576: 3164.
+    const char *const around_matrix[] = {"s64", "s64", "s64", "s64", "s64", "s64", "s64", "Matrix", "s64"};
+    s = thunk_test_signature(f, around_matrix, 9, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[7]), thunk_test_host("reference", "memory"));
+    args = {};
+    for (s64 k = 1; k <= 7; k++) thunk_test_add(&args, IR_I64, (u64)k);
+    thunk_test_add_aggregate(&args, s.params[7], &m, sizeof m);
+    thunk_test_add(&args, IR_I64, 24);
+    CHECK_EQ(thunk_test_call((void *)thunk_test_around_matrix, &args, IR_F64, &stack_count), f64_bits(3164.0));
+    CHECK_EQ(stack_count, thunk_test_host(5, 10));
+    c_signature_free(&s);
+
+    // A byval struct whose size isn't a multiple of 8, between stack
+    // scalars. around_vector3: eight doubles in xmm0 to xmm7, so the
+    // Vector3's two SSE pieces don't fit and it goes on the stack whole,
+    // between e and g: 12 bytes in 2 slots, the second holding only z, its
+    // upper 4 bytes 0 though the 4 bytes after the struct aren't (thunk.h).
+    // 4 slots on SysV; on Windows the Vector3 is by reference, 7 slots.
+    // 1 + 2*2 + ... + 8*8 = 204, 9*9 = 81, 10*10 + 11*11 + 12*12 = 365,
+    // 13*13 = 169: 819.
+    const char *const around_vector3[] = {"float64", "float64", "float64", "float64", "float64", "float64",
+                                          "float64", "float64", "float64", "Vector3", "float64"};
+    s = thunk_test_signature(f, around_vector3, 11, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[9]), thunk_test_host("reference", "memory"));
+    struct {
+        Thunk_Test_Vector3 v;
+        u32 after;
+    } padded = {{10.0f, 11.0f, 12.0f}, 0xFFFFFFFF};
+    args = {};
+    for (s64 k = 1; k <= 9; k++) thunk_test_add(&args, IR_F64, f64_bits((f64)k));
+    thunk_test_add_aggregate(&args, s.params[9], &padded.v, sizeof padded.v);
+    thunk_test_add(&args, IR_F64, f64_bits(13.0));
+    Thunk_Call call = {};
+    call.target = (void *)thunk_test_around_vector3;
+    Array<u64> stack = {};
+    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    CHECK_EQ((s64)call.stack_count, thunk_test_host(7, 4));
+#ifndef _WIN32
+    if (call.stack_count == 4) CHECK_EQ(call.stack[2], (u64)interp_f32_bits(12.0f));
+#endif
+    rig_thunk_call(&call);
+    array_free(&stack);
+    CHECK_EQ(thunk_test_result(&call, IR_F64), f64_bits(819.0));
+    c_signature_free(&s);
+    arena_free(&a);
+}
+
+// `function`, one of the thunk_test_make_ functions, called through the
+// thunk with n, returning C_ABI_TYPES' `type` as the host's C does
+// (c_signature): its pieces, from the registers thunk_results reads,
+// stored at offsets 0 and 8 of *out, size bytes in all; or, for one
+// returned in memory, its bytes written to *out by the function itself,
+// through the hidden pointer, the first argument. Checks that it crosses
+// as `part` says ("pieces i64 f64", or "sret").
+static void thunk_test_make(Arena *a, Ast_File *f, void *function, const char *type, s64 n, void *out, s64 size,
+                            const char *part) {
+    C_Signature s = thunk_test_signature(f, nullptr, 0, type);
+    CHECK_STR(s.sret ? "sret" : string_cstr(a, c_part_text(a, s.result)), part);
+    Thunk_Test_Args args = {};
+    if (s.sret) thunk_test_add(&args, IR_PTR, (u64)(uintptr_t)out);
+    thunk_test_add(&args, IR_I64, (u64)n);
+    Ir_Param results[2] = {};
+    s32 count = s.sret ? 0 : s.result.piece_count;
+    for (s32 i = 0; i < count; i++) results[i] = {s.result.pieces[i], IR_EXT_NONE, 0};
+    u64 pieces[2] = {};
+    thunk_test_call_results(function, &args, results, count, pieces);
+    if (count > 0) memcpy(out, pieces, (size_t)size);
+    c_signature_free(&s);
+}
+
+TEST(thunk_returns_two_registers) {
+    // A struct's pieces come back in registers, and both are read: on SysV
+    // an integer and a float in rax and xmm0, whichever comes first, two
+    // integers in rax and rdx, two doubles in xmm0 and xmm1. On Windows an
+    // 8-byte struct comes back in rax, and a 16-byte one through the
+    // hidden pointer, which goes in rcx, before n.
+    Arena a = arena_make();
+    Ast_File *f = nullptr;
+    check_c_abi_types(&a, &f);
+    Thunk_Test_ID id = {};
+    thunk_test_make(&a, f, (void *)thunk_test_make_id, "ID", -7, &id, sizeof id,
+                    thunk_test_host("sret", "pieces i64 f64"));
+    CHECK_EQ(id.i, -7);
+    CHECK(id.d == -6.5);
+    Thunk_Test_DI di = {};
+    thunk_test_make(&a, f, (void *)thunk_test_make_di, "DI", 9, &di, sizeof di,
+                    thunk_test_host("sret", "pieces f64 i64"));
+    CHECK(di.d == 9.5);
+    CHECK_EQ(di.i, 9);
+    Thunk_Test_S16 s16 = {};
+    thunk_test_make(&a, f, (void *)thunk_test_make_s16, "S16", 0x123456789, &s16, sizeof s16,
+                    thunk_test_host("sret", "pieces i64 i64"));
+    CHECK_EQ(s16.a, 0x123456789);
+    CHECK_EQ(s16.b, -0x123456789);
+    Thunk_Test_D2 d2 = {};
+    thunk_test_make(&a, f, (void *)thunk_test_make_d2, "D2", 3, &d2, sizeof d2,
+                    thunk_test_host("sret", "pieces f64 f64"));
+    CHECK(d2.a == 3.25);
+    CHECK(d2.b == 3.5);
+    Thunk_Test_S8 s8 = {};
+    thunk_test_make(&a, f, (void *)thunk_test_make_s8, "S8", -42, &s8, sizeof s8, "pieces i64");
+    CHECK_EQ(s8.a, -42);
+    arena_free(&a);
 }
 
 // C functions with fixed parameters past every register, for
@@ -2401,6 +2858,7 @@ static const s64 THUNK_TEST_MANY_ARGS = 4097;
 struct Thunk_Test_Many {
     Ir_Type types[THUNK_TEST_MANY_ARGS];
     Ir_Ext exts[THUNK_TEST_MANY_ARGS];
+    s64 byvals[THUNK_TEST_MANY_ARGS];  // all 0: none is byval
     u64 values[THUNK_TEST_MANY_ARGS];
     u64 sum;
 };
@@ -2413,10 +2871,10 @@ static void thunk_test_call_many(void *data) {
     Thunk_Call call = {};
     call.target = (void *)thunk_test_sum;
     Array<u64> stack = {};
-    thunk_place(&call, many->types, many->exts, many->values, THUNK_TEST_MANY_ARGS, &stack);
+    thunk_place(&call, many->types, many->exts, many->byvals, many->values, THUNK_TEST_MANY_ARGS, &stack);
     rig_thunk_call(&call);
     array_free(&stack);
-    many->sum = thunk_result(&call, IR_I64);
+    many->sum = thunk_test_result(&call, IR_I64);
 }
 
 TEST(thunk_pushes_its_stack_arguments_in_order) {
@@ -2483,7 +2941,7 @@ TEST(thunk_unwinds_through_the_thunk) {
     Thunk_Call call = {};
     call.target = (void *)thunk_test_trace;
     Array<u64> stack = {};
-    thunk_place(&call, args.types, args.exts, args.values, args.count, &stack);
+    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
     rig_thunk_call(&call);
     array_free(&stack);
 
@@ -2595,7 +3053,7 @@ TEST(thunk_unwinds_the_callers_registers) {
     Thunk_Call call = {};
     call.target = (void *)thunk_test_unwind;
     Array<u64> stack = {};
-    thunk_place(&call, args.types, args.exts, args.values, args.count, &stack);
+    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
     asm volatile("movabsq %6, %%rbx\n\t"
                  "movq %%rbp, %0\n\t"
                  "movq %%rsp, %1\n\t"
@@ -2651,7 +3109,7 @@ TEST(thunk_keeps_the_callers_registers) {
     Thunk_Call call = {};
     call.target = (void *)&strlen;
     Array<u64> stack = {};
-    thunk_place(&call, args.types, args.exts, args.values, args.count, &stack);
+    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
     Thunk_Call *call_pointer = &call;
     asm volatile("movq 0(%%rbx), %%r12\n\t"
                  "movq 8(%%rbx), %%r13\n\t"
@@ -2864,7 +3322,7 @@ TEST(interp_calls_a_native_address) {
     Ir_Module *m = arena_new<Ir_Module>(&a);
     Ir_Proc *signature = arena_new<Ir_Proc>(&a);
     ir_add_param(signature, IR_I8, IR_EXT_SIGN);
-    array_add(&signature->results, {IR_I32, IR_EXT_NONE});
+    array_add(&signature->results, {IR_I32, IR_EXT_NONE, 0});
     Ir_Proc *p = new_proc_returning(m, &a, "widen", IR_I32);
     s32 address = ir_add_param(p, IR_PTR, IR_EXT_NONE);
     s32 narrow = ir_add_param(p, IR_I8, IR_EXT_SIGN);
@@ -3007,6 +3465,71 @@ TEST(interp_refuses_a_rig_procedure_to_c) {
     CHECK(r.ok);
     CHECK_EQ(r.results.count, 1);
     if (r.results.count == 1) CHECK(r.results[0] == interp_proc_address(in, interp_test_proc(m, "compare")));
+    interp_test_free(&r);
+    interp_free(in);
+    arena_free(&a);
+}
+
+TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
+    // A struct C takes by value is looked into at its pointers and
+    // procedure values (Ir_Param.addresses): a Rig procedure in one is
+    // refused before C runs, as one given alone is, at the call. In PF,
+    // in two pieces on Linux and by reference on Windows; in Deep, past an
+    // integer field and inside an array of PFs, on the stack (byval) on
+    // Linux; and in Window, a pointer field holding one, in the one piece
+    // of an 8-byte struct on both. An array's elements' are runs
+    // (Ir_Address_Run), each looked at whole: in Ptrs, the last of an
+    // array of pointers, one run; in Pairs, the last pointer of the last
+    // Pair, whose array of two among an integer is a run per element; and
+    // in NP, past an integer, in the second piece on Linux, where the run
+    // is cut to that piece. strlen is never called: given these, it
+    // would read the procedure's address, which is never accessible. A
+    // struct whose integer field holds the address, PI, isn't refused: as
+    // an integer argument, it may lie in the range by chance; llabs, given
+    // PI by value (8 bytes, an integer piece on both), gives it back.
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a,
+                                "PF :: struct { f: (x: s32) -> s32 #c_call; k: s32; }\n"
+                                "Deep :: struct { n: s64; pfs: [2]PF; }\n"
+                                "Window :: struct { p: *void; }\n"
+                                "PI :: struct { i: s64; }\n"
+                                "plus1 :: (x: s32) -> s32 #c_call { return x + 1; }\n"
+                                "strlen_pf :: (p: PF) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_deep :: (d: Deep) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_window :: (w: Window) -> u64 #foreign libc \"strlen\";\n"
+                                "llabs_pi :: (p: PI) -> s64 #foreign libc \"llabs\";\n"
+                                "pieces :: () -> u64 { return strlen_pf(.{plus1, 41}); }\n"
+                                "deep :: () -> u64 {\n"
+                                "    d := Deep.{7, .[.{null, 1}, .{plus1, 2}]};\n"
+                                "    return strlen_deep(d);\n"
+                                "}\n"
+                                "window :: () -> u64 { return strlen_window(.{cast(*void) plus1}); }\n"
+                                "integer :: () -> s64 { return llabs_pi(.{cast(s64) cast(*void) plus1}); }\n"
+                                "Ptrs :: struct { ps: [3]*void; }\n"
+                                "Pair :: struct { ps: [2]*void; n: s64; }\n"
+                                "Pairs :: struct { xs: [2]Pair; }\n"
+                                "NP :: struct { n: s64; p: *void; }\n"
+                                "strlen_ptrs :: (v: Ptrs) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_pairs :: (v: Pairs) -> u64 #foreign libc \"strlen\";\n"
+                                "strlen_np :: (v: NP) -> u64 #foreign libc \"strlen\";\n"
+                                "ptrs :: () -> u64 { return strlen_ptrs(.{.[null, null, cast(*void) plus1]}); }\n"
+                                "pairs :: () -> u64 {\n"
+                                "    return strlen_pairs(.{.[.{.[null, null], 1}, .{.[null, cast(*void) plus1], 2}]});\n"
+                                "}\n"
+                                "np :: () -> u64 { return strlen_np(.{5, cast(*void) plus1}); }\n"
+                                "main :: () { }\n");
+    Interp *in = interp_new(m);
+    interp_test_fails_at(in, m, "pieces", &a, INTERP_TEST_REFUSED, 10, 23);
+    interp_test_fails_at(in, m, "deep", &a, INTERP_TEST_REFUSED, 13, 5);
+    interp_test_fails_at(in, m, "window", &a, INTERP_TEST_REFUSED, 15, 23);
+    interp_test_fails_at(in, m, "ptrs", &a, INTERP_TEST_REFUSED, 24, 21);
+    interp_test_fails_at(in, m, "pairs", &a, INTERP_TEST_REFUSED, 26, 5);
+    interp_test_fails_at(in, m, "np", &a, INTERP_TEST_REFUSED, 28, 19);
+    Interp_Result r = {};
+    interp_test_run(in, m, "integer", &a, &r);
+    CHECK(r.ok);
+    CHECK_EQ(r.results.count, 1);
+    if (r.results.count == 1) CHECK(r.results[0] == interp_proc_address(in, interp_test_proc(m, "plus1")));
     interp_test_free(&r);
     interp_free(in);
     arena_free(&a);
@@ -3256,7 +3779,8 @@ TEST(interpret_mode_command_line) {
                                       "    exit(cast(s32) h.a[i]);\n"
                                       "}\n");
     String flag = str("--no-bounds-checks");
-    const char *usage = "usage: unit-tests --interpret FILE.rig [--no-bounds-checks] [-- ARGS...]\n";
+    const char *usage =
+        "usage: unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]\n";
 
     String checked[] = {path};
     Process_Result r = interpret_test_run(&a, checked, 1, false);
@@ -3310,6 +3834,76 @@ TEST(interpret_mode_command_line) {
     CHECK_EQ(r.err.count ? r.err.data[r.err.count - 1] : 0, '\n');
     CHECK_STR(r.out, "");
     CHECK_EQ(r.exit_code, 1);
+    arena_free(&a);
+}
+
+TEST(interpret_mode_loads_c_libraries) {
+    // --c-library PATH, any number of times, before FILE or after it but
+    // not after a --, loads each library before anything is read, for the
+    // program's foreign procedures to be found in after the C library's
+    // (spec 10.8): a system library by its bare name loads, and the program
+    // runs. One that can't be loaded is said, exit status 1, and the
+    // program doesn't run, nor is read; --c-library with no path, or an
+    // empty one, is the usage. Which library a foreign procedure is found
+    // in, the C library first and then each in order, is the runner's to
+    // check: it builds libraries to load (c_libraries_test).
+    Arena a = arena_make();
+    String path = interpret_test_file(&a, "libraries",
+                                      "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                                      "main :: () { puts(\"ran\"); }\n");
+    String option = str("--c-library");
+#ifdef _WIN32
+    String system = str("kernel32.dll");
+#else
+    String system = str("libm.so.6");
+#endif
+    String twice[] = {path, option, system, option, system};
+    Process_Result r = interpret_test_run(&a, twice, 5, false);
+    CHECK_STR(r.out, "ran\n");
+    CHECK_STR(r.err, "");
+    CHECK_EQ(r.exit_code, 0);
+    // Before FILE too, as the mode's words come in any order.
+    String option_first[] = {option, system, path};
+    r = interpret_test_run(&a, option_first, 3, false);
+    CHECK_STR(r.out, "ran\n");
+    CHECK_STR(r.err, "");
+    CHECK_EQ(r.exit_code, 0);
+    // After --, --c-library and its path are the program's arguments, not
+    // the mode's: nothing is loaded, and the program runs.
+    String option_after_dashes[] = {path, str("--"), option, str(".build/tests/interp/no-such-library")};
+    r = interpret_test_run(&a, option_after_dashes, 4, false);
+    CHECK_STR(r.out, "ran\n");
+    CHECK_STR(r.err, "");
+    CHECK_EQ(r.exit_code, 0);
+
+    String missing[] = {path, option, str(".build/tests/interp/no-such-library")};
+    r = interpret_test_run(&a, missing, 3, false);
+    const char *cannot = "unit-tests: error: cannot load '.build/tests/interp/no-such-library': ";
+    s64 n = (s64)strlen(cannot);
+    CHECK(r.err.count > n + 1);
+    CHECK_STR(string_slice(r.err, 0, r.err.count < n ? r.err.count : n), cannot);
+    CHECK_EQ(r.err.count ? r.err.data[r.err.count - 1] : 0, '\n');
+    CHECK_STR(r.out, "");
+    CHECK_EQ(r.exit_code, 1);
+    // Loaded before FILE is read: with no FILE either, the library is
+    // said, alone.
+    String loaded_first[] = {str(".build/tests/interp/no-such-file.rig"), option,
+                             str(".build/tests/interp/no-such-library")};
+    Process_Result first = interpret_test_run(&a, loaded_first, 3, false);
+    CHECK_STR(first.err, string_cstr(&a, r.err));
+    CHECK_STR(first.out, "");
+    CHECK_EQ(first.exit_code, 1);
+
+    const char *usage =
+        "usage: unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]\n";
+    String no_path[] = {path, option};
+    String empty_path[] = {path, option, str("")};
+    r = interpret_test_run(&a, no_path, 2, false);
+    CHECK_STR(r.err, usage);
+    CHECK_EQ(r.exit_code, 2);
+    r = interpret_test_run(&a, empty_path, 3, false);
+    CHECK_STR(r.err, usage);
+    CHECK_EQ(r.exit_code, 2);
     arena_free(&a);
 }
 

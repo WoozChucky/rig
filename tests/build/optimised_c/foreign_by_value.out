@@ -1,0 +1,16 @@
+div(-17, 5) = -3 -2
+ldiv(-17, 5) = -3 -2
+lldiv(17, 5) = 3 2
+imaxdiv(17, 5) = 3 2
+csqrt(-9) = 0 3
+cabs(3+4i) = 5
+csqrtf(-4) = 0 2
+cabsf(6+8i) = 10
+value div(-17, 5) = -3 -2
+value ldiv(-17, 5) = -3 -2
+value lldiv(17, 5) = 3 2
+value imaxdiv(17, 5) = 3 2
+value csqrt(-9) = 0 3
+value cabs(3+4i) = 5
+value csqrtf(-4) = 0 2
+value cabsf(6+8i) = 10

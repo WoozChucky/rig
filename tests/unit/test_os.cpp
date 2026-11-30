@@ -664,6 +664,38 @@ TEST(os_is_file_takes_only_regular_files) {
     }
 }
 
+TEST(os_file_readable_says_what_os_read_file_says) {
+    // rig build's --link files are opened, not read (os_file_readable): a
+    // file is readable, an empty one too; one that isn't there, a directory
+    // and, on Linux, a pipe (not waited on) aren't, each with the reason
+    // os_read_file gives.
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    os_make_directory(str(".build/tests"));
+    os_make_directory(str(".build/tests/readable"));
+    os_make_directory(str(".build/tests/readable/d.o"));
+    CHECK(os_write_file(str(".build/tests/readable/a.o"), str("bytes")));
+    CHECK(os_write_file(str(".build/tests/readable/empty.o"), str("")));
+    CHECK(os_file_readable(str(".build/tests/readable/a.o")));
+    CHECK(os_file_readable(str(".build/tests/readable/empty.o")));
+    CHECK(!os_file_readable(str(".build/tests/readable/missing.o")));
+#ifdef _WIN32
+    CHECK_STR(os_error_message(&a), reason(&a, ERROR_FILE_NOT_FOUND));
+    CHECK(!os_file_readable(str(".build/tests/readable/d.o")));
+    CHECK_STR(os_error_message(&a), reason(&a, ERROR_DIRECTORY_NOT_SUPPORTED));
+#else
+    CHECK_STR(os_error_message(&a), reason(&a, ENOENT));
+    CHECK(!os_file_readable(str(".build/tests/readable/d.o")));
+    CHECK_STR(os_error_message(&a), reason(&a, EISDIR));
+    unlink(".build/tests/readable/p.o");
+    CHECK(mkfifo(".build/tests/readable/p.o", 0644) == 0);
+    CHECK(!os_file_readable(str(".build/tests/readable/p.o")));
+    CHECK_STR(os_error_message(&a), reason(&a, EINVAL));
+    unlink(".build/tests/readable/p.o");
+#endif
+    arena_free(&a);
+}
+
 #ifdef _WIN32
 TEST(os_read_file_reads_a_file_open_for_writing) {
     // A file another program holds open for writing, as an editor can, is
@@ -859,3 +891,51 @@ TEST(ticks_to_nanoseconds_after_a_month_of_uptime) {
     CHECK_EQ(ticks_to_nanoseconds(1, 3), 333333333);
 }
 #endif
+
+TEST(os_loads_a_library) {
+    // A library that isn't there is false, with the system's reason
+    // alone. A system library by its bare name is searched for as the
+    // system searches, and its function, called, is the system's: on Windows
+    // kernel32.dll's GetCurrentProcessId gives this process's id, on Linux
+    // libm.so.6's cos gives 1 for 0.
+    Arena a = arena_make();
+    void *library = nullptr;
+    String error = {};
+    CHECK(!os_load_library(&a, str(".build/tests/no-such-library.so"), &library, &error));
+    CHECK(library == nullptr);
+#ifdef _WIN32
+    CHECK_STR(error, reason(&a, ERROR_MOD_NOT_FOUND));
+#else
+    // dlerror's sentence without the path it starts with, which the
+    // caller says already.
+    CHECK_STR(error, string_cstr(&a, string_printf(&a, "cannot open shared object file: %s", reason(&a, ENOENT))));
+#endif
+#ifdef _WIN32
+    // A file that is no library: the system's "%1 is not a valid Win32
+    // application", with the file put in for the %1, as given.
+    String text_file = str(".build/tests/not-a-library.dll");
+    CHECK(os_write_file(text_file, str("text\n")));
+    error = {};
+    CHECK(!os_load_library(&a, text_file, &library, &error));
+    String bad_format = str(reason(&a, ERROR_BAD_EXE_FORMAT));
+    CHECK(bad_format.count > 2 && bad_format.data[0] == '%' && bad_format.data[1] == '1');
+    CHECK_STR(error, string_cstr(&a, string_printf(&a, STR_FMT STR_FMT, STR_ARG(text_file),
+                                                   STR_ARG(string_slice(bad_format, 2, bad_format.count - 2)))));
+    remove(string_cstr(&a, text_file));
+    error = {};
+    CHECK(os_load_library(&a, str("kernel32.dll"), &library, &error));
+    CHECK_STR(error, "");
+    DWORD (*process_id)() = (DWORD (*)())os_library_function(library, str("GetCurrentProcessId"));
+    CHECK(process_id != nullptr);
+    if (process_id) CHECK_EQ((s64)process_id(), (s64)GetCurrentProcessId());
+#else
+    error = {};
+    CHECK(os_load_library(&a, str("libm.so.6"), &library, &error));
+    CHECK_STR(error, "");
+    double (*cosine)(double) = (double (*)(double))os_library_function(library, str("cos"));
+    CHECK(cosine != nullptr);
+    if (cosine) CHECK(cosine(0) == 1);
+#endif
+    CHECK(os_library_function(library, str("no_such_function_anywhere")) == nullptr);
+    arena_free(&a);
+}

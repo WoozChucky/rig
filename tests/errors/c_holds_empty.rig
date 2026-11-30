@@ -1,0 +1,28 @@
+// A struct, a union or a tagged union holding an empty struct or union
+// among other fields, at any depth, is refused across C on both systems
+// (spec 7.6), as the empty one itself is: Rig gives the empty one no
+// room, but clang's C for Windows gives it 4 bytes, so the layouts differ.
+// A [0]T of any other T takes no room in C either, and passes.
+Empty :: struct { }
+Holds :: struct { e: Empty; f: float32; }
+Nested :: struct { h: Holds; n: s32; }
+Elements :: struct { es: [2]Empty; n: s32; }
+Member :: union { e: Empty; n: s32; }
+Tagged :: union #tagged { e: Empty; n: s32; }
+Anonymous :: struct { struct { }; n: s32; }
+Fine :: struct { n: s32; z: [0]s64; }
+
+take :: (h: Holds) #foreign libc;
+give :: () -> Holds #foreign libc;
+nested :: (v: Nested) #foreign libc;
+elements :: (v: Elements) #foreign libc;
+member :: (v: Member) #foreign libc;
+tagged :: (v: Tagged) #foreign libc;
+anonymous :: (v: Anonymous) #foreign libc;
+fine :: (v: Fine) -> Fine #foreign libc;
+
+callback :: (h: Holds) -> Holds #c_call { return h; }
+
+main :: () {
+    through : (Nested) -> Holds #c_call;
+}

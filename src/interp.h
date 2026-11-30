@@ -38,17 +38,26 @@
 //   ucrtbase.dll's on Windows (a time function of a time_t by its 64-bit
 //   name, which the backend declares: ir_windows_c_name), libc's (and the
 //   dynamic loader's it depends on), then libm's, on Linux;
+// - then each library interp_add_c_library added, in order, by the same
+//   name (bin/unit-tests --interpret's --c-library, a test's own C);
 // - a name found nowhere fails, "'NAME' isn't in the C library at compile
 //   time".
 // A call of one, or of any non-null address outside the Rig procedures'
 // range, goes through a thunk (thunk.h), the arguments typed by the
 // callee's parameters and, past them, a variadic call's by their values'
 // types; a null address fails, "null procedure call", as the compiled
-// program's check does. C can't call back into the interpreter, so a C
+// program's check does. A struct C takes or returns by value crosses as
+// lowering made it for the host (c_abi.h, issue #236): its pieces are
+// scalar arguments and results like any other, a ptr byval's bytes the
+// thunk copies onto the stack, and a struct returned in memory comes back
+// through the pointer passed first, so the thunk takes every result from
+// rax, rdx, xmm0 and xmm1. C can't call back into the interpreter, so a C
 // call given a Rig procedure, as any pointer argument, fixed or variadic,
 // fails: "a Rig procedure can't be passed to C at compile time, for now".
 // The IR can't tell a procedure-typed parameter from a *void, so both are
-// refused; one C gets some other way (in memory, as an integer) faults
+// refused, and so is a pointer or a procedure value inside a struct C takes
+// by value, wherever it lies in it (Ir_Param.addresses); one C gets some
+// other way (in memory a pointer argument points to, as an integer) faults
 // when C calls it. A C function that ends the process (exit) ends the
 // compiler.
 //
@@ -158,6 +167,14 @@ bool interp_map(Interp *in, Arena *a, String *error);
 // The mapped global whose bytes start at `address`, or -1: an address
 // inside a global's bytes but not at their start is none.
 s32 interp_global_at(Interp *in, u64 address);
+
+// A library (os_load_library's handle) whose functions every interpreter
+// finds after the C library's, for bin/unit-tests --interpret's
+// --c-library: process-wide, searched in the order added, and kept for the
+// process's life. A foreign procedure the C library has is always the C
+// library's, so a test's library can't shadow one. rig itself adds none,
+// so a #run of rig build finds only what spec 10.8 says.
+void interp_add_c_library(void *library);
 
 // "    in NAME (PATH:L:C)\n" for each frame, PATH from paths[pos.file].
 String interp_frames_text(Arena *a, Array<Interp_Frame> frames, Array<String> paths);

@@ -25,6 +25,7 @@
 #include "check_run.cpp"
 #include "check_generic.cpp"
 #include "ir.cpp"
+#include "c_abi.cpp"
 #include "lower.cpp"
 #include "thunk.cpp"
 #include "interp_c_functions.cpp"

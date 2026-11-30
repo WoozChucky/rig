@@ -18,9 +18,15 @@
 //   should save.
 //
 // thunk_place lays the arguments out in a Thunk_Call, rig_thunk_call makes
-// the call, and thunk_result reads the result back as a canonical value.
-// The arguments are integers, pointers and floats only, as Rig's IR passes
-// them: an aggregate is passed as a pointer to a copy.
+// the call, and thunk_results reads the results back as canonical values.
+// The arguments are integers, pointers and floats, as Rig's IR passes them,
+// and a struct C passes by value is what lowering made of it (c_abi.h): one
+// or two of those scalars, its pieces, or a pointer to a copy. The one
+// thing the thunk does with memory is SysV's MEMORY class: a ptr byval
+// argument's bytes are copied onto the stack, as C's caller copies the
+// struct there. The results are what comes back in rax and rdx, xmm0 and
+// xmm1: a scalar, or a struct's two pieces on SysV (a struct C returns in
+// memory comes back through the pointer lowering passes first, sret).
 
 #pragma once
 
@@ -37,27 +43,42 @@ struct Thunk_Call {
     u64 vector_count;  // 136  SysV: al, how many xmm registers hold arguments
     u64 rax;           // 144  out: rax after the call
     u64 xmm0;          // 152  out: xmm0's low 64 bits after the call
+    u64 rdx;           // 160  out: rdx after the call
+    u64 xmm1;          // 168  out: xmm1's low 64 bits after the call
 };
 
 // Calls call->target with the registers and stack arguments *call holds,
-// and writes rax and xmm0 back into it. Whatever the function returns is in
-// one of those two. extern "C": the assembly defines the symbol by its
-// plain name, which a C++ declaration would mangle.
+// and writes rax, rdx, xmm0 and xmm1 back into it. Whatever the function
+// returns is in those: a scalar in rax or xmm0, and on SysV a struct's two
+// pieces each in the next of its kind, rax then rdx, xmm0 then xmm1 (an
+// integer and a float piece are rax and xmm0). extern "C": the assembly
+// defines the symbol by its plain name, which a C++ declaration would
+// mangle.
 extern "C" void rig_thunk_call(Thunk_Call *call);
 
 // Lays out C call arguments for the host's convention: argument i has IR
 // type types[i], its canonical bits values[i], and its extension exts[i].
 // SysV sign-extends an IR_EXT_SIGN i8 or i16 to the whole register or
-// stack slot; Windows passes every value as it is. `stack` is scratch
-// storage for the stack arguments.
+// stack slot; Windows passes every value as it is. byvals[i] is 0 but for
+// a ptr byval argument (Ir_Param.byval), whose value points at that many
+// bytes: on SysV they are copied onto the stack, in the place the argument
+// takes in order among the others, as ceil(byvals[i] / 8) slots, the last
+// one's bytes past the struct 0, and it takes no register. Windows never
+// has one, passing such a struct as a ptr to a copy instead. `stack` is
+// scratch storage for the stack arguments.
 //
 // Every argument field of *call is written (target isn't); `stack` is
 // emptied first, and call->stack points into it, so it must outlive the
-// call and not grow before it.
-void thunk_place(Thunk_Call *call, const Ir_Type *types, const Ir_Ext *exts, const u64 *values, s64 count,
-                 Array<u64> *stack);
+// call and not grow before it. A byval argument's bytes are read here, so
+// they may change once thunk_place returns.
+void thunk_place(Thunk_Call *call, const Ir_Type *types, const Ir_Ext *exts, const s64 *byvals,
+                 const u64 *values, s64 count, Array<u64> *stack);
 
-// The result's canonical bits from rax or xmm0, by its type (masks the
-// bits above a narrow integer, which neither convention defines; i1 is
-// rax & 1). 0 for IR_VOID.
-u64 thunk_result(Thunk_Call *call, Ir_Type type);
+// Each of the `count` results, typed results[i].type, as canonical bits
+// into out[i]: integers and pointers from rax then rdx, floats from xmm0
+// then xmm1, each from the next of its kind, in order (an i64 and an f64,
+// a struct's two pieces, are rax and xmm0; two f64s xmm0 and xmm1). The
+// bits above a narrow integer, which neither convention defines, are
+// masked off, and an i1 is the register & 1. count is at most 2, which is
+// all C returns in registers; with 0, nothing is written.
+void thunk_results(Thunk_Call *call, const Ir_Param *results, s64 count, u64 *out);

@@ -2,8 +2,9 @@
 // union is a pointer to the C struct of its tag and an anonymous union of
 // its members, so C's memcpy copies one and memset writes its tag, compiled
 // and through the interpreter's calls into C. A tag no member has, as C
-// may write, goes to the switch's case;, and tests equal to no member. (By
-// value, a tagged union isn't passed to C yet, as a struct isn't.)
+// may write, goes to the switch's case;, and tests equal to no member. (A
+// tagged union also crosses to C by value, as the C struct of its layout:
+// c_by_value.rig.)
 #import "Basic";
 
 Circle :: struct { r: float; }

@@ -6,10 +6,12 @@
 //   bin/unit-tests              every test
 //   bin/unit-tests lex          the tests whose names, or files' names, contain "lex"
 //   bin/unit-tests --self-test  checks that the harness can fail
-//   bin/unit-tests --interpret FILE.rig [--no-bounds-checks] [-- ARGS...]
+//   bin/unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]
 //                               runs a program interpreted (interpret_mode.cpp),
 //                               as bin/run-tests does with every tests/run program;
-//                               the words after -- are the program's arguments
+//                               each --c-library is a library its foreign procedures
+//                               are found in too; the words after -- are the
+//                               program's arguments
 
 #include "../../src/all.cpp"
 #include "test.h"
@@ -319,6 +321,7 @@ int main(int argc, char **argv) {
 #include "test_load.cpp"
 #include "test_checker.cpp"
 #include "test_ir.cpp"
+#include "test_c_abi.cpp"
 #include "test_llvm.cpp"
 #include "test_link.cpp"
 #include "test_build_report.cpp"
