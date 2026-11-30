@@ -1754,19 +1754,20 @@ static void report_misplaced_loads(Parser *p, Array<Token *> *loads) {
 // The statements of the block that `open` began, and its '}'.
 //
 // The end of the file, or a procedure's declaration at the start of a line
-// (`name :: (` in column 1, `#run {`, or an #if whose branch declares a
-// procedure or a struct, or holds a #run { }: starts_declaration), before
-// the '}' means the block was never closed: an if's '}' forgotten, say.
-// Everything up to there has been read as the block's statements, globals in
-// column 1 included, which belong after the body; read as its locals, they'd
-// be lost with it, and every use of them unknown. So the block is taken to
-// end before the run of statements in column 1 that declare something
-// (declares_in_column_1) right before the end, at this block's own level:
-// "expected '}'" is reported at the first of them, and the top level resumes
-// there (p->resume), reading them again as globals and constants. Without
-// such a run, it's reported at the end itself, where the top level resumes.
-// A local that wasn't indented, followed by any other statement, starts no
-// run, so only the declarations next to the end are taken.
+// (`name :: (` in column 1, `#run {`, an #if whose branch declares a
+// procedure or a struct, or holds a #run { }, or a #scope_ directive in
+// column 1: starts_declaration), before the '}' means the block was never
+// closed: an if's '}' forgotten, say. Everything up to there has been read as
+// the block's statements, globals in column 1 included, which belong after
+// the body; read as its locals, they'd be lost with it, and every use of them
+// unknown. So the block is taken to end before the run of statements in
+// column 1 that declare something (declares_in_column_1) right before the
+// end, at this block's own level: "expected '}'" is reported at the first of
+// them, and the top level resumes there (p->resume), reading them again as
+// globals and constants. Without such a run, it's reported at the end itself,
+// where the top level resumes. A local that wasn't indented, followed by any
+// other statement, starts no run, so only the declarations next to the end
+// are taken.
 //
 // A #load in the run, in column 1, is read again at the top level too, as
 // the load it was meant to be: the file it names is loaded. So it's only
@@ -2430,34 +2431,34 @@ static bool parse_generic_modify(Parser *p, Ast_Modify **modify) {
 // parentheses (spec 6.7): divmod :: (a: int, b: int) -> int, int { ... }, or
 // -> (int, int), as a procedure type writes them. The list ends at the
 // body's '{' or the directive, which no type goes on with. #no_abc (Jai's
-// name: no array bounds checks) turns off the bounds checks of the body
-// that must follow it (spec 6.5); #c_call makes the procedure one C can
-// call (spec 7.6). Each is written once, in either order ("'#c_call' is
-// written twice"). A foreign procedure is C's already, and takes neither:
-// #c_call before #foreign is "a foreign procedure is C's already: it takes
-// no '#c_call'", #no_abc "expected '{'". A #load there is "#load can only be
-// at the top level", unless the recovery resumes at it: the '{' is then
-// what's missing (error_expected_or_load). A #run, an #if, a
-// #caller_location, a #type, a #complete, a #through or a #tagged there is
-// "expected '{'" (on the next line, a #run or an #if is the top-level
-// declaration the recovery resumes at). A string after #foreign's
-// library is the C function's name, when it isn't the procedure's own
-// (c_free :: (p: *void) #foreign libc "free";): the procedure keeps its
-// name in Rig. #compiler, Jai's directive, declares a procedure the
-// compiler does itself, while compiling (spec 7.9), with no body:
+// name: no array bounds checks) turns off the bounds checks of the body that
+// must follow it (spec 6.5); #c_call makes the procedure one C can call
+// (spec 7.6). Each is written once, in either order ("'#c_call' is written
+// twice"). A foreign procedure is C's already, and takes neither: #c_call
+// before #foreign is "a foreign procedure is C's already: it takes no
+// '#c_call'", #no_abc "expected '{'". A #load there is "#load can only be at
+// the top level", and a #scope_ directive "#scope_file can only be at the
+// top level", unless the recovery resumes at it: the '{' is then what's
+// missing (error_expected_or_load). A #run, an #if, a #caller_location, a
+// #type, a #complete, a #through or a #tagged there is "expected '{'" (on
+// the next line, a #run, an #if or a #scope_ directive is the top-level
+// declaration the recovery resumes at). A string after #foreign's library
+// is the C function's name, when it isn't the procedure's own (c_free ::
+// (p: *void) #foreign libc "free";): the procedure keeps its name in Rig.
+// #compiler, Jai's directive, declares a procedure the compiler does
+// itself, while compiling (spec 7.9), with no body:
 // `create_workspace :: (name: string) -> Workspace #compiler;`. It's no C
 // function, so it takes no #c_call either ("a #compiler procedure is the
-// compiler's: it takes no '#c_call'"), #no_abc before it is "expected
-// '{'", as before #foreign, and the ';' must follow it. A generic
-// procedure may have a #modify block after its #no_abc (spec 7.12,
-// parse_generic_modify; a generic is never #c_call, which the checker
-// says), and then its body must follow: any directive there is "expected
-// '{'", but a second #modify, "'#modify' is written twice", and a #load,
-// "#load can only be at the top level", or an #import, "#import can only
-// be at the top level", as after a signature. On a procedure that isn't
-// generic, one that read no '$', it's "#modify is for a generic procedure
-// or struct, ...", at it. Any other directive but these is "unknown
-// directive '#foo'".
+// compiler's: it takes no '#c_call'"), #no_abc before it is "expected '{'",
+// as before #foreign, and the ';' must follow it. A generic procedure may
+// have a #modify block after its #no_abc (spec 7.12, parse_generic_modify;
+// a generic is never #c_call, which the checker says), and then its body
+// must follow: any directive there is "expected '{'", but a second #modify,
+// "'#modify' is written twice", and a #load, "#load can only be at the top
+// level", or an #import, "#import can only be at the top level", as after a
+// signature. On a procedure that isn't generic, one that read no '$', it's
+// "#modify is for a generic procedure or struct, ...", at it. Any other
+// directive but these is "unknown directive '#foo'".
 //
 // Each element of the parameter list is a parameter or, last, C's bare '..'
 // of a variadic C function (printf :: (format: *u8, ..) -> s32 #foreign
@@ -2572,12 +2573,12 @@ static Ast_Proc *parse_procedure_rest(Parser *p, Ast_Proc *proc) {
             if (!parse_generic_modify(p, &proc->modify)) return nullptr;
             break;  // the body follows
         }
-        // Where the '{' should be: parse_block reports it. A #run or an #if
-        // starting the next line is where the recovery resumes, as a #load
-        // is. A #caller_location is a value, as a #run is, a #type starts
-        // one, a #complete or a #through is part of a switch, and a #tagged
-        // part of a union's declaration, so none is an unknown directive
-        // here either (spec 2.7).
+        // Where the '{' should be: parse_block reports it. A #run, an #if or
+        // a #scope_ directive starting the next line is where the recovery
+        // resumes, as a #load is. A #caller_location is a value, as a #run
+        // is, a #type starts one, a #complete or a #through is part of a
+        // switch, and a #tagged part of a union's declaration, so none is an
+        // unknown directive here either (spec 2.7).
         if (is_top_level_directive(t) || is_directive(t, "caller_location") || is_directive(t, "type") ||
             is_directive(t, "complete") || is_directive(t, "through") || is_directive(t, "tagged")) {
             break;
@@ -3172,7 +3173,8 @@ static Ast *parse_operator(Parser *p) {
 //           | run
 //           | if_directive                                    its branches holding top_level*
 //
-// (A #scope_ directive, which declares nothing, is parse_top_level_declaration's.)
+// (A #scope_ directive, which declares nothing, is
+// parse_top_level_declaration's.)
 //
 // After '::', a procedure's parameters start with '(' ')', '(' IDENT ':',
 // '(' IDENT ':=' or '(' '..'. Any other '(' begins a constant's value in
@@ -3380,11 +3382,11 @@ static bool load_resumes_here(Parser *p) {
 // next token that starts a line and begins a declaration (IDENT '::', an
 // operator's `operator + ::` as IDENT '::' is, and so 'operator' followed by
 // what follows a name, `operator := 1;`, the name it can't be, a global
-// variable's IDENT ':' or ':=' in column 1, or a #load, a #run, an #if or
-// a #scope_ directive outside every brace, starts_load, starts_run,
-// starts_if and starts_scope), or to the end. A declaration the failed one stopped right at (an unclosed block, a
-// missing ';') is kept; otherwise at least one token is skipped, so the
-// parser always moves on.
+// variable's IDENT ':' or ':=' in column 1, or a #load, a #run, an #if or a
+// #scope_ directive outside every brace, starts_load, starts_run, starts_if
+// and starts_scope), or to the end. A declaration the failed one stopped
+// right at (an unclosed block, a missing ';') is kept; otherwise at least
+// one token is skipped, so the parser always moves on.
 //
 // Inside a top-level #if's branch (spec 4.9) it skips as at the top level,
 // but stops at the '}' that closes the branch (closes_branch), right where
@@ -3416,15 +3418,14 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
     s64 depth = 0;   // braces opened and not yet closed since `start`
     s64 parens = 0;  // the same for a parameter list's parentheses
     for (s64 i = start; i < p->next; i++) count_open(p, i, &depth, &parens);
-    // Where the failed declaration stopped, the declaration there is kept:
-    // a procedure's or an operator's in column 1, a #run { or an #if there
+    // Where the failed declaration stopped, the declaration there is kept: a
+    // procedure's or an operator's in column 1, a #run { or an #if there
     // (inside braces too: a body never closed); outside every brace, any
     // IDENT '::' in column 1, a constant's too, 'operator' in column 1 as
     // the name it can't be (`operator := 1;`, operator_keyword_misused), and
     // a #load, a #run, an #if or a #scope_ directive starting a line; and a
-    // global's outside
-    // every brace and parameter list. So is the '}' of the branch the
-    // declaration was in.
+    // global's outside every brace and parameter list. So is the '}' of the
+    // branch the declaration was in.
     Token *stop = peek(p);
     bool in_column_1 = (stop->kind == TOKEN_IDENT && stop->pos.col == 1 && peek(p, 1)->kind == TOKEN_COLON_COLON) ||
                        (stop->kind == TOKEN_OPERATOR && stop->pos.col == 1);
@@ -3507,15 +3508,15 @@ static Token_Kind first_on_line(Parser *p, s64 start, s64 from, const Token_Kind
 }
 
 // Whether the '(' at token `open` and its ')' are a signature's parameter
-// list, not a call's arguments: the ')' that closes it, on whatever line,
-// is followed by what only follows parameters, a body's '{', a return
-// type's '->' or a directive (`#foreign`) other than #load, #run, #if and
-// the #scope_ ones, which begin the next declaration
-// (is_top_level_directive). A call is followed by its ';' (`foo("x");`,
-// `foo(#run);`, a directive inside its parentheses), or by the next line's
-// code if the ';' is missing, a #load, a #run or an #if too. A '(' never
-// closed before the next declaration (an identifier starting a line, then
-// '::') or the end shows no signature.
+// list, not a call's arguments: the ')' that closes it, on whatever line, is
+// followed by what only follows parameters, a body's '{', a return type's
+// '->' or a directive (`#foreign`) other than #load, #run, #if and the
+// #scope_ ones, which begin the next declaration (is_top_level_directive). A
+// call is followed by its ';' (`foo("x");`, `foo(#run);`, a directive inside
+// its parentheses), or by the next line's code if the ';' is missing, a
+// #load, a #run, an #if or a #scope_ directive too. A '(' never closed
+// before the next declaration (an identifier starting a line, then '::') or
+// the end shows no signature.
 static bool parameters_follow(Parser *p, s64 open) {
     s64 depth = 0;
     for (s64 i = open; p->tokens[i].kind != TOKEN_EOF; i++) {

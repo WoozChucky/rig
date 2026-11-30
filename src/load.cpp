@@ -118,7 +118,9 @@ static bool is_module_name(String name) {
 // The message for `name`, which isn't a module's name (is_module_name),
 // shown as a string writes it, in the arena: program's says why it isn't.
 static String not_a_module_name(Arena *a, String name) {
-    if (string_eq(name, str("program"))) return str("'program' isn't a module's name: it names the program's own scope");
+    if (string_eq(name, str("program"))) {
+        return str("'program' isn't a module's name: it names the program's own scope");
+    }
     return string_printf(a, "'" STR_FMT "' isn't a module's name", STR_ARG(load_shown_name(a, name)));
 }
 
@@ -381,12 +383,12 @@ struct Loading {
 
 // Adds the file at `path`, known by `key`, with `text`: registered with d,
 // located from the directory rig runs in, marked when it's one of rig's own
-// modules' files (Source_File.in_module), put
-// in `scope` (Ast_File.file_scope), and seen, with its index, which it
-// returns. When it's the Compiler module's module.rig, the program reaches
-// the module there: at `named_at`, the #import or #load that first named
-// it, or at the file's own 1:1 when that's null (the main file, Preload's
-// module.rig, a further file).
+// modules' files (Source_File.in_module), put in `scope`
+// (Ast_File.file_scope), and seen, with its index, which it returns. When
+// it's the Compiler module's module.rig, the program reaches the module
+// there: at `named_at`, the #import or #load that first named it, or at the
+// file's own 1:1 when that's null (the main file, Preload's module.rig, a
+// further file).
 static s32 add_file(Loading *l, String path, String text, File_Key key, const Position *named_at, s32 scope) {
     Diagnostics *d = l->d;
     Ast_File *tree = l->tree;
@@ -594,16 +596,15 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
 
 // Preload's module.rig, which every program imports (load.h), added as
 // follow_load adds a file: found in the places alone (module_find, which
-// leaves the project out for Preload), named by
-// its absolute path, known by its key, so nothing is added when it's the
-// main file, seen already; its text the stdin-for text when it's that file,
-// else read. No load names it, so it's added at no load (named_at null).
-// *preload is its index, the main file's when it's the main file. Its
-// scope, Preload's, is the first module's, the tree's preload_scope; or
-// the program's when it's the main file. False when the places have none
-// or it can't be read: no #import's string can say so, so
-// l->tree->load_failure says why, in l->a, the tree's arena, for the driver
-// to say.
+// leaves the project out for Preload), named by its absolute path, known by
+// its key, so nothing is added when it's the main file, seen already; its
+// text the stdin-for text when it's that file, else read. No load names it,
+// so it's added at no load (named_at null). *preload is its index, the main
+// file's when it's the main file. Its scope, Preload's, is the first
+// module's, the tree's preload_scope; or the program's when it's the main
+// file. False when the places have none or it can't be read: no #import's
+// string can say so, so l->tree->load_failure says why, in l->a, the tree's
+// arena, for the driver to say.
 static bool add_preload(Loading *l, s32 *preload) {
     Array<String> looked = {};
     String module = module_find(&l->arena, &l->project, l->places, str("Preload"), &looked);

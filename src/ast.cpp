@@ -211,9 +211,7 @@ static void dump_type(Array<u8> *buffer, Ast_Type *type) {
     }
 }
 
-// The visibility of `node` when it's a top-level declaration of a kind that
-// has one (spec 2.14, Visibility); VISIBILITY_EXPORT for any other node.
-static Visibility declared_visibility(Ast *node) {
+Visibility ast_visibility(Ast *node) {
     switch (node->kind) {
     case AST_PROC: return ((Ast_Proc *)node)->visibility;
     case AST_VAR: return ((Ast_Var *)node)->visibility;
@@ -232,7 +230,7 @@ static void dump_bare(Array<u8> *buffer, Ast *node);
 // (proc helper (params) (block))). A public one, and every node that isn't
 // a top-level declaration, is written as it is.
 static void dump(Array<u8> *buffer, Ast *node) {
-    Visibility visibility = declared_visibility(node);
+    Visibility visibility = ast_visibility(node);
     if (visibility == VISIBILITY_EXPORT) {
         dump_bare(buffer, node);
         return;
@@ -652,8 +650,8 @@ static void dump_bare(Array<u8> *buffer, Ast *node) {
     case AST_BREAK: out(buffer, "(break)"); break;
     case AST_CONTINUE: out(buffer, "(continue)"); break;
     case AST_LOAD: {
-        // (load "a.rig") for #load "a.rig";, (import "Basic") for #import "Basic";,
-        // (import J "json") for J :: #import "json";.
+        // (load "a.rig") for #load "a.rig";, (import "Basic") for #import
+        // "Basic";, (import J "json") for J :: #import "json";.
         Ast_Load *load = (Ast_Load *)node;
         out(buffer, load->is_import ? "(import " : "(load ");
         if (load->alias.count) {
@@ -1358,9 +1356,10 @@ s32 ast_scope_of(Ast_File *file, s32 f) {
 // The name top-level declaration `node` makes public in its scope (spec
 // 2.14): its name when it's of a kind that has one and is declared under
 // #scope_export; empty for any other, an operator and a broken entry
-// included.
-static String public_name(Ast *node) {
-    if (declared_visibility(node) != VISIBILITY_EXPORT) return {};
+// included. (checker.cpp's public_name looks a name up among a scope's
+// public declarations.)
+static String exported_name(Ast *node) {
+    if (ast_visibility(node) != VISIBILITY_EXPORT) return {};
     switch (node->kind) {
     case AST_PROC: {
         Ast_Proc *proc = (Ast_Proc *)node;
@@ -1383,12 +1382,12 @@ static bool name_before(String a, String b) {
     return order != 0 ? order < 0 : a.count < b.count;
 }
 
-// Adds the name `node` makes public (public_name) to `names`, which is
+// Adds the name `node` makes public (exported_name) to `names`, which is
 // sorted and has room for it, when `node` is in scope `scope` and the name
 // isn't there already. An insertion sort: a module's public names are a few
 // hundred at most, and each goes in past the names before it.
 static void add_public_name(Ast_File *file, s32 scope, Ast *node, Array<String> *names) {
-    String name = public_name(node);
+    String name = exported_name(node);
     if (!name.count || ast_scope_of(file, node->pos.file) != scope) return;
     s64 at = names->count;
     while (at > 0 && name_before(name, names->data[at - 1])) at--;

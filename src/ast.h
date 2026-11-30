@@ -967,10 +967,10 @@ struct Ast_Multi_Var : Ast {
 // PATH, or the module NAME's module.rig, is part of the program too: a
 // #load's file's top-level declarations in the scope of the file holding it,
 // an #import's module's in the module's own, whose public names the holder's
-// scope then sees (spec 2.14). Or a named
-// import, `J :: #import "NAME";` (spec 2.14), whose module is reached as J.x.
-// The parser only records it; the loader finds and reads the file (load.h).
-// pos is the '#load' or the '#import', a named import's too.
+// scope then sees (spec 2.14). Or a named import, `J :: #import "NAME";`
+// (spec 2.14), whose module is reached as J.x. The parser only records it;
+// the loader finds and reads the file (load.h). pos is the '#load' or the
+// '#import', a named import's too.
 struct Ast_Load : Ast {
     String path;        // the string literal's bytes, escapes decoded: the path before it's resolved
                         // against the loading file's directory, or the module's name
@@ -985,8 +985,8 @@ struct Ast_Load : Ast {
                             // (imports >= 0)
     s32 file;           // the loader's: the file it names (Position.file), read now or known already by its
                         // identity; -1 when it failed or wasn't followed (a branch not taken)
-    s32 imports;  // the scope an #import, or a #load of a module's module.rig, imports;
-                  // -1 for a plain #load or a failed one
+    s32 imports;        // the scope an #import, or a #load of a module's module.rig, imports;
+                        // -1 for a plain #load or a failed one
 };
 
 // #run: code run while compiling (spec 7.8). pos is the '#run'.
@@ -1115,9 +1115,9 @@ struct Constant_Not_A_Type {
 //
 // load_failure is the loader's too (load.h): why the program couldn't be
 // loaded at all, Preload not found or not read, or the project's rig.lock not
-// read or not one rig reads, for the caller to say after
-// its own prefix, "rig: error: " for rig and "unit-tests: error: " for the
-// interpret mode; empty when it was loaded. It is in the arena.
+// read or not one rig reads, for the caller to say after its own prefix,
+// "rig: error: " for rig and "unit-tests: error: " for the interpret mode;
+// empty when it was loaded. It is in the arena.
 //
 // system is the system the program is built for, what the predeclared OS
 // is (spec 2.5): SYSTEM_NONE, as parse() leaves it, means the host's
@@ -1208,6 +1208,11 @@ bool ast_is_build_program(Ast_File *file);
 // The scope file f is in (Ast_File.file_scope): 0, the program's, for a file
 // past its end and in a tree no loader made, which has no scopes.
 s32 ast_scope_of(Ast_File *file, s32 f);
+
+// Who top-level declaration `node` is visible to (spec 2.14, Visibility):
+// its #scope_*'s, a named import's for its name; VISIBILITY_EXPORT for a
+// node of any other kind.
+Visibility ast_visibility(Ast *node);
 
 // The top-level names that scope `scope` of `file` makes public (visibility EXPORT, its files' alone),
 // sorted, in the arena: what a README lists.

@@ -211,22 +211,21 @@ struct Using_Name {
 };
 
 // The declaration `name` means where the checker is, for a use at `at`
-// (spec 4.7, 2.14): the innermost block's that declares it, else a field
-// of a using parameter's struct (Checker.using_params, spec 3.21): the
-// parameter is returned, and the walk that found the field left in
-// *through (found not 0), for the caller to work out the field from
+// (spec 4.7, 2.14): the innermost block's that declares it, else a field of
+// a using parameter's struct (Checker.using_params, spec 3.21): the
+// parameter is returned, and the walk that found the field left in *through
+// (found not 0), for the caller to work out the field from
 // (check_expr.cpp's check_using_name, which frees its paths); else the
 // binding of the instance being checked; else the top level's that at's
 // file sees (check_top_level_name: a procedure, a global, a constant, a
 // struct, an enum or a named import's Ast_Load); null when there's none, or
-// when two imports have it
-// (said there, once per use). For all but a using parameter's field, a
-// block's, the top level's or none, *through's found is 0 and it holds
-// nothing to free. A global or constant found at the top level is checked
-// first if it hasn't been yet (resolve_global), so its type and value are
-// known, whatever the order of the declarations. through may be null, for
-// a caller that only asks whether the name is a type's, an enum's or a
-// procedure's.
+// when two imports have it (said there, once per use). For all but a using
+// parameter's field, a block's, the top level's or none, *through's found
+// is 0 and it holds nothing to free. A global or constant found at the top
+// level is checked first if it hasn't been yet (resolve_global), so its
+// type and value are known, whatever the order of the declarations. through
+// may be null, for a caller that only asks whether the name is a type's, an
+// enum's or a procedure's.
 Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through);
 
 // The top-level declaration `name` means for a use at `at`, no block, using
@@ -391,12 +390,12 @@ bool check_reached_body(Checker *c, Ast_Proc *proc, Position at);
 // not, at any depth, or among the declarations that joined the top level
 // through a taken branch since the base: the files a taken branch has
 // loaded so far (spec 4.9), a declaration a use at `at` would see (spec
-// 2.14). If so, "'NAME' is declared in a top-level #if,
-// so it can't decide another top-level #if" at `at`, missing file or not
-// (the name is known to be declared), and true. A name in a file not read
-// yet is neither, and stays unknown. The callers, which report a name
-// declared nowhere, ask this first (but for a built-in type's name, which
-// means the built-in type).
+// 2.14). If so, "'NAME' is declared in a top-level #if, so it can't decide
+// another top-level #if" at `at`, missing file or not (the name is known to
+// be declared), and true. A name in a file not read yet is neither, and
+// stays unknown. The callers, which report a name declared nowhere, ask
+// this first (but for a built-in type's name, which means the built-in
+// type).
 bool check_in_a_branch(Checker *c, String name, Position at);
 
 // The members' values of enum type t (spec 3.18), worked out now if they

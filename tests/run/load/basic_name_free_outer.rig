@@ -1,9 +1,9 @@
 // Loaded by tests/run/basic_name_free.rig: its sort is the program's, which
 // takes precedence over Basic's in the program's files (spec 2.14, 4.6),
-// while Basic's own calls of sort, in directory.rig and the memory
-// debugger, still find Basic's. It #loads basic_name_taken_inner.rig,
-// whose hash is the program's too.
-#load "basic_name_taken_inner.rig";
+// while Basic's own calls of sort, in directory.rig and the memory debugger,
+// still find Basic's. It #loads basic_name_free_inner.rig, whose hash is the
+// program's too.
+#load "basic_name_free_inner.rig";
 
 // The program's sort, which sorts descending, unlike Basic's.
 sort :: (items: []int) {

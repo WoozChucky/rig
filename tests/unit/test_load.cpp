@@ -1306,10 +1306,10 @@ static String import_messages(Arena *a, String dir, const char *text, const Modu
 
 TEST(import_reports_names_and_missing_modules) {
     // A module that's in neither place, nor in the project's modules/ (the
-    // main file's directory's, as it has no rig.lock), names all three; a name that
-    // isn't a module's (letters, digits and '_', a letter first) is looked
-    // for nowhere. Either way the program lacks a file, so the checker
-    // says nothing of main, which the module may have declared.
+    // main file's directory's, as it has no rig.lock), names all three; a
+    // name that isn't a module's (letters, digits and '_', a letter first)
+    // is looked for nowhere. Either way the program lacks a file, so the
+    // checker says nothing of main, which the module may have declared.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "import_reports_names_and_missing_modules");
     Module_Places places = test_places(&a, dir);
@@ -2102,7 +2102,8 @@ TEST(if_condition_cant_see_a_named_import_of_a_file_a_branch_loads) {
     write_source(&a, dir, "modules/m/module.rig", "LEVEL :: 2;\n");
     write_source(&a, dir, "a.rig", "J :: #import \"m\";\n");
     Diagnostics d = {};
-    Ast_File *tree = load_text(&a, &d, dir, "#if true { #load \"a.rig\"; }\n#if J.LEVEL > 1 { A :: 1; }\n", SYSTEM_NONE);
+    Ast_File *tree =
+        load_text(&a, &d, dir, "#if true { #load \"a.rig\"; }\n#if J.LEVEL > 1 { A :: 1; }\n", SYSTEM_NONE);
     CHECK_STR(messages(&a, &d),
               "2:5: 'J' is loaded by a #load in a top-level #if, so it can't decide another top-level #if\n");
     CHECK(tree->lost_a_file);

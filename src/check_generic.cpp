@@ -397,16 +397,16 @@ static String parameter_names(Checker *c, Ast_Struct *generic, bool dollar) {
 // The generic struct the name of written instance `written`, Map in
 // Map(string, int), names where it's written (find_name), or null after
 // saying why it names none: a built-in type's name always means the type
-// (spec 3.1), as where checker.cpp's resolve_written looks first, so it
-// and any other type's name are "'Vec2' isn't generic, so it takes no
+// (spec 3.1), as where checker.cpp's resolve_written looks first, so it and
+// any other type's name are "'Vec2' isn't generic, so it takes no
 // arguments", and a name that is no type is what resolve_type_name says
-// ("unknown type 'Nope'", "'main' is not a type"). A module's, J.Map
-// (spec 2.14), is its module's public one, or what resolve_type_name says
-// of a qualified name that names none. The arguments aren't
-// looked at. A use (check_written_instance) and a generic's own check
-// (at_generic_instance) look it up so; instance_generic, which says
-// nothing, looks only at the top level, where a walk over a signature or
-// a generic's body finds a generic struct.
+// ("unknown type 'Nope'", "'main' is not a type"). A module's, J.Map (spec
+// 2.14), is its module's public one, or what resolve_type_name says of a
+// qualified name that names none. The arguments aren't looked at. A use
+// (check_written_instance) and a generic's own check (at_generic_instance)
+// look it up so; instance_generic, which says nothing, looks only at the
+// top level, where a walk over a signature or a generic's body finds a
+// generic struct.
 static Ast_Struct *written_generic(Checker *c, Ast_Type *written) {
     Ast *decl;
     if (written->qualifier.count) {
@@ -416,8 +416,11 @@ static Ast_Struct *written_generic(Checker *c, Ast_Type *written) {
     }
     if (decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) return (Ast_Struct *)decl;
     if (resolve_type_name(c, written, true)) {
-        diag_error(c->diag, written->pos, "'" STR_FMT "' isn't generic, so it takes no arguments",
-                   STR_ARG(written->name));
+        // A module's as written, "'J.Vec2' isn't generic, ...".
+        String shown = written->qualifier.count ? string_printf(c->arena, STR_FMT "." STR_FMT,
+                                                                STR_ARG(written->qualifier), STR_ARG(written->name))
+                                                : written->name;
+        diag_error(c->diag, written->pos, "'" STR_FMT "' isn't generic, so it takes no arguments", STR_ARG(shown));
     }
     return nullptr;
 }
@@ -2413,7 +2416,8 @@ static void field_steps(Ast_Struct *s, Array<Generic_Field_Step> *steps) {
 // (resolve_global).
 static bool alias_under_way(Checker *c, Array<Generic_Binding> declared, Ast_Type *written) {
     if ((!written->qualifier.count && type_from_name(written->name)) ||
-        is_type_parameter(declared, parameter_name(written)) || is_constant_parameter(declared, parameter_name(written))) {
+        is_type_parameter(declared, parameter_name(written)) ||
+        is_constant_parameter(declared, parameter_name(written))) {
         return false;
     }
     Ast *found = check_written_top_level(c, written);
@@ -2785,32 +2789,33 @@ static void set_instance(Ast_Struct *s, Ast_Instance *inst) {
 }
 
 void name_struct_instance(Checker *c, Ast_Instance *inst) {
+    // Its Type was named in its scope first (checker.cpp's name_scope, by
+    // new_struct_type), so scope_name is set, "program" in a tree no loader
+    // made; the names name_scope made from the instance's own name are made
+    // again here from its generic's and its bindings.
     Type *t = inst->structure->declared;
     Ast_Struct *generic = inst->generic_struct;
-    if (t->scope_name.count) {
-        String suffix = alike_suffix(c, generic);
-        t->qualified_name = string_printf(c->arena, STR_FMT "." STR_FMT STR_FMT "(" STR_FMT ")", STR_ARG(t->scope_name),
-                                          STR_ARG(generic->name), STR_ARG(suffix),
-                                          STR_ARG(bindings_written(c->arena, inst->bindings, false,
-                                                                   type_name_qualified)));
-        t->debug_name = string_printf(c->arena, STR_FMT STR_FMT "(" STR_FMT ")", STR_ARG(generic->name),
-                                      STR_ARG(suffix),
-                                      STR_ARG(bindings_written(c->arena, inst->bindings, false, type_name_debug)));
-    }
+    String suffix = alike_suffix(c, generic);
+    t->qualified_name =
+        string_printf(c->arena, STR_FMT "." STR_FMT STR_FMT "(" STR_FMT ")", STR_ARG(t->scope_name),
+                      STR_ARG(generic->name), STR_ARG(suffix),
+                      STR_ARG(bindings_written(c->arena, inst->bindings, false, type_name_qualified)));
+    t->debug_name = string_printf(c->arena, STR_FMT STR_FMT "(" STR_FMT ")", STR_ARG(generic->name), STR_ARG(suffix),
+                                  STR_ARG(bindings_written(c->arena, inst->bindings, false, type_name_debug)));
 }
 
 // A new instance of generic struct `generic` for `bindings`, the ones its
-// #modify block left if it has one (modify_bindings, spec 7.12), made
-// where the written type at `used_at` needs it, once find_instance found
-// none: its tree copied (ast_clone), no longer generic, its bindings made
-// as a procedure instance's are (make_bindings), named Map(string, int)
-// (each binding's value as the program would write it: a type as type_name
-// writes it, a constant as constant_text does), its copy named so and
-// given its Type (checker.cpp's new_struct_type), named so too
-// (name_struct_instance), and added
-// to the generic's cache and the program's list before anything is laid
-// out, so a field that names its own instance, next: *List(T), finds it.
-// No symbol: no object-file name is a struct's.
+// #modify block left if it has one (modify_bindings, spec 7.12), made where
+// the written type at `used_at` needs it, once find_instance found none:
+// its tree copied (ast_clone), no longer generic, its bindings made as a
+// procedure instance's are (make_bindings), named Map(string, int) (each
+// binding's value as the program would write it: a type as type_name writes
+// it, a constant as constant_text does), its copy named so and given its
+// Type (checker.cpp's new_struct_type), named so too
+// (name_struct_instance), and added to the generic's cache and the
+// program's list before anything is laid out, so a field that names its own
+// instance, next: *List(T), finds it. No symbol: no object-file name is a
+// struct's.
 //
 // Instances nest at most MAX_DEPTH deep (spec 9.4), struct instances as a
 // procedure's do (make_instance): a generic struct whose instances' fields

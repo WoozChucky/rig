@@ -1401,20 +1401,19 @@ check('the grammar colours the types in every program of tests/run and tests/bui
         }
     }
     assert.ok(typeNames.has('Vec2') && typeNames.has('Node') && typeNames.has('Mode'));
-    // And a type alias's name (spec 3.22), as `v: V` colours its V as a
-    // type, learned from the given sources into `names`: a constant whose
-    // value is a type written with #type, or a procedure type written on one
-    // line as a signature (its '(' holding nothing or starting with a
-    // parameter, or its ')' followed by '->', as the grammar's rule reads
-    // it) with no body and no directive but #c_call; or one whose value is
-    // a name, after any '*' and '[...]', that is a type's, or such a name
-    // with arguments, a generic struct's instance, `Int_Pair ::
-    // Pair(int, int);` (spec 3.23), or a module's, `V :: J.Vec2;` (spec
-    // 2.14). NAME :: X; is an alias when X is a type: a built-in one, or
-    // one of the names known, an alias's included,
+    // And a type alias's name (spec 3.22), as `v: V` colours its V as a type,
+    // learned from the given sources into `names`: a constant whose value is a
+    // type written with #type, or a procedure type written on one line as a
+    // signature (its '(' holding nothing or starting with a parameter, or its
+    // ')' followed by '->', as the grammar's rule reads it) with no body and
+    // no directive but #c_call; or one whose value is a name, after any '*'
+    // and '[...]', that is a type's, or such a name with arguments, a generic
+    // struct's instance, `Int_Pair :: Pair(int, int);` (spec 3.23), or a
+    // module's, `V :: J.Vec2;` (spec 2.14). NAME :: X; is an alias when X is a
+    // type: a built-in one, or one of the names known, an alias's included,
     // declared in any order, so the look goes on until it finds no more. A
-    // constant naming a value, `ADD :: add;` or `VERBOSE :: true;`, is
-    // none, nor is a value in parentheses, `N :: (1 + 2);`.
+    // constant naming a value, `ADD :: add;` or `VERBOSE :: true;`, is none,
+    // nor is a value in parentheses, `N :: (1 + 2);`.
     const builtIn = new RegExp(`^(?:${grammar().repository.types.match})$`);
     const learnAliases = (from, names) => {
         const aliases = [];   // [NAME, X] of each NAME :: X;, after any '*' and '[...]'

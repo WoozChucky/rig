@@ -640,11 +640,10 @@
 //   then unchecked, and no gap is said.
 // - A default's names are the top level's its procedure's file sees,
 //   Preload's and the predeclared ones included, whichever body's call
-//   leaves it out. The procedure's
-//   parameters don't exist where it's worked out, but they hide the top
-//   level's names there as in the body: using one is "a default value
-//   can't use the parameter 'times'", at the name, even with a global
-//   times.
+//   leaves it out. The procedure's parameters don't exist where it's worked
+//   out, but they hide the top level's names there as in the body: using
+//   one is "a default value can't use the parameter 'times'", at the name,
+//   even with a global times.
 // - It converts to its parameter's type as a typed variable's value does:
 //   an untyped constant takes the type ("300 doesn't fit in 'u8'"), .{...}
 //   a struct, null a pointer; otherwise "a value of type 'string' doesn't
@@ -696,9 +695,9 @@
 //
 // The context (issue #156, spec 7.10, 6.13).
 // - The checker finds Preload's Context struct, its global default_context
-//   and its procedure __runtime_init by name at the top level, in
-//   Preload's scope (Ast_File.preload_scope), as Type_Info and Any, and keeps them on the tree
-//   (Ast_File.context_type, default_context, runtime_init); and so
+//   and its procedure __runtime_init by name at the top level, in Preload's
+//   scope (Ast_File.preload_scope), as Type_Info and Any, and keeps them on
+//   the tree (Ast_File.context_type, default_context, runtime_init); and so
 //   __save_command_line, which main's prologue calls next with C's argc and
 //   argv (issue #152, spec 7.4: Ast_File.save_command_line), and the
 //   #compiler procedure __runtime_error, whose calls lowering makes a

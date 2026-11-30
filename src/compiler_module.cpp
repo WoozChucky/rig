@@ -176,12 +176,11 @@ static const Build_Procedure BUILD_PROCEDURES[] = {
 
 // The procedure is found by its Rig name, its C name (ir_c_name), not its
 // symbol, which is its module's: Compiler.create_workspace (spec 10.7). A
-// declaration whose IR differs from
-// what the function reads (another count of parameters, one that isn't an
-// address, a result) is refused before anything is read, rather than read
-// as what it isn't. Only rig's own modules declare #compiler procedures,
-// and module.rig is written to match, so either failure means a module and
-// the compiler disagree.
+// declaration whose IR differs from what the function reads (another count
+// of parameters, one that isn't an address, a result) is refused before
+// anything is read, rather than read as what it isn't. Only rig's own
+// modules declare #compiler procedures, and module.rig is written to match,
+// so either failure means a module and the compiler disagree.
 String compiler_module_call(void *context, Ir_Proc *proc, Array<u64> args, u64 *results, Position at, Arena *a) {
     (void)results;  // none of the module's procedures gives a scalar result
     Build_State *s = (Build_State *)context;

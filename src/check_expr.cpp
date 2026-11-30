@@ -78,7 +78,7 @@ static bool name_module_member(Checker *c, Ast *e) {
     name.name = m->name;
     name.module = (Ast_Load *)found;
     name.module_pos = qualifier->pos;
-    __builtin_memcpy((void *)e, &name, sizeof name);
+    memcpy((void *)e, &name, sizeof name);
     return true;
 }
 
@@ -278,7 +278,8 @@ static String conversion_hint(Checker *c, Ast *value, Type *from, Type *to) {
 void report_no_conversion(Checker *c, Ast *value, Type *to) {
     String from_name, to_name;
     check_type_names(c, value->type, to, &from_name, &to_name);
-    diag_error(c->diag, value->start, "a value of type '" STR_FMT "' doesn't convert to '" STR_FMT "' implicitly" STR_FMT,
+    diag_error(c->diag, value->start,
+               "a value of type '" STR_FMT "' doesn't convert to '" STR_FMT "' implicitly" STR_FMT,
                STR_ARG(from_name), STR_ARG(to_name), STR_ARG(conversion_hint(c, value, value->type, to)));
 }
 
@@ -1100,9 +1101,10 @@ static Type *check_float(Ast_Float *number) {
     return &type_untyped_float;
 }
 
-// "'Vec2' is a type, not a value", at a struct's name used as a value.
+// "'Vec2' is a type, not a value", at a struct's name used as a value; a
+// module's as written, "'J.Vec2' is a type, not a value" (written_name).
 static void report_type_as_value(Checker *c, Ast_Name *name) {
-    diag_error(c->diag, name->pos, "'" STR_FMT "' is a type, not a value", STR_ARG(name->name));
+    diag_error(c->diag, name->pos, "'" STR_FMT "' is a type, not a value", STR_ARG(written_name(c, name)));
 }
 
 // A name nothing declares, used as a value: "unknown identifier 'foo'".
@@ -3129,8 +3131,8 @@ bool report_member_on_pointer(Checker *c, Ast *e, Type *to, Ast_Binary *test, As
         if (s->declared != to->pointee) return false;
     }
     // The member as written, J.Shape.circle for a module's union.
-    String name = named ? string_printf(c->arena, STR_FMT "." STR_FMT, STR_ARG(written_name(c, (Ast_Name *)named->operand)),
-                                        STR_ARG(named->name))
+    String name = named ? string_printf(c->arena, STR_FMT "." STR_FMT,
+                                        STR_ARG(written_name(c, (Ast_Name *)named->operand)), STR_ARG(named->name))
                         : string_printf(c->arena, "." STR_FMT, STR_ARG(((Ast_Dot_Name *)e)->name));
     String fix;
     if (test) {
@@ -3707,7 +3709,8 @@ static Type *check_cast(Checker *c, Ast_Cast *cast) {
     if (from->kind == TYPE_ENUM && to->kind == TYPE_ENUM && from != to) {
         String from_name, to_name;
         check_type_names(c, from, to, &from_name, &to_name);
-        diag_error(c->diag, cast->pos, "can't cast '" STR_FMT "' to '" STR_FMT "'", STR_ARG(from_name), STR_ARG(to_name));
+        diag_error(c->diag, cast->pos, "can't cast '" STR_FMT "' to '" STR_FMT "'", STR_ARG(from_name),
+                   STR_ARG(to_name));
         return nullptr;
     }
     bool integers = type_integer_of(from) && type_integer_of(to);
@@ -4315,7 +4318,8 @@ static bool may_hold_name(Checker *c, Ast_Struct *s, String name, Array<Ast_Stru
         // name (spec 3.23): its struct is the one bound, and anything else
         // bound may hold the name. A module's type, J.Inner, is no
         // parameter's.
-        Ast *binding = s->instance && !written->qualifier.count ? instance_binding(s->instance, written->name) : nullptr;
+        Ast *binding =
+            s->instance && !written->qualifier.count ? instance_binding(s->instance, written->name) : nullptr;
         if (binding) {
             Type *bound = binding->kind == AST_ALIAS ? ((Ast_Alias *)binding)->aliased : nullptr;
             if (!bound || bound->kind != TYPE_STRUCT || !bound->decl) return true;

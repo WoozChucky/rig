@@ -75,7 +75,7 @@ struct Type {
     Type *pointee;   // TYPE_POINTER
     String name;     // a built-in type's name, or a struct's or an enum's (its declaration's);
                      // empty for an anonymous member's struct (spec 3.19)
-    Type *pointer;  // the type *this, once asked for
+    Type *pointer;   // the type *this, once asked for
     Type *alias_of;  // a second name for another type (float for float32): the type it names
     Array<Type_Field> fields;  // TYPE_STRUCT: in order, which is their order in memory (a
                                // union's all at 0); an anonymous member is a field with no name,

@@ -183,9 +183,9 @@ static void compilation_load_text(Compilation *c, String path, String text, cons
 // (compilation_load_text). False when nothing could be loaded: the main file
 // or standard input couldn't be read, Preload, which every program imports,
 // couldn't be found or read, or the project's rig.lock couldn't be read or
-// isn't right (Ast_File.load_failure, load.h), or the program
-// doesn't reach stdin_for (unless a failed #if's branch names it, below),
-// said on stderr ("rig: error: ...").
+// isn't right (Ast_File.load_failure, load.h), or the program doesn't reach
+// stdin_for (unless a failed #if's branch names it, below), said on stderr
+// ("rig: error: ...").
 //
 // stdin_for, when not empty, is the file whose text is read from standard
 // input once the main file has been read (rig check --stdin-for): one the

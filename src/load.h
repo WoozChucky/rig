@@ -1,13 +1,13 @@
 // load.h: reading a program's files (issue #112).
 //
-// A program can be several files: `#load "world/map.rig";` at the top
-// level of one names another, whose declarations join those of the file
-// that loads it, in its scope (spec 2.13, below). The parser only records each #load
-// (Ast_Load); the loader takes the main file's text, as the driver read it,
-// reads every file the program loads, but the one whose text the caller may
-// give in place of the file's (rig check --stdin-for, below), and parses
-// them all into one tree (parse_into), for the checker to check as it would
-// one file.
+// A program can be several files: `#load "world/map.rig";` at the top level
+// of one names another, whose declarations join those of the file that
+// loads it, in its scope (spec 2.13, below). The parser only records each
+// #load (Ast_Load); the loader takes the main file's text, as the driver
+// read it, reads every file the program loads, but the one whose text the
+// caller may give in place of the file's (rig check --stdin-for, below),
+// and parses them all into one tree (parse_into), for the checker to check
+// as it would one file.
 //
 // The rules:
 // - A #load's path is relative to the directory of the file holding it, as
@@ -330,24 +330,24 @@ struct Load_Options {
 };
 
 // Lexes and parses `text`, the main file, named `path` (which need not
-// exist: rig check --stdin reads the text from standard input, and its
-// path only names it and says where its #loads are), then Preload, then
-// every file it #loads or #imports, transitively, each once, into one tree,
-// deciding the top-level #ifs on the way (above): every file's
-// declarations, broken ones included, and the taken branches', in load
-// order, Preload's first. Every file is registered with `d`
-// (diag_add_file), located from the directory rig runs in
-// (diag_locate_file, os_current_directory), and marked when it's one of
-// rig's own modules' files (Source_File.in_module), the main file first.
-// Errors go to `d`; the tree is returned even with errors, never null, so
-// the checker still runs and reports what it finds in the rest. A Preload
-// that can't be found or read, or a project's rig.lock that can't be read or
-// isn't right, is no error in `d`: the tree is returned with nothing parsed,
-// only the main file registered, and its load_failure saying why (above),
-// for the caller to say. The tree also says which scope each file is in
-// (Ast_File.scopes, file_scope, preload_scope). The tree and the texts read are in the
-// arena; the files' paths are copied into `d` (diag_add_file), so they last
-// as long as it does; each file's tokens are freed once it's parsed.
+// exist: rig check --stdin reads the text from standard input, and its path
+// only names it and says where its #loads are), then Preload, then every
+// file it #loads or #imports, transitively, each once, into one tree,
+// deciding the top-level #ifs on the way (above): every file's declarations,
+// broken ones included, and the taken branches', in load order, Preload's
+// first. Every file is registered with `d` (diag_add_file), located from the
+// directory rig runs in (diag_locate_file, os_current_directory), and marked
+// when it's one of rig's own modules' files (Source_File.in_module), the
+// main file first. Errors go to `d`; the tree is returned even with errors,
+// never null, so the checker still runs and reports what it finds in the
+// rest. A Preload that can't be found or read, or a project's rig.lock that
+// can't be read or isn't right, is no error in `d`: the tree is returned
+// with nothing parsed, only the main file registered, and its load_failure
+// saying why (above), for the caller to say. The tree also says which scope
+// each file is in (Ast_File.scopes, file_scope, preload_scope). The tree and
+// the texts read are in the arena; the files' paths are copied into `d`
+// (diag_add_file), so they last as long as it does; each file's tokens are
+// freed once it's parsed.
 //
 // The options (Load_Options), when given: with stdin_for (when not empty),
 // a file whose text is stdin_text instead of what's on disk, wherever the
@@ -358,14 +358,14 @@ struct Load_Options {
 // both. *stdin_for_reached, when given, says whether the program reached
 // it; *stdin_for_not_taken and *stdin_for_undecided, when given, whether a
 // load in a branch not taken names it, and one in a branch of a failed
-// chain (above). modules, when given, are the places #import looks in
-// after the project (module_find), the only ones Preload is looked for in,
-// and the ones that say which files are rig's own modules' (in_module), in
-// place of rig's own (module_places): the tests' own modules. more_files, with their
-// texts in more_texts, are added right after the main file and Preload, as
-// if the main file #loaded each first (a workspace's further files); the
-// texts, as `text`, aren't copied. system,
-// when not SYSTEM_NONE, is the system the program is built for, what OS is
+// chain (above). modules, when given, are the places #import looks in after
+// the project (module_find), the only ones Preload is looked for in, and
+// the ones that say which files are rig's own modules' (in_module), in
+// place of rig's own (module_places): the tests' own modules. more_files,
+// with their texts in more_texts, are added right after the main file and
+// Preload, as if the main file #loaded each first (a workspace's further
+// files); the texts, as `text`, aren't copied. system, when not
+// SYSTEM_NONE, is the system the program is built for, what OS is
 // (Ast_File.system), so a test can load a program for either system on any
 // host. no_preload leaves Preload out, for a test whose places have none.
 // project, when given, is the program's project, in place of the one its

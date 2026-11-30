@@ -125,10 +125,9 @@
 // parentheses: a '.' then '{' after a name makes the name a type, and so it
 // does after a name's member, J.Value.{a, b}, a named import's type (spec
 // 2.14); after anything else, (Vec2) included, it's "expected a field's
-// name". .{a, b}
-// has no type written, and takes the one it meets. Named and in order don't
-// mix: "a struct literal's fields are all named or all in order, not both",
-// at the first that breaks the pattern.
+// name". .{a, b} has no type written, and takes the one it meets. Named and
+// in order don't mix: "a struct literal's fields are all named or all in
+// order, not both", at the first that breaks the pattern.
 //
 // A struct may take parameters (spec 3.23), `Map :: struct (K: Type, V:
 // Type) { ... }`: types, and constants of the types the checker allows,
@@ -412,32 +411,32 @@
 // body", at the keyword, as for a defer.
 //
 // A program can be several files (spec 2.13): `#load "world/map.rig";` at
-// the top level names another, whose declarations join the program's. The
-// parser only records the load (Ast_Load), its path the string's bytes,
-// escapes decoded; the loader (load.h) reads the file and parses it into the
-// same tree (parse_into). Anything but a string after #load is "expected a
-// string after #load, as in #load "other.rig";", at what came instead, and
-// the tree records that the program lacks the file it was meant to name
-// (Ast_File.lost_a_file), as the loader does for a #load it can't follow.
-// A load missing only its ';' is reported as any declaration is, but kept,
-// so the file it names is still loaded. Where a statement, a struct's
-// field, a parameter, an expression, a type or a block starts, among the
-// directives after a signature, or wherever a token is expected (a ';', a
-// ')', a field's name after '.', a loop's '..' or '{': `x := 1 #load
-// "a.rig";`, `#load "a.rig" #load "b.rig";`), a #load is "#load can only
-// be at the top level", at its '#'; unless it starts a line outside any
-// braces after a top-level declaration that stopped short there (`N ::`,
-// then the #load on the next line): the recovery below resumes at it, so
-// it's read as the top-level load it is, and the error is the usual one
-// for what's missing before it ("expected an expression"). Where a
-// statement or a struct's field starts, the parser skips it up to its ';'
-// (or, with no ';' first, to the end of its line, a brace on it, or the
-// end of the file) and goes on with the body or the fields, which lose
-// nothing by it; anywhere else, the declaration is given up, as after any
-// error below. Either way the file it names isn't loaded, so the tree
-// records that the program lacks it, as for a #load with no string. So it
-// does for a #load the recovery passes over, unreported, with a
-// declaration given up after another error.
+// the top level names another, whose declarations join those of the loading
+// file's scope (spec 2.13, 2.14). The parser only records the load
+// (Ast_Load), its path the string's bytes, escapes decoded; the loader
+// (load.h) reads the file and parses it into the same tree (parse_into).
+// Anything but a string after #load is "expected a string after #load, as in
+// #load "other.rig";", at what came instead, and the tree records that the
+// program lacks the file it was meant to name (Ast_File.lost_a_file), as the
+// loader does for a #load it can't follow. A load missing only its ';' is
+// reported as any declaration is, but kept, so the file it names is still
+// loaded. Where a statement, a struct's field, a parameter, an expression, a
+// type or a block starts, among the directives after a signature, or
+// wherever a token is expected (a ';', a ')', a field's name after '.', a
+// loop's '..' or '{': `x := 1 #load "a.rig";`, `#load "a.rig" #load
+// "b.rig";`), a #load is "#load can only be at the top level", at its '#';
+// unless it starts a line outside any braces after a top-level declaration
+// that stopped short there (`N ::`, then the #load on the next line): the
+// recovery below resumes at it, so it's read as the top-level load it is,
+// and the error is the usual one for what's missing before it ("expected an
+// expression"). Where a statement or a struct's field starts, the parser
+// skips it up to its ';' (or, with no ';' first, to the end of its line, a
+// brace on it, or the end of the file) and goes on with the body or the
+// fields, which lose nothing by it; anywhere else, the declaration is given
+// up, as after any error below. Either way the file it names isn't loaded,
+// so the tree records that the program lacks it, as for a #load with no
+// string. So it does for a #load the recovery passes over, unreported, with
+// a declaration given up after another error.
 //
 // `#import "Basic";` (spec 2.14) names a module, which the loader finds
 // and reads (load.h): the project's or one that ships with rig. The parser
@@ -453,9 +452,9 @@
 // where a type is written a qualified type, J.Value or J.Map(string, int)
 // (Ast_Type.qualifier), a literal's J.Value.{...} too. In a body it's a
 // local constant whose value is a misplaced #import: "#import can only be
-// at the top level". An instance's argument written J.Key, no '('
-// after it, stays an expression, as Mode.B there does: which of the two it
-// is the checker says.
+// at the top level". An instance's argument written J.Key, no '(' after it,
+// stays an expression, as Mode.B there does: which of the two it is the
+// checker says.
 //
 // #scope_module, #scope_file and #scope_export (spec 2.14), each alone,
 // with no ';', set the visibility of every declaration after them at the
@@ -537,14 +536,14 @@
 //
 // Errors read "expected ';', found '}'". After one, the parser keeps what it
 // can of the declaration, its name, as a broken entry (Ast_Proc.is_broken;
-// the name only where the tokens still look like a declaration of it, as
-// in `greet () {`, `greet := () {`, `counter : int = 1 2;` or C's
-// `counter int = 0;`), skips to the next declaration (an identifier at the
-// start of a line, followed by '::', outside the braces of the body it gave
-// up in, or a procedure's, `name :: (`, in column 1; a global variable's
-// name in column 1, followed by ':' or ':=', outside any braces or
-// parameter list; or a #load, a #run, an #if or a #scope_ directive
-// starting a line outside any braces) and goes on. Stray tokens in front of a declaration's name
+// the name only where the tokens still look like a declaration of it, as in
+// `greet () {`, `greet := () {`, `counter : int = 1 2;` or C's `counter int
+// = 0;`), skips to the next declaration (an identifier at the start of a
+// line, followed by '::', outside the braces of the body it gave up in, or a
+// procedure's, `name :: (`, in column 1; a global variable's name in column
+// 1, followed by ':' or ':=', outside any braces or parameter list; or a
+// #load, a #run, an #if or a #scope_ directive starting a line outside any
+// braces) and goes on. Stray tokens in front of a declaration's name
 // (`*greet :: () {}`) are reported and skipped, and the declaration after
 // them is parsed whole; so is a declaration later on the line of a global
 // that failed (`counter : int = 1 2; f :: () {}`), the global keeping its
@@ -555,13 +554,13 @@
 // #run { in column 1, a #scope_ directive in column 1, or an #if in column
 // 1 whose branch (or a nested #if's, right inside one) declares a procedure
 // or a struct, or holds a #run { }: a body can't hold any of them, and each
-// can only start a top-level declaration. A constant in column 1 (`N :: 5;`) is a local
-// constant, as an indented one is, a procedure type's alias (`Cb :: (n:
-// int) -> int;`) too. A struct's braces never closed end there too, and
-// at any #run or #if in column 1. The body is then taken to end before
-// the column-1 declarations (IDENT ':', ':=' or '::', a #load, a #run or
-// an #if) right before that point, at its own level: "expected '}'" is
-// reported at the first of them, and the top level resumes there, so
+// can only start a top-level declaration. A constant in column 1 (`N ::
+// 5;`) is a local constant, as an indented one is, a procedure type's alias
+// (`Cb :: (n: int) -> int;`) too. A struct's braces never closed end there
+// too, and at any #run or #if in column 1. The body is then taken to end
+// before the column-1 declarations (IDENT ':', ':=' or '::', a #load, a
+// #run or an #if) right before that point, at its own level: "expected '}'"
+// is reported at the first of them, and the top level resumes there, so
 // they're read as the globals, constants, loads, runs and #ifs they were
 // meant to be (an if's '}' forgotten, then globals). A #load among them, or
 // in the branch of an #if among them, isn't misplaced after all, so it

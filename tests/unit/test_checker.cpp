@@ -19072,10 +19072,10 @@ TEST(named_import_reaches_public_names) {
 TEST(named_import_mistakes) {
     // Each alone: a name m doesn't have, one it hides, by #scope_module or
     // #scope_file, J alone as a value and as a type (a variable's, size_of's
-    // and cast's), (J).x, J declared
-    // twice, in either order, m's generic struct alone, a type m lacks, a
-    // qualifier that names no named import, and a name of m's used
-    // plainly, which a named import doesn't import.
+    // and cast's), (J).x, J declared twice, in either order, m's generic
+    // struct alone, a type m lacks, a qualifier that names no named import,
+    // a name of m's used plainly, which a named import doesn't import,
+    // and m's type used as a value or given arguments, named J.Value.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "named_import_mistakes");
     write_named_module(&a, dir);
@@ -19111,6 +19111,12 @@ TEST(named_import_mistakes) {
               "main.rig:2:6: 'Box' is generic; write its arguments, as in J.Box(T)\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nt: J.Nope;\nmain :: () {}\n"),
               "main.rig:2:6: 'Nope' isn't one of m's public names\n");
+    // A module's type, used as a value or given arguments it doesn't take,
+    // is named as written, J.Value.
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { x := J.Value; }\n"),
+              "main.rig:2:21: 'J.Value' is a type, not a value\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nq: J.Value(int);\nmain :: () {}\n"),
+              "main.rig:2:6: 'J.Value' isn't generic, so it takes no arguments\n");
     CHECK_STR(check_scoped(&a, dir, "n :: 1;\nt: n.Value;\nmain :: () {}\n"),
               "main.rig:2:4: 'n' isn't a named import, so 'n.Value' names no type\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { parse(\"1\"); }\n"),
@@ -19400,9 +19406,11 @@ TEST(messages_qualify_alike_types) {
                                                                       "main :: () { c: M.Color; p: *Color = *c; }\n",
                                                                   m_color))),
               "main.rig:4:38: a value of type '*m.Color' doesn't convert to '*program.Color' implicitly\n");
-    CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%sColor :: struct { v: int; }\n"
-                                                                      "main :: () { b: M.Box(M.Color); d: M.Box(Color) = b; }\n",
-                                                                  m_color))),
+    CHECK_STR(check_scoped(&a, dir,
+                           string_cstr(&a, string_printf(&a,
+                                                         "%sColor :: struct { v: int; }\n"
+                                                         "main :: () { b: M.Box(M.Color); d: M.Box(Color) = b; }\n",
+                                                         m_color))),
               "main.rig:4:51: a value of type 'm.Box(m.Color)' doesn't convert to 'm.Box(program.Color)' "
               "implicitly\n");
     // Two names that differ, but name two Colors that read alike: an array
@@ -19503,6 +19511,7 @@ TEST(messages_qualify_alike_types_everywhere) {
               "main.rig:3:25: 'program.Color.c' holds a 'm.Color'; make one with Color.{c = ...}\n");
     arena_free(&a);
 }
+
 // The names of scope `scope` of `tree` declared #scope_module in its own
 // files: what its README must not list.
 static Array<String> scope_module_names(Ast_File *tree, s32 scope) {
@@ -19510,18 +19519,17 @@ static Array<String> scope_module_names(Ast_File *tree, s32 scope) {
     Array<Ast *> declarations = ast_declarations(tree);
     for (s64 i = 0; i < declarations.count; i++) {
         Ast *decl = declarations[i];
-        if (ast_scope_of(tree, decl->pos.file) != scope) continue;
+        if (ast_scope_of(tree, decl->pos.file) != scope || ast_visibility(decl) != VISIBILITY_MODULE) continue;
         String name = {};
-        Visibility visibility = VISIBILITY_EXPORT;
         switch (decl->kind) {
-        case AST_PROC: name = ((Ast_Proc *)decl)->name; visibility = ((Ast_Proc *)decl)->visibility; break;
-        case AST_VAR: name = ((Ast_Var *)decl)->name; visibility = ((Ast_Var *)decl)->visibility; break;
-        case AST_CONST: name = ((Ast_Const *)decl)->name; visibility = ((Ast_Const *)decl)->visibility; break;
-        case AST_STRUCT: name = ((Ast_Struct *)decl)->name; visibility = ((Ast_Struct *)decl)->visibility; break;
-        case AST_ENUM: name = ((Ast_Enum *)decl)->name; visibility = ((Ast_Enum *)decl)->visibility; break;
+        case AST_PROC: name = ((Ast_Proc *)decl)->name; break;
+        case AST_VAR: name = ((Ast_Var *)decl)->name; break;
+        case AST_CONST: name = ((Ast_Const *)decl)->name; break;
+        case AST_STRUCT: name = ((Ast_Struct *)decl)->name; break;
+        case AST_ENUM: name = ((Ast_Enum *)decl)->name; break;
         default: break;
         }
-        if (visibility == VISIBILITY_MODULE && name.count) array_add(&names, name);
+        if (name.count) array_add(&names, name);
     }
     array_free(&declarations);
     return names;
@@ -19551,9 +19559,9 @@ TEST(public_names_are_sorted_once_each) {
     // part.rig's and its taken #if branch's among them, each once (dup is
     // declared twice, apart), in byte order (an upper-case letter first,
     // pick before picker), not in the order they're declared in; and none
-    // of its #scope_module or #scope_file names, its
-    // operator, its broken entry, its named import or its untaken branch's.
-    // The program's list holds its own main alone, none of m's.
+    // of its #scope_module or #scope_file names, its operator, its broken
+    // entry, its named import or its untaken branch's. The program's list
+    // holds its own main alone, none of m's.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "public_names_are_sorted_once_each");
     write_scope_module(&a, dir, "m", "module.rig",
@@ -19615,7 +19623,7 @@ TEST(module_readmes_list_their_public_names) {
                              "Pool_Slot", "Table_Entry_State", "FILE_PIECE_MAX", "PCG_MULTIPLIER"};
     const s64 helper_count = (s64)(sizeof helpers / sizeof helpers[0]);
     CHECK_EQ(helper_count, 18);
-    bool hidden[18] = {};
+    bool hidden[helper_count] = {};
     const System systems[] = {SYSTEM_WINDOWS, SYSTEM_LINUX};
     String wrong = string_printf(&a, "");
     for (s64 s = 0; s < 2; s++) {

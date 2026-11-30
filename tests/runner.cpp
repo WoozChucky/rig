@@ -120,8 +120,9 @@
 // bin/unit-tests --interpret refuses a build program.
 //
 // After tests/build, tests/projects: each subdirectory NAME is a project,
-// with its rig.lock and modules, its own and in NAME/modules (spec 10.1,
-// 2.14); a test that shadows rig's own Basic lives there. NAME/tests/P.rig
+// with its rig.lock, and the modules it needs, its own module.rig when the
+// lock names one and those in NAME/modules (spec 10.1, 2.14); a test that
+// shadows rig's own Basic lives there. NAME/tests/P.rig
 // is a program as tests/run's are, its expectation files beside it, built
 // to .build/tests/projects/NAME/P, then interpreted and checked as they are;
 // NAME/errors/P.rig is a program with errors as tests/errors' are, built
@@ -1239,7 +1240,8 @@ static String build_directory_test(Arena *a, String rig, String name) {
 
     Process_Result built = {};
     if (!build_copy(a, rig, name, dir, false, &built, &why)) return why;
-    // The copy, which holds its rig.lock or none above it, is its build program's project.
+    // The copy, which holds its rig.lock or none above it, is its build
+    // program's project.
     String project = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
     built.err = with_module_placeholders(a, built.err, rig_modules, rig_bin_modules, project);
     if (built.exit_code != expected_exit) {
@@ -3545,7 +3547,7 @@ static void check_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
     }
 }
 
-// --- Projects -----------------------------------------------------------------
+// --- Projects ----------------------------------------------------------------
 //
 // tests/projects/NAME is a project (spec 10.1): a directory with a rig.lock,
 // its own module and modules/, as a program's own directory has them. Its

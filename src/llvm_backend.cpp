@@ -2112,19 +2112,18 @@ static LLVMTypeRef byte_global(LLVMContextRef c, Arena *a, Ir_Module *m, Ir_Glob
 // so a C name is always C's: a procedure or a global of the program with
 // the same name, free or malloc, is the one LLVM renames (free.1), and as
 // an internal symbol it works the same under any name. Rig names don't
-// clash with C names, so the program may well have both (spec 7.6), and
-// the optimiser, which knows C's functions by name, mustn't take the
-// program's for C's (mark_definition). Not every symbol of the program is
-// internal, though: main is exported, the entry point the program's
-// start-up code calls by that name, and renamed main.1 the program
-// wouldn't link. So no other procedure or global of the program is named
-// main: main is the program's main's symbol alone, a module's main
-// procedure or global being MODULE.main and any other of the program's
-// main$2 (lower.cpp's symbol_of), and the checker
-// refuses main as a C name, and the names starting with __rig_, of the
-// runtime's procedures, which a foreign declaration would take (__rig_panic
-// is defined before this, and the declaration would be the one renamed):
-// check_c_name.
+// clash with C names, so the program may well have both (spec 7.6), and the
+// optimiser, which knows C's functions by name, mustn't take the program's
+// for C's (mark_definition). Not every symbol of the program is internal,
+// though: main is exported, the entry point the program's start-up code
+// calls by that name, and renamed main.1 the program wouldn't link. So no
+// other procedure or global of the program is named main: main is the
+// program's main's symbol alone, a module's main procedure or global being
+// MODULE.main and any other of the program's main$2 (lower.cpp's
+// symbol_of), and the checker refuses main as a C name, and the names
+// starting with __rig_, of the runtime's procedures, which a foreign
+// declaration would take (__rig_panic is defined before this, and the
+// declaration would be the one renamed): check_c_name.
 //
 // One C function is one declaration. A C name declared already, by the
 // runtime (exit, say) or by another foreign procedure (free :: (p: *void)
@@ -2161,17 +2160,17 @@ static void declare_foreign_functions(Backend *b, Ir_Module *m, Arena *a, LLVMVa
 
 // The top-level constants (Ir_Module.constants) a debugger shows, each a
 // DIGlobalVariable named as in the source, a module's in its namespace
-// (Ir_Var.debug_scope, spec 10.7), of the type it's shown as,
-// local to the unit as a Rig global is, at its line of the file that
-// declares it (the debug comment's "Constants"). A number, a bool or null
-// (IR_VAR_CONSTANT) is in a global variable expression of its value,
-// DW_OP_constu of its bits and DW_OP_stack_value, attached to nothing: the
-// DIBuilder lists it in the unit's globals, and LLVM writes it as
-// CodeView's S_CONSTANT, DWARF's DW_AT_const_value. (A negative integer's
-// bits are its two's complement, extended to 64: a debugger reads them by
-// the type, as wide as it is, signed or not.) Data, or a pointer to a
-// literal (IR_VAR_GLOBAL), is in one whose expression is empty, attached
-// to its const.N, `globals`' LLVM global: its memory is the variable.
+// (Ir_Var.debug_scope, spec 10.7), of the type it's shown as, local to the
+// unit as a Rig global is, at its line of the file that declares it (the
+// debug comment's "Constants"). A number, a bool or null (IR_VAR_CONSTANT)
+// is in a global variable expression of its value, DW_OP_constu of its bits
+// and DW_OP_stack_value, attached to nothing: the DIBuilder lists it in the
+// unit's globals, and LLVM writes it as CodeView's S_CONSTANT, DWARF's
+// DW_AT_const_value. (A negative integer's bits are its two's complement,
+// extended to 64: a debugger reads them by the type, as wide as it is,
+// signed or not.) Data, or a pointer to a literal (IR_VAR_GLOBAL), is in
+// one whose expression is empty, attached to its const.N, `globals`' LLVM
+// global: its memory is the variable.
 static void describe_constants(Backend *b, Ir_Module *m, LLVMValueRef *globals) {
     LLVMMetadataRef plain = LLVMDIBuilderCreateExpression(b->debug, nullptr, 0);
     for (s64 i = 0; i < m->constants.count; i++) {
@@ -2287,17 +2286,18 @@ static bool backend_build(Backend *b, Ir_Module *m, Target t, bool optimize, Are
     // named as in the source (Ir_Global.source_name; its symbol may be a
     // module's, json.count, or a repeated one's, count$2, and LLVM may have
     // renamed it, as it does a procedure's), a module's in its namespace
-    // (Ir_Global.debug_scope, spec 10.7), local to the unit as the symbol is, at its line of the
-    // file that declares it, in a global variable expression whose expression
-    // is empty (the variable is the global's memory itself), attached to the
-    // LLVM global (!dbg). What the compiler makes (str.N, string.N, array.N,
-    // const.N, and type_info.N with its .members, .parameters, .results,
-    // .names and .values arrays and its .parameter.K values) has no Rig
-    // type, and none of its own: a constant's const.N gets that constant's
-    // variable instead, from the constants (describe_constants, and
-    // declare_variables for a body's), one per declaration of it lowered:
-    // each copy of deferred code declares it again (declare_variables). One
-    // holding a view's elements, or an expression #run's value, has none.
+    // (Ir_Global.debug_scope, spec 10.7), local to the unit as the symbol is,
+    // at its line of the file that declares it, in a global variable
+    // expression whose expression is empty (the variable is the global's
+    // memory itself), attached to the LLVM global (!dbg). What the compiler
+    // makes (str.N, string.N, array.N, const.N, and type_info.N with its
+    // .members, .parameters, .results, .names and .values arrays and its
+    // .parameter.K values) has no Rig type, and none of its own: a constant's
+    // const.N gets that constant's variable instead, from the constants
+    // (describe_constants, and declare_variables for a body's), one per
+    // declaration of it lowered: each copy of deferred code declares it again
+    // (declare_variables). One holding a view's elements, or an expression
+    // #run's value, has none.
     for (s64 i = 0; b->debug && i < m->globals.count; i++) {
         Ir_Global *g = &m->globals[i];
         if (!g->rig_type) continue;

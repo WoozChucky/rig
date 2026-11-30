@@ -559,17 +559,11 @@ s32 check_scope_of(Checker *c, s32 file) {
     return ast_scope_of(c->file, file);
 }
 
-// Who top-level declaration `decl` is visible to (spec 2.14): its #scope_*'s.
-static Visibility visibility_of(Ast *decl) {
-    switch (decl->kind) {
-    case AST_PROC: return ((Ast_Proc *)decl)->visibility;
-    case AST_VAR: return ((Ast_Var *)decl)->visibility;
-    case AST_CONST: return ((Ast_Const *)decl)->visibility;
-    case AST_STRUCT: return ((Ast_Struct *)decl)->visibility;
-    case AST_ENUM: return ((Ast_Enum *)decl)->visibility;
-    case AST_LOAD: return ((Ast_Load *)decl)->visibility;  // a named import's name
-    default: return VISIBILITY_EXPORT;
-    }
+// Whether a declaration of scope `scope` with visibility `v` is one the
+// scopes that import it see (spec 2.14): one under #scope_export, or under
+// #scope_module in the program's scope, where it means #scope_export.
+static bool public_in(Visibility v, s32 scope) {
+    return v == VISIBILITY_EXPORT || (v == VISIBILITY_MODULE && scope == 0);
 }
 
 // Where top-level declaration `decl` declares its name, as a message that
@@ -591,8 +585,7 @@ static Ast *public_name(Checker *c, s32 scope, String name) {
     if (scope < 0 || scope >= c->check_scopes.count) return nullptr;
     Ast **found = table_get(&c->check_scopes[scope].names, name);
     if (!found || (*found)->kind == AST_LOAD) return nullptr;
-    Visibility v = visibility_of(*found);
-    return v == VISIBILITY_EXPORT || (v == VISIBILITY_MODULE && scope == 0) ? *found : nullptr;
+    return public_in(ast_visibility(*found), scope) ? *found : nullptr;
 }
 
 // A Position's bytes as a Table key (Checker.ambiguous), in `bytes`, which
@@ -689,11 +682,10 @@ Ast *check_top_level_name(Checker *c, String name, Position at) {
 
 // The top-level declaration `e`, written as a name (check_expr.cpp's
 // written_as_name), names where it's written, nothing worked out: a name's
-// as check_top_level_name finds it; a module's name's, J.x, as
-// written or made a name already (Ast_Name.module), J's module's public
-// one, J found at the top level too. *field is set, and null given, when
-// e is a member whose operand names no named import: a field, a value
-// whatever it holds.
+// as check_top_level_name finds it; a module's name's, J.x, as written or
+// made a name already (Ast_Name.module), J's module's public one, J found
+// at the top level too. *field is set, and null given, when e is a member
+// whose operand names no named import: a field, a value whatever it holds.
 static Ast *named_at_top_level(Checker *c, Ast *e, bool *field) {
     *field = false;
     if (e->kind == AST_NAME && !((Ast_Name *)e)->module) return check_top_level_name(c, ((Ast_Name *)e)->name, e->pos);
@@ -780,17 +772,17 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
 // The declaration `name` means where the checker is, for a use at `at`, the
 // innermost block's first, else the binding of the instance being checked
 // (spec 7.11), else the top level's that at's file sees
-// (check_top_level_name); null when there's none. Only looked up, but a top-level
-// constant that may be an alias (may_be_alias) is worked out first
-// (resolve_global), as check_lookup does: whether it's an alias, which is
-// found in its place (alias_in_place), is known only then, so an alias can
-// be used before its declaration, in a struct's field or a global's type
-// too. Any other constant is never an alias, so its value isn't worked out
-// here: `S :: struct { a: C; } C :: size_of(S);` and `S :: struct { a: C; }
-// C :: D; D :: size_of(S);` are "'C' is not a type", no circle. When C's
-// own declaration fails, leaving it no type, `C :: size_of(S) + "a";`, only
-// its mistake is said: the note is withdrawn at the end
-// (withdraw_repeated_not_a_type).
+// (check_top_level_name); null when there's none. Only looked up, but a
+// top-level constant that may be an alias (may_be_alias) is worked out
+// first (resolve_global), as check_lookup does: whether it's an alias,
+// which is found in its place (alias_in_place), is known only then, so an
+// alias can be used before its declaration, in a struct's field or a
+// global's type too. Any other constant is never an alias, so its value
+// isn't worked out here: `S :: struct { a: C; } C :: size_of(S);` and `S ::
+// struct { a: C; } C :: D; D :: size_of(S);` are "'C' is not a type", no
+// circle. When C's own declaration fails, leaving it no type, `C ::
+// size_of(S) + "a";`, only its mistake is said: the note is withdrawn at
+// the end (withdraw_repeated_not_a_type).
 static Ast *find_name(Checker *c, String name, Position at) {
     for (s64 i = c->scopes.count - 1; i >= 0; i--) {
         Ast **found = table_get(&c->scopes[i], name);
@@ -4428,8 +4420,8 @@ static Type *alias_value_by_name(Checker *c, Ast *value, s64 steps) {
 // or a pointer to one. Null for any other written type, a generic's pattern
 // or name of one of its parameters (names_no_parameter), or a name the top
 // level doesn't have as a type: what those are is known only once they're
-// worked out, as is a module's type, J.Vec2 (spec 2.14), which only
-// working it out finds. A use passes over a declaration this shows can't serve it
+// worked out, as is a module's type, J.Vec2 (spec 2.14), which only working
+// it out finds. A use passes over a declaration this shows can't serve it
 // unchecked (check_expr.cpp's might_serve), and check_operator_duplicates
 // checks the signatures only of the pairs it doesn't show apart
 // (may_be_declared_twice), so neither lays out a type a parameter of an
@@ -5003,14 +4995,14 @@ static Ast_Const *operating_system_member(Arena *a, const char *name, System val
 // for any other declaration.
 static String alike_suffix(Checker *c, Ast *decl) {
     if (decl->kind != AST_STRUCT && decl->kind != AST_ENUM) return {};
-    if (visibility_of(decl) != VISIBILITY_FILE) return {};
+    if (ast_visibility(decl) != VISIBILITY_FILE) return {};
     String name = decl->kind == AST_STRUCT ? ((Ast_Struct *)decl)->name : ((Ast_Enum *)decl)->name;
     s32 scope = check_scope_of(c, decl->pos.file);
     s64 earlier = 0;
     for (s64 i = 0; i < c->file->globals.count; i++) {
         Ast *other = c->file->globals[i];
         if (other->kind != AST_STRUCT && other->kind != AST_ENUM) continue;
-        if (other->pos.file == decl->pos.file || visibility_of(other) != VISIBILITY_FILE) continue;
+        if (other->pos.file == decl->pos.file || ast_visibility(other) != VISIBILITY_FILE) continue;
         if (check_scope_of(c, other->pos.file) != scope) continue;
         String other_name = other->kind == AST_STRUCT ? ((Ast_Struct *)other)->name : ((Ast_Enum *)other)->name;
         if (string_eq(other_name, name) && ast_before(c->file, other->pos, decl->pos)) earlier++;
@@ -5075,8 +5067,8 @@ static Ast_Enum *operating_system(Checker *c, Ast_File *file) {
 }
 
 // Puts the predeclared names in c->predeclared, which every scope sees
-// before its own (check_top_level_name), and none can take: the
-// enum Operating_System, and OS, an Ast_Const as a checked
+// before its own (check_top_level_name), and none can take: the enum
+// Operating_System, and OS, an Ast_Const as a checked
 // `OS :: Operating_System.LINUX;` would be: of the enum, folded, done. Its
 // value, though, isn't that one's member access but an integer literal of
 // the same number, typed as the enum (so #run's walk, which reaches a
@@ -5117,6 +5109,18 @@ static String declared_name(Ast *decl) {
     case AST_LOAD: return ((Ast_Load *)decl)->alias;  // a named import's (spec 2.14)
     default: RIG_ASSERT(!"not a top-level declaration"); return {};
     }
+}
+
+// Puts top-level declaration `decl`, named `name`, of scope `scope`, where
+// its visibility `v` puts it (spec 2.14): a #scope_file one among its file's
+// names (Checker.file_names), counted in its scope's file_only, any other
+// among its scope's; and counts it in top_level_names. declare_top_level
+// puts a whole declaration and a broken one's name so.
+static void put_top_level(Checker *c, Ast *decl, String name, s32 scope, Visibility v) {
+    s32 file = decl->pos.file;
+    table_put(v == VISIBILITY_FILE ? &c->file_names[file] : &c->check_scopes[scope].names, name, decl);
+    if (v == VISIBILITY_FILE) c->check_scopes[scope].file_only++;
+    c->top_level_names++;
 }
 
 // What declare_top_level declares: `declarations`, in load order, and each
@@ -5325,7 +5329,7 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         // what a name means.
         s32 file = decl->pos.file;
         s32 scope = check_scope_of(c, file);
-        Visibility v = visibility_of(decl);
+        Visibility v = ast_visibility(decl);
         Ast *earlier = preload >= 0 && scope != preload ? public_name(c, preload, name) : nullptr;
         if (!earlier) earlier = declared_in_scope(c, scope, file, name, meets_as(scope, name, v));
         if (earlier) {
@@ -5336,9 +5340,7 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
             }
             continue;
         }
-        table_put(v == VISIBILITY_FILE ? &c->file_names[file] : &c->check_scopes[scope].names, name, decl);
-        if (v == VISIBILITY_FILE) c->check_scopes[scope].file_only++;
-        c->top_level_names++;
+        put_top_level(c, decl, name, scope, v);
         if (decl->kind == AST_PROC && scope == 0 && string_eq(name, str("main"))) {
             ((Ast_Proc *)decl)->is_program_main = true;
         }
@@ -5443,10 +5445,7 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         if (table_get(&c->predeclared, proc->name)) continue;
         if (preload >= 0 && scope != preload && public_name(c, preload, proc->name)) continue;
         if (declared_in_scope(c, scope, file, proc->name, meets_as(scope, proc->name, proc->visibility))) continue;
-        Table<Ast *> *into = proc->visibility == VISIBILITY_FILE ? &c->file_names[file] : &c->check_scopes[scope].names;
-        table_put(into, proc->name, proc);
-        if (proc->visibility == VISIBILITY_FILE) c->check_scopes[scope].file_only++;
-        c->top_level_names++;
+        put_top_level(c, proc, proc->name, scope, proc->visibility);
     }
     return lost_a_name;
 }
@@ -5524,15 +5523,16 @@ static bool seen_from(Checker *c, Ast *decl, Position at) {
     s32 file = decl->pos.file;
     if (file == at.file) return true;
     s32 scope = check_scope_of(c, file), at_scope = check_scope_of(c, at.file);
-    Visibility v = visibility_of(decl);
+    Visibility v = ast_visibility(decl);
     if (scope == at_scope) return v != VISIBILITY_FILE;
-    if (v != VISIBILITY_EXPORT && !(v == VISIBILITY_MODULE && scope == 0)) return false;
+    if (!public_in(v, scope)) return false;
     if (scope == c->file->preload_scope) return true;
     for (s64 i = 0; i < c->file->loads.count; i++) {
         Ast_Load *load = c->file->loads[i];
         if (load->imports != scope || load->alias.count) continue;  // a named import shows nothing plainly
         s32 holder = load->pos.file;
-        if (load->visibility == VISIBILITY_FILE ? holder == at.file : check_scope_of(c, holder) == at_scope) return true;
+        bool sees = load->visibility == VISIBILITY_FILE ? holder == at.file : check_scope_of(c, holder) == at_scope;
+        if (sees) return true;
     }
     return false;
 }

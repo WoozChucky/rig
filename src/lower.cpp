@@ -5125,23 +5125,22 @@ static void set_source(Lowering *l, s32 index, Ast_Proc *source) {
 
 // Global variable `var`, an Ir_Global of its type appended to the module
 // and entered in global_index, named by its symbol (symbol_of); its index.
-// Its first value is the constant
-// the checker made sure it has (an integer's bits cut to the type's width,
-// a float's whole, as an IR_CONST keeps them), or zero: without a value, or
-// with ---, since a global isn't on the stack and nothing else was ever
-// there. A struct is a global of bytes, its literal's (constant_bytes, only
-// as far as its last value: global_value) or zeros, of which the IR holds
-// none; so is an array, and a view, whose literal's array is a global of
-// its own, and a string. A pointer holding a string literal's address is a
-// global of bytes too, 8 of them: an address the linker writes is a
-// relocation, which only a global of bytes has; and so is one holding a
-// procedure's address, a procedure value or a *void, or a type's
-// description's (type_info(T), spec 5.19). A value that is
-// constant data, or holds some, is copied into the global's bytes:
-// `origin := ORIGIN;` is a variable of its own, and so is a #run's baked
-// value, its view's elements and its strings' bytes too (constant_bytes,
-// writable). The globals its value needs (str.N, array.N, string.N,
-// type_info.N) come before it.
+// Its first value is the constant the checker made sure it has (an
+// integer's bits cut to the type's width, a float's whole, as an IR_CONST
+// keeps them), or zero: without a value, or with ---, since a global isn't
+// on the stack and nothing else was ever there. A struct is a global of
+// bytes, its literal's (constant_bytes, only as far as its last value:
+// global_value) or zeros, of which the IR holds none; so is an array, and a
+// view, whose literal's array is a global of its own, and a string. A
+// pointer holding a string literal's address is a global of bytes too, 8 of
+// them: an address the linker writes is a relocation, which only a global
+// of bytes has; and so is one holding a procedure's address, a procedure
+// value or a *void, or a type's description's (type_info(T), spec 5.19). A
+// value that is constant data, or holds some, is copied into the global's
+// bytes: `origin := ORIGIN;` is a variable of its own, and so is a #run's
+// baked value, its view's elements and its strings' bytes too
+// (constant_bytes, writable). The globals its value needs (str.N, array.N,
+// string.N, type_info.N) come before it.
 static s32 lower_global(Lowering *l, Ast_Var *var) {
     Ir_Global g = {};
     g.name = symbol_of(l, var);  // its symbol; a debugger knows it by its name, in its module's namespace

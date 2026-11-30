@@ -1,4 +1,4 @@
-// Loaded by tests/run/load/basic_name_taken_outer.rig: its hash is the
+// Loaded by tests/run/load/basic_name_free_outer.rig: its hash is the
 // program's, which takes precedence in the program's files (spec 2.14,
 // 4.6), while Basic's table_set, instantiated below, still hashes its
 // string key with Basic's own generic hash. basic_name_free.rig's Table is

@@ -501,10 +501,10 @@ struct Ir_Var {
 struct Ir_Proc {
     String name;               // its symbol (spec 10.7): main, sort, max$T$int, a module's
                                // json.skip_spaces, a repeated one's helper$2 (lower.cpp's symbol_of)
-    Array<Ir_Param> params;   // the parameters are the values %0 ... %(count-1) (ir_add_param)
+    Array<Ir_Param> params;    // the parameters are the values %0 ... %(count-1) (ir_add_param)
     Array<Ir_Param> results;   // none, one, or several (several only for Rig procedures)
     bool is_foreign;           // declared, defined elsewhere (libc); no blocks
-    String c_name;            // a foreign one's C function's name when its declaration
+    String c_name;             // a foreign one's C function's name when its declaration
                                // writes one (#foreign libc "free"), even one equal to
                                // `name`; else, a foreign or #compiler one's Rig name when
                                // its symbol is another (a module's m.puts is C's puts, and
