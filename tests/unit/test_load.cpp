@@ -2143,6 +2143,49 @@ TEST(if_condition_cant_see_a_module_a_branch_imports) {
     arena_free(&a);
 }
 
+TEST(if_condition_cant_see_a_name_in_an_if_of_a_file_a_branch_reads) {
+    // A name written in a taken branch of a top-level #if of its own, in a
+    // file a taken branch reads, is told by that branch's directive too
+    // (spec 4.9): loaded by its #load, or imported by its #import. u.rig,
+    // which main loads outside any #if, decides its #if after w.rig's and
+    // cfg's are decided. main's own later #if is decided before them, so
+    // there WL is still in a branch not decided, and is declared in it.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "if_condition_cant_see_a_name_in_an_if_of_a_file_a_branch_reads");
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules/cfg", STR_ARG(dir))));
+    write_source(&a, dir, "modules/cfg/module.rig", "#if true { WL :: 3; }\n");
+    write_source(&a, dir, "w.rig", "#if true { WL :: 3; }\n");
+    write_source(&a, dir, "u.rig", "#if WL > 1 { UA :: 1; }\n");
+    const char *loaded = "is loaded by a #load";
+    const char *imported = "is imported by an #import";
+    const char *declared = "is declared";
+    struct Case {
+        const char *text;
+        const char *how;
+        bool in_u;  // the message is u.rig's, at its line 1, not main's, at its line 2
+    };
+    const Case cases[] = {
+        {"#if true { #load \"w.rig\"; }\n#load \"u.rig\";\n", loaded, true},
+        {"#if true { #import \"cfg\"; }\n#load \"u.rig\";\n", imported, true},
+        {"#if true { #load \"w.rig\"; }\n#if WL > 1 { A :: 1; }\n", declared, false},
+    };
+    for (const Case &k : cases) {
+        Diagnostics d = {};
+        Ast_File *tree = load_text(&a, &d, dir, k.text, SYSTEM_NONE);
+        String expected =
+            string_printf(&a, "%d:5: 'WL' %s in a top-level #if, so it can't decide another top-level #if\n",
+                          k.in_u ? 1 : 2, k.how);
+        CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
+        if (d.messages.count == 1) {
+            CHECK_STR(d.files[d.messages[0].pos.file].path, in_directory(&a, dir, k.in_u ? "u.rig" : "main.rig"));
+        }
+        CHECK(tree->lost_a_file);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
 TEST(if_condition_cant_see_a_file_not_read_yet) {
     // A file a later taken branch loads isn't read when an earlier #if is
     // decided, so a name only it declares is unknown there, and that #if

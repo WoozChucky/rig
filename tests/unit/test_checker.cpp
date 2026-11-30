@@ -19018,7 +19018,8 @@ static void write_named_module(Arena *a, String dir) {
                        "Player :: struct { using entity: Entity; }\n"
                        "size :: (n: int) -> int { return n; }\n"
                        "K :: #import \"k\";\n"
-                       "uses_k :: () -> int { return K.x; }\n");
+                       "uses_k :: () -> int { return K.x; }\n"
+                       "count :: 3;\n");
     write_scope_module(a, dir, "m", "part.rig", "#scope_file\nown :: 2;\n");
     write_scope_module(a, dir, "m", "other.rig", "#scope_file\nown :: 3;\n");
     write_scope_module(a, dir, "k", "module.rig", "x :: 1;\n");
@@ -19075,7 +19076,8 @@ TEST(named_import_mistakes) {
     // and cast's), (J).x, J declared twice, in either order, m's generic
     // struct alone, a type m lacks, a qualifier that names no named import,
     // a name of m's used plainly, which a named import doesn't import,
-    // and m's type used as a value or given arguments, named J.Value.
+    // and m's declarations used as what they aren't, or given arguments
+    // they don't take, each named as written, J.Value, J.count, J.Box.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "named_import_mistakes");
     write_named_module(&a, dir);
@@ -19101,14 +19103,38 @@ TEST(named_import_mistakes) {
     // Said at the later, the import, when it comes second.
     CHECK_STR(check_scoped(&a, dir, "J :: 1;\nJ :: #import \"m\";\nmain :: () {}\n"),
               "main.rig:2:1: 'J' is already declared at DIR/main.rig:1:1\n");
-    // m's generic struct alone, by name, as a value and as a type: the
-    // hint is written as the program can write it, J.Box(T).
+    // m's generic struct alone, by name, as a value and as a type: it and
+    // the hint are written as the program can write them, J.Box(T).
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { y := J.Box.{1}; }\n"),
-              "main.rig:2:21: 'Box' is generic; write its arguments, as in J.Box(T)\n");
+              "main.rig:2:21: 'J.Box' is generic; write its arguments, as in J.Box(T)\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { y := J.Box; }\n"),
-              "main.rig:2:21: 'Box' is generic; write its arguments, as in J.Box(T)\n");
+              "main.rig:2:21: 'J.Box' is generic; write its arguments, as in J.Box(T)\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nz: J.Box;\nmain :: () {}\n"),
-              "main.rig:2:6: 'Box' is generic; write its arguments, as in J.Box(T)\n");
+              "main.rig:2:6: 'J.Box' is generic; write its arguments, as in J.Box(T)\n");
+    // Given the wrong arguments, as a type and as a value: its count, and
+    // an argument where it takes a type.
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nz: J.Box(int, int);\nmain :: () {}\n"),
+              "main.rig:2:6: 'J.Box' takes 1 argument, but 2 were given\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { y := J.Box(int, int); }\n"),
+              "main.rig:2:21: 'J.Box' takes 1 argument, but 2 were given\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nz: J.Box(1);\nmain :: () {}\n"),
+              "main.rig:2:10: argument 1 of 'J.Box' must be a type, for 'T: Type'\n");
+    // m's constant where a type goes, J.count, reads apart from the
+    // program's own count, named plainly.
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nt: J.count;\nmain :: () {}\n"),
+              "main.rig:2:6: 'J.count' is not a type\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\ncount :: 1;\nt: count;\nmain :: () {}\n"),
+              "main.rig:3:4: 'count' is not a type\n");
+    // m's enum and constant called, and its constant assigned to and
+    // pointed at.
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { e := J.Mode(1); }\n"),
+              "main.rig:2:21: 'J.Mode' isn't a procedure, so it can't be called\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { z := J.count(1); }\n"),
+              "main.rig:2:21: 'J.count' isn't a procedure, so it can't be called\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { J.count = 2; }\n"),
+              "main.rig:2:16: can't assign to 'J.count': it's a constant\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { p := *J.count; }\n"),
+              "main.rig:2:22: can't take the address of 'J.count': it's a constant\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nt: J.Nope;\nmain :: () {}\n"),
               "main.rig:2:6: 'Nope' isn't one of m's public names\n");
     // A module's type, used as a value or given arguments it doesn't take,
@@ -19319,6 +19345,15 @@ TEST(compiler_procedures_not_in_project_modules) {
     CHECK_STR(check_scoped(&a, dir, "#import \"Compiler\";\n#run { w := create_workspace(\"x\"); }\n"),
               "modules/Compiler/module.rig:1:43: #compiler is only for the modules that ship with rig\n");
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n"),
+              "main.rig:1:1: a procedure called 'main' is needed\n"
+              "modules/m/module.rig:1:9: #compiler is only for the modules that ship with rig\n");
+    // Only the Compiler's own refused #compiler counts: beside a Compiler
+    // that declares none, m's refused one says nothing of a build program,
+    // and main is still needed.
+    String other = checker_test_directory(&a, "compiler_procedures_not_in_project_modules_other");
+    write_scope_module(&a, other, "Compiler", "module.rig", "helper :: () {}\n");
+    write_scope_module(&a, other, "m", "module.rig", "f :: () #compiler;\n");
+    CHECK_STR(check_scoped(&a, other, "#import \"Compiler\";\n#import \"m\";\n"),
               "main.rig:1:1: a procedure called 'main' is needed\n"
               "modules/m/module.rig:1:9: #compiler is only for the modules that ship with rig\n");
     arena_free(&a);

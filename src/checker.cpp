@@ -202,7 +202,8 @@ static Type *resolve_proc_type(Checker *c, Ast_Type *written) {
 // worked out here if it isn't yet (resolve_struct), or an enum's, whose
 // Type has its size from the start (declare_top_level), its members' values
 // worked out only where they're needed (resolve_enum). Any other name
-// declared where the type is written isn't a type ("'foo' is not a type"):
+// declared where the type is written isn't a type ("'foo' is not a type",
+// a module's as written, "'J.count' is not a type", name_as_written):
 // a constant's is taken back at the end of check(), or as a #run's exit()
 // ends the process inside it (withdraw_at_exit), when the constant's own
 // declaration said a mistake and left it with no type, which it would only
@@ -416,7 +417,9 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
                    ") describes it, as in type_info(" STR_FMT ").size",
                    STR_ARG(written->name), STR_ARG(written->name), STR_ARG(written->name));
     } else if (decl->kind != AST_PROC || !((Ast_Proc *)decl)->is_broken) {
-        diag_error(c->diag, written->pos, "'" STR_FMT "' is not a type", STR_ARG(written->name));
+        // A module's as written, "'J.count' is not a type".
+        diag_error(c->diag, written->pos, "'" STR_FMT "' is not a type",
+                   STR_ARG(name_as_written(c, written->qualifier, written->name)));
         // A constant's is recorded: whether its own declaration fails is
         // known only once it's worked out, maybe later, and then this
         // repeats that mistake (withdraw_repeated_not_a_type).
@@ -554,6 +557,12 @@ static Ast *alias_in_place(Ast *decl) {
 // are put in Checker.check_scopes, file_names and file_imports by
 // declare_top_level; a use looks in them from its own file
 // (check_top_level_name).
+
+void check_refuse_compiler(Checker *c, Position at) {
+    diag_error(c->diag, at, "#compiler is only for the modules that ship with rig");
+    s32 scope = check_scope_of(c, at.file);
+    if (scope > 0 && string_eq(c->file->scopes[scope].name, str("Compiler"))) c->refused_compiler = true;
+}
 
 s32 check_scope_of(Checker *c, s32 file) {
     return ast_scope_of(c->file, file);
@@ -914,6 +923,11 @@ void report_module_as_value(Checker *c, Ast_Load *module, Position at, String me
                "." STR_FMT,
                STR_ARG(module->alias), as_type ? "type" : "value", STR_ARG(module->alias),
                STR_ARG(member.count ? member : str("name")));
+}
+
+String name_as_written(Checker *c, String qualifier, String name) {
+    if (!qualifier.count) return name;
+    return string_printf(c->arena, STR_FMT "." STR_FMT, STR_ARG(qualifier), STR_ARG(name));
 }
 
 // Declares `name` in the innermost block, from here to its end. The same
@@ -4081,8 +4095,7 @@ static void check_signature(Checker *c, Ast_Proc *proc, s32 base) {
     }
     if (proc->is_foreign) check_c_name(c, proc);
     if (proc->is_compiler && !c->diag->files[proc->compiler_pos.file].in_module) {
-        diag_error(c->diag, proc->compiler_pos, "#compiler is only for the modules that ship with rig");
-        c->refused_compiler = true;
+        check_refuse_compiler(c, proc->compiler_pos);
     }
     check_defaults(c, proc, base);
     proc->type = refused ? nullptr : proc_type_of_signature(proc);
@@ -5921,15 +5934,13 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // is never an executable itself. main is the program scope's, whatever
     // its visibility (spec 7.4): a module's main is an ordinary procedure.
     // A program that imports a module named Compiler that isn't rig's, one
-    // of its project's, whose #compiler procedures were refused
+    // of its project's, whose own #compiler procedures were refused
     // (Checker.refused_compiler), meant to be a build program, and is told
     // that alone: it isn't one, since only rig's Compiler makes one
     // (ast_is_build_program), but saying main is missing would only repeat
-    // that.
-    bool meant_to_build = false;
-    for (s64 i = 1; i < file->scopes.count && c.refused_compiler; i++) {
-        meant_to_build |= string_eq(file->scopes[i].name, str("Compiler"));
-    }
+    // that. A #compiler refused in another module, or in the program, says
+    // nothing of what the program meant, so main is still needed there.
+    bool meant_to_build = c.refused_compiler;
     Ast *main_decl = declared_in_scope(&c, 0, 0, str("main"), VISIBILITY_EXPORT);
     if (!main_decl || main_decl->kind != AST_PROC) {
         if (!lost_a_name && !c.lost_a_file && !ast_is_build_program(file) && !meant_to_build) {

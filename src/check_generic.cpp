@@ -266,12 +266,14 @@ static Ast_Struct *instance_generic(Checker *c, Ast_Type *written) {
 // Whether an instance of generic struct `generic` written with `given`
 // arguments gives one per parameter; if not, says "'Map' takes 2
 // arguments, but 1 was given" ("1 argument" when it takes one), at `at`,
-// the instance's name.
-static bool count_struct_arguments(Checker *c, Ast_Struct *generic, s64 given, Position at) {
+// the instance's name, a module's as written, "'J.Map' takes ...", when
+// the use reached it through named import `qualifier` (name_as_written).
+static bool count_struct_arguments(Checker *c, Ast_Struct *generic, String qualifier, s64 given, Position at) {
     s64 count = generic->params.count;
     if (given == count) return true;
-    diag_error(c->diag, at, "'" STR_FMT "' takes %lld argument%s, but %lld %s given", STR_ARG(generic->name),
-               (long long)count, count == 1 ? "" : "s", (long long)given, given == 1 ? "was" : "were");
+    diag_error(c->diag, at, "'" STR_FMT "' takes %lld argument%s, but %lld %s given",
+               STR_ARG(name_as_written(c, qualifier, generic->name)), (long long)count, count == 1 ? "" : "s",
+               (long long)given, given == 1 ? "was" : "were");
     return false;
 }
 
@@ -417,10 +419,8 @@ static Ast_Struct *written_generic(Checker *c, Ast_Type *written) {
     if (decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) return (Ast_Struct *)decl;
     if (resolve_type_name(c, written, true)) {
         // A module's as written, "'J.Vec2' isn't generic, ...".
-        String shown = written->qualifier.count ? string_printf(c->arena, STR_FMT "." STR_FMT,
-                                                                STR_ARG(written->qualifier), STR_ARG(written->name))
-                                                : written->name;
-        diag_error(c->diag, written->pos, "'" STR_FMT "' isn't generic, so it takes no arguments", STR_ARG(shown));
+        diag_error(c->diag, written->pos, "'" STR_FMT "' isn't generic, so it takes no arguments",
+                   STR_ARG(name_as_written(c, written->qualifier, written->name)));
     }
     return nullptr;
 }
@@ -490,7 +490,7 @@ static bool at_generic_instance(Generic_Type_Check *check, Ast_Type *written) {
         check_generic_struct(c, generic);
         if (generic->had_errors || generic->resolve != RESOLVE_DONE) {
             check->said = true;
-        } else if (count_struct_arguments(c, generic, written->args.count, written->pos)) {
+        } else if (count_struct_arguments(c, generic, written->qualifier, written->args.count, written->pos)) {
             arguments = constant_arguments(c, generic, written);
         }
     }
@@ -915,10 +915,7 @@ void check_generic_signature(Checker *c, Ast_Proc *generic) {
                    STR_ARG(generic->name));
     }
     if (generic->is_compiler) {
-        if (!c->diag->files[generic->compiler_pos.file].in_module) {
-            diag_error(c->diag, generic->compiler_pos, "#compiler is only for the modules that ship with rig");
-            c->refused_compiler = true;
-        }
+        if (!c->diag->files[generic->compiler_pos.file].in_module) check_refuse_compiler(c, generic->compiler_pos);
         diag_error(c->diag, generic->compiler_pos, "'" STR_FMT "' is generic, so it can't be #compiler",
                    STR_ARG(generic->name));
     }
@@ -2615,11 +2612,9 @@ void check_generic_struct(Checker *c, Ast_Struct *generic) {
 }
 
 void report_generic_struct(Checker *c, Ast_Struct *generic, Position at, String qualifier) {
-    String example = qualifier.count ? string_printf(c->arena, STR_FMT "." STR_FMT, STR_ARG(qualifier),
-                                                     STR_ARG(generic->name))
-                                     : generic->name;
+    String shown = name_as_written(c, qualifier, generic->name);
     diag_error(c->diag, at, "'" STR_FMT "' is generic; write its arguments, as in " STR_FMT "(" STR_FMT ")",
-               STR_ARG(generic->name), STR_ARG(example), STR_ARG(parameter_names(c, generic, false)));
+               STR_ARG(shown), STR_ARG(shown), STR_ARG(parameter_names(c, generic, false)));
 }
 
 // The text of struct parameter `param` as written, for a message: "N:
@@ -2696,7 +2691,9 @@ static Ast *call_argument(Checker *c, Ast *arg) {
 // Binds the index-th parameter of generic struct `generic`, its binding b,
 // to argument `arg`, as written (parse_instance_argument): true when it's
 // bound; false after saying why it can't be, or when the argument's own
-// check failed (said).
+// check failed (said). The messages name the generic `shown`, as the use
+// wrote it: J.Map for a module's reached through named import J
+// (check_struct_instance).
 // - A type parameter takes a written type, resolved behind a pointer (an
 //   instance's Type needs no layout of what it's made of, as a type value
 //   doesn't, resolve_type_value; void refused), or an expression that names
@@ -2723,7 +2720,8 @@ static Ast *call_argument(Checker *c, Ast *arg) {
 //   written, as an array's count is (a local there is in sight, and no
 //   constant), needing no context, as a count doesn't (checker.cpp's
 //   check_array_count).
-static bool bind_struct_argument(Checker *c, Ast_Struct *generic, Ast *arg, s64 index, Generic_Binding *b) {
+static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, Ast *arg, s64 index,
+                                 Generic_Binding *b) {
     Ast_Param *param = generic->params[index];
     if (b->is_type) {
         if (is_written_type(arg)) {
@@ -2741,7 +2739,7 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, Ast *arg, s64 
         // for a $T: Type's argument (bake_argument).
         const char *wanted = t == &type_type ? "be known while compiling" : "be a type";
         diag_error(c->diag, arg->start, "argument %lld of '" STR_FMT "' must %s, for '" STR_FMT "'",
-                   (long long)(index + 1), STR_ARG(generic->name), wanted, STR_ARG(struct_parameter_text(c, param)));
+                   (long long)(index + 1), STR_ARG(shown), wanted, STR_ARG(struct_parameter_text(c, param)));
         return false;
     }
     if (is_written_type(arg)) {
@@ -2773,7 +2771,7 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, Ast *arg, s64 
     Type *t = check_value(c, arg);
     c->contextless = outer_contextless;
     if (!t || c->diag->error_count != errors) return false;
-    return bake_constant(c, arg, b, index, generic->name, struct_parameter_text(c, param));
+    return bake_constant(c, arg, b, index, shown, struct_parameter_text(c, param));
 }
 
 // Sets `instance` on struct s, a struct instance's copy, and on each
@@ -2858,7 +2856,8 @@ static Ast_Instance *make_struct_instance(Checker *c, Ast_Struct *generic, Array
     return inst;
 }
 
-Type *check_struct_instance(Checker *c, Ast_Struct *generic, Array<Ast *> args, Position at, Position used_at) {
+Type *check_struct_instance(Checker *c, Ast_Struct *generic, String qualifier, Array<Ast *> args, Position at,
+                           Position used_at) {
     // A parameter's type that needs an instance of its own struct finds its
     // own check under way: a circle, said once, at the generic.
     if (generic->resolve == RESOLVE_UNDER_WAY) {
@@ -2872,12 +2871,15 @@ Type *check_struct_instance(Checker *c, Ast_Struct *generic, Array<Ast *> args, 
     // Its own mistake, said, or its check too deep here (said): its uses
     // say nothing more.
     if (generic->had_errors || generic->resolve != RESOLVE_DONE) return nullptr;
-    if (!count_struct_arguments(c, generic, args.count, at)) return nullptr;
+    if (!count_struct_arguments(c, generic, qualifier, args.count, at)) return nullptr;
     s64 count = generic->params.count;
     // Every argument is bound, its own mistakes said, before any instance.
     Array<Generic_Binding> bindings = struct_parameters(generic);
     bool bound = true;
-    for (s64 i = 0; i < count; i++) bound = bind_struct_argument(c, generic, args[i], i, &bindings[i]) && bound;
+    String shown = name_as_written(c, qualifier, generic->name);
+    for (s64 i = 0; i < count; i++) {
+        bound = bind_struct_argument(c, generic, shown, args[i], i, &bindings[i]) && bound;
+    }
     // Then its #modify block (spec 7.12) decides which bindings make the
     // instance, as a generic procedure's does (check_instance): a block
     // with a mistake, a refusal, said at the instance's name, or a failure,
@@ -2905,7 +2907,10 @@ Type *check_written_instance(Checker *c, Ast_Type *written) {
     if (written->instance_checked) return written->instance_type;
     written->instance_checked = true;
     Ast_Struct *generic = written_generic(c, written);
-    if (generic) written->instance_type = check_struct_instance(c, generic, written->args, written->pos, written->pos);
+    if (generic) {
+        written->instance_type =
+            check_struct_instance(c, generic, written->qualifier, written->args, written->pos, written->pos);
+    }
     return written->instance_type;
 }
 

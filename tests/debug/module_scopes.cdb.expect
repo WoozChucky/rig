@@ -44,3 +44,5 @@ int64 0n4
 !Type does not have given member
 !Couldn't resolve error at 'module_scopes!shapes
 !Couldn't resolve error at 'module_scopes!paint
+!Couldn't resolve error at 'shapes::
+!Couldn't resolve error at 'paint::

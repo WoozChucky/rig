@@ -99,9 +99,10 @@ struct Checker {
                                  // (Ast_File.lost_a_file): a name declared nowhere
                                  // may be the missing file's, so it isn't reported as unknown,
                                  // nor main as missing
-    bool refused_compiler;       // a #compiler procedure was refused outside rig's own modules (spec
-                                 // 7.9): with a module named Compiler that isn't rig's, the program
-                                 // meant to be a build program, so main isn't reported as missing
+    bool refused_compiler;       // a #compiler procedure of a module named Compiler that isn't rig's,
+                                 // a project's, was refused (spec 7.9, check_refuse_compiler): the
+                                 // program meant to be a build program, so main isn't reported as
+                                 // missing; one refused in any other scope doesn't count
     bool lost_a_local;           // a body's #if whose condition failed, in the body being checked:
                                  // neither branch's locals are declared, so from there on a name
                                  // declared nowhere may be one of them, and isn't reported as
@@ -245,6 +246,12 @@ Ast *check_top_level_name(Checker *c, String name, Position at);
 // program's, for a file past its end and in a tree no loader made.
 s32 check_scope_of(Checker *c, s32 file);
 
+// Says "#compiler is only for the modules that ship with rig", at `at`, a
+// #compiler written outside rig's own modules (spec 7.9), and notes in
+// Checker.refused_compiler when its file is of a scope named Compiler, a
+// project's module of rig's Compiler's name.
+void check_refuse_compiler(Checker *c, Position at);
+
 // Named imports (spec 2.14): J :: #import "json"; declares J, an Ast_Load
 // that check_lookup and check_top_level_name find as they find any name,
 // which is no value and no type; json's public names are reached through
@@ -279,6 +286,12 @@ void report_not_public(Checker *c, Ast_Load *module, String name, Position at);
 // "not a type" where a type goes (`as_type`); the example names `member`,
 // the member that followed J, when one did, (J).x, else "name".
 void report_module_as_value(Checker *c, Ast_Load *module, Position at, String member, bool as_type);
+
+// Declaration name `name` as a use wrote it, for a message: J.count when the
+// use reached it through named import `qualifier`, J (spec 2.14), so a
+// module's declaration is named as the program can write it, never read as
+// one of the program's own; the name alone when `qualifier` is empty.
+String name_as_written(Checker *c, String qualifier, String name);
 
 // Whether a use at `at` found its name in two imports, said there
 // (check_top_level_name): it means nothing, and the callers that would say
@@ -1046,8 +1059,12 @@ void finish_generic_fields(Checker *c, Ast_Struct *generic);
 // in generic's cache or made (ast_clone), not laid out, so Box(u8) may
 // give Box(int)'s: its Type, or null after saying why, or when the block
 // has a mistake (said once, as the generic's). Takes the arguments alone,
-// no written type, so any construct that names an instance may.
-Type *check_struct_instance(Checker *c, Ast_Struct *generic, Array<Ast *> args, Position at, Position used_at);
+// no written type, so any construct that names an instance may. Its
+// messages name the generic as the use wrote it (name_as_written): J.Map
+// when `qualifier`, the named import the use reached it through, is J,
+// "'J.Map' takes 2 arguments, ..."; empty for one not reached so.
+Type *check_struct_instance(Checker *c, Ast_Struct *generic, String qualifier, Array<Ast *> args, Position at,
+                           Position used_at);
 
 // Struct instance inst's names, once its Type has its scope's
 // (checker.cpp's name_scope): its scope is its generic's, and its
@@ -1081,8 +1098,9 @@ Type *check_written_instance(Checker *c, Ast_Type *written);
 // "'Map' is generic; write its arguments, as in Map(K, V)", at `at`, its
 // parameters' names in the example: generic struct `generic`'s name where
 // a type goes, alone (spec 3.23). `qualifier` is the named import the use
-// reached it through, J in J.Map (spec 2.14), whose example is then
-// J.Map(K, V), as the program can write it; empty otherwise.
+// reached it through, J in J.Map (spec 2.14), which names it as written,
+// "'J.Map' is generic; write its arguments, as in J.Map(K, V)", as the
+// program can write it (name_as_written); empty otherwise.
 void report_generic_struct(Checker *c, Ast_Struct *generic, Position at, String qualifier);
 
 // A generic's #modify block's own check (spec 7.12), once, as the

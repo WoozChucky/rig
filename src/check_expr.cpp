@@ -92,10 +92,10 @@ static Ast *lookup_name(Checker *c, Ast_Name *name, Using_Name *through) {
     return check_module_name(c, name->module, name->name, false);
 }
 
-// How `name` is written, for a message: x, or J.x for a module's name.
+// How `name` is written, for a message: x, or J.x for a module's name
+// (name_as_written).
 static String written_name(Checker *c, Ast_Name *name) {
-    if (!name->module) return name->name;
-    return string_printf(c->arena, STR_FMT "." STR_FMT, STR_ARG(name->module->alias), STR_ARG(name->name));
+    return name_as_written(c, name->module ? name->module->alias : String{}, name->name);
 }
 
 Ast *check_named_decl(Checker *c, Ast *e) {
@@ -1477,8 +1477,9 @@ static void check_variadic_arguments(Checker *c, Ast_Call *call, s64 fixed, s64 
 //   procedure it holds would be;
 // - anything else: "'x' isn't a procedure, so it can't be called" for a
 //   name (a struct's, a built-in type's or a type parameter's too, spec
-//   7.11), "a value of type 'int' isn't a procedure, so it can't be called"
-//   for any other value, at the callee.
+//   7.11; a module's as written, 'J.Mode', written_name), "a value of
+//   type 'int' isn't a procedure, so it can't be called" for any other
+//   value, at the callee.
 static bool check_callee(Checker *c, Ast_Call *call) {
     Ast *callee = call->callee;
     Type *t = nullptr;
@@ -1495,7 +1496,7 @@ static bool check_callee(Checker *c, Ast_Call *call) {
             name->decl = decl;
             if (decl) {
                 diag_error(c->diag, name->pos, "'" STR_FMT "' isn't a procedure, so it can't be called",
-                           STR_ARG(name->name));
+                           STR_ARG(written_name(c, name)));
             } else {
                 report_undeclared(c, name, true);
             }
@@ -1520,7 +1521,7 @@ static bool check_callee(Checker *c, Ast_Call *call) {
         }
         if (t && t->kind != TYPE_PROC) {
             diag_error(c->diag, name->pos, "'" STR_FMT "' isn't a procedure, so it can't be called",
-                       STR_ARG(name->name));
+                       STR_ARG(written_name(c, name)));
             return false;
         }
     } else {
@@ -1871,7 +1872,9 @@ static Type *check_call(Checker *c, Ast_Call *call) {
     Ast_Struct *generic_struct = generic_struct_called(c, call);
     if (generic_struct) {
         Position at = call->callee->pos;
-        Type *t = check_struct_instance(c, generic_struct, call->args, at, at);
+        Ast_Name *callee = (Ast_Name *)call->callee;  // a name, generic_struct_called's
+        String qualifier = callee->module ? callee->module->alias : String{};
+        Type *t = check_struct_instance(c, generic_struct, qualifier, call->args, at, at);
         if (t) diag_error(c->diag, at, "'" STR_FMT "' is a type, not a value", STR_ARG(type_name(c->arena, t)));
         return nullptr;
     }
@@ -3778,7 +3781,8 @@ const char *loop_variable_kind(Ast_Var *var) {
 // Whether the name `name`, whose declaration is known (Ast_Name.decl), is a
 // place in memory (expr_is_place: a variable, but not a loop's iterator or
 // index); otherwise false, after saying what it is instead, for an
-// assignment (for_writing) or an address.
+// assignment (for_writing) or an address: "can't assign to 'x': it's a
+// constant", a module's named as written, 'J.count' (written_name).
 //
 // A using parameter's field (Ast_Name.through, spec 3.21) is one when the
 // chain it means is: through a pointer, the parameter's or a field's on
@@ -3837,7 +3841,7 @@ static bool name_is_place(Checker *c, Ast_Name *name, bool for_writing) {
     }
     diag_error(c->diag, name->pos, for_writing ? "can't assign to '" STR_FMT "': it's %s"
                                                : "can't take the address of '" STR_FMT "': it's %s",
-               STR_ARG(name->name), what);
+               STR_ARG(written_name(c, name)), what);
     return false;
 }
 
