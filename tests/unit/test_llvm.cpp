@@ -3077,17 +3077,40 @@ TEST(llvm_describes_c_signatures_by_value) {
         CHECK(!contains(text, "result$"));
         // Each is declared on its own slot, the struct, except r on Windows,
         // passed by reference there: a slot holding its slot's address, as
-        // cdb reads such a parameter (declare_variables).
+        // cdb reads such a parameter (declare_variables). That address is
+        // the struct's own slot, the copy the prologue made and the body
+        // reads (so a value a debugger writes is the one the body goes on
+        // with), not C's pointer, which is one of grow's parameters. Linux's
+        // slot is aligned to 8 for the pieces the prologue stores into it
+        // from xmm0 and xmm1 (emit_piece_slot); Windows' has the struct's
+        // own alignment, 4.
         String v_slot = declared_slot(&a, text, defined_node(v));
         String r_slot = declared_slot(&a, text, defined_node(r));
         CHECK(v_slot.count > 0 && r_slot.count > 0);
         CHECK(contains(text, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca [8 x i8], align 8\n",
                                                             STR_ARG(v_slot)))));
-        const char *r_alloca = t == TARGET_WINDOWS_X64 ? "alloca ptr, align 8" : "alloca [16 x i8], align 8";
-        CHECK(contains(text, string_cstr(&a, string_printf(&a, "  " STR_FMT " = %s\n", STR_ARG(r_slot), r_alloca))));
+        String r_struct = r_slot;
+        const char *r_align = "8";
         if (t == TARGET_WINDOWS_X64) {
-            CHECK(contains(text, string_cstr(&a, string_printf(&a, ", ptr " STR_FMT ", align 8\n", STR_ARG(r_slot)))));
+            r_align = "4";
+            CHECK(contains(text, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca ptr, align 8\n",
+                                                                STR_ARG(r_slot)))));
+            // The slot's store: "store ptr %4, ptr %5, align 8" gives "%4".
+            String store = line_with(text, string_cstr(&a, string_printf(&a, ", ptr " STR_FMT ", align 8\n",
+                                                                          STR_ARG(r_slot))));
+            s64 from = index_of(store, "store ptr ");
+            CHECK(from >= 0);
+            r_struct = {};
+            if (from >= 0) {
+                from += (s64)strlen("store ptr ");
+                s64 to = from;
+                while (to < store.count && store.data[to] != ',') to++;
+                r_struct = string_slice(store, from, to - from);
+            }
         }
+        CHECK(r_struct.count > 0);
+        CHECK(contains(text, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca [16 x i8], align %s\n",
+                                                            STR_ARG(r_struct), r_align))));
         // apply, a global of the #c_call type, is a pointer to a subroutine
         // type of the same list as scale's.
         String global = line_with(text, "!DIGlobalVariable(name: \"apply\"");

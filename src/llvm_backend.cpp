@@ -1780,9 +1780,14 @@ static bool *referenced_parameters(Backend *b, Arena *a, Ir_Proc *p) {
 //   * m = 0x3f800000`). So the variable is a slot holding the address of
 //   the struct's own slot, stored here, of the struct's type: cdb shows
 //   `struct Matrix * m` at that address, and takes `m->m15`, the body's
-//   copy as the body changes it. (clang declares a C parameter passed so
-//   on a slot holding the caller's pointer, with DW_OP_deref; this slot
-//   declared with DW_OP_deref, cdb followed the address twice: measured.)
+//   own copy, the one it reads (so a value a debugger writes there is the
+//   one the program goes on with). (clang declares a C parameter passed so
+//   on a slot holding the caller's pointer, with DW_OP_deref, and cdb shows
+//   a C program's by value. But not from Rig's producer
+//   (begin_debug_info): this slot declared with DW_OP_deref, cdb followed
+//   the address twice, showing `struct Matrix * m = 0x3f800000` again, and
+//   so it does for clang's own C given Rig's producer, or linked into a
+//   Rig program: measured.)
 // - An aggregate parameter (IR_VAR_ADDRESS) is the address of the caller's
 //   copy, which arrives in a register, and a register is soon used for
 //   something else (gdb would say <optimized out>). So the address is

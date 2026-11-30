@@ -4,7 +4,8 @@ info args
 finish
 break twice
 continue
-print m.m0
+print m
+print m.m15
 finish
 delete
 ptype scale
