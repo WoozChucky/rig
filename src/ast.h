@@ -248,10 +248,11 @@ struct Ast_Var;
 // -> Vec2 { ... }`, is a procedure as any other, at its 'operator' keyword,
 // its op the operator's token. The parser names it `operator+`; its check,
 // once its signature is known, by its parameters' types, `operator+(Vec2,
-// Vec2)` (checker.cpp's operator_name), its name in every message, in the
-// debugger and in the interpreter's frames, and gives it a symbol of its
-// own. It declares no name: no scope has it, and only the uses of its
-// operator find it (Checker.operators).
+// Vec2)` (checker.cpp's operator_name), its name in every message, and so,
+// its types as a debugger names them, in the debugger and in the
+// interpreter's frames (debug_name), and gives it a symbol of its own. It
+// declares no name: no scope has it, and only the uses of its operator find
+// it (Checker.operators).
 struct Ast_Proc : Ast {
     String name;
     Visibility visibility;      // the #scope_* before it in its file (spec 2.14); an operator's stays
@@ -322,6 +323,10 @@ struct Ast_Proc : Ast {
     Position symmetric_pos;           // where that #symmetric is written
     String symbol;                    // an operator's symbol, operator$add$Vec2$Vec2, set with its name by its
                                       // check (checker.cpp's check_operator_declaration); empty for any other
+    String debug_name;                // an operator's name in the debugger and the interpreter's frames, set
+                                      // with its symbol: its name with its parameters' types as
+                                      // type_name_debug writes them, operator+(Box$2(int), json::Color), so
+                                      // two that read alike in messages differ there; empty for any other
     bool refused;                     // an operator's declaration said a mistake of its own (spec 7.13): one
                                       // of its rules', a generic's signature's, or check_operator_duplicates':
                                       // no use chooses it, and a use it would have served says nothing more.
@@ -399,8 +404,12 @@ struct Ast_Instance {
     Array<Ast *> bindings;     // an Ast_Alias per type parameter, an Ast_Const per constant one ($N: int,
                                // its value folded, a string's its data), in the order the generic
                                // declares them
-    String name;               // max(T = int): its name in the debugger and the interpreter's frames; a
-                               // struct's, Map(string, int), its type's
+    String name;               // max(T = int): its name in messages; a struct's, Map(string, int), its
+                               // type's
+    String debug_name;         // a procedure's name in the debugger and the interpreter's frames: name,
+                               // its types as type_name_debug writes them, show(T = n1::Hidden), so two
+                               // instances whose types read alike differ there, as a struct instance's
+                               // Type.debug_name does; a struct's has none
     String symbol;             // max$T$int: its procedure's symbol, unique in the program; a struct's
                                // has none
     String shown;              // "K = string, V = int": the bindings as its chain line writes them, as

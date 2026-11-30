@@ -1878,9 +1878,10 @@
 //   operator+(Vec2, Vec2) (operator_name), a generic by its types as
 //   written, and given its symbol, operator$add$Vec2$Vec2 (operator_symbol,
 //   Ast_Proc.symbol), which lowering uses, a module's after its module's
-//   name (lower.cpp's symbol_of): its name
-//   in every message from then on, its body's included, in the debugger and
-//   in the interpreter's frames.
+//   name (lower.cpp's symbol_of): its name in every message from then on,
+//   its body's included. The debugger and the interpreter's frames name it
+//   so too, its types as a debugger names them, operator+(Box$2(int),
+//   json::Color) (operator_debug_name, Ast_Proc.debug_name).
 // - After every signature, check_operator_duplicates says, at the later,
 //   two declarations of one operator whose operands are of the same types,
 //   two generics' written alike but for their parameters' names

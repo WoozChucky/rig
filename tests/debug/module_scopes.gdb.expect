@@ -1,15 +1,18 @@
 : helper. (2 locations)
+Function "shapes::helper" not defined.
 helper (context=
-n=2) at @ROOT@/tests/debug/modules/shapes/module.rig:30
+n=2) at @ROOT@/tests/debug/modules/shapes/module.rig:36
 doubled := n * 2;
 #0  helper (context=
 #1
 in shapes_run (context=
-modules/shapes/module.rig:25
+modules/shapes/module.rig:31
 #2
 in main () at
-module_scopes.rig:30
+module_scopes.rig:36
 {r = 1, r2 = 2}
+type = struct Color {
+    int r2;
 {a = 5, b = 6}
 {b = 7
 a = 8
@@ -20,8 +23,15 @@ modules/paint/module.rig:
 static int helper(
 modules/shapes/module.rig:
 static int helper(
+modules/measure/module.rig:
+static int measure(T = paint::Node);
+static int measure(T = shapes::Node);
+modules/shapes/module.rig:
+static int operator+(shapes::Node, int);
+modules/shapes/nodes.rig:
+static int operator+(shapes::Node$2, int);
 helper (context=
-n=4) at @ROOT@/tests/debug/modules/paint/module.rig:23
+n=4) at @ROOT@/tests/debug/modules/paint/module.rig:28
 more := n + 1;
 #0  helper (context=
 {g = 3, r = 4}

@@ -914,6 +914,7 @@ void check_generic_signature(Checker *c, Ast_Proc *generic) {
     if (generic->is_compiler) {
         if (!c->diag->files[generic->compiler_pos.file].in_module) {
             diag_error(c->diag, generic->compiler_pos, "#compiler is only for the modules that ship with rig");
+            c->refused_compiler = true;
         }
         diag_error(c->diag, generic->compiler_pos, "'" STR_FMT "' is generic, so it can't be #compiler",
                    STR_ARG(generic->name));
@@ -1820,11 +1821,13 @@ static void make_bindings(Checker *c, Array<Generic_Binding> bindings, Array<Ast
 // generic, without its baked parameters, whose arguments each call drops
 // (check_expr.cpp's check_generic_call), its bindings an Ast_Alias each at
 // the $T it binds, an Ast_Const each at the $N (make_bindings), named max(T =
-// int) or ring(N = 3, T = int) and given its symbol, added to the generic's
-// cache and the program's list, and its signature checked now, its bindings
-// in sight (checker.cpp's resolve_signature); an operator's is then named
-// again, by its parameters' types. Its body waits for check()'s last pass, or
-// a #run that reaches it first.
+// int) or ring(N = 3, T = int), given its symbol, and given its debug name,
+// show(T = n1::Hidden), its types as type_name_debug writes them, as a
+// debugger and the interpreter's frames name it (Ast_Instance.debug_name),
+// added to the generic's cache and the program's list, and its signature
+// checked now, its bindings in sight (checker.cpp's resolve_signature); an
+// operator's is then named again, by its parameters' types. Its body waits
+// for check()'s last pass, or a #run that reaches it first.
 //
 // Instances nest at most MAX_DEPTH deep (spec 9.4): a generic whose
 // instances' bodies each call it with a new type, *T say, would make them
@@ -1857,6 +1860,8 @@ static Ast_Instance *make_instance(Checker *c, Ast_Proc *generic, Array<Generic_
     make_bindings(c, bindings, &inst->bindings);
     inst->shown = bindings_text(c->arena, inst->bindings);
     inst->name = string_printf(c->arena, STR_FMT "(" STR_FMT ")", STR_ARG(generic->name), STR_ARG(inst->shown));
+    inst->debug_name = string_printf(c->arena, STR_FMT "(" STR_FMT ")", STR_ARG(generic->name),
+                                     STR_ARG(bindings_written(c->arena, inst->bindings, true, type_name_debug)));
     inst->symbol = instance_symbol(c->arena, generic, inst->name);
     inst->called_at = called_at;
     inst->made_in = c->instance;
@@ -1866,16 +1871,19 @@ static Ast_Instance *make_instance(Checker *c, Ast_Proc *generic, Array<Generic_
     check_proc_signature(c, inst->proc);
     // An operator's instance (spec 7.13) is named as an operator is, by its
     // parameters' types, which its signature's check has just resolved:
-    // operator+(Vec(2), Vec(2)), its procedure's name in every message and
-    // the interpreter's frames, and the debugger's, with its symbol read
-    // from that name (checker.cpp's operator_symbol). Its bindings' name,
+    // operator+(Vec(2), Vec(2)), its procedure's name in every message, with
+    // its symbol read from that name (checker.cpp's operator_symbol), and
+    // its debug name, the debugger's and the interpreter's frames', made so
+    // with type_name_debug (operator_debug_name). Its bindings' name,
     // operator+(Vec($N), Vec(N))(N = 2), isn't an operator's name, as the
     // debugger and messages give one. One whose signature has errors is
     // never called, and keeps that bindings' name.
     if (generic->op != TOKEN_EOF && !inst->had_errors) {
         inst->proc->name = operator_name(c, inst->proc);
         inst->proc->symbol = operator_symbol(c, inst->proc);
+        inst->proc->debug_name = operator_debug_name(c, inst->proc);
         inst->name = inst->proc->name;
+        inst->debug_name = inst->proc->debug_name;
         inst->symbol = inst->proc->symbol;
     }
     return inst;

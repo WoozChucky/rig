@@ -19305,6 +19305,16 @@ TEST(compiler_procedures_not_in_project_modules) {
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#import \"own\";\nmain :: () {}\n"),
               "modules/m/module.rig:1:9: #compiler is only for the modules that ship with rig\n"
               "module.rig:1:9: #compiler is only for the modules that ship with rig\n");
+    // A project's own Compiler doesn't make a build program, but one that
+    // imports it meant to be one: its refused #compiler is all that's said,
+    // not that main is missing too. Without a module named Compiler, a
+    // missing main is said, the refused #compiler or not.
+    write_scope_module(&a, dir, "Compiler", "module.rig", "create_workspace :: (name: string) -> int #compiler;\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"Compiler\";\n#run { w := create_workspace(\"x\"); }\n"),
+              "modules/Compiler/module.rig:1:43: #compiler is only for the modules that ship with rig\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n"),
+              "main.rig:1:1: a procedure called 'main' is needed\n"
+              "modules/m/module.rig:1:9: #compiler is only for the modules that ship with rig\n");
     arena_free(&a);
 }
 

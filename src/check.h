@@ -99,6 +99,9 @@ struct Checker {
                                  // (Ast_File.lost_a_file): a name declared nowhere
                                  // may be the missing file's, so it isn't reported as unknown,
                                  // nor main as missing
+    bool refused_compiler;       // a #compiler procedure was refused outside rig's own modules (spec
+                                 // 7.9): with a module named Compiler that isn't rig's, the program
+                                 // meant to be a build program, so main isn't reported as missing
     bool lost_a_local;           // a body's #if whose condition failed, in the body being checked:
                                  // neither branch's locals are declared, so from there on a name
                                  // declared nowhere may be one of them, and isn't reported as
@@ -129,6 +132,9 @@ struct Checker {
     s64 base_procs;              // a decider's: file->procs.count, file->globals.count and
     s64 base_globals;            // file->loads.count when it was made, the base; what's added after
     s64 base_loads;              // them joined through a branch
+    s64 base_files;              // a decider's: how many files were read when it was made, those outside
+                                 // every #if; a file numbered from here on was read by a branch's
+                                 // #load or #import, or by a file one of those read
     Type *type_info_type;        // Preload's Type_Info (spec 3.16): what type_info(T) points at; null
                                  // without Preload (checker.cpp's declare_top_level finds both)
     Type *any_type;              // Preload's Any (spec 3.16): what every value converts to; null
@@ -438,7 +444,8 @@ bool builtin_operator_takes(Token_Kind op, Type *left, Type *right, bool zero);
 // mistake, a rule's or, a generic's, its signature's, which makes
 // resolve_signature refuse it (Ast_Proc.refused), so no use chooses it.
 // Then, once its parameters' types are known, its name, operator+(Vec2,
-// Vec2) (operator_name), and its symbol (operator_symbol).
+// Vec2) (operator_name), its symbol (operator_symbol) and its debug name
+// (operator_debug_name).
 bool check_operator_declaration(Checker *c, Ast_Proc *proc);
 
 // Operator op declared twice (spec 7.13), "'operator+(Vec2, Vec2)' is
@@ -463,6 +470,15 @@ void check_operator_duplicates(Checker *c, Token_Kind op);
 // (written_type_text), `operator+(Vec($N), Vec(N))`. No space after
 // 'operator', which is gdb's own form for such a name.
 String operator_name(Checker *c, Ast_Proc *proc);
+
+// Operator proc's name as the debugger and the interpreter's frames have it
+// (Ast_Proc.debug_name, spec 10.7, 10.8): operator_name's, its parameters'
+// types as type_name_debug writes them, a module's after its module's name
+// and "::", and a repeated #scope_file one's with its $2:
+// `operator+(Box$2(int), json::Color)`. Two that read alike in messages,
+// one over each of two files' Box, so differ there. Not for a generic,
+// which is never compiled.
+String operator_debug_name(Checker *c, Ast_Proc *proc);
 
 // The names of operators `procs`, `count` of them, all different, for one
 // message, in *names: each one's own (Ast_Proc.name), but one that reads as

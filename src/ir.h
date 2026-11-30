@@ -522,9 +522,10 @@ struct Ir_Proc {
     // For a debugger. A procedure the compiler makes has none of them,
     // but for a run's, run.N (ir_lower_run), which stands for its #run, and
     // a #modify block's, modify.N (ir_lower_modify), for its #modify.
-    String source_name;        // its name in the source ("main", "sort"), an instance's max(T = int);
-                               // empty for one the compiler makes; "#run" for a run's, "#modify" for
-                               // a #modify block's
+    String source_name;        // its name in the source ("main", "sort"), an instance's max(T = int),
+                               // its types as type_name_debug writes them (show(T = n1::Hidden),
+                               // operator+(Box$2(int), int)); empty for one the compiler makes; "#run"
+                               // for a run's, "#modify" for a #modify block's
     Position pos;              // its declaration: its name; a run's: the #run; a #modify block's: the
                                // #modify
     Position body;             // its body's '{'; a run's: its block's '{', or the #run of an expression

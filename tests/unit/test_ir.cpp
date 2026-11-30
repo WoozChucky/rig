@@ -8101,8 +8101,9 @@ TEST(module_symbols_are_unique) {
     // count of its own in each of two files, each #scope_file, which never
     // meet. Each is a procedure or a global of its own, under a symbol of
     // its own: a debugger and the interpreter's frames know each by its Rig
-    // name in its module's namespace (debug_scope, source_name), and a
-    // foreign one links to its C function by its C name. The first of the
+    // name in its module's namespace (debug_scope, source_name), an
+    // operator's types written as a debugger names them, m's Color m::Color,
+    // and a foreign one links to its C function by its C name. The first of the
     // program's helpers in load order, main.rig's on line 7, is helper, and
     // b.rig's, on line 3, helper$2. c.rig's #scope_file global helper, a
     // global named as those procedures are, is helper$3: procedures and
@@ -8154,8 +8155,8 @@ TEST(module_symbols_are_unique) {
         {"helper$2", "helper", ""},
         {"m.pick$T$int", "pick(T = int)", "m"},
         {"n.pick$T$int", "pick(T = int)", "n"},
-        {"m.operator$add$Color$Color", "operator+(Color, Color)", "m"},
-        {"n.operator$add$Color$Color", "operator+(Color, Color)", "n"},
+        {"m.operator$add$Color$Color", "operator+(m::Color, m::Color)", "m"},
+        {"n.operator$add$Color$Color", "operator+(n::Color, n::Color)", "n"},
         {"m.compare", "compare", "m"},
         {"n.compare", "compare", "n"},
         {"m.puts", "puts", "m"},

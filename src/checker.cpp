@@ -4090,6 +4090,7 @@ static void check_signature(Checker *c, Ast_Proc *proc, s32 base) {
     if (proc->is_foreign) check_c_name(c, proc);
     if (proc->is_compiler && !c->diag->files[proc->compiler_pos.file].in_module) {
         diag_error(c->diag, proc->compiler_pos, "#compiler is only for the modules that ship with rig");
+        c->refused_compiler = true;
     }
     check_defaults(c, proc, base);
     proc->type = refused ? nullptr : proc_type_of_signature(proc);
@@ -4672,9 +4673,11 @@ static bool check_operator_rules(Checker *c, Ast_Proc *proc) {
 }
 
 // Operator proc's name (operator_name), its parameters' types named as
-// written (written_type_text) when `as_written`, else as messages name them,
-// `qualified` as type_name_qualified does.
-static String operator_name_of(Checker *c, Ast_Proc *proc, bool as_written, bool qualified) {
+// written (written_type_text) when `as_written`, else as `name_of` names
+// them: type_name, as messages do; type_name_qualified, as a message that
+// tells two alike apart does; or type_name_debug, as a debugger does
+// (operator_debug_name).
+static String operator_name_of(Checker *c, Ast_Proc *proc, bool as_written, String (*name_of)(Arena *, Type *)) {
     Array<u8> name = {};
     add_text(&name, str("operator"));
     add_text(&name, operator_text(proc->op));
@@ -4683,9 +4686,7 @@ static String operator_name_of(Checker *c, Ast_Proc *proc, bool as_written, bool
         if (i > 0) add_text(&name, str(", "));
         Ast_Param *param = proc->params[i];
         Type *t = param->type;
-        add_text(&name, as_written  ? written_type_text(c, param->type_expr)
-                        : qualified ? type_name_qualified(c->arena, t)
-                                    : type_name(c->arena, t));
+        add_text(&name, as_written ? written_type_text(c, param->type_expr) : name_of(c->arena, t));
     }
     array_add(&name, (u8)')');
     String result = string_copy(c->arena, {name.data, name.count});
@@ -4694,7 +4695,11 @@ static String operator_name_of(Checker *c, Ast_Proc *proc, bool as_written, bool
 }
 
 String operator_name(Checker *c, Ast_Proc *proc) {
-    return operator_name_of(c, proc, proc->is_generic, false);
+    return operator_name_of(c, proc, proc->is_generic, type_name);
+}
+
+String operator_debug_name(Checker *c, Ast_Proc *proc) {
+    return operator_name_of(c, proc, false, type_name_debug);
 }
 
 // A generic's name is as written, a module's type's qualifier in it, and so
@@ -4706,7 +4711,7 @@ void check_operator_names(Checker *c, Ast_Proc **procs, s64 count, String *names
         if (procs[i]->is_generic || !operands_known(procs[i])) continue;
         for (s64 k = 0; k < count; k++) {
             if (k == i || !string_eq(procs[i]->name, procs[k]->name)) continue;
-            names[i] = operator_name_of(c, procs[i], false, true);
+            names[i] = operator_name_of(c, procs[i], false, type_name_qualified);
             break;
         }
     }
@@ -4714,7 +4719,7 @@ void check_operator_names(Checker *c, Ast_Proc **procs, s64 count, String *names
 
 static String signature_name(Checker *c, Ast_Proc *proc) {
     if (proc->op == TOKEN_EOF || proc->instance) return proc->name;
-    return operator_name_of(c, proc, proc->is_generic || !operands_known(proc), false);
+    return operator_name_of(c, proc, proc->is_generic || !operands_known(proc), type_name);
 }
 
 // Whether `symbol` is the symbol of an operator among c->operators[op]
@@ -4778,11 +4783,14 @@ bool check_operator_declaration(Checker *c, Ast_Proc *proc) {
     RIG_ASSERT(operator_can_be_declared(proc->op) && !proc->instance);
     bool followed = check_operator_rules(c, proc);
     // Named by its parameters' types once they're known, its mistakes said
-    // or not: every message about its body names it so, as the debugger and
-    // the interpreter's frames do.
+    // or not: every message about its body names it so, and the debugger
+    // and the interpreter's frames do too, its types as a debugger names
+    // them (operator_debug_name), but for a generic's, which is never
+    // compiled: only its instances are, each named so when made.
     if (operands_known(proc)) {
         proc->name = operator_name(c, proc);
         proc->symbol = operator_symbol(c, proc);
+        if (!proc->is_generic) proc->debug_name = operator_debug_name(c, proc);
     }
     return followed;
 }
@@ -5460,6 +5468,7 @@ Checker *check_decider_new(Ast_File *file, Arena *a, Diagnostics *d) {
     c->base_procs = file->procs.count;
     c->base_globals = file->globals.count;
     c->base_loads = file->loads.count;
+    c->base_files = d->files.count;
     Array<Ast *> declarations = ast_declarations(file);
     declare_top_level(c, declarations, false);
     array_free(&declarations);
@@ -5555,6 +5564,30 @@ static bool branch_declares(Checker *c, Ast_Block *block, String name, Position 
     return false;
 }
 
+// The #load or #import in a top-level #if's branch that brought file `file`
+// into the program: the load that read it, when that load is in one of the
+// files read before the decider was made (Checker.base_files), else the
+// one that brought in the file holding that load, and so on; null when
+// `file` is one of those files itself, its declarations written in a
+// branch. A file two loads read, a.rig and b.rig both loading c.rig, is
+// followed through either: each was read by a branch, so the answer says
+// so either way. A #load of a module's module.rig is an #import
+// (Ast_Load.imports). At most as many steps as there are loads, so a file
+// that loads one that loads it back can't hold the walk.
+static Ast_Load *reached_through(Checker *c, s32 file) {
+    Array<Ast_Load *> &loads = c->file->loads;
+    for (s64 steps = 0; file >= c->base_files && steps <= loads.count; steps++) {
+        Ast_Load *by = nullptr;
+        for (s64 i = 0; i < loads.count && !by; i++) {
+            if (loads[i]->file == file && loads[i]->pos.file != file) by = loads[i];
+        }
+        if (!by) return nullptr;
+        if (by->pos.file < c->base_files) return by;
+        file = by->pos.file;
+    }
+    return nullptr;
+}
+
 // The declarations that joined the top level since the base first, named
 // imports among them, then every branch of every top-level #if read so
 // far, the nested #ifs' through a worklist rather than by recursion, and
@@ -5562,18 +5595,28 @@ static bool branch_declares(Checker *c, Ast_Block *block, String name, Position 
 // (parse_if says why). Only those the use at `at` would see count
 // (seen_from): a name only another scope, or another file's #scope_file,
 // declares is no name of at's, and is unknown there.
+//
+// A declaration that joined the top level from a file a branch's #load or
+// #import read (reached_through) isn't written in the #if, so the message
+// says how it came, "'LEVEL' is imported by an #import in a top-level #if"
+// or "is loaded by a #load in a top-level #if"; the rule is the same (spec
+// 4.9).
 bool check_in_a_branch(Checker *c, String name, Position at) {
     Ast_File *file = c->file;
     bool found = false;
+    Ast *joined = nullptr;  // the declaration found among those that joined the top level
     for (s64 i = c->base_procs; i < file->procs.count && !found; i++) {
         found = string_eq(file->procs[i]->name, name) && seen_from(c, file->procs[i], at);
+        if (found) joined = file->procs[i];
     }
     for (s64 i = c->base_globals; i < file->globals.count && !found; i++) {
         found = string_eq(declared_name(file->globals[i]), name) && seen_from(c, file->globals[i], at);
+        if (found) joined = file->globals[i];
     }
     for (s64 i = c->base_loads; i < file->loads.count && !found; i++) {
         Ast_Load *load = file->loads[i];
         found = load->alias.count && string_eq(load->alias, name) && seen_from(c, load, at);
+        if (found) joined = load;
     }
     Array<Ast_If_Directive *> work = {};
     for (s64 i = 0; i < file->ifs.count; i++) array_add(&work, file->ifs[i]);
@@ -5589,7 +5632,11 @@ bool check_in_a_branch(Checker *c, String name, Position at) {
         }
     }
     array_free(&work);
-    if (found) {
+    Ast_Load *through = joined ? reached_through(c, joined->pos.file) : nullptr;
+    if (through) {
+        diag_error(c->diag, at, "'" STR_FMT "' is %s in a top-level #if, so it can't decide another top-level #if",
+                   STR_ARG(name), through->imports >= 0 ? "imported by an #import" : "loaded by a #load");
+    } else if (found) {
         diag_error(c->diag, at, "'" STR_FMT "' is declared in a top-level #if, so it can't decide another top-level #if",
                    STR_ARG(name));
     }
@@ -5873,9 +5920,19 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // were none. A build program (spec 7.9) needs none: it builds others, and
     // is never an executable itself. main is the program scope's, whatever
     // its visibility (spec 7.4): a module's main is an ordinary procedure.
+    // A program that imports a module named Compiler that isn't rig's, one
+    // of its project's, whose #compiler procedures were refused
+    // (Checker.refused_compiler), meant to be a build program, and is told
+    // that alone: it isn't one, since only rig's Compiler makes one
+    // (ast_is_build_program), but saying main is missing would only repeat
+    // that.
+    bool meant_to_build = false;
+    for (s64 i = 1; i < file->scopes.count && c.refused_compiler; i++) {
+        meant_to_build |= string_eq(file->scopes[i].name, str("Compiler"));
+    }
     Ast *main_decl = declared_in_scope(&c, 0, 0, str("main"), VISIBILITY_EXPORT);
     if (!main_decl || main_decl->kind != AST_PROC) {
-        if (!lost_a_name && !c.lost_a_file && !ast_is_build_program(file)) {
+        if (!lost_a_name && !c.lost_a_file && !ast_is_build_program(file) && !meant_to_build) {
             diag_error(d, {0, 1, 1}, "a procedure called 'main' is needed");
         }
     } else if (!((Ast_Proc *)main_decl)->is_broken) {

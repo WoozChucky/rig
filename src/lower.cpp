@@ -1038,11 +1038,6 @@ static String shown_name(Ast_Proc *proc) {
     return symbol_base(proc, &pos);
 }
 
-// The symbol of procedure `proc`, its Ir_Proc's name (symbol_of). Two
-// scopes' declarations of one name, or their generics' instances, have one
-// name, so proc_index knows a procedure by its node.
-static String proc_symbol(Lowering *l, Ast_Proc *proc) { return symbol_of(l, proc); }
-
 // The index in module->procs of procedure `proc`, a Rig or foreign one of
 // the program, from any of its files, an instance of a generic one too: its
 // node's (declaration_key). ir_lower numbered every procedure first; on
@@ -5182,19 +5177,22 @@ static s32 lower_global(Lowering *l, Ast_Var *var) {
 
 // Procedure `source` declared: an Ir_Proc with its parameters and results,
 // appended to the module and entered in proc_index by its node
-// (declaration_key), named by its symbol (proc_symbol); its index. A debugger and the
-// interpreter's frames know it by its source_name: its name, or an
-// instance's, max(T = int) (spec 7.11, 10.7), in its module's namespace,
-// debug_scope (Basic::max(T = int)). A generic procedure is never
-// declared: only its instances are procedures.
-// Its body is lowered after (lower_body): on demand, it joins `waiting`,
-// which ir_lower_run empties.
+// (declaration_key: two scopes' declarations of one name, or their
+// generics' instances, have one name), named by its symbol (symbol_of); its
+// index. A debugger and the interpreter's frames know it by its
+// source_name: its name, an instance's debug name, max(T = int) (spec 7.11,
+// 10.7), or an operator's, operator+(Vec2, Vec2), their types written as
+// type_name_debug writes them (Ast_Instance.debug_name,
+// Ast_Proc.debug_name), in its module's namespace, debug_scope
+// (Basic::max(T = int)). A generic procedure is never declared: only its
+// instances are procedures. Its body is lowered after (lower_body): on
+// demand, it joins `waiting`, which ir_lower_run empties.
 static s32 declare_proc(Lowering *l, Ast_Proc *source) {
     // A broken entry comes with an error (the parser's, or the lexer's for
     // a TOKEN_ERROR the parser stopped at): rig build stops before lowering
     // a program with errors, and a #run reaching one doesn't run.
     RIG_ASSERT(!source->is_broken && !source->is_generic);
-    Ir_Proc *p = ir_new_proc(l->module, l->arena, proc_symbol(l, source));
+    Ir_Proc *p = ir_new_proc(l->module, l->arena, symbol_of(l, source));
     p->is_foreign = source->is_foreign;
     // A #compiler procedure (spec 7.9) is declared alone, as a foreign one
     // is: it has no body here, since the compiler does it.
@@ -5254,7 +5252,9 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
         array_add(&p->results, {IR_I32, IR_EXT_NONE});
     }
     if (has_body) {
-        p->source_name = source->instance ? source->instance->name : source->name;
+        p->source_name = source->instance            ? source->instance->debug_name
+                         : source->debug_name.count ? source->debug_name
+                                                    : source->name;
         p->pos = source->pos;
         p->body = source->body->pos;
         for (s64 k = 0; k < source->results.count; k++) array_add(&p->source_results, source->results[k]->type);

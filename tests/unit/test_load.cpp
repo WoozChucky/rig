@@ -2059,17 +2059,19 @@ TEST(if_condition_sees_constants_of_every_file) {
 }
 
 TEST(if_condition_cant_see_constants_of_a_file_a_branch_loads) {
-    // Decision 6, the other way: a file only a taken branch's #load reads
+    // The other way (spec 4.9): a file only a taken branch's #load reads
     // isn't in the base, its declarations counted as declared in that
     // branch, so no later top-level condition can use them, main's or its
-    // own. Each such #if takes neither branch.
+    // own, each told the name is loaded by the branch's #load. Each such
+    // #if takes neither branch.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "if_condition_cant_see_constants_of_a_file_a_branch_loads");
     write_source(&a, dir, "a.rig", "LEVEL :: 2;\n#if LEVEL > 1 { B :: 1; }\n");
     Diagnostics d = {};
     const char *text = "#if true { #load \"a.rig\"; }\n#if LEVEL > 1 { A :: 1; }\n";
     Ast_File *tree = load_text(&a, &d, dir, text, SYSTEM_NONE);
-    const char *message = "2:5: 'LEVEL' is declared in a top-level #if, so it can't decide another top-level #if\n";
+    const char *message = "2:5: 'LEVEL' is loaded by a #load in a top-level #if, so it can't decide another "
+                          "top-level #if\n";
     CHECK_STR(messages(&a, &d), string_cstr(&a, string_printf(&a, "%s%s", message, message)));
     if (d.messages.count == 2) {
         CHECK_EQ(d.messages[0].pos.file, 0);
@@ -2091,7 +2093,8 @@ TEST(if_condition_cant_see_constants_of_a_file_a_branch_loads) {
 
 TEST(if_condition_cant_see_a_named_import_of_a_file_a_branch_loads) {
     // The same for a named import (spec 2.14), a declaration too: J, of
-    // the file a taken branch loads, can't decide main's #if.
+    // the file a taken branch loads, can't decide main's #if. A taken
+    // branch's own named import is declared there, and is said so.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "if_condition_cant_see_a_named_import_of_a_file_a_branch_loads");
     CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
@@ -2100,9 +2103,42 @@ TEST(if_condition_cant_see_a_named_import_of_a_file_a_branch_loads) {
     write_source(&a, dir, "a.rig", "J :: #import \"m\";\n");
     Diagnostics d = {};
     Ast_File *tree = load_text(&a, &d, dir, "#if true { #load \"a.rig\"; }\n#if J.LEVEL > 1 { A :: 1; }\n", SYSTEM_NONE);
-    CHECK_STR(messages(&a, &d), "2:5: 'J' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    CHECK_STR(messages(&a, &d),
+              "2:5: 'J' is loaded by a #load in a top-level #if, so it can't decide another top-level #if\n");
     CHECK(tree->lost_a_file);
     diag_free(&d);
+    d = {};
+    load_text(&a, &d, dir, "#if true { J :: #import \"m\"; }\n#if J.LEVEL > 1 { A :: 1; }\n", SYSTEM_NONE);
+    CHECK_STR(messages(&a, &d),
+              "2:5: 'J' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(if_condition_cant_see_a_module_a_branch_imports) {
+    // A module a taken branch imports, by an #import or by a #load of its
+    // module.rig, isn't in the base either (spec 4.9): its names, its
+    // module.rig's and those of the files it loads, can't decide main's
+    // #if, which is told the name is imported by the branch's #import.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "if_condition_cant_see_a_module_a_branch_imports");
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules/cfg", STR_ARG(dir))));
+    write_source(&a, dir, "modules/cfg/module.rig", "#load \"deep.rig\";\nLEVEL :: 2;\n");
+    write_source(&a, dir, "modules/cfg/deep.rig", "DEPTH :: 3;\n");
+    const char *texts[2] = {"#if true { #import \"cfg\"; }\n#if LEVEL > DEPTH { A :: 1; }\n",
+                            "#if true { #load \"modules/cfg/module.rig\"; }\n#if LEVEL > DEPTH { A :: 1; }\n"};
+    for (const char *text : texts) {
+        Diagnostics d = {};
+        Ast_File *tree = load_text(&a, &d, dir, text, SYSTEM_NONE);
+        CHECK_STR(messages(&a, &d),
+                  "2:5: 'LEVEL' is imported by an #import in a top-level #if, so it can't decide another top-level "
+                  "#if\n"
+                  "2:13: 'DEPTH' is imported by an #import in a top-level #if, so it can't decide another top-level "
+                  "#if\n");
+        CHECK(tree->lost_a_file);
+        diag_free(&d);
+    }
     arena_free(&a);
 }
 
@@ -2214,7 +2250,7 @@ TEST(stdin_for_loaded_only_in_a_branch_not_taken) {
          SYSTEM_NONE, false, false, false, 0},
         // A file a branch not taken loads isn't read, so l.rig, which x.rig
         // loads, is two steps away: the program doesn't load it, and it's
-        // checked alone (Decision 13).
+        // checked alone (spec 10.1).
         {"#if false { #load \"x.rig\"; }\n", SYSTEM_NONE, false, false, false, 0},
         // A failed chain's branches, every one of them, an arm whose own
         // condition was false before the failed one included, and the
@@ -2956,6 +2992,8 @@ TEST(project_lock_mistakes) {
         {"rig.lock 1\nmodule x-y", "LOCK:2: 'x-y' isn't a module's name"},
         {"rig.lock 1\n\nmodule 9lives\n", "LOCK:3: '9lives' isn't a module's name"},
         {"rig.lock 1\nmodule program\n", "LOCK:2: 'program' isn't a module's name: it names the program's own scope"},
+        {"rig.lock 1\nmodule Preload\n",
+         "LOCK:2: 'Preload' isn't a name for the project's own module: Preload is always rig's"},
     };
     for (const Lock_Case &c : cases) {
         Project project = {};
@@ -3106,37 +3144,18 @@ TEST(module_find_order) {
     if (d.files.count == 2) CHECK_STR(d.files[1].path, module_file(&a, places.places[0], "Preload", "module.rig"));
     diag_free(&d);
 
-    // And with the lock naming it, `module Preload`, beside a module.rig of
-    // the project's own: Preload is the places' still, and a #load of that
-    // module.rig is a plain #load, its file the program's.
+    // A lock may not name the project's own module Preload, which would be
+    // no module, Preload being the places' still, and a #load of its
+    // module.rig no #import: the lock is refused (spec 10.1).
     MAKE_DIRECTORIES(&a, dir, "s");
     write_source(&a, dir, "s/rig.lock", "rig.lock 1\nmodule Preload\n");
     write_source(&a, dir, "s/module.rig", "not_this_preload :: 1;\n");
     Project named = {};
-    CHECK(project_find(&a, str(in_directory(&a, dir, "s/main.rig")), &named, &why));
-    CHECK_STR(named.own_module, "Preload");
-    looked = {};
-    CHECK_STR(module_find(&a, &named, &places, str("Preload"), &looked),
-              module_file(&a, places.places[0], "Preload", "module.rig"));
-    array_free(&looked);
-    d = {};
-    Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "s/main.rig")),
-                                  str("#load \"module.rig\";\nmain :: () {}\n"), &options);
-    CHECK_STR(messages(&a, &d), "");
-    CHECK_EQ(d.files.count, 3);
-    if (d.files.count == 3) {
-        CHECK_STR(d.files[1].path, module_file(&a, places.places[0], "Preload", "module.rig"));
-        CHECK_STR(d.files[2].path, in_directory(&a, dir, "s/module.rig"));
-    }
-    CHECK_EQ(tree->scopes.count, 2);
-    Ast_Load *load = tree->loads.count == 1 ? tree->loads[0] : nullptr;
-    CHECK(load != nullptr);
-    if (load) {
-        CHECK_EQ(load->file, 2);
-        CHECK_EQ(load->imports, -1);
-    }
-    if (tree->file_scope.count == 3) CHECK_EQ(tree->file_scope[2], 0);
-    diag_free(&d);
+    CHECK(!project_find(&a, str(in_directory(&a, dir, "s/main.rig")), &named, &why));
+    String refused = string_printf(&a, "%s:2: 'Preload' isn't a name for the project's own module: Preload is "
+                                       "always rig's",
+                                   absolute_in(&a, dir, "s/rig.lock"));
+    CHECK_STR(why, string_cstr(&a, refused));
     arena_free(&a);
 }
 

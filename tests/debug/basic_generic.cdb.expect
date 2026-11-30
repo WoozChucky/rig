@@ -1,5 +1,5 @@
 basic_generic!Basic::table_set(K = string, V = int) (struct Context *, struct Basic::Table(string, int) *, struct string *, int64
-basic_generic!Basic::table_set(K = *void, V = Memory_Debugger_Record) (struct Context *, struct Basic::Table(*void, Basic::Memory_Debugger_Record) *
+basic_generic!Basic::table_set(K = *void, V = Basic::Memory_Debugger_Record) (struct Context *, struct Basic::Table(*void, Basic::Memory_Debugger_Record) *
 basic_generic!Basic::table_set(K = string, V = int):
 271:     key_hash := hash(key);
 basic_generic!Basic::table_set(K = string, V = int)+

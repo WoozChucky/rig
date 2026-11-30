@@ -188,6 +188,19 @@ bool project_read_lock(Arena *a, String lock_path, String text, Project *project
                                      STR_ARG(not_a_module_name(a, words[1])));
                 return false;
             }
+            // Preload is always rig's: every program imports rig's, and an
+            // #import "Preload" never looks in a project (module_find), so
+            // a project's own module named so would be no module, and a
+            // #load of its module.rig no #import (spec 2.13, 2.14). Basic
+            // and Compiler aren't refused: a project's own takes the place
+            // of rig's, as one in PROJECT/modules does.
+            if (string_eq(words[1], str("Preload"))) {
+                *why = string_printf(a,
+                                     STR_FMT ":%lld: 'Preload' isn't a name for the project's own module: Preload "
+                                             "is always rig's",
+                                     STR_ARG(lock_path), (long long)number);
+                return false;
+            }
             project->own_module = string_copy(a, words[1]);
         }
         return true;

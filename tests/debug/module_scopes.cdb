@@ -5,6 +5,11 @@ x module_scopes!*helper*
 x module_scopes!*helper*
 x module_scopes!*_color
 x module_scopes!*_color
+x module_scopes!measure::measure*
+x module_scopes!measure::measure*
+x module_scopes!shapes::operator*
+x module_scopes!shapes::operator*
+bp module_scopes!helper
 bp module_scopes!shapes::helper
 g
 k
@@ -28,4 +33,8 @@ k
 ?? paint::paint_node->b
 ?? paint::paint_view
 ?? paint::paint_view->data->r
+bc *
+bm module_scopes!*helper
+bc *
+bm module_scopes!*helper
 q
