@@ -1,0 +1,198 @@
+// Rig's own #c_call procedures taking and returning structs, unions and
+// tagged unions by value (issue #236, spec 7.6, 10.4), each called directly
+// and then through a #c_call value, on its first call's result. Both sides
+// are Rig's, lowered as the host's C passes the types: pieces in registers,
+// a copy on the stack (byval) or by reference, through sret, or nothing at
+// all. No C of its own, so it runs compiled and interpreted alike.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+Color :: struct { r: u8; g: u8; b: u8; a: u8; }
+Vector2 :: struct { x: float32; y: float32; }
+Vector3 :: struct { x: float32; y: float32; z: float32; }
+Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }
+Matrix :: struct {
+    m0: float32; m1: float32; m2: float32; m3: float32;
+    m4: float32; m5: float32; m6: float32; m7: float32;
+    m8: float32; m9: float32; m10: float32; m11: float32;
+    m12: float32; m13: float32; m14: float32; m15: float32;
+}
+S3 :: struct { a: [3]u8; }
+S8 :: struct { a: s64; }
+S12 :: struct { a: s64; b: s32; }
+S16 :: struct { a: s64; b: s64; }
+ID :: struct { i: s64; d: float64; }
+DI :: struct { d: float64; i: s64; }
+Pad :: struct { c: u8; d: float64; }
+UIF :: union { i: s32; f: float32; }
+Tagged16 :: union #tagged { d: float64; i: s64; }
+Empty :: struct { }
+
+// Each returns every field of what it's given, plus 1.
+next_color :: (v: Color) -> Color #c_call { return .{v.r + 1, v.g + 1, v.b + 1, v.a + 1}; }
+next_vector2 :: (v: Vector2) -> Vector2 #c_call { return .{v.x + 1, v.y + 1}; }
+next_vector3 :: (v: Vector3) -> Vector3 #c_call { return .{v.x + 1, v.y + 1, v.z + 1}; }
+next_rectangle :: (v: Rectangle) -> Rectangle #c_call {
+    return .{v.x + 1, v.y + 1, v.width + 1, v.height + 1};
+}
+next_matrix :: (v: Matrix) -> Matrix #c_call {
+    return .{v.m0 + 1, v.m1 + 1, v.m2 + 1, v.m3 + 1, v.m4 + 1, v.m5 + 1, v.m6 + 1, v.m7 + 1,
+             v.m8 + 1, v.m9 + 1, v.m10 + 1, v.m11 + 1, v.m12 + 1, v.m13 + 1, v.m14 + 1, v.m15 + 1};
+}
+next_s3 :: (v: S3) -> S3 #c_call {
+    r := v;
+    r.a[0] += 1;
+    r.a[1] += 1;
+    r.a[2] += 1;
+    return r;
+}
+next_s12 :: (v: S12) -> S12 #c_call { return .{v.a + 1, v.b + 1}; }
+next_id :: (v: ID) -> ID #c_call { return .{v.i + 1, v.d + 1}; }
+next_di :: (v: DI) -> DI #c_call { return .{v.d + 1, v.i + 1}; }
+next_pad :: (v: Pad) -> Pad #c_call { return .{v.c + 1, v.d + 1}; }
+next_uif :: (v: UIF) -> UIF #c_call { return .{i = v.i + 1}; }
+next_tagged16 :: (v: Tagged16) -> Tagged16 #c_call {
+    if v == {
+        case .d; return .{d = it + 1};
+        case .i; return .{i = it + 1};
+    }
+}
+next_empty :: (v: Empty) -> Empty #c_call { return .{}; }
+
+show_color :: (how: *u8, v: Color) { printf("%s color %d %d %d %d\n", how, v.r, v.g, v.b, v.a); }
+show_vector2 :: (how: *u8, v: Vector2) { printf("%s vector2 %g %g\n", how, v.x, v.y); }
+show_vector3 :: (how: *u8, v: Vector3) { printf("%s vector3 %g %g %g\n", how, v.x, v.y, v.z); }
+show_rectangle :: (how: *u8, v: Rectangle) {
+    printf("%s rectangle %g %g %g %g\n", how, v.x, v.y, v.width, v.height);
+}
+show_matrix :: (how: *u8, v: Matrix) {
+    printf("%s matrix %g %g %g %g %g %g %g %g %g %g %g %g %g %g %g %g\n", how, v.m0, v.m1, v.m2, v.m3, v.m4,
+           v.m5, v.m6, v.m7, v.m8, v.m9, v.m10, v.m11, v.m12, v.m13, v.m14, v.m15);
+}
+show_s3 :: (how: *u8, v: S3) { printf("%s s3 %d %d %d\n", how, v.a[0], v.a[1], v.a[2]); }
+show_s12 :: (how: *u8, v: S12) { printf("%s s12 %lld %d\n", how, v.a, v.b); }
+show_id :: (how: *u8, v: ID) { printf("%s id %lld %g\n", how, v.i, v.d); }
+show_di :: (how: *u8, v: DI) { printf("%s di %g %lld\n", how, v.d, v.i); }
+show_pad :: (how: *u8, v: Pad) { printf("%s pad %d %g\n", how, v.c, v.d); }
+show_uif :: (how: *u8, v: UIF) { printf("%s uif %d\n", how, v.i); }
+show_tagged16 :: (how: *u8, v: Tagged16) {
+    if v == {
+        case .d; printf("%s tagged16 d %g\n", how, it);
+        case .i; printf("%s tagged16 i %lld\n", how, it);
+    }
+}
+
+// A struct named in a #c_call type inside its own declaration, before its
+// layout is known (Review Focus 4 of the plan).
+Node :: struct { value: int; visit: (n: Node) -> int #c_call; }
+visit_node :: (n: Node) -> int #c_call { return n.value * 2; }
+
+// A generic struct's instance named first in a #c_call type.
+apply : (p: Pair(float32)) -> float32 #c_call = sum_pair;
+Pair :: struct (T: Type) { a: T; b: T; }
+sum_pair :: (p: Pair(float32)) -> float32 #c_call { return p.a + p.b; }
+
+// A using parameter, and a default C's caller leaves out.
+x_of :: (using v: Vector2) -> float32 #c_call { return x; }
+scale :: (v: Vector2, k: float32 = 2) -> Vector2 #c_call { return .{v.x * k, v.y * k}; }
+
+// Out of registers on Linux: after five integers, s, 16 bytes, needs two
+// integer registers and only one is left, so it goes on the stack whole,
+// and t still takes the last register. After eight eightbytes of four
+// Rectangles in the eight SSE registers, e goes on the stack. On Windows
+// every argument has its place by position.
+late :: (a: s64, b: s64, c: s64, d: s64, e: s64, s: S16, t: S8) -> s64 #c_call {
+    return a + b + c + d + e + s.a * 100 + s.b * 1000 + t.a * 10000;
+}
+five_rects :: (a: Rectangle, b: Rectangle, c: Rectangle, d: Rectangle, e: Rectangle) -> float32 #c_call {
+    return a.x + b.y + c.width + d.height + e.x * 10 + e.y * 100 + e.width * 1000 + e.height * 10000;
+}
+
+main :: () {
+    color : (Color) -> Color #c_call = next_color;
+    c := next_color(.{1, 2, 3, 4});
+    show_color("direct", c);
+    show_color("value", color(c));
+
+    vector2 : (Vector2) -> Vector2 #c_call = next_vector2;
+    v2 := next_vector2(.{1.5, 2.5});
+    show_vector2("direct", v2);
+    show_vector2("value", vector2(v2));
+
+    vector3 : (Vector3) -> Vector3 #c_call = next_vector3;
+    v3 := next_vector3(.{1, 2, 3});
+    show_vector3("direct", v3);
+    show_vector3("value", vector3(v3));
+
+    rectangle : (Rectangle) -> Rectangle #c_call = next_rectangle;
+    r := next_rectangle(.{1, 2, 3, 4});
+    show_rectangle("direct", r);
+    show_rectangle("value", rectangle(r));
+
+    matrix : (Matrix) -> Matrix #c_call = next_matrix;
+    m := next_matrix(.{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15});
+    show_matrix("direct", m);
+    show_matrix("value", matrix(m));
+
+    s3 : (S3) -> S3 #c_call = next_s3;
+    s := next_s3(.{u8.[1, 2, 3]});
+    show_s3("direct", s);
+    show_s3("value", s3(s));
+
+    s12 : (S12) -> S12 #c_call = next_s12;
+    t := next_s12(.{1, 2});
+    show_s12("direct", t);
+    show_s12("value", s12(t));
+
+    id : (ID) -> ID #c_call = next_id;
+    i := next_id(.{1, 2.5});
+    show_id("direct", i);
+    show_id("value", id(i));
+
+    di : (DI) -> DI #c_call = next_di;
+    d := next_di(.{0.5, 9});
+    show_di("direct", d);
+    show_di("value", di(d));
+
+    pad : (Pad) -> Pad #c_call = next_pad;
+    p := next_pad(.{65, 0.25});
+    show_pad("direct", p);
+    show_pad("value", pad(p));
+
+    uif : (UIF) -> UIF #c_call = next_uif;
+    u := next_uif(.{i = 41});
+    show_uif("direct", u);
+    show_uif("value", uif(u));
+
+    tagged16 : (Tagged16) -> Tagged16 #c_call = next_tagged16;
+    show_tagged16("direct", next_tagged16(.{d = 1.5}));
+    show_tagged16("value", tagged16(.{i = 7}));
+
+    empty : (Empty) -> Empty #c_call = next_empty;
+    e := next_empty(.{});
+    printf("direct empty\n");
+    e = empty(e);
+    printf("value empty\n");
+
+    // A 3-byte result assigned into the middle of an array: the bytes on
+    // either side are left alone.
+    xs := S3.[.{u8.[1, 2, 3]}, .{u8.[4, 5, 6]}, .{u8.[7, 8, 9]}];
+    xs[1] = next_s3(xs[0]);
+    printf("array %d %d %d %d %d %d %d %d %d\n", xs[0].a[0], xs[0].a[1], xs[0].a[2], xs[1].a[0], xs[1].a[1],
+           xs[1].a[2], xs[2].a[0], xs[2].a[1], xs[2].a[2]);
+
+    n := Node.{21, visit_node};
+    printf("node %lld\n", n.visit(n));
+    printf("pair %g\n", apply(.{1, 2}));
+    printf("using %g\n", x_of(.{7, 8}));
+    scaled := scale(.{1, 2});
+    printf("default %g %g\n", scaled.x, scaled.y);
+
+    late_value : (s64, s64, s64, s64, s64, S16, S8) -> s64 #c_call = late;
+    printf("direct late %lld\n", late(1, 2, 3, 4, 5, .{6, 7}, .{8}));
+    printf("value late %lld\n", late_value(1, 2, 3, 4, 5, .{6, 7}, .{8}));
+    rects : (Rectangle, Rectangle, Rectangle, Rectangle, Rectangle) -> float32 #c_call = five_rects;
+    printf("direct five_rects %g\n", five_rects(.{1, 0, 0, 0}, .{0, 2, 0, 0}, .{0, 0, 3, 0}, .{0, 0, 0, 4},
+                                                .{1, 2, 3, 4}));
+    printf("value five_rects %g\n", rects(.{1, 0, 0, 0}, .{0, 2, 0, 0}, .{0, 0, 3, 0}, .{0, 0, 0, 4},
+                                          .{1, 2, 3, 4}));
+}

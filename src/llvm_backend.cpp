@@ -146,13 +146,19 @@ static LLVMTypeRef bytes_type(LLVMContextRef c, s64 n) {
 
 // What a function returns: void for no result, the type of one, and for
 // several an LLVM literal struct of their types, { i64, i64 }, returned
-// whole. Only Rig's own procedures have several, so no C code ever sees
-// the struct: how it's passed is LLVM's business, and both sides of every
-// call agree because LLVM builds both.
+// whole. A Rig procedure's several results are its own: how the struct is
+// passed is LLVM's business, and both sides of every call agree because
+// LLVM builds both. A C signature has two only for an aggregate C returns
+// in two registers (Ir_Proc.c_abi, c_abi.h), and there the struct is what
+// clang returns for it: { i64, i64 } comes back in rax and rdx,
+// { double, double } in xmm0 and xmm1, { i64, double } in rax and xmm0
+// and { double, i64 } in xmm0 and rax, as the System V convention returns
+// a struct of those two eightbytes, so the C on the other side reads it
+// where it looks.
 static LLVMTypeRef return_type(LLVMContextRef c, Ir_Proc *p, Arena *a) {
     if (p->results.count == 0) return LLVMVoidTypeInContext(c);
     if (p->results.count == 1) return llvm_type(c, p->results[0].type);
-    RIG_ASSERT(!p->is_foreign);
+    RIG_ASSERT(!p->is_foreign || p->c_abi);
     LLVMTypeRef *fields = arena_new_array<LLVMTypeRef>(a, p->results.count);
     for (s64 i = 0; i < p->results.count; i++) fields[i] = llvm_type(c, p->results[i].type);
     return LLVMStructTypeInContext(c, fields, (unsigned)p->results.count, 0);
@@ -174,6 +180,17 @@ static LLVMTypeRef function_type(LLVMContextRef c, Ir_Proc *p, Arena *a) {
     LLVMTypeRef *params = arena_new_array<LLVMTypeRef>(a, p->params.count ? p->params.count : 1);
     for (s64 i = 0; i < p->params.count; i++) params[i] = llvm_type(c, p->params[i].type);
     return LLVMFunctionType(return_type(c, p, a), params, (unsigned)p->params.count, p->is_variadic);
+}
+
+// An attribute on a function's parameter or result, or on a call's
+// argument or result: LLVM's index i, 0 the result and i the i-th
+// parameter counting from 1.
+static void add_attribute_at(LLVMValueRef function_or_call, bool is_call, unsigned i, LLVMAttributeRef attribute) {
+    if (is_call) {
+        LLVMAddCallSiteAttribute(function_or_call, (LLVMAttributeIndex)i, attribute);
+    } else {
+        LLVMAddAttributeAtIndex(function_or_call, (LLVMAttributeIndex)i, attribute);
+    }
 }
 
 // Widening an i1, i8 or i16 parameter or result (Ir_Ext).
@@ -215,49 +232,67 @@ static const char *extension_attribute(Target t, Ir_Param param) {
 
 static void mark_extensions(Backend *b, Ir_Proc *p, LLVMValueRef function_or_call, bool is_call) {
     LLVMContextRef c = b->context;
-    // LLVM's attribute index: 0 is the return value, i the i-th parameter
-    // counting from 1. Several results are one struct, which has none.
+    // Index 0, the result: several results are one struct, which has none.
     for (s64 i = 0; i <= p->params.count; i++) {
         if (i == 0 && p->results.count != 1) continue;
         const char *name = extension_attribute(b->target, i == 0 ? p->results[0] : p->params[i - 1]);
         if (!name) continue;
         unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
-        LLVMAttributeRef attribute = LLVMCreateEnumAttribute(c, kind, 0);
-        if (is_call) {
-            LLVMAddCallSiteAttribute(function_or_call, (LLVMAttributeIndex)i, attribute);
-        } else {
-            LLVMAddAttributeAtIndex(function_or_call, (LLVMAttributeIndex)i, attribute);
-        }
+        add_attribute_at(function_or_call, is_call, (unsigned)i, LLVMCreateEnumAttribute(c, kind, 0));
     }
 }
 
-// Marks the hidden result pointer of a procedure whose one result is an
-// aggregate (its first parameter, spec 10.4) sret, "struct return", as
-// clang marks the pointer it passes for a C function returning a struct in
-// memory: sret(<type>), the type being what it points at, here as many
-// bytes as the aggregate has. On both targets LLVM then returns the
+// Marks the parameters through which a procedure's aggregates are passed
+// in memory, as clang marks them, on the function and on each call alike,
+// so the two agree on where the bytes are.
+//
+// The hidden pointer an aggregate result is returned through, the first
+// parameter, is sret, "struct return": sret(<type>), the type being what it
+// points at, here as many bytes as the aggregate has (ir_has_sret says
+// which procedures have one). On both targets LLVM then returns the
 // pointer as well, in rax, as the C conventions say a function returning a
 // struct in memory does (the caller ignores it: it has the pointer
-// already). So the code is what C makes of a function returning a struct
-// in memory (as C does for one larger than 8 bytes on Windows, 16 on
-// Linux), for whatever reads it, a profiler or a debugger. (No C code
-// calls a Rig procedure: they're internal to the program. And the debug
-// information doesn't rely on it: the procedure's type says it returns
-// nothing and takes the pointer, begin_procedure_debug_info, and the
-// pointer is the parameter result$, declare_variables.) A procedure with
-// several results has none marked: only one parameter can be sret, and a
-// scalar result is returned in rax itself.
-static void mark_result_pointer(Backend *b, Ir_Proc *p, LLVMValueRef function_or_call, bool is_call) {
-    if (p->source_results.count != 1 || !type_is_aggregate(p->source_results[0])) return;
-    RIG_ASSERT(p->results.count == 0 && p->params.count > 0 && p->params[0].type == IR_PTR);
+// already). A C signature has one when C returns its aggregate in memory
+// (c_abi.h: over 16 bytes on Linux; on Windows any size but 1, 2, 4 and 8),
+// and C code on the other side writes the result through it. A Rig
+// procedure has one whenever its one result is an aggregate (spec 10.4):
+// no C code calls it, but the code is then what C makes of a function
+// returning a struct in memory, for whatever reads it, a profiler or a
+// debugger. (The debug information doesn't rely on it: a Rig procedure's
+// type says it returns nothing and takes the pointer,
+// begin_procedure_debug_info, and the pointer is the parameter result$,
+// declare_variables.) A Rig procedure with several results has none
+// marked: only one parameter can be sret, and a scalar result is returned
+// in rax itself.
+//
+// A parameter whose Ir_Param.byval is set, an aggregate C passes on the
+// stack on Linux (c_abi.h's MEMORY, over 16 bytes or out of registers), is
+// byval([N x i8]) align 8: the ptr the IR passes is where the bytes are,
+// and LLVM copies them into the argument area, each argument there aligned
+// to 8 as the System V convention lays it out, where the callee finds
+// them, as clang's ptr byval(%struct.Matrix) align 8. In a definition the
+// ptr is the address of that copy, the callee's own. Without the mark LLVM
+// would pass the pointer itself, in a register, where C looks for the
+// bytes on the stack. Windows has none: there a struct C passes in memory
+// is passed by reference, a plain ptr to the caller's copy (lowering made
+// it), as clang passes it.
+static void mark_c_parameters(Backend *b, Ir_Proc *p, LLVMValueRef function_or_call, bool is_call) {
     LLVMContextRef c = b->context;
-    unsigned kind = LLVMGetEnumAttributeKindForName("sret", strlen("sret"));
-    LLVMAttributeRef attribute = LLVMCreateTypeAttribute(c, kind, bytes_type(c, p->source_results[0]->size));
-    // Index 1: the first parameter (0 is the result).
-    if (is_call) {
-        LLVMAddCallSiteAttribute(function_or_call, 1, attribute);
-    } else {
-        LLVMAddAttributeAtIndex(function_or_call, 1, attribute);
+    if (ir_has_sret(p)) {
+        RIG_ASSERT(p->results.count == 0 && p->params.count > 0 && p->params[0].type == IR_PTR);
+        RIG_ASSERT(p->source_results.count == 1 && type_is_aggregate(p->source_results[0]));
+        unsigned kind = LLVMGetEnumAttributeKindForName("sret", strlen("sret"));
+        add_attribute_at(function_or_call, is_call, 1,
+                         LLVMCreateTypeAttribute(c, kind, bytes_type(c, p->source_results[0]->size)));
+    }
+    for (s64 i = 0; i < p->params.count; i++) {
+        if (p->params[i].byval == 0) continue;
+        RIG_ASSERT(p->c_abi && p->params[i].type == IR_PTR);
+        unsigned byval = LLVMGetEnumAttributeKindForName("byval", strlen("byval"));
+        unsigned align = LLVMGetEnumAttributeKindForName("align", strlen("align"));
+        add_attribute_at(function_or_call, is_call, (unsigned)i + 1,
+                         LLVMCreateTypeAttribute(c, byval, bytes_type(c, p->params[i].byval)));
+        add_attribute_at(function_or_call, is_call, (unsigned)i + 1, LLVMCreateEnumAttribute(c, align, 8));
     }
 }
 
@@ -1333,8 +1368,15 @@ static LLVMMetadataRef debug_type(Backend *b, Type *t) {
 }
 
 // How many hidden result pointers procedure p has: one per aggregate
-// result (spec 10.4), its first parameters.
+// result (spec 10.4), its first parameters. A C signature's (Ir_Proc.c_abi)
+// count none: its aggregate result is returned as C returns it, in pieces,
+// through an sret pointer C passes, or not at all (c_abi.h). So
+// declare_variables makes no result$ for it, and its parameters' ArgNo are
+// their own, v->arg, as C's are, whatever it's passed as. (Without this,
+// a #c_call body returning its aggregate in pieces, which has no pointer,
+// would take its first piece for one.)
 static s64 result_pointers(Ir_Proc *p) {
+    if (p->c_abi) return 0;
     s64 count = 0;
     for (s64 i = 0; i < p->source_results.count; i++) count += type_is_aggregate(p->source_results[i]);
     return count;
@@ -1480,7 +1522,7 @@ static void build_instr(Backend *b, Arena *a, Ir_Module *m, Body *body, Ir_Instr
         LLVMValueRef call = LLVMBuildCall2(builder, function_type(c, callee, a), function, args,
                                            (unsigned)instr->args.count, "");
         mark_extensions(b, callee, call, true);
-        mark_result_pointer(b, callee, call, true);
+        mark_c_parameters(b, callee, call, true);
         if (callee->results.count == 1) {
             v = call;
         } else if (callee->results.count > 1) {
@@ -2089,7 +2131,7 @@ static void declare_foreign_functions(Backend *b, Ir_Module *m, Arena *a, LLVMVa
         }
         functions[i] = LLVMAddFunction(b->module, name, function_type(b->context, p, a));
         mark_extensions(b, p, functions[i], false);
-        mark_result_pointer(b, p, functions[i], false);
+        mark_c_parameters(b, p, functions[i], false);
     }
 }
 
@@ -2132,7 +2174,19 @@ static void describe_constants(Backend *b, Ir_Module *m, LLVMValueRef *globals) 
 // run_passes (backend_prepare, llvm_emit_object). False with `error` set
 // when LLVM doesn't know the target or the module doesn't verify; either way
 // the caller calls backend_free.
+//
+// Also false when a C signature of the module passes or returns an
+// aggregate (Ir_Module.uses_c_abi) and the module was lowered for another
+// target: lowering laid the aggregate out as that target's C passes it (a
+// Vector2 is a double on Linux, an i64 on Windows: c_abi.h), so built for
+// this one, it would pass it where this C doesn't look. A module with none
+// is the same for both, and builds for either.
 static bool backend_build(Backend *b, Ir_Module *m, Target t, bool optimize, Arena *a, String *error) {
+    if (m->uses_c_abi && m->target != t) {
+        *error = string_printf(a, "the module was lowered for '%s', not '%s'", target_triple(m->target),
+                               target_triple(t));
+        return false;
+    }
     initialise_llvm();
     const char *triple = target_triple(t);
     b->target = t;
@@ -2250,7 +2304,7 @@ static bool backend_build(Backend *b, Ir_Module *m, Target t, bool optimize, Are
         if (!p->is_export) LLVMSetLinkage(functions[i], LLVMInternalLinkage);
         mark_definition(b, functions[i]);
         mark_extensions(b, p, functions[i], false);
-        mark_result_pointer(b, p, functions[i], false);
+        mark_c_parameters(b, p, functions[i], false);
     }
     for (s64 i = 0; i < m->globals.count; i++) {
         Ir_Global *g = &m->globals[i];

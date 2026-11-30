@@ -3805,7 +3805,8 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
     // another file, which a runtime error or a debugger would name) and in
     // one of its scopes; so is each variable, and each scope is in its file.
     // The prologue's work is the exception: each scalar parameter's slot and
-    // the store into it, first in the entry block, have no position. A
+    // the store into it, and a #c_call procedure's aggregate parameter's
+    // slot and what fills it, first in the entry block, have no position. A
     // procedure the compiler makes has no positions at all; a #compiler one
     // (compiler_types_in_a_program imports Compiler), as a foreign one, has
     // no blocks, nor a source name, which only a body brings.
@@ -3860,14 +3861,47 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
             // and the store (issue #156): its variable is the artificial one
             // in the body's scope 0 that isn't a parameter, where a
             // push_context block's is in the block's own scope.
+            // A #c_call procedure's aggregate parameter (issue #236) is a
+            // slot too, filled as C passes it (lower.cpp's
+            // receive_c_parameter): its pieces stored, the second at offset
+            // 8, a constant and a ptradd before it; a byval's or a
+            // reference's bytes copied; nothing for one of size 0 on Linux.
             Ir_Op ops[64];
             s64 prologue = 0;
-            for (s64 v = 0; v < p->vars.count && prologue + 2 <= 64; v++) {
-                if (p->vars[v].arg > 0 && p->vars[v].kind == IR_VAR_SLOT) {
-                    ops[prologue++] = IR_LOCAL;
-                    ops[prologue++] = IR_STORE;
-                }
+            Type *param_types[64];
+            s64 param_count = 0;
+            for (s64 v = 0; v < p->vars.count && param_count < 64; v++) {
+                if (p->vars[v].arg > 0 && !p->vars[v].artificial) param_types[param_count++] = p->vars[v].type;
             }
+            C_Signature c = {};
+            if (p->c_abi && from_source) {
+                c = c_signature(m->target, param_types, param_count,
+                                p->source_results.count ? p->source_results[0] : nullptr);
+            }
+            s64 visible = 0;
+            for (s64 v = 0; v < p->vars.count && prologue + 5 <= 64; v++) {
+                if (p->vars[v].arg == 0 || p->vars[v].kind != IR_VAR_SLOT) continue;
+                ops[prologue++] = IR_LOCAL;
+                bool by_value = p->c_abi && from_source && !p->vars[v].artificial &&
+                                type_is_aggregate(p->vars[v].type) && visible < c.params.count;
+                if (!by_value) {
+                    ops[prologue++] = IR_STORE;
+                } else {
+                    C_Part part = c.params[visible];
+                    if (part.pass == C_PASS_PIECES) {
+                        ops[prologue++] = IR_STORE;
+                        if (part.piece_count == 2) {
+                            ops[prologue++] = IR_CONST;
+                            ops[prologue++] = IR_PTRADD;
+                            ops[prologue++] = IR_STORE;
+                        }
+                    } else if (part.pass != C_PASS_IGNORED) {
+                        ops[prologue++] = IR_COPY;
+                    }
+                }
+                if (!p->vars[v].artificial) visible++;
+            }
+            if (p->c_abi && from_source) c_signature_free(&c);
             bool saves_command_line = string_eq(p->source_name, str("main")) && p->params.count == 2;
             for (s64 v = 0; v < p->vars.count && prologue + 5 <= 64; v++) {
                 if (p->vars[v].artificial && p->vars[v].arg == 0 && p->vars[v].scope == 0) {

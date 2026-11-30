@@ -1,0 +1,35 @@
+direct color 2 3 4 5
+value color 3 4 5 6
+direct vector2 2.5 3.5
+value vector2 3.5 4.5
+direct vector3 2 3 4
+value vector3 3 4 5
+direct rectangle 2 3 4 5
+value rectangle 3 4 5 6
+direct matrix 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16
+value matrix 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17
+direct s3 2 3 4
+value s3 3 4 5
+direct s12 2 3
+value s12 3 4
+direct id 2 3.5
+value id 3 4.5
+direct di 1.5 10
+value di 2.5 11
+direct pad 66 1.25
+value pad 67 2.25
+direct uif 42
+value uif 43
+direct tagged16 d 2.5
+value tagged16 i 8
+direct empty
+value empty
+array 1 2 3 2 3 4 7 8 9
+node 42
+pair 3
+using 7
+default 2 4
+direct late 87615
+value late 87615
+direct five_rects 43220
+value five_rects 43220

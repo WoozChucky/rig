@@ -6,9 +6,10 @@
 // Universal C Runtime's names, the time functions' 64-bit ones (#161) and
 // _hypotf (#148); globals and floats (#32 to #37) and memory (#56); then
 // milestone 2c's line tables (#71), on modules lowered from source, with
-// the debug information of a program of several files (#112) among them;
-// last, the optimiser (#116). Uses test_ir.cpp's HELLO, max_module and
-// lower_program, test_parser.cpp's nested_source, test_checker.cpp's
+// the debug information of a program of several files (#112) and structs
+// to and from C by value (#236) among them; last, the optimiser (#116).
+// Uses test_ir.cpp's HELLO, max_module, lower_program, C_BY_VALUE and
+// C_CALL_BY_VALUE, test_parser.cpp's nested_source, test_checker.cpp's
 // chain_of and joined, test_load.cpp's load_test_directory, write_source
 // and in_directory, and test_base.cpp's md5_hex.
 
@@ -2809,6 +2810,84 @@ TEST(llvm_c_calls_procedures_given_and_held) {
         CHECK(contains(text, "declare i32 @puts(ptr"));
         CHECK(contains(line_with(text, "call i32 %"), "(ptr @str.0)"));
     }
+    arena_free(&a);
+}
+
+// Issue #236: structs to and from C by value, test_ir.cpp's C_BY_VALUE and
+// C_CALL_BY_VALUE lowered for each target, as clang passes the same C.
+
+TEST(llvm_passes_structs_to_c_on_linux) {
+    // On x86_64-unknown-linux-gnu: a Vector2 as one SSE eightbyte, a double
+    // (clang's <2 x float>, the same xmm register: Decision 3 of the plan,
+    // a piece is an eightbyte's i64 or f64); a Matrix copied onto the stack
+    // (byval, aligned to 8, as clang's ptr byval(%struct.Matrix) align 8)
+    // and returned through sret; a DI returned in xmm0 and rax, a literal
+    // struct of the two pieces. The calls carry the same attributes, or LLVM
+    // would pass a pointer where big reads its copy.
+    Arena a = arena_make();
+    String text = llvm_text(&a, lower_source(&a, C_BY_VALUE, TARGET_LINUX_X64), TARGET_LINUX_X64);
+    CHECK(contains(text, "declare double @add(double, double)"));
+    CHECK(contains(text, "declare void @big(ptr sret([64 x i8]), ptr byval([64 x i8]) align 8)"));
+    CHECK(contains(text, "declare { double, i64 } @mixed(i64, double)"));
+    CHECK(contains(text, "call double @add(double %"));
+    CHECK(contains(line_with(text, "call void @big("), "(ptr sret([64 x i8]) %"));
+    CHECK(contains(line_with(text, "call void @big("), ", ptr byval([64 x i8]) align 8 %"));
+    CHECK(contains(text, "call { double, i64 } @mixed(i64 %"));
+    arena_free(&a);
+}
+
+TEST(llvm_passes_structs_to_c_on_windows) {
+    // On x86_64-pc-windows-msvc: a Vector2, 8 bytes, in an integer register
+    // whatever its fields; a Matrix and an ID by a pointer to the caller's
+    // copy, a Matrix and a DI returned through sret. Nothing is byval:
+    // Windows never copies an argument onto the stack.
+    Arena a = arena_make();
+    String text = llvm_text(&a, lower_source(&a, C_BY_VALUE, TARGET_WINDOWS_X64), TARGET_WINDOWS_X64);
+    CHECK(contains(text, "declare i64 @add(i64, i64)"));
+    CHECK(contains(text, "declare void @big(ptr sret([64 x i8]), ptr)"));
+    CHECK(contains(text, "declare void @mixed(ptr sret([16 x i8]), ptr)"));
+    CHECK(contains(text, "call i64 @add(i64 %"));
+    CHECK(contains(text, "call void @big(ptr sret([64 x i8]) %"));
+    CHECK(contains(text, "call void @mixed(ptr sret([16 x i8]) %"));
+    CHECK(!contains(text, "byval"));
+    arena_free(&a);
+}
+
+TEST(llvm_c_call_bodies_by_value) {
+    // A #c_call procedure C calls takes and returns its structs as C passes
+    // them, a definition as a declaration does.
+    Arena a = arena_make();
+    String text = llvm_text(&a, lower_source(&a, C_CALL_BY_VALUE, TARGET_LINUX_X64), TARGET_LINUX_X64);
+    // clang's scale is <2 x float> @scale(<2 x float>, float): a double is
+    // the same eightbyte in the same xmm register, both floats in it.
+    CHECK(contains(text, "define internal double @scale(double %0, float %1)"));
+    // clang's grow is { <2 x float>, <2 x float> } @grow(<2 x float>,
+    // <2 x float>): two eightbytes in xmm0 and xmm1, both ways.
+    CHECK(contains(text, "define internal { double, double } @grow(double %0, double %1)"));
+    CHECK(contains(text, "ret { double, double } %"));
+    text = llvm_text(&a, lower_source(&a, C_CALL_BY_VALUE, TARGET_WINDOWS_X64), TARGET_WINDOWS_X64);
+    // clang's scale is i64 @scale(i64, float): the 8 bytes in rcx and rax.
+    CHECK(contains(text, "define internal i64 @scale(i64 %0, float %1)"));
+    // 16 bytes: by reference, and returned through sret.
+    CHECK(contains(text, "define internal void @grow(ptr sret([16 x i8]) %0, ptr %1)"));
+    arena_free(&a);
+}
+
+TEST(llvm_module_target_must_match) {
+    // A module whose C signatures pass a struct was lowered for one target's
+    // C: a Vector2 is a double on Linux, an i64 on Windows. Built for the
+    // other, it would pass the struct where C doesn't look, so the backend
+    // refuses, before LLVM writes anything. A module with no struct crossing
+    // to C builds for either (llvm_ir_of_hello_world).
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a, C_BY_VALUE, TARGET_LINUX_X64);
+    String text = {}, error = {};
+    CHECK(!llvm_ir_text(&a, m, TARGET_WINDOWS_X64, &text, &error));
+    CHECK(contains(error, "lowered for"));
+    error = {};
+    CHECK(!llvm_emit_object(m, TARGET_WINDOWS_X64, str("no-such-directory/never.obj"), false, &a, &error));
+    CHECK(contains(error, "lowered for"));
+    CHECK(llvm_ir_text(&a, m, TARGET_LINUX_X64, &text, &error));
     arena_free(&a);
 }
 
