@@ -28,6 +28,8 @@ float32 height;
 } (struct Rectangle)
 {x = 3, y = 6}
 {x = 2, y = 3, width = 4, height = 5}
+= {m0 = 2, m1 = 0,
+m15 = 32}
 !result$
 !The program being debugged
 !Cannot access memory

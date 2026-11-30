@@ -3023,6 +3023,24 @@ static String declared_slot(Arena *a, String text, String node) {
     return string_slice(declare, from, to - from);
 }
 
+// The procedure `name`'s definition, from its "define" line to its closing
+// "}"; {} for none. Value names like "%2" repeat in every function, so a
+// check of one of them looks only here.
+static String function_body(Arena *a, String text, const char *name) {
+    const char *callee = string_cstr(a, string_printf(a, "@%s(", name));
+    s64 at = 0;
+    while (at < text.count) {
+        s64 i = index_of(string_slice(text, at, text.count - at), "\ndefine ");
+        if (i < 0) return {};
+        at += i + 1;
+        if (!contains(line_with(string_slice(text, at, text.count - at), "define "), callee)) continue;
+        s64 end = index_of(string_slice(text, at, text.count - at), "\n}\n");
+        if (end < 0) return {};
+        return string_slice(text, at, end + 2);
+    }
+    return {};
+}
+
 TEST(llvm_describes_c_signatures_by_value) {
     // A C signature, a #c_call procedure's and a #c_call type's, describes
     // its structs by value, as C's debug information does (spec 10.7): a
@@ -3083,20 +3101,24 @@ TEST(llvm_describes_c_signatures_by_value) {
         // with), not C's pointer, which is one of grow's parameters. Linux's
         // slot is aligned to 8 for the pieces the prologue stores into it
         // from xmm0 and xmm1 (emit_piece_slot); Windows' has the struct's
-        // own alignment, 4.
-        String v_slot = declared_slot(&a, text, defined_node(v));
-        String r_slot = declared_slot(&a, text, defined_node(r));
+        // own alignment, 4. The slots are looked for in scale's and grow's
+        // own bodies (function_body).
+        String scale = function_body(&a, text, "scale");
+        String grow = function_body(&a, text, "grow");
+        CHECK(scale.count > 0 && grow.count > 0);
+        String v_slot = declared_slot(&a, scale, defined_node(v));
+        String r_slot = declared_slot(&a, grow, defined_node(r));
         CHECK(v_slot.count > 0 && r_slot.count > 0);
-        CHECK(contains(text, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca [8 x i8], align 8\n",
-                                                            STR_ARG(v_slot)))));
+        CHECK(contains(scale, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca [8 x i8], align 8\n",
+                                                             STR_ARG(v_slot)))));
         String r_struct = r_slot;
         const char *r_align = "8";
         if (t == TARGET_WINDOWS_X64) {
             r_align = "4";
-            CHECK(contains(text, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca ptr, align 8\n",
+            CHECK(contains(grow, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca ptr, align 8\n",
                                                                 STR_ARG(r_slot)))));
             // The slot's store: "store ptr %4, ptr %5, align 8" gives "%4".
-            String store = line_with(text, string_cstr(&a, string_printf(&a, ", ptr " STR_FMT ", align 8\n",
+            String store = line_with(grow, string_cstr(&a, string_printf(&a, ", ptr " STR_FMT ", align 8\n",
                                                                           STR_ARG(r_slot))));
             s64 from = index_of(store, "store ptr ");
             CHECK(from >= 0);
@@ -3109,7 +3131,7 @@ TEST(llvm_describes_c_signatures_by_value) {
             }
         }
         CHECK(r_struct.count > 0);
-        CHECK(contains(text, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca [16 x i8], align %s\n",
+        CHECK(contains(grow, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca [16 x i8], align %s\n",
                                                             STR_ARG(r_struct), r_align))));
         // apply, a global of the #c_call type, is a pointer to a subroutine
         // type of the same list as scale's.

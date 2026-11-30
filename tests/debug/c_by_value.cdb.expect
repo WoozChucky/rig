@@ -8,9 +8,10 @@ struct Matrix * m = 0x
 struct Matrix t = struct Matrix
 ?? m->m15
 float 16
+?? m.m15
+Type is not struct/class/union for operator
 scale  Vector2 (
 Vector2,
 float)
-!Type is not struct
 !Memory access error
 !value unavailable

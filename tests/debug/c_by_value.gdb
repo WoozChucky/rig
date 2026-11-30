@@ -12,3 +12,4 @@ ptype scale
 ptype grow
 print scale(v, 3)
 print grow(r)
+print twice(m)
