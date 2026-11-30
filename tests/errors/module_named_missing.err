@@ -1,0 +1,3 @@
+tests/errors/module_named_missing.rig:5:14: error: there's no module 'nope' (looked in @PROJECT@/modules, @BIN_MODULES@ and @MODULES@)
+    J :: #import "nope";
+                 ^

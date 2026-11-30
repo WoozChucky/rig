@@ -467,7 +467,7 @@ String operator_name(Checker *c, Ast_Proc *proc);
 // message, in *names: each one's own (Ast_Proc.name), but one that reads as
 // another does, as two scopes' Color make 'operator+(Vec2, Color)' twice,
 // with its parameters' types written as type_name_qualified writes them
-// (spec 9.1), 'operator+(Vec2, m.Color)'.
+// (spec 9.1), 'operator+(program.Vec2, m.Color)'.
 void check_operator_names(Checker *c, Ast_Proc **procs, s64 count, String *names);
 
 // Operator proc's symbol, from its name (spec 7.13, 10.7): operator$, the
@@ -548,8 +548,10 @@ void report_no_conversion(Checker *c, Ast *value, Type *to);
 
 // Two types' names for one message (spec 9.1), in *a_name and *b_name:
 // each as type_name writes it, unless they are different types that read
-// alike, then both as type_name_qualified writes them, each declared type
-// in them SCOPE.Name, so 'paint.Color' doesn't convert to 'program.Color'.
+// alike, or name, at any depth, two different declared types that do,
+// then both as type_name_qualified writes them, each declared type in them
+// SCOPE.Name, so 'paint.Color' doesn't convert to 'program.Color', and
+// '[2]paint.Color' to '[]program.Color'.
 // A message naming one type never qualifies it. What every message that
 // names two types calls.
 void check_type_names(Checker *c, Type *a, Type *b, String *a_name, String *b_name);
@@ -1046,8 +1048,10 @@ Type *check_written_instance(Checker *c, Ast_Type *written);
 
 // "'Map' is generic; write its arguments, as in Map(K, V)", at `at`, its
 // parameters' names in the example: generic struct `generic`'s name where
-// a type goes, alone (spec 3.23).
-void report_generic_struct(Checker *c, Ast_Struct *generic, Position at);
+// a type goes, alone (spec 3.23). `qualifier` is the named import the use
+// reached it through, J in J.Map (spec 2.14), whose example is then
+// J.Map(K, V), as the program can write it; empty otherwise.
+void report_generic_struct(Checker *c, Ast_Struct *generic, Position at, String qualifier);
 
 // A generic's #modify block's own check (spec 7.12), once, as the
 // generic's own code, at the top level and with no chain, whether an

@@ -18959,7 +18959,8 @@ TEST(a_main_file_module_is_named_as_imported) {
 // generic struct, a #scope_module constant, and a #scope_file one in
 // part.rig and another in other.rig, loaded after it; then, public, a
 // tagged union, a struct with a using field, a procedure, and a named
-// import of k, which is never public.
+// import of k, which is never public, and which m's own code reaches by
+// name, K.x.
 static void write_named_module(Arena *a, String dir) {
     write_scope_module(a, dir, "m", "module.rig",
                        "parse :: (s: string) -> int { return 1; }\n"
@@ -18975,7 +18976,8 @@ static void write_named_module(Arena *a, String dir) {
                        "Entity :: struct { position: int; }\n"
                        "Player :: struct { using entity: Entity; }\n"
                        "size :: (n: int) -> int { return n; }\n"
-                       "K :: #import \"k\";\n");
+                       "K :: #import \"k\";\n"
+                       "uses_k :: () -> int { return K.x; }\n");
     write_scope_module(a, dir, "m", "part.rig", "#scope_file\nown :: 2;\n");
     write_scope_module(a, dir, "m", "other.rig", "#scope_file\nown :: 3;\n");
     write_scope_module(a, dir, "k", "module.rig", "x :: 1;\n");
@@ -19029,8 +19031,9 @@ TEST(named_import_reaches_public_names) {
 TEST(named_import_mistakes) {
     // Each alone: a name m doesn't have, one it hides, by #scope_module or
     // #scope_file, J alone as a value and as a type, (J).x, J declared
-    // twice, a type m lacks, a qualifier that names no named import, and a
-    // name of m's used plainly, which a named import doesn't import.
+    // twice, in either order, m's generic struct alone, a type m lacks, a
+    // qualifier that names no named import, and a name of m's used
+    // plainly, which a named import doesn't import.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "named_import_mistakes");
     write_named_module(&a, dir);
@@ -19049,6 +19052,17 @@ TEST(named_import_mistakes) {
               "main.rig:2:4: 'J' is a module, not a type; name one of its declarations, as in J.name\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nJ :: 1;\nmain :: () {}\n"),
               "main.rig:2:1: 'J' is already declared at DIR/main.rig:1:1\n");
+    // Said at the later, the import, when it comes second.
+    CHECK_STR(check_scoped(&a, dir, "J :: 1;\nJ :: #import \"m\";\nmain :: () {}\n"),
+              "main.rig:2:1: 'J' is already declared at DIR/main.rig:1:1\n");
+    // m's generic struct alone, by name, as a value and as a type: the
+    // hint is written as the program can write it, J.Box(T).
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { y := J.Box.{1}; }\n"),
+              "main.rig:2:21: 'Box' is generic; write its arguments, as in J.Box(T)\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { y := J.Box; }\n"),
+              "main.rig:2:21: 'Box' is generic; write its arguments, as in J.Box(T)\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nz: J.Box;\nmain :: () {}\n"),
+              "main.rig:2:6: 'Box' is generic; write its arguments, as in J.Box(T)\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nt: J.Nope;\nmain :: () {}\n"),
               "main.rig:2:6: 'Nope' isn't one of m's public names\n");
     CHECK_STR(check_scoped(&a, dir, "n :: 1;\nt: n.Value;\nmain :: () {}\n"),
@@ -19081,6 +19095,21 @@ TEST(named_import_mistakes) {
     // A local of the import's name hides it: J.count is a field's.
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { J := 3; y := J.count; }\n"),
               "main.rig:2:29: '.count' needs a struct or a pointer to one, not 'int'\n");
+    arena_free(&a);
+}
+
+TEST(a_file_only_named_import) {
+    // A named import after #scope_file is its file's alone: a.rig reaches
+    // k as K.x, and b.rig, of the same module, knows no K.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_file_only_named_import");
+    write_scope_module(&a, dir, "m", "module.rig", "#load \"a.rig\";\n#load \"b.rig\";\n");
+    write_scope_module(&a, dir, "m", "a.rig",
+                       "from_a :: () -> int { return K.x; }\n#scope_file\nK :: #import \"k\";\n");
+    write_scope_module(&a, dir, "m", "b.rig", "from_b :: () -> int { return K.x; }\n");
+    write_scope_module(&a, dir, "k", "module.rig", "x :: 1;\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nmain :: () { n := from_a() + from_b(); }\n"),
+              "modules/m/b.rig:1:30: unknown identifier 'K'\n");
     arena_free(&a);
 }
 
@@ -19145,23 +19174,27 @@ TEST(named_import_instance_arguments) {
 
 TEST(scope_file_types_alike_are_told_apart) {
     // Two files of one module each declare a #scope_file Node and a
-    // #scope_file generic Bag: qualified, they'd still read alike, so the
-    // second in load order is w.Node$2, and its instance w.Bag$2(int), as
-    // the debugger names them.
+    // #scope_file generic Bag and a #scope_file enum Mode: qualified,
+    // they'd still read alike, so the second in load order is w.Node$2,
+    // its instance w.Bag$2(int) and w.Mode$2, as the debugger names them.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "scope_file_types_alike_are_told_apart");
     write_scope_module(&a, dir, "w", "module.rig", "#load \"a.rig\";\n#load \"b.rig\";\n");
     write_scope_module(&a, dir, "w", "a.rig",
-                       "call_b :: () { n: Node; take_b(n); g: Bag(int); take_bag(g); }\n#scope_file\n"
-                       "Node :: struct { v: int; }\nBag :: struct (T: Type) { v: T; }\n");
+                       "call_b :: () { n: Node; take_b(n); g: Bag(int); take_bag(g); m: Mode; take_mode(m); }\n"
+                       "#scope_file\nNode :: struct { v: int; }\nBag :: struct (T: Type) { v: T; }\n"
+                       "Mode :: enum { A; }\n");
     write_scope_module(&a, dir, "w", "b.rig",
-                       "take_b :: (n: Node) {}\ntake_bag :: (g: Bag(int)) {}\n#scope_file\n"
-                       "Node :: struct { v: int; }\nBag :: struct (T: Type) { v: T; }\n");
+                       "take_b :: (n: Node) {}\ntake_bag :: (g: Bag(int)) {}\ntake_mode :: (m: Mode) {}\n"
+                       "#scope_file\nNode :: struct { v: int; }\nBag :: struct (T: Type) { v: T; }\n"
+                       "Mode :: enum { A; }\n");
     CHECK_STR(check_scoped(&a, dir, "#import \"w\";\nmain :: () { call_b(); }\n"),
               "modules/w/a.rig:1:32: argument 1 of 'take_b' has type 'w.Node', which can't be converted to "
               "'w.Node$2'\n"
               "modules/w/a.rig:1:58: argument 1 of 'take_bag' has type 'w.Bag(int)', which can't be converted to "
-              "'w.Bag$2(int)'\n");
+              "'w.Bag$2(int)'\n"
+              "modules/w/a.rig:1:81: argument 1 of 'take_mode' has type 'w.Mode', which can't be converted to "
+              "'w.Mode$2'\n");
     arena_free(&a);
 }
 
@@ -19252,6 +19285,19 @@ TEST(messages_qualify_alike_types) {
                                                                   m_color))),
               "main.rig:4:51: a value of type 'm.Box(m.Color)' doesn't convert to 'm.Box(program.Color)' "
               "implicitly\n");
+    // Two names that differ, but name two Colors that read alike: an array
+    // refused a view of what reads as its own elements.
+    CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%sColor :: struct { v: int; }\n"
+                                                                      "main :: () { c: [2]M.Color; v: []Color = c; }\n",
+                                                                  m_color))),
+              "main.rig:4:42: a value of type '[2]m.Color' doesn't convert to '[]program.Color' implicitly\n");
+    // A generic's pattern naming the program's Box, given m's: the
+    // argument's type is qualified, the pattern written as it is.
+    CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%sBox :: struct (T: Type) { v: T; }\n"
+                                                                      "mine :: (p: Box($T)) {}\n"
+                                                                      "main :: () { b: M.Box(int); mine(b); }\n",
+                                                                  m_color))),
+              "main.rig:5:34: argument 1 of 'mine' has type 'm.Box(int)', which doesn't fit 'Box($T)'\n");
     arena_free(&a);
 }
 
@@ -19260,7 +19306,12 @@ TEST(messages_qualify_alike_types_everywhere) {
     // read alike qualifies them: an argument's, an operands' mismatch
     // between two scopes' enums, a cast, a procedure type's, an instance
     // whose type binding is an enum, and one whose constant binding is an
-    // enum's member.
+    // enum's member; then two pointers compared and subtracted, two
+    // procedure values compared, a procedure value and a struct cast, a
+    // multiple assignment, a constant naming a procedure as another type, a
+    // '..' spread, an array passed as a view, an op='s operator's result,
+    // the #symmetric operator that serves another, a use's two operands, and
+    // a tagged union's member.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "messages_qualify_alike_types_everywhere");
     write_scope_module(&a, dir, "m", "module.rig",
@@ -19286,10 +19337,49 @@ TEST(messages_qualify_alike_types_everywhere) {
         {"main :: () { s: M.Slot(M.Mode.A); t: Slot(Mode.A) = s; }\n",
          "main.rig:5:53: a value of type 'm.Slot(m.Mode.A)' doesn't convert to 'program.Slot(program.Mode.A)' "
          "implicitly\n"},
+        {"main :: () { p: *M.Color; q: *Color; b := p == q; }\n",
+         "main.rig:5:45: mismatched types '*m.Color' and '*program.Color' for '=='; cast one of them\n"},
+        {"main :: () { p: *M.Color; q: *Color; d := p - q; }\n",
+         "main.rig:5:45: mismatched types '*m.Color' and '*program.Color' for '-'; cast one of them\n"},
+        {"f :: (c: M.Color) -> int { return 1; }\ng :: (c: Color) -> int { return 1; }\n"
+         "main :: () { b := f == g; }\n",
+         "main.rig:7:21: mismatched types '(m.Color) -> int' and '(program.Color) -> int' for '=='\n"},
+        {"f :: (c: M.Color) -> int { return 1; }\nmain :: () { h := cast((Color) -> int) f; }\n",
+         "main.rig:6:19: can't cast '(m.Color) -> int' to '(program.Color) -> int'; a procedure value casts only "
+         "to and from *void\n"},
+        {"main :: () { c: M.Color; d := cast(Color) c; }\n",
+         "main.rig:5:31: can't cast 'm.Color' to 'program.Color'\n"},
+        {"two :: () -> (M.Color, int) { c: M.Color; return c, 1; }\n"
+         "main :: () { c: Color; n: int; c, n = two(); }\n",
+         "main.rig:6:32: a value of type 'm.Color' doesn't convert to 'program.Color' implicitly\n"},
+        {"f :: (c: M.Color) -> int { return 1; }\nK :: cast((Color) -> int) cast(*void) f;\nmain :: () {}\n",
+         "main.rig:6:6: 'f' is a '(m.Color) -> int', so a constant can't name it as a '(program.Color) -> int'\n"},
+        {"take :: (cs: ..Color) {}\nmain :: () { cs: []M.Color; take(..cs); }\n",
+         "main.rig:6:34: '..' spreads a '[]m.Color' into 'cs', which needs a '[]program.Color'\n"},
+        {"take :: (cs: []Color) {}\nmain :: () { cs: [3]M.Color; take(cs); }\n",
+         "main.rig:6:35: argument 1 of 'take' has type '[3]m.Color', which can't be converted to "
+         "'[]program.Color'\n"},
+        {"operator + :: (a: Color, b: int) -> M.Color { c: M.Color; return c; }\n"
+         "main :: () { c: Color; c += 1; }\n",
+         "main.rig:6:26: '+=' needs an operator that returns a 'program.Color', and 'operator+(Color, int)' "
+         "returns a 'm.Color'\n"},
+        {"operator + :: (a: M.Color, b: Color) -> int { return 2; }\n"
+         "operator + :: (a: Color, b: M.Color) -> int #symmetric { return 1; }\nmain :: () {}\n",
+         "main.rig:6:1: 'operator+(program.Color, m.Color)' is #symmetric, so it serves 'operator+(m.Color, "
+         "program.Color)', already declared at DIR/main.rig:5:1\n"},
+        {"operator + :: (a: M.Color, b: $T) -> int { return 1; }\n"
+         "operator + :: (a: $T, b: Color) -> int { return 2; }\n"
+         "main :: () { a: M.Color; b: Color; x := a + b; }\n",
+         "main.rig:7:43: '+' of 'm.Color' and 'program.Color' matches 2 operators equally: 'operator+(M.Color, "
+         "$T)' at DIR/main.rig:5:1 and 'operator+($T, Color)' at DIR/main.rig:6:1\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%s%s", both, cases[i].main))),
                   cases[i].message);
     }
+    // A tagged union whose member's type reads as the union does.
+    CHECK_STR(check_scoped(&a, dir, "M :: #import \"m\";\nColor :: union #tagged { c: M.Color; }\n"
+                                    "main :: () { x := Color.c; }\n"),
+              "main.rig:3:25: 'program.Color.c' holds a 'm.Color'; make one with Color.{c = ...}\n");
     arena_free(&a);
 }

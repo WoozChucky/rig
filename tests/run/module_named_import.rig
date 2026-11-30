@@ -5,7 +5,8 @@
 // it, an alias, a type compared and size_of. paint is imported plainly too,
 // one module both ways: paint_total is one procedure, palette_size one
 // global. The program's own Swatch stays the program's. The top-level #run
-// calls P.shine while compiling, the line the .build.out holds. Generics
+// calls P.shine and P.parts while compiling, the lines the .build.out
+// holds; P.parts reaches scoped_a by paint's own named import. Generics
 // reach paint by name too: in a signature beside a type parameter, one
 // named as paint's type is (P.Swatch binds nothing), an instance of paint's
 // generic that binds T, and a body, cloned for each instance, reaching
@@ -33,6 +34,8 @@ reach :: (v: $T) -> int {
 #run {
     print_int(P.shine(P.Swatch.{1, 1}, .GLOSS));
     print_line("");
+    print_int(P.parts());
+    print_line("");
 }
 
 main :: () {
@@ -53,6 +56,8 @@ main :: () {
     print_int(q.g);
     print_line("");
     // One global, by name and plainly: 3, then 4.
+    print_int(P.palette_size);
+    print_line("");
     P.palette_size += 1;
     print_int(palette_size);
     print_line("");
@@ -87,5 +92,8 @@ main :: () {
     // Through the pointer's alias: 3.
     to: Swatch_Pointer = *s;
     print_int(to.r);
+    print_line("");
+    // paint's code reaching scoped_a by its own named import: 3.
+    print_int(P.parts());
     print_line("");
 }

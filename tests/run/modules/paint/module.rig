@@ -1,5 +1,6 @@
 // paint, a module of tests/run's project (spec 2.14), imported by
 // module_scopes.rig beside shapes, and by name by module_named_import.rig.
+// It imports scoped_a by name itself.
 // Its helper (#scope_module, in mix.rig) and its count (#scope_file, here)
 // are its own, as shapes' are shapes'.
 #load "mix.rig";
@@ -22,6 +23,11 @@ shine :: (s: Swatch, f: Finish) -> int {
     if f == .GLOSS { return s.r + s.g; }
     return s.r;
 }
+
+// scoped_a reached by name from paint's own code: S is paint's name, never
+// passed on to who imports paint. scoped_a's two values, 1 and 2: 3.
+S :: #import "scoped_a";
+parts :: () -> int { return S.scoped_a_value() + S.scoped_a_part(); }
 
 #scope_file
 count := 5;

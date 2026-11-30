@@ -268,7 +268,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
     - `J.x` reaches json's public names only.
     - `J.x` with `x` declared nowhere in json: `'x' isn't one of json's public names`.
     - With `x` under `#scope_module` or `#scope_file` there: `'x' isn't one of json's public names; it's #scope_module, at PATH:L:C`.
-    - `J` alone, where a value or a type goes: `'J' is a module, not a value; name one of its declarations, as in J.x`, with the member that followed if any, else `J.name`.
+    - `J` alone, where a value or a type goes: `'J' is a module, not a value; name one of its declarations, as in J.x`, with the member that followed if any, else `J.name`. Where a type goes, Task 4 says `not a type` instead (`t: J;`, `size_of(J)`, `cast(J) 1`), as spec 2.14 documents: the message names what the place wants.
     - In a type, `J.T` and `J.T(args)` are written types (`Ast_Type.qualifier`).
 13. **Diagnostics qualify** only in a message that names two different types, or declarations, that read alike. Each one is then written `MODULE.Name`, and the program's `program.Name`, at every depth: `'*paint.Color'`, `'Table(string, program.Item)'`. A message naming one thing never qualifies it.
 14. **Symbols.**

@@ -1216,6 +1216,10 @@ check('the grammar colours a named import and the scope directives', () => {
         Map: TYPE,
         Key: TYPE,
     });
+    // An alias of a module's type, or of a pointer to one, names a type:
+    // the alias is coloured as one.
+    assertScopes('V :: J.Vec2;', { V: TYPE, J: 'entity.name.namespace.rig', Vec2: TYPE });
+    assertScopes('P :: *J.Node;', { P: TYPE, Node: TYPE });
 });
 
 // Generic procedures (issue #226, spec 7.11): the '$' that declares a type

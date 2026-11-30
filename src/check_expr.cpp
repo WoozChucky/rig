@@ -282,10 +282,75 @@ void report_no_conversion(Checker *c, Ast *value, Type *to) {
                STR_ARG(from_name), STR_ARG(to_name), STR_ARG(conversion_hint(c, value, value->type, to)));
 }
 
+// Adds to *found, once each, the declared types type t names at any depth
+// (those with a scope, Type.scope_name: a struct's, a union's, an enum's,
+// an instance's): t's own innermost type, under its pointers, arrays,
+// views and resizable arrays; a procedure type's parameters and results;
+// an instance's type bindings and its constant bindings' types. Walked
+// with a list of the types still to look at rather than a call per level,
+// as type_name_of is in types.cpp: a type may be any number of levels
+// deep. `seen` keeps the innermost types looked at, so a procedure type
+// or an instance met twice is walked once.
+static void add_declared_types(Type *t, Array<Type *> *found) {
+    Array<Type *> to_see = {}, seen = {};
+    array_add(&to_see, t);
+    while (to_see.count) {
+        Type *at = array_pop(&to_see);
+        for (;;) {
+            if (at->kind == TYPE_POINTER) {
+                at = at->pointee;
+            } else if (at->kind == TYPE_ARRAY || at->kind == TYPE_VIEW || at->kind == TYPE_RESIZABLE) {
+                at = at->element;
+            } else {
+                break;
+            }
+        }
+        bool walked = false;
+        for (s64 i = 0; i < seen.count && !walked; i++) walked = seen[i] == at;
+        if (walked) continue;
+        array_add(&seen, at);
+        if (at->kind == TYPE_PROC) {
+            for (s64 i = 0; i < at->param_count; i++) array_add(&to_see, at->params[i]);
+            for (s64 i = 0; i < at->result_count; i++) array_add(&to_see, at->results[i]);
+            continue;
+        }
+        if (!at->scope_name.count) continue;
+        array_add(found, at);
+        Ast_Instance *inst = at->kind == TYPE_STRUCT && at->decl ? at->decl->instance : nullptr;
+        if (!inst || inst->structure != at->decl) continue;
+        for (s64 i = 0; i < inst->bindings.count; i++) {
+            Ast *binding = inst->bindings[i];
+            Type *bound = binding->kind == AST_ALIAS ? ((Ast_Alias *)binding)->aliased : binding->type;
+            if (bound) array_add(&to_see, bound);
+        }
+    }
+    array_free(&to_see);
+    array_free(&seen);
+}
+
+// Whether types a and b, at any depth, name two different declared types
+// that read alike (add_declared_types): '[2]Value' and '[]Value' with two
+// scopes' Value, which a message must tell apart though the two names
+// differ elsewhere.
+static bool name_types_alike(Type *a, Type *b) {
+    Array<Type *> in_a = {}, in_b = {};
+    add_declared_types(a, &in_a);
+    add_declared_types(b, &in_b);
+    bool alike = false;
+    for (s64 i = 0; i < in_a.count && !alike; i++) {
+        for (s64 j = 0; j < in_b.count && !alike; j++) {
+            alike = in_a[i] != in_b[j] && string_eq(in_a[i]->name, in_b[j]->name);
+        }
+    }
+    array_free(&in_a);
+    array_free(&in_b);
+    return alike;
+}
+
 void check_type_names(Checker *c, Type *a, Type *b, String *a_name, String *b_name) {
     *a_name = type_name(c->arena, a);
     *b_name = type_name(c->arena, b);
-    if (a == b || !string_eq(*a_name, *b_name)) return;
+    if (a == b || (!string_eq(*a_name, *b_name) && !name_types_alike(a, b))) return;
     *a_name = type_name_qualified(c->arena, a);
     *b_name = type_name_qualified(c->arena, b);
 }
@@ -1187,7 +1252,7 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
     // where a type goes.
     case AST_STRUCT:
         if (((Ast_Struct *)decl)->is_generic) {
-            report_generic_struct(c, (Ast_Struct *)decl, name->pos);
+            report_generic_struct(c, (Ast_Struct *)decl, name->pos, name->module ? name->module->alias : String{});
             return nullptr;
         }
         report_type_as_value(c, name);
@@ -3756,7 +3821,7 @@ static bool name_is_place(Checker *c, Ast_Name *name, bool for_writing) {
     case AST_STRUCT:
         // A generic struct's name alone is no type at all (spec 3.23).
         if (((Ast_Struct *)decl)->is_generic) {
-            report_generic_struct(c, (Ast_Struct *)decl, name->pos);
+            report_generic_struct(c, (Ast_Struct *)decl, name->pos, name->module ? name->module->alias : String{});
             return false;
         }
         report_type_as_value(c, name);

@@ -1181,6 +1181,47 @@ static bool match_type(Checker *c, Ast_Type *pattern, Type *t, Array<Generic_Bin
     }
 }
 
+// Whether written type `pattern`, walked through as match_type walks it
+// against type t, names a generic struct where t has an instance of a
+// different generic of that name: Box($T) against a module's Box(int),
+// which then reads as the pattern's though it can't match it. The message
+// saying so writes t qualified (spec 9.1), 'm.Box(int)'.
+static bool instance_reads_alike(Checker *c, Ast_Type *pattern, Type *t) {
+    switch (pattern->kind) {
+    case AST_TYPE_INSTANCE: {
+        Ast_Struct *generic = instance_generic(c, pattern);
+        Ast_Struct *s = t->kind == TYPE_STRUCT ? t->decl : nullptr;
+        Ast_Instance *inst = s ? s->instance : nullptr;
+        if (!generic || !inst || inst->structure != s) return false;
+        if (inst->generic_struct != generic) return string_eq(inst->generic_struct->name, generic->name);
+        for (s64 i = 0; i < pattern->args.count && i < inst->bindings.count; i++) {
+            Ast *arg = pattern->args[i];
+            Ast *bound = inst->bindings[i];
+            if (!is_written_type(arg) || bound->kind != AST_ALIAS || !((Ast_Alias *)bound)->aliased) continue;
+            if (instance_reads_alike(c, (Ast_Type *)arg, ((Ast_Alias *)bound)->aliased)) return true;
+        }
+        return false;
+    }
+    case AST_TYPE_POINTER: return t->kind == TYPE_POINTER && instance_reads_alike(c, pattern->pointee, t->pointee);
+    case AST_TYPE_VIEW:
+    case AST_TYPE_ARRAY:
+    case AST_TYPE_RESIZABLE:
+        return (t->kind == TYPE_ARRAY || t->kind == TYPE_VIEW || t->kind == TYPE_RESIZABLE) &&
+               instance_reads_alike(c, pattern->element, t->element);
+    case AST_TYPE_PROC:
+        if (t->kind != TYPE_PROC) return false;
+        for (s64 i = 0; i < t->param_count && i < pattern->params.count; i++) {
+            bool dots = t->is_variadic && i == t->param_count - 1;  // a '..T' parameter is a []T
+            if (instance_reads_alike(c, pattern->params[i], dots ? t->params[i]->element : t->params[i])) return true;
+        }
+        for (s64 i = 0; i < t->result_count && i < pattern->results.count; i++) {
+            if (instance_reads_alike(c, pattern->results[i], t->results[i])) return true;
+        }
+        return false;
+    default: return false;
+    }
+}
+
 // A module's type's qualifier and its '.', J. in J.Value (spec 2.14), or
 // nothing for any other written type.
 static void add_qualifier(Array<u8> *text, Ast_Type *written) {
@@ -1431,10 +1472,10 @@ static bool infer_bindings(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast
         bool lost = false;
         if (match_type(c, pattern, t, bindings, &lost)) continue;
         if (lost) return false;  // an instance's binding with no type now: its mistake was said
+        String t_name = instance_reads_alike(c, pattern, t) ? type_name_qualified(c->arena, t) : type_name(c->arena, t);
         diag_error(c->diag, args[i]->start,
                    "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which doesn't fit '" STR_FMT "'",
-                   (long long)(i + 1), STR_ARG(generic->name), STR_ARG(type_name(c->arena, t)),
-                   STR_ARG(written_type_text(c, pattern)));
+                   (long long)(i + 1), STR_ARG(generic->name), STR_ARG(t_name), STR_ARG(written_type_text(c, pattern)));
         return false;
     }
     for (s64 k = 0; k < bindings->count; k++) {
@@ -2559,9 +2600,12 @@ void check_generic_struct(Checker *c, Ast_Struct *generic) {
     return_to_scopes(c, scopes);
 }
 
-void report_generic_struct(Checker *c, Ast_Struct *generic, Position at) {
+void report_generic_struct(Checker *c, Ast_Struct *generic, Position at, String qualifier) {
+    String example = qualifier.count ? string_printf(c->arena, STR_FMT "." STR_FMT, STR_ARG(qualifier),
+                                                     STR_ARG(generic->name))
+                                     : generic->name;
     diag_error(c->diag, at, "'" STR_FMT "' is generic; write its arguments, as in " STR_FMT "(" STR_FMT ")",
-               STR_ARG(generic->name), STR_ARG(generic->name), STR_ARG(parameter_names(c, generic, false)));
+               STR_ARG(generic->name), STR_ARG(example), STR_ARG(parameter_names(c, generic, false)));
 }
 
 // The text of struct parameter `param` as written, for a message: "N:
@@ -2695,7 +2739,7 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, Ast *arg, s64 
                        STR_ARG(written_type_text(c, written)));
             return false;
         } else if (Ast_Struct *named = generic_struct_named(c, written->name, written->pos)) {
-            report_generic_struct(c, named, written->pos);
+            report_generic_struct(c, named, written->pos, {});
             return false;
         } else {
             Ast_Name *name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);

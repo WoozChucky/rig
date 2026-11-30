@@ -363,7 +363,7 @@ static Type *resolve_type_name(Checker *c, Ast_Type *written, bool behind_pointe
 // own mistake was said.
 static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, bool behind_pointer) {
     if (decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) {
-        report_generic_struct(c, (Ast_Struct *)decl, written->pos);
+        report_generic_struct(c, (Ast_Struct *)decl, written->pos, written->qualifier);
     } else if (decl->kind == AST_LOAD) {
         report_module_as_value(c, (Ast_Load *)decl, written->pos, {}, true);
     } else if (decl->kind == AST_STRUCT) {
