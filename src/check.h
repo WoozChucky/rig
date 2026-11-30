@@ -561,8 +561,9 @@ Type *check_value(Checker *c, Ast *e);
 // the value's type ("'(int, int) -> int' takes 2 arguments, but 3 were
 // given"). A name reached through a named import is qualified as the call
 // wrote it, 'J.parse' (spec 2.14, ast_written_as), with the procedure's
-// own name: J.p, for a module's constant p :: parse, is 'J.parse'. For a
-// call whose callee checked.
+// own name when J.parse is it: J.p, for a module's constant p :: parse, is
+// 'J.parse', and for p :: K.parse, another module's, 'J.p'. For a call
+// whose callee checked.
 String callee_name(Checker *c, Ast_Call *call);
 
 // The declaration that e names, when e is a name or a module's name J.x

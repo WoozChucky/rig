@@ -95,7 +95,7 @@ static Ast *lookup_name(Checker *c, Ast_Name *name, Using_Name *through) {
 // How `name` is written, for a message: x, or J.x for a module's name
 // (ast_written_as).
 static String written_name(Checker *c, Ast_Name *name) {
-    return ast_written_as(c->arena, name, name->name);
+    return ast_written_as(c->file, c->arena, name, nullptr, name->name);
 }
 
 Ast *check_named_decl(Checker *c, Ast *e) {
@@ -1207,7 +1207,7 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
         // call says which, so it has no procedure type to be a value of.
         if (proc->is_generic) {
             diag_error(c->diag, name->pos, "'" STR_FMT "' is generic; call it, or wrap one instance in a procedure",
-                       STR_ARG(ast_written_as(c->arena, name, proc->name)));
+                       STR_ARG(ast_written_as(c->file, c->arena, name, proc, proc->name)));
             return nullptr;
         }
         // main is C's main, returning C's int to the program's start-up
@@ -1226,17 +1226,17 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
         if (proc->is_compiler) {
             if (proc == c->file->runtime_error) {
                 diag_error(c->diag, name->pos, "'" STR_FMT "' can't be a value: it has no code of its own, only calls",
-                           STR_ARG(ast_written_as(c->arena, name, proc->name)));
+                           STR_ARG(ast_written_as(c->file, c->arena, name, proc, proc->name)));
             } else {
                 diag_error(c->diag, name->pos, "'" STR_FMT "' can't be a value: the compiler does it",
-                           STR_ARG(ast_written_as(c->arena, name, proc->name)));
+                           STR_ARG(ast_written_as(c->file, c->arena, name, proc, proc->name)));
             }
             return nullptr;
         }
         if (proc->is_c_variadic) {
             diag_error(c->diag, name->pos,
                        "'" STR_FMT "' can't be a value: it takes C's '..', which no procedure type can say",
-                       STR_ARG(ast_written_as(c->arena, name, proc->name)));
+                       STR_ARG(ast_written_as(c->file, c->arena, name, proc, proc->name)));
         } else if (has_params_after_dots(proc) && !proc->is_foreign && !proc->is_c_call &&
                    proc->params[variadic_index(proc)]->type) {
             // A call through a value gives every parameter, but nothing
@@ -1247,7 +1247,7 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
             diag_error(c->diag, name->pos,
                        "'" STR_FMT "' can't be a value: its parameters after '..' take only their default values, "
                        "which a procedure type doesn't keep",
-                       STR_ARG(ast_written_as(c->arena, name, proc->name)));
+                       STR_ARG(ast_written_as(c->file, c->arena, name, proc, proc->name)));
         }
         return proc->type;  // null when a part of its signature was an error, reported
     }
@@ -1346,8 +1346,10 @@ static void check_extra_argument(Checker *c, String name, Ast *arg, s64 index) {
 }
 
 String callee_name(Checker *c, Ast_Call *call) {
-    if (call->proc) return ast_written_as(c->arena, call->callee, call->proc->name);
-    if (call->callee->kind == AST_NAME) return ast_written_as(c->arena, call->callee, ((Ast_Name *)call->callee)->name);
+    if (call->proc) return ast_written_as(c->file, c->arena, call->callee, call->proc, call->proc->name);
+    if (call->callee->kind == AST_NAME) {
+        return ast_written_as(c->file, c->arena, call->callee, nullptr, ((Ast_Name *)call->callee)->name);
+    }
     return type_name(c->arena, call->callee_type);
 }
 

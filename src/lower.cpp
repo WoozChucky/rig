@@ -3423,7 +3423,7 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
         Position outer = l->pos;
         l->pos = call->callee->pos;
         if (!l->on_demand && !l->repeating) {
-            String name = l->filling ? proc->name : ast_written_as(l->arena, call->callee, proc->name);
+            String name = l->filling ? proc->name : ast_written_as(l->file, l->arena, call->callee, proc, proc->name);
             diag_error(l->diag, emitted_at(l), "'" STR_FMT "' can only be called while compiling", STR_ARG(name));
         }
         bool filling = fail_in_place(l);

@@ -19295,8 +19295,11 @@ TEST(named_import_mistakes) {
 
 // m's procedures for the call messages of a named import (issue #265):
 // plain, generic, taking '..', a constant naming one of them, C's printf,
-// a procedure-typed global, and one that needs a context.
+// a procedure-typed global, one that needs a context, a #c_call one whose
+// default value needs one, one C can't call, a constant naming k's parse,
+// not m's, and a public constant naming a #scope_module procedure.
 static void write_called_module(Arena *a, String dir) {
+    write_scope_module(a, dir, "k", "module.rig", "parse :: (s: string, t: string) -> int { return 1; }\n");
     write_scope_module(a, dir, "m", "module.rig",
                        "parse :: (s: string) -> int { return 1; }\n"
                        "greet :: () {}\n"
@@ -19311,7 +19314,15 @@ static void write_called_module(Arena *a, String dir) {
                        "p :: parse;\n"
                        "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
                        "handler : (x: int) -> int;\n"
-                       "needs :: () {}\n");
+                       "needs :: () {}\n"
+                       "twice :: (x: int) -> int { return x * 2; }\n"
+                       "sized :: (n: int = twice(1)) #c_call {}\n"
+                       "cb :: (x: int) -> int { return x; }\n"
+                       "K :: #import \"k\";\n"
+                       "q :: K.parse;\n"
+                       "h :: hidden;\n"
+                       "#scope_module\n"
+                       "hidden :: (s: string) -> int { return 1; }\n");
 }
 
 TEST(named_import_calls_name_the_callee_as_written) {
@@ -19323,7 +19334,10 @@ TEST(named_import_calls_name_the_callee_as_written) {
     // the context a #c_call body lacks, and the value uses, Preload's and
     // Compiler's procedures' too. A constant
     // naming a procedure, J.p, is named by the procedure it names, as a
-    // plain p is.
+    // plain p is, when J.parse is that procedure; when it is another
+    // module's, J.q naming K.parse, or one m keeps to itself, J.h naming a
+    // #scope_module procedure, it is named as written, J.q, as J.parse would
+    // name another declaration or none.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "named_import_calls_name_the_callee_as_written");
     write_called_module(&a, dir);
@@ -19353,6 +19367,8 @@ TEST(named_import_calls_name_the_callee_as_written) {
          "main.rig:2:38: 'J.log' takes no argument after a spread: 'loc', after its '..' parameter, takes only its "
          "default value\n"},
         {"J.p(1, 2);", "main.rig:2:14: 'J.parse' takes 1 argument, but 2 were given\n"},
+        {"J.q(1);", "main.rig:2:14: 'J.q' takes 2 arguments, but 1 was given\n"},
+        {"J.h(1, 2);", "main.rig:2:14: 'J.h' takes 1 argument, but 2 were given\n"},
         {"J.printf(\"%d\", .{1});",
          "main.rig:2:29: argument 2 of 'J.printf' is a struct literal, which C's '...' can't take; pass a pointer to "
          "a variable that holds it\n"},
@@ -19374,6 +19390,16 @@ TEST(named_import_calls_name_the_callee_as_written) {
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\ncb :: () #c_call { J.needs(); }\nmain :: () {}\n"),
               "main.rig:2:20: 'J.needs' needs a context; a #c_call procedure has none until it pushes one, as in "
               "push_context default_context { ... }\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\ncb :: () #c_call { J.sized(); }\nmain :: () {}\n"),
+              "main.rig:2:20: 'J.sized' leaves out 'n', whose default value needs a context; a #c_call procedure has "
+              "none until it pushes one, as in push_context default_context { ... }\n");
+    // The hint naming the declaration to change names it as declared, in
+    // m's own file, where the #c_call goes (spec 2.14).
+    CHECK_STR(check_scoped(&a, dir,
+                           "J :: #import \"m\";\ntake :: (f: (x: int) -> int #c_call) {}\n"
+                           "main :: () { take(J.cb); }\n"),
+              "main.rig:3:19: argument 1 of 'take' has type '(int) -> int', which can't be converted to "
+              "'(int) -> int #c_call'; mark 'cb' #c_call for C to call it\n");
     // In a #modify block, where a type parameter is a value of type Type:
     // one given to a generic's '$T' is no argument of it, and one given to
     // a '$T: Type' is no type known while compiling.
@@ -19406,15 +19432,19 @@ TEST(named_import_calls_name_the_callee_as_written) {
 
 TEST(named_import_modify_refusal_names_it_as_written) {
     // A #modify block's refusal is said at the use, and names the generic
-    // as the use wrote it, a procedure's and a generic struct's alike; a
-    // refusal has no chain line. A plain import's stays bare.
+    // as the use wrote it, a procedure's and a generic struct's alike, with
+    // the block's message or without one; a refusal at a use outside any
+    // instance, as here, has no chain line. A plain import's stays bare.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "named_import_modify_refusal_names_it_as_written");
     write_scope_module(&a, dir, "m", "module.rig",
                        "sum :: (a: $T) -> T #modify { return T == int, \"sum needs ints\"; } { return a; }\n"
+                       "only :: (a: $T) -> T #modify { return T == int; } { return a; }\n"
                        "Box :: struct (T: Type) #modify { return T != string, \"Box takes no strings\"; } { v: T; }\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { J.sum(\"a\"); }\n"),
               "main.rig:2:14: 'J.sum' refused T = string: sum needs ints\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { J.only(\"a\"); }\n"),
+              "main.rig:2:14: 'J.only' refused T = string\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { b: J.Box(string); }\n"),
               "main.rig:2:19: 'J.Box' refused T = string: Box takes no strings\n");
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nmain :: () { sum(\"a\"); }\n"),

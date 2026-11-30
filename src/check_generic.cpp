@@ -2080,7 +2080,7 @@ Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *
     // more; a refusal or a failure, said, makes none either. The instance
     // is then the one of the bindings the block left, found or made as any
     // other, named and chained by them.
-    String shown = ast_written_as(c->arena, callee, generic->name);
+    String shown = ast_written_as(c->file, c->arena, callee, generic, generic->name);
     bool inferred = infer_bindings(c, generic, shown, args, callee, &bindings);
     if (inferred && generic->modify &&
         !modify_bindings(c, generic->modify, generic->name, shown, &bindings, called_at, called_at, false)) {
