@@ -22,17 +22,17 @@ basic_generic!sort(T = int)+
 basic_generic!main+
 [@ROOT@\tests\debug\basic_generic.rig @ 30]
 basic_generic!min(T = u8):
-62:     if b < a { return b; }
+61:     if b < a { return b; }
 basic_generic!min(T = u8)+
-[@ROOT@\modules\Basic\math.rig @ 62]
+[@ROOT@\modules\Basic\math.rig @ 61]
 basic_generic!main+
 [@ROOT@\tests\debug\basic_generic.rig @ 30]
 unsigned char a = 0x03
 unsigned char b = 0x04
 basic_generic!sqrt(T = float64):
-126:     #if T == float32 { return c_sqrtf(x); } else { return c_sqrt(x); }
+125:     #if T == float32 { return c_sqrtf(x); } else { return c_sqrt(x); }
 basic_generic!sqrt(T = float64)+
-[@ROOT@\modules\Basic\math.rig @ 126]
+[@ROOT@\modules\Basic\math.rig @ 125]
 basic_generic!main+
 [@ROOT@\tests\debug\basic_generic.rig @ 31]
 double x = 2

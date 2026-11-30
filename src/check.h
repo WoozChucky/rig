@@ -345,7 +345,8 @@ bool check_reached_body(Checker *c, Ast_Proc *proc, Position at);
 // top-level #if read so far, in any branch of one, taken or not, decided or
 // not, at any depth, or among the declarations that joined the top level
 // through a taken branch since the base: the files a taken branch has
-// loaded so far (spec 4.9). If so, "'NAME' is declared in a top-level #if,
+// loaded so far (spec 4.9), a declaration a use at `at` would see (spec
+// 2.14). If so, "'NAME' is declared in a top-level #if,
 // so it can't decide another top-level #if" at `at`, missing file or not
 // (the name is known to be declared), and true. A name in a file not read
 // yet is neither, and stays unknown. The callers, which report a name

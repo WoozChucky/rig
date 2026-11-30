@@ -18522,14 +18522,15 @@ static void write_scope_module(Arena *a, String dir, const char *module, const c
     CHECK(os_write_file(string_printf(a, STR_FMT "/modules/%s/%s", STR_ARG(dir), module, file), str(text)));
 }
 
-// The messages of dir/main.rig, holding `text` (written there), loaded with
-// rig's own places and Preload and checked, sorted as rig prints them: each
-// "FILE:L:C: MESSAGE\n", FILE the file's path from dir with '/' between
-// its names. In the message, '\' is written '/', dir itself, relative or
-// absolute, DIR, and Preload's directory PRELOAD. Its tree in *tree when
-// given, in the arena.
-static String check_scoped(Arena *a, String dir, const char *text, Ast_File **tree = nullptr) {
-    String path = string_printf(a, STR_FMT "/main.rig", STR_ARG(dir));
+// The messages of dir/MAIN_FILE, main.rig unless given, holding `text`
+// (written there), loaded with rig's own places and Preload and checked,
+// sorted as rig prints them: each "FILE:L:C: MESSAGE\n", FILE the file's
+// path from dir with '/' between its names. In the message, '\' is written
+// '/', dir itself, relative or absolute, DIR, and Preload's directory
+// PRELOAD. Its tree in *tree when given, in the arena.
+static String check_scoped(Arena *a, String dir, const char *text, Ast_File **tree = nullptr,
+                           const char *main_file = "main.rig") {
+    String path = string_printf(a, STR_FMT "/%s", STR_ARG(dir), main_file);
     CHECK(os_write_file(path, str(text)));
     Diagnostics d = {};
     Ast_File *file = load_program(a, &d, path, str(text));
@@ -18617,28 +18618,55 @@ TEST(program_name_precedes_import) {
 
 TEST(imports_not_passed_on) {
     // m imports n, so m's code sees n's deep, and the program, importing
-    // m alone, doesn't.
+    // m alone, doesn't. Nor does a module ever see the program's names:
+    // m's call of the program's only_program is unknown.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "imports_not_passed_on");
-    write_scope_module(&a, dir, "m", "module.rig", "#import \"n\";\nuses_deep :: () { deep(); }\n");
+    write_scope_module(&a, dir, "m", "module.rig",
+                       "#import \"n\";\nuses_deep :: () { deep(); }\nuses_program :: () { only_program(); }\n");
     write_scope_module(&a, dir, "n", "module.rig", "deep :: () {}\n");
-    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nmain :: () { deep(); }\n"),
-              "main.rig:2:14: unknown identifier 'deep'\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nonly_program :: () {}\nmain :: () { deep(); }\n"),
+              "main.rig:3:14: unknown identifier 'deep'\n"
+              "modules/m/module.rig:3:22: unknown identifier 'only_program'\n");
     arena_free(&a);
 }
 
 TEST(import_ambiguity) {
     // Two imports' public Color, used: an error at each use, said once
-    // however many times the use is looked up, naming both in load order.
-    // The program's own Color takes precedence, and says nothing.
+    // however many times the use is looked up, naming both in load order,
+    // two uses on one line each said. So is pick, a procedure of both,
+    // called, as a value, and in a generic's body, which is looked at once
+    // for its unknown names and again as its instance's: once each, and
+    // nothing more, no unknown identifier. A generic struct of both, Box,
+    // called in a top-level constant, says only that: its type argument
+    // is no value to complain of. The program's own Color takes
+    // precedence, and says nothing.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "import_ambiguity");
-    write_scope_module(&a, dir, "m", "module.rig", "Color :: struct { v: int; }\n");
-    write_scope_module(&a, dir, "n", "module.rig", "Color :: struct { v: int; }\n");
+    write_scope_module(&a, dir, "m", "module.rig",
+                       "Color :: struct { v: int; }\npick :: () -> int { return 1; }\n"
+                       "Box :: struct (T: Type) { v: T; }\n");
+    write_scope_module(&a, dir, "n", "module.rig",
+                       "Color :: struct { v: int; }\npick :: () -> int { return 2; }\n"
+                       "Box :: struct (T: Type) { v: T; }\n");
     const char *both = "'Color' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
                        "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n";
+    const char *picks = "'pick' is both m's (at DIR/modules/m/module.rig:2:1) and n's (at "
+                        "DIR/modules/n/module.rig:2:1); import one by name, as in M :: #import \"m\";\n";
+    const char *boxes = "'Box' is both m's (at DIR/modules/m/module.rig:3:1) and n's (at "
+                        "DIR/modules/n/module.rig:3:1); import one by name, as in M :: #import \"m\";\n";
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#import \"n\";\nc: Color;\nf :: (x: Color) {}\nmain :: () {}\n"),
               string_cstr(&a, string_printf(&a, "main.rig:3:4: %smain.rig:4:10: %s", both, both)));
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#import \"n\";\nmain :: () { c: Color; d: Color; }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:3:17: %smain.rig:3:27: %s", both, both)));
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n#import \"n\";\n"
+                           "g :: (v: $T) -> int { return pick(); }\n"
+                           "main :: () { x := pick(); y := pick; z := g(1); }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:3:30: %smain.rig:4:19: %smain.rig:4:32: %s", picks, picks,
+                                            picks)));
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#import \"n\";\nL :: Box(int);\nmain :: () {}\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:3:6: %s", boxes)));
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\";\n#import \"n\";\nColor :: struct { v: int; }\nc: Color;\nmain :: () {}\n"),
               "");
@@ -18656,6 +18684,12 @@ TEST(file_only_import) {
     CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)), str("use_b :: () { pub(); }\n")));
     CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\n#load \"b.rig\";\nmain :: () {}\n"),
               "b.rig:1:15: unknown identifier 'pub'\n");
+    // b.rig importing m plainly too gives the whole program m's pub, and
+    // a.rig, which has it twice, file-only and through its scope, one
+    // declaration: m imported twice is one module, no ambiguity.
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
+                        str("#import \"m\";\nuse_b :: () { pub(); }\n")));
+    CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\n#load \"b.rig\";\nmain :: () {}\n"), "");
     arena_free(&a);
 }
 
@@ -18708,6 +18742,29 @@ TEST(module_main_is_no_entry) {
     }
     CHECK_EQ(mains, 2);
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n"), "main.rig:1:1: a procedure called 'main' is needed\n");
+    arena_free(&a);
+}
+
+TEST(program_main_is_one_name) {
+    // The program scope has one main, whatever its visibility: two files'
+    // #scope_file mains, which would otherwise never meet, clash, said at
+    // the later in load order, so the program has one entry point, the one
+    // check() holds to main's rules.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "program_main_is_one_name");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)),
+                        str("#scope_file\nmain :: (x: int) -> int { return x; }\n")));
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\n#scope_file\nmain :: () {}\n", &tree),
+              "a.rig:2:1: 'main' is already declared at DIR/main.rig:3:1\n");
+    s64 entries = 0;
+    for (s64 i = 0; i < tree->procs.count; i++) {
+        Ast_Proc *proc = tree->procs[i];
+        if (!proc->is_program_main) continue;
+        entries++;
+        CHECK_EQ(proc->pos.file, 0);
+    }
+    CHECK_EQ(entries, 1);
     arena_free(&a);
 }
 
@@ -18769,5 +18826,72 @@ TEST(decider_sees_its_scope) {
         CHECK(first->taken == first->then_block);
     }
     CHECK_EQ(decided, 1);
+    arena_free(&a);
+}
+
+TEST(decider_sees_only_what_its_file_sees) {
+    // A condition's name that a branch declares is "declared in a top-level
+    // #if" only when the condition's file would see that declaration: m's
+    // public shown, which the program imports, is; m's #scope_module deep,
+    // which the program never sees, is an unknown identifier.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "decider_sees_only_what_its_file_sees");
+    write_scope_module(&a, dir, "m", "module.rig",
+                       "#if OS == .WINDOWS { shown :: 1; } else { shown :: 2; }\n"
+                       "#scope_module\n"
+                       "#if OS == .WINDOWS { deep :: 1; } else { deep :: 2; }\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n"
+                           "#if deep > 0 { X :: 1; }\n"
+                           "#if shown > 0 { Y :: 1; }\n"
+                           "main :: () {}\n"),
+              "main.rig:2:5: unknown identifier 'deep'\n"
+              "main.rig:3:5: 'shown' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    arena_free(&a);
+}
+
+TEST(a_project_module_keeps_an_operator_against_the_program) {
+    // Spec 7.13: an operator a project's module and the program both
+    // declare is said at the program's, naming the module's, which serves
+    // on, as a module of Rig's own would: a module is a file outside the
+    // program's scope, wherever it is. m's own use chooses m's.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_project_module_keeps_an_operator_against_the_program");
+    write_scope_module(&a, dir, "m", "module.rig",
+                       "V :: struct { x: int; }\n"
+                       "operator + :: (a: V, b: V) -> V { return V.{a.x + b.x}; }\n"
+                       "twice :: (v: V) -> V { return v + v; }\n");
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n"
+                           "operator + :: (a: V, b: V) -> V { return V.{a.x * b.x}; }\n"
+                           "main :: () { w := twice(V.{3}); }\n",
+                           &tree),
+              "main.rig:2:1: 'operator+(V, V)' is already declared at DIR/modules/m/module.rig:2:1\n");
+    Ast_Proc *twice = (Ast_Proc *)top_level_named(tree, "twice");
+    Ast_Binary *sum = (Ast_Binary *)((Ast_Return *)twice->body->statements[0])->values[0];
+    CHECK(sum->call && sum->call->proc && sum->call->proc->pos.file == twice->pos.file);
+    for (s64 i = 0; i < tree->procs.count; i++) {
+        Ast_Proc *proc = tree->procs[i];
+        if (proc->op != TOKEN_EOF) CHECK_EQ(proc->refused, proc->pos.file == 0);
+    }
+    arena_free(&a);
+}
+
+TEST(a_main_file_module_shows_its_scope_module_names) {
+    // A module whose module.rig is the main file is the program's scope
+    // (spec 2.14), where #scope_module means what #scope_export does: n,
+    // importing it, sees its hid, but not part.rig's #scope_file own.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_main_file_module_shows_its_scope_module_names");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/rig.lock", STR_ARG(dir)), str("rig.lock 1\n")));
+    write_scope_module(&a, dir, "m", "part.rig", "#scope_file\nown :: () {}\n");
+    write_scope_module(&a, dir, "n", "module.rig",
+                       "#import \"m\";\nuse_hid :: () { hid(); }\nuse_own :: () { own(); }\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"n\";\n#load \"part.rig\";\nmain :: () { use_hid(); }\n"
+                           "#scope_module\nhid :: () {}\n",
+                           nullptr, "modules/m/module.rig"),
+              "modules/n/module.rig:3:17: unknown identifier 'own'\n");
     arena_free(&a);
 }

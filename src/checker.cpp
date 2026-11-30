@@ -3537,8 +3537,10 @@ static String shown_c_name(Arena *a, String name) {
 //   are the compiler's own". A program's own procedure called free is
 //   renamed and keeps working, being internal; a foreign one can't be.
 // These are checked for a foreign procedure without a string too, whose own
-// name is its C name, at that name. A foreign main is reported as needing
-// a body already, so only __rig_ is checked there.
+// name is its C name, at that name. The program's foreign main is reported
+// as needing a body already, so only __rig_ is checked there; a module's
+// main is an ordinary procedure (spec 7.4), whose own name as a C name is
+// refused as a string's is.
 static void check_c_name(Checker *c, Ast_Proc *proc) {
     String name = proc->has_c_name ? proc->c_name : proc->name;
     Position at = proc->has_c_name ? proc->c_name_pos : proc->pos;
@@ -3555,7 +3557,7 @@ static void check_c_name(Checker *c, Ast_Proc *proc) {
     if (zero || space) {
         diag_error(c->diag, at, "'" STR_FMT "' can't be a C function's name: it has %s",
                    STR_ARG(shown_c_name(c->arena, name)), zero ? "a zero byte" : "white space");
-    } else if (proc->has_c_name && string_eq(name, str("main"))) {
+    } else if ((proc->has_c_name || check_scope_of(c, proc->pos.file) != 0) && string_eq(name, str("main"))) {
         diag_error(c->diag, at, "'main' can't be a C function's name: it's where the program starts");
     } else if (name.count >= 6 && string_eq(string_slice(name, 0, 6), str("__rig_"))) {
         diag_error(c->diag, at,
@@ -4888,6 +4890,15 @@ static Ast *declared_in_scope(Checker *c, s32 scope, s32 file, String name, Visi
     return first;
 }
 
+// The visibility a declaration of `name` in `scope`, of visibility `v`,
+// meets the others with (declared_in_scope): its own, but the program
+// scope's main is one name whatever its visibility (spec 7.4), so a
+// #scope_file main meets every other file's main too: the program has one
+// entry point.
+static Visibility meets_as(s32 scope, String name, Visibility v) {
+    return scope == 0 && string_eq(name, str("main")) ? VISIBILITY_EXPORT : v;
+}
+
 // The top level's names, scope by scope (spec 2.14, 4.6), so procedures,
 // globals, constants, structs and enums can be used before they're
 // declared. A declaration goes into its file's #scope_file names
@@ -4905,9 +4916,10 @@ static Ast *declared_in_scope(Checker *c, s32 scope, s32 file, String name, Visi
 // Then the whole declarations of `declarations`, in order, load order: a
 // name declared twice in one set keeps the earlier declaration and is
 // reported at the later one. The program scope's main, whatever its
-// visibility, is where the program starts (Ast_Proc.is_program_main). The
-// scopes' #imports are listed first (declare_imports). Each struct gets its Type
-// here, if it has none yet (a decider made it, and what it worked out uses
+// visibility, is where the program starts (Ast_Proc.is_program_main): one
+// name, which a #scope_file main in another file of the program meets too
+// (meets_as), so there is one. The scopes' #imports are listed first
+// (declare_imports). Each struct gets its Type here, if it has none yet (a decider made it, and what it worked out uses
 // it), still without its layout, so a pointer can name it from anywhere; one a
 // decider found in a circle, or too big, is done, and keeps having none; a
 // generic one never has one, being no type (spec 3.23). Each enum gets its
@@ -4985,7 +4997,7 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         s32 scope = check_scope_of(c, file);
         Visibility v = visibility_of(decl);
         Ast *earlier = preload >= 0 && scope != preload ? public_name(c, preload, name) : nullptr;
-        if (!earlier) earlier = declared_in_scope(c, scope, file, name, v);
+        if (!earlier) earlier = declared_in_scope(c, scope, file, name, meets_as(scope, name, v));
         if (earlier) {
             if (report) {
                 Position at = earlier->pos;
@@ -5092,7 +5104,7 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         }
         if (table_get(&c->predeclared, proc->name)) continue;
         if (preload >= 0 && scope != preload && public_name(c, preload, proc->name)) continue;
-        if (declared_in_scope(c, scope, file, proc->name, proc->visibility)) continue;
+        if (declared_in_scope(c, scope, file, proc->name, meets_as(scope, proc->name, proc->visibility))) continue;
         Table<Ast *> *into = proc->visibility == VISIBILITY_FILE ? &c->file_names[file] : &c->check_scopes[scope].names;
         table_put(into, proc->name, proc);
         if (proc->visibility == VISIBILITY_FILE) c->check_scopes[scope].file_only++;
@@ -5162,9 +5174,34 @@ void check_decider_free(Checker *c) {
     free(c);
 }
 
+// Whether top-level declaration `decl` is one a use at `at` would see
+// (spec 2.14), had it been declared outside every #if: one of at's own
+// file, one of at's scope that isn't another file's #scope_file one, or a
+// public one of a scope at's file or scope imports, or of Preload. The
+// imports are read from the tree's loads, so a file read since the decider
+// was made counts as check() will count it.
+static bool seen_from(Checker *c, Ast *decl, Position at) {
+    s32 file = decl->pos.file;
+    if (file == at.file) return true;
+    s32 scope = check_scope_of(c, file), at_scope = check_scope_of(c, at.file);
+    Visibility v = visibility_of(decl);
+    if (scope == at_scope) return v != VISIBILITY_FILE;
+    if (v != VISIBILITY_EXPORT && !(v == VISIBILITY_MODULE && scope == 0)) return false;
+    if (scope == c->file->preload_scope) return true;
+    for (s64 i = 0; i < c->file->loads.count; i++) {
+        Ast_Load *load = c->file->loads[i];
+        if (load->imports != scope) continue;
+        s32 holder = load->pos.file;
+        if (load->visibility == VISIBILITY_FILE ? holder == at.file : check_scope_of(c, holder) == at_scope) return true;
+    }
+    return false;
+}
+
 // Whether `block`, a top-level #if's branch, declares `name` right inside
-// it; the #ifs nested in it are added to *nested, to look into in turn.
-static bool branch_declares(Ast_Block *block, String name, Array<Ast_If_Directive *> *nested) {
+// it, a declaration a use at `at` would see (seen_from); the #ifs nested in
+// it are added to *nested, to look into in turn.
+static bool branch_declares(Checker *c, Ast_Block *block, String name, Position at,
+                            Array<Ast_If_Directive *> *nested) {
     for (s64 i = 0; i < block->statements.count; i++) {
         Ast *s = block->statements[i];
         switch (s->kind) {
@@ -5173,7 +5210,7 @@ static bool branch_declares(Ast_Block *block, String name, Array<Ast_If_Directiv
         case AST_CONST:
         case AST_STRUCT:
         case AST_ENUM:
-            if (string_eq(declared_name(s), name)) return true;
+            if (string_eq(declared_name(s), name) && seen_from(c, s, at)) return true;
             break;
         case AST_IF_DIRECTIVE: array_add(nested, (Ast_If_Directive *)s); break;
         default: break;  // a #load, an #import or a #run declares nothing
@@ -5185,15 +5222,18 @@ static bool branch_declares(Ast_Block *block, String name, Array<Ast_If_Directiv
 // The declarations that joined the top level since the base first, then
 // every branch of every top-level #if read so far, the nested #ifs' through
 // a worklist rather than by recursion, and an else #if chain along a loop:
-// a chain of generated arms may be long (parse_if says why).
+// a chain of generated arms may be long (parse_if says why). Only those
+// the use at `at` would see count (seen_from): a name only another scope,
+// or another file's #scope_file, declares is no name of at's, and is
+// unknown there.
 bool check_in_a_branch(Checker *c, String name, Position at) {
     Ast_File *file = c->file;
     bool found = false;
     for (s64 i = c->base_procs; i < file->procs.count && !found; i++) {
-        found = string_eq(file->procs[i]->name, name);
+        found = string_eq(file->procs[i]->name, name) && seen_from(c, file->procs[i], at);
     }
     for (s64 i = c->base_globals; i < file->globals.count && !found; i++) {
-        found = string_eq(declared_name(file->globals[i]), name);
+        found = string_eq(declared_name(file->globals[i]), name) && seen_from(c, file->globals[i], at);
     }
     Array<Ast_If_Directive *> work = {};
     for (s64 i = 0; i < file->ifs.count; i++) array_add(&work, file->ifs[i]);
@@ -5201,10 +5241,12 @@ bool check_in_a_branch(Checker *c, String name, Position at) {
         Ast *part = array_pop(&work);
         while (part && part->kind == AST_IF_DIRECTIVE && !found) {
             Ast_If_Directive *arm = (Ast_If_Directive *)part;
-            found = branch_declares(arm->then_block, name, &work);
+            found = branch_declares(c, arm->then_block, name, at, &work);
             part = arm->else_part;
         }
-        if (part && part->kind == AST_BLOCK && !found) found = branch_declares((Ast_Block *)part, name, &work);
+        if (part && part->kind == AST_BLOCK && !found) {
+            found = branch_declares(c, (Ast_Block *)part, name, at, &work);
+        }
     }
     array_free(&work);
     if (found) {

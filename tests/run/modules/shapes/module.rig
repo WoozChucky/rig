@@ -11,6 +11,21 @@ shapes_total :: () -> int {
     return helper(count);
 }
 
+// A main of shapes' own, an ordinary procedure (spec 7.4): only the
+// program's main is where the program starts, so this one is neither
+// exported nor given the command line, and it may be a value, and be
+// called while compiling. count grown by 100.
+main :: () { count += 100; }
+
+// shapes' main called through a value and directly: count, grown by 200,
+// times 10.
+shapes_mains :: () -> int {
+    f := main;
+    f();
+    main();
+    return helper(count);
+}
+
 // An Item of shapes' own, beside the program's of the same name.
 Item :: struct { size: int; }
 

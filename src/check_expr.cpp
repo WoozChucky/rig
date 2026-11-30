@@ -1697,7 +1697,10 @@ static Ast_Struct *generic_struct_called(Checker *c, Ast *e) {
 // arguments itself, and finds the instance they make, which it then calls
 // (check_generic_call). A broken callee may have been a generic, whose $T:
 // Type parameter takes a type: an argument that names one is checked as a
-// type value (check_type_value), so it says nothing more.
+// type value (check_type_value), so it says nothing more. So may a name two
+// imports have, said already (check_said_ambiguous), which means neither,
+// nothing more being said of it (spec 2.14): Box(int), with two imports'
+// generic Box.
 static Type *check_call(Checker *c, Ast_Call *call) {
     // A call of a generic struct is its instance (spec 3.23), a type, which
     // is no value here: "'Map(string, int)' is a type, not a value", at its
@@ -1714,6 +1717,7 @@ static Type *check_call(Checker *c, Ast_Call *call) {
     bool known = check_callee(c, call);
     bool generic = known && call->proc && call->proc->is_generic;
     bool broken = known && call->proc && call->proc->is_broken;
+    bool ambiguous = !known && call->callee->kind == AST_NAME && check_said_ambiguous(c, call->callee->pos);
     if (generic) {
         if (!check_generic_call(c, call)) {
             call->proc = nullptr;
@@ -1724,7 +1728,7 @@ static Type *check_call(Checker *c, Ast_Call *call) {
             Ast *arg = call->args[i];
             if (arg->kind == AST_SPREAD) {
                 check_spread_argument(c, (Ast_Spread *)arg);
-            } else if (broken && expr_names_type(c, arg)) {
+            } else if ((broken || ambiguous) && expr_names_type(c, arg)) {
                 check_type_value(c, arg);
             } else {
                 check_value(c, arg);

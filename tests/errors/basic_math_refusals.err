@@ -67,7 +67,7 @@ tests/errors/basic_math_refusals.rig:37:12: error: 'trunc' refused T = bool: tru
 tests/errors/basic_math_refusals.rig:38:12: error: 'mod' refused T = bool: mod takes a float32 or a float64
         c19 := mod(true, true);
                ^
-@MODULES@/Basic/math.rig:62:10: error: '<' needs numbers, not 'Vec2'
+@MODULES@/Basic/math.rig:61:10: error: '<' needs numbers, not 'Vec2'
         if b < a { return b; }
              ^
     in 'min' with T = Vec2, called at tests/errors/basic_math_refusals.rig:19:10

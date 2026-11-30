@@ -868,8 +868,11 @@
 //   reached from a condition directly or through constants and types, is
 //   "'LEVEL' is declared in a top-level #if, so it can't decide another
 //   top-level #if", at the use: it can't be known before the #ifs that
-//   declare it are decided. A name in a file not read yet is unknown, as one
-//   declared nowhere is (unless a load or a condition has failed). A #run
+//   declare it are decided. Only a declaration the use's file would see
+//   counts (spec 2.14): another scope's #scope_module name, or another
+//   file's #scope_file one, is no name of the file's, and is unknown. A
+//   name in a file not read yet is unknown, as one declared nowhere is
+//   (unless a load or a condition has failed). A #run
 //   reached from a condition, one whose operand is a constant too, is "a
 //   top-level #if's condition can't run code while compiling, for now", at
 //   the #run, which then has no value (has_failed_run). A condition in a body
@@ -1960,7 +1963,8 @@
 //   procedure or a global called as a C function is.
 // - A C name, written or the procedure's own, is none the compiler defines
 //   itself: "'main' can't be a C function's name: it's where the program
-//   starts" (for a string; a foreign main needs a body, below), and
+//   starts" (for a string, or a module's foreign main; the program's
+//   foreign main needs a body, below), and
 //   "'__rig_panic' can't be a C function's name: names starting with
 //   __rig_ are the compiler's own", at the string, or at the name.
 // - main must exist as a procedure, have a body, take nothing and return

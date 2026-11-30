@@ -2483,8 +2483,8 @@ TEST(the_program_keeps_its_names_against_a_module) {
 TEST(a_module_keeps_an_operator_against_the_program) {
     // Issue #230, spec 7.13: an operator both the program and a module
     // declare is said at the program's, naming the module's, which serves
-    // on, as a module's name is kept (the test above), though the main
-    // file's come first in load order: the same
+    // on, so the module's code means what it says, operators being in no
+    // scope, though the main file's come first in load order: the same
     // types (+), the module's #symmetric serving the program's (*), and the
     // program's #symmetric serving the module's (&), each message said from
     // the program's side. Vecs's own uses of the three choose its own,

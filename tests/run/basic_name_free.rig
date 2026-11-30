@@ -4,8 +4,9 @@
 // files, while Basic's code keeps using Basic's. This file's min and its
 // #scope_file Table, load/basic_name_taken_outer.rig's sort (this file
 // #loads it) and load/basic_name_taken_inner.rig's hash (outer.rig #loads
-// it) are the program's. min(1, 2) is the program's (int, int) min, not
-// Basic's generic one; Table.{7} is this file's struct. The inner file
+// it) are the program's. min(3, 1, 2) is the program's three-argument
+// min, which Basic's two-argument one couldn't take; Table.{7} is this
+// file's struct. The inner file
 // can't see this file's Table, so Table(string, int) there is Basic's,
 // whose table_set still hashes its key with Basic's own generic hash, not
 // the program's (int) one. sort_me calls the program's sort, which sorts
@@ -13,9 +14,11 @@
 #import "Basic";
 #load "load/basic_name_taken_outer.rig";
 
-min :: (a: int, b: int) -> int {
-    if a < b { return a; }
-    return b;
+min :: (a: int, b: int, c: int) -> int {
+    smallest := a;
+    if b < smallest { smallest = b; }
+    if c < smallest { smallest = c; }
+    return smallest;
 }
 
 #scope_file
@@ -23,7 +26,7 @@ Table :: struct { x: int; }
 #scope_export
 
 main :: () {
-    print_int(min(1, 2));
+    print_int(min(3, 1, 2));
     print_line("");
     print_int(Table.{7}.x);
     print_line("");
