@@ -8365,6 +8365,151 @@ TEST(ir_numbers_c_call_parameters_by_their_parts) {
     arena_free(&a);
 }
 
+// An Empty, of size 0, given to Rig by a foreign procedure and by a #c_call
+// one.
+static const char *const C_EMPTY_RESULT = "Empty :: struct { }\n"
+                                          "none :: (k: int) -> Empty #foreign libc;\n"
+                                          "give :: (k: int) -> Empty #c_call { return .{}; }\n"
+                                          "main :: () {\n"
+                                          "    e := none(1);\n"
+                                          "    g := give(2);\n"
+                                          "}\n";
+
+TEST(ir_lowers_empty_c_results) {
+    // On Linux C returns an Empty as nothing (IGNORED): none and give have
+    // no result and no hidden pointer, and each call passes k alone, its
+    // value an empty slot of its own; give's return works the literal out
+    // and drops it, a bare ret, putting nothing through %0, which is k.
+    Arena a = arena_make();
+    String ir = ir_print(&a, lower_source(&a, C_EMPTY_RESULT, TARGET_LINUX_X64));
+    CHECK(contains(ir, "foreign proc @none(i64)\n"));
+    CHECK(contains(ir, "proc @give(i64) {\n"
+                       "b0:\n"
+                       "  %1 = local i64\n"
+                       "  store i64 %0, %1\n"
+                       "  %2 = local 0 align 1\n"  // the literal
+                       "  zero %2, 0\n"
+                       "  ret\n"
+                       "}\n"));
+    CHECK(contains(proc_ir(ir, "main"), "  %0 = local 0 align 1\n"  // e
+                                        "  %1 = const i64 1\n"
+                                        "  call @none(%1)\n"
+                                        "  %2 = local 0 align 1\n"  // the call's value
+                                        "  copy %0, %2, 0\n"
+                                        "  %3 = local 0 align 1\n"  // g
+                                        "  %4 = const i64 2\n"
+                                        "  call @give(%4)\n"
+                                        "  %5 = local 0 align 1\n"
+                                        "  copy %3, %5, 0\n"));
+    // On Windows an Empty, neither 1, 2, 4 nor 8 bytes, is returned
+    // through a hidden pointer (sret), the first parameter, before k.
+    ir = ir_print(&a, lower_source(&a, C_EMPTY_RESULT, TARGET_WINDOWS_X64));
+    CHECK(contains(ir, "foreign proc @none(ptr sret, i64)\n"));
+    CHECK(contains(ir, "proc @give(ptr sret, i64) {\n"));
+    CHECK(contains(proc_ir(ir, "give"), "  copy %0, %3, 0\n"
+                                        "  ret\n"));
+    CHECK(contains(proc_ir(ir, "main"), "  call @give(%4, %5)\n"));
+    arena_free(&a);
+}
+
+TEST(ir_marks_modules_that_pass_aggregates_to_c) {
+    // Ir_Module.uses_c_abi is set once a C signature passes or returns an
+    // aggregate, whatever the target: by a foreign procedure's result
+    // alone, and by a call through a #c_call value alone. A module whose C
+    // signatures are all scalars never sets it, so it may be emitted for
+    // either target.
+    Arena a = arena_make();
+    const char *scalars = "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                          "twice :: (n: int) -> int #c_call { return n * 2; }\n"
+                          "main :: () { puts(\"hi\"); f := twice; n := f(2); }\n";
+    const char *result = "Vec2 :: struct { x: float32; y: float32; }\n"
+                         "make :: () -> Vec2 #foreign libc;\n"
+                         "main :: () { }\n";
+    const char *value = "Vec2 :: struct { x: float32; y: float32; }\n"
+                        "main :: () { f : (Vec2) -> int #c_call; n := f(.{1, 2}); }\n";
+    Target targets[] = {TARGET_LINUX_X64, TARGET_WINDOWS_X64};
+    for (Target target : targets) {
+        CHECK(!lower_source(&a, scalars, target)->uses_c_abi);
+        CHECK(lower_source(&a, result, target)->uses_c_abi);
+        CHECK(lower_source(&a, value, target)->uses_c_abi);
+    }
+    arena_free(&a);
+}
+
+// The first call through a value in p, or null.
+static Ir_Instr *first_indirect_call(Ir_Proc *p) {
+    for (s64 b = 0; b < p->blocks.count; b++) {
+        for (s64 i = 0; i < p->blocks[b]->instrs.count; i++) {
+            if (p->blocks[b]->instrs[i].op == IR_CALL_INDIRECT) return &p->blocks[b]->instrs[i];
+        }
+    }
+    return nullptr;
+}
+
+// A call through a #c_call value of a procedure taking and giving a Matrix
+// of 64 bytes.
+static const char *const C_CALL_MATRIX_VALUE = "Matrix :: struct { m: [16]float32; }\n"
+                                               "main :: () {\n"
+                                               "    f : (Matrix) -> Matrix #c_call;\n"
+                                               "    m: Matrix;\n"
+                                               "    n := f(m);\n"
+                                               "}\n";
+
+TEST(ir_calls_c_call_values_with_their_own_signature) {
+    // A call through a #c_call value passes what C takes, and its signature
+    // says so, for the backend's function type: the result's temporary
+    // first, through sret, then m's copy, byval on Linux, by reference on
+    // Windows. f is in %0 and m in %2.
+    const char *passed = "  %3 = local 64 align 4\n"  // n
+                         "  %4 = load ptr %0\n"
+                         "  %5 = local 64 align 4\n"  // the result, through sret
+                         "  %6 = local 64 align 4\n"  // m's copy
+                         "  copy %6, %2, 64\n";
+    const char *called = "  call %4(%5, %6)\n"
+                         "  copy %3, %5, 64\n";
+    Arena a = arena_make();
+    Target targets[] = {TARGET_LINUX_X64, TARGET_WINDOWS_X64};
+    s64 byvals[] = {64, 0};
+    for (s64 i = 0; i < 2; i++) {
+        Ir_Module *m = lower_source(&a, C_CALL_MATRIX_VALUE, targets[i]);
+        String ir = ir_print(&a, m);
+        CHECK(contains(ir, passed));
+        CHECK(contains(ir, called));
+        Ir_Instr *call = first_indirect_call(ir_proc_named(m, "main"));
+        CHECK(call != nullptr);
+        if (!call) continue;
+        Ir_Proc *s = call->signature;
+        CHECK(s->c_abi && s->sret && s->results.count == 0);
+        CHECK_EQ(s->params.count, 2);
+        if (s->params.count != 2) continue;
+        CHECK(s->params[0].type == IR_PTR && s->params[0].byval == 0);
+        CHECK(s->params[1].type == IR_PTR && s->params[1].byval == byvals[i]);
+    }
+    arena_free(&a);
+}
+
+TEST(lowering_on_demand_lowers_c_signatures_for_the_host) {
+    // The interpreter calls the host's C, so a #run's world is lowered for
+    // target_host() whatever the program's target: scale takes and gives
+    // its Vector2 as an f64 piece on Linux, an i64 on Windows.
+    Arena a = arena_make();
+    Lowered_Runs r = lower_runs_of(&a,
+                                   "Vector2 :: struct { x: float32; y: float32; }\n"
+                                   "scale :: (v: Vector2, k: float32) -> Vector2 #c_call { return .{v.x * k, v.y * k}; }\n"
+                                   "X :: #run scale(.{1, 2}, 3).y;\n"
+                                   "main :: () { }\n");
+    ir_lower_run(r.lowering, constant_run(r.file, "X"));
+    CHECK(r.module->target == target_host() && r.module->uses_c_abi);
+    String ir = ir_print(&a, r.module);
+    if (target_host() == TARGET_LINUX_X64) {
+        CHECK(contains(ir, "proc @scale(f64, f32) -> f64 {\n"));
+    } else {
+        CHECK(contains(ir, "proc @scale(i64, f32) -> i64 {\n"));
+    }
+    lowered_runs_free(&r);
+    arena_free(&a);
+}
+
 TEST(ir_passes_left_out_defaults_to_c) {
     // A call that leaves a C signature's defaults out passes each as C
     // takes it: the #caller_location temporary, 32 bytes, filled with the

@@ -1116,8 +1116,9 @@ static s32 result_pointers(Lowering *l, Ast_Proc *proc) {
 
 // A temporary for an aggregate of type t that C passes in pieces: a slot
 // of c_piece_bytes(t) bytes, aligned to 8, its size rounded up to 8 on
-// Linux, so each piece, an i64 or an f64 at offset 0 or 8, is loaded or
-// stored whole inside it and aligned; the bytes past the value's are
+// Linux, so each piece (an i64 or an f64 at offset 0 or 8 on Linux, the
+// one iN of its size at 0 on Windows) is loaded or stored whole inside it
+// and aligned; the bytes past the value's are
 // undefined, as C leaves the rest of an eightbyte. Its address:
 //
 //     %n = local 8 align 8       (a Vector2, or an S3 of 3 bytes on Linux)
@@ -3046,12 +3047,16 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //                                %4 = call @printf(%1, %3)
 //
 //     c := add(a, b);            %12 = local 8 align 4     (c; add :: (a: Vector2, b: Vector2) -> Vector2
-//                                %13 = load f64 %0         #foreign libc, on Linux: a in %0, b in %6)
-//                                %14 = load f64 %6
-//                                %15 = call @add(%13, %14)
-//                                %16 = local 8 align 8     (the result's piece slot)
-//                                store f64 %15, %16
-//                                copy %12, %16, 8
+//                                %13 = local 8 align 8     #foreign libc, on Linux: a in %0, b in %6,
+//                                copy %13, %0, 8           each copied into a piece slot, as it's
+//                                %14 = load f64 %13        aligned to 4 only, below its f64 piece)
+//                                %15 = local 8 align 8
+//                                copy %15, %6, 8
+//                                %16 = load f64 %15
+//                                %17 = call @add(%14, %16)
+//                                %18 = local 8 align 8     (the result's piece slot)
+//                                store f64 %17, %18
+//                                copy %12, %18, 8
 //
 //     f(1);                      %1 = load ptr %0          (f, in the slot %0)
 //                                %2 = const i64 1
