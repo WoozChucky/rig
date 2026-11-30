@@ -1491,9 +1491,10 @@
 //   readable name (the Ir_Proc's source_name); one in an instance's body
 //   is followed, after its frames, by that instance's chain.
 // - What lowering may rely on: no generic procedure is lowered, and no
-//   call's proc is one; each instance is a procedure, keyed by its symbol
-//   (lower.cpp's proc_symbol), after the program's own procedures; no
-//   call holds an argument for a baked parameter.
+//   call's proc is one; each instance is a procedure, keyed by its node
+//   (lower.cpp's proc_index, declaration_key), its symbol made by
+//   symbol_of, after the program's own procedures; no call holds an
+//   argument for a baked parameter.
 //
 // Type aliases (issue #227, spec 3.22).
 // - `Name :: e;` is a constant to the parser, which can't tell `X :: Y;`

@@ -657,8 +657,10 @@ static LLVMValueRef llvm_global(Body *body, s32 n) {
 //   Preload's are in none. The unit stays C (begin_debug_info), and gdb,
 //   which reads no namespace of a C unit, names them as before,
 //   skip_spaces, so its `break skip_spaces` stops in every module's.
-//   Within a namespace no two types share a name (Type.debug_name), as cdb
-//   finds the layout behind a pointer by the struct's name alone.
+//   Within a namespace no two types share a name (Type.debug_name; a view
+//   or a resizable array, in none, is named after its element's,
+//   []json::Color: composite_name), as cdb finds the layout behind a
+//   pointer by the struct's name alone.
 //
 // The IR knows all of it (ir.h's "Debug information"): each instruction's
 // position and scope, each procedure's source name, position, scopes and
@@ -930,12 +932,15 @@ static unsigned composite_tag(Type *t) {
 // The name of t's composite debug type: a struct's or a union's own, as a
 // debugger names it (Type.debug_name: Node$2, an instance's Box(json::Color);
 // spec 10.7), in its namespace (type_debug_scope); empty for an anonymous
-// member's, which C's have none of either (spec 3.19); any other type's as
-// Rig names it ("[]int", "string"). So no two of the program's types share
-// a name in one namespace, which cdb needs: it finds the layout behind a
-// pointer by the struct's name alone.
+// member's, which C's have none of either (spec 3.19); any other type's,
+// in no namespace, as Rig names it with its element named as a debugger
+// names it (type_name_debug: "[]int", "string", "[]json::Color",
+// "[..]Node$2"). So no two of the program's types share a name in one
+// namespace, which cdb needs: it finds the layout behind a pointer by the
+// struct's name alone, and json's []Color and paint's would otherwise be
+// one "[]Color".
 static String composite_name(Backend *b, Type *t) {
-    if (t->kind != TYPE_STRUCT) return type_name(b->arena, t);
+    if (t->kind != TYPE_STRUCT) return type_name_debug(b->arena, t);
     return t->debug_name.count ? t->debug_name : t->name;
 }
 
@@ -1371,8 +1376,8 @@ static Debug_Type debug_type_at(Backend *b, Type *t, s32 depth) {
         return remember_debug_type(b, t, Debug_Type{debug_pointer(b, signature), levels});
     }
     case TYPE_VIEW:
-    case TYPE_STRING: return debug_struct(b, t, type_name(b->arena, t), depth, view_members);
-    case TYPE_RESIZABLE: return debug_struct(b, t, type_name(b->arena, t), depth, resizable_members);
+    case TYPE_STRING: return debug_struct(b, t, composite_name(b, t), depth, view_members);
+    case TYPE_RESIZABLE: return debug_struct(b, t, composite_name(b, t), depth, resizable_members);
     case TYPE_STRUCT:
         return debug_struct(b, t, composite_name(b, t), depth, t->is_tagged ? tagged_members : struct_members);
     default: RIG_ASSERT(!"a type no variable has"); return {};

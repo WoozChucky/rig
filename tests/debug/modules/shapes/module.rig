@@ -3,18 +3,24 @@
 // namespace (spec 10.7). Its Color and its Node are laid out otherwise
 // than paint's, and nodes.rig has a Node of its own too, Node$2 to a
 // debugger; a global pointer to each lets the debugger show which layout
-// it finds behind it. helper is shapes' alone, and paint has one too.
+// it finds behind it, and so does a view of Colors, in a Holder, as paint's
+// view of its own Colors does. helper is shapes' alone, and paint has one
+// too.
 #load "nodes.rig";
 
 Color :: struct { r: int; r2: int; }
+Holder :: struct { items: []Color; }
 
 shapes_color: *Color;
 shapes_node: *Node;
+shapes_holder: Holder;
 
-// Points shapes' pointers at shapes' values, then calls helper.
+// Points shapes' pointers and view at shapes' values, then calls helper.
 shapes_run :: () -> int {
     shapes_color = *color;
     shapes_node = *node;
+    shapes_holder.items.data = shapes_color;
+    shapes_holder.items.count = 1;
     point_nodes();
     return helper(shapes_color.r2);
 }

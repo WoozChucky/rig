@@ -8095,14 +8095,17 @@ static Ir_Global *ir_global_named(Ir_Module *m, const char *name) {
 }
 
 TEST(module_symbols_are_unique) {
-    // Modules m and n each declare a helper, a count, a Color with an
-    // operator + on it, a generic pick used with int and C's puts; the
-    // program declares a helper of its own in each of two files, each
-    // #scope_file, which never meet. Each is a procedure or a global of its
-    // own, under a symbol of its own: a debugger and the interpreter's
-    // frames know each by its Rig name in its module's namespace
-    // (debug_scope, source_name), and a foreign one links to its C function
-    // by its C name. The program's main stays main, exported.
+    // Modules m and n each declare a helper, a count, a constant LIMIT, a
+    // Color with an operator + on it, a generic pick used with int, a
+    // #c_call compare and C's puts; the program declares a helper and a
+    // count of its own in each of two files, each #scope_file, which never
+    // meet. Each is a procedure or a global of its own, under a symbol of
+    // its own: a debugger and the interpreter's frames know each by its Rig
+    // name in its module's namespace (debug_scope, source_name), and a
+    // foreign one links to its C function by its C name. The first of the
+    // program's helpers in load order, main.rig's on line 6, is helper, and
+    // b.rig's, on line 3, helper$2. The program's main stays main,
+    // exported.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "module_symbols_are_unique");
     const char *names[] = {"m", "n"};
@@ -8111,19 +8114,21 @@ TEST(module_symbols_are_unique) {
                                     "Color :: struct { v: int; }\n"
                                     "operator + :: (a: Color, b: Color) -> Color { return .{a.v + b.v}; }\n"
                                     "count := 0;\n"
+                                    "LIMIT :: 3;\n"
                                     "helper :: () -> int { count += 1; return count; }\n"
                                     "pick :: (v: $T) -> T { return v; }\n"
+                                    "compare :: (a: *void, b: *void) -> s32 #c_call { return 0; }\n"
                                     "puts :: (s: *u8) -> s32 #foreign libc;\n"
                                     "%s_use :: () -> int { c := Color.{1} + Color.{2}; puts(\"%s\"); "
-                                    "return pick(helper()) + c.v; }\n",
+                                    "return pick(helper()) + c.v + cast(int) compare(null, null) + LIMIT; }\n",
                                     name, name);
         write_scope_module(&a, dir, name, "module.rig", string_cstr(&a, text));
     }
     CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
-                        str("b_use :: () { helper(); }\n#scope_file\nhelper :: () {}\n")));
+                        str("b_use :: () { helper(); count += 1; }\n#scope_file\nhelper :: () {}\ncount := 0;\n")));
     const char *main_text = "#import \"m\";\n#import \"n\";\n#load \"b.rig\";\n"
-                            "main :: () { helper(); m_use(); n_use(); b_use(); }\n"
-                            "#scope_file\nhelper :: () {}\n";
+                            "main :: () { helper(); m_use(); n_use(); b_use(); count += 1; }\n"
+                            "#scope_file\nhelper :: () {}\ncount := 0;\n";
     String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
     CHECK(os_write_file(path, str(main_text)));
     Ast_File *tree = nullptr;
@@ -8147,6 +8152,8 @@ TEST(module_symbols_are_unique) {
         {"n.pick$T$int", "pick(T = int)", "n"},
         {"m.operator$add$Color$Color", "operator+(Color, Color)", "m"},
         {"n.operator$add$Color$Color", "operator+(Color, Color)", "n"},
+        {"m.compare", "compare", "m"},
+        {"n.compare", "compare", "n"},
         {"m.puts", "puts", "m"},
         {"n.puts", "puts", "n"},
         {"main", "main", ""},
@@ -8163,6 +8170,10 @@ TEST(module_symbols_are_unique) {
     // A foreign procedure's C name is given wherever its symbol isn't it.
     Ir_Proc *puts = ir_proc_named(m, "m.puts");
     if (puts) CHECK_STR(puts->c_name, "puts");
+    // The program's helpers in load order: main.rig's, then b.rig's.
+    Ir_Proc *first = ir_proc_named(m, "helper"), *second = ir_proc_named(m, "helper$2");
+    if (first) CHECK_EQ(first->pos.line, 6);
+    if (second) CHECK_EQ(second->pos.line, 3);
     const char *globals[] = {"m.count", "n.count"};
     for (s64 i = 0; i < 2; i++) {
         Ir_Global *g = ir_global_named(m, globals[i]);
@@ -8176,6 +8187,8 @@ TEST(module_symbols_are_unique) {
     CHECK(contains(proc_ir(ir, "m.helper"), "  ; source m::helper at "));
     CHECK(contains(proc_ir(ir, "helper$2"), "  ; source helper at "));
     CHECK(contains(ir, "global @n.count: i64 = 0\n  ; source n::count, type int at "));
+    CHECK(contains(ir, "; const m::LIMIT int "));
+    CHECK(contains(ir, "global @count$2: i64 = 0\n  ; source count, type int at "));
     // No two of the program's procedures and globals share a symbol.
     Table<bool> seen = {};
     for (s64 i = 0; i < m->procs.count; i++) {

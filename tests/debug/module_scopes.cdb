@@ -15,6 +15,8 @@ k
 ?? box_s->held.r2
 ?? box_p
 ?? box_p->held.r
+?? shapes::shapes_holder.items
+?? shapes::shapes_holder.items.data->r2
 dt module_scopes!shapes::Node
 dt module_scopes!shapes::Node$2
 bc *
@@ -24,4 +26,6 @@ k
 ?? paint::paint_color->g
 ?? paint::paint_color->r
 ?? paint::paint_node->b
+?? paint::paint_view
+?? paint::paint_view->data->r
 q

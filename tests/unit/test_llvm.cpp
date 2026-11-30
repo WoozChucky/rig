@@ -3297,32 +3297,57 @@ TEST(module_declarations_in_namespaces) {
     // namespace, m, made once, beside the program's of the same names in
     // their files; an instance of the program's generic Box made with m's
     // Color is the program's, named with its argument qualified,
-    // Box(m::Color), apart from the program's Box(Color). Two #scope_file
-    // Nodes of the program's, in two files, are Node and Node$2, so a
-    // debugger tells their layouts apart.
+    // Box(m::Color), apart from the program's Box(Color), and m's types at
+    // every depth so too: Box(*m::Color), Box((m::Color) -> int),
+    // Tag(m::Mode.B). Two #scope_file Nodes of the program's, in two files,
+    // are Node and Node$2, so a debugger tells their layouts apart, and so
+    // are its two #scope_file Kinds, and its two #scope_file Pairs'
+    // instances, Pair(int) and Pair$2(int). A view or a resizable array is
+    // named after its element as a debugger names it: []m::Color beside
+    // []Color, []Node$2 beside []Node. m's union is in m, and so is the
+    // stand-in for m's struct deep down.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "module_declarations_in_namespaces");
-    write_scope_module(&a, dir, "m", "module.rig",
-                       "Color :: struct { r: int; g: int; }\n"
-                       "Mode :: enum { A; B; }\n"
-                       "LIMIT :: 3;\n"
-                       "count := 0;\n"
-                       "mode: Mode;\n"
-                       "helper :: () -> int { c: Color; count += 1; return c.r + LIMIT; }\n");
+    String m_text = string_printf(&a,
+                                  "Color :: struct { r: int; g: int; }\n"
+                                  "Mode :: enum { A; B; }\n"
+                                  "U :: union { i: int; f: float32; }\n"
+                                  "LIMIT :: 3;\n"
+                                  "count := 0;\n"
+                                  "mode: Mode;\n"
+                                  "u: U;\n"
+                                  "views: []Color;\n"
+                                  "grown: [..]Color;\n"
+                                  "D0 :: struct { x: int; }\n%s"
+                                  "deep: D%d;\n"
+                                  "helper :: () -> int { c: Color; count += 1; return c.r + LIMIT; }\n",
+                                  chain_of(&a, "D%lld :: struct { d: D%lld; }\n", 1, MAX_DEPTH, -1), MAX_DEPTH);
+    write_scope_module(&a, dir, "m", "module.rig", string_cstr(&a, m_text));
     CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
-                        str("#scope_file\nNode :: struct { b: s8; }\nb_node: Node;\n")));
+                        str("#scope_file\nNode :: struct { b: s8; }\nb_node: Node;\nb_nodes: []Node;\n"
+                            "Kind :: enum { Y; Z; }\nb_kind: Kind;\n"
+                            "Pair :: struct (T: Type) { b: T; }\nb_pair: Pair(int);\n")));
     const char *main_text = "M :: #import \"m\";\n#load \"b.rig\";\n"
                             "Color :: struct { v: u8; }\n"
                             "Mode :: enum { C; }\n"
                             "LIMIT :: 4;\n"
                             "count := 1;\n"
                             "mode: Mode;\n"
+                            "views: []Color;\n"
+                            "grown: [..]Color;\n"
                             "Box :: struct (T: Type) { held: T; }\n"
                             "theirs: Box(M.Color);\n"
                             "ours: Box(Color);\n"
+                            "their_pointer: Box(*M.Color);\n"
+                            "their_view: Box([]M.Color);\n"
+                            "their_proc: Box(#type (M.Color) -> int);\n"
+                            "Tag :: struct (K: M.Mode) { n: int; }\n"
+                            "tag: Tag(M.Mode.B);\n"
                             "helper :: () -> int { c: Color; return count + LIMIT + cast(int) c.v; }\n"
                             "main :: () { helper(); M.helper(); }\n"
-                            "#scope_file\nNode :: struct { a: int; }\na_node: Node;\n";
+                            "#scope_file\nNode :: struct { a: int; }\na_node: Node;\na_nodes: []Node;\n"
+                            "Kind :: enum { X; }\na_kind: Kind;\n"
+                            "Pair :: struct (T: Type) { a: T; }\na_pair: Pair(int);\n";
     String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
     CHECK(os_write_file(path, str(main_text)));
     Ast_File *tree = nullptr;
@@ -3375,11 +3400,32 @@ TEST(module_declarations_in_namespaces) {
         CHECK(theirs.count > 0 && ours.count > 0);
         CHECK(contains(node_line(&a, text, attached(&a, theirs, "scope:")), "!DIFile("));
         CHECK(contains(node_line(&a, text, attached(&a, ours, "scope:")), "!DIFile("));
-        // The two Nodes, in load order.
+        const char *deeper[] = {"Box(*m::Color)", "Box([]m::Color)", "Box((m::Color) -> int)", "Tag(m::Mode.B)"};
+        for (const char *name : deeper) {
+            if (struct_line(&a, text, name).count == 0) fprintf(stderr, "  no struct %s\n", name);
+            CHECK(struct_line(&a, text, name).count > 0);
+        }
+        // The two Nodes, in load order, and the two Kinds and Pairs so too.
         String first = struct_line(&a, text, "Node");
         String second = struct_line(&a, text, "Node$2");
         CHECK(contains(first, "size: 64"));
         CHECK(contains(second, "size: 8"));
+        CHECK(contains(line_with(text, "DW_TAG_enumeration_type, name: \"Kind\", "), "elements: !"));
+        CHECK(contains(line_with(text, "DW_TAG_enumeration_type, name: \"Kind$2\", "), "elements: !"));
+        CHECK(contains(struct_line(&a, text, "Pair(int)"), "size: 64"));
+        CHECK(contains(struct_line(&a, text, "Pair$2(int)"), "size: 64"));
+        // Views and resizable arrays, each named apart.
+        const char *views[] = {"[]m::Color", "[]Color", "[..]m::Color", "[..]Color", "[]Node", "[]Node$2"};
+        for (const char *name : views) {
+            if (struct_line(&a, text, name).count == 0) fprintf(stderr, "  no struct %s\n", name);
+            CHECK(struct_line(&a, text, name).count > 0);
+        }
+        // m's union, and the declaration standing for D1, MAX_DEPTH - 1
+        // levels below deep's D1000, are in m.
+        CHECK_EQ(count_scoped(&a, text, "!DICompositeType(tag: DW_TAG_union_type, name: \"U\"", ns), 1);
+        String cut = struct_line(&a, text, "D1");
+        CHECK(contains(cut, ", flags: DIFlagFwdDecl)"));
+        CHECK(string_eq(attached(&a, cut, "scope:"), ns));
     }
     arena_free(&a);
 }

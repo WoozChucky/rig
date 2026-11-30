@@ -7,7 +7,8 @@
 // is instantiated with each module's Color, Box(shapes::Color) and
 // Box(paint::Color) to a debugger. gdb's `break helper` stops in both
 // modules' helpers; cdb names each in its module's namespace, and finds
-// the right layout behind every pointer. main can't name the helpers: each
+// the right layout behind every pointer, a view's data too, each module's
+// []Color named apart ([]shapes::Color). main can't name the helpers: each
 // module's public procedure calls its own.
 S :: #import "shapes";
 P :: #import "paint";

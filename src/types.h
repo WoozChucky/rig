@@ -284,7 +284,9 @@ String type_name(Arena *a, Type *t);
 // check_type_names).
 String type_name_qualified(Arena *a, Type *t);
 
-// type_name as a debugger names t (spec 10.7), for an instance's debug name:
+// type_name as a debugger names t (spec 10.7), for an instance's debug name
+// and a view's, a string's or a resizable array's (llvm_backend.cpp's
+// composite_name):
 // every declared type in it by its debug_name, a module's after its
 // namespace and "::", as cdb writes it, at every depth: "json::Color",
 // "*json::Color", "Node$2", "Basic::Table(string, json::Value)". The

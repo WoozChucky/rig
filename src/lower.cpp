@@ -1029,7 +1029,10 @@ static String symbol_of(Lowering *l, Ast *decl) {
 
 // The name a debugger may show procedure `proc` by, which a body's
 // declaration may hide (hides_a_name): its symbol's base (symbol_base), a
-// module's without its module's name, as gdb names it.
+// module's without its module's name. For an ordinary procedure that is
+// its declaration's name, as gdb names it; for an instance or an operator
+// it is a name no local can have (max$T$int, operator$add$Vec2$Vec2), so
+// it hides nothing.
 static String shown_name(Ast_Proc *proc) {
     Position pos = {};
     return symbol_base(proc, &pos);
@@ -5524,8 +5527,8 @@ Ir_Module *ir_lower(Ast_File *f, Diagnostics *d, Arena *a, bool bounds_checks) {
     table_put(&l.symbols_taken, str("main"), true);
     Array<Ast *> declarations = ast_declarations(f);
     for (s64 i = 0; i < declarations.count; i++) {
-        Ast *d = declarations[i];
-        if ((d->kind == AST_PROC && !((Ast_Proc *)d)->is_generic) || d->kind == AST_VAR) symbol_of(&l, d);
+        Ast *decl = declarations[i];
+        if ((decl->kind == AST_PROC && !((Ast_Proc *)decl)->is_generic) || decl->kind == AST_VAR) symbol_of(&l, decl);
     }
     array_free(&declarations);
     for (s64 i = 0; i < f->instances.count; i++) symbol_of(&l, f->instances[i]->proc);
