@@ -8735,7 +8735,7 @@ TEST(ir_groups_the_addresses_of_repeated_elements) {
     // piece, at 0 there. An array of one is laid out as its element, so
     // it is never a group: US's [1]U, whose union U's two runs overlap,
     // is passed in two pieces, the first holding both runs' first
-    // pointer, the second the array's second.
+    // pointer, the second the second pointer of U's member a.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "Pair :: struct { ps: [2]*void; n: s64; }\n"

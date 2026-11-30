@@ -1,8 +1,8 @@
 // called, a module of tests/errors' project (spec 2.14), imported by name
-// by module_named_calls.rig: a procedure and a generic one, whose calls'
-// messages name them as the program writes them, C.parse and C.max, and a
-// generic whose body has a mistake, whose instance's chain line names it
-// as declared, bad.
+// by module_named_calls.rig and compiler_called_in_a_module_default.rig:
+// a procedure and a generic one, whose calls' messages name them as written,
+// C.parse and C.max, and a generic with a mistake, whose chain line names
+// it as declared, bad; and no create_workspace.
 parse :: (s: string) -> int { return 1; }
 
 max :: (a: $T, b: T) -> T { return a; }

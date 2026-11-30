@@ -1202,12 +1202,14 @@ bool ast_in_parentheses(Ast *e);
 // alone and any other callee, and with the qualifier written when callee
 // is a module's name, J.x, reached through named import J (spec 2.14,
 // Ast_Name.module). The name is then decl's own, J.declared, when J.declared
-// is decl, a public declaration of J's module: J.p, for m's constant p ::
-// parse, is "J.parse", as a plain p is "parse". Otherwise, decl being
+// is decl, a public declaration of J's module, m: J.p, for m's constant p
+// :: parse, is "J.parse", as a plain p is "parse". Otherwise, decl being
 // another module's, p :: K.parse, or one m keeps to itself, or null, it is
 // x, as written, "J.p": J.declared would name another declaration, or none.
 // Made in arena a when qualified. The checker's messages and lowering's
-// (which has no Checker) both name a callee by it.
+// (which has no Checker) both name a callee by it. A written type, J.Map
+// where a type goes, is named by the checker's name_as_written instead,
+// from the qualifier and name its Ast_Type_Name keeps.
 String ast_written_as(Ast_File *file, Arena *a, Ast *callee, Ast *decl, String declared);
 
 // Whether the program is a build program (spec 7.9): it reaches the Compiler

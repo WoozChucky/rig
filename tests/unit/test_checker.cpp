@@ -19327,17 +19327,16 @@ static void write_called_module(Arena *a, String dir) {
 
 TEST(named_import_calls_name_the_callee_as_written) {
     // Every message about a call of m's procedure, or about its use as a
-    // value, names it as the program wrote it, J.parse, as the other
-    // messages about J.x do (spec 2.14): its count, an argument's
-    // conversion, its results, a generic's count, inference and baking, its
-    // '..' arguments, C's '..', a call through m's procedure-typed global,
-    // the context a #c_call body lacks, and the value uses, Preload's and
-    // Compiler's procedures' too. A constant
-    // naming a procedure, J.p, is named by the procedure it names, as a
-    // plain p is, when J.parse is that procedure; when it is another
-    // module's, J.q naming K.parse, or one m keeps to itself, J.h naming a
-    // #scope_module procedure, it is named as written, J.q, as J.parse would
-    // name another declaration or none.
+    // value, names it as the program wrote it, J.parse, as the other messages
+    // about J.x do (spec 2.14): its count, an argument's conversion, its
+    // results, a generic's count, inference and baking, its '..' arguments,
+    // C's '..', a call through m's procedure-typed global, the context a
+    // #c_call body lacks, and the value uses, Preload's and Compiler's
+    // procedures' too. A constant naming a procedure, J.p, is named by the
+    // procedure it names, as a plain p is, when J.parse is that procedure;
+    // when it is another module's, J.q naming K.parse, or one m keeps to
+    // itself, J.h naming a #scope_module procedure, it is named as written,
+    // J.q, as J.parse would name another declaration or none.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "named_import_calls_name_the_callee_as_written");
     write_called_module(&a, dir);

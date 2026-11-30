@@ -12,7 +12,7 @@
 #include <sys/mman.h>  // mmap, for os_reserve_inaccessible
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <signal.h>  // kill; sigaction and raise, for os_flush_streams_on_crash
+#include <signal.h>  // kill; sigaction, also for os_flush_streams_on_crash, as raise is
 #include <time.h>    // clock_gettime
 #include <unistd.h>
 

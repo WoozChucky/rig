@@ -303,7 +303,9 @@ void report_module_as_value(Checker *c, Ast_Load *module, Position at, String me
 // Declaration name `name` as a use wrote it, for a message: J.count when the
 // use reached it through named import `qualifier`, J (spec 2.14), so a
 // module's declaration is named as the program can write it, never read as
-// one of the program's own; the name alone when `qualifier` is empty.
+// one of the program's own; the name alone when `qualifier` is empty. For
+// a written type's name (Ast_Type_Name); a callee, which may be an alias
+// of another declaration, is named by ast_written_as instead.
 String name_as_written(Checker *c, String qualifier, String name);
 
 // Whether a use at `at` found its name in two imports, said there

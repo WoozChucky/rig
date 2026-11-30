@@ -1987,8 +1987,8 @@ void check_generic_modify(Checker *c, Ast *generic) {
 // 7.12): *bindings, the ones the use's arguments bound, at `at`, where its
 // messages point, used at `used_at`, where the would-be instance's chain
 // line says it was used; `of_struct` for a generic struct's, whose use is
-// a written type, `used at` in a chain. True with *bindings the block's result; false after
-// saying why there's no instance. In order:
+// a written type, `used at` in a chain. True with *bindings the block's
+// result; false after saying why there's no instance. In order:
 // 1. The block's check (check_modify), whose declared parameters' names,
 //    places, kinds and constant types are those of *bindings: false when it
 //    refuses a use while a top-level #if's condition is decided, when the

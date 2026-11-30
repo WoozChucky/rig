@@ -722,10 +722,12 @@ static LONG WINAPI os_flush_on_exception(EXCEPTION_POINTERS *exception) {
 
 // The C runtime's abort raises SIGABRT, which raises no exception, and
 // once this returns ends the process as it would with no handler, by a
-// fail-fast (0xC0000409). Nothing else raises SIGABRT in the compiler's C
-// runtime: C that the compiler runs calls ucrtbase.dll's raise, not this
-// runtime's (os_find_c_function), and ucrtbase.dll keeps signal handlers
-// of its own, so this one never sees that signal.
+// fail-fast (0xC0000409). C that the compiler runs calls this runtime's
+// abort, the compiler's own, as interp_c_functions.cpp's table holds
+// C17's <stdlib.h>. Nothing else raises SIGABRT in it: raise, <signal.h>'s,
+// isn't in that table, so C calls ucrtbase.dll's (os_find_c_function),
+// which keeps signal handlers of its own, and this one never sees that
+// signal.
 static void os_flush_on_abort(int) {
     fflush(nullptr);
 }

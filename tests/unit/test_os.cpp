@@ -865,7 +865,7 @@ TEST(touching_reserved_addresses_faults) {
     arena_free(&a);
 }
 
-TEST(crash_hook_installed_twice_flushes_once_and_dies_of_the_fault) {
+TEST(crash_hook_installed_twice_flushes_and_dies_of_the_fault) {
     // A child installs os_flush_streams_on_crash's hook twice, prints a
     // line to its piped stdout and faults: the line comes out, flushed by
     // the hook, and the process dies of the fault, with the status it has

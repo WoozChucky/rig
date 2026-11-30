@@ -2584,22 +2584,17 @@ static void add_addresses(Type *t, s64 offset, Array<Ir_Address_Run> *out) {
     }
 }
 
-// Gives parameter q the entries `addresses` (count of them), copied into
-// the lowering's arena, as Ir_Param.addresses is kept with the IR. With
-// none, q keeps none.
-static void keep_addresses(Lowering *l, Ir_Param *q, const Ir_Address_Run *addresses, s64 count) {
-    if (!count) return;
-    Ir_Address_Run *runs = arena_new_array<Ir_Address_Run>(l->arena, count);
-    memcpy(runs, addresses, (size_t)count * sizeof *runs);
-    q->addresses = runs;
-    q->address_count = count;
-}
-
-// Gives parameter q, a ptr to an aggregate's bytes (MEMORY, REFERENCE),
-// the entries `addresses` (add_addresses), all of them: every offset in
-// them lies in the aggregate, which q points to the whole of.
+// Gives parameter q the entries `addresses`, copied into the lowering's
+// arena, as Ir_Param.addresses is kept with the IR. With none, q keeps
+// none. A ptr to an aggregate's bytes (MEMORY, REFERENCE) is given all of
+// the aggregate's (add_addresses), as every offset in them lies in what it
+// points to; a piece, the part of them in its 8 bytes (set_piece_addresses).
 static void set_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addresses) {
-    keep_addresses(l, q, addresses.data, addresses.count);
+    if (!addresses.count) return;
+    Ir_Address_Run *runs = arena_new_array<Ir_Address_Run>(l->arena, addresses.count);
+    memcpy(runs, addresses.data, (size_t)addresses.count * sizeof *runs);
+    q->addresses = runs;
+    q->address_count = addresses.count;
 }
 
 // Gives parameter q, the piece of an aggregate at `from` (8 x i), the part
@@ -2620,7 +2615,7 @@ static void set_piece_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> 
         if (end > run.count) end = run.count;
         if (end > first) array_add(&kept, {run.offset + first * run.stride - from, run.stride, end - first});
     }
-    keep_addresses(l, q, kept.data, kept.count);
+    set_addresses(l, q, kept);
     array_free(&kept);
 }
 

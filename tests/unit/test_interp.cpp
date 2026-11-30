@@ -28,7 +28,7 @@
 #include <pthread.h>       // pthread_atfork, for interp_finds_c_functions_by_name
 #include <signal.h>        // the crash signals, for interpret_mode_keeps_output_when_c_crashes
 #include <sys/mman.h>      // mincore, for interp_procedure_values
-#include <sys/resource.h>  // setrlimit, for interpret_mode_keeps_output_when_c_crashes
+#include <sys/resource.h>  // getrlimit and setrlimit, for interpret_mode_keeps_output_when_c_crashes
 #include <unwind.h>        // _Unwind_Backtrace, for thunk_unwinds_the_callers_registers
 #endif
 
@@ -3491,8 +3491,8 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
     // it, walked once the group is done; in Cells, the pointer after its
     // second Cell's own group of Pairs; and in US, an array of one union
     // whose members overlap, the 16 bytes of two pieces on Linux, in the
-    // pointer that lies in the first and in the array's second pointer,
-    // in the second. strlen is never called: given these, it
+    // pointer that lies in the first and in the second pointer of its
+    // member a, in the second. strlen is never called: given these, it
     // would read the procedure's address, which is never accessible. A
     // struct whose integer field holds the address, PI, isn't refused: as
     // an integer argument, it may lie in the range by chance; llabs, given
@@ -4139,12 +4139,20 @@ TEST(interpret_mode_keeps_output_when_c_crashes) {
     // through the thunk's unwind information.
     //
     // No crash dialog waits for a click on Windows, and no core file lands
-    // in the repository on Linux (where `ulimit -c` allows one): the child
-    // inherits both settings, as --touch-reserved sets them for itself.
+    // in the repository on Linux (where `ulimit -c` allows one): the
+    // children inherit both settings, set here for the test's length and
+    // then put back, so that a later crash of bin/unit-tests itself still
+    // leaves its dialog, its report or its core file (--touch-reserved sets
+    // them in the child, for itself; these children are --interpret's,
+    // which has no such setting). Only the soft core limit is lowered: the
+    // hard one, once lowered, couldn't be raised again.
 #ifdef _WIN32
-    SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
+    UINT error_mode = GetErrorMode();
+    SetErrorMode(error_mode | SEM_NOGPFAULTERRORBOX);
 #else
-    struct rlimit no_core = {0, 0};
+    struct rlimit core = {};
+    getrlimit(RLIMIT_CORE, &core);
+    struct rlimit no_core = {0, core.rlim_max};
     setrlimit(RLIMIT_CORE, &no_core);
 #endif
     Arena a = arena_make();
@@ -4245,6 +4253,11 @@ TEST(interpret_mode_keeps_output_when_c_crashes) {
     }
 #endif
     arena_free(&a);
+#ifdef _WIN32
+    SetErrorMode(error_mode);
+#else
+    setrlimit(RLIMIT_CORE, &core);
+#endif
 }
 
 TEST(interpret_mode_leaves_c_output_buffered) {

@@ -382,9 +382,9 @@ static void interp_c_start(Interp *in) {
     in->c_values.count = 0;
 }
 
-// Looks at the pointers and procedure values entry `first` of parameter
-// param's addresses (Ir_Param.addresses) says lie in its value `value`,
-// its offsets taken from `base`, and marks the call as giving C a Rig
+// Looks at the pointers and procedure values in argument `value` of
+// parameter param that its entry `first` (Ir_Param.addresses) names, the
+// entry's offsets taken from `base`, and marks the call as giving C a Rig
 // procedure when one holds an address in the Rig procedures' range
 // (interp_call_c). A run's are read where they lie: in the bytes a ptr
 // part points to, or, for a piece, the piece itself, whose one pointer is

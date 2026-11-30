@@ -205,7 +205,8 @@ void os_release_inaccessible(void *p, u64 size);
 // filter (SetUnhandledExceptionFilter), which calls the one it replaced;
 // a SIGABRT handler (signal), as the C runtime's abort reports through
 // SIGABRT, not an exception (the only SIGABRT this runtime sees: C the
-// compiler runs calls ucrtbase.dll's raise, with signals of its own); and
+// compiler runs calls its abort, interp_c_functions.cpp's table's, but
+// ucrtbase.dll's raise, not in that table, with signals of its own); and
 // an invalid-parameter handler (_set_invalid_parameter_handler), for a C
 // runtime function given an invalid argument, which fails fast as the
 // default handler does. Linux: one handler for SIGSEGV, SIGBUS, SIGILL,
