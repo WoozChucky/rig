@@ -25,15 +25,15 @@
     - `windows_stdio.c:44-86`, the options block and the "Not yet for a program that also links..." paragraph;
     - `windows_stdio.c:14-17`;
     - `windows.c:1-4` and `:123-147`, the start-up's comment;
-    - `build.bat:106-118`, if anything there names where the options live.
+    - `build.bat:108-119`, if anything there names where the options live.
 - **LLVM stays at 23.1.5.** Every probe below used the pinned clang and lld-link.
 - **Tests:**
   - The new end-to-end case is a fixed case of `tests/runner.cpp`, Windows-only and compiled-only (Decision 5).
   - Unit tests go in `tests/unit/test_link.cpp`.
   - Expected output uses LF; the runner normalises `\r\n`.
 - **Both hosts, debug and release, for every commit.** Windows before the push, Linux right after. Linux is unaffected, but `tests/runner.cpp` must still build there with no unused-function warning, so the whole new case sits inside `#ifdef _WIN32`. Debugger tests must PASS, not SKIP.
-  - **Windows** (PowerShell, cwd `C:\dev\rig-wt\217`): `$env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c build.bat`, then `.\bin\unit-tests.exe` and `.\bin\run-tests.exe`. A single unit test: `.\bin\unit-tests.exe windows_`.
-  - **Linux** (WSL, worktree `~/rig-wt/217`, made with `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/217 issue/217-printf-beside-sdk-objects`; never through `/mnt/c`), from Git Bash:
+  - **Windows** (PowerShell, cwd `C:\dev\rig-wt\217`): `$env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c build.bat`, then `.\bin\unit-tests.exe` and `.\bin\run-tests.exe`, all in one PowerShell call (the runner finds the pinned clang through `RIG_LLVM_DIR`). The unit tests whose name contains a word (a substring, not a prefix): `.\bin\unit-tests.exe windows_`.
+  - **Linux** (WSL, worktree `~/rig-wt/217`, already made on branch `issue/217-printf-beside-sdk-c`; never through `/mnt/c`), from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
     cd ~/rig-wt/217 && git pull -q --ff-only
@@ -43,7 +43,7 @@
     ```
   - Before the final review, run `build.bat release` and `./build.sh release`, each followed by both test programs. Then run `cd site && npm ci && npm run docs:build`, since `site/features.md` changes.
 - **Work flow:**
-  - Branch `issue/217-printf-beside-sdk-objects`, worktree `C:\dev\rig-wt\217`, from `main` at 310325a5 or later. This plan is the first commit, as `docs/superpowers/plans/2026-11-30-printf-beside-sdk-objects.md`.
+  - Branch `issue/217-printf-beside-sdk-c`, worktree `C:\dev\rig-wt\217`, from `main` at 6cd8ef19. This plan is the first commit, as `docs/superpowers/plans/2026-11-30-printf-beside-sdk-c.md`. The draft PR is #268.
   - Push and open a draft PR at once:
     - The body: `Fixes #217`, then `## Changed behaviour` (the release notes, below), then `## Limitations` (Facts 7 and 8).
     - Labels `enhancement`, `compiler` and `tooling`, as #216's (the runtime) had. Milestone `6: Libraries`.
@@ -51,20 +51,17 @@
     - On Windows, a C object or static library compiled against the Windows SDK's headers, which calls `printf`, `snprintf` or another function of the family, now links beside a Rig program that uses the family too. Before, lld-link stopped with a duplicate symbol.
     - Such C and the program share one set of printf and scanf options, set by Rig's start-up as Visual Studio's start-up sets them. Before, when the linker took the object's `printf` for the program's too, both rounded `%.0f` of `2.5` to `3`, not `2`.
     - A program that uses the family is about 3.5 KB larger (Fact 6).
-  - Push after each commit. When `main` moves (#252 lands), run `git merge origin/main`: a merge commit, never a rebase.
+  - Push after each commit. When `main` moves, run `git merge origin/main`: a merge commit, never a rebase.
   - **Commits:**
     - A summary line of at most 72 characters, in the imperative, then a blank line, an optional body, and nothing else.
     - Commit as `Nuno Silva` with the personal address. Check `git config user.name` and `git config user.email` first: never the work address.
     - No mention of an assistant, of the tool that wrote the code, or of a session, anywhere: code, comments, tests, docs, commits, the PR. No `Co-Authored-By`, no `Claude-Session` or other trailers.
   - Each task gets an independent review before the next starts, and the whole branch gets one before the PR is marked ready. Every code and test finding is fixed, minor ones included. Doc polish never holds the PR: it becomes issues labelled `documentation`.
-- **Parallel work with #252 (module scopes).**
-  - #252 touches `tests/runner.cpp` and `docs/rig-spec.md`.
-  - This plan touches only these parts of them:
-    - in `runner.cpp`, one new function after `link_not_at_compile_time_test` (`:1151-1197`), two `report` lines after `c_libraries_test`'s (`:4777-4780`), and the header paragraph at `:59-64`;
-    - in the spec, 10.6's bullets at `rig-spec.md:5457-5461`, and one new paragraph after them.
-  - Merge any conflict there by hand.
+- **No parallel work.** #252 (module scopes) has landed: it is in `main` at 6cd8ef19, this branch's base, with the #264/#265 polish. No other issue is implemented beside this one. This plan touches only these parts of the shared files:
+  - in `runner.cpp`, one new function after `link_not_at_compile_time_test` (`:1221-1265`), two `report` lines after its report (`:5022`), and the header paragraph at `:60-69`;
+  - in the spec, 10.6's bullets at `rig-spec.md:5735-5739`, and one new paragraph after them.
 
-## Facts (verified at 310325a5)
+## Facts (verified at 310325a5; file:line references re-checked at 6cd8ef19)
 
 Probe files are in the scratchpad's `probe217plan/`.
 
@@ -93,9 +90,11 @@ Probe files are in the scratchpad's `probe217plan/`.
    Rig printf: 3 2.500000e+00      <- spec 10.6 promises 2
    C printf: 3 2.500000e+00
    ```
+   Re-run at 6cd8ef19 with Task 1's own `sdk_stdio.c` and `sdk_stdio.rig`: all nine lines print `3`, and Task 2's program (with `sprintf`) fails with Fact 2's duplicate symbols.
    Only the issue's two changes would leave this as it is: the object's copy still wins, and its storage is 0. Hence Decision 2.
 4. **The fix, in a scratch runtime:**
    - All 219 definitions marked `__inline __attribute__((used))`. `llvm-readobj` then shows 219 `Selection: Any` in `windows_stdio.obj`, and clang gives no warning under `-Wall -Wextra`.
+   - On COFF, `used` also puts `/INCLUDE:NAME` for each such function in the object's directives (`llvm-readobj --coff-directives`). It only forces the copy in once the object is loaded, which `/OPT:NOREF` does anyway, and doesn't load a member by itself.
    - The options functions in `windows.c` as `__declspec(noinline) __inline __attribute__((used))`, with zeroed static storage.
    - `mainCRTStartup` starting with `*__local_stdio_printf_options() |= 4|32; *__local_stdio_scanf_options() |= 2;`.
    - The family reading `(*__local_stdio_printf_options())`.
@@ -116,7 +115,7 @@ Probe files are in the scratchpad's `probe217plan/`.
 5. **The options functions must not be inlined.** With `__inline __attribute__((used))` alone in `windows.c`, clang at -O2 inlined them into `mainCRTStartup`. The start-up then set the runtime's own storage, which the linker had discarded in favour of the object's copy, and the program printed `options 0` and `3`. `__declspec(noinline)` fixed it.
 6. **Why the alternatives fail, and what the fix costs:**
    - `-ffunction-sections` gives `NoDuplicates (0x1)` COMDATs, 221 of them, which still collide. So it's no substitute for `__inline`.
-   - Program size: a C `main` calling `printf`, linked by hand with `rig.exe`'s link line (`link.cpp:93-140`), is 19,968 bytes with today's runtime and 23,552 with the fix. Each function now has its own sections, and `/DEBUG:FULL` implies `/OPT:NOREF`, which keeps them all.
+   - Program size: a C `main` calling `printf`, linked by hand with `rig.exe`'s link line (`link.cpp:94-142`), is 19,968 bytes with today's runtime and 23,552 with the fix. Each function now has its own sections, and `/DEBUG:FULL` implies `/OPT:NOREF`, which keeps them all.
    - A `main` calling only `puts` is 4,096 bytes either way: `windows.obj`'s options functions don't load `windows_stdio.obj`.
 7. **What else an SDK-built object needs** (`extras.c` and `tls.c`; `llvm-nm` for undefined names, then `rig build --link` with the fixed runtime):
 
@@ -130,17 +129,18 @@ Probe files are in the scratchpad's `probe217plan/`.
    | `-D_CRT_STDIO_ISO_WIDE_SPECIFIERS` | `/include:__PLEASE_LINK_WITH_iso_stdio_wide_specifiers.lib` | **no**: undefined symbol |
 
    - The `clang++` driver's default for `x86_64-pc-windows-msvc` has no stack protector, so `__security_cookie`, `__security_check_cookie` and `__GSHandlerCheck` never appear unless asked for.
-   - `__chkstk`, `_fltused`, `atexit`, `at_quick_exit` and `_onexit` are already in `rig_runtime.lib` (`windows.c:165-232`).
+   - `__chkstk`, `_fltused`, `atexit`, `at_quick_exit` and `_onexit` are already in `rig_runtime.lib` (`windows.c:165-233`).
 8. **Unchanged collisions.** A freestanding object that defines `printf` as an ordinary function (not a COMDAT) still collides with the runtime's when the program also calls `sprintf`. That's true both before and after the fix, as it is with Visual Studio's `legacy_stdio_definitions.lib`.
 9. **Where things are:**
-   - `windows_stdio.c:62-63` holds the statics `printf_options` and `scanf_options`; `:80-86` the two options functions; `:64-78` the comment that predicts this issue. `printf_options` (146) and `scanf_options` (77) occur 223 times: their two definitions, the two options functions' returns, and one use per function of the family, some as `printf_options | BIT`.
-   - Of the definitions, 219 start at column 0 and end in `) {`, two of them on a continuation line: `_vsnprintf_s_l` (`:669-670`) and `_vsnwprintf_s_l` (`:914-915`).
+   - `windows_stdio.c:62-63` holds the statics `printf_options` and `scanf_options`; `:80-86` the two options functions; `:65-79` their comment, whose "Not yet ..." paragraph (`:68-79`) predicts this issue. `printf_options` (146) and `scanf_options` (77) occur 223 times: their two definitions, the two options functions' returns, and one use per function of the family, some as `printf_options | BIT`.
+   - The 219 definitions each start at column 0 and end in `) {`, two of them on a continuation line: `_vsnprintf_s_l` (`:674-675`) and `_vsnwprintf_s_l` (`:919-920`). (A grep for column-0 lines ending in `) {` also finds 219, but that count is the 217 one-line heads plus the two options functions at `:80` and `:84`.)
    - `windows.c:148` is `mainCRTStartup` and `:170` is `_fltused`.
    - `build.bat:121-124` compiles both files. Its flags need no change.
-   - The spec's 10.6 runtime bullets are at `rig-spec.md:5457-5461`; the printf bullet is `:5459`.
+   - The spec's 10.6 runtime bullets are at `rig-spec.md:5735-5739`; the `mainCRTStartup` bullet is `:5735` and the printf bullet `:5737`.
    - `site/features.md:18` is C interop.
    - `CONTRIBUTING.md:11` covers the Windows build prerequisites and `:86` the test's own C ("with no `#include`").
-   - The runner: `c_link_file` `runner.cpp:1023`, `c_archive` `:876`, `clang_for` `:795`, `c_build_step` `:735`, `build_program`, `normalise_newlines`, `first_difference`, `link_order_test` `:1050` (the model to follow), the reports `:4772-4780`, and the header paragraph `:59-64`.
+   - The runner: `c_link_file` `runner.cpp:1098` (its comment names the cases that use it), `c_archive` `:950`, `clang_for` `:867`, `c_build_step` `:803`, `build_program` `:672`, `normalise_newlines` `:389`, `first_difference` `:535`, `link_order_test` `:1125` (the model to follow), `link_not_at_compile_time_test` `:1221-1265`, the c-link reports `:5018-5028` (`c_stack_overflow_test`'s, from #264/#265, now follows `c_libraries_test`'s), and the header paragraph `:60-69`.
+   - `c_compile_command` (`:822`), the test C's command line, is freestanding and on Windows now also passes `-fasynchronous-unwind-tables` (#264/#265). `sdk_compile_command` is its own function, not a variant of it: hosted, no `RIG_TEST_EXPORT`; a hosted compile has unwind tables by default.
    - CI runs Windows tests only in `release.yml:236`, on a runner image with Visual Studio, so the SDK headers are there.
 
 ## Decisions
@@ -182,13 +182,13 @@ Probe files are in the scratchpad's `probe217plan/`.
 
 ### Task 1: The options, shared and set by the start-up
 
-**Spec sections:** 10.6's `mainCRTStartup` bullet (`rig-spec.md:5457`) and the printf bullet (`:5459`), for the options only.
+**Spec sections:** 10.6's `mainCRTStartup` bullet (`rig-spec.md:5735`) and the printf bullet (`:5737`), for the options only.
 
 **Files:**
 - Modify:
   - `runtime/windows.c`: the options functions and their bits before `mainCRTStartup`; its first two statements; the file comment `:1-4` and the start-up comment `:123-147`.
-  - `runtime/windows_stdio.c`: remove `:62-63` and `:80-86`; add the declarations and the `PRINTF_OPTIONS` / `SCANF_OPTIONS` macros; replace every use; rewrite the comments `:14-17` and `:44-78`. Task 2 rewrites the "Not yet ..." paragraph again.
-  - `tests/runner.cpp`: `sdk_stdio_test` and `sdk_compile_command` after `link_not_at_compile_time_test`; two reports after `:4780`; the header paragraph `:59-64`.
+  - `runtime/windows_stdio.c`: remove `:62-63` and `:80-86`; add the declarations and the `PRINTF_OPTIONS` / `SCANF_OPTIONS` macros; replace every use; rewrite the comments `:14-17` and `:44-79`. Task 2 rewrites the "Not yet ..." paragraph again.
+  - `tests/runner.cpp`: `sdk_stdio_test` and `sdk_compile_command` after `link_not_at_compile_time_test` (`:1265`); two reports after its report (`:5022`); the header paragraph `:60-69`; `c_link_file`'s comment (`:1096-1097`), which names its users.
   - `tests/unit/test_link.cpp`: one new test after `windows_the_printf_family_links` (`:720`).
   - `docs/rig-spec.md`: 10.6 as above.
 
@@ -257,7 +257,7 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived);
   C printf: 2 2.500000e+00
   C snprintf: 2 2.500000e+00 14
   ```
-  Reports, after `c_libraries_test`'s, under `#ifdef _WIN32`:
+  Reports, after `link_not_at_compile_time_test`'s (`:5022`), the last of the `rig build --link` cases, so that they and the function sit together, before the interpret-mode cases (`c_libraries_test`, `c_stack_overflow_test`); under `#ifdef _WIN32`:
   - `"a C object built with the Windows SDK's headers shares printf and its options with the program"` for `sdk_stdio_test(&a, rig, false)`;
   - `"... and so does one in a static library"`, worded in the file's style, for `true`.
 
@@ -289,11 +289,11 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived);
 
 ### Task 2: The printf family as COMDATs, and what an SDK-built object gets
 
-**Spec sections:** 10.6's printf bullet (the COMDATs), a new paragraph after the runtime's bullets (`rig-spec.md:5461`): what a C object compiled against the Windows SDK's headers can rely on. Also `site/features.md:18` and `CONTRIBUTING.md:11`.
+**Spec sections:** 10.6's printf bullet (the COMDATs), a new paragraph after the runtime's bullets (`rig-spec.md:5739`): what a C object compiled against the Windows SDK's headers can rely on. Also `site/features.md:18` and `CONTRIBUTING.md:11`.
 
 **Files:**
 - Modify:
-  - `runtime/windows_stdio.c`: `LEGACY_STDIO` before each of the 219 definitions. Rewrite the "Not yet ..." paragraph (`:64-78`) to say what is now true.
+  - `runtime/windows_stdio.c`: `LEGACY_STDIO` before each of the 219 definitions. Rewrite the "Not yet ..." paragraph (`:68-79` before Task 1) to say what is now true.
   - `tests/runner.cpp`: extend `sdk_stdio_test` and its comment; the header paragraph.
   - `docs/rig-spec.md`, `site/features.md:18`, `CONTRIBUTING.md:11`.
 
