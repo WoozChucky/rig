@@ -1,0 +1,9 @@
+tests/errors/if_condition_named_import.rig:7:13: error: 'R' is declared in a top-level #if, so it can't decide another top-level #if
+    #if size_of(R.Color) > 1 { }
+                ^
+tests/errors/if_condition_named_import.rig:8:13: error: 'L' is declared in a top-level #if, so it can't decide another top-level #if
+    #if size_of(L.Color) > 1 { }
+                ^
+tests/errors/if_condition_named_import.rig:9:21: error: 'R' is declared in a top-level #if, so it can't decide another top-level #if
+    Pair :: struct { r: R.Color; }
+                        ^

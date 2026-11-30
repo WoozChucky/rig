@@ -2776,6 +2776,21 @@ static void set_instance(Ast_Struct *s, Ast_Instance *inst) {
     }
 }
 
+void name_struct_instance(Checker *c, Ast_Instance *inst) {
+    Type *t = inst->structure->declared;
+    Ast_Struct *generic = inst->generic_struct;
+    if (t->scope_name.count) {
+        String suffix = alike_suffix(c, generic);
+        t->qualified_name = string_printf(c->arena, STR_FMT "." STR_FMT STR_FMT "(" STR_FMT ")", STR_ARG(t->scope_name),
+                                          STR_ARG(generic->name), STR_ARG(suffix),
+                                          STR_ARG(bindings_written(c->arena, inst->bindings, false,
+                                                                   type_name_qualified)));
+        t->debug_name = string_printf(c->arena, STR_FMT STR_FMT "(" STR_FMT ")", STR_ARG(generic->name),
+                                      STR_ARG(suffix),
+                                      STR_ARG(bindings_written(c->arena, inst->bindings, false, type_name_debug)));
+    }
+}
+
 // A new instance of generic struct `generic` for `bindings`, the ones its
 // #modify block left if it has one (modify_bindings, spec 7.12), made
 // where the written type at `used_at` needs it, once find_instance found
@@ -2783,7 +2798,8 @@ static void set_instance(Ast_Struct *s, Ast_Instance *inst) {
 // as a procedure instance's are (make_bindings), named Map(string, int)
 // (each binding's value as the program would write it: a type as type_name
 // writes it, a constant as constant_text does), its copy named so and
-// given its Type (checker.cpp's new_struct_type), named so too, and added
+// given its Type (checker.cpp's new_struct_type), named so too
+// (name_struct_instance), and added
 // to the generic's cache and the program's list before anything is laid
 // out, so a field that names its own instance, next: *List(T), finds it.
 // No symbol: no object-file name is a struct's.
@@ -2819,25 +2835,8 @@ static Ast_Instance *make_struct_instance(Checker *c, Ast_Struct *generic, Array
     inst->name = string_printf(c->arena, STR_FMT "(" STR_FMT ")", STR_ARG(generic->name),
                                STR_ARG(bindings_written(c->arena, inst->bindings, false, type_name)));
     inst->structure->name = inst->name;
-    Type *t = new_struct_type(c, inst->structure);
-    // Its scope is its generic's, and its qualified name writes its
-    // arguments qualified too (spec 9.1): Basic.Table(string, program.Item).
-    // A #scope_file generic named as another file's has its $2 after its
-    // name (checker.cpp's alike_suffix), m.Box$2(int). Its debug name, in
-    // its generic's namespace (new_struct_type gave it that), writes them as
-    // a debugger names them (spec 10.7): Box(json::Color) and Box(Color),
-    // two instances a debugger tells apart, as it must, since cdb finds the
-    // layout behind a pointer by the struct's name.
-    if (t->scope_name.count) {
-        String suffix = alike_suffix(c, generic);
-        t->qualified_name = string_printf(c->arena, STR_FMT "." STR_FMT STR_FMT "(" STR_FMT ")", STR_ARG(t->scope_name),
-                                          STR_ARG(generic->name), STR_ARG(suffix),
-                                          STR_ARG(bindings_written(c->arena, inst->bindings, false,
-                                                                   type_name_qualified)));
-        t->debug_name = string_printf(c->arena, STR_FMT STR_FMT "(" STR_FMT ")", STR_ARG(generic->name),
-                                      STR_ARG(suffix),
-                                      STR_ARG(bindings_written(c->arena, inst->bindings, false, type_name_debug)));
-    }
+    new_struct_type(c, inst->structure);
+    name_struct_instance(c, inst);
     inst->called_at = used_at;
     inst->made_in = c->instance;
     inst->depth = c->instance ? c->instance->depth + 1 : 1;

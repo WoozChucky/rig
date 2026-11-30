@@ -126,8 +126,9 @@ struct Checker {
                                  // conditions only, knowing the base's names alone, and refuses any
                                  // #run they reach (check_run) and any name a top-level #if's branch
                                  // declares (check_in_a_branch)
-    s64 base_procs;              // a decider's: file->procs.count and file->globals.count when it was
-    s64 base_globals;            // made, the base; what's added after them joined through a branch
+    s64 base_procs;              // a decider's: file->procs.count, file->globals.count and
+    s64 base_globals;            // file->loads.count when it was made, the base; what's added after
+    s64 base_loads;              // them joined through a branch
     Type *type_info_type;        // Preload's Type_Info (spec 3.16): what type_info(T) points at; null
                                  // without Preload (checker.cpp's declare_top_level finds both)
     Type *any_type;              // Preload's Any (spec 3.16): what every value converts to; null
@@ -1032,6 +1033,19 @@ void finish_generic_fields(Checker *c, Ast_Struct *generic);
 // has a mistake (said once, as the generic's). Takes the arguments alone,
 // no written type, so any construct that names an instance may.
 Type *check_struct_instance(Checker *c, Ast_Struct *generic, Array<Ast *> args, Position at, Position used_at);
+
+// Struct instance inst's names, once its Type has its scope's
+// (checker.cpp's name_scope): its scope is its generic's, and its
+// qualified name writes its arguments qualified too (spec 9.1):
+// Basic.Table(string, program.Item). A #scope_file generic named as
+// another file's has its $2 after its name (checker.cpp's alike_suffix),
+// m.Box$2(int). Its debug name, in its generic's namespace, writes them as
+// a debugger names them (spec 10.7): Box(json::Color) and Box(Color), two
+// instances a debugger tells apart, as it must, since cdb finds the layout
+// behind a pointer by the struct's name. Made when the instance is, and
+// again by check() for one a decider made before load order was final
+// (checker.cpp's declare_top_level).
+void name_struct_instance(Checker *c, Ast_Instance *inst);
 
 // Whether struct instance inst may be laid out (spec 3.23): its generic's
 // own check said no mistake. One made while that check's fields were still

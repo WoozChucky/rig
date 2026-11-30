@@ -1,7 +1,7 @@
 // left, a module of tests/errors' project (spec 2.14), imported by
-// module_names.rig, and by module_named_mistakes.rig and
-// module_operators_alike.rig by name: a public Color, as right has, a
-// #scope_module hid and, in inside.rig, a #scope_file own.
+// module_names.rig, by module_named_mistakes.rig, module_operators_alike.rig
+// and if_condition_named_import.rig by name: a public Color, as right has,
+// a #scope_module hid and, in inside.rig, a #scope_file own.
 #load "inside.rig";
 
 Color :: struct { v: int; }

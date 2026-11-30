@@ -2083,6 +2083,23 @@ TEST(if_condition_cant_see_constants_of_a_file_a_branch_loads) {
     arena_free(&a);
 }
 
+TEST(if_condition_cant_see_a_named_import_of_a_file_a_branch_loads) {
+    // The same for a named import (spec 2.14), a declaration too: J, of
+    // the file a taken branch loads, can't decide main's #if.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "if_condition_cant_see_a_named_import_of_a_file_a_branch_loads");
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules/m", STR_ARG(dir))));
+    write_source(&a, dir, "modules/m/module.rig", "LEVEL :: 2;\n");
+    write_source(&a, dir, "a.rig", "J :: #import \"m\";\n");
+    Diagnostics d = {};
+    Ast_File *tree = load_text(&a, &d, dir, "#if true { #load \"a.rig\"; }\n#if J.LEVEL > 1 { A :: 1; }\n", SYSTEM_NONE);
+    CHECK_STR(messages(&a, &d), "2:5: 'J' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    CHECK(tree->lost_a_file);
+    diag_free(&d);
+    arena_free(&a);
+}
+
 TEST(if_condition_cant_see_a_file_not_read_yet) {
     // A file a later taken branch loads isn't read when an earlier #if is
     // decided, so a name only it declares is unknown there, and that #if

@@ -19210,6 +19210,70 @@ TEST(scope_file_types_alike_are_told_apart) {
     arena_free(&a);
 }
 
+TEST(scope_file_types_alike_after_a_decided_if) {
+    // The same in the program's scope, with a.rig loaded from a taken
+    // top-level #if and b.rig after it. The decider, made at that #if,
+    // makes b.rig's Node and Mode before a.rig is read, and b.rig's own
+    // condition makes its Bag(int); a.rig still comes first in load order,
+    // so b.rig's are the $2s, in a message and as the debugger names them
+    // (a.rig's are the bigger ones).
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "scope_file_types_alike_after_a_decided_if");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)),
+                        str("call_b :: () { n: Node; take_b(n); g: Bag(int); take_bag(g); m: Mode; take_mode(m); }\n"
+                            "#scope_file\nNode :: struct { v: int; w: int; }\nBag :: struct (T: Type) { v: T; w: T; }\n"
+                            "Mode :: enum { A; }\n")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
+                        str("take_b :: (n: Node) {}\ntake_bag :: (g: Bag(int)) {}\ntake_mode :: (m: Mode) {}\n"
+                            "#scope_file\nNode :: struct { v: u8; }\nBag :: struct (T: Type) { v: T; }\n"
+                            "Mode :: enum u8 { A; }\n#if size_of(Bag(int)) > 0 { X :: 1; }\n")));
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_scoped(&a, dir, "#if true { #load \"a.rig\"; }\n#load \"b.rig\";\nmain :: () { call_b(); }\n",
+                           &tree),
+              "a.rig:1:32: argument 1 of 'take_b' has type 'program.Node', which can't be converted to "
+              "'program.Node$2'\n"
+              "a.rig:1:58: argument 1 of 'take_bag' has type 'program.Bag(int)', which can't be converted to "
+              "'program.Bag$2(int)'\n"
+              "a.rig:1:81: argument 1 of 'take_mode' has type 'program.Mode', which can't be converted to "
+              "'program.Mode$2'\n");
+    s64 named = 0;
+    for (s64 i = 0; i < tree->globals.count; i++) {
+        Ast *g = tree->globals[i];
+        Type *t = g->kind == AST_STRUCT && !((Ast_Struct *)g)->is_generic ? ((Ast_Struct *)g)->declared
+                  : g->kind == AST_ENUM                                   ? ((Ast_Enum *)g)->declared
+                                                                          : nullptr;
+        if (!t || (!string_eq(t->name, str("Node")) && !string_eq(t->name, str("Mode")))) continue;
+        CHECK_STR(t->debug_name,
+                  string_cstr(&a, t->size > 1 ? t->name : string_printf(&a, STR_FMT "$2", STR_ARG(t->name))));
+        named++;
+    }
+    CHECK(named == 4);
+    for (s64 i = 0; i < tree->struct_instances.count; i++) {
+        Type *t = tree->struct_instances[i]->structure->declared;
+        if (!string_eq(tree->struct_instances[i]->generic_struct->name, str("Bag"))) continue;
+        CHECK_STR(t->debug_name, t->size > 8 ? "Bag(int)" : "Bag$2(int)");
+        named++;
+    }
+    CHECK(named == 6);
+    arena_free(&a);
+}
+
+TEST(compiler_procedures_not_in_project_modules) {
+    // A project's modules aren't rig's (spec 2.14, 7.9): neither one in
+    // PROJECT/modules nor the lock's own module may declare a #compiler
+    // procedure, which the same text in one of rig's places may
+    // (compiler_procedures_only_in_modules).
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "compiler_procedures_not_in_project_modules");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/rig.lock", STR_ARG(dir)), str("rig.lock 1\nmodule own\n")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/module.rig", STR_ARG(dir)), str("g :: () #compiler;\n")));
+    write_scope_module(&a, dir, "m", "module.rig", "f :: () #compiler;\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#import \"own\";\nmain :: () {}\n"),
+              "modules/m/module.rig:1:9: #compiler is only for the modules that ship with rig\n"
+              "module.rig:1:9: #compiler is only for the modules that ship with rig\n");
+    arena_free(&a);
+}
+
 TEST(a_modify_block_reaches_a_module_by_name) {
     // In a #modify block, type_info(J.Value) describes m's Value, not the
     // generic's type parameter Value, and t: J.Type is a type m lacks, not

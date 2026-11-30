@@ -5019,7 +5019,7 @@ static String alike_suffix(Checker *c, Ast *decl) {
 // a debugger names it (spec 10.7): Name, alike_suffix's after it too
 // (Node$2), in its module's namespace, or in none for the program's and
 // Preload's (Type.debug_name, debug_scope). An instance's names are made
-// again from its generic's (check_generic.cpp's make_struct_instance).
+// again from its generic's (check_generic.cpp's name_struct_instance).
 static void name_scope(Checker *c, Type *t, Ast *decl) {
     s32 scope = c->file->scopes.count ? check_scope_of(c, decl->pos.file) : 0;
     String suffix = alike_suffix(c, decl);
@@ -5228,13 +5228,18 @@ static Visibility meets_as(s32 scope, String name, Visibility v) {
 // visibility, is where the program starts (Ast_Proc.is_program_main): one
 // name, which a #scope_file main in another file of the program meets too
 // (meets_as), so there is one. The scopes' #imports are listed first
-// (declare_imports). Each struct gets its Type here, if it has none yet (a decider made it, and what it worked out uses
-// it), still without its layout, so a pointer can name it from anywhere; one a
-// decider found in a circle, or too big, is done, and keeps having none; a
-// generic one never has one, being no type (spec 3.23). Each enum gets its
-// Type here too, once, with its size from the start. An operator (spec 7.13)
-// declares no name: it joins c->operators, by its token, in order; a broken
-// one's token is noted in c->operators_broken. Then the broken entries' names.
+// (declare_imports). Each struct gets its Type here, if it has none yet
+// (a decider made it, and what it worked out uses it), still without its
+// layout, so a pointer can name it from anywhere; one a decider found in a
+// circle, or too big, is done, and keeps having none; a generic one never
+// has one, being no type (spec 3.23). Each enum gets its Type here too,
+// once, with its size from the start. A decider names the Types it makes
+// before load order is final (a file a taken branch loads may come before
+// files it read already), so with report each of them, and each struct
+// instance it made, is named again: its $2 is worked out in the final
+// order (name_scope). An operator (spec 7.13) declares no name: it joins
+// c->operators, by its token, in order; a broken one's token is noted in
+// c->operators_broken. Then the broken entries' names.
 // With report, check()'s, the mistakes are said (a built-in type's name, a
 // predeclared name, a name already declared); without, a decider's, the same
 // one keeps a name, silently: check() says them once, later. Returns whether a
@@ -5267,7 +5272,11 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         }
         if (decl->kind == AST_STRUCT) {
             Ast_Struct *s = (Ast_Struct *)decl;
-            if (!s->declared && s->resolve == RESOLVE_NOT_YET && !s->is_generic) new_struct_type(c, s);
+            if (!s->declared && s->resolve == RESOLVE_NOT_YET && !s->is_generic) {
+                new_struct_type(c, s);
+            } else if (s->declared && report) {
+                name_scope(c, s->declared, s);
+            }
         }
         if (decl->kind == AST_ENUM) {
             // An enum's Type (spec 3.18), made once, as a struct's, with its
@@ -5282,6 +5291,8 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
                 Type *integer = e->type_expr ? type_from_name(e->type_expr->name) : &type_int;
                 if (!integer || integer->kind != TYPE_INTEGER) integer = &type_int;
                 declare_enum_type(c, e, integer);
+                name_scope(c, e->declared, e);
+            } else if (report) {
                 name_scope(c, e->declared, e);
             }
         }
@@ -5392,6 +5403,13 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         }
     }
     array_free(&named);
+    // The struct instances a decider made, in the order it made them, so
+    // each one's arguments are named again before it: named again too.
+    for (s64 i = 0; report && i < c->file->struct_instances.count; i++) {
+        Ast_Instance *inst = c->file->struct_instances[i];
+        name_scope(c, inst->structure->declared, inst->structure);
+        name_struct_instance(c, inst);
+    }
     // Then the broken ones (parser.h), the names of declarations the parser
     // gave up on. Each is declared, with an unknown type, so its uses are
     // nothing to report; the syntax error already was. Nothing is said
@@ -5443,6 +5461,7 @@ Checker *check_decider_new(Ast_File *file, Arena *a, Diagnostics *d) {
     c->deciding = true;
     c->base_procs = file->procs.count;
     c->base_globals = file->globals.count;
+    c->base_loads = file->loads.count;
     Array<Ast *> declarations = ast_declarations(file);
     declare_top_level(c, declarations, false);
     array_free(&declarations);
@@ -5519,6 +5538,11 @@ static bool branch_declares(Checker *c, Ast_Block *block, String name, Position 
     for (s64 i = 0; i < block->statements.count; i++) {
         Ast *s = block->statements[i];
         switch (s->kind) {
+        case AST_LOAD:
+            // A named import declares its name (spec 2.14); a #load or a
+            // plain #import declares nothing.
+            if (!((Ast_Load *)s)->alias.count) break;
+            [[fallthrough]];
         case AST_PROC:
         case AST_VAR:
         case AST_CONST:
@@ -5527,19 +5551,19 @@ static bool branch_declares(Checker *c, Ast_Block *block, String name, Position 
             if (string_eq(declared_name(s), name) && seen_from(c, s, at)) return true;
             break;
         case AST_IF_DIRECTIVE: array_add(nested, (Ast_If_Directive *)s); break;
-        default: break;  // a #load, an #import or a #run declares nothing
+        default: break;  // a #run declares nothing
         }
     }
     return false;
 }
 
-// The declarations that joined the top level since the base first, then
-// every branch of every top-level #if read so far, the nested #ifs' through
-// a worklist rather than by recursion, and an else #if chain along a loop:
-// a chain of generated arms may be long (parse_if says why). Only those
-// the use at `at` would see count (seen_from): a name only another scope,
-// or another file's #scope_file, declares is no name of at's, and is
-// unknown there.
+// The declarations that joined the top level since the base first, named
+// imports among them, then every branch of every top-level #if read so
+// far, the nested #ifs' through a worklist rather than by recursion, and
+// an else #if chain along a loop: a chain of generated arms may be long
+// (parse_if says why). Only those the use at `at` would see count
+// (seen_from): a name only another scope, or another file's #scope_file,
+// declares is no name of at's, and is unknown there.
 bool check_in_a_branch(Checker *c, String name, Position at) {
     Ast_File *file = c->file;
     bool found = false;
@@ -5548,6 +5572,10 @@ bool check_in_a_branch(Checker *c, String name, Position at) {
     }
     for (s64 i = c->base_globals; i < file->globals.count && !found; i++) {
         found = string_eq(declared_name(file->globals[i]), name) && seen_from(c, file->globals[i], at);
+    }
+    for (s64 i = c->base_loads; i < file->loads.count && !found; i++) {
+        Ast_Load *load = file->loads[i];
+        found = load->alias.count && string_eq(load->alias, name) && seen_from(c, load, at);
     }
     Array<Ast_If_Directive *> work = {};
     for (s64 i = 0; i < file->ifs.count; i++) array_add(&work, file->ifs[i]);
