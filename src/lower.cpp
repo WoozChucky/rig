@@ -437,10 +437,12 @@ struct Lowering {
                               // lowering reports: a call in the program of a #compiler procedure but
                               // __runtime_error (lower_call_results)
     Ir_Module *module;
-    Table<s32> proc_index;    // a Rig or foreign procedure's index in module->procs, by symbol
-                              // (proc_symbol: an operator's operator$add$Vec2$Vec2, an instance's
-                              // max$T$int, or its name)
-    Table<s32> global_index;  // a global variable's index in module->globals, by name
+    Table<s32> proc_index;    // a Rig or foreign procedure's index in module->procs, by its node
+                              // (declaration_key): two scopes may each declare a procedure of one
+                              // name (spec 2.14), so neither its name nor its symbol tells them apart
+    Table<s32> global_index;  // a global variable's index in module->globals, by its node too
+    Table<bool> shown_names;  // the names of the globals and procedures (proc_symbol) entered in those
+                              // two: what a debugger may show (hides_a_name)
     s32 string_count;         // the str.N globals made so far (add_bytes, which says whose bytes each holds)
     // Each string literal node's str.N, by pointer_key: one per literal,
     // however many uses and constants reach it (literal_global).
@@ -755,9 +757,8 @@ static void add_constant(Lowering *l, Ast_Const *c, s32 scope) {
 // any constant, which that lowering doesn't record; that changes only the
 // scopes, which a compile-time module, never compiled, gives no debugger.
 static bool hides_a_name(Lowering *l, String name) {
-    if (table_get(&l->global_index, name)) return true;
+    if (table_get(&l->shown_names, name)) return true;
     if (table_get(&l->constant_index, name)) return true;
-    if (table_get(&l->proc_index, name)) return true;
     for (s64 i = 0; i < l->proc->vars.count; i++) {
         Ir_Var *v = &l->proc->vars[i];
         if (!string_eq(v->name, name)) continue;
@@ -920,15 +921,24 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source);
 static s32 lower_global(Lowering *l, Ast_Var *var);
 static s32 type_info_global(Lowering *l, Type *t);
 
+// The key of declaration `decl`, a procedure or a global variable, in
+// proc_index or global_index: its node's address (pointer_key), copied into
+// the arena when `keep`, for a table_put, else the caller's own pointer's
+// bytes, for a lookup while `decl` lasts.
+static String declaration_key(Lowering *l, Ast *const *decl, bool keep) {
+    String key = pointer_key((const void *const *)decl);
+    return keep ? string_copy(l->arena, key) : key;
+}
+
 // The address of variable `decl` (an Ast_Var), where it's loaded from and
-// stored to: a local's slot, or a global's address, emitted here. A
-// global's name is its own: the checker allowed no other top-level
-// declaration of it. ir_lower made every global before any body; on
-// demand, one no body used before is made now (lower_global).
+// stored to: a local's slot, or a global's address, emitted here, the
+// global known by its node (declaration_key), since another scope's may
+// have its name. ir_lower made every global before any body; on demand,
+// one no body used before is made now (lower_global).
 static s32 address_of(Lowering *l, Ast *decl) {
     RIG_ASSERT(decl->kind == AST_VAR);
     if (!((Ast_Var *)decl)->is_global) return local_of(l, decl)->value;
-    s32 *index = table_get(&l->global_index, ((Ast_Var *)decl)->name);
+    s32 *index = table_get(&l->global_index, declaration_key(l, &decl, false));
     s32 global;
     if (index) {
         global = *index;
@@ -941,11 +951,11 @@ static s32 address_of(Lowering *l, Ast *decl) {
     return addr->result;
 }
 
-// The symbol of procedure `proc`, its Ir_Proc's name and its key in
-// proc_index: an operator's (spec 7.13, 10.7), operator$add$Vec2$Vec2,
-// which its check gave it; an instance of a generic procedure's (spec 7.11,
-// 10.7), max$T$int; each unique in the program; any other's name, which the
-// checker allowed no other top-level declaration of, in any file.
+// The symbol of procedure `proc`, its Ir_Proc's name: an operator's (spec
+// 7.13, 10.7), operator$add$Vec2$Vec2, which its check gave it; an instance
+// of a generic procedure's (spec 7.11, 10.7), max$T$int; any other's name.
+// Two scopes' declarations of one name, or their generics' instances, have
+// one (spec 2.14), so proc_index knows a procedure by its node instead.
 static String proc_symbol(Ast_Proc *proc) {
     if (proc->symbol.count) return proc->symbol;
     return proc->instance ? proc->instance->symbol : proc->name;
@@ -953,14 +963,15 @@ static String proc_symbol(Ast_Proc *proc) {
 
 // The index in module->procs of procedure `proc`, a Rig or foreign one of
 // the program, from any of its files, an instance of a generic one too: its
-// symbol's (proc_symbol). ir_lower numbered every procedure first; on
+// node's (declaration_key). ir_lower numbered every procedure first; on
 // demand, one nothing named before is declared now, its body lowered later
 // (declare_proc). A foreign one named here is one
 // the program uses (used_foreign): a const.N for a debugger alone names
 // only one the program uses already (constant_bytes), so it adds none.
 static s32 proc_index_of(Lowering *l, Ast_Proc *proc) {
     if (proc->is_foreign) table_put(&l->used_foreign, proc->name, true);
-    s32 *index = table_get(&l->proc_index, proc_symbol(proc));
+    Ast *node = proc;
+    s32 *index = table_get(&l->proc_index, declaration_key(l, &node, false));
     if (index) return *index;
     RIG_ASSERT(l->on_demand);
     return declare_proc(l, proc);
@@ -1059,11 +1070,12 @@ enum Context_Source : u8 {
 // pointers, and so every direct call of it passes the caller's: it has a
 // body, and is neither #c_call (C calls it with none) nor main (C's entry
 // point, which starts with the default context). False without Preload.
-// main is main by its name, as declare_proc decides. (The checker's
+// main is the program scope's (Ast_Proc.is_program_main), as declare_proc
+// decides; a module's main is an ordinary procedure. (The checker's
 // needs_a_context says the same.)
 static bool takes_context(Lowering *l, Ast_Proc *proc) {
     return l->context_type && !proc->is_foreign && !proc->is_compiler && !proc->is_c_call &&
-           !string_eq(proc->name, str("main"));
+           !proc->is_program_main;
 }
 
 // Whether procedure `proc`'s IR takes C's argc and argv, an i32 and a ptr
@@ -1075,7 +1087,7 @@ static bool takes_context(Lowering *l, Ast_Proc *proc) {
 // (Lowering's save_command_line). They come before main's i32 result and after
 // everything else, which main has none of.
 static bool takes_command_line(Lowering *l, Ast_Proc *proc) {
-    return l->save_command_line && !proc->is_foreign && !proc->is_compiler && string_eq(proc->name, str("main"));
+    return l->save_command_line && !proc->is_foreign && !proc->is_compiler && proc->is_program_main;
 }
 
 // Whether a call through a value of procedure type t passes the context: t
@@ -5071,14 +5083,16 @@ static s32 lower_global(Lowering *l, Ast_Var *var) {
         }
     }
     s32 index = (s32)l->module->globals.count;
-    table_put(&l->global_index, var->name, index);
+    Ast *node = var;
+    table_put(&l->global_index, declaration_key(l, &node, true), index);
+    table_put(&l->shown_names, var->name, true);
     array_add(&l->module->globals, g);
     return index;
 }
 
 // Procedure `source` declared: an Ir_Proc with its parameters and results,
-// appended to the module and entered in proc_index by its symbol
-// (proc_symbol, its Ir_Proc's name); its index. A debugger and the
+// appended to the module and entered in proc_index by its node
+// (declaration_key), named by its symbol (proc_symbol); its index. A debugger and the
 // interpreter's frames know it by its source_name: its name, or an
 // instance's, max(T = int) (spec 7.11, 10.7). A generic procedure is never
 // declared: only its instances are procedures.
@@ -5131,7 +5145,7 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
     // it takes C's int argc and char **argv too (takes_command_line), which
     // the program's start-up code always passes, an i32 as C's int is, with
     // no extension, and a ptr.
-    if (has_body && string_eq(source->name, str("main"))) {
+    if (has_body && source->is_program_main) {
         p->is_export = true;
         if (takes_command_line(l, source)) {
             ir_add_param(p, IR_I32, IR_EXT_NONE);
@@ -5152,7 +5166,9 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
         p->no_debug_info = source == l->runtime_init || source == l->save_command_line;
     }
     s32 index = (s32)(l->module->procs.count - 1);
-    table_put(&l->proc_index, proc_symbol(source), index);
+    Ast *node = source;
+    table_put(&l->proc_index, declaration_key(l, &node, true), index);
+    table_put(&l->shown_names, proc_symbol(source), true);
     set_source(l, index, source);
     if (l->on_demand && has_body) array_add(&l->waiting, index);
     return index;
@@ -5202,7 +5218,7 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
     l->locals.count = 0;
     l->defers.count = 0;
     l->checking_bounds = l->bounds_checks && !source->no_bounds_checks;
-    l->is_entry = string_eq(source->name, str("main"));
+    l->is_entry = source->is_program_main;
     // An error found here in an instance's body (spec 7.11) is followed by
     // its chain, as the checker's are (Diagnostics.context): made when its
     // signature was checked. Set back when the body is done, as lowering on
@@ -5314,6 +5330,7 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
 static void release_lowering(Lowering *l) {
     table_free(&l->proc_index);
     table_free(&l->global_index);
+    table_free(&l->shown_names);
     table_free(&l->literal_globals);
     table_free(&l->constant_globals);
     table_free(&l->constant_index);
@@ -5399,7 +5416,11 @@ Ir_Module *ir_lower(Ast_File *f, Diagnostics *d, Arena *a, bool bounds_checks) {
         if (!f->procs[i]->is_generic) array_add(&procs, f->procs[i]);
     }
     for (s64 i = 0; i < f->instances.count; i++) array_add(&procs, f->instances[i]->proc);
-    for (s64 i = 0; i < procs.count; i++) table_put(&l.proc_index, proc_symbol(procs[i]), (s32)i);
+    for (s64 i = 0; i < procs.count; i++) {
+        Ast *node = procs[i];
+        table_put(&l.proc_index, declaration_key(&l, &node, true), (s32)i);
+        table_put(&l.shown_names, proc_symbol(procs[i]), true);
+    }
     for (s64 i = 0; i < f->globals.count; i++) {
         if (f->globals[i]->kind == AST_VAR) lower_global(&l, (Ast_Var *)f->globals[i]);
     }

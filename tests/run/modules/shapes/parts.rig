@@ -1,0 +1,4 @@
+// Loaded by shapes' module.rig, so it is shapes' (spec 2.14): its helper is
+// shapes' alone, which shapes' other file calls.
+#scope_module
+helper :: (n: int) -> int { return n * 10; }

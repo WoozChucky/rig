@@ -212,8 +212,10 @@
 //                         output block on stderr (stdout isn't compared:
 //                         the prose says what it prints first);
 //   ```rig error          rejected: rig build exits with 1, its stderr is
-//                         the output block, and it writes no object or
-//                         program;
+//                         the output block, the example's directory, which
+//                         a project module's file is named from, written
+//                         PROJECT there (with '/' after it on Windows too),
+//                         and it writes no object or program;
 //   ```rig fragment       top-level declarations: with `main :: () {}`
 //                         added, rig check exits with 0 and says nothing;
 //   ```rig file=NAME.rig  no example, but a file of the next one's program
@@ -3925,6 +3927,12 @@ static String spec_example_test(Arena *a, String rig, const Example *ex, Array<c
                 a, string_printf(a, "rig build exited with " STR_FMT ", expected 1", STR_ARG(exit_code_text(a, r.exit_code))),
                 r.err);
         }
+        // A file of the project's modules is named by its absolute path
+        // (spec 2.14), which differs from one checkout to the next: the
+        // output block writes the example's directory PROJECT, as the
+        // prose does, with '/' after it.
+        String project = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+        r.err = replace_all(a, with_module_placeholders(a, r.err, {}, {}, project), "@PROJECT@", str("PROJECT"));
         if (!string_eq(r.err, ex->output)) return first_difference(a, "stderr", ex->output, r.err);
         if (os_file_exists(object)) return string_printf(a, "rig build failed but wrote " STR_FMT, STR_ARG(object));
         if (os_file_exists(program)) return string_printf(a, "rig build failed but wrote " STR_FMT, STR_ARG(program));

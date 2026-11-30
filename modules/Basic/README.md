@@ -12,7 +12,7 @@ Basic ships with rig, so a program imports it by its name (spec 2.14):
 
 rig finds `Basic/module.rig` in the `modules` directory beside it, or in the one above it, the repository's. A `#load` of `module.rig` by its path from the program's own directory still works (from `tests/run`, `#load "../../modules/Basic/module.rig";`), and a program that does both reads the files once.
 
-`module.rig` loads every part. An imported file's declarations join the program's one top level (spec 2.13), so every name listed below is the program's too: a program that imports Basic can't declare a procedure, struct or constant of the same name. The error is at the program's own declaration, the one to rename, naming Basic's: a program's `min :: (a: int, b: int) -> int` is `'min' is already declared at .../Basic/math.rig:L:C`.
+`module.rig` loads every part. Basic is a scope of its own (spec 2.14): a program that imports it sees the names listed below, but a name the program declares itself takes precedence in the program's files, while Basic's own code keeps using Basic's. So a program may declare its own `min :: (a: int, b: int) -> int` beside Basic's, and its calls of `min` are its own.
 
 ## Its C layer
 

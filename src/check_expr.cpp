@@ -628,7 +628,7 @@ s32 tagged_member_named(Checker *c, Type *t, Ast *e) {
         Ast_Member *m = (Ast_Member *)e;
         if (m->operand->kind != AST_NAME || ast_in_parentheses(m->operand)) return -2;
         Ast_Name *operand = (Ast_Name *)m->operand;
-        Ast *decl = through_alias(check_lookup(c, operand->name, nullptr));
+        Ast *decl = through_alias(check_lookup(c, operand->name, operand->pos, nullptr));
         if (!decl || decl->kind != AST_STRUCT || ((Ast_Struct *)decl)->declared != t) return -2;
         operand->decl = decl;
         m->of_tagged = (Ast_Struct *)decl;
@@ -977,6 +977,8 @@ static void report_type_as_value(Checker *c, Ast_Name *name) {
 // which means the built-in type, whatever a branch declares.
 static void report_undeclared(Checker *c, Ast_Name *name, bool called) {
     if (!type_from_name(name->name)) {
+        // Two imports' declarations of it, said already: it means neither.
+        if (check_said_ambiguous(c, name->pos)) return;
         if (c->deciding && check_in_a_branch(c, name->name, name->pos)) return;
         if (!c->lost_a_file && !c->lost_a_local) {
             diag_error(c->diag, name->pos, "unknown identifier '" STR_FMT "'", STR_ARG(name->name));
@@ -1060,7 +1062,7 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
         // code and, with Preload, taking C's argc and argv (lower.cpp, spec
         // 7.4), none of which its type, (), says: a call through a value of
         // it would call it as the wrong function. A direct call knows.
-        if (string_eq(proc->name, str("main"))) {
+        if (proc->is_program_main) {
             diag_error(c->diag, name->pos, "'main' can't be a value: it's where the program starts");
             return nullptr;
         }
@@ -1124,7 +1126,7 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
 // A name used as a value (check_named), looked up here.
 static Type *check_name(Checker *c, Ast_Name *name) {
     Using_Name through;
-    Ast *decl = check_lookup(c, name->name, &through);
+    Ast *decl = check_lookup(c, name->name, name->pos, &through);
     return check_named(c, name, decl, &through);
 }
 
@@ -1332,7 +1334,7 @@ static bool check_callee(Checker *c, Ast_Call *call) {
         // built-in's, a type's or none, wasn't found there, so has none to
         // free.
         Using_Name through;
-        Ast *decl = check_lookup(c, name->name, &through);
+        Ast *decl = check_lookup(c, name->name, name->pos, &through);
         if (!decl || decl->kind == AST_STRUCT || decl->kind == AST_ENUM || decl->kind == AST_ALIAS) {
             name->decl = decl;
             if (decl) {
@@ -1386,7 +1388,7 @@ static const char *PUSH_A_CONTEXT = "as in push_context default_context { ... }"
 // same). A foreign or #compiler procedure takes none. False without Preload,
 // whose programs have no context.
 static bool needs_a_context(Checker *c, Ast_Proc *proc) {
-    return c->file->context_type && proc->body && !proc->is_c_call && !string_eq(proc->name, str("main"));
+    return c->file->context_type && proc->body && !proc->is_c_call && !proc->is_program_main;
 }
 
 // Whether a call through a value of procedure type t does: t isn't #c_call.
@@ -1639,9 +1641,9 @@ static bool check_generic_call(Checker *c, Ast_Call *call) {
 // The generic struct `name` names where a value goes (spec 3.23), or null:
 // looked up as a value's name is (check_lookup), so a local of the struct's
 // name hides it, and a built-in type's name never one, as it always means
-// the type (spec 3.1).
-static Ast_Struct *generic_struct_named(Checker *c, String name) {
-    Ast *decl = type_from_name(name) ? nullptr : check_lookup(c, name, nullptr);
+// the type (spec 3.1). `at` is where the name is written.
+static Ast_Struct *generic_struct_named(Checker *c, String name, Position at) {
+    Ast *decl = type_from_name(name) ? nullptr : check_lookup(c, name, at, nullptr);
     if (!decl || decl->kind != AST_STRUCT || !((Ast_Struct *)decl)->is_generic) return nullptr;
     return (Ast_Struct *)decl;
 }
@@ -1654,7 +1656,7 @@ static Ast_Struct *generic_struct_called(Checker *c, Ast *e) {
     if (e->kind != AST_CALL) return nullptr;
     Ast *callee = ((Ast_Call *)e)->callee;
     if (callee->kind != AST_NAME || ast_in_parentheses(callee)) return nullptr;
-    return generic_struct_named(c, ((Ast_Name *)callee)->name);
+    return generic_struct_named(c, ((Ast_Name *)callee)->name, callee->pos);
 }
 
 // A call: the callee (check_callee), then the arguments, whose own mistakes
@@ -1925,10 +1927,10 @@ static bool type_may_be_written(Checker *c, Ast_Proc *proc, Type *t, Ast_Type *w
         return pointee ? t->pointee == pointee : type_may_be_written(c, proc, t->pointee, written->pointee);
     }
     if (written->kind != AST_TYPE_INSTANCE) return true;
-    Ast **found = type_from_name(written->name) ? nullptr : table_get(&c->top_level, written->name);
-    if (!found || (*found)->kind != AST_STRUCT || !((Ast_Struct *)*found)->is_generic) return true;
+    Ast *found = type_from_name(written->name) ? nullptr : check_top_level_name(c, written->name, written->pos);
+    if (!found || found->kind != AST_STRUCT || !((Ast_Struct *)found)->is_generic) return true;
     Ast_Struct *s = t->decl;
-    return s && s->instance && s->instance->structure == s && s->instance->generic_struct == (Ast_Struct *)*found;
+    return s && s->instance && s->instance->structure == s && s->instance->generic_struct == (Ast_Struct *)found;
 }
 
 // Whether operand e may match a parameter of operator proc written
@@ -2877,7 +2879,7 @@ static bool names_a_member(Checker *c, Ast *e) {
     if (e->kind != AST_MEMBER) return false;
     Ast *operand = ((Ast_Member *)e)->operand;
     if (operand->kind != AST_NAME || ast_in_parentheses(operand)) return false;
-    Ast *decl = through_alias(check_lookup(c, ((Ast_Name *)operand)->name, nullptr));
+    Ast *decl = through_alias(check_lookup(c, ((Ast_Name *)operand)->name, operand->pos, nullptr));
     return decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_tagged;
 }
 
@@ -2886,7 +2888,8 @@ static bool names_a_member(Checker *c, Ast *e) {
 // a name T has no member of, or a T with no layout (said), is no such
 // member.
 static bool names_a_void_member(Checker *c, Ast_Member *e) {
-    Ast_Struct *s = (Ast_Struct *)through_alias(check_lookup(c, ((Ast_Name *)e->operand)->name, nullptr));
+    Ast *operand = e->operand;
+    Ast_Struct *s = (Ast_Struct *)through_alias(check_lookup(c, ((Ast_Name *)operand)->name, operand->pos, nullptr));
     Type *t = s->declared;
     if (!t || !check_layout(c, t)) return false;
     for (s64 i = 0; i < t->fields.count; i++) {
@@ -2931,7 +2934,8 @@ bool report_member_on_pointer(Checker *c, Ast *e, Type *to, Ast_Binary *test, As
     // An instance's T bound to Shape is Shape there (through_alias).
     Ast_Member *named = e->kind == AST_MEMBER ? (Ast_Member *)e : nullptr;
     if (named) {
-        Ast_Struct *s = (Ast_Struct *)through_alias(check_lookup(c, ((Ast_Name *)named->operand)->name, nullptr));
+        Ast *operand = named->operand;
+        Ast_Struct *s = (Ast_Struct *)through_alias(check_lookup(c, ((Ast_Name *)operand)->name, operand->pos, nullptr));
         if (s->declared != to->pointee) return false;
     }
     String name = named ? string_printf(c->arena, STR_FMT "." STR_FMT,
@@ -3021,7 +3025,7 @@ bool expr_names_type(Checker *c, Ast *e) {
     if (e->kind == AST_TYPE_VALUE) return true;
     if (e->kind == AST_CALL) return generic_struct_called(c, e) != nullptr;
     String name = ((Ast_Name *)e)->name;
-    Ast *decl = check_lookup(c, name, nullptr);
+    Ast *decl = check_lookup(c, name, e->pos, nullptr);
     if (!decl) return type_from_name(name) != nullptr;
     return decl->kind == AST_STRUCT || decl->kind == AST_ENUM || decl->kind == AST_ALIAS;
 }
@@ -3148,7 +3152,7 @@ static bool names_type_variable(Checker *c, Ast *e) {
     String name = ((Ast_Name *)e)->name;
     Ast *decl = nullptr;
     if (c->modify) {
-        decl = check_lookup(c, name, nullptr);
+        decl = check_lookup(c, name, e->pos, nullptr);
     } else {
         for (s64 i = c->scopes.count - 1; i >= 0 && !decl; i--) {
             Ast **found = table_get(&c->scopes[i], name);
@@ -3741,7 +3745,7 @@ bool check_addressable(Checker *c, Ast *e, bool for_writing) {
         // value, such as "'printf' can't be a value" for one taking C's '..'.
         Ast_Name *name = (Ast_Name *)e;
         Using_Name through;
-        Ast *decl = check_lookup(c, name->name, &through);
+        Ast *decl = check_lookup(c, name->name, name->pos, &through);
         name->decl = decl;
         if (!decl) {
             report_undeclared(c, name, false);
@@ -4102,9 +4106,9 @@ static bool may_hold_name(Checker *c, Ast_Struct *s, String name, Array<Ast_Stru
             if (may_hold_name(c, bound->decl, name, seen)) return true;
             continue;
         }
-        Ast **decl = table_get(&c->top_level, written->name);
-        if (!decl || (*decl)->kind != AST_STRUCT) return true;
-        if (may_hold_name(c, (Ast_Struct *)*decl, name, seen)) return true;
+        Ast *decl = check_top_level_name(c, written->name, written->pos);
+        if (!decl || decl->kind != AST_STRUCT) return true;
+        if (may_hold_name(c, (Ast_Struct *)decl, name, seen)) return true;
     }
     return false;
 }
@@ -4443,7 +4447,7 @@ static Type *check_member(Checker *c, Ast_Member *m) {
         // An enum's or a tagged union's name wasn't found among the using
         // parameters' fields, so has no paths to free.
         Using_Name through;
-        Ast *decl = through_alias(check_lookup(c, name->name, &through));
+        Ast *decl = through_alias(check_lookup(c, name->name, name->pos, &through));
         if (decl && decl->kind == AST_ENUM) {
             name->decl = decl;
             Ast_Enum *e = (Ast_Enum *)decl;

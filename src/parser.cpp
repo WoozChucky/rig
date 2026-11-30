@@ -246,7 +246,7 @@ static void reach_in_body(Parser *p, s32 levels) {
 // own, not the top-level #if branches around the body, which p->blocks
 // counts too (for the limit, parse_top_level_block). A #run that reaches
 // the body works it out from its own block, the branches not on the stack:
-// a taken branch's declarations join the one top level.
+// a taken branch's declarations join its file's scope's top level.
 static s32 body_blocks(Parser *p) {
     return p->blocks - p->branches;
 }

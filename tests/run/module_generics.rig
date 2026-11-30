@@ -1,0 +1,28 @@
+// Generics across scopes (spec 2.14, 7.11, 7.12): shapes' measure calls
+// shapes' #scope_module helper and uses its #scope_file Hidden, in its
+// #modify and its instances, while the program instantiates it with its
+// own Item, beside shapes' Item; shapes' generic struct Holder has a field
+// of Hidden's type, which the program reaches by name. A constant's #run
+// instantiates measure while compiling.
+#import "Basic";
+#import "shapes";
+
+Item :: struct { size: int; label: int; }
+
+MEASURED :: #run measure(cast(u8) 1);
+
+main :: () {
+    // size_of(Item), 16, times 10; then an int's 8.
+    print_int(measure(Item.{1, 2}));
+    print_line("");
+    print_int(measure(7));
+    print_line("");
+    // A u8's 1, while compiling.
+    print_int(MEASURED);
+    print_line("");
+    h := hold(Item.{3, 4});
+    print_int(h.value.label);
+    print_line("");
+    print_int(h.extra.weight);
+    print_line("");
+}

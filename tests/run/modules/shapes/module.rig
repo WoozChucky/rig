@@ -1,0 +1,39 @@
+// shapes, a module of tests/run's project (spec 2.14), imported by
+// module_scopes.rig and module_generics.rig. It is a scope of its own: its
+// helper (#scope_module, in parts.rig) and its count (#scope_file, here)
+// are no other scope's, though the program and paint declare names of
+// their own alike, and its code always finds its own.
+#load "parts.rig";
+
+// count, 1, grown by 2 for each call, times 10: 30 the first time.
+shapes_total :: () -> int {
+    count += 2;
+    return helper(count);
+}
+
+// An Item of shapes' own, beside the program's of the same name.
+Item :: struct { size: int; }
+
+// A generic, checked and instantiated in shapes' scope (spec 7.11, 7.12):
+// its #modify and its instances call helper, and its instances use Hidden,
+// whatever T the program gives it. size_of(T) times 10.
+measure :: (v: $T) -> int #modify { return helper(1) == 10; } {
+    h: Hidden;
+    h.weight = helper(size_of(T));
+    return h.weight;
+}
+
+// A generic struct whose field is of a type of this file alone.
+Holder :: struct (T: Type) { value: T; extra: Hidden; }
+
+// v in a Holder, its extra's weight helper(2), 20.
+hold :: (v: $T) -> Holder(T) {
+    h: Holder(T);
+    h.value = v;
+    h.extra.weight = helper(2);
+    return h;
+}
+
+#scope_file
+count := 1;
+Hidden :: struct { weight: int; }

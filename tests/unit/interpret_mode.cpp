@@ -174,9 +174,12 @@ static void interpret_mode(void *data) {
     // one result, the i32 C's main returns (always 0). With Preload, which
     // every program has here, its IR takes C's argc and argv, an i32 and a
     // ptr (lower.cpp's takes_command_line), given as above; without, none.
+    // It's the program's, exported, not a module's main (spec 2.14), which
+    // is an ordinary procedure.
     s32 main_proc = -1;
     for (s64 i = 0; i < m->procs.count; i++) {
-        if (!m->procs[i]->is_foreign && string_eq(m->procs[i]->source_name, str("main"))) main_proc = (s32)i;
+        Ir_Proc *p = m->procs[i];
+        if (!p->is_foreign && p->is_export && string_eq(p->source_name, str("main"))) main_proc = (s32)i;
     }
     RIG_ASSERT(main_proc >= 0);
     Array<u64> main_args = {};

@@ -4752,6 +4752,7 @@ static String lower_messages(Arena *a, const char *text, Ir_Module **module) {
     Token_List *list = src(text);
     list->diag.files[0].in_module = true;
     Ast_File *file = parse(list->tokens, a, &list->diag);
+    file->preload_scope = 0;  // and Preload's, as check_module_source's
     bool ok = check(file, a, &list->diag);
     if (!ok) fprintf(stderr, "lower_messages: doesn't check:\n%.*s", STR_ARG(messages(a, &list->diag)));
     RIG_ASSERT(ok);

@@ -26,18 +26,46 @@ struct Modify_Check {
     bool said;            // say_circle has said the use: a circle through it
 };
 
+// A scope of the program (spec 2.14, Ast_Scope), the program's or a
+// module's, as the checker knows it: the top-level names its files declare
+// for the whole scope, and the scopes its #imports make visible to all of
+// them. Its files' #scope_file names are each file's own
+// (Checker.file_names).
+struct Check_Scope {
+    Table<Ast *> names;    // its own names, public and #scope_module, visible in all its files: each
+                           // procedure, global variable, top-level constant, struct and enum (Ast_Proc,
+                           // Ast_Var, Ast_Const, Ast_Struct, Ast_Enum) its files declare, by name
+    Array<s32> imports;    // the scopes its plain, scope-wide #imports import, each once, in the order
+                           // met; never itself (named ones too, for now: spec 2.14)
+    s64 file_only;         // how many #scope_file names its files hold (Checker.file_names): with none,
+                           // a name of the scope's meets none of them, and no file is looked in
+};
+
 struct Checker {
     Arena *arena;
     Diagnostics *diag;
     Compile_Time *world;         // where expression #runs and #modify blocks run (run.h): check()'s
                                  // caller's, or one of check()'s own
-    Table<Ast *> top_level;      // every procedure, global variable, top-level constant, struct and
-                                 // enum, by name: visible everywhere (Ast_Proc, Ast_Var, Ast_Const,
-                                 // Ast_Struct, Ast_Enum); and the predeclared names, put first
-                                 // (checker.cpp's declare_predeclared): the enum Operating_System,
-                                 // an Ast_Enum, and the constant OS (spec 2.5), an Ast_Const, and
-                                 // the resizable arrays' procedures (spec 3.17), each an
-                                 // Ast_Builtin
+    // The top level, scope by scope (spec 2.14, 4.6; checker.cpp's
+    // declare_top_level fills them, check_top_level_name looks in them).
+    Table<Ast *> predeclared;           // the predeclared names, which no scope can take (checker.cpp's
+                                        // declare_predeclared): the enum Operating_System, an Ast_Enum,
+                                        // the constant OS (spec 2.5), an Ast_Const, and the resizable
+                                        // arrays' procedures (spec 3.17), each an Ast_Builtin
+    Array<Check_Scope> check_scopes;    // by Ast_File.scopes index; one, the program's, for a tree no
+                                        // loader made. A decider's may have fewer than the tree, a branch
+                                        // having imported a module after it was made: one it lacks
+                                        // declares nothing it knows
+    Array<Table<Ast *>> file_names;     // by file (Position.file): its #scope_file names; a file past
+                                        // its end has none
+    Array<Array<s32>> file_imports;     // by file: the scopes its file-only #imports (after #scope_file)
+                                        // import, each once, never its own; a file past its end has none
+    s64 top_level_names;                // how many names those tables hold together: how long a chain of
+                                        // aliases may be before it goes round a circle (may_be_alias,
+                                        // type_by_name)
+    Table<bool> ambiguous;              // the uses an ambiguity was said at (check_top_level_name), by
+                                        // their positions' bytes: each said once, and the use then means
+                                        // nothing, with nothing more said (check_said_ambiguous)
     Array<Table<Ast *>> scopes;  // the blocks being checked, innermost last: the names
                                  // declared in each so far (Ast_Var, Ast_Const, Ast_Param); only the
                                  // innermost body's, a body checked on demand and a declaration
@@ -173,20 +201,45 @@ struct Using_Name {
     Array<s32> other;  // the second's
 };
 
-// The declaration `name` means where the checker is: the innermost block's
-// that declares it, else a field of a using parameter's struct
-// (Checker.using_params, spec 3.21): the parameter is returned, and the
-// walk that found the field left in *through (found not 0), for the caller
-// to work out the field from (check_expr.cpp's check_using_name, which
-// frees its paths); else the top level's (a procedure, a global or a
-// constant); null when there's none. For all but a using parameter's
-// field, a block's, the top level's or none, *through's found is 0 and it
-// holds nothing to free. A global or constant found at the top level is
-// checked first if it hasn't been yet (resolve_global), so its type and
-// value are known, whatever the order of the declarations. through may be
-// null, for a caller that only asks whether the name is a type's, an
-// enum's or a procedure's.
-Ast *check_lookup(Checker *c, String name, Using_Name *through);
+// The declaration `name` means where the checker is, for a use at `at`
+// (spec 4.7, 2.14): the innermost block's that declares it, else a field
+// of a using parameter's struct (Checker.using_params, spec 3.21): the
+// parameter is returned, and the walk that found the field left in
+// *through (found not 0), for the caller to work out the field from
+// (check_expr.cpp's check_using_name, which frees its paths); else the
+// binding of the instance being checked; else the top level's that at's
+// file sees (check_top_level_name: a procedure, a global, a constant, a
+// struct or an enum); null when there's none, or when two imports have it
+// (said there, once per use). For all but a using parameter's field, a
+// block's, the top level's or none, *through's found is 0 and it holds
+// nothing to free. A global or constant found at the top level is checked
+// first if it hasn't been yet (resolve_global), so its type and value are
+// known, whatever the order of the declarations. through may be null, for
+// a caller that only asks whether the name is a type's, an enum's or a
+// procedure's.
+Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through);
+
+// The top-level declaration `name` means for a use at `at`, no block, using
+// parameter or instance around it (spec 4.7, 2.14), in this order: a
+// predeclared name; the #scope_file names of at's file, then its scope's
+// own names, public and #scope_module; the public names of the scopes the
+// file's file-only #imports and its scope's #imports import, together;
+// then Preload's public names. Null when none has it, and when two of
+// those imports have different declarations of it: that's said at `at`,
+// once ("'Color' is both raylib's (at PATH:L:C) and paint's (at PATH:L:C);
+// import one by name, as in R :: #import "raylib";", the first two in
+// load order), and the use means neither, with nothing more said
+// (check_said_ambiguous). Only looked up: nothing is worked out.
+Ast *check_top_level_name(Checker *c, String name, Position at);
+
+// The scope of file `file` (Ast_File.file_scope, ast_scope_of): 0, the
+// program's, for a file past its end and in a tree no loader made.
+s32 check_scope_of(Checker *c, s32 file);
+
+// Whether a use at `at` found its name in two imports, said there
+// (check_top_level_name): it means nothing, and the callers that would say
+// it's unknown say nothing more.
+bool check_said_ambiguous(Checker *c, Position at);
 
 // The type a written type means, or null after reporting an unknown name,
 // or void anywhere but behind a pointer ("'void' is only a pointer's

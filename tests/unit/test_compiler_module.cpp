@@ -20,23 +20,6 @@ static String compiler_test_directory(Arena *a, const char *name) {
     return dir;
 }
 
-// `text` with every `what` in it written `with`.
-static String replaced(Arena *a, String text, String what, const char *with) {
-    String out = string_printf(a, "");
-    s64 start = 0;
-    for (s64 i = 0; what.count && i + what.count <= text.count;) {
-        if (memcmp(text.data + i, what.data, (size_t)what.count) == 0) {
-            out = string_printf(a, STR_FMT STR_FMT "%s", STR_ARG(out), STR_ARG(string_slice(text, start, i - start)),
-                                with);
-            i += what.count;
-            start = i;
-        } else {
-            i++;
-        }
-    }
-    return string_printf(a, STR_FMT STR_FMT, STR_ARG(out), STR_ARG(string_slice(text, start, text.count - start)));
-}
-
 // Runs `text` as the build program .build/tests/compiler/NAME/build.rig,
 // as rig build runs one: written there (and state->program_path set to its
 // path), loaded with `places` (null: rig's own, with Preload, which every

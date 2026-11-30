@@ -1,0 +1,11 @@
+// left, a module of tests/errors' project (spec 2.14), imported by
+// module_names.rig: a public Color, as right has, a #scope_module hid and,
+// in inside.rig, a #scope_file own, which no other file sees.
+#load "inside.rig";
+
+Color :: struct { v: int; }
+
+uses_both :: () { hid(); inside(); }
+
+#scope_module
+hid :: () {}

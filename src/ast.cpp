@@ -1253,6 +1253,10 @@ static bool before(Ast_File *file, Position a, Position b) {
     return a.col < b.col;
 }
 
+bool ast_before(Ast_File *file, Position a, Position b) {
+    return before(file, a, b);
+}
+
 // The procedures and the globals are two lists, each in source order:
 // merged by position, they're the declarations in source order, file by
 // file in load order.
@@ -1322,9 +1326,15 @@ bool ast_in_parentheses(Ast *e) {
 bool ast_is_build_program(Ast_File *file) {
     if (!file->reaches_compiler) return false;
     for (s64 i = 0; i < file->procs.count; i++) {
-        if (string_eq(file->procs[i]->name, str("main"))) return false;
+        Ast_Proc *proc = file->procs[i];
+        if (string_eq(proc->name, str("main")) && ast_scope_of(file, proc->pos.file) == 0) return false;
     }
     return true;
+}
+
+s32 ast_scope_of(Ast_File *file, s32 f) {
+    if (!file->scopes.count || f < 0 || f >= file->file_scope.count) return 0;
+    return file->file_scope[f];
 }
 
 void ast_add_declaration(Ast_File *file, Ast *decl) {

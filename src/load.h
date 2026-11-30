@@ -115,10 +115,10 @@
 // #load of its path reads nothing more, a further file that is it adds
 // nothing, and a main file that is it reads nothing more. Read second, it's
 // placed first in load order, before the main file (below), with every file
-// it reaches, so its declarations come first and win a clash: a program
-// declaring a name Preload declares is told so at its own declaration,
-// naming Preload's (checker.h), and every use of the name, Preload's own
-// included, finds Preload's. When the places have no Preload, or its
+// it reaches, so its declarations come first and win a clash: any other
+// scope declaring a name Preload makes public is told so at its own
+// declaration, naming Preload's (checker.h), and every use of the name, in
+// any scope, finds Preload's. When the places have no Preload, or its
 // module.rig can't be read, the loading stops before anything is parsed,
 // with only the main file registered, and the tree says why
 // (Ast_File.load_failure), which the driver says as rig: error: MESSAGE,

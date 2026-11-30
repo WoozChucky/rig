@@ -299,6 +299,10 @@ struct Ast_Proc : Ast {
                                 // 0 without defaults, when a default is past MAX_DEPTH (said there, so
                                 // a chain is said once per 1000 levels), and for a procedure refused
                                 // defaults ('..T', C's '..', #compiler), whose defaults go unchecked
+    bool is_program_main;             // the program scope's main, whatever its visibility (spec 7.4, 2.14):
+                                      // where the program starts, set by the checker (checker.cpp's
+                                      // declare_top_level) on the one that has the name; a module's main is
+                                      // an ordinary procedure
     bool is_generic;                  // a parameter declares a type parameter, $T, or is baked, $T: Type or
                                       // $N: int (spec 7.11): set by the parser; cleared on an instance's
                                       // copy, whose T and N are bound
@@ -939,8 +943,10 @@ struct Ast_Multi_Var : Ast {
 };
 
 // `#load "PATH";` or `#import "NAME";`, a top-level declaration: the file at
-// PATH, or the module NAME's module.rig, is part of the program too, its
-// top-level declarations in the program's one top-level scope. Or a named
+// PATH, or the module NAME's module.rig, is part of the program too: a
+// #load's file's top-level declarations in the scope of the file holding it,
+// an #import's module's in the module's own, whose public names the holder's
+// scope then sees (spec 2.14). Or a named
 // import, `J :: #import "NAME";` (spec 2.14), whose module is reached as J.x.
 // The parser only records it; the loader finds and reads the file (load.h).
 // pos is the '#load' or the '#import', a named import's too.
@@ -1170,10 +1176,20 @@ struct Ast_File {
 bool ast_in_parentheses(Ast *e);
 
 // Whether the program is a build program (spec 7.9): it reaches the Compiler
-// module and has no procedure called main, a broken one included (a broken
-// main is the main of an ordinary program the parser gave up on). A global
-// called main is no procedure, and doesn't count.
+// module and has no procedure called main in a file of the program's own
+// scope, a broken one included (a broken main is the main of an ordinary
+// program the parser gave up on). A global called main is no procedure, and
+// doesn't count, nor does a module's main (spec 2.14), which is an
+// ordinary procedure.
 bool ast_is_build_program(Ast_File *file);
+
+// The scope file f is in (Ast_File.file_scope): 0, the program's, for a file
+// past its end and in a tree no loader made, which has no scopes.
+s32 ast_scope_of(Ast_File *file, s32 f);
+
+// Whether position a comes before position b in the program: file by file
+// in load order (Ast_File.order), then line and column.
+bool ast_before(Ast_File *file, Position a, Position b);
 
 // Adds top-level declaration `decl` to file's list for its kind: procs (Ast_Proc), loads, runs, ifs,
 // else globals. parse_into does, and the loader for a taken branch's declarations.

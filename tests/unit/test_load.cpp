@@ -2424,40 +2424,58 @@ TEST(preload_wins_a_clash_with_the_files_it_loads) {
     arena_free(&a);
 }
 
-TEST(a_module_keeps_a_name_against_the_program) {
-    // Issue #230, spec 4.6: a name both the program and a module declare
-    // is the module's, as Preload's is, whichever comes first in load
+// The procedure the call `call`, a direct one, calls: what the checker
+// found its callee to be.
+static Ast_Proc *called(Ast *call) {
+    RIG_ASSERT(call->kind == AST_CALL);
+    return ((Ast_Call *)call)->proc;
+}
+
+TEST(the_program_keeps_its_names_against_a_module) {
+    // Issue #252, spec 4.6, replacing #230's rule: a name both the program
+    // and a module declare is no error, whichever comes first in load
     // order: the main file's widget comes before Alpha's, deep.rig's gadget
-    // (main.rig #loads near.rig, which #loads it) after. Each clash is one
-    // error, at the program's declaration, naming Alpha's, and Alpha's own
-    // use_both, and the program's calls, which only Alpha's take, find
-    // Alpha's: nothing else is said.
+    // (main.rig #loads near.rig, which #loads it) after. The program's own
+    // takes precedence in the program's files, main's calls finding them,
+    // and Alpha's own use_both still calls Alpha's.
     Arena a = arena_make();
     Diagnostics d = {};
-    String dir = load_test_directory(&a, "a_module_keeps_a_name_against_the_program");
+    String dir = load_test_directory(&a, "the_program_keeps_its_names_against_a_module");
     Module_Places places = test_places(&a, dir);
     write_module(&a, places.places[0], "Alpha",
                  "widget :: (x: int) -> int { return x; }\n"
                  "gadget :: (x: int) -> int { return x; }\n"
                  "use_both :: () -> int { return widget(1) + gadget(2); }\n");
     write_source(&a, dir, "near.rig", "#load \"deep.rig\";\n");
-    write_source(&a, dir, "deep.rig", "gadget :: () {}\n");
+    write_source(&a, dir, "deep.rig", "gadget :: (x: int) -> int { return x; }\n");
     Ast_File *tree = load_main_importing(&a, &d, dir,
-                                         "widget :: () {}\n"
+                                         "widget :: (x: int) -> int { return x; }\n"
                                          "#import \"Alpha\";\n"
                                          "#load \"near.rig\";\n"
-                                         "main :: () { n := widget(3) + gadget(4) + use_both(); }\n",
+                                         "main :: () { w := widget(3); g := gadget(4); n := use_both(); }\n",
                                          &places);
     CHECK_STR(messages(&a, &d), "");
-    CHECK(!check(tree, &a, &d));
-    const char *alpha = module_file(&a, places.places[0], "Alpha", "module.rig");
-    String expected = string_printf(&a,
-                                    "1:1: 'widget' is already declared at %s:1:1\n"
-                                    "1:1: 'gadget' is already declared at %s:2:1\n",
-                                    alpha, alpha);
-    CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
-    CHECK_EQ(d.messages.count, 2);
-    for (s64 i = 0; i < d.messages.count; i++) CHECK(!d.files[d.messages[i].pos.file].in_module);
+    CHECK(check(tree, &a, &d));
+    CHECK_STR(messages(&a, &d), "");
+    s32 alpha = tree->scopes.count > 1 ? tree->scopes[1].module_file : -1;
+    Ast_Proc *main_proc = nullptr;
+    Ast_Proc *use_both = nullptr;
+    for (s64 i = 0; i < tree->procs.count; i++) {
+        if (string_eq(tree->procs[i]->name, str("main"))) main_proc = tree->procs[i];
+        if (string_eq(tree->procs[i]->name, str("use_both"))) use_both = tree->procs[i];
+    }
+    CHECK(main_proc && use_both);
+    if (main_proc && use_both && main_proc->body->statements.count == 3) {
+        Ast_Proc *widget = called(((Ast_Var *)main_proc->body->statements[0])->value);
+        Ast_Proc *gadget = called(((Ast_Var *)main_proc->body->statements[1])->value);
+        CHECK(widget && widget->pos.file == 0);
+        CHECK(gadget && string_eq(d.files[gadget->pos.file].path, str(in_directory(&a, dir, "deep.rig"))));
+        // return widget(1) + gadget(2);
+        Ast_Return *ret = (Ast_Return *)use_both->body->statements[0];
+        Ast_Binary *sum = (Ast_Binary *)ret->values[0];
+        CHECK(called(sum->left)->pos.file == alpha);
+        CHECK(called(sum->right)->pos.file == alpha);
+    }
     diag_free(&d);
     arena_free(&a);
 }

@@ -247,9 +247,9 @@ static bool struct_takes_a_type(Ast_Param *param) {
 // type's name always means the type (spec 3.1).
 static Ast_Struct *instance_generic(Checker *c, Ast_Type *written) {
     if (type_from_name(written->name)) return nullptr;
-    Ast **found = table_get(&c->top_level, written->name);
-    if (!found || (*found)->kind != AST_STRUCT || !((Ast_Struct *)*found)->is_generic) return nullptr;
-    Ast_Struct *generic = (Ast_Struct *)*found;
+    Ast *found = check_top_level_name(c, written->name, written->pos);
+    if (!found || found->kind != AST_STRUCT || !((Ast_Struct *)found)->is_generic) return nullptr;
+    Ast_Struct *generic = (Ast_Struct *)found;
     check_generic_struct(c, generic);
     return generic;
 }
@@ -397,7 +397,7 @@ static String parameter_names(Checker *c, Ast_Struct *generic, bool dollar) {
 // nothing, looks only at the top level, where a walk over a signature or
 // a generic's body finds a generic struct.
 static Ast_Struct *written_generic(Checker *c, Ast_Type *written) {
-    Ast *decl = type_from_name(written->name) ? nullptr : find_name(c, written->name);
+    Ast *decl = type_from_name(written->name) ? nullptr : find_name(c, written->name, written->pos);
     if (decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) return (Ast_Struct *)decl;
     if (resolve_type_name(c, written, true)) {
         diag_error(c->diag, written->pos, "'" STR_FMT "' isn't generic, so it takes no arguments",
@@ -528,7 +528,7 @@ static bool at_generic_type_name(void *data, Ast *name, Name_Place place) {
         }
         return true;
     }
-    find_name(c, written->name);
+    find_name(c, written->name, written->pos);
     s64 errors = c->diag->error_count;
     if (resolve_written(c, written, true) == &type_void && !place.pointee) {
         diag_error(c->diag, written->pos, "'void' is only a pointer's target, as in *void");
@@ -2326,9 +2326,9 @@ static bool alias_under_way(Checker *c, Array<Generic_Binding> declared, Ast_Typ
         is_constant_parameter(declared, written->name)) {
         return false;
     }
-    Ast **found = table_get(&c->top_level, written->name);
-    if (!found || (*found)->kind != AST_CONST) return false;
-    Ast_Const *constant = (Ast_Const *)*found;
+    Ast *found = check_top_level_name(c, written->name, written->pos);
+    if (!found || found->kind != AST_CONST) return false;
+    Ast_Const *constant = (Ast_Const *)found;
     return constant->resolve == RESOLVE_UNDER_WAY && may_be_alias(c, constant);
 }
 
@@ -2563,7 +2563,7 @@ static Ast *call_argument(Checker *c, Ast *arg) {
         name->name = written->name;
         return name;
     }
-    if (written->kind == AST_TYPE_INSTANCE && !generic_struct_named(c, written->name)) {
+    if (written->kind == AST_TYPE_INSTANCE && !generic_struct_named(c, written->name, written->pos)) {
         return instance_as_call(c, written);
     }
     Ast_Type_Value *value = ast_new<Ast_Type_Value>(c->arena, AST_TYPE_VALUE, written->pos);
@@ -2624,13 +2624,13 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, Ast *arg, s64 
     }
     if (is_written_type(arg)) {
         Ast_Type *written = (Ast_Type *)arg;
-        if (written->kind == AST_TYPE_INSTANCE && !generic_struct_named(c, written->name)) {
+        if (written->kind == AST_TYPE_INSTANCE && !generic_struct_named(c, written->name, written->pos)) {
             arg = instance_as_call(c, written);  // checked below, as any call
         } else if (written->kind != AST_TYPE_NAME) {
             diag_error(c->diag, written->pos, "'" STR_FMT "' is a type, not a value",
                        STR_ARG(written_type_text(c, written)));
             return false;
-        } else if (Ast_Struct *named = generic_struct_named(c, written->name)) {
+        } else if (Ast_Struct *named = generic_struct_named(c, written->name, written->pos)) {
             report_generic_struct(c, named, written->pos);
             return false;
         } else {
@@ -2788,15 +2788,18 @@ struct Name_Walk {
 
 static void names_statement(Name_Walk *w, Ast *statement);
 
-// Whether `name` is declared where the walk is: in the body, among the
-// parameters and type parameters, or at the top level; or is a built-in
-// type's, which is a type, or "'int' is a type, not a value" as a value,
-// but never unknown.
-static bool name_known(Name_Walk *w, String name) {
+// Whether `name`, written at `at`, is declared where the walk is: in the
+// body, among the parameters and type parameters, or at the top level the
+// generic's file sees (check_top_level_name); or is a built-in type's,
+// which is a type, or "'int' is a type, not a value" as a value, but never
+// unknown. A name two imports have, said there, is known too: it's said
+// once (check_said_ambiguous).
+static bool name_known(Name_Walk *w, String name, Position at) {
     for (s64 i = w->names.count - 1; i >= 0; i--) {
         if (string_eq(w->names[i], name)) return true;
     }
-    return table_get(&w->c->top_level, name) || type_from_name(name);
+    if (type_from_name(name) || check_top_level_name(w->c, name, at)) return true;
+    return check_said_ambiguous(w->c, at);
 }
 
 // A name used as a value or called: "unknown identifier 'x'" when it's
@@ -2805,7 +2808,7 @@ static bool name_known(Name_Walk *w, String name) {
 // top-level #if's condition failed (Checker.lost_a_file), as there.
 static void names_value(Name_Walk *w, Ast *name) {
     String text = name_text(name);
-    if (name_known(w, text) || w->any_field || w->c->lost_a_file) return;
+    if (name_known(w, text, name->pos) || w->any_field || w->c->lost_a_file) return;
     diag_error(w->c->diag, name->pos, "unknown identifier '" STR_FMT "'", STR_ARG(text));
 }
 
@@ -2839,7 +2842,7 @@ static bool at_body_name(void *data, Ast *name, Name_Place place) {
         names_value(w, name);
         return true;
     }
-    if (!name_known(w, name_text(name)) && !w->c->lost_a_file) {
+    if (!name_known(w, name_text(name), name->pos) && !w->c->lost_a_file) {
         diag_error(w->c->diag, name->pos, "unknown type '" STR_FMT "'", STR_ARG(name_text(name)));
     }
     return true;
