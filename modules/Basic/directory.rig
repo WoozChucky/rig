@@ -32,6 +32,10 @@
 // gives back with one free: the views first, then the names' bytes, each
 // followed by a zero byte its count doesn't include, so a name's data can
 // go to C as it is, as the command-line arguments' can.
+//
+// One name here is the module's own (#scope_module, spec 2.14), at the
+// file's end: gather_directory_name, the step both systems' listings take
+// for each entry, which a program has list_directory for.
 #load "libc.rig";
 #load "string.rig";
 #load "memory.rig";
@@ -105,17 +109,6 @@ delete_directory :: (path: string) -> bool {
         defer free(c_path, HEAP_ALLOCATOR);
         return c_rmdir(c_path) == 0;
     }
-}
-
-// Appends name and a zero byte after it to gathered, list_directory's
-// builder of the names it lists, and gives true; gives false, appending
-// nothing, for . and .., which a listing leaves out. Both systems' listings
-// gather their names through it.
-gather_directory_name :: (gathered: *String_Builder, name: string) -> bool {
-    if name == "." || name == ".." { return false; }
-    append_string(gathered, name);
-    append_byte(gathered, 0);
-    return true;
 }
 
 // The names in the directory at path, sorted by bytes, and true: every
@@ -246,4 +239,18 @@ list_directory :: (path: string, allocator: Allocator = context.allocator, loc: 
     names.count = count;
     sort(names, less_string, HEAP_ALLOCATOR);
     return names, true;
+}
+
+// The module's own from here on (spec 2.14): list_directory's step.
+#scope_module
+
+// Appends name and a zero byte after it to gathered, list_directory's
+// builder of the names it lists, and gives true; gives false, appending
+// nothing, for . and .., which a listing leaves out. Both systems' listings
+// gather their names through it.
+gather_directory_name :: (gathered: *String_Builder, name: string) -> bool {
+    if name == "." || name == ".." { return false; }
+    append_string(gathered, name);
+    append_byte(gathered, 0);
+    return true;
 }

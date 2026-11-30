@@ -1,0 +1,6 @@
+// foreign_main, a module of tests/errors' project (spec 2.14), imported by
+// module_foreign_main.rig: its main is an ordinary procedure, a foreign
+// one, whose C name would be the program's entry point's.
+main :: () #foreign libc;
+
+call_it :: () { main(); }

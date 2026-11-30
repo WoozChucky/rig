@@ -1,0 +1,12 @@
+// hidden_b, a module of tests/errors' project (spec 2.14), imported by
+// module_run_frames.rig: hidden_a's twin, its #scope_module Hidden two
+// ints, 16 bytes, which framed's show refuses.
+#import "framed";
+
+b_size :: () -> int {
+    h: Hidden;
+    return show(h);
+}
+
+#scope_module
+Hidden :: struct { a: int; b: int; }

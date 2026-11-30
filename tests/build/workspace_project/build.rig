@@ -1,0 +1,11 @@
+// A workspace's modules are found from its build program's project (spec
+// 7.9, 10.1): this directory, whose rig.lock and modules/greet are the
+// project's. src/main.rig imports greet, which is that one, though src/ has
+// a rig.lock and a modules/greet of its own, decoys a program whose main
+// file is there would find.
+#import "Compiler";
+
+#run {
+    w := create_workspace("main");
+    add_build_file(w, "src/main.rig");
+}

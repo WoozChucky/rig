@@ -1,0 +1,3 @@
+// Loaded by paint's module.rig, so it is paint's (spec 2.14).
+#scope_module
+helper :: (n: int) -> int { return n + 100; }

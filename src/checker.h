@@ -21,10 +21,53 @@
 // The rules (spec 6.1, 6.4 and 6.5, which record the calls made here):
 //
 // Names.
-// - The program's procedures, global variables, top-level constants,
-//   structs, unions and enums are visible everywhere, in any order. They
-//   share one set of names: a global can't take a procedure's ("'x' is
-//   already declared at PATH:L:C").
+// - The program and each module are scopes (spec 2.14, Ast_File.scopes),
+//   each with a top level of its own: the procedures, global variables,
+//   top-level constants, structs, unions and enums its files declare,
+//   visible in any order (Check_Scope.names), but for each file's
+//   #scope_file ones, its own (Checker.file_names). A scope's names and its
+//   files' #scope_file names share one set per file: a global can't take a
+//   procedure's, nor a #scope_file name another file's public one, of one
+//   scope ("'x' is already declared at PATH:L:C", at the later in load
+//   order). Two files' #scope_file names never meet, nor do two scopes'
+//   names: a program may declare its own min beside Basic's, which
+//   replaces #230's rule.
+// - A name no block, using parameter or instance has is looked up from the
+//   file it's written in (check_top_level_name): the predeclared names;
+//   the file's #scope_file names, then its scope's own, public and
+//   #scope_module; the public names of what its file's file-only #imports
+//   and its scope's #imports import, together; then Preload's public
+//   names. A module never sees the program's names, and imports aren't
+//   passed on. Two imports' different declarations of a name are "'Color'
+//   is both raylib's (at PATH:L:C) and paint's (at PATH:L:C); import one by
+//   name, as in R :: #import "raylib";", at the use, once (by position,
+//   Checker.ambiguous); the use means neither, and nothing more is said of
+//   it (check_said_ambiguous). In the program's files #scope_module is
+//   #scope_export.
+// - A named import, J :: #import "json";, declares J, a name of its scope
+//   (or of its file, after #scope_file) as any other, never public, and
+//   imports nothing plainly: J.x is json's public x, a name wherever a value,
+//   a callee, a place or an enum's name goes (check_expr.cpp makes the
+//   member the Ast_Name it is, Ast_Name.module), and J.Value a type
+//   (Ast_Type.qualifier). One json lacks, or hides, is "'x' isn't one of
+//   json's public names", with "; it's #scope_module, at PATH:L:C" when it
+//   hides one (report_not_public); J alone is "'J' is a module, not a
+//   value; name one of its declarations, as in J.name".
+// - A message that names two different types that read alike, two scopes'
+//   Color, writes each with its scope's name before it, at every depth:
+//   'paint.Color' and 'program.Color', '*paint.Color' (check_type_names,
+//   spec 9.1). One naming one type, or two that read differently, never
+//   does.
+// - Preload's public names are taken in every scope, as the predeclared
+//   ones are: another scope's declaration of one is "'Allocator' is already
+//   declared at .../Preload/module.rig:L:C", at it, and isn't declared.
+// - main is the program scope's, whatever its visibility
+//   (Ast_Proc.is_program_main); a module's main is an ordinary procedure.
+// - A generic is checked, instantiated and #modify-run in its own file's
+//   scope: every lookup starts from the position of the name looked up,
+//   and an instance's nodes are its generic's, in the generic's file. So
+//   is a top-level constant's value, a struct's fields, a default value
+//   and a top-level #if's condition, each in its own file.
 // - A struct's name is a type, and so is a union's, an enum's or a type
 //   alias's (below): used as a value, it's "'Vec2' is a type, not a value"
 //   (a generic struct's name alone is no type: "'Map' is generic; write
@@ -595,12 +638,12 @@
 //   that takes C's '..' can't have default values, for now" ("a #compiler
 //   procedure ..."), once, at the first default's '='. Its defaults are
 //   then unchecked, and no gap is said.
-// - A default's names are the top level's, Preload's and the predeclared
-//   ones included, whichever body's call leaves it out. The procedure's
-//   parameters don't exist where it's worked out, but they hide the top
-//   level's names there as in the body: using one is "a default value
-//   can't use the parameter 'times'", at the name, even with a global
-//   times.
+// - A default's names are the top level's its procedure's file sees,
+//   Preload's and the predeclared ones included, whichever body's call
+//   leaves it out. The procedure's parameters don't exist where it's worked
+//   out, but they hide the top level's names there as in the body: using
+//   one is "a default value can't use the parameter 'times'", at the name,
+//   even with a global times.
 // - It converts to its parameter's type as a typed variable's value does:
 //   an untyped constant takes the type ("300 doesn't fit in 'u8'"), .{...}
 //   a struct, null a pointer; otherwise "a value of type 'string' doesn't
@@ -652,9 +695,9 @@
 //
 // The context (issue #156, spec 7.10, 6.13).
 // - The checker finds Preload's Context struct, its global default_context
-//   and its procedure __runtime_init by name at the top level, in a
-//   module's file, as Type_Info and Any, and keeps them on the tree
-//   (Ast_File.context_type, default_context, runtime_init); and so
+//   and its procedure __runtime_init by name at the top level, in Preload's
+//   scope (Ast_File.preload_scope), as Type_Info and Any, and keeps them on
+//   the tree (Ast_File.context_type, default_context, runtime_init); and so
 //   __save_command_line, which main's prologue calls next with C's argc and
 //   argv (issue #152, spec 7.4: Ast_File.save_command_line), and the
 //   #compiler procedure __runtime_error, whose calls lowering makes a
@@ -838,8 +881,11 @@
 //   reached from a condition directly or through constants and types, is
 //   "'LEVEL' is declared in a top-level #if, so it can't decide another
 //   top-level #if", at the use: it can't be known before the #ifs that
-//   declare it are decided. A name in a file not read yet is unknown, as one
-//   declared nowhere is (unless a load or a condition has failed). A #run
+//   declare it are decided. Only a declaration the use's file would see
+//   counts (spec 2.14): another scope's #scope_module name, or another
+//   file's #scope_file one, is no name of the file's, and is unknown. A
+//   name in a file not read yet is unknown, as one declared nowhere is
+//   (unless a load or a condition has failed). A #run
 //   reached from a condition, one whose operand is a constant too, is "a
 //   top-level #if's condition can't run code while compiling, for now", at
 //   the #run, which then has no value (has_failed_run). A condition in a body
@@ -860,8 +906,8 @@
 //   *void points at), with a type's own messages ("'n' is not a type",
 //   "unknown type 'Nope'").
 // - The checker finds Preload's Type_Info and Any by name at the top level,
-//   structs declared in a module's file (Source_File.in_module, load.h):
-//   a program can't declare either, Preload having them. Without Preload
+//   structs declared in Preload's scope (Ast_File.preload_scope, load.h):
+//   no other scope can declare either, Preload having them. Without Preload
 //   (a test's single file, or Load_Options.no_preload) type_info(T) is
 //   "'type_info' needs Preload's 'Type_Info', which the program doesn't
 //   have", at the name.
@@ -914,7 +960,7 @@
 //   kids: [..]Node; }): such a field is a late field, as a view's is, 40
 //   bytes at the next multiple of 8.
 // - The checker finds Preload's struct Resizable_Array by name at the top
-//   level, in a module's file, as Context, and keeps it on the tree
+//   level, in Preload's scope, as Context, and keeps it on the tree
 //   (Ast_File.resizable_array_type): the layout, untyped, whose last field
 //   is the allocator's type. Without Preload, [..]T is "a resizable array
 //   needs Preload's 'Resizable_Array', which the program doesn't have", at
@@ -1445,9 +1491,10 @@
 //   readable name (the Ir_Proc's source_name); one in an instance's body
 //   is followed, after its frames, by that instance's chain.
 // - What lowering may rely on: no generic procedure is lowered, and no
-//   call's proc is one; each instance is a procedure, keyed by its symbol
-//   (lower.cpp's proc_symbol), after the program's own procedures; no
-//   call holds an argument for a baked parameter.
+//   call's proc is one; each instance is a procedure, keyed by its node
+//   (lower.cpp's proc_index, declaration_key), its symbol made by
+//   symbol_of, after the program's own procedures; no call holds an
+//   argument for a baked parameter.
 //
 // Type aliases (issue #227, spec 3.22).
 // - `Name :: e;` is a constant to the parser, which can't tell `X :: Y;`
@@ -1830,9 +1877,11 @@
 // - Once its parameters' types are known, it is named by them,
 //   operator+(Vec2, Vec2) (operator_name), a generic by its types as
 //   written, and given its symbol, operator$add$Vec2$Vec2 (operator_symbol,
-//   Ast_Proc.symbol), which lowering uses (lower.cpp's proc_symbol): its name
-//   in every message from then on, its body's included, in the debugger and
-//   in the interpreter's frames.
+//   Ast_Proc.symbol), which lowering uses, a module's after its module's
+//   name (lower.cpp's symbol_of): its name in every message from then on,
+//   its body's included. The debugger and the interpreter's frames name it
+//   so too, its types as a debugger names them, operator+(Box$2(int),
+//   json::Color) (operator_debug_name, Ast_Proc.debug_name).
 // - After every signature, check_operator_duplicates says, at the later,
 //   two declarations of one operator whose operands are of the same types,
 //   two generics' written alike but for their parameters' names
@@ -1931,7 +1980,8 @@
 //   procedure or a global called as a C function is.
 // - A C name, written or the procedure's own, is none the compiler defines
 //   itself: "'main' can't be a C function's name: it's where the program
-//   starts" (for a string; a foreign main needs a body, below), and
+//   starts" (for a string, or a module's foreign main; the program's
+//   foreign main needs a body, below), and
 //   "'__rig_panic' can't be a C function's name: names starting with
 //   __rig_ are the compiler's own", at the string, or at the name.
 // - main must exist as a procedure, have a body, take nothing and return

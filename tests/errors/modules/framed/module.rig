@@ -1,0 +1,17 @@
+// framed, a module of tests/errors' project (spec 2.14), imported by
+// module_run_frames.rig: a generic procedure, an operator, and a generic
+// one that uses the operator. A failed #run's frames name each in framed's
+// namespace, an instance's and the operator's types written as a debugger
+// writes them (spec 10.8): framed::pick(T = framed::Vec).
+#import "Basic";
+
+Vec :: struct { x: int; }
+
+operator / :: (a: Vec, by: int) -> Vec { return .{a.x / by}; }
+
+pick :: (a: $T, by: int) -> T { return a / by; }
+
+show :: (x: $T) -> int {
+    assert(size_of(T) != 16, "sixteen");
+    return cast(int) size_of(T);
+}

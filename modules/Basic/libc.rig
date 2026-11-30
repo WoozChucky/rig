@@ -1,9 +1,11 @@
 // Basic's C layer: the C functions Basic declares, each under a name of its
-// own that starts with c_ (#foreign libc "NAME", spec 7.6). Every name
-// Basic declares is the program's too, since a program has one top level,
-// so if Basic took C's own names, a program that loads it couldn't declare
-// putchar or malloc itself. With the c_ names it can, and a program's
-// putchar and Basic's c_putchar are the same C function.
+// own that starts with c_ (#foreign libc "NAME", spec 7.6), and public, for
+// a program to call too. The c_ names date from when a program had one top
+// level, where C's own names in Basic would have kept a program that loads
+// it from declaring putchar or malloc itself. Basic is a scope of its own
+// now (spec 2.14), so a program's own putchar, or free, takes precedence in
+// its files anyway; and a program's putchar and Basic's c_putchar are the
+// same C function.
 //
 // Everything else in Basic is written in Rig over these and over Preload's
 // heap allocator (spec 2.14).

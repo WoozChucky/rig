@@ -137,6 +137,16 @@ bool os_file_exists(String path) {
     return exists;
 }
 
+// stat follows links, so a link to a file is one, as opening it would read it.
+bool os_is_file(String path) {
+    Arena scratch = arena_make(1024);
+    struct stat st;
+    bool there = stat(string_cstr(&scratch, path), &st) == 0;
+    if (!there) os_fail();
+    arena_free(&scratch);
+    return there && S_ISREG(st.st_mode);
+}
+
 // The device the file is on and its inode there: stat follows every
 // symbolic link on the way, and the kernel resolves "..", so every name of
 // the file reaches the same pair. The id's third u64 is 0: an inode number

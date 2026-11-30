@@ -1,0 +1,4 @@
+// A program whose project's rig.lock is of a format this rig doesn't read
+// (spec 10.1): said alone, with the lock's path and line, before anything is
+// checked, status 1. The program itself is fine.
+main :: () {}

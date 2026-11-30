@@ -1,0 +1,13 @@
+tests/errors/module_run_frames.rig:15:6: error: #run failed: runtime error: assertion failed: sixteen
+    B :: #run b_size();
+         ^
+    in Basic::assert (@MODULES@/Basic/assert.rig:66:5)
+    in framed::show(T = hidden_b::Hidden) (@PROJECT@/modules/framed/module.rig:15:5)
+    in hidden_b::b_size (@PROJECT@/modules/hidden_b/module.rig:8:5)
+    in #run (tests/errors/module_run_frames.rig:15:6)
+tests/errors/module_run_frames.rig:16:6: error: #run failed: runtime error: division by zero
+    C :: #run pick(Vec.{6}, 0);
+         ^
+    in framed::operator/(framed::Vec, int) (@PROJECT@/modules/framed/module.rig:10:55)
+    in framed::pick(T = framed::Vec) (@PROJECT@/modules/framed/module.rig:12:33)
+    in #run (tests/errors/module_run_frames.rig:16:6)

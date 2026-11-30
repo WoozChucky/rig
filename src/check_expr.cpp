@@ -46,6 +46,63 @@ static bool widens(Type *from, Type *to) {
     return !from->is_signed && to->size > from->size;
 }
 
+// A module's names reached through a named import, J.x (spec 2.14). The
+// parser reads J.x as a member, which it can't tell from a field, v.x. The
+// first look at it here that finds J naming a named import makes the
+// member, in place, the name it is (Ast_Name.module): every stage after
+// reads J.parse, J.Value or J.count as it reads parse, Value or count, a
+// call's callee, an enum's name before its member, a place.
+
+static_assert(sizeof(Ast_Name) <= sizeof(Ast_Member), "an Ast_Member has room for the Ast_Name it may become");
+
+// Whether e is a module's name, J.x: an Ast_Name made from one already,
+// or an Ast_Member whose operand, a name not in parentheses and no module's
+// name itself, names a named import where it's written (check_lookup), which
+// is then made that Ast_Name in place: x, at the member's name, starting
+// where the member does, its module J's Ast_Load and module_pos J's place,
+// nothing else known yet. Only looked up: nothing is said. Any other e is
+// left as it is.
+static bool name_module_member(Checker *c, Ast *e) {
+    if (e->kind == AST_NAME) return ((Ast_Name *)e)->module != nullptr;
+    if (e->kind != AST_MEMBER) return false;
+    Ast_Member *m = (Ast_Member *)e;
+    if (m->operand->kind != AST_NAME || ast_in_parentheses(m->operand)) return false;
+    Ast_Name *qualifier = (Ast_Name *)m->operand;
+    if (qualifier->module) return false;  // J.Mode.A: J.Mode is the name, A its member
+    Ast *found = check_lookup(c, qualifier->name, qualifier->pos, nullptr);
+    if (!found || found->kind != AST_LOAD) return false;
+    Ast_Name name = {};
+    name.kind = AST_NAME;
+    name.pos = m->pos;
+    name.start = m->start;
+    name.name = m->name;
+    name.module = (Ast_Load *)found;
+    name.module_pos = qualifier->pos;
+    memcpy((void *)e, &name, sizeof name);
+    return true;
+}
+
+// The declaration `name` means where it's used: check_lookup's, or for a
+// module's name, J.x, its module's public one (checker.cpp's
+// check_module_name), which no using parameter's field hides: *through,
+// when given, then holds nothing to free.
+static Ast *lookup_name(Checker *c, Ast_Name *name, Using_Name *through) {
+    if (!name->module) return check_lookup(c, name->name, name->pos, through);
+    if (through) *through = {};
+    return check_module_name(c, name->module, name->name, false);
+}
+
+// How `name` is written, for a message: x, or J.x for a module's name
+// (name_as_written).
+static String written_name(Checker *c, Ast_Name *name) {
+    return name_as_written(c, name->module ? name->module->alias : String{}, name->name);
+}
+
+Ast *check_named_decl(Checker *c, Ast *e) {
+    name_module_member(c, e);
+    return e->kind == AST_NAME ? lookup_name(c, (Ast_Name *)e, nullptr) : nullptr;
+}
+
 // Floats.
 
 // The largest float32, (2 - 2^-23) * 2^127, about 3.4e38; and the smallest
@@ -219,10 +276,84 @@ static String conversion_hint(Checker *c, Ast *value, Type *from, Type *to) {
 }
 
 void report_no_conversion(Checker *c, Ast *value, Type *to) {
+    String from_name, to_name;
+    check_type_names(c, value->type, to, &from_name, &to_name);
     diag_error(c->diag, value->start,
                "a value of type '" STR_FMT "' doesn't convert to '" STR_FMT "' implicitly" STR_FMT,
-               STR_ARG(type_name(c->arena, value->type)), STR_ARG(type_name(c->arena, to)),
-               STR_ARG(conversion_hint(c, value, value->type, to)));
+               STR_ARG(from_name), STR_ARG(to_name), STR_ARG(conversion_hint(c, value, value->type, to)));
+}
+
+// Adds to *found, once each, the declared types type t names at any depth
+// (those with a scope, Type.scope_name: a struct's, a union's, an enum's,
+// an instance's): t's own innermost type, under its pointers, arrays,
+// views and resizable arrays; a procedure type's parameters and results;
+// an instance's type bindings and its constant bindings' types. Walked
+// with a list of the types still to look at rather than a call per level,
+// as type_name_of is in types.cpp: a type may be any number of levels
+// deep. `seen` keeps the innermost types looked at, so a procedure type
+// or an instance met twice is walked once.
+static void add_declared_types(Type *t, Array<Type *> *found) {
+    Array<Type *> to_see = {}, seen = {};
+    array_add(&to_see, t);
+    while (to_see.count) {
+        Type *at = array_pop(&to_see);
+        for (;;) {
+            if (at->kind == TYPE_POINTER) {
+                at = at->pointee;
+            } else if (at->kind == TYPE_ARRAY || at->kind == TYPE_VIEW || at->kind == TYPE_RESIZABLE) {
+                at = at->element;
+            } else {
+                break;
+            }
+        }
+        bool walked = false;
+        for (s64 i = 0; i < seen.count && !walked; i++) walked = seen[i] == at;
+        if (walked) continue;
+        array_add(&seen, at);
+        if (at->kind == TYPE_PROC) {
+            for (s64 i = 0; i < at->param_count; i++) array_add(&to_see, at->params[i]);
+            for (s64 i = 0; i < at->result_count; i++) array_add(&to_see, at->results[i]);
+            continue;
+        }
+        if (!at->scope_name.count) continue;
+        array_add(found, at);
+        Ast_Instance *inst = at->kind == TYPE_STRUCT && at->decl ? at->decl->instance : nullptr;
+        if (!inst || inst->structure != at->decl) continue;
+        for (s64 i = 0; i < inst->bindings.count; i++) {
+            Ast *binding = inst->bindings[i];
+            Type *bound = binding->kind == AST_ALIAS ? ((Ast_Alias *)binding)->aliased : binding->type;
+            if (bound) array_add(&to_see, bound);
+        }
+    }
+    array_free(&to_see);
+    array_free(&seen);
+}
+
+// Whether types a and b, at any depth, name two different declared types
+// that read alike (add_declared_types): '[2]Value' and '[]Value' with two
+// scopes' Value, which a message must tell apart though the two names
+// differ elsewhere.
+static bool name_types_alike(Type *a, Type *b) {
+    Array<Type *> in_a = {}, in_b = {};
+    add_declared_types(a, &in_a);
+    add_declared_types(b, &in_b);
+    bool alike = false;
+    for (s64 i = 0; i < in_a.count && !alike; i++) {
+        for (s64 j = 0; j < in_b.count && !alike; j++) {
+            alike = in_a[i] != in_b[j] && string_eq(in_a[i]->name, in_b[j]->name);
+        }
+    }
+    array_free(&in_a);
+    array_free(&in_b);
+    return alike;
+}
+
+void check_type_names(Checker *c, Type *a, Type *b, String *a_name, String *b_name) {
+    *a_name = type_name(c->arena, a);
+    *b_name = type_name(c->arena, b);
+    if (a == b || (!string_eq(*a_name, *b_name) && !name_types_alike(a, b))) return;
+    *a_name = type_name_qualified(c->arena, a);
+    *b_name = type_name_qualified(c->arena, b);
 }
 
 // Casts are walked through; a field or an element of constant data goes on
@@ -576,8 +707,13 @@ static s32 tagged_member_index(Checker *c, Type *t, String name, Position at) {
 // is written so: any other is "'Shape.circle' holds a 'Circle'; make one
 // with Shape.{circle = ...}", at its name, and a name t has no member of
 // is "'Shape' has no member 'z'"; null after either, and when t has no
-// layout (said). *index is the member's, or -1.
-static Ast_Literal *void_member_value(Checker *c, Type *t, String name, Position at, Ast *e, s32 *index) {
+// layout (said). *index is the member's, or -1. `written` is how the use
+// wrote the union's name when it reached a module's, J.Shape (spec 2.14),
+// which the program can write where it can't write Shape; empty otherwise.
+// The hint's code is written so, and so is its quoted member, unless the
+// member's type reads as the union does, which qualifies both (spec 9.1).
+static Ast_Literal *void_member_value(Checker *c, Type *t, String name, Position at, Ast *e, s32 *index,
+                                      String written) {
     *index = -1;
     if (!check_layout(c, t)) return nullptr;
     *index = tagged_member_index(c, t, name, at);
@@ -588,11 +724,14 @@ static Ast_Literal *void_member_value(Checker *c, Type *t, String name, Position
     Type *member = t->fields[*index].type;
     if (member != &type_void) {
         if (member) {
+            String union_name, member_name;
+            check_type_names(c, t, member, &union_name, &member_name);
+            String code = written.count ? written : type_name(c->arena, t);
+            if (written.count && string_eq(union_name, type_name(c->arena, t))) union_name = written;
             diag_error(c->diag, at,
                        "'" STR_FMT "." STR_FMT "' holds a '" STR_FMT "'; make one with " STR_FMT ".{" STR_FMT
                        " = ...}",
-                       STR_ARG(type_name(c->arena, t)), STR_ARG(name), STR_ARG(type_name(c->arena, member)),
-                       STR_ARG(type_name(c->arena, t)), STR_ARG(name));
+                       STR_ARG(union_name), STR_ARG(name), STR_ARG(member_name), STR_ARG(code), STR_ARG(name));
         }
         return nullptr;
     }
@@ -626,9 +765,10 @@ s32 tagged_member_named(Checker *c, Type *t, Ast *e) {
         at = ((Ast_Dot_Name *)e)->name_pos;
     } else if (e->kind == AST_MEMBER) {
         Ast_Member *m = (Ast_Member *)e;
+        name_module_member(c, m->operand);  // J.Shape in J.Shape.empty
         if (m->operand->kind != AST_NAME || ast_in_parentheses(m->operand)) return -2;
         Ast_Name *operand = (Ast_Name *)m->operand;
-        Ast *decl = through_alias(check_lookup(c, operand->name, nullptr));
+        Ast *decl = through_alias(lookup_name(c, operand, nullptr));
         if (!decl || decl->kind != AST_STRUCT || ((Ast_Struct *)decl)->declared != t) return -2;
         operand->decl = decl;
         m->of_tagged = (Ast_Struct *)decl;
@@ -674,7 +814,7 @@ static void convert_member(Checker *c, Ast *e, Type *to) {
     if (e->kind == AST_DOT_NAME && tagged) {
         Ast_Dot_Name *dot = (Ast_Dot_Name *)e;
         s32 index;
-        dot->made = void_member_value(c, to, dot->name, dot->name_pos, e, &index);
+        dot->made = void_member_value(c, to, dot->name, dot->name_pos, e, &index, {});
         if (dot->made) e->type = to;
         return;
     }
@@ -835,11 +975,13 @@ bool check_base_conversion(Checker *c, Type *from, Type *to, Position at) {
     Array<s32> path = {}, other = {};
     bool ambiguous = type_find_base(t, to->pointee, &path, &other) == 2;
     if (ambiguous) {
+        String from_name, to_name;
+        check_type_names(c, from, to, &from_name, &to_name);
         diag_error(c->diag, at,
                    "'" STR_FMT "' converts to '" STR_FMT "' two ways, through '" STR_FMT "' and through '" STR_FMT
                    "'; take the address of the one meant",
-                   STR_ARG(type_name(c->arena, from)), STR_ARG(type_name(c->arena, to)),
-                   STR_ARG(member_path_text(c, t, path, {})), STR_ARG(member_path_text(c, t, other, {})));
+                   STR_ARG(from_name), STR_ARG(to_name), STR_ARG(member_path_text(c, t, path, {})),
+                   STR_ARG(member_path_text(c, t, other, {})));
     }
     array_free(&path);
     array_free(&other);
@@ -959,12 +1101,15 @@ static Type *check_float(Ast_Float *number) {
     return &type_untyped_float;
 }
 
-// "'Vec2' is a type, not a value", at a struct's name used as a value.
+// "'Vec2' is a type, not a value", at a struct's name used as a value; a
+// module's as written, "'J.Vec2' is a type, not a value" (written_name).
 static void report_type_as_value(Checker *c, Ast_Name *name) {
-    diag_error(c->diag, name->pos, "'" STR_FMT "' is a type, not a value", STR_ARG(name->name));
+    diag_error(c->diag, name->pos, "'" STR_FMT "' is a type, not a value", STR_ARG(written_name(c, name)));
 }
 
 // A name nothing declares, used as a value: "unknown identifier 'foo'".
+// A module's name, J.x, that its module doesn't make public is "'x' isn't
+// one of json's public names" (checker.cpp's report_not_public) instead.
 // A built-in type's name (int, string, ...) isn't declared, but isn't
 // unknown either: it's said to be a type, as a struct's name is
 // (report_type_as_value), or, being called, "'s64' isn't a procedure, so
@@ -976,7 +1121,13 @@ static void report_type_as_value(Checker *c, Ast_Name *name) {
 // branch declares it (check_in_a_branch); not for a built-in type's name,
 // which means the built-in type, whatever a branch declares.
 static void report_undeclared(Checker *c, Ast_Name *name, bool called) {
-    if (!type_from_name(name->name)) {
+    if (name->module) {
+        // J.x, x none of J's module's public names, a built-in type's
+        // name too (spec 2.14).
+        report_not_public(c, name->module, name->name, name->pos);
+    } else if (!type_from_name(name->name)) {
+        // Two imports' declarations of it, said already: it means neither.
+        if (check_said_ambiguous(c, name->pos)) return;
         if (c->deciding && check_in_a_branch(c, name->name, name->pos)) return;
         if (!c->lost_a_file && !c->lost_a_local) {
             diag_error(c->diag, name->pos, "unknown identifier '" STR_FMT "'", STR_ARG(name->name));
@@ -1060,7 +1211,7 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
         // code and, with Preload, taking C's argc and argv (lower.cpp, spec
         // 7.4), none of which its type, (), says: a call through a value of
         // it would call it as the wrong function. A direct call knows.
-        if (string_eq(proc->name, str("main"))) {
+        if (proc->is_program_main) {
             diag_error(c->diag, name->pos, "'main' can't be a value: it's where the program starts");
             return nullptr;
         }
@@ -1103,7 +1254,7 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
     // where a type goes.
     case AST_STRUCT:
         if (((Ast_Struct *)decl)->is_generic) {
-            report_generic_struct(c, (Ast_Struct *)decl, name->pos);
+            report_generic_struct(c, (Ast_Struct *)decl, name->pos, name->module ? name->module->alias : String{});
             return nullptr;
         }
         report_type_as_value(c, name);
@@ -1117,14 +1268,16 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
         diag_error(c->diag, name->pos, "'" STR_FMT "' can't be a value: it's built into the language",
                    STR_ARG(name->name));
         return nullptr;
+    // A named import's name (spec 2.14) is no value: only J.x is.
+    case AST_LOAD: report_module_as_value(c, (Ast_Load *)decl, name->pos, {}, false); return nullptr;
     default: RIG_ASSERT(!"not a declaration"); return nullptr;
     }
 }
 
-// A name used as a value (check_named), looked up here.
+// A name used as a value (check_named), looked up here (lookup_name).
 static Type *check_name(Checker *c, Ast_Name *name) {
     Using_Name through;
-    Ast *decl = check_lookup(c, name->name, &through);
+    Ast *decl = lookup_name(c, name, &through);
     return check_named(c, name, decl, &through);
 }
 
@@ -1259,11 +1412,13 @@ static s64 written_index(Ast_Proc *proc, s64 i) {
 static void check_argument(Checker *c, Ast *arg, Type *to, s64 index, String name) {
     Type *from = arg->type;
     if (check_convert(c, arg, to)) return;
+    String from_name, to_name;
+    check_type_names(c, from, to, &from_name, &to_name);
     diag_error(c->diag, arg->start,
                "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which can't be converted to '" STR_FMT
                "'" STR_FMT,
-               (long long)(index + 1), STR_ARG(name), STR_ARG(type_name(c->arena, from)),
-               STR_ARG(type_name(c->arena, to)), STR_ARG(conversion_hint(c, arg, from, to)));
+               (long long)(index + 1), STR_ARG(name), STR_ARG(from_name), STR_ARG(to_name),
+               STR_ARG(conversion_hint(c, arg, from, to)));
 }
 
 // The '..' arguments of `call`, whose callee takes a '..T' parameter of
@@ -1290,11 +1445,13 @@ static void check_variadic_arguments(Checker *c, Ast_Call *call, s64 fixed, s64 
         bool exact = from == view || ((from->kind == TYPE_ARRAY || from->kind == TYPE_RESIZABLE) &&
                                       from->element == view->element);
         if (!exact) {
+            String from_name, view_name;
+            check_type_names(c, from, view, &from_name, &view_name);
             String into = call->proc ? call->proc->params[fixed]->name
                                      : string_printf(c->arena, ".." STR_FMT,
                                                      STR_ARG(type_name(c->arena, view->element)));
             diag_error(c->diag, last->pos, "'..' spreads a '" STR_FMT "' into '" STR_FMT "', which needs a '" STR_FMT "'",
-                       STR_ARG(type_name(c->arena, from)), STR_ARG(into), STR_ARG(type_name(c->arena, view)));
+                       STR_ARG(from_name), STR_ARG(into), STR_ARG(view_name));
             last->type = nullptr;
         }
         return;
@@ -1320,11 +1477,13 @@ static void check_variadic_arguments(Checker *c, Ast_Call *call, s64 fixed, s64 
 //   procedure it holds would be;
 // - anything else: "'x' isn't a procedure, so it can't be called" for a
 //   name (a struct's, a built-in type's or a type parameter's too, spec
-//   7.11), "a value of type 'int' isn't a procedure, so it can't be called"
-//   for any other value, at the callee.
+//   7.11; a module's as written, 'J.Mode', written_name), "a value of
+//   type 'int' isn't a procedure, so it can't be called" for any other
+//   value, at the callee.
 static bool check_callee(Checker *c, Ast_Call *call) {
     Ast *callee = call->callee;
     Type *t = nullptr;
+    name_module_member(c, callee);  // J.parse is a name, the module's
     if (callee->kind == AST_NAME) {
         Ast_Name *name = (Ast_Name *)callee;
         // A using parameter's field is a value, its walk's paths left for
@@ -1332,12 +1491,12 @@ static bool check_callee(Checker *c, Ast_Call *call) {
         // built-in's, a type's or none, wasn't found there, so has none to
         // free.
         Using_Name through;
-        Ast *decl = check_lookup(c, name->name, &through);
+        Ast *decl = lookup_name(c, name, &through);
         if (!decl || decl->kind == AST_STRUCT || decl->kind == AST_ENUM || decl->kind == AST_ALIAS) {
             name->decl = decl;
             if (decl) {
                 diag_error(c->diag, name->pos, "'" STR_FMT "' isn't a procedure, so it can't be called",
-                           STR_ARG(name->name));
+                           STR_ARG(written_name(c, name)));
             } else {
                 report_undeclared(c, name, true);
             }
@@ -1362,7 +1521,7 @@ static bool check_callee(Checker *c, Ast_Call *call) {
         }
         if (t && t->kind != TYPE_PROC) {
             diag_error(c->diag, name->pos, "'" STR_FMT "' isn't a procedure, so it can't be called",
-                       STR_ARG(name->name));
+                       STR_ARG(written_name(c, name)));
             return false;
         }
     } else {
@@ -1386,7 +1545,7 @@ static const char *PUSH_A_CONTEXT = "as in push_context default_context { ... }"
 // same). A foreign or #compiler procedure takes none. False without Preload,
 // whose programs have no context.
 static bool needs_a_context(Checker *c, Ast_Proc *proc) {
-    return c->file->context_type && proc->body && !proc->is_c_call && !string_eq(proc->name, str("main"));
+    return c->file->context_type && proc->body && !proc->is_c_call && !proc->is_program_main;
 }
 
 // Whether a call through a value of procedure type t does: t isn't #c_call.
@@ -1639,9 +1798,9 @@ static bool check_generic_call(Checker *c, Ast_Call *call) {
 // The generic struct `name` names where a value goes (spec 3.23), or null:
 // looked up as a value's name is (check_lookup), so a local of the struct's
 // name hides it, and a built-in type's name never one, as it always means
-// the type (spec 3.1).
-static Ast_Struct *generic_struct_named(Checker *c, String name) {
-    Ast *decl = type_from_name(name) ? nullptr : check_lookup(c, name, nullptr);
+// the type (spec 3.1). `at` is where the name is written.
+static Ast_Struct *generic_struct_named(Checker *c, String name, Position at) {
+    Ast *decl = type_from_name(name) ? nullptr : check_lookup(c, name, at, nullptr);
     if (!decl || decl->kind != AST_STRUCT || !((Ast_Struct *)decl)->is_generic) return nullptr;
     return (Ast_Struct *)decl;
 }
@@ -1649,12 +1808,17 @@ static Ast_Struct *generic_struct_named(Checker *c, String name) {
 // The generic struct a call names as its callee (spec 3.23, 5.20), whose
 // instance, Map(string, int), it is, or null. The parser can't tell it
 // from a call of a procedure: the callee's name, never in parentheses, as
-// no type's is, is looked up as a callee's is (generic_struct_named).
+// no type's is, is looked up as a callee's is (generic_struct_named); a
+// module's, J.Box(int), among its module's public names.
 static Ast_Struct *generic_struct_called(Checker *c, Ast *e) {
     if (e->kind != AST_CALL) return nullptr;
     Ast *callee = ((Ast_Call *)e)->callee;
+    name_module_member(c, callee);
     if (callee->kind != AST_NAME || ast_in_parentheses(callee)) return nullptr;
-    return generic_struct_named(c, ((Ast_Name *)callee)->name);
+    Ast_Name *name = (Ast_Name *)callee;
+    if (!name->module) return generic_struct_named(c, name->name, callee->pos);
+    Ast *decl = check_module_name(c, name->module, name->name, false);
+    return decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic ? (Ast_Struct *)decl : nullptr;
 }
 
 // A call: the callee (check_callee), then the arguments, whose own mistakes
@@ -1695,7 +1859,10 @@ static Ast_Struct *generic_struct_called(Checker *c, Ast *e) {
 // arguments itself, and finds the instance they make, which it then calls
 // (check_generic_call). A broken callee may have been a generic, whose $T:
 // Type parameter takes a type: an argument that names one is checked as a
-// type value (check_type_value), so it says nothing more.
+// type value (check_type_value), so it says nothing more. So may a name two
+// imports have, said already (check_said_ambiguous), which means neither,
+// nothing more being said of it (spec 2.14): Box(int), with two imports'
+// generic Box.
 static Type *check_call(Checker *c, Ast_Call *call) {
     // A call of a generic struct is its instance (spec 3.23), a type, which
     // is no value here: "'Map(string, int)' is a type, not a value", at its
@@ -1705,13 +1872,16 @@ static Type *check_call(Checker *c, Ast_Call *call) {
     Ast_Struct *generic_struct = generic_struct_called(c, call);
     if (generic_struct) {
         Position at = call->callee->pos;
-        Type *t = check_struct_instance(c, generic_struct, call->args, at, at);
+        Ast_Name *callee = (Ast_Name *)call->callee;  // a name, generic_struct_called's
+        String qualifier = callee->module ? callee->module->alias : String{};
+        Type *t = check_struct_instance(c, generic_struct, qualifier, call->args, at, at);
         if (t) diag_error(c->diag, at, "'" STR_FMT "' is a type, not a value", STR_ARG(type_name(c->arena, t)));
         return nullptr;
     }
     bool known = check_callee(c, call);
     bool generic = known && call->proc && call->proc->is_generic;
     bool broken = known && call->proc && call->proc->is_broken;
+    bool ambiguous = !known && call->callee->kind == AST_NAME && check_said_ambiguous(c, call->callee->pos);
     if (generic) {
         if (!check_generic_call(c, call)) {
             call->proc = nullptr;
@@ -1722,7 +1892,7 @@ static Type *check_call(Checker *c, Ast_Call *call) {
             Ast *arg = call->args[i];
             if (arg->kind == AST_SPREAD) {
                 check_spread_argument(c, (Ast_Spread *)arg);
-            } else if (broken && expr_names_type(c, arg)) {
+            } else if ((broken || ambiguous) && expr_names_type(c, arg)) {
                 check_type_value(c, arg);
             } else {
                 check_value(c, arg);
@@ -1925,10 +2095,11 @@ static bool type_may_be_written(Checker *c, Ast_Proc *proc, Type *t, Ast_Type *w
         return pointee ? t->pointee == pointee : type_may_be_written(c, proc, t->pointee, written->pointee);
     }
     if (written->kind != AST_TYPE_INSTANCE) return true;
-    Ast **found = type_from_name(written->name) ? nullptr : table_get(&c->top_level, written->name);
-    if (!found || (*found)->kind != AST_STRUCT || !((Ast_Struct *)*found)->is_generic) return true;
+    bool built_in = !written->qualifier.count && type_from_name(written->name);
+    Ast *found = built_in ? nullptr : check_written_top_level(c, written);
+    if (!found || found->kind != AST_STRUCT || !((Ast_Struct *)found)->is_generic) return true;
     Ast_Struct *s = t->decl;
-    return s && s->instance && s->instance->structure == s && s->instance->generic_struct == (Ast_Struct *)*found;
+    return s && s->instance && s->instance->structure == s && s->instance->generic_struct == (Ast_Struct *)found;
 }
 
 // Whether operand e may match a parameter of operator proc written
@@ -2029,26 +2200,41 @@ static s32 match_rank(Operator_Match match) {
 // s32)' at PATH:L:C and 'operator*(Vec2, float32)' at PATH:L:C", at `at`:
 // the operator as written, its operands' types as messages name them, an
 // untyped integer's int (type_name), and every match left at the best
-// rank, in declaration order, each at its 'operator' keyword. An op=
+// rank, in declaration order, each at its 'operator' keyword, two whose
+// names read alike with their types qualified (spec 9.1). An op=
 // (`op`)'s first operand is the *x made for it (choose_assign_operator),
 // named by x's type, as the op it may be worked out from names it: "'+='
 // of 'Vec2' and 'int'" either way.
 static void report_operators_equal(Checker *c, Token_Kind op, Token_Kind written, Ast **operands, s64 count,
                                    Array<Operator_Match> matches, Position at) {
+    // The operands' types, two that read alike qualified (check_type_names).
+    String names[2];
+    Type *types[2] = {};
+    for (s64 i = 0; i < count; i++) {
+        Ast *operand = i == 0 && is_compound_assignment(op) ? ((Ast_Unary *)operands[0])->operand : operands[i];
+        types[i] = operand->type;
+        names[i] = type_name(c->arena, types[i]);
+    }
+    if (count == 2) check_type_names(c, types[0], types[1], &names[0], &names[1]);
     Array<u8> text = {};
     for (s64 i = 0; i < count; i++) {
         if (i > 0) add_text(&text, str(" and "));
-        Ast *operand = i == 0 && is_compound_assignment(op) ? ((Ast_Unary *)operands[0])->operand : operands[i];
-        add_text(&text, string_printf(c->arena, "'" STR_FMT "'", STR_ARG(type_name(c->arena, operand->type))));
+        add_text(&text, string_printf(c->arena, "'" STR_FMT "'", STR_ARG(names[i])));
     }
     add_text(&text, string_printf(c->arena, " matches %lld operators equally: ", (long long)matches.count));
+    // The matches' names, two that read alike qualified (check_operator_names).
+    Array<Ast_Proc *> procs = {};
+    for (s64 i = 0; i < matches.count; i++) array_add(&procs, matches[i].proc);
+    String *names_of = arena_new_array<String>(c->arena, matches.count);
+    check_operator_names(c, procs.data, procs.count, names_of);
     for (s64 i = 0; i < matches.count; i++) {
         if (i > 0) add_text(&text, str(i == matches.count - 1 ? " and " : ", "));
         Position p = matches[i].proc->pos;
-        add_text(&text, string_printf(c->arena, "'" STR_FMT "' at " STR_FMT ":%d:%d", STR_ARG(matches[i].proc->name),
+        add_text(&text, string_printf(c->arena, "'" STR_FMT "' at " STR_FMT ":%d:%d", STR_ARG(names_of[i]),
                                       STR_ARG(c->diag->files[p.file].path), p.line, p.col));
     }
     diag_error(c->diag, at, "%s of %.*s", token_kind_name(written), (int)text.count, (const char *)text.data);
+    array_free(&procs);
     array_free(&text);
 }
 
@@ -2285,10 +2471,11 @@ bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to) {
     if (!call) return said || broken;
     if (!call->type) return true;  // the operator's result type is unknown, said with its declaration
     if (call->type != to) {
+        String to_name, result_name;
+        check_type_names(c, to, call->type, &to_name, &result_name);
         diag_error(c->diag, assign->pos,
                    "%s needs an operator that returns a '" STR_FMT "', and '" STR_FMT "' returns a '" STR_FMT "'",
-                   token_kind_name(assign->op), STR_ARG(type_name(c->arena, to)), STR_ARG(call->proc->name),
-                   STR_ARG(type_name(c->arena, call->type)));
+                   token_kind_name(assign->op), STR_ARG(to_name), STR_ARG(call->proc->name), STR_ARG(result_name));
         return true;
     }
     assign->derived = call;
@@ -2573,8 +2760,10 @@ Type *check_unify_numbers(Checker *c, Ast *left, Ast *right, Position at, const 
         if (type_converts(r, l)) return l;
         if (type_converts(l, r)) return r;
     }
+    String l_name, r_name;
+    check_type_names(c, l, r, &l_name, &r_name);
     diag_error(c->diag, at, "mismatched types '" STR_FMT "' and '" STR_FMT "' for %s; cast one of them",
-               STR_ARG(type_name(c->arena, l)), STR_ARG(type_name(c->arena, r)), op_name);
+               STR_ARG(l_name), STR_ARG(r_name), op_name);
     return nullptr;
 }
 
@@ -2612,8 +2801,10 @@ static Type *check_unify_pointers(Checker *c, Ast_Binary *b, Type *left, Type *r
         if (type_converts(left, right)) return right;
         hint = "; cast one of them";
     }
-    diag_error(c->diag, b->pos, "mismatched types '" STR_FMT "' and '" STR_FMT "' for %s%s",
-               STR_ARG(type_name(c->arena, left)), STR_ARG(type_name(c->arena, right)), op, hint);
+    String left_name, right_name;
+    check_type_names(c, left, right, &left_name, &right_name);
+    diag_error(c->diag, b->pos, "mismatched types '" STR_FMT "' and '" STR_FMT "' for %s%s", STR_ARG(left_name),
+               STR_ARG(right_name), op, hint);
     return nullptr;
 }
 
@@ -2662,8 +2853,10 @@ static Type *check_pointer_arithmetic(Checker *c, Ast_Binary *b, Type *left, Typ
             return nullptr;
         }
         if (left != right) {
+            String left_name, right_name;
+            check_type_names(c, left, right, &left_name, &right_name);
             diag_error(c->diag, b->pos, "mismatched types '" STR_FMT "' and '" STR_FMT "' for '-'; cast one of them",
-                       STR_ARG(type_name(c->arena, left)), STR_ARG(type_name(c->arena, right)));
+                       STR_ARG(left_name), STR_ARG(right_name));
             return nullptr;
         }
         // The size is the struct's layout's, which may not have had its
@@ -2762,8 +2955,10 @@ static Type *check_unify_procs(Checker *c, Ast_Binary *b, Type *left, Type *righ
         return left;
     }
     if (left == right) return left;
-    diag_error(c->diag, b->pos, "mismatched types '" STR_FMT "' and '" STR_FMT "' for %s",
-               STR_ARG(type_name(c->arena, left)), STR_ARG(type_name(c->arena, right)), op);
+    String left_name, right_name;
+    check_type_names(c, left, right, &left_name, &right_name);
+    diag_error(c->diag, b->pos, "mismatched types '" STR_FMT "' and '" STR_FMT "' for %s", STR_ARG(left_name),
+               STR_ARG(right_name), op);
     return nullptr;
 }
 
@@ -2779,9 +2974,10 @@ static Type *check_unify_enums(Checker *c, Ast_Binary *b, Type *left, Type *righ
     if (left->kind == TYPE_ENUM && type_is_untyped(right) && check_convert(c, b->right, left)) return left;
     if (right->kind == TYPE_ENUM && type_is_untyped(left) && check_convert(c, b->left, right)) return right;
     bool two_enums = left->kind == TYPE_ENUM && right->kind == TYPE_ENUM;
-    diag_error(c->diag, b->pos, "mismatched types '" STR_FMT "' and '" STR_FMT "' for %s%s",
-               STR_ARG(type_name(c->arena, left)), STR_ARG(type_name(c->arena, right)), op,
-               two_enums ? "" : "; cast one of them");
+    String left_name, right_name;
+    check_type_names(c, left, right, &left_name, &right_name);
+    diag_error(c->diag, b->pos, "mismatched types '" STR_FMT "' and '" STR_FMT "' for %s%s", STR_ARG(left_name),
+               STR_ARG(right_name), op, two_enums ? "" : "; cast one of them");
     return nullptr;
 }
 
@@ -2839,8 +3035,10 @@ static Type *check_comparison(Checker *c, Ast_Binary *b, Type *left, Type *right
         if (!t) return nullptr;
     } else if (equality && (bools || strings)) {
         if (left != right) {
-            diag_error(c->diag, b->pos, "mismatched types '" STR_FMT "' and '" STR_FMT "' for %s",
-                       STR_ARG(type_name(c->arena, left)), STR_ARG(type_name(c->arena, right)), op);
+            String left_name, right_name;
+            check_type_names(c, left, right, &left_name, &right_name);
+            diag_error(c->diag, b->pos, "mismatched types '" STR_FMT "' and '" STR_FMT "' for %s", STR_ARG(left_name),
+                       STR_ARG(right_name), op);
             return nullptr;
         }
         t = left;
@@ -2876,8 +3074,9 @@ static bool names_a_member(Checker *c, Ast *e) {
     if (e->kind == AST_DOT_NAME) return true;
     if (e->kind != AST_MEMBER) return false;
     Ast *operand = ((Ast_Member *)e)->operand;
+    name_module_member(c, operand);  // J.Shape in J.Shape.circle
     if (operand->kind != AST_NAME || ast_in_parentheses(operand)) return false;
-    Ast *decl = through_alias(check_lookup(c, ((Ast_Name *)operand)->name, nullptr));
+    Ast *decl = through_alias(lookup_name(c, (Ast_Name *)operand, nullptr));
     return decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_tagged;
 }
 
@@ -2886,7 +3085,7 @@ static bool names_a_member(Checker *c, Ast *e) {
 // a name T has no member of, or a T with no layout (said), is no such
 // member.
 static bool names_a_void_member(Checker *c, Ast_Member *e) {
-    Ast_Struct *s = (Ast_Struct *)through_alias(check_lookup(c, ((Ast_Name *)e->operand)->name, nullptr));
+    Ast_Struct *s = (Ast_Struct *)through_alias(lookup_name(c, (Ast_Name *)e->operand, nullptr));
     Type *t = s->declared;
     if (!t || !check_layout(c, t)) return false;
     for (s64 i = 0; i < t->fields.count; i++) {
@@ -2931,11 +3130,12 @@ bool report_member_on_pointer(Checker *c, Ast *e, Type *to, Ast_Binary *test, As
     // An instance's T bound to Shape is Shape there (through_alias).
     Ast_Member *named = e->kind == AST_MEMBER ? (Ast_Member *)e : nullptr;
     if (named) {
-        Ast_Struct *s = (Ast_Struct *)through_alias(check_lookup(c, ((Ast_Name *)named->operand)->name, nullptr));
+        Ast_Struct *s = (Ast_Struct *)through_alias(lookup_name(c, (Ast_Name *)named->operand, nullptr));
         if (s->declared != to->pointee) return false;
     }
+    // The member as written, J.Shape.circle for a module's union.
     String name = named ? string_printf(c->arena, STR_FMT "." STR_FMT,
-                                        STR_ARG(((Ast_Name *)named->operand)->name), STR_ARG(named->name))
+                                        STR_ARG(written_name(c, (Ast_Name *)named->operand)), STR_ARG(named->name))
                         : string_printf(c->arena, "." STR_FMT, STR_ARG(((Ast_Dot_Name *)e)->name));
     String fix;
     if (test) {
@@ -3001,16 +3201,24 @@ static Type *check_tag_test(Ast_Binary *b, Type *t, Ast *value, s32 member) {
 // (Ast.is_constant stays false, so nothing folds or lowers it), the type
 // it denotes kept in Ast.constant's bits for type_value.
 
+bool written_as_name(Ast *e) {
+    if (e->kind == AST_NAME) return !ast_in_parentheses(e);
+    if (e->kind != AST_MEMBER) return false;
+    // A member is at its name, and starts where its operand does unless it
+    // is in parentheses itself.
+    Ast *operand = ((Ast_Member *)e)->operand;
+    return operand->kind == AST_NAME && !((Ast_Name *)operand)->module && !ast_in_parentheses(operand) &&
+           e->start.line == operand->start.line && e->start.col == operand->start.col;
+}
+
 bool written_as_type(Ast *e) {
     // A type is never in parentheses, as a literal's isn't ((Vec2).{1}):
     // (int) is a value, refused as one.
+    if (e->kind == AST_NAME || e->kind == AST_MEMBER) return written_as_name(e);
     if (ast_in_parentheses(e)) return false;
-    if (e->kind == AST_TYPE_VALUE || e->kind == AST_NAME) return true;
+    if (e->kind == AST_TYPE_VALUE) return true;
     // A call of a name may be a generic struct's instance (spec 3.23).
-    if (e->kind == AST_CALL) {
-        Ast *callee = ((Ast_Call *)e)->callee;
-        return callee->kind == AST_NAME && !ast_in_parentheses(callee);
-    }
+    if (e->kind == AST_CALL) return written_as_name(((Ast_Call *)e)->callee);
     return e->kind == AST_UNARY && ((Ast_Unary *)e)->op == TOKEN_STAR && written_as_type(((Ast_Unary *)e)->operand);
 }
 
@@ -3020,9 +3228,10 @@ bool expr_names_type(Checker *c, Ast *e) {
     while (e->kind == AST_UNARY) e = ((Ast_Unary *)e)->operand;
     if (e->kind == AST_TYPE_VALUE) return true;
     if (e->kind == AST_CALL) return generic_struct_called(c, e) != nullptr;
-    String name = ((Ast_Name *)e)->name;
-    Ast *decl = check_lookup(c, name, nullptr);
-    if (!decl) return type_from_name(name) != nullptr;
+    // A name, or J.x made the module's name it is (check_named_decl): a
+    // member that names no module's is a field, no type.
+    Ast *decl = check_named_decl(c, e);
+    if (!decl) return e->kind == AST_NAME && !((Ast_Name *)e)->module && type_from_name(((Ast_Name *)e)->name);
     return decl->kind == AST_STRUCT || decl->kind == AST_ENUM || decl->kind == AST_ALIAS;
 }
 
@@ -3044,15 +3253,18 @@ static Ast_Type *written_type_of(Checker *c, Ast *e) {
         pointer->pointee = written_type_of(c, ((Ast_Unary *)e)->operand);
         return pointer;
     }
-    if (e->kind == AST_CALL) {
-        Ast_Call *call = (Ast_Call *)e;
-        Ast_Type *instance = ast_new<Ast_Type>(c->arena, AST_TYPE_INSTANCE, call->callee->pos);
-        instance->name = ((Ast_Name *)call->callee)->name;
-        instance->args = call->args;
-        return instance;
+    // A module's name, J.Value or J.Box(int), is qualified, as written: it
+    // was made the module's name (expr_names_type), or is made so here.
+    bool call = e->kind == AST_CALL;
+    name_module_member(c, call ? ((Ast_Call *)e)->callee : e);
+    Ast_Name *name = (Ast_Name *)(call ? ((Ast_Call *)e)->callee : e);
+    Ast_Type *named = ast_new<Ast_Type>(c->arena, call ? AST_TYPE_INSTANCE : AST_TYPE_NAME, name->pos);
+    named->name = name->name;
+    if (name->module) {
+        named->qualifier = name->module->alias;
+        named->qualifier_pos = name->module_pos;
     }
-    Ast_Type *named = ast_new<Ast_Type>(c->arena, AST_TYPE_NAME, e->pos);
-    named->name = ((Ast_Name *)e)->name;
+    if (call) named->args = ((Ast_Call *)e)->args;
     return named;
 }
 
@@ -3144,11 +3356,11 @@ static Type *check_type_comparison(Checker *c, Ast_Binary *b, bool left_names, b
 // anywhere else outside the block's own code, only the scopes are looked
 // in, where such a variable would be, so a global isn't worked out here.
 static bool names_type_variable(Checker *c, Ast *e) {
-    if (e->kind != AST_NAME) return false;
+    if (e->kind != AST_NAME || ((Ast_Name *)e)->module) return false;  // a module's is a global
     String name = ((Ast_Name *)e)->name;
     Ast *decl = nullptr;
     if (c->modify) {
-        decl = check_lookup(c, name, nullptr);
+        decl = check_lookup(c, name, e->pos, nullptr);
     } else {
         for (s64 i = c->scopes.count - 1; i >= 0 && !decl; i--) {
             Ast **found = table_get(&c->scopes[i], name);
@@ -3404,9 +3616,11 @@ static Type *check_proc_cast(Checker *c, Ast_Cast *cast, Type *from, Type *to) {
     bool fine = from == to || (from->kind == TYPE_PROC && to == void_pointer) ||
                 (from == void_pointer && to->kind == TYPE_PROC) || from == &type_null;
     if (!fine) {
+        String from_name, to_name;
+        check_type_names(c, from, to, &from_name, &to_name);
         diag_error(c->diag, cast->pos,
                    "can't cast '" STR_FMT "' to '" STR_FMT "'; a procedure value casts only to and from *void",
-                   STR_ARG(type_name(c->arena, from)), STR_ARG(type_name(c->arena, to)));
+                   STR_ARG(from_name), STR_ARG(to_name));
         return nullptr;
     }
     check_convert(c, cast->value, from == &type_null ? to : from);
@@ -3441,9 +3655,11 @@ static Type *check_pointer_cast(Checker *c, Ast_Cast *cast, Type *from, Type *to
         check_default_type(c, value);
         return to;
     }
+    String from_name, to_name;
+    check_type_names(c, from, to, &from_name, &to_name);
     diag_error(c->diag, cast->pos,
                "can't cast '" STR_FMT "' to '" STR_FMT "'; a pointer casts to another pointer or to a 64-bit integer",
-               STR_ARG(type_name(c->arena, from)), STR_ARG(type_name(c->arena, to)));
+               STR_ARG(from_name), STR_ARG(to_name));
     return nullptr;
 }
 
@@ -3494,8 +3710,10 @@ static Type *check_cast(Checker *c, Ast_Cast *cast) {
         if (!from) return nullptr;
     }
     if (from->kind == TYPE_ENUM && to->kind == TYPE_ENUM && from != to) {
-        diag_error(c->diag, cast->pos, "can't cast '" STR_FMT "' to '" STR_FMT "'", STR_ARG(type_name(c->arena, from)),
-                   STR_ARG(type_name(c->arena, to)));
+        String from_name, to_name;
+        check_type_names(c, from, to, &from_name, &to_name);
+        diag_error(c->diag, cast->pos, "can't cast '" STR_FMT "' to '" STR_FMT "'", STR_ARG(from_name),
+                   STR_ARG(to_name));
         return nullptr;
     }
     bool integers = type_integer_of(from) && type_integer_of(to);
@@ -3541,9 +3759,10 @@ static Type *check_cast(Checker *c, Ast_Cast *cast) {
     if (is_bytes_retyped(from, to)) return to;
     bool bool_to_integer = from == &type_bool && to->kind == TYPE_INTEGER;
     if (!bool_to_integer && !check_convert(c, value, to)) {
-        diag_error(c->diag, cast->pos, "can't cast '" STR_FMT "' to '" STR_FMT "'" STR_FMT,
-                   STR_ARG(type_name(c->arena, from)), STR_ARG(type_name(c->arena, to)),
-                   STR_ARG(conversion_hint(c, value, from, to)));
+        String from_name, to_name;
+        check_type_names(c, from, to, &from_name, &to_name);
+        diag_error(c->diag, cast->pos, "can't cast '" STR_FMT "' to '" STR_FMT "'" STR_FMT, STR_ARG(from_name),
+                   STR_ARG(to_name), STR_ARG(conversion_hint(c, value, from, to)));
         return nullptr;
     }
     // A bool constant's 1 or 0 is the integer's value too.
@@ -3562,7 +3781,8 @@ const char *loop_variable_kind(Ast_Var *var) {
 // Whether the name `name`, whose declaration is known (Ast_Name.decl), is a
 // place in memory (expr_is_place: a variable, but not a loop's iterator or
 // index); otherwise false, after saying what it is instead, for an
-// assignment (for_writing) or an address.
+// assignment (for_writing) or an address: "can't assign to 'x': it's a
+// constant", a module's named as written, 'J.count' (written_name).
 //
 // A using parameter's field (Ast_Name.through, spec 3.21) is one when the
 // chain it means is: through a pointer, the parameter's or a field's on
@@ -3608,18 +3828,20 @@ static bool name_is_place(Checker *c, Ast_Name *name, bool for_writing) {
     case AST_STRUCT:
         // A generic struct's name alone is no type at all (spec 3.23).
         if (((Ast_Struct *)decl)->is_generic) {
-            report_generic_struct(c, (Ast_Struct *)decl, name->pos);
+            report_generic_struct(c, (Ast_Struct *)decl, name->pos, name->module ? name->module->alias : String{});
             return false;
         }
         report_type_as_value(c, name);
         return false;
     case AST_ENUM:
     case AST_ALIAS: report_type_as_value(c, name); return false;  // a type parameter's, an alias's too
+    // A named import's name (spec 2.14), no value at all.
+    case AST_LOAD: report_module_as_value(c, (Ast_Load *)decl, name->pos, {}, false); return false;
     default: RIG_ASSERT(!"not a declaration");
     }
     diag_error(c->diag, name->pos, for_writing ? "can't assign to '" STR_FMT "': it's %s"
                                                : "can't take the address of '" STR_FMT "': it's %s",
-               STR_ARG(name->name), what);
+               STR_ARG(written_name(c, name)), what);
     return false;
 }
 
@@ -3734,6 +3956,7 @@ bool is_place(Checker *c, Ast *e, bool for_writing) {
 }
 
 bool check_addressable(Checker *c, Ast *e, bool for_writing) {
+    name_module_member(c, e);  // J.count, a module's global, is a name
     if (e->kind == AST_NAME) {
         // Looked up here rather than checked as a value, so a procedure's
         // name is "can't assign to 'f': it's a procedure" (name_is_place),
@@ -3741,7 +3964,7 @@ bool check_addressable(Checker *c, Ast *e, bool for_writing) {
         // value, such as "'printf' can't be a value" for one taking C's '..'.
         Ast_Name *name = (Ast_Name *)e;
         Using_Name through;
-        Ast *decl = check_lookup(c, name->name, &through);
+        Ast *decl = lookup_name(c, name, &through);
         name->decl = decl;
         if (!decl) {
             report_undeclared(c, name, false);
@@ -3920,11 +4143,13 @@ static Type *check_size_of(Checker *c, Ast_Size_Of *size_of) {
 // as a value, and the block describes types (Ast_Modify.describes), so the
 // types it's given are described before each run. Its argument is where a
 // type goes, so a built-in type's name means that type there, as in `x:
-// int;` (resolve_type_name), even after `int := u8;`.
+// int;` (resolve_type_name), even after `int := u8;`, and a module's type,
+// J.T (spec 2.14), is that type, never a variable named T.
 static Type *check_type_info(Checker *c, Ast_Type_Info *info) {
     Ast_Type *written = info->type_expr;
     Ast *variable = nullptr;
-    if (c->modify && written->kind == AST_TYPE_NAME && !written->declares && !type_from_name(written->name)) {
+    if (c->modify && written->kind == AST_TYPE_NAME && !written->declares && !written->qualifier.count &&
+        !type_from_name(written->name)) {
         Ast_Name *name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
         name->name = written->name;
         if (names_type_variable(c, name)) variable = name;
@@ -4091,20 +4316,23 @@ static bool may_hold_name(Checker *c, Ast_Struct *s, String name, Array<Ast_Stru
         if (!field->is_using) continue;
         Ast_Type *written = field->type_expr;
         if (written->kind == AST_TYPE_POINTER) written = written->pointee;
-        if (written->kind != AST_TYPE_NAME || type_from_name(written->name)) return true;
+        if (written->kind != AST_TYPE_NAME) return true;
+        if (!written->qualifier.count && type_from_name(written->name)) return true;
         // In a struct instance's copy, a parameter hides the top level's
         // name (spec 3.23): its struct is the one bound, and anything else
-        // bound may hold the name.
-        Ast *binding = s->instance ? instance_binding(s->instance, written->name) : nullptr;
+        // bound may hold the name. A module's type, J.Inner, is no
+        // parameter's.
+        Ast *binding =
+            s->instance && !written->qualifier.count ? instance_binding(s->instance, written->name) : nullptr;
         if (binding) {
             Type *bound = binding->kind == AST_ALIAS ? ((Ast_Alias *)binding)->aliased : nullptr;
             if (!bound || bound->kind != TYPE_STRUCT || !bound->decl) return true;
             if (may_hold_name(c, bound->decl, name, seen)) return true;
             continue;
         }
-        Ast **decl = table_get(&c->top_level, written->name);
-        if (!decl || (*decl)->kind != AST_STRUCT) return true;
-        if (may_hold_name(c, (Ast_Struct *)*decl, name, seen)) return true;
+        Ast *decl = check_written_top_level(c, written);
+        if (!decl || decl->kind != AST_STRUCT) return true;
+        if (may_hold_name(c, (Ast_Struct *)decl, name, seen)) return true;
     }
     return false;
 }
@@ -4378,6 +4606,18 @@ static Type *check_using_name(Checker *c, Ast_Name *name, Using_Name *through) {
     return t;
 }
 
+// Whether `name`, in parentheses before member `member`, (J).x, names a
+// named import (spec 2.14): a module reached so is no value, and is said
+// as one, its example the member written, "as in J.x"; then true, and the
+// member has no type. False, nothing said, for any other name.
+static bool refuse_module_in_parentheses(Checker *c, Ast_Name *name, String member) {
+    Ast *found = check_lookup(c, name->name, name->pos, nullptr);
+    if (!found || found->kind != AST_LOAD) return false;
+    name->decl = found;
+    report_module_as_value(c, (Ast_Load *)found, name->pos, member, false);
+    return true;
+}
+
 // e.x: the field x of struct e, or of the struct e points at (p.x is
 // p.*.x: one pointer, so a **Node needs .* first). Reported at the field's
 // name: "'Vec2' has no field 'z'", or on anything else "'.x' needs a struct
@@ -4435,15 +4675,22 @@ static Type *check_using_name(Checker *c, Ast_Name *name, Using_Name *through) {
 // member, whose case declares no it, holds nothing to read: "'Shape.empty'
 // holds nothing; test it with s == .empty" instead. A name the union has
 // no member of is "'Shape' has no member 'z'" there.
+//
+// A module's name, J.x (spec 2.14), is no member: check_expression made it
+// the Ast_Name it is before getting here. An operand that is one, J.Mode
+// in J.Mode.FREE, is made so here, and is the enum's or the union's name as
+// Mode is; a named import's name in parentheses, (J).x, is no value
+// (refuse_module_in_parentheses).
 static Type *check_member(Checker *c, Ast_Member *m) {
     Ast *operand = m->operand;
+    name_module_member(c, operand);  // J.Mode in J.Mode.A is the module's enum's name
     Type *t;
     if (operand->kind == AST_NAME && !ast_in_parentheses(operand)) {
         Ast_Name *name = (Ast_Name *)operand;
         // An enum's or a tagged union's name wasn't found among the using
         // parameters' fields, so has no paths to free.
         Using_Name through;
-        Ast *decl = through_alias(check_lookup(c, name->name, &through));
+        Ast *decl = through_alias(lookup_name(c, name, &through));
         if (decl && decl->kind == AST_ENUM) {
             name->decl = decl;
             Ast_Enum *e = (Ast_Enum *)decl;
@@ -4460,7 +4707,8 @@ static Type *check_member(Checker *c, Ast_Member *m) {
             m->of_tagged = s;
             if (!s->declared) return nullptr;  // its layout failed, said: a circle, too big, or a tag too small
             t = s->declared;
-            m->made = void_member_value(c, t, m->name, m->pos, m, &m->index);
+            String written = name->module ? written_name(c, name) : String{};
+            m->made = void_member_value(c, t, m->name, m->pos, m, &m->index, written);
             return m->made ? t : nullptr;
         }
         // Any other name is an operand, checked as check_operand checks
@@ -4471,6 +4719,9 @@ static Type *check_member(Checker *c, Ast_Member *m) {
             check_default_type(c, name);  // reports it
             t = nullptr;
         }
+    } else if (operand->kind == AST_NAME && !((Ast_Name *)operand)->module &&
+               refuse_module_in_parentheses(c, (Ast_Name *)operand, m->name)) {
+        return nullptr;
     } else {
         t = check_operand(c, m->operand);
     }
@@ -4591,7 +4842,13 @@ static void check_stray_value(Checker *c, Ast *value) {
 // 'entity', as in Player.{entity = ...}", at the name: the struct's own
 // using field the name is reached through is what the literal gives. An
 // anonymous member's group has no type to write: "as in .{key = ...}".
+//
+// A hint's code names the type as the literal wrote it when it wrote a
+// module's, J.Player (spec 2.14), which the program can write where it
+// can't write Player.
 static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
+    Ast_Type *before = literal->type_expr;
+    String type_code = before && before->qualifier.count ? written_type_text(c, before) : type_name(c->arena, t);
     Array<Ast *> values = {};  // the literal's, grouped
     Array<String> names = {};
     Array<Position> positions = {};
@@ -4628,7 +4885,7 @@ static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
                     outer = in->fields[through[k]].name;
                     in = in->fields[through[k]].type;
                 }
-                String type = t->decl && !t->decl->name.count ? String{} : type_name(c->arena, t);
+                String type = t->decl && !t->decl->name.count ? String{} : type_code;
                 diag_error(c->diag, at,
                            "a literal can't name '" STR_FMT "', reached through '" STR_FMT "'; name '" STR_FMT
                            "', as in " STR_FMT ".{" STR_FMT " = ...}",
@@ -4644,8 +4901,7 @@ static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
                        t->is_tagged ? "tagged " : "", STR_ARG(first_name));
         } else if (t->is_tagged && t->fields[path[0]].type == &type_void) {
             diag_error(c->diag, at, "'" STR_FMT "." STR_FMT "' holds nothing; write " STR_FMT "." STR_FMT,
-                       STR_ARG(type_name(c->arena, t)), STR_ARG(name), STR_ARG(type_name(c->arena, t)),
-                       STR_ARG(name));
+                       STR_ARG(type_code), STR_ARG(name), STR_ARG(type_code), STR_ARG(name));
         } else {
             field = path[0];
         }
@@ -4796,6 +5052,7 @@ static Type *check_spread(Checker *c, Ast_Spread *spread) {
 
 Type *check_expression(Checker *c, Ast *e) {
     Type *t = nullptr;
+    name_module_member(c, e);  // J.x is a name, the module's: checked as one
     switch (e->kind) {
     case AST_INT: t = check_int((Ast_Int *)e); break;
     case AST_FLOAT: t = check_float((Ast_Float *)e); break;

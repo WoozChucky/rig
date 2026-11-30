@@ -125,6 +125,23 @@ static void token_list_free(Token_List *list) {
     free(list);
 }
 
+// `text` with every `what` in it written `with`, in the arena.
+static String replaced(Arena *a, String text, String what, const char *with) {
+    String out = string_printf(a, "");
+    s64 start = 0;
+    for (s64 i = 0; what.count && i + what.count <= text.count;) {
+        if (memcmp(text.data + i, what.data, (size_t)what.count) == 0) {
+            out = string_printf(a, STR_FMT STR_FMT "%s", STR_ARG(out), STR_ARG(string_slice(text, start, i - start)),
+                                with);
+            i += what.count;
+            start = i;
+        } else {
+            i++;
+        }
+    }
+    return string_printf(a, STR_FMT STR_FMT, STR_ARG(out), STR_ARG(string_slice(text, start, text.count - start)));
+}
+
 // The messages reported so far, one per line, with their positions:
 // "2:5: unknown identifier 'x'\n", each followed by its more lines, if it
 // has any (a failed #run's frames, Diagnostic.lines), then by its instance

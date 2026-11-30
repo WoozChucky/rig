@@ -1,0 +1,76 @@
+// Same names in three scopes (spec 2.14, 10.7): shapes and paint, of
+// tests/run/modules, and the program each declare a helper, a count, a
+// Color with an operator + on it, a generic pick used with int, C's puts,
+// and a #c_call compare handed to C's qsort (shapes' and paint's in their
+// same.rig). Each is a declaration of its own, under a symbol of its own,
+// so the three link side by side, and each scope's code calls its own:
+// each scope's puts says whose it is, its + and its pick give its own
+// sums, its helper its own count, and its compare sorts its own way.
+//
+// The top-level #run calls each scope's helper, + and pick while
+// compiling, the lines the .build.out holds; the program's globals start
+// again when it runs, so main's first line is the same. The interpreter
+// refuses shapes' qsort, which hands C a Rig procedure
+// (module_same_names.interp.err), after main's first line.
+puts :: (s: *u8) -> s32 #foreign libc;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+qsort :: (base: *void, count: u64, size: u64, compare: (a: *void, b: *void) -> s32 #c_call) #foreign libc;
+#import "shapes";
+#import "paint";
+
+// The program's helper adds 1000 to its count, 3 the first time.
+helper :: (n: int) -> int { return n + 1000; }
+
+count := 2;
+
+// The program's + multiplies.
+Color :: struct { r: int; }
+operator + :: (a: Color, b: Color) -> Color { return .{a.r * b.r}; }
+
+// The program's pick adds the two.
+pick :: (a: $T, b: T) -> T { return a + b; }
+
+// Ascending by the last digit.
+compare :: (a: *void, b: *void) -> s32 #c_call {
+    x := (cast(*int) a).* % 10;
+    y := (cast(*int) b).* % 10;
+    if x < y { return -1; }
+    if x > y { return 1; }
+    return 0;
+}
+
+// Says so with the program's puts, then gives helper(count), 1003 the
+// first time, picked with Color.{2} + Color.{3}, 6: 1009.
+program_same :: () -> int {
+    puts("the program's own");
+    count += 1;
+    c := Color.{2} + Color.{3};
+    return pick(helper(count), c.r);
+}
+
+// 13, 31, 22 sorted by the program's compare, read as one number:
+// 31, 22, 13.
+program_sorted :: () -> int {
+    n := int.[13, 31, 22];
+    qsort(n.data, cast(u64) n.count, size_of(int), compare);
+    return n[0] * 10000 + n[1] * 100 + n[2];
+}
+
+// Each scope's helper, + and pick, and its puts: shapes' 84, paint's 123,
+// the program's 1009.
+same :: () {
+    s := shapes_same();
+    p := paint_same();
+    o := program_same();
+    printf("%lld %lld %lld\n", s, p, o);
+}
+
+#run same();
+
+main :: () {
+    same();
+    s := shapes_sorted();
+    p := paint_sorted();
+    o := program_sorted();
+    printf("%lld %lld %lld\n", s, p, o);
+}

@@ -1,0 +1,35 @@
+// Module scopes (spec 2.14): shapes and paint, of tests/run/modules, each
+// declare a #scope_module helper and a #scope_file count, and the program
+// declares a public helper and count of its own. Each scope's code finds
+// its own: shapes' public shapes_total its helper and count, paint's
+// paint_total its, and main the program's. The top-level #run calls
+// shapes_total while compiling, the line the .build.out holds; the
+// program's globals start again when it runs, so main's first call gives
+// the same. shapes' own main is an ordinary procedure (spec 7.4), which
+// shapes_mains takes as a value and calls, in the #run and in main: 2030
+// both times.
+#import "Basic";
+#import "shapes";
+#import "paint";
+
+helper :: (n: int) -> int { return n - 1; }
+
+count := 42;
+
+#run {
+    print_int(shapes_total());
+    print_line("");
+    print_int(shapes_mains());
+    print_line("");
+}
+
+main :: () {
+    print_int(shapes_total());
+    print_line("");
+    print_int(shapes_mains());
+    print_line("");
+    print_int(paint_total());
+    print_line("");
+    print_int(helper(count));
+    print_line("");
+}

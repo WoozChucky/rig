@@ -1,0 +1,9 @@
+// A module's main is no entry point (spec 7.4), so its foreign main is
+// checked as any foreign procedure is: its own name is its C name, main,
+// which is the program's, so it's refused, at the module's name, and the
+// program's main is unaffected.
+#import "foreign_main";
+
+main :: () {
+    call_it();
+}

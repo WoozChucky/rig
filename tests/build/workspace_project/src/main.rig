@@ -1,0 +1,5 @@
+// The workspace's main file: its greet is the build program's project's,
+// not src/modules/greet, though src/rig.lock is nearer (build.rig).
+#import "greet";
+
+main :: () { greet(); }

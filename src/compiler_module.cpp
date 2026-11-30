@@ -174,25 +174,26 @@ static const Build_Procedure BUILD_PROCEDURES[] = {
     {"add_build_file", 2, build_add_build_file},
 };
 
-// The procedure is found by its name; a declaration whose IR differs from
-// what the function reads (another count of parameters, one that isn't an
-// address, a result) is refused before anything is read, rather than read
-// as what it isn't. Only rig's own modules declare #compiler procedures,
-// and module.rig is written to match, so either failure means a module and
-// the compiler disagree.
+// The procedure is found by its Rig name, its C name (ir_c_name), not its
+// symbol, which is its module's: Compiler.create_workspace (spec 10.7). A
+// declaration whose IR differs from what the function reads (another count
+// of parameters, one that isn't an address, a result) is refused before
+// anything is read, rather than read as what it isn't. Only rig's own
+// modules declare #compiler procedures, and module.rig is written to match,
+// so either failure means a module and the compiler disagree.
 String compiler_module_call(void *context, Ir_Proc *proc, Array<u64> args, u64 *results, Position at, Arena *a) {
     (void)results;  // none of the module's procedures gives a scalar result
     Build_State *s = (Build_State *)context;
+    String name = ir_c_name(proc);
     const Build_Procedure *known = nullptr;
     for (s64 i = 0; i < (s64)(sizeof BUILD_PROCEDURES / sizeof BUILD_PROCEDURES[0]) && !known; i++) {
-        if (string_eq(proc->name, str(BUILD_PROCEDURES[i].name))) known = &BUILD_PROCEDURES[i];
+        if (string_eq(name, str(BUILD_PROCEDURES[i].name))) known = &BUILD_PROCEDURES[i];
     }
-    if (!known) return string_printf(a, "the compiler has no procedure '" STR_FMT "'", STR_ARG(proc->name));
+    if (!known) return string_printf(a, "the compiler has no procedure '" STR_FMT "'", STR_ARG(name));
     bool matches = proc->params.count == known->params && proc->results.count == 0;
     for (s64 i = 0; matches && i < proc->params.count; i++) matches = proc->params[i].type == IR_PTR;
     if (!matches) {
-        return string_printf(a, "'" STR_FMT "' isn't declared as the compiler implements it",
-                             STR_ARG(proc->name));
+        return string_printf(a, "'" STR_FMT "' isn't declared as the compiler implements it", STR_ARG(name));
     }
     RIG_ASSERT(args.count == known->params);
     return known->call(s, str(known->name), args, at, a);

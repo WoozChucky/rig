@@ -4786,6 +4786,7 @@ static String lower_messages(Arena *a, const char *text, Ir_Module **module) {
     Token_List *list = src(text);
     list->diag.files[0].in_module = true;
     Ast_File *file = parse(list->tokens, a, &list->diag);
+    file->preload_scope = 0;  // and Preload's, as check_module_source's
     bool ok = check(file, a, &list->diag);
     if (!ok) fprintf(stderr, "lower_messages: doesn't check:\n%.*s", STR_ARG(messages(a, &list->diag)));
     RIG_ASSERT(ok);
@@ -8108,6 +8109,173 @@ TEST(symmetric_operands_are_worked_out_left_to_right) {
                        "  copy %15, %4, 8\n"
                        "  call @operator$mul$Vec2$float32(%11, %12, %15, %14)\n"
                        "  copy %10, %11, 8\n"));
+    arena_free(&a);
+}
+
+// Issue #252: every top-level declaration has a symbol of its own (spec
+// 10.7), however many scopes declare its name: a module's is its module's
+// name, a '.', then the base it would have alone (its name, an instance's
+// symbol, an operator's); the program's and Preload's are the base alone;
+// and a base an earlier declaration's symbol has, in load order, gets $2,
+// $3, ... after it. Written under .build/tests/checker/NAME/ as
+// test_checker.cpp's scope tests are.
+
+// The global variable called `name` in module m, or null.
+static Ir_Global *ir_global_named(Ir_Module *m, const char *name) {
+    for (s64 i = 0; i < m->globals.count; i++) {
+        if (string_eq(m->globals[i].name, str(name))) return &m->globals[i];
+    }
+    return nullptr;
+}
+
+TEST(module_symbols_are_unique) {
+    // Modules m and n each declare a helper, a count, a constant LIMIT, a
+    // Color with an operator + on it, a generic pick used with int, a
+    // #c_call compare and C's puts; the program declares a helper and a
+    // count of its own in each of two files, each #scope_file, which never
+    // meet. Each is a procedure or a global of its own, under a symbol of
+    // its own: a debugger and the interpreter's frames know each by its Rig
+    // name in its module's namespace (debug_scope, source_name), an
+    // operator's types written as a debugger names them, m's Color m::Color,
+    // and a foreign one links to its C function by its C name. The first of the
+    // program's helpers in load order, main.rig's on line 7, is helper, and
+    // b.rig's, on line 3, helper$2. c.rig's #scope_file global helper, a
+    // global named as those procedures are, is helper$3: procedures and
+    // globals share one numbering. The program's main stays main,
+    // exported.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "module_symbols_are_unique");
+    const char *names[] = {"m", "n"};
+    for (const char *name : names) {
+        String text = string_printf(&a,
+                                    "Color :: struct { v: int; }\n"
+                                    "operator + :: (a: Color, b: Color) -> Color { return .{a.v + b.v}; }\n"
+                                    "count := 0;\n"
+                                    "LIMIT :: 3;\n"
+                                    "helper :: () -> int { count += 1; return count; }\n"
+                                    "pick :: (v: $T) -> T { return v; }\n"
+                                    "compare :: (a: *void, b: *void) -> s32 #c_call { return 0; }\n"
+                                    "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                                    "%s_use :: () -> int { c := Color.{1} + Color.{2}; puts(\"%s\"); "
+                                    "return pick(helper()) + c.v + cast(int) compare(null, null) + LIMIT; }\n",
+                                    name, name);
+        write_scope_module(&a, dir, name, "module.rig", string_cstr(&a, text));
+    }
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
+                        str("b_use :: () { helper(); count += 1; }\n#scope_file\nhelper :: () {}\ncount := 0;\n")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/c.rig", STR_ARG(dir)),
+                        str("c_use :: () { helper += 1; }\n#scope_file\nhelper := 0;\n")));
+    const char *main_text = "#import \"m\";\n#import \"n\";\n#load \"b.rig\";\n#load \"c.rig\";\n"
+                            "main :: () { helper(); m_use(); n_use(); b_use(); c_use(); count += 1; }\n"
+                            "#scope_file\nhelper :: () {}\ncount := 0;\n";
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, str(main_text)));
+    Ast_File *tree = nullptr;
+    Ir_Module *m = lower_program(&a, path, &tree);
+    CHECK(m != nullptr);
+    if (!m) {
+        arena_free(&a);
+        return;
+    }
+    struct Expected {
+        const char *symbol;
+        const char *source_name;  // a foreign one's: its C name
+        const char *debug_scope;
+    };
+    Expected procs[] = {
+        {"m.helper", "helper", "m"},
+        {"n.helper", "helper", "n"},
+        {"helper", "helper", ""},
+        {"helper$2", "helper", ""},
+        {"m.pick$T$int", "pick(T = int)", "m"},
+        {"n.pick$T$int", "pick(T = int)", "n"},
+        {"m.operator$add$Color$Color", "operator+(m::Color, m::Color)", "m"},
+        {"n.operator$add$Color$Color", "operator+(n::Color, n::Color)", "n"},
+        {"m.compare", "compare", "m"},
+        {"n.compare", "compare", "n"},
+        {"m.puts", "puts", "m"},
+        {"n.puts", "puts", "n"},
+        {"main", "main", ""},
+    };
+    for (Expected &e : procs) {
+        Ir_Proc *proc = ir_proc_named(m, e.symbol);
+        if (!proc) fprintf(stderr, "  no procedure %s\n", e.symbol);
+        CHECK(proc != nullptr);
+        if (!proc) continue;
+        CHECK_STR(proc->is_foreign ? ir_c_name(proc) : proc->source_name, e.source_name);
+        CHECK_STR(proc->debug_scope, e.debug_scope);
+        CHECK_EQ(proc->is_export, string_eq(proc->name, str("main")));
+    }
+    // A foreign procedure's C name is given wherever its symbol isn't it.
+    Ir_Proc *puts = ir_proc_named(m, "m.puts");
+    if (puts) CHECK_STR(puts->c_name, "puts");
+    // The program's helpers in load order: main.rig's, then b.rig's.
+    Ir_Proc *first = ir_proc_named(m, "helper"), *second = ir_proc_named(m, "helper$2");
+    if (first) CHECK_EQ(first->pos.line, 7);
+    if (second) CHECK_EQ(second->pos.line, 3);
+    Ir_Global *helper_global = ir_global_named(m, "helper$3");
+    CHECK(helper_global != nullptr);
+    if (helper_global) CHECK_STR(helper_global->source_name, "helper");
+    const char *globals[] = {"m.count", "n.count"};
+    for (s64 i = 0; i < 2; i++) {
+        Ir_Global *g = ir_global_named(m, globals[i]);
+        CHECK(g != nullptr);
+        if (!g) continue;
+        CHECK_STR(g->source_name, "count");
+        CHECK_STR(g->debug_scope, names[i]);
+    }
+    // ir_print_debug names each as a debugger does, in its namespace.
+    String ir = ir_print_debug(&a, m);
+    CHECK(contains(proc_ir(ir, "m.helper"), "  ; source m::helper at "));
+    CHECK(contains(proc_ir(ir, "helper$2"), "  ; source helper at "));
+    CHECK(contains(ir, "global @n.count: i64 = 0\n  ; source n::count, type int at "));
+    CHECK(contains(ir, "; const m::LIMIT int "));
+    CHECK(contains(ir, "global @count$2: i64 = 0\n  ; source count, type int at "));
+    // No two of the program's procedures and globals share a symbol.
+    Table<bool> seen = {};
+    for (s64 i = 0; i < m->procs.count; i++) {
+        String name = m->procs[i]->name;
+        if (table_get(&seen, name)) fprintf(stderr, "  two procedures are " STR_FMT "\n", STR_ARG(name));
+        CHECK(!table_get(&seen, name));
+        table_put(&seen, name, true);
+    }
+    for (s64 i = 0; i < m->globals.count; i++) {
+        String name = m->globals[i].name;
+        if (table_get(&seen, name)) fprintf(stderr, "  two symbols are " STR_FMT "\n", STR_ARG(name));
+        CHECK(!table_get(&seen, name));
+        table_put(&seen, name, true);
+    }
+    table_free(&seen);
+    arena_free(&a);
+}
+
+TEST(a_variable_that_hides_a_modules_name_starts_a_scope) {
+    // A debugger shows a module's global m.count and procedure m.helper by
+    // their Rig names, count and helper (spec 10.7): a local of the
+    // program named as one hides it, and starts a scope at its declaration
+    // (see a_declaration_that_hides_a_name_starts_a_scope); x, which hides
+    // nothing, stays in the body's.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_variable_that_hides_a_modules_name_starts_a_scope");
+    write_scope_module(&a, dir, "m", "module.rig", "count := 0;\nhelper :: () {}\n");
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, str("#import \"m\";\n"
+                                  "main :: () {\n"
+                                  "    x := 1;\n"
+                                  "    count := 2;\n"
+                                  "    helper := 3;\n"
+                                  "}\n")));
+    Ast_File *tree = nullptr;
+    Ir_Module *m = lower_program(&a, path, &tree);
+    CHECK(m != nullptr);
+    if (m) {
+        String main = proc_ir(ir_print_debug(&a, m), "main");
+        CHECK(contains(main, "  ; scope 1 in 0 at 4:5\n"
+                             "  ; scope 2 in 1 at 5:5\n"));
+        CHECK(contains(main, "  ; var x int slot %4 in 0 at 3:5\n"
+                             "  ; var count int slot %6 in 1 at 4:5\n"
+                             "  ; var helper int slot %8 in 2 at 5:5\n"));
+    }
     arena_free(&a);
 }
 

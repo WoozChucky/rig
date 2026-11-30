@@ -1,0 +1,3 @@
+// right, a module of tests/errors' project (spec 2.14), imported by
+// module_names.rig and if_condition_named_import.rig: a public Color.
+Color :: struct { v: int; }

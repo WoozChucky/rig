@@ -1,0 +1,11 @@
+// A named import (spec 2.14) declared in a top-level #if's branch, taken
+// (R) or not (L), can't decide another top-level #if (spec 4.9), as no
+// other declaration there can: named by a later condition, or in a type a
+// condition lays out (Pair). Its message is at the use.
+#if true { R :: #import "right"; }
+#if false { L :: #import "left"; }
+#if size_of(R.Color) > 1 { }
+#if size_of(L.Color) > 1 { }
+Pair :: struct { r: R.Color; }
+#if size_of(Pair) > 1 { }
+main :: () {}

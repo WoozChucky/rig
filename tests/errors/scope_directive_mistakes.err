@@ -1,0 +1,18 @@
+tests/errors/scope_directive_mistakes.rig:10:5: error: #scope_file can only be at the top level
+        #scope_file
+        ^
+tests/errors/scope_directive_mistakes.rig:15:5: error: #scope_module can't be in an #if's branch, for now
+        #scope_module
+        ^
+tests/errors/scope_directive_mistakes.rig:22:5: error: #scope_export can only be at the top level
+        #scope_export
+        ^
+tests/errors/scope_directive_mistakes.rig:27:1: error: expected '{', found directive
+    #scope_export
+    ^
+tests/errors/scope_directive_mistakes.rig:29:13: error: expected a string after #import, as in #import "Basic";
+    J :: #import;
+                ^
+tests/errors/scope_directive_mistakes.rig:31:5: error: #import can only be at the top level
+    K : #import "x";
+        ^

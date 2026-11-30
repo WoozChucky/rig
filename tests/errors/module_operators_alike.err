@@ -1,0 +1,3 @@
+tests/errors/module_operators_alike.rig:10:1: error: 'operator+(left.Color, program.Color)' is already served by 'operator+(program.Color, left.Color)', #symmetric, at tests/errors/module_operators_alike.rig:9:1
+    operator + :: (a: L.Color, b: Color) -> int { return 2; }
+    ^

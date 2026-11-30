@@ -1,0 +1,105 @@
+// Named imports (spec 2.14): P :: #import "paint"; reaches paint, of
+// tests/run/modules, as P.x, in every place a name goes: a call, a
+// procedure value, a literal's type, an enum's member, a written type and a
+// pointer to one, a generic struct's instance, a global assigned through
+// it, an alias, a type compared and size_of. paint is imported plainly too,
+// one module both ways: paint_total is one procedure, palette_size one
+// global. The program's own Swatch stays the program's. The top-level #run
+// calls P.shine and P.parts while compiling, the lines the .build.out
+// holds; P.parts reaches scoped_a by paint's own named import. Generics
+// reach paint by name too: in a signature beside a type parameter, one
+// named as paint's type is (P.Swatch binds nothing), an instance of paint's
+// generic that binds T, and a body, cloned for each instance, reaching
+// paint's global and literal; and aliases of paint's instance and of a
+// pointer to its type.
+#import "Basic";
+#import "paint";
+P :: #import "paint";
+
+Swatch :: struct { label: int; }
+Box :: struct (T: Type) { v: T; }
+
+Paint_Swatch :: P.Swatch;
+Pot_Int :: P.Pot(int);
+Swatch_Pointer :: *P.Swatch;
+
+first :: (a: $T, b: P.Swatch) -> int { return b.r; }
+named_alike :: (a: $Swatch, b: P.Swatch) -> int { return b.g; }
+held :: (p: P.Pot($T)) -> T { return p.held; }
+
+reach :: (v: $T) -> int {
+    s := P.Swatch.{v, 0};
+    return P.palette_size + s.r;
+}
+
+#run {
+    print_int(P.shine(P.Swatch.{1, 1}, .GLOSS));
+    print_line("");
+    print_int(P.parts());
+    print_line("");
+    print("{} {}\n", (cast(*Type_Info_Struct) type_info(P.Swatch)).name,
+          (cast(*Type_Info_Struct) type_info(Box(P.Swatch))).name);
+}
+
+main :: () {
+    s := P.Swatch.{3, 4};
+    f := P.Finish.GLOSS;
+    print_int(P.shine(s, f));
+    print_line("");
+    // Through a procedure value, a matte: the first part.
+    shown := P.shine;
+    t: P.Swatch = s;
+    print_int(shown(t, P.Finish.MATTE));
+    print_line("");
+    pot: P.Pot(int);
+    pot.held = 5;
+    print_int(pot.held);
+    print_line("");
+    q: *P.Swatch = *s;
+    print_int(q.g);
+    print_line("");
+    // One global, by name and plainly: 3, then 4.
+    print_int(P.palette_size);
+    print_line("");
+    P.palette_size += 1;
+    print_int(palette_size);
+    print_line("");
+    // One procedure, by name and plainly: 107, then 109.
+    print_int(paint_total());
+    print_line("");
+    print_int(P.paint_total());
+    print_line("");
+    mine := Swatch.{9};
+    print_int(mine.label);
+    print_line("");
+    a: Paint_Swatch = s;
+    print_int(a.r);
+    print_line("");
+    print_int(size_of(P.Swatch));
+    print_line("");
+    // paint's Swatch isn't the program's: 0.
+    same := P.Swatch == Swatch;
+    print_int(cast(int) same);
+    print_line("");
+    // The generics: 3, 4, 8, then 4 + 2.
+    print_int(first(true, s));
+    print_line("");
+    print_int(named_alike(true, s));
+    print_line("");
+    eight: Pot_Int;
+    eight.held = 8;
+    print_int(held(eight));
+    print_line("");
+    print_int(reach(2));
+    print_line("");
+    // Through the pointer's alias: 3.
+    to: Swatch_Pointer = *s;
+    print_int(to.r);
+    print_line("");
+    // paint's code reaching scoped_a by its own named import: 3.
+    print_int(P.parts());
+    print_line("");
+    // The Type_Info names, plain: Swatch and Box(Swatch).
+    print("{} {}\n", (cast(*Type_Info_Struct) type_info(P.Swatch)).name,
+          (cast(*Type_Info_Struct) type_info(Box(P.Swatch))).name);
+}

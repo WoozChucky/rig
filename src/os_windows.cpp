@@ -156,6 +156,26 @@ bool os_file_exists(String path) {
     return exists;
 }
 
+// The file is opened for its attributes alone, as os_file_id opens it, so
+// a symbolic link is followed, as stat follows it on Linux: a link to a
+// file is one, and a dangling link, or one to a directory, is none.
+// GetFileAttributesW would describe the link itself. A device opens as a
+// character device or a pipe, never a disk file.
+bool os_is_file(String path) {
+    Arena scratch = arena_make(1024);
+    HANDLE file = CreateFileW(to_wide(&scratch, path), FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (file == INVALID_HANDLE_VALUE) os_fail();
+    arena_free(&scratch);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info;
+    bool regular = GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) != 0 &&
+                   !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    CloseHandle(file);
+    return regular;
+}
+
 // The file is opened for its attributes alone, sharing every access, so a
 // file another program holds open (an editor's) can still be identified;
 // FILE_FLAG_BACKUP_SEMANTICS lets the open succeed on a directory too, as

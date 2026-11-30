@@ -1,0 +1,17 @@
+// shapes' second file, for module_scopes.rig: a Node of this file's own,
+// laid out otherwise than module.rig's, which a debugger names Node$2, the
+// second in load order (spec 10.7), and an operator+ over it, which a
+// debugger names operator+(shapes::Node$2, int).
+shapes_node2: *Node;
+
+#scope_module
+point_nodes :: () {
+    shapes_node2 = *node;
+    sum := node + 1;
+}
+
+#scope_file
+Node :: struct { b: s8; a: s8; }
+node := Node.{7, 8};
+
+operator + :: (n: Node, by: int) -> int { return n.a + by; }

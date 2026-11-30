@@ -237,6 +237,12 @@
 //   module, each source file's absolute path and MD5 (Ir_Module.sources,
 //   indexed by Position.file) and the directory rig ran in, so a debugger
 //   finds each file and can tell it has changed since.
+// - Names (issue #252, spec 10.7). A procedure's and a global's name is its
+//   symbol, unique in the module (lower.cpp's symbol_of): a module's
+//   json.skip_spaces, a repeated #scope_file one's helper$2. A debugger
+//   knows each by its name in the source (Ir_Proc.source_name,
+//   Ir_Global.source_name, a constant's Ir_Var.name) in its module's
+//   namespace, debug_scope, empty for the program's and Preload's.
 // ir_print leaves all of this out; ir_print_debug adds it as comments.
 
 #pragma once
@@ -418,7 +424,8 @@ struct Ir_Reloc {
 struct Ir_Global {
     String name;            // "str.0", "const.0", "array.0", "string.0", "type_info.0" (and its arrays,
                             // "type_info.0.members", ".parameters", ".results", ".names", ".values", and a
-                            // struct instance's parameters' values, ".parameter.0"), or a Rig global's name
+                            // struct instance's parameters' values, ".parameter.0"), or a Rig global's
+                            // symbol (spec 10.7): count, a module's json.count, a repeated one's count$2
     Ir_Type type;           // IR_VOID: bytes (a variable's, a constant's or a literal's); otherwise a
                             // variable of this type
     String bytes;           // IR_VOID: a literal's bytes, with a terminating zero; a variable's or a
@@ -436,6 +443,11 @@ struct Ir_Global {
                             // makes (str.N, string.N, array.N, const.N, type_info.N), which the
                             // source doesn't name
     Position pos;           // a Rig global's declaration: its name
+    String source_name;     // a Rig global's name in the source, which a debugger shows ("count"),
+                            // `name` being its symbol (m.count, count$2: spec 10.7); empty for what
+                            // the compiler makes
+    String debug_scope;     // a Rig global's namespace for a debugger: its module's name; empty for
+                            // the program's and Preload's, and for what the compiler makes (spec 10.7)
 };
 
 // How a parameter or result narrower than 32 bits widens, by its Rig type's
@@ -534,6 +546,9 @@ struct Ir_Var {
                        // 32 bits: debug_constant_bits); 0 for the other kinds
     bool artificial;   // made by the compiler, not declared in the source: the context (spec
                        // 10.7), the hidden parameter or a slot holding the current one
+    String debug_scope;  // a top-level constant's (Ir_Module.constants) namespace for a debugger,
+                         // as Ir_Global's: its module's name; empty for the program's and
+                         // Preload's, and for every other variable
     bool by_reference = false;  // a C signature's struct, union or tagged union parameter that C
                                 // passed by a pointer to a copy (c_abi.h's C_PASS_REFERENCE: on
                                 // Windows, any size but 1, 2, 4 and 8), its slot the prologue's
@@ -542,7 +557,8 @@ struct Ir_Var {
 };
 
 struct Ir_Proc {
-    String name;
+    String name;               // its symbol (spec 10.7): main, sort, max$T$int, a module's
+                               // json.skip_spaces, a repeated one's helper$2 (lower.cpp's symbol_of)
     Array<Ir_Param> params;    // the parameters are the values %0 ... %(count-1) (ir_add_param)
     Array<Ir_Param> results;   // none, one, or several: a Rig procedure's results, or the two pieces
                                // of a C signature's aggregate result returned in two registers
@@ -558,8 +574,10 @@ struct Ir_Proc {
     bool is_foreign;           // declared, defined elsewhere (libc); no blocks
     String c_name;             // a foreign one's C function's name when its declaration
                                // writes one (#foreign libc "free"), even one equal to
-                               // `name`; empty otherwise, the C name then being `name`
-                               // (ir_c_name)
+                               // `name`; else, a foreign or #compiler one's Rig name when
+                               // its symbol is another (a module's m.puts is C's puts, and
+                               // Compiler.create_workspace the compiler's create_workspace);
+                               // empty otherwise, the C name then being `name` (ir_c_name)
     bool is_variadic;          // a foreign one declared with '..', C's '...': a call passes
                                // more arguments after params, each already widened by C's
                                // default argument promotions (types.h's type_c_promoted)
@@ -572,9 +590,10 @@ struct Ir_Proc {
     // For a debugger. A procedure the compiler makes has none of them,
     // but for a run's, run.N (ir_lower_run), which stands for its #run, and
     // a #modify block's, modify.N (ir_lower_modify), for its #modify.
-    String source_name;        // its name in the source ("main", "sort"), an instance's max(T = int);
-                               // empty for one the compiler makes; "#run" for a run's, "#modify" for
-                               // a #modify block's
+    String source_name;        // its name in the source ("main", "sort"), an instance's max(T = int),
+                               // its types as type_name_debug writes them (show(T = n1::Hidden),
+                               // operator+(Box$2(int), int)); empty for one the compiler makes; "#run"
+                               // for a run's, "#modify" for a #modify block's
     Position pos;              // its declaration: its name; a run's: the #run; a #modify block's: the
                                // #modify
     Position body;             // its body's '{'; a run's: its block's '{', or the #run of an expression
@@ -592,6 +611,9 @@ struct Ir_Proc {
                                // source with no subprogram and no line table, as the compiler's own
                                // have none, so a debugger steps over main's calls of them (see
                                // "Positions" above)
+    String debug_scope;        // the namespace a debugger names it in (spec 10.7): its module's name,
+                               // so cdb's json::skip_spaces and the interpreter's frames' Basic::assert;
+                               // empty for the program's and Preload's, and the compiler's own
 };
 
 // A file of the program, for a debugger: how to find it, and whether the
@@ -648,7 +670,9 @@ inline bool ir_is_float(Ir_Type t) { return t == IR_F32 || t == IR_F64; }
 // interpreter looks up, but on Windows a few of the C runtime's functions
 // (the time functions of a time_t, hypotf) are declared, and looked up in
 // ucrtbase.dll, under the UCRT's names for them instead
-// (ir_windows_c_name); p->name stays its Rig name everywhere else.
+// (ir_windows_c_name); p->name stays its symbol everywhere else. For a
+// #compiler procedure, the name the compiler knows it by
+// (compiler_module_call).
 inline String ir_c_name(Ir_Proc *p) { return p->c_name.count ? p->c_name : p->name; }
 
 // The name a C function of C name `c_name` has on Windows: the Universal C
@@ -804,7 +828,12 @@ String ir_print(Arena *a, Ir_Module *m);
 // 0 at 1:1`; main's and a push's have none: `; var context *Context slot %2
 // artificial in 0 at 3:1`, main's slot coming after its argc and argv),
 // and the source line of a procedure with no debug information,
-// __runtime_init or __save_command_line, ends in `, no debug info`:
+// __runtime_init or __save_command_line, ends in `, no debug info`. A
+// module's procedure, constant or global is named in its namespace
+// (`; source Basic::print_line at ...`, `; const Basic::TIME_TEXT_MAX int
+// ...`, `  ; source json::count, type int at ...`), and so is a global whose
+// symbol isn't its name (`  ; source count, type int at ...` under
+// `global @count$2`):
 //
 //   ; source C:\dev\rig\test.rig md5 0123456789abcdef0123456789abcdef
 //   ; source C:\dev\rig\sums.rig md5 fedcba9876543210fedcba9876543210

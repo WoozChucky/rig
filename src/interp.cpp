@@ -538,7 +538,7 @@ static bool interp_map_globals(Interp *in, Arena *a, String *error) {
 // Stops the run at instruction `index` of block `block` in `frame`: the
 // message, and the frames from there out, innermost first, but the
 // procedures the compiler makes, which the source doesn't have. The names
-// are copied into `a`, once for a run of frames of the same procedure (a
+// are made in `a`, once for a run of frames of the same procedure (a
 // recursion that ran out of stack).
 static void interp_fail(Interp *in, Interp_Record *frame, s32 block, s32 index, Arena *a, Interp_Result *result,
                         String message) {
@@ -552,7 +552,11 @@ static void interp_fail(Interp *in, Interp_Record *frame, s32 block, s32 index, 
         Ir_Proc *p = in->module->procs[f->proc];
         if (p->source_name.count == 0) continue;
         if (f->proc != named) {
-            name = string_copy(a, p->source_name);
+            // A module's procedure in its namespace, as cdb names it (spec
+            // 10.7, 10.8): Basic::assert; the program's and Preload's alone.
+            name = p->debug_scope.count ? string_printf(a, STR_FMT "::" STR_FMT, STR_ARG(p->debug_scope),
+                                                        STR_ARG(p->source_name))
+                                        : string_copy(a, p->source_name);
             named = f->proc;
         }
         Ir_Instr *at = &p->blocks[f->block]->instrs[f->index];
@@ -587,7 +591,7 @@ static bool interp_call_compiler(Interp *in, Interp_Record *frame, s32 block, s3
     if (!in->compiler) {
         interp_fail(in, frame, block, index, a, result, {});
         result->message = string_printf(a, "'" STR_FMT "' can only be called while compiling",
-                                        STR_ARG(callee->name));
+                                        STR_ARG(ir_c_name(callee)));
         return false;
     }
     Array<u64> args = {};

@@ -12,8 +12,8 @@ FREE 0 tests/run/allocation_location.rig:65:9
 ALLOCATE 32 tests/run/allocation_location.rig:72:14
 ALLOCATE 32 tests/run/allocation_location.rig:73:13
 ALLOCATE 32 tests/run/allocation_location.rig:74:13
-FREE 0 allocators.rig:227:13
-FREE 0 allocators.rig:227:13
+FREE 0 allocators.rig:224:13
+FREE 0 allocators.rig:224:13
 FREE 0 tests/run/allocation_location.rig:75:9
 outer:1:2
 ALLOCATE 128 tests/run/allocation_location.rig:84:16

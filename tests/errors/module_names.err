@@ -1,0 +1,9 @@
+tests/errors/module_names.rig:9:4: error: 'Color' is both left's (at @PROJECT@/modules/left/module.rig:7:1) and right's (at @PROJECT@/modules/right/module.rig:3:1); import one by name, as in L :: #import "left";
+    c: Color;
+       ^
+tests/errors/module_names.rig:12:5: error: unknown identifier 'hid'
+        hid();
+        ^
+tests/errors/module_names.rig:13:5: error: unknown identifier 'own'
+        own();
+        ^

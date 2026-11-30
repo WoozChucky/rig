@@ -1,0 +1,8 @@
+// own_main, a module of tests/run's project imported by module_mains.rig:
+// its main is an ordinary procedure (spec 7.4), before the program's in
+// load order.
+#import "Basic";
+
+main :: () { print_line("own_main's main"); }
+
+own_main_call :: () { main(); }

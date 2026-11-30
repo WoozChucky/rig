@@ -1,0 +1,6 @@
+// measure, a module of tests/debug's project (spec 2.14), for
+// module_scopes.rig: a generic that shapes and paint each give their own
+// #scope_file Node, two instances that messages would name alike,
+// measure(T = Node), and a debugger names apart, measure::measure(T =
+// shapes::Node) and measure::measure(T = paint::Node) (spec 10.7).
+measure :: (x: $T) -> int { return cast(int) size_of(T); }

@@ -1,0 +1,51 @@
+// paint's own of the names module_same_names.rig gives every scope (spec
+// 2.14, 10.7), as shapes' same.rig has shapes': a count of this file's
+// (paint.count$2: module.rig has one of its own), a Color with an operator +
+// on it, a generic pick, C's puts and qsort, and a #c_call comparison handed
+// to qsort, each paint's own. helper is mix.rig's.
+
+#scope_module
+
+// paint's + takes the larger.
+Color :: struct { r: int; }
+operator + :: (a: Color, b: Color) -> Color {
+    if a.r > b.r { return a; }
+    return b;
+}
+
+// paint's pick picks the second.
+pick :: (a: $T, b: T) -> T { return b; }
+
+puts :: (s: *u8) -> s32 #foreign libc;
+qsort :: (base: *void, count: u64, size: u64, compare: (a: *void, b: *void) -> s32 #c_call) #foreign libc;
+
+// Descending.
+compare :: (a: *void, b: *void) -> s32 #c_call {
+    x := (cast(*int) a).*;
+    y := (cast(*int) b).*;
+    if x > y { return -1; }
+    if x < y { return 1; }
+    return 0;
+}
+
+#scope_export
+
+// Says so with paint's puts, then gives count, grown by 1, through helper
+// (plus 100), picked by pick, plus Color.{1} + Color.{2}, 2: 123 the first
+// time.
+paint_same :: () -> int {
+    puts("paint's own");
+    count += 1;
+    c := Color.{1} + Color.{2};
+    return pick(0, helper(count)) + c.r;
+}
+
+// 3, 1, 2 sorted by paint's compare, read as one number: 321.
+paint_sorted :: () -> int {
+    n := int.[3, 1, 2];
+    qsort(n.data, cast(u64) n.count, size_of(int), compare);
+    return n[0] * 100 + n[1] * 10 + n[2];
+}
+
+#scope_file
+count := 20;

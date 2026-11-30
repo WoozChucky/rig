@@ -7,7 +7,9 @@
 // --stdin-for of a file only a branch not taken loads; then Preload, which
 // every program imports (issue #151), and which the tests before leave out
 // (no_preload_options), but import_finds_basic_with_rigs_own_places, which
-// loads with rig's own places and finds Preload as file 1.
+// loads with rig's own places and finds Preload as file 1; then a program's
+// project, its rig.lock, where its modules are found, and the scope each
+// file is in (issue #252).
 // Each test writes its files under .build/tests/load/NAME/, NAME the
 // test's (or the test's with a suffix, when it needs a second directory),
 // and loads them from there. Uses test_os.cpp's SEPARATOR and reason.
@@ -15,7 +17,8 @@
 #include "test.h"
 
 #ifndef _WIN32
-#include <unistd.h>  // symlink, unlink
+#include <sys/stat.h>  // chmod
+#include <unistd.h>    // symlink, unlink, geteuid
 #endif
 
 // Makes .build/tests/load/NAME, and returns its path.
@@ -1217,7 +1220,8 @@ TEST(import_skips_a_place_whose_module_has_no_module_rig) {
     CHECK(os_make_directory(string_printf(&a, STR_FMT "%cDelta", STR_ARG(places.places[0]), SEPARATOR)));
     CHECK(os_write_file(str(module_file(&a, places.places[0], "Delta", "notes.txt")), str("not a module\n")));
     load_main_importing(&a, &d, dir, "#import \"Delta\";\nmain :: () {}\n", &places);
-    String expected = string_printf(&a, "1:9: there's no module 'Delta' (looked in " STR_FMT " and " STR_FMT ")\n",
+    String expected = string_printf(&a, "1:9: there's no module 'Delta' (looked in %s, " STR_FMT " and " STR_FMT ")\n",
+                                    in_current_directory(&a, str(in_directory(&a, dir, "modules"))),
                                     STR_ARG(places.places[0]), STR_ARG(places.places[1]));
     CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
     CHECK_EQ(d.files.count, 1);
@@ -1301,15 +1305,17 @@ static String import_messages(Arena *a, String dir, const char *text, const Modu
 }
 
 TEST(import_reports_names_and_missing_modules) {
-    // A module that's in neither place names both places; a name that
-    // isn't a module's (letters, digits and '_', a letter first) is looked
-    // for nowhere. Either way the program lacks a file, so the checker
-    // says nothing of main, which the module may have declared.
+    // A module that's in neither place, nor in the project's modules/ (the
+    // main file's directory's, as it has no rig.lock), names all three; a
+    // name that isn't a module's (letters, digits and '_', a letter first)
+    // is looked for nowhere. Either way the program lacks a file, so the
+    // checker says nothing of main, which the module may have declared.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "import_reports_names_and_missing_modules");
     Module_Places places = test_places(&a, dir);
     bool lost = false;
-    String expected = string_printf(&a, "1:9: there's no module 'Nope' (looked in " STR_FMT " and " STR_FMT ")\n",
+    String expected = string_printf(&a, "1:9: there's no module 'Nope' (looked in %s, " STR_FMT " and " STR_FMT ")\n",
+                                    in_current_directory(&a, str(in_directory(&a, dir, "modules"))),
                                     STR_ARG(places.places[0]), STR_ARG(places.places[1]));
     CHECK_STR(import_messages(&a, dir, "#import \"Nope\";\n", &places, &lost), string_cstr(&a, expected));
     CHECK(lost);
@@ -1329,6 +1335,12 @@ TEST(import_reports_names_and_missing_modules) {
     CHECK_STR(import_messages(&a, dir, "#import \"Alpha\\0\";\n", &places, &lost),
               "1:9: 'Alpha\\0' isn't a module's name\n");
     CHECK(lost);
+    // Nor is program, what messages call the program's own scope: a
+    // module of that name would write its types as the program's.
+    lost = false;
+    CHECK_STR(import_messages(&a, dir, "#import \"program\";\n", &places, &lost),
+              "1:9: 'program' isn't a module's name: it names the program's own scope\n");
+    CHECK(lost);
     arena_free(&a);
 }
 
@@ -1342,7 +1354,8 @@ TEST(import_is_case_sensitive) {
     Module_Places places = test_places(&a, dir);
     write_module(&a, places.places[0], "Alpha", "alpha :: () {}\n");
     load_main_importing(&a, &d, dir, "#import \"alpha\";\nmain :: () {}\n", &places);
-    String expected = string_printf(&a, "1:9: there's no module 'alpha' (looked in " STR_FMT " and " STR_FMT ")\n",
+    String expected = string_printf(&a, "1:9: there's no module 'alpha' (looked in %s, " STR_FMT " and " STR_FMT ")\n",
+                                    in_current_directory(&a, str(in_directory(&a, dir, "modules"))),
                                     STR_ARG(places.places[0]), STR_ARG(places.places[1]));
     CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
     CHECK_EQ(d.files.count, 1);
@@ -1510,18 +1523,21 @@ TEST(the_compiler_module_makes_a_build_program) {
     // #import, in file 1), or loaded by its path; named again, it's still
     // at the #import or #load that named it first. A main, even a broken
     // one, makes the program an ordinary one; a global called main is no
-    // procedure, and doesn't. A program that never reaches the module is
-    // never a build program.
+    // procedure, and doesn't, nor does a module's main, with_main's, which
+    // is no program's (spec 7.4). A program that never reaches the module
+    // is never a build program.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "the_compiler_module_makes_a_build_program");
     Module_Places places = test_places(&a, dir);
     write_module(&a, places.places[0], "Compiler", "// The Compiler module, for the tests.\n");
     write_module(&a, places.places[0], "Basic", "basic :: () {}\n");
+    write_module(&a, places.places[0], "with_main", "main :: () {}\n");
     write_source(&a, dir, "helper.rig", "#import \"Compiler\";\n");
     const Build_Program_Case cases[] = {
         {"#import \"Compiler\";\n", true, {0, 1, 1}, true},
         {"#import \"Compiler\";\nmain :: () {}\n", true, {0, 1, 1}, false},
         {"#import \"Compiler\";\nmain := 1;\n", true, {0, 1, 1}, true},
+        {"#import \"Compiler\";\n#import \"with_main\";\n", true, {0, 1, 1}, true},
         {"#import \"Compiler\";\nmain :: () {\n", true, {0, 1, 1}, false},
         {"#load \"helper.rig\";\n", true, {1, 1, 1}, true},
         {"#load \"first/Compiler/module.rig\";\n", true, {0, 1, 1}, true},
@@ -1561,14 +1577,17 @@ TEST(the_compiler_module_makes_a_build_program) {
 
 TEST(build_programs_need_no_main) {
     // The checker wants main in an ordinary program only: a build program
-    // is never an executable. Without the import, the same program is an
-    // ordinary one, and needs main.
+    // is never an executable, nor is one that imports a module declaring a
+    // main of its own, an ordinary procedure (spec 7.4). Without the
+    // import, the same program is an ordinary one, and needs main.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "build_programs_need_no_main");
     Module_Places places = test_places(&a, dir);
     write_module(&a, places.places[0], "Compiler", "// The Compiler module, for the tests.\n");
+    write_module(&a, places.places[0], "with_main", "main :: () {}\n");
     bool lost = false;
     CHECK_STR(import_messages(&a, dir, "#import \"Compiler\";\n", &places, &lost), "");
+    CHECK_STR(import_messages(&a, dir, "#import \"Compiler\";\n#import \"with_main\";\n", &places, &lost), "");
     CHECK_STR(import_messages(&a, dir, "x := 1;\n", &places, &lost), "1:1: a procedure called 'main' is needed\n");
     arena_free(&a);
 }
@@ -2040,17 +2059,19 @@ TEST(if_condition_sees_constants_of_every_file) {
 }
 
 TEST(if_condition_cant_see_constants_of_a_file_a_branch_loads) {
-    // Decision 6, the other way: a file only a taken branch's #load reads
+    // The other way (spec 4.9): a file only a taken branch's #load reads
     // isn't in the base, its declarations counted as declared in that
     // branch, so no later top-level condition can use them, main's or its
-    // own. Each such #if takes neither branch.
+    // own, each told the name is loaded by the branch's #load. Each such
+    // #if takes neither branch.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "if_condition_cant_see_constants_of_a_file_a_branch_loads");
     write_source(&a, dir, "a.rig", "LEVEL :: 2;\n#if LEVEL > 1 { B :: 1; }\n");
     Diagnostics d = {};
     const char *text = "#if true { #load \"a.rig\"; }\n#if LEVEL > 1 { A :: 1; }\n";
     Ast_File *tree = load_text(&a, &d, dir, text, SYSTEM_NONE);
-    const char *message = "2:5: 'LEVEL' is declared in a top-level #if, so it can't decide another top-level #if\n";
+    const char *message = "2:5: 'LEVEL' is loaded by a #load in a top-level #if, so it can't decide another "
+                          "top-level #if\n";
     CHECK_STR(messages(&a, &d), string_cstr(&a, string_printf(&a, "%s%s", message, message)));
     if (d.messages.count == 2) {
         CHECK_EQ(d.messages[0].pos.file, 0);
@@ -2067,6 +2088,101 @@ TEST(if_condition_cant_see_constants_of_a_file_a_branch_loads) {
     CHECK_EQ(tree->globals.count, 1);
     if (tree->globals.count == 1) CHECK_STR(((Ast_Const *)tree->globals[0])->name, "LEVEL");
     diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(if_condition_cant_see_a_named_import_of_a_file_a_branch_loads) {
+    // The same for a named import (spec 2.14), a declaration too: J, of
+    // the file a taken branch loads, can't decide main's #if. A taken
+    // branch's own named import is declared there, and is said so.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "if_condition_cant_see_a_named_import_of_a_file_a_branch_loads");
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules/m", STR_ARG(dir))));
+    write_source(&a, dir, "modules/m/module.rig", "LEVEL :: 2;\n");
+    write_source(&a, dir, "a.rig", "J :: #import \"m\";\n");
+    Diagnostics d = {};
+    Ast_File *tree =
+        load_text(&a, &d, dir, "#if true { #load \"a.rig\"; }\n#if J.LEVEL > 1 { A :: 1; }\n", SYSTEM_NONE);
+    CHECK_STR(messages(&a, &d),
+              "2:5: 'J' is loaded by a #load in a top-level #if, so it can't decide another top-level #if\n");
+    CHECK(tree->lost_a_file);
+    diag_free(&d);
+    d = {};
+    load_text(&a, &d, dir, "#if true { J :: #import \"m\"; }\n#if J.LEVEL > 1 { A :: 1; }\n", SYSTEM_NONE);
+    CHECK_STR(messages(&a, &d),
+              "2:5: 'J' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(if_condition_cant_see_a_module_a_branch_imports) {
+    // A module a taken branch imports, by an #import or by a #load of its
+    // module.rig, isn't in the base either (spec 4.9): its names, its
+    // module.rig's and those of the files it loads, can't decide main's
+    // #if, which is told the name is imported by the branch's #import.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "if_condition_cant_see_a_module_a_branch_imports");
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules/cfg", STR_ARG(dir))));
+    write_source(&a, dir, "modules/cfg/module.rig", "#load \"deep.rig\";\nLEVEL :: 2;\n");
+    write_source(&a, dir, "modules/cfg/deep.rig", "DEPTH :: 3;\n");
+    const char *texts[2] = {"#if true { #import \"cfg\"; }\n#if LEVEL > DEPTH { A :: 1; }\n",
+                            "#if true { #load \"modules/cfg/module.rig\"; }\n#if LEVEL > DEPTH { A :: 1; }\n"};
+    for (const char *text : texts) {
+        Diagnostics d = {};
+        Ast_File *tree = load_text(&a, &d, dir, text, SYSTEM_NONE);
+        CHECK_STR(messages(&a, &d),
+                  "2:5: 'LEVEL' is imported by an #import in a top-level #if, so it can't decide another top-level "
+                  "#if\n"
+                  "2:13: 'DEPTH' is imported by an #import in a top-level #if, so it can't decide another top-level "
+                  "#if\n");
+        CHECK(tree->lost_a_file);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
+TEST(if_condition_cant_see_a_name_in_an_if_of_a_file_a_branch_reads) {
+    // A name written in a taken branch of a top-level #if of its own, in a
+    // file a taken branch reads, is told by that branch's directive too
+    // (spec 4.9): loaded by its #load, or imported by its #import. u.rig,
+    // which main loads outside any #if, decides its #if after w.rig's and
+    // cfg's are decided. main's own later #if is decided before them, so
+    // there WL is still in a branch not decided, and is declared in it.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "if_condition_cant_see_a_name_in_an_if_of_a_file_a_branch_reads");
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules/cfg", STR_ARG(dir))));
+    write_source(&a, dir, "modules/cfg/module.rig", "#if true { WL :: 3; }\n");
+    write_source(&a, dir, "w.rig", "#if true { WL :: 3; }\n");
+    write_source(&a, dir, "u.rig", "#if WL > 1 { UA :: 1; }\n");
+    const char *loaded = "is loaded by a #load";
+    const char *imported = "is imported by an #import";
+    const char *declared = "is declared";
+    struct Case {
+        const char *text;
+        const char *how;
+        bool in_u;  // the message is u.rig's, at its line 1, not main's, at its line 2
+    };
+    const Case cases[] = {
+        {"#if true { #load \"w.rig\"; }\n#load \"u.rig\";\n", loaded, true},
+        {"#if true { #import \"cfg\"; }\n#load \"u.rig\";\n", imported, true},
+        {"#if true { #load \"w.rig\"; }\n#if WL > 1 { A :: 1; }\n", declared, false},
+    };
+    for (const Case &k : cases) {
+        Diagnostics d = {};
+        Ast_File *tree = load_text(&a, &d, dir, k.text, SYSTEM_NONE);
+        String expected =
+            string_printf(&a, "%d:5: 'WL' %s in a top-level #if, so it can't decide another top-level #if\n",
+                          k.in_u ? 1 : 2, k.how);
+        CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
+        if (d.messages.count == 1) {
+            CHECK_STR(d.files[d.messages[0].pos.file].path, in_directory(&a, dir, k.in_u ? "u.rig" : "main.rig"));
+        }
+        CHECK(tree->lost_a_file);
+        diag_free(&d);
+    }
     arena_free(&a);
 }
 
@@ -2178,7 +2294,7 @@ TEST(stdin_for_loaded_only_in_a_branch_not_taken) {
          SYSTEM_NONE, false, false, false, 0},
         // A file a branch not taken loads isn't read, so l.rig, which x.rig
         // loads, is two steps away: the program doesn't load it, and it's
-        // checked alone (Decision 13).
+        // checked alone (spec 10.1).
         {"#if false { #load \"x.rig\"; }\n", SYSTEM_NONE, false, false, false, 0},
         // A failed chain's branches, every one of them, an arm whose own
         // condition was false before the failed one included, and the
@@ -2380,6 +2496,32 @@ TEST(preload_wins_a_clash) {
     arena_free(&a);
 }
 
+TEST(the_decider_sees_preloads_public_names) {
+    // Preload's public names are every file's, without an #import (spec
+    // 2.14): its shown, declared in a top-level #if, is one a condition
+    // can't name. Its #scope_module hid is Preload's alone, an unknown
+    // identifier in the program. Each alone, as a failed #if hides the
+    // unknown names after it.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "the_decider_sees_preloads_public_names");
+    Module_Places places = preload_places(&a, dir,
+                                          "#if OS == .WINDOWS { shown :: 1; } else { shown :: 2; }\n"
+                                          "#scope_module\n"
+                                          "#if OS == .WINDOWS { hid :: 1; } else { hid :: 2; }\n");
+    const char *texts[2] = {"#if shown > 0 { X :: 1; }\nmain :: () {}\n", "#if hid > 0 { Y :: 1; }\nmain :: () {}\n"};
+    const char *said[2] = {"1:5: 'shown' is declared in a top-level #if, so it can't decide another top-level #if\n",
+                           "1:5: unknown identifier 'hid'\n"};
+    for (s64 i = 0; i < 2; i++) {
+        Diagnostics d = {};
+        Ast_File *tree = load_main_importing(&a, &d, dir, texts[i], &places, true);
+        check(tree, &a, &d);
+        diag_sort(&d);
+        CHECK_STR(messages(&a, &d), said[i]);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
 TEST(preload_wins_a_clash_with_the_files_it_loads) {
     // The files Preload reaches, by a #load or by a taken #if's, come before
     // the main file in load order too: Preload's walk ends before the main
@@ -2417,40 +2559,63 @@ TEST(preload_wins_a_clash_with_the_files_it_loads) {
     arena_free(&a);
 }
 
-TEST(a_module_keeps_a_name_against_the_program) {
-    // Issue #230, spec 4.6: a name both the program and a module declare
-    // is the module's, as Preload's is, whichever comes first in load
+// The procedure the call `call`, a direct one, calls: what the checker
+// found its callee to be.
+static Ast_Proc *called(Ast *call) {
+    RIG_ASSERT(call->kind == AST_CALL);
+    return ((Ast_Call *)call)->proc;
+}
+
+TEST(the_program_keeps_its_names_against_a_module) {
+    // Issue #252, spec 4.6, replacing #230's rule: a name both the program
+    // and a module declare is no error, whichever comes first in load
     // order: the main file's widget comes before Alpha's, deep.rig's gadget
-    // (main.rig #loads near.rig, which #loads it) after. Each clash is one
-    // error, at the program's declaration, naming Alpha's, and Alpha's own
-    // use_both, and the program's calls, which only Alpha's take, find
-    // Alpha's: nothing else is said.
+    // (main.rig #loads near.rig, which #loads it) after. The program's own
+    // takes precedence in the program's files, main's calls finding them,
+    // and Alpha's own use_both still calls Alpha's.
     Arena a = arena_make();
     Diagnostics d = {};
-    String dir = load_test_directory(&a, "a_module_keeps_a_name_against_the_program");
+    String dir = load_test_directory(&a, "the_program_keeps_its_names_against_a_module");
     Module_Places places = test_places(&a, dir);
     write_module(&a, places.places[0], "Alpha",
                  "widget :: (x: int) -> int { return x; }\n"
                  "gadget :: (x: int) -> int { return x; }\n"
                  "use_both :: () -> int { return widget(1) + gadget(2); }\n");
     write_source(&a, dir, "near.rig", "#load \"deep.rig\";\n");
-    write_source(&a, dir, "deep.rig", "gadget :: () {}\n");
+    write_source(&a, dir, "deep.rig", "gadget :: (x: int) -> int { return x; }\n");
     Ast_File *tree = load_main_importing(&a, &d, dir,
-                                         "widget :: () {}\n"
+                                         "widget :: (x: int) -> int { return x; }\n"
                                          "#import \"Alpha\";\n"
                                          "#load \"near.rig\";\n"
-                                         "main :: () { n := widget(3) + gadget(4) + use_both(); }\n",
+                                         "main :: () { w := widget(3); g := gadget(4); n := use_both(); }\n",
                                          &places);
     CHECK_STR(messages(&a, &d), "");
-    CHECK(!check(tree, &a, &d));
-    const char *alpha = module_file(&a, places.places[0], "Alpha", "module.rig");
-    String expected = string_printf(&a,
-                                    "1:1: 'widget' is already declared at %s:1:1\n"
-                                    "1:1: 'gadget' is already declared at %s:2:1\n",
-                                    alpha, alpha);
-    CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
-    CHECK_EQ(d.messages.count, 2);
-    for (s64 i = 0; i < d.messages.count; i++) CHECK(!d.files[d.messages[i].pos.file].in_module);
+    CHECK(check(tree, &a, &d));
+    CHECK_STR(messages(&a, &d), "");
+    s32 alpha = tree->scopes.count > 1 ? tree->scopes[1].module_file : -1;
+    Ast_Proc *main_proc = nullptr;
+    Ast_Proc *use_both = nullptr;
+    for (s64 i = 0; i < tree->procs.count; i++) {
+        if (string_eq(tree->procs[i]->name, str("main"))) main_proc = tree->procs[i];
+        if (string_eq(tree->procs[i]->name, str("use_both"))) use_both = tree->procs[i];
+    }
+    // A body of another shape is a failure too, not a test of nothing.
+    CHECK(main_proc && use_both);
+    if (main_proc && use_both) {
+        CHECK_EQ(main_proc->body->statements.count, 3);
+        CHECK_EQ(use_both->body->statements.count, 1);
+    }
+    if (main_proc && use_both && main_proc->body->statements.count == 3 && use_both->body->statements.count == 1) {
+        Ast_Proc *widget = called(((Ast_Var *)main_proc->body->statements[0])->value);
+        Ast_Proc *gadget = called(((Ast_Var *)main_proc->body->statements[1])->value);
+        CHECK(widget && widget->pos.file == 0);
+        CHECK(gadget && string_eq(d.files[gadget->pos.file].path, str(in_directory(&a, dir, "deep.rig"))));
+        // return widget(1) + gadget(2);
+        Ast_Return *ret = (Ast_Return *)use_both->body->statements[0];
+        Ast_Binary *sum = (Ast_Binary *)ret->values[0];
+        CHECK(called(sum->left)->pos.file == alpha);
+        CHECK(called(sum->right)->pos.file == alpha);
+    }
     diag_free(&d);
     arena_free(&a);
 }
@@ -2458,8 +2623,8 @@ TEST(a_module_keeps_a_name_against_the_program) {
 TEST(a_module_keeps_an_operator_against_the_program) {
     // Issue #230, spec 7.13: an operator both the program and a module
     // declare is said at the program's, naming the module's, which serves
-    // on, as a module's name is kept (the test above), though the main
-    // file's come first in load order: the same
+    // on, so the module's code means what it says, operators being in no
+    // scope, though the main file's come first in load order: the same
     // types (+), the module's #symmetric serving the program's (*), and the
     // program's #symmetric serving the module's (&), each message said from
     // the program's side. Vecs's own uses of the three choose its own,
@@ -2720,6 +2885,711 @@ TEST(no_preload_loads_without_it) {
     CHECK_EQ(tree->load_failure.count, 0);
     CHECK_STR(messages(&a, &d), "");
     CHECK_EQ(d.files.count, 1);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+// Issue #252: a program's project (spec 10.1), the directory of the nearest
+// rig.lock above its main file, or its own directory; the lock's first
+// lines; where #import finds a module, the project's places first
+// (module_find); and the scope each file is in (Ast_File.scopes,
+// file_scope, Ast_Load.imports).
+
+// dir/name made absolute, with the host's separators, as Project and
+// module_find name directories and files.
+static const char *absolute_in(Arena *a, String dir, const char *name) {
+    return in_current_directory(a, str(in_directory(a, dir, name)));
+}
+
+// Makes each of the `count` directories `names` under dir, in order, so a
+// directory's parent comes before it.
+static void make_directories(Arena *a, String dir, const char *const *names, s64 count) {
+    for (s64 i = 0; i < count; i++) CHECK(os_make_directory(str(in_directory(a, dir, names[i]))));
+}
+
+// make_directories with the names written in place: MAKE_DIRECTORIES(&a,
+// dir, "p", "p/a").
+#define MAKE_DIRECTORIES(a, dir, ...)                                                   \
+    do {                                                                                \
+        const char *const names_[] = {__VA_ARGS__};                                     \
+        make_directories((a), (dir), names_, (s64)(sizeof names_ / sizeof names_[0])); \
+    } while (0)
+
+TEST(project_is_the_nearest_lock) {
+    // p/rig.lock is two directories above p/a/b/main.rig, whose project is
+    // p, the lock read, however the main file's path is spelled: with ".."
+    // and ".", or absolute.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "project_is_the_nearest_lock");
+    MAKE_DIRECTORIES(&a, dir, "p", "p/a", "p/a/b");
+    write_source(&a, dir, "p/rig.lock", "rig.lock 1\n");
+    write_source(&a, dir, "p/a/b/main.rig", "main :: () {}\n");
+    const char *paths[] = {
+        in_directory(&a, dir, "p/a/b/main.rig"),
+        in_directory(&a, dir, "p/a/./b/../b/main.rig"),
+        absolute_in(&a, dir, "p/a/b/main.rig"),
+    };
+    for (const char *path : paths) {
+        Project project = {};
+        String why = {};
+        CHECK(project_find(&a, str(path), &project, &why));
+        CHECK_STR(why, "");
+        CHECK_STR(project.directory, absolute_in(&a, dir, "p"));
+        CHECK_STR(project.lock_path, absolute_in(&a, dir, "p/rig.lock"));
+        CHECK_EQ(project.own_module.count, 0);
+    }
+    arena_free(&a);
+}
+
+TEST(project_without_a_lock_is_the_files_directory) {
+    // No lock above q/x/main.rig, which isn't there, nor is q/x/y: its
+    // project is its own directory, with no lock. A directory named
+    // rig.lock is no lock. The walk ends at the root, which a file there
+    // has for its project (no rig.lock is at the root of the system that
+    // runs the tests).
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "project_without_a_lock_is_the_files_directory");
+    MAKE_DIRECTORIES(&a, dir, "q", "q/x", "q/x/rig.lock");
+    Project project = {};
+    String why = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "q/x/main.rig")), &project, &why));
+    CHECK_STR(why, "");
+    CHECK_STR(project.directory, absolute_in(&a, dir, "q/x"));
+    CHECK_EQ(project.lock_path.count, 0);
+    CHECK_EQ(project.own_module.count, 0);
+
+    project = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "q/x/y/main.rig")), &project, &why));
+    CHECK_STR(project.directory, absolute_in(&a, dir, "q/x/y"));
+
+    String root = path_absolute(&a, os_current_directory(&a), str("/"), HOST_IS_WINDOWS);
+    project = {};
+    CHECK(project_find(&a, string_printf(&a, STR_FMT "no-such-file.rig", STR_ARG(root)), &project, &why));
+    CHECK_STR(project.directory, string_cstr(&a, root));
+    CHECK_EQ(project.lock_path.count, 0);
+    arena_free(&a);
+}
+
+TEST(project_lock_module_line) {
+    // Comments and blank lines before the format, then the module line;
+    // the dependency line after it is #253's, not read. A lock with \r\n
+    // line breaks and tabs between its words reads the same.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "project_lock_module_line");
+    MAKE_DIRECTORIES(&a, dir, "p");
+    write_source(&a, dir, "p/rig.lock", "# c\n\nrig.lock 1\nmodule shapes\njson https://x v1 sha256-0\n");
+    Project project = {};
+    String why = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+    CHECK_STR(why, "");
+    CHECK_STR(project.own_module, "shapes");
+
+    project = {};
+    CHECK(project_read_lock(&a, str("LOCK"), str("  # c\r\n\t\r\nrig.lock\t1\r\n  module \t shapes  \r\n"), &project,
+                            &why));
+    CHECK_STR(project.own_module, "shapes");
+    project = {};
+    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\njson https://x v1 sha256-0\n"), &project, &why));
+    CHECK_EQ(project.own_module.count, 0);
+
+    // Only the line right after the format can be the module line: a
+    // module line after a dependency's is #253's, not read, so it names no
+    // module, and isn't judged.
+    project = {};
+    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\njson https://x v1 sha256-0\nmodule shapes\n"),
+                            &project, &why));
+    CHECK_EQ(project.own_module.count, 0);
+    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\njson a\nmodule x-y\n"), &project, &why));
+
+    // A UTF-8 byte order mark before it all, which some Windows editors
+    // write, is skipped, as before a source file's text.
+    project = {};
+    write_source(&a, dir, "p/rig.lock", "\xEF\xBB\xBFrig.lock 1\nmodule shapes\n");
+    CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+    CHECK_STR(why, "");
+    CHECK_STR(project.own_module, "shapes");
+    arena_free(&a);
+}
+
+// One lock of project_lock_mistakes: its text, and what's said of it.
+struct Lock_Case {
+    const char *text;
+    const char *why;
+};
+
+TEST(project_lock_mistakes) {
+    // Each lock that isn't right says why, at its line, LOCK being the path
+    // it was read from; and a project whose lock isn't right stops the
+    // loading before anything is parsed, the tree saying why with the
+    // lock's absolute path, nothing reported in d.
+    Arena a = arena_make();
+    const Lock_Case cases[] = {
+        {"", "LOCK:1: expected 'rig.lock 1', the lock file's format"},
+        {"# only a comment\n\n", "LOCK:1: expected 'rig.lock 1', the lock file's format"},
+        {"rig.lock 2", "LOCK:1: rig.lock format 2 isn't one this rig reads; it reads 1"},
+        {"\n# format\nrig.lock 01\n", "LOCK:3: rig.lock format 01 isn't one this rig reads; it reads 1"},
+        {"rig.lock\n", "LOCK:1: expected 'rig.lock 1', the lock file's format"},
+        {"rig.lock 1 2\n", "LOCK:1: expected 'rig.lock 1', the lock file's format"},
+        {"module shapes\nrig.lock 1\n", "LOCK:1: expected 'rig.lock 1', the lock file's format"},
+        {"rig.lock 1\nmodule", "LOCK:2: expected 'module NAME'"},
+        {"rig.lock 1\nmodule a b\n", "LOCK:2: expected 'module NAME'"},
+        {"rig.lock 1\nmodule x-y", "LOCK:2: 'x-y' isn't a module's name"},
+        {"rig.lock 1\n\nmodule 9lives\n", "LOCK:3: '9lives' isn't a module's name"},
+        {"rig.lock 1\nmodule program\n", "LOCK:2: 'program' isn't a module's name: it names the program's own scope"},
+        {"rig.lock 1\nmodule Preload\n",
+         "LOCK:2: 'Preload' isn't a name for the project's own module: Preload is always rig's"},
+    };
+    for (const Lock_Case &c : cases) {
+        Project project = {};
+        String why = {};
+        CHECK(!project_read_lock(&a, str("LOCK"), str(c.text), &project, &why));
+        CHECK_STR(why, c.why);
+    }
+
+    String dir = load_test_directory(&a, "project_lock_mistakes");
+    write_source(&a, dir, "rig.lock", "rig.lock 2\n");
+    Diagnostics d = {};
+    String path = str(in_directory(&a, dir, "main.rig"));
+    Ast_File *tree = load_program(&a, &d, path, str("#load \"nope.rig\";\nmain :: () { x }\n"));
+    String expected = string_printf(&a, "%s:1: rig.lock format 2 isn't one this rig reads; it reads 1",
+                                    absolute_in(&a, dir, "rig.lock"));
+    CHECK_STR(tree->load_failure, string_cstr(&a, expected));
+    CHECK_EQ(d.messages.count, 0);
+    CHECK_EQ(d.files.count, 1);
+    CHECK_EQ(tree->procs.count, 0);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(project_lock_that_cannot_be_read) {
+    // A lock that is there but can't be read (on Linux, with no permission
+    // to; on Windows, held open by another program that shares nothing) is
+    // the project's still, the walk ending there, and says so, with the
+    // lock's absolute path and the system's reason, at no line. On Linux
+    // root reads it all the same, so the check is skipped then.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "project_lock_that_cannot_be_read");
+    MAKE_DIRECTORIES(&a, dir, "p");
+    write_source(&a, dir, "p/rig.lock", "rig.lock 1\n");
+    const char *lock = in_directory(&a, dir, "p/rig.lock");
+#ifdef _WIN32
+    HANDLE holder = CreateFileW(to_wide(&a, str(lock)), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(holder != INVALID_HANDLE_VALUE);
+    bool unreadable = holder != INVALID_HANDLE_VALUE;
+#else
+    CHECK(chmod(lock, 0) == 0);
+    bool unreadable = geteuid() != 0;
+#endif
+    if (unreadable) {
+        Project project = {};
+        String why = {};
+        CHECK(!project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+        String reason = os_error_message(&a);  // the failed read's, still the last error
+        String expected =
+            string_printf(&a, "cannot read '%s': " STR_FMT, absolute_in(&a, dir, "p/rig.lock"), STR_ARG(reason));
+        CHECK_STR(why, string_cstr(&a, expected));
+        CHECK_STR(project.directory, absolute_in(&a, dir, "p"));
+        CHECK_STR(project.lock_path, absolute_in(&a, dir, "p/rig.lock"));
+    }
+#ifdef _WIN32
+    if (holder != INVALID_HANDLE_VALUE) CloseHandle(holder);
+#else
+    // Readable again, so .build can be cleaned.
+    CHECK(chmod(lock, 0644) == 0);
+#endif
+    arena_free(&a);
+}
+
+TEST(module_find_order) {
+    // The project's own module first, then its modules/, then the places:
+    // own is PROJECT/module.rig though modules/own is there too, util the
+    // project's though place 1 has one, Basic place 1's. Nope is nowhere,
+    // and the places looked are each named once.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "module_find_order");
+    Module_Places places = test_places(&a, dir);
+    write_module(&a, places.places[0], "util", "not_this_util :: 1;\n");
+    write_module(&a, places.places[0], "Basic", "basic :: 1;\n");
+    MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/util", "p/modules/own");
+    write_source(&a, dir, "p/rig.lock", "rig.lock 1\nmodule own\n");
+    write_source(&a, dir, "p/module.rig", "own :: 1;\n");
+    write_source(&a, dir, "p/modules/util/module.rig", "util :: 1;\n");
+    write_source(&a, dir, "p/modules/own/module.rig", "not_this_own :: 1;\n");
+    Project project = {};
+    String why = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+    Array<String> looked = {};
+    CHECK_STR(module_find(&a, &project, &places, str("own"), &looked), absolute_in(&a, dir, "p/module.rig"));
+    looked.count = 0;
+    CHECK_STR(module_find(&a, &project, &places, str("util"), &looked),
+              absolute_in(&a, dir, "p/modules/util/module.rig"));
+    looked.count = 0;
+    CHECK_STR(module_find(&a, &project, &places, str("Basic"), &looked),
+              module_file(&a, places.places[0], "Basic", "module.rig"));
+    looked.count = 0;
+    CHECK_EQ(module_find(&a, &project, &places, str("Nope"), &looked).count, 0);
+    CHECK_EQ(looked.count, 3);
+    if (looked.count == 3) {
+        CHECK_STR(looked[0], absolute_in(&a, dir, "p/modules"));
+        CHECK_STR(looked[1], string_cstr(&a, places.places[0]));
+        CHECK_STR(looked[2], string_cstr(&a, places.places[1]));
+    }
+
+    // A project whose lock names a module whose module.rig isn't there:
+    // that file comes first in the places looked, and a place the project's
+    // modules/ is the same as is named once.
+    MAKE_DIRECTORIES(&a, dir, "r");
+    write_source(&a, dir, "r/rig.lock", "rig.lock 1\nmodule gone\n");
+    Project other = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "r/main.rig")), &other, &why));
+    looked.count = 0;
+    CHECK_EQ(module_find(&a, &other, &places, str("gone"), &looked).count, 0);
+    CHECK_EQ(looked.count, 4);
+    if (looked.count == 4) {
+        CHECK_STR(looked[0], absolute_in(&a, dir, "r/module.rig"));
+        CHECK_STR(looked[1], absolute_in(&a, dir, "r/modules"));
+    }
+    Module_Places same = {};
+    same.places[0] = places.places[0];
+    same.places[1] = str(absolute_in(&a, dir, "r/modules"));
+    looked.count = 0;
+    CHECK_EQ(module_find(&a, &other, &same, str("Nope"), &looked).count, 0);
+    CHECK_EQ(looked.count, 2);
+    if (looked.count == 2) {
+        CHECK_STR(looked[0], absolute_in(&a, dir, "r/modules"));
+        CHECK_STR(looked[1], string_cstr(&a, places.places[0]));
+    }
+#ifdef _WIN32
+    // On Windows a place spelled in another case is the same directory, so
+    // it's named once too.
+    String upper = string_copy(&a, same.places[1]);
+    for (s64 i = 0; i < upper.count; i++) {
+        if (upper.data[i] >= 'a' && upper.data[i] <= 'z') ((u8 *)upper.data)[i] = (u8)(upper.data[i] - 'a' + 'A');
+    }
+    same.places[1] = upper;
+    looked.count = 0;
+    CHECK_EQ(module_find(&a, &other, &same, str("Nope"), &looked).count, 0);
+    CHECK_EQ(looked.count, 2);
+#endif
+    array_free(&looked);
+
+    // Preload is the places' own, even with the project's modules/Preload
+    // there.
+    write_module(&a, places.places[0], "Preload", "preloaded :: 1;\n");
+    MAKE_DIRECTORIES(&a, dir, "p/modules/Preload");
+    write_source(&a, dir, "p/modules/Preload/module.rig", "not_this_preload :: 1;\n");
+    Diagnostics d = {};
+    Load_Options options = {};
+    options.modules = &places;
+    load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")), str("main :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 2);
+    if (d.files.count == 2) CHECK_STR(d.files[1].path, module_file(&a, places.places[0], "Preload", "module.rig"));
+    diag_free(&d);
+
+    // A lock may not name the project's own module Preload, which would be
+    // no module, Preload being the places' still, and a #load of its
+    // module.rig no #import: the lock is refused (spec 10.1).
+    MAKE_DIRECTORIES(&a, dir, "s");
+    write_source(&a, dir, "s/rig.lock", "rig.lock 1\nmodule Preload\n");
+    write_source(&a, dir, "s/module.rig", "not_this_preload :: 1;\n");
+    Project named = {};
+    CHECK(!project_find(&a, str(in_directory(&a, dir, "s/main.rig")), &named, &why));
+    String refused = string_printf(&a, "%s:2: 'Preload' isn't a name for the project's own module: Preload is "
+                                       "always rig's",
+                                   absolute_in(&a, dir, "s/rig.lock"));
+    CHECK_STR(why, string_cstr(&a, refused));
+    arena_free(&a);
+}
+
+// The load of `tree` in file `file` whose string is `path`; null when none.
+static Ast_Load *load_in(Ast_File *tree, s32 file, const char *path) {
+    for (s64 k = 0; k < tree->loads.count; k++) {
+        Ast_Load *load = tree->loads[k];
+        if (load->pos.file == file && string_eq(load->path, str(path))) return load;
+    }
+    return nullptr;
+}
+
+TEST(scopes_of_files) {
+    // The program's scope, then Preload's, reached right after the main
+    // file, then m's, its module.rig's and the files it loads, its own
+    // directory's and another's: each file is in the scope of the load that
+    // first read it, a module.rig in its module's. Read in this order: main,
+    // Preload, b, m's module.rig, c, d. The main file's #import "Preload"
+    // reads nothing more, and imports Preload's scope.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "scopes_of_files");
+    Module_Places places = preload_places(&a, dir, "preloaded :: 1;\n");
+    write_module(&a, places.places[0], "m", "#load \"c.rig\";\n#load \"../shared/d.rig\";\nm :: 1;\n");
+    CHECK(os_write_file(str(module_file(&a, places.places[0], "m", "c.rig")), str("c :: 1;\n")));
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "%cshared", STR_ARG(places.places[0]), SEPARATOR)));
+    CHECK(os_write_file(str(module_file(&a, places.places[0], "shared", "d.rig")), str("d :: 1;\n")));
+    write_source(&a, dir, "b.rig", "b :: 1;\n");
+    Ast_File *tree =
+        load_main_importing(&a, &d, dir, "#load \"b.rig\";\n#import \"m\";\n#import \"Preload\";\nmain :: () {}\n",
+                            &places, true);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 6);
+    CHECK_EQ(tree->scopes.count, 3);
+    if (tree->scopes.count == 3) {
+        const char *names[3] = {"program", "Preload", "m"};
+        const s32 module_files[3] = {-1, 1, 3};
+        for (s64 i = 0; i < 3; i++) {
+            CHECK_STR(tree->scopes[i].name, names[i]);
+            CHECK_EQ(tree->scopes[i].module_file, module_files[i]);
+        }
+    }
+    CHECK_EQ(tree->preload_scope, 1);
+    const s32 scopes[6] = {0, 1, 0, 2, 2, 2};
+    CHECK_EQ(tree->file_scope.count, 6);
+    for (s64 f = 0; f < 6 && f < tree->file_scope.count; f++) CHECK_EQ(tree->file_scope[f], scopes[f]);
+    Ast_Load *b = load_in(tree, 0, "b.rig"), *m = load_in(tree, 0, "m"), *preload = load_in(tree, 0, "Preload");
+    Ast_Load *c = load_in(tree, 3, "c.rig"), *shared = load_in(tree, 3, "../shared/d.rig");
+    CHECK(b && m && preload && c && shared);
+    if (b && m && preload && c && shared) {
+        CHECK_EQ(b->imports, -1);
+        CHECK_EQ(m->imports, 2);
+        CHECK_EQ(preload->file, 1);
+        CHECK_EQ(preload->imports, 1);
+        CHECK_EQ(c->imports, -1);
+        CHECK_EQ(shared->imports, -1);
+    }
+    diag_free(&d);
+
+    // A main file that is Preload's module.rig is the program's, and
+    // Preload's scope is then the program's: one scope, one file.
+    d = {};
+    Load_Options options = {};
+    options.modules = &places;
+    const char *preload_main = module_file(&a, places.places[0], "Preload", "module.rig");
+    Ast_File *preload_tree = load_program(&a, &d, str(preload_main), str("preloaded :: 1;\n"), &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 1);
+    CHECK_EQ(preload_tree->scopes.count, 1);
+    CHECK_EQ(preload_tree->preload_scope, 0);
+    CHECK_EQ(preload_tree->file_scope.count, 1);
+    if (preload_tree->file_scope.count == 1) CHECK_EQ(preload_tree->file_scope[0], 0);
+    diag_free(&d);
+
+    // A tree no loader made has no scopes, and no Preload's.
+    Token_List *list = src("x :: 1;\n");
+    Ast_File *parsed = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(parsed->scopes.count, 0);
+    CHECK_EQ(parsed->preload_scope, -1);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(load_of_a_module_file_is_an_import) {
+    // A #load of the project's module m's module.rig, beside an #import of
+    // m, before it or after: one file, read once, and both import m's scope.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "load_of_a_module_file_is_an_import");
+    Module_Places places = test_places(&a, dir);
+    MAKE_DIRECTORIES(&a, dir, "modules", "modules/m");
+    write_source(&a, dir, "modules/m/module.rig", "m :: 1;\n");
+    const char *texts[] = {
+        "#load \"modules/m/module.rig\";\n#import \"m\";\nmain :: () {}\n",
+        "#import \"m\";\n#load \"modules/m/module.rig\";\nmain :: () {}\n",
+#ifdef _WIN32
+        // On Windows the file's name in another case is the same file.
+        "#load \"modules/m/MODULE.RIG\";\n#import \"m\";\nmain :: () {}\n",
+#endif
+    };
+    for (const char *text : texts) {
+        Diagnostics d = {};
+        Ast_File *tree = load_main_importing(&a, &d, dir, text, &places);
+        CHECK_STR(messages(&a, &d), "");
+        CHECK_EQ(d.files.count, 2);
+        CHECK_EQ(tree->scopes.count, 2);
+        if (tree->scopes.count == 2) {
+            CHECK_STR(tree->scopes[1].name, "m");
+            CHECK_EQ(tree->scopes[1].module_file, 1);
+        }
+        CHECK_EQ(tree->preload_scope, -1);
+        CHECK_EQ(tree->loads.count, 2);
+        for (s64 k = 0; k < tree->loads.count; k++) {
+            CHECK_EQ(tree->loads[k]->file, 1);
+            CHECK_EQ(tree->loads[k]->imports, 1);
+        }
+        if (tree->file_scope.count == 2) CHECK_EQ(tree->file_scope[1], 1);
+        diag_free(&d);
+    }
+
+    // The project's own module's module.rig, p/module.rig, whose
+    // directory's name isn't the module's: a #load of it from a file in
+    // p/tests is an #import of `own` too, in either order.
+    MAKE_DIRECTORIES(&a, dir, "p", "p/tests");
+    write_source(&a, dir, "p/rig.lock", "rig.lock 1\nmodule own\n");
+    write_source(&a, dir, "p/module.rig", "own :: 1;\n");
+    const char *own_texts[] = {
+        "#load \"../module.rig\";\n#import \"own\";\nmain :: () {}\n",
+        "#import \"own\";\n#load \"../module.rig\";\nmain :: () {}\n",
+    };
+    for (const char *text : own_texts) {
+        Diagnostics d = {};
+        Load_Options options = no_preload_options();
+        options.modules = &places;
+        Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "p/tests/main.rig")), str(text), &options);
+        CHECK_STR(messages(&a, &d), "");
+        CHECK_EQ(d.files.count, 2);
+        CHECK_EQ(tree->scopes.count, 2);
+        if (tree->scopes.count == 2) {
+            CHECK_STR(tree->scopes[1].name, "own");
+            CHECK_EQ(tree->scopes[1].module_file, 1);
+        }
+        CHECK_EQ(tree->loads.count, 2);
+        for (s64 k = 0; k < tree->loads.count; k++) {
+            CHECK_EQ(tree->loads[k]->file, 1);
+            CHECK_EQ(tree->loads[k]->imports, 1);
+        }
+        diag_free(&d);
+    }
+
+    // A module.rig that isn't the one #import finds for its directory's
+    // name, a place's Basic, which the project's modules/Basic shadows, is
+    // a plain #load's: its file is the program's, and no scope is made.
+    write_module(&a, places.places[0], "Basic", "not_the_project_basic :: 1;\n");
+    MAKE_DIRECTORIES(&a, dir, "modules/Basic");
+    write_source(&a, dir, "modules/Basic/module.rig", "basic :: 1;\n");
+    {
+        Diagnostics d = {};
+        String text = string_printf(&a, "#load \"%s\";\nmain :: () {}\n",
+                                    absolute_in_a_string(&a, dir, "first/Basic/module.rig"));
+        Ast_File *tree = load_main_importing(&a, &d, dir, string_cstr(&a, text), &places);
+        CHECK_STR(messages(&a, &d), "");
+        CHECK_EQ(d.files.count, 2);
+        CHECK_EQ(tree->scopes.count, 1);
+        CHECK_EQ(tree->loads.count, 1);
+        if (tree->loads.count == 1) {
+            CHECK_EQ(tree->loads[0]->file, 1);
+            CHECK_EQ(tree->loads[0]->imports, -1);
+        }
+        if (tree->file_scope.count == 2) CHECK_EQ(tree->file_scope[1], 0);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
+TEST(load_of_a_module_file_by_another_name) {
+    // A #load that names m's module.rig under another directory's name (on
+    // Windows in another case, on Linux through a link) isn't an #import of
+    // m: it's a plain #load, whose file is then the program's. Beside an
+    // #import of m, either order is then the one error, at the later
+    // load's string, which fails: the file is m's or the program's, never
+    // both.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "load_of_a_module_file_by_another_name");
+    Module_Places places = test_places(&a, dir);
+    MAKE_DIRECTORIES(&a, dir, "modules", "modules/m");
+    write_source(&a, dir, "modules/m/module.rig", "m :: 1;\n");
+#ifdef _WIN32
+    const char *other = "modules/M/module.rig";
+    const char *other_absolute = absolute_in(&a, dir, "modules/M/module.rig");
+#else
+    String link = str(in_directory(&a, dir, "link"));
+    unlink(string_cstr(&a, link));
+    CHECK(symlink("modules/m", string_cstr(&a, link)) == 0);
+    const char *other = "link/module.rig";
+    const char *other_absolute = absolute_in(&a, dir, "link/module.rig");
+#endif
+    const char *real_absolute = absolute_in(&a, dir, "modules/m/module.rig");
+    for (s64 order = 0; order < 2; order++) {
+        Diagnostics d = {};
+        String text = order == 0 ? string_printf(&a, "#load \"%s\";\n#import \"m\";\nmain :: () {}\n", other)
+                                 : string_printf(&a, "#import \"m\";\n#load \"%s\";\nmain :: () {}\n", other);
+        Ast_File *tree = load_main_importing(&a, &d, dir, string_cstr(&a, text), &places);
+        String expected =
+            order == 0 ? string_printf(&a,
+                                       "2:9: '%s' is loaded by both the program and m; a file belongs to one module\n",
+                                       other_absolute)
+                       : string_printf(&a,
+                                       "2:7: '%s' is loaded by both m and the program; a file belongs to one module\n",
+                                       real_absolute);
+        CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
+        CHECK(tree->lost_a_file);
+        CHECK_EQ(d.files.count, 2);
+        CHECK_EQ(tree->scopes.count, order == 0 ? 1 : 2);
+        CHECK_EQ(tree->loads.count, 2);
+        if (tree->loads.count == 2) {
+            CHECK_EQ(tree->loads[0]->file, 1);
+            CHECK_EQ(tree->loads[0]->imports, order == 0 ? -1 : 1);
+            CHECK_EQ(tree->loads[1]->file, -1);
+            CHECK_EQ(tree->loads[1]->imports, -1);
+        }
+        if (tree->file_scope.count == 2) CHECK_EQ(tree->file_scope[1], order == 0 ? 0 : 1);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
+TEST(file_loaded_from_two_scopes) {
+    // shared.rig is the program's, read at the main file's #load, before m's
+    // module.rig is parsed, whose #load of it is then the one error, at its
+    // string, naming the file by its absolute path; that load fails, and the
+    // program lacks a file, so checking says nothing more.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "file_loaded_from_two_scopes");
+    Module_Places places = test_places(&a, dir);
+    MAKE_DIRECTORIES(&a, dir, "modules", "modules/m");
+    write_source(&a, dir, "modules/m/module.rig", "#load \"../../shared.rig\";\nm :: () { shared(); }\n");
+    write_source(&a, dir, "shared.rig", "shared :: () {}\n");
+    Ast_File *tree = load_main_importing(&a, &d, dir,
+                                         "#import \"m\";\n#load \"shared.rig\";\nmain :: () { shared(); m(); }\n",
+                                         &places);
+    String expected = string_printf(
+        &a, "1:7: '%s' is loaded by both the program and m; a file belongs to one module\n",
+        absolute_in(&a, dir, "shared.rig"));
+    CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
+    CHECK_EQ(d.messages.count, 1);
+    if (d.messages.count == 1) CHECK_EQ(d.messages[0].pos.file, 1);
+    CHECK(tree->lost_a_file);
+    Ast_Load *load = load_in(tree, 1, "../../shared.rig");
+    CHECK(load != nullptr);
+    if (load) {
+        CHECK_EQ(load->file, -1);
+        CHECK_EQ(load->imports, -1);
+    }
+    check(tree, &a, &d);
+    CHECK_EQ(d.messages.count, 1);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(file_loaded_by_two_modules) {
+    // The main file imports a and b, whose module.rigs each #load the
+    // place's shared.rig: a's reads it first, so it's a's, and b's #load of
+    // it is the one error, at its string, naming both modules; that load
+    // fails.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "file_loaded_by_two_modules");
+    Module_Places places = test_places(&a, dir);
+    write_module(&a, places.places[0], "a", "#load \"../shared.rig\";\na :: 1;\n");
+    write_module(&a, places.places[0], "b", "#load \"../shared.rig\";\nb :: 1;\n");
+    String shared = string_printf(&a, STR_FMT "%cshared.rig", STR_ARG(places.places[0]), SEPARATOR);
+    CHECK(os_write_file(shared, str("shared :: 1;\n")));
+    Ast_File *tree = load_main_importing(&a, &d, dir, "#import \"a\";\n#import \"b\";\nmain :: () {}\n", &places);
+    String expected = string_printf(
+        &a, "1:7: '" STR_FMT "' is loaded by both a and b; a file belongs to one module\n", STR_ARG(shared));
+    CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
+    CHECK_EQ(d.messages.count, 1);
+    if (d.messages.count == 1) CHECK_EQ(d.messages[0].pos.file, 2);
+    CHECK(tree->lost_a_file);
+    Ast_Load *load = load_in(tree, 2, "../shared.rig");
+    CHECK(load != nullptr);
+    if (load) {
+        CHECK_EQ(load->file, -1);
+        CHECK_EQ(load->imports, -1);
+    }
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(own_file_that_is_a_modules_imports_the_programs_scope) {
+    // The main file, and a workspace's further file, are the program's even
+    // when one is a module's module.rig: an #import of that module then
+    // imports the program's scope, the one file, read once, and no scope of
+    // the module's is made. Here m's module.rig is the main file, and x.rig,
+    // which it loads, imports m.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "own_file_that_is_a_modules_imports_the_programs_scope");
+    Module_Places places = test_places(&a, dir);
+    write_module(&a, places.places[0], "m", "#load \"x.rig\";\nm :: 1;\n");
+    CHECK(os_write_file(str(module_file(&a, places.places[0], "m", "x.rig")), str("#import \"m\";\nx :: 1;\n")));
+    Load_Options options = no_preload_options();
+    options.modules = &places;
+    {
+        Diagnostics d = {};
+        const char *main_file = module_file(&a, places.places[0], "m", "module.rig");
+        Ast_File *tree = load_program(&a, &d, str(main_file), str("#load \"x.rig\";\nm :: 1;\n"), &options);
+        CHECK_STR(messages(&a, &d), "");
+        CHECK_EQ(d.files.count, 2);
+        CHECK_EQ(tree->scopes.count, 1);
+        CHECK_EQ(tree->file_scope.count, 2);
+        for (s64 f = 0; f < tree->file_scope.count; f++) CHECK_EQ(tree->file_scope[f], 0);
+        Ast_Load *import = load_in(tree, 1, "m");
+        CHECK(import != nullptr);
+        if (import) {
+            CHECK_EQ(import->file, 0);
+            CHECK_EQ(import->imports, 0);
+        }
+        diag_free(&d);
+    }
+
+    // Here n's module.rig is a further file, and the main file imports n.
+    {
+        Diagnostics d = {};
+        write_module(&a, places.places[0], "n", "n :: 1;\n");
+        const char *further = module_file(&a, places.places[0], "n", "module.rig");
+        array_add(&options.more_files, str(further));
+        array_add(&options.more_texts, str("n :: 1;\n"));
+        write_source(&a, dir, "main.rig", "#import \"n\";\nmain :: () {}\n");
+        Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "main.rig")),
+                                      str("#import \"n\";\nmain :: () {}\n"), &options);
+        CHECK_STR(messages(&a, &d), "");
+        CHECK_EQ(d.files.count, 2);
+        CHECK_EQ(tree->scopes.count, 1);
+        if (tree->file_scope.count == 2) CHECK_EQ(tree->file_scope[1], 0);
+        Ast_Load *import = load_in(tree, 0, "n");
+        CHECK(import != nullptr);
+        if (import) {
+            CHECK_EQ(import->file, 1);
+            CHECK_EQ(import->imports, 0);
+        }
+        array_free(&options.more_files);
+        array_free(&options.more_texts);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
+TEST(workspace_uses_the_given_project) {
+    // A workspace's program is given its build program's project, p, so
+    // p/q/main.rig's #import "util" finds p/modules/util, though p/q has a
+    // lock of its own, which isn't read, and modules of its own. The project
+    // used is the one given.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "workspace_uses_the_given_project");
+    Module_Places places = test_places(&a, dir);
+    MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/util", "p/q", "p/q/modules", "p/q/modules/util");
+    write_source(&a, dir, "p/rig.lock", "rig.lock 1\n");
+    write_source(&a, dir, "p/modules/util/module.rig", "util :: 1;\n");
+    write_source(&a, dir, "p/q/rig.lock", "rig.lock 1\nmodule util\n");
+    write_source(&a, dir, "p/q/module.rig", "not_this_util :: 1;\n");
+    write_source(&a, dir, "p/q/modules/util/module.rig", "not_this_util :: 1;\n");
+    Project project = {};
+    String why = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "p/build.rig")), &project, &why));
+    Diagnostics d = {};
+    Project found = {};
+    Load_Options options = no_preload_options();
+    options.modules = &places;
+    options.project = &project;
+    options.project_found = &found;
+    load_program(&a, &d, str(in_directory(&a, dir, "p/q/main.rig")), str("#import \"util\";\nmain :: () {}\n"),
+                 &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 2);
+    if (d.files.count == 2) CHECK_STR(d.files[1].path, absolute_in(&a, dir, "p/modules/util/module.rig"));
+    CHECK_STR(found.directory, absolute_in(&a, dir, "p"));
+    CHECK_STR(found.lock_path, absolute_in(&a, dir, "p/rig.lock"));
+    diag_free(&d);
+
+    // Without it, the program's own: p/q, with its own module util.
+    d = {};
+    found = {};
+    options.project = nullptr;
+    load_program(&a, &d, str(in_directory(&a, dir, "p/q/main.rig")), str("#import \"util\";\nmain :: () {}\n"),
+                 &options);
+    CHECK_STR(messages(&a, &d), "");
+    if (d.files.count == 2) CHECK_STR(d.files[1].path, absolute_in(&a, dir, "p/q/module.rig"));
+    CHECK_STR(found.directory, absolute_in(&a, dir, "p/q"));
+    CHECK_STR(found.own_module, "util");
     diag_free(&d);
     arena_free(&a);
 }

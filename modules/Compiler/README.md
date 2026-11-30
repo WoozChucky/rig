@@ -21,7 +21,7 @@ build :: () {
 #run build();
 ```
 
-An imported file's declarations join the program's one top level (spec 2.13), so every name listed below is the program's too.
+The Compiler module is a scope of its own (spec 2.14): a build program that imports it sees every name listed below, and a name the program declares itself takes precedence in the program's files. Compiler has nothing to hide: every name it declares is public, none `#scope_module` or `#scope_file`.
 
 The paths a build program gives, its files and its output's name, are relative to the build program's own directory, as the `.build` directory it builds in is, not to the directory rig runs in.
 

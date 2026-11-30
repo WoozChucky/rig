@@ -1,8 +1,9 @@
 // ast.cpp: dumping the syntax tree as S-expressions, what the tree's
 // operators mean, the order of a file's declarations: by position, file by
 // file in load order (before), which ast_declarations merges them in and
-// ast_sort_declarations puts each list in (see ast.h), and copying a
-// procedure's tree for an instance of a generic procedure (ast_clone).
+// ast_sort_declarations puts each list in (see ast.h), copying a
+// procedure's tree for an instance of a generic procedure (ast_clone), and
+// the names a scope makes public (ast_public_names).
 
 #include "ast.h"
 
@@ -127,6 +128,16 @@ static void out_operator(Array<u8> *buffer, Token_Kind op) {
 
 static void dump_type(Array<u8> *buffer, Ast_Type *type);
 
+// A written type's name, after its qualifier and a '.' when it has one:
+// Value, J.Value.
+static void out_qualified(Array<u8> *buffer, Ast_Type *type) {
+    if (type->qualifier.count) {
+        out(buffer, type->qualifier);
+        out(buffer, ".");
+    }
+    out(buffer, type->name);
+}
+
 // " (returns int int)", or nothing when there are no results.
 static void dump_results(Array<u8> *buffer, Array<Ast_Type *> results) {
     if (!results.count) return;
@@ -145,11 +156,13 @@ static void dump_results(Array<u8> *buffer, Array<Ast_Type *> results) {
 // arguments are each a written type or an expression, dumped as either is:
 // (instance Ring int (binary + (int 4) (int 1))) for Ring(int, 4 + 1), and
 // (instance Ring T N) for Ring(T, N), whose names the parser read as types.
+// A module's type is written as it is in the source, J.Value, (instance
+// J.Map string int).
 static void dump_type(Array<u8> *buffer, Ast_Type *type) {
     switch (type->kind) {
     case AST_TYPE_INSTANCE:
         out(buffer, "(instance ");
-        out(buffer, type->name);
+        out_qualified(buffer, type);
         for (s64 i = 0; i < type->args.count; i++) {
             out(buffer, " ");
             dump(buffer, type->args[i]);
@@ -193,12 +206,41 @@ static void dump_type(Array<u8> *buffer, Ast_Type *type) {
         break;
     default:
         if (type->declares) out(buffer, "$");
-        out(buffer, type->name);
+        out_qualified(buffer, type);
         break;
     }
 }
 
+Visibility ast_visibility(Ast *node) {
+    switch (node->kind) {
+    case AST_PROC: return ((Ast_Proc *)node)->visibility;
+    case AST_VAR: return ((Ast_Var *)node)->visibility;
+    case AST_CONST: return ((Ast_Const *)node)->visibility;
+    case AST_STRUCT: return ((Ast_Struct *)node)->visibility;
+    case AST_ENUM: return ((Ast_Enum *)node)->visibility;
+    case AST_LOAD: return ((Ast_Load *)node)->visibility;
+    default: return VISIBILITY_EXPORT;
+    }
+}
+
+static void dump_bare(Array<u8> *buffer, Ast *node);
+
+// A node, as dump_bare writes it; a declaration that isn't public (spec
+// 2.14) inside (scope_module ...) or (scope_file ...), as in (scope_file
+// (proc helper (params) (block))). A public one, and every node that isn't
+// a top-level declaration, is written as it is.
 static void dump(Array<u8> *buffer, Ast *node) {
+    Visibility visibility = ast_visibility(node);
+    if (visibility == VISIBILITY_EXPORT) {
+        dump_bare(buffer, node);
+        return;
+    }
+    out(buffer, visibility == VISIBILITY_MODULE ? "(scope_module " : "(scope_file ");
+    dump_bare(buffer, node);
+    out(buffer, ")");
+}
+
+static void dump_bare(Array<u8> *buffer, Ast *node) {
     switch (node->kind) {
     case AST_PROC: {
         Ast_Proc *proc = (Ast_Proc *)node;
@@ -291,7 +333,12 @@ static void dump(Array<u8> *buffer, Ast *node) {
         Ast_Call *call = (Ast_Call *)node;
         out(buffer, "(call ");
         if (call->callee->kind == AST_NAME) {
-            out(buffer, ((Ast_Name *)call->callee)->name);
+            Ast_Name *callee = (Ast_Name *)call->callee;
+            if (callee->module) {
+                out(buffer, callee->module->alias);
+                out(buffer, ".");
+            }
+            out(buffer, callee->name);
         } else {
             dump(buffer, call->callee);
         }
@@ -302,11 +349,19 @@ static void dump(Array<u8> *buffer, Ast *node) {
         out(buffer, ")");
         break;
     }
-    case AST_NAME:
+    case AST_NAME: {
+        // (name x), or (name J.x) for a module's name the checker found
+        // through named import J (Ast_Name.module).
+        Ast_Name *name = (Ast_Name *)node;
         out(buffer, "(name ");
-        out(buffer, ((Ast_Name *)node)->name);
+        if (name->module) {
+            out(buffer, name->module->alias);
+            out(buffer, ".");
+        }
+        out(buffer, name->name);
         out(buffer, ")");
         break;
+    }
     case AST_STRING:
         out(buffer, "(string ");
         out_quoted(buffer, ((Ast_String *)node)->value);
@@ -595,9 +650,14 @@ static void dump(Array<u8> *buffer, Ast *node) {
     case AST_BREAK: out(buffer, "(break)"); break;
     case AST_CONTINUE: out(buffer, "(continue)"); break;
     case AST_LOAD: {
-        // (load "a.rig") for #load "a.rig";, (import "Basic") for #import "Basic";.
+        // (load "a.rig") for #load "a.rig";, (import "Basic") for #import
+        // "Basic";, (import J "json") for J :: #import "json";.
         Ast_Load *load = (Ast_Load *)node;
         out(buffer, load->is_import ? "(import " : "(load ");
+        if (load->alias.count) {
+            out(buffer, load->alias);
+            out(buffer, " ");
+        }
         out_quoted(buffer, load->path);
         out(buffer, ")");
         break;
@@ -790,6 +850,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         RIG_ASSERT(!from->is_broken);
         Ast_Proc *to = node_like(a, from);
         to->name = from->name;
+        to->visibility = from->visibility;  // an instance's is its generic's
         to->params = clone_list(a, from->params);
         to->is_c_variadic = from->is_c_variadic;
         to->c_dots_pos = from->c_dots_pos;
@@ -844,6 +905,8 @@ Ast *ast_clone(Arena *a, Ast *node) {
         Ast_Type *from = (Ast_Type *)node;
         Ast_Type *to = node_like(a, from);
         to->name = from->name;
+        to->qualifier = from->qualifier;
+        to->qualifier_pos = from->qualifier_pos;
         to->pointee = clone_type(a, from->pointee);
         to->count = ast_clone(a, from->count);
         to->element = clone_type(a, from->element);
@@ -877,6 +940,8 @@ Ast *ast_clone(Arena *a, Ast *node) {
         Ast_Name *from = (Ast_Name *)node;
         Ast_Name *to = node_like(a, from);
         to->name = from->name;
+        to->module = from->module;
+        to->module_pos = from->module_pos;
         return to;
     }
     case AST_STRING: {
@@ -908,6 +973,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         Ast_Var *from = (Ast_Var *)node;
         Ast_Var *to = node_like(a, from);
         to->name = from->name;
+        to->visibility = from->visibility;
         to->type_expr = clone_type(a, from->type_expr);
         to->value = ast_clone(a, from->value);
         to->is_uninitialized = from->is_uninitialized;
@@ -920,6 +986,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         Ast_Const *from = (Ast_Const *)node;
         Ast_Const *to = node_like(a, from);
         to->name = from->name;
+        to->visibility = from->visibility;
         to->value = ast_clone(a, from->value);
         to->levels = from->levels;
         to->end = from->end;
@@ -1146,6 +1213,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         Ast_Struct *from = (Ast_Struct *)node;
         Ast_Struct *to = node_like(a, from);
         to->name = from->name;
+        to->visibility = from->visibility;  // an instance's is its generic's
         to->fields = clone_list(a, from->fields);
         to->is_union = from->is_union;
         to->is_tagged = from->is_tagged;
@@ -1197,6 +1265,10 @@ static bool before(Ast_File *file, Position a, Position b) {
     if (a.file != b.file) return load_place(file, a.file) < load_place(file, b.file);
     if (a.line != b.line) return a.line < b.line;
     return a.col < b.col;
+}
+
+bool ast_before(Ast_File *file, Position a, Position b) {
+    return before(file, a, b);
 }
 
 // The procedures and the globals are two lists, each in source order:
@@ -1260,17 +1332,80 @@ System host_system() {
 
 bool ast_in_parentheses(Ast *e) {
     // A call is at its '(', and starts where its callee does unless it is
-    // in parentheses itself.
+    // in parentheses itself; a module's name, J.x, is at x and starts at J
+    // (Ast_Name.module).
     Position at = e->kind == AST_CALL ? ((Ast_Call *)e)->callee->start : e->pos;
+    if (e->kind == AST_NAME && ((Ast_Name *)e)->module) at = ((Ast_Name *)e)->module_pos;
     return e->start.line != at.line || e->start.col != at.col;
 }
 
 bool ast_is_build_program(Ast_File *file) {
     if (!file->reaches_compiler) return false;
     for (s64 i = 0; i < file->procs.count; i++) {
-        if (string_eq(file->procs[i]->name, str("main"))) return false;
+        Ast_Proc *proc = file->procs[i];
+        if (string_eq(proc->name, str("main")) && ast_scope_of(file, proc->pos.file) == 0) return false;
     }
     return true;
+}
+
+s32 ast_scope_of(Ast_File *file, s32 f) {
+    if (!file->scopes.count || f < 0 || f >= file->file_scope.count) return 0;
+    return file->file_scope[f];
+}
+
+// The name top-level declaration `node` makes public in its scope (spec
+// 2.14): its name when it's of a kind that has one and is declared under
+// #scope_export; empty for any other, an operator and a broken entry
+// included. (checker.cpp's public_name looks a name up among a scope's
+// public declarations.)
+static String exported_name(Ast *node) {
+    if (ast_visibility(node) != VISIBILITY_EXPORT) return {};
+    switch (node->kind) {
+    case AST_PROC: {
+        Ast_Proc *proc = (Ast_Proc *)node;
+        if (proc->op != TOKEN_EOF || proc->is_broken) return {};
+        return proc->name;
+    }
+    case AST_VAR: return ((Ast_Var *)node)->name;
+    case AST_CONST: return ((Ast_Const *)node)->name;
+    case AST_STRUCT: return ((Ast_Struct *)node)->name;
+    case AST_ENUM: return ((Ast_Enum *)node)->name;
+    default: return {};
+    }
+}
+
+// Whether name a comes before name b in byte order, a shorter name before
+// the longer one it starts.
+static bool name_before(String a, String b) {
+    s64 common = a.count < b.count ? a.count : b.count;
+    int order = memcmp(a.data, b.data, (size_t)common);
+    return order != 0 ? order < 0 : a.count < b.count;
+}
+
+// Adds the name `node` makes public (exported_name) to `names`, which is
+// sorted and has room for it, when `node` is in scope `scope` and the name
+// isn't there already. An insertion sort: a module's public names are a few
+// hundred at most, and each goes in past the names before it.
+static void add_public_name(Ast_File *file, s32 scope, Ast *node, Array<String> *names) {
+    String name = exported_name(node);
+    if (!name.count || ast_scope_of(file, node->pos.file) != scope) return;
+    s64 at = names->count;
+    while (at > 0 && name_before(name, names->data[at - 1])) at--;
+    if (at > 0 && string_eq(names->data[at - 1], name)) return;
+    memmove(names->data + at + 1, names->data + at, (size_t)(names->count - at) * sizeof(String));
+    names->data[at] = name;
+    names->count++;
+}
+
+Array<String> ast_public_names(Ast_File *file, s32 scope, Arena *a) {
+    // Room for every declaration's name, in the arena, so the list is never
+    // grown, which would realloc it.
+    Array<String> names = {};
+    names.capacity = file->procs.count + file->globals.count;
+    names.data = arena_new_array<String>(a, names.capacity ? names.capacity : 1);
+    for (s64 i = 0; i < file->procs.count; i++) add_public_name(file, scope, file->procs[i], &names);
+    for (s64 i = 0; i < file->globals.count; i++) add_public_name(file, scope, file->globals[i], &names);
+    return names;
 }
 
 void ast_add_declaration(Ast_File *file, Ast *decl) {

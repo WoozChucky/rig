@@ -1,0 +1,36 @@
+// paint, a module of tests/debug's project (spec 2.14), for
+// module_scopes.rig beside shapes: a Color and a Node named as shapes' are,
+// laid out otherwise, in paint's namespace (spec 10.7), a pointer to a view
+// of Colors, and a helper of its own. It gives measure's generic its Node,
+// as shapes gives it shapes'.
+#import "measure";
+
+Color :: struct { g: int; r: int; }
+
+paint_color: *Color;
+paint_node: *Node;
+paint_view: *[]Color;
+
+// Points paint's pointers at paint's values, measures its Node, then calls
+// helper.
+paint_run :: () -> int {
+    paint_color = *color;
+    paint_node = *node;
+    colors.data = paint_color;
+    colors.count = 1;
+    paint_view = *colors;
+    sized := measure(node);
+    return helper(paint_color.r);
+}
+
+#scope_module
+helper :: (n: int) -> int {
+    more := n + 1;
+    return more;
+}
+
+#scope_file
+Node :: struct { a: s16; b: s16; }
+color := Color.{3, 4};
+node := Node.{9, 10};
+colors: []Color;

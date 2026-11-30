@@ -20,23 +20,6 @@ static String compiler_test_directory(Arena *a, const char *name) {
     return dir;
 }
 
-// `text` with every `what` in it written `with`.
-static String replaced(Arena *a, String text, String what, const char *with) {
-    String out = string_printf(a, "");
-    s64 start = 0;
-    for (s64 i = 0; what.count && i + what.count <= text.count;) {
-        if (memcmp(text.data + i, what.data, (size_t)what.count) == 0) {
-            out = string_printf(a, STR_FMT STR_FMT "%s", STR_ARG(out), STR_ARG(string_slice(text, start, i - start)),
-                                with);
-            i += what.count;
-            start = i;
-        } else {
-            i++;
-        }
-    }
-    return string_printf(a, STR_FMT STR_FMT, STR_ARG(out), STR_ARG(string_slice(text, start, text.count - start)));
-}
-
 // Runs `text` as the build program .build/tests/compiler/NAME/build.rig,
 // as rig build runs one: written there (and state->program_path set to its
 // path), loaded with `places` (null: rig's own, with Preload, which every
@@ -441,6 +424,40 @@ TEST(compiler_procedures_unknown_to_the_compiler_fail) {
               "5:1: #run failed: runtime error: 'add_build_file' isn't declared as the compiler implements it\n"
               "    in #run (PATH:5:6)\n");
     CHECK_EQ(state.workspaces.count, 0);
+    build_state_free(&state);
+    arena_free(&a);
+}
+
+TEST(compiler_procedures_by_rig_name) {
+    // The compiler finds a #compiler procedure by its Rig name, its C name
+    // (ir_c_name), not by its symbol, Compiler.create_workspace (spec 10.7).
+    // A module of the program's own declaring a create_workspace, an
+    // ordinary procedure under its own symbol, m.create_workspace, changes
+    // nothing: the build program's call makes a workspace, and m's own
+    // code's call is m's.
+    Arena a = arena_make();
+    String dir = compiler_test_directory(&a, "compiler_procedures_by_rig_name");
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
+    write_build_file(&a, dir, "modules/m", "modules/m/module.rig",
+                     "create_workspace :: (n: int) -> int { return n + 1; }\n"
+                     "m_value :: () -> int { return create_workspace(41); }\n");
+    Build_State state = {};
+    state.is_build_program = true;
+    Ast_File *tree = nullptr;
+    CHECK_STR(run_build_program(&a, "compiler_procedures_by_rig_name",
+                                "#import \"Compiler\";\n"
+                                "M :: #import \"m\";\n"
+                                "#run { create_workspace(\"game\"); }\n"
+                                "V :: #run M.m_value();\n"
+                                "main :: () {}\n",
+                                &state, nullptr, &tree),
+              "");
+    CHECK_EQ(state.workspaces.count, 1);
+    if (state.workspaces.count == 1) CHECK_STR(state.workspaces[0].name, "game");
+    Checked c = {nullptr, tree, true};
+    Ast *v = global_named(&c, "V");
+    CHECK(v->is_constant);
+    CHECK_EQ(v->constant, 42);
     build_state_free(&state);
     arena_free(&a);
 }

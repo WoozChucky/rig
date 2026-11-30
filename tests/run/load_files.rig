@@ -1,12 +1,12 @@
 // A program of three files (issue #112, spec 2.13): this one #loads
-// load/shapes.rig and load/print.rig, whose declarations join its own in
-// the program's one top-level scope. shapes.rig #loads print.rig too, by
-// the path from its own directory, and print.rig is read once, so its
-// procedures aren't declared twice. print.rig #loads this file back, a
-// cycle, which loads nothing: this file is loaded already. The references
-// go both ways: this file uses the others' declarations, shapes.rig uses
-// print.rig's print_int, and both use this file's newline. print.rig's
-// global, base, starts as that file says and is changed here.
+// load/shapes.rig and load/print.rig, whose declarations join its own at the
+// program's top level (its scope's, spec 2.14). shapes.rig #loads print.rig
+// too, by the path from its own directory, and print.rig is read once, so its
+// procedures aren't declared twice. print.rig #loads this file back, a cycle,
+// which loads nothing: this file is loaded already. The references go both
+// ways: this file uses the others' declarations, shapes.rig uses print.rig's
+// print_int, and both use this file's newline. print.rig's global, base,
+// starts as that file says and is changed here.
 #load "load/shapes.rig";
 #load "load/print.rig";
 

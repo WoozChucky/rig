@@ -55,7 +55,6 @@
 #load "libc.rig";
 
 // The smaller of a and b; a when they're equal or either is NaN.
-// tests/errors/basic_name_taken.err names this line.
 min :: (a: $T, b: T) -> T {
     // tests/errors/basic_math_refusals.err and tests/debug/basic_generic's
     // .gdb.expect and .cdb.expect name this line.

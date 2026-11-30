@@ -1,0 +1,1 @@
+@PROJECT@/modules/shapes/same.rig:45:5: runtime error: a Rig procedure can't be passed to C at compile time, for now

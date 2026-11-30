@@ -617,6 +617,53 @@ TEST(os_read_file_reads_only_files) {
     arena_free(&a);
 }
 
+TEST(os_is_file_takes_only_regular_files) {
+    // A project's rig.lock is a regular file (issue #252): a directory of
+    // that name, a missing one, and on Linux a pipe, are none.
+    os_make_directory(str(".build"));
+    os_make_directory(str(".build/tests"));
+    CHECK(os_make_directory(str(".build/tests/is_file")));
+    CHECK(os_make_directory(str(".build/tests/is_file/d.lock")));
+    CHECK(os_write_file(str(".build/tests/is_file/f.lock"), str("rig.lock 1\n")));
+    CHECK(os_is_file(str(".build/tests/is_file/f.lock")));
+    CHECK(!os_is_file(str(".build/tests/is_file/d.lock")));
+    CHECK(!os_is_file(str(".build/tests/is_file/missing.lock")));
+#ifndef _WIN32
+    unlink(".build/tests/is_file/p.lock");
+    CHECK(mkfifo(".build/tests/is_file/p.lock", 0644) == 0);
+    CHECK(!os_is_file(str(".build/tests/is_file/p.lock")));
+    unlink(".build/tests/is_file/p.lock");
+#endif
+    // A symbolic link is followed, on both systems: one to the file is a
+    // file, one to the directory or to nothing isn't. Windows makes them
+    // only with the privilege, or in developer mode, so without either
+    // there's nothing to check there.
+    // A run before this one may have left them.
+#ifdef _WIN32
+    DeleteFileA(".build\\tests\\is_file\\to_f.lock");
+    RemoveDirectoryA(".build\\tests\\is_file\\to_d.lock");
+    DeleteFileA(".build\\tests\\is_file\\dangling.lock");
+    DWORD unprivileged = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+    bool links = CreateSymbolicLinkA(".build\\tests\\is_file\\to_f.lock", "f.lock", unprivileged) &&
+                 CreateSymbolicLinkA(".build\\tests\\is_file\\to_d.lock", "d.lock",
+                                     unprivileged | SYMBOLIC_LINK_FLAG_DIRECTORY) &&
+                 CreateSymbolicLinkA(".build\\tests\\is_file\\dangling.lock", "missing.lock", unprivileged);
+#else
+    unlink(".build/tests/is_file/to_f.lock");
+    unlink(".build/tests/is_file/to_d.lock");
+    unlink(".build/tests/is_file/dangling.lock");
+    bool links = symlink("f.lock", ".build/tests/is_file/to_f.lock") == 0 &&
+                 symlink("d.lock", ".build/tests/is_file/to_d.lock") == 0 &&
+                 symlink("missing.lock", ".build/tests/is_file/dangling.lock") == 0;
+    CHECK(links);
+#endif
+    if (links) {
+        CHECK(os_is_file(str(".build/tests/is_file/to_f.lock")));
+        CHECK(!os_is_file(str(".build/tests/is_file/to_d.lock")));
+        CHECK(!os_is_file(str(".build/tests/is_file/dangling.lock")));
+    }
+}
+
 TEST(os_file_readable_says_what_os_read_file_says) {
     // rig build's --link files are opened, not read (os_file_readable): a
     // file is readable, an empty one too; one that isn't there, a directory

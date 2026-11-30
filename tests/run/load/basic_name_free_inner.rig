@@ -1,0 +1,16 @@
+// Loaded by tests/run/load/basic_name_free_outer.rig: its hash is the
+// program's, which takes precedence in the program's files (spec 2.14,
+// 4.6), while Basic's table_set, instantiated below, still hashes its
+// string key with Basic's own generic hash. basic_name_free.rig's Table is
+// #scope_file there, so Table(string, int) here is Basic's.
+hash :: (x: int) -> int { return x; }
+
+// A Basic table of one entry, filled and found: 7.
+table_filled :: () -> int {
+    t: Table(string, int);
+    table_set(*t, "seven", 7);
+    found := table_find(t, "seven");
+    value := found.*;
+    table_free(*t);
+    return value + hash(0);
+}

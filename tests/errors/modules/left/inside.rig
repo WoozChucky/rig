@@ -1,0 +1,5 @@
+// Loaded by left's module.rig: own is this file's alone (#scope_file).
+inside :: () { own(); }
+
+#scope_file
+own :: () {}

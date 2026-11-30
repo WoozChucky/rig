@@ -1,0 +1,14 @@
+// Module scopes (spec 2.14): left and right, of tests/errors/modules, both
+// make a Color public, so its use here is the error, naming both, once,
+// and the use means neither: nothing more is said of c. left's hid is
+// #scope_module and its own #scope_file, so neither is the program's to
+// call.
+#import "left";
+#import "right";
+
+c: Color;
+
+main :: () {
+    hid();
+    own();
+}

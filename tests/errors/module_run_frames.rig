@@ -1,0 +1,18 @@
+// A #run that fails in a module's generic's instance and in a module's
+// operator (spec 7.8, 10.8): each frame names the procedure in its
+// module's namespace, as cdb does, and an instance's or an operator's types
+// as a debugger names them (spec 10.7), a module's after its module's
+// name. hidden_a and hidden_b each pass their own #scope_module Hidden to
+// framed's show, two instances that messages name alike, show(T =
+// Hidden); A's runs, and B's fails in framed::show(T = hidden_b::Hidden).
+// C's fails dividing by zero in framed's operator, called from framed's
+// pick for its Vec.
+#import "framed";
+#import "hidden_a";
+#import "hidden_b";
+
+A :: #run a_size();
+B :: #run b_size();
+C :: #run pick(Vec.{6}, 0);
+
+main :: () {}

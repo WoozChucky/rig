@@ -90,7 +90,7 @@ total 20, dearest: cheese
 - **Operators for your own types:** `operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }` on structs, unions and enums, generic ones too, with `#symmetric` for either order.
 - **Code run while compiling:** `#run` runs Rig code in the compiler, and a `build.rig` written in Rig takes the place of a build script.
 - **Checked by default:** bounds, null pointers, division by zero and checked casts stop the program with its file, line and column. Integers wrap and variables start zeroed: no undefined behaviour.
-- **Programs and modules:** several files with `#load`, modules with `#import`, conditional compilation with `#if`.
+- **Programs and modules:** several files with `#load`, modules with `#import` and scopes of their own, a project's own `modules/`, conditional compilation with `#if`.
 - **Memory under control:** allocators, an implicit context, temporary storage, resizable arrays, and a memory debugger in Basic.
 - **Debug information in every build:** a PDB or DWARF, for gdb, cdb, Visual Studio and VS Code.
 

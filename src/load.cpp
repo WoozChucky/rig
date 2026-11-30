@@ -51,8 +51,8 @@ bool load_same_file(String a, String b) {
     return same;
 }
 
-// The host's separator, which module_lookup puts between a place and the
-// names after it.
+// The host's separator, which path_join puts between a directory and a
+// name after it.
 static const char MODULE_SEPARATOR = HOST_IS_WINDOWS ? '\\' : '/';
 
 Module_Places module_places(Arena *a) {
@@ -63,22 +63,215 @@ Module_Places module_places(Arena *a) {
     return places;
 }
 
+// `directory`, absolute, then `name` after the host's separator, in the
+// arena; with no separator doubled when the directory is a root, which
+// ends in one already ("C:\", "/").
+static String path_join(Arena *a, String directory, String name) {
+    bool ends_in_one = directory.count > 0 && (directory.data[directory.count - 1] == MODULE_SEPARATOR ||
+                                               (HOST_IS_WINDOWS && directory.data[directory.count - 1] == '/'));
+    if (ends_in_one) return string_printf(a, STR_FMT STR_FMT, STR_ARG(directory), STR_ARG(name));
+    return string_printf(a, STR_FMT "%c" STR_FMT, STR_ARG(directory), MODULE_SEPARATOR, STR_ARG(name));
+}
+
+// The module NAME's module.rig in `place`, a directory holding modules, or
+// {}: place/NAME/module.rig when the place has an entry named exactly NAME
+// and that file is there, in the arena.
+static String module_in_place(Arena *a, String place, String name) {
+    // The place's own entries, compared byte for byte: asking the system
+    // whether place/NAME exists would find basic as Basic on Windows, whose
+    // names are case-blind, and the program would then depend on the host.
+    // A place that isn't there (or can't be listed) has none.
+    Array<String> names = {};
+    bool listed = os_list_directory(a, place, &names);
+    bool found = false;
+    for (s64 k = 0; listed && k < names.count && !found; k++) found = string_eq(names[k], name);
+    array_free(&names);
+    if (!found) return {};
+    String module = path_join(a, path_join(a, place, name), str("module.rig"));
+    return os_file_exists(module) ? module : String{};
+}
+
 String module_lookup(Arena *a, const Module_Places *places, String name) {
     for (s64 i = 0; i < 2; i++) {
-        String place = places->places[i];
-        // The place's own entries, compared byte for byte: asking the system
-        // whether place/NAME exists would find basic as Basic on Windows,
-        // whose names are case-blind, and the program would then depend on
-        // the host. A place that isn't there (or can't be listed) has none.
-        Array<String> names = {};
-        bool listed = os_list_directory(a, place, &names);
-        bool found = false;
-        for (s64 k = 0; listed && k < names.count && !found; k++) found = string_eq(names[k], name);
-        array_free(&names);
-        if (!found) continue;
-        String module = string_printf(a, STR_FMT "%c" STR_FMT "%cmodule.rig", STR_ARG(place), MODULE_SEPARATOR,
-                                      STR_ARG(name), MODULE_SEPARATOR);
-        if (os_file_exists(module)) return module;
+        String module = module_in_place(a, places->places[i], name);
+        if (module.count) return module;
+    }
+    return {};
+}
+
+// Whether `name` is a module's name: ASCII letters, digits and '_', a
+// letter first. Such a name is a single directory's, never a path (no
+// separator, no "..", nothing absolute), and holds no zero byte. program
+// isn't one: it's what messages call the program's own scope (spec 9.1),
+// so a module of that name would write its types as the program's.
+static bool is_module_name(String name) {
+    if (name.count == 0 || string_eq(name, str("program"))) return false;
+    for (s64 i = 0; i < name.count; i++) {
+        u8 c = name.data[i];
+        bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        bool digit = c >= '0' && c <= '9';
+        if (!letter && (i == 0 || (!digit && c != '_'))) return false;
+    }
+    return true;
+}
+
+// The message for `name`, which isn't a module's name (is_module_name),
+// shown as a string writes it, in the arena: program's says why it isn't.
+static String not_a_module_name(Arena *a, String name) {
+    if (string_eq(name, str("program"))) {
+        return str("'program' isn't a module's name: it names the program's own scope");
+    }
+    return string_printf(a, "'" STR_FMT "' isn't a module's name", STR_ARG(load_shown_name(a, name)));
+}
+
+// The words of a lock's `line`, separated by spaces and tabs (and a \r,
+// which a \r\n line break leaves at its end): the first `max` in words[],
+// and how many there are, those past max counted too.
+static s64 lock_words(String line, String *words, s64 max) {
+    s64 n = 0;
+    for (s64 i = 0; i < line.count;) {
+        u8 c = line.data[i];
+        if (c == ' ' || c == '\t' || c == '\r') {
+            i++;
+            continue;
+        }
+        s64 start = i;
+        while (i < line.count && line.data[i] != ' ' && line.data[i] != '\t' && line.data[i] != '\r') i++;
+        if (n < max) words[n] = string_slice(line, start, i - start);
+        n++;
+    }
+    return n;
+}
+
+bool project_read_lock(Arena *a, String lock_path, String text, Project *project, String *why) {
+    project->own_module = {};
+    // A UTF-8 byte order mark first, which some Windows editors write, is
+    // skipped, as the lexer skips one before a source file's text.
+    if (text.count >= 3 && memcmp(text.data, "\xEF\xBB\xBF", 3) == 0) text = string_slice(text, 3, text.count - 3);
+    bool format_read = false;
+    s64 number = 0;
+    for (s64 start = 0; start < text.count;) {
+        s64 end = start;
+        while (end < text.count && text.data[end] != '\n') end++;
+        String line = string_slice(text, start, end - start);
+        start = end + 1;
+        number++;
+        String words[2] = {};
+        s64 n = lock_words(line, words, 2);
+        if (n == 0 || words[0].data[0] == '#') continue;  // blank, or a comment
+        if (!format_read) {
+            // `rig.lock 1`, and nothing else: another number is another
+            // format, one a later rig may read; anything else isn't a lock.
+            bool lock_word = string_eq(words[0], str("rig.lock"));
+            if (lock_word && n == 2 && !string_eq(words[1], str("1"))) {
+                *why = string_printf(a,
+                                     STR_FMT ":%lld: rig.lock format " STR_FMT " isn't one this rig reads; it reads 1",
+                                     STR_ARG(lock_path), (long long)number, STR_ARG(load_shown_name(a, words[1])));
+                return false;
+            }
+            if (!lock_word || n != 2) {
+                *why = string_printf(a, STR_FMT ":%lld: expected 'rig.lock 1', the lock file's format",
+                                     STR_ARG(lock_path), (long long)number);
+                return false;
+            }
+            format_read = true;
+            continue;
+        }
+        // The line after the format: the project's own module, when it's a
+        // module line. It and every line after are the dependencies' (#253)
+        // otherwise, not read here.
+        if (string_eq(words[0], str("module"))) {
+            if (n != 2) {
+                *why = string_printf(a, STR_FMT ":%lld: expected 'module NAME'", STR_ARG(lock_path), (long long)number);
+                return false;
+            }
+            if (!is_module_name(words[1])) {
+                *why = string_printf(a, STR_FMT ":%lld: " STR_FMT, STR_ARG(lock_path), (long long)number,
+                                     STR_ARG(not_a_module_name(a, words[1])));
+                return false;
+            }
+            // Preload is always rig's: every program imports rig's, and an
+            // #import "Preload" never looks in a project (module_find), so
+            // a project's own module named so would be no module, and a
+            // #load of its module.rig no #import (spec 2.13, 2.14). Basic
+            // and Compiler aren't refused: a project's own takes the place
+            // of rig's, as one in PROJECT/modules does.
+            if (string_eq(words[1], str("Preload"))) {
+                *why = string_printf(a,
+                                     STR_FMT ":%lld: 'Preload' isn't a name for the project's own module: Preload "
+                                             "is always rig's",
+                                     STR_ARG(lock_path), (long long)number);
+                return false;
+            }
+            project->own_module = string_copy(a, words[1]);
+        }
+        return true;
+    }
+    if (!format_read) {
+        *why = string_printf(a, STR_FMT ":1: expected 'rig.lock 1', the lock file's format", STR_ARG(lock_path));
+        return false;
+    }
+    return true;
+}
+
+bool project_find(Arena *a, String path, Project *project, String *why) {
+    *project = {};
+    Arena scratch = arena_make(1024);
+    String here = os_current_directory(&scratch);
+    String main_file = path_absolute(&scratch, here, path, HOST_IS_WINDOWS);
+    String start = path_absolute(&scratch, here, path_join(&scratch, main_file, str("..")), HOST_IS_WINDOWS);
+    project->directory = string_copy(a, start);
+    bool ok = true;
+    for (String directory = start;;) {
+        String lock = path_join(&scratch, directory, str("rig.lock"));
+        if (os_is_file(lock)) {
+            project->directory = string_copy(a, directory);
+            project->lock_path = string_copy(a, lock);
+            String text = {};
+            if (!os_read_file(&scratch, lock, &text)) {
+                *why = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(lock),
+                                     STR_ARG(os_error_message(&scratch)));
+                ok = false;
+            } else {
+                ok = project_read_lock(a, project->lock_path, text, project, why);
+            }
+            break;
+        }
+        // The root is its own parent: ".." stays there (path_absolute).
+        String parent = path_absolute(&scratch, here, path_join(&scratch, directory, str("..")), HOST_IS_WINDOWS);
+        if (string_eq(parent, directory)) break;
+        directory = parent;
+    }
+    arena_free(&scratch);
+    return ok;
+}
+
+String module_find(Arena *a, const Project *project, const Module_Places *places, String name,
+                   Array<String> *looked) {
+    // Preload is rig's own, whatever the project holds.
+    bool preload = string_eq(name, str("Preload"));
+    bool has_project = project->directory.count > 0 && !preload;
+    if (has_project && project->own_module.count && string_eq(project->own_module, name)) {
+        String own = path_join(a, project->directory, str("module.rig"));
+        if (os_file_exists(own)) return own;
+        array_add(looked, own);
+    }
+    String dirs[3] = {};
+    s64 count = 0;
+    if (has_project) dirs[count++] = path_join(a, project->directory, str("modules"));
+    dirs[count++] = places->places[0];
+    dirs[count++] = places->places[1];
+    for (s64 i = 0; i < count; i++) {
+        // A place that is an earlier one, as the names' case doesn't count
+        // on Windows, is looked in, and named, once.
+        bool repeated = false;
+        for (s64 k = 0; k < i && !repeated; k++) {
+            repeated = string_eq(os_fold_case(a, dirs[k]), os_fold_case(a, dirs[i]));
+        }
+        if (repeated) continue;
+        array_add(looked, dirs[i]);
+        String module = module_in_place(a, dirs[i], name);
+        if (module.count) return module;
     }
     return {};
 }
@@ -99,20 +292,6 @@ static bool in_a_place(Arena *a, const Module_Places *places, String absolute_pa
         }
     }
     return false;
-}
-
-// Whether `name` is a module's name: ASCII letters, digits and '_', a
-// letter first. Such a name is a single directory's, never a path (no
-// separator, no "..", nothing absolute), and holds no zero byte.
-static bool is_module_name(String name) {
-    if (name.count == 0) return false;
-    for (s64 i = 0; i < name.count; i++) {
-        u8 c = name.data[i];
-        bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-        bool digit = c >= '0' && c <= '9';
-        if (!letter && (i == 0 || (!digit && c != '_'))) return false;
-    }
-    return true;
 }
 
 String load_shown_name(Arena *a, String name) {
@@ -166,9 +345,17 @@ struct Loading {
     Arena arena;
     String directory;
     Seen_Files seen;
-    // The places #import and add_preload look in, which also say which
-    // files are a module's (in_a_place): the main file's too.
+    // Rig's places: where #import looks after the project (module_find),
+    // the only ones add_preload looks in, and the ones that say which files
+    // are rig's own modules' (in_a_place): the main file's too.
     const Module_Places *places;
+    // The program's project, where #import looks first (module_find), its
+    // strings in the tree's arena; and its own module's module.rig, by its
+    // key, when its lock names one (but Preload, which is rig's own), so a
+    // #load of it is an #import of the module (module_loaded).
+    Project project;
+    bool has_own_module;
+    File_Key own_module_key;
     // The file given with its text (rig check --stdin-for), when there's
     // one (substitute), known by its key as any file is, so it's found
     // however the program names it; whether the program reached it; and
@@ -183,36 +370,97 @@ struct Loading {
     // The Compiler module's module.rig, when the places have one (load.h).
     bool has_compiler;
     File_Key compiler_key;
+    // The main file and the files added right after it, Preload's and a
+    // workspace's further files: files[first_own, end_own). The main file
+    // and the further files are the program's whatever they are, so an
+    // #import of one that is a module's module.rig imports the program's
+    // scope (follow_load).
+    s32 first_own, end_own;
     s32 next;                  // the next file to parse: it and those after it are the queue (read_queued)
     Array<File_Items> items;   // each file's, by its index, once it's parsed
     Checker *decider;          // the top-level #ifs' (check_decider_new), made at the first; null until then
 };
 
 // Adds the file at `path`, known by `key`, with `text`: registered with d,
-// located from the directory rig runs in, marked when it's a module's, and
-// seen, with its index, which it returns. When it's the Compiler module's
-// module.rig, the program reaches the module there: at `named_at`, the
-// #import or #load that first named it, or at the file's own 1:1 when
-// that's null (the main file, Preload's module.rig, a further file).
-static s32 add_file(Loading *l, String path, String text, File_Key key, const Position *named_at) {
+// located from the directory rig runs in, marked when it's one of rig's own
+// modules' files (Source_File.in_module), put in `scope`
+// (Ast_File.file_scope), and seen, with its index, which it returns. When
+// it's the Compiler module's module.rig, the program reaches the module
+// there: at `named_at`, the #import or #load that first named it, or at the
+// file's own 1:1 when that's null (the main file, Preload's module.rig, a
+// further file).
+static s32 add_file(Loading *l, String path, String text, File_Key key, const Position *named_at, s32 scope) {
     Diagnostics *d = l->d;
+    Ast_File *tree = l->tree;
     s32 added = diag_add_file(d, path, text);
     diag_locate_file(d, added, l->directory, HOST_IS_WINDOWS);
     d->files[added].in_module = in_a_place(&l->arena, l->places, d->files[added].absolute_path);
     table_put(seen_table(&l->seen, key), key.bytes, added);
+    // The files before it, the caller's d's before the main file, if any,
+    // are no part of the program, and the program's by default.
+    while (tree->file_scope.count <= added) array_add(&tree->file_scope, 0);
+    tree->file_scope[added] = scope;
     if (l->has_compiler && same_key(key, l->compiler_key)) {
-        l->tree->reaches_compiler = true;
-        l->tree->compiler_pos = named_at ? *named_at : Position{added, 1, 1};
+        tree->reaches_compiler = true;
+        tree->compiler_pos = named_at ? *named_at : Position{added, 1, 1};
     }
     return added;
 }
 
-// "there's no module 'NAME' (looked in DIR1 and DIR2)", the places as
-// Module_Places has them, in the arena: an #import's words (load_target),
-// and Preload's when the places have none (add_preload).
-static String no_module_message(Arena *a, const Module_Places *places, String name) {
-    return string_printf(a, "there's no module '" STR_FMT "' (looked in " STR_FMT " and " STR_FMT ")", STR_ARG(name),
-                         STR_ARG(places->places[0]), STR_ARG(places->places[1]));
+// A new scope of the program, the module NAME's, copied into the tree's
+// arena (the name may be in the loading's), its module.rig not yet known
+// (-1, which the caller sets once the file is added); its index.
+static s32 new_scope(Loading *l, String name) {
+    Ast_Scope scope = {string_copy(l->a, name), {}, -1};
+    array_add(&l->tree->scopes, scope);
+    return (s32)(l->tree->scopes.count - 1);
+}
+
+// The scope `scope` as a message names it: "the program", or the module's
+// name.
+static String scope_title(Loading *l, s32 scope) {
+    return scope == 0 ? str("the program") : l->tree->scopes[scope].name;
+}
+
+// "there's no module 'NAME' (looked in A, B and C)", every place module_find
+// looked in, in its order, in the arena: an #import's words (load_target),
+// and Preload's when the places have none (add_preload). Two places are "A
+// and B", and one alone is itself.
+static String no_module_message(Arena *a, String name, Array<String> looked) {
+    String places = string_printf(a, "");
+    for (s64 i = 0; i < looked.count; i++) {
+        const char *before = i == 0 ? "" : i == looked.count - 1 ? " and " : ", ";
+        places = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(places), before, STR_ARG(looked[i]));
+    }
+    return string_printf(a, "there's no module '" STR_FMT "' (looked in " STR_FMT ")", STR_ARG(name), STR_ARG(places));
+}
+
+// The module whose module.rig the file at `loaded`, a #load's, known by
+// `key`, is, by its identity: the project's own module, or the module that
+// module_find gives for the name of the directory holding the file; {} for
+// a file that is neither, a plain #load's. The name, as module_find took it,
+// is in the loading arena. Only a file named module.rig (in any case on
+// Windows, where it's the same file) is looked for, so a #load of any other
+// costs no listing of a directory.
+static String module_loaded(Loading *l, String loaded, File_Key key) {
+    if (l->has_own_module && same_key(key, l->own_module_key)) return l->project.own_module;
+    Arena *arena = &l->arena;
+    String absolute = path_absolute(arena, l->directory, loaded, HOST_IS_WINDOWS);
+    s64 end = absolute.count;
+    s64 name_start = end;
+    while (name_start > 0 && absolute.data[name_start - 1] != MODULE_SEPARATOR) name_start--;
+    String file_name = string_slice(absolute, name_start, end - name_start);
+    if (!string_eq(os_fold_case(arena, file_name), os_fold_case(arena, str("module.rig")))) return {};
+    s64 directory_end = name_start > 0 ? name_start - 1 : 0;
+    s64 directory_start = directory_end;
+    while (directory_start > 0 && absolute.data[directory_start - 1] != MODULE_SEPARATOR) directory_start--;
+    String directory = string_slice(absolute, directory_start, directory_end - directory_start);
+    if (!is_module_name(directory)) return {};
+    Array<String> looked = {};
+    String module = module_find(arena, &l->project, l->places, directory, &looked);
+    array_free(&looked);
+    if (!module.count || !same_key(file_key(arena, l->directory, module), key)) return {};
+    return directory;
 }
 
 // The path of the file `load` names: an #import's module's module.rig, a
@@ -228,12 +476,13 @@ static String load_target(Loading *l, Ast_Load *load, s32 holder, String *why) {
         // #load of that path. A name that isn't a module's is looked for
         // nowhere, so "../x" can't reach outside the places.
         if (!is_module_name(load->path)) {
-            *why = string_printf(arena, "'" STR_FMT "' isn't a module's name",
-                                 STR_ARG(load_shown_name(arena, load->path)));
+            *why = not_a_module_name(arena, load->path);
             return {};
         }
-        String module = module_lookup(arena, l->places, load->path);
-        if (!module.count) *why = no_module_message(arena, l->places, load->path);
+        Array<String> looked = {};
+        String module = module_find(arena, &l->project, l->places, load->path, &looked);
+        if (!module.count) *why = no_module_message(arena, load->path, looked);
+        array_free(&looked);
         return module;
     }
     // A string can hold a zero byte (\0), but the system takes a path as
@@ -257,14 +506,17 @@ static String load_target(Loading *l, Ast_Load *load, s32 holder, String *why) {
 
 // The load's file (an #import's module, a #load's path, the errors, the
 // stdin-for text, the Compiler module): its index, read and added if new,
-// or -1. Sets load->file. `holder` is the file the load is in, whose
-// directory a #load's path is relative to. Each #load that fails leaves the
+// or -1. Sets load->file, and load->imports when it's an #import, or a
+// #load of a module's module.rig (module_loaded). `holder` is the file the
+// load is in, whose directory a #load's path is relative to, and whose
+// scope a plain #load's file is in. Each #load that fails leaves the
 // program without the file it names, which the tree records
 // (Ast_File.lost_a_file).
 static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     Diagnostics *d = l->d;
     Ast_File *tree = l->tree;
     load->file = -1;
+    load->imports = -1;
     String why = {};
     String loaded = load_target(l, load, holder, &why);
     if (!loaded.count) {
@@ -272,14 +524,49 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
         tree->lost_a_file = true;
         return -1;
     }
+    File_Key key = file_key(&l->arena, l->directory, loaded);
+    // The module the load imports, by name: an #import's, or the one whose
+    // module.rig a #load names; {} for a plain #load, whose file is in its
+    // holder's scope.
+    String module = load->is_import ? load->path : module_loaded(l, loaded, key);
     // A file named before is the one it was then (-1 when it couldn't be
     // read): a file that can't be read is reported at its first #load
-    // alone, as a file that can is read at its first alone. The file given
-    // with its text isn't read: it may not be there, and what's there isn't
-    // its text.
-    File_Key key = file_key(&l->arena, l->directory, loaded);
+    // alone, as a file that can is read at its first alone. A module's
+    // module.rig known already is its module's: the load imports its scope,
+    // which the main file's is when that's the file, or a further file's.
+    // One that a plain #load read first, naming it under another
+    // directory's name (on Windows in another case, or through a link), is
+    // its holder's, no module's: as a file belongs to one module, that's an
+    // error here, as the other order's is, and this load fails. A plain
+    // #load's file must be its holder's scope's: one that another scope has
+    // is that error too. The file given with its text isn't read: it may
+    // not be there, and what's there isn't its text.
     if (s32 *known = table_get(seen_table(&l->seen, key), key.bytes)) {
-        load->file = *known;
+        s32 file = *known;
+        if (file < 0) return -1;
+        s32 has = tree->file_scope[file];
+        bool own = file >= l->first_own && file < l->end_own;
+        String other = {};
+        if (module.count && !own && tree->scopes[has].module_file != file) {
+            other = module;
+        } else if (!module.count && has != tree->file_scope[holder]) {
+            other = scope_title(l, tree->file_scope[holder]);
+        }
+        if (other.count) {
+            diag_error(d, load->path_pos, "'" STR_FMT "' is loaded by both " STR_FMT " and " STR_FMT
+                                          "; a file belongs to one module",
+                       STR_ARG(d->files[file].absolute_path), STR_ARG(scope_title(l, has)), STR_ARG(other));
+            tree->lost_a_file = true;
+            return -1;
+        }
+        // The program's scope, imported, takes the module's name the first
+        // load that imports it gives, an #import's or a #load's
+        // (Ast_Scope.imported_as).
+        if (module.count) load->imports = has;
+        if (module.count && has == 0 && !tree->scopes[0].imported_as.count) {
+            tree->scopes[0].imported_as = string_copy(l->a, module);
+        }
+        load->file = file;
         return load->file;
     }
     String loaded_text = {};
@@ -293,29 +580,41 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
         tree->lost_a_file = true;
         return -1;
     }
-    // Added once, at the #import or #load that first named it.
-    load->file = add_file(l, loaded, loaded_text, key, &load->pos);
+    // Added once, at the #import or #load that first named it: a module's
+    // module.rig in a new scope, its module's, any other file in its
+    // holder's.
+    if (module.count) {
+        s32 scope = new_scope(l, module);
+        load->file = add_file(l, loaded, loaded_text, key, &load->pos, scope);
+        tree->scopes[scope].module_file = load->file;
+        load->imports = scope;
+    } else {
+        load->file = add_file(l, loaded, loaded_text, key, &load->pos, tree->file_scope[holder]);
+    }
     return load->file;
 }
 
 // Preload's module.rig, which every program imports (load.h), added as
-// follow_load adds a file: found in the places (module_lookup), named by
-// its absolute path, known by its key, so nothing is added when it's the
-// main file, seen already; its text the stdin-for text when it's that file,
-// else read. No load names it, so it's added at no load (named_at null).
-// *preload is its index, the main file's when it's the main file. False
-// when the places have none or it can't be read: no #import's string can
-// say so, so l->tree->load_failure says why, in l->a, the tree's arena,
-// for the driver to say.
+// follow_load adds a file: found in the places alone (module_find, which
+// leaves the project out for Preload), named by its absolute path, known by
+// its key, so nothing is added when it's the main file, seen already; its
+// text the stdin-for text when it's that file, else read. No load names it,
+// so it's added at no load (named_at null). *preload is its index, the main
+// file's when it's the main file. Its scope, Preload's, is the first
+// module's, the tree's preload_scope; or the program's when it's the main
+// file. False when the places have none or it can't be read: no #import's
+// string can say so, so l->tree->load_failure says why, in l->a, the tree's
+// arena, for the driver to say.
 static bool add_preload(Loading *l, s32 *preload) {
-    String module = module_lookup(&l->arena, l->places, str("Preload"));
-    if (!module.count) {
-        l->tree->load_failure = no_module_message(l->a, l->places, str("Preload"));
-        return false;
-    }
+    Array<String> looked = {};
+    String module = module_find(&l->arena, &l->project, l->places, str("Preload"), &looked);
+    if (!module.count) l->tree->load_failure = no_module_message(l->a, str("Preload"), looked);
+    array_free(&looked);
+    if (!module.count) return false;
     File_Key key = file_key(&l->arena, l->directory, module);
     if (s32 *known = table_get(seen_table(&l->seen, key), key.bytes)) {
         *preload = *known;
+        l->tree->preload_scope = l->tree->file_scope[*known];
         return true;
     }
     String text = {};
@@ -327,7 +626,10 @@ static bool add_preload(Loading *l, s32 *preload) {
                                               STR_ARG(os_error_message(&l->arena)));
         return false;
     }
-    *preload = add_file(l, module, text, key, nullptr);
+    s32 scope = new_scope(l, str("Preload"));
+    *preload = add_file(l, module, text, key, nullptr, scope);
+    l->tree->scopes[scope].module_file = *preload;
+    l->tree->preload_scope = scope;
     return true;
 }
 
@@ -525,6 +827,9 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
     l.d = d;
     l.tree = arena_new<Ast_File>(a);
     l.tree->system = options->system;
+    l.tree->preload_scope = -1;
+    // Scope 0, the program's, which the main file and the further files are in.
+    new_scope(&l, str("program"));
     l.arena = arena_make();
     l.directory = os_current_directory(&l.arena);
     Module_Places own_places = {};
@@ -558,7 +863,31 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
         text = l.stdin_text;
         l.reached = true;
     }
-    s32 main_file = add_file(&l, path, text, main_key, nullptr);
+    s32 main_file = add_file(&l, path, text, main_key, nullptr, 0);
+
+    // The project, the one given (a workspace's, its build program's) or
+    // the one the main file's path finds, its lock read. A lock that can't
+    // be read, or isn't right, stops the loading as a missing Preload does,
+    // the tree's load_failure saying why.
+    bool project_read = true;
+    if (options->project) {
+        l.project.directory = string_copy(a, options->project->directory);
+        l.project.lock_path = string_copy(a, options->project->lock_path);
+        l.project.own_module = string_copy(a, options->project->own_module);
+    } else {
+        String why = {};
+        project_read = project_find(a, path, &l.project, &why);
+        if (!project_read) l.tree->load_failure = why;
+    }
+    if (options->project_found) *options->project_found = l.project;
+    // The project's own module's module.rig, known by its key, as for any
+    // file, so a #load of it, however spelled, is an #import of the module.
+    // Not Preload, which is always rig's own (module_find).
+    l.has_own_module = l.project.own_module.count > 0 && !string_eq(l.project.own_module, str("Preload"));
+    if (l.has_own_module) {
+        String own = path_join(&l.arena, l.project.directory, str("module.rig"));
+        l.own_module_key = file_key(&l.arena, l.directory, own);
+    }
 
     // Preload right after the main file (load.h), so it's file 1, read
     // before the further files and the main file's #loads, and placed
@@ -566,7 +895,7 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
     // nothing more is read and nothing parsed: no error of the program's
     // means anything without it, and the tree's load_failure says why.
     s32 preload = -1;
-    if (options->no_preload || add_preload(&l, &preload)) {
+    if (project_read && (options->no_preload || add_preload(&l, &preload))) {
         // A workspace's further files (spec 7.9), with the texts the caller
         // read, added right after the main file and Preload, so they're
         // walked before the files the main file's #loads add, as if it
@@ -579,9 +908,11 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
         for (s64 k = 0; k < more_files.count; k++) {
             File_Key key = file_key(&l.arena, l.directory, more_files[k]);
             if (table_get(seen_table(&l.seen, key), key.bytes)) continue;
-            add_file(&l, more_files[k], more_texts[k], key, nullptr);
+            add_file(&l, more_files[k], more_texts[k], key, nullptr, 0);
         }
         s32 further_files = (s32)(d->files.count - main_file - 1);
+        l.first_own = main_file;
+        l.end_own = (s32)d->files.count;
 
         // Every file outside every #if first, then the #ifs, decided in
         // load order, which may read more (load.h).

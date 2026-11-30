@@ -1,11 +1,11 @@
-// Top-level #if (issue #147, spec 4.9): decided between loading and
-// checking, the taken branch's declarations joining the one top level, as
-// if written in place of the #if, visible before and after it. Each system
-// takes its own arm of the else #if chain, which declares a constant, a
-// global, a struct (its fields in another order on each) and a procedure;
-// the last else is taken on neither, and nothing in it is read, checked or
-// run. main itself is in a branch. What's printed is the same on both
-// systems.
+// Top-level #if (issue #147, spec 4.9): decided between loading and checking,
+// the taken branch's declarations joining the program's top level (its
+// scope's, spec 2.14), as if written in place of the #if, visible before and
+// after it. Each system takes its own arm of the else #if chain, which
+// declares a constant, a global, a struct (its fields in another order on
+// each) and a procedure; the last else is taken on neither, and nothing in it
+// is read, checked or run. main itself is in a branch. What's printed is the
+// same on both systems.
 puts :: (s: *u8) -> s32 #foreign libc;
 
 #if OS == .WINDOWS {

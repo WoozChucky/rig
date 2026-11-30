@@ -1,0 +1,21 @@
+// Named imports' mistakes (spec 2.14): left, of tests/errors/modules,
+// reached by name as L. A name left lacks, or hides by #scope_module or
+// #scope_file, is no L.x; L alone is no value, nor in parentheses; L can't
+// be declared again; a type left lacks is none; a qualifier must name a
+// named import; and a named import imports nothing plainly.
+L :: #import "left";
+
+L :: 1;
+
+c: L.Nope;
+
+main :: () {
+    L.nope();
+    L.hid();
+    L.own();
+    x := L;
+    y := (L).uses_both;
+    n := 1;
+    t: n.Color;
+    uses_both();
+}

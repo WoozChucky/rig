@@ -36,6 +36,10 @@
 // the call that takes it returns: not from the context's allocator, which
 // may be an arena's or the temporary storage's, where giving it back frees
 // nothing, so memory a program never resets would grow with each call.
+//
+// One name here is the module's own (#scope_module, spec 2.14), at the
+// file's end: FILE_PIECE_MAX, the most bytes file_read and file_write hand
+// Windows in one call, a detail of theirs: they split a larger count.
 #load "libc.rig";
 #load "string.rig";
 #load "allocators.rig";
@@ -51,11 +55,6 @@ File :: struct {
 // from the start, to write it from empty, made when it isn't there, and to
 // write at its end, made when it isn't there.
 File_Mode :: enum { READ; WRITE; APPEND; }
-
-// The most bytes file_read and file_write hand Windows' ReadFile or
-// WriteFile in one call: 1 GiB, well within their 32-bit count. Linux's
-// C calls take a 64-bit count, and don't use it.
-FILE_PIECE_MAX :: 1073741824;
 
 // Opens the file at path in mode, .READ, .WRITE or .APPEND, and gives it
 // and true; the caller closes it with file_close. It gives a File that
@@ -333,3 +332,12 @@ delete_file :: (path: string) -> bool {
         return c_remove(c_path) == 0;
     }
 }
+
+// The module's own from here on (spec 2.14): how file_read and file_write
+// split a count on Windows.
+#scope_module
+
+// The most bytes file_read and file_write hand Windows' ReadFile or
+// WriteFile in one call: 1 GiB, well within their 32-bit count. Linux's
+// C calls take a 64-bit count, and don't use it.
+FILE_PIECE_MAX :: 1073741824;

@@ -110,7 +110,8 @@ struct Ast {
     Position start;    // where the node's source starts: its leftmost token, the
                        // outermost '(' around it included; a message about a whole
                        // value points here (ast_new sets it to pos, the parser
-                       // moves it left for operators, calls and parentheses)
+                       // moves it left for operators, calls, parentheses and a
+                       // module's type, J.Value)
     Type *type;        // filled in by the checker; null until then, or after an error
     Ast_Any to_any;    // set by check_convert; the value keeps its own type
     bool is_constant;  // the checker knows the value while compiling, one scalar (spec 5.9); never
@@ -123,11 +124,28 @@ struct Ast {
                        // Type * it denotes here (check_expr.cpp's type_value)
 };
 
+// Who a top-level declaration is visible to (spec 2.14), set by the
+// #scope_* directive before it in its file (parser.cpp's
+// parse_top_level_declaration): every file starts at VISIBILITY_EXPORT.
+// - VISIBILITY_EXPORT, #scope_export: its scope's files, and any file that
+//   imports the scope;
+// - VISIBILITY_MODULE, #scope_module: its scope's files alone;
+// - VISIBILITY_FILE, #scope_file: its own file alone.
+// The procedures (an operator's aside, which is in no scope), globals,
+// constants, structs, unions and enums have one, and so has an #import,
+// which after #scope_file imports for its own file alone; a #load and a
+// #run take none. Which names a lookup finds by it is the checker's to say.
+enum Visibility : u8 { VISIBILITY_EXPORT, VISIBILITY_MODULE, VISIBILITY_FILE };
+
 // A type as written. Its node is at its first token: the name (an
 // instance's too), the '*', an array's, a view's or a resizable array's
-// '[', or a procedure type's '('.
+// '[', or a procedure type's '('. A module's type, J.Value or J.Map(K, V),
+// is at its name, as a member is, and starts at its qualifier.
 struct Ast_Type : Ast {
     String name;        // AST_TYPE_NAME; AST_TYPE_INSTANCE: the generic struct's
+    String qualifier;   // AST_TYPE_NAME and AST_TYPE_INSTANCE: J in J.Value or J.Map(K, V), the name of
+                        // the named import whose type it is (spec 2.14); empty for a type not qualified
+    Position qualifier_pos;  // where that qualifier is written
     Ast_Type *pointee;  // AST_TYPE_POINTER
     Ast *count;         // AST_TYPE_ARRAY: N in [N]T, an expression the checker needs to be a constant
     Ast_Type *element;  // AST_TYPE_ARRAY, AST_TYPE_VIEW and AST_TYPE_RESIZABLE: T in [N]T, []T and [..]T
@@ -230,12 +248,15 @@ struct Ast_Var;
 // -> Vec2 { ... }`, is a procedure as any other, at its 'operator' keyword,
 // its op the operator's token. The parser names it `operator+`; its check,
 // once its signature is known, by its parameters' types, `operator+(Vec2,
-// Vec2)` (checker.cpp's operator_name), its name in every message, in the
-// debugger and in the interpreter's frames, and gives it a symbol of its
-// own. It declares no name: no scope has it, and only the uses of its
-// operator find it (Checker.operators).
+// Vec2)` (checker.cpp's operator_name), its name in every message, and so,
+// its types as a debugger names them, in the debugger and in the
+// interpreter's frames (debug_name), and gives it a symbol of its own. It
+// declares no name: no scope has it, and only the uses of its operator find
+// it (Checker.operators).
 struct Ast_Proc : Ast {
     String name;
+    Visibility visibility;      // the #scope_* before it in its file (spec 2.14); an operator's stays
+                                // VISIBILITY_EXPORT, unread: an operator is in no scope
     Array<Ast_Param *> params;  // the named parameters (with C's '..', its fixed parameters)
     bool is_c_variadic;         // its list ends with C's bare '..': it takes more arguments after
                                 // params, as a C function declared with '...' does (spec 7.6); a
@@ -279,6 +300,10 @@ struct Ast_Proc : Ast {
                                 // 0 without defaults, when a default is past MAX_DEPTH (said there, so
                                 // a chain is said once per 1000 levels), and for a procedure refused
                                 // defaults ('..T', C's '..', #compiler), whose defaults go unchecked
+    bool is_program_main;             // the program scope's main, whatever its visibility (spec 7.4, 2.14):
+                                      // where the program starts, set by the checker (checker.cpp's
+                                      // declare_top_level) on the one that has the name; a module's main is
+                                      // an ordinary procedure
     bool is_generic;                  // a parameter declares a type parameter, $T, or is baked, $T: Type or
                                       // $N: int (spec 7.11): set by the parser; cleared on an instance's
                                       // copy, whose T and N are bound
@@ -298,6 +323,10 @@ struct Ast_Proc : Ast {
     Position symmetric_pos;           // where that #symmetric is written
     String symbol;                    // an operator's symbol, operator$add$Vec2$Vec2, set with its name by its
                                       // check (checker.cpp's check_operator_declaration); empty for any other
+    String debug_name;                // an operator's name in the debugger and the interpreter's frames, set
+                                      // with its symbol: its name with its parameters' types as
+                                      // type_name_debug writes them, operator+(Box$2(int), json::Color), so
+                                      // two that read alike in messages differ there; empty for any other
     bool refused;                     // an operator's declaration said a mistake of its own (spec 7.13): one
                                       // of its rules', a generic's signature's, or check_operator_duplicates':
                                       // no use chooses it, and a use it would have served says nothing more.
@@ -375,8 +404,12 @@ struct Ast_Instance {
     Array<Ast *> bindings;     // an Ast_Alias per type parameter, an Ast_Const per constant one ($N: int,
                                // its value folded, a string's its data), in the order the generic
                                // declares them
-    String name;               // max(T = int): its name in the debugger and the interpreter's frames; a
-                               // struct's, Map(string, int), its type's
+    String name;               // max(T = int): its name in messages; a struct's, Map(string, int), its
+                               // type's
+    String debug_name;         // a procedure's name in the debugger and the interpreter's frames: name,
+                               // its types as type_name_debug writes them, show(T = n1::Hidden), so two
+                               // instances whose types read alike differ there, as a struct instance's
+                               // Type.debug_name does; a struct's has none
     String symbol;             // max$T$int: its procedure's symbol, unique in the program; a struct's
                                // has none
     String shown;              // "K = string, V = int": the bindings as its chain line writes them, as
@@ -399,6 +432,7 @@ struct Ast_Instance {
 // type, and pos is its name's.
 struct Ast_Var : Ast {
     String name;
+    Visibility visibility;  // a global's: the #scope_* before it in its file (spec 2.14)
     Ast_Type *type_expr;    // null for :=
     Ast *value;             // null: zeroed, or left uninitialised (---)
     bool is_uninitialized;  // = ---
@@ -421,6 +455,7 @@ struct Ast_Var : Ast {
 // member an Ast_Int (Ast_Enum).
 struct Ast_Const : Ast {
     String name;
+    Visibility visibility;  // a top-level one's: the #scope_* before it in its file (spec 2.14)
     Ast *value;
     Ast_Proc *proc;       // a constant that names a procedure (OP :: add;), as the procedure's own
                           // type (checker.cpp's check_const_value): that procedure. It's
@@ -485,6 +520,8 @@ struct Ast_Field : Ast {
 // check_generic_struct) uses `resolve`.
 struct Ast_Struct : Ast {
     String name;                // empty for an anonymous member's
+    Visibility visibility;      // the #scope_* before it in its file (spec 2.14); an anonymous member's
+                                // stays VISIBILITY_EXPORT, unread
     Array<Ast_Field *> fields;  // in order, which is their order in memory (a union's all at 0, a
                                 // tagged union's all at one offset after its tag)
     Ast_Resolve resolve;        // its layout is worked out where first needed (checker.cpp's
@@ -533,6 +570,7 @@ struct Ast_Struct : Ast {
 // it, where it's written Mode.FREE, or .FREE where the type is known.
 struct Ast_Enum : Ast {
     String name;
+    Visibility visibility;       // the #scope_* before it in its file (spec 2.14)
     Ast_Type *type_expr;         // the integer type's name after the keyword, or null: int
     bool is_flags;               // enum_flags
     Array<Ast_Const *> members;  // in order, at their names; an implicit one's value is null until
@@ -777,14 +815,26 @@ struct Ast_Call : Ast {
                         // first, then args[0], then they're passed in order
 };
 
+struct Ast_Load;
+
+// A name, or a module's name reached through a named import, J.x (spec
+// 2.14). The parser can't tell J.x from a field, v.x, and reads it as an
+// Ast_Member; the checker, which knows J names a named import, makes that
+// member this name, in place (check_expr.cpp's name_module_member), so
+// every later stage reads it as any name: module the import, pos at x,
+// start where the member started. An Ast_Member has room for it.
 struct Ast_Name : Ast {
     String name;
     Ast *decl;  // what it means, found by the checker: an Ast_Var, Ast_Const, Ast_Param or Ast_Proc,
                 // or an Ast_Struct, an Ast_Enum, an instance's Ast_Alias (spec 7.11) or a type
                 // alias's (spec 3.22), whose name is a type, not a value (reported),
-                // or an Ast_Builtin, which only a call's callee may name (spec 3.17)
+                // or an Ast_Builtin, which only a call's callee may name (spec 3.17); or a named
+                // import's Ast_Load, J alone, which is no value (reported)
     Ast *through;  // a using parameter's field (spec 3.21): the chain it means, e.position, whose innermost
                    // operand is an Ast_Name naming the parameter; decl is the parameter. Null otherwise
+    Ast_Load *module;     // J.x: the named import J it's reached through, whose module's public names
+                          // alone it's looked up in; null for a name written alone
+    Position module_pos;  // J.x: where J is written
 };
 
 struct Ast_String : Ast {
@@ -914,18 +964,29 @@ struct Ast_Multi_Var : Ast {
 };
 
 // `#load "PATH";` or `#import "NAME";`, a top-level declaration: the file at
-// PATH, or the module NAME's module.rig, is part of the program too, its
-// top-level declarations in the program's one top-level scope. The parser
-// only records it; the loader finds and reads the file (load.h). pos is the
-// '#load' or the '#import'.
+// PATH, or the module NAME's module.rig, is part of the program too: a
+// #load's file's top-level declarations in the scope of the file holding it,
+// an #import's module's in the module's own, whose public names the holder's
+// scope then sees (spec 2.14). Or a named import, `J :: #import "NAME";`
+// (spec 2.14), whose module is reached as J.x. The parser only records it;
+// the loader finds and reads the file (load.h). pos is the '#load' or the
+// '#import', a named import's too.
 struct Ast_Load : Ast {
     String path;        // the string literal's bytes, escapes decoded: the path before it's resolved
                         // against the loading file's directory, or the module's name
     Position path_pos;  // the string literal, where messages about the file point
-    bool is_import;     // #import "NAME": path holds NAME, a module that ships with rig (spec 2.14),
-                        // which the loader finds; #load "PATH" otherwise
+    bool is_import;     // #import "NAME": path holds NAME, a module (spec 2.14), which the loader
+                        // finds; #load "PATH" otherwise
+    String alias;       // J in J :: #import "json";, a named import's name; empty for a plain #import and
+                        // a #load
+    Position alias_pos;  // where that name is written
+    Visibility visibility;  // the #scope_* before it in its file (spec 2.14): an #import's, a named
+                            // import's name's too, and a #load's, read only when it is an #import
+                            // (imports >= 0)
     s32 file;           // the loader's: the file it names (Position.file), read now or known already by its
                         // identity; -1 when it failed or wasn't followed (a branch not taken)
+    s32 imports;        // the scope an #import, or a #load of a module's module.rig, imports;
+                        // -1 for a plain #load or a failed one
 };
 
 // #run: code run while compiling (spec 7.8). pos is the '#run'.
@@ -986,6 +1047,16 @@ enum System : u8 { SYSTEM_NONE = 0, SYSTEM_WINDOWS = 1, SYSTEM_LINUX = 2 };
 // The system rig runs on (_WIN32 decides, as load.cpp's HOST_IS_WINDOWS).
 System host_system();
 
+// A scope of the program (spec 2.14): the program's, or a module's. The
+// loader makes them (load.h), one for the program and one for each module
+// as its module.rig is first reached, and says which each file is in
+// (Ast_File.file_scope).
+struct Ast_Scope {
+    String name;         // "program", or the module's name
+    String imported_as;  // the program's, when a load imports it as a module's (spec 2.14): that module's name
+    s32 module_file;     // its module.rig's file index; -1 for the program
+};
+
 // A "'X' is not a type" said of constant X where a type is written: X, and
 // the message's index in the Diagnostics, so check() can withdraw it once X
 // turns out to have failed by a mistake of its own (checker.cpp's
@@ -1033,10 +1104,20 @@ struct Constant_Not_A_Type {
 // program reached the Compiler module, which with no main makes it a build
 // program (ast_is_build_program, spec 7.9).
 //
+// scopes, file_scope and preload_scope are the loader's (load.h): the
+// program's scope, and each module's, in the order first reached, and which
+// one each file is in, by Position.file. A tree no loader made (parse(), a
+// unit test's parse_into alone) has no scopes: every file is then the
+// program's, scope 0, and preload_scope is -1 (parse() sets it so; a tree
+// made zeroed, as a test's can be, has no scopes all the same, which the
+// stages read first). Preload's scope is scopes[1], since it's reached right
+// after the main file, or the program's when the main file is its module.rig.
+//
 // load_failure is the loader's too (load.h): why the program couldn't be
-// loaded at all, Preload not found or not read, for the caller to say after
-// its own prefix, "rig: error: " for rig and "unit-tests: error: " for the
-// interpret mode; empty when it was loaded. It is in the arena.
+// loaded at all, Preload not found or not read, or the project's rig.lock not
+// read or not one rig reads, for the caller to say after its own prefix,
+// "rig: error: " for rig and "unit-tests: error: " for the interpret mode;
+// empty when it was loaded. It is in the arena.
 //
 // system is the system the program is built for, what the predeclared OS
 // is (spec 2.5): SYSTEM_NONE, as parse() leaves it, means the host's
@@ -1056,8 +1137,12 @@ struct Ast_File {
                             // further file (load.h)
     System system;          // what OS is (spec 2.5): SYSTEM_NONE means the host's (host_system)
     Array<s32> order;       // order[f]: file f's place in load order, as Source_File.order; empty: each file's index
-    String load_failure;    // why the program couldn't be loaded at all (above): Preload not found or not read;
-                            // empty when it was
+    String load_failure;    // why the program couldn't be loaded at all (above): Preload not found or not read,
+                            // or the project's rig.lock not read or not right; empty when it was
+    Array<Ast_Scope> scopes;  // [0] the program's, then each module as first reached
+                              // (Preload's first of them, [1]); empty for a tree no loader made
+    Array<s32> file_scope;    // file_scope[f]: file f's scope; a file past its end is the program's
+    s32 preload_scope;        // -1 without Preload
     // Preload's, found by the checker (checker.cpp's declare_top_level), spec
     // 7.10, 3.17, 7.2 and 3.16; all null without Preload, whose programs have
     // no context, no resizable arrays, no caller locations and no Type_Info:
@@ -1113,10 +1198,36 @@ struct Ast_File {
 bool ast_in_parentheses(Ast *e);
 
 // Whether the program is a build program (spec 7.9): it reaches the Compiler
-// module and has no procedure called main, a broken one included (a broken
-// main is the main of an ordinary program the parser gave up on). A global
-// called main is no procedure, and doesn't count.
+// module and has no procedure called main in a file of the program's own
+// scope, a broken one included (a broken main is the main of an ordinary
+// program the parser gave up on). A global called main is no procedure, and
+// doesn't count, nor does a module's main (spec 2.14), which is an
+// ordinary procedure.
 bool ast_is_build_program(Ast_File *file);
+
+// The scope file f is in (Ast_File.file_scope): 0, the program's, for a file
+// past its end and in a tree no loader made, which has no scopes.
+s32 ast_scope_of(Ast_File *file, s32 f);
+
+// Who top-level declaration `node` is visible to (spec 2.14, Visibility):
+// its #scope_*'s, a named import's for its name; VISIBILITY_EXPORT for a
+// node of any other kind.
+Visibility ast_visibility(Ast *node);
+
+// The top-level names that scope `scope` of `file` makes public (visibility EXPORT, its files' alone),
+// sorted, in the arena: what a README lists.
+//
+// They are the names of its procedures, globals, constants (type aliases among them), structs, unions
+// and enums declared under #scope_export, or before any #scope_* (spec 2.14), in the files of that
+// scope, the taken branches of its top-level #ifs included, each once, in byte order. An operator is
+// in no scope, so it has none, nor has a broken entry, which the parser gave up on; nor is a named
+// import's name among them, which is never public. The list's elements are in the arena too, so the
+// caller neither frees it nor adds to it.
+Array<String> ast_public_names(Ast_File *file, s32 scope, Arena *a);
+
+// Whether position a comes before position b in the program: file by file
+// in load order (Ast_File.order), then line and column.
+bool ast_before(Ast_File *file, Position a, Position b);
 
 // Adds top-level declaration `decl` to file's list for its kind: procs (Ast_Proc), loads, runs, ifs,
 // else globals. parse_into does, and the loader for a taken branch's declarations.

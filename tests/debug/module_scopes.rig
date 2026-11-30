@@ -1,0 +1,37 @@
+// A debugger's view of module scopes (spec 2.14, 10.7; bin/run-tests runs
+// it under gdb with module_scopes.gdb and under cdb with
+// module_scopes.cdb): shapes and paint, of tests/debug/modules, each
+// declare a #scope_module helper, a Color, and a #scope_file Node, laid out
+// otherwise than the other's, and shapes a second Node in its nodes.rig;
+// each module points a global at a value of each. The program's generic Box
+// is instantiated with each module's Color, Box(shapes::Color) and
+// Box(paint::Color) to a debugger. gdb's `break helper` stops in both
+// modules' helpers; cdb names each in its module's namespace, and finds
+// the right layout behind every pointer, a view's data too, each module's
+// []Color named apart ([]shapes::Color). cdb's `bp` needs the namespace,
+// and `bm` with a wildcard before the name sets one in each module. gdb
+// takes no namespace: `break shapes::helper` finds nothing. measure's
+// generic, given shapes' Node and paint's, has two instances, which
+// messages would name alike and a debugger names apart, measure(T =
+// shapes::Node) and measure(T = paint::Node), as it does shapes' two
+// operator+, one over each of its Nodes. main can't name the helpers: each
+// module's public procedure calls its own. cdb's `x` and `bm` list their
+// matches in an order a test can't rely on, so the script runs each twice,
+// and each name is found whichever comes first.
+S :: #import "shapes";
+P :: #import "paint";
+
+Box :: struct (T: Type) { held: T; }
+
+s_box: Box(S.Color);
+p_box: Box(P.Color);
+box_s: *Box(S.Color);
+box_p: *Box(P.Color);
+
+main :: () {
+    s_box.held = S.Color.{11, 12};
+    p_box.held = P.Color.{13, 14};
+    box_s = *s_box;
+    box_p = *p_box;
+    total := S.shapes_run() + P.paint_run();
+}

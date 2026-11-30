@@ -104,7 +104,10 @@ struct Backend {
     // Type's address, as bytes: each Rig type exists once (types.h), so its
     // address names it.
     Table<Debug_Type> debug_types;
-    Arena *arena;             // where the build allocates: the table's keys, types' names
+    // Each module's DINamespace, by the module's name, made the first time
+    // one of its declarations needs it (debug_namespace).
+    Table<LLVMMetadataRef> namespaces;
+    Arena *arena;             // where the build allocates: the tables' keys, types' names
     Type *context_type;       // Preload's Context (Ir_Module.context_type), for the debug types of
                               // procedure types: one that isn't #c_call takes a *Context
                               // (spec 10.7); null without Preload
@@ -686,6 +689,18 @@ static LLVMValueRef llvm_global(Body *body, s32 n) {
 //   at all.) A constant holding data, or a pointer to a literal, is a
 //   DIGlobalVariable attached to its read-only const.N, as a Rig global is
 //   to its own: a body's scoped to its block.
+// - Namespaces (DINamespace, issue #252, spec 10.7), one per module, named
+//   after it (debug_namespace): each of a module's procedures, globals,
+//   top-level constants, structs, unions and enums, and its generics'
+//   instances, is scoped in its module's, still in its file, so cdb names
+//   them json::skip_spaces and struct json::Color. The program's and
+//   Preload's are in none. The unit stays C (begin_debug_info), and gdb,
+//   which reads no namespace of a C unit, names them as before,
+//   skip_spaces, so its `break skip_spaces` stops in every module's.
+//   Within a namespace no two types share a name (Type.debug_name; a view
+//   or a resizable array, in none, is named after its element's,
+//   []json::Color: composite_name), as cdb finds the layout behind a
+//   pointer by the struct's name alone.
 //
 // The IR knows all of it (ir.h's "Debug information"): each instruction's
 // position and scope, each procedure's source name, position, scopes and
@@ -887,6 +902,27 @@ static LLVMMetadataRef debug_file(Backend *b, Position pos) {
     return b->files[pos.file];
 }
 
+// The namespace a module's declarations are in, named `name` (spec 10.7):
+// a DINamespace at the top, in no other, made once; null for an empty name,
+// the program's and Preload's, which are in none. Not exported: its names
+// are written qualified (cdb's json::skip_spaces).
+static LLVMMetadataRef debug_namespace(Backend *b, String name) {
+    if (!name.count) return nullptr;
+    LLVMMetadataRef *made = table_get(&b->namespaces, name);
+    if (made) return *made;
+    LLVMMetadataRef ns = LLVMDIBuilderCreateNameSpace(b->debug, nullptr, (const char *)name.data,
+                                                      (size_t)name.count, 0);
+    table_put(&b->namespaces, string_copy(b->arena, name), ns);
+    return ns;
+}
+
+// The scope of a declaration in namespace `name` (debug_namespace), declared
+// in `file`: the namespace, or, in none, `file`.
+static LLVMMetadataRef declaration_scope(Backend *b, String name, LLVMMetadataRef file) {
+    LLVMMetadataRef ns = debug_namespace(b, name);
+    return ns ? ns : file;
+}
+
 // The declaration of t, a struct's or an enum's, at the line that declares
 // it; null for any other type. An enum the compiler declares itself is at
 // line 0 of no file: it has none either.
@@ -910,6 +946,13 @@ static unsigned type_debug_line(Type *t) {
     return declaration ? (unsigned)declaration->pos.line : 0;
 }
 
+// The scope of t's debug type: a module's struct's, union's or enum's, an
+// instance's of its generic too, is its module's namespace (Type.debug_scope,
+// spec 10.7); any other's is its file (type_debug_file).
+static LLVMMetadataRef type_debug_scope(Backend *b, Type *t) {
+    return declaration_scope(b, t->debug_scope, type_debug_file(b, t));
+}
+
 // A member of the struct type `in`, which is in `file`: a field's name,
 // line, size and offset (in bytes here; in bits, as DWARF has them, in the
 // node) and debug type.
@@ -926,11 +969,19 @@ static unsigned composite_tag(Type *t) {
     return t->kind == TYPE_STRUCT && t->is_union ? DW_TAG_union_type : DW_TAG_structure_type;
 }
 
-// The name of t's composite debug type: a struct's or a union's own, empty
-// for an anonymous member's, which C's have none of either (spec 3.19); any
-// other type's as Rig names it ("[]int", "string").
+// The name of t's composite debug type: a struct's or a union's own, as a
+// debugger names it (Type.debug_name: Node$2, an instance's Box(json::Color);
+// spec 10.7), in its namespace (type_debug_scope); empty for an anonymous
+// member's, which C's have none of either (spec 3.19); any other type's,
+// in no namespace, as Rig names it with its element named as a debugger
+// names it (type_name_debug: "[]int", "string", "[]json::Color",
+// "[..]Node$2"). So no two of the program's types share a name in one
+// namespace, which cdb needs: it finds the layout behind a pointer by the
+// struct's name alone, and json's []Color and paint's would otherwise be
+// one "[]Color".
 static String composite_name(Backend *b, Type *t) {
-    return t->kind == TYPE_STRUCT ? t->name : type_name(b->arena, t);
+    if (t->kind != TYPE_STRUCT) return type_name_debug(b->arena, t);
+    return t->debug_name.count ? t->debug_name : t->name;
 }
 
 // What stands for t below DEBUG_TYPE_LEVELS levels: one level, with no
@@ -947,7 +998,8 @@ static Debug_Type stand_in_debug_type(Backend *b, Type *t) {
     unsigned line = type_debug_line(t);
     LLVMMetadataRef file = type_debug_file(b, t);
     return {LLVMDIBuilderCreateForwardDecl(b->debug, composite_tag(t), (const char *)name.data, (size_t)name.count,
-                                           file, file, line, 0, (u64)t->size * 8, (u32)t->align * 8, "", 0),
+                                           type_debug_scope(b, t), file, line, 0, (u64)t->size * 8,
+                                           (u32)t->align * 8, "", 0),
             1};
 }
 
@@ -967,7 +1019,8 @@ static LLVMMetadataRef part_debug_type(Backend *b, Type *part, s32 depth, s32 *l
 
 // A struct type, t, named `name`, made `depth` levels down, in its file at
 // its line (type_debug_file, type_debug_line: a view, a string or a
-// resizable array, which no line declares, is in the main file at line 0).
+// resizable array, which no line declares, is in the main file at line 0),
+// scoped in its module's namespace or else its file (type_debug_scope).
 // A union is made the same way as a union type (composite_tag, spec 3.19),
 // and an anonymous member's struct or union has no name, as C's has none,
 // at its keyword's line (its declaration, Type.decl); a tagged union's
@@ -992,9 +1045,10 @@ static Debug_Type debug_struct(Backend *b, Type *t, String name, s32 depth,
                                                    LLVMMetadataRef file, LLVMMetadataRef *members,
                                                    s32 *levels)) {
     LLVMMetadataRef file = type_debug_file(b, t);
+    LLVMMetadataRef scope = type_debug_scope(b, t);
     unsigned line = type_debug_line(t);
     LLVMMetadataRef temporary = LLVMDIBuilderCreateReplaceableCompositeType(
-        b->debug, composite_tag(t), (const char *)name.data, (size_t)name.count, file, file, line, 0,
+        b->debug, composite_tag(t), (const char *)name.data, (size_t)name.count, scope, file, line, 0,
         (u64)t->size * 8, (u32)t->align * 8, LLVMDIFlagZero, "", 0);
     remember_debug_type(b, t, Debug_Type{temporary, 1});
     // A tagged union has two at most, whatever its members: the tag, and the
@@ -1006,10 +1060,10 @@ static Debug_Type debug_struct(Backend *b, Type *t, String name, s32 depth,
     // A union is a union type, its members all at offset 0 (spec 3.19).
     LLVMMetadataRef real =
         composite_tag(t) == DW_TAG_union_type
-            ? LLVMDIBuilderCreateUnionType(b->debug, file, (const char *)name.data, (size_t)name.count, file, line,
+            ? LLVMDIBuilderCreateUnionType(b->debug, scope, (const char *)name.data, (size_t)name.count, file, line,
                                            (u64)t->size * 8, (u32)t->align * 8, LLVMDIFlagZero, members,
                                            (unsigned)count, 0, "", 0)
-            : LLVMDIBuilderCreateStructType(b->debug, file, (const char *)name.data, (size_t)name.count, file, line,
+            : LLVMDIBuilderCreateStructType(b->debug, scope, (const char *)name.data, (size_t)name.count, file, line,
                                             (u64)t->size * 8, (u32)t->align * 8, LLVMDIFlagZero, nullptr, members,
                                             (unsigned)count, 0, nullptr, "", 0);
     LLVMMetadataReplaceAllUsesWith(temporary, real);
@@ -1200,8 +1254,11 @@ static Debug_Type debug_enum(Backend *b, Type *t) {
     }
     LLVMMetadataRef file = type_debug_file(b, t);
     LLVMMetadataRef base = debug_type_at(b, t->underlying, 0).node;
+    // Named as a debugger names it (Type.debug_name: Mode$2 beside another
+    // file's #scope_file Mode), in its module's namespace (type_debug_scope).
+    String name = t->debug_name.count ? t->debug_name : t->name;
     LLVMMetadataRef node = LLVMDIBuilderCreateEnumerationType(
-        b->debug, file, (const char *)t->name.data, (size_t)t->name.count, file, type_debug_line(t),
+        b->debug, type_debug_scope(b, t), (const char *)name.data, (size_t)name.count, file, type_debug_line(t),
         (u64)t->size * 8, (u32)t->align * 8, members, (unsigned)e->members.count, base);
     return remember_debug_type(b, t, Debug_Type{node, 2});
 }
@@ -1376,9 +1433,10 @@ static Debug_Type debug_type_at(Backend *b, Type *t, s32 depth) {
         return remember_debug_type(b, t, Debug_Type{debug_pointer(b, signature), levels});
     }
     case TYPE_VIEW:
-    case TYPE_STRING: return debug_struct(b, t, type_name(b->arena, t), depth, view_members);
-    case TYPE_RESIZABLE: return debug_struct(b, t, type_name(b->arena, t), depth, resizable_members);
-    case TYPE_STRUCT: return debug_struct(b, t, t->name, depth, t->is_tagged ? tagged_members : struct_members);
+    case TYPE_STRING: return debug_struct(b, t, composite_name(b, t), depth, view_members);
+    case TYPE_RESIZABLE: return debug_struct(b, t, composite_name(b, t), depth, resizable_members);
+    case TYPE_STRUCT:
+        return debug_struct(b, t, composite_name(b, t), depth, t->is_tagged ? tagged_members : struct_members);
     default: RIG_ASSERT(!"a type no variable has"); return {};
     }
 }
@@ -1473,10 +1531,14 @@ static void begin_procedure_debug_info(Backend *b, Arena *a, Ir_Proc *p, LLVMVal
     // in, which is where its scopes, its variables and so every line of its
     // body are (ir.h's "Positions"): a location names no file of its own,
     // and takes its scope's, so a breakpoint on a line of a loaded file,
-    // and a stop or a backtrace there, finds that file.
+    // and a stop or a backtrace there, finds that file. A module's is
+    // scoped in its module's namespace (Ir_Proc.debug_scope, spec 10.7),
+    // still in its file: cdb names it json::skip_spaces, and gdb, which
+    // reads no namespace in a C unit, skip_spaces.
     LLVMMetadataRef file = debug_file(b, p->pos);
     LLVMMetadataRef subprogram = LLVMDIBuilderCreateFunction(
-        b->debug, file, (const char *)p->source_name.data, (size_t)p->source_name.count, nullptr, 0, file,
+        b->debug, declaration_scope(b, p->debug_scope, file), (const char *)p->source_name.data,
+        (size_t)p->source_name.count, nullptr, 0, file,
         (unsigned)p->pos.line, type, !p->is_export, 1, (unsigned)p->body.line, LLVMDIFlagPrototyped, b->optimize);
     LLVMSetSubprogram(function, subprogram);
 
@@ -2154,12 +2216,15 @@ static LLVMTypeRef byte_global(LLVMContextRef c, Arena *a, Ir_Module *m, Ir_Glob
 // so a C name is always C's: a procedure or a global of the program with
 // the same name, free or malloc, is the one LLVM renames (free.1), and as
 // an internal symbol it works the same under any name. Rig names don't
-// clash with C names, so the program may well have both (spec 7.6), and
-// the optimiser, which knows C's functions by name, mustn't take the
-// program's for C's (mark_definition). Not every symbol of the program is
-// internal, though: main is exported, the entry point the program's
-// start-up code calls by that name, and renamed main.1 the program
-// wouldn't link. So the checker refuses main as a C name, and the names
+// clash with C names, so the program may well have both (spec 7.6), and the
+// optimiser, which knows C's functions by name, mustn't take the program's
+// for C's (mark_definition). Not every symbol of the program is internal,
+// though: main is exported, the entry point the program's start-up code
+// calls by that name, and renamed main.1 the program wouldn't link. So no
+// other procedure or global of the program is named main: main is the
+// program's main's symbol alone, a module's main procedure or global being
+// MODULE.main and any other of the program's main$2 (lower.cpp's
+// symbol_of), and the checker refuses main as a C name, and the names
 // starting with __rig_, of the runtime's procedures, which a foreign
 // declaration would take (__rig_panic is defined before this, and the
 // declaration would be the one renamed): check_c_name.
@@ -2198,17 +2263,18 @@ static void declare_foreign_functions(Backend *b, Ir_Module *m, Arena *a, LLVMVa
 }
 
 // The top-level constants (Ir_Module.constants) a debugger shows, each a
-// DIGlobalVariable named as in the source, of the type it's shown as,
-// local to the unit as a Rig global is, at its line of the file that
-// declares it (the debug comment's "Constants"). A number, a bool or null
-// (IR_VAR_CONSTANT) is in a global variable expression of its value,
-// DW_OP_constu of its bits and DW_OP_stack_value, attached to nothing: the
-// DIBuilder lists it in the unit's globals, and LLVM writes it as
-// CodeView's S_CONSTANT, DWARF's DW_AT_const_value. (A negative integer's
-// bits are its two's complement, extended to 64: a debugger reads them by
-// the type, as wide as it is, signed or not.) Data, or a pointer to a
-// literal (IR_VAR_GLOBAL), is in one whose expression is empty, attached
-// to its const.N, `globals`' LLVM global: its memory is the variable.
+// DIGlobalVariable named as in the source, a module's in its namespace
+// (Ir_Var.debug_scope, spec 10.7), of the type it's shown as, local to the
+// unit as a Rig global is, at its line of the file that declares it (the
+// debug comment's "Constants"). A number, a bool or null (IR_VAR_CONSTANT)
+// is in a global variable expression of its value, DW_OP_constu of its bits
+// and DW_OP_stack_value, attached to nothing: the DIBuilder lists it in the
+// unit's globals, and LLVM writes it as CodeView's S_CONSTANT, DWARF's
+// DW_AT_const_value. (A negative integer's bits are its two's complement,
+// extended to 64: a debugger reads them by the type, as wide as it is,
+// signed or not.) Data, or a pointer to a literal (IR_VAR_GLOBAL), is in
+// one whose expression is empty, attached to its const.N, `globals`' LLVM
+// global: its memory is the variable.
 static void describe_constants(Backend *b, Ir_Module *m, LLVMValueRef *globals) {
     LLVMMetadataRef plain = LLVMDIBuilderCreateExpression(b->debug, nullptr, 0);
     for (s64 i = 0; i < m->constants.count; i++) {
@@ -2217,8 +2283,9 @@ static void describe_constants(Backend *b, Ir_Module *m, LLVMValueRef *globals) 
             ? LLVMDIBuilderCreateConstantValueExpression(b->debug, debug_constant_bits(v->type, v->constant))
             : plain;
         LLVMMetadataRef variable = LLVMDIBuilderCreateGlobalVariableExpression(
-            b->debug, b->unit, (const char *)v->name.data, (size_t)v->name.count, "", 0, debug_file(b, v->pos),
-            (unsigned)v->pos.line, debug_type(b, v->type), 1, expression, nullptr, 0);
+            b->debug, declaration_scope(b, v->debug_scope, b->unit), (const char *)v->name.data,
+            (size_t)v->name.count, "", 0, debug_file(b, v->pos), (unsigned)v->pos.line, debug_type(b, v->type), 1,
+            expression, nullptr, 0);
         if (v->kind == IR_VAR_GLOBAL) {
             RIG_ASSERT(v->value >= 0 && v->value < m->globals.count);
             LLVMGlobalAddDebugInfo(globals[v->value], variable);
@@ -2332,25 +2399,30 @@ static bool backend_build(Backend *b, Ir_Module *m, Target t, bool optimize, Are
         globals[i] = global;
     }
     // Each Rig global a debugger can show: a DIGlobalVariable of its type,
-    // named as in the source (LLVM may have renamed the symbol, as it does a
-    // procedure's), local to the unit as the symbol is, at its line of the
-    // file that declares it, in a global variable expression whose expression
-    // is empty (the variable is the global's memory itself), attached to the
-    // LLVM global (!dbg). What the compiler makes (str.N, string.N, array.N,
-    // const.N, and type_info.N with its .members, .parameters, .results,
-    // .names and .values arrays and its .parameter.K values) has no Rig
-    // type, and none of its own: a constant's const.N gets that constant's
-    // variable instead, from the constants (describe_constants, and
-    // declare_variables for a body's), one per declaration of it lowered:
-    // each copy of deferred code declares it again (declare_variables). One
-    // holding a view's elements, or an expression #run's value, has none.
+    // named as in the source (Ir_Global.source_name; its symbol may be a
+    // module's, json.count, or a repeated one's, count$2, and LLVM may have
+    // renamed it, as it does a procedure's), a module's in its namespace
+    // (Ir_Global.debug_scope, spec 10.7), local to the unit as the symbol is,
+    // at its line of the file that declares it, in a global variable
+    // expression whose expression is empty (the variable is the global's
+    // memory itself), attached to the LLVM global (!dbg). What the compiler
+    // makes (str.N, string.N, array.N, const.N, and type_info.N with its
+    // .members, .parameters, .results, .names and .values arrays and its
+    // .parameter.K values) has no Rig type, and none of its own: a constant's
+    // const.N gets that constant's variable instead, from the constants
+    // (describe_constants, and declare_variables for a body's), one per
+    // declaration of it lowered: each copy of deferred code declares it again
+    // (declare_variables). One holding a view's elements, or an expression
+    // #run's value, has none.
     for (s64 i = 0; b->debug && i < m->globals.count; i++) {
         Ir_Global *g = &m->globals[i];
         if (!g->rig_type) continue;
         LLVMMetadataRef expression = LLVMDIBuilderCreateExpression(b->debug, nullptr, 0);
+        String name = g->source_name.count ? g->source_name : g->name;  // a module built by hand may have none
         LLVMMetadataRef variable = LLVMDIBuilderCreateGlobalVariableExpression(
-            b->debug, b->unit, (const char *)g->name.data, (size_t)g->name.count, "", 0, debug_file(b, g->pos),
-            (unsigned)g->pos.line, debug_type(b, g->rig_type), 1, expression, nullptr, 0);
+            b->debug, declaration_scope(b, g->debug_scope, b->unit), (const char *)name.data, (size_t)name.count,
+            "", 0, debug_file(b, g->pos), (unsigned)g->pos.line, debug_type(b, g->rig_type), 1, expression,
+            nullptr, 0);
         LLVMGlobalAddDebugInfo(globals[i], variable);
     }
     if (b->debug) describe_constants(b, m, globals);
@@ -2425,6 +2497,7 @@ static bool run_passes(Backend *b, Arena *a, String *error) {
 
 static void backend_free(Backend *b) {
     table_free(&b->debug_types);
+    table_free(&b->namespaces);
     if (b->debug) LLVMDisposeDIBuilder(b->debug);
     if (b->machine) LLVMDisposeTargetMachine(b->machine);
     if (b->module) LLVMDisposeModule(b->module);

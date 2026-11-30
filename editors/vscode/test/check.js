@@ -142,9 +142,10 @@ check('the problem matcher reads every diagnostic of tests/errors', () => {
             // A diagnostic is in the test's own file, in a file it loads, or
             // in a module's, where the runner writes @MODULES@ for the
             // repository's modules directory (an error inside an instance of
-            // one of Basic's generics, say).
+            // one of Basic's generics, say), and @PROJECT@ for tests/errors,
+            // whose modules/ holds modules of its own (spec 2.14).
             const own = `tests/errors/${name.replace(/\.err$/, '.rig')}`;
-            const module = /^@MODULES@\/[^/]+\/[^/]+\.rig$/.test(d.file);
+            const module = /^(?:@MODULES@|@PROJECT@\/modules)\/[^/]+\/[^/]+\.rig$/.test(d.file);
             assert.ok(d.file === own || /^tests\/errors\/load\/[^/]+\.rig$/.test(d.file) || module, `${where}: ${d.file}`);
             assert.ok(d.message.length > 0, where);
 
@@ -155,7 +156,9 @@ check('the problem matcher reads every diagnostic of tests/errors', () => {
             // caret line copies the source line's tabs, so one character
             // is one column here).
             if (source === undefined || caret === undefined || !/^ {4}/.test(source) || !/^ {4}/.test(caret)) continue;
-            const file = module ? path.join(root, 'modules', d.file.slice('@MODULES@/'.length)) : path.join(root, d.file);
+            const file = d.file.startsWith('@MODULES@/') ? path.join(root, 'modules', d.file.slice('@MODULES@/'.length))
+                : d.file.startsWith('@PROJECT@/') ? path.join(dir, d.file.slice('@PROJECT@/'.length))
+                : path.join(root, d.file);
             const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
             const sourceLine = text.split('\n')[d.line - 1].replace(/\r$/, '');
             assert.strictEqual(source, `    ${sourceLine}`, `${where}: line ${d.line} of ${d.file}`);
@@ -1190,6 +1193,35 @@ check('the grammar colours #type and the type after it', () => {
     assertScopes('#if A == #type (int) -> int || N == 3 {}', { N: null });
 });
 
+// Module scopes (issue #252, spec 2.14): a named import's name is a
+// module's, coloured as #foreign's library is, and #import after it, like
+// #scope_module, #scope_file and #scope_export, is a directive as any.
+check('the grammar colours a named import and the scope directives', () => {
+    assertScopes('J :: #import "json";', {
+        J: 'entity.name.namespace.rig',
+        '::': 'keyword.operator.declaration.rig',
+        '#import': 'keyword.other.directive.rig',
+    });
+    assertScopes('#scope_file', { '#scope_file': 'keyword.other.directive.rig' });
+    assertScopes('#scope_module', { '#scope_module': 'keyword.other.directive.rig' });
+    assertScopes('#scope_export', { '#scope_export': 'keyword.other.directive.rig' });
+    // A plain #import has no name before it.
+    assertScopes('#import "Basic";', { '#import': 'keyword.other.directive.rig' });
+    // A module's type, reached through the import's name, as written where
+    // a type goes: the name is the module's, the type after it a type.
+    assertScopes('v: J.Value;', { J: 'entity.name.namespace.rig', Value: TYPE });
+    assertScopes('f :: (p: *J.Value) -> J.Map(int, J.Key) {', {
+        J: 'entity.name.namespace.rig',
+        Value: TYPE,
+        Map: TYPE,
+        Key: TYPE,
+    });
+    // An alias of a module's type, or of a pointer to one, names a type:
+    // the alias is coloured as one.
+    assertScopes('V :: J.Vec2;', { V: TYPE, J: 'entity.name.namespace.rig', Vec2: TYPE });
+    assertScopes('P :: *J.Node;', { P: TYPE, Node: TYPE });
+});
+
 // Generic procedures (issue #226, spec 7.11): the '$' that declares a type
 // parameter has a scope of its own, and the name after it is a type's, as
 // every use of it is, in a procedure type's parameters too.
@@ -1369,24 +1401,24 @@ check('the grammar colours the types in every program of tests/run and tests/bui
         }
     }
     assert.ok(typeNames.has('Vec2') && typeNames.has('Node') && typeNames.has('Mode'));
-    // And a type alias's name (spec 3.22), as `v: V` colours its V as a
-    // type, learned from the given sources into `names`: a constant whose
-    // value is a type written with #type, or a procedure type written on one
-    // line as a signature (its '(' holding nothing or starting with a
-    // parameter, or its ')' followed by '->', as the grammar's rule reads
-    // it) with no body and no directive but #c_call; or one whose value is
-    // a name, after any '*' and '[...]', that is a type's, or such a name
-    // with arguments, a generic struct's instance, `Int_Pair ::
-    // Pair(int, int);` (spec 3.23). NAME :: X; is an alias when X is a
+    // And a type alias's name (spec 3.22), as `v: V` colours its V as a type,
+    // learned from the given sources into `names`: a constant whose value is a
+    // type written with #type, or a procedure type written on one line as a
+    // signature (its '(' holding nothing or starting with a parameter, or its
+    // ')' followed by '->', as the grammar's rule reads it) with no body and
+    // no directive but #c_call; or one whose value is a name, after any '*'
+    // and '[...]', that is a type's, or such a name with arguments, a generic
+    // struct's instance, `Int_Pair :: Pair(int, int);` (spec 3.23), or a
+    // module's, `V :: J.Vec2;` (spec 2.14). NAME :: X; is an alias when X is a
     // type: a built-in one, or one of the names known, an alias's included,
     // declared in any order, so the look goes on until it finds no more. A
-    // constant naming a value, `ADD :: add;` or `VERBOSE :: true;`, is
-    // none, nor is a value in parentheses, `N :: (1 + 2);`.
+    // constant naming a value, `ADD :: add;` or `VERBOSE :: true;`, is none,
+    // nor is a value in parentheses, `N :: (1 + 2);`.
     const builtIn = new RegExp(`^(?:${grammar().repository.types.match})$`);
     const learnAliases = (from, names) => {
         const aliases = [];   // [NAME, X] of each NAME :: X;, after any '*' and '[...]'
         for (const source of from) {
-            for (const m of source.matchAll(/\b([A-Za-z_]\w*)\s*::\s*(?:\*\s*|\[[^\][]*\]\s*)*([A-Za-z_]\w*)\s*(?:\([^;{}\n]*\)\s*)?;/g)) aliases.push([m[1], m[2]]);
+            for (const m of source.matchAll(/\b([A-Za-z_]\w*)\s*::\s*(?:\*\s*|\[[^\][]*\]\s*)*(?:[A-Za-z_]\w*\s*\.\s*)?([A-Za-z_]\w*)\s*(?:\([^;{}\n]*\)\s*)?;/g)) aliases.push([m[1], m[2]]);
             for (const m of source.matchAll(/\b([A-Za-z_]\w*)\s*::\s*#type\b/g)) names.add(m[1]);
             const signature = /^[ \t]*([A-Za-z_]\w*)[ \t]*::[ \t]*\((?:[ \t]*\)|[ \t]*(?:using[ \t]+)?\$?[A-Za-z_]\w*[ \t]*:(?!:)|[^;{#\n]*\)[ \t]*->)[^;{#\n]*(?:#c_call\b[^;{#\n]*)?;/gm;
             for (const m of source.matchAll(signature)) names.add(m[1]);
@@ -1441,8 +1473,9 @@ check('the grammar colours the types in every program of tests/run and tests/bui
                 const byProcedure = (checked[name] = checked[name] || {});
                 byProcedure[procedure[1]] = (byProcedure[procedure[1]] || 0) + what;
             };
-            // name: Type, with prefixes, outside comments and strings.
-            for (const m of text.matchAll(/\b([A-Za-z_]\w*)\s*(:)(?![:=])\s*((?:\*\s*|\[[^\][]*\]\s*)*)([A-Za-z_]\w*)/g)) {
+            // name: Type, with prefixes, outside comments and strings; a
+            // module's type, J.Value, its J the named import's (spec 2.14).
+            for (const m of text.matchAll(/\b([A-Za-z_]\w*)\s*(:)(?![:=])\s*((?:\*\s*|\[[^\][]*\]\s*)*)(?:[A-Za-z_]\w*\s*\.\s*)?([A-Za-z_]\w*)/g)) {
                 const colon = m.index + m[0].indexOf(':', m[1].length);
                 if (scopeAt(tokenized, colon, 1) !== 'punctuation.separator.colon.rig') continue;
                 const type = m.index + m[0].length - m[4].length;

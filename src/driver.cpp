@@ -135,10 +135,11 @@ String executable_path(Arena *a, String output, String name, Target t) {
 // tree, and registers each with d: messages name a file by its path as
 // given (a loaded one's from the file that loads it, an imported one's and
 // Preload's absolute, load.h), the debug information by its absolute path,
-// from the directory rig runs in (ir_lower). #import and Preload are looked
-// for in rig's own places (module_places); a Preload not found there, or
-// not read, stops the loading before anything is parsed
-// (Ast_File.load_failure).
+// from the directory rig runs in (ir_lower). #import looks in the program's
+// project first, then in rig's own places, and Preload in those places
+// alone (module_find); a Preload not found there, or not read, or a
+// project's rig.lock that can't be read or isn't right, stops the loading
+// before anything is parsed (Ast_File.load_failure).
 //
 // From compilation_check until compilation_end_runs, a #run's code may end
 // the process (C's exit), and the diagnostics found by then are printed as
@@ -165,6 +166,13 @@ struct Compilation {
     Build_State build;    // its calls of the Compiler module (compiler_module_call)
     Compile_Time *world;  // from compilation_check until compilation_end_runs
     Build_Times times;
+    // The program's project (load.h, spec 10.1): a workspace's is its build
+    // program's, given (spec 7.9), so its files' own rig.lock, if they have
+    // one, doesn't count; null for any other program, whose main file's
+    // path finds its own. `project` is the one used, in the arena, which a
+    // build program gives its workspaces.
+    const Project *given_project;
+    Project project;
 };
 
 // Loads the program whose main file, named `path`, holds `text`, read by
@@ -179,9 +187,10 @@ static void compilation_load_text(Compilation *c, String path, String text, cons
 // input, named `path` all the same), and stdin_for's text, and loads
 // (compilation_load_text). False when nothing could be loaded: the main file
 // or standard input couldn't be read, Preload, which every program imports,
-// couldn't be found or read (Ast_File.load_failure, load.h), or the program
-// doesn't reach stdin_for (unless a failed #if's branch names it, below),
-// said on stderr ("rig: error: ...").
+// couldn't be found or read, or the project's rig.lock couldn't be read or
+// isn't right (Ast_File.load_failure, load.h), or the program doesn't reach
+// stdin_for (unless a failed #if's branch names it, below), said on stderr
+// ("rig: error: ...").
 //
 // stdin_for, when not empty, is the file whose text is read from standard
 // input once the main file has been read (rig check --stdin-for): one the
@@ -203,6 +212,10 @@ static void compilation_load_text(Compilation *c, String path, String text, cons
 // named as add_build_file resolved them: each is read as the main file is,
 // after it, and one that can't be read is said in the same words. The
 // loader puts them right after the main file (load.h).
+//
+// The program's project is c->given_project when there's one (a
+// workspace's), else the one its main file's path finds; the one used is
+// kept in c->project (Load_Options.project, project_found).
 static bool compilation_load(Compilation *c, String path, bool from_stdin, String stdin_for,
                              Array<String> more_files = {}) {
     s64 start = os_nanoseconds();
@@ -245,15 +258,18 @@ static bool compilation_load(Compilation *c, String path, bool from_stdin, Strin
     options.stdin_for_undecided = &undecided;
     options.more_files = more_files;
     options.more_texts = more_texts;
+    options.project = c->given_project;
+    options.project_found = &c->project;
     compilation_load_text(c, path, text, &options);
     array_free(&more_texts);
     // Loading ends here: what's below only decides whether to stop, and a
     // build that stops prints no report.
     c->times.phases[PHASE_LOADING] = os_nanoseconds() - start;
     c->times.lines = program_lines(&c->d);
-    // No Preload to be found or read: the loader stopped before parsing
-    // anything, so nothing is to be checked, and what it says about
-    // stdin_for would be about a program it never read.
+    // No Preload to be found or read, or a project's rig.lock that can't be
+    // read or isn't right: the loader stopped before parsing anything, so
+    // nothing is to be checked, and what it says about stdin_for would be
+    // about a program it never read.
     if (c->tree->load_failure.count) {
         fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(c->tree->load_failure));
         return false;
@@ -432,6 +448,9 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
     // The files after the first, a view of w's list that the loader only
     // reads.
     Array<String> more_files = {w->files.data + 1, w->files.count - 1, w->files.count - 1};
+    // Its modules are found from the build program's project, wherever its
+    // files are (spec 7.9).
+    c->given_project = &build->project;
     if (!compilation_load(c, w->files[0], false, {}, more_files)) return false;
     if (ast_is_build_program(c->tree)) {
         // Its files' own errors first, the loader's and the parser's: a

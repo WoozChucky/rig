@@ -1,13 +1,13 @@
 // load.h: reading a program's files (issue #112).
 //
-// A program can be several files: `#load "world/map.rig";` at the top
-// level of one names another, whose declarations join the program's one
-// top-level scope (spec 2.13). The parser only records each #load
-// (Ast_Load); the loader takes the main file's text, as the driver read it,
-// reads every file the program loads, but the one whose text the caller may
-// give in place of the file's (rig check --stdin-for, below), and parses
-// them all into one tree (parse_into), for the checker to check as it would
-// one file.
+// A program can be several files: `#load "world/map.rig";` at the top level
+// of one names another, whose declarations join those of the file that
+// loads it, in its scope (spec 2.13, below). The parser only records each
+// #load (Ast_Load); the loader takes the main file's text, as the driver
+// read it, reads every file the program loads, but the one whose text the
+// caller may give in place of the file's (rig check --stdin-for, below),
+// and parses them all into one tree (parse_into), for the checker to check
+// as it would one file.
 //
 // The rules:
 // - A #load's path is relative to the directory of the file holding it, as
@@ -55,48 +55,89 @@
 //   'src/x.txt' isn't a .rig file           (the file isn't read)
 //   cannot read 'src/x.rig': MESSAGE        (MESSAGE the system's, os_error_message)
 //
-// `#import "Basic";` (spec 2.14) loads a module that ships with rig: the
-// module NAME is the file NAME/module.rig in the first of the places beside
-// rig that has it (Module_Places, module_lookup). A module's name is
-// letters, digits and '_', a letter first, so it's never a path, and it's
-// matched as written, on Windows too. The file found is named by its
-// absolute path, and from there it's a #load of that path: the same
-// identity, so a module imported twice (Preload, which every program
-// imports, below, and imports again with #import "Preload"; is the usual
-// case), or imported and #loaded by a path, is read once, under the name of
-// whichever reached it first; its own #loads relative to it; the same error
-// when it can't be read. Its errors, at the #import's string, each also
-// losing the file:
+// A program has a project (spec 10.1, Project): the directory of the
+// nearest rig.lock above its main file, the main file's own directory when
+// there's none. A workspace of a build program (spec 7.9) is given its
+// build program's instead (Load_Options.project). The lock is read before
+// anything else (project_read_lock): one that can't be read, or isn't one
+// this rig reads, stops the loading as a missing Preload does (below), the
+// tree saying why (Ast_File.load_failure):
+//   LOCK:LINE: MESSAGE         (LOCK the lock's absolute path; project_read_lock's messages)
+//   cannot read 'LOCK': MESSAGE
+//
+// `#import "json";` (spec 2.14) loads a module: the module NAME is the
+// first of these that is there (module_find): the project's own module,
+// PROJECT/module.rig, when its lock's `module NAME` line names NAME; then
+// PROJECT/modules/NAME/module.rig; then NAME/module.rig in the first of the
+// places beside rig that has it (Module_Places, module_lookup). Preload is
+// always rig's own, looked for in the places alone. A module's name is
+// letters, digits and '_', a letter first, so it's never a path; nor is it
+// program, the name messages give the program's own scope. It's matched as
+// written, on Windows too. The file found is named by its absolute path,
+// and from there it's a #load of that path: the same identity, so a module
+// imported twice (Preload, which every program imports, below, and imports
+// again with #import "Preload"; is the usual case), or imported and
+// #loaded by a path, is read once, under the name of whichever reached it
+// first; its own #loads relative to it; the same error when it can't be
+// read. Its errors, at the #import's string, each also losing the file:
 //   '../x' isn't a module's name
-//   there's no module 'Nope' (looked in DIR1 and DIR2)   (the places, as Module_Places has them)
+//   'program' isn't a module's name: it names the program's own scope
+//   there's no module 'Nope' (looked in DIR1, DIR2 and DIR3)   (every place looked, module_find)
+//
+// Each file belongs to one scope (spec 2.14, Ast_Scope): the program's, or
+// a module's. The main file and a workspace's further files are the
+// program's; a module's module.rig is its module's, which is made when the
+// file is first reached, named after the module (a project's own module by
+// its lock's line), Preload's being the tree's preload_scope; and any other
+// file is the scope of the load that first reads it, its holder's. A #load
+// whose file is, by its identity, the module.rig that module_find gives for
+// the name of the directory holding it, or the project's own module, is an
+// #import of that module: `#load "modules/json/module.rig";` imports json.
+// Each #import records the scope it imports (Ast_Load.imports): the
+// program's when the module.rig is the main file or a further file, which
+// then takes the module's name (Ast_Scope.imported_as). A file that a
+// load from another scope reaches once it's read is an error at that
+// load's string, which fails, losing the file, so the names its scope
+// would have seen aren't reported as unknown:
+//   'PATH' is loaded by both json and the program; a file belongs to one module
+// PATH the file's absolute path, the scope that has it named first. A #load
+// naming json's module.rig under another directory's name (on Windows in
+// another case, or through a link) is a plain #load, so a later #import of
+// json reaching that file is the error too ("both the program and json"),
+// as the #load is when it's the later one. Files are read in the order
+// below, so the main file's #load reads a file before a module the main
+// file imports is parsed, whatever their order in it.
 //
 // Every program imports the module Preload (spec 2.14), with no #import:
 // what the language itself refers to. The loader looks for it in the places
-// as for any module (module_lookup), and reads its module.rig right after
-// the main file, before a workspace's further files, so it's file 1, named
-// by its absolute path, unless it's the main file itself (below). From there
-// it's known by its identity as any file is: an #import "Preload"; or a
-// #load of its path reads nothing more, a further file that is it adds
-// nothing, and a main file that is it reads nothing more. Read second, it's
-// placed first in load order, before the main file (below), with every file
-// it reaches, so its declarations come first and win a clash: a program
-// declaring a name Preload declares is told so at its own declaration,
-// naming Preload's (checker.h), and every use of the name, Preload's own
-// included, finds Preload's. When the places have no Preload, or its
-// module.rig can't be read, the loading stops before anything is parsed,
-// with only the main file registered, and the tree says why
-// (Ast_File.load_failure), which the driver says as rig: error: MESSAGE,
-// status 1. No #import names Preload, so there's no string to report it at:
+// (module_find), and reads its module.rig right after the main file, before
+// a workspace's further files, so it's file 1, named by its absolute path,
+// unless it's the main file itself (below). Its scope is the first
+// module's, scopes[1], since it's reached right after the main file, or the
+// program's, when it's the main file. From there it's known by its identity
+// as any file is: an #import "Preload"; or a #load of its path reads
+// nothing more, a further file that is it adds nothing, and a main file
+// that is it reads nothing more. Read second, it's placed first in load
+// order, before the main file (below), with every file it reaches, so its
+// declarations come first and win a clash: any other scope declaring a
+// name Preload makes public is told so at its own declaration, naming
+// Preload's (checker.h), and every use of the name, in any scope, finds
+// Preload's. When the places have no Preload, or its module.rig can't be
+// read, the loading stops before anything is parsed, with only the main
+// file registered, and the tree says why (Ast_File.load_failure), which the
+// driver says as rig: error: MESSAGE, status 1. No #import names Preload,
+// so there's no string to report it at:
 //   there's no module 'Preload' (looked in DIR1 and DIR2)   (an #import's words)
 //   cannot read 'PATH': MESSAGE                             (PATH absolute, MESSAGE the system's)
 // Load_Options.no_preload leaves Preload out: for the tests of the other
 // rules, whose places have none.
 //
 // A file whose absolute path is inside one of the places, at any depth, is
-// a module's, whether an #import reached it or a #load did, the main file
-// included (Source_File.in_module): only such a file may declare #compiler
-// procedures (spec 7.9), which the checker says. On Windows the case of
-// the path doesn't count there, as it doesn't in a file's name.
+// one of rig's own modules' files, whether an #import reached it or a
+// #load did, the main file included (Source_File.in_module); a project's
+// modules, outside the places, are not. Only such a file may declare
+// #compiler procedures (spec 7.9), which the checker says. On Windows the
+// case of the path doesn't count there, as it doesn't in a file's name.
 //
 // A program that reaches the Compiler module's module.rig (the one
 // module_lookup finds for "Compiler" in the places), by an #import or by a
@@ -170,8 +211,9 @@
 
 #include "parser.h"
 
-// Where #import looks for a module (spec 2.14), in order:
-// <rig's directory>/modules, a release archive's, beside rig; then
+// rig's own places, where #import looks for a module after the project's
+// (module_find, spec 2.14), and where Preload alone is looked for, in
+// order: <rig's directory>/modules, a release archive's, beside rig; then
 // <rig's directory>/../modules, the repository's, bin/ beside modules/.
 // Each absolute, with the host's separators (path_absolute).
 struct Module_Places {
@@ -189,6 +231,75 @@ Module_Places module_places(Arena *a);
 // in the arena.
 String module_lookup(Arena *a, const Module_Places *places, String name);
 
+// A program's project (spec 10.1): the directory of the nearest rig.lock
+// above its main file, or the main file's own directory. All absolute, the
+// host's separators.
+struct Project {
+    String directory;
+    String lock_path;   // its rig.lock; empty when there is none
+    String own_module;  // the lock's `module NAME`; empty when there is none
+};
+
+// Finds the project of the main file at `path` (from the directory rig
+// runs in), reading the lock found (project_read_lock). False with *why,
+// "LOCK:LINE: MESSAGE" (spec 10.1), in the arena.
+//
+// The main file's path is made absolute by its text (path_absolute), so it
+// needn't exist, nor its directory (rig check --stdin); from its directory
+// up to the root, the first directory holding a regular file named rig.lock
+// is the project's (os_is_file: a directory of that name doesn't count). The
+// walk ends at the root, which is its own parent (path_absolute keeps ".."
+// at the root there): C:\ or \\server\share on Windows, / on Linux. With no
+// lock on the way, the project is the main file's directory, with no lock
+// and no own module, and the answer is true. A lock that can't be read is
+// "cannot read 'LOCK': MESSAGE", with the system's reason and no line.
+bool project_find(Arena *a, String path, Project *project, String *why);
+
+// Reads lock file `text` (from `lock_path`) into project->own_module;
+// false with *why as above.
+//
+// The format (spec 10.1), a line at a time, a line ending at "\n" or
+// "\r\n", its words separated by spaces and tabs, a UTF-8 byte-order mark
+// at the very start skipped, as the lexer skips one: blank lines, and lines
+// whose first word starts with '#', are skipped; the first other line is
+// `rig.lock 1`, the format; when the next such line's first word is
+// `module`, its second is the project's own module's name, which must be a
+// module's (letters, digits and '_', a letter first, not program), and not
+// Preload: Preload is always rig's (module_find), so a project's own module
+// named so would be no module. A project's own Basic or Compiler takes the
+// place of rig's, and is no mistake. Every line after those is the
+// dependencies' (#253), not read here. The messages, LINE the line's number
+// from 1:
+//   LOCK:1: expected 'rig.lock 1', the lock file's format   (at 1 when it has no other line)
+//   LOCK:LINE: rig.lock format 2 isn't one this rig reads; it reads 1
+//   LOCK:LINE: expected 'module NAME'                       (module with no name, or with more)
+//   LOCK:LINE: 'x-y' isn't a module's name
+//   LOCK:LINE: 'program' isn't a module's name: it names the program's own scope
+//   LOCK:LINE: 'Preload' isn't a name for the project's own module: Preload is always rig's
+// own_module is copied into the arena; *why is in it.
+bool project_read_lock(Arena *a, String lock_path, String text, Project *project, String *why);
+
+// Module NAME's module.rig for a program of `project` (spec 2.14); {} when
+// none, *looked then holding every place looked, in order, each once, for
+// the message.
+//
+// In order: PROJECT/module.rig, when the lock's own module is NAME; then
+// PROJECT/modules/NAME/module.rig, the directory's name matched byte for
+// byte, as module_lookup matches it; then the places' (module_lookup's
+// rule). Preload is looked for in the places alone: it's what the language
+// itself refers to, so a project may not replace it, and every program, a
+// workspace's included, has the same one. *looked gets each place looked
+// in, in that order, up to the one that has the module: first
+// PROJECT/module.rig, when the lock names NAME but the file isn't there;
+// then PROJECT/modules; then each of the places. A place whose text is an
+// earlier one's (its case folded on Windows: a project at the repository's
+// root has rig's second place for its modules) is left out, and searched
+// once. Its strings are in the arena, which the result is in too. A project
+// with no directory (a zeroed one) has no places of its own. NAME must be a
+// module's name, which the caller checked.
+String module_find(Arena *a, const Project *project, const Module_Places *places, String name,
+                   Array<String> *looked);
+
 // What load_program may be given besides the main file, each optional.
 struct Load_Options {
     // A file whose text is stdin_text instead of what's on disk (rig check
@@ -200,8 +311,10 @@ struct Load_Options {
                                    // taken (the rules above) names stdin_for
     bool *stdin_for_undecided;     // when given, set to whether one in a branch of a chain whose
                                    // condition failed, at any depth inside it, names stdin_for
-    const Module_Places *modules;  // where #import looks, Preload too, and where a module's files are
-                                   // (in_module); null: module_places(), rig's own
+    const Module_Places *modules;  // rig's places: where #import looks after the project
+                                   // (module_find), the only places Preload is looked for in, and
+                                   // where rig's own modules' files are (in_module); null:
+                                   // module_places(), rig's own
     // A workspace's further files (spec 7.9), loaded right after the main
     // file and Preload, before the main file's #loads, in this order, as if
     // it #loaded each first; named by their paths as given. more_texts holds
@@ -211,25 +324,30 @@ struct Load_Options {
     System system;  // what OS is (Ast_File.system); SYSTEM_NONE, the default: the host's. For tests.
     bool no_preload;  // the program doesn't import Preload: for the tests of the loader's other rules, whose places
                       // have none; rig never sets it
+    const Project *project;  // null: project_find on the main file's path
+    Project *project_found;  // when given, set to the project used (the one given or found),
+                             // its strings in the tree's arena
 };
 
 // Lexes and parses `text`, the main file, named `path` (which need not
-// exist: rig check --stdin reads the text from standard input, and its
-// path only names it and says where its #loads are), then Preload, then
-// every file it #loads or #imports, transitively, each once, into one tree,
-// deciding the top-level #ifs on the way (above): every file's
-// declarations, broken ones included, and the taken branches', in load
-// order, Preload's first. Every file is registered with `d`
-// (diag_add_file), located from the directory rig runs in
-// (diag_locate_file, os_current_directory), and marked when it's a
-// module's (Source_File.in_module), the main file first.
-// Errors go to `d`; the tree is returned even with errors, never null, so
-// the checker still runs and reports what it finds in the rest. A Preload
-// that can't be found or read is no error in `d`: the tree is returned with
-// nothing parsed, only the main file registered, and its load_failure saying
-// why (above), for the caller to say. The tree and the texts read are in the
-// arena; the files' paths are copied into `d` (diag_add_file), so they last
-// as long as it does; each file's tokens are freed once it's parsed.
+// exist: rig check --stdin reads the text from standard input, and its path
+// only names it and says where its #loads are), then Preload, then every
+// file it #loads or #imports, transitively, each once, into one tree,
+// deciding the top-level #ifs on the way (above): every file's declarations,
+// broken ones included, and the taken branches', in load order, Preload's
+// first. Every file is registered with `d` (diag_add_file), located from the
+// directory rig runs in (diag_locate_file, os_current_directory), and marked
+// when it's one of rig's own modules' files (Source_File.in_module), the
+// main file first. Errors go to `d`; the tree is returned even with errors,
+// never null, so the checker still runs and reports what it finds in the
+// rest. A Preload that can't be found or read, or a project's rig.lock that
+// can't be read or isn't right, is no error in `d`: the tree is returned
+// with nothing parsed, only the main file registered, and its load_failure
+// saying why (above), for the caller to say. The tree also says which scope
+// each file is in (Ast_File.scopes, file_scope, preload_scope). The tree and
+// the texts read are in the arena; the files' paths are copied into `d`
+// (diag_add_file), so they last as long as it does; each file's tokens are
+// freed once it's parsed.
 //
 // The options (Load_Options), when given: with stdin_for (when not empty),
 // a file whose text is stdin_text instead of what's on disk, wherever the
@@ -240,15 +358,20 @@ struct Load_Options {
 // both. *stdin_for_reached, when given, says whether the program reached
 // it; *stdin_for_not_taken and *stdin_for_undecided, when given, whether a
 // load in a branch not taken names it, and one in a branch of a failed
-// chain (above). modules, when given, are the places #import and Preload
-// are looked for in, and that say which files are a module's, in place of
-// rig's own (module_places): the tests' own modules. more_files, with their
-// texts in more_texts, are added right after the main file and Preload, as
-// if the main file #loaded each first (a workspace's further files); the
-// texts, as `text`, aren't copied. system,
-// when not SYSTEM_NONE, is the system the program is built for, what OS is
+// chain (above). modules, when given, are the places #import looks in after
+// the project (module_find), the only ones Preload is looked for in, and
+// the ones that say which files are rig's own modules' (in_module), in
+// place of rig's own (module_places): the tests' own modules. more_files,
+// with their texts in more_texts, are added right after the main file and
+// Preload, as if the main file #loaded each first (a workspace's further
+// files); the texts, as `text`, aren't copied. system, when not
+// SYSTEM_NONE, is the system the program is built for, what OS is
 // (Ast_File.system), so a test can load a program for either system on any
 // host. no_preload leaves Preload out, for a test whose places have none.
+// project, when given, is the program's project, in place of the one its
+// main file's path finds (a workspace's, its build program's), and its lock
+// isn't read again; *project_found, when given, is set to the one used, for
+// the driver to give the workspaces.
 Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const Load_Options *options = nullptr);
 
 // Whether paths a and b, each from the directory rig runs in, name one file

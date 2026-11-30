@@ -1,0 +1,10 @@
+// A module's main (spec 7.4) and a module's global named main, both before
+// the program's main in load order: the program's main is in a file the
+// main file loads after its #imports. Neither takes the symbol main from
+// the program's (spec 10.7), which the program's start-up code calls by
+// that name, so the program links and starts in its own main, which calls
+// own_main's main through own_main_call and reads main_global's main.
+#import "Basic";
+#import "own_main";
+#import "main_global";
+#load "load/module_mains_entry.rig";

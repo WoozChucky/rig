@@ -1,0 +1,45 @@
+// shapes, a module of tests/debug's project (spec 2.14), for
+// module_scopes.rig: a debugger's view of its declarations, in its
+// namespace (spec 10.7). Its Color and its Node are laid out otherwise
+// than paint's, and nodes.rig has a Node of its own too, Node$2 to a
+// debugger; a global pointer to each lets the debugger show which layout
+// it finds behind it, and so does a view of Colors, in a Holder, as paint's
+// view of its own Colors does. helper is shapes' alone, and paint has one
+// too. Each Node has an operator+ of its own, which messages would name
+// alike, operator+(Node, int), and a debugger names apart:
+// operator+(shapes::Node, int) and operator+(shapes::Node$2, int). And
+// measure's generic is given this file's Node, as paint gives it paint's.
+#load "nodes.rig";
+#import "measure";
+
+Color :: struct { r: int; r2: int; }
+Holder :: struct { items: []Color; }
+
+shapes_color: *Color;
+shapes_node: *Node;
+shapes_holder: Holder;
+
+// Points shapes' pointers and view at shapes' values, measures its Node,
+// adds to it, then calls helper.
+shapes_run :: () -> int {
+    shapes_color = *color;
+    shapes_node = *node;
+    shapes_holder.items.data = shapes_color;
+    shapes_holder.items.count = 1;
+    point_nodes();
+    sized := measure(node) + (node + 1);
+    return helper(shapes_color.r2);
+}
+
+#scope_module
+helper :: (n: int) -> int {
+    doubled := n * 2;
+    return doubled;
+}
+
+#scope_file
+Node :: struct { a: int; b: int; }
+color := Color.{1, 2};
+node := Node.{5, 6};
+
+operator + :: (n: Node, by: int) -> int { return n.a + by; }

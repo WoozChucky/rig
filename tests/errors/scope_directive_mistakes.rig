@@ -1,0 +1,33 @@
+// The #scope_ directives' mistakes (spec 2.14), each said once. Anywhere but
+// a file's top level a directive can't be: in a body it is skipped, and the
+// body is kept; in a top-level #if's branch it is refused for now; among a
+// struct's fields the struct is given up. Starting the line after a
+// signature, it begins what follows, and the signature lacks its body. A
+// named import needs its string, and a ':' before #import is no name's.
+#scope_module
+
+f :: () {
+    #scope_file
+    x := 1;
+}
+
+#if OS == .WINDOWS {
+    #scope_module
+    w :: 1;
+} else {
+    w :: 2;
+}
+
+S :: struct {
+    #scope_export
+    y: int;
+}
+
+g :: ()
+#scope_export
+
+J :: #import;
+
+K : #import "x";
+
+main :: () {}

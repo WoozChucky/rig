@@ -41,10 +41,12 @@
 //
 // A #load of this file by its path still works (from tests/run that is
 // #load "../../modules/Basic/module.rig";), and with an #import too the
-// files are read once. Either way every name Basic declares joins the
-// program's one top level (spec 2.13): a program that imports Basic can't
-// declare a procedure, struct or constant of a name Basic uses. README.md
-// lists them.
+// files are read once. Either way Basic is a scope of its own (spec 2.14):
+// a program that imports it sees Basic's public names, which README.md
+// lists, and a name the program declares itself takes precedence in the
+// program's files, while Basic's own code keeps using Basic's. The helpers
+// of Basic's own procedures are the module's own, each file's under a
+// #scope_module, which its header names: a program sees none of them.
 //
 // Each part loads the parts it uses itself, and a file is read once however
 // often it is named, so the order here is only the reading order. It is

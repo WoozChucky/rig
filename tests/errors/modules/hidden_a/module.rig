@@ -1,0 +1,14 @@
+// hidden_a, a module of tests/errors' project (spec 2.14), imported by
+// module_run_frames.rig: it passes a #scope_module Hidden of its own to
+// framed's show, as hidden_b passes its own, so the two instances read
+// alike in messages, show(T = Hidden), and a debugger and a failed #run's
+// frames tell them apart: framed::show(T = hidden_a::Hidden).
+#import "framed";
+
+a_size :: () -> int {
+    h: Hidden;
+    return show(h);
+}
+
+#scope_module
+Hidden :: struct { a: int; }

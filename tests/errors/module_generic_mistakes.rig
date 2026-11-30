@@ -1,0 +1,17 @@
+// A generic across scopes (spec 2.14, 7.11, 9.1): shapes' make, of
+// tests/errors/modules, instantiated with the program's Item, assigns it
+// to one of shapes' own. The two Items read alike, so the message qualifies
+// both, and the chain names the instance. A generic's body reaching shapes
+// by name, S.nope, finds no such public name in each instance, which the
+// chain names too.
+#import "shapes";
+S :: #import "shapes";
+
+Item :: struct { size: int; }
+
+reach :: (v: $T) -> int { return S.nope; }
+
+main :: () {
+    m := make(Item.{1});
+    n := reach(1);
+}

@@ -1,0 +1,16 @@
+// A named import of a module in none of its places (spec 2.14): the error
+// is at the name, and is the only one. What J names, a call, a value, a
+// procedure, a written type, a literal's type, an instance and an enum's
+// member, might have been the module's, so none is reported.
+J :: #import "nope";
+
+t: J.Value;
+
+main :: () {
+    J.parse();
+    x := J.k;
+    f := J.parse;
+    y := J.Value.{1};
+    z: J.Box(int);
+    k := J.Mode.A;
+}

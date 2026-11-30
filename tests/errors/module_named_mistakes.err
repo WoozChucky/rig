@@ -1,0 +1,27 @@
+tests/errors/module_named_mistakes.rig:8:1: error: 'L' is already declared at tests/errors/module_named_mistakes.rig:6:1
+    L :: 1;
+    ^
+tests/errors/module_named_mistakes.rig:10:6: error: 'Nope' isn't one of left's public names
+    c: L.Nope;
+         ^
+tests/errors/module_named_mistakes.rig:13:7: error: 'nope' isn't one of left's public names
+        L.nope();
+          ^
+tests/errors/module_named_mistakes.rig:14:7: error: 'hid' isn't one of left's public names; it's #scope_module, at @PROJECT@/modules/left/module.rig:12:1
+        L.hid();
+          ^
+tests/errors/module_named_mistakes.rig:15:7: error: 'own' isn't one of left's public names; it's #scope_file, at @PROJECT@/modules/left/inside.rig:5:1
+        L.own();
+          ^
+tests/errors/module_named_mistakes.rig:16:10: error: 'L' is a module, not a value; name one of its declarations, as in L.name
+        x := L;
+             ^
+tests/errors/module_named_mistakes.rig:17:11: error: 'L' is a module, not a value; name one of its declarations, as in L.uses_both
+        y := (L).uses_both;
+              ^
+tests/errors/module_named_mistakes.rig:19:8: error: 'n' isn't a named import, so 'n.Color' names no type
+        t: n.Color;
+           ^
+tests/errors/module_named_mistakes.rig:20:5: error: unknown identifier 'uses_both'
+        uses_both();
+        ^

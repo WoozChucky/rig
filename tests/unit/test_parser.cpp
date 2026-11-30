@@ -1398,10 +1398,10 @@ TEST(parses_struct_literals) {
     body_dump(&a, "v := Vec2.{1, y = 2};", &errors);
     CHECK_STR(errors, "2:19: a struct literal's fields are all named or all in order, not both\n");
     // A literal's type is a name before the '.', or a name with arguments,
-    // an instance's (parses_instance_literals): a call's result, a.f(), is
-    // none.
-    body_dump(&a, "v := a.f().{1};", &errors);
-    CHECK_STR(errors, "2:16: expected a field's name, found '{'\n");
+    // an instance's (parses_instance_literals), a module's too, J.Box(int)
+    // (qualified_types): a call's result, a.b.f(), is none.
+    body_dump(&a, "v := a.b.f().{1};", &errors);
+    CHECK_STR(errors, "2:18: expected a field's name, found '{'\n");
     // A type is never in parentheses, so neither is a literal's.
     body_dump(&a, "v := (Vec2).{1};", &errors);
     CHECK_STR(errors, "2:17: expected a field's name, found '{'\n");
@@ -4941,6 +4941,12 @@ TEST(instances_nest_at_most_max_depth) {
     CHECK_STR(errors, "");
     parse_src(&a, nested_source(&a, "x: ", "W(", MAX_DEPTH + 1, "int", ")", ";\n"), &errors);
     CHECK_STR(errors, types_too_deep(&a, 1, 4 + 2 * MAX_DEPTH));
+    // A module's instance, J.W(...) (spec 2.14), is a level too, the one too
+    // many said at its qualifier, where the type starts.
+    parse_src(&a, nested_source(&a, "x: ", "J.W(", MAX_DEPTH, "int", ")", ";\n"), &errors);
+    CHECK_STR(errors, "");
+    parse_src(&a, nested_source(&a, "x: ", "J.W(", MAX_DEPTH + 1, "int", ")", ";\n"), &errors);
+    CHECK_STR(errors, types_too_deep(&a, 1, 4 + 4 * MAX_DEPTH));
     arena_free(&a);
 }
 
@@ -5007,8 +5013,10 @@ TEST(parses_instance_literals) {
     token_list_free(list);
     body_dump(&a, "r := (Pair)(u8, u8).{};", &errors);
     CHECK_STR(errors, "2:25: expected a field's name, found '{'\n");
-    body_dump(&a, "r := a.Pair(u8, u8).{};", &errors);
-    CHECK_STR(errors, "2:25: expected a field's name, found '{'\n");
+    // a.Pair(u8, u8) is a module's instance (qualified_types), but a
+    // member of a member is none.
+    body_dump(&a, "r := a.b.Pair(u8, u8).{};", &errors);
+    CHECK_STR(errors, "2:27: expected a field's name, found '{'\n");
     body_dump(&a, "r := (Pair(u8, u8)).{};", &errors);
     CHECK_STR(errors, "2:25: expected a field's name, found '{'\n");
     // Only the call just read is the type: an index or a member after it
@@ -5026,6 +5034,25 @@ TEST(parses_instance_literals) {
     CHECK_STR(check_source(&a, nested_source(&a, "main :: () {\n    y := 1;\n    x := Box(", inner, 1, chain, "",
                                              ").{};\n}\nBox :: struct (N: int) { }\n")),
               TOO_DEEP);
+    // So is a module's instance's, J.Box(...).{} (qualified_types): its
+    // member, J.Box, is no level of the literal's, which is as high as an
+    // instance's of a name, a level above the call's '(' and its arguments.
+    const char *qualified = nested_source(&a, "J.Box(y", " + y", 600, "", "", ").{}");
+    parse_src(&a,
+              nested_source(&a, "main :: () {\n    y := 1;\n    x := J.Box(", qualified, 1, chain, "", ").{};\n}\n"),
+              &errors);
+    CHECK_STR(errors, TOO_DEEP);
+    list = src("x := J.Box(1).{};\ny := Box(1).{};\nz := J.Box(N + 1).{};\nw := Box(N + 1).{};\n");
+    file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_EQ(file->globals.count, 4);
+    if (file->globals.count == 4) {
+        CHECK_EQ(((Ast_Var *)file->globals[0])->levels, 2);
+        CHECK_EQ(((Ast_Var *)file->globals[1])->levels, 2);
+        CHECK_EQ(((Ast_Var *)file->globals[2])->levels, 3);
+        CHECK_EQ(((Ast_Var *)file->globals[3])->levels, 3);
+    }
+    token_list_free(list);
     arena_free(&a);
 }
 
@@ -5266,5 +5293,308 @@ TEST(operator_syntax_mistakes) {
                                "main :: () { foo(); }\n"),
               "2:5: expected '::', found '*'\n"
               "3:14: unknown identifier 'foo'\n");
+    arena_free(&a);
+}
+
+// Issue #252: module scopes (spec 2.14). #scope_module, #scope_file and
+// #scope_export at a file's top level set the visibility of the
+// declarations after them in the file; `J :: #import "json";` names the
+// module it imports; and a type may be a module's, J.Value, J.Map(K, V).
+
+TEST(scope_directives_set_visibility) {
+    // Each directive sets the visibility of every declaration after it in
+    // the file, an #import's too, which the dump wraps in (scope_module ...)
+    // or (scope_file ...); a public one is shown as before. An operator is
+    // in no scope, so its visibility stays EXPORT, which is ignored.
+    Arena a = arena_make();
+    Token_List *list = src("a :: 1;\n"
+                           "#scope_module\n"
+                           "b :: () {}\n"
+                           "#import \"k\";\n"
+                           "#scope_file\n"
+                           "S :: struct { x: int; }\n"
+                           "#import \"m\";\n"
+                           "operator + :: (x: S, y: S) -> S { return x; }\n"
+                           "#scope_export\n"
+                           "E :: enum { A; }\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_STR(ast_dump(&a, file),
+              "(const a (int 1))\n"
+              "(scope_module (proc b (params) (block)))\n"
+              "(scope_module (import \"k\"))\n"
+              "(scope_file (struct S (x int)))\n"
+              "(scope_file (import \"m\"))\n"
+              "(proc operator+ (params (x S) (y S)) (returns S) (block (return (name x))))\n"
+              "(enum E _ (A))\n");
+    CHECK_EQ(file->globals.count, 3);
+    if (file->globals.count == 3) {
+        CHECK_EQ(((Ast_Const *)file->globals[0])->visibility, VISIBILITY_EXPORT);
+        CHECK_EQ(((Ast_Struct *)file->globals[1])->visibility, VISIBILITY_FILE);
+        CHECK_EQ(((Ast_Enum *)file->globals[2])->visibility, VISIBILITY_EXPORT);
+    }
+    CHECK_EQ(file->procs.count, 2);
+    if (file->procs.count == 2) {
+        CHECK_EQ(file->procs[0]->visibility, VISIBILITY_MODULE);
+        CHECK_EQ(file->procs[1]->visibility, VISIBILITY_EXPORT);
+    }
+    CHECK_EQ(file->loads.count, 2);
+    if (file->loads.count == 2) {
+        CHECK_EQ(file->loads[0]->visibility, VISIBILITY_MODULE);
+        CHECK_EQ(file->loads[1]->visibility, VISIBILITY_FILE);
+    }
+    token_list_free(list);
+
+    // A global variable takes it too, and so does a broken entry, whose name
+    // the checker still declares, and a #load, which the loader may find is
+    // an #import (of a module's module.rig). The declarations in a top-level
+    // #if's branches take the one in force before the #if.
+    list = src("#scope_file\n"
+               "g : int;\n"
+               "h :: 1 2;\n"
+               "#load \"w.rig\";\n"
+               "#scope_module\n"
+               "#if A {\n"
+               "    c :: 2;\n"
+               "} else {\n"
+               "    v : int;\n"
+               "}\n");
+    file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "3:8: expected ';', found integer literal\n");
+    CHECK_STR(ast_dump(&a, file),
+              "(scope_file (var g int))\n"
+              "(scope_file (broken h))\n"
+              "(scope_file (load \"w.rig\"))\n"
+              "(#if (name A) (block (scope_module (const c (int 2)))) (block (scope_module (var v int))))\n");
+    CHECK_EQ(file->globals.count, 1);
+    if (file->globals.count == 1) CHECK_EQ(((Ast_Var *)file->globals[0])->visibility, VISIBILITY_FILE);
+    CHECK_EQ(file->procs.count, 1);
+    if (file->procs.count == 1) CHECK_EQ(file->procs[0]->visibility, VISIBILITY_FILE);
+    CHECK_EQ(file->loads.count, 1);
+    if (file->loads.count == 1) CHECK_EQ(file->loads[0]->visibility, VISIBILITY_FILE);
+    CHECK_EQ(file->ifs.count, 1);
+    if (file->ifs.count == 1) {
+        Ast_Block *then_block = file->ifs[0]->then_block;
+        CHECK_EQ(then_block->statements.count, 1);
+        if (then_block->statements.count == 1) {
+            CHECK_EQ(((Ast_Const *)then_block->statements[0])->visibility, VISIBILITY_MODULE);
+        }
+    }
+    token_list_free(list);
+
+    // A global variable broken before a declaration later on its line takes
+    // it too, as that declaration does.
+    list = src("#scope_file\ng : int = 1 2; f :: () {}\n");
+    file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "2:13: expected ';', found integer literal\n");
+    CHECK_STR(ast_dump(&a, file), "(scope_file (broken g))\n(scope_file (proc f (params) (block)))\n");
+    CHECK_EQ(file->procs.count, 2);
+    if (file->procs.count == 2) {
+        CHECK(file->procs[0]->is_broken);
+        CHECK_EQ(file->procs[0]->visibility, VISIBILITY_FILE);
+        CHECK_EQ(file->procs[1]->visibility, VISIBILITY_FILE);
+    }
+    token_list_free(list);
+
+    // Each file starts public: a directive holds in its own file only.
+    list = src("#scope_file\n");
+    file = parse(list->tokens, &a, &list->diag);
+    token_list_free(list);
+    list = src("n :: 1;\n");
+    parse_into(file, list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_STR(ast_dump(&a, file), "(const n (int 1))\n");
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(named_import) {
+    // `J :: #import "json";` is an import, at its '#import', its path the
+    // module's name, and J its alias, where J is written. A plain #import
+    // has none.
+    Arena a = arena_make();
+    Token_List *list = src("J :: #import \"json\";\n#import \"Basic\";\n#scope_file\nK :: #import \"k\";\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_STR(ast_dump(&a, file), "(import J \"json\")\n(import \"Basic\")\n(scope_file (import K \"k\"))\n");
+    CHECK_EQ(file->loads.count, 3);
+    if (file->loads.count == 3) {
+        Ast_Load *load = file->loads[0];
+        CHECK(load->is_import);
+        CHECK_STR(load->path, "json");
+        CHECK_STR(load->alias, "J");
+        CHECK_EQ(load->alias_pos.line, 1);
+        CHECK_EQ(load->alias_pos.col, 1);
+        CHECK_EQ(load->pos.col, 6);
+        CHECK_EQ(load->path_pos.line, 1);
+        CHECK_EQ(load->path_pos.col, 14);
+        CHECK_EQ(load->file, -1);
+        CHECK_EQ(load->imports, -1);
+        CHECK_EQ(load->visibility, VISIBILITY_EXPORT);
+        CHECK_EQ(file->loads[1]->alias.count, 0);
+        CHECK_EQ(file->loads[2]->visibility, VISIBILITY_FILE);
+    }
+    token_list_free(list);
+
+    // Missing its ';', it's kept, as a plain #import is, and the recovery
+    // goes on at the next declaration.
+    String errors;
+    CHECK_STR(parse_src(&a, "J :: #import \"json\"\nmain :: () {}\n", &errors),
+              "(import J \"json\")\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "2:1: expected ';', found identifier 'main'\n");
+    arena_free(&a);
+}
+
+TEST(qualified_types) {
+    // A name, a '.' and a name where a type is written is a module's type,
+    // J.Value: an AST_TYPE_NAME at the name, its qualifier J, starting at
+    // J; an instance of a module's generic struct is qualified the same way,
+    // J.Map(...), and so is a literal's type, J.Value.{2}, J.Box(int).{3}.
+    // An instance's argument written J.Key stays an expression, as Mode.B
+    // does there: the checker tells a module's type from an enum's member.
+    Arena a = arena_make();
+    Token_List *list = src("x: J.Value;\n"
+                           "y: *J.Map(J.Set(int), J.Key);\n"
+                           "f :: (v: J.Value) -> J.Value {}\n"
+                           "w := J.Value.{2};\n"
+                           "b := J.Box(int).{3};\n"
+                           "n: int;\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_STR(ast_dump(&a, file),
+              "(var x J.Value)\n"
+              "(var y (ptr (instance J.Map (instance J.Set int) (member (name J) Key))))\n"
+              "(proc f (params (v J.Value)) (returns J.Value) (block))\n"
+              "(var w _ (literal J.Value (int 2)))\n"
+              "(var b _ (literal (instance J.Box (name int)) (int 3)))\n"
+              "(var n int)\n");
+    CHECK_EQ(file->globals.count, 5);
+    if (file->globals.count == 5) {
+        Ast_Type *x = ((Ast_Var *)file->globals[0])->type_expr;
+        CHECK_EQ(x->kind, AST_TYPE_NAME);
+        CHECK_STR(x->qualifier, "J");
+        CHECK_STR(x->name, "Value");
+        CHECK_EQ(x->pos.col, 6);
+        CHECK_EQ(x->start.col, 4);
+        CHECK_EQ(x->qualifier_pos.line, 1);
+        CHECK_EQ(x->qualifier_pos.col, 4);
+        Ast_Type *map = ((Ast_Var *)file->globals[1])->type_expr->pointee;
+        CHECK_EQ(map->kind, AST_TYPE_INSTANCE);
+        CHECK_STR(map->qualifier, "J");
+        CHECK_STR(map->name, "Map");
+        CHECK_EQ(map->qualifier_pos.col, 5);
+        CHECK_EQ(map->args.count, 2);
+        if (map->args.count == 2) {
+            CHECK_EQ(map->args[0]->kind, AST_TYPE_INSTANCE);
+            CHECK_STR(((Ast_Type *)map->args[0])->qualifier, "J");
+            CHECK_EQ(map->args[1]->kind, AST_MEMBER);
+        }
+        // *J.Map(J.Set(int), ...) is three levels: the '*' and each '('.
+        CHECK_EQ(((Ast_Var *)file->globals[1])->levels, 3);
+        Ast_Type *literal_type = ((Ast_Literal *)((Ast_Var *)file->globals[2])->value)->type_expr;
+        CHECK_STR(literal_type->qualifier, "J");
+        CHECK_STR(literal_type->name, "Value");
+        CHECK_EQ(literal_type->qualifier_pos.col, 6);
+        Ast_Type *box = ((Ast_Literal *)((Ast_Var *)file->globals[3])->value)->type_expr;
+        CHECK_EQ(box->kind, AST_TYPE_INSTANCE);
+        CHECK_STR(box->qualifier, "J");
+        CHECK_EQ(((Ast_Var *)file->globals[4])->type_expr->qualifier.count, 0);
+    }
+    CHECK_EQ(file->procs.count, 1);
+    if (file->procs.count == 1) {
+        CHECK_STR(file->procs[0]->params[0]->type_expr->qualifier, "J");
+        CHECK_STR(file->procs[0]->results[0]->qualifier, "J");
+    }
+    token_list_free(list);
+
+    // An array literal's elements may be of a module's type too.
+    String errors;
+    CHECK_STR(parse_src(&a, "a := J.Value.[1, 2];\nc := J.Box(int).[1];\n", &errors),
+              "(var a _ (literal-array J.Value (int 1) (int 2)))\n"
+              "(var c _ (literal-array (instance J.Box (name int)) (int 1)))\n");
+    CHECK_STR(errors, "");
+    // In parentheses, a member is no literal's type, as a name isn't, and
+    // neither is a member of a qualifier in parentheses; nor is a member of
+    // anything but a name.
+    parse_src(&a, "w := (J.Value).{2};\n", &errors);
+    CHECK_STR(errors, "1:16: expected a field's name, found '{'\n");
+    parse_src(&a, "w := (J).Value.{2};\n", &errors);
+    CHECK_STR(errors, "1:16: expected a field's name, found '{'\n");
+    parse_src(&a, "w := a.b.C.{2};\n", &errors);
+    CHECK_STR(errors, "1:12: expected a field's name, found '{'\n");
+    arena_free(&a);
+}
+
+TEST(scope_directive_mistakes) {
+    // Anywhere but a file's top level a #scope_ directive is "#scope_file
+    // can only be at the top level"; in a top-level #if's branch, "can't be
+    // in an #if's branch, for now". In a body it's skipped, as a misplaced
+    // #load is, but in the branch of a column-1 #if after a body never
+    // closed it's held with the #if's misplaced loads and said once, as the
+    // branch's, when the #if is read again at the top level; among a
+    // struct's fields or an enum's members the declaration is given up, but
+    // one in column 1 is the top level's, after fields or members never
+    // closed, as after a body never closed. Where the recovery resumes at
+    // it, starting a line outside every brace (after a signature, a value
+    // that stopped short), the message is what's missing before it, as for
+    // a #load; on the signature's own line it's misplaced, and passed over.
+    // Only an #import takes a name, and only at the top level: `J :: #load
+    // "x.rig";`, and a named import in a body, are a constant whose value is
+    // a misplaced directive.
+    Arena a = arena_make();
+    struct Case {
+        const char *text;
+        const char *errors;
+        const char *dump;
+    };
+    Case cases[] = {
+        {"main :: () {\n    #scope_file\n    x := 1;\n}\n", "2:5: #scope_file can only be at the top level\n",
+         "(proc main (params) (block (var x _ (int 1))))\n"},
+        {"main :: () {\n    x := #scope_file;\n}\n", "2:10: #scope_file can only be at the top level\n",
+         "(broken main)\n"},
+        {"#if A {\n    #scope_module\n    f :: () {}\n}\n", "2:5: #scope_module can't be in an #if's branch, for now\n",
+         "(#if (name A) (block (proc f (params) (block))))\n"},
+        {"S :: struct {\n    #scope_export\n    x: int;\n}\nmain :: () {}\n",
+         "2:5: #scope_export can only be at the top level\n", "(broken S)\n(proc main (params) (block))\n"},
+        {"S :: struct {\n    x: int;\n#scope_module\nE :: 1;\n", "3:1: expected '}', found directive\n",
+         "(broken S)\n(scope_module (const E (int 1)))\n"},
+        {"E :: enum {\n    #scope_file\n    A;\n}\nmain :: () {}\n", "2:5: #scope_file can only be at the top level\n",
+         "(broken E)\n(proc main (params) (block))\n"},
+        {"E :: enum {\n    A;\n#scope_file\nB :: 1;\n", "3:1: expected '}', found directive\n",
+         "(broken E)\n(scope_file (const B (int 1)))\n"},
+        {"f :: () {\n    x := 1;\n#scope_file\ng :: 1;\n", "3:1: expected '}', found directive\n",
+         "(broken f)\n(scope_file (const g (int 1)))\n"},
+        {"f :: () {\n    x := 1;\n#if A {\n    #scope_file\n    N :: 1;\n}\n",
+         "3:1: expected '}', found directive\n4:5: #scope_file can't be in an #if's branch, for now\n",
+         "(broken f)\n(#if (name A) (block (const N (int 1))))\n"},
+        {"f :: ()\n#scope_file\ng :: () {}\n", "2:1: expected '{', found directive\n",
+         "(broken f)\n(scope_file (proc g (params) (block)))\n"},
+        {"f :: () #scope_file\ng :: () {}\n", "1:9: #scope_file can only be at the top level\n",
+         "(broken f)\n(proc g (params) (block))\n"},
+        {"N ::\n#scope_file\nM :: 1;\n", "2:1: expected an expression, found directive\n",
+         "(broken N)\n(scope_file (const M (int 1)))\n"},
+        {"J :: #import;\n", "1:13: expected a string after #import, as in #import \"Basic\";\n", "(broken J)\n"},
+        {"J : #import \"x\";\nmain :: () {}\n", "1:5: #import can only be at the top level\n",
+         "(broken J)\n(proc main (params) (block))\n"},
+        {"J :: #load \"x.rig\";\nmain :: () {}\n", "1:6: #load can only be at the top level\n",
+         "(broken J)\n(proc main (params) (block))\n"},
+        {"main :: () {\n    J :: #import \"json\";\n}\n", "2:10: #import can only be at the top level\n",
+         "(broken main)\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(parse_src(&a, cases[i].text, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    // A misplaced directive names no file: the program lacks none.
+    Token_List *list = src("main :: () {\n    #scope_file\n}\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK(!file->lost_a_file);
+    token_list_free(list);
+    // A #load given a name is a misplaced one, whose file is lost.
+    list = src("J :: #load \"x.rig\";\n");
+    file = parse(list->tokens, &a, &list->diag);
+    CHECK(file->lost_a_file);
+    token_list_free(list);
     arena_free(&a);
 }

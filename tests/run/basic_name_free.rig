@@ -1,0 +1,36 @@
+// A program that imports Basic may declare at its top level names Basic
+// declares too (spec 2.14, 4.6): min, Table, sort and hash are names a
+// program may well use for its own, and its own take precedence in its files,
+// while Basic's code keeps using Basic's. This file's min and its #scope_file
+// Table, load/basic_name_free_outer.rig's sort (this file #loads it) and
+// load/basic_name_free_inner.rig's hash (outer.rig #loads it) are the
+// program's. min(3, 1, 2) is the program's three-argument min, which Basic's
+// two-argument one couldn't take; Table.{7} is this file's struct. The inner
+// file can't see this file's Table, so Table(string, int) there is Basic's,
+// whose table_set still hashes its key with Basic's own generic hash, not the
+// program's (int) one. sort_me calls the program's sort, which sorts in
+// descending order, where Basic's would have sorted ascending.
+#import "Basic";
+#load "load/basic_name_free_outer.rig";
+
+min :: (a: int, b: int, c: int) -> int {
+    smallest := a;
+    if b < smallest { smallest = b; }
+    if c < smallest { smallest = c; }
+    return smallest;
+}
+
+#scope_file
+Table :: struct { x: int; }
+#scope_export
+
+main :: () {
+    print_int(min(3, 1, 2));
+    print_line("");
+    print_int(Table.{7}.x);
+    print_line("");
+    print_int(sort_me());
+    print_line("");
+    print_int(table_filled());
+    print_line("");
+}

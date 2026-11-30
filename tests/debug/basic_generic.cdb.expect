@@ -1,47 +1,47 @@
-basic_generic!table_set(K = *void, V = Memory_Debugger_Record) (struct Context *, struct Table(*void, Memory_Debugger_Record) *
-basic_generic!table_set(K = string, V = int) (struct Context *, struct Table(string, int) *, struct string *, int64
-basic_generic!table_set(K = string, V = int):
+basic_generic!Basic::table_set(K = string, V = int) (struct Context *, struct Basic::Table(string, int) *, struct string *, int64
+basic_generic!Basic::table_set(K = *void, V = Basic::Memory_Debugger_Record) (struct Context *, struct Basic::Table(*void, Basic::Memory_Debugger_Record) *
+basic_generic!Basic::table_set(K = string, V = int):
 271:     key_hash := hash(key);
-basic_generic!table_set(K = string, V = int)+
+basic_generic!Basic::table_set(K = string, V = int)+
 [@ROOT@\modules\Basic\table.rig @ 271]
-basic_generic!main+
-[@ROOT@\tests\debug\basic_generic.rig @ 28]
-struct Table(string, int) * table
-struct string * key
-int64 value = 0n36
-basic_generic!hash(T = string):
-107:         return hash_bytes(key.data, key.count);
-basic_generic!hash(T = string)+
-[@ROOT@\modules\Basic\table.rig @ 107]
-basic_generic!table_set(K = string, V = int)+
-[@ROOT@\modules\Basic\table.rig @ 271]
-basic_generic!sort(T = int):
-153:     count := items.count;
-basic_generic!sort(T = int)+
-[@ROOT@\modules\Basic\sort.rig @ 153]
-basic_generic!main+
-[@ROOT@\tests\debug\basic_generic.rig @ 30]
-basic_generic!min(T = u8):
-62:     if b < a { return b; }
-basic_generic!min(T = u8)+
-[@ROOT@\modules\Basic\math.rig @ 62]
-basic_generic!main+
-[@ROOT@\tests\debug\basic_generic.rig @ 30]
-unsigned char a = 0x03
-unsigned char b = 0x04
-basic_generic!sqrt(T = float64):
-126:     #if T == float32 { return c_sqrtf(x); } else { return c_sqrt(x); }
-basic_generic!sqrt(T = float64)+
-[@ROOT@\modules\Basic\math.rig @ 126]
 basic_generic!main+
 [@ROOT@\tests\debug\basic_generic.rig @ 31]
+struct Basic::Table(string, int) * table
+struct string * key
+int64 value = 0n36
+basic_generic!Basic::hash(T = string):
+107:         return hash_bytes(key.data, key.count);
+basic_generic!Basic::hash(T = string)+
+[@ROOT@\modules\Basic\table.rig @ 107]
+basic_generic!Basic::table_set(K = string, V = int)+
+[@ROOT@\modules\Basic\table.rig @ 271]
+basic_generic!Basic::sort(T = int):
+153:     count := items.count;
+basic_generic!Basic::sort(T = int)+
+[@ROOT@\modules\Basic\sort.rig @ 153]
+basic_generic!main+
+[@ROOT@\tests\debug\basic_generic.rig @ 33]
+basic_generic!Basic::min(T = u8):
+61:     if b < a { return b; }
+basic_generic!Basic::min(T = u8)+
+[@ROOT@\modules\Basic\math.rig @ 61]
+basic_generic!main+
+[@ROOT@\tests\debug\basic_generic.rig @ 33]
+unsigned char a = 0x03
+unsigned char b = 0x04
+basic_generic!Basic::sqrt(T = float64):
+125:     #if T == float32 { return c_sqrtf(x); } else { return c_sqrt(x); }
+basic_generic!Basic::sqrt(T = float64)+
+[@ROOT@\modules\Basic\math.rig @ 125]
+basic_generic!main+
+[@ROOT@\tests\debug\basic_generic.rig @ 34]
 double x = 2
-basic_generic!binary_search(T = int, K = int):
+basic_generic!Basic::binary_search(T = int, K = int):
 201:     count := items.count;
-basic_generic!binary_search(T = int, K = int)+
+basic_generic!Basic::binary_search(T = int, K = int)+
 [@ROOT@\modules\Basic\sort.rig @ 201]
 basic_generic!main+
-[@ROOT@\tests\debug\basic_generic.rig @ 32]
+[@ROOT@\tests\debug\basic_generic.rig @ 35]
 struct []int * items
 int64 key = 0n2
 1 [1, 2, 3] 3 1.414214 1 true

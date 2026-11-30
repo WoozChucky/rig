@@ -1,0 +1,8 @@
+// The project's own Basic, in its modules/: found before rig's (spec 2.14),
+// so a program of this project that imports Basic has this one, and rig's
+// isn't read.
+puts :: (s: *u8) -> s32 #foreign libc;
+
+greet :: () {
+    puts("greet from the project's own Basic");
+}

@@ -1,0 +1,48 @@
+module_scopes!shapes::helper (struct Context *, int64)
+module_scopes!paint::helper (struct Context *, int64)
+module_scopes!shapes::shapes_color =
+module_scopes!paint::paint_color =
+module_scopes!measure::measure(T = shapes::Node) (struct Context *, struct shapes::Node *)
+module_scopes!measure::measure(T = paint::Node) (struct Context *, struct paint::Node *)
+module_scopes!shapes::operator+(shapes::Node, int) (struct Context *, struct shapes::Node *, int64)
+module_scopes!shapes::operator+(shapes::Node$2, int) (struct Context *, struct shapes::Node$2 *, int64)
+Couldn't resolve error at 'module_scopes!helper'
+module_scopes!shapes::helper:
+module_scopes!shapes::helper [@ROOT@\tests\debug\modules\shapes\module.rig @ 35]
+module_scopes!shapes::shapes_run+
+[@ROOT@\tests\debug\modules\shapes\module.rig @ 31]
+module_scopes!main+
+[@ROOT@\tests\debug\module_scopes.rig @ 36]
+int64 0n2
+int64 0n6
+char 0n8
+struct Box(shapes::Color) *
+int64 0n12
+struct Box(paint::Color) *
+int64 0n14
+struct []shapes::Color
+data
+shapes::Color
+int64 0n2
++0x000 a                : Int8B
++0x008 b                : Int8B
++0x000 b                : Char
++0x001 a                : Char
+module_scopes!paint::helper:
+module_scopes!paint::helper [@ROOT@\tests\debug\modules\paint\module.rig @ 27]
+module_scopes!paint::paint_run+
+[@ROOT@\tests\debug\modules\paint\module.rig @ 23]
+int64 0n3
+int64 0n4
+short 0n10
+struct []paint::Color *
+data
+paint::Color
+int64 0n4
+@!"module_scopes!shapes::helper"
+@!"module_scopes!paint::helper"
+!Type does not have given member
+!Couldn't resolve error at 'module_scopes!shapes
+!Couldn't resolve error at 'module_scopes!paint
+!Couldn't resolve error at 'shapes::
+!Couldn't resolve error at 'paint::

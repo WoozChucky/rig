@@ -1,0 +1,6 @@
+// #import "Basic" in a project with a modules/Basic of its own finds that
+// one first (spec 2.14): greet is its, and rig's Basic, which has none, isn't
+// read.
+#import "Basic";
+
+main :: () { greet(); }

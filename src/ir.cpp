@@ -488,13 +488,22 @@ static void out_var_place(Printer *p, Ir_Module *m, Ir_Var *v) {
     }
 }
 
+// A declaration's name as a debugger knows it, for ir_print_debug: `name`,
+// after its namespace and "::" when it has one (Basic::print_line).
+static void out_debug_name(Printer *p, String scope, String name) {
+    if (scope.count) out(p, STR_FMT "::", STR_ARG(scope));
+    out(p, STR_FMT, STR_ARG(name));
+}
+
 // What ir_print_debug adds after a procedure's line: where it is in the
 // source, its scopes from 1 (0 is the body, whose '{' is on the first line)
 // and its variables and constants. Nothing for a procedure the compiler
 // made.
 static void out_proc_debug(Printer *p, Arena *a, Ir_Module *m, Ir_Proc *proc) {
     if (!proc->source_name.count) return;
-    out(p, "  ; source " STR_FMT " at ", STR_ARG(proc->source_name));
+    out(p, "  ; source ");
+    out_debug_name(p, proc->debug_scope, proc->source_name);
+    out(p, " at ");
     out_pos(p, proc->pos);
     out(p, ", body ");
     out_pos(p, proc->body);
@@ -532,7 +541,9 @@ static String print_module(Arena *a, Ir_Module *m, bool debug) {
     // const.N holding its data.
     for (s64 i = 0; debug && i < m->constants.count; i++) {
         Ir_Var *v = &m->constants[i];
-        out(&p, "; const " STR_FMT " " STR_FMT, STR_ARG(v->name), STR_ARG(type_name(a, v->type)));
+        out(&p, "; const ");
+        out_debug_name(&p, v->debug_scope, v->name);
+        out(&p, " " STR_FMT, STR_ARG(type_name(a, v->type)));
         out_var_place(&p, m, v);
         out(&p, " at ");
         out_pos(&p, v->pos);
@@ -556,7 +567,18 @@ static String print_module(Arena *a, Ir_Module *m, bool debug) {
             }
         }
         if (debug && g->rig_type) {
-            out(&p, "  ; type " STR_FMT " at ", STR_ARG(type_name(a, g->rig_type)));
+            // Its name as a debugger knows it, when that isn't its symbol: a
+            // module's, or a repeated one's (spec 10.7). (A module built by
+            // hand may give it no source name: its name is the one.)
+            String shown = g->source_name.count ? g->source_name : g->name;
+            if (g->debug_scope.count || !string_eq(shown, g->name)) {
+                out(&p, "  ; source ");
+                out_debug_name(&p, g->debug_scope, shown);
+                out(&p, ",");
+            } else {
+                out(&p, "  ;");
+            }
+            out(&p, " type " STR_FMT " at ", STR_ARG(type_name(a, g->rig_type)));
             out_pos(&p, g->pos);
             out(&p, "\n");
         }

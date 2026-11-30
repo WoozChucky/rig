@@ -109,6 +109,22 @@ struct Type {
     bool is_tagged;       // TYPE_STRUCT: a tagged union (spec 3.20); fields are its members, all at
                           // fields[0].offset, a void member's of type void
     Type *tag_type;       // is_tagged: the tag's integer type, at offset 0
+    String scope_name;      // TYPE_STRUCT, TYPE_ENUM: the scope that declares it (spec 2.14, Ast_Scope.name:
+                            // "program" or the module's), an instance's its generic's; empty for the
+                            // language's own types (Operating_System's too) and an anonymous member's struct
+    String qualified_name;  // ... and its name with its scope's before it, written as type_name_qualified
+                            // writes it: paint.Color, Basic.Table(string, program.Item), an instance's
+                            // arguments so too; empty when scope_name is
+    // How a debugger names it (spec 10.7): a declared struct's, union's or
+    // enum's debug_name is its name, with the $2, $3, ... that tells a
+    // #scope_file one from another file's of its scope (Node$2); an
+    // instance's, its generic's so, then its arguments as type_name_debug
+    // writes them, Box(json::Color). debug_scope is the namespace it is in,
+    // its module's name (an instance's, its generic's), empty for the
+    // program's and Preload's, which are in none. Both are empty for the
+    // language's own types and an anonymous member's struct.
+    String debug_name;
+    String debug_scope;
     Type *empty_inside;   // TYPE_STRUCT: the first struct or union of size 0 it holds by value, at
                           // any depth (a field, a member, an array's elements, whatever their
                           // count), which C has no struct like (spec 7.6); null when none. Set by
@@ -262,6 +278,26 @@ bool type_proc_same_but_c_call(Type *a, Type *b);
 // "(*void, *void) -> s32 #c_call", "(int, ..int)", "()"; an anonymous
 // member's struct, which has no name, "union" or "struct" (spec 3.19).
 String type_name(Arena *a, Type *t);
+
+// type_name with every declared type in it written SCOPE.Name, its scope's
+// name before its own (Type.qualified_name: "paint.Color",
+// "program.Color"), at every depth: "*paint.Color", "[]program.Item",
+// "(paint.Color) -> int", "Basic.Table(string, program.Item)". A built-in
+// type, or any type with no scope, as type_name writes it. For a message
+// that names two different types that read alike (spec 9.1, check_expr.cpp's
+// check_type_names).
+String type_name_qualified(Arena *a, Type *t);
+
+// type_name as a debugger names t (spec 10.7), for an instance's debug name
+// and a view's, a string's or a resizable array's (llvm_backend.cpp's
+// composite_name):
+// every declared type in it by its debug_name, a module's after its
+// namespace and "::", as cdb writes it, at every depth: "json::Color",
+// "*json::Color", "Node$2", "Basic::Table(string, json::Value)". The
+// program's and Preload's types, in no namespace, have their debug_name
+// alone; a built-in type, or any type with no scope, as type_name writes
+// it.
+String type_name_debug(Arena *a, Type *t);
 
 // t's alignment, in bytes: where in memory a value of type t may start.
 s32 type_align(Type *t);

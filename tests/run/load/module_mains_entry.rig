@@ -1,0 +1,10 @@
+// Loaded by tests/run/module_mains.rig after its #imports: the program's
+// main is this file's.
+#import "Basic";
+
+main :: () {
+    print_line("the program's main");
+    own_main_call();
+    print_int(main_global_value());
+    print_line("");
+}

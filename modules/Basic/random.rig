@@ -30,11 +30,11 @@
 // Arithmetic on u64 and u32 wraps (spec 5.3), which is the modulo 2^64 the
 // generator wants; cast,trunc takes bits from one integer type to another
 // unchecked, where cast would stop the program for a value out of range.
+//
+// One name here is the module's own (#scope_module, spec 2.14), at the
+// file's end: PCG_MULTIPLIER, the multiplier of random_u32's step, which a
+// program draws numbers through and never needs itself.
 #load "time.rig";
-
-// The 64-bit multiplier of PCG's linear congruential step, the one
-// pcg-c-basic uses, from Knuth's MMIX.
-PCG_MULTIPLIER :: 6364136223846793005;
 
 // A generator: its state, and the increment of its linear congruential
 // step, which is always odd once seeded (the stream shifted left, with 1).
@@ -204,3 +204,10 @@ random_from_time :: () -> Random {
     random_seed(*r, cast,trunc(u64) time_now().nanoseconds, cast(u64) *r);
     return r;
 }
+
+// The module's own from here on (spec 2.14): random_u32's constant.
+#scope_module
+
+// The 64-bit multiplier of PCG's linear congruential step, the one
+// pcg-c-basic uses, from Knuth's MMIX.
+PCG_MULTIPLIER :: 6364136223846793005;
