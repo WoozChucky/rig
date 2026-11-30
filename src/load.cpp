@@ -330,8 +330,9 @@ struct Loading {
     Arena arena;
     String directory;
     Seen_Files seen;
-    // The places #import and add_preload look in, which also say which
-    // files are a module's (in_a_place): the main file's too.
+    // Rig's places: where #import looks after the project (module_find),
+    // the only ones add_preload looks in, and the ones that say which files
+    // are rig's own modules' (in_a_place): the main file's too.
     const Module_Places *places;
     // The program's project, where #import looks first (module_find), its
     // strings in the tree's arena; and its own module's module.rig, by its
@@ -366,7 +367,8 @@ struct Loading {
 };
 
 // Adds the file at `path`, known by `key`, with `text`: registered with d,
-// located from the directory rig runs in, marked when it's a module's, put
+// located from the directory rig runs in, marked when it's one of rig's own
+// modules' files (Source_File.in_module), put
 // in `scope` (Ast_File.file_scope), and seen, with its index, which it
 // returns. When it's the Compiler module's module.rig, the program reaches
 // the module there: at `named_at`, the #import or #load that first named

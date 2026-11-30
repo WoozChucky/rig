@@ -304,8 +304,10 @@ struct Load_Options {
                                    // taken (the rules above) names stdin_for
     bool *stdin_for_undecided;     // when given, set to whether one in a branch of a chain whose
                                    // condition failed, at any depth inside it, names stdin_for
-    const Module_Places *modules;  // where #import looks, Preload too, and where a module's files are
-                                   // (in_module); null: module_places(), rig's own
+    const Module_Places *modules;  // rig's places: where #import looks after the project
+                                   // (module_find), the only places Preload is looked for in, and
+                                   // where rig's own modules' files are (in_module); null:
+                                   // module_places(), rig's own
     // A workspace's further files (spec 7.9), loaded right after the main
     // file and Preload, before the main file's #loads, in this order, as if
     // it #loaded each first; named by their paths as given. more_texts holds
@@ -328,8 +330,8 @@ struct Load_Options {
 // declarations, broken ones included, and the taken branches', in load
 // order, Preload's first. Every file is registered with `d`
 // (diag_add_file), located from the directory rig runs in
-// (diag_locate_file, os_current_directory), and marked when it's a
-// module's (Source_File.in_module), the main file first.
+// (diag_locate_file, os_current_directory), and marked when it's one of
+// rig's own modules' files (Source_File.in_module), the main file first.
 // Errors go to `d`; the tree is returned even with errors, never null, so
 // the checker still runs and reports what it finds in the rest. A Preload
 // that can't be found or read, or a project's rig.lock that can't be read or
@@ -349,9 +351,10 @@ struct Load_Options {
 // both. *stdin_for_reached, when given, says whether the program reached
 // it; *stdin_for_not_taken and *stdin_for_undecided, when given, whether a
 // load in a branch not taken names it, and one in a branch of a failed
-// chain (above). modules, when given, are the places #import and Preload
-// are looked for in, and that say which files are a module's, in place of
-// rig's own (module_places): the tests' own modules. more_files, with their
+// chain (above). modules, when given, are the places #import looks in
+// after the project (module_find), the only ones Preload is looked for in,
+// and the ones that say which files are rig's own modules' (in_module), in
+// place of rig's own (module_places): the tests' own modules. more_files, with their
 // texts in more_texts, are added right after the main file and Preload, as
 // if the main file #loaded each first (a workspace's further files); the
 // texts, as `text`, aren't copied. system,

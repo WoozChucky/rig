@@ -8103,7 +8103,7 @@ TEST(module_symbols_are_unique) {
     // its own: a debugger and the interpreter's frames know each by its Rig
     // name in its module's namespace (debug_scope, source_name), and a
     // foreign one links to its C function by its C name. The first of the
-    // program's helpers in load order, main.rig's on line 6, is helper, and
+    // program's helpers in load order, main.rig's on line 7, is helper, and
     // b.rig's, on line 3, helper$2. c.rig's #scope_file global helper, a
     // global named as those procedures are, is helper$3: procedures and
     // globals share one numbering. The program's main stays main,

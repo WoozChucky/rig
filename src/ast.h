@@ -971,8 +971,9 @@ struct Ast_Load : Ast {
     String alias;       // J in J :: #import "json";, a named import's name; empty for a plain #import and
                         // a #load
     Position alias_pos;  // where that name is written
-    Visibility visibility;  // an #import's: the #scope_* before it in its file (spec 2.14), a named
-                            // import's name's too; a #load's stays VISIBILITY_EXPORT, unread
+    Visibility visibility;  // the #scope_* before it in its file (spec 2.14): an #import's, a named
+                            // import's name's too, and a #load's, read only when it is an #import
+                            // (imports >= 0)
     s32 file;           // the loader's: the file it names (Position.file), read now or known already by its
                         // identity; -1 when it failed or wasn't followed (a branch not taken)
     s32 imports;  // the scope an #import, or a #load of a module's module.rig, imports;

@@ -3724,9 +3724,10 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
 // Parser.visibility), when it's one that has one: a procedure, a broken
 // entry included, whose name the checker still declares, but an operator's,
 // which is in no scope (its op set, a broken operator's too); a global, a
-// constant, a struct, a union or an enum; an #import, a named one too. A
-// #load, a #run and an #if take none: what an #if's branches declare took
-// it as they were read.
+// constant, a struct, a union or an enum; an #import, a named one too, and a
+// #load, which may turn out to be one: the loader decides that (a #load of a
+// module's module.rig), and the checker reads it only then. A #run and an
+// #if take none: what an #if's branches declare took it as they were read.
 static void take_visibility(Parser *p, Ast *decl) {
     switch (decl->kind) {
     case AST_PROC: {
@@ -3738,11 +3739,7 @@ static void take_visibility(Parser *p, Ast *decl) {
     case AST_CONST: ((Ast_Const *)decl)->visibility = p->visibility; break;
     case AST_STRUCT: ((Ast_Struct *)decl)->visibility = p->visibility; break;
     case AST_ENUM: ((Ast_Enum *)decl)->visibility = p->visibility; break;
-    case AST_LOAD: {
-        Ast_Load *load = (Ast_Load *)decl;
-        if (load->is_import) load->visibility = p->visibility;
-        break;
-    }
+    case AST_LOAD: ((Ast_Load *)decl)->visibility = p->visibility; break;
     default: break;
     }
 }

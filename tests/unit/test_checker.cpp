@@ -18694,6 +18694,12 @@ TEST(file_only_import) {
     CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)), str("use_b :: () { pub(); }\n")));
     CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\n#load \"b.rig\";\nmain :: () {}\n"),
               "b.rig:1:15: unknown identifier 'pub'\n");
+    // A #load of m's module.rig is an #import of m, so after #scope_file it
+    // too is a.rig's alone.
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)),
+                        str("#scope_file\n#load \"modules/m/module.rig\";\nuse_a :: () { pub(); }\n")));
+    CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\n#load \"b.rig\";\nmain :: () {}\n"),
+              "b.rig:1:15: unknown identifier 'pub'\n");
     // b.rig importing m plainly too gives the whole program m's pub, and
     // a.rig, which has it twice, file-only and through its scope, one
     // declaration: m imported twice is one module, no ambiguity.
@@ -19065,7 +19071,8 @@ TEST(named_import_reaches_public_names) {
 
 TEST(named_import_mistakes) {
     // Each alone: a name m doesn't have, one it hides, by #scope_module or
-    // #scope_file, J alone as a value and as a type, (J).x, J declared
+    // #scope_file, J alone as a value and as a type (a variable's, size_of's
+    // and cast's), (J).x, J declared
     // twice, in either order, m's generic struct alone, a type m lacks, a
     // qualifier that names no named import, and a name of m's used
     // plainly, which a named import doesn't import.
@@ -19085,6 +19092,10 @@ TEST(named_import_mistakes) {
               "main.rig:2:20: 'J' is a module, not a value; name one of its declarations, as in J.parse\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nt: J;\nmain :: () {}\n"),
               "main.rig:2:4: 'J' is a module, not a type; name one of its declarations, as in J.name\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { n := size_of(J); }\n"),
+              "main.rig:2:27: 'J' is a module, not a type; name one of its declarations, as in J.name\n");
+    CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { k := cast(J) 1; }\n"),
+              "main.rig:2:24: 'J' is a module, not a type; name one of its declarations, as in J.name\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nJ :: 1;\nmain :: () {}\n"),
               "main.rig:2:1: 'J' is already declared at DIR/main.rig:1:1\n");
     // Said at the later, the import, when it comes second.

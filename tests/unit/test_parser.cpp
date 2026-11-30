@@ -5346,8 +5346,9 @@ TEST(scope_directives_set_visibility) {
     token_list_free(list);
 
     // A global variable takes it too, and so does a broken entry, whose name
-    // the checker still declares. A #load ignores it. The declarations in a
-    // top-level #if's branches take the one in force before the #if.
+    // the checker still declares, and a #load, which the loader may find is
+    // an #import (of a module's module.rig). The declarations in a top-level
+    // #if's branches take the one in force before the #if.
     list = src("#scope_file\n"
                "g : int;\n"
                "h :: 1 2;\n"
@@ -5363,14 +5364,14 @@ TEST(scope_directives_set_visibility) {
     CHECK_STR(ast_dump(&a, file),
               "(scope_file (var g int))\n"
               "(scope_file (broken h))\n"
-              "(load \"w.rig\")\n"
+              "(scope_file (load \"w.rig\"))\n"
               "(#if (name A) (block (scope_module (const c (int 2)))) (block (scope_module (var v int))))\n");
     CHECK_EQ(file->globals.count, 1);
     if (file->globals.count == 1) CHECK_EQ(((Ast_Var *)file->globals[0])->visibility, VISIBILITY_FILE);
     CHECK_EQ(file->procs.count, 1);
     if (file->procs.count == 1) CHECK_EQ(file->procs[0]->visibility, VISIBILITY_FILE);
     CHECK_EQ(file->loads.count, 1);
-    if (file->loads.count == 1) CHECK_EQ(file->loads[0]->visibility, VISIBILITY_EXPORT);
+    if (file->loads.count == 1) CHECK_EQ(file->loads[0]->visibility, VISIBILITY_FILE);
     CHECK_EQ(file->ifs.count, 1);
     if (file->ifs.count == 1) {
         Ast_Block *then_block = file->ifs[0]->then_block;
