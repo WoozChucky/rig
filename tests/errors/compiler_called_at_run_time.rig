@@ -4,3 +4,8 @@
 // never lowers it, has nothing to say.
 #import "Compiler";
 main :: () { w := create_workspace("game"); }
+
+// Reached through a named import, it is named as the call writes it,
+// C.create_workspace (spec 2.14).
+C :: #import "Compiler";
+named :: () { w := C.create_workspace("game"); }

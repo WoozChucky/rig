@@ -1,0 +1,6 @@
+// called, a module of tests/errors' project (spec 2.14), imported by name
+// by module_named_calls.rig: a procedure and a generic one, whose calls'
+// messages name them as the program writes them, C.parse and C.max.
+parse :: (s: string) -> int { return 1; }
+
+max :: (a: $T, b: T) -> T { return a; }

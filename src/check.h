@@ -559,7 +559,10 @@ Type *check_value(Checker *c, Ast *e);
 // What a call calls, as its messages name it: the procedure's name, the
 // name of the variable or parameter holding the procedure value, or else
 // the value's type ("'(int, int) -> int' takes 2 arguments, but 3 were
-// given"). For a call whose callee checked.
+// given"). A name reached through a named import is qualified as the call
+// wrote it, 'J.parse' (spec 2.14, ast_written_as), with the procedure's
+// own name: J.p, for a module's constant p :: parse, is 'J.parse'. For a
+// call whose callee checked.
 String callee_name(Checker *c, Ast_Call *call);
 
 // The declaration that e names, when e is a name or a module's name J.x
@@ -1006,7 +1009,9 @@ String instance_context(Checker *c, Ast_Instance *inst);
 // The instance of generic a call with arguments `args`, checked already,
 // makes (spec 7.11): its baked parameters' types and constants taken from
 // their arguments, its type parameters inferred from the others (their
-// messages at an argument, or at `callee` when no argument names one), then
+// messages at an argument, or at `callee` when no argument names one, each
+// naming the generic as `callee` writes it, 'J.max' through named import J,
+// spec 2.14, ast_written_as, as does a refusal of its #modify block), then
 // the generic's #modify block, if it has one (spec 7.12, modify_bindings),
 // which may refuse the bindings (said at `called_at`), fail (said once, at
 // the #modify), or change them; then the program's one instance for the

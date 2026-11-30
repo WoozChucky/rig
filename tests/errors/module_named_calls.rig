@@ -1,0 +1,11 @@
+// A named import's procedures, called or used as values (spec 2.14), are
+// named in the messages as the program writes them: C.parse's count,
+// C.max's inference, C.max as a value. A plain import's would be named
+// alone.
+C :: #import "called";
+
+main :: () {
+    n := C.parse("1", 2);
+    m := C.max(null, null);
+    f := C.max;
+}

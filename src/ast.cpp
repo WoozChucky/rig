@@ -1339,6 +1339,12 @@ bool ast_in_parentheses(Ast *e) {
     return e->start.line != at.line || e->start.col != at.col;
 }
 
+String ast_written_as(Arena *a, Ast *callee, String declared) {
+    if (callee->kind != AST_NAME || !((Ast_Name *)callee)->module) return declared;
+    String qualifier = ((Ast_Name *)callee)->module->alias;
+    return string_printf(a, STR_FMT "." STR_FMT, STR_ARG(qualifier), STR_ARG(declared));
+}
+
 bool ast_is_build_program(Ast_File *file) {
     if (!file->reaches_compiler) return false;
     for (s64 i = 0; i < file->procs.count; i++) {

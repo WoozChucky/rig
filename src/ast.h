@@ -1197,6 +1197,16 @@ struct Ast_File {
 // is in them when it doesn't start where its callee does, (Pair(int, int)).
 bool ast_in_parentheses(Ast *e);
 
+// How a message names the declaration `declared`, its own name, that
+// `callee` reaches: J.declared when callee is a module's name, J.x, reached
+// through named import J (spec 2.14, Ast_Name.module), and declared alone
+// otherwise, for a name written alone and any other callee. The qualifier
+// is the one written, the name the declaration's: J.p, for m's constant p
+// :: parse, is "J.parse", as a plain p is "parse". Made in arena a when
+// qualified. The checker's messages and lowering's (which has no Checker)
+// both name a callee by it.
+String ast_written_as(Arena *a, Ast *callee, String declared);
+
 // Whether the program is a build program (spec 7.9): it reaches the Compiler
 // module and has no procedure called main in a file of the program's own
 // scope, a broken one included (a broken main is the main of an ordinary
