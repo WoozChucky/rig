@@ -754,6 +754,84 @@ TEST(windows_a_program_without_printf_links_none_of_its_family) {
     arena_free(&a);
 }
 
+// The name of the 18-byte COFF symbol record at `at`, in an object whose
+// string table is at `strings`: its first 8 bytes, up to a zero, or, when
+// the first 4 are zero, a name longer than 8, the zero-ended string at the
+// offset into the string table that the next 4 give.
+static String coff_symbol_name(String bytes, u64 at, u64 strings) {
+    if (le_u32(bytes, at) == 0) return zero_ended_string(bytes, strings + le_u32(bytes, at + 4));
+    s64 count = 0;
+    while (count < 8 && at + count < (u64)bytes.count && bytes.data[at + count]) count++;
+    return {bytes.data + at, count};
+}
+
+TEST(windows_the_printf_family_is_comdats_of_selection_any) {
+    // Each of the 219 is a COMDAT of selection "any" (windows_stdio.c's
+    // LEGACY_STDIO), so that C compiled against the SDK's headers, which
+    // defines the functions of the family it calls as such COMDATs too,
+    // links beside the runtime's whichever of them it calls (spec 10.6).
+    // runner.cpp's sdk_stdio_test links such C, but it collides only on the
+    // four names that C calls; this reads every one in build.bat's object,
+    // the windows_stdio.obj it puts in rig_runtime.lib. A COFF object's
+    // 20-byte file header gives the count of sections (at 2), the symbol
+    // table's offset (at 8) and its count of 18-byte records (at 12), and
+    // the optional header's size (at 16), after which come the sections'
+    // 40-byte headers, each with its characteristics at 36:
+    // IMAGE_SCN_LNK_COMDAT is 0x1000. The string table follows the symbol
+    // table. A symbol's record has its value at 8, its section's number,
+    // from 1, at 12, its storage class at 16 and how many auxiliary records
+    // follow it at 17. A section's own symbol, static (3) with value 0, has
+    // one, the section definition, with a COMDAT's selection at 14: 2 is
+    // "any". The object's defined external (2) symbols must be the 219, no
+    // more, each in a COMDAT section of selection any.
+    Arena a = arena_make();
+    String bytes = {};
+    CHECK(os_read_file(&a, str(".build/runtime/windows_stdio.obj"), &bytes));
+    CHECK_EQ(le_u16(bytes, 0), 0x8664);  // x86-64's, and so not a /bigobj object, whose header differs
+    u64 sections = le_u16(bytes, 2);
+    u64 symbols = le_u32(bytes, 8);
+    u64 count = le_u32(bytes, 12);
+    u64 headers = 20 + le_u16(bytes, 16);
+    u64 strings = symbols + 18 * count;
+    CHECK(strings <= (u64)bytes.count);
+    if (strings > (u64)bytes.count) count = 0;
+    // Each section's selection, by its number, or 0 when it isn't a COMDAT.
+    Array<u64> selection = {};
+    for (u64 i = 0; i <= sections; i++) array_add(&selection, (u64)0);
+    for (u64 i = 0; i < count; i += 1 + bytes.data[symbols + 18 * i + 17]) {
+        u64 at = symbols + 18 * i;
+        u64 section = le_u16(bytes, at + 12);
+        if (bytes.data[at + 16] != 3 || le_u32(bytes, at + 8) || bytes.data[at + 17] != 1 || i + 1 >= count) continue;
+        if (section < 1 || section > sections) continue;
+        if (!(le_u32(bytes, headers + 40 * (section - 1) + 36) & 0x1000)) continue;
+        selection.data[section] = bytes.data[at + 18 + 14];
+    }
+    // Then the defined external symbols, each a name of the family, once,
+    // in a section of selection any: the names that aren't, listed.
+    bool found[219] = {};
+    s64 defined = 0;
+    String wrong = {};
+    for (u64 i = 0; i < count; i += 1 + bytes.data[symbols + 18 * i + 17]) {
+        u64 at = symbols + 18 * i;
+        u64 section = le_u16(bytes, at + 12);
+        if (bytes.data[at + 16] != 2 || section < 1 || section > sections) continue;
+        String name = coff_symbol_name(bytes, at, strings);
+        defined++;
+        s64 index = -1;
+        for (s64 f = 0; f < 219; f++) {
+            if (string_eq(name, str(PRINTF_FAMILY[f]))) index = f;
+        }
+        if (index < 0 || found[index] || selection.data[section] != 2) {
+            wrong = string_printf(&a, STR_FMT STR_FMT "\n", STR_ARG(wrong), STR_ARG(name));
+        }
+        if (index >= 0) found[index] = true;
+    }
+    CHECK_STR(wrong, "");
+    CHECK_EQ(defined, 219);
+    array_free(&selection);
+    arena_free(&a);
+}
+
 // Every function of the family but the console's, each called once by one
 // program, by what it passes its entry point (runtime/windows_stdio.c's
 // file comment): the entry point, the options and the bits OR'd into
