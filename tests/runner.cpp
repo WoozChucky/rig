@@ -62,7 +62,11 @@
 // in the order given, an object's name starting with '-', '@' or '/'
 // (link_order_test), twice, the libraries in either order; rig build of a
 // program whose #run calls a --link file's function, which the interpreter
-// can't find (link_not_at_compile_time_test); and bin/unit-tests
+// can't find (link_not_at_compile_time_test); on Windows, rig build of a
+// program given C compiled against the Windows SDK's headers, which
+// defines its own printf and options function: C and the program share
+// one set of options, which the start-up sets (sdk_stdio_test), twice,
+// the C as an object and inside a static library; and bin/unit-tests
 // --interpret of one given two --c-library libraries, searched after the C
 // library, in the order given (c_libraries_test), twice too; and of one
 // whose #run calls a --c-library's C that overflows its stack
@@ -1093,8 +1097,9 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
     return {};
 }
 
-// `text` written to .build/tests/c-link/NAME, for link_order_test and
-// c_libraries_test: its path, or {} with *why set.
+// `text` written to .build/tests/c-link/NAME, for link_order_test,
+// link_not_at_compile_time_test, sdk_stdio_test, c_libraries_test and
+// c_stack_overflow_test: its path, or {} with *why set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
     os_make_directory(str(".build/tests/c-link"));
     String path = string_printf(a, ".build/tests/c-link/%s", name);
@@ -1263,6 +1268,135 @@ static String link_not_at_compile_time_test(Arena *a, String rig) {
     }
     return {};
 }
+
+#ifdef _WIN32
+// clang's command line for C built against the Windows SDK's headers, as
+// raylib's is: the C at `source` into `object`, C17 at -O2, every warning
+// an error, for the target rig builds for. Hosted, unlike a test's own C
+// (c_compile_command): it includes stdio.h, whose inline functions define
+// each printf it calls, and __local_stdio_printf_options, in the object.
+// A hosted compile has the unwind information C has on Windows by default,
+// and its object exports nothing.
+static Array<String> sdk_compile_command(String clang, String source, String object) {
+    Array<String> argv = {};
+    array_add(&argv, clang);
+    const char *flags[] = {"-x", "c", "--target=x86_64-pc-windows-msvc", "-std=c17", "-O2", "-Wall", "-Werror", "-c"};
+    for (const char *flag : flags) array_add(&argv, str(flag));
+    array_add(&argv, source);
+    array_add(&argv, str("-o"));
+    array_add(&argv, object);
+    return argv;
+}
+
+// rig build, in .build/tests/c-link, of a program calling printf and C
+// compiled against the Windows SDK's headers (sdk_compile_command), which
+// calls printf and snprintf too: sdk_stdio.obj, given with --link, or,
+// when `archived`, the static library sdk_stdio.lib holding it (c_archive).
+// The object defines printf, snprintf and __local_stdio_printf_options
+// itself, as COMDATs, and the program names nothing else of the family, so
+// the linker takes the object's printf for the program's, and the
+// object's options function, whose storage starts at 0, for the runtime's.
+// The program prints %.0f and %e of 2.5, by its printf and by C's printf
+// and snprintf, three times: as it starts, after C turns on
+// _CRT_INTERNAL_PRINTF_LEGACY_THREE_DIGIT_EXPONENTS (16) through the
+// object's __local_stdio_printf_options, and after Rig turns it off again
+// through the same function, declared #foreign. %.0f of 2.5 is 2 each time,
+// rounded to even: the start-up set the options a C program starts with
+// through whichever copy of the function the linker kept (spec 10.6). And
+// %e's exponent has three digits on both sides exactly while the bit is
+// on: C and the program share one set of options.
+static String sdk_stdio_test(Arena *a, String rig, bool archived) {
+    String why = {};
+    String c = c_link_file(a, "sdk_stdio.c",
+                           "#define _CRT_SECURE_NO_WARNINGS\n"
+                           "#include <stdio.h>\n"
+                           "\n"
+                           "// x by C's printf and snprintf, under the options the program shares.\n"
+                           "void rig_test_sdk_print(double x) {\n"
+                           "    char text[32];\n"
+                           "    int n = snprintf(text, sizeof text, \"%.0f %e\", x, x);\n"
+                           "    printf(\"C printf: %.0f %e\\n\", x, x);\n"
+                           "    printf(\"C snprintf: %s %d\\n\", text, n);\n"
+                           "}\n"
+                           "\n"
+                           "// A change C makes to the options, which Rig's printf must see too:\n"
+                           "// %e's exponent written with three digits.\n"
+                           "void rig_test_sdk_three_digit_exponents(void) {\n"
+                           "    *__local_stdio_printf_options() |=\n"
+                           "        _CRT_INTERNAL_PRINTF_LEGACY_THREE_DIGIT_EXPONENTS;\n"
+                           "}\n",
+                           &why);
+    c_link_file(a, "sdk_stdio.rig",
+                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                "__local_stdio_printf_options :: () -> *u64 #foreign libc;\n"
+                "rig_test_sdk_print :: (x: float64) #foreign libc;\n"
+                "rig_test_sdk_three_digit_exponents :: () #foreign libc;\n"
+                "show :: () {\n"
+                "    printf(\"Rig printf: %.0f %e\\n\", 2.5, 2.5);\n"
+                "    rig_test_sdk_print(2.5);\n"
+                "}\n"
+                "main :: () {\n"
+                "    show();\n"
+                "    rig_test_sdk_three_digit_exponents();\n"
+                "    show();\n"
+                "    options := __local_stdio_printf_options();\n"
+                "    options.* &= ~cast(u64) 16;\n"
+                "    show();\n"
+                "}\n",
+                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, c, &clang);
+    if (why.count) return why;
+    const char *dir = ".build/tests/c-link";
+    String object = str("sdk_stdio.obj");
+    String object_path = string_printf(a, "%s/" STR_FMT, dir, STR_ARG(object));
+    why = c_build_step(a, "clang", sdk_compile_command(clang, c, object_path));
+    if (why.count) return why;
+    String link = object;
+    if (archived) {
+        link = str("sdk_stdio.lib");
+        why = c_archive(a, rig, {&object_path, 1, 1}, string_printf(a, "%s/" STR_FMT, dir, STR_ARG(link)));
+        if (why.count) return why;
+    }
+
+    String executable = str(archived ? "sdk_stdio_lib.exe" : "sdk_stdio.exe");
+    String program = string_printf(a, "%s/" STR_FMT, dir, STR_ARG(executable));
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, str("sdk_stdio.rig"));
+    array_add(&argv, str("-o"));
+    array_add(&argv, executable);
+    array_add(&argv, str("--quiet"));
+    array_add(&argv, str("--link"));
+    array_add(&argv, link);
+    why = build_program(a, argv, str(dir), program);
+    if (why.count) return why;
+    Array<String> command = {};
+    array_add(&command, program);
+    Process_Result ran = {};
+    bool started = run(a, command, {}, &ran, &why);
+    array_free(&command);
+    if (!started) return why;
+    String expected = str("Rig printf: 2 2.500000e+00\n"
+                          "C printf: 2 2.500000e+00\n"
+                          "C snprintf: 2 2.500000e+00 14\n"
+                          "Rig printf: 2 2.500000e+000\n"
+                          "C printf: 2 2.500000e+000\n"
+                          "C snprintf: 2 2.500000e+000 15\n"
+                          "Rig printf: 2 2.500000e+00\n"
+                          "C printf: 2 2.500000e+00\n"
+                          "C snprintf: 2 2.500000e+00 14\n");
+    String out = normalise_newlines(a, ran.out);
+    if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
+    if (ran.exit_code != 0 || ran.err.count) {
+        String code = exit_code_text(a, ran.exit_code);
+        return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
+    }
+    return {};
+}
+#endif
 
 // bin/unit-tests --interpret of a program calling C in two --c-library
 // libraries, .build/tests/c-link/library_one.dll and library_two.dll (.so
@@ -5020,6 +5154,11 @@ int main(int argc, char **argv) {
     report("rig build links two static libraries in the other order", link_order_test(&a, rig, true), &passed,
            &failed);
     report("a #run can't call a function of a --link file", link_not_at_compile_time_test(&a, rig), &passed, &failed);
+#ifdef _WIN32
+    report("a C object built with the Windows SDK's headers shares printf and its options with the program",
+           sdk_stdio_test(&a, rig, false), &passed, &failed);
+    report("a static library holding that object shares them too", sdk_stdio_test(&a, rig, true), &passed, &failed);
+#endif
     report("interpret mode finds the C library's functions first, then each --c-library's in order",
            c_libraries_test(&a, unit_tests, false), &passed, &failed);
     report("interpret mode searches two --c-library libraries in the other order",

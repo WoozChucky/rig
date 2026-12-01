@@ -107,14 +107,15 @@ copy /y "%LLVM%\bin\lld-link.exe" bin\lld-link.exe >nul || exit /b 1
 
 rem Rig's runtime, beside rig.exe too, which rig links into every program
 rem with the two import libraries below (spec 10.6): runtime\windows.c, the
-rem start-up, the stack probe and C's exit handlers, and
-rem runtime\windows_stdio.c, the printf family. Always compiled by the
-rem pinned clang, whatever CXX says, so that every rig links programs with
-rem the same runtime, and at -O2 without -g in both kinds of build: it has
-rem no source on a user's machine to step through, as Visual Studio's own
-rem libraries have none. As C, freestanding: no header, no C runtime of its
-rem own (it is the C runtime's static part), no builtin turned into a call
-rem of the C library's, and no stack protector, which would need one more.
+rem start-up, with the printf family's options it sets, the stack probe
+rem and C's exit handlers, and runtime\windows_stdio.c, the printf family.
+rem Always compiled by the pinned clang, whatever CXX says, so that every
+rem rig links programs with the same runtime, and at -O2 without -g in both
+rem kinds of build: it has no source on a user's machine to step through,
+rem as Visual Studio's own libraries have none. As C, freestanding: no
+rem header, no C runtime of its own (it is the C runtime's static part), no
+rem builtin turned into a call of the C library's, and no stack protector,
+rem which would need one more.
 rem lld-link /lib, LLVM's lib.exe, puts the two objects into a static
 rem library, whose members a link takes only when it needs them.
 if not exist .build\runtime mkdir .build\runtime

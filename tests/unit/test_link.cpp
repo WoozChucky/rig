@@ -735,6 +735,25 @@ TEST(windows_the_printf_family_links) {
     arena_free(&a);
 }
 
+TEST(windows_a_program_without_printf_links_none_of_its_family) {
+    // A program calling puts alone links rig_runtime.lib's windows.obj,
+    // which holds the start-up and, with it, the options it sets through
+    // __local_stdio_printf_options, but not windows_stdio.obj, whose 219
+    // functions would all be kept (/DEBUG:FULL implies /OPT:NOREF). Had
+    // the options functions stayed in windows_stdio.obj, the start-up's
+    // call would take it into every program. Its functions call
+    // __stdio_common_vfprintf, which the executable would then import by
+    // name, in its import name table, beside puts.
+    Arena a = arena_make();
+    String program = link_module(&a, lower_tokens(&a, HELLO), "no-printf-test");
+    String bytes = {};
+    bool read = program.count && os_read_file(&a, program, &bytes);
+    CHECK(read);
+    CHECK(contains(bytes, "puts"));
+    CHECK(!contains(bytes, "__stdio_common_vfprintf"));
+    arena_free(&a);
+}
+
 // Every function of the family but the console's, each called once by one
 // program, by what it passes its entry point (runtime/windows_stdio.c's
 // file comment): the entry point, the options and the bits OR'd into
