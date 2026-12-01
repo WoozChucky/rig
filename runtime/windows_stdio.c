@@ -8,10 +8,11 @@
 // inline functions for C code to call. A Rig program's #foreign printf
 // needs a function to call, so here are those wrappers, compiled: the 219
 // of Visual Studio's legacy_stdio_definitions.lib, which Rig programs
-// linked against before Rig had a runtime of its own (issue #125). Each
-// takes the parameters of its inline definition in the SDK's stdio.h,
-// corecrt_wstdio.h, conio.h and corecrt_wconio.h, and passes its entry
-// point what that definition passes, as the library's disassembly shows:
+// linked against before Rig had a runtime of its own (issue #125), COMDATs
+// as that library's are (LEGACY_STDIO, below). Each takes the parameters
+// of its inline definition in the SDK's stdio.h, corecrt_wstdio.h, conio.h
+// and corecrt_wconio.h, and passes its entry point what that definition
+// passes, as the library's disassembly shows:
 //   - the options, read at each call through windows.c's
 //     __local_stdio_printf_options and __local_stdio_scanf_options
 //     (PRINTF_OPTIONS and SCANF_OPTIONS, below), with a bit of the
@@ -58,22 +59,33 @@ typedef struct __crt_locale_pointers *_locale_t;
 // SDK's inline definitions read _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS, so C
 // code compiled with the SDK's headers that changes them changes them for
 // the program's calls too.
-//
-// Not yet for a program that also links an object compiled from C with the
-// SDK's headers and calls a function of the family the object doesn't
-// define (milestone 6). That object defines these two, as windows.c does,
-// and each function of the family it calls, as COMDAT sections a linker
-// may keep one copy of; the family's functions here are ordinary
-// definitions, which a linker may not drop, all in one member of
-// rig_runtime.lib, taken whole once the program names any function in it.
-// lld-link then stops with a duplicate symbol: printf, say, though never
-// one of these two. Visual Studio's legacy_stdio_definitions.lib defines
-// all 219 as COMDATs of selection "any", which declaring each __inline
-// __attribute__((used)) also gives.
 unsigned long long *__local_stdio_printf_options(void);
 unsigned long long *__local_stdio_scanf_options(void);
 #define PRINTF_OPTIONS (*__local_stdio_printf_options())
 #define SCANF_OPTIONS (*__local_stdio_scanf_options())
+
+// What each of the 219 functions is declared: a COMDAT of selection "any",
+// as each of Visual Studio's legacy_stdio_definitions.lib is. An object
+// compiled from C with the SDK's headers defines each function of the
+// family it calls the same way, from the headers' inline definitions, and
+// the two options functions too, as windows.c does. So a program may link
+// such an object, or a static library holding it, and call functions of
+// the family the object doesn't define, which take this file's object,
+// all 219 of them, into the program: the linker keeps one copy of each
+// name, the first it finds, the object's or this file's, and drops the
+// rest. Every copy does the same and reads the one set of options. As
+// ordinary definitions, which a linker may not drop, lld-link would stop
+// with a duplicate symbol, printf say; and still does for an object that
+// defines a function of these names as an ordinary function, not a COMDAT,
+// as with Visual Studio's library.
+// __inline makes each definition a COMDAT, and __attribute__((used)) has
+// clang emit it though nothing here calls it, as an __inline function
+// otherwise is only where it is called and not inlined. (On COFF, used also
+// asks the linker to keep each, /INCLUDE in the object's directives, which
+// it does anyway once the object is taken: a program's link keeps every
+// section, /DEBUG:FULL implying /OPT:NOREF.) No noinline, as windows.c's
+// options functions have: no function here calls another.
+#define LEGACY_STDIO __inline __attribute__((used))
 
 // The Universal C Runtime's: the stream of stdin (0), stdout (1) or stderr
 // (2), and the entry points.
@@ -127,7 +139,7 @@ int __conio_common_vcwscanf(unsigned long long options, const wchar_t *format, _
 
 // printf and fprintf: to stdout, or to a stream.
 
-int fprintf(FILE *stream, const char *format, ...) {
+LEGACY_STDIO int fprintf(FILE *stream, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfprintf(PRINTF_OPTIONS, stream, format, 0, arguments);
@@ -135,7 +147,7 @@ int fprintf(FILE *stream, const char *format, ...) {
     return result;
 }
 
-int _fprintf_l(FILE *stream, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _fprintf_l(FILE *stream, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfprintf(PRINTF_OPTIONS, stream, format, locale, arguments);
@@ -143,7 +155,7 @@ int _fprintf_l(FILE *stream, const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int printf(const char *format, ...) {
+LEGACY_STDIO int printf(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfprintf(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
@@ -151,7 +163,7 @@ int printf(const char *format, ...) {
     return result;
 }
 
-int _printf_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _printf_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfprintf(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
@@ -159,25 +171,25 @@ int _printf_l(const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int vfprintf(FILE *stream, const char *format, va_list arguments) {
+LEGACY_STDIO int vfprintf(FILE *stream, const char *format, va_list arguments) {
     return __stdio_common_vfprintf(PRINTF_OPTIONS, stream, format, 0, arguments);
 }
 
-int _vfprintf_l(FILE *stream, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vfprintf_l(FILE *stream, const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfprintf(PRINTF_OPTIONS, stream, format, locale, arguments);
 }
 
-int vprintf(const char *format, va_list arguments) {
+LEGACY_STDIO int vprintf(const char *format, va_list arguments) {
     return __stdio_common_vfprintf(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
 }
 
-int _vprintf_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vprintf_l(const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfprintf(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
 }
 
 // The same with positional arguments (%1$d).
 
-int _fprintf_p(FILE *stream, const char *format, ...) {
+LEGACY_STDIO int _fprintf_p(FILE *stream, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfprintf_p(PRINTF_OPTIONS, stream, format, 0, arguments);
@@ -185,7 +197,7 @@ int _fprintf_p(FILE *stream, const char *format, ...) {
     return result;
 }
 
-int _fprintf_p_l(FILE *stream, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _fprintf_p_l(FILE *stream, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfprintf_p(PRINTF_OPTIONS, stream, format, locale, arguments);
@@ -193,7 +205,7 @@ int _fprintf_p_l(FILE *stream, const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int _printf_p(const char *format, ...) {
+LEGACY_STDIO int _printf_p(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfprintf_p(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
@@ -201,7 +213,7 @@ int _printf_p(const char *format, ...) {
     return result;
 }
 
-int _printf_p_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _printf_p_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfprintf_p(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
@@ -209,26 +221,26 @@ int _printf_p_l(const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int _vfprintf_p(FILE *stream, const char *format, va_list arguments) {
+LEGACY_STDIO int _vfprintf_p(FILE *stream, const char *format, va_list arguments) {
     return __stdio_common_vfprintf_p(PRINTF_OPTIONS, stream, format, 0, arguments);
 }
 
-int _vfprintf_p_l(FILE *stream, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vfprintf_p_l(FILE *stream, const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfprintf_p(PRINTF_OPTIONS, stream, format, locale, arguments);
 }
 
-int _vprintf_p(const char *format, va_list arguments) {
+LEGACY_STDIO int _vprintf_p(const char *format, va_list arguments) {
     return __stdio_common_vfprintf_p(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
 }
 
-int _vprintf_p_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vprintf_p_l(const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfprintf_p(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
 }
 
 // The same, bounds-checked: a null format or a bad specifier is an
 // invalid parameter, which ends the program.
 
-int fprintf_s(FILE *stream, const char *format, ...) {
+LEGACY_STDIO int fprintf_s(FILE *stream, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfprintf_s(PRINTF_OPTIONS, stream, format, 0, arguments);
@@ -236,7 +248,7 @@ int fprintf_s(FILE *stream, const char *format, ...) {
     return result;
 }
 
-int _fprintf_s_l(FILE *stream, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _fprintf_s_l(FILE *stream, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfprintf_s(PRINTF_OPTIONS, stream, format, locale, arguments);
@@ -244,7 +256,7 @@ int _fprintf_s_l(FILE *stream, const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int printf_s(const char *format, ...) {
+LEGACY_STDIO int printf_s(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfprintf_s(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
@@ -252,7 +264,7 @@ int printf_s(const char *format, ...) {
     return result;
 }
 
-int _printf_s_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _printf_s_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfprintf_s(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
@@ -260,25 +272,25 @@ int _printf_s_l(const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int vfprintf_s(FILE *stream, const char *format, va_list arguments) {
+LEGACY_STDIO int vfprintf_s(FILE *stream, const char *format, va_list arguments) {
     return __stdio_common_vfprintf_s(PRINTF_OPTIONS, stream, format, 0, arguments);
 }
 
-int _vfprintf_s_l(FILE *stream, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vfprintf_s_l(FILE *stream, const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfprintf_s(PRINTF_OPTIONS, stream, format, locale, arguments);
 }
 
-int vprintf_s(const char *format, va_list arguments) {
+LEGACY_STDIO int vprintf_s(const char *format, va_list arguments) {
     return __stdio_common_vfprintf_s(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
 }
 
-int _vprintf_s_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vprintf_s_l(const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfprintf_s(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
 }
 
 // wprintf and fwprintf: UTF-16 formats.
 
-int fwprintf(FILE *stream, const wchar_t *format, ...) {
+LEGACY_STDIO int fwprintf(FILE *stream, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfwprintf(PRINTF_OPTIONS, stream, format, 0, arguments);
@@ -286,7 +298,7 @@ int fwprintf(FILE *stream, const wchar_t *format, ...) {
     return result;
 }
 
-int _fwprintf_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _fwprintf_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfwprintf(PRINTF_OPTIONS, stream, format, locale, arguments);
@@ -294,23 +306,23 @@ int _fwprintf_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
     return result;
 }
 
-int vfwprintf(FILE *stream, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vfwprintf(FILE *stream, const wchar_t *format, va_list arguments) {
     return __stdio_common_vfwprintf(PRINTF_OPTIONS, stream, format, 0, arguments);
 }
 
-int _vfwprintf_l(FILE *stream, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vfwprintf_l(FILE *stream, const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfwprintf(PRINTF_OPTIONS, stream, format, locale, arguments);
 }
 
-int vwprintf(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vwprintf(const wchar_t *format, va_list arguments) {
     return __stdio_common_vfwprintf(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
 }
 
-int _vwprintf_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vwprintf_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfwprintf(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
 }
 
-int wprintf(const wchar_t *format, ...) {
+LEGACY_STDIO int wprintf(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfwprintf(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
@@ -318,7 +330,7 @@ int wprintf(const wchar_t *format, ...) {
     return result;
 }
 
-int _wprintf_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _wprintf_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfwprintf(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
@@ -328,7 +340,7 @@ int _wprintf_l(const wchar_t *format, _locale_t locale, ...) {
 
 // The same with positional arguments.
 
-int _fwprintf_p(FILE *stream, const wchar_t *format, ...) {
+LEGACY_STDIO int _fwprintf_p(FILE *stream, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfwprintf_p(PRINTF_OPTIONS, stream, format, 0, arguments);
@@ -336,7 +348,7 @@ int _fwprintf_p(FILE *stream, const wchar_t *format, ...) {
     return result;
 }
 
-int _fwprintf_p_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _fwprintf_p_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfwprintf_p(PRINTF_OPTIONS, stream, format, locale, arguments);
@@ -344,23 +356,23 @@ int _fwprintf_p_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
     return result;
 }
 
-int _vfwprintf_p(FILE *stream, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vfwprintf_p(FILE *stream, const wchar_t *format, va_list arguments) {
     return __stdio_common_vfwprintf_p(PRINTF_OPTIONS, stream, format, 0, arguments);
 }
 
-int _vfwprintf_p_l(FILE *stream, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vfwprintf_p_l(FILE *stream, const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfwprintf_p(PRINTF_OPTIONS, stream, format, locale, arguments);
 }
 
-int _vwprintf_p(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vwprintf_p(const wchar_t *format, va_list arguments) {
     return __stdio_common_vfwprintf_p(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
 }
 
-int _vwprintf_p_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vwprintf_p_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfwprintf_p(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
 }
 
-int _wprintf_p(const wchar_t *format, ...) {
+LEGACY_STDIO int _wprintf_p(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfwprintf_p(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
@@ -368,7 +380,7 @@ int _wprintf_p(const wchar_t *format, ...) {
     return result;
 }
 
-int _wprintf_p_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _wprintf_p_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfwprintf_p(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
@@ -378,7 +390,7 @@ int _wprintf_p_l(const wchar_t *format, _locale_t locale, ...) {
 
 // The same, bounds-checked.
 
-int fwprintf_s(FILE *stream, const wchar_t *format, ...) {
+LEGACY_STDIO int fwprintf_s(FILE *stream, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfwprintf_s(PRINTF_OPTIONS, stream, format, 0, arguments);
@@ -386,7 +398,7 @@ int fwprintf_s(FILE *stream, const wchar_t *format, ...) {
     return result;
 }
 
-int _fwprintf_s_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _fwprintf_s_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfwprintf_s(PRINTF_OPTIONS, stream, format, locale, arguments);
@@ -394,23 +406,23 @@ int _fwprintf_s_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
     return result;
 }
 
-int vfwprintf_s(FILE *stream, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vfwprintf_s(FILE *stream, const wchar_t *format, va_list arguments) {
     return __stdio_common_vfwprintf_s(PRINTF_OPTIONS, stream, format, 0, arguments);
 }
 
-int _vfwprintf_s_l(FILE *stream, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vfwprintf_s_l(FILE *stream, const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfwprintf_s(PRINTF_OPTIONS, stream, format, locale, arguments);
 }
 
-int vwprintf_s(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vwprintf_s(const wchar_t *format, va_list arguments) {
     return __stdio_common_vfwprintf_s(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
 }
 
-int _vwprintf_s_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vwprintf_s_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfwprintf_s(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
 }
 
-int wprintf_s(const wchar_t *format, ...) {
+LEGACY_STDIO int wprintf_s(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfwprintf_s(PRINTF_OPTIONS, __acrt_iob_func(1), format, 0, arguments);
@@ -418,7 +430,7 @@ int wprintf_s(const wchar_t *format, ...) {
     return result;
 }
 
-int _wprintf_s_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _wprintf_s_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfwprintf_s(PRINTF_OPTIONS, __acrt_iob_func(1), format, locale, arguments);
@@ -432,7 +444,7 @@ int _wprintf_s_l(const wchar_t *format, _locale_t locale, ...) {
 // (STANDARD_SNPRINTF), and the count functions, _scprintf and its kind,
 // pass no buffer, so write nothing and give the count.
 
-int _scprintf(const char *format, ...) {
+LEGACY_STDIO int _scprintf(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, 0, arguments);
@@ -440,7 +452,7 @@ int _scprintf(const char *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _scprintf_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _scprintf_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, locale, arguments);
@@ -448,7 +460,7 @@ int _scprintf_l(const char *format, _locale_t locale, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _snprintf(char *buffer, size_t count, const char *format, ...) {
+LEGACY_STDIO int _snprintf(char *buffer, size_t count, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, count, format, 0, arguments);
@@ -456,7 +468,7 @@ int _snprintf(char *buffer, size_t count, const char *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int snprintf(char *buffer, size_t count, const char *format, ...) {
+LEGACY_STDIO int snprintf(char *buffer, size_t count, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | STANDARD_SNPRINTF, buffer, count, format, 0, arguments);
@@ -464,7 +476,7 @@ int snprintf(char *buffer, size_t count, const char *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _snprintf_c(char *buffer, size_t count, const char *format, ...) {
+LEGACY_STDIO int _snprintf_c(char *buffer, size_t count, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
@@ -472,7 +484,7 @@ int _snprintf_c(char *buffer, size_t count, const char *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _snprintf_c_l(char *buffer, size_t count, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _snprintf_c_l(char *buffer, size_t count, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
@@ -480,7 +492,7 @@ int _snprintf_c_l(char *buffer, size_t count, const char *format, _locale_t loca
     return result < 0 ? -1 : result;
 }
 
-int _snprintf_l(char *buffer, size_t count, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _snprintf_l(char *buffer, size_t count, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, count, format, locale, arguments);
@@ -488,7 +500,7 @@ int _snprintf_l(char *buffer, size_t count, const char *format, _locale_t locale
     return result < 0 ? -1 : result;
 }
 
-int sprintf(char *buffer, const char *format, ...) {
+LEGACY_STDIO int sprintf(char *buffer, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, (size_t)-1, format, 0, arguments);
@@ -496,7 +508,7 @@ int sprintf(char *buffer, const char *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _sprintf_l(char *buffer, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _sprintf_l(char *buffer, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, (size_t)-1, format, locale,
@@ -505,47 +517,47 @@ int _sprintf_l(char *buffer, const char *format, _locale_t locale, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _vscprintf(const char *format, va_list arguments) {
+LEGACY_STDIO int _vscprintf(const char *format, va_list arguments) {
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vscprintf_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vscprintf_l(const char *format, _locale_t locale, va_list arguments) {
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsnprintf(char *buffer, size_t count, const char *format, va_list arguments) {
+LEGACY_STDIO int _vsnprintf(char *buffer, size_t count, const char *format, va_list arguments) {
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int vsnprintf(char *buffer, size_t count, const char *format, va_list arguments) {
+LEGACY_STDIO int vsnprintf(char *buffer, size_t count, const char *format, va_list arguments) {
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | STANDARD_SNPRINTF, buffer, count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsnprintf_c(char *buffer, size_t count, const char *format, va_list arguments) {
+LEGACY_STDIO int _vsnprintf_c(char *buffer, size_t count, const char *format, va_list arguments) {
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsnprintf_c_l(char *buffer, size_t count, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vsnprintf_c_l(char *buffer, size_t count, const char *format, _locale_t locale, va_list arguments) {
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsnprintf_l(char *buffer, size_t count, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vsnprintf_l(char *buffer, size_t count, const char *format, _locale_t locale, va_list arguments) {
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, count, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
-int vsprintf(char *buffer, const char *format, va_list arguments) {
+LEGACY_STDIO int vsprintf(char *buffer, const char *format, va_list arguments) {
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, (size_t)-1, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsprintf_l(char *buffer, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vsprintf_l(char *buffer, const char *format, _locale_t locale, va_list arguments) {
     int result = __stdio_common_vsprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, (size_t)-1, format, locale,
                                          arguments);
     return result < 0 ? -1 : result;
@@ -553,7 +565,7 @@ int _vsprintf_l(char *buffer, const char *format, _locale_t locale, va_list argu
 
 // The same with positional arguments.
 
-int _scprintf_p(const char *format, ...) {
+LEGACY_STDIO int _scprintf_p(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsprintf_p(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, 0, arguments);
@@ -561,7 +573,7 @@ int _scprintf_p(const char *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _scprintf_p_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _scprintf_p_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsprintf_p(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, locale, arguments);
@@ -569,7 +581,7 @@ int _scprintf_p_l(const char *format, _locale_t locale, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _sprintf_p(char *buffer, size_t count, const char *format, ...) {
+LEGACY_STDIO int _sprintf_p(char *buffer, size_t count, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsprintf_p(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
@@ -577,7 +589,7 @@ int _sprintf_p(char *buffer, size_t count, const char *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _sprintf_p_l(char *buffer, size_t count, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _sprintf_p_l(char *buffer, size_t count, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsprintf_p(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
@@ -585,29 +597,29 @@ int _sprintf_p_l(char *buffer, size_t count, const char *format, _locale_t local
     return result < 0 ? -1 : result;
 }
 
-int _vscprintf_p(const char *format, va_list arguments) {
+LEGACY_STDIO int _vscprintf_p(const char *format, va_list arguments) {
     int result = __stdio_common_vsprintf_p(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vscprintf_p_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vscprintf_p_l(const char *format, _locale_t locale, va_list arguments) {
     int result = __stdio_common_vsprintf_p(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsprintf_p(char *buffer, size_t count, const char *format, va_list arguments) {
+LEGACY_STDIO int _vsprintf_p(char *buffer, size_t count, const char *format, va_list arguments) {
     int result = __stdio_common_vsprintf_p(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsprintf_p_l(char *buffer, size_t count, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vsprintf_p_l(char *buffer, size_t count, const char *format, _locale_t locale, va_list arguments) {
     int result = __stdio_common_vsprintf_p(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
 // The same, bounds-checked.
 
-int sprintf_s(char *buffer, size_t count, const char *format, ...) {
+LEGACY_STDIO int sprintf_s(char *buffer, size_t count, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsprintf_s(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
@@ -615,7 +627,7 @@ int sprintf_s(char *buffer, size_t count, const char *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _sprintf_s_l(char *buffer, size_t count, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _sprintf_s_l(char *buffer, size_t count, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsprintf_s(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
@@ -623,19 +635,19 @@ int _sprintf_s_l(char *buffer, size_t count, const char *format, _locale_t local
     return result < 0 ? -1 : result;
 }
 
-int vsprintf_s(char *buffer, size_t count, const char *format, va_list arguments) {
+LEGACY_STDIO int vsprintf_s(char *buffer, size_t count, const char *format, va_list arguments) {
     int result = __stdio_common_vsprintf_s(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsprintf_s_l(char *buffer, size_t count, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vsprintf_s_l(char *buffer, size_t count, const char *format, _locale_t locale, va_list arguments) {
     int result = __stdio_common_vsprintf_s(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
 // The same, bounds-checked, with a count of characters to write at most.
 
-int _snprintf_s(char *buffer, size_t count, size_t max_count, const char *format, ...) {
+LEGACY_STDIO int _snprintf_s(char *buffer, size_t count, size_t max_count, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsnprintf_s(PRINTF_OPTIONS, buffer, count, max_count, format, 0, arguments);
@@ -643,7 +655,8 @@ int _snprintf_s(char *buffer, size_t count, size_t max_count, const char *format
     return result < 0 ? -1 : result;
 }
 
-int _snprintf_s_l(char *buffer, size_t count, size_t max_count, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _snprintf_s_l(char *buffer, size_t count, size_t max_count, const char *format, _locale_t locale,
+                               ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsnprintf_s(PRINTF_OPTIONS, buffer, count, max_count, format, locale, arguments);
@@ -651,25 +664,25 @@ int _snprintf_s_l(char *buffer, size_t count, size_t max_count, const char *form
     return result < 0 ? -1 : result;
 }
 
-int _vsnprintf_s(char *buffer, size_t count, size_t max_count, const char *format, va_list arguments) {
+LEGACY_STDIO int _vsnprintf_s(char *buffer, size_t count, size_t max_count, const char *format, va_list arguments) {
     int result = __stdio_common_vsnprintf_s(PRINTF_OPTIONS, buffer, count, max_count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int vsnprintf_s(char *buffer, size_t count, size_t max_count, const char *format, va_list arguments) {
+LEGACY_STDIO int vsnprintf_s(char *buffer, size_t count, size_t max_count, const char *format, va_list arguments) {
     int result = __stdio_common_vsnprintf_s(PRINTF_OPTIONS, buffer, count, max_count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsnprintf_s_l(char *buffer, size_t count, size_t max_count, const char *format, _locale_t locale,
-                   va_list arguments) {
+LEGACY_STDIO int _vsnprintf_s_l(char *buffer, size_t count, size_t max_count, const char *format, _locale_t locale,
+                                va_list arguments) {
     int result = __stdio_common_vsnprintf_s(PRINTF_OPTIONS, buffer, count, max_count, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
 // Into a UTF-16 buffer, as the narrow ones above.
 
-int _scwprintf(const wchar_t *format, ...) {
+LEGACY_STDIO int _scwprintf(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, 0, arguments);
@@ -677,7 +690,7 @@ int _scwprintf(const wchar_t *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _scwprintf_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _scwprintf_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, locale, arguments);
@@ -685,7 +698,7 @@ int _scwprintf_l(const wchar_t *format, _locale_t locale, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _snwprintf(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
+LEGACY_STDIO int _snwprintf(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, count, format, 0, arguments);
@@ -693,7 +706,7 @@ int _snwprintf(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _snwprintf_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _snwprintf_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, count, format, locale,
@@ -702,7 +715,7 @@ int _snwprintf_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t
     return result < 0 ? -1 : result;
 }
 
-int _swprintf(wchar_t *buffer, const wchar_t *format, ...) {
+LEGACY_STDIO int _swprintf(wchar_t *buffer, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, (size_t)-1, format, 0, arguments);
@@ -710,7 +723,7 @@ int _swprintf(wchar_t *buffer, const wchar_t *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int swprintf(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
+LEGACY_STDIO int swprintf(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
@@ -718,7 +731,7 @@ int swprintf(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _swprintf_c(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
+LEGACY_STDIO int _swprintf_c(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
@@ -726,7 +739,7 @@ int _swprintf_c(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _swprintf_c_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _swprintf_c_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
@@ -734,7 +747,7 @@ int _swprintf_c_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_
     return result < 0 ? -1 : result;
 }
 
-int __swprintf_l(wchar_t *buffer, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int __swprintf_l(wchar_t *buffer, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, (size_t)-1, format, locale, arguments);
@@ -742,7 +755,7 @@ int __swprintf_l(wchar_t *buffer, const wchar_t *format, _locale_t locale, ...) 
     return result < 0 ? -1 : result;
 }
 
-int _swprintf_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _swprintf_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
@@ -750,60 +763,63 @@ int _swprintf_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t 
     return result < 0 ? -1 : result;
 }
 
-int _vscwprintf(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vscwprintf(const wchar_t *format, va_list arguments) {
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vscwprintf_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vscwprintf_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsnwprintf(wchar_t *buffer, size_t count, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vsnwprintf(wchar_t *buffer, size_t count, const wchar_t *format, va_list arguments) {
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsnwprintf_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vsnwprintf_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale,
+                               va_list arguments) {
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS | LEGACY_TERMINATION, buffer, count, format, locale,
                                           arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vswprintf(wchar_t *buffer, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vswprintf(wchar_t *buffer, const wchar_t *format, va_list arguments) {
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, (size_t)-1, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int vswprintf(wchar_t *buffer, size_t count, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vswprintf(wchar_t *buffer, size_t count, const wchar_t *format, va_list arguments) {
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vswprintf_c(wchar_t *buffer, size_t count, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vswprintf_c(wchar_t *buffer, size_t count, const wchar_t *format, va_list arguments) {
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vswprintf_c_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vswprintf_c_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale,
+                                va_list arguments) {
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
-int __vswprintf_l(wchar_t *buffer, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int __vswprintf_l(wchar_t *buffer, const wchar_t *format, _locale_t locale, va_list arguments) {
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, (size_t)-1, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vswprintf_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vswprintf_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale,
+                              va_list arguments) {
     int result = __stdio_common_vswprintf(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
 // The same with positional arguments.
 
-int _scwprintf_p(const wchar_t *format, ...) {
+LEGACY_STDIO int _scwprintf_p(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswprintf_p(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, 0, arguments);
@@ -811,7 +827,7 @@ int _scwprintf_p(const wchar_t *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _scwprintf_p_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _scwprintf_p_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswprintf_p(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, locale, arguments);
@@ -819,7 +835,7 @@ int _scwprintf_p_l(const wchar_t *format, _locale_t locale, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _swprintf_p(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
+LEGACY_STDIO int _swprintf_p(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswprintf_p(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
@@ -827,7 +843,7 @@ int _swprintf_p(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _swprintf_p_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _swprintf_p_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswprintf_p(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
@@ -835,29 +851,30 @@ int _swprintf_p_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_
     return result < 0 ? -1 : result;
 }
 
-int _vscwprintf_p(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vscwprintf_p(const wchar_t *format, va_list arguments) {
     int result = __stdio_common_vswprintf_p(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vscwprintf_p_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vscwprintf_p_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     int result = __stdio_common_vswprintf_p(PRINTF_OPTIONS | STANDARD_SNPRINTF, 0, 0, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vswprintf_p(wchar_t *buffer, size_t count, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vswprintf_p(wchar_t *buffer, size_t count, const wchar_t *format, va_list arguments) {
     int result = __stdio_common_vswprintf_p(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vswprintf_p_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vswprintf_p_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale,
+                                va_list arguments) {
     int result = __stdio_common_vswprintf_p(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
 // The same, bounds-checked.
 
-int swprintf_s(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
+LEGACY_STDIO int swprintf_s(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswprintf_s(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
@@ -865,7 +882,7 @@ int swprintf_s(wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     return result < 0 ? -1 : result;
 }
 
-int _swprintf_s_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _swprintf_s_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswprintf_s(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
@@ -873,19 +890,20 @@ int _swprintf_s_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_
     return result < 0 ? -1 : result;
 }
 
-int vswprintf_s(wchar_t *buffer, size_t count, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vswprintf_s(wchar_t *buffer, size_t count, const wchar_t *format, va_list arguments) {
     int result = __stdio_common_vswprintf_s(PRINTF_OPTIONS, buffer, count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vswprintf_s_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vswprintf_s_l(wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale,
+                                va_list arguments) {
     int result = __stdio_common_vswprintf_s(PRINTF_OPTIONS, buffer, count, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
 
 // The same, bounds-checked, with a count of characters to write at most.
 
-int _snwprintf_s(wchar_t *buffer, size_t count, size_t max_count, const wchar_t *format, ...) {
+LEGACY_STDIO int _snwprintf_s(wchar_t *buffer, size_t count, size_t max_count, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsnwprintf_s(PRINTF_OPTIONS, buffer, count, max_count, format, 0, arguments);
@@ -893,7 +911,8 @@ int _snwprintf_s(wchar_t *buffer, size_t count, size_t max_count, const wchar_t 
     return result < 0 ? -1 : result;
 }
 
-int _snwprintf_s_l(wchar_t *buffer, size_t count, size_t max_count, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _snwprintf_s_l(wchar_t *buffer, size_t count, size_t max_count, const wchar_t *format,
+                                _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsnwprintf_s(PRINTF_OPTIONS, buffer, count, max_count, format, locale, arguments);
@@ -901,13 +920,14 @@ int _snwprintf_s_l(wchar_t *buffer, size_t count, size_t max_count, const wchar_
     return result < 0 ? -1 : result;
 }
 
-int _vsnwprintf_s(wchar_t *buffer, size_t count, size_t max_count, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vsnwprintf_s(wchar_t *buffer, size_t count, size_t max_count, const wchar_t *format,
+                               va_list arguments) {
     int result = __stdio_common_vsnwprintf_s(PRINTF_OPTIONS, buffer, count, max_count, format, 0, arguments);
     return result < 0 ? -1 : result;
 }
 
-int _vsnwprintf_s_l(wchar_t *buffer, size_t count, size_t max_count, const wchar_t *format, _locale_t locale,
-                    va_list arguments) {
+LEGACY_STDIO int _vsnwprintf_s_l(wchar_t *buffer, size_t count, size_t max_count, const wchar_t *format,
+                                 _locale_t locale, va_list arguments) {
     int result = __stdio_common_vsnwprintf_s(PRINTF_OPTIONS, buffer, count, max_count, format, locale, arguments);
     return result < 0 ? -1 : result;
 }
@@ -916,7 +936,7 @@ int _vsnwprintf_s_l(wchar_t *buffer, size_t count, size_t max_count, const wchar
 // bounds-checked (SCANF_SECURE): each %s, %c or %[ takes its buffer's size
 // after the buffer.
 
-int fscanf(FILE *stream, const char *format, ...) {
+LEGACY_STDIO int fscanf(FILE *stream, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfscanf(SCANF_OPTIONS, stream, format, 0, arguments);
@@ -924,7 +944,7 @@ int fscanf(FILE *stream, const char *format, ...) {
     return result;
 }
 
-int _fscanf_l(FILE *stream, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _fscanf_l(FILE *stream, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfscanf(SCANF_OPTIONS, stream, format, locale, arguments);
@@ -932,7 +952,7 @@ int _fscanf_l(FILE *stream, const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int fscanf_s(FILE *stream, const char *format, ...) {
+LEGACY_STDIO int fscanf_s(FILE *stream, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfscanf(SCANF_OPTIONS | SCANF_SECURE, stream, format, 0, arguments);
@@ -940,7 +960,7 @@ int fscanf_s(FILE *stream, const char *format, ...) {
     return result;
 }
 
-int _fscanf_s_l(FILE *stream, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _fscanf_s_l(FILE *stream, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfscanf(SCANF_OPTIONS | SCANF_SECURE, stream, format, locale, arguments);
@@ -948,7 +968,7 @@ int _fscanf_s_l(FILE *stream, const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int scanf(const char *format, ...) {
+LEGACY_STDIO int scanf(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfscanf(SCANF_OPTIONS, __acrt_iob_func(0), format, 0, arguments);
@@ -956,7 +976,7 @@ int scanf(const char *format, ...) {
     return result;
 }
 
-int _scanf_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _scanf_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfscanf(SCANF_OPTIONS, __acrt_iob_func(0), format, locale, arguments);
@@ -964,7 +984,7 @@ int _scanf_l(const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int scanf_s(const char *format, ...) {
+LEGACY_STDIO int scanf_s(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfscanf(SCANF_OPTIONS | SCANF_SECURE, __acrt_iob_func(0), format, 0, arguments);
@@ -972,7 +992,7 @@ int scanf_s(const char *format, ...) {
     return result;
 }
 
-int _scanf_s_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _scanf_s_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfscanf(SCANF_OPTIONS | SCANF_SECURE, __acrt_iob_func(0), format, locale, arguments);
@@ -980,41 +1000,41 @@ int _scanf_s_l(const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int vfscanf(FILE *stream, const char *format, va_list arguments) {
+LEGACY_STDIO int vfscanf(FILE *stream, const char *format, va_list arguments) {
     return __stdio_common_vfscanf(SCANF_OPTIONS, stream, format, 0, arguments);
 }
 
-int _vfscanf_l(FILE *stream, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vfscanf_l(FILE *stream, const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfscanf(SCANF_OPTIONS, stream, format, locale, arguments);
 }
 
-int vfscanf_s(FILE *stream, const char *format, va_list arguments) {
+LEGACY_STDIO int vfscanf_s(FILE *stream, const char *format, va_list arguments) {
     return __stdio_common_vfscanf(SCANF_OPTIONS | SCANF_SECURE, stream, format, 0, arguments);
 }
 
-int _vfscanf_s_l(FILE *stream, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vfscanf_s_l(FILE *stream, const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfscanf(SCANF_OPTIONS | SCANF_SECURE, stream, format, locale, arguments);
 }
 
-int vscanf(const char *format, va_list arguments) {
+LEGACY_STDIO int vscanf(const char *format, va_list arguments) {
     return __stdio_common_vfscanf(SCANF_OPTIONS, __acrt_iob_func(0), format, 0, arguments);
 }
 
-int _vscanf_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vscanf_l(const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfscanf(SCANF_OPTIONS, __acrt_iob_func(0), format, locale, arguments);
 }
 
-int vscanf_s(const char *format, va_list arguments) {
+LEGACY_STDIO int vscanf_s(const char *format, va_list arguments) {
     return __stdio_common_vfscanf(SCANF_OPTIONS | SCANF_SECURE, __acrt_iob_func(0), format, 0, arguments);
 }
 
-int _vscanf_s_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vscanf_s_l(const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfscanf(SCANF_OPTIONS | SCANF_SECURE, __acrt_iob_func(0), format, locale, arguments);
 }
 
 // wscanf and fwscanf: UTF-16 formats.
 
-int fwscanf(FILE *stream, const wchar_t *format, ...) {
+LEGACY_STDIO int fwscanf(FILE *stream, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfwscanf(SCANF_OPTIONS, stream, format, 0, arguments);
@@ -1022,7 +1042,7 @@ int fwscanf(FILE *stream, const wchar_t *format, ...) {
     return result;
 }
 
-int _fwscanf_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _fwscanf_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfwscanf(SCANF_OPTIONS, stream, format, locale, arguments);
@@ -1030,7 +1050,7 @@ int _fwscanf_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
     return result;
 }
 
-int fwscanf_s(FILE *stream, const wchar_t *format, ...) {
+LEGACY_STDIO int fwscanf_s(FILE *stream, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfwscanf(SCANF_OPTIONS | SCANF_SECURE, stream, format, 0, arguments);
@@ -1038,7 +1058,7 @@ int fwscanf_s(FILE *stream, const wchar_t *format, ...) {
     return result;
 }
 
-int _fwscanf_s_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _fwscanf_s_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfwscanf(SCANF_OPTIONS | SCANF_SECURE, stream, format, locale, arguments);
@@ -1046,39 +1066,39 @@ int _fwscanf_s_l(FILE *stream, const wchar_t *format, _locale_t locale, ...) {
     return result;
 }
 
-int vfwscanf(FILE *stream, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vfwscanf(FILE *stream, const wchar_t *format, va_list arguments) {
     return __stdio_common_vfwscanf(SCANF_OPTIONS, stream, format, 0, arguments);
 }
 
-int _vfwscanf_l(FILE *stream, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vfwscanf_l(FILE *stream, const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfwscanf(SCANF_OPTIONS, stream, format, locale, arguments);
 }
 
-int vfwscanf_s(FILE *stream, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vfwscanf_s(FILE *stream, const wchar_t *format, va_list arguments) {
     return __stdio_common_vfwscanf(SCANF_OPTIONS | SCANF_SECURE, stream, format, 0, arguments);
 }
 
-int _vfwscanf_s_l(FILE *stream, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vfwscanf_s_l(FILE *stream, const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfwscanf(SCANF_OPTIONS | SCANF_SECURE, stream, format, locale, arguments);
 }
 
-int vwscanf(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vwscanf(const wchar_t *format, va_list arguments) {
     return __stdio_common_vfwscanf(SCANF_OPTIONS, __acrt_iob_func(0), format, 0, arguments);
 }
 
-int _vwscanf_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vwscanf_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfwscanf(SCANF_OPTIONS, __acrt_iob_func(0), format, locale, arguments);
 }
 
-int vwscanf_s(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vwscanf_s(const wchar_t *format, va_list arguments) {
     return __stdio_common_vfwscanf(SCANF_OPTIONS | SCANF_SECURE, __acrt_iob_func(0), format, 0, arguments);
 }
 
-int _vwscanf_s_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vwscanf_s_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vfwscanf(SCANF_OPTIONS | SCANF_SECURE, __acrt_iob_func(0), format, locale, arguments);
 }
 
-int wscanf(const wchar_t *format, ...) {
+LEGACY_STDIO int wscanf(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfwscanf(SCANF_OPTIONS, __acrt_iob_func(0), format, 0, arguments);
@@ -1086,7 +1106,7 @@ int wscanf(const wchar_t *format, ...) {
     return result;
 }
 
-int _wscanf_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _wscanf_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfwscanf(SCANF_OPTIONS, __acrt_iob_func(0), format, locale, arguments);
@@ -1094,7 +1114,7 @@ int _wscanf_l(const wchar_t *format, _locale_t locale, ...) {
     return result;
 }
 
-int wscanf_s(const wchar_t *format, ...) {
+LEGACY_STDIO int wscanf_s(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vfwscanf(SCANF_OPTIONS | SCANF_SECURE, __acrt_iob_func(0), format, 0, arguments);
@@ -1102,7 +1122,7 @@ int wscanf_s(const wchar_t *format, ...) {
     return result;
 }
 
-int _wscanf_s_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _wscanf_s_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vfwscanf(SCANF_OPTIONS | SCANF_SECURE, __acrt_iob_func(0), format, locale, arguments);
@@ -1112,7 +1132,7 @@ int _wscanf_s_l(const wchar_t *format, _locale_t locale, ...) {
 
 // From a string. sscanf, given no length, passes (size_t)-1.
 
-int _snscanf(const char *buffer, size_t count, const char *format, ...) {
+LEGACY_STDIO int _snscanf(const char *buffer, size_t count, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsscanf(SCANF_OPTIONS, buffer, count, format, 0, arguments);
@@ -1120,7 +1140,7 @@ int _snscanf(const char *buffer, size_t count, const char *format, ...) {
     return result;
 }
 
-int _snscanf_l(const char *buffer, size_t count, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _snscanf_l(const char *buffer, size_t count, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsscanf(SCANF_OPTIONS, buffer, count, format, locale, arguments);
@@ -1128,7 +1148,7 @@ int _snscanf_l(const char *buffer, size_t count, const char *format, _locale_t l
     return result;
 }
 
-int _snscanf_s(const char *buffer, size_t count, const char *format, ...) {
+LEGACY_STDIO int _snscanf_s(const char *buffer, size_t count, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, count, format, 0, arguments);
@@ -1136,7 +1156,7 @@ int _snscanf_s(const char *buffer, size_t count, const char *format, ...) {
     return result;
 }
 
-int _snscanf_s_l(const char *buffer, size_t count, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _snscanf_s_l(const char *buffer, size_t count, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, count, format, locale, arguments);
@@ -1144,7 +1164,7 @@ int _snscanf_s_l(const char *buffer, size_t count, const char *format, _locale_t
     return result;
 }
 
-int sscanf(const char *buffer, const char *format, ...) {
+LEGACY_STDIO int sscanf(const char *buffer, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsscanf(SCANF_OPTIONS, buffer, (size_t)-1, format, 0, arguments);
@@ -1152,7 +1172,7 @@ int sscanf(const char *buffer, const char *format, ...) {
     return result;
 }
 
-int _sscanf_l(const char *buffer, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _sscanf_l(const char *buffer, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsscanf(SCANF_OPTIONS, buffer, (size_t)-1, format, locale, arguments);
@@ -1160,7 +1180,7 @@ int _sscanf_l(const char *buffer, const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int sscanf_s(const char *buffer, const char *format, ...) {
+LEGACY_STDIO int sscanf_s(const char *buffer, const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vsscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, (size_t)-1, format, 0, arguments);
@@ -1168,7 +1188,7 @@ int sscanf_s(const char *buffer, const char *format, ...) {
     return result;
 }
 
-int _sscanf_s_l(const char *buffer, const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _sscanf_s_l(const char *buffer, const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vsscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, (size_t)-1, format, locale, arguments);
@@ -1176,25 +1196,25 @@ int _sscanf_s_l(const char *buffer, const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int vsscanf(const char *buffer, const char *format, va_list arguments) {
+LEGACY_STDIO int vsscanf(const char *buffer, const char *format, va_list arguments) {
     return __stdio_common_vsscanf(SCANF_OPTIONS, buffer, (size_t)-1, format, 0, arguments);
 }
 
-int _vsscanf_l(const char *buffer, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vsscanf_l(const char *buffer, const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vsscanf(SCANF_OPTIONS, buffer, (size_t)-1, format, locale, arguments);
 }
 
-int vsscanf_s(const char *buffer, const char *format, va_list arguments) {
+LEGACY_STDIO int vsscanf_s(const char *buffer, const char *format, va_list arguments) {
     return __stdio_common_vsscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, (size_t)-1, format, 0, arguments);
 }
 
-int _vsscanf_s_l(const char *buffer, const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vsscanf_s_l(const char *buffer, const char *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vsscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, (size_t)-1, format, locale, arguments);
 }
 
 // From a UTF-16 string.
 
-int _snwscanf(const wchar_t *buffer, size_t count, const wchar_t *format, ...) {
+LEGACY_STDIO int _snwscanf(const wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswscanf(SCANF_OPTIONS, buffer, count, format, 0, arguments);
@@ -1202,7 +1222,7 @@ int _snwscanf(const wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     return result;
 }
 
-int _snwscanf_l(const wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _snwscanf_l(const wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswscanf(SCANF_OPTIONS, buffer, count, format, locale, arguments);
@@ -1210,7 +1230,7 @@ int _snwscanf_l(const wchar_t *buffer, size_t count, const wchar_t *format, _loc
     return result;
 }
 
-int _snwscanf_s(const wchar_t *buffer, size_t count, const wchar_t *format, ...) {
+LEGACY_STDIO int _snwscanf_s(const wchar_t *buffer, size_t count, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, count, format, 0, arguments);
@@ -1218,7 +1238,7 @@ int _snwscanf_s(const wchar_t *buffer, size_t count, const wchar_t *format, ...)
     return result;
 }
 
-int _snwscanf_s_l(const wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _snwscanf_s_l(const wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, count, format, locale, arguments);
@@ -1226,7 +1246,7 @@ int _snwscanf_s_l(const wchar_t *buffer, size_t count, const wchar_t *format, _l
     return result;
 }
 
-int swscanf(const wchar_t *buffer, const wchar_t *format, ...) {
+LEGACY_STDIO int swscanf(const wchar_t *buffer, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswscanf(SCANF_OPTIONS, buffer, (size_t)-1, format, 0, arguments);
@@ -1234,7 +1254,7 @@ int swscanf(const wchar_t *buffer, const wchar_t *format, ...) {
     return result;
 }
 
-int _swscanf_l(const wchar_t *buffer, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _swscanf_l(const wchar_t *buffer, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswscanf(SCANF_OPTIONS, buffer, (size_t)-1, format, locale, arguments);
@@ -1242,7 +1262,7 @@ int _swscanf_l(const wchar_t *buffer, const wchar_t *format, _locale_t locale, .
     return result;
 }
 
-int swscanf_s(const wchar_t *buffer, const wchar_t *format, ...) {
+LEGACY_STDIO int swscanf_s(const wchar_t *buffer, const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __stdio_common_vswscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, (size_t)-1, format, 0, arguments);
@@ -1250,7 +1270,7 @@ int swscanf_s(const wchar_t *buffer, const wchar_t *format, ...) {
     return result;
 }
 
-int _swscanf_s_l(const wchar_t *buffer, const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _swscanf_s_l(const wchar_t *buffer, const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __stdio_common_vswscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, (size_t)-1, format, locale, arguments);
@@ -1258,33 +1278,35 @@ int _swscanf_s_l(const wchar_t *buffer, const wchar_t *format, _locale_t locale,
     return result;
 }
 
-int _vsnwscanf_l(const wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vsnwscanf_l(const wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale,
+                              va_list arguments) {
     return __stdio_common_vswscanf(SCANF_OPTIONS, buffer, count, format, locale, arguments);
 }
 
-int _vsnwscanf_s_l(const wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vsnwscanf_s_l(const wchar_t *buffer, size_t count, const wchar_t *format, _locale_t locale,
+                                va_list arguments) {
     return __stdio_common_vswscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, count, format, locale, arguments);
 }
 
-int vswscanf(const wchar_t *buffer, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vswscanf(const wchar_t *buffer, const wchar_t *format, va_list arguments) {
     return __stdio_common_vswscanf(SCANF_OPTIONS, buffer, (size_t)-1, format, 0, arguments);
 }
 
-int _vswscanf_l(const wchar_t *buffer, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vswscanf_l(const wchar_t *buffer, const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vswscanf(SCANF_OPTIONS, buffer, (size_t)-1, format, locale, arguments);
 }
 
-int vswscanf_s(const wchar_t *buffer, const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int vswscanf_s(const wchar_t *buffer, const wchar_t *format, va_list arguments) {
     return __stdio_common_vswscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, (size_t)-1, format, 0, arguments);
 }
 
-int _vswscanf_s_l(const wchar_t *buffer, const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vswscanf_s_l(const wchar_t *buffer, const wchar_t *format, _locale_t locale, va_list arguments) {
     return __stdio_common_vswscanf(SCANF_OPTIONS | SCANF_SECURE, buffer, (size_t)-1, format, locale, arguments);
 }
 
 // To the console, not stdout: cprintf and its kind.
 
-int _cprintf(const char *format, ...) {
+LEGACY_STDIO int _cprintf(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcprintf(PRINTF_OPTIONS, format, 0, arguments);
@@ -1292,7 +1314,7 @@ int _cprintf(const char *format, ...) {
     return result;
 }
 
-int cprintf(const char *format, ...) {
+LEGACY_STDIO int cprintf(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcprintf(PRINTF_OPTIONS, format, 0, arguments);
@@ -1300,7 +1322,7 @@ int cprintf(const char *format, ...) {
     return result;
 }
 
-int _cprintf_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _cprintf_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __conio_common_vcprintf(PRINTF_OPTIONS, format, locale, arguments);
@@ -1308,17 +1330,17 @@ int _cprintf_l(const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int _vcprintf(const char *format, va_list arguments) {
+LEGACY_STDIO int _vcprintf(const char *format, va_list arguments) {
     return __conio_common_vcprintf(PRINTF_OPTIONS, format, 0, arguments);
 }
 
-int _vcprintf_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vcprintf_l(const char *format, _locale_t locale, va_list arguments) {
     return __conio_common_vcprintf(PRINTF_OPTIONS, format, locale, arguments);
 }
 
 // The same with positional arguments.
 
-int _cprintf_p(const char *format, ...) {
+LEGACY_STDIO int _cprintf_p(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcprintf_p(PRINTF_OPTIONS, format, 0, arguments);
@@ -1326,7 +1348,7 @@ int _cprintf_p(const char *format, ...) {
     return result;
 }
 
-int _cprintf_p_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _cprintf_p_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __conio_common_vcprintf_p(PRINTF_OPTIONS, format, locale, arguments);
@@ -1334,17 +1356,17 @@ int _cprintf_p_l(const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int _vcprintf_p(const char *format, va_list arguments) {
+LEGACY_STDIO int _vcprintf_p(const char *format, va_list arguments) {
     return __conio_common_vcprintf_p(PRINTF_OPTIONS, format, 0, arguments);
 }
 
-int _vcprintf_p_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vcprintf_p_l(const char *format, _locale_t locale, va_list arguments) {
     return __conio_common_vcprintf_p(PRINTF_OPTIONS, format, locale, arguments);
 }
 
 // The same, bounds-checked.
 
-int _cprintf_s(const char *format, ...) {
+LEGACY_STDIO int _cprintf_s(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcprintf_s(PRINTF_OPTIONS, format, 0, arguments);
@@ -1352,7 +1374,7 @@ int _cprintf_s(const char *format, ...) {
     return result;
 }
 
-int _cprintf_s_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _cprintf_s_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __conio_common_vcprintf_s(PRINTF_OPTIONS, format, locale, arguments);
@@ -1360,17 +1382,17 @@ int _cprintf_s_l(const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int _vcprintf_s(const char *format, va_list arguments) {
+LEGACY_STDIO int _vcprintf_s(const char *format, va_list arguments) {
     return __conio_common_vcprintf_s(PRINTF_OPTIONS, format, 0, arguments);
 }
 
-int _vcprintf_s_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vcprintf_s_l(const char *format, _locale_t locale, va_list arguments) {
     return __conio_common_vcprintf_s(PRINTF_OPTIONS, format, locale, arguments);
 }
 
 // To the console: UTF-16 formats.
 
-int _cwprintf(const wchar_t *format, ...) {
+LEGACY_STDIO int _cwprintf(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcwprintf(PRINTF_OPTIONS, format, 0, arguments);
@@ -1378,7 +1400,7 @@ int _cwprintf(const wchar_t *format, ...) {
     return result;
 }
 
-int _cwprintf_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _cwprintf_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __conio_common_vcwprintf(PRINTF_OPTIONS, format, locale, arguments);
@@ -1386,17 +1408,17 @@ int _cwprintf_l(const wchar_t *format, _locale_t locale, ...) {
     return result;
 }
 
-int _vcwprintf(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vcwprintf(const wchar_t *format, va_list arguments) {
     return __conio_common_vcwprintf(PRINTF_OPTIONS, format, 0, arguments);
 }
 
-int _vcwprintf_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vcwprintf_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     return __conio_common_vcwprintf(PRINTF_OPTIONS, format, locale, arguments);
 }
 
 // The same with positional arguments.
 
-int _cwprintf_p(const wchar_t *format, ...) {
+LEGACY_STDIO int _cwprintf_p(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcwprintf_p(PRINTF_OPTIONS, format, 0, arguments);
@@ -1404,7 +1426,7 @@ int _cwprintf_p(const wchar_t *format, ...) {
     return result;
 }
 
-int _cwprintf_p_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _cwprintf_p_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __conio_common_vcwprintf_p(PRINTF_OPTIONS, format, locale, arguments);
@@ -1412,17 +1434,17 @@ int _cwprintf_p_l(const wchar_t *format, _locale_t locale, ...) {
     return result;
 }
 
-int _vcwprintf_p(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vcwprintf_p(const wchar_t *format, va_list arguments) {
     return __conio_common_vcwprintf_p(PRINTF_OPTIONS, format, 0, arguments);
 }
 
-int _vcwprintf_p_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vcwprintf_p_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     return __conio_common_vcwprintf_p(PRINTF_OPTIONS, format, locale, arguments);
 }
 
 // The same, bounds-checked.
 
-int _cwprintf_s(const wchar_t *format, ...) {
+LEGACY_STDIO int _cwprintf_s(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcwprintf_s(PRINTF_OPTIONS, format, 0, arguments);
@@ -1430,7 +1452,7 @@ int _cwprintf_s(const wchar_t *format, ...) {
     return result;
 }
 
-int _cwprintf_s_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _cwprintf_s_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __conio_common_vcwprintf_s(PRINTF_OPTIONS, format, locale, arguments);
@@ -1438,17 +1460,17 @@ int _cwprintf_s_l(const wchar_t *format, _locale_t locale, ...) {
     return result;
 }
 
-int _vcwprintf_s(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vcwprintf_s(const wchar_t *format, va_list arguments) {
     return __conio_common_vcwprintf_s(PRINTF_OPTIONS, format, 0, arguments);
 }
 
-int _vcwprintf_s_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vcwprintf_s_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     return __conio_common_vcwprintf_s(PRINTF_OPTIONS, format, locale, arguments);
 }
 
 // From the console: cscanf and its kind.
 
-int _cscanf(const char *format, ...) {
+LEGACY_STDIO int _cscanf(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcscanf(SCANF_OPTIONS, format, 0, arguments);
@@ -1456,7 +1478,7 @@ int _cscanf(const char *format, ...) {
     return result;
 }
 
-int cscanf(const char *format, ...) {
+LEGACY_STDIO int cscanf(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcscanf(SCANF_OPTIONS, format, 0, arguments);
@@ -1464,7 +1486,7 @@ int cscanf(const char *format, ...) {
     return result;
 }
 
-int _cscanf_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _cscanf_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __conio_common_vcscanf(SCANF_OPTIONS, format, locale, arguments);
@@ -1472,7 +1494,7 @@ int _cscanf_l(const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int _cscanf_s(const char *format, ...) {
+LEGACY_STDIO int _cscanf_s(const char *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcscanf(SCANF_OPTIONS | SCANF_SECURE, format, 0, arguments);
@@ -1480,7 +1502,7 @@ int _cscanf_s(const char *format, ...) {
     return result;
 }
 
-int _cscanf_s_l(const char *format, _locale_t locale, ...) {
+LEGACY_STDIO int _cscanf_s_l(const char *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __conio_common_vcscanf(SCANF_OPTIONS | SCANF_SECURE, format, locale, arguments);
@@ -1488,25 +1510,25 @@ int _cscanf_s_l(const char *format, _locale_t locale, ...) {
     return result;
 }
 
-int _vcscanf(const char *format, va_list arguments) {
+LEGACY_STDIO int _vcscanf(const char *format, va_list arguments) {
     return __conio_common_vcscanf(SCANF_OPTIONS, format, 0, arguments);
 }
 
-int _vcscanf_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vcscanf_l(const char *format, _locale_t locale, va_list arguments) {
     return __conio_common_vcscanf(SCANF_OPTIONS, format, locale, arguments);
 }
 
-int _vcscanf_s(const char *format, va_list arguments) {
+LEGACY_STDIO int _vcscanf_s(const char *format, va_list arguments) {
     return __conio_common_vcscanf(SCANF_OPTIONS | SCANF_SECURE, format, 0, arguments);
 }
 
-int _vcscanf_s_l(const char *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vcscanf_s_l(const char *format, _locale_t locale, va_list arguments) {
     return __conio_common_vcscanf(SCANF_OPTIONS | SCANF_SECURE, format, locale, arguments);
 }
 
 // From the console: UTF-16 formats.
 
-int _cwscanf(const wchar_t *format, ...) {
+LEGACY_STDIO int _cwscanf(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcwscanf(SCANF_OPTIONS, format, 0, arguments);
@@ -1514,7 +1536,7 @@ int _cwscanf(const wchar_t *format, ...) {
     return result;
 }
 
-int _cwscanf_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _cwscanf_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __conio_common_vcwscanf(SCANF_OPTIONS, format, locale, arguments);
@@ -1522,7 +1544,7 @@ int _cwscanf_l(const wchar_t *format, _locale_t locale, ...) {
     return result;
 }
 
-int _cwscanf_s(const wchar_t *format, ...) {
+LEGACY_STDIO int _cwscanf_s(const wchar_t *format, ...) {
     va_list arguments;
     __builtin_va_start(arguments, format);
     int result = __conio_common_vcwscanf(SCANF_OPTIONS | SCANF_SECURE, format, 0, arguments);
@@ -1530,7 +1552,7 @@ int _cwscanf_s(const wchar_t *format, ...) {
     return result;
 }
 
-int _cwscanf_s_l(const wchar_t *format, _locale_t locale, ...) {
+LEGACY_STDIO int _cwscanf_s_l(const wchar_t *format, _locale_t locale, ...) {
     va_list arguments;
     __builtin_va_start(arguments, locale);
     int result = __conio_common_vcwscanf(SCANF_OPTIONS | SCANF_SECURE, format, locale, arguments);
@@ -1538,18 +1560,18 @@ int _cwscanf_s_l(const wchar_t *format, _locale_t locale, ...) {
     return result;
 }
 
-int _vcwscanf(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vcwscanf(const wchar_t *format, va_list arguments) {
     return __conio_common_vcwscanf(SCANF_OPTIONS, format, 0, arguments);
 }
 
-int _vcwscanf_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vcwscanf_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     return __conio_common_vcwscanf(SCANF_OPTIONS, format, locale, arguments);
 }
 
-int _vcwscanf_s(const wchar_t *format, va_list arguments) {
+LEGACY_STDIO int _vcwscanf_s(const wchar_t *format, va_list arguments) {
     return __conio_common_vcwscanf(SCANF_OPTIONS | SCANF_SECURE, format, 0, arguments);
 }
 
-int _vcwscanf_s_l(const wchar_t *format, _locale_t locale, va_list arguments) {
+LEGACY_STDIO int _vcwscanf_s_l(const wchar_t *format, _locale_t locale, va_list arguments) {
     return __conio_common_vcwscanf(SCANF_OPTIONS | SCANF_SECURE, format, locale, arguments);
 }
