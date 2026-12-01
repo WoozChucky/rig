@@ -64,7 +64,7 @@
 // program whose #run calls a --link file's function, which the interpreter
 // can't find (link_not_at_compile_time_test); on Windows, rig build of a
 // program given C compiled against the Windows SDK's headers, which
-// defines its own printf and options function: C and the program share
+// defines its own printf and options functions: C and the program share
 // one set of options, which the start-up sets (sdk_stdio_test), twice,
 // the C as an object and inside a static library; and bin/unit-tests
 // --interpret of one given two --c-library libraries, searched after the C
@@ -1271,10 +1271,11 @@ static String link_not_at_compile_time_test(Arena *a, String rig) {
 
 #ifdef _WIN32
 // clang's command line for C built against the Windows SDK's headers, as
-// raylib's is: the C at `source` into `object`, C17 at -O2, every warning
-// an error, for the target rig builds for. Hosted, unlike a test's own C
-// (c_compile_command): it includes stdio.h, whose inline functions define
-// each printf it calls, and __local_stdio_printf_options, in the object.
+// raylib's will be (#259): the C at `source` into `object`, C17 at -O2,
+// every warning an error, for the target rig builds for. Hosted, unlike a
+// test's own C (c_compile_command): it includes stdio.h, whose inline
+// functions define each function of the printf and scanf families it
+// calls, and the options function each reads, in the object.
 // A hosted compile has the unwind information C has on Windows by default,
 // and its object exports nothing.
 static Array<String> sdk_compile_command(String clang, String source, String object) {
@@ -1290,21 +1291,25 @@ static Array<String> sdk_compile_command(String clang, String source, String obj
 
 // rig build, in .build/tests/c-link, of a program calling printf and C
 // compiled against the Windows SDK's headers (sdk_compile_command), which
-// calls printf and snprintf too: sdk_stdio.obj, given with --link, or,
-// when `archived`, the static library sdk_stdio.lib holding it (c_archive).
-// The object defines printf, snprintf and __local_stdio_printf_options
-// itself, as COMDATs, and the program names nothing else of the family, so
-// the linker takes the object's printf for the program's, and the
-// object's options function, whose storage starts at 0, for the runtime's.
-// The program prints %.0f and %e of 2.5, by its printf and by C's printf
-// and snprintf, three times: as it starts, after C turns on
+// calls printf, snprintf and swscanf too: sdk_stdio.obj, given with
+// --link, or, when `archived`, the static library sdk_stdio.lib holding it
+// (c_archive). The object defines printf, snprintf, swscanf,
+// __local_stdio_printf_options and __local_stdio_scanf_options itself, as
+// COMDATs, and the program names nothing else of the family, so the linker
+// takes the object's printf for the program's, and the object's options
+// functions, whose storage starts at 0, for the runtime's. The program
+// prints %.0f and %e of 2.5, by its printf and by C's printf and snprintf,
+// three times: as it starts, after C turns on
 // _CRT_INTERNAL_PRINTF_LEGACY_THREE_DIGIT_EXPONENTS (16) through the
 // object's __local_stdio_printf_options, and after Rig turns it off again
 // through the same function, declared #foreign. %.0f of 2.5 is 2 each time,
 // rounded to even: the start-up set the options a C program starts with
 // through whichever copy of the function the linker kept (spec 10.6). And
 // %e's exponent has three digits on both sides exactly while the bit is
-// on: C and the program share one set of options.
+// on: C and the program share one set of options. Last, C's swscanf reads
+// a wide format's %s as a wide string: the start-up set the scanf
+// family's options through the copy of __local_stdio_scanf_options the
+// linker kept too.
 static String sdk_stdio_test(Arena *a, String rig, bool archived) {
     String why = {};
     String c = c_link_file(a, "sdk_stdio.c",
@@ -1324,6 +1329,15 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
                            "void rig_test_sdk_three_digit_exponents(void) {\n"
                            "    *__local_stdio_printf_options() |=\n"
                            "        _CRT_INTERNAL_PRINTF_LEGACY_THREE_DIGIT_EXPONENTS;\n"
+                           "}\n"
+                           "\n"
+                           "// What C's swscanf reads a wide format's %s as: a wide string under\n"
+                           "// _CRT_INTERNAL_SCANF_LEGACY_WIDE_SPECIFIERS, which the start-up sets,\n"
+                           "// narrow bytes without it.\n"
+                           "void rig_test_sdk_wide_scan(void) {\n"
+                           "    wchar_t text[8] = {0};\n"
+                           "    swscanf(L\"abc\", L\"%s\", text);\n"
+                           "    printf(\"C swscanf: %s\\n\", text[1] == L'b' ? \"wide\" : \"narrow\");\n"
                            "}\n",
                            &why);
     c_link_file(a, "sdk_stdio.rig",
@@ -1331,6 +1345,7 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
                 "__local_stdio_printf_options :: () -> *u64 #foreign libc;\n"
                 "rig_test_sdk_print :: (x: float64) #foreign libc;\n"
                 "rig_test_sdk_three_digit_exponents :: () #foreign libc;\n"
+                "rig_test_sdk_wide_scan :: () #foreign libc;\n"
                 "show :: () {\n"
                 "    printf(\"Rig printf: %.0f %e\\n\", 2.5, 2.5);\n"
                 "    rig_test_sdk_print(2.5);\n"
@@ -1342,6 +1357,7 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
                 "    options := __local_stdio_printf_options();\n"
                 "    options.* &= ~cast(u64) 16;\n"
                 "    show();\n"
+                "    rig_test_sdk_wide_scan();\n"
                 "}\n",
                 &why);
     if (why.count) return why;
@@ -1387,7 +1403,8 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
                           "C snprintf: 2 2.500000e+000 15\n"
                           "Rig printf: 2 2.500000e+00\n"
                           "C printf: 2 2.500000e+00\n"
-                          "C snprintf: 2 2.500000e+00 14\n");
+                          "C snprintf: 2 2.500000e+00 14\n"
+                          "C swscanf: wide\n");
     String out = normalise_newlines(a, ran.out);
     if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
     if (ran.exit_code != 0 || ran.err.count) {

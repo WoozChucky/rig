@@ -946,7 +946,16 @@ static const Printf_Call FAMILY_PRINTF_CALLS[] = {
 // the %d's, leaving the s32 0, as one that ignored sizes would take the
 // size 8 for the %d's pointer. "abcdefghij" doesn't fit in 8, so a
 // bounds-checked function reading it converts nothing and empties the
-// buffer. A va_list holds the same three arguments.
+// buffer. A va_list holds the same three arguments. The rows run under
+// the options a C program starts with, SCANF_LEGACY_WIDE_SPECIFIERS (2),
+// so a wide format's %s stores a UTF-16 string.
+//
+// Then swscanf reads "abcdefghij 7" twice more (scan_bytes), after the
+// program sets the scanf options to 0 through __local_stdio_scanf_options,
+// then to 2 again, and the program prints its UTF-16 buffer's bytes as a
+// narrow string: without the bit, %s stores narrow characters there,
+// "abcdefghij", and with it a UTF-16 string, whose bytes read "a"; so the
+// scanf family reads its options at each call too.
 enum Scanf_Shape {
     SCANF_FROM_STREAM,        // fscanf: a stream, a file holding "abc 42"
     SCANF_FROM_STDIN,         // scanf: stdin, "a 1 b 2 ... p 16", a pair to each in turn
@@ -1031,6 +1040,7 @@ static const Scanf_Call FAMILY_SCANF_CALLS[] = {
 static const char PRINTF_FAMILY_HELPERS[] =
     "__acrt_iob_func :: (index: u32) -> *void #foreign libc;\n"
     "__local_stdio_printf_options :: () -> *u64 #foreign libc;\n"
+    "__local_stdio_scanf_options :: () -> *u64 #foreign libc;\n"
     "fopen :: (path: *u8, mode: *u8) -> *void #foreign libc;\n"
     "fclose :: (stream: *void) -> s32 #foreign libc;\n"
     "Wide :: struct { units: [4096]u16; used: s64; }\n"
@@ -1076,7 +1086,8 @@ static String concatenated(Arena *a, Array<String> parts) {
 }
 
 // The program calling each row of FAMILY_PRINTF_CALLS, twice, then each of
-// FAMILY_SCANF_CALLS, as the comments above them say.
+// FAMILY_SCANF_CALLS, then swscanf under two scanf options, as the
+// comments above them say.
 static const char *printf_family_program(Arena *a) {
     Array<String> parts = {};
     for (const Printf_Call &call : FAMILY_PRINTF_CALLS) {
@@ -1186,12 +1197,25 @@ static const char *printf_family_program(Arena *a) {
     }
     array_add(&parts, str("}\n"));
 
+    array_add(&parts, str("scan_bytes :: () {\n"
+                          "    w : Wide;\n"
+                          "    c : [16]u16;\n"
+                          "    x : s32;\n"
+                          "    fill_wide(c.data, 16);\n"
+                          "    n := swscanf(wide(*w, \"abcdefghij 7\"), wide(*w, \"%s %d\"), c.data, *x);\n"
+                          "    printf(\"swscanf's bytes %d %d [%.32s]\\n\", n, x, cast(*u8) c.data);\n"
+                          "}\n"));
+
     array_add(&parts, str("main :: () {\n"
                           "    print_rows();\n"
                           "    __local_stdio_printf_options().* = 4;\n"
                           "    print_rows();\n"
                           "    __local_stdio_printf_options().* = 36;\n"
                           "    scan_rows();\n"
+                          "    __local_stdio_scanf_options().* = 0;\n"
+                          "    scan_bytes();\n"
+                          "    __local_stdio_scanf_options().* = 2;\n"
+                          "    scan_bytes();\n"
                           "}\n"));
     String program = concatenated(a, parts);
     array_free(&parts);
@@ -1209,8 +1233,9 @@ static const char *with_digit(Arena *a, String text, char digit) {
 TEST(windows_the_printf_family_passes_what_its_inline_definitions_pass) {
     // printf_family_program, its file holding "abc 42" and its stdin the 16
     // pairs its rows reading stdin take. Its stdout has the printf rows not
-    // writing to a stream, under both options, then the scanf rows; its
-    // stderr the rows writing to a stream, under both options.
+    // writing to a stream, under both options, then the scanf rows, then
+    // swscanf's bytes under both scanf options; its stderr the rows writing
+    // to a stream, under both options.
     Arena a = arena_make();
     os_make_directory(str(".build"));
     CHECK(os_write_file(str(".build/printf-family-input"), str("abc 42\n")));
@@ -1243,8 +1268,9 @@ TEST(windows_the_printf_family_passes_what_its_inline_definitions_pass) {
         array_add(&out, string_printf(&a, "%s %s\n", call.name, call.text));
     }
     String scanned = concatenated(&a, out);
-    String expected_out = string_printf(&a, "%s%s" STR_FMT, with_digit(&a, printed, '2'), with_digit(&a, printed, '3'),
-                                        STR_ARG(scanned));
+    String expected_out = string_printf(&a, "%s%s" STR_FMT "%s", with_digit(&a, printed, '2'),
+                                        with_digit(&a, printed, '3'), STR_ARG(scanned),
+                                        "swscanf's bytes 2 7 [abcdefghij]\nswscanf's bytes 2 7 [a]\n");
     String expected_err = string_printf(&a, "%s%s", with_digit(&a, streamed, '2'), with_digit(&a, streamed, '3'));
     CHECK_STR(without_cr(&a, result.out), string_cstr(&a, expected_out));
     CHECK_STR(without_cr(&a, result.err), string_cstr(&a, expected_err));

@@ -61,13 +61,14 @@ typedef struct __crt_locale_pointers *_locale_t;
 //
 // Not yet for a program that also links an object compiled from C with the
 // SDK's headers and calls a function of the family the object doesn't
-// define (milestone 6). That object defines these two, and each function
-// of the family it calls, as COMDAT sections a linker may keep one copy
-// of; here they are ordinary definitions, which a linker may not drop, all
-// in one member of rig_runtime.lib, taken whole once the program names any
-// function in it. lld-link then stops with a duplicate symbol: printf,
-// say. Visual Studio's legacy_stdio_definitions.lib defines all 219 as
-// COMDATs of selection "any", which declaring each __inline
+// define (milestone 6). That object defines these two, as windows.c does,
+// and each function of the family it calls, as COMDAT sections a linker
+// may keep one copy of; the family's functions here are ordinary
+// definitions, which a linker may not drop, all in one member of
+// rig_runtime.lib, taken whole once the program names any function in it.
+// lld-link then stops with a duplicate symbol: printf, say, though never
+// one of these two. Visual Studio's legacy_stdio_definitions.lib defines
+// all 219 as COMDATs of selection "any", which declaring each __inline
 // __attribute__((used)) also gives.
 unsigned long long *__local_stdio_printf_options(void);
 unsigned long long *__local_stdio_scanf_options(void);

@@ -140,16 +140,17 @@ static char **utf8_arguments(int *count) {
 //
 // Such C defines these two itself, as the SDK's headers declare them,
 // __declspec(noinline) __inline: each a COMDAT of selection "any" in its
-// object, whose storage, outside the COMDAT, is the object's own. These
-// are declared the same, so that the linker keeps one copy of each name,
-// the first it finds, and drops the rest: the whole program, the runtime
-// and every such object, then uses that copy's storage, which starts at 0
-// whichever it is. So the start-up sets the defaults through the
-// functions, never into a word of its own. noinline keeps them called:
-// inlined into the start-up, a function would set this file's word, which
-// the copy the linker kept may not read. __attribute__((used)) has clang
-// emit each whatever calls it here, as an __inline function otherwise is
-// only where it is called and not inlined.
+// object, whose storage, outside the COMDAT, is the object's own as clang
+// compiles it (cl.exe makes the storage a COMDAT of its own too, which
+// changes nothing here). These are declared the same, so that the linker
+// keeps one copy of each name, the first it finds, and drops the rest: the
+// whole program, the runtime and every such object, then uses that copy's
+// storage, which starts at 0 whichever it is. So the start-up sets the
+// defaults through the functions, never into a word of its own. noinline
+// keeps them called: inlined into the start-up, a function would set this
+// file's word, which the copy the linker kept may not read.
+// __attribute__((used)) has clang emit each whatever calls it here, as an
+// __inline function otherwise is only where it is called and not inlined.
 //
 // Here, beside the start-up, which every program links, rather than in
 // windows_stdio.c: the start-up's call would otherwise take
