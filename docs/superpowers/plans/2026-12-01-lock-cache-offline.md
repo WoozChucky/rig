@@ -19,7 +19,7 @@
 
 ## Global Constraints
 
-- **Base.** Start from `main` once PR #262 (#252) is merged. Every `load.*`, runner and spec reference below is to #252's code, checked at `origin/issue/252-module-scopes` `e8dee97a` (main merged in). Re-check the line numbers after the merge. Branch `issue/253-lock-cache`, worktree `C:\dev\rig-wt\253`. This plan is the first commit, as `docs/superpowers/plans/2026-11-30-lock-and-cache.md`.
+- **Base.** `main` at `cd277c6c`: PR #262 (#252) is merged, then #264/#265's polish (PR #267) and #217 (PR #268). Every `load.*`, runner and spec reference below is checked there. Branch `issue/253-lock-cache-offline`, worktree `C:\dev\rig-wt\253`, draft PR #269. This plan is the first commit, as `docs/superpowers/plans/2026-12-01-lock-cache-offline.md`.
 - **Repository rules:**
   - `docs/rig-spec.md` is the source of truth. Each task changes it in the same commit as the behaviour it describes.
   - Every user-visible change also goes in `site/features.md` (Task 6) and `CONTRIBUTING.md` (the runner's new rules, Tasks 3 and 5).
@@ -27,7 +27,7 @@
   - **VS Code grammar:** unchanged, since there is no new directive.
   - **Appendix A:** unchanged, since the lock is no Rig source. Its EBNF goes in the new section 10.9.
   - Code is study material. Every new function, struct field and rule gets a comment in its file's style: what, the edge cases, and why.
-- **No network code.** Nothing in this issue opens a socket or links a network library. `rig fetch` and `rig get` take `file://` URLs. An `https://` line is read and kept, but fetching one is an error until #254. The loader (`load.cpp`) never includes `archive.h` or `package.h`: a build only lists directories and reads files.
+- **No network code.** Nothing in this issue opens a socket or links a network library. `rig fetch` and `rig get` take `file://` URLs. An `https://` line is read and kept, but fetching one is an error until #254. The loader (`load.cpp`) never includes `package.h` and calls nothing of `archive.cpp` or `package.cpp`: of the new code it calls only `cache_directory` and `cache_tree_path` (`cache.h`, which includes `archive.h` for `Archive_File` alone). A build only lists directories and reads files.
 - **No dependency.** SHA-256, CRC-32, inflate, gzip and tar are written for Rig (Decision 2). Nothing is vendored, and there's no licence to ship.
 - **Changed behaviour goes in a release-notes list in the PR body,** under `## Changed`, kept current by every task. It starts with these entries:
   - `rig.lock`'s dependency lines are read. `#import "NAME"` finds a locked library in the cache, after the project's `modules/` and before rig's own modules. A malformed line is an error at `rig.lock:LINE`.
@@ -49,9 +49,10 @@
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c build.bat
     .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; .\bin\run-tests.exe
     ```
-  - **Linux** (WSL, `~/rig-wt/253` tracking the branch; never `/mnt/c`). If the worktree doesn't exist yet, run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/253 issue/253-lock-cache` first. From Git Bash:
+  - **Linux** (WSL, `~/rig-wt/253` tracking the branch; never `/mnt/c`). If the worktree doesn't exist yet, run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/253 issue/253-lock-cache-offline` first. From Git Bash:
     ```bash
-    MSYS_NO_PATHCONV=1 wsl -e bash -s <<'EOF'
+    MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
+    set -e
     cd ~/rig-wt/253 && git pull -q --ff-only
     RIG_LLVM_DIR=$HOME/rig/deps/llvm-linux ./build.sh && bin/unit-tests && RIG_DEBUGGER_TESTS=required bin/run-tests
     EOF
@@ -67,49 +68,52 @@
   - A reviewer checks each task before the next starts. An independent review of the whole branch runs before the PR is marked ready. Every code and test finding gets fixed, minor ones included, and so does any wrong comment. Doc polish never holds the PR: it becomes `documentation` issues.
   - **Order:** Tasks 1 and 2 (`base`, `archive`) and Task 3 (`load`, `cache` location) touch different files, except the lists in `src/all.cpp` and `tests/unit/unit.cpp`, so they may run in parallel worktrees. Task 4 needs 2 and 3, and Tasks 5 and 6 run in order after it.
 
-## Facts (verified 2026-11-30 at main `310325a5` and `origin/issue/252-module-scopes` `e8dee97a`)
+## Facts (verified 2026-11-30 at `e8dee97a`; line numbers re-checked 2026-12-01 at main `cd277c6c`)
 
 1. **#252 reads only the lock's first two lines.**
    - `project_read_lock` (`load.cpp:146-215`) reads `rig.lock 1`, then the `module NAME` line, and returns `true` at the first other line (`:180-208`).
    - `Project` (`load.h:237-241`) is `directory`, `lock_path` and `own_module`.
    - `project_find(a, path, ...)` (`load.cpp:217-247`) starts at a main file's directory.
-   - `module_find` (`load.cpp:249-283`) tries the project's own module, then the `dirs[]` loop: `PROJECT/modules`, place 1, place 2. The comment `(lock dependencies, #253)` in #252's plan, Decision 3, marks step 3's slot.
+   - `module_find` (`load.cpp:249-277`) tries the project's own module, then the `dirs[]` loop: `PROJECT/modules`, place 1, place 2. The comment `(lock dependencies, #253)` in #252's plan, Decision 3, marks step 3's slot.
+   - `module_find` has three callers: `load_target` (`:483`), `module_loaded` (`:460`, a `#load` of a `module.rig`) and `add_preload` (`:610`). A new parameter reaches all three. A cached tree's directory is `sha256-HEX`, no module's name, so `module_loaded` never takes a `#load` of a cached `module.rig` for an `#import`.
    - `no_module_message` is at `:429-437`, and `load_target` calls `module_find` at `:483-486`.
-   - `load_program` copies a given project's three strings for a workspace (`:873-877`). New `Project` fields need copying there too.
+   - `load_program` copies a given project's three strings for a workspace (`:873-877`). New `Project` fields need copying there too. It hands the project to the driver at `:881` (`*options->project_found = l.project`), right after reading it, so anything `load_program` adds to `l.project` (the cache) must be set before that line, or a workspace never gets it.
    - `is_module_name` is at `:107`.
 2. **#252 tests this issue changes:**
    - `tests/unit/test_load.cpp:2973` `project_lock_module_line` uses `json https://x v1 sha256-0` and `json a` as lines "#253's, not read". Both become errors, so the test's lines get valid checksums, and its last two cases become `project_lock_dependency_mistakes` cases.
    - `module_find_order` (`:3104`) expects 3 places looked for a lock with no dependency lines. It stays 3 (Decision 11).
 3. **The spec at #252.**
    - 2.14's "Finding a module" (`rig-spec.md:338`) lists four places.
-   - 10.1: the usage block is at `:5509`; "The project" at `:5583`; "The lines after those are the project's dependencies, for a later rig to read; this one doesn't." at `:5588`; the lock's messages at `:5620`; the exit statuses at `:5646`.
-   - 9.3 is at `:5261`, 9.4 at `:5488`. 10.8 (`:5820`) is the last of section 10, so a new 10.9 renumbers nothing.
+   - 10.1: the usage block is at `:5509`; "The project" at `:5584`; "The lines after those are the project's dependencies, for a later rig to read; this one doesn't." at `:5589`; the lock's messages at `:5621`; the exit statuses at `:5647`.
+   - 9.3 is at `:5261`, 9.4 at `:5489`. 10.8 (`:5823`) is the last of section 10, so a new 10.9 renumbers nothing.
 4. **The command line.**
    - `print_usage` is at `main.cpp:5-10`, and the dispatch at `:43-65`.
-   - `command_build` and `command_check` (`driver.cpp:652, 770`) take `(Arena *, Array<String> words, void (*print_usage)())`. `rig get` and `rig fetch` follow that shape.
-   - The runner's `COMMAND_CASES` (`runner.cpp:2736`) check a stderr *prefix*: `"usage: rig build [FILE.rig] ..."`. New usage lines after it don't break them.
+   - `command_build` and `command_check` (`driver.cpp:671, 789`) take `(Arena *, Array<String> words, void (*print_usage)())`. `rig get` and `rig fetch` follow that shape.
+   - The runner's `COMMAND_CASES` (`runner.cpp:3007`) check a stderr *prefix*: `"usage: rig build [FILE.rig] ..."`, and `CHECK_CASES`' first (`:4319`) the first two usage lines. New usage lines after `rig check`'s don't break them.
+   - `CONTRIBUTING.md:39-43` ("Using rig") repeats the usage block, which gains the new commands with the spec's.
 5. **Checksums and archives today.**
-   - `md5` is written for Rig: `base.cpp:372-450`, `base.h:367-372`, tested at `test_base.cpp:373-390`. That's the precedent for `sha256` and `crc32`.
+   - `md5` is written for Rig: `base.cpp:357-452`, `base.h:367-372`, tested at `test_base.cpp:373-398`. That's the precedent for `sha256` and `crc32`.
    - Nothing in `src/` hashes with SHA-256, computes a CRC-32, inflates or reads tar.
    - The zlib that LLVM was built with is stubbed out (`src/llvm_compression_stubs.cpp`; `build.bat` says it isn't shipped). `third_party/` holds only LLVM's and lld's licences.
 6. **`os.h` lacks most of what the cache needs.**
    - It has `os_read_file`, `os_write_file`, `os_file_exists`, `os_is_file` (#252), `os_make_directory` (one level, `:67`) and `os_list_directory` (sorted names, no kinds, `:71`).
-   - There's no environment lookup: the only `getenv` is `os_linux.cpp:458`'s `PWD`.
+   - There's no environment lookup: the only `getenv` is `os_linux.cpp:468`'s `PWD`.
    - There's no rename, recursive removal or process id.
-   - Windows paths go through `to_wide` (`os_windows.cpp:21`) with no `\\?\` prefix, so a path past 260 characters fails.
-7. **The runner** (`tests/runner.cpp` at `e8dee97a`):
-   - It includes only `common.cpp`, `base.cpp` and the host's `os_*.cpp` (`:345-351`). So `crc32` in `base` is usable there, and `archive.cpp` isn't needed.
-   - `main` (`:4880`) sets its test variables with `_putenv_s`/`setenv` (`:4902`), and every program inherits them.
-   - `with_module_placeholders` (`:460`) knows `@MODULES@`, `@BIN_MODULES@` and `@PROJECT@`.
-   - `project_tests` (`:4209`) runs `tests/projects/NAME/tests` and `/errors` in place, with outputs in `.build/tests/projects/NAME`.
-   - `remove_tree` and `copy_tree` exist (`:1383, 1403`).
+   - Windows paths go through `to_wide` (`os_windows.cpp:22`) with no `\\?\` prefix, so a path past 260 characters fails.
+7. **The runner** (`tests/runner.cpp` at `cd277c6c`):
+   - It includes only `common.cpp`, `base.cpp` and the host's `os_*.cpp` (`:353-359`). So `crc32` in `base` is usable there, and `archive.cpp` isn't needed.
+   - `main` (`:5151`) sets its test variables with `_putenv_s`/`setenv` (`:5172-5182`), and every program inherits them. On Windows `_putenv_s` takes the ANSI code page, so the values outside ASCII are set with `SetEnvironmentVariableW` instead (its comment, `:5168`).
+   - `with_module_placeholders` (`:469`) knows `@MODULES@`, `@BIN_MODULES@` and `@PROJECT@`.
+   - `project_tests` (`:4480`) runs `tests/projects/NAME/tests` and `/errors` in place, with outputs in `.build/tests/projects/NAME`.
+   - `remove_tree` and `copy_tree` exist (`:1654, 1674`).
 8. **What hosts serve.** Probed: GitHub `jonschlinkert/is-odd` 3.0.1, Codeberg `dnkl/tllist` 1.1.0, GitLab `gitlab-org/gitlab-test` v1.1.0. All three are `git archive` output:
    - the gzip header is `1f8b0800000000000003`: no flags, mtime 0;
    - first comes a pax global header (type `g`, name `pax_global_header`, `52 comment=<commit id>\n`);
    - then ustar headers (`ustar\0` `00`), with directories as type `5` and files as type `0`.
    - The top directories differ: `is-odd-3.0.1/`, `tllist/` (Codeberg: the repository's name alone), and `gitlab-test-v1.1.0/`. So the top directory is stripped whatever its name.
 9. **What tools emit.**
-   - **`git archive`** (2.53): a path past 100 bytes goes in a pax `x` header (`144 path=...\n`, its ustar name `HASH.paxheader`), or in the ustar `prefix` field when it splits there. A symbolic link is type `2`. The first deflate block is dynamic Huffman.
+   - **`git archive`** (2.53): a path past 100 bytes goes in the ustar `prefix` field when it splits there, at a `/`, into a prefix of at most 155 bytes and a name of at most 100; else in a pax `x` header (`144 path=...\n`, the `x` header's ustar name `HASH.paxheader`, the entry's own `HASH.data`). A symbolic link is type `2`. The first deflate block is dynamic Huffman.
+     - So a long *directory* name, whose last segment can't fit the name field, goes through pax, and a short file name under it through `prefix`. In Task 1's fixture the pax `path` header is the `src/nnn…/` directory entry's, and both long files come through `prefix` (checked with git 2.53).
    - **GNU tar** (1.35, `tar czf`): its magic is `ustar  \0`, and long names are `L` entries named `././@LongLink`. With `-C dir .` every path starts `./`, under a `./` directory entry.
    - **Windows' `tar.exe`** (bsdtar 3.8.9): pax `x` headers with `path` and `mtime` records, the `prefix` field used, and a gzip mtime.
 10. **Pinned values** (Python's `hashlib`, and for trees `cd T && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum`, which agree):
@@ -141,7 +145,7 @@
 
 ## Decisions this plan makes
 
-The issue's Decisions are binding. These are the rest. A decision marked **(Q n)** waits on the maintainer's answer to question n at the end. The plan is written for the recommended answer.
+The issue's Decisions are binding. These are the rest. A decision marked **(Q n)** is question n at the end, which the maintainer has answered ("Settled by the maintainer"). The plan follows those answers, which are the recommendations but for Q 4: lock lines are written in aligned columns (Decision 14).
 
 1. **Where the code lives.**
    - `base.cpp`: `sha256`, `crc32` and `hex_lower`.
@@ -156,7 +160,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
      - block type 3;
      - a stored block's `LEN`/`NLEN` mismatch;
      - `HLIT` > 286 and `HDIST` > 30;
-     - over-subscribed code lengths, and incomplete ones except a single-code distance tree;
+     - over-subscribed code lengths, and incomplete ones except a code of a single length-1 code, in either tree (puff's rule, and zlib's: both accept it for the literal/length code too, so refusing it there would refuse streams zlib reads);
      - a repeat with no previous length, or past the count;
      - symbols 286, 287, 30 and 31;
      - a distance before the output's start.
@@ -268,15 +272,17 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
       - `PATH: it has no module.rig in its top directory, so it's no Rig module`.
     - **The output, on stdout:** `added greet v0.1.0`, `updated greet v0.2.0 (was v0.1.0)`, or `greet v0.1.0 is in rig.lock already`.
     - **Writing the lock** edits it in place (`lock_set_dependency`):
-      - NAME's line is replaced, keeping its place, and loses any `via` (a direct get settles it). Else the new line goes before the first dependency line whose name sorts after it by bytes, else after the last dependency line, else after the `module` or format line.
-      - Comments, blank lines and the other lines are kept byte for byte. New lines take the file's line break (`\r\n` when its first one is).
-      - **(Q 4)** Words are separated by single spaces.
-      - The file is written to `rig.lock.partial-PID` beside it, then renamed over it (`os_replace_file`).
+      - NAME's line is replaced and loses any `via` (a direct get settles it); other lines keep theirs. Else a new line is added.
+      - **Settled 6: always written sorted.** Comments, blank lines, the format line and the `module` line keep their places and bytes. The dependency lines' places are kept too, plus, for a new line, one more right after the last dependency line (else after the `module` or format line). The dependency lines, the new one included, sorted by the bytes of their names, are written into those places in order. In a sorted lock that puts a new line right before the first dependency line whose name sorts after it, with a comment above that line still above it, else after the last one. A lock whose lines were out of order (a hand edit, a merge) comes out sorted.
+      - **(Q 4) Settled: aligned columns.** Every dependency line is rewritten: name, URL, tag, checksum, then `via LIST` (`via`, one space, the names joined by `,`) when the line has one, each column but the last padded with spaces to its longest entry in the lock, then two spaces. No line ends in a space. One line alone is its words two spaces apart.
+      - New and rewritten lines take the file's line break (`\r\n` when its first one is).
+      - The file is written to `rig.lock.partial-PID` beside it, then renamed over it (`os_replace_file`). When NAME's line is already the one asked for (`greet v0.1.0 is in rig.lock already`), nothing is written, even in a lock that isn't aligned.
     - The library's own dependency lines aren't followed: that's #255's.
 15. **The runner** (Tasks 3 and 5):
     - **The cache:** at the start, `.build/tests/cache` is removed, made, and set as `RIG_CACHE`, absolute, in the runner's environment. `@CACHE@` stands for it in expectations.
+    - **On Windows** `RIG_CACHE` is set with `SetEnvironmentVariableW`, as the runner's variables outside ASCII are (Fact 7), so a checkout under a non-ASCII path still works.
     - **Test archives:** each `tests/archives/LIB/TAG/` is packed by `tests/archive_writer.cpp` into `.build/tests/archives/LIB/TAG.tar.gz`. Each holds a pax global header with `comment=` and 40 zeros, a top directory `LIB-TAG/`, directory entries, and the files in byte order, gzip with stored blocks. The writer also makes the bad archives (Task 5).
-    - **Projects:** a project with a `tests/` directory is fetched before its programs run. `RIG fetch` runs in it, and must exit 0 and print `NAME/fetch.out`, or nothing when there's none.
+    - **Projects:** a project with a `fetch.out` is fetched before its programs run. `RIG fetch` runs in it, and must exit 0 and print exactly `NAME/fetch.out`. A project without one isn't fetched: `modules_before_lock` (Task 3) locks a tree on purpose that no archive holds, and every project shares the one cache, so a second project fetching a library a first one fetched would print nothing.
     - **The commands' cases** run in `.build/tests/lock/CASE/`, each with its own `RIG_CACHE` (`CASE/cache`), restored after.
 16. **The spec.**
     - **A new 10.9, "Libraries: rig.lock, the cache and the checksum":** the lock's format and EBNF, the cache's place and layout, the checksum with its `sha256sum` recipe, the archive rules, `file://` URLs, offline builds, and what `rig fetch` and `rig get` do.
@@ -296,8 +302,8 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
    - Tests: Task 4's `cache_install_when_another_got_there_first` and `cache_install_leaves_nothing_on_failure`.
 3. **Locks edited by hand or merged.**
    - A lock with CRLF, a BOM, comments between dependency lines, lines out of order, trailing spaces, or a name twice after a merge.
-   - `rig get` keeps everything it doesn't own, byte for byte.
-   - Tests: Task 3's `lock_dependency_lines` and `project_lock_dependency_mistakes`, Task 6's `lock_set_dependency_keeps_the_rest`.
+   - `rig get` keeps everything it doesn't own, byte for byte: all but the dependency lines, which it sorts and aligns (Decision 14).
+   - Tests: Task 3's `lock_dependency_lines` and `project_lock_dependency_mistakes`, Task 6's `lock_set_dependency_sorts_and_aligns` and `lock_set_dependency_keeps_the_rest`.
 4. **Paths with spaces and non-ASCII** (`C:\Users\João Silva\…`), in `RIG_CACHE`, `LOCALAPPDATA`, the project and a `file://` DIR.
    - `rig fetch`, `rig get` and `rig build` must all work, and the lock line stays one line of words.
    - Tests: Task 3's `cache_directory_rules`, Task 5's `fetch_from_a_directory_with_a_space`, Task 6's `file_url_written`.
@@ -313,7 +319,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
 
 **Files:**
 - Modify: `src/base.h`, `src/base.cpp` (after `md5`); `src/all.cpp` (`archive.cpp` after the host's `os_*.cpp`); `tests/unit/unit.cpp` (the list).
-- Create: `src/archive.h`, `src/archive.cpp`, `tests/archive_writer.cpp` (test-only, included by `tests/unit/unit.cpp` and, from Task 5, `tests/runner.cpp`), `tests/unit/test_archive.cpp`.
+- Create: `src/archive.h`, `src/archive.cpp`, `tests/archive_writer.cpp` (test-only, included by `tests/unit/unit.cpp` as `"../archive_writer.cpp"` and, from Task 5, `tests/runner.cpp`; it uses only `common` and `base`, `crc32` among them, since the runner has nothing else), `tests/unit/test_archive.cpp`.
 - Test: `tests/unit/test_base.cpp`, `tests/unit/test_archive.cpp`.
 
 **Interfaces:**
@@ -342,9 +348,9 @@ String gzip_wrap(Arena *a, String deflated, String data, u8 flags);  // header (
 - [ ] **Step 1: Make the `git archive` fixture.** In WSL's `~/rig-scratch`, run `git init`, then:
   - write `module.rig` (`x :: 1;\n`), an empty `empty.rig`, and `src/b.rig` (`y :: 2;\n`, `chmod +x`);
   - write `src/` + 110 `n` + `/long.rig` (`z :: 3;\n`), and `src/deep/` + 95 `p` + `/prefixed.rig` (`w :: 4;\n`);
-  - commit with `GIT_AUTHOR_DATE=GIT_COMMITTER_DATE=2026-11-30T00:00:00Z`, tag `v1.0.0`, and run `git archive --format=tar.gz --prefix=rig-fixture-v1.0.0/ v1.0.0`.
+  - commit with `GIT_AUTHOR_DATE=2026-11-30T00:00:00Z GIT_COMMITTER_DATE=2026-11-30T00:00:00Z git commit` (each variable its own assignment; give the scratch repository a `user.name` and `user.email` first, which only change the commit id in the global header), tag `v1.0.0`, and run `git archive --format=tar.gz --prefix=rig-fixture-v1.0.0/ v1.0.0`.
 
-  That gives about 490 bytes, holding a pax global header, a pax `path` header, a ustar `prefix`, and a dynamic first block. Embed it in `test_archive.cpp` as `GIT_FIXTURE[]`, with this recipe in a comment.
+  That gives 490 bytes (10240 unpacked), holding a pax global header, a pax `path` header (the `src/nnn…/` directory entry's, Fact 9), a ustar `prefix` (both long files'), and a dynamic first block. Embed it in `test_archive.cpp` as `GIT_FIXTURE[]`, with this recipe in a comment.
 - [ ] **Step 2: Write the failing tests.**
   - `test_base.cpp`:
     - `sha256_matches_fips_180_4`: Fact 10's vectors, the boundary lengths in full:
@@ -404,8 +410,9 @@ String tar_gz(Arena *a, Array<Tar_Entry> entries, String global_comment);    // 
     - `empty.rig` (0 bytes);
     - `module.rig`;
     - `src/b.rig`;
-    - the 123-byte `src/nnn…/long.rig`, from pax;
-    - the 117-byte `src/deep/ppp…/prefixed.rig`, from the prefix.
+    - the 123-byte `src/nnn…/long.rig` and the 117-byte `src/deep/ppp…/prefixed.rig`, each from the ustar prefix.
+
+    The `src/nnn…/` directory's name comes from its pax `path` header: read without it, that entry would be `HASH.data`, a second top directory, and refused.
 
     Its `tree_hash` is `sha256-1062065e84fbab43e48e9713ca4b2a7168fce51521778a7666c89e76bb346add`.
   - `tar_formats`, built with the writer:
@@ -445,7 +452,7 @@ String tar_gz(Arena *a, Array<Tar_Entry> entries, String global_comment);    // 
 **Spec sections:**
 - 2.14 "Finding a module": five places, with step 3 the lock's dependencies in the cache (Decision 11). "A module's file": cached trees are named by their absolute paths in the cache, and `#compiler` is refused there.
 - 10.1:
-  - "The project": the bullet at `:5588` becomes "The lines after those are the project's dependencies (section 10.9)."
+  - "The project": the bullet at `:5589` becomes "The lines after those are the project's dependencies (section 10.9)."
   - The exit statuses gain "has an `#import` of a locked library that isn't in the cache".
 - New 10.9 (first part):
   - the lock's dependency lines, with their EBNF and Decision 8's messages, and the design's example lock;
@@ -454,8 +461,9 @@ String tar_gz(Arena *a, Array<Tar_Entry> entries, String global_comment);    // 
   - a `rig error` example:
     ```rig file=rig.lock
     rig.lock 1
-    json https://github.com/WoozChucky/rig-json v0.1.0 sha256-0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f
+    json  https://github.com/WoozChucky/rig-json  v0.1.0  sha256-0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f
     ```
+    (written as `rig get` writes a line, Decision 14)
     ```rig error
     #import "json";
 
@@ -478,7 +486,7 @@ String tar_gz(Arena *a, Array<Tar_Entry> entries, String global_comment);    // 
     - `errors/import_not_fetched.rig` with its `.err`;
     - `errors/import_unknown.rig` with its `.err`;
   - `tests/projects/modules_before_lock/`:
-    - `rig.lock`: `greet` at that checksum;
+    - `rig.lock`: `rig.lock 1\ngreet https://github.com/WoozChucky/rig-greet v0.1.0 sha256-` + 64 `0f`, a tree no archive holds. It has no `fetch.out`, so the runner never fetches it (Decision 15), and a lookup that wrongly tried the lock before `modules/` would fail with "isn't in the cache";
     - `modules/greet/module.rig`;
     - `tests/uses_project_greet.rig` with its `.out`;
   - `tests/projects/bad_dependency/`: `rig.lock` (`rig.lock 1\njson https://x v1 sha256-AB\n`), and `errors/any.rig` with its `.err`.
@@ -533,7 +541,8 @@ bool os_environment(Arena *a, String name, String *value);  // false when unset;
 - [ ] **Step 2: Run them to see them fail.** Run `bin\unit-tests.exe lock_dependency` and `bin\unit-tests.exe cache_directory`. Expected: compile errors, since `Lock_Dependency` is undeclared.
 - [ ] **Step 3: Implement** Decisions 8, 9 and 11.
   - `project_read_lock` reads every line, and `project_find` calls `project_find_in`.
-  - `load_program` sets `cache` and `cache_failure`, and copies `dependencies`, `cache` and `cache_failure` for a workspace (`:873-877`).
+  - `load_program` sets `cache` and `cache_failure` before it fills `*options->project_found` (`:881`, Fact 1), and copies `dependencies`, `cache` and `cache_failure` for a workspace (`:873-877`).
+  - `module_find`'s new `why` reaches its three callers (Fact 1): `load_target` says it in place of `no_module_message`; `module_loaded` and `add_preload` pass one and ignore it (Preload is never looked for in the lock).
   - `os_environment` uses `GetEnvironmentVariableW` on Windows (UTF-16 to UTF-8) and `getenv` on Linux.
 - [ ] **Step 4: The runner and the end-to-end tests.**
   - The runner: Decision 15's `RIG_CACHE` and `@CACHE@`, documented in its header and in `CONTRIBUTING.md`.
@@ -578,7 +587,7 @@ bool tree_hash_directory(Arena *a, String directory, String *checksum, String *w
 - [ ] **Step 1: Write the failing tests.**
   - `test_os.cpp`:
     - `os_rename_directory_refuses_an_existing_one`: the target is non-empty on both hosts. On Linux an *empty* target is refused too, through `renameat2(RENAME_NOREPLACE)`, falling back to a check and `rename` where it's unsupported (`EINVAL`).
-    - `os_remove_tree_keeps_what_links_reach`, on Linux with a symbolic link, and on Windows with a junction made by `mklink /J` through `os_run`.
+    - `os_remove_tree_keeps_what_links_reach`, on Linux with a symbolic link, and on Windows with a junction made by `cmd /c mklink /J` through `os_run` (`mklink` is a `cmd` built-in).
     - `os_file_kind_of_each`.
     - `os_make_directories_makes_parents`.
   - `test_cache.cpp`:
@@ -650,7 +659,7 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
   - tag `release/1.0` → `…/release/1.0.tar.gz`;
   - `%2` and `%zz` → `'file://x%2' has a bad escape`.
 - [ ] **Step 2: Run it to see it fail.** Run `bin\unit-tests.exe file_url`. Expected: compile error.
-- [ ] **Step 3: Implement** `package.cpp`, Decisions 12 and 13. Add `rig fetch` to `main.cpp`'s dispatch and to the usage, after `rig check`:
+- [ ] **Step 3: Implement** `package.cpp`, Decisions 12 and 13. Add `rig fetch` to `main.cpp`'s dispatch and to the usage (and to `CONTRIBUTING.md`'s copy, Fact 4), after `rig check`:
   ```
   usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...
          rig check FILE.rig [--stdin | --stdin-for FILE.rig]
@@ -686,7 +695,7 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
 
 **Spec sections:**
 - 10.1: the usage gains `rig get URL@TAG [as NAME]` before `rig fetch`, and a paragraph says what it does (Decision 14). The exit statuses gain its 1s, and its 2s for a missing URL, `as` without a name, or a word after the name.
-- 10.9: naming a library, refusals, and editing the lock in place.
+- 10.9: naming a library, refusals, and editing the lock in place: sorted, in aligned columns (Decision 14).
 - 9.3: the messages.
 
 **Files:**
@@ -698,8 +707,9 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
 - Produces:
 ```cpp
 // package.h
-// Lock text `text` with `dependency`'s line set (Decision 14): NAME's replaced in place, or inserted in order;
-// the rest kept byte for byte. A text without a format line is a new lock (its header, then the line).
+// Lock text `text`, a lock project_read_lock accepts, with `dependency`'s line set (Decision 14): NAME's replaced,
+// or a new one added; the dependency lines sorted into their places and aligned in columns, everything else kept
+// byte for byte. A text without a format line is a new lock (its header, then the line).
 String lock_set_dependency(Arena *a, String text, const Lock_Dependency *dependency);
 // `url` as the lock keeps it (Decision 12): '/' separators, %20, %25, %XX for control bytes.
 String file_url_written(Arena *a, String url);
@@ -710,8 +720,9 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)());
 ```
 
 - [ ] **Step 1: Write the failing unit tests** (`test_package.cpp`):
-  - `lock_set_dependency_inserts_in_order`: into `rig.lock 1\nb … \nd … \n`, `a` goes first, `c` between, and `e` last. Into `rig.lock 1\nmodule m\n`, it goes after `module m`. Into an empty text, it gives `# rig.lock: written by rig get; commit it\nrig.lock 1\n` + the line.
-  - `lock_set_dependency_keeps_the_rest`: a CRLF lock with a BOM, a comment between two lines, trailing spaces on a line not touched, and `via` on the replaced line. The result differs only in the replaced line, which has no `via` and ends `\r\n`.
+  - `lock_set_dependency_inserts_in_order`: into `rig.lock 1\nb … \nd … \n`, `a` goes first, `c` between, and `e` last. Into `rig.lock 1\nmodule m\n`, it goes after `module m`. Into an empty text, it gives `# rig.lock: written by rig get; commit it\nrig.lock 1\n` + the line, its words two spaces apart.
+  - `lock_set_dependency_sorts_and_aligns`: lines `d`, `# about b`, `b` (out of order) with `c` added come out `b`, `# about b`, `c`, `d`: the comment keeps its place, and the dependency lines are sorted into theirs. Names, URLs and tags of different lengths come out in columns, each two spaces after its column's longest entry, with no trailing space; a `via` is the last column of its line.
+  - `lock_set_dependency_keeps_the_rest`: a CRLF lock with a BOM, a comment between two dependency lines, trailing spaces on a comment line, a dependency line with tabs between its words, and `via` on the replaced line and on another. The BOM, the comments and the format and `module` lines are byte for byte as they were. The dependency lines are realigned, each ending `\r\n`; the replaced line has no `via`, and the other keeps its own.
   - `file_url_written`: `file://C:\Users\João Silva\m` → `file://C:/Users/João%20Silva/m` (Windows). `%` → `%25`, and a tab → `%09`.
   - `library_name_rules`:
     - an archive whose `rig.lock` says `module greet`, from `file://x/greetings` → `greet`;
@@ -719,7 +730,7 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)());
     - `file://x/rig-my-lib` → `'my-lib', from file://x/rig-my-lib, isn't a module's name; choose one with as NAME`;
     - a library lock `rig.lock 2` → `ARCHIVE's rig.lock:1: rig.lock format 2 isn't one this rig reads; it reads 1`.
 - [ ] **Step 2: Run them to see them fail.** Run `bin\unit-tests.exe lock_set` and `bin\unit-tests.exe library_name`. Expected: compile errors.
-- [ ] **Step 3: Implement** Decision 14. The usage becomes:
+- [ ] **Step 3: Implement** Decision 14. The usage becomes (in `main.cpp`, the spec and `CONTRIBUTING.md`):
   ```
   usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...
          rig check FILE.rig [--stdin | --stdin-for FILE.rig]
@@ -729,14 +740,14 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)());
   ```
 - [ ] **Step 4: The get cases,** each in a fresh `.build/tests/lock/CASE/app` with its own cache. `ARCH` is `.build/tests/archives`, absolute, as `/`-separated text.
   - `get_creates_the_lock`: `rig get file://ARCH/greetings@v0.1.0` prints `added greet v0.1.0`.
-    - `rig.lock` is exactly `# rig.lock: written by rig get; commit it\nrig.lock 1\ngreet file://ARCH/greetings v0.1.0 sha256-3dc7270068fdf89687db5b3d04e6dfefbd1c3e175f57fec3f4a50ab216e09595\n`.
+    - `rig.lock` is exactly `# rig.lock: written by rig get; commit it\nrig.lock 1\ngreet  file://ARCH/greetings  v0.1.0  sha256-3dc7270068fdf89687db5b3d04e6dfefbd1c3e175f57fec3f4a50ab216e09595\n`.
     - The tree is cached, and `rig build main.rig` (`#import "greet"; main :: () { greet("get"); }`) prints `Hello, get`.
   - `get_names`:
     - `rig get file://ARCH/rig-shout@v1.0.0` adds `shout`, after `greet`.
     - `… as hello` of greetings v0.1.0 is refused under Q 5: `file://ARCH/greetings is already in rig.lock as 'greet'; a library has one name in a project`.
     - In another project, `as hello` adds `hello`.
   - `get_updates`:
-    - `rig get file://ARCH/greetings@v0.2.0` prints `updated greet v0.2.0 (was v0.1.0)`. The line is replaced in place, with v0.2.0's checksum (Fact 10), and the build prints `Hi, get`.
+    - `rig get file://ARCH/greetings@v0.2.0` prints `updated greet v0.2.0 (was v0.1.0)`. The line is replaced in its place, with v0.2.0's checksum (Fact 10), the lines realigned, and the build prints `Hi, get`.
     - Running it again prints `greet v0.2.0 is in rig.lock already`, and the lock is byte-identical.
   - `get_refusals`, each with exit 1, the lock byte-identical (or absent if there was none), and nothing new in the cache:
     - a lock with `greet file:///elsewhere …`: `'greet' is already file:///elsewhere; choose another name with as NAME`;
@@ -746,14 +757,14 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)());
     - a bad archive (`bad/link`), with no lock before, leaves no lock;
     - `rig get file://ARCH/greetings` (no tag): `'file://ARCH/greetings' names no tag; write URL@TAG, as in rig get file://archives/rig-json@v0.1.0`;
     - `rig get https://github.com/WoozChucky/rig-json@v0.1.0`: the https message.
-  - `get_keeps_a_hand_written_lock`: a CRLF lock with comments gets its line inserted with `\r\n`, everything else unchanged.
+  - `get_keeps_a_hand_written_lock`: a CRLF lock with comments, its dependency lines single-spaced and out of order, gets its line inserted with `\r\n`. The dependency lines come out sorted and aligned, and everything else is unchanged.
   - `COMMAND_CASES`: `rig get`, `rig get X@1 as`, `rig get X@1 as n extra` and `rig get X@1 frob` each exit 2 with the usage.
 - [ ] **Step 5: The docs.**
   - `site/features.md` gets a **Libraries** bullet after **Modules**: `rig get file://DIR@TAG [as NAME]` locks a library in `rig.lock` by its tree's checksum, `rig fetch` fills the cache from the lock and checks each tree, builds read only the lock and the cache, never the network, and `#import "json";` finds a locked library after the project's `modules/`.
   - `CONTRIBUTING.md` describes the lock cases.
   - Finish the `## Changed` list. README stays as it is (Global Constraints).
 - [ ] **Step 6: Run the tests.** Run both hosts' full commands, then both release builds with both test programs, then `cd site && npm ci && npm run docs:build`. Expected: everything passes.
-- [ ] **Step 7: Commit.** `git commit -m "Add rig get for file:// archives, editing rig.lock in place"`, then push. Mark the PR ready after the independent review.
+- [ ] **Step 7: Commit.** `git commit -m "Add rig get for file:// archives, editing rig.lock in place"`, then push. The independent review of the whole branch follows; the PR stays a draft, for the maintainer to mark ready.
 
 ## Not in this plan
 
