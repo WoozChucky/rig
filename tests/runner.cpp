@@ -62,11 +62,17 @@
 // in the order given, an object's name starting with '-', '@' or '/'
 // (link_order_test), twice, the libraries in either order; rig build of a
 // program whose #run calls a --link file's function, which the interpreter
-// can't find (link_not_at_compile_time_test); and bin/unit-tests
-// --interpret of one given two --c-library libraries, searched after the C
-// library, in the order given (c_libraries_test), twice too; and of one
-// whose #run calls a --c-library's C that overflows its stack
-// (c_stack_overflow_test).
+// can't find (link_not_at_compile_time_test); on Windows, rig build of a
+// program given C compiled hosted against the Windows SDK's headers, not
+// as a NAME.c is (sdk_compile_command), which defines the functions of
+// the printf family it calls and the options functions as COMDATs, as the
+// runtime's are: it links though the program calls functions of the
+// family the C doesn't define, and C and the program share one set of
+// options, which the start-up sets (sdk_stdio_test), twice, the C as an
+// object and inside a static library; and bin/unit-tests --interpret of
+// one given two --c-library libraries, searched after the C library, in
+// the order given (c_libraries_test), twice too; and of one whose #run
+// calls a --c-library's C that overflows its stack (c_stack_overflow_test).
 //
 // Then four fixed cases: rig build without -o from another directory
 // (default_output_test), a runtime error's order after the program's
@@ -1093,8 +1099,9 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
     return {};
 }
 
-// `text` written to .build/tests/c-link/NAME, for link_order_test and
-// c_libraries_test: its path, or {} with *why set.
+// `text` written to .build/tests/c-link/NAME, for link_order_test,
+// link_not_at_compile_time_test, sdk_stdio_test, c_libraries_test and
+// c_stack_overflow_test: its path, or {} with *why set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
     os_make_directory(str(".build/tests/c-link"));
     String path = string_printf(a, ".build/tests/c-link/%s", name);
@@ -1263,6 +1270,179 @@ static String link_not_at_compile_time_test(Arena *a, String rig) {
     }
     return {};
 }
+
+#ifdef _WIN32
+// clang's command line for C built against the Windows SDK's headers, as
+// raylib's will be (#259): the C at `source` into `object`, C17 at -O2,
+// every warning an error, for the target rig builds for. Hosted, unlike a
+// test's own C (c_compile_command): it includes stdio.h, whose inline
+// functions define each function of the printf and scanf families it
+// calls, and the options function each reads, in the object.
+// A hosted compile has the unwind information C has on Windows by default,
+// and its object exports nothing.
+static Array<String> sdk_compile_command(String clang, String source, String object) {
+    Array<String> argv = {};
+    array_add(&argv, clang);
+    const char *flags[] = {"-x", "c", "--target=x86_64-pc-windows-msvc", "-std=c17", "-O2", "-Wall", "-Werror", "-c"};
+    for (const char *flag : flags) array_add(&argv, str(flag));
+    array_add(&argv, source);
+    array_add(&argv, str("-o"));
+    array_add(&argv, object);
+    return argv;
+}
+
+// rig build, in .build/tests/c-link, of a program calling printf, sprintf
+// and sscanf and C compiled against the Windows SDK's headers
+// (sdk_compile_command), which calls printf, snprintf, swscanf and sscanf
+// too: sdk_stdio.obj, given with --link, or, when `archived`, the static
+// library sdk_stdio.lib holding it (c_archive). The object defines printf,
+// snprintf, swscanf, sscanf, __local_stdio_printf_options and
+// __local_stdio_scanf_options itself, as COMDATs of selection "any". The
+// program's sprintf, which the object doesn't define, takes the runtime's
+// windows_stdio.obj, and its 219 functions, into the program too, and so
+// the runtime's printf, snprintf, swscanf and sscanf beside the object's:
+// the link must keep one copy of each name, not stop with a duplicate
+// symbol (spec 10.6).
+// The program prints %.0f and %e of 2.5, by its printf and sprintf and by
+// C's printf and snprintf, three times: as it starts, after C turns on
+// _CRT_INTERNAL_PRINTF_LEGACY_THREE_DIGIT_EXPONENTS (16) through its
+// __local_stdio_printf_options, and after Rig turns it off again through
+// the same function, declared #foreign. %.0f of 2.5 is 2 each time,
+// rounded to even: the start-up set the options a C program starts with
+// through whichever copy of the function the linker kept. And %e's
+// exponent has three digits on both sides exactly while the bit is on: C
+// and the program share one set of options, whichever copy of each
+// function each side's call reaches. Then C's swscanf reads a wide
+// format's %s as a wide string: the start-up set the scanf family's options
+// through the copy of __local_stdio_scanf_options the linker kept too.
+// Last, the program's sscanf and C's read two numbers each.
+static String sdk_stdio_test(Arena *a, String rig, bool archived) {
+    String why = {};
+    String c = c_link_file(a, "sdk_stdio.c",
+                           "#define _CRT_SECURE_NO_WARNINGS\n"
+                           "#include <stdio.h>\n"
+                           "\n"
+                           "// x by C's printf and snprintf, under the options the program shares.\n"
+                           "void rig_test_sdk_print(double x) {\n"
+                           "    char text[32];\n"
+                           "    int n = snprintf(text, sizeof text, \"%.0f %e\", x, x);\n"
+                           "    printf(\"C printf: %.0f %e\\n\", x, x);\n"
+                           "    printf(\"C snprintf: %s %d\\n\", text, n);\n"
+                           "}\n"
+                           "\n"
+                           "// A change C makes to the options, which Rig's printf must see too:\n"
+                           "// %e's exponent written with three digits.\n"
+                           "void rig_test_sdk_three_digit_exponents(void) {\n"
+                           "    *__local_stdio_printf_options() |=\n"
+                           "        _CRT_INTERNAL_PRINTF_LEGACY_THREE_DIGIT_EXPONENTS;\n"
+                           "}\n"
+                           "\n"
+                           "// What C's swscanf reads a wide format's %s as: a wide string under\n"
+                           "// _CRT_INTERNAL_SCANF_LEGACY_WIDE_SPECIFIERS, which the start-up sets,\n"
+                           "// narrow bytes without it.\n"
+                           "void rig_test_sdk_wide_scan(void) {\n"
+                           "    wchar_t text[8] = {0};\n"
+                           "    swscanf(L\"abc\", L\"%s\", text);\n"
+                           "    printf(\"C swscanf: %s\\n\", text[1] == L'b' ? \"wide\" : \"narrow\");\n"
+                           "}\n"
+                           "\n"
+                           "// The two numbers C's sscanf reads from `text`, as one: a * 100 + b.\n"
+                           "int rig_test_sdk_scan(const char *text) {\n"
+                           "    int a = 0, b = 0;\n"
+                           "    sscanf(text, \"%d %d\", &a, &b);\n"
+                           "    return a * 100 + b;\n"
+                           "}\n",
+                           &why);
+    c_link_file(a, "sdk_stdio.rig",
+                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                "sprintf :: (buffer: *u8, format: *u8, ..) -> s32 #foreign libc;\n"
+                "sscanf :: (text: *u8, format: *u8, ..) -> s32 #foreign libc;\n"
+                "__local_stdio_printf_options :: () -> *u64 #foreign libc;\n"
+                "rig_test_sdk_print :: (x: float64) #foreign libc;\n"
+                "rig_test_sdk_three_digit_exponents :: () #foreign libc;\n"
+                "rig_test_sdk_wide_scan :: () #foreign libc;\n"
+                "rig_test_sdk_scan :: (text: *u8) -> s32 #foreign libc;\n"
+                "show :: () {\n"
+                "    printf(\"Rig printf: %.0f %e\\n\", 2.5, 2.5);\n"
+                "    buffer : [32]u8;\n"
+                "    n := sprintf(buffer.data, \"%.0f %e\", 2.5, 2.5);\n"
+                "    printf(\"Rig sprintf: %s %d\\n\", buffer.data, n);\n"
+                "    rig_test_sdk_print(2.5);\n"
+                "}\n"
+                "main :: () {\n"
+                "    show();\n"
+                "    rig_test_sdk_three_digit_exponents();\n"
+                "    show();\n"
+                "    options := __local_stdio_printf_options();\n"
+                "    options.* &= ~cast(u64) 16;\n"
+                "    show();\n"
+                "    rig_test_sdk_wide_scan();\n"
+                "    a : s32 = 0;\n"
+                "    b : s32 = 0;\n"
+                "    sscanf(\"12 34\", \"%d %d\", *a, *b);\n"
+                "    printf(\"Rig sscanf: %d %d\\n\", a, b);\n"
+                "    printf(\"C sscanf: %d\\n\", rig_test_sdk_scan(\"12 34\"));\n"
+                "}\n",
+                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, c, &clang);
+    if (why.count) return why;
+    const char *dir = ".build/tests/c-link";
+    String object = str("sdk_stdio.obj");
+    String object_path = string_printf(a, "%s/" STR_FMT, dir, STR_ARG(object));
+    why = c_build_step(a, "clang", sdk_compile_command(clang, c, object_path));
+    if (why.count) return why;
+    String link = object;
+    if (archived) {
+        link = str("sdk_stdio.lib");
+        why = c_archive(a, rig, {&object_path, 1, 1}, string_printf(a, "%s/" STR_FMT, dir, STR_ARG(link)));
+        if (why.count) return why;
+    }
+
+    String executable = str(archived ? "sdk_stdio_lib.exe" : "sdk_stdio.exe");
+    String program = string_printf(a, "%s/" STR_FMT, dir, STR_ARG(executable));
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, str("sdk_stdio.rig"));
+    array_add(&argv, str("-o"));
+    array_add(&argv, executable);
+    array_add(&argv, str("--quiet"));
+    array_add(&argv, str("--link"));
+    array_add(&argv, link);
+    why = build_program(a, argv, str(dir), program);
+    if (why.count) return why;
+    Array<String> command = {};
+    array_add(&command, program);
+    Process_Result ran = {};
+    bool started = run(a, command, {}, &ran, &why);
+    array_free(&command);
+    if (!started) return why;
+    String expected = str("Rig printf: 2 2.500000e+00\n"
+                          "Rig sprintf: 2 2.500000e+00 14\n"
+                          "C printf: 2 2.500000e+00\n"
+                          "C snprintf: 2 2.500000e+00 14\n"
+                          "Rig printf: 2 2.500000e+000\n"
+                          "Rig sprintf: 2 2.500000e+000 15\n"
+                          "C printf: 2 2.500000e+000\n"
+                          "C snprintf: 2 2.500000e+000 15\n"
+                          "Rig printf: 2 2.500000e+00\n"
+                          "Rig sprintf: 2 2.500000e+00 14\n"
+                          "C printf: 2 2.500000e+00\n"
+                          "C snprintf: 2 2.500000e+00 14\n"
+                          "C swscanf: wide\n"
+                          "Rig sscanf: 12 34\n"
+                          "C sscanf: 1234\n");
+    String out = normalise_newlines(a, ran.out);
+    if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
+    if (ran.exit_code != 0 || ran.err.count) {
+        String code = exit_code_text(a, ran.exit_code);
+        return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
+    }
+    return {};
+}
+#endif
 
 // bin/unit-tests --interpret of a program calling C in two --c-library
 // libraries, .build/tests/c-link/library_one.dll and library_two.dll (.so
@@ -5020,6 +5200,11 @@ int main(int argc, char **argv) {
     report("rig build links two static libraries in the other order", link_order_test(&a, rig, true), &passed,
            &failed);
     report("a #run can't call a function of a --link file", link_not_at_compile_time_test(&a, rig), &passed, &failed);
+#ifdef _WIN32
+    report("a C object built with the Windows SDK's headers shares printf and its options with the program",
+           sdk_stdio_test(&a, rig, false), &passed, &failed);
+    report("a static library holding that object shares them too", sdk_stdio_test(&a, rig, true), &passed, &failed);
+#endif
     report("interpret mode finds the C library's functions first, then each --c-library's in order",
            c_libraries_test(&a, unit_tests, false), &passed, &failed);
     report("interpret mode searches two --c-library libraries in the other order",

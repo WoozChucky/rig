@@ -1,5 +1,6 @@
 // test_link.cpp: the linkers' command lines, finding the files they link
-// with, and linking programs for real (issues #11 and #125).
+// with, linking programs for real (issues #11 and #125), and the runtime's
+// objects they link.
 
 #include "test.h"
 
@@ -394,9 +395,10 @@ TEST(atexit_and_at_quick_exit_handlers_run) {
     arena_free(&a);
 }
 
-// The little-endian u16, u32 or u64 at `at` in `bytes`, as a PE file's
-// and an x86-64 ELF file's fields are, or 0 past its end; read byte by
-// byte, whatever the host's order. Windows' checks read no u64.
+// The little-endian u16, u32 or u64 at `at` in `bytes`, as a PE file's,
+// a COFF object's and an x86-64 ELF file's fields are, or 0 past its end;
+// read byte by byte, whatever the host's order. Windows' checks read no
+// u64.
 static u64 le_u16(String bytes, u64 at) {
     if (at + 2 > (u64)bytes.count) return 0;
     return (u64)bytes.data[at] | (u64)bytes.data[at + 1] << 8;
@@ -411,7 +413,8 @@ static u64 le_u32(String bytes, u64 at) {
 }
 
 // The zero-ended string at `at` in `bytes`, without its zero, or an empty
-// one past its end: a DLL's name in a PE file, a library's in an ELF one.
+// one past its end: a DLL's name in a PE file, a library's in an ELF one,
+// a long symbol's name in a COFF object's string table.
 static String zero_ended_string(String bytes, u64 at) {
     if (at >= (u64)bytes.count) return {};
     s64 count = 0;
@@ -655,7 +658,8 @@ TEST(windows_signal_handlers_catch_hardware_exceptions) {
 // none of them, only the entry points they call, so a C program has them as
 // its headers' inline functions, and a Rig program from Rig's runtime
 // (runtime/windows_stdio.c).
-static const char *const PRINTF_FAMILY[219] = {
+static const s64 PRINTF_FAMILY_COUNT = 219;
+static const char *const PRINTF_FAMILY[PRINTF_FAMILY_COUNT] = {
     "__swprintf_l", "__vswprintf_l", "_cprintf", "_cprintf_l", "_cprintf_p", "_cprintf_p_l", "_cprintf_s",
     "_cprintf_s_l", "_cscanf", "_cscanf_l", "_cscanf_s", "_cscanf_s_l", "_cwprintf", "_cwprintf_l", "_cwprintf_p",
     "_cwprintf_p_l", "_cwprintf_s", "_cwprintf_s_l", "_cwscanf", "_cwscanf_l", "_cwscanf_s", "_cwscanf_s_l",
@@ -723,7 +727,7 @@ TEST(windows_the_printf_family_links) {
     // __local_stdio_printf_options and __local_stdio_scanf_options (the
     // program exits with 250 and 251 when they aren't those).
     Arena a = arena_make();
-    const char *text = program_linking(&a, PRINTF_FAMILY, 219,
+    const char *text = program_linking(&a, PRINTF_FAMILY, PRINTF_FAMILY_COUNT,
                                        "__local_stdio_printf_options :: () -> *u64 #foreign libc;\n"
                                        "__local_stdio_scanf_options :: () -> *u64 #foreign libc;\n",
                                        "    if __local_stdio_printf_options().* != 36 { exit(250); }\n"
@@ -732,6 +736,134 @@ TEST(windows_the_printf_family_links) {
     CHECK_STR(without_cr(&a, result.out), "");
     CHECK_STR(without_cr(&a, result.err), "");
     CHECK_EQ(result.exit_code, 0);
+    arena_free(&a);
+}
+
+TEST(windows_a_program_without_printf_links_none_of_its_family) {
+    // A program calling puts alone links rig_runtime.lib's windows.obj,
+    // which holds the start-up and, with it, the options it sets through
+    // __local_stdio_printf_options, but not windows_stdio.obj, whose 219
+    // functions would all be kept (/DEBUG:FULL implies /OPT:NOREF). Had
+    // the options functions stayed in windows_stdio.obj, the start-up's
+    // call would take it into every program. Its functions call
+    // __stdio_common_vfprintf, which the executable would then import by
+    // name, in its import name table, beside puts.
+    Arena a = arena_make();
+    String program = link_module(&a, lower_tokens(&a, HELLO), "no-printf-test");
+    String bytes = {};
+    bool read = program.count && os_read_file(&a, program, &bytes);
+    CHECK(read);
+    CHECK(contains(bytes, "puts"));
+    CHECK(!contains(bytes, "__stdio_common_vfprintf"));
+    arena_free(&a);
+}
+
+TEST(windows_an_ordinary_options_function_collides_in_every_program) {
+    // windows.obj, the start-up's object, which every program links, defines
+    // __local_stdio_printf_options as a COMDAT of selection "any". An object
+    // that defines it as an ordinary function, not a COMDAT, as this
+    // module's object does, stops the link with a duplicate symbol, though
+    // the program calls no function of the printf family, as with Visual
+    // Studio's start-up (spec 10.6). Its scanf twin is defined the same way.
+    Arena a = arena_make();
+    Ir_Module *m = arena_new<Ir_Module>(&a);
+    // __local_stdio_printf_options() -> *void { return null; }
+    Ir_Proc *options = new_proc_returning(m, &a, "__local_stdio_printf_options", IR_PTR);
+    options->is_export = true;
+    s32 b = ir_new_block(&a, options);
+    emit_ret(options, b, emit_const(options, b, IR_PTR, 0));
+    // main() -> i32 { return 0; }
+    Ir_Proc *entry = new_proc_returning(m, &a, "main", IR_I32);
+    entry->is_export = true;
+    s32 e = ir_new_block(&a, entry);
+    emit_ret(entry, e, emit_const(entry, e, IR_I32, 0));
+    os_make_directory(str(".build"));
+    String object = str(".build/ordinary-options-test.obj");
+    String error = {};
+    Array<String> objects = {};
+    array_add(&objects, object);
+    CHECK(llvm_emit_object(m, target_host(), object, false, &a, &error));
+    CHECK(!link_executable(&a, target_host(), objects, str(".build/ordinary-options-test.exe"), &error));
+    CHECK(contains(error, "duplicate symbol: __local_stdio_printf_options"));
+    array_free(&objects);
+    arena_free(&a);
+}
+
+// The name of the 18-byte COFF symbol record at `at`, in an object whose
+// string table is at `strings`: its first 8 bytes, up to a zero, or, when
+// the first 4 are zero, a name longer than 8, the zero-ended string at the
+// offset into the string table that the next 4 give.
+static String coff_symbol_name(String bytes, u64 at, u64 strings) {
+    if (le_u32(bytes, at) == 0) return zero_ended_string(bytes, strings + le_u32(bytes, at + 4));
+    s64 count = 0;
+    while (count < 8 && at + count < (u64)bytes.count && bytes.data[at + count]) count++;
+    return {bytes.data + at, count};
+}
+
+TEST(windows_each_of_the_printf_family_is_a_comdat_of_selection_any) {
+    // Each of the 219 is a COMDAT of selection "any" (windows_stdio.c's
+    // LEGACY_STDIO), so that C compiled against the SDK's headers, which
+    // defines the functions of the family it calls as such COMDATs too,
+    // links beside the runtime's whichever of them it calls (spec 10.6).
+    // runner.cpp's sdk_stdio_test links such C, but it collides only on the
+    // four names that C calls; this reads every one in build.bat's object,
+    // the windows_stdio.obj it puts in rig_runtime.lib. A COFF object's
+    // 20-byte file header gives the count of sections (at 2), the symbol
+    // table's offset (at 8) and its count of 18-byte records (at 12), and
+    // the optional header's size (at 16), after which come the sections'
+    // 40-byte headers, each with its characteristics at 36:
+    // IMAGE_SCN_LNK_COMDAT is 0x1000. The string table follows the symbol
+    // table. A symbol's record has its value at 8, its section's number,
+    // from 1, at 12, its storage class at 16 and how many auxiliary records
+    // follow it at 17. A section's own symbol, static (3) with value 0, has
+    // one, the section definition, with a COMDAT's selection at 14: 2 is
+    // "any". The object's defined external (2) symbols must be the 219, no
+    // more, each in a COMDAT section of selection any.
+    Arena a = arena_make();
+    String bytes = {};
+    CHECK(os_read_file(&a, str(".build/runtime/windows_stdio.obj"), &bytes));
+    CHECK_EQ(le_u16(bytes, 0), 0x8664);  // x86-64's, and so not a /bigobj object, whose header differs
+    u64 sections = le_u16(bytes, 2);
+    u64 symbols = le_u32(bytes, 8);
+    u64 count = le_u32(bytes, 12);
+    u64 headers = 20 + le_u16(bytes, 16);
+    u64 strings = symbols + 18 * count;
+    CHECK(strings <= (u64)bytes.count);
+    if (strings > (u64)bytes.count) count = 0;
+    // Each section's selection, by its number, or 0 when it isn't a COMDAT.
+    Array<u64> selection = {};
+    for (u64 i = 0; i <= sections; i++) array_add(&selection, (u64)0);
+    for (u64 i = 0; i < count; i += 1 + bytes.data[symbols + 18 * i + 17]) {
+        u64 at = symbols + 18 * i;
+        u64 section = le_u16(bytes, at + 12);
+        if (bytes.data[at + 16] != 3 || le_u32(bytes, at + 8) || bytes.data[at + 17] != 1 || i + 1 >= count) continue;
+        if (section < 1 || section > sections) continue;
+        if (!(le_u32(bytes, headers + 40 * (section - 1) + 36) & 0x1000)) continue;
+        selection.data[section] = bytes.data[at + 18 + 14];
+    }
+    // Then the defined external symbols, each a name of the family, once,
+    // in a section of selection any: the names that aren't, listed.
+    bool found[PRINTF_FAMILY_COUNT] = {};
+    s64 defined = 0;
+    String wrong = {};
+    for (u64 i = 0; i < count; i += 1 + bytes.data[symbols + 18 * i + 17]) {
+        u64 at = symbols + 18 * i;
+        u64 section = le_u16(bytes, at + 12);
+        if (bytes.data[at + 16] != 2 || section < 1 || section > sections) continue;
+        String name = coff_symbol_name(bytes, at, strings);
+        defined++;
+        s64 index = -1;
+        for (s64 f = 0; f < PRINTF_FAMILY_COUNT; f++) {
+            if (string_eq(name, str(PRINTF_FAMILY[f]))) index = f;
+        }
+        if (index < 0 || found[index] || selection.data[section] != 2) {
+            wrong = string_printf(&a, STR_FMT STR_FMT "\n", STR_ARG(wrong), STR_ARG(name));
+        }
+        if (index >= 0) found[index] = true;
+    }
+    CHECK_STR(wrong, "");
+    CHECK_EQ(defined, PRINTF_FAMILY_COUNT);
+    array_free(&selection);
     arena_free(&a);
 }
 
@@ -927,7 +1059,16 @@ static const Printf_Call FAMILY_PRINTF_CALLS[] = {
 // the %d's, leaving the s32 0, as one that ignored sizes would take the
 // size 8 for the %d's pointer. "abcdefghij" doesn't fit in 8, so a
 // bounds-checked function reading it converts nothing and empties the
-// buffer. A va_list holds the same three arguments.
+// buffer. A va_list holds the same three arguments. The rows run under
+// the options a C program starts with, SCANF_LEGACY_WIDE_SPECIFIERS (2),
+// so a wide format's %s stores a UTF-16 string.
+//
+// Then swscanf reads "abcdefghij 7" twice more (scan_bytes), after the
+// program sets the scanf options to 0 through __local_stdio_scanf_options,
+// then to 2 again, and the program prints its UTF-16 buffer's bytes as a
+// narrow string: without the bit, %s stores narrow characters there,
+// "abcdefghij", and with it a UTF-16 string, whose bytes read "a"; so the
+// scanf family reads its options at each call too.
 enum Scanf_Shape {
     SCANF_FROM_STREAM,        // fscanf: a stream, a file holding "abc 42"
     SCANF_FROM_STDIN,         // scanf: stdin, "a 1 b 2 ... p 16", a pair to each in turn
@@ -1012,6 +1153,7 @@ static const Scanf_Call FAMILY_SCANF_CALLS[] = {
 static const char PRINTF_FAMILY_HELPERS[] =
     "__acrt_iob_func :: (index: u32) -> *void #foreign libc;\n"
     "__local_stdio_printf_options :: () -> *u64 #foreign libc;\n"
+    "__local_stdio_scanf_options :: () -> *u64 #foreign libc;\n"
     "fopen :: (path: *u8, mode: *u8) -> *void #foreign libc;\n"
     "fclose :: (stream: *void) -> s32 #foreign libc;\n"
     "Wide :: struct { units: [4096]u16; used: s64; }\n"
@@ -1057,7 +1199,8 @@ static String concatenated(Arena *a, Array<String> parts) {
 }
 
 // The program calling each row of FAMILY_PRINTF_CALLS, twice, then each of
-// FAMILY_SCANF_CALLS, as the comments above them say.
+// FAMILY_SCANF_CALLS, then swscanf under two scanf options, as the
+// comments above them say.
 static const char *printf_family_program(Arena *a) {
     Array<String> parts = {};
     for (const Printf_Call &call : FAMILY_PRINTF_CALLS) {
@@ -1167,12 +1310,25 @@ static const char *printf_family_program(Arena *a) {
     }
     array_add(&parts, str("}\n"));
 
+    array_add(&parts, str("scan_bytes :: () {\n"
+                          "    w : Wide;\n"
+                          "    c : [16]u16;\n"
+                          "    x : s32;\n"
+                          "    fill_wide(c.data, 16);\n"
+                          "    n := swscanf(wide(*w, \"abcdefghij 7\"), wide(*w, \"%s %d\"), c.data, *x);\n"
+                          "    printf(\"swscanf's bytes %d %d [%.32s]\\n\", n, x, cast(*u8) c.data);\n"
+                          "}\n"));
+
     array_add(&parts, str("main :: () {\n"
                           "    print_rows();\n"
                           "    __local_stdio_printf_options().* = 4;\n"
                           "    print_rows();\n"
                           "    __local_stdio_printf_options().* = 36;\n"
                           "    scan_rows();\n"
+                          "    __local_stdio_scanf_options().* = 0;\n"
+                          "    scan_bytes();\n"
+                          "    __local_stdio_scanf_options().* = 2;\n"
+                          "    scan_bytes();\n"
                           "}\n"));
     String program = concatenated(a, parts);
     array_free(&parts);
@@ -1190,8 +1346,9 @@ static const char *with_digit(Arena *a, String text, char digit) {
 TEST(windows_the_printf_family_passes_what_its_inline_definitions_pass) {
     // printf_family_program, its file holding "abc 42" and its stdin the 16
     // pairs its rows reading stdin take. Its stdout has the printf rows not
-    // writing to a stream, under both options, then the scanf rows; its
-    // stderr the rows writing to a stream, under both options.
+    // writing to a stream, under both options, then the scanf rows, then
+    // swscanf's bytes under both scanf options; its stderr the rows writing
+    // to a stream, under both options.
     Arena a = arena_make();
     os_make_directory(str(".build"));
     CHECK(os_write_file(str(".build/printf-family-input"), str("abc 42\n")));
@@ -1224,8 +1381,9 @@ TEST(windows_the_printf_family_passes_what_its_inline_definitions_pass) {
         array_add(&out, string_printf(&a, "%s %s\n", call.name, call.text));
     }
     String scanned = concatenated(&a, out);
-    String expected_out = string_printf(&a, "%s%s" STR_FMT, with_digit(&a, printed, '2'), with_digit(&a, printed, '3'),
-                                        STR_ARG(scanned));
+    String expected_out = string_printf(&a, "%s%s" STR_FMT "%s", with_digit(&a, printed, '2'),
+                                        with_digit(&a, printed, '3'), STR_ARG(scanned),
+                                        "swscanf's bytes 2 7 [abcdefghij]\nswscanf's bytes 2 7 [a]\n");
     String expected_err = string_printf(&a, "%s%s", with_digit(&a, streamed, '2'), with_digit(&a, streamed, '3'));
     CHECK_STR(without_cr(&a, result.out), string_cstr(&a, expected_out));
     CHECK_STR(without_cr(&a, result.err), string_cstr(&a, expected_err));

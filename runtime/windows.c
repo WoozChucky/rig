@@ -1,7 +1,8 @@
 // windows.c: Rig's runtime on Windows, what a program needs besides its own
-// objects and Windows' DLLs (spec 10.6): its start-up, the stack probe,
-// floating point's mark, C's exit handlers and msvcrt.lib's other names.
-// windows_stdio.c, the other half, has the printf family.
+// objects and Windows' DLLs (spec 10.6): its start-up, with the printf and
+// scanf families' options it sets, the stack probe, floating point's mark,
+// C's exit handlers and msvcrt.lib's other names. windows_stdio.c, the
+// other half, has the printf family.
 //
 // A C program built with Visual Studio gets these from its static
 // libraries, msvcrt.lib and vcruntime.lib, which only Visual Studio
@@ -120,9 +121,56 @@ static char **utf8_arguments(int *count) {
     return argv;
 }
 
+// The options the printf and scanf families start with in a C program
+// (corecrt_stdio_config.h's _CRT_INTERNAL_PRINTF_* and
+// _CRT_INTERNAL_SCANF_*, printf's without their PRINTF_), which Visual
+// Studio's start-up code (msvcrt.lib's) sets: a %s in a wide format,
+// wprintf's or swscanf's, is a UTF-16 string, as Microsoft's C has always
+// read it, and %.0f of 2.5 is 2, rounded to even as C says. The bits a
+// function of the family ORs in for itself are windows_stdio.c's.
+#define LEGACY_WIDE_SPECIFIERS 4ull        // printf's: a wide format's %s is a wide string
+#define STANDARD_ROUNDING 32ull            // printf's: %f and %e round to even
+#define SCANF_LEGACY_WIDE_SPECIFIERS 2ull  // scanf's: a wide format's %s is a wide string
+
+// Where the options are, as the Windows SDK's headers have them: each
+// function gives the address of a word of its own, which starts at 0. The
+// printf and scanf families (windows_stdio.c) read the options through
+// these at each call, and C code compiled with the SDK's headers reads and
+// changes them through them too, so all share one set.
+//
+// Such C defines these two itself, as the SDK's headers declare them,
+// __declspec(noinline) __inline: each a COMDAT of selection "any" in its
+// object, whose storage, outside the COMDAT, is the object's own as clang
+// compiles it (cl.exe makes the storage a common symbol instead, which the
+// linker merges by name with every other cl.exe object's, which changes
+// nothing here). These are declared the same, so that the linker keeps one
+// copy of each name, the first it finds, and drops the rest: the whole
+// program, the runtime and every such object, then uses that copy's
+// storage, which starts at 0 whichever it is. So the start-up sets the
+// defaults through the functions, never into a word of its own. noinline
+// keeps them called: inlined into the start-up, a function would set this
+// file's word, which the copy the linker kept may not read.
+// __attribute__((used)) has clang emit each whatever calls it here, as an
+// __inline function is otherwise emitted only where it is called and not
+// inlined.
+//
+// Here, beside the start-up, which every program links, rather than in
+// windows_stdio.c: the start-up's call would otherwise take
+// windows_stdio.c's object, and its 219 functions, into every program.
+__declspec(noinline) __inline __attribute__((used)) unsigned long long *__local_stdio_printf_options(void) {
+    static unsigned long long storage;
+    return &storage;
+}
+
+__declspec(noinline) __inline __attribute__((used)) unsigned long long *__local_stdio_scanf_options(void) {
+    static unsigned long long storage;
+    return &storage;
+}
+
 // The program's entry point, which the linker is told to start it at
 // (/ENTRY:mainCRTStartup, link.cpp). It starts the C runtime as Visual
 // Studio's start-up does for a console program that has no C++ in it: the
+// printf and scanf families' options, set to a C program's defaults; the
 // app type, which says where the C runtime's own error messages go; the
 // narrow argv, which C code reads as __argv; and the narrow environment,
 // which getenv reads (main gets none: Rig's main takes no envp, and Basic
@@ -146,6 +194,11 @@ static char **utf8_arguments(int *count) {
 // exception handled here instead, the program ends at once, the
 // exception's code its exit status, as there.
 void mainCRTStartup(void) {
+    // OR'd in, as Visual Studio's start-up does, through the functions:
+    // whichever copy of each the linker kept, this file's or a C object's,
+    // its word starts at 0.
+    *__local_stdio_printf_options() |= LEGACY_WIDE_SPECIFIERS | STANDARD_ROUNDING;
+    *__local_stdio_scanf_options() |= SCANF_LEGACY_WIDE_SPECIFIERS;
     _set_app_type(CONSOLE_APP);
     if (_configure_narrow_argv(UNEXPANDED_ARGUMENTS) != 0) __fastfail(FAST_FAIL_FATAL_APP_EXIT);
     if (_initialize_narrow_environment() != 0) __fastfail(FAST_FAIL_FATAL_APP_EXIT);
