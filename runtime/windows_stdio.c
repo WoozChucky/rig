@@ -76,16 +76,16 @@ unsigned long long *__local_stdio_scanf_options(void);
 // name, the first it finds, the object's or this file's, and drops the
 // rest. Every copy does the same and reads the one set of options. As
 // ordinary definitions, which a linker may not drop, lld-link would stop
-// with a duplicate symbol, printf say; and still does for an object that
+// with a duplicate symbol, printf, say; and still does for an object that
 // defines a function of these names as an ordinary function, not a COMDAT,
 // as with Visual Studio's library.
 // __inline makes each definition a COMDAT, and __attribute__((used)) has
-// clang emit it though nothing here calls it, as an __inline function
-// otherwise is only where it is called and not inlined. (On COFF, used also
-// asks the linker to keep each, /INCLUDE in the object's directives, which
-// it does anyway once the object is taken: a program's link keeps every
-// section, /DEBUG:FULL implying /OPT:NOREF.) No noinline, as windows.c's
-// options functions have: no function here calls another.
+// clang emit it though nothing here calls it, as an __inline function is
+// otherwise emitted only where it is called and not inlined. (On COFF,
+// used also asks the linker to keep each, /INCLUDE in the object's
+// directives, which it does anyway once the object is taken: a program's
+// link keeps every section, /DEBUG:FULL implying /OPT:NOREF.) No noinline,
+// as windows.c's options functions have: no function here calls another.
 #define LEGACY_STDIO __inline __attribute__((used))
 
 // The Universal C Runtime's: the stream of stdin (0), stdout (1) or stderr

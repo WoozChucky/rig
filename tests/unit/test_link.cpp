@@ -1,5 +1,6 @@
 // test_link.cpp: the linkers' command lines, finding the files they link
-// with, and linking programs for real (issues #11 and #125).
+// with, linking programs for real (issues #11 and #125), and the runtime's
+// objects they link.
 
 #include "test.h"
 
@@ -394,9 +395,10 @@ TEST(atexit_and_at_quick_exit_handlers_run) {
     arena_free(&a);
 }
 
-// The little-endian u16, u32 or u64 at `at` in `bytes`, as a PE file's
-// and an x86-64 ELF file's fields are, or 0 past its end; read byte by
-// byte, whatever the host's order. Windows' checks read no u64.
+// The little-endian u16, u32 or u64 at `at` in `bytes`, as a PE file's,
+// a COFF object's and an x86-64 ELF file's fields are, or 0 past its end;
+// read byte by byte, whatever the host's order. Windows' checks read no
+// u64.
 static u64 le_u16(String bytes, u64 at) {
     if (at + 2 > (u64)bytes.count) return 0;
     return (u64)bytes.data[at] | (u64)bytes.data[at + 1] << 8;
@@ -411,7 +413,8 @@ static u64 le_u32(String bytes, u64 at) {
 }
 
 // The zero-ended string at `at` in `bytes`, without its zero, or an empty
-// one past its end: a DLL's name in a PE file, a library's in an ELF one.
+// one past its end: a DLL's name in a PE file, a library's in an ELF one,
+// a long symbol's name in a COFF object's string table.
 static String zero_ended_string(String bytes, u64 at) {
     if (at >= (u64)bytes.count) return {};
     s64 count = 0;
@@ -655,7 +658,8 @@ TEST(windows_signal_handlers_catch_hardware_exceptions) {
 // none of them, only the entry points they call, so a C program has them as
 // its headers' inline functions, and a Rig program from Rig's runtime
 // (runtime/windows_stdio.c).
-static const char *const PRINTF_FAMILY[219] = {
+static const s64 PRINTF_FAMILY_COUNT = 219;
+static const char *const PRINTF_FAMILY[PRINTF_FAMILY_COUNT] = {
     "__swprintf_l", "__vswprintf_l", "_cprintf", "_cprintf_l", "_cprintf_p", "_cprintf_p_l", "_cprintf_s",
     "_cprintf_s_l", "_cscanf", "_cscanf_l", "_cscanf_s", "_cscanf_s_l", "_cwprintf", "_cwprintf_l", "_cwprintf_p",
     "_cwprintf_p_l", "_cwprintf_s", "_cwprintf_s_l", "_cwscanf", "_cwscanf_l", "_cwscanf_s", "_cwscanf_s_l",
@@ -723,7 +727,7 @@ TEST(windows_the_printf_family_links) {
     // __local_stdio_printf_options and __local_stdio_scanf_options (the
     // program exits with 250 and 251 when they aren't those).
     Arena a = arena_make();
-    const char *text = program_linking(&a, PRINTF_FAMILY, 219,
+    const char *text = program_linking(&a, PRINTF_FAMILY, PRINTF_FAMILY_COUNT,
                                        "__local_stdio_printf_options :: () -> *u64 #foreign libc;\n"
                                        "__local_stdio_scanf_options :: () -> *u64 #foreign libc;\n",
                                        "    if __local_stdio_printf_options().* != 36 { exit(250); }\n"
@@ -754,6 +758,37 @@ TEST(windows_a_program_without_printf_links_none_of_its_family) {
     arena_free(&a);
 }
 
+TEST(windows_an_ordinary_options_function_collides_in_every_program) {
+    // windows.obj, the start-up's object, which every program links, defines
+    // __local_stdio_printf_options as a COMDAT of selection "any". An object
+    // that defines it as an ordinary function, not a COMDAT, as this
+    // module's object does, stops the link with a duplicate symbol, though
+    // the program calls no function of the printf family, as with Visual
+    // Studio's start-up (spec 10.6). Its scanf twin is defined the same way.
+    Arena a = arena_make();
+    Ir_Module *m = arena_new<Ir_Module>(&a);
+    // __local_stdio_printf_options() -> *void { return null; }
+    Ir_Proc *options = new_proc_returning(m, &a, "__local_stdio_printf_options", IR_PTR);
+    options->is_export = true;
+    s32 b = ir_new_block(&a, options);
+    emit_ret(options, b, emit_const(options, b, IR_PTR, 0));
+    // main() -> i32 { return 0; }
+    Ir_Proc *entry = new_proc_returning(m, &a, "main", IR_I32);
+    entry->is_export = true;
+    s32 e = ir_new_block(&a, entry);
+    emit_ret(entry, e, emit_const(entry, e, IR_I32, 0));
+    os_make_directory(str(".build"));
+    String object = str(".build/ordinary-options-test.obj");
+    String error = {};
+    Array<String> objects = {};
+    array_add(&objects, object);
+    CHECK(llvm_emit_object(m, target_host(), object, false, &a, &error));
+    CHECK(!link_executable(&a, target_host(), objects, str(".build/ordinary-options-test.exe"), &error));
+    CHECK(contains(error, "duplicate symbol: __local_stdio_printf_options"));
+    array_free(&objects);
+    arena_free(&a);
+}
+
 // The name of the 18-byte COFF symbol record at `at`, in an object whose
 // string table is at `strings`: its first 8 bytes, up to a zero, or, when
 // the first 4 are zero, a name longer than 8, the zero-ended string at the
@@ -765,7 +800,7 @@ static String coff_symbol_name(String bytes, u64 at, u64 strings) {
     return {bytes.data + at, count};
 }
 
-TEST(windows_the_printf_family_is_comdats_of_selection_any) {
+TEST(windows_each_of_the_printf_family_is_a_comdat_of_selection_any) {
     // Each of the 219 is a COMDAT of selection "any" (windows_stdio.c's
     // LEGACY_STDIO), so that C compiled against the SDK's headers, which
     // defines the functions of the family it calls as such COMDATs too,
@@ -808,7 +843,7 @@ TEST(windows_the_printf_family_is_comdats_of_selection_any) {
     }
     // Then the defined external symbols, each a name of the family, once,
     // in a section of selection any: the names that aren't, listed.
-    bool found[219] = {};
+    bool found[PRINTF_FAMILY_COUNT] = {};
     s64 defined = 0;
     String wrong = {};
     for (u64 i = 0; i < count; i += 1 + bytes.data[symbols + 18 * i + 17]) {
@@ -818,7 +853,7 @@ TEST(windows_the_printf_family_is_comdats_of_selection_any) {
         String name = coff_symbol_name(bytes, at, strings);
         defined++;
         s64 index = -1;
-        for (s64 f = 0; f < 219; f++) {
+        for (s64 f = 0; f < PRINTF_FAMILY_COUNT; f++) {
             if (string_eq(name, str(PRINTF_FAMILY[f]))) index = f;
         }
         if (index < 0 || found[index] || selection.data[section] != 2) {
@@ -827,7 +862,7 @@ TEST(windows_the_printf_family_is_comdats_of_selection_any) {
         if (index >= 0) found[index] = true;
     }
     CHECK_STR(wrong, "");
-    CHECK_EQ(defined, 219);
+    CHECK_EQ(defined, PRINTF_FAMILY_COUNT);
     array_free(&selection);
     arena_free(&a);
 }

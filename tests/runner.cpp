@@ -68,12 +68,11 @@
 // the printf family it calls and the options functions as COMDATs, as the
 // runtime's are: it links though the program calls functions of the
 // family the C doesn't define, and C and the program share one set of
-// options, which the start-up sets
-// (sdk_stdio_test), twice, the C as an object and inside a static
-// library; and bin/unit-tests --interpret of one given two --c-library
-// libraries, searched after the C library, in the order given
-// (c_libraries_test), twice too; and of one whose #run calls a
-// --c-library's C that overflows its stack (c_stack_overflow_test).
+// options, which the start-up sets (sdk_stdio_test), twice, the C as an
+// object and inside a static library; and bin/unit-tests --interpret of
+// one given two --c-library libraries, searched after the C library, in
+// the order given (c_libraries_test), twice too; and of one whose #run
+// calls a --c-library's C that overflows its stack (c_stack_overflow_test).
 //
 // Then four fixed cases: rig build without -o from another directory
 // (default_output_test), a runtime error's order after the program's
@@ -1301,8 +1300,9 @@ static Array<String> sdk_compile_command(String clang, String source, String obj
 // __local_stdio_scanf_options itself, as COMDATs of selection "any". The
 // program's sprintf, which the object doesn't define, takes the runtime's
 // windows_stdio.obj, and its 219 functions, into the program too, and so
-// the runtime's printf and sscanf beside the object's: the link must keep
-// one copy of each name, not stop with a duplicate symbol (spec 10.6).
+// the runtime's printf, snprintf, swscanf and sscanf beside the object's:
+// the link must keep one copy of each name, not stop with a duplicate
+// symbol (spec 10.6).
 // The program prints %.0f and %e of 2.5, by its printf and sprintf and by
 // C's printf and snprintf, three times: as it starts, after C turns on
 // _CRT_INTERNAL_PRINTF_LEGACY_THREE_DIGIT_EXPONENTS (16) through its

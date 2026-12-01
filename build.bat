@@ -107,8 +107,9 @@ copy /y "%LLVM%\bin\lld-link.exe" bin\lld-link.exe >nul || exit /b 1
 
 rem Rig's runtime, beside rig.exe too, which rig links into every program
 rem with the two import libraries below (spec 10.6): runtime\windows.c, the
-rem start-up, with the printf family's options it sets, the stack probe
-rem and C's exit handlers, and runtime\windows_stdio.c, the printf family.
+rem start-up, with the printf and scanf families' options it sets, the
+rem stack probe and C's exit handlers, and runtime\windows_stdio.c, the
+rem printf family.
 rem Always compiled by the pinned clang, whatever CXX says, so that every
 rem rig links programs with the same runtime, and at -O2 without -g in both
 rem kinds of build: it has no source on a user's machine to step through,
