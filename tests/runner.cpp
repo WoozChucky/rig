@@ -63,11 +63,12 @@
 // (link_order_test), twice, the libraries in either order; rig build of a
 // program whose #run calls a --link file's function, which the interpreter
 // can't find (link_not_at_compile_time_test); on Windows, rig build of a
-// program given C compiled against the Windows SDK's headers, which
-// defines the functions of the printf family it calls and the options
-// functions as COMDATs, as the runtime's are: it links though the program
-// calls functions of the family the C doesn't define, and C and the
-// program share one set of options, which the start-up sets
+// program given C compiled hosted against the Windows SDK's headers, not
+// as a NAME.c is (sdk_compile_command), which defines the functions of
+// the printf family it calls and the options functions as COMDATs, as the
+// runtime's are: it links though the program calls functions of the
+// family the C doesn't define, and C and the program share one set of
+// options, which the start-up sets
 // (sdk_stdio_test), twice, the C as an object and inside a static
 // library; and bin/unit-tests --interpret of one given two --c-library
 // libraries, searched after the C library, in the order given

@@ -13,9 +13,9 @@
 // of its inline definition in the SDK's stdio.h, corecrt_wstdio.h, conio.h
 // and corecrt_wconio.h, and passes its entry point what that definition
 // passes, as the library's disassembly shows:
-//   - the options, read at each call through windows.c's
-//     __local_stdio_printf_options and __local_stdio_scanf_options
-//     (PRINTF_OPTIONS and SCANF_OPTIONS, below), with a bit of the
+//   - the options, read at each call through __local_stdio_printf_options
+//     and __local_stdio_scanf_options (PRINTF_OPTIONS and SCANF_OPTIONS,
+//     below), windows.c's or a C object's copy, with a bit of the
 //     function's own OR'd in for some;
 //   - the stream, a buffer and its size, or neither, by the function's
 //     kind: printf's stdout and scanf's stdin are __acrt_iob_func(1) and
@@ -54,11 +54,12 @@ typedef struct __crt_locale_pointers *_locale_t;
 #define STANDARD_SNPRINTF 2ull   // snprintf: always a terminator; the count it needed
 #define SCANF_SECURE 1ull        // scanf_s: a size after each %s, %c or %[ buffer
 
-// Where the options are: windows.c's, beside the start-up, which sets
-// them. Each function here reads them through these at each call, as the
-// SDK's inline definitions read _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS, so C
-// code compiled with the SDK's headers that changes them changes them for
-// the program's calls too.
+// Where the options are: the storage of whichever copy of these two the
+// linker kept, windows.c's, beside the start-up, which sets them, or a C
+// object's. Each function here reads them through these at each call, as
+// the SDK's inline definitions read _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS, so
+// C code compiled with the SDK's headers that changes them changes them
+// for the program's calls too.
 unsigned long long *__local_stdio_printf_options(void);
 unsigned long long *__local_stdio_scanf_options(void);
 #define PRINTF_OPTIONS (*__local_stdio_printf_options())
