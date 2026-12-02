@@ -510,7 +510,9 @@ bool gzip_unpack(Arena *a, String bytes, u64 limit, String *out, String *why) {
 // character starts with, a character cut short, one written in more bytes
 // than it needs (an overlong form, which a careless reader would take for
 // the shorter character, a '/' or a '.'), a UTF-16 surrogate, or a number
-// past U+10FFFF. The second byte's range is what rules out the last three.
+// past U+10FFFF. The lead byte rules out 2-byte overlong forms and anything
+// past U+13FFFF; the second byte's range rules out the rest: 3- and 4-byte
+// overlong forms, the surrogates, and U+110000 to U+13FFFF.
 static int utf8_length(String s, s64 at) {
     u8 c = s.data[at];
     if (c < 0x80) return 1;
@@ -590,9 +592,10 @@ static bool ascii_equal_folded(String a, String b) {
 // drops, so x. would be written as x; or when its part before the first
 // dot, spaces at its end dropped, is a device's name in any case: CON,
 // PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9, and COM and LPT with a
-// superscript 1, 2 or 3, which Windows takes for those too. NUL.tar.gz and
-// "con .rig" are the device, so writing them would write nothing, or to a
-// serial port.
+// superscript 1, 2 or 3, which Windows takes for those too; or CONIN$ and
+// CONOUT$, which open the console as CON does. NUL.tar.gz and "con .rig"
+// are the device, so writing them would write nothing, or to a serial
+// port.
 static bool windows_holds(String segment) {
     for (s64 i = 0; i < segment.count; i++) {
         u8 c = segment.data[i];
@@ -605,7 +608,7 @@ static bool windows_holds(String segment) {
     while (stem < segment.count && segment.data[stem] != '.') stem++;
     while (stem > 0 && segment.data[stem - 1] == ' ') stem--;
     String name = string_slice(segment, 0, stem);
-    const char *const devices[] = {"con", "prn", "aux", "nul"};
+    const char *const devices[] = {"con", "prn", "aux", "nul", "conin$", "conout$"};
     for (const char *device : devices) {
         if (ascii_equal_folded(name, str(device))) return false;
     }
@@ -630,7 +633,7 @@ static bool windows_holds(String segment) {
 struct Tar_Path {
     String path;  // below the top directory
     String name;  // the archive's name for it, its entry's
-    s64 order;    // its entry's place in the archive, so a message names the earlier first
+    s64 order;    // its entry's place in the archive: of equal paths, the earlier sorts first
     bool file;
 };
 
@@ -656,10 +659,17 @@ struct Tar_Reader {
 // to whole blocks can't wrap.
 static const u64 TAR_MAX_SIZE = 1ull << 62;
 
-// The longest entry name rig reads, in bytes: Linux's PATH_MAX, so no
-// longer than a path either host can create, even before the cache's own
-// directory is put in front of it.
+// The longest entry name rig reads, in bytes: Linux's PATH_MAX, a bound on
+// what rig reads and shows. Windows, without long paths, holds much
+// shorter ones, 260 characters, the cache's own directory included; the
+// step that writes the files out reports a path it can't write.
 static const s64 TAR_MAX_PATH = 4096;
+
+// The longest segment rig takes, in bytes: Linux's NAME_MAX. A segment
+// within it is within NTFS's limit too, 255 UTF-16 units, since no
+// character takes more units of UTF-16 than bytes of UTF-8. A longer one
+// would be written on one host and not the other.
+static const s64 TAR_MAX_SEGMENT = 255;
 
 // A header's text field: its bytes up to its first zero byte, or all of
 // them when it fills the field.
@@ -820,6 +830,10 @@ static String tar_take_entry(Tar_Reader *r, String name, bool directory, String 
         if (!windows_holds(segment)) {
             return string_printf(a, "'" STR_FMT "' has a name Windows can't hold",
                                  STR_ARG(archive_shown_name(a, name)));
+        }
+        if (segment.count > TAR_MAX_SEGMENT) {
+            return string_printf(a, "'" STR_FMT "' has a name longer than %d bytes, which rig doesn't unpack",
+                                 STR_ARG(archive_shown_name(a, name)), (int)TAR_MAX_SEGMENT);
         }
         if (count > 0) path[count++] = '/';
         memcpy(path + count, segment.data, (size_t)segment.count);

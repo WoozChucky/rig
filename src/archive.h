@@ -81,9 +81,11 @@ struct Archive_File {
 //   - a name Windows can't hold, below the top directory: a backslash,
 //     which it takes for a separator, a control character, one of
 //     : * ? " < > |, a segment ending in a dot or a space, or a device
-//     name (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9);
+//     name (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9, COM and LPT with a
+//     superscript 1, 2 or 3, CONIN$, CONOUT$);
 //   - two paths that differ only in ASCII case, which Windows makes one;
-//   - a path that isn't UTF-8, or one longer than 4096 bytes;
+//   - a segment below the top directory that isn't UTF-8 or is longer
+//     than 255 bytes, or an entry name longer than 4096 bytes;
 //   - a header whose checksum is wrong, data that ends early, a size past
 //     what an octal size field holds (GNU's base-256), and anything that
 //     isn't tar.
@@ -112,7 +114,8 @@ bool archive_files(Arena *a, String bytes, Array<Archive_File> *files, String *w
 // It's Go's h1 tree hash (dirhash.Hash1), written in hex rather than
 // base64. Only the files' paths and bytes count: not their order in the
 // archive, their modes, their times or the directories, so the same tree
-// has one checksum however it was packed. The paths must hold no line
-// break, which tar_files ensures. `files` itself isn't changed: a copy is
+// has one checksum however it was packed. The paths must hold no
+// character sha256sum escapes, a backslash, a line break or a carriage
+// return, which tar_files ensures. `files` itself isn't changed: a copy is
 // sorted.
 String tree_hash(Arena *a, Array<Archive_File> files);

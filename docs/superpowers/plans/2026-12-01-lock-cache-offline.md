@@ -191,9 +191,9 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
      - a file directly at the top, or a second top directory;
      - a path twice;
      - a path that is both a file and a directory;
-     - **(Q 2)** names Windows can't hold: `\`, `:`, `*?"<>|`, control characters (`\n` among them, which would break the hash's lines), a segment ending in `.` or a space, or `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` and `LPT1`-`LPT9` with any extension, in any case;
+     - **(Q 2)** names Windows can't hold: `\`, `:`, `*?"<>|`, control characters (`\n` among them, which would break the hash's lines), a segment ending in `.` or a space, or `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` and `LPT1`-`LPT9` (and `COM` and `LPT` with a superscript 1, 2 or 3), `CONIN$` and `CONOUT$`, with any extension, in any case;
      - two paths that differ only in ASCII case;
-     - a path that isn't UTF-8, or one longer than 4096 bytes (Linux's `PATH_MAX`).
+     - a path that isn't UTF-8, a segment longer than 255 bytes (Linux's `NAME_MAX`, within NTFS's 255 UTF-16 units), or a name longer than 4096 bytes (Linux's `PATH_MAX`).
    - Refusals are the same on every host, so a lock that fetches on one fetches on the other.
 6. **The tree hash.** `"sha256-"` + hex of SHA-256 over `HEX  PATH\n`, one line per regular file, two spaces, sorted by the bytes of `PATH`. Empty files count, directories don't, and modes are ignored. It equals Fact 10's `sha256sum` recipe, which the spec quotes so anyone can check a tree.
 7. **Limit:** an archive that unpacks to more than 1 GiB (`ARCHIVE_MAX_BYTES = 1 << 30`) is refused, a defence against a few kilobytes that inflate to gigabytes. It's listed in spec 9.4.

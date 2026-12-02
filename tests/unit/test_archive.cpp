@@ -907,13 +907,17 @@ static void set_header_size(String tar, s64 at, u64 size) {
 TEST(tar_formats) {
     Arena a = arena_make();
 
-    // GNU's magic, and a name past 100 bytes in an 'L' entry before it.
+    // GNU's magic, and a name past 100 bytes in an 'L' entry before it,
+    // which the entry after it doesn't take.
     String long_name = str("t/");
     for (int i = 0; i < 120; i++) long_name = string_printf(&a, STR_FMT "g", STR_ARG(long_name));
     long_name = string_printf(&a, STR_FMT ".rig", STR_ARG(long_name));
-    Tar_Entry gnu[] = {{str("t/"), '5', {}, {}, true}, {long_name, '0', str("long"), {}, true}};
-    CHECK_STR(tar_listing(&a, tar_of(&a, gnu, 2)),
-              (const char *)string_printf(&a, STR_FMT "=long\n", STR_ARG(string_slice(long_name, 2, 124))).data);
+    Tar_Entry gnu[] = {{str("t/"), '5', {}, {}, true},
+                       {long_name, '0', str("long"), {}, true},
+                       {str("t/short.rig"), '0', str("s"), {}, true}};
+    CHECK_STR(tar_listing(&a, tar_of(&a, gnu, 3)),
+              (const char *)string_printf(&a, STR_FMT "=long\nshort.rig=s\n", STR_ARG(string_slice(long_name, 2, 124)))
+                  .data);
 
     // A long name in a pax `path` record instead, as tar_build writes it
     // for a POSIX header, behind a pax global header (git archive's).
@@ -964,10 +968,23 @@ TEST(tar_formats) {
                                    STR_ARG(pax_record(&a, str("path"), String{})));
     Tar_Entry taken_back[] = {{str("t/PaxHeaders/own"), 'x', revoked, {}, false}, entry("t/own.rig", '0', "o")};
     CHECK_STR(tar_listing(&a, tar_of(&a, taken_back, 2)), "own.rig=o\n");
+    // So does a `size` record with an empty value: the entry's own size,
+    // 3, is read, not 0.
+    String unsized = string_printf(&a, STR_FMT STR_FMT, STR_ARG(pax_record(&a, str("size"), str("5"))),
+                                   STR_ARG(pax_record(&a, str("size"), String{})));
+    Tar_Entry size_back[] = {{str("t/PaxHeaders/own"), 'x', unsized, {}, false}, entry("t/own.rig", '0', "abc")};
+    CHECK_STR(tar_listing(&a, tar_of(&a, size_back, 2)), "own.rig=abc\n");
+    // A pax global header is ignored, its `path` and `size` records too.
+    String global = string_printf(&a, STR_FMT STR_FMT, STR_ARG(pax_record(&a, str("path"), str("t/other.rig"))),
+                                  STR_ARG(pax_record(&a, str("size"), str("99"))));
+    Tar_Entry global_ignored[] = {{str("pax_global_header"), 'g', global, {}, false}, entry("t/a.rig", '0', "a")};
+    CHECK_STR(tar_listing(&a, tar_of(&a, global_ignored, 2)), "a.rig=a\n");
 
-    // A name as long as rig takes, 4096 bytes.
+    // A name as long as rig takes, 4096 bytes, in segments of 99.
     String longest = str("t/");
-    for (int i = 0; i < 4090; i++) longest = string_printf(&a, STR_FMT "x", STR_ARG(longest));
+    for (int i = 0; i < 4090; i++) {
+        longest = string_printf(&a, STR_FMT "%c", STR_ARG(longest), i % 100 == 99 ? '/' : 'x');
+    }
     longest = string_printf(&a, STR_FMT ".rig", STR_ARG(longest));
     CHECK_EQ(longest.count, 4096);
     Tar_Entry at_limit[] = {{longest, '0', str("ok"), {}, true}};
@@ -976,13 +993,13 @@ TEST(tar_formats) {
 
     // A pax `size` record takes the place of the header's size, here 0.
     // Read with the header's, the file's data would be taken for the next
-    // header.
+    // header. The entry after it has its own size again.
     Tar_Entry sized[] = {entry("t/", '5'),
                          {str("t/PaxHeaders/s.rig"), 'x', pax_record(&a, str("size"), str("5")), {}, false},
-                         entry("t/s.rig", '0', "hello"), entry("t/after.rig", '0', "after")};
+                         entry("t/s.rig", '0', "hello"), entry("t/after.rig", '0', "after!")};
     String tar = tar_of(&a, sized, 4);
     set_header_size(tar, 3 * 512, 0);
-    CHECK_STR(tar_listing(&a, tar), "s.rig=hello\nafter.rig=after\n");
+    CHECK_STR(tar_listing(&a, tar), "s.rig=hello\nafter.rig=after!\n");
 
     // The end of the data at a block boundary, with no zero blocks, ends
     // the archive as they would; so does a single zero block, and what
@@ -1025,10 +1042,21 @@ TEST(tar_formats) {
     memcpy((u8 *)tar.data + 345, "junk", 4);
     tar_seal_header((u8 *)tar.data);
     CHECK_STR(tar_listing(&a, tar), "a.rig=a\n");
+
+    // A size field with spaces before its digits and a space after them,
+    // or its digits first and zero bytes after them, as tools differ.
+    const char *size_fields[] = {"         1 ", "1\0\0\0\0\0\0\0\0\0\0"};
+    for (const char *field : size_fields) {
+        tar = tar_of(&a, two, 1);
+        memcpy((u8 *)tar.data + 124, field, 11);
+        tar_seal_header((u8 *)tar.data);
+        CHECK_STR(tar_listing(&a, tar), "a.rig=a\n");
+    }
     arena_free(&a);
 }
 
-// tar_files' reason for refusing the archive of `count` entries.
+// What tar_files makes of the archive of `count` entries (tar_listing): its
+// reason for refusing it, or its files.
 static String tar_refusal(Arena *a, const Tar_Entry *entries, s64 count) {
     return tar_listing(a, tar_of(a, entries, count));
 }
@@ -1099,6 +1127,9 @@ TEST(tar_refusals) {
     // files.
     Tar_Entry dir_twice[] = {entry("t/a/", '5'), entry("t/a/b.rig", '0', "b"), entry("t/a/", '5')};
     CHECK_STR(tar_refusal(&a, dir_twice, 3), "a/b.rig=b\n");
+    // A path that starts like another, but not to a '/', is neither.
+    Tar_Entry prefix[] = {entry("t/a", '0', "1"), entry("t/a.rig", '0', "2")};
+    CHECK_STR(tar_refusal(&a, prefix, 2), "a=1\na.rig=2\n");
 
     // Names Windows can't hold, refused on every host.
     Tar_Entry backslash[] = {entry("t/a\\b.rig")};
@@ -1110,28 +1141,44 @@ TEST(tar_refusals) {
     // A colon, which also makes a drive (C:x) or a stream (x:y); the other
     // characters Windows reserves; a segment ending in a dot or a space,
     // which Windows drops; and the device names, in any case, with any
-    // extension, a space before it, or a superscript digit (COM¹).
-    const char *unholdable[] = {"t/x:y.rig", "t/C:x",     "t/x*y",        "t/x?",   "t/\"q\"",  "t/<a",
-                                "t/a>",      "t/a|b",     "t/x.",         "t/x ",   "t/d./a.rig", "t/CON.rig",
-                                "t/aux",     "t/Prn",     "t/nul.tar.gz", "t/Com1", "t/LPT9.c", "t/con .rig",
-                                "t/COM\xc2\xb9"};
+    // extension, a space before it, or a superscript digit (COM¹, COM²,
+    // LPT³), and the console's CONIN$ and CONOUT$.
+    const char *unholdable[] = {"t/x:y.rig",    "t/C:x",         "t/x*y",         "t/x?",
+                                "t/\"q\"",      "t/<a",          "t/a>",          "t/a|b",
+                                "t/x.",         "t/x ",          "t/d./a.rig",    "t/CON.rig",
+                                "t/aux",        "t/Prn",         "t/nul.tar.gz",  "t/Com1",
+                                "t/LPT9.c",     "t/con .rig",    "t/COM\xc2\xb9", "t/com\xc2\xb2.rig",
+                                "t/LPT\xc2\xb3", "t/CONIN$",     "t/conout$.txt"};
     for (const char *name : unholdable) {
         Tar_Entry one[] = {entry(name)};
         CHECK_STR(tar_refusal(&a, one, 1),
                   (const char *)string_printf(&a, "error: '%s' has a name Windows can't hold", name).data);
     }
-    // Names that only look like them are held, and so is one with a
+    // Names that only look like them are held, COM with a character that
+    // isn't a superscript digit among them (U+00B4), and so is one with a
     // character of four bytes in UTF-8, U+1F600.
     Tar_Entry fine[] = {entry("t/console.rig", '0', "1"), entry("t/COM10", '0', "2"),
                         entry("t/.hidden", '0', "3"),     entry("t/a.b.c", '0', "4"),
-                        entry("t/LPT", '0', "5"),         entry("t/\xf0\x9f\x98\x80", '0', "6")};
-    CHECK_STR(tar_refusal(&a, fine, 6), "console.rig=1\nCOM10=2\n.hidden=3\na.b.c=4\nLPT=5\n\xf0\x9f\x98\x80=6\n");
+                        entry("t/LPT", '0', "5"),         entry("t/\xf0\x9f\x98\x80", '0', "6"),
+                        entry("t/COM\xc2\xb4", '0', "7"), entry("t/CONIN", '0', "8")};
+    CHECK_STR(tar_refusal(&a, fine, 8),
+              "console.rig=1\nCOM10=2\n.hidden=3\na.b.c=4\nLPT=5\n\xf0\x9f\x98\x80=6\nCOM\xc2\xb4=7\nCONIN=8\n");
     Tar_Entry newline[] = {entry("t/new\nline")};
     CHECK_STR(tar_refusal(&a, newline, 1), "error: 't/new\\nline' has a name Windows can't hold");
     Tar_Entry tab[] = {entry("t/a\tb\x01")};
     CHECK_STR(tar_refusal(&a, tab, 1), "error: 't/a\\tb\\x01' has a name Windows can't hold");
-    // A C1 control character, U+009B, which a terminal may take for the
-    // start of an escape sequence: shown as its two bytes.
+    Tar_Entry carriage[] = {entry("t/a\rb")};
+    CHECK_STR(tar_refusal(&a, carriage, 1), "error: 't/a\\rb' has a name Windows can't hold");
+    // A zero byte, which only a pax `path` record can put in a name (a
+    // record written here, since pax_record's printf would stop there).
+    Tar_Entry zero[] = {{str("t/PaxHeaders/z"), 'x', String{(const u8 *)"14 path=t/a\0b\n", 14}, {}, false},
+                        entry("t/z")};
+    CHECK_STR(tar_refusal(&a, zero, 2), "error: 't/a\\0b' has a name Windows can't hold");
+    // DEL and a C1 control character, U+009B, which a terminal may take
+    // for the start of an escape sequence, shown as their bytes; Windows
+    // holds both, so a colon is what refuses these.
+    Tar_Entry del[] = {entry("t/a\x7f:b")};
+    CHECK_STR(tar_refusal(&a, del, 1), "error: 't/a\\x7f:b' has a name Windows can't hold");
     Tar_Entry c1[] = {entry("t/x\xc2\x9b" "31m:y")};
     CHECK_STR(tar_refusal(&a, c1, 1), "error: 't/x\\xc2\\x9b31m:y' has a name Windows can't hold");
 
@@ -1147,10 +1194,17 @@ TEST(tar_refusals) {
     CHECK_STR(tar_refusal(&a, dir_cases_between, 3), "error: 't/A' and 't/a' differ only in case");
     Tar_Entry file_dir_cases[] = {entry("t/A"), entry("t/a/y.rig")};
     CHECK_STR(tar_refusal(&a, file_dir_cases, 2), "error: 't/A' and 't/a' differ only in case");
+    // A segment that is only the start of another's, but for case, isn't
+    // a twin: A and a.rig, as a file and as a directory.
+    Tar_Entry case_prefix[] = {entry("t/A", '0', "1"), entry("t/a.rig", '0', "2")};
+    CHECK_STR(tar_refusal(&a, case_prefix, 2), "A=1\na.rig=2\n");
+    Tar_Entry case_prefix_dir[] = {entry("t/A/x.rig", '0', "1"), entry("t/a.rig", '0', "2")};
+    CHECK_STR(tar_refusal(&a, case_prefix_dir, 2), "A/x.rig=1\na.rig=2\n");
 
     // Names that aren't UTF-8: a byte that starts nothing, a sequence cut
     // short, overlong ones of 2, 3 and 4 bytes (each a '/'), a surrogate,
-    // and a number past U+10FFFF.
+    // a number past U+10FFFF, and sequences of 3 and 4 bytes whose last
+    // byte isn't a continuation byte.
     Tar_Entry not_utf8[] = {entry("t/\xff.rig")};
     CHECK_STR(tar_refusal(&a, not_utf8, 1), "error: 't/\\xff.rig' isn't UTF-8");
     Tar_Entry cut[] = {entry("t/\xc3")};
@@ -1165,6 +1219,31 @@ TEST(tar_refusals) {
     CHECK_STR(tar_refusal(&a, overlong4, 1), "error: 't/\\xf0\\x80\\x80\\xaf' isn't UTF-8");
     Tar_Entry past_unicode[] = {entry("t/\xf4\x90\x80\x80")};
     CHECK_STR(tar_refusal(&a, past_unicode, 1), "error: 't/\\xf4\\x90\\x80\\x80' isn't UTF-8");
+    Tar_Entry bad_third[] = {entry("t/\xe2\x82" "A")};
+    CHECK_STR(tar_refusal(&a, bad_third, 1), "error: 't/\\xe2\\x82A' isn't UTF-8");
+    Tar_Entry bad_fourth[] = {entry("t/\xf0\x9f\x98" "A")};
+    CHECK_STR(tar_refusal(&a, bad_fourth, 1), "error: 't/\\xf0\\x9f\\x98A' isn't UTF-8");
+
+    // A segment longer than 255 bytes, though in UTF-16 it would be 204
+    // units, few enough for Windows: 200 é and ".rig". One of 255 bytes is
+    // taken: 125 é and "x.rig".
+    String long_segment = str("t/");
+    for (int i = 0; i < 200; i++) long_segment = string_printf(&a, STR_FMT "\xc3\xa9", STR_ARG(long_segment));
+    long_segment = string_printf(&a, STR_FMT ".rig", STR_ARG(long_segment));
+    CHECK_EQ(long_segment.count, 2 + 404);
+    Tar_Entry past_segment[] = {{long_segment, '0', str("no"), {}, true}};
+    CHECK_STR(tar_refusal(&a, past_segment, 1),
+              (const char *)string_printf(&a, "error: '" STR_FMT "' has a name longer than 255 bytes, which rig "
+                                              "doesn't unpack",
+                                          STR_ARG(long_segment))
+                  .data);
+    String longest_segment = str("t/");
+    for (int i = 0; i < 125; i++) longest_segment = string_printf(&a, STR_FMT "\xc3\xa9", STR_ARG(longest_segment));
+    longest_segment = string_printf(&a, STR_FMT "x.rig", STR_ARG(longest_segment));
+    CHECK_EQ(longest_segment.count, 2 + 255);
+    Tar_Entry at_segment[] = {{longest_segment, '0', str("ok"), {}, true}};
+    CHECK_STR(tar_refusal(&a, at_segment, 1),
+              (const char *)string_printf(&a, STR_FMT "=ok\n", STR_ARG(string_slice(longest_segment, 2, 255))).data);
 
     // A path longer than 4096 bytes, shown by its first 100.
     String too_long = str("t/");
@@ -1204,7 +1283,7 @@ TEST(tar_refusals) {
     memset((u8 *)followed.data + 1024, 'x', 512);
     CHECK_STR(tar_listing(&a, followed), "error: it has a block that isn't a tar header after 't/a.rig'");
     tar = tar_of(&a, one_file, 1);
-    memcpy((u8 *)tar.data + 124, "0000000009x", 11);
+    memcpy((u8 *)tar.data + 124, "00000000009", 11);
     tar_seal_header((u8 *)tar.data);
     CHECK_STR(tar_listing(&a, tar), "error: the header of 't/a.rig' has a size that isn't an octal number");
     tar = tar_of(&a, one_file, 1);
@@ -1244,15 +1323,14 @@ TEST(tar_refusals) {
     arena_free(&a);
 }
 
-TEST(tar_survives_damage) {
-    // The git archive's tar, cut at every byte and with each byte changed
-    // three ways, is either refused with a reason or read: never a crash or
-    // a failed assertion. As in inflate_survives_damage, a read past the
-    // end of a prefix goes unseen, since it's a slice of the whole; the
-    // cut-short reasons tar_refusals checks show the reading stops there.
-    Arena keep = arena_make(), a = arena_make();
-    String tar, why;
-    CHECK(gzip_unpack(&keep, git_fixture(), ARCHIVE_MAX_BYTES, &tar, &why));
+// `tar`, cut at every byte and with each byte changed three ways, is
+// either refused with a reason or read: never a crash or a failed
+// assertion. As in inflate_survives_damage, a read past the end of a
+// prefix goes unseen, since it's a slice of the whole; the cut-short
+// reasons tar_refusals checks show the reading stops there.
+static void check_tar_damage(String tar) {
+    Arena a = arena_make();
+    String why;
     Array<Archive_File> files = {};
     for (s64 count = 0; count < tar.count; count++) {
         if (!tar_files(&a, string_slice(tar, 0, count), &files, &why)) CHECK(why.count > 0);
@@ -1269,5 +1347,33 @@ TEST(tar_survives_damage) {
     }
     array_free(&files);
     arena_free(&a);
-    arena_free(&keep);
+}
+
+TEST(tar_survives_damage) {
+    // The git archive's tar: a pax global header, a pax `path` record and
+    // ustar prefixes.
+    Arena a = arena_make();
+    String tar, why;
+    CHECK(gzip_unpack(&a, git_fixture(), ARCHIVE_MAX_BYTES, &tar, &why));
+    check_tar_damage(tar);
+
+    // GNU's 'L' long name and 'K' long link target, and a pax header with
+    // `path` and `size` records.
+    String long_name = str("t/");
+    for (int i = 0; i < 120; i++) long_name = string_printf(&a, STR_FMT "g", STR_ARG(long_name));
+    String records = string_printf(&a, STR_FMT STR_FMT, STR_ARG(pax_record(&a, str("path"), str("t/p.rig"))),
+                                   STR_ARG(pax_record(&a, str("size"), str("5"))));
+    Tar_Entry entries[] = {{str("t/"), '5', {}, {}, true},
+                           {long_name, '0', str("long"), {}, true},
+                           {str("././@LongLink"), 'K', str("t/target.rig"), {}, true},
+                           {str("t/PaxHeaders/s"), 'x', records, {}, false},
+                           entry("t/s", '0', "hello"),
+                           entry("t/after.rig", '0', "after")};
+    tar = tar_of(&a, entries, 6);
+    CHECK_STR(tar_listing(&a, tar),
+              (const char *)string_printf(&a, STR_FMT "=long\np.rig=hello\nafter.rig=after\n",
+                                          STR_ARG(string_slice(long_name, 2, 120)))
+                  .data);
+    check_tar_damage(tar);
+    arena_free(&a);
 }
