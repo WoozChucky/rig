@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   remind:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 5
     steps:
       # The roadmap's milestones are titled "N: TITLE" ("2: The core
