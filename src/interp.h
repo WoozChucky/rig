@@ -25,12 +25,13 @@
 //   of an address that isn't a procedure".
 //
 // C is called for real. A foreign procedure is found by its C name (the
-// one #foreign libc "free" gives, or else its own) the first time it's
-// needed (called, its value taken, a global's relocation written), and its
-// value is that native address. A library's procedure (#foreign raylib,
-// Ir_Proc.library) is found only in its library's dynamic file, the one rig
-// build would find for it (library.h), loaded by its absolute path the
-// first time any run calls into it and kept loaded for the process's life,
+// one #foreign libc "free" or #foreign raylib "Init" gives, or else its
+// own) the first time it's needed (called, its value taken, a global's
+// relocation written), and its value is that native address. A library's
+// procedure (#foreign raylib, Ir_Proc.library) is found only in its
+// library's dynamic file, the one rig build would find for it (library.h),
+// loaded by its absolute path the first time any run needs one of its
+// functions, in any of those ways, and kept loaded for the process's life,
 // by its C name as it is (ir_windows_c_name's names are the C runtime's);
 // a Linux system library's that its file doesn't export is then looked for
 // as a libc procedure's is, but for interp_add_c_library's libraries, as

@@ -1,5 +1,6 @@
-// adder.c: the C of tests/libraries/workspace_library's static library,
-// lib/adder.lib or lib/libadder.a.
+// adder.c: the C of tests/libraries/workspace_library's lib/adder, built
+// both static, lib/adder.lib or lib/libadder.a, and dynamic, which the
+// workspace's default rule leaves unlinked.
 //
 // No headers: the runner compiles it -ffreestanding, with nothing but
 // clang. RIG_TEST_EXPORT is __declspec(dllexport) for the Windows DLL and

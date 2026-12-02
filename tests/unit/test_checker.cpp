@@ -127,7 +127,7 @@ TEST(integer_constants_must_fit) {
     arena_free(&a);
 }
 
-TEST(unknown_library) {
+TEST(foreign_names_no_library) {
     Arena a = arena_make();
     CHECK_STR(check_errors(&a, "IDENT:f :: ( ) #foreign IDENT:foo ; | IDENT:main :: ( ) { }"),
               "1:11: 'foo' isn't a library; declare one with #library or #system_library\n");

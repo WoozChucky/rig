@@ -1,7 +1,7 @@
 // A library is declared by a name at the top level only (spec 7.6): with no
-// name, in a body, or where a global's value goes, #library and
-// #system_library are each reported at their '#'. Each declaration is given
-// up, its name kept when it has one, so nothing more is said of it.
+// name, in a body, or where a global's value goes, each directive is said at
+// its '#'. The declaration it's in is given up, its name kept when it has one
+// (main, gl), so nothing more is said of it.
 #library "lib/greet";
 
 main :: () {

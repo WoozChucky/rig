@@ -3838,7 +3838,8 @@ static String shown_string(Arena *a, String name) {
 // is said of a name already said: one two imports both make public
 // (check_said_ambiguous), a declaration the parser gave up on (a broken
 // entry, `x :: #library;`, which keeps its name), or none at all once a
-// file couldn't be read (Checker.lost_a_file), which may have declared it.
+// file couldn't be read, which may have declared it, or a top-level #if's
+// condition failed, whose undecided branches may (Checker.lost_a_file).
 // A decider, which knows only the base, finds no library a top-level #if's
 // branch declares, as `#if OS == .WINDOWS { gl :: ... } else { gl :: ... }`
 // does: a condition that reaches the signature uses that name, which is
@@ -3873,10 +3874,10 @@ static void find_foreign_library(Checker *c, Ast_Proc *proc) {
 // ("'GL/x' can't be a system library's name: it has a slash", the name
 // shown as Rig writes it, shown_string), each at the string, a name with a
 // zero byte saying only that. Any other path is taken, an absolute one too.
-// Its written_base is what messages about its
-// files show: PATH joined to the declaring file's path, as a #load's is
-// (load_path), relative when that file's is, so lib/greet from main.rig and
-// src/lib/greet from src/main.rig; a system library's NAME as it is.
+// Its written_base is what messages about its files show: PATH joined to the
+// declaring file's path, as a #load's is (load_path), relative when that
+// file's is, so lib/greet from main.rig and src/lib/greet from src/main.rig;
+// a system library's NAME as it is.
 static void check_library(Checker *c, Ast_Library *library) {
     if (string_eq(library->name, str("libc"))) {
         diag_error(c->diag, library->pos, "'libc' is the C library's name; a library needs another");
@@ -5983,8 +5984,8 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     }
     // Then every declaration in its turn, in source order: the structs'
     // layouts, the enums' values, the signatures, the globals and the
-    // constants, each one that isn't done yet (one needed earlier was
-    // worked out there: resolve_struct, resolve_enum, resolve_signature,
+    // constants, each one that isn't done yet (one needed earlier was worked
+    // out there: resolve_struct, resolve_enum, resolve_signature,
     // resolve_global), a generic struct its own check (spec 3.23,
     // check_generic_struct) and then the names in its fields that waited
     // for an alias (finish_generic_fields). One pass, so a chain of
@@ -6009,7 +6010,7 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             resolve_enum(&c, (Ast_Enum *)decl);
         } else if (decl->kind == AST_PROC) {
             resolve_signature(&c, (Ast_Proc *)decl);
-        } else if (decl->kind != AST_LIBRARY) {
+        } else if (decl->kind != AST_LIBRARY) {  // a library is checked already, above
             resolve_global(&c, decl);
         }
     }

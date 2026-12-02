@@ -1,2 +1,2 @@
-lib/adder static lib/adder.c
+lib/adder both lib/adder.c
 lib/greet dynamic lib/greet.c

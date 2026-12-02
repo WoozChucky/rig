@@ -410,9 +410,10 @@ static Ast *parse_type_value(Parser *p, Token *at) {
 //
 // A #load where an expression starts (`x := #load "a.rig";`) is "#load can
 // only be at the top level" rather than "expected an expression", unless
-// the recovery resumes at it (error_expected_or_load). So is a #library or
-// a #system_library there (`x :: #library "lib/x";` in a body), its message
-// giving a declaration as the example (error_misplaced_library).
+// the recovery resumes at it (error_expected_or_load). A #library or a
+// #system_library there (`x :: #library "lib/x";` in a body) is always
+// "#library can only be at the top level", with no such exception, its
+// message giving a declaration as the example (error_misplaced_library).
 static Ast *parse_primary(Parser *p) {
     Token *t = peek(p);
     p->height = 0;  // a name or a literal; parentheses say otherwise below
@@ -2472,14 +2473,13 @@ static bool parse_generic_modify(Parser *p, Ast_Modify **modify) {
 // the top level", and a #scope_ directive "#scope_file can only be at the
 // top level", unless the recovery resumes at it: the '{' is then what's
 // missing (error_expected_or_load). A #run, an #if, a #caller_location, a
-// #type, a #complete, a #through, a #tagged, a #library or a
-// #system_library there is "expected '{'" (on the next line, a #run, an #if
-// or a #scope_ directive is the top-level declaration the recovery resumes
-// at). A string after #foreign's library
-// is the C function's name, when it isn't the procedure's own (c_free ::
-// (p: *void) #foreign libc "free";): the procedure keeps its name in Rig.
-// #compiler, Jai's directive, declares a procedure the compiler does
-// itself, while compiling (spec 7.9), with no body:
+// #type, a #complete, a #through, a #tagged, a #library or a #system_library
+// there is "expected '{'" (on the next line, a #run, an #if or a #scope_
+// directive is the top-level declaration the recovery resumes at). A string
+// after #foreign's library is the C function's name, when it isn't the
+// procedure's own (c_free :: (p: *void) #foreign libc "free";): the procedure
+// keeps its name in Rig. #compiler, Jai's directive, declares a procedure the
+// compiler does itself, while compiling (spec 7.9), with no body:
 // `create_workspace :: (name: string) -> Workspace #compiler;`. It's no C
 // function, so it takes no #c_call either ("a #compiler procedure is the
 // compiler's: it takes no '#c_call'"), #no_abc before it is "expected '{'",
@@ -3172,7 +3172,6 @@ static Ast *parse_library(Parser *p, Token *name) {
     library->name = name->text;
     library->path = path->string_value;
     library->path_pos = path->pos;
-    library->directive_pos = directive->pos;
     library->is_system = is_system;
     library->is_dynamic = is_dynamic;
     if (!expect(p, TOKEN_SEMICOLON)) {

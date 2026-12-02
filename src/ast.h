@@ -1014,7 +1014,6 @@ struct Ast_Library : Ast {
     String name;
     String path;             // the string's bytes, escapes decoded: PATH, or a system library's NAME
     Position path_pos;       // the string, where messages about its files point
-    Position directive_pos;  // its '#library' or '#system_library'
     bool is_system;          // #system_library
     bool is_dynamic;         // #library,dynamic
     Visibility visibility;   // the #scope_* before it in its file (spec 2.14)
@@ -1420,8 +1419,11 @@ const char *operator_word(Token_Kind op);
 // (type (view int)) for []int, (type (proc-type (params int) (returns
 // int))) for #type (int) -> int.
 // Globals print as locals do, (var counter int) and (const LIMIT (int 100)),
-// a load as (load "world/map.rig"), and a top-level run and #if as above,
-// each on a line of its own among the procedures, in source order. On a
+// a load as (load "world/map.rig"), an import as (import "Basic") or
+// (import J "json"), a library as (library raylib "lib/raylib"), (library
+// fast "lib/fast" dynamic) or (system_library opengl "opengl32"), and a
+// top-level run and #if as above, each on a line of its own among the
+// procedures, in source order. On a
 // loaded tree the declarations of the branches the loader took are in the
 // lists too (ast_add_declaration), so they print twice: in their #if's
 // block and each on a line of its own.

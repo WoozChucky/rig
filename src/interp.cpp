@@ -88,7 +88,7 @@ struct Interp {
     // has loaded it: found and loaded once, whichever of its functions the
     // runs call.
     Array<Interp_Library> libraries;
-    u8 *proc_base;              // INTERP_PROC_RANGE reserved bytes (os_reserve_inaccessible)
+    u8 *proc_base;               // INTERP_PROC_RANGE reserved bytes (os_reserve_inaccessible)
     u8 *stack, *stack_end;       // the data stack, RIG_STACK_SIZE bytes
     u8 *top;                     // its first free byte
     // A C call's arguments, gathered afresh for each call (interp_c_argument)
@@ -407,7 +407,7 @@ static String interp_no_run_file(Arena *a, const Library_Host *host, const Ir_Li
 // which is what was looked for. A failure isn't kept: a later call looks again.
 static bool interp_load_library(Interp *in, Ir_Library *library, String c_name, Arena *a, Interp_Library *loaded,
                                 String *why) {
-    Arena scratch = {};
+    Arena scratch = arena_make();
     Library_Host host = library_host_rules(&scratch);
     Library_Files files = {};
     if (library->is_system) {
@@ -445,13 +445,12 @@ static bool interp_load_library(Interp *in, Ir_Library *library, String c_name, 
 // Foreign procedure p's C function, p being a library's (Ir_Proc.library,
 // spec 7.6), in *f: looked up only in that library's dynamic file (spec
 // 10.8), and then, a Linux system library's, in glibc, whatever rig build
-// links, by its C name as it is:
-// ir_windows_c_name's names are the C runtime's, and a library's time is
-// its own. The file is found and loaded once for the interpreter
-// (interp_load_library, Interp.libraries), so each later function of the
-// library is only looked up in it; the function is found anew each time,
-// until the caller keeps it (interp_c_function). Otherwise false, with the
-// failure in *why, in `a`: interp_load_library's, or
+// links, by its C name as it is: ir_windows_c_name's names are the C
+// runtime's, and a library's time is its own. The file is found and loaded
+// once for the interpreter (interp_load_library, Interp.libraries), so each
+// later function of the library is only looked up in it; the function is
+// found anew each time, until the caller keeps it (interp_c_function).
+// Otherwise false, the failure in *why, in `a`: interp_load_library's, or
 //   'InitWindow' isn't in raylib's dynamic library lib/raylib.dll
 static bool interp_library_function(Interp *in, Ir_Proc *p, Arena *a, void **f, String *why) {
     Ir_Module *m = in->module;

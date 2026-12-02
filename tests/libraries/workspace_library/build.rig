@@ -1,9 +1,11 @@
 // A build program whose workspace's program declares C libraries of its
-// own (spec 7.6, 7.9): lib/adder, with only a static file, is linked into
-// the workspace's executable, and lib/greet, with only a dynamic one, is
-// linked through the workspace's own .build (Windows' imports/, Linux's
-// libs/K) and copied next to the executable, out/0/main, its output_name,
-// relative to this file's directory.
+// own (spec 7.6, 7.9): lib/adder, with a static file and a dynamic one, is
+// linked statically into the workspace's executable, by the default rule
+// a workspace's libraries follow (spec 10.1), so its DLL or .so isn't
+// copied; and lib/greet, with only a dynamic one, is linked through the
+// workspace's own .build (Windows' imports/, Linux's libs/K) and copied
+// next to the executable, out/0/main, its output_name, relative to this
+// file's directory.
 #import "Compiler";
 
 #run {

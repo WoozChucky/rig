@@ -46,7 +46,9 @@ bool find_libc_directory(Arena *a, Array<String> candidates, String *dir, String
 
 // The directories Rig looks for glibc in, in order:
 // /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib, /lib/x86_64-linux-gnu
-// and /lib64 (spec 10.6).
+// and /lib64 (spec 10.6). A #system_library is looked for in them too, in
+// that order, by rig build and a #run alike (library_host_rules, spec
+// 7.6), so changing the list changes where system libraries are found.
 Array<String> linux_libc_candidates();
 
 // The files rig links with on Windows, which build.bat puts in

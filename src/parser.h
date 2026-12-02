@@ -23,7 +23,7 @@
 //                                                                   IDENT names it, a named import
 //               | IDENT '::' ('#library' [',' IDENT] | '#system_library') STRING ';'
 //                                                                   a C library (spec 7.6)
-//               | run                                              code run while compiling
+//               | run                                               code run while compiling
 //               | if_directive                                      conditional: its blocks hold top_level*
 //               | '#scope_module' | '#scope_file' | '#scope_export'
 //                                                                   who sees what follows in the file

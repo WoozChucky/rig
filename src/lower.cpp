@@ -5585,7 +5585,7 @@ static s32 lower_global(Lowering *l, Ast_Var *var) {
 // are: two declarations of it, a file loaded twice, are one library, as
 // linking takes them (spec 7.6). Its strings are the module's own copies,
 // as a C name's are (declare_proc).
-static s32 library_index(Lowering *l, Ast_Library *library) {
+static s32 lower_library_index(Lowering *l, Ast_Library *library) {
     Array<Ir_Library> *libraries = &l->module->libraries;
     for (s64 i = 0; i < libraries->count; i++) {
         Ir_Library *known = &libraries->data[i];
@@ -5642,7 +5642,7 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
     }
     // #foreign raylib: the library its C function is in, which the
     // interpreter finds it in (interp.h); libc's names none.
-    if (source->library) p->library = library_index(l, source->library);
+    if (source->library) p->library = lower_library_index(l, source->library);
     p->debug_scope = debug_scope_at(l, source->instance ? source->instance->generic->pos : source->pos);
     p->is_variadic = source->is_c_variadic;  // C's '..', a foreign one: the checker made sure
     if (is_c_signature(source)) {

@@ -3803,7 +3803,7 @@ TEST(interp_windows_finds_the_64_bit_time_functions) {
 
 // .build/tests/interp/NAME, emptied of a last run's files, with its lib/
 // directory made: D in the test's #library "D/lib/greet".
-static String interp_library_directory(Arena *a, const char *name) {
+static String interp_test_library_directory(Arena *a, const char *name) {
     String dir = string_printf(a, ".build/tests/interp/%s", name);
     os_remove_tree(dir);
     CHECK(os_make_directories(string_printf(a, STR_FMT "/lib", STR_ARG(dir))));
@@ -3813,7 +3813,7 @@ static String interp_library_directory(Arena *a, const char *name) {
 // The host's file of the library "D/lib/greet": its static one,
 // D/lib/greet.lib or D/lib/libgreet.a, or its dynamic one, D/lib/greet.dll
 // or D/lib/libgreet.so (spec 7.6).
-static String interp_library_file(Arena *a, String dir, bool dynamic) {
+static String interp_test_library_file(Arena *a, String dir, bool dynamic) {
     if (HOST_IS_WINDOWS) return string_printf(a, STR_FMT "/lib/greet.%s", STR_ARG(dir), dynamic ? "dll" : "lib");
     return string_printf(a, STR_FMT "/lib/libgreet.%s", STR_ARG(dir), dynamic ? "so" : "a");
 }
@@ -3885,12 +3885,12 @@ static bool interp_test_build_library(Arena *a, String dir, const char *text) {
     array_add(&link, string_printf(a, STR_FMT "\\lld-link.exe", STR_ARG(bin)));
     const char *link_flags[] = {"/nologo", "/dll", "/noentry", "/nodefaultlib", "/noimplib"};
     for (const char *flag : link_flags) array_add(&link, str(flag));
-    array_add(&link, string_printf(a, "/out:" STR_FMT, STR_ARG(interp_library_file(a, dir, true))));
+    array_add(&link, string_printf(a, "/out:" STR_FMT, STR_ARG(interp_test_library_file(a, dir, true))));
 #else
     array_add(&link, string_printf(a, STR_FMT "/ld.lld", STR_ARG(bin)));
     array_add(&link, str("-shared"));
     array_add(&link, str("-o"));
-    array_add(&link, interp_library_file(a, dir, true));
+    array_add(&link, interp_test_library_file(a, dir, true));
 #endif
     array_add(&link, object);
     return interp_test_build_step(a, link);
@@ -3906,7 +3906,7 @@ TEST(interp_library_static_only) {
     // that takes it, and so does a global holding it, before the #run
     // starts, with no frames.
     Arena a = arena_make();
-    String dir = interp_library_directory(&a, "library_static_only");
+    String dir = interp_test_library_directory(&a, "library_static_only");
     const char *text = string_cstr(&a, string_printf(&a,
                                                      "greet :: #library \"" STR_FMT "/lib/greet\";\n"
                                                      "greet_twice :: (x: s32) -> s32 #foreign greet;\n"
@@ -3920,7 +3920,7 @@ TEST(interp_library_static_only) {
                                                      "HELD :: #run held(21);\n"
                                                      "main :: () { }\n",
                                                      STR_ARG(dir)));
-    String file = interp_library_file(&a, dir, true);
+    String file = interp_test_library_file(&a, dir, true);
     String expected = string_printf(&a,
                                     "4:10: #run failed: runtime error: #run can't call 'greet_twice': greet has no "
                                     "dynamic library here (looked for " STR_FMT ")\n"
@@ -3937,7 +3937,7 @@ TEST(interp_library_static_only) {
                                     "dynamic library here (looked for " STR_FMT ")\n",
                                     STR_ARG(file), STR_ARG(file), STR_ARG(file), STR_ARG(file));
     CHECK_STR(check_source(&a, text), string_cstr(&a, expected));
-    CHECK(os_write_file(interp_library_file(&a, dir, false), str("!<arch>\n")));
+    CHECK(os_write_file(interp_test_library_file(&a, dir, false), str("!<arch>\n")));
     CHECK_STR(check_source(&a, text), string_cstr(&a, expected));
     arena_free(&a);
 }
@@ -3959,7 +3959,7 @@ TEST(interp_library_calls_its_dynamic_file) {
     // compilation to the next. A function's value, taken in a #run or held
     // by a global, calls the same function.
     Arena a = arena_make();
-    String dir = interp_library_directory(&a, "library_calls_its_dynamic_file");
+    String dir = interp_test_library_directory(&a, "library_calls_its_dynamic_file");
     CHECK(interp_test_build_library(&a, dir, INTERP_TEST_GREET_C));
     const char *text = string_cstr(&a, string_printf(&a,
                                                      "greet :: #library \"" STR_FMT "/lib/greet\";\n"
@@ -4000,7 +4000,7 @@ TEST(interp_library_missing_function) {
     // for in the library's file alone, which links no C runtime, and isn't
     // found (spec 10.8).
     Arena a = arena_make();
-    String dir = interp_library_directory(&a, "library_missing_function");
+    String dir = interp_test_library_directory(&a, "library_missing_function");
     CHECK(interp_test_build_library(&a, dir, INTERP_TEST_GREET_C));
     const char *text = string_cstr(&a, string_printf(&a,
                                                      "greet :: #library \"" STR_FMT "/lib/greet\";\n"
@@ -4013,7 +4013,7 @@ TEST(interp_library_missing_function) {
                                                      "LEN :: #run glen(\"abc\");\n"
                                                      "main :: () { }\n",
                                                      STR_ARG(dir)));
-    String file = interp_library_file(&a, dir, true);
+    String file = interp_test_library_file(&a, dir, true);
     String expected = string_printf(&a,
                                     "6:9: #run failed: runtime error: 'nope' isn't in greet's dynamic library " STR_FMT
                                     "\n"
@@ -4031,10 +4031,11 @@ TEST(interp_library_looks_in_its_own_file) {
     // Two libraries whose files both export value: each procedure's is
     // looked up in its own library's file, never in another the run has
     // loaded, so one's value is 1 and two's is 2, and a function only two
-    // exports isn't one's, though two is loaded by then (spec 10.8).
+    // exports isn't one's, though two is loaded by then; nor is it a libc
+    // procedure's, which no library's file is searched for (spec 10.8).
     Arena a = arena_make();
-    String one = interp_library_directory(&a, "library_looks_in_its_own_file_one");
-    String two = interp_library_directory(&a, "library_looks_in_its_own_file_two");
+    String one = interp_test_library_directory(&a, "library_looks_in_its_own_file_one");
+    String two = interp_test_library_directory(&a, "library_looks_in_its_own_file_two");
     CHECK(interp_test_build_library(&a, one, "RIG_TEST_EXPORT int value(void) { return 1; }\n"));
     CHECK(interp_test_build_library(&a, two,
                                     "RIG_TEST_EXPORT int value(void) { return 2; }\n"
@@ -4045,17 +4046,22 @@ TEST(interp_library_looks_in_its_own_file) {
                                                      "one_value :: () -> s32 #foreign one \"value\";\n"
                                                      "two_value :: () -> s32 #foreign two \"value\";\n"
                                                      "missing :: () -> s32 #foreign one \"two_only\";\n"
+                                                     "from_libc :: () -> s32 #foreign libc \"two_only\";\n"
                                                      "ONE :: #run one_value();\n"
                                                      "TWO :: #run two_value();\n"
                                                      "MISSING :: #run missing();\n"
+                                                     "FROM_LIBC :: #run from_libc();\n"
                                                      "main :: () { }\n",
                                                      STR_ARG(one), STR_ARG(two)));
     Checked c = check_src(&a, text);
     String expected = string_printf(&a,
-                                    "8:12: #run failed: runtime error: 'two_only' isn't in one's dynamic library " STR_FMT
+                                    "9:12: #run failed: runtime error: 'two_only' isn't in one's dynamic library " STR_FMT
                                     "\n"
-                                    "    in #run (test.rig:8:12)\n",
-                                    STR_ARG(interp_library_file(&a, one, true)));
+                                    "    in #run (test.rig:9:12)\n"
+                                    "10:14: #run failed: runtime error: 'two_only' isn't in the C library at compile "
+                                    "time\n"
+                                    "    in #run (test.rig:10:14)\n",
+                                    STR_ARG(interp_test_library_file(&a, one, true)));
     CHECK_STR(sorted_messages(&a, &c), string_cstr(&a, expected));
     CHECK_EQ(global_named(&c, "ONE")->constant, 1u);
     CHECK_EQ(global_named(&c, "TWO")->constant, 2u);
@@ -4068,8 +4074,8 @@ TEST(interp_library_unloadable) {
     // the system's reason, which differs between systems: the message is
     // compared up to it.
     Arena a = arena_make();
-    String dir = interp_library_directory(&a, "library_unloadable");
-    CHECK(os_write_file(interp_library_file(&a, dir, true), str("not a library\n")));
+    String dir = interp_test_library_directory(&a, "library_unloadable");
+    CHECK(os_write_file(interp_test_library_file(&a, dir, true), str("not a library\n")));
     const char *text = string_cstr(&a, string_printf(&a,
                                                      "greet :: #library \"" STR_FMT "/lib/greet\";\n"
                                                      "greet_twice :: (x: s32) -> s32 #foreign greet;\n"
@@ -4079,7 +4085,7 @@ TEST(interp_library_unloadable) {
     String start = string_printf(&a,
                                  "3:10: #run failed: runtime error: #run can't call 'greet_twice': greet's dynamic "
                                  "library " STR_FMT " can't be loaded: ",
-                                 STR_ARG(interp_library_file(&a, dir, true)));
+                                 STR_ARG(interp_test_library_file(&a, dir, true)));
     String said = check_source(&a, text);
     CHECK(said.count > start.count);
     CHECK_STR(string_slice(said, 0, said.count < start.count ? said.count : start.count), string_cstr(&a, start));
@@ -4140,7 +4146,7 @@ TEST(interp_system_library_script_only) {
     // loaded. With neither file, it names what was looked for, and where.
     // Linux's rules, in a directory of the test's own, on either host.
     Arena a = arena_make();
-    String dir = interp_library_directory(&a, "system_library_script_only");
+    String dir = interp_test_library_directory(&a, "system_library_script_only");
     Library_Host host = {false, {}, {}};
     array_add(&host.linux_directories, dir);
     String script = path_join(&a, dir, str("libscript.so"));
@@ -4276,7 +4282,7 @@ TEST(interpret_mode_library_declared_elsewhere) {
     // D/main.rig's #library "lib/greet" is D/lib/greet: its constant's #run
     // and main both call its function, main exiting with 2 x (2 x 21) - 42.
     Arena a = arena_make();
-    String dir = interp_library_directory(&a, "library_declared_elsewhere");
+    String dir = interp_test_library_directory(&a, "library_declared_elsewhere");
     CHECK(interp_test_build_library(&a, dir, INTERP_TEST_GREET_C));
     String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
     CHECK(os_write_file(path, str("exit :: (status: s32) #foreign libc;\n"

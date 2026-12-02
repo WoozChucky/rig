@@ -125,23 +125,22 @@
 // rig names a module's file (spec 2.14) by its absolute path, so in a .err,
 // .interp.err, .check.err or tests/build's expected.err (below), @MODULES@
 // stands for <RIG's directory>/../modules, the repository's modules/, and
-// @BIN_MODULES@ for <RIG's directory>/modules, each absolute: the places
-// rig looks for a module in. Before comparing, the runner puts the
-// placeholders in place of the places in what was printed (bin/unit-tests's
-// places for an interpreted run), and on Windows makes each '\' in the rest
-// of such a path '/', so `@MODULES@/Basic/array.rig:27:23:` serves both
-// hosts (with_module_placeholders). The tests assume the repository's
-// layout, bin/ beside modules/. @PROJECT@ likewise stands for the program's
-// project directory (spec 10.1), absolute, where its own modules are, as
-// rig names their files and a project's rig.lock: tests/run's, tests/errors'
-// or a tests/projects/NAME's (below), as none of them has a rig.lock above
-// it but tests/projects/NAME's own, or, for a tests/build case, its copy
-// under .build/tests/build/NAME (build_directory_test), and for a
-// tests/libraries case its copy under .build/tests/libraries/NAME
-// (library_case_test); and @CACHE@ for
-// the runner's cache (above), absolute, where a locked library's files are,
-// named by their absolute paths; the longest of the four that matches is
-// the one put in place.
+// @BIN_MODULES@ for <RIG's directory>/modules, each absolute: the places rig
+// looks for a module in. Before comparing, the runner puts the placeholders
+// in place of the places in what was printed (bin/unit-tests's places for an
+// interpreted run), and on Windows makes each '\' in the rest of such a path
+// '/', so `@MODULES@/Basic/array.rig:27:23:` serves both hosts
+// (with_module_placeholders). The tests assume the repository's layout, bin/
+// beside modules/. @PROJECT@ likewise stands for the program's project
+// directory (spec 10.1), absolute, where its own modules are, as rig names
+// their files and a project's rig.lock: tests/run's, tests/errors' or a
+// tests/projects/NAME's (below), as none of them has a rig.lock above it but
+// tests/projects/NAME's own, or, for a tests/build case, its copy under
+// .build/tests/build/NAME (build_directory_test), and for a tests/libraries
+// case its copy under .build/tests/libraries/NAME (library_case_test); and
+// @CACHE@ for the runner's cache (above), absolute, where a locked library's
+// files are, named by their absolute paths; the longest of the four that
+// matches is the one put in place.
 //
 // Only the NAME.rig files directly in tests/run, tests/errors and
 // tests/debug (below) are programs: their subdirectories, load/, hold the
@@ -194,63 +193,60 @@
 // fetch.out isn't fetched: modules_before_lock's lock names a tree no
 // archive holds, on purpose.
 //
-// After tests/projects, tests/libraries: each subdirectory NAME is a
-// program with C libraries of its own (#library, spec 7.6), its main.rig,
-// any modules/, and the C its libraries are built from
-// (library_case_test). It's copied to .build/tests/libraries/NAME (emptied
-// first), and `RIG check main.rig` runs there before any library is built,
-// which must print NAME/expected.check.err (or the host's,
-// expected.windows.check.err or expected.linux.check.err) and exit 1, or
-// print nothing and exit 0: a check needs no library's files, but the
-// dynamic one an expression #run calls into (run_constant). Then each line of
-// NAME/libraries, `PATH KIND SOURCE.c [soname=NAME]`, PATH and SOURCE
-// relative to the case, is built with the pinned clang, -g, and the linker
-// beside RIG (build_case_library): KIND static into PATH.lib or
-// DIR/libBASE.a, dynamic into PATH.dll (with its PDB, and /noimplib) or
-// DIR/libBASE.so (-soname NAME with soname=, which Windows ignores), both
-// into both, and implib as dynamic but leaving the DLL's import library,
-// PATH.lib, beside it, as Visual Studio's linker does. Then each line I of
-// NAME/builds, `FLAGS... : COPIED...`, counted from 0, is `RIG build
-// main.rig -o out/I/main FLAGS... --quiet` in the copy (case_build_test),
-// or without that -o when FLAGS give one, `-o PROGRAM`, the program's
-// directory then PROGRAM's, made if it isn't there: it must exit 0, print
-// NAME/expected.build.out and nothing on stderr, and leave next to the
-// program the dynamic libraries COPIED names by their base names (greet:
-// greet.dll on Windows, the soname= of its line or else libgreet.so on
-// Linux) and no other .dll or .so; the program, run by its absolute path
+// After tests/projects, tests/libraries: each subdirectory NAME is a program
+// with C libraries of its own (#library, spec 7.6), its main.rig, any
+// modules/, and the C its libraries are built from (library_case_test). It's
+// copied to .build/tests/libraries/NAME (emptied first), and `RIG check
+// main.rig` runs there before any library is built, which must print
+// NAME/expected.check.err (or the host's, expected.windows.check.err or
+// expected.linux.check.err) and exit 1, or print nothing and exit 0: a check
+// needs no library's files, but the dynamic one an expression #run calls
+// into (run_constant). Then each line of NAME/libraries, `PATH KIND SOURCE.c
+// [soname=NAME]`, PATH and SOURCE relative to the case, is built with the
+// pinned clang, -g, and the linker beside RIG (build_case_library): KIND
+// static into PATH.lib or DIR/libBASE.a, dynamic into PATH.dll (with its
+// PDB, and /noimplib) or DIR/libBASE.so (-soname NAME with soname=, which
+// Windows ignores), both into both, and implib as dynamic but leaving the
+// DLL's import library, PATH.lib, beside it, as Visual Studio's linker does.
+// Then each line I of NAME/builds, `FLAGS... : COPIED...`, counted from 0,
+// is `RIG build main.rig -o out/I/main FLAGS... --quiet` in the copy
+// (case_build_test), or without that -o when FLAGS give one, `-o PROGRAM`,
+// the program's directory then PROGRAM's, made if it isn't there: it must
+// exit 0, print NAME/expected.build.out and nothing on stderr, and leave
+// next to the program the dynamic libraries COPIED names by their base names
+// (greet: greet.dll on Windows, the soname= of its line or else libgreet.so
+// on Linux) and no other .dll or .so; the program, run by its absolute path
 // from the repository's root, so only its own directory can hold its
 // libraries, must print NAME/expected.out and exit with NAME/expected.exit
 // (0 without one). A case with a debugger script, NAME/debug.gdb and
-// NAME/debug.cdb (one for each host's debugger, as a tests/debug
-// program's), then has each build's program run under the host's
-// debugger, as the debugger tests below run theirs, with the absolute
-// paths of the script and the program, and what it prints must hold
-// NAME/debug.gdb.expect or NAME/debug.cdb.expect, and also, on its own,
-// the build's NAME/debug.I.gdb.expect or NAME/debug.I.cdb.expect when
-// there's one, I being the build's line in `builds`, from 0, for what
-// tells the builds apart (case_debug_test); a
-// debugger that can't be started skips that step, SKIP and counted, but
-// the rest of the case is tested. A case with an error file,
-// NAME/expected.err or the host's expected.windows.err or
+// NAME/debug.cdb (one for each host's debugger, as a tests/debug program's),
+// then has each build's program run under the host's debugger, as the
+// debugger tests below run theirs, with the absolute paths of the script and
+// the program, and what it prints must hold NAME/debug.gdb.expect or
+// NAME/debug.cdb.expect, and also, on its own, the build's
+// NAME/debug.I.gdb.expect or NAME/debug.I.cdb.expect when there's one, I
+// being the build's line in `builds`, from 0, for what tells the builds
+// apart (case_debug_test); a debugger that can't be started skips that step,
+// SKIP and counted, but the rest of the case is tested. A case with an error
+// file, NAME/expected.err or the host's expected.windows.err or
 // expected.linux.err, has one build, which must exit 1, print it on stderr
 // (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err, and
 // @WRITE_DIRECTORY@ the system's reason a directory can't be written as a
-// file, write_directory_message) and nothing on stdout, and make no
-// program, unless the error is a copy beside it that failed ("rig: error:
-// cannot copy ..."), which comes once the program is linked. A case
-// without one is then interpreted (case_interpreted_test):
-// `UNIT_TESTS --interpret main.rig` in the copy, its #runs and main calling
-// the libraries' functions through their dynamic files, must print
-// NAME/expected.build.out then NAME/expected.out, nothing on stderr, and
-// exit as the program does; or, with NAME/expected.interp.err or the host's
-// expected.windows.interp.err or expected.linux.interp.err (a library with
-// no dynamic file, static_needs_system's), stop with that on stderr and
-// exit 101, having printed the start of what it would. A case whose
-// program is a build program (spec 7.9) has NAME/build.rig in place of
-// main.rig: rig check and rig build take build.rig, rig build with no -o,
-// which it refuses for a build program, the workspace's output_name making
-// out/I/main instead; and it isn't interpreted. Each case is reported as
-// tests/libraries/NAME.
+// file, write_directory_message) and nothing on stdout, and make no program,
+// unless the error is a copy beside it that failed ("rig: error: cannot copy
+// ..."), which comes once the program is linked. A case without one is then
+// interpreted (case_interpreted_test): `UNIT_TESTS --interpret main.rig` in
+// the copy, its #runs and main calling the libraries' functions through
+// their dynamic files, must print NAME/expected.build.out then
+// NAME/expected.out, nothing on stderr, and exit as the program does; or,
+// with NAME/expected.interp.err or the host's expected.windows.interp.err or
+// expected.linux.interp.err (a library with no dynamic file,
+// static_needs_system's), stop with that on stderr and exit 101, having
+// printed the start of what it would. A case whose program is a build
+// program (spec 7.9) has NAME/build.rig in place of main.rig: rig check and
+// rig build take build.rig, rig build with no -o, which it refuses for a
+// build program, the workspace's output_name making out/I/main instead; and
+// it isn't interpreted. Each case is reported as tests/libraries/NAME.
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
@@ -353,16 +349,15 @@
 // (said as rig build says them), and of one without (which it refuses on
 // stderr before its top-level #runs: there's no main to run), rig build of a
 // build program with -o, --no-bounds-checks, --link, --dynamic or two of
-// them (refused on stderr before its top-level #runs, the first one's
-// refusal alone, in that order, but after its errors), a failed top-level
-// #run's error after
-// the runs' output, and after a later run's exit(), when stdout and stderr
-// are one pipe (run_output_order_test), rig check's output of a constant's
-// #run and of a #modify block before its diagnostics, in one pipe
+// them (refused on stderr before its top-level #runs, the first one's refusal
+// alone, in that order, but after its errors), a failed top-level #run's error
+// after the runs' output, and after a later run's exit(), when stdout and
+// stderr are one pipe (run_output_order_test), rig check's output of a
+// constant's #run and of a #modify block before its diagnostics, in one pipe
 // (check_run_output_test), a .build/ or an object file rig can't write, a
-// workspace's .build/ that it can't make, said after what the workspace's
-// #run printed when both are in one pipe (workspace_unwritable_test), rig
-// check (alone, and with --stdin-for a file it doesn't load), rig build and
+// workspace's .build/ that it can't make, said after what the workspace's #run
+// printed when both are in one pipe (workspace_unwritable_test), rig check
+// (alone, and with --stdin-for a file it doesn't load), rig build and
 // bin/unit-tests --interpret of tests/run/hello.rig by copies of rig and
 // bin/unit-tests in .build/tests/no-preload/bin, with no modules/ beside them
 // or above: each says there's no module 'Preload', alone on stderr (not that
@@ -535,8 +530,6 @@
 static const char *EXE = ".exe";
 static const char *OBJ = ".obj";
 static const char *DEBUGGER = "cdb";
-static const char *DEFAULT_CDB = "C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe";
-static const char SEPARATOR = '\\';
 #else
 static const char *EXE = "";
 static const char *OBJ = ".o";
@@ -4979,16 +4972,15 @@ static bool read_case_expectation(Arena *a, String source, const char *what, Str
 // directory is then the program's (made first, as out/INDEX is). With an
 // error file (`has_errors`, `expected_err`), rig must exit 1 with it on
 // stderr, nothing on stdout, and make no program, but for a copy that
-// failed, said once the program is linked. Otherwise it must exit
-// 0, print expected.build.out (nothing without one) and nothing on
-// stderr, leave next to the program the dynamic libraries COPIED names
-// (copied_library_name) and no other, and the program, run by its
-// absolute path from here, the repository's root, as nothing on PATH or
-// LD_LIBRARY_PATH would find them, must print expected.out and exit with
-// expected.exit. {} when all that holds, otherwise why not; *program_made
-// is then the program's path, which the case's debugger script runs it
-// under (case_debug_test), or {} for a case with an error file, which
-// makes none.
+// failed, said once the program is linked. Otherwise it must exit 0, print
+// expected.build.out (nothing without one) and nothing on stderr, leave next
+// to the program the dynamic libraries COPIED names (copied_library_name)
+// and no other, and the program, run by its absolute path from here, the
+// repository's root, as nothing on PATH or LD_LIBRARY_PATH would find them,
+// must print expected.out and exit with expected.exit. {} when all that
+// holds, otherwise why not; *program_made is then the program's path, which
+// the case's debugger script runs it under (case_debug_test), or {} for a
+// case with an error file, which makes none.
 //
 // A case whose program is a build program (`build_program`, build.rig in
 // place of main.rig) is built as rig build build.rig FLAGS... --quiet, with
@@ -7475,6 +7467,11 @@ static void spec_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
 // debugger the same way, with read_debugger_expectations and
 // run_under_debugger (case_debug_test).
 
+#ifdef _WIN32
+static const char *DEFAULT_CDB = "C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe";
+static const char SEPARATOR = '\\';
+#endif
+
 // The repository's root, absolute, with the host's separators: what @ROOT@
 // stands for. The runner runs there. Windows takes either slash, so a '/'
 // becomes the '\' its debuggers print; on Linux the directory is already
@@ -7664,7 +7661,7 @@ static String run_under_debugger(Arena *a, String script, String program, String
 // tests/debug/NAME.rig built and run under the host's debugger. {} when it
 // passes, otherwise why not; with *skipped set when the debugger can't be
 // started and isn't required.
-static String debug_test(Arena *a, String rig, String root, String name, bool *skipped) {
+static String debug_test(Arena *a, String rig, String name, bool *skipped) {
     *skipped = false;
     String script = string_printf(a, "tests/debug/" STR_FMT ".%s", STR_ARG(name), DEBUGGER);
     if (!os_file_exists(script)) {
@@ -7677,13 +7674,11 @@ static String debug_test(Arena *a, String rig, String root, String name, bool *s
     String program = string_printf(a, ".build/tests/" STR_FMT "%s", STR_ARG(name), EXE);
     why = build_program(a, build_command(a, rig, "tests/debug", name, program), {}, program);
     if (why.count) return why;
-#ifdef _WIN32
-    script = string_printf(a, STR_FMT "\\tests\\debug\\" STR_FMT ".cdb", STR_ARG(root), STR_ARG(name));
-    program = string_printf(a, STR_FMT "\\.build\\tests\\" STR_FMT ".exe", STR_ARG(root), STR_ARG(name));
-#else
-    (void)root;
-#endif
-    return run_under_debugger(a, script, program, expected, {}, skipped);
+    // The debugger is given both by their absolute paths, as
+    // case_debug_test gives them.
+    String here = os_current_directory(a);
+    return run_under_debugger(a, path_absolute(a, here, script, HOST_IS_WINDOWS),
+                              path_absolute(a, here, program, HOST_IS_WINDOWS), expected, {}, skipped);
 }
 
 // Every program of tests/debug.
@@ -7693,12 +7688,11 @@ static void debug_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *ski
         report("tests/debug", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
         return;
     }
-    String root = repository_root(a);
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
         bool skip = false;
-        String why = debug_test(a, rig, root, name, &skip);
+        String why = debug_test(a, rig, name, &skip);
         if (skip) {
             printf("SKIP debug " STR_FMT ": " STR_FMT "\n", STR_ARG(name), STR_ARG(why));
             fflush(stdout);

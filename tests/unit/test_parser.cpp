@@ -4557,18 +4557,25 @@ TEST(parses_using_parameters) {
 
 // Issue #226: types where a value goes (spec 5.20).
 
-// The messages of lexing and parsing `body`, as body_dump places it, for a
-// body the lexer refuses part of: src wants text that lexes cleanly.
-static String lex_and_parse_messages(Arena *a, const char *body) {
-    String text = string_printf(a, "f :: () {\n    %s\n}\n", body);
+// parse_src for text the lexer refuses part of, which src won't take: the
+// dump, and the lexer's and the parser's messages through *errors.
+static String lex_and_parse(Arena *a, const char *text, String *errors) {
     Diagnostics d = {};
-    s32 file = diag_add_file(&d, str("test.rig"), text);
+    s32 file = diag_add_file(&d, str("test.rig"), str(text));
     Array<Token> tokens = lex(&d, file, a);
-    parse(tokens, a, &d);
-    String result = messages(a, &d);
+    String dump = ast_dump(a, parse(tokens, a, &d));
+    *errors = messages(a, &d);
     array_free(&tokens);
     diag_free(&d);
-    return result;
+    return dump;
+}
+
+// The messages of lexing and parsing `body`, as body_dump places it, for a
+// body the lexer refuses part of (lex_and_parse).
+static String lex_and_parse_messages(Arena *a, const char *body) {
+    String errors = {};
+    lex_and_parse(a, string_cstr(a, string_printf(a, "f :: () {\n    %s\n}\n", body)), &errors);
+    return errors;
 }
 
 TEST(parses_types_where_values_go) {
@@ -5468,7 +5475,6 @@ TEST(library_declarations) {
         CHECK_STR(raylib->path, "lib/raylib");
         CHECK_EQ(raylib->pos.line, 1);
         CHECK_EQ(raylib->pos.col, 1);
-        CHECK_EQ(raylib->directive_pos.col, 11);
         CHECK_EQ(raylib->path_pos.line, 1);
         CHECK_EQ(raylib->path_pos.col, 20);
         CHECK(!raylib->is_system);
@@ -5483,7 +5489,6 @@ TEST(library_declarations) {
         CHECK(opengl->is_system);
         CHECK(!opengl->is_dynamic);
         CHECK_STR(opengl->path, "opengl32");
-        CHECK_EQ(opengl->directive_pos.col, 11);
     }
     token_list_free(list);
     arena_free(&a);
@@ -5533,19 +5538,6 @@ TEST(library_visibility) {
     }
     token_list_free(list);
     arena_free(&a);
-}
-
-// parse_src for text the lexer refuses part of, which src won't take: the
-// dump, and the lexer's and the parser's messages through *errors.
-static String lex_and_parse(Arena *a, const char *text, String *errors) {
-    Diagnostics d = {};
-    s32 file = diag_add_file(&d, str("test.rig"), str(text));
-    Array<Token> tokens = lex(&d, file, a);
-    String dump = ast_dump(a, parse(tokens, a, &d));
-    *errors = messages(a, &d);
-    array_free(&tokens);
-    diag_free(&d);
-    return dump;
 }
 
 TEST(library_mistakes) {
@@ -5639,6 +5631,21 @@ TEST(unclosed_body_ends_at_a_library) {
     CHECK_STR(errors, "3:1: expected '}', found directive\n");
     CHECK_STR(dump, "(broken main)\n(#if (binary == (name OS) (dot WINDOWS)) (block (system_library gl \"opengl32\")))\n"
                     "(proc g (params) (block))\n");
+    // A struct's fields and an enum's members end there too.
+    dump = parse_src(&a,
+                     "S :: struct {\n"
+                     "    a: int;\n"
+                     "raylib :: #library \"lib/raylib\";\n",
+                     &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'raylib'\n");
+    CHECK_STR(dump, "(broken S)\n(library raylib \"lib/raylib\")\n");
+    dump = parse_src(&a,
+                     "Mode :: enum {\n"
+                     "    FAST;\n"
+                     "gl :: #system_library \"GL\";\n",
+                     &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'gl'\n");
+    CHECK_STR(dump, "(broken Mode)\n(system_library gl \"GL\")\n");
     arena_free(&a);
 }
 

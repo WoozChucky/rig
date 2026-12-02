@@ -26,12 +26,11 @@
 //   top-level constants, structs, unions, enums and libraries (spec 7.6)
 //   its files declare, visible in any order (Check_Scope.names), but for
 //   each file's #scope_file ones, its own (Checker.file_names). A scope's
-//   names and its
-//   files' #scope_file names share one set per file: a global can't take a
-//   procedure's, nor a #scope_file name another file's public one, of one
-//   scope ("'x' is already declared at PATH:L:C", at the later in load
-//   order). Two files' #scope_file names never meet, nor do two scopes'
-//   names: a program may declare its own min beside Basic's, which
+//   names and its files' #scope_file names share one set per file: a global
+//   can't take a procedure's, nor a #scope_file name another file's public
+//   one, of one scope ("'x' is already declared at PATH:L:C", at the later
+//   in load order). Two files' #scope_file names never meet, nor do two
+//   scopes' names: a program may declare its own min beside Basic's, which
 //   replaces #230's rule.
 // - A name no block, using parameter or instance has is looked up from the
 //   file it's written in (check_top_level_name): the predeclared names;
@@ -1976,11 +1975,15 @@
 //   "'kernel' isn't a library; declare one with #library or
 //   #system_library", at the name. A library's name is no value and no
 //   type: "'raylib' is a library; it's named only after #foreign, as in
-//   InitWindow :: () #foreign raylib;". A library's string is checked with
-//   no file looked for: "a library's path can't be empty" ("a system
-//   library's name can't be empty"), "'GL/x' can't be a system library's
-//   name: it has a slash", and no library is called libc, "'libc' is the
-//   C library's name; a library needs another".
+//   InitWindow :: () #foreign raylib;", or, reached through a named
+//   import, "'R.raylib' is a library; #foreign names a module's library
+//   only through a plain #import, as in InitWindow :: () #foreign
+//   raylib;". A library's string is checked with no file looked for: "a
+//   library's path can't be empty" ("a system library's name can't be
+//   empty"), "a library's path can't contain a zero byte" ("a system
+//   library's name can't contain a zero byte"), "'GL/x' can't be a system
+//   library's name: it has a slash", and no library is called libc,
+//   "'libc' is the C library's name; a library needs another".
 // - A string after the library is the C function's name (issue #135),
 //   when it isn't the procedure's: c_free :: (p: *void) #foreign libc
 //   "free";. It has at least one byte, and no zero byte or white space,
