@@ -26,14 +26,15 @@
 //
 // A tree goes into the cache whole or not at all (cache_install): written
 // into a temporary directory of its own beside the trees,
-// CACHE/sha256-HEX.partial-PID-N/, hashed back from the disk, and only then
-// renamed to its checksum's name, in one step. So a build, or another rig
+// CACHE/sha256-HEX.partial-HOST-PID-N/, hashed back from the disk, and
+// only then renamed to its checksum's name, in one step. So a build, or another rig
 // fetching the same tree, sees it whole or not at all, never half written,
 // and a sha256-HEX directory holds the files with that checksum as they
-// were on the disk when it was named so. A .partial-* directory is never
-// read: one left by a rig that was killed is removed by the next install,
-// once its process is gone. Nothing is ever removed from the cache but
-// those, and its files are left writable.
+// were on the disk when it was named so. A sha256-HEX.partial-* directory
+// is never read: one left by a rig that was killed is removed by a later
+// install once it's an hour old and, when it's this machine's, its
+// process is gone. Nothing is ever removed from the cache but those, and
+// its files are left writable.
 
 #pragma once
 
@@ -67,10 +68,13 @@ String cache_tree_path(Arena *a, String cache, String checksum);
 //      it's anything else, a link or a file, it's refused, as the rename
 //      would never replace it;
 //   2. else the cache is made, with its parents, the temporary directories
-//      of rigs that have ended are removed, and the files are written into
-//      a new CACHE/checksum.partial-PID-N/, with the directories they need
-//      (PID os_process_id's, N a number this process counts up for each
-//      name it tries; a name that's taken, by anything, is passed over),
+//      of rigs that have ended are removed (those an hour old, and, of
+//      this machine's, whose process is gone), and the files are written
+//      into a new CACHE/checksum.partial-HOST-PID-N/, with the directories
+//      they need (HOST os_host_name's, cut to 63 bytes of letters, digits,
+//      '-' and '.', PID os_process_id's, N a number this process counts up
+//      for each name it tries; a name that's taken, by anything, is passed
+//      over),
 //      a name longer than CACHE/checksum, so a path too long for the host
 //      fails here or in step 3, not once the tree is renamed;
 //   3. that directory is hashed from the disk (tree_hash_directory), which

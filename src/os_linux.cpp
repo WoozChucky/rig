@@ -312,7 +312,7 @@ bool os_replace_file(String from, String to) {
 // swapped in for the directory since it was looked at is never followed
 // (ELOOP), as rm -r guards against too; it's emptied the same way, and
 // then removed. While it's emptied, *fd is closed: holding one descriptor
-// a level, a tree as deep as an archive's 4096 bytes of path allow (2000
+// a level, a tree as deep as an archive's 3072 bytes of path allow (1536
 // levels) would run out of them (`ulimit -n`, 1024 as a rule). Once it's
 // emptied, the directory above is opened again as its "..", and taken
 // only when it's still this one (its device and inode), so nothing is
@@ -407,6 +407,26 @@ bool os_process_alive(u64 pid) {
     // to kill), is no process's.
     if (pid == 0 || pid > 0x7fffffff) return false;
     return kill((pid_t)pid, 0) == 0 || errno == EPERM;
+}
+
+String os_host_name(Arena *a) {
+    // HOST_NAME_MAX is 64; a longer name is cut short, and its end may
+    // then have no zero byte, which the last one here gives it.
+    char name[256] = {};
+    if (gethostname(name, sizeof name - 1) != 0) return String{};
+    return string_copy(a, str(name));
+}
+
+bool os_file_age(String path, s64 *seconds) {
+    Arena scratch = arena_make(1024);
+    struct stat st;
+    bool ok = lstat(string_cstr(&scratch, path), &st) == 0 || os_fail();
+    arena_free(&scratch);
+    if (!ok) return false;
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    *seconds = (s64)now.tv_sec - (s64)st.st_mtim.tv_sec;
+    return true;
 }
 
 static int compare_strings(const void *x, const void *y) {

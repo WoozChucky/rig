@@ -1138,7 +1138,7 @@ TEST(os_remove_tree_keeps_what_links_reach) {
 
 #ifndef _WIN32
 TEST(os_remove_tree_removes_a_deep_tree_with_few_descriptors) {
-    // A library's tree may be 2000 directories deep (4096 bytes of path),
+    // A library's tree may be 1536 directories deep (3072 bytes of path),
     // more than the descriptors a process may have open (`ulimit -n`, 1024
     // as a rule): removing it mustn't hold one a level. With the limit at
     // 64, a tree 300 deep goes, its file at the bottom too.
@@ -1197,9 +1197,11 @@ TEST(os_process_id_is_this_process) {
 TEST(os_process_alive_tells_a_running_process) {
     // The cache removes a temporary directory only when its process is
     // gone. This one is running; no process has the id 999999999 (past
-    // Linux's largest, 2^22, and on Windows no multiple of 4), nor 0 (on
-    // Linux a process group's, on Windows the idle process's, which no rig
-    // is), nor an id past what the system's ids hold.
+    // Linux's largest, 2^22, and past any id Windows hands out in
+    // practice: Windows ignores an id's low two bits, so it's looked up as
+    // 999999996, which no process has either), nor 0 (on Linux a process
+    // group's, on Windows the idle process's, which no rig is), nor an id
+    // past what the system's ids hold.
     CHECK(os_process_alive(os_process_id()));
     CHECK(!os_process_alive(999999999));
     CHECK(!os_process_alive(0));
@@ -1267,6 +1269,35 @@ TEST(os_reaches_long_paths) {
     CHECK_EQ(os_file_kind(root), FILE_KIND_NONE);
     arena_free(&a);
 }
+
+#ifdef _WIN32
+TEST(to_wide_path_keeps_each_form) {
+    // A path is made whole and given the \\?\ form, a share's \\?\UNC\, a
+    // server whose name starts with a dot among them, which is no device;
+    // a path in the \\.\ or \\?\ form already, and one in the NT form,
+    // \??\, are as they were.
+    Arena a = arena_make();
+    CHECK(wcscmp(to_wide_path(&a, str("C:\\x\\..\\y")), L"\\\\?\\C:\\y") == 0);
+    CHECK(wcscmp(to_wide_path(&a, str("C:/x/y")), L"\\\\?\\C:\\x\\y") == 0);
+    CHECK(wcscmp(to_wide_path(&a, str("\\\\server\\share\\x")), L"\\\\?\\UNC\\server\\share\\x") == 0);
+    CHECK(wcscmp(to_wide_path(&a, str("\\\\.srv\\share\\x")), L"\\\\?\\UNC\\.srv\\share\\x") == 0);
+    CHECK(wcscmp(to_wide_path(&a, str("\\\\.\\CON")), L"\\\\.\\CON") == 0);
+    CHECK(wcscmp(to_wide_path(&a, str("\\\\?\\C:\\x")), L"\\\\?\\C:\\x") == 0);
+    CHECK(wcscmp(to_wide_path(&a, str("\\??\\C:\\x")), L"\\??\\C:\\x") == 0);
+    // A file named in the NT form is reached, as it was before paths were
+    // given the \\?\ form.
+    String dir = path_absolute(&a, os_current_directory(&a), str(".build/tests/nt_form"), true);
+    CHECK(os_remove_tree(dir));
+    CHECK(os_make_directories(dir));
+    String file = string_printf(&a, STR_FMT "\\file.rig", STR_ARG(dir));
+    CHECK(os_write_file(file, str("nt\n")));
+    String text = {};
+    CHECK(os_read_file(&a, string_printf(&a, "\\??\\" STR_FMT, STR_ARG(file)), &text));
+    CHECK_STR(text, "nt\n");
+    CHECK(os_remove_tree(dir));
+    arena_free(&a);
+}
+#endif
 
 // Issue #77: the compiler works on a stack of its own, RIG_STACK_SIZE (8 MB)
 // on every system, rather than the main thread's (1 MB on Windows).

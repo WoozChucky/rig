@@ -121,56 +121,109 @@ static bool cache_write_files(Arena *a, String partial, Array<Archive_File> file
 // (cache_partial_name), counted up for each one it names.
 static u64 cache_partials = 0;
 
-// A name for a temporary directory of this process's, for the tree with
-// `checksum`: CHECKSUM.partial-PID-N, N the next number. Longer than the
-// tree's own name, CHECKSUM, so any path below it is longer than the same
-// path below the tree: a tree too deep for the host to write or read
-// fails while it's written or hashed back, before it's renamed, never
-// after.
-static String cache_partial_name(Arena *a, String checksum) {
-    return string_printf(a, STR_FMT ".partial-%llu-%llu", STR_ARG(checksum), (unsigned long long)os_process_id(),
-                         (unsigned long long)cache_partials++);
+// How old a temporary directory must be before a rig other than the one
+// that made it removes it, in seconds: an hour. An install takes seconds,
+// so one that old was left by a rig that was killed, and the cache only
+// needs not to grow with them.
+static const s64 CACHE_STALE_SECONDS = 60 * 60;
+
+// The most of this machine's name a temporary directory's name holds, in
+// bytes: a DNS label's most, 63.
+static const s64 CACHE_HOST_MAX = 63;
+
+// This machine's name (os_host_name) as a temporary directory's name holds
+// it: ASCII letters in lower case, digits, '-' and '.', any other byte
+// made '_', at most CACHE_HOST_MAX bytes; empty when the system gives
+// none.
+static String cache_host(Arena *a) {
+    String name = os_host_name(a);
+    s64 count = name.count < CACHE_HOST_MAX ? name.count : CACHE_HOST_MAX;
+    u8 *out = arena_new_array<u8>(a, count ? count : 1);
+    for (s64 i = 0; i < count; i++) {
+        u8 c = name.data[i];
+        if (c >= 'A' && c <= 'Z') c = (u8)(c - 'A' + 'a');
+        bool kept = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
+        out[i] = kept ? c : (u8)'_';
+    }
+    return String{out, count};
 }
 
-// The process id in `name` when it's a temporary directory's,
-// sha256-HEX.partial-PID-N (cache_partial_name); false for any other name.
-static bool cache_partial_owner(String name, u64 *pid) {
+// A name for a temporary directory of this process's, for the tree with
+// `checksum`: CHECKSUM.partial-HOST-PID-N, HOST this machine's name
+// (cache_host), PID this process's id, N the next number; at most about
+// 190 bytes. Longer than the tree's own name, CHECKSUM, so any path below
+// it is longer than the same path below the tree: a tree too deep for the
+// host to write or read fails while it's written or hashed back, before
+// it's renamed, never after.
+static String cache_partial_name(Arena *a, String checksum) {
+    return string_printf(a, STR_FMT ".partial-" STR_FMT "-%llu-%llu", STR_ARG(checksum), STR_ARG(cache_host(a)),
+                         (unsigned long long)os_process_id(), (unsigned long long)cache_partials++);
+}
+
+// Whether `c` is an ASCII digit.
+static bool cache_digit(u8 c) {
+    return c >= '0' && c <= '9';
+}
+
+// The machine and the process in `name` when it's a temporary directory's,
+// sha256-HEX.partial-HOST-PID-N (cache_partial_name); false for any other
+// name. HOST is all between ".partial-" and the '-' before PID, so a '-'
+// in it is its own; it may be empty. A PID of more than 19 digits, past
+// what a u64 holds, is no partial's.
+static bool cache_partial_owner(String name, String *host, u64 *pid) {
     String start = str(".partial-");
     s64 at = 7 + 64;
     if (name.count <= at + start.count || memcmp(name.data, "sha256-", 7) != 0) return false;
     if (!string_eq(string_slice(name, at, start.count), start)) return false;
     at += start.count;
+    // N, from the end, then PID before it.
+    s64 end = name.count;
+    while (end > at && cache_digit(name.data[end - 1])) end--;
+    if (end == name.count || end == at || name.data[end - 1] != '-') return false;
+    s64 pid_end = --end;
+    while (end > at && cache_digit(name.data[end - 1])) end--;
+    if (end == pid_end || pid_end - end > 19 || end == at || name.data[end - 1] != '-') return false;
     u64 id = 0;
-    s64 digits = 0;
-    for (; at < name.count && name.data[at] >= '0' && name.data[at] <= '9' && digits < 19; at++, digits++) {
-        id = id * 10 + (u64)(name.data[at] - '0');
-    }
-    if (digits == 0 || at == name.count || name.data[at] != '-') return false;
-    for (at++, digits = 0; at < name.count && name.data[at] >= '0' && name.data[at] <= '9'; at++) digits++;
-    if (digits == 0 || at != name.count) return false;
+    for (s64 i = end; i < pid_end; i++) id = id * 10 + (u64)(name.data[i] - '0');
+    *host = string_slice(name, at, end - 1 - at);
     *pid = id;
     return true;
 }
 
-// Removes the temporary directories of `cache` that a rig killed while it
-// installed left behind: those whose process is gone (os_process_alive),
-// so a cache doesn't grow with them. Each is first renamed to a name of
-// this process's own, then removed: the rename is one step, so of two rigs
-// removing it at once one gets it, and a rig that still had it (one in
-// another PID namespace, whose id this one can't see) finds it gone and
+// Removes the temporary directories of `cache` that rigs killed while they
+// installed left behind, so a cache doesn't grow with them: those more
+// than CACHE_STALE_SECONDS old by their own time (os_file_age: when the
+// directory was made, or last had a name added in it, which an install
+// does only while it writes), and, of those of this machine's, only those
+// whose process is gone (os_process_alive). The processes of another
+// machine sharing the cache (a network file system) can't be seen from
+// here, nor those of another PID namespace (another container sharing it,
+// when it has this machine's name), so one of theirs is taken for left
+// behind by its age alone. Each is first renamed to a name of this
+// process's own, then removed: the rename is one step, so of two rigs
+// removing it at once one gets it, and a rig that still had it (one whose
+// install has taken more than an hour, unseen from here) finds it gone and
 // fails as when its writing fails, storing nothing, never with a tree
 // renamed into place while it's removed. One that can't be removed is
-// left, under this process's id, for a later rig. Nothing here is a
+// left, under this process's name, for a later rig. Nothing here is a
 // failure of the install.
 static void cache_remove_stale(Arena *a, String cache) {
     Array<String> names = {};
     if (os_list_directory(a, cache, &names)) {
+        String here = cache_host(a);
         u64 own = os_process_id();
         for (s64 i = 0; i < names.count; i++) {
+            String host = {};
             u64 pid = 0;
-            if (!cache_partial_owner(names[i], &pid) || pid == own || os_process_alive(pid)) continue;
+            if (!cache_partial_owner(names[i], &host, &pid)) continue;
+            bool this_machine = string_eq(host, here);
+            if (this_machine && pid == own) continue;
+            String path = cache_tree_path(a, cache, names[i]);
+            s64 age = 0;
+            if (!os_file_age(path, &age) || age < CACHE_STALE_SECONDS) continue;
+            if (this_machine && os_process_alive(pid)) continue;
             String claimed = cache_tree_path(a, cache, cache_partial_name(a, string_slice(names[i], 0, 7 + 64)));
-            if (os_rename_directory(cache_tree_path(a, cache, names[i]), claimed)) os_remove_tree(claimed);
+            if (os_rename_directory(path, claimed)) os_remove_tree(claimed);
         }
     }
     array_free(&names);
@@ -199,11 +252,12 @@ bool cache_install(Arena *a, String cache, String checksum, Array<Archive_File> 
 
     // A temporary directory nothing else has, claimed by making it, which
     // fails when its name is taken: no two rigs ever share one. The
-    // process's id and a count make names that are seldom taken; one is
-    // when a killed rig left it under an id this process has now, or when
-    // a rig in another PID namespace (a container sharing the cache) has
-    // the same id. A taken name is passed over, never reused, as what's in
-    // it is unknown.
+    // machine's name, the process's id and a count make names that are
+    // seldom taken; one is when a killed rig left it under an id this
+    // process has now, or when a rig on a machine of the same name, or in
+    // another PID namespace (a container sharing the cache and this
+    // machine's name), has the same id. A taken name is passed over, never
+    // reused, as what's in it is unknown.
     String partial = {};
     for (;;) {
         partial = cache_tree_path(a, cache, cache_partial_name(a, checksum));

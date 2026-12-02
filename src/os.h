@@ -154,8 +154,25 @@ u64 os_process_id();
 // fails with ESRCH only when there's no such process (EPERM, one of
 // another user's, is running); Windows: OpenProcess, which fails with
 // ERROR_INVALID_PARAMETER only then, and a process that opens is running
-// until its exit code is set.
+// until its exit code is set. Windows ignores an id's low two bits, so P
+// counts as running while P with them cleared does: harmless for the
+// cache, which then keeps more.
 bool os_process_alive(u64 pid);
+
+// This machine's name, as the system gives it (Linux: gethostname;
+// Windows: GetComputerNameExW's DNS host name), in the arena; empty when
+// it gives none. The cache names its temporary directories with it too
+// (cache.h), since one may be shared by machines (a network file system),
+// whose processes' ids say nothing of each other's.
+String os_host_name(Arena *a);
+
+// How long ago `path` was last modified, in whole seconds, by this
+// system's clock, into *seconds: negative when its time is ahead of the
+// clock (a file server's clock ahead of this one's). A link's own time,
+// not followed. False when there's nothing at `path`, or it can't be
+// looked at. For the cache's temporary directories, which are removed only
+// once they're old (cache.h).
+bool os_file_age(String path, s64 *seconds);
 
 // The names in a directory, without "." and "..", sorted bytewise, added to
 // names (allocated in the arena).

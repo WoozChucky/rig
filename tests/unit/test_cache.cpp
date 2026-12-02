@@ -433,7 +433,7 @@ static void note_the_partial(String partial) {
 TEST(cache_install_passes_over_a_name_that_is_taken) {
     // A temporary directory left by a rig that was killed, whose id this
     // process has now, or made by a rig in another PID namespace with the
-    // same id, is never written into: its name is passed over, and what's
+    // same id and machine's name, is never written into: its name is passed over, and what's
     // in it is left as it is.
     Arena a = arena_make();
     String cache = fresh_cache(&a, "taken");
@@ -443,8 +443,11 @@ TEST(cache_install_passes_over_a_name_that_is_taken) {
     cache_install_after_write = note_the_partial;
     CHECK(cache_install(&a, cache, str(TREE_CHECKSUM), files, &why));
     cache_install_after_write = nullptr;
-    // That one was CACHE/TREE_CHECKSUM.partial-PID-N; the next one, for the
-    // tree with no files, would be EMPTY_CHECKSUM.partial-PID-N+1, which a
+    CHECK(contains(noted_partial, string_cstr(&a, string_printf(&a, ".partial-" STR_FMT "-%llu-", STR_ARG(cache_host(&a)),
+                                                                (unsigned long long)os_process_id()))));
+    // That one was CACHE/TREE_CHECKSUM.partial-HOST-PID-N, HOST this
+    // machine's name as the cache writes it; the next one, for the tree
+    // with no files, would be EMPTY_CHECKSUM.partial-HOST-PID-N+1, which a
     // leftover has, with a file in it. Its process, this one, is running,
     // so it isn't removed as one a killed rig left.
     s64 dash = noted_partial.count;
@@ -471,25 +474,74 @@ TEST(cache_install_passes_over_a_name_that_is_taken) {
     arena_free(&a);
 }
 
+// Sets the modification time of `path`, its own when it's a link, to
+// `seconds` before now: as a temporary directory a rig made that long ago
+// would have.
+static bool make_old(Arena *a, String path, s64 seconds) {
+#ifdef _WIN32
+    HANDLE file = CreateFileW(to_wide_path(a, path), FILE_WRITE_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    u64 ticks = ((u64)now.dwHighDateTime << 32 | now.dwLowDateTime) - (u64)seconds * 10000000;
+    FILETIME then = {(DWORD)ticks, (DWORD)(ticks >> 32)};
+    bool ok = SetFileTime(file, nullptr, nullptr, &then);
+    CloseHandle(file);
+    return ok;
+#else
+    struct timespec times[2];
+    clock_gettime(CLOCK_REALTIME, &times[0]);
+    times[0].tv_sec -= seconds;
+    times[1] = times[0];
+    return utimensat(AT_FDCWD, string_cstr(a, path), times, AT_SYMLINK_NOFOLLOW) == 0;
+#endif
+}
+
+// CACHE/TREE_CHECKSUM.partial-HOST-REST: a temporary directory's path, its
+// machine's name HOST, REST its process's id and number.
+static String partial_of(Arena *a, String cache, String host, const char *rest) {
+    return cache_tree_path(a, cache, string_printf(a, "%s.partial-" STR_FMT "-%s", TREE_CHECKSUM, STR_ARG(host), rest));
+}
+
 TEST(cache_install_removes_what_a_killed_rig_left) {
-    // A temporary directory whose process is gone, with a file and a
-    // directory in it, is removed by the next install; one of a process
-    // that's running, this one, is left. No process has the id 999999999:
-    // it's past Linux's largest (2^22), and on Windows, whose ids are
-    // multiples of 4, it's none.
+    // A temporary directory is removed by a later install once it's an
+    // hour old, by its own time, and, when it's this machine's, its process
+    // is gone. Removed: one of this machine's two hours old, with a file
+    // and a directory in it, whose process, 999999999, no process has
+    // (os_process_alive_tells_a_running_process); and one of another
+    // machine's two hours old, whatever its id, since that machine's
+    // processes can't be seen from here. Kept: one of this machine's whose
+    // process is gone but which is new; one two hours old whose process,
+    // this one, is running; another machine's that's new; and names that
+    // only look like one, two hours old too. The other machine's name has
+    // capitals, which this machine's, as the cache writes it, never has.
     Arena a = arena_make();
     String cache = fresh_cache(&a, "killed");
-    String stale_name = string_printf(&a, "%s.partial-999999999-0", TREE_CHECKSUM);
-    String stale = cache_tree_path(&a, cache, stale_name);
+    String host = cache_host(&a), other = str("Other-Machine");
+    const s64 two_hours = 2 * 60 * 60;
+    String stale = partial_of(&a, cache, host, "999999999-0");
     CHECK(os_make_directories(string_printf(&a, STR_FMT "%ca", STR_ARG(stale), SEPARATOR)));
     CHECK(os_write_file(string_printf(&a, STR_FMT "%ca%cb.rig", STR_ARG(stale), SEPARATOR, SEPARATOR), str("b\n")));
-    String running_name = string_printf(&a, "%s.partial-%llu-999", TREE_CHECKSUM,
-                                        (unsigned long long)os_process_id());
-    CHECK(os_make_directories(cache_tree_path(&a, cache, running_name)));
-    // Names that only look like one are no temporary directory, and stay.
-    CHECK(os_make_directories(cache_tree_path(&a, cache, str("x.partial-999999999-0"))));
-    String no_number = string_printf(&a, "%s.partial-999999999-", TREE_CHECKSUM);
-    CHECK(os_make_directories(cache_tree_path(&a, cache, no_number)));
+    String elsewhere = partial_of(&a, cache, other, string_cstr(&a, string_printf(&a, "%llu-0", (unsigned long long)
+                                                                                                   os_process_id())));
+    String gone_but_new = partial_of(&a, cache, host, "999999999-1");
+    String running = partial_of(&a, cache, host, string_cstr(&a, string_printf(&a, "%llu-999", (unsigned long long)
+                                                                                                 os_process_id())));
+    String elsewhere_new = partial_of(&a, cache, other, "999999999-2");
+    String look_alikes[] = {
+        cache_tree_path(&a, cache, str("x.partial-999999999-0")),
+        // The form before the machine's name was in it.
+        cache_tree_path(&a, cache, string_printf(&a, "%s.partial-999999999-0", TREE_CHECKSUM)),
+        partial_of(&a, cache, host, "999999999-"),
+        partial_of(&a, cache, host, "99999999999999999999-0"),
+    };
+    String made[] = {elsewhere, gone_but_new, running, elsewhere_new};
+    for (String path : made) CHECK(os_make_directories(path));
+    for (String path : look_alikes) CHECK(os_make_directories(path));
+    String old[] = {stale, elsewhere, running, look_alikes[0], look_alikes[1], look_alikes[2], look_alikes[3]};
+    for (String path : old) CHECK(make_old(&a, path, two_hours));
     CHECK(!os_process_alive(999999999));
     CHECK(os_process_alive(os_process_id()));
 
@@ -498,18 +550,59 @@ TEST(cache_install_removes_what_a_killed_rig_left) {
     CHECK(cache_install(&a, cache, str(EMPTY_CHECKSUM), none, &why));
     CHECK_STR(why, "");
     CHECK_EQ(os_file_kind(stale), FILE_KIND_NONE);
-    CHECK_EQ(os_file_kind(cache_tree_path(&a, cache, running_name)), FILE_KIND_DIRECTORY);
-    CHECK_EQ(os_file_kind(cache_tree_path(&a, cache, str("x.partial-999999999-0"))), FILE_KIND_DIRECTORY);
-    CHECK_EQ(os_file_kind(cache_tree_path(&a, cache, no_number)), FILE_KIND_DIRECTORY);
+    CHECK_EQ(os_file_kind(elsewhere), FILE_KIND_NONE);
+    String kept[] = {gone_but_new, running, elsewhere_new};
+    for (String path : kept) CHECK_EQ(os_file_kind(path), FILE_KIND_DIRECTORY);
+    for (String path : look_alikes) CHECK_EQ(os_file_kind(path), FILE_KIND_DIRECTORY);
     CHECK_EQ(os_file_kind(cache_tree_path(&a, cache, str(EMPTY_CHECKSUM))), FILE_KIND_DIRECTORY);
     Array<String> names = {};
     CHECK(os_list_directory(&a, cache, &names));
-    CHECK_EQ(names.count, 4);
+    CHECK_EQ(names.count, 8);
     array_free(&names);
-    // A tree there already installs nothing, so removes nothing.
+
+    // Once the new one of this machine's is two hours old too, the next
+    // install removes it. A tree there already installs nothing, so
+    // removes nothing.
+    CHECK(make_old(&a, gone_but_new, two_hours));
     CHECK(os_make_directories(stale));
+    CHECK(make_old(&a, stale, two_hours));
     CHECK(cache_install(&a, cache, str(EMPTY_CHECKSUM), none, &why));
     CHECK_EQ(os_file_kind(stale), FILE_KIND_DIRECTORY);
+    CHECK_EQ(os_file_kind(gone_but_new), FILE_KIND_DIRECTORY);
+    Array<Archive_File> files = tree_files();
+    CHECK(cache_install(&a, cache, str(TREE_CHECKSUM), files, &why));
+    CHECK_STR(why, "");
+    CHECK_EQ(os_file_kind(stale), FILE_KIND_NONE);
+    CHECK_EQ(os_file_kind(gone_but_new), FILE_KIND_NONE);
+    CHECK_EQ(os_file_kind(running), FILE_KIND_DIRECTORY);
+    array_free(&files);
+    arena_free(&a);
+}
+
+TEST(cache_partial_owner_reads_the_names_it_writes) {
+    // A temporary directory's name gives its machine and its process: a
+    // machine's name may hold '-', and may be empty.
+    Arena a = arena_make();
+    String host = {};
+    u64 pid = 0;
+    String name = string_printf(&a, "%s.partial-build-7.example-123-4", TREE_CHECKSUM);
+    CHECK(cache_partial_owner(name, &host, &pid));
+    CHECK_STR(host, "build-7.example");
+    CHECK_EQ(pid, 123);
+    CHECK(cache_partial_owner(string_printf(&a, "%s.partial--5-0", TREE_CHECKSUM), &host, &pid));
+    CHECK_STR(host, "");
+    CHECK_EQ(pid, 5);
+    String own = cache_partial_name(&a, str(TREE_CHECKSUM));
+    CHECK(cache_partial_owner(own, &host, &pid));
+    CHECK_STR(host, string_cstr(&a, cache_host(&a)));
+    CHECK_EQ(pid, os_process_id());
+    // Not a temporary directory's: no number, no id, no machine's part, or
+    // another start.
+    const char *not_partials[] = {".partial-h-1-", ".partial-h--1", ".partial-1-2", ".partial-h-1-x", ".partial-"};
+    for (const char *rest : not_partials) {
+        CHECK(!cache_partial_owner(string_printf(&a, "%s%s", TREE_CHECKSUM, rest), &host, &pid));
+    }
+    CHECK(!cache_partial_owner(str("x.partial-h-1-2"), &host, &pid));
     arena_free(&a);
 }
 
@@ -543,6 +636,38 @@ TEST(cache_install_reaches_long_paths) {
     CHECK_EQ(os_file_kind(file), FILE_KIND_FILE);
     CHECK(os_remove_tree(cache));
     CHECK_EQ(os_file_kind(cache), FILE_KIND_NONE);
+    array_free(&files);
+    arena_free(&a);
+}
+
+TEST(cache_install_writes_the_longest_path_on_either_host) {
+    // A path as long as an archive's may be below its top directory, 3072
+    // bytes (archive.h), installed in a cache whose own path is 200 bytes
+    // long, on Linux as on Windows: within PATH_MAX, 4096 bytes, with the
+    // temporary directory's name between them.
+    Arena a = arena_make();
+    String cache = path_absolute(&a, os_current_directory(&a), fresh_cache(&a, "longest"), HOST_IS_WINDOWS);
+    String pad = string_printf(&a, "%c", SEPARATOR);
+    while (cache.count + pad.count < 200) pad = string_printf(&a, STR_FMT "c", STR_ARG(pad));
+    cache = string_printf(&a, STR_FMT STR_FMT, STR_ARG(cache), STR_ARG(pad));
+    CHECK(cache.count >= 200);
+    // Segments of 99 bytes, then the last's ".rig".
+    String path = {};
+    for (int i = 0; i < 3068; i++) path = string_printf(&a, STR_FMT "%c", STR_ARG(path), i % 100 == 99 ? '/' : 'x');
+    path = string_printf(&a, STR_FMT ".rig", STR_ARG(path));
+    CHECK_EQ(path.count, 3072);
+    Array<Archive_File> files = {};
+    array_add(&files, Archive_File{path, str("longest :: 3;\n")});
+    String checksum = tree_hash(&a, files);
+    String why = {};
+    CHECK(cache_install(&a, cache, checksum, files, &why));
+    CHECK_STR(why, "");
+    String tree = cache_tree_path(&a, cache, checksum);
+    CHECK_STR(cache_file(&a, tree, string_cstr(&a, path)), "longest :: 3;\n");
+    String again = {};
+    CHECK(tree_hash_directory(&a, tree, &again, &why));
+    CHECK_STR(again, string_cstr(&a, checksum));
+    CHECK(os_remove_tree(cache));
     array_free(&files);
     arena_free(&a);
 }

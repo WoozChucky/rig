@@ -42,14 +42,18 @@ static wchar_t *to_wide(Arena *a, String s) {
 // form, \\?\C:\x or \\?\UNC\server\share\x, so it names the file it named
 // before, and a long one can be reached too. A path in the \\?\ or \\.\
 // form already, and one GetFullPathNameW takes for a device ("C:\x\CON" is
-// \\.\CON), are as they were. Only paths for the file functions go through
-// this: a command line, the linker's arguments among them, a child's
-// directory, and a library LoadLibraryExW loads take paths as they are.
+// \\.\CON), are as they were, as is one in the NT form, \??\C:\x. Only
+// paths for the file functions go through this: a command line, the
+// linker's arguments among them, a child's directory, and a library
+// LoadLibraryExW loads take paths as they are.
 static wchar_t *to_wide_path(Arena *a, String path) {
     wchar_t *wide = to_wide(a, path);
     bool prefixed = path.count >= 4 && is_separator(path.data[0], true) && is_separator(path.data[1], true) &&
                     (path.data[2] == '?' || path.data[2] == '.') && is_separator(path.data[3], true);
-    if (path.count == 0 || prefixed) return wide;
+    // \??\C:\x, the NT form, which CreateFileW takes as it is, as it takes
+    // \\?\C:\x; GetFullPathNameW would make it C:\??\C:\x.
+    bool nt = path.count >= 4 && memcmp(path.data, "\\??\\", 4) == 0;
+    if (path.count == 0 || prefixed || nt) return wide;
     DWORD room = GetFullPathNameW(wide, 0, nullptr, nullptr);
     if (!room) return wide;
     // Room for \\?\UNC before it, of which the full path's own "\\" is two.
@@ -59,7 +63,10 @@ static wchar_t *to_wide_path(Arena *a, String path) {
     if (!n || n >= room) return wide;
     wchar_t *made = full + at;
     if (made[0] == L'\\' && made[1] == L'\\') {
-        if (made[2] == L'?' || made[2] == L'.') return made;  // a device, \\.\CON
+        // A device, \\.\CON: exactly the \\.\ and \\?\ prefixes, not a
+        // server whose name starts with a dot or a '?', \\.srv\share\x,
+        // which is a share's path like any other.
+        if ((made[2] == L'?' || made[2] == L'.') && made[3] == L'\\') return made;
         // \\server\share\x is \\?\UNC\server\share\x: "\\?\UNC" in place
         // of its first '\'.
         made -= 6;
@@ -539,6 +546,31 @@ bool os_process_alive(u64 pid) {
     return running;
 }
 
+String os_host_name(Arena *a) {
+    DWORD n = 0;
+    GetComputerNameExW(ComputerNameDnsHostname, nullptr, &n);
+    if (!n) return String{};
+    wchar_t *name = arena_new_array<wchar_t>(a, n);
+    if (!GetComputerNameExW(ComputerNameDnsHostname, name, &n)) return String{};
+    return from_wide(a, name, (int)n);
+}
+
+// GetFileAttributesExW gives a link's own times, as it's not followed.
+// Both times are in 100-nanosecond ticks since 1601.
+bool os_file_age(String path, s64 *seconds) {
+    Arena scratch = arena_make(1024);
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    bool ok = GetFileAttributesExW(to_wide_path(&scratch, path), GetFileExInfoStandard, &data) || os_fail();
+    arena_free(&scratch);
+    if (!ok) return false;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    s64 modified = (s64)((u64)data.ftLastWriteTime.dwHighDateTime << 32 | data.ftLastWriteTime.dwLowDateTime);
+    s64 current = (s64)((u64)now.dwHighDateTime << 32 | now.dwLowDateTime);
+    *seconds = (current - modified) / 10000000;
+    return true;
+}
+
 static int compare_strings(const void *x, const void *y) {
     const String *a = (const String *)x, *b = (const String *)y;
     s64 n = a->count < b->count ? a->count : b->count;
@@ -933,9 +965,6 @@ bool os_environment(Arena *a, String name, String *value) {
     }
 }
 
-// GetFullPathNameW fails only for a path too long for it (32,767
-// characters), or an empty one, which --link's caller never gives; the path
-// as given is then the best there is.
 // Opened for nothing but its name, following links, as os_file_id opens a
 // file. The name comes in the \\?\ form, \\?\C:\x or \\?\UNC\server\share,
 // which is given back as C:\x or \\server\share.
@@ -956,6 +985,9 @@ String os_real_path(Arena *a, String path) {
     return real;
 }
 
+// GetFullPathNameW fails only for a path too long for it (32,767
+// characters), or an empty one, which --link's caller never gives; the path
+// as given is then the best there is.
 String os_absolute_path(Arena *a, String path) {
     wchar_t *wpath = to_wide(a, path);
     DWORD n = GetFullPathNameW(wpath, 0, nullptr, nullptr);
