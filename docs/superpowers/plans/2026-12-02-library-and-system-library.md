@@ -27,7 +27,7 @@
   - `docs/rig-spec.md` 10.1: #253 added `rig get` and `rig fetch` to the usage and exit statuses, and a new 10.9 (`rig.lock`'s libraries, which are packages, not C libraries). This plan adds `--dynamic`.
   - `CONTRIBUTING.md`'s test list.
 - **Repository rules:**
-  - `docs/rig-spec.md` is the source of truth. Each task changes it in the commit that changes the behaviour. That covers 2.7 (eighteen directives become twenty), 7.6, 9.3, 10.1, 10.6, 10.7, 10.8, Appendix A and Appendix B, which indexes the directives (`rig-spec.md:6248-6255`). The old design doc isn't touched.
+  - `docs/rig-spec.md` is the source of truth. Each task changes it in the commit that changes the behaviour. That covers 2.7 (eighteen directives become twenty), 7.6, 9.3, 10.1, 10.6, 10.7, 10.8, Appendix A and Appendix B, which indexes the directives (`rig-spec.md:6248-6263`). The old design doc isn't touched.
   - Every user-visible change also goes in `site/features.md` (line 19, C interop) and at most one `README.md` line (line 87, Task 6).
   - The VS Code grammar learns `NAME :: #library`, `#library,dynamic` and `#system_library` (Task 1). `editors/vscode/package.json` and `vsix/extension.vsixmanifest` go from `0.14.0` to `0.15.0`. The generated grammar is rewritten with `RIG_BLESS=1 bin/unit-tests vscode_grammar`.
   - `CONTRIBUTING.md` describes `tests/libraries` (Task 4).
@@ -156,6 +156,7 @@ Where the issue or design left a choice, this plan makes it. The Questions at th
    - `NAME` matches each library of that name in any scope. Two or more scopes declaring one is `rig: error: --dynamic shared names libraries of two modules, a and b; write --dynamic a.shared or --dynamic b.shared`. `program` names the program's own scope.
    - A word that names no library of the program is `rig: error: --dynamic rayblib names no library of the program` (a typo). Unless a `#library` or `#system_library` of that name (or `MODULE.NAME`) is declared in some top-level `#if` branch of the files read, taken or not, for any OS (Settled 3): then the word is accepted and changes nothing here, so a library declared for one system can be named on a command line shared by Windows and Linux. The branches are walked as `check_in_a_branch` walks them (`Ast_File.ifs`, `branch_declares`'s nesting). A file only a branch not taken would load isn't read, so its libraries are unknown.
    - A library asked for dynamically with no dynamic file is `rig: error: --dynamic greet: greet has no dynamic library (looked for lib/greet.dll)`.
+   - The same word twice, or `all` beside other words, is no mistake (the option repeats, as `--link` does): each library asked for is dynamic, once.
    - These three have status 1, said alone after the program has checked.
    - `--dynamic` with no name, or an empty one, or given to `rig check`, is the usage, status 2. Given to a build program it's `rig: error: --dynamic can't be used with a build program, for now`, status 2, in the order after `--link`.
    - A system library is always dynamic, so `--dynamic` on one changes nothing.
@@ -180,7 +181,7 @@ Where the issue or design left a choice, this plan makes it. The Questions at th
 2. **A malformed or unexpected DLL never crashes rig.** A truncated file, a 32-bit DLL, an export table pointing past the file's end, an ordinal-only export, a forwarded export, a data export, and a name with `?` and `@`. Expected: the right `.def`, or `rig: error: 'PATH' isn't a 64-bit Windows DLL` (or `... its export table is damaged`). Test: Task 3's `dll_exports_*` unit tests on hand-made PE bytes, on both hosts.
 3. **`#foreign NAME` follows the scope rules.** A module's procedure naming its own `#scope_module` library, the program naming a module's public library, a `#scope_file` library used from another file, a library in an `#if` branch not taken, and a constant or named import called `raylib`. Expected: each scope's own is found, the others are `'NAME' isn't a library ...`. Tests: Task 2's `library_scopes` unit tests and `tests/errors/foreign_not_a_library.rig`.
 4. **`rig check` never touches library files, but a `#run` that calls one does.** `rig check` of every `tests/libraries` case runs before its C is built and must pass, except the case whose constant's `#run` calls the library, which gets the `#run` message. Tests: Task 4's runner step and Task 5's `run_constant`.
-5. **`--dynamic` mistakes.** An unknown name, a name declared only in a branch not taken (accepted), `all` beside a name, the same name twice, `MODULE.NAME` with a wrong module, a static-only library, and a build program. Expected: Decision 7's messages and statuses. Tests: Task 4's `choose_linking_*` unit tests, the `ambiguous_dynamic` case, and runner command cases.
+5. **`--dynamic` mistakes.** An unknown name, a name declared only in a branch not taken (accepted), `all` beside a name and the same name twice (both accepted), `MODULE.NAME` with a wrong module, a static-only library, and a build program. Expected: Decision 7's messages and statuses. Tests: Task 4's `choose_linking_*` unit tests, the `ambiguous_dynamic` case, and runner command cases.
 
 ---
 
@@ -192,11 +193,11 @@ Where the issue or design left a choice, this plan makes it. The Questions at th
   - `TopLevel` gains `LibraryDecl`;
   - `LibraryDecl = identifier "::" ( "#library" [ "," identifier ] | "#system_library" ) string_lit ";" .`;
   - a sentence after the grammar: the identifier after `,` is `dynamic`, and a `LibraryDecl` is top-level only, a top-level `#if`'s branch included.
-- Appendix B, which indexes the directives (`rig-spec.md:6248-6255`): a row for `#library` (`,dynamic`) and one for `#system_library`, section 7.6.
+- Appendix B, which indexes the directives (`rig-spec.md:6248-6263`): a row for `#library` (`,dynamic`) and one for `#system_library`, section 7.6.
 - 9.3: `'NAME' isn't a library; declare one with #library or #system_library` goes in now with a forward reference to 7.6. Task 2 writes 7.6.
 
 **Files:**
-- Modify: `src/ast.h` (`AST_LIBRARY`, `Ast_Library`, `Ast_Proc.library`), `src/ast.cpp` (dump, `ast_visibility`, `exported_name`, clone of `Ast_Proc.library`), `src/parser.cpp` (`parse_library`, `parse_declaration`, the value-position error, `take_visibility`'s switch at `:3733-3746`), `src/check_generic.cpp:229` and each other `switch` that `-Wall` names (add the case, with no behaviour yet), `editors/vscode/syntaxes/rig.tmLanguage.template.json` and the generated `rig.tmLanguage.json`, `editors/vscode/test/check.js`, `editors/vscode/package.json` and `vsix/extension.vsixmanifest` (0.15.0), `docs/rig-spec.md`.
+- Modify: `src/ast.h` (`AST_LIBRARY`, `Ast_Library`, `Ast_Proc.library`), `src/ast.cpp` (dump, `ast_visibility`, `exported_name`, and `ast_clone`'s switch, which has no `default`; `Ast_Proc.library` isn't cloned, since `ast_clone` leaves what the checker writes zero, `ast.cpp:806-809`, and a generic can't be `#foreign`, `check_generic.cpp:909-910`), `src/parser.cpp` (`parse_library`, `parse_declaration`, the value-position error, `take_visibility`'s switch at `:3733-3746`), `src/check_generic.cpp:229` and each other `switch` that `-Wall` names (add the case, with no behaviour yet), `editors/vscode/syntaxes/rig.tmLanguage.template.json` and the generated `rig.tmLanguage.json`, `editors/vscode/test/check.js`, `editors/vscode/package.json` and `vsix/extension.vsixmanifest` (0.15.0), `docs/rig-spec.md`.
 - Create: `tests/errors/library_misplaced.rig` with its `.err`, and `tests/errors/library_modifier.rig` with its `.err`.
 - Test: `tests/unit/test_parser.cpp`.
 
@@ -251,6 +252,7 @@ struct Ast_Library : Ast {
 **Spec sections:**
 - 7.6: the paragraph at `rig-spec.md:3503` is rewritten. `libc` stays. "The only library is `libc`" and its message go. A new part, **Libraries**, gives Decisions 1, 3 and 4: the three forms, the path relative to the declaring file with no extension and no `lib` prefix, the files per OS (Task 3 adds the system details and 10.6's link lines), the scope rules, and the messages. Add an example: a module's `module.rig` declaring `raylib :: #library "lib/raylib";` and a foreign procedure. Its block is not a runnable example. Write it as 2.14's raylib example is written (`rig-spec.md:444-462`): a `rig file=modules/raylib/module.rig` block, here declaring the library and the procedure, followed by the example that imports it, here a `rig fragment` (spec 1.4), which `rig check` accepts with no library file.
 - 7.6's sentence about `--link` and the linker resolving any name stays true, and is extended: a library's static file and the `--link` files are on the link line alike.
+- 10.6: the first clause of the paragraph at `rig-spec.md:5849`, "The library named by `#foreign` is checked to be `libc`", goes (Task 4 rewrites the rest of that paragraph).
 - 9.3: the new messages.
 
 **Files:**
@@ -380,7 +382,7 @@ String os_system_directory(Arena *a);
 - 7.6: "Static or dynamic" and "Order and system needs" from the issue.
 
 **Files:**
-- Modify: `src/link.h`, `src/link.cpp`, `src/link_windows.cpp`, `src/link_linux.cpp`, `src/driver.cpp`, `src/main.cpp:7`, `docs/rig-spec.md`, `CONTRIBUTING.md`.
+- Modify: `src/link.h`, `src/link.cpp`, `src/link_windows.cpp`, `src/link_linux.cpp`, `src/driver.cpp`, `src/main.cpp:7`, `docs/rig-spec.md`, `CONTRIBUTING.md` (the test list, and the `rig build` usage line at `CONTRIBUTING.md:40`).
 - Modify: `link_executable`'s other callers, `tests/unit/helpers.cpp:515` and `test_link.cpp:786, 1942` (no libraries), and the existing `link_command_*` tests (`test_link.cpp:27`, `:66`, `:1746`).
 - Modify: `tests/runner.cpp`: the `tests/libraries` section, the four usage expectations (`:3098, 3102, 3163, 4426`), new command cases, and the build-program refusal case. Update its header comment.
 - Create: `tests/libraries/` cases (below).
@@ -517,7 +519,7 @@ struct Ir_Library {
   - `declare_proc` adds the library to `Ir_Module.libraries` on first use and sets `p->library`.
   - `interp_c_function` returns a reason: for `p->library >= 0` it finds the files (Task 3, with the host's `Library_Host`), loads `run_file` through a process-wide table keyed by absolute path (never freed, as `interp_c_libraries` isn't), and looks the C name up with `os_library_function`.
   - The three places that report `interp_not_in_c` (`interp.cpp:540, 592, 1071`) report that reason.
-  - The backend skips `ir_windows_c_name` for `library >= 0`.
+  - The backend skips `ir_windows_c_name` for `library >= 0`, and so does the interpreter: its library lookup uses `ir_c_name` unmapped (today's mapping is at `interp.cpp:357`, for `libc`'s).
 - [ ] **Step 4: Run everything on both hosts.** Expected: all pass. That covers `system_library` compiled, interpreted and checked, every `tests/libraries` case interpreted, and `rig check` of `run_constant` before its C exists.
 - [ ] **Step 5: Commit:** `Call a library's functions from #run through its dynamic file`.
 
