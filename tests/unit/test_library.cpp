@@ -477,9 +477,8 @@ TEST(library_files_linux_not_elf) {
     // holds for root too, as a file chmod 000 doesn't.
     CHECK(os_remove_tree(shared));
     CHECK(symlink("/proc/self/mem", string_cstr(&a, shared)) == 0);
-    String bytes = {};
     CHECK(os_is_file(shared));
-    CHECK(!os_read_file(&a, shared, &bytes));
+    CHECK(!os_read_file_parts(shared, [](void *, String) { return true; }, nullptr));
     library_find(&a, &host, str("lib/greet"), dir, &files);
     CHECK(!files.not_elf);
     CHECK_STR(files.dynamic_file, string_cstr(&a, shared));
