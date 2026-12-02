@@ -17,21 +17,21 @@
 
 ## Global Constraints
 
-- **Base and order.** This issue starts only after #253 (`rig.lock`, the cache, archives) has merged. Branch `issue/257-c-libraries`, worktree `C:\dev\rig-wt\257`, from `main` after #253's merge. This plan is the first commit, as `docs/superpowers/plans/2026-12-0X-c-libraries.md`. Before Task 1, re-check every `file:line` below against that `main`. #253 moves lines in the files listed under **Shared with #253**.
-- **Shared with #253.** These files are touched by both. Take #253's version and add to it:
-  - `src/driver.cpp`: #253 adds `command_get` and `command_fetch`. This plan changes `command_build`, `build_steps`, `emit_and_link` and `workspace_steps`.
-  - `src/main.cpp`'s usage: #253 adds lines after `rig check`. This plan lengthens the `rig build` line.
+- **Base and order.** #253 (`rig.lock`, the cache, archives) has merged: `main` is at 1a81ad55. Branch `issue/257-library`, worktree `C:\dev\rig-wt\257` (Linux: `~/rig-wt/257`), from that `main`. This plan is the first commit, as `docs/superpowers/plans/2026-12-02-library-and-system-library.md`. The `file:line`s below were re-checked against 1a81ad55.
+- **Shared with #253.** These files were touched by #253 too, and its additions are in place at 1a81ad55. Add to them:
+  - `src/driver.cpp`: this plan changes `command_build`, `build_steps`, `emit_and_link` and `workspace_steps`. (#253's `command_get` and `command_fetch` are in `src/package.cpp`, dispatched from `main.cpp:67-72`; `driver.cpp` gained only a few lines.)
+  - `src/main.cpp`'s usage (`main.cpp:7-11`): #253 added `rig get` and `rig fetch` after `rig check`. This plan lengthens the `rig build` line.
   - `src/all.cpp` and `tests/unit/unit.cpp`: both append files.
-  - `src/os.h`, `os_windows.cpp` and `os_linux.cpp`: #253 adds environment and file functions. This plan adds `os_system_directory` only.
-  - `tests/runner.cpp`: #253 adds `RIG_CACHE`, `@CACHE@`, archives and its command cases. This plan adds the `tests/libraries` section and changes three usage expectations (`runner.cpp:3011, 3015, 4322` at cd277c6c).
-  - `docs/rig-spec.md` 10.1: #253 adds `rig get` and `rig fetch` to the usage and exit statuses, and a new 10.9. This plan adds `--dynamic`.
+  - `src/os.h`, `os_windows.cpp` and `os_linux.cpp`: #253 added environment and file functions, and Windows' long paths (`to_wide_path`, `os_windows.cpp:49`). This plan adds `os_system_directory` only.
+  - `tests/runner.cpp`: #253 added `RIG_CACHE`, `@CACHE@`, archives and its command cases. This plan adds the `tests/libraries` section and changes four usage expectations (`runner.cpp:3098, 3102`, the whole usage at `:3163`, and `:4426`).
+  - `docs/rig-spec.md` 10.1: #253 added `rig get` and `rig fetch` to the usage and exit statuses, and a new 10.9 (`rig.lock`'s libraries, which are packages, not C libraries). This plan adds `--dynamic`.
   - `CONTRIBUTING.md`'s test list.
 - **Repository rules:**
-  - `docs/rig-spec.md` is the source of truth. Each task changes it in the commit that changes the behaviour. That covers 2.7 (eighteen directives become twenty), 7.6, 9.3, 10.1, 10.6, 10.7, 10.8, Appendix A and Appendix B where directives are indexed. The old design doc isn't touched.
-  - Every user-visible change also goes in `site/features.md` (line 18, C interop) and at most one `README.md` line (line 87, Task 6).
+  - `docs/rig-spec.md` is the source of truth. Each task changes it in the commit that changes the behaviour. That covers 2.7 (eighteen directives become twenty), 7.6, 9.3, 10.1, 10.6, 10.7, 10.8, Appendix A and Appendix B, which indexes the directives (`rig-spec.md:6248-6255`). The old design doc isn't touched.
+  - Every user-visible change also goes in `site/features.md` (line 19, C interop) and at most one `README.md` line (line 87, Task 6).
   - The VS Code grammar learns `NAME :: #library`, `#library,dynamic` and `#system_library` (Task 1). `editors/vscode/package.json` and `vsix/extension.vsixmanifest` go from `0.14.0` to `0.15.0`. The generated grammar is rewritten with `RIG_BLESS=1 bin/unit-tests vscode_grammar`.
   - `CONTRIBUTING.md` describes `tests/libraries` (Task 4).
-  - The code is study material. Every new function, struct field and rule gets a comment in its file's style: what it does, its edge cases and why. Comments this change makes wrong are fixed: `checker.h:1971-1973` ("#foreign's only library is libc"), `link.h:1-21`, `link.cpp`'s command-line comments, `interp.h:20-50` and `:170-180`, `os.h:246-260` ("For bin/unit-tests --interpret's --c-library"), and `driver.cpp:14-33`.
+  - The code is study material. Every new function, struct field and rule gets a comment in its file's style: what it does, its edge cases and why. Comments this change makes wrong are fixed: `checker.h:1971-1973` ("#foreign's only library is libc"), `link.h:1-21`, `link.cpp`'s command-line comments, `interp.h:27-46` and `:174-181`, `os.h:371-386` ("For bin/unit-tests --interpret's --c-library"), and `driver.cpp:14-33`.
   - Messages are in the spec's style: one plain sentence, names quoted.
 - **LLVM stays at 23.1.5.** No new LLVM library, header or tool. Import libraries are written by the `lld-link.exe` beside rig (Decision 6).
 - **Tests:**
@@ -46,7 +46,7 @@
     .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; .\bin\run-tests.exe
     node editors/vscode/test/check.js
     ```
-  - **Linux** (WSL, worktree `~/rig-wt/257` tracking the branch; never `/mnt/c`). If the worktree doesn't exist, run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/257 issue/257-c-libraries` first. From Git Bash:
+  - **Linux** (WSL, worktree `~/rig-wt/257` tracking the branch; never `/mnt/c`). If the worktree doesn't exist, run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/257 issue/257-library` first. From Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
     cd ~/rig-wt/257 && git pull -q --ff-only
@@ -68,35 +68,38 @@
   - New: `rig build --dynamic NAME`, which may repeat and takes `all` or `MODULE.NAME`.
   - New: a dynamically linked library is copied next to the executable. On Linux such a program gets a `RUNPATH` of `$ORIGIN`.
   - New: on Windows, Rig makes the import libraries of the DLLs a program links, in `.build/`. Nothing of the Windows SDK is needed.
+  - New: on Windows, a `PATH.lib` that is a DLL's import library (as Visual Studio writes beside a DLL) isn't taken for a static library: the library links dynamically, through the DLL, which is copied next to the executable.
+  - New: `--dynamic NAME` naming a library declared only in an `#if` branch for another system is accepted, so one command line serves Windows and Linux.
   - New: a `#run` calls a library's functions through its dynamic library.
   - Changed: the `rig build` usage line gains `[--dynamic NAME]...`.
 
-## Facts (verified at cd277c6c)
+## Facts (verified at cd277c6c, line numbers re-checked at 1a81ad55)
 
 Probe files are in the scratchpad's `probe257plan/` (Windows) and `~/rig-scratch/p257` (WSL). `C:\dev\rig` was only read, and its `bin\rig.exe` was run in the scratch directory.
 
 1. **`#foreign` today.**
-   - The parser reads `#foreign IDENT [STRING];` at `parser.cpp:2610-2625`, into `Ast_Proc.foreign_library` and `.library_pos` (`ast.h:277-279`).
-   - The checker refuses anything but `libc` at `checker.cpp:4180-4183`, with `unknown library 'NAME'; the only one so far is 'libc'`. That message is in `tests/errors/unknown_library.err`, `tests/errors/signature_after_body.err:4`, `test_checker.cpp:133` and `:1665`, and spec 7.6 (`rig-spec.md:3500`).
+   - The parser reads `#foreign IDENT [STRING];` at `parser.cpp:2610-2626`, into `Ast_Proc.foreign_library` and `.library_pos` (`ast.h:277-278`).
+   - The checker refuses anything but `libc` in `check_signature` (`checker.cpp:4180-4183`; `resolve_signature`, at `:4227`, calls it), with `unknown library 'NAME'; the only one so far is 'libc'`. That message is in `tests/errors/unknown_library.err`, `tests/errors/signature_after_body.err:4`, `test_checker.cpp:133` and `:1665`, and spec 7.6 (`rig-spec.md:3503`).
    - `checker.h:1971-1973` states the one-library rule.
-2. **Declarations after `NAME ::`.** `parse_declaration` (`parser.cpp:3211-3247`) dispatches on what follows `::`. A named import, `J :: #import "x";`, is the precedent for a directive there (`:3245`, `parse_load(p, name)`, `:3039-3075`). `ast_add_declaration` (`ast.cpp:1422-1430`) puts any other kind in `Ast_File.globals`, and `ast_declarations` (`ast.cpp:1278-1287`) merges procs and globals in source order, file by file in load order.
+2. **Declarations after `NAME ::`.** `parse_declaration` (`parser.cpp:3211-3247`) dispatches on what follows `::`. A named import, `J :: #import "x";`, is the precedent for a directive there (`:3245`, `parse_load(p, name)`, `:3040`). `ast_add_declaration` (`ast.cpp:1422-1429`) puts any other kind in `Ast_File.globals` (the loader adds a taken `#if` branch's declarations the same way, `load.cpp:996`), and `ast_declarations` (`ast.cpp:1277-1286`) merges procs and globals in source order, file by file in load order.
 3. **A named import is the closest kind of declaration.**
-   - `declared_name` is at `checker.cpp:5203-5213`, `put_top_level` at `:5219-5225`, `declare_top_level` at `:5358`, and `branch_declares` (a top-level `#if`'s names) at `:5645-5672`.
-   - `ast_visibility` is at `ast.cpp:215-225`, and `exported_name` (public names) at `ast.cpp:1375-1386`.
+   - `declared_name` is at `checker.cpp:5203-5213`, `put_top_level` at `:5220-5225`, `declare_top_level` at `:5358`, and `branch_declares` (a top-level `#if`'s names) at `:5645-5667`. `check_in_a_branch` (`:5706`) walks every branch of `Ast_File.ifs`, taken or not, with it.
+   - `ast_visibility` is at `ast.cpp:214-224`, and `exported_name` (public names) at `ast.cpp:1372-1386`. A named import isn't in `exported_name`; a library must be added there.
    - A named import used as a value is reported at `check_expr.cpp:1282` and `:3851`, and as a type at `checker.cpp:439`.
    - `-Wall` warns about each `switch` on `Ast_Kind` that lacks the new kind, for example `check_generic.cpp:229`.
-4. **Lowering ignores every global but `AST_VAR` and `AST_CONST`** (`lower.cpp:5979-5983`). So a library is never lowered and never shows in the debug information's constants. `declare_proc` (`lower.cpp:5593-5625`) makes a foreign `Ir_Proc`: `is_foreign` and `c_name` are at `ir.h:591-597`, and `Ir_Module` is at `ir.h:643-670`. `ir.cpp:588-610` prints a foreign proc.
+4. **Lowering ignores every global but `AST_VAR` and `AST_CONST`** (`lower.cpp:5978-5984`). So a library is never lowered and never shows in the debug information's constants. `declare_proc` (`lower.cpp:5593-5625`) makes a foreign `Ir_Proc`: `is_foreign` and `c_name` are at `ir.h:591-597`, and `Ir_Module` is at `ir.h:643-670`. `ir.cpp:588-610` prints a foreign proc. `ir_new_proc` (`ir.cpp:6-11`) takes the `Ir_Proc` from `arena_new`, zeroed memory with no constructor run, so a default member initializer (`= -1`) is never applied.
 5. **The backend maps a few C names on Windows** (`ir_windows_c_name`, `ir.cpp:153`) for every foreign procedure (`llvm_backend.cpp:2248-2253`), so `time` becomes `_time64`. That mapping is about the C runtime, not a library's own `time`.
-6. **The interpreter's C lookup** is `interp_c_function` (`interp.cpp:349-370`): the compiler's own table, then `os_find_c_function`, then each `--c-library` (`interp_add_c_library`, `:329-336`). A miss is `interp_not_in_c` (`:372-374`), used at `:540`, `:592` and `:1071`. `os_load_library` (`os.h:246-261`, `os_windows.cpp:785-818`, `os_linux.cpp:634-647`) already loads a library by path: `LoadLibraryExW(full, LOAD_WITH_ALTERED_SEARCH_PATH)` on Windows, and `dlopen(RTLD_NOW | RTLD_LOCAL)` on Linux.
+6. **The interpreter's C lookup** is `interp_c_function` (`interp.cpp:349-370`): the compiler's own table, then `os_find_c_function`, then each `--c-library` (`interp_add_c_library`, `:329-336`). A miss is `interp_not_in_c` (`:372-374`), used at `:540`, `:592` and `:1071`. `os_load_library` (`os.h:371-386`, `os_windows.cpp:1143-1176`, `os_linux.cpp:893-906`) already loads a library by path: `LoadLibraryExW(full, LOAD_WITH_ALTERED_SEARCH_PATH)` on Windows, and `dlopen(RTLD_NOW | RTLD_LOCAL)` on Linux.
 7. **Linking.**
    - `link_command_windows` is at `link.cpp:94-142` and `link_command_linux` at `:145-184`. `OBJECTS...` holds the program's object and then the `--link` files.
-   - `link_executable` is at `link_windows.cpp:8-20` and `link_linux.cpp:5-28`, and `run_linker` at `link.cpp:188`.
-   - `emit_and_link` is at `driver.cpp:377-428`. The link is at `:417`, and the `--link` files are made absolute at `:415`.
-   - `build_steps` is at `:576-615`. Its build-program refusals are at `:585-600`, with `--link` at `:597`.
-   - `command_build` is at `:671-744`, and its readable-file checks at `:736-742`.
-   - The usage is at `main.cpp:7`, and the runner checks a prefix of it (`runner.cpp:3011, 3015, 4322`).
+   - `link_executable` is at `link_windows.cpp:8-20` and `link_linux.cpp:6-28`, and `run_linker` at `link.cpp:188`. Besides `emit_and_link`, the unit tests call `link_executable`: `tests/unit/helpers.cpp:515` and `test_link.cpp:786, 1942`. The command-line tests are `test_link.cpp:27` (`windows_link_command`) and `:66` (`linux_link_command`).
+   - `emit_and_link` is at `driver.cpp:378-429`. The link is at `:418`, and the `--link` files are made absolute at `:416`. It gets the objects' directory, `.build` (`objects`), which it makes.
+   - `build_steps` is at `:577-616`. Its build-program refusals are at `:585-601`, with `--link` at `:598`.
+   - `command_build` is at `:672-745`, and its readable-file checks at `:736-743`. `command_check`'s refused options are at `:803-805`.
+   - `program_name` (`driver.cpp:96`) is declared in no header: it isn't `static`, and the unit tests reach it because `tests/unit/unit.cpp` includes `src/all.cpp` (the unity build).
+   - The usage is at `main.cpp:7-11`, and the runner checks it at `runner.cpp:3098, 3102` (the first line), `:3163` (the whole usage) and `:4426` (the first two lines).
 8. **LLVM's COFF import-library writer** is `llvm::object::writeImportLibrary` in `llvm/Object/COFFImportFile.h` (23.1.5: `Error writeImportLibrary(StringRef ImportName, StringRef Path, ArrayRef<COFFShortExport> Exports, COFF::MachineTypes Machine, bool MinGW, ArrayRef<COFFShortExport> NativeExports = {})`).
-   - Its code is in the pinned `LLVMObject.lib`, which rig's link line names through `llvm-config` (`build.bat:91-93`). `LLVMLibDriver.lib` and `LLVMDlltoolDriver.lib` call it.
+   - Its code is in the pinned `LLVMObject.lib`, which rig's link line names through `llvm-config` (`build.bat:85`). `LLVMLibDriver.lib` and `LLVMDlltoolDriver.lib` call it.
    - But `scripts/get_llvm.bat:63` (and `get_llvm.sh`) keep only `include/llvm-c` and `include/llvm/Config`. Rig is written against LLVM's C API alone (`llvm_backend.cpp:8-15`). The C API exposes neither the writer nor a DLL's export table (`llvm-c/Object.h` has sections and symbols only).
    - `lld-link /lib /def:FILE.def`, the `lld-link.exe` already beside rig, runs the same writer. `build.bat:132-133` makes `ucrtbase.lib` and `kernel32.lib` that way.
 9. **Import libraries from a DLL's exports work end to end** (Windows probe):
@@ -114,7 +117,7 @@ Probe files are in the scratchpad's `probe257plan/` (Windows) and `~/rig-scratch
     - `-rpath '$ORIGIN'` gives `RUNPATH [$ORIGIN]` (ld.lld's default is the new tags). A program with `libgreet.so` copied beside it, run from `/`, printed `42`.
     - `libm.so` is a GNU ld script (`GROUP ( /usr/lib/x86_64-linux-gnu/libm.so.6 AS_NEEDED (...libmvec.so.1) )`). ld.lld reads it, and the program needs `libm.so.6`. But `dlopen` of it fails with `invalid ELF header`, while `libm.so.6` and `libcrypt.so.1` load.
     - In `/usr/lib/x86_64-linux-gnu` (and `/lib/...`): `libGL.so.1`, `libGL.so.1.7.0`, `libX11.so.6`, `libX11.so.6.4.0`, `libcrypt.so`, `libcrypt.so.1`, `libdl.so.2`, `libm.so`, `libm.so.6`, `libpthread.so.0`, `librt.so.1`, `libz.so`, `libz.so.1` and `libz.so.1.3.1`. So `GL`, `X11`, `dl`, `pthread` and `rt` have no `libNAME.so` here and need `libNAME.so.N`.
-12. **The runner already builds a test's C** (`runner.cpp:759-950`): `find_clang`, `c_compile_command` (`:828`), `c_library` (a DLL or `.so`, `:884`), `c_archive` (a static library: `lld-link /lib` on Windows, an ar written by hand on Linux, `:954`), and `copy_tree` (`:1674`). `build_directory_test` (`:2056`) is the precedent for a case copied into `.build/tests/`. `debug_test` (`:5074`) runs cdb or gdb on a program.
+12. **The runner already builds a test's C** (`runner.cpp:900-1105`): `find_clang` (`:904`), `c_compile_command` (`:936`, `-O2 -ffreestanding`, no `-g`), `c_library` (a DLL or `.so`, `:992`; its DLL is linked with `fltused_object`, `ucrtbase.lib` and `kernel32.lib`, and without `/noimplib`), `c_archive` (a static library: `lld-link /lib` on Windows, an ar written by hand on Linux, `:1064`), and `copy_tree` (`:1761`). `build_directory_test` (`:2143`) is the precedent for a case copied into `.build/tests/`. `debug_test` (`:6974`) runs cdb or gdb on a program. The unit tests' harness (`tests/unit/test.h`) has no skip: a test passes or fails.
 13. **The VS Code grammar** colours `#foreign NAME`'s NAME as `entity.name.namespace.rig` (`rig.tmLanguage.template.json:135-146`), and a named import's name the same way (`:210-220`). `editors/vscode/test/check.js:801-1070` asserts scopes this way.
 
 ## Decisions this plan makes
@@ -138,6 +141,7 @@ Where the issue or design left a choice, this plan makes it. The Questions at th
    - Windows: `there's no library 'lib/raylib' (looked for lib/raylib.lib and lib/raylib.dll)`;
    - Linux: `... (looked for lib/libraylib.a and lib/libraylib.so)`;
    - `#library,dynamic` with only a static file: `there's no dynamic library 'lib/raylib' (looked for lib/raylib.dll); #library,dynamic links only a dynamic one`;
+   - Windows, a `PATH.lib` that is an import library (`is_import_library`, Settled 1) with no `PATH.dll`: `there's no library 'lib/raylib': lib/raylib.lib is an import library, and lib/raylib.dll isn't there`. With the DLL beside it, the library is a DLL alone: dynamic, through the import library Rig makes from the DLL (Decision 6, so the program imports the very `STEM.dll` that is copied), never through the user's;
    - Windows system: `there's no system library 'opengl33' (looked for C:\WINDOWS\system32\opengl33.dll)`;
    - Linux system: `there's no system library 'GLX' (looked for libGLX.so and libGLX.so.N in /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib, /lib/x86_64-linux-gnu and /lib64)`.
 
@@ -150,7 +154,7 @@ Where the issue or design left a choice, this plan makes it. The Questions at th
    - The in-process call would mean keeping LLVM's C++ headers (`get_llvm.*` would extract `include/llvm/`), a C++ TU against them inside the unity build, and every developer and CI cache downloading LLVM again, for about 37 ms saved per DLL.
 7. **Static or dynamic, as the issue says,** with `--dynamic`:
    - `NAME` matches each library of that name in any scope. Two or more scopes declaring one is `rig: error: --dynamic shared names libraries of two modules, a and b; write --dynamic a.shared or --dynamic b.shared`. `program` names the program's own scope.
-   - A word that names no library of the program (a typo, or one declared only in a branch not taken here) is `rig: error: --dynamic rayblib names no library of the program`.
+   - A word that names no library of the program is `rig: error: --dynamic rayblib names no library of the program` (a typo). Unless a `#library` or `#system_library` of that name (or `MODULE.NAME`) is declared in some top-level `#if` branch of the files read, taken or not, for any OS (Settled 3): then the word is accepted and changes nothing here, so a library declared for one system can be named on a command line shared by Windows and Linux. The branches are walked as `check_in_a_branch` walks them (`Ast_File.ifs`, `branch_declares`'s nesting). A file only a branch not taken would load isn't read, so its libraries are unknown.
    - A library asked for dynamically with no dynamic file is `rig: error: --dynamic greet: greet has no dynamic library (looked for lib/greet.dll)`.
    - These three have status 1, said alone after the program has checked.
    - `--dynamic` with no name, or an empty one, or given to `rig check`, is the usage, status 2. Given to a build program it's `rig: error: --dynamic can't be used with a build program, for now`, status 2, in the order after `--link`.
@@ -176,7 +180,7 @@ Where the issue or design left a choice, this plan makes it. The Questions at th
 2. **A malformed or unexpected DLL never crashes rig.** A truncated file, a 32-bit DLL, an export table pointing past the file's end, an ordinal-only export, a forwarded export, a data export, and a name with `?` and `@`. Expected: the right `.def`, or `rig: error: 'PATH' isn't a 64-bit Windows DLL` (or `... its export table is damaged`). Test: Task 3's `dll_exports_*` unit tests on hand-made PE bytes, on both hosts.
 3. **`#foreign NAME` follows the scope rules.** A module's procedure naming its own `#scope_module` library, the program naming a module's public library, a `#scope_file` library used from another file, a library in an `#if` branch not taken, and a constant or named import called `raylib`. Expected: each scope's own is found, the others are `'NAME' isn't a library ...`. Tests: Task 2's `library_scopes` unit tests and `tests/errors/foreign_not_a_library.rig`.
 4. **`rig check` never touches library files, but a `#run` that calls one does.** `rig check` of every `tests/libraries` case runs before its C is built and must pass, except the case whose constant's `#run` calls the library, which gets the `#run` message. Tests: Task 4's runner step and Task 5's `run_constant`.
-5. **`--dynamic` mistakes.** An unknown name, `all` beside a name, the same name twice, `MODULE.NAME` with a wrong module, a static-only library, and a build program. Expected: Decision 7's messages and statuses. Tests: Task 4's `choose_linking_*` unit tests, the `ambiguous_dynamic` case, and runner command cases.
+5. **`--dynamic` mistakes.** An unknown name, a name declared only in a branch not taken (accepted), `all` beside a name, the same name twice, `MODULE.NAME` with a wrong module, a static-only library, and a build program. Expected: Decision 7's messages and statuses. Tests: Task 4's `choose_linking_*` unit tests, the `ambiguous_dynamic` case, and runner command cases.
 
 ---
 
@@ -188,11 +192,11 @@ Where the issue or design left a choice, this plan makes it. The Questions at th
   - `TopLevel` gains `LibraryDecl`;
   - `LibraryDecl = identifier "::" ( "#library" [ "," identifier ] | "#system_library" ) string_lit ";" .`;
   - a sentence after the grammar: the identifier after `,` is `dynamic`, and a `LibraryDecl` is top-level only, a top-level `#if`'s branch included.
-- Appendix B, if it indexes directives.
+- Appendix B, which indexes the directives (`rig-spec.md:6248-6255`): a row for `#library` (`,dynamic`) and one for `#system_library`, section 7.6.
 - 9.3: `'NAME' isn't a library; declare one with #library or #system_library` goes in now with a forward reference to 7.6. Task 2 writes 7.6.
 
 **Files:**
-- Modify: `src/ast.h` (`AST_LIBRARY`, `Ast_Library`, `Ast_Proc.library`), `src/ast.cpp` (dump, `ast_visibility`, `exported_name`, clone of `Ast_Proc.library`), `src/parser.cpp` (`parse_library`, `parse_declaration`, the value-position error, `take_visibility` at `:3739-3743`), `src/check_generic.cpp:229` and each other `switch` that `-Wall` names (add the case, with no behaviour yet), `editors/vscode/syntaxes/rig.tmLanguage.template.json` and the generated `rig.tmLanguage.json`, `editors/vscode/test/check.js`, `editors/vscode/package.json` and `vsix/extension.vsixmanifest` (0.15.0), `docs/rig-spec.md`.
+- Modify: `src/ast.h` (`AST_LIBRARY`, `Ast_Library`, `Ast_Proc.library`), `src/ast.cpp` (dump, `ast_visibility`, `exported_name`, clone of `Ast_Proc.library`), `src/parser.cpp` (`parse_library`, `parse_declaration`, the value-position error, `take_visibility`'s switch at `:3733-3746`), `src/check_generic.cpp:229` and each other `switch` that `-Wall` names (add the case, with no behaviour yet), `editors/vscode/syntaxes/rig.tmLanguage.template.json` and the generated `rig.tmLanguage.json`, `editors/vscode/test/check.js`, `editors/vscode/package.json` and `vsix/extension.vsixmanifest` (0.15.0), `docs/rig-spec.md`.
 - Create: `tests/errors/library_misplaced.rig` with its `.err`, and `tests/errors/library_modifier.rig` with its `.err`.
 - Test: `tests/unit/test_parser.cpp`.
 
@@ -228,13 +232,13 @@ struct Ast_Library : Ast {
     - `#library "a";` → `1:1: #library needs a name, as in raylib :: #library "lib/raylib";`;
     - `main :: () { x :: #library "a"; }` → `1:19: #library can only be at the top level, as in raylib :: #library "lib/raylib";`;
     - `y := #system_library "m";` → the same message for `#system_library`, at its `#`.
-  - Each mistake leaves a broken entry carrying the name when there is one, so `#foreign x` later says nothing more (the recovery `broken_entry` already gives, `parser.cpp:3620-3645`).
+  - Each mistake leaves a broken entry carrying the name when there is one, so `#foreign x` later says nothing more (the recovery `broken_entry` already gives, `parser.cpp:3633-3646`, whose `looks_declared` takes `x ::` for a declaration of `x`).
 - [ ] **Step 2: Run them to see them fail.** Run `bin\unit-tests.exe library_`. Expected: compile errors, since `AST_LIBRARY` is undeclared.
 - [ ] **Step 3: Implement `static Ast *parse_library(Parser *p, Token *name)`** in `parser.cpp`, called from `parse_declaration` right after the named import's line (`:3245`), and the two misplaced forms. Then add the new kind to every `switch` `-Wall` names. Some switches have a `default` that asserts, which `-Wall` doesn't flag, and a program with a library reaches them as soon as it's checked. Add the kind to each of these by hand:
   - `declared_name` (`checker.cpp:5203-5213`, its name);
   - `branch_declares` (`:5650-5662`, a declaring kind);
   - `check()`'s declaration loop (`:5903-5917`, which would call `resolve_global` on it: skip it until Task 2);
-  - `ast_visibility` and `exported_name` (`ast.cpp:215-225`, `:1375-1386`).
+  - `ast_visibility` and `exported_name` (`ast.cpp:214-224`, `:1372-1386`).
 
   Until Task 2 a library declares its name and means nothing else, and `#foreign greet` still gets the old message.
 - [ ] **Step 4: The VS Code grammar.** Add a `declarations` rule colouring `NAME` in `NAME :: #library` and `NAME :: #system_library` as `entity.name.namespace.rig`, as a named import's is. Add a `directives` rule for `(#library)\s*(,)\s*(dynamic)\b`, with `dynamic` as `keyword.other.directive.rig`. In `check.js`, assert the scopes of `raylib :: #library,dynamic "lib/raylib";` and `gl :: #system_library "GL";`. Regenerate with `RIG_BLESS=1 bin/unit-tests vscode_grammar`.
@@ -245,12 +249,12 @@ struct Ast_Library : Ast {
 ### Task 2: The checker: libraries as names, and `#foreign NAME`
 
 **Spec sections:**
-- 7.6: the paragraph at `rig-spec.md:3500` is rewritten. `libc` stays. "The only library is `libc`" and its message go. A new part, **Libraries**, gives Decisions 1, 3 and 4: the three forms, the path relative to the declaring file with no extension and no `lib` prefix, the files per OS (Task 3 adds the system details and 10.6's link lines), the scope rules, and the messages. Add an example: a module's `module.rig` declaring `raylib :: #library "lib/raylib";` and a foreign procedure. Its block is not a runnable example: mark it the way the spec marks a fragment, as 2.14's `#import "raylib";` example does.
+- 7.6: the paragraph at `rig-spec.md:3503` is rewritten. `libc` stays. "The only library is `libc`" and its message go. A new part, **Libraries**, gives Decisions 1, 3 and 4: the three forms, the path relative to the declaring file with no extension and no `lib` prefix, the files per OS (Task 3 adds the system details and 10.6's link lines), the scope rules, and the messages. Add an example: a module's `module.rig` declaring `raylib :: #library "lib/raylib";` and a foreign procedure. Its block is not a runnable example. Write it as 2.14's raylib example is written (`rig-spec.md:444-462`): a `rig file=modules/raylib/module.rig` block, here declaring the library and the procedure, followed by the example that imports it, here a `rig fragment` (spec 1.4), which `rig check` accepts with no library file.
 - 7.6's sentence about `--link` and the linker resolving any name stays true, and is extended: a library's static file and the `--link` files are on the link line alike.
 - 9.3: the new messages.
 
 **Files:**
-- Modify: `src/checker.cpp` (`declared_name`, `branch_declares`, checking a library declaration, `#foreign` resolution at `:4180-4183`), `src/check_expr.cpp:1282` and `:3851` (a library as a value), `src/checker.cpp:439` (as a type), `src/checker.h:1971-1973`, `docs/rig-spec.md`.
+- Modify: `src/checker.cpp` (`declared_name`, `branch_declares`, checking a library declaration, `#foreign` resolution in `check_signature` at `:4180-4183`), `src/check_expr.cpp:1282` and `:3851` (a library as a value), `src/checker.cpp:439` (as a type), `src/checker.h:1971-1973`, `docs/rig-spec.md`.
 - Modify: `tests/errors/unknown_library.rig`, renamed `foreign_not_a_library.rig`, with its `.err`; `tests/errors/signature_after_body.err:4`; `test_checker.cpp:133` and `:1665`.
 - Create: `tests/errors/library_as_value.rig` and `library_bad_name.rig`, with their `.err`s.
 - Test: `tests/unit/test_checker.cpp`.
@@ -269,7 +273,7 @@ struct Ast_Library : Ast {
   - `library_named_libc`: `libc :: #library "x";` gives `'libc' is the C library's name; a library needs another` at the name.
   - `library_declared_twice`: two `greet :: #library ...` in one scope give the usual `'greet' is already declared at ...`.
 - [ ] **Step 2: Run them to see them fail.** Run `bin\unit-tests.exe library_` and `bin\unit-tests.exe foreign_`. Expected: failures on the old message, and on missing `library`.
-- [ ] **Step 3: Implement.** In `resolve_signature`'s foreign check (`checker.cpp:4180`), when the library's name isn't `libc`, call `find_name(c, proc->foreign_library, proc->library_pos)` and take an `AST_LIBRARY`. Check a library declaration in `check()`'s declaration loop (`:5903-5917`): its strings and `written_base`. Report it as a value or type beside the named import's cases.
+- [ ] **Step 3: Implement.** In `check_signature`'s foreign check (`checker.cpp:4180`, reached through `resolve_signature`), when the library's name isn't `libc`, call `find_name(c, proc->foreign_library, proc->library_pos)` and take an `AST_LIBRARY`. Check a library declaration in `check()`'s declaration loop (`:5903-5917`): its strings and `written_base`. Report it as a value or type beside the named import's cases.
 - [ ] **Step 4: The error tests.** Update `tests/errors` as listed: the message changes in `foreign_not_a_library.err` and `signature_after_body.err`, and the new files hold Steps 1's mistakes in program form. `rig check` gives the same (no `.check.err`).
 - [ ] **Step 5: Run everything on both hosts.** Expected: all pass. Until Task 4, `rig build` of a program with a library links without it, so add no `tests/run` program with one yet.
 - [ ] **Step 6: Commit:** `Check #foreign NAME against declared libraries`.
@@ -280,7 +284,7 @@ struct Ast_Library : Ast {
 - 7.6 Libraries: the files per OS, and the system lookup on each (Decision 10).
 - 10.6: a new paragraph, **Libraries**:
   - Windows import libraries are made from the DLL's export table (data exports as data, forwarded ones as code, ordinal-only ones left out) with `lld-link /lib`, in `.build/imports/`;
-  - `PATH.lib` is a static library (or Question 1's rule);
+  - `PATH.lib` is a static library, unless it is an import library (Settled 1): then the library is its `PATH.dll`'s, linked dynamically, and an import library with no DLL beside it is Decision 5's error;
   - the system directory is Windows' own (`GetSystemDirectoryW`);
   - on Linux, spec 10.6's directory list, now used for system libraries too.
 - No message changes beyond Decision 5's, which this task's functions make. Task 4 says them.
@@ -301,7 +305,10 @@ struct Library_Host {
     Array<String> linux_directories;    // Linux: linux_libc_candidates() (link.h); unused on Windows
 };
 struct Library_Files {
-    String static_file;     // absolute; empty when none (PATH.lib, DIR/libBASE.a)
+    String static_file;     // absolute; empty when none (PATH.lib, DIR/libBASE.a); never an import library
+    String import_library;  // Windows: PATH.lib when it is an import library (is_import_library, Settled 1),
+                            // which then isn't static_file; empty otherwise. Only for Decision 5's message:
+                            // the DLL is linked through the import library Rig makes (Decision 6)
     String dynamic_file;    // absolute; empty when none (PATH.dll, DIR/libBASE.so, a system library's file)
     String run_file;        // what a #run loads: dynamic_file, or a Linux system library's highest .so.N
                             // when dynamic_file is a linker script; empty when none
@@ -323,7 +330,7 @@ bool dll_exports(Arena *a, String bytes, Array<Dll_Export> *exports, String *why
 // \n line ends. A name holding '"' is left out (no C name has one).
 String import_definition(Arena *a, String dll_name, Array<Dll_Export> exports);
 // Whether `bytes` is an archive ("!<arch>\n") holding a short import object (sig1 0, sig2 0xFFFF): an import
-// library, not a static one (Question 1).
+// library, not a static one (Settled 1). library_find reads PATH.lib whole to ask (Windows rules only).
 bool is_import_library(String bytes);
 // An ELF64 file's DT_SONAME, or empty when it has none. False when `bytes` isn't ELF64 (a linker script).
 bool elf_soname(Arena *a, String bytes, String *soname);
@@ -335,6 +342,7 @@ String os_system_directory(Arena *a);
 
 - [ ] **Step 1: Write the failing unit tests** in `test_library.cpp`. Each makes its files under `.build/tests/library/NAME/` and checks the exact result. Each rule's test runs on both hosts by setting `Library_Host.windows`:
   - `library_files_windows`: with `d/lib/greet.lib` only, then `greet.dll` only, then both, then neither, `library_find(windows)` for base `d/lib/greet` sets the right absolute files. `looked` is `d/lib/greet.lib` and `d/lib/greet.dll`, and `library_looked_text` is `d/lib/greet.lib and d/lib/greet.dll`.
+  - `library_files_windows_import_library`: `d/lib/greet.lib` holding an import library's bytes (an archive with a short import object, made by hand, so the test runs on both hosts) beside `greet.dll` gives no `static_file`, `import_library` set and `dynamic_file` the DLL; without the DLL, `import_library` set and nothing else.
   - `library_files_linux`: the same with `d/lib/libgreet.a` and `d/lib/libgreet.so`. Base `greet`, with no directory, looks for `libgreet.a` and `libgreet.so` in the current directory.
   - `system_library_windows`: a fake system directory holding `opengl32.dll` finds it. `opengl33` finds nothing, and its text is `D\opengl33.dll`.
   - `system_library_linux`, over fake directories `a` and `b`:
@@ -368,12 +376,13 @@ String os_system_directory(Arena *a);
 - 10.6:
   - both command lines gain `LIBRARIES...` after `OBJECTS...`, and Linux's `-rpath $ORIGIN`;
   - the Libraries paragraph says how each kind is given, the copy, and why `RUNPATH` appears only with a copy;
-  - the sentence "Functions of any other library are not available, but those of a static library given with `--link`" (`rig-spec.md:5785`) changes.
+  - the sentence "Functions of any other library are not available, but those of a static library given with `--link`" (`rig-spec.md:5849`, in 10.6) changes.
 - 7.6: "Static or dynamic" and "Order and system needs" from the issue.
 
 **Files:**
 - Modify: `src/link.h`, `src/link.cpp`, `src/link_windows.cpp`, `src/link_linux.cpp`, `src/driver.cpp`, `src/main.cpp:7`, `docs/rig-spec.md`, `CONTRIBUTING.md`.
-- Modify: `tests/runner.cpp`: the `tests/libraries` section, the three usage prefixes (`:3011, 3015, 4322`), new command cases, and the build-program refusal case. Update its header comment.
+- Modify: `link_executable`'s other callers, `tests/unit/helpers.cpp:515` and `test_link.cpp:786, 1942` (no libraries), and the existing `link_command_*` tests (`test_link.cpp:27`, `:66`, `:1746`).
+- Modify: `tests/runner.cpp`: the `tests/libraries` section, the four usage expectations (`:3098, 3102, 3163, 4426`), new command cases, and the build-program refusal case. Update its header comment.
 - Create: `tests/libraries/` cases (below).
 - Test: `tests/unit/test_link.cpp`, `tests/unit/test_driver.cpp`.
 
@@ -383,23 +392,30 @@ String os_system_directory(Arena *a);
 ```cpp
 // link.h
 struct Link_Library {
-    String file;      // absolute: the static library, the import library (Windows), the .so, a system one's file
+    String file;      // absolute: the static library; a dynamic one's DLL (Windows: link_executable makes its
+                      // import library, Decision 6, and links that) or .so; a system one's file. A copied
+                      // library is copied from it
     bool dynamic;     // linked dynamically
     bool system;      // a #system_library: never copied
-    String copy_as;   // the name it's copied next to the program as; empty when it isn't copied
+    String copy_as;   // the name it's copied next to the program as (choose_linking sets it: STEM.dll, or the
+                      // SONAME or file name); empty when it isn't copied
 };
 Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<String> objects,
                                    Array<Link_Library> libraries, String output);
 Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_dir, Array<String> objects,
                                  Array<Link_Library> libraries, String output);
-bool link_executable(Arena *a, Target t, Array<String> objects, Array<Link_Library> libraries, String output,
-                     String *error);
+// link_command_windows takes the libraries as they go on the command line: a dynamic one's file is its
+// import library by then. objects_dir is the build's .build directory (emit_and_link's `objects`), where
+// the Windows import libraries are made, in imports/; Linux doesn't use it.
+bool link_executable(Arena *a, Target t, Array<String> objects, Array<Link_Library> libraries,
+                     String objects_dir, String output, String *error);
 
-// driver.cpp (declared in a header the unit tests reach, as program_name is)
+// driver.cpp: not static, and in no header, as program_name (driver.cpp:96) isn't: the unit tests reach it
+// through the unity build (tests/unit/unit.cpp includes src/all.cpp)
 // The program's libraries in link order (Decision 8), each found (Task 3) and chosen static or dynamic by
 // `dynamic`, the --dynamic words. Diagnostics at the declarations for those not found (Decision 5), in
-// c->d; a --dynamic mistake in *error (Decision 7), alone. False on either. Windows' import libraries
-// aren't made here (link_windows.cpp makes them, in `objects_dir`/imports).
+// d; a --dynamic mistake, or two copies to one name (Decision 9), in *error, alone. False on either.
+// Windows' import libraries aren't made here (link_executable makes them, in objects_dir/imports).
 bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host *host,
                     Array<String> dynamic, Array<Link_Library> *libraries, String *error);
 ```
@@ -415,21 +431,22 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
     - `choose_linking_directive_dynamic`: `#library,dynamic` with both → dynamic, and with only static → Decision 5's diagnostic;
     - `choose_linking_all`: `--dynamic all` makes every library with a dynamic file dynamic, and a static-only one keeps static;
     - `choose_linking_mistakes`: an unknown name, an ambiguous name (modules `a` and `b` each declaring `shared`), `a.shared` resolving it, `program.greet`, `nosuch.greet`, and a static-only library asked for by name, each with Decision 7's `*error`;
+    - `choose_linking_other_system`: `#if OS == .WINDOWS { w :: #system_library "user32"; } else { l :: #system_library "z"; }`: `--dynamic w` and `--dynamic l` are each accepted on either host (Settled 3), changing nothing, while `--dynamic x` is still the error;
+    - `choose_linking_import_library` (Windows rules): `lib/greet.lib` an import library beside `greet.dll` → dynamic, `file` the DLL, `copy_as` `greet.dll`; without the DLL, Decision 5's import-library diagnostic;
     - `choose_linking_order`: the main file's library, then module `m`'s two in declaration order, then a library in a taken `#if` branch, in source order. A library declared twice by path (two modules, one file) is linked once;
     - `choose_linking_not_found`: neither file gives the diagnostic at the string, with Decision 5's text;
     - `choose_linking_copy_clash`: two different `libgreet.so` (Linux rules) → the `two libraries would be copied ...` error.
 - [ ] **Step 2: Run them to see them fail.** Expected: compile errors.
 - [ ] **Step 3: Implement.**
   - **`command_build`:** reads `--dynamic NAME` (repeatable, as `--link`). The usage text changes. `command_check` takes `--dynamic` as a malformed command line.
-  - **`build_steps`:** refuses `--dynamic` for a build program (`:585-600`). After `compilation_check`, and before `compilation_run`, an ordinary program's libraries are chosen (`choose_linking`). Diagnostics are printed with `compilation_print`, status 1, and a `*error` is printed as `rig: error: ...`, status 1.
+  - **`build_steps`:** refuses `--dynamic` for a build program (`:585-601`). After `compilation_check`, and before `compilation_run`, an ordinary program's libraries are chosen (`choose_linking`). Diagnostics are printed with `compilation_print`, status 1, and a `*error` is printed as `rig: error: ...`, status 1.
   - **Workspaces:** `workspace_steps` chooses with no `--dynamic` words.
-  - **`emit_and_link`:** passes the libraries to `link_executable`.
-  - **`link_windows.cpp`:** makes each dynamic library's import library (Decision 6). A dynamic `#library` gets `copy_as` `STEM.dll`, a system one is never copied.
-  - **Both:** after a successful link, copy (Decision 9).
+  - **`emit_and_link`:** passes the libraries and its `objects` directory to `link_executable`, and after a successful link copies each library with a `copy_as` next to the executable (Decision 9), the same code on both hosts.
+  - **`link_windows.cpp`:** makes each dynamic library's import library from its DLL (Decision 6) and gives `link_command_windows` the libraries with those in the DLLs' place. A system one is never copied.
   - **The time** of all this is in the report's `linking` line.
 - [ ] **Step 4: The runner's `tests/libraries` section** (`library_case_test`, after `tests/projects`). A case `tests/libraries/NAME/` holds:
   - `main.rig`, and any `modules/`;
-  - `libraries`, one a line: `PATH KIND SOURCE.c [soname=NAME]`, KIND `static`, `dynamic` or `both`, PATH relative to the case. The runner builds SOURCE with `c_compile_command` plus `-g`:
+  - `libraries`, one a line: `PATH KIND SOURCE.c [soname=NAME]`, KIND `static`, `dynamic`, `both` or `implib`, PATH relative to the case. `implib` is `dynamic` whose Windows DLL is linked without `/noimplib`, so `lld-link` leaves the DLL's own import library, `PATH.lib`, beside it (Fact 9); on Linux it's `dynamic`. The runner builds SOURCE with `c_compile_command` plus `-g`:
     - static into `PATH.lib` (`lld-link /lib`) or `DIR/libBASE.a` (`c_archive`);
     - dynamic into `PATH.dll` (`/dll /noentry /nodefaultlib /noimplib /debug /pdb:PATH.pdb`, with `RIG_TEST_EXPORT` as `__declspec(dllexport)`, as `c_library` does) or `DIR/libBASE.so` (`-shared`, plus `-soname NAME` when given; Windows ignores `soname=`);
   - `builds`, one build a line: `FLAGS... : COPIED...`. FLAGS are `rig build`'s words after `main.rig`, and COPIED are library base names the build must leave next to the program, and no other `.dll` or `.so`. Windows maps `greet` to `greet.dll`, and Linux to the case's `soname=` or else `libgreet.so`;
@@ -444,9 +461,10 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
   - `static_needs_system`: a static library whose C calls a system function, `PathFindExtensionA` on Windows and zlib's `crc32` on Linux. Its module declares the system library under `#if OS == ...`, and the program prints the C's result, the same text on both.
   - `soname`: a dynamic library built with `soname=libgreet.so.3`. Build `: greet`, which is copied as `libgreet.so.3` on Linux.
   - `missing_library`: `#library "lib/nowhere"` with no `libraries` file. `expected.windows.err` and `expected.linux.err` give Decision 5's message, and `rig check` is clean.
+  - `import_library`: the main file's own `#library "lib/greet"`, `implib`. Build `: greet`: on Windows `lib/greet.lib` is the import library, so the library links dynamically and `greet.dll` is copied (Settled 1).
   - `ambiguous_dynamic`: modules `a` and `b` each declare `shared`. The build `--dynamic shared` fails with Decision 7's message.
   - `copied_name_clash`: modules `a` and `b`, each with a dynamic `lib/greet` from different C, both used. It fails with the copy clash message (`expected.*.err`).
-- [ ] **Step 6: Command cases** in the runner: `rig build x.rig --dynamic` (usage, 2), `--dynamic ""` (2), `rig check x.rig --dynamic a` (2), and a build program with `--dynamic a` (the refusal, 2). The usage prefixes change at `:3011, 3015, 4322`.
+- [ ] **Step 6: Command cases** in the runner: `rig build x.rig --dynamic` (usage, 2), `--dynamic ""` (2), `rig check x.rig --dynamic a` (2), and a build program with `--dynamic a` (the refusal, 2). The usage expectations change at `:3098, 3102, 3163, 4426`.
 - [ ] **Step 7: `CONTRIBUTING.md`:** a `tests/libraries/NAME/` bullet beside `tests/build`'s, describing the case files.
 - [ ] **Step 8: Run everything on both hosts.** Expected: all pass, the new cases included. Interpretation of `tests/libraries` comes in Task 5.
 - [ ] **Step 9: Commit:** `Link libraries statically or dynamically, with --dynamic`. If the diff is large, split it into two commits: link lines and the driver, then the runner and cases.
@@ -460,7 +478,7 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
 - 9.3: the three messages.
 
 **Files:**
-- Modify: `src/ir.h` (`Ir_Library`, `Ir_Module.libraries`, `Ir_Proc.library`), `src/ir.cpp` (print), `src/lower.cpp` (`declare_proc`), `src/interp.cpp` and `src/interp.h` (lookup and messages), `src/llvm_backend.cpp:2252` (Decision 12), `src/os.h:246-261`'s comment, `docs/rig-spec.md`.
+- Modify: `src/ir.h` (`Ir_Library`, `Ir_Module.libraries`, `Ir_Proc.library`), `src/ir.cpp` (`ir_new_proc` sets `library` to -1; print), `src/lower.cpp` (`declare_proc`), `src/interp.cpp` and `src/interp.h` (lookup and messages), `src/llvm_backend.cpp:2252` (Decision 12), `src/os.h:371-386`'s comment, `docs/rig-spec.md`.
 - Modify: `tests/runner.cpp`: `tests/libraries` cases are also interpreted.
 - Create:
   - `tests/run/system_library.rig`, `.out` and `.build.out`;
@@ -480,7 +498,8 @@ struct Ir_Library {
     bool is_system;
 };
 // Ir_Module gains: Array<Ir_Library> libraries;  // those its foreign procedures name, in first use order
-// Ir_Proc gains:   s32 library = -1;             // a foreign one's: its index in libraries; -1 for libc
+// Ir_Proc gains:   s32 library;  // a foreign one's: its index in libraries; -1 for libc and every other
+//                                // procedure. ir_new_proc sets it: arena_new zeroes and runs no initializer (Fact 4)
 // Printed: foreign proc NAME ... from raylib   (only when library >= 0: existing IR expectations stay)
 ```
 
@@ -488,7 +507,7 @@ struct Ir_Library {
   - `test_ir.cpp` `ir_foreign_library`: a lowered `#foreign greet` proc prints `from greet`, and a `libc` one prints as before.
   - `test_interp.cpp`:
     - `interp_library_static_only`: a module with `greet :: #library "D/lib/greet"` and only `D/lib/greet.lib` (or `.a`) written, whose `#run` calls `greet_twice`. The run fails with `#run can't call 'greet_twice': greet has no dynamic library here (looked for D/lib/greet.dll)` (`.so` on Linux), at the call's statement.
-    - `interp_library_missing_function`: a dynamic library built by the test from C through rig's linker (as `c_library` does in the runner; skip with a note when the pinned clang isn't found) lacking `nope` gives `'nope' isn't in greet's dynamic library D/lib/greet.dll`.
+    - `interp_library_missing_function`: a dynamic library built by the test from C through rig's linker (as `c_library` does in the runner, with the pinned clang found as `find_clang` finds it; the unit tests have no skip, so a missing clang fails the test, as the runner's C tests fail) lacking `nope` gives `'nope' isn't in greet's dynamic library D/lib/greet.dll`.
     - `interp_library_unloadable`: a `greet.dll` / `libgreet.so` holding text gives `#run can't call 'greet_twice': greet's dynamic library D/lib/greet.dll can't be loaded: REASON`. The test compares up to `loaded: `.
   - `tests/run/system_library.rig`. It declares `crc :: #system_library "ntdll";` with `crc32 :: (crc: u32, data: *u8, n: u32) -> u32 #foreign crc "RtlComputeCrc32";` on Windows, and `crc :: #system_library "z";` with `crc32 :: (crc: u64, data: *u8, n: u32) -> u64 #foreign crc;` on Linux. On Linux it also declares `math :: #system_library "m";` with `cbrt` `#foreign math`, and on Windows `cbrt` is `#foreign libc`. It prints `crc32 of hello: 3610a686` and `cbrt of 27: 3`, from `main` and from a constant `CRC :: #run ...;`. The `.build.out` comes from a top-level `#run`. So it's checked, built, run and interpreted, and the `#run`s load `ntdll.dll`, `libz.so.1`, and `libm.so.6` behind `libm.so`.
   - `tests/libraries/run_constant`: `libraries` is `lib/greet static greet.c`, and `main.rig` has `TWICE :: #run greet_twice(21);`. `expected.check.err` and `expected.*.err` give the first message, at the call.
@@ -512,7 +531,7 @@ struct Ir_Library {
 **Files:**
 - Modify: `tests/runner.cpp` (`tests/libraries` cases may hold `debug.gdb` / `debug.cdb` with `.expect`s; each build of the case runs under the host's debugger, as `debug_test` does).
 - Create: `tests/libraries/debug_frames/`: `main.rig` calling `greet_twice` from a procedure `twice_it`, `libraries` (`lib/greet both greet.c`), `builds` (`:` and `--dynamic greet : greet`), `expected.out`, `debug.gdb`, `debug.gdb.expect`, `debug.cdb` and `debug.cdb.expect`.
-- Modify: `site/features.md:18`, `README.md:87`, `docs/rig-spec.md`.
+- Modify: `site/features.md:19`, `README.md:87`, `docs/rig-spec.md`.
 
 - [ ] **Step 1: Write the debugger case.**
   - `debug.gdb`: `break greet_twice`, `run`, `bt`, `info args`. `.expect`: `greet_twice (x=21) at`, `greet.c:`, `twice_it`, `main.rig:`, `main`. A `!` line forbids `No symbol table`.
@@ -520,7 +539,7 @@ struct Ir_Library {
 - [ ] **Step 2: Run it to see it fail.** The runner doesn't run debuggers on `tests/libraries` yet.
 - [ ] **Step 3: Implement** the runner's debugger step for cases with debugger scripts (reusing `debug_test`'s command line and expectation matching, given the program's path).
 - [ ] **Step 4: Docs.**
-  - `site/features.md:18` gains the libraries: `#library` and `#system_library` in modules, static or dynamic linking with `--dynamic`, the DLL or `.so` copied beside the program, Windows import libraries made by Rig, `#run` calling a dynamic library.
+  - `site/features.md:19` (C interop; not line 16's **Libraries**, which are `rig.lock`'s packages) gains the libraries: `#library` and `#system_library` in modules, static or dynamic linking with `--dynamic`, the DLL or `.so` copied beside the program, Windows import libraries made by Rig, `#run` calling a dynamic library.
   - `README.md:87` gains "... with C functions called directly with `#foreign`, from the C runtime or a module's own C libraries (`#library`)", still one line.
 - [ ] **Step 5: Run everything on both hosts, then the release builds and the site build** (Global Constraints). Expected: all pass, with debuggers PASS.
 - [ ] **Step 6: Commit:** `Show library frames in the debuggers, document libraries`.
@@ -541,6 +560,8 @@ struct Ir_Library {
 5. **An expression `#run` that calls a library makes `rig check` need that library's dynamic file.** "`rig check` needs no library files" holds for everything else.
 
 ## Questions for the maintainer
+
+All three are answered: see **Settled by the maintainer** below, which the Decisions and Tasks now follow.
 
 1. **On Windows, is a `PATH.lib` that is an import library a static library?** Visual Studio and lld-link write `raylib.lib` beside `raylib.dll` as the DLL's import library. A user who drops both into `lib/` gets a `.lib` that is no static library.
    - **(a) Take any `PATH.lib` as static, as the issue words it.** It links, since an import library resolves the names, but the program then imports `raylib.dll` and Rig doesn't copy it (it thinks it linked statically), so the program fails to start with "raylib.dll was not found". `--dynamic raylib` works.
