@@ -181,6 +181,9 @@ TEST(lock_set_dependency_inserts_in_order) {
               "rig.lock 1\nmodule m\nx  file://x  v1  " LOCK_SUM_2 "\n# mine\n");
     CHECK_STR(lock_set(&a, "rig.lock 1", "x", "file://x", "v1", LOCK_SUM_2),
               "rig.lock 1\nx  file://x  v1  " LOCK_SUM_2 "\n");
+    // Right after the format line, before a comment that follows it.
+    CHECK_STR(lock_set(&a, "rig.lock 1\n# end\n", "x", "file://x", "v1", LOCK_SUM_2),
+              "rig.lock 1\nx  file://x  v1  " LOCK_SUM_2 "\n# end\n");
     // No lock yet: a new one, its header, then the line, its words two
     // spaces apart.
     CHECK_STR(lock_set(&a, "", "x", "file://x", "v1", LOCK_SUM_2),
@@ -209,6 +212,27 @@ TEST(lock_set_dependency_sorts_and_aligns) {
               "# about bb\n"
               "c    file://cccc       v3     " LOCK_SUM_3 "\n"
               "ddd  file://d          v1     " LOCK_SUM_1 "  via bb\n");
+    // By the names' bytes, not their letters: an upper-case letter before
+    // every lower-case one, and a name before a longer one it starts.
+    CHECK_STR(lock_set(&a,
+                       "rig.lock 1\n"
+                       "ab file://ab v1 " LOCK_SUM_1 "\n"
+                       "Zed file://z v1 " LOCK_SUM_1 "\n",
+                       "a", "file://a", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "Zed  file://z   v1  " LOCK_SUM_1 "\n"
+              "a    file://a   v1  " LOCK_SUM_2 "\n"
+              "ab   file://ab  v1  " LOCK_SUM_1 "\n");
+    // A library may be named module: right after the format line, a line
+    // of a dependency's words is its line, not the module line, so it's
+    // sorted and aligned with the others, and replaced as any other is.
+    const char *module_named = "rig.lock 1\nmodule file://m v1 " LOCK_SUM_1 "\n";
+    CHECK_STR(lock_set(&a, module_named, "b", "file://b", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "b       file://b  v1  " LOCK_SUM_2 "\n"
+              "module  file://m  v1  " LOCK_SUM_1 "\n");
+    CHECK_STR(lock_set(&a, module_named, "module", "file://m", "v2", LOCK_SUM_3),
+              "rig.lock 1\nmodule  file://m  v2  " LOCK_SUM_3 "\n");
     arena_free(&a);
 }
 

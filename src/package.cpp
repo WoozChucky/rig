@@ -21,7 +21,11 @@ static bool starts_with_text(String s, const char *prefix) {
     return s.count >= p.count && string_eq(string_slice(s, 0, p.count), p);
 }
 
-bool file_url_archive(Arena *a, String project_directory, String url, String tag, String *archive, String *why) {
+// The directory the file:// URL `url` names, in the arena, as it's
+// written, relative or absolute (file_url_archive): its escapes decoded,
+// and on Windows without the '/' that file:/// puts before a drive. False
+// with *why as file_url_archive says it.
+static bool file_url_path(Arena *a, String url, String *directory_path, String *why) {
     String shown = load_shown_name(a, url);
     if (!starts_with_text(url, "file://")) {
         *why = string_printf(a, "'" STR_FMT "' isn't a file:// URL", STR_ARG(shown));
@@ -70,6 +74,13 @@ bool file_url_archive(Arena *a, String project_directory, String url, String tag
         starts_with_drive(string_slice(path, 1, count - 1))) {
         path = string_slice(path, 1, count - 1);
     }
+    *directory_path = path;
+    return true;
+}
+
+bool file_url_archive(Arena *a, String project_directory, String url, String tag, String *archive, String *why) {
+    String path = {};
+    if (!file_url_path(a, url, &path, why)) return false;
     String file = string_printf(a, STR_FMT "/" STR_FMT ".tar.gz", STR_ARG(path), STR_ARG(tag));
     *archive = path_absolute(a, project_directory, file, HOST_IS_WINDOWS);
     return true;
@@ -448,6 +459,29 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
     return true;
 }
 
+// Whether the URLs `x` and `y`, a lock line's and the one rig get was
+// given, name one library. Two file:// URLs do when they name one
+// directory, each resolved from the project's, `project_directory`,
+// however it's spelled: file://C:/m, file:///C:/m, file://C:/m/ and a
+// relative URL to it are one, and on Windows, whose file systems ignore
+// the case of letters, so is file://c:/M (ASCII's letters compared so, the
+// rest byte for byte). Any other pair is one when its
+// text is: an https:// URL is written as it's fetched.
+static bool same_library(Arena *a, String project_directory, String x, String y) {
+    String x_path = {}, y_path = {}, why = {};
+    if (!file_url_path(a, x, &x_path, &why) || !file_url_path(a, y, &y_path, &why)) return string_eq(x, y);
+    x_path = path_absolute(a, project_directory, x_path, HOST_IS_WINDOWS);
+    y_path = path_absolute(a, project_directory, y_path, HOST_IS_WINDOWS);
+    if (x_path.count != y_path.count) return false;
+    for (s64 i = 0; i < x_path.count; i++) {
+        u8 p = x_path.data[i], q = y_path.data[i];
+        if (HOST_IS_WINDOWS && p >= 'A' && p <= 'Z') p = (u8)(p | 0x20);
+        if (HOST_IS_WINDOWS && q >= 'A' && q <= 'Z') q = (u8)(q | 0x20);
+        if (p != q) return false;
+    }
+    return true;
+}
+
 // rig get's work once its words are read (command_get): the library at
 // `url` (as the lock writes it), tag `tag`, named `name` when `named` (as
 // NAME), into the lock of `project`. Its files are added to *files, which
@@ -508,24 +542,31 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     library = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(name), STR_ARG(tag));
 
     // The lock's lines: the name's, which this one replaces when it's the
-    // same library, and the URL under any other name.
+    // same library, and the library under any other name.
     const Lock_Dependency *old = nullptr;
     for (s64 i = 0; i < project->dependencies.count; i++) {
         if (string_eq(project->dependencies.data[i].name, name)) old = &project->dependencies.data[i];
     }
-    if (old && !string_eq(old->url, url)) {
+    if (old && !same_library(a, project->directory, old->url, url)) {
         package_error(string_printf(a, "'" STR_FMT "' is already " STR_FMT "; choose another name with as NAME",
                                     STR_ARG(name), STR_ARG(load_shown_name(a, old->url))));
         return 1;
     }
     for (s64 i = 0; i < project->dependencies.count; i++) {
         const Lock_Dependency *other = &project->dependencies.data[i];
-        if (other != old && string_eq(other->url, url)) {
+        if (other != old && same_library(a, project->directory, other->url, url)) {
             package_error(string_printf(a, STR_FMT " is already in rig.lock as '" STR_FMT
                                            "'; a library has one name in a project",
                                         STR_ARG(shown_url), STR_ARG(other->name)));
             return 1;
         }
+    }
+    // The name's line keeps the lock's spelling of its URL, so moving it to
+    // another tag changes the tag and the checksum alone, and asking for
+    // the tag it has is the line it is, however the URL was typed.
+    if (old) {
+        url = old->url;
+        shown_url = load_shown_name(a, url);
     }
     if (https) {
         fetch_files(a, project->directory, url, tag, files, &source, &why);

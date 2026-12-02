@@ -162,11 +162,15 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 //     NAME`, not `'Preload' is always rig's; choose another name with as
 //     NAME`, nor the project's own module, `'shapes' is this project's own
 //     module; choose another name with as NAME`;
-//   - the lock's lines: another URL under the name, `'greet' is already
-//     URL; choose another name with as NAME`, or the URL under another
-//     name, `URL is already in rig.lock as 'greet'; a library has one name
-//     in a project` (two names would compile it twice, with two copies of
-//     its types that don't match);
+//   - the lock's lines: another library under the name, `'greet' is
+//     already URL; choose another name with as NAME`, or the library under
+//     another name, `URL is already in rig.lock as 'greet'; a library has
+//     one name in a project` (two names would compile it twice, with two
+//     copies of its types that don't match). Two file:// URLs are one
+//     library when they name one directory, however it's spelled (a '/'
+//     after it, file:/// before a drive, relative or absolute, and on
+//     Windows the case of its letters); the name's line then keeps the
+//     lock's spelling;
 //   - an https:// URL, which this rig can't fetch yet (#254), as rig fetch
 //     says it;
 //   - the name's line at the same URL and tag with another checksum: the
