@@ -164,7 +164,7 @@ TEST(choose_linking_static_first) {
     driver_test_write(&a, dir, "lib/greet.lib", static_lib_bytes());
     driver_test_write(&a, dir, "lib/greet.dll", test_dll(&a));
     driver_test_write(&a, dir, "lib/libgreet.a", static_lib_bytes());
-    driver_test_write(&a, dir, "lib/libgreet.so", str("not an ELF file"));
+    driver_test_write(&a, dir, "lib/libgreet.so", make_test_elf(&a, nullptr));
     Diagnostics d = {};
     Ast_File *tree = driver_test_program(&a, dir, "greet :: #library \"lib/greet\";\nmain :: () {}\n", &d);
     Library_Host windows = driver_test_host(&a, dir, true), linux = driver_test_host(&a, dir, false);
@@ -208,7 +208,7 @@ TEST(choose_linking_directive_dynamic) {
     driver_test_write(&a, dir, "lib/fast.lib", static_lib_bytes());
     driver_test_write(&a, dir, "lib/fast.dll", test_dll(&a));
     driver_test_write(&a, dir, "lib/libfast.a", static_lib_bytes());
-    driver_test_write(&a, dir, "lib/libfast.so", str("not an ELF file"));
+    driver_test_write(&a, dir, "lib/libfast.so", make_test_elf(&a, nullptr));
     Diagnostics d = {};
     Ast_File *tree = driver_test_program(&a, dir, "fast :: #library,dynamic \"lib/fast\";\nmain :: () {}\n", &d);
     Library_Host windows = driver_test_host(&a, dir, true), linux = driver_test_host(&a, dir, false);
@@ -439,7 +439,7 @@ TEST(choose_linking_same_dynamic_file) {
                                     STR_ARG(absolute)));
     driver_test_write(&a, dir, "modules/n/module.rig", str("#scope_module\ndup :: #library \"../../shared/dup\";\n"));
     driver_test_write(&a, dir, "shared/dup.dll", test_dll(&a));
-    driver_test_write(&a, dir, "shared/libdup.so", str("not ELF"));
+    driver_test_write(&a, dir, "shared/libdup.so", make_test_elf(&a, nullptr));
     Diagnostics d = {};
     Ast_File *tree = driver_test_program(&a, dir, "#import \"m\";\n#import \"n\";\nmain :: () {}\n", &d);
     Library_Host windows = driver_test_host(&a, dir, true), linux = driver_test_host(&a, dir, false);
@@ -487,7 +487,7 @@ TEST(choose_linking_copy_clash) {
         driver_test_write(&a, dir, string_cstr(&a, string_printf(&a, "modules/%s/module.rig", m)),
                           str("#scope_module\ngreet :: #library \"lib/greet\";\n"));
         driver_test_write(&a, dir, string_cstr(&a, string_printf(&a, "modules/%s/lib/libgreet.so", m)),
-                          string_printf(&a, "module %s's", m));
+                          make_test_elf(&a, nullptr));
     }
     Diagnostics d = {};
     Ast_File *tree = driver_test_program(&a, dir, "#import \"a\";\n#import \"b\";\nmain :: () {}\n", &d);
@@ -502,9 +502,8 @@ TEST(choose_linking_copy_clash) {
 
 // A program under .build/tests/driver/NAME importing modules a and b,
 // which each declare a library, lib/A_NAME and lib/B_NAME, with a DLL and
-// a .so of their own (whose bytes aren't read under Windows' rules, nor a
-// .so's that isn't ELF under Linux'), and its choose_linking by Windows'
-// rules (`windows`) or Linux's.
+// a .so of their own, the .so with no SONAME, and its choose_linking by
+// Windows' rules (`windows`) or Linux's.
 static String choose_two_names(Arena *a, const char *name, const char *a_name, const char *b_name, bool windows) {
     String dir = driver_test_directory(a, name);
     const char *modules[] = {"a", "b"};
@@ -515,7 +514,7 @@ static String choose_two_names(Arena *a, const char *name, const char *a_name, c
         driver_test_write(a, dir, string_cstr(a, string_printf(a, "modules/%s/lib/%s.dll", modules[i], names[i])),
                           test_dll(a));
         driver_test_write(a, dir, string_cstr(a, string_printf(a, "modules/%s/lib/lib%s.so", modules[i], names[i])),
-                          string_printf(a, "module %s's", modules[i]));
+                          make_test_elf(a, nullptr));
     }
     Diagnostics d = {};
     Ast_File *tree = driver_test_program(a, dir, "#import \"a\";\n#import \"b\";\nmain :: () {}\n", &d);
@@ -537,14 +536,107 @@ TEST(choose_linking_copy_clash_case) {
     CHECK_STR(choose_two_names(&a, "choose_linking_copy_clash_case", "Greet", "greet", false),
               "D/modules/a/lib/libGreet.so dynamic as libGreet.so\n"
               "D/modules/b/lib/libgreet.so dynamic as libgreet.so\n");
-    // On Windows, any letter's case, as the system folds names': Ärger.dll
-    // is ärger.dll there. (On Linux os_fold_case folds only what Windows'
-    // rules fold here, the ASCII letters.)
-    if (HOST_IS_WINDOWS) {
-        CHECK_STR(choose_two_names(&a, "choose_linking_copy_clash_case", "\xC3\x84rger", "\xC3\xA4rger", true),
-                  "error: two libraries would be copied beside the program as '\xC3\xA4rger.dll': "
-                  "D/modules/a/lib/\xC3\x84rger.dll and D/modules/b/lib/\xC3\xA4rger.dll");
+    // A DLL name that isn't ASCII is refused before it could clash
+    // (choose_linking_dll_name_not_ascii).
+    arena_free(&a);
+}
+
+TEST(choose_linking_not_elf) {
+    // Under Linux's rules a #library's libBASE.so that isn't ELF, a linker
+    // script, is no dynamic file: without a static file, or as
+    // #library,dynamic, the library isn't found, the message saying why;
+    // with one, it links statically, and --dynamic can't make it dynamic.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_not_elf");
+    driver_test_write(&a, dir, "lib/libgreet.so", str("INPUT(libreal.so.1)\n"));
+    driver_test_write(&a, dir, "lib/libfast.so", str("INPUT(libreal.so.1)\n"));
+    Diagnostics d = {};
+    Ast_File *tree = driver_test_program(&a, dir,
+                                         "greet :: #library \"lib/greet\";\n"
+                                         "fast :: #library,dynamic \"lib/fast\";\n"
+                                         "main :: () {}\n",
+                                         &d);
+    Library_Host linux = driver_test_host(&a, dir, false);
+    CHECK_STR(choose(&a, dir, tree, &d, &linux, {}),
+              "1:19: there's no library 'D/lib/greet': D/lib/libgreet.so isn't an ELF shared library, and "
+              "D/lib/libgreet.a isn't there\n"
+              "2:26: there's no dynamic library 'D/lib/fast': D/lib/libfast.so isn't an ELF shared library; "
+              "#library,dynamic links only a dynamic one\n");
+    diag_free(&d);
+    driver_test_write(&a, dir, "lib/libgreet.a", static_lib_bytes());
+    tree = driver_test_program(&a, dir, "greet :: #library \"lib/greet\";\nmain :: () {}\n", &d);
+    CHECK_STR(choose(&a, dir, tree, &d, &linux, {}), "D/lib/libgreet.a static\n");
+    CHECK_STR(choose(&a, dir, tree, &d, &linux, words({"all"})), "D/lib/libgreet.a static\n");
+    CHECK_STR(choose(&a, dir, tree, &d, &linux, words({"greet"})),
+              "error: --dynamic greet: greet has no dynamic library (D/lib/libgreet.so isn't an ELF shared "
+              "library)");
+    array_free(&linux.linux_directories);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(choose_linking_soname_not_a_file_name) {
+    // Under Linux's rules a .so whose SONAME isn't a file's name is said at
+    // its string: a copy by that name would be written elsewhere, outside
+    // the program's directory with "..", or not at all, and the program,
+    // which asks the loader for its SONAME, wouldn't find it.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_soname_not_a_file_name");
+    Diagnostics d = {};
+    driver_test_write(&a, dir, "lib/libgreet.so", make_test_elf(&a, nullptr));
+    Ast_File *tree = driver_test_program(&a, dir, "greet :: #library \"lib/greet\";\nmain :: () {}\n", &d);
+    Library_Host linux = driver_test_host(&a, dir, false);
+    const char *sonames[] = {"../escaped.so", "sub/libgreet.so", "/", "", ".", ".."};
+    for (const char *soname : sonames) {
+        driver_test_write(&a, dir, "lib/libgreet.so", make_test_elf(&a, soname));
+        CHECK_STR(choose(&a, dir, tree, &d, &linux, {}),
+                  string_cstr(&a, string_printf(&a,
+                                                "1:19: D/lib/libgreet.so has the SONAME '%s', which isn't a file's "
+                                                "name\n",
+                                                soname)));
     }
+    // Under Windows' rules no .so is read.
+    driver_test_write(&a, dir, "lib/greet.dll", test_dll(&a));
+    Library_Host windows = driver_test_host(&a, dir, true);
+    CHECK_STR(choose(&a, dir, tree, &d, &windows, {}), "D/lib/greet.dll dynamic as greet.dll\n");
+    array_free(&windows.linux_directories);
+    array_free(&linux.linux_directories);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(choose_linking_dll_name_not_ascii) {
+    // Under Windows' rules a dynamic library whose DLL's name isn't ASCII
+    // is said at its string, a system library's too: the loader reads the
+    // names a program imports in the ANSI code page, and wouldn't find it.
+    // Linked statically, its name doesn't matter.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_dll_name_not_ascii");
+    driver_test_write(&a, dir, "lib/\xC3\xA4rger.dll", test_dll(&a));
+    driver_test_write(&a, dir, "sys/\xC3\xA4rger.dll", test_dll(&a));
+    Diagnostics d = {};
+    Ast_File *tree = driver_test_program(&a, dir, "aerger :: #library \"lib/\xC3\xA4rger\";\nmain :: () {}\n", &d);
+    Library_Host windows = driver_test_host(&a, dir, true);
+    CHECK_STR(choose(&a, dir, tree, &d, &windows, {}),
+              "1:20: D/lib/\xC3\xA4rger.dll can't be linked dynamically: Windows finds a program's DLLs by ASCII "
+              "names only\n");
+    driver_test_write(&a, dir, "lib/\xC3\xA4rger.lib", static_lib_bytes());
+    CHECK_STR(choose(&a, dir, tree, &d, &windows, {}), "D/lib/\xC3\xA4rger.lib static\n");
+    diag_free(&d);
+    tree = driver_test_program(&a, dir, "s :: #system_library \"\xC3\xA4rger\";\nmain :: () {}\n", &d);
+    CHECK_STR(choose(&a, dir, tree, &d, &windows, {}),
+              "1:22: D/sys/\xC3\xA4rger.dll can't be linked dynamically: Windows finds a program's DLLs by ASCII "
+              "names only\n");
+    // Under Linux's rules a .so's name is bytes, which the loader takes as
+    // they are.
+    driver_test_write(&a, dir, "lib/lib\xC3\xA4rger.so", make_test_elf(&a, nullptr));
+    diag_free(&d);
+    tree = driver_test_program(&a, dir, "aerger :: #library,dynamic \"lib/\xC3\xA4rger\";\nmain :: () {}\n", &d);
+    Library_Host linux = driver_test_host(&a, dir, false);
+    CHECK_STR(choose(&a, dir, tree, &d, &linux, {}), "D/lib/lib\xC3\xA4rger.so dynamic as lib\xC3\xA4rger.so\n");
+    array_free(&windows.linux_directories);
+    array_free(&linux.linux_directories);
+    diag_free(&d);
     arena_free(&a);
 }
 
@@ -635,6 +727,44 @@ TEST(copy_libraries_onto_itself) {
     array_free(&libraries);
     arena_free(&a);
 }
+
+#ifndef _WIN32
+TEST(copy_libraries_replaces_a_copy) {
+    // On Linux a copy an earlier build left next to the program is replaced
+    // by a new file, never rewritten in place: a program still running from
+    // that build has the old one mapped. Nothing else is left beside it.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "copy_libraries_replaces_a_copy");
+    driver_test_write(&a, dir, "lib/libgreet.so", str("the first build's"));
+    CHECK(os_make_directories(string_printf(&a, STR_FMT "/out", STR_ARG(dir))));
+    String copy = string_printf(&a, STR_FMT "/out/libgreet.so", STR_ARG(dir));
+    Array<Link_Library> libraries = {};
+    Link_Library l = {};
+    l.file = string_printf(&a, STR_FMT "/lib/libgreet.so", STR_ARG(dir));
+    l.dynamic = true;
+    l.copy_as = str("libgreet.so");
+    array_add(&libraries, l);
+    String executable = string_printf(&a, STR_FMT "/out/main", STR_ARG(dir));
+    String error = {};
+    CHECK(copy_libraries(&a, libraries, executable, &error));
+    u64 before[3] = {}, after[3] = {};
+    CHECK(os_file_id(copy, before));
+    driver_test_write(&a, dir, "lib/libgreet.so", str("the second build's"));
+    CHECK(copy_libraries(&a, libraries, executable, &error));
+    CHECK_STR(error, "");
+    CHECK(os_file_id(copy, after));
+    CHECK(memcmp(before, after, sizeof before) != 0);
+    String bytes = {};
+    CHECK(os_read_file(&a, copy, &bytes));
+    CHECK_STR(bytes, "the second build's");
+    Array<String> names = {};
+    CHECK(os_list_directory(&a, string_printf(&a, STR_FMT "/out", STR_ARG(dir)), &names));
+    CHECK_EQ(names.count, 1);
+    array_free(&names);
+    array_free(&libraries);
+    arena_free(&a);
+}
+#endif
 
 #ifdef _WIN32
 // ---------------------------------------------------------------------------

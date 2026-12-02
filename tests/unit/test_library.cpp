@@ -286,7 +286,7 @@ TEST(library_files_windows) {
     Library_Files files = {};
     library_find(&a, &host, str("d/lib/greet"), dir, &files);
     CHECK_STR(files.static_file, string_cstr(&a, lib));
-    CHECK_STR(files.import_library, "");
+    CHECK(!files.import_library);
     CHECK_STR(files.dynamic_file, "");
     CHECK_STR(files.run_file, "");
     check_looked(&a, &host, &files, "d/lib/greet.lib", "d/lib/greet.dll", "d/lib/greet.lib and d/lib/greet.dll");
@@ -304,7 +304,7 @@ TEST(library_files_windows) {
     CHECK(os_remove_tree(lib));
     library_find(&a, &host, str("d/lib/greet"), dir, &files);
     CHECK_STR(files.static_file, "");
-    CHECK_STR(files.import_library, "");
+    CHECK(!files.import_library);
     CHECK_STR(files.dynamic_file, string_cstr(&a, dll));
     CHECK_STR(files.run_file, string_cstr(&a, dll));
     array_free(&files.looked);
@@ -326,7 +326,7 @@ TEST(library_files_windows) {
     check_looked(&a, &host, &files, "greet.lib", "greet.dll", "greet.lib and greet.dll");
     array_free(&files.looked);
 
-    // An absolute base, as a module's library has (Decision 5), is opened
+    // An absolute base, as a module's library has (spec 7.6), is opened
     // as it is, wherever rig runs, and named so.
     const char *lib_name = string_cstr(&a, library_test_path(&a, dir, "greet.lib"));
     const char *dll_name = string_cstr(&a, library_test_path(&a, dir, "greet.dll"));
@@ -340,14 +340,13 @@ TEST(library_files_windows) {
 }
 
 TEST(library_files_windows_import_library) {
-    // Settled 1: a PATH.lib that is an import library, as lld-link and
-    // Visual Studio write beside a DLL, is no static file. With its DLL the
+    // A PATH.lib that is an import library, as lld-link and Visual Studio
+    // write beside a DLL, is no static file (spec 10.6). With its DLL the
     // library is the DLL's; without, the import library is all there is,
-    // for Decision 5's message.
+    // for choose_linking's message saying so.
     Arena a = arena_make();
     String dir = library_test_directory(&a, "library_files_windows_import_library");
     Library_Host host = {true, {}, {}};
-    String lib = library_test_path(&a, dir, "d/lib/greet.lib");
     String dll = library_test_path(&a, dir, "d/lib/greet.dll");
     library_test_write(&a, dir, "d/lib/greet.lib", test_import_library(&a));
     library_test_write(&a, dir, "d/lib/greet.dll", test_dll(&a));
@@ -355,7 +354,7 @@ TEST(library_files_windows_import_library) {
     Library_Files files = {};
     library_find(&a, &host, str("d/lib/greet"), dir, &files);
     CHECK_STR(files.static_file, "");
-    CHECK_STR(files.import_library, string_cstr(&a, lib));
+    CHECK(files.import_library);
     CHECK_STR(files.dynamic_file, string_cstr(&a, dll));
     CHECK_STR(files.run_file, string_cstr(&a, dll));
     array_free(&files.looked);
@@ -363,7 +362,7 @@ TEST(library_files_windows_import_library) {
     CHECK(os_remove_tree(dll));
     library_find(&a, &host, str("d/lib/greet"), dir, &files);
     CHECK_STR(files.static_file, "");
-    CHECK_STR(files.import_library, string_cstr(&a, lib));
+    CHECK(files.import_library);
     CHECK_STR(files.dynamic_file, "");
     CHECK_STR(files.run_file, "");
     check_looked(&a, &host, &files, "d/lib/greet.lib", "d/lib/greet.dll", "d/lib/greet.lib and d/lib/greet.dll");
@@ -374,7 +373,7 @@ TEST(library_files_windows_import_library) {
     library_test_write(&a, dir, "d/lib/libgreet.a", test_import_library(&a));
     library_find(&a, &linux, str("d/lib/greet"), dir, &files);
     CHECK_STR(files.static_file, string_cstr(&a, library_test_path(&a, dir, "d/lib/libgreet.a")));
-    CHECK_STR(files.import_library, "");
+    CHECK(!files.import_library);
     array_free(&files.looked);
     arena_free(&a);
 }
@@ -390,7 +389,7 @@ TEST(library_files_linux) {
     Library_Files files = {};
     library_find(&a, &host, str("d/lib/greet"), dir, &files);
     CHECK_STR(files.static_file, string_cstr(&a, archive));
-    CHECK_STR(files.import_library, "");
+    CHECK(!files.import_library);
     CHECK_STR(files.dynamic_file, "");
     CHECK_STR(files.run_file, "");
     check_looked(&a, &host, &files, "d/lib/libgreet.a", "d/lib/libgreet.so",
@@ -428,7 +427,7 @@ TEST(library_files_linux) {
     check_looked(&a, &host, &files, "libgreet.a", "libgreet.so", "libgreet.a and libgreet.so");
     array_free(&files.looked);
 
-    // An absolute base, as a module's library has (Decision 5): lib goes
+    // An absolute base, as a module's library has (spec 7.6): lib goes
     // before its last name, and the file is opened as it is, wherever rig
     // runs. Its separators are '/', which Linux's rules split at.
     String so = library_test_path(&a, dir, "libgreet.so");
@@ -445,6 +444,32 @@ TEST(library_files_linux) {
     arena_free(&a);
 }
 
+TEST(library_files_linux_not_elf) {
+    // Under Linux's rules a libBASE.so that isn't ELF, a development
+    // package's linker script, is no dynamic file (not_elf): the library is
+    // its static file's then, or isn't found. A #run still loads it, for
+    // the loader to say what's wrong with it.
+    Arena a = arena_make();
+    String dir = library_test_directory(&a, "library_files_linux_not_elf");
+    Library_Host host = {false, {}, {}};
+    String shared = library_test_path(&a, dir, "lib/libgreet.so");
+    library_test_write(&a, dir, "lib/libgreet.so", str("INPUT(libreal.so.1)\n"));
+    Library_Files files = {};
+    library_find(&a, &host, str("lib/greet"), dir, &files);
+    CHECK_STR(files.static_file, "");
+    CHECK_STR(files.dynamic_file, "");
+    CHECK(files.not_elf);
+    CHECK_STR(files.run_file, string_cstr(&a, shared));
+    array_free(&files.looked);
+
+    library_test_write(&a, dir, "lib/libgreet.so", make_test_elf(&a, nullptr));
+    library_find(&a, &host, str("lib/greet"), dir, &files);
+    CHECK_STR(files.dynamic_file, string_cstr(&a, shared));
+    CHECK(!files.not_elf);
+    array_free(&files.looked);
+    arena_free(&a);
+}
+
 TEST(system_library_windows) {
     Arena a = arena_make();
     String dir = library_test_directory(&a, "system_library_windows");
@@ -455,7 +480,7 @@ TEST(system_library_windows) {
     system_library_find(&a, &host, str("opengl32"), &files);
     String dll = library_test_path(&a, dir, "opengl32.dll");
     CHECK_STR(files.static_file, "");
-    CHECK_STR(files.import_library, "");
+    CHECK(!files.import_library);
     CHECK_STR(files.dynamic_file, string_cstr(&a, dll));
     CHECK_STR(files.run_file, string_cstr(&a, dll));
     array_free(&files.looked);
@@ -922,22 +947,29 @@ TEST(import_library_detection) {
 TEST(elf_soname_reads) {
     Arena a = arena_make();
     String soname = {};
-    CHECK(elf_soname(&a, make_test_elf(&a, "libgreet.so.3"), &soname));
+    bool named = false;
+    CHECK(elf_soname(&a, make_test_elf(&a, "libgreet.so.3"), &soname, &named));
     CHECK_STR(soname, "libgreet.so.3");
+    CHECK(named);
     soname = str("left over");
-    CHECK(elf_soname(&a, make_test_elf(&a, nullptr), &soname));
+    CHECK(elf_soname(&a, make_test_elf(&a, nullptr), &soname, &named));
     CHECK_STR(soname, "");
+    CHECK(!named);
+    // An empty SONAME is one, told from none.
+    CHECK(elf_soname(&a, make_test_elf(&a, ""), &soname, &named));
+    CHECK_STR(soname, "");
+    CHECK(named);
 
     // Not little-endian ELF64: a linker script, nothing, a 32-bit ELF, a
     // big-endian one.
-    CHECK(!elf_soname(&a, str("/* GNU ld script */\nGROUP ( libm.so.6 )\n"), &soname));
-    CHECK(!elf_soname(&a, {}, &soname));
+    CHECK(!elf_soname(&a, str("/* GNU ld script */\nGROUP ( libm.so.6 )\n"), &soname, &named));
+    CHECK(!elf_soname(&a, {}, &soname, &named));
     String elf32 = string_copy(&a, make_test_elf(&a, "libgreet.so.3"));
     ((u8 *)elf32.data)[4] = 1;
-    CHECK(!elf_soname(&a, elf32, &soname));
+    CHECK(!elf_soname(&a, elf32, &soname, &named));
     String big_endian = string_copy(&a, make_test_elf(&a, "libgreet.so.3"));
     ((u8 *)big_endian.data)[5] = 2;
-    CHECK(!elf_soname(&a, big_endian, &soname));
+    CHECK(!elf_soname(&a, big_endian, &soname, &named));
 
     // Program headers 40 bytes apart (e_phentsize), fewer than ELF64's 56:
     // no SONAME is read through them, though each holds the fields read.
@@ -946,17 +978,20 @@ TEST(elf_soname_reads) {
     put_le(headers + 54, 40, 2);
     for (int i = 1; i < 3; i++) memmove(headers + 64 + 40 * i, headers + 64 + 56 * i, 40);
     soname = str("left over");
-    CHECK(elf_soname(&a, narrow, &soname));
+    CHECK(elf_soname(&a, narrow, &soname, &named));
     CHECK_STR(soname, "");
+    CHECK(!named);
 
     // Damaged past the header: DT_SONAME past the string table's end, and
     // a PT_DYNAMIC past the file's. ELF still, with no SONAME to give.
     String distant = string_copy(&a, make_test_elf(&a, "libgreet.so.3"));
     put_le((u8 *)distant.data + 0x118, 0x1000, 8);
-    CHECK(elf_soname(&a, distant, &soname));
+    CHECK(elf_soname(&a, distant, &soname, &named));
     CHECK_STR(soname, "");
+    CHECK(!named);
     String cut = string_slice(make_test_elf(&a, "libgreet.so.3"), 0, 0x108);
-    CHECK(elf_soname(&a, cut, &soname));
+    CHECK(elf_soname(&a, cut, &soname, &named));
     CHECK_STR(soname, "");
+    CHECK(!named);
     arena_free(&a);
 }

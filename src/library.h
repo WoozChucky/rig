@@ -41,17 +41,21 @@ Library_Host library_host_rules(Arena *a);
 // Each path is absolute, in the host's form, for opening; `looked` names
 // them as messages do.
 struct Library_Files {
-    String static_file;     // PATH.lib, DIR/libBASE.a; empty when none. Never an import library
-    String import_library;  // Windows: PATH.lib when it is an import library (is_import_library), which then
-                            // isn't static_file; empty otherwise. Only for the message of an import library
-                            // with no DLL beside it: a DLL is linked through the import library Rig makes of
-                            // it (import_definition), never through this one
-    String dynamic_file;    // PATH.dll, DIR/libBASE.so, a system library's file; empty when none
-    String run_file;        // what a #run loads: dynamic_file, or, for a Linux system library whose
-                            // libNAME.so is a linker script, the highest libNAME.so.N beside it; empty when
-                            // none
-    Array<String> looked;   // what was looked for, as messages name it, in order: a new array, the
-                            // caller's to free
+    String static_file;    // PATH.lib, DIR/libBASE.a; empty when none. Never an import library
+    bool import_library;   // Windows: PATH.lib is there and is an import library (is_import_library), so
+                           // it isn't static_file. Only for the message of an import library with no DLL
+                           // beside it: a DLL is linked through the import library Rig makes of it
+                           // (import_definition), never through this one
+    String dynamic_file;   // PATH.dll, DIR/libBASE.so, a system library's file; empty when none
+    bool not_elf;          // Linux: a #library's DIR/libBASE.so is there but isn't an ELF file, as a
+                           // linker script isn't, so it isn't dynamic_file (library_find says why). Only
+                           // for the messages
+    String run_file;       // what a #run loads: dynamic_file, or, for a Linux system library whose
+                           // libNAME.so is a linker script, the highest libNAME.so.N beside it, or for a
+                           // #library's libBASE.so that isn't ELF the file itself, so the loader says
+                           // what's wrong with it; empty when none
+    Array<String> looked;  // what was looked for, as messages name it, in order: a new array, the
+                           // caller's to free
 };
 
 // A #library's files: `written_base` is Ast_Library.written_base, the path
@@ -61,7 +65,13 @@ struct Library_Files {
 // .lib read whole to tell an import library from a static one. Linux's:
 // DIR/libBASE.a and DIR/libBASE.so, DIR and BASE being written_base's
 // directory, if it has one, and last name. Each is taken when it's a file
-// (os_is_file): a directory of the name isn't one. *files is set whole.
+// (os_is_file): a directory of the name isn't one. Under Linux's rules a
+// libBASE.so that isn't an ELF file, a linker script as a development
+// package's libNAME.so may be, is no dynamic file (not_elf): copied alone
+// into .build/libs/K for linking, a script's relative INPUT isn't found,
+// and the copy beside the program would be the script, which the loader
+// can't load. (A system library's script is another matter: see
+// system_library_find.) *files is set whole.
 void library_find(Arena *a, const Library_Host *host, String written_base, String current_directory,
                   Library_Files *files);
 
@@ -92,18 +102,18 @@ struct Dll_Export {
 };
 
 // A 64-bit x64 PE DLL's named exports, in its export table's order, which
-// is by name, added to *exports, each name in the arena. A function in a
-// section that isn't executable is data; one forwarded to another DLL (its
-// RVA inside the export directory) is code, as the loader follows it; one
-// exported by ordinal alone has no name, and is left out. A DLL with no
-// export directory exports nothing. False for anything else, with *why
-// what follows the file's name in a message ("'PATH' isn't ..."): "isn't
-// a 64-bit Windows DLL" (no PE, a 32-bit or another machine's file, an
-// executable that isn't a DLL), or "is a DLL whose export table is
-// damaged" (a place in it no section holds, or whose bytes the file
-// doesn't have, past its section's or the file's end, an ordinal past the
-// table of functions, a name that is empty or has no end); *exports is
-// then as it was. Never reads past `bytes`.
+// is by name, added to *exports, each name in the arena. An export whose
+// RVA is in a section that isn't executable is data; one forwarded to
+// another DLL (its RVA inside the export directory) is code, as the loader
+// follows it; one exported by ordinal alone has no name, and is left out. A
+// DLL with no export directory exports nothing. False for anything else,
+// with *why what follows the file's name in a message ("'PATH' isn't ..."):
+// "isn't a 64-bit Windows DLL" (no PE, a 32-bit or another machine's file,
+// an executable that isn't a DLL), or "is a DLL whose export table is
+// damaged" (a place in it no section holds, or whose bytes the file doesn't
+// have, past its section's or the file's end, an ordinal past the table of
+// functions, a name that is empty or has no end); *exports is then as it
+// was. Never reads past `bytes`.
 bool dll_exports(Arena *a, String bytes, Array<Dll_Export> *exports, String *why);
 
 // The module-definition (.def) text lld-link /lib makes an import library
@@ -128,8 +138,10 @@ bool is_import_library(String bytes);
 // An ELF file's SONAME, its DT_SONAME (the name a program linked with it
 // asks the loader for), in *soname, from the PT_DYNAMIC its program
 // headers give and the string table DT_STRTAB names, through the PT_LOAD
-// that maps it. Empty when it has none, also when its dynamic section or
-// string table is damaged or past the file's end. False when `bytes` isn't
+// that maps it, and *named true. *named is false, and *soname empty, when
+// it has none, also when its dynamic section or string table is damaged or
+// past the file's end; so an empty SONAME, which ld.lld would record as
+// the name the program needs, is told from none. False when `bytes` isn't
 // a 64-bit little-endian ELF file, as a linker script (glibc's libm.so)
 // isn't.
-bool elf_soname(Arena *a, String bytes, String *soname);
+bool elf_soname(Arena *a, String bytes, String *soname, bool *named);

@@ -3,16 +3,6 @@
 
 #include "link.h"
 
-// "a", "a or b", "a, b or c".
-static String list_with_or(Arena *a, Array<String> items) {
-    String all = string_printf(a, "");
-    for (s64 i = 0; i < items.count; i++) {
-        const char *separator = i == 0 ? "" : i == items.count - 1 ? " or " : ", ";
-        all = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(all), separator, STR_ARG(items[i]));
-    }
-    return all;
-}
-
 // Both libraries, side by side: libm.so.6 is glibc's own, installed with
 // libc.so.6, so the program gets the two of one glibc. The candidates'
 // order picks among directories that have both: a 64-bit one is listed
@@ -33,7 +23,7 @@ bool find_libc_directory(Arena *a, Array<String> candidates, String *dir, String
     *error = string_printf(a,
                            "glibc's libc.so.6 and libm.so.6 weren't found side by side in " STR_FMT
                            "; Rig links programs against glibc, the C library of most Linux systems",
-                           STR_ARG(list_with_or(a, candidates)));
+                           STR_ARG(string_list(a, candidates, " or ")));
     return false;
 }
 
@@ -152,11 +142,9 @@ Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<Stri
 // True when `l` goes on ld.lld's line by its directory and file name,
 // -L DIR -l:FILE, as a dynamic library that isn't the system's and is
 // copied as its file's name does (link_command_linux); *name is FILE, the
-// part of l->file after its last '/', either way.
+// last name of l->file, either way.
 static bool linked_by_name(const Link_Library *l, String *name) {
-    s64 slash = l->file.count;
-    while (slash > 0 && l->file.data[slash - 1] != '/') slash--;
-    *name = string_slice(l->file, slash, l->file.count - slash);
+    *name = path_last_name(l->file, false);
     return l->dynamic && !l->system && string_eq(l->copy_as, *name);
 }
 
@@ -257,8 +245,9 @@ Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_
     // 10.6). Not -lc -lm, which find libc.so and libm.so, the development
     // files' linker scripts. ld.lld takes shared libraries in any order, but
     // the order is the one the dynamic loader searches them in at run time,
-    // so libc.so.6 goes first: a name both export (copysign, frexp, ldexp,
-    // modf, scalbn) is libc's. Between the two, as libc.so's script has it
+    // so libc.so.6 goes before libm.so.6 (after the program's libraries,
+    // above): a name both export (copysign, frexp, ldexp, modf, scalbn) is
+    // libc's. Between the two, as libc.so's script has it
     // (AS_NEEDED), glibc's dynamic loader, for the few names only it exports
     // (__tls_get_addr, _r_debug), which the interpreter finds too (spec
     // 10.8): --as-needed makes it a library the program needs only when the

@@ -42,9 +42,7 @@ static bool make_import_library(Arena *a, String lld_link, String dll, s64 index
         arena_free(&scratch);
         return false;
     }
-    s64 start = dll.count;
-    while (start > 0 && dll.data[start - 1] != '\\' && dll.data[start - 1] != '/') start--;
-    String name = string_slice(dll, start, dll.count - start);
+    String name = path_last_name(dll, true);
     String stem = name.count > 4 ? string_slice(name, 0, name.count - 4) : name;
     String text = import_definition(a, name, exports);
     array_free(&exports);

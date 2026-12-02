@@ -29,16 +29,6 @@ static String opened_path(Arena *a, String directory, String path) {
     return path_join(a, directory, path);
 }
 
-// "a", "a and b", "a, b and c".
-static String list_with_and(Arena *a, Array<String> items) {
-    String all = string_printf(a, "");
-    for (s64 i = 0; i < items.count; i++) {
-        const char *separator = i == 0 ? "" : i == items.count - 1 ? " and " : ", ";
-        all = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(all), separator, STR_ARG(items[i]));
-    }
-    return all;
-}
-
 // Whether `path` is a file and an import library. One that can't be read
 // is taken for a static library: the linker then says what's wrong with it.
 // The file is read whole into an arena of its own, freed before returning,
@@ -51,6 +41,28 @@ static bool file_is_import_library(String path) {
     return import;
 }
 
+// The first bytes of a file, os_read_file_parts' context in is_elf_file.
+struct File_Start {
+    u8 bytes[4];
+    s64 count;
+};
+
+// Takes a part's bytes until there are four, then stops the reading.
+static bool take_file_start(void *context, String part) {
+    File_Start *start = (File_Start *)context;
+    for (s64 i = 0; i < part.count && start->count < 4; i++) start->bytes[start->count++] = part.data[i];
+    return start->count < 4;
+}
+
+// Whether the file starts as ELF does, "\x7fELF". Only its first part is
+// read, so a big library (libLLVM.so's hundreds of megabytes) costs no more
+// than a small one.
+static bool is_elf_file(String path) {
+    File_Start start = {};
+    os_read_file_parts(path, take_file_start, &start);
+    return start.count == 4 && memcmp(start.bytes, "\x7f" "ELF", 4) == 0;
+}
+
 void library_find(Arena *a, const Library_Host *host, String written_base, String current_directory,
                   Library_Files *files) {
     *files = {};
@@ -61,10 +73,8 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
     } else {
         // Linux's names put lib before the last name: lib/raylib's are
         // lib/libraylib.a and lib/libraylib.so. Only '/' separates there.
-        s64 last = written_base.count;
-        while (last > 0 && written_base.data[last - 1] != '/') last--;
-        String directory = string_slice(written_base, 0, last);
-        String base = string_slice(written_base, last, written_base.count - last);
+        String base = path_last_name(written_base, false);
+        String directory = string_slice(written_base, 0, written_base.count - base.count);
         static_name = string_printf(a, STR_FMT "lib" STR_FMT ".a", STR_ARG(directory), STR_ARG(base));
         dynamic_name = string_printf(a, STR_FMT "lib" STR_FMT ".so", STR_ARG(directory), STR_ARG(base));
     }
@@ -78,13 +88,17 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
         // and lld-link write one beside a DLL. That one is no static library:
         // the library is then the DLL's, linked dynamically.
         if (host->windows && file_is_import_library(static_path)) {
-            files->import_library = static_path;
+            files->import_library = true;
         } else {
             files->static_file = static_path;
         }
     }
     if (os_is_file(dynamic_path)) {
-        files->dynamic_file = dynamic_path;
+        // Linux: a libBASE.so that isn't ELF is no shared library rig can
+        // link or copy (library.h). A #run still tries it, and the loader
+        // says why it can't load it.
+        files->not_elf = !host->windows && !is_elf_file(dynamic_path);
+        if (!files->not_elf) files->dynamic_file = dynamic_path;
         files->run_file = dynamic_path;
     }
 }
@@ -131,28 +145,6 @@ static String highest_numbered(Arena *a, String directory, String prefix) {
     return best;
 }
 
-// The first bytes of a file, os_read_file_parts' context in is_elf_file.
-struct File_Start {
-    u8 bytes[4];
-    s64 count;
-};
-
-// Takes a part's bytes until there are four, then stops the reading.
-static bool take_file_start(void *context, String part) {
-    File_Start *start = (File_Start *)context;
-    for (s64 i = 0; i < part.count && start->count < 4; i++) start->bytes[start->count++] = part.data[i];
-    return start->count < 4;
-}
-
-// Whether the file starts as ELF does, "\x7fELF". Only its first part is
-// read, so a big library (libLLVM.so's hundreds of megabytes) costs no more
-// than a small one.
-static bool is_elf_file(String path) {
-    File_Start start = {};
-    os_read_file_parts(path, take_file_start, &start);
-    return start.count == 4 && memcmp(start.bytes, "\x7f" "ELF", 4) == 0;
-}
-
 void system_library_find(Arena *a, const Library_Host *host, String name, Library_Files *files) {
     *files = {};
     if (host->windows) {
@@ -190,9 +182,10 @@ void system_library_find(Arena *a, const Library_Host *host, String name, Librar
 }
 
 String library_looked_text(Arena *a, const Library_Host *host, const Library_Files *files, bool system) {
-    String text = list_with_and(a, files->looked);
+    String text = string_list(a, files->looked, " and ");
     if (system && !host->windows) {
-        text = string_printf(a, STR_FMT " in " STR_FMT, STR_ARG(text), STR_ARG(list_with_and(a, host->linux_directories)));
+        String directories = string_list(a, host->linux_directories, " and ");
+        text = string_printf(a, STR_FMT " in " STR_FMT, STR_ARG(text), STR_ARG(directories));
     }
     return text;
 }
@@ -420,11 +413,12 @@ bool is_import_library(String bytes) {
 static const u64 ELF_PT_LOAD = 1, ELF_PT_DYNAMIC = 2;
 static const u64 ELF_DT_NULL = 0, ELF_DT_STRTAB = 5, ELF_DT_SONAME = 14;
 
-bool elf_soname(Arena *a, String bytes, String *soname) {
+bool elf_soname(Arena *a, String bytes, String *soname, bool *named) {
     if (bytes.count < 64 || memcmp(bytes.data, "\x7f" "ELF", 4) != 0 || bytes.data[4] != 2 || bytes.data[5] != 1) {
         return false;
     }
     *soname = {};
+    *named = false;
     u64 headers = 0, header_size = 0, header_count = 0;
     file_number(bytes, 32, 8, &headers);
     file_number(bytes, 54, 2, &header_size);
@@ -470,7 +464,10 @@ bool elf_soname(Arena *a, String bytes, String *soname) {
         // Each part is at most the file's size, so the sum can't wrap.
         if (strtab - address > (u64)bytes.count || place > (u64)bytes.count) return true;
         String name = {};
-        if (file_text(bytes, strtab - address + place + name_at, &name)) *soname = string_copy(a, name);
+        if (file_text(bytes, strtab - address + place + name_at, &name)) {
+            *soname = string_copy(a, name);
+            *named = true;
+        }
         return true;
     }
     return true;

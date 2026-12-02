@@ -571,6 +571,35 @@ TEST(source_path_is_absolute_and_normalised) {
     arena_free(&a);
 }
 
+TEST(path_last_name_after_the_last_separator) {
+    // '/' always; '\' and a drive's ':' only by Windows' rules. A name
+    // alone, or a path ending in a separator, is itself, or nothing.
+    CHECK_STR(path_last_name(str("lib/libgreet.so"), false), "libgreet.so");
+    CHECK_STR(path_last_name(str("/usr/lib/libz.so.1"), false), "libz.so.1");
+    CHECK_STR(path_last_name(str("lib\\greet.dll"), false), "lib\\greet.dll");
+    CHECK_STR(path_last_name(str("C:\\lib/greet.dll"), true), "greet.dll");
+    CHECK_STR(path_last_name(str("C:\\lib\\greet.dll"), true), "greet.dll");
+    CHECK_STR(path_last_name(str("C:main.exe"), true), "main.exe");
+    CHECK_STR(path_last_name(str("C:main.exe"), false), "C:main.exe");
+    CHECK_STR(path_last_name(str("main"), true), "main");
+    CHECK_STR(path_last_name(str("out/"), false), "");
+    CHECK_STR(path_last_name(str(""), false), "");
+}
+
+TEST(string_list_joins_for_a_message) {
+    Arena a = arena_make();
+    Array<String> items = {};
+    CHECK_STR(string_list(&a, items, " and "), "");
+    array_add(&items, str("a"));
+    CHECK_STR(string_list(&a, items, " and "), "a");
+    array_add(&items, str("b"));
+    CHECK_STR(string_list(&a, items, " or "), "a or b");
+    array_add(&items, str("c"));
+    CHECK_STR(string_list(&a, items, " and "), "a, b and c");
+    array_free(&items);
+    arena_free(&a);
+}
+
 // load_path on Windows (`windows` true) or Linux: `written`, the path of a
 // #load, from the file at `from`.
 static String loaded(Arena *a, const char *from, const char *written, bool windows) {
