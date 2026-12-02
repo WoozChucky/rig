@@ -1,0 +1,4 @@
+:
+--dynamic greet : greet
+--dynamic all : greet
+--dynamic greet.greet : greet

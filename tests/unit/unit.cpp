@@ -364,7 +364,6 @@ int main(int argc, char **argv) {
 #include "test_llvm.cpp"
 #include "test_link.cpp"
 #include "test_build_report.cpp"
-#include "test_driver.cpp"
 #include "test_grammar.cpp"
 #include "test_version.cpp"
 #include "test_interp.cpp"
@@ -374,3 +373,6 @@ int main(int argc, char **argv) {
 #include "test_cache.cpp"
 #include "test_package.cpp"
 #include "test_library.cpp"
+// After test_library.cpp: its tests of choosing libraries write the
+// library files that one makes.
+#include "test_driver.cpp"

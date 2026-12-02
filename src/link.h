@@ -17,6 +17,16 @@
 // its development files (crt1.o, libc.so's linker script), which a program
 // linked with until issue #125.
 //
+// A program's C libraries (spec 7.6, 10.6), which the driver finds and
+// chooses static or dynamic (driver.cpp's choose_linking), go on the line
+// after the program's objects, in the order declared. On Windows a static
+// library is given by its path, and a dynamic one through the import
+// library link_executable makes of its DLL, in the build's .build/imports;
+// on Linux a static one by its path, a dynamic one by its directory and
+// file name (-L DIR -l:FILE), and a system one by its path. A dynamic
+// library the program ships is copied next to it by the driver, and on
+// Linux the program then looks for it there (-rpath $ORIGIN).
+//
 // The command lines and the file checks (link.cpp) are compiled on both
 // hosts, so both are tested everywhere; link_executable (link_windows.cpp,
 // link_linux.cpp) only on its own.
@@ -54,32 +64,57 @@ Array<String> linux_rig_files(Arena *a, String runtime_dir);
 // installing Rig.
 bool check_rig_files(Arena *a, Array<String> paths, const char *build_script, String *error);
 
+// One of a program's libraries as it goes on the link line, chosen static
+// or dynamic by driver.cpp's choose_linking (spec 7.6).
+struct Link_Library {
+    String file;     // absolute: the static library; a dynamic one's DLL (on Windows link_executable makes its
+                     // import library and links that) or .so; a system one's file. A copied library is
+                     // copied from it
+    bool dynamic;    // linked dynamically
+    bool system;     // a #system_library: never copied
+    String copy_as;  // the name it's copied next to the program as: STEM.dll on Windows, a .so's SONAME or
+                     // else its file name on Linux; empty when it isn't copied (a static or system one)
+};
+
 // lld-link's arguments, argv[0] included:
 //   LLD_LINK /NOLOGO /INCREMENTAL:NO /SUBSYSTEM:CONSOLE /MACHINE:X64
 //            /OUT:OUTPUT /DEBUG:FULL /PDB:OUTPUT_WITHOUT_EXE.pdb
 //            /NODEFAULTLIB /lldignoreenv /ENTRY:mainCRTStartup OBJECTS...
-//            DIR\rig_runtime.lib DIR\ucrtbase.lib DIR\kernel32.lib
+//            LIBRARIES... DIR\rig_runtime.lib DIR\ucrtbase.lib DIR\kernel32.lib
 // LLD_LINK and the three libraries being rig_files, windows_rig_files'
 // list, in its order, the paths check_rig_files checked; DIR is the
-// directory of Rig's runtime, rig.exe's. The PDB, the program's debug
+// directory of Rig's runtime, rig.exe's. LIBRARIES are the program's
+// libraries' files in their order, as they go on the line: a static
+// library's, or a dynamic one's import library, which link_executable has
+// put in its DLL's place by then. The PDB, the program's debug
 // information, is written beside it: hello.exe's is hello.pdb.
-Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<String> objects, String output);
+Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<String> objects,
+                                   Array<Link_Library> libraries, String output);
 
 // ld.lld's arguments, argv[0] included:
 //   LD_LLD -o OUTPUT --eh-frame-hdr -m elf_x86_64
 //          -dynamic-linker /lib64/ld-linux-x86-64.so.2
-//          DIR/rig_runtime.o OBJECTS... LIBC/libc.so.6
+//          DIR/rig_runtime.o OBJECTS... LIBRARIES... LIBC/libc.so.6
 //          --as-needed /lib64/ld-linux-x86-64.so.2 --no-as-needed
-//          LIBC/libm.so.6
+//          LIBC/libm.so.6 [-rpath $ORIGIN]
 // LD_LLD and DIR/rig_runtime.o being rig_files, linux_rig_files' list, in
 // its order, the paths check_rig_files checked; DIR is the directory of
-// Rig's runtime, rig's, and LIBC glibc's (find_libc_directory). The
-// objects' DWARF (.debug_* sections) is kept in the executable as it is:
-// ld.lld drops it only when told to (-S, --strip-debug).
+// Rig's runtime, rig's, and LIBC glibc's (find_libc_directory). LIBRARIES
+// are the program's libraries in their order: a static one's file, a
+// dynamic one's directory and name, -L LIBDIR -l:FILE, and a system one's
+// file. -rpath $ORIGIN comes only when a library is copied next to the
+// program (copy_as). The objects' DWARF (.debug_* sections) is kept in the
+// executable as it is: ld.lld drops it only when told to (-S,
+// --strip-debug).
 Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_dir, Array<String> objects,
-                                 String output);
+                                 Array<Link_Library> libraries, String output);
 
-// Links the objects into the executable `output` for target t, which must
-// be the host's: checks rig's files and runs the linker. False with `error`
-// set: what's missing, or the linker's own output.
-bool link_executable(Arena *a, Target t, Array<String> objects, String output, String *error);
+// Links the objects and the libraries, in that order, into the executable
+// `output` for target t, which must be the host's: checks rig's files,
+// makes each dynamic library's import library on Windows, in
+// objects_dir/imports (objects_dir being the build's .build directory;
+// Linux doesn't use it), and runs the linker. False with `error` set:
+// what's missing, a DLL that can't be read or isn't one, or a linker's own
+// output.
+bool link_executable(Arena *a, Target t, Array<String> objects, Array<Link_Library> libraries, String objects_dir,
+                     String output, String *error);

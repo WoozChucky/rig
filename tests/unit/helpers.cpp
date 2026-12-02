@@ -513,7 +513,7 @@ static String link_module(Arena *a, Ir_Module *m, const char *name) {
     Array<String> objects = {};
     array_add(&objects, object);
     bool emitted = llvm_emit_object(m, target_host(), object, false, a, &error);
-    bool linked = emitted && link_executable(a, target_host(), objects, program, &error);
+    bool linked = emitted && link_executable(a, target_host(), objects, {}, str(".build"), program, &error);
     if (!linked) fprintf(stderr, "  link_module: " STR_FMT "\n", STR_ARG(error));
     CHECK(linked);
     array_free(&objects);

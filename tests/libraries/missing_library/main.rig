@@ -1,0 +1,9 @@
+// A library whose files aren't there: rig check is clean, as it needs
+// none, and rig build says what it looked for, at the string (spec 7.6).
+nowhere :: #library "lib/nowhere";
+
+nowhere_at_all :: () #foreign nowhere;
+
+main :: () {
+    nowhere_at_all();
+}

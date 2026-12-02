@@ -91,7 +91,8 @@ static String pdb_path(Arena *a, String output) {
     return string_printf(a, STR_FMT ".pdb", STR_ARG(stem));
 }
 
-Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<String> objects, String output) {
+Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<String> objects,
+                                   Array<Link_Library> libraries, String output) {
     Array<String> argv = {};
     array_add(&argv, rig_files[0]);
     array_add(&argv, str("/NOLOGO"));
@@ -107,7 +108,7 @@ Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<Stri
     // objects.
     array_add(&argv, str("/DEBUG:FULL"));
     array_add(&argv, string_printf(a, "/PDB:" STR_FMT, STR_ARG(pdb_path(a, output))));
-    // No library but the three given by path below. lld-link, like
+    // No library but those given by path below. lld-link, like
     // Microsoft's link.exe, also reads the libraries an object names as its
     // defaults; and lld-link, unlike link.exe, finds a library named
     // without a path in Visual Studio's and the Windows SDK's directories
@@ -129,6 +130,11 @@ Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<Stri
     // linked either way.
     array_add(&argv, str("/ENTRY:mainCRTStartup"));
     for (s64 i = 0; i < objects.count; i++) array_add(&argv, objects[i]);
+    // The program's libraries, in the order declared (spec 7.6), each a
+    // static library or a DLL's import library: lld-link takes the two
+    // alike, a static library's objects into the program and an import
+    // library's names as the DLL's.
+    for (s64 i = 0; i < libraries.count; i++) array_add(&argv, libraries[i].file);
     // Rig's runtime: the start-up, the stack probe, the printf family as
     // functions, which the Universal C Runtime doesn't export (spec 7.6),
     // C's exit handlers. Then the import libraries of the two DLLs a
@@ -143,7 +149,7 @@ Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<Stri
 }
 
 Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_dir, Array<String> objects,
-                                 String output) {
+                                 Array<Link_Library> libraries, String output) {
     Array<String> argv = {};
     array_add(&argv, rig_files[0]);
     array_add(&argv, str("-o"));
@@ -161,6 +167,29 @@ Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_
     // linker script adds, which a system needn't have.
     for (s64 i = 1; i < rig_files.count; i++) array_add(&argv, rig_files[i]);
     for (s64 i = 0; i < objects.count; i++) array_add(&argv, objects[i]);
+    // The program's libraries, in the order declared (spec 7.6), before the
+    // C library, so a name a library defines is its own and not libc's. A
+    // shared library given by its path is recorded as needed by that path,
+    // where it may not be on another machine, unless it has a SONAME; given
+    // as -L DIR -l:FILE, it's recorded by its SONAME, or else by FILE, the
+    // name the program then asks the loader for, which finds the copy
+    // beside the program (-rpath, below). A system library's file is given
+    // by its path, as libc.so.6 is: the system's libraries have SONAMEs,
+    // and a libNAME.so linker script is read by ld.lld.
+    bool copied = false;
+    for (s64 i = 0; i < libraries.count; i++) {
+        const Link_Library *l = &libraries[i];
+        if (l->copy_as.count) copied = true;
+        if (!l->dynamic || l->system) {
+            array_add(&argv, l->file);
+            continue;
+        }
+        s64 slash = l->file.count;
+        while (slash > 0 && l->file.data[slash - 1] != '/') slash--;
+        array_add(&argv, str("-L"));
+        array_add(&argv, slash > 1 ? string_slice(l->file, 0, slash - 1) : str("/"));
+        array_add(&argv, string_printf(a, "-l:" STR_FMT, STR_ARG(string_slice(l->file, slash, l->file.count - slash))));
+    }
     // The C library, its shared libraries by path, as the dynamic loader
     // loads them: libc itself, and libm, where glibc keeps most of C's
     // <math.h> (sqrt, sin, pow), which libc doesn't export. Both are in
@@ -180,6 +209,16 @@ Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_
     array_add(&argv, str("/lib64/ld-linux-x86-64.so.2"));
     array_add(&argv, str("--no-as-needed"));
     array_add(&argv, string_printf(a, STR_FMT "/libm.so.6", STR_ARG(libc_dir)));
+    // A library copied next to the program is found there: the program's
+    // RUNPATH is $ORIGIN, its own directory, wherever it's run from.
+    // ld.lld writes RUNPATH (not RPATH), which LD_LIBRARY_PATH comes
+    // before. Only then: a program with none keeps the line it had, since
+    // a RUNPATH of $ORIGIN would have the loader take a libc.so.6 that
+    // happens to be beside any program first.
+    if (copied) {
+        array_add(&argv, str("-rpath"));
+        array_add(&argv, str("$ORIGIN"));
+    }
     return argv;
 }
 

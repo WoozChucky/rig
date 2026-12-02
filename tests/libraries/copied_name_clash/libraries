@@ -1,0 +1,2 @@
+modules/a/lib/greet dynamic modules/a/lib/greet.c
+modules/b/lib/greet dynamic modules/b/lib/greet.c

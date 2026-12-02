@@ -1,0 +1,3 @@
+main.rig:3:21: error: there's no library 'lib/nowhere' (looked for lib/nowhere.lib and lib/nowhere.dll)
+    nowhere :: #library "lib/nowhere";
+                        ^

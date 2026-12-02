@@ -1,0 +1,12 @@
+// A dynamic library with a SONAME, libgreet.so.3, on Linux: the program
+// needs it by that name, and it's copied next to the program as
+// libgreet.so.3, where the program's RUNPATH, $ORIGIN, finds it (spec
+// 10.6). On Windows it's greet.dll, which has no such name.
+greet :: #library "lib/greet";
+
+greet_twice :: (x: s32) -> s32 #foreign greet;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("%d\n", greet_twice(21));
+}

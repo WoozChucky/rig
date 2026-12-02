@@ -1,0 +1,6 @@
+// Module b's dynamic library, lib/greet, a file of the name module a's has.
+b_greet :: () -> s32 #foreign greet "greet_value";
+
+#scope_module
+
+greet :: #library "lib/greet";

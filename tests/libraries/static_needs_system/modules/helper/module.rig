@@ -1,0 +1,12 @@
+// A module whose static library calls a system library's function: the
+// module declares that library for each system (spec 7.6), so the program
+// links it after the static one.
+helper :: #library "lib/helper";
+
+#if OS == .WINDOWS {
+    shlwapi :: #system_library "shlwapi";
+} else {
+    zlib :: #system_library "z";
+}
+
+helper_answer :: () -> s32 #foreign helper;

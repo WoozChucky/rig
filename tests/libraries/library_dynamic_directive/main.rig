@@ -1,0 +1,11 @@
+// #library,dynamic links the library dynamically, though it has a static
+// file too, and copies it next to the program, with no --dynamic (spec
+// 7.6).
+fast :: #library,dynamic "lib/fast";
+
+fast_square :: (x: s32) -> s32 #foreign fast;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("fast: %d\n", fast_square(9));
+}
