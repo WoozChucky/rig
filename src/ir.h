@@ -599,7 +599,8 @@ struct Ir_Proc {
                                // empty otherwise, the C name then being `name` (ir_c_name)
     s32 library;               // a foreign one's library (#foreign raylib, spec 7.6): its index in
                                // Ir_Module.libraries; -1 for libc's, the C runtime's, and for every
-                               // other procedure. ir_new_proc sets it: arena memory comes zeroed,
+                               // other procedure. ir_new_proc sets it, and lower.cpp's
+                               // signature_of for its call signatures: arena memory comes zeroed,
                                // with no initializer run, so a `= -1` here would never apply
     bool is_variadic;          // a foreign one declared with '..', C's '...': a call passes
                                // more arguments after params, each already widened by C's

@@ -2691,6 +2691,7 @@ static void add_c_signature(Lowering *l, Ir_Proc *p, C_Signature *s, Type **para
 // before its arguments (lower_call_results).
 static Ir_Proc *signature_of(Lowering *l, Type *t) {
     Ir_Proc *p = arena_new<Ir_Proc>(l->arena);  // in no module: only a call's signature
+    p->library = -1;                            // no library's, as ir_new_proc's procedures
     if (t->is_c_call) {
         C_Signature s = c_signature_of_type(l, t);
         add_c_signature(l, p, &s, t->params, t->param_count, t->result_count ? t->results[0] : nullptr);

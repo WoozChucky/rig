@@ -3902,6 +3902,9 @@ TEST(interp_library_static_only) {
     // the library's path is written, joined to test.rig's directory, which
     // is none), as it does with neither file there. A function the C
     // library has, strlen, is never looked for there instead (spec 10.8).
+    // Taking the function's value fails the same way, at the statement
+    // that takes it, and so does a global holding it, before the #run
+    // starts, with no frames.
     Arena a = arena_make();
     String dir = interp_library_directory(&a, "library_static_only");
     const char *text = string_cstr(&a, string_printf(&a,
@@ -3911,6 +3914,10 @@ TEST(interp_library_static_only) {
                                                      "TWICE :: #run twice();\n"
                                                      "glen :: (s: *u8) -> u64 #foreign greet \"strlen\";\n"
                                                      "LEN :: #run glen(\"abc\");\n"
+                                                     "by_value :: () -> s32 { f := greet_twice; return f(21); }\n"
+                                                     "BY_VALUE :: #run by_value();\n"
+                                                     "held : (x: s32) -> s32 #c_call = greet_twice;\n"
+                                                     "HELD :: #run held(21);\n"
                                                      "main :: () { }\n",
                                                      STR_ARG(dir)));
     String file = interp_library_file(&a, dir, true);
@@ -3921,8 +3928,14 @@ TEST(interp_library_static_only) {
                                     "    in #run (test.rig:4:10)\n"
                                     "6:8: #run failed: runtime error: #run can't call 'strlen': greet has no "
                                     "dynamic library here (looked for " STR_FMT ")\n"
-                                    "    in #run (test.rig:6:8)\n",
-                                    STR_ARG(file), STR_ARG(file));
+                                    "    in #run (test.rig:6:8)\n"
+                                    "8:13: #run failed: runtime error: #run can't call 'greet_twice': greet has no "
+                                    "dynamic library here (looked for " STR_FMT ")\n"
+                                    "    in by_value (test.rig:7:25)\n"
+                                    "    in #run (test.rig:8:13)\n"
+                                    "10:9: #run failed: runtime error: #run can't call 'greet_twice': greet has no "
+                                    "dynamic library here (looked for " STR_FMT ")\n",
+                                    STR_ARG(file), STR_ARG(file), STR_ARG(file), STR_ARG(file));
     CHECK_STR(check_source(&a, text), string_cstr(&a, expected));
     CHECK(os_write_file(interp_library_file(&a, dir, false), str("!<arch>\n")));
     CHECK_STR(check_source(&a, text), string_cstr(&a, expected));
@@ -3943,7 +3956,8 @@ TEST(interp_library_calls_its_dynamic_file) {
     // which Windows would look up as _time64 (spec 10.6). Its constants are
     // the C's results. The file stays loaded until the process exits, so
     // the library's state lasts from one #run to the next, and from one
-    // compilation to the next.
+    // compilation to the next. A function's value, taken in a #run or held
+    // by a global, calls the same function.
     Arena a = arena_make();
     String dir = interp_library_directory(&a, "library_calls_its_dynamic_file");
     CHECK(interp_test_build_library(&a, dir, INTERP_TEST_GREET_C));
@@ -3956,11 +3970,17 @@ TEST(interp_library_calls_its_dynamic_file) {
                                                      "SEVEN :: #run seven();\n"
                                                      "FIRST :: #run next_call();\n"
                                                      "SECOND :: #run next_call();\n"
+                                                     "by_value :: () -> s32 { f := greet_twice; return f(21); }\n"
+                                                     "BY_VALUE :: #run by_value();\n"
+                                                     "held : (x: s32) -> s32 #c_call = greet_twice;\n"
+                                                     "HELD :: #run held(21);\n"
                                                      "main :: () { }\n",
                                                      STR_ARG(dir)));
     Checked c = check_src(&a, text);
     CHECK_STR(sorted_messages(&a, &c), "");
     CHECK_EQ(global_named(&c, "TWICE")->constant, 42u);
+    CHECK_EQ(global_named(&c, "BY_VALUE")->constant, 42u);
+    CHECK_EQ(global_named(&c, "HELD")->constant, 42u);
     CHECK_EQ(global_named(&c, "SEVEN")->constant, 7u);
     CHECK_EQ(global_named(&c, "FIRST")->constant, 1u);
     CHECK_EQ(global_named(&c, "SECOND")->constant, 2u);
@@ -4076,6 +4096,35 @@ TEST(interp_system_library_failures) {
     array_free(&host.linux_directories);
     arena_free(&a);
 }
+
+#ifndef _WIN32
+TEST(interp_system_library_not_its_needs) {
+    // A library's function is looked for in its own file alone, never in
+    // the libraries the file needs (spec 10.8), though dlsym on its handle
+    // searches those too: libm.so.6 needs libc.so.6, whose strlen isn't
+    // libm's. Windows' GetProcAddress searches a DLL's own exports alone.
+    Arena a = arena_make();
+    Library_Host host = library_host_rules(&a);
+    Library_Files files = {};
+    system_library_find(&a, &host, str("m"), &files);
+    CHECK(files.run_file.count > 0);
+    String expected = string_printf(&a,
+                                    "4:8: #run failed: runtime error: 'strlen' isn't in m's dynamic library " STR_FMT
+                                    "\n"
+                                    "    in #run (test.rig:4:8)\n",
+                                    STR_ARG(files.run_file));
+    CHECK_STR(check_source(&a, "m :: #system_library \"m\";\n"
+                               "mlen :: (s: *u8) -> u64 #foreign m \"strlen\";\n"
+                               "SQRT :: #run sqrt(4.0);\n"
+                               "LEN :: #run mlen(\"abc\");\n"
+                               "sqrt :: (x: float64) -> float64 #foreign m;\n"
+                               "main :: () { }\n"),
+              string_cstr(&a, expected));
+    array_free(&files.looked);
+    array_free(&host.linux_directories);
+    arena_free(&a);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // bin/unit-tests --interpret FILE.rig (interpret_mode.cpp), the mode the

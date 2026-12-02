@@ -1,0 +1,6 @@
+// Module b's library, lib/greet, of the name module a's has too.
+b_value :: () -> s32 #foreign greet;
+
+#scope_module
+
+greet :: #library "lib/greet";
