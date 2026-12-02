@@ -46,7 +46,7 @@ concurrency:
 
 jobs:
   prepare:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -107,7 +107,7 @@ jobs:
 
   linux:
     needs: prepare
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -250,7 +250,7 @@ jobs:
 
   publish:
     needs: [prepare, linux, windows]
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 15
     # The one job that writes: the commit, the tag and the release.
     permissions:
