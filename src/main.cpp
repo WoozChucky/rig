@@ -7,6 +7,7 @@ static void print_usage() {
     fprintf(stderr,
             "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"
             "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
+            "       rig get URL@TAG [as NAME]\n"
             "       rig fetch [--verify]\n"
             "       rig version [--verbose]\n");
 }
@@ -59,9 +60,14 @@ static void run_command(void *data) {
         // (driver.cpp).
         Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
         status = command_check(&a, words, print_usage);
+    } else if (args.count >= 2 && string_eq(args[1], str("get"))) {
+        // rig get: a library into the project's rig.lock, and its tree
+        // into the cache (package.cpp).
+        Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
+        status = command_get(&a, words, print_usage);
     } else if (args.count >= 2 && string_eq(args[1], str("fetch"))) {
-        // rig fetch: the project's libraries into the cache (package.cpp),
-        // the only command that fetches anything.
+        // rig fetch: the project's libraries into the cache (package.cpp).
+        // It and rig get are the only commands that fetch anything.
         Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
         status = command_fetch(&a, words, print_usage);
     } else {

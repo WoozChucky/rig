@@ -1,6 +1,6 @@
 // package.cpp: the commands that fetch a project's libraries (see
 // package.h): where a file:// URL's archive is, fetching a library's files,
-// and rig fetch.
+// rig fetch, and rig get, with how it names a library and edits a lock.
 
 #include "package.h"
 
@@ -220,5 +220,418 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)()) {
         if (!fetch_dependency(&scratch, project.directory, cache, &project.dependencies[i], verify)) status = 1;
         arena_free(&scratch);
     }
+    return status;
+}
+
+// Adds the bytes of `s` to *out.
+static void package_append(Array<u8> *out, String s) {
+    for (s64 i = 0; i < s.count; i++) array_add(out, s.data[i]);
+}
+
+// One line of a lock that lock_set_dependency writes again: kept as it is,
+// or a dependency line's place, which the sorted lines take in turn.
+struct Lock_Line {
+    String text;      // without its line break
+    String ending;    // "\n", "\r\n", or empty for a last line with none
+    bool dependency;  // a dependency line's place
+};
+
+// A dependency line's words, as lock_set_dependency writes them.
+struct Lock_Words {
+    String name, url, tag, checksum;
+    String via;  // the names after via, joined by ','; empty for a line without one
+};
+
+// Orders dependency lines by their names' bytes, as rig get writes them.
+static int compare_lock_words(const void *x, const void *y) {
+    String a = ((const Lock_Words *)x)->name, b = ((const Lock_Words *)y)->name;
+    s64 n = a.count < b.count ? a.count : b.count;
+    int c = n ? memcmp(a.data, b.data, (size_t)n) : 0;
+    if (c) return c;
+    return a.count < b.count ? -1 : a.count > b.count ? 1 : 0;
+}
+
+// Adds `s` to *out as a column `width` bytes wide, then the two spaces
+// between columns.
+static void lock_column(Array<u8> *out, String s, s64 width) {
+    package_append(out, s);
+    for (s64 i = s.count; i < width + 2; i++) array_add(out, (u8)' ');
+}
+
+String lock_set_dependency(Arena *a, String text, const Lock_Dependency *dependency) {
+    // The line asked for, its via names joined.
+    Array<u8> joined = {};
+    for (s64 i = 0; i < dependency->via.count; i++) {
+        if (i) array_add(&joined, (u8)',');
+        package_append(&joined, dependency->via.data[i]);
+    }
+    Lock_Words asked = {dependency->name, dependency->url, dependency->tag, dependency->checksum,
+                        string_copy(a, {joined.data, joined.count})};
+    array_free(&joined);
+
+    String bom = {};
+    if (text.count >= 3 && memcmp(text.data, "\xEF\xBB\xBF", 3) == 0) {
+        bom = string_slice(text, 0, 3);
+        text = string_slice(text, 3, text.count - 3);
+    }
+    // The lines, read as project_read_lock reads them: the first that
+    // isn't blank or a comment is the format line, a module line may come
+    // right after it, and every other line of a dependency's words is a
+    // dependency's. Any other line, which a lock project_read_lock accepts
+    // hasn't, is kept as it is too, never written as a dependency's.
+    Array<Lock_Line> lines = {};
+    Array<Lock_Words> entries = {};
+    s64 format_at = -1, module_at = -1, last_dependency_at = -1;
+    bool after_format = false, replaced = false;
+    for (s64 start = 0; start < text.count;) {
+        s64 end = start;
+        while (end < text.count && text.data[end] != '\n') end++;
+        Lock_Line line = {string_slice(text, start, end - start), {}, false};
+        if (end < text.count) {
+            bool crlf = line.text.count > 0 && line.text.data[line.text.count - 1] == '\r';
+            if (crlf) line.text.count--;
+            line.ending = str(crlf ? "\r\n" : "\n");
+        }
+        start = end + 1;
+        String words[6] = {};
+        s64 n = lock_words(line.text, words, 6);
+        bool skipped = n == 0 || words[0].data[0] == '#';
+        bool dependency_shape = n == 4 || (n == 6 && string_eq(words[4], str("via")));
+        if (skipped) {
+            // a blank line or a comment
+        } else if (format_at < 0) {
+            format_at = lines.count;
+            after_format = true;
+        } else {
+            bool first = after_format;
+            after_format = false;
+            bool module_line = string_eq(words[0], str("module")) && !(dependency_shape && lock_url_scheme(words[1]));
+            if (module_line) {
+                if (first) module_at = lines.count;
+            } else if (dependency_shape) {
+                line.dependency = true;
+                last_dependency_at = lines.count;
+                Lock_Words entry = {words[0], words[1], words[2], words[3], n == 6 ? words[5] : String{}};
+                if (string_eq(entry.name, asked.name)) {
+                    entry = asked;
+                    replaced = true;
+                }
+                array_add(&entries, entry);
+            }
+        }
+        array_add(&lines, line);
+    }
+
+    // No format line: a new lock, after whatever the text holds (nothing,
+    // when there's no lock yet), which then has one to put the line after.
+    if (format_at < 0) {
+        array_free(&lines);
+        array_free(&entries);
+        bool broken = text.count == 0 || text.data[text.count - 1] == '\n';
+        String header = string_printf(a, STR_FMT STR_FMT "%s# rig.lock: written by rig get; commit it\nrig.lock 1\n",
+                                      STR_ARG(bom), STR_ARG(text), broken ? "" : "\n");
+        return lock_set_dependency(a, header, dependency);
+    }
+
+    // A new line's place: right after the last dependency line, else after
+    // the module line, else after the format line.
+    if (!replaced) {
+        s64 at = (last_dependency_at >= 0 ? last_dependency_at : module_at >= 0 ? module_at : format_at) + 1;
+        array_add(&lines, Lock_Line{});
+        memmove(lines.data + at + 1, lines.data + at, (size_t)(lines.count - 1 - at) * sizeof(Lock_Line));
+        lines.data[at] = {{}, {}, true};
+        array_add(&entries, asked);
+    }
+    qsort(entries.data, (size_t)entries.count, sizeof(Lock_Words), compare_lock_words);
+
+    // The columns' widths, and the file's line break: its first one's.
+    s64 name_width = 0, url_width = 0, tag_width = 0, checksum_width = 0;
+    for (s64 i = 0; i < entries.count; i++) {
+        Lock_Words entry = entries[i];
+        if (entry.name.count > name_width) name_width = entry.name.count;
+        if (entry.url.count > url_width) url_width = entry.url.count;
+        if (entry.tag.count > tag_width) tag_width = entry.tag.count;
+        if (entry.checksum.count > checksum_width) checksum_width = entry.checksum.count;
+    }
+    String line_break = str("\n");
+    for (s64 i = 0; i < lines.count; i++) {
+        if (lines[i].ending.count) {
+            line_break = lines[i].ending;
+            break;
+        }
+    }
+
+    Array<u8> out = {};
+    package_append(&out, bom);
+    s64 next = 0;
+    for (s64 i = 0; i < lines.count; i++) {
+        if (lines[i].dependency) {
+            Lock_Words entry = entries[next++];
+            lock_column(&out, entry.name, name_width);
+            lock_column(&out, entry.url, url_width);
+            lock_column(&out, entry.tag, tag_width);
+            if (entry.via.count) {
+                lock_column(&out, entry.checksum, checksum_width);
+                package_append(&out, str("via "));
+                package_append(&out, entry.via);
+            } else {
+                package_append(&out, entry.checksum);
+            }
+            package_append(&out, line_break);
+        } else {
+            // A last line without a line break gets one when a line now
+            // follows it.
+            package_append(&out, lines[i].text);
+            package_append(&out, lines[i].ending.count || i + 1 == lines.count ? lines[i].ending : line_break);
+        }
+    }
+    String result = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    array_free(&lines);
+    array_free(&entries);
+    return result;
+}
+
+String file_url_written(Arena *a, String url) {
+    if (!starts_with_text(url, "file://")) return url;
+    Array<u8> out = {};
+    package_append(&out, str("file://"));
+    for (s64 i = 7; i < url.count; i++) {
+        u8 c = url.data[i];
+        if (HOST_IS_WINDOWS && c == '\\') {
+            array_add(&out, (u8)'/');
+        } else if (c == ' ' || c == '%' || c < 0x20 || c == 0x7f) {
+            const char *hex = "0123456789ABCDEF";
+            array_add(&out, (u8)'%');
+            array_add(&out, (u8)hex[c >> 4]);
+            array_add(&out, (u8)hex[c & 15]);
+        } else {
+            array_add(&out, c);
+        }
+    }
+    String written = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    return written;
+}
+
+// The last segment of `url`, '/'s after it ignored, without "rig-" in
+// front unless that would leave nothing: the name a library's URL gives it
+// (library_name). A view of `url`.
+static String url_library_name(String url) {
+    s64 end = url.count;
+    while (end > 0 && url.data[end - 1] == '/') end--;
+    s64 start = end;
+    while (start > 0 && url.data[start - 1] != '/') start--;
+    String segment = string_slice(url, start, end - start);
+    if (segment.count > 4 && memcmp(segment.data, "rig-", 4) == 0) segment = string_slice(segment, 4, segment.count - 4);
+    return segment;
+}
+
+bool library_name(Arena *a, String url, String source, Array<Archive_File> files, String *name, String *why) {
+    for (s64 i = 0; i < files.count; i++) {
+        if (!string_eq(files[i].path, str("rig.lock"))) continue;
+        Project library = {};
+        String lock = string_printf(a, STR_FMT "'s rig.lock", STR_ARG(source));
+        if (!project_read_lock(a, lock, files[i].data, &library, why)) return false;
+        if (library.own_module.count) {
+            *name = library.own_module;
+            return true;
+        }
+        break;
+    }
+    *name = url_library_name(url);
+    if (!is_module_name(*name)) {
+        *why = string_printf(a, "'" STR_FMT "', from " STR_FMT ", isn't a module's name; choose one with as NAME",
+                             STR_ARG(load_shown_name(a, *name)), STR_ARG(load_shown_name(a, url)));
+        return false;
+    }
+    return true;
+}
+
+// rig get's work once its words are read (command_get): the library at
+// `url` (as the lock writes it), tag `tag`, named `name` when `named` (as
+// NAME), into the lock of `project`. Its files are added to *files, which
+// the caller frees. Returns the exit status, having said why it failed.
+static int get_library(Arena *a, const Project *project, String url, String tag, bool named, String name,
+                       Array<Archive_File> *files) {
+    String shown_url = load_shown_name(a, url);
+    // How the messages name the library until its files name it: by the
+    // name as gives it, else its URL's, and its tag, as rig fetch does.
+    if (!named) name = url_library_name(url);
+    String library = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(load_shown_name(a, name)),
+                                   STR_ARG(load_shown_name(a, tag)));
+    String why = {}, source = {}, checksum = {};
+
+    // The files, read and checked before anything is decided by them, of a
+    // URL this rig can fetch; an https:// one is refused below, once its
+    // name and the lock have had their say.
+    bool https = starts_with_text(url, "https://");
+    if (!https) {
+        if (!fetch_files(a, project->directory, url, tag, files, &source, &why)) {
+            if (source.count) {
+                package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(why)));
+            } else {
+                package_error(string_printf(a, STR_FMT STR_FMT, STR_ARG(library), STR_ARG(why)));
+            }
+            return 1;
+        }
+        bool module = false;
+        for (s64 i = 0; i < files->count; i++) module = module || string_eq((*files)[i].path, str("module.rig"));
+        if (!module) {
+            package_error(string_printf(a, STR_FMT ": it has no module.rig in its top directory, so it's no Rig module",
+                                        STR_ARG(source)));
+            return 1;
+        }
+        checksum = tree_hash(a, *files);
+    }
+
+    // The name: one #import can reach, so one the lock can hold
+    // (project_read_lock's rules for a dependency's name).
+    if (named && !is_module_name(name)) {
+        package_error(string_printf(a, "'" STR_FMT "' isn't a module's name; choose another with as NAME",
+                                    STR_ARG(load_shown_name(a, name))));
+        return 1;
+    }
+    if (!named && !library_name(a, url, source, *files, &name, &why)) {
+        package_error(why);
+        return 1;
+    }
+    if (string_eq(name, str("Preload"))) {
+        package_error(str("'Preload' is always rig's; choose another name with as NAME"));
+        return 1;
+    }
+    if (string_eq(name, project->own_module)) {
+        package_error(string_printf(a, "'" STR_FMT "' is this project's own module; choose another name with as NAME",
+                                    STR_ARG(name)));
+        return 1;
+    }
+    library = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(name), STR_ARG(tag));
+
+    // The lock's lines: the name's, which this one replaces when it's the
+    // same library, and the URL under any other name.
+    const Lock_Dependency *old = nullptr;
+    for (s64 i = 0; i < project->dependencies.count; i++) {
+        if (string_eq(project->dependencies.data[i].name, name)) old = &project->dependencies.data[i];
+    }
+    if (old && !string_eq(old->url, url)) {
+        package_error(string_printf(a, "'" STR_FMT "' is already " STR_FMT "; choose another name with as NAME",
+                                    STR_ARG(name), STR_ARG(load_shown_name(a, old->url))));
+        return 1;
+    }
+    for (s64 i = 0; i < project->dependencies.count; i++) {
+        const Lock_Dependency *other = &project->dependencies.data[i];
+        if (other != old && string_eq(other->url, url)) {
+            package_error(string_printf(a, STR_FMT " is already in rig.lock as '" STR_FMT
+                                           "'; a library has one name in a project",
+                                        STR_ARG(shown_url), STR_ARG(other->name)));
+            return 1;
+        }
+    }
+    if (https) {
+        fetch_files(a, project->directory, url, tag, files, &source, &why);
+        package_error(string_printf(a, STR_FMT STR_FMT, STR_ARG(library), STR_ARG(why)));
+        return 1;
+    }
+    // The same tag with other files: the tag has moved since it was locked.
+    if (old && string_eq(old->tag, tag) && !string_eq(old->checksum, checksum)) {
+        package_error(string_printf(a,
+                                    STR_FMT " from " STR_FMT " has the checksum " STR_FMT ", but rig.lock says " STR_FMT
+                                            "; nothing was stored",
+                                    STR_ARG(library), STR_ARG(shown_url), STR_ARG(checksum), STR_ARG(old->checksum)));
+        return 1;
+    }
+
+    // The tree first, so the lock never names one that couldn't be stored.
+    String cache = {};
+    if (!cache_directory(a, &cache, &why)) {
+        package_error(why);
+        return 1;
+    }
+    if (!cache_install(a, cache, checksum, *files, &why)) {
+        package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(library), STR_ARG(why)));
+        return 1;
+    }
+    // The line asked for is the lock's already: nothing to write, even in a
+    // lock whose lines aren't aligned. With a via, it's written without.
+    bool already = old && string_eq(old->tag, tag);
+    if (already && !old->via.count) {
+        printf(STR_FMT " " STR_FMT " is in rig.lock already\n", STR_ARG(name), STR_ARG(tag));
+        return 0;
+    }
+
+    // The lock, written beside itself and renamed over itself, so a build
+    // reading it meanwhile reads the old one or the new one. With no lock,
+    // the project is the current directory, and the lock is made there.
+    Lock_Dependency line = {name, url, tag, checksum, {}, 0};
+    String lock = project->lock_path.count ? project->lock_path : path_join(a, project->directory, str("rig.lock"));
+    String text = {};
+    if (project->lock_path.count && !os_read_file(a, lock, &text)) {
+        package_error(string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(lock),
+                                    STR_ARG(os_error_message(a))));
+        return 1;
+    }
+    String partial = string_printf(a, STR_FMT ".partial-%llu", STR_ARG(lock), (unsigned long long)os_process_id());
+    if (!os_write_file(partial, lock_set_dependency(a, text, &line)) || !os_replace_file(partial, lock)) {
+        package_error(string_printf(a, "cannot write '" STR_FMT "': " STR_FMT, STR_ARG(lock),
+                                    STR_ARG(os_error_message(a))));
+        os_remove_tree(partial);
+        return 1;
+    }
+    if (already) {
+        printf(STR_FMT " " STR_FMT " is in rig.lock already\n", STR_ARG(name), STR_ARG(tag));
+    } else if (old) {
+        printf("updated " STR_FMT " " STR_FMT " (was " STR_FMT ")\n", STR_ARG(name), STR_ARG(tag), STR_ARG(old->tag));
+    } else {
+        printf("added " STR_FMT " " STR_FMT "\n", STR_ARG(name), STR_ARG(tag));
+    }
+    return 0;
+}
+
+int command_get(Arena *a, Array<String> words, void (*print_usage)()) {
+    // URL@TAG, then nothing or `as NAME`.
+    if ((words.count != 1 && words.count != 3) || (words.count == 3 && !string_eq(words[1], str("as")))) {
+        print_usage();
+        return 2;
+    }
+    bool named = words.count == 3;
+    String name = named ? words[2] : String{};
+
+    // The word splits at its last '@', since a URL may hold one, before a
+    // host's name, and the tags of libraries seldom do. One that does, as
+    // git allows (but for "@{"), can't be got so: its line is written by
+    // hand, and rig fetch fetches it.
+    String word = words[0];
+    s64 at = word.count - 1;
+    while (at >= 0 && word.data[at] != '@') at--;
+    if (at < 0 || at == word.count - 1) {
+        package_error(string_printf(a,
+                                    "'" STR_FMT "' names no tag; write URL@TAG, as in rig get "
+                                    "file://archives/rig-json@v0.1.0",
+                                    STR_ARG(load_shown_name(a, word))));
+        return 1;
+    }
+    String typed = string_slice(word, 0, at);
+    String tag = string_slice(word, at + 1, word.count - at - 1);
+    // The URL and the tag by a lock line's rules, so the line rig get
+    // writes is one that a build reads.
+    if (!lock_url_scheme(typed)) {
+        package_error(string_printf(a, "'" STR_FMT "' isn't a URL rig fetches from; it takes https:// and file:// URLs",
+                                    STR_ARG(load_shown_name(a, typed))));
+        return 1;
+    }
+    if (!lock_tag_is_valid(tag)) {
+        package_error(string_printf(a, "'" STR_FMT "' isn't a tag's name", STR_ARG(load_shown_name(a, tag))));
+        return 1;
+    }
+
+    Project project = {};
+    String why = {};
+    if (!project_find_in(a, str("."), &project, &why)) {
+        package_error(why);
+        return 1;
+    }
+    Array<Archive_File> files = {};
+    int status = get_library(a, &project, file_url_written(a, typed), tag, named, name, &files);
+    array_free(&files);
     return status;
 }
