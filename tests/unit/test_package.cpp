@@ -75,6 +75,10 @@ TEST(file_url_archive_rules) {
     CHECK_STR(url_archive(&a, project, "file://a%2fb%2Fc", "v1", &found),
               HOST_IS_WINDOWS ? "C:\\p\\a\\b\\c\\v1.tar.gz" : "/p/a/b/c/v1.tar.gz");
     CHECK(found);
+    // An escape may end the URL.
+    CHECK_STR(url_archive(&a, project, "file://a%20", "v1", &found),
+              HOST_IS_WINDOWS ? "C:\\p\\a \\v1.tar.gz" : "/p/a /v1.tar.gz");
+    CHECK(found);
 
     // An escape is '%' and two hex digits; one cut short, or of other
     // characters, is refused.

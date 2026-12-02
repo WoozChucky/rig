@@ -211,9 +211,15 @@
 // https:// line is refused, the line after it fetched. fetch_without_a_lock:
 // no rig.lock in the directory or above it (the repository's root has none,
 // and the test assumes nothing above it has). fetch_verify: rig fetch
-// --verify says a tree is verified; edited in the cache, the tree builds as
-// edited, trusted by its name; and rig fetch --verify then says it changed,
-// exits 1, and leaves it as it is.
+// --verify fetches a tree the cache doesn't hold, then says it's verified;
+// edited in the cache, the tree builds as edited, trusted by its name, and
+// rig fetch leaves it; rig fetch --verify then says it changed, exits 1,
+// and leaves it as it is. fetch_verify_link (Linux): a link in a tree is
+// refused by rig fetch --verify, and left. fetch_bad_lock: a lock that
+// isn't right is said by rig fetch as rig build says it. fetch_bad_url: a
+// file:// URL with a bad escape. fetch_without_a_cache_directory: with no
+// variable naming a cache, a lock with a dependency line is refused, and
+// one with none does nothing.
 //
 // Then a few fixed cases: tests/build/optimised_c's copies of tests/run's
 // programs, the same byte for byte (optimised_copies_test), rig build
@@ -3138,7 +3144,14 @@ static const Command_Case COMMAND_CASES[] = {
      {"build", "tests/missing.rig", "--link", "tests/missing.o"},
      1,
      "rig: error: cannot read 'tests/missing.o': "},
-    {"rig fetch with a word after it", {"fetch", "extra"}, 2, "usage: "},
+    // The whole usage, every command's line, as spec 10.1 gives it.
+    {"rig fetch with a word after it",
+     {"fetch", "extra"},
+     2,
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"
+     "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
+     "       rig fetch [--verify]\n"
+     "       rig version [--verbose]\n"},
     {"rig fetch --verify twice", {"fetch", "--verify", "--verify"}, 2, "usage: "},
     {"rig fetch with an unknown option", {"fetch", "--frob"}, 2, "usage: "},
     {"an output ending in .rig",
@@ -4938,7 +4951,10 @@ struct Lock_Case {
 static Lock_Case lock_case_start(Arena *a, const char *name, const char *cache_name = "cache") {
     Lock_Case c = {};
     c.dir = string_printf(a, ".build/tests/lock/%s", name);
-    remove_tree(a, c.dir);
+    // os_remove_tree, not remove_tree, whose _rmdir and remove take a path
+    // in Windows' code page, which may not hold the é of "cache dir é", so
+    // a last run's would be left, and its tree found already there.
+    os_remove_tree(c.dir);
     os_make_directories(c.dir);
     c.cache = path_absolute(a, os_current_directory(a), string_printf(a, STR_FMT "/%s", STR_ARG(c.dir), cache_name),
                             HOST_IS_WINDOWS);
@@ -5212,10 +5228,12 @@ static String fetch_without_a_lock_test(Arena *a, String rig) {
     return expect_result(a, "rig fetch", &r, 1, {}, err);
 }
 
-// fetch_verify: rig fetch --verify says a tree that has its checksum still
-// is verified; a build trusts a tree by its name, so one changed in the
-// cache builds as changed; and rig fetch --verify then says it changed,
-// with its files' checksum, exits 1, and leaves it as it is.
+// fetch_verify: rig fetch --verify fetches a tree the cache doesn't hold,
+// as rig fetch does, and says one that has its checksum still is verified;
+// a build trusts a tree by its name, so one changed in the cache builds as
+// changed, and rig fetch leaves it as it is, saying nothing; rig fetch
+// --verify then says it changed, with its files' checksum, exits 1, and
+// leaves it as it is too.
 static String fetch_verify_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "verify");
     String why = write_case_lock(
@@ -5226,8 +5244,10 @@ static String fetch_verify_test(Arena *a, String rig) {
         return string_printf(a, "can't write main.rig: " STR_FMT, STR_ARG(os_error_message(a)));
     }
     Process_Result r = {};
-    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
-    why = expect_result(a, "rig fetch", &r, 0, str("fetched greet v0.1.0\n"), {});
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch", "--verify")) return why;
+    why = expect_result(a, "rig fetch --verify of an empty cache", &r, 0, str("fetched greet v0.1.0\n"), {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V010);
     if (why.count) return why;
     if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch", "--verify")) return why;
     why = expect_result(a, "rig fetch --verify", &r, 0, str("verified greet v0.1.0\n"), {});
@@ -5242,6 +5262,12 @@ static String fetch_verify_test(Arena *a, String rig) {
     }
     why = build_and_run_main(a, rig, c.dir, str("Yo, lock\n"));
     if (why.count) return why;
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch of a changed tree", &r, 0, {}, {});
+    if (why.count) return why;
+    String now = {};
+    os_read_file(a, words, &now);
+    if (!string_eq(now, yo)) return str("rig fetch changed the tree");
     if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch", "--verify")) return why;
     String err = string_printf(a,
                                "rig: error: 'greet' (v0.1.0) has changed in the cache, at " STR_FMT
@@ -5249,10 +5275,148 @@ static String fetch_verify_test(Arena *a, String rig) {
                                STR_ARG(tree), GREETINGS_YO);
     why = expect_result(a, "rig fetch --verify of a changed tree", &r, 1, {}, err);
     if (why.count) return why;
-    String now = {};
+    now = {};
     os_read_file(a, words, &now);
     if (!string_eq(now, yo)) return str("rig fetch --verify changed the tree");
     return {};
+}
+
+// fetch_verify_link: on Linux, a link put in a fetched tree by hand is
+// refused by rig fetch --verify, with the reason its files can't be hashed,
+// never followed, and the tree is left as it is. (Windows makes a link only
+// with a privilege a test can't count on.)
+#ifndef _WIN32
+static String fetch_verify_link_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "verify-link");
+    String why = write_case_lock(
+        a, &c,
+        string_printf(a, "greet " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 0, str("fetched greet v0.1.0\n"), {});
+    if (why.count) return why;
+    String link = string_printf(a, STR_FMT "/%s/link.rig", STR_ARG(c.cache), GREETINGS_V010);
+    if (symlink("words.rig", string_cstr(a, link)) != 0) {
+        return string_printf(a, "can't make " STR_FMT ": " STR_FMT, STR_ARG(link), STR_ARG(os_error_message(a)));
+    }
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch", "--verify")) return why;
+    why = expect_result(a, "rig fetch --verify of a tree with a link", &r, 1, {},
+                        string_printf(a, "rig: error: 'greet' (v0.1.0): '" STR_FMT "' in the cache is a link\n",
+                                      STR_ARG(link)));
+    if (why.count) return why;
+    if (os_file_kind(link) != FILE_KIND_LINK) return str("rig fetch --verify removed the link");
+    return expect_cache(a, c.cache, GREETINGS_V010);
+}
+#endif
+
+// fetch_bad_lock: a lock that isn't right is said by rig fetch as a build
+// says it, its path and line first, and nothing is fetched.
+static String fetch_bad_lock_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "bad-lock");
+    String why = write_case_lock(
+        a, &c, string_printf(a, "greet " STR_FMT " v0.1.0 sha256-AB\n", STR_ARG(archives_url(a, "greetings"))));
+    if (why.count) return why;
+    if (!write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(c.dir)), str(GREET_MAIN))) {
+        return string_printf(a, "can't write main.rig: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String lock = path_absolute(a, os_current_directory(a), string_printf(a, STR_FMT "/rig.lock", STR_ARG(c.dir)),
+                                HOST_IS_WINDOWS);
+    String err = string_printf(a,
+                               "rig: error: " STR_FMT ":2: 'sha256-AB' isn't a checksum; a checksum is sha256- and 64 "
+                               "lowercase hex digits\n",
+                               STR_ARG(lock));
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 1, {}, err);
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, "");
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "build", "main.rig", "-o", "main")) return why;
+    return expect_result(a, "rig build", &r, 1, {}, err);
+}
+
+// fetch_bad_url: a file:// URL file_url_archive refuses is said after the
+// library's name and tag, and the lines after it are fetched all the same.
+static String fetch_bad_url_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "bad-url");
+    String why = write_case_lock(a, &c,
+                                 string_printf(a,
+                                               "json file://x%%2 v0.1.0 %s\n"
+                                               "greet " STR_FMT " v0.1.0 %s\n",
+                                               NO_TREE, STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 1, str("fetched greet v0.1.0\n"),
+                        str("rig: error: 'json' (v0.1.0): 'file://x%2' has a bad escape\n"));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, GREETINGS_V010);
+}
+
+// An environment variable as it was before a case unset it, to be put
+// back after it.
+struct Saved_Variable {
+    const char *name;
+    bool set;
+    String value;
+};
+
+// Sets environment variable `name` to `value` for every program the runner
+// starts from now (on Windows in UTF-16), or unsets it when `value` is
+// null.
+static void variable_set(Arena *a, const char *name, const char *value) {
+#ifdef _WIN32
+    SetEnvironmentVariableW(to_wide(a, str(name)), value ? to_wide(a, str(value)) : nullptr);
+#else
+    (void)a;
+    if (value) {
+        setenv(name, value, 1);
+    } else {
+        unsetenv(name);
+    }
+#endif
+}
+
+// fetch_without_a_cache_directory: with RIG_CACHE and the host's variables
+// unset (LOCALAPPDATA, or XDG_CACHE_HOME and HOME), and put back after, a
+// lock with a dependency line is cache_directory's reason, exit 1, and
+// nothing fetched; a lock with none needs no cache, so it's 0, saying
+// nothing.
+static String fetch_without_a_cache_directory_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "no-cache");
+    String why = write_case_lock(
+        a, &c,
+        string_printf(a, "greet " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
+    if (why.count) return why;
+    String empty = string_printf(a, STR_FMT "/empty", STR_ARG(c.dir));
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(empty)), str("rig.lock 1\n"))) {
+        return string_printf(a, "can't write empty/rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+#ifdef _WIN32
+    const char *names[] = {"RIG_CACHE", "LOCALAPPDATA"};
+    const char *none = "there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set";
+#else
+    const char *names[] = {"RIG_CACHE", "XDG_CACHE_HOME", "HOME"};
+    const char *none = "there's no cache directory: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set";
+#endif
+    const s64 count = sizeof(names) / sizeof(names[0]);
+    Saved_Variable saved[3] = {};
+    for (s64 i = 0; i < count; i++) {
+        saved[i] = {names[i], false, {}};
+        saved[i].set = os_environment(a, str(names[i]), &saved[i].value);
+        variable_set(a, names[i], nullptr);
+    }
+    Process_Result r = {};
+    bool started = run_rig_in(a, rig, c.dir, &r, &why, "fetch");
+    if (started) why = expect_result(a, "rig fetch", &r, 1, {}, string_printf(a, "rig: error: %s\n", none));
+    if (started && !why.count) started = run_rig_in(a, rig, empty, &r, &why, "fetch");
+    if (started && !why.count) why = expect_result(a, "rig fetch of a lock with no dependencies", &r, 0, {}, {});
+    for (s64 i = 0; i < count; i++) {
+        variable_set(a, saved[i].name, saved[i].set ? string_cstr(a, saved[i].value) : nullptr);
+    }
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
 }
 
 // Every lock case, each with its own cache: RIG_CACHE is the runner's
@@ -5272,6 +5436,12 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
         {"fetch_https_not_yet", fetch_https_not_yet_test},
         {"fetch_without_a_lock", fetch_without_a_lock_test},
         {"fetch_verify", fetch_verify_test},
+#ifndef _WIN32
+        {"fetch_verify_link", fetch_verify_link_test},
+#endif
+        {"fetch_bad_lock", fetch_bad_lock_test},
+        {"fetch_bad_url", fetch_bad_url_test},
+        {"fetch_without_a_cache_directory", fetch_without_a_cache_directory_test},
     };
     os_make_directories(str(".build/tests/lock"));
     for (const Case &c : cases) {

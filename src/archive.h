@@ -13,8 +13,9 @@
 #include "base.h"
 
 // What an archive may unpack to, at most: 1 GiB (spec 9.4). Deflate packs a
-// run of one byte about a thousand to one, so a few kilobytes could
-// otherwise unpack to more than the memory there is.
+// run of one byte about a thousand to one, so an archive of a megabyte could
+// otherwise unpack to a gigabyte, and one of a few dozen megabytes to more
+// than the memory there is.
 const u64 ARCHIVE_MAX_BYTES = 1ull << 30;
 
 // Raw deflate `in` (RFC 1951), unpacked and appended to *out, which may

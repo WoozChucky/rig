@@ -39,8 +39,9 @@ bool file_url_archive(Arena *a, String project_directory, String url, String tag
 // directory removed. Nothing is written: the caller checks the files'
 // checksum (tree_hash) and installs them (cache_install). *source is what
 // messages name the archive by: for a file:// URL its path
-// (file_url_archive). Everything is in the arena, which the caller frees
-// once the tree is installed: an archive may unpack to 1 GiB.
+// (file_url_archive). The files' bytes are in the arena, which the caller
+// frees once the tree is installed (an archive may unpack to 1 GiB); *files
+// itself grows on the heap, for the caller's array_free.
 //
 // False with *why. When the archive was read but isn't one rig takes,
 // *source is set, and *why is archive_files' reason, which a message says

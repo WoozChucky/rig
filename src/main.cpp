@@ -7,6 +7,7 @@ static void print_usage() {
     fprintf(stderr,
             "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"
             "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
+            "       rig fetch [--verify]\n"
             "       rig version [--verbose]\n");
 }
 
