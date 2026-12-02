@@ -5,10 +5,9 @@
 // tests too (test_archive.cpp's GIT_FIXTURE), so the reader is checked
 // against both.
 //
-// Test-only. The unit tests include it (tests/unit/unit.cpp), and so does
-// the runner, which makes the test libraries' archives; the runner has only
-// common and base of the compiler, so this uses nothing else (base's crc32
-// among it).
+// Test-only. The unit tests include it (tests/unit/unit.cpp). It uses only
+// common and base of the compiler (base's crc32 among them), so a program
+// that has only those of it can include it too.
 
 #include "../src/base.h"
 

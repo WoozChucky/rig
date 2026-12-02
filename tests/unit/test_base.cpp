@@ -1,6 +1,7 @@
 // test_base.cpp: the containers' tests (issue #3), most written before the
 // containers from the contract in base.h, then the tests of the helpers at
-// its end: MD5's and the paths' (path_absolute, load_path, is_rig_file).
+// its end: MD5's, SHA-256's, CRC-32's and hex_lower's (issue #253), and the
+// paths' (path_absolute, load_path, is_rig_file).
 
 #include "test.h"
 
@@ -397,7 +398,7 @@ TEST(md5_matches_rfc_1321) {
     arena_free(&a);
 }
 
-// --- SHA-256 and CRC-32 (a library's checksum and gzip's, issue #253) ---
+// --- SHA-256, CRC-32 and hex (a library's checksum and gzip's, issue #253) ---
 
 // sha256 of `bytes`, as the 64 lowercase hex digits sha256sum prints.
 static String sha256_hex(Arena *a, String bytes) {
@@ -445,6 +446,25 @@ TEST(crc32_check_values) {
     CHECK_EQ(crc32(str("abc")), 0x352441c2u);
     CHECK_EQ(crc32(str("456789"), crc32(str("123"))), 0xcbf43926u);
     CHECK_EQ(crc32(str("")), 0);
+
+    // zlib's crc32, which LLVM calls (llvm_compression_stubs.cpp): the same
+    // CRC, continued the same way, and a null buffer, zlib's way to ask for
+    // the starting value, 0.
+    CHECK_EQ(crc32(0ul, (const unsigned char *)"123456789", 9u), 0xcbf43926u);
+    CHECK_EQ(crc32(crc32(0ul, (const unsigned char *)"123", 3u), (const unsigned char *)"456789", 6u), 0xcbf43926u);
+    CHECK_EQ(crc32(0ul, nullptr, 0u), 0);
+}
+
+TEST(hex_lower_is_zero_terminated) {
+    // Both of a byte's digits, high first, and the zero after the digits,
+    // which a byte allocated right after them must not take.
+    Arena a = arena_make();
+    const u8 bytes[] = {0x0f, 0xa0, 0x00, 0xff};
+    String hex = hex_lower(&a, bytes, 4);
+    *arena_new_array<u8>(&a, 1) = 'x';
+    CHECK_STR(hex, "0fa000ff");
+    CHECK_EQ(hex.data[hex.count], 0);
+    arena_free(&a);
 }
 
 // path_absolute on Windows (`windows` true) or Linux, from `directory`.

@@ -31,9 +31,9 @@ static bool inflate_into(Arena *a, String in, u64 limit, String *out, s64 *used,
 
 // Raw deflate streams and what they inflate to, made by zlib (Python's
 // zlib.compressobj with wbits -15): a stored block, a block with the fixed
-// Huffman codes, one whose back-references overlap the bytes they copy
-// (distance 15, length up to 75, so the copy reads what it has just
-// written), and a single literal copied with distance 1.
+// Huffman codes, one with back-references that overlap the bytes they copy
+// (3 bytes from 2 back, and 72 from 15 back, so the copy reads what it has
+// just written), and a single literal copied with distance 1.
 struct Deflate_Vector {
     const char *hex;
     const char *text;
@@ -381,6 +381,73 @@ TEST(inflate_dynamic_codes) {
     CHECK_STR(why, "a block uses distance code 30 or 31, which deflate doesn't define");
 }
 
+TEST(inflate_dynamic_code_limits) {
+    // The most codes a dynamic block may have, 286 literal/length codes and
+    // 30 distance codes. The literal/length code is 'a' 0, the end of block
+    // 10 and 285 (length 258) 11; the distance code is 0 (distance 1) 0 and
+    // 29 1. The data is 'a', 96 copies of 258 from 1 back, which make 24769
+    // bytes, then one of 258 from 24577 back, distance code 29 with its 13
+    // extra bits 0, the nearest it stands for: 25027 a's. Both streams here
+    // were checked with zlib (Python's zlib.decompress, wbits -15).
+    Arena a = arena_make();
+    Bit_Writer w = {};
+    String out;
+    s64 used;
+    const char *why;
+    u8 lengths[286 + 30] = {};
+    lengths['a'] = 1;
+    lengths[256] = lengths[285] = 2;
+    lengths[286] = lengths[286 + 29] = 1;
+    put_dynamic_block(&w, lengths, 286, 30);
+    put_code(&w, 0, 1);  // 'a'
+    for (int i = 0; i < 96; i++) {
+        put_code(&w, 3, 2);  // 285
+        put_code(&w, 0, 1);  // distance 1
+    }
+    put_code(&w, 3, 2);
+    put_code(&w, 1, 1);   // distance code 29
+    put_bits(&w, 0, 13);  // 24577 + 0
+    put_code(&w, 2, 2);   // the end of block
+    CHECK(inflate_into(&a, String{w.bytes.data, w.bytes.count}, ARCHIVE_MAX_BYTES, &out, &used, &why));
+    CHECK_EQ(out.count, 25027);
+    s64 not_a = 0;
+    for (s64 i = 0; i < out.count; i++) not_a += out.data[i] != 'a';
+    CHECK_EQ(not_a, 0);
+    array_free(&w.bytes);
+    w = {};
+
+    // The longest codes, 15 bits. The literal/length code has lengths 1 to
+    // 14 for symbols 0, 12, ..., 156, and 15 for 168 and the end of block:
+    // complete, with 168 the 15-bit 111111111111110, 156 the 14-bit
+    // 11111111111110, 0 the 1-bit 0 and the end of block 111111111111111.
+    // The distance code is one code of 1 bit. The code length code has 16
+    // codes of 4 bits: lengths 1 to 15 are 0000 to 1110, and 18, a run of
+    // 11 to 138 zeros, is 1111; 16, 17 and 0 have none. The data is 168, 0
+    // and 156, then the end of block.
+    const u8 code_lengths[19] = {0, 0, 4, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4};
+    put_dynamic_header(&w, 257, 1, 19, code_lengths);
+    for (int k = 0; k < 15; k++) {
+        put_code(&w, (u32)k, 4);  // symbol 12 * k: length k + 1
+        put_code(&w, 15, 4);
+        put_bits(&w, k < 14 ? 0 : 76, 7);  // 11 zeros, and 87 after 168
+    }
+    put_code(&w, 14, 4);  // the end of block: length 15
+    put_code(&w, 0, 4);   // the distance: length 1
+    put_code(&w, 0x7ffe, 15);
+    put_code(&w, 0, 1);
+    put_code(&w, 0x3ffe, 14);
+    put_code(&w, 0x7fff, 15);
+    CHECK(inflate_into(&a, String{w.bytes.data, w.bytes.count}, ARCHIVE_MAX_BYTES, &out, &used, &why));
+    CHECK_EQ(out.count, 3);
+    if (out.count == 3) {
+        CHECK_EQ(out.data[0], 168);
+        CHECK_EQ(out.data[1], 0);
+        CHECK_EQ(out.data[2], 156);
+    }
+    array_free(&w.bytes);
+    arena_free(&a);
+}
+
 TEST(inflate_several_blocks) {
     // Blocks one after another, to the one marked last: a fixed block "hi",
     // whose 26 bits end partway through a byte, a stored block ", " whose
@@ -485,9 +552,10 @@ TEST(inflate_every_length_and_distance) {
 //
 // 490 bytes, which unpack to 10240: a pax global header (the commit id), a
 // pax `path` header for the src/nnn.../ directory, whose last segment
-// doesn't fit ustar's name field, the two long files' paths split into
-// ustar's prefix and name fields, and the rest plain ustar entries. Its
-// first deflate block has dynamic Huffman codes. The tree's checksum is
+// doesn't fit ustar's name field, the src/deep/ppp.../ directory's and the
+// two long files' paths split into ustar's prefix and name fields, and the
+// rest plain ustar entries. Its first deflate block has dynamic Huffman
+// codes. The tree's checksum is
 // sha256-1062065e84fbab43e48e9713ca4b2a7168fce51521778a7666c89e76bb346add.
 static const u8 GIT_FIXTURE[] = {
     0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xed, 0x99, 0xdf, 0x6e, 0x82, 0x30,
@@ -580,7 +648,7 @@ TEST(gzip_header_fields) {
     }
 
     // A wrong header CRC (its first byte, right after the 10 fixed bytes),
-    // another compression method, a reserved flag, and a trailer that
+    // another compression method, each reserved flag, and a trailer that
     // doesn't match: the CRC-32's first byte, then ISIZE's.
     String plain = gzip_wrap(&a, deflated, text, 0);
     String checked = gzip_wrap(&a, deflated, text, GZIP_FHCRC);
@@ -588,7 +656,10 @@ TEST(gzip_header_fields) {
               "its header's CRC-16 doesn't match the header");
     CHECK_STR(gzip_refusal(&a, with_byte(&a, plain, 2, 7)),
               "it's compressed with method 7, and rig reads only deflate, method 8");
-    CHECK_STR(gzip_refusal(&a, with_byte(&a, plain, 3, 0x20)), "its header sets a flag gzip reserves");
+    const u8 reserved[] = {0x20, 0x40, 0x80};
+    for (u8 flag : reserved) {
+        CHECK_STR(gzip_refusal(&a, with_byte(&a, plain, 3, flag)), "its header sets a flag gzip reserves");
+    }
     CHECK_STR(gzip_refusal(&a, with_byte(&a, plain, plain.count - 8, plain.data[plain.count - 8] ^ 1)),
               "its CRC-32 doesn't match what it unpacks to");
     CHECK_STR(gzip_refusal(&a, with_byte(&a, plain, plain.count - 4, plain.data[plain.count - 4] ^ 1)),

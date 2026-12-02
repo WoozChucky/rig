@@ -1,6 +1,6 @@
 // unit.cpp: the unit test program, bin/unit-tests. A unity build like rig:
 // the whole compiler (src/all.cpp), the harness, the --interpret mode
-// (interpret_mode.cpp), the archive writer the tests and the runner share
+// (interpret_mode.cpp), the archive writer the tests use
 // (tests/archive_writer.cpp), then every test file. A new test file is added to
 // the list at the end.
 //
@@ -344,7 +344,7 @@ int main(int argc, char **argv) {
 // The --interpret mode.
 #include "interpret_mode.cpp"
 
-// The tests' archives, which the runner makes with it too.
+// The writer of the tests' archives.
 #include "../archive_writer.cpp"
 
 // The test files.
