@@ -5576,6 +5576,15 @@ TEST(library_mistakes) {
     CHECK_STR(parse_src(&a, "x :: #library \"a\"\nmain :: () {}\n", &errors),
               "(library x \"a\")\n(proc main (params) (block))\n");
     CHECK_STR(errors, "2:1: expected ';', found identifier 'main'\n");
+    // What stands where the ';' should is skipped up to the next
+    // declaration, on the next line or later on the same one, and said
+    // nothing more of.
+    CHECK_STR(parse_src(&a, "x :: #library \"a\" 5\nmain :: () {}\n", &errors),
+              "(library x \"a\")\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "1:19: expected ';', found integer literal\n");
+    CHECK_STR(parse_src(&a, "x :: #system_library \"a\" * main :: () {}\n", &errors),
+              "(system_library x \"a\")\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "1:26: expected ';', found '*'\n");
 
     // A string the lexer reported is said once, by the lexer, after the
     // directive or its comma; and a comma followed by no word is the word
