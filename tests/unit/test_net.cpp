@@ -50,6 +50,13 @@ TEST(url_parse_rules) {
     CHECK(!ok);
     CHECK_STR(parsed(&a, "https://h:70000/", &ok), "'https://h:70000/' has a port that isn't 1 to 65535");
     CHECK(!ok);
+    // A port so long it would wrap a u32 round to 443 (2^32 + 443), and
+    // one longer still: the number is read no further than past 65535.
+    CHECK_STR(parsed(&a, "https://h:4294967739/", &ok), "'https://h:4294967739/' has a port that isn't 1 to 65535");
+    CHECK(!ok);
+    CHECK_STR(parsed(&a, "https://h:99999999999999999999/", &ok),
+              "'https://h:99999999999999999999/' has a port that isn't 1 to 65535");
+    CHECK(!ok);
     CHECK_STR(parsed(&a, "https://h:/", &ok), "'https://h:/' has a port that isn't 1 to 65535");
     CHECK(!ok);
     CHECK_STR(parsed(&a, "https://[::1]/", &ok),
@@ -100,6 +107,12 @@ TEST(url_resolve_references) {
     CHECK_STR(resolved(&a, base, "./a/./b/../c", &ok), "https://gitea.com/gitea/act_runner/archive/a/c");
     CHECK(ok);
     CHECK_STR(resolved(&a, base, "/../../x", &ok), "https://gitea.com/x");
+    CHECK(ok);
+    // An absolute URL's and another host's too (RFC 3986 section 5.2.2),
+    // the query as it is.
+    CHECK_STR(resolved(&a, base, "https://h/a/../b?x/../y", &ok), "https://h/b?x/../y");
+    CHECK(ok);
+    CHECK_STR(resolved(&a, base, "//h/a/./b", &ok), "https://h/a/b");
     CHECK(ok);
     // A query alone keeps the base's path; nothing at all is the base,
     // a fragment dropped.

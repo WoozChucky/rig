@@ -123,10 +123,14 @@ bool repo_url_normal(Arena *a, String url, String *normal, String *why) {
         return false;
     }
     // The '/'s after it, then a ".git" after it, as the hosts' clone URLs
-    // have one: neither changes which repository it is.
+    // have one: neither changes which repository it is. Until neither is
+    // left, so o/r/.git is o/r, and the form is its own form.
     String path = parsed.path;
-    while (path.count > 0 && path.data[path.count - 1] == '/') path.count--;
-    if (path.count >= 4 && memcmp(path.data + path.count - 4, ".git", 4) == 0) path.count -= 4;
+    for (s64 before = -1; before != path.count;) {
+        before = path.count;
+        while (path.count > 0 && path.data[path.count - 1] == '/') path.count--;
+        if (path.count >= 4 && memcmp(path.data + path.count - 4, ".git", 4) == 0) path.count -= 4;
+    }
     parsed.path = path;
     *normal = url_text(a, &parsed);
     return true;
@@ -210,7 +214,9 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool fr
 
     // The path's segments: two, OWNER/REPO, but on GitLab, whose groups
     // nest, two or more, none of them "-", which starts GitLab's own routes
-    // (/-/archive). None may be empty: "o//r" names no repository.
+    // (/-/archive). None may be empty: "o//r" names no repository. Nor
+    // "." or "..", which a server takes out, so a/../b/c would be b/c's
+    // second URL, and one repository two libraries in a lock.
     s64 segments = 0;
     bool shaped = true;
     String project = {};
@@ -218,7 +224,10 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool fr
         s64 end = start;
         while (end < url.path.count && url.path.data[end] != '/') end++;
         String segment = string_slice(url.path, start, end - start);
-        if (segment.count == 0 || string_eq(segment, str("-"))) shaped = false;
+        if (segment.count == 0 || string_eq(segment, str("-")) || string_eq(segment, str(".")) ||
+            string_eq(segment, str(".."))) {
+            shaped = false;
+        }
         project = segment;
         segments++;
         start = end + 1;
@@ -700,13 +709,19 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
 
     // An https:// URL's host and shape first, as its archive's URL is
     // where its files would come from. It's marked when --gitea says so,
-    // or when the lock has its line marked already: a line rig get --gitea
-    // wrote is updated without it.
+    // or when its host is one rig doesn't know and the lock has its line
+    // marked already: a line rig get --gitea wrote is updated without it.
+    // A marked line of a host rig knows, which only a hand edit writes, is
+    // the line's mistake, not the user's, so its marker isn't taken (rig
+    // get would say to leave out a --gitea never given), and the line rig
+    // get writes has none.
     bool https = package_starts_with(url, "https://");
     if (https) {
+        Url parsed = {};
+        bool unknown = url_parse(a, url, &parsed, &why) && repo_host(parsed.host) == REPO_HOST_UNKNOWN;
         for (s64 i = 0; i < project->dependencies.count; i++) {
             const Lock_Dependency *line = &project->dependencies.data[i];
-            gitea = gitea || (line->gitea && same_library(a, project->directory, line->url, url));
+            gitea = gitea || (unknown && line->gitea && same_library(a, project->directory, line->url, url));
         }
         String archive_url = {};
         if (!host_archive_url(a, url, tag, gitea, true, &archive_url, &why)) {
@@ -823,8 +838,10 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     }
     // The line asked for is the lock's already: nothing to write, even in a
     // lock whose lines aren't aligned. With a via, it's written without,
-    // and rig get says the lock changed.
-    bool already = old && string_eq(old->tag, tag);
+    // and rig get says the lock changed. A line whose marker isn't the one
+    // asked for is another line, written as an update: --gitea adds the
+    // marker rig fetch asks for, and a known host's is dropped.
+    bool already = old && string_eq(old->tag, tag) && old->gitea == gitea;
     if (already && !old->via.count) {
         printf(STR_FMT " " STR_FMT " is in rig.lock already\n", STR_ARG(name), STR_ARG(tag));
         return 0;

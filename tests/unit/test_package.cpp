@@ -454,6 +454,18 @@ TEST(host_archive_url_rules) {
     CHECK_STR(archive_url(&a, "https://gitlab.com/a/-/b", "v1", false, true, &found),
               "'https://gitlab.com/a/-/b' isn't a repository on gitlab.com; write https://gitlab.com/GROUP/PROJECT");
     CHECK(!found);
+    // A "." or ".." segment, which a server would take out, so that one
+    // repository would have two URLs in a lock.
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/../b/c", "v1", false, true, &found),
+              "'https://gitlab.com/a/../b/c' isn't a repository on gitlab.com; write "
+              "https://gitlab.com/GROUP/PROJECT");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://github.com/../r", "v1", false, false, &found),
+              "'https://github.com/../r' isn't a repository on github.com; write https://github.com/OWNER/REPO");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/./b", "v1", false, true, &found),
+              "'https://gitlab.com/a/./b' isn't a repository on gitlab.com; write https://gitlab.com/GROUP/PROJECT");
+    CHECK(!found);
     CHECK_STR(archive_url(&a, "https://codeberg.org/a/b/c", "v1", false, true, &found),
               "'https://codeberg.org/a/b/c' isn't a repository on codeberg.org; write "
               "https://codeberg.org/OWNER/REPO");
@@ -483,6 +495,11 @@ TEST(repo_url_normal_rules) {
     CHECK(repo_url_normal(&a, str("https://GitHub.com/o/r.git/"), &normal, &why));
     CHECK_STR(normal, "https://github.com/o/r");
     CHECK(repo_url_normal(&a, str("https://h:443/o/r//"), &normal, &why));
+    CHECK_STR(normal, "https://h/o/r");
+    // Until none is left, so the form is its own form.
+    CHECK(repo_url_normal(&a, str("https://github.com/o/r/.git"), &normal, &why));
+    CHECK_STR(normal, "https://github.com/o/r");
+    CHECK(repo_url_normal(&a, str("https://h/o/r.git.git/"), &normal, &why));
     CHECK_STR(normal, "https://h/o/r");
     CHECK(repo_url_normal(&a, str("https://h:3000/o/R"), &normal, &why));
     CHECK_STR(normal, "https://h:3000/o/R");

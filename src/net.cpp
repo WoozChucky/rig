@@ -197,6 +197,19 @@ static String net_remove_dot_segments(Arena *a, String path) {
     return result;
 }
 
+// url_parse of `text` into *out, then its path, up to its query, without
+// its dot segments: a reference with a host of its own, whose path RFC
+// 3986 section 5.2.2 takes them out of too.
+static bool net_parse_reference(Arena *a, String text, Url *out, String *why) {
+    if (!url_parse(a, text, out, why)) return false;
+    s64 question = 0;
+    while (question < out->path.count && out->path.data[question] != '?') question++;
+    String path = net_remove_dot_segments(a, string_slice(out->path, 0, question));
+    out->path = string_printf(a, STR_FMT STR_FMT, STR_ARG(path),
+                              STR_ARG(string_slice(out->path, question, out->path.count - question)));
+    return true;
+}
+
 bool url_resolve(Arena *a, const Url *base, String reference, Url *out, String *why) {
     // A scheme: a letter, then letters, digits, '+', '-' and '.', then ':',
     // all before any '/', '?' or '#'.
@@ -213,11 +226,11 @@ bool url_resolve(Arena *a, const Url *base, String reference, Url *out, String *
                                  STR_ARG(net_shown(a, reference)));
             return false;
         }
-        return url_parse(a, reference, out, why);
+        return net_parse_reference(a, reference, out, why);
     }
     // Another host on the base's scheme.
     if (reference.count >= 2 && reference.data[0] == '/' && reference.data[1] == '/') {
-        return url_parse(a, string_printf(a, "https:" STR_FMT, STR_ARG(reference)), out, why);
+        return net_parse_reference(a, string_printf(a, "https:" STR_FMT, STR_ARG(reference)), out, why);
     }
 
     // A path, a query or neither, on the base's host and port. The

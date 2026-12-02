@@ -24,8 +24,8 @@ struct Url {
 // digits, '-' and '.', a name or an IPv4 address (so a test can name
 // 127.0.0.1), kept in lower case; the port is 1 to 65535. The path is
 // written as it goes on the wire: a byte that can't be in one (a space, a
-// control byte, '"', '<', '>', '\', '^', '`', '{', '|', '}', or one
-// outside ASCII) as '%' and two upper-case hex digits, as is a '%' not
+// control byte, '"', '<', '>', '[', '\', ']', '^', '`', '{', '|', '}', or
+// one outside ASCII) as '%' and two upper-case hex digits, as is a '%' not
 // followed by two hex digits; an escape is kept as it is. False with *why,
 // the text shown with its control bytes escaped so (a message stays one
 // line):
@@ -48,7 +48,8 @@ String url_text(Arena *a, const Url *url);
 // as it is; "//host/p" on the base's scheme; "/p" on the base's host and
 // port; a relative path from the base's directory ("x", "../x"); "?q" the
 // base's path with that query; and nothing, or a fragment alone, the base
-// itself. Dot segments are removed, the base's query is never kept for
+// itself. Dot segments are removed, from an absolute URL's path and a
+// "//host/p"'s as from the others, the base's query is never kept for
 // another path, and a fragment is dropped. The result is read as url_parse
 // reads a URL, so it's escaped and checked as one. False with *why when the
 // reference has a scheme that isn't https, `a redirect to 'http://h/p',

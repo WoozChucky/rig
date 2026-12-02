@@ -46,8 +46,9 @@ bool file_url_archive(Arena *a, String project_directory, String url, String tag
 
 // The lock's form of the repository URL `url`, an https:// one, into
 // *normal, in the arena (spec 10.9): url_parse's (net.h), its host in lower
-// case and no :443, then without the '/'s after it, then without a ".git"
-// after it, so https://GitHub.com/o/r.git/ is https://github.com/o/r. rig
+// case and no :443, its path escaped, then without the '/'s after it and
+// a ".git" after it, until neither is left, so https://GitHub.com/o/r.git/
+// and https://github.com/o/r/.git are https://github.com/o/r. rig
 // get writes a URL so into the lock, and two lines' URLs are one
 // repository when their forms are one. False with *why: url_parse's
 // reason, or for a query or a fragment, which name no repository,
@@ -66,7 +67,8 @@ bool repo_url_normal(Arena *a, String url, String *normal, String *why);
 //                 OWNER/REPO             https://HOST[:PORT]/OWNER/REPO/archive/TAG.tar.gz
 // The host is known by its name alone, in lower case: www.github.com is
 // another. GitLab's groups nest, so its PROJECT is the last segment, and
-// none is `-`, which starts GitLab's own routes; TAG' is the tag with each
+// none is `-`, which starts GitLab's own routes, nor empty, `.` or `..`,
+// which a server would take out; TAG' is the tag with each
 // '/' as '-', as the file's name is the host's to ignore. In a path the
 // tag keeps its '/'s, and every byte outside RFC 3986's path characters
 // (pchar) is '%' and two upper-case hex digits: `#` %23, `%` %25, a
@@ -222,9 +224,11 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 //     not a file:// one`; an https:// URL's form (repo_url_normal);
 //   - the project's lock, as rig fetch reads it;
 //   - for an https:// URL, its host and its shape (host_archive_url, in
-//     rig get's words), the URL marked when --gitea is given or the lock
-//     has its line marked already, so a line rig get --gitea wrote is
-//     updated without it;
+//     rig get's words), the URL marked when --gitea is given or, on a host
+//     rig doesn't know, the lock has its line marked already, so a line
+//     rig get --gitea wrote is updated without it (a known host's marked
+//     line, a hand edit, is no --gitea, and its line is written without
+//     the marker);
 //   - for a file:// URL, the library's files (fetch_files), said as rig
 //     fetch says them, the library named by as NAME or its URL's last
 //     segment until its files name it; then a module.rig at their top,
@@ -265,7 +269,8 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 // so a reader sees the old lock or the new one, never half of one. A lock
 // that is a link is written beside the file it reaches, and renamed over
 // that file (os_real_path), so the link stays a link. When the name's line
-// is the one asked for already (and has no via), nothing is written, even
+// is the one asked for already, its tag and its marker (and has no via),
+// nothing is written, even
 // in a lock that isn't aligned; with a via, the lock is written, the line
 // without it. An empty rig.lock, as `touch rig.lock` makes, is taken for a
 // new one.

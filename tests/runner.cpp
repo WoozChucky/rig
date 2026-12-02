@@ -303,7 +303,8 @@
 // aligned. get_refusals: each of rig get's refusals, with nothing written,
 // neither a lock nor a tree. get_unknown_host: an https:// URL of a host rig
 // doesn't know says to use --gitea, but not when the lock's line of it is
-// marked already. get_gitea_on_a_known_host: --gitea with a host rig knows,
+// marked already, and a marked line of a host rig knows isn't taken for
+// --gitea. get_gitea_on_a_known_host: --gitea with a host rig knows,
 // or with a file:// URL, is refused. get_keeps_a_hand_written_lock: a CRLF
 // lock with comments, its lines out of order, comes out sorted and aligned,
 // the rest as it was. get_from_a_subdirectory: rig get in app/sub writes
@@ -6584,6 +6585,10 @@ static String get_refusals_test(Arena *a, String rig) {
         {"https-as", nullptr, str("https://github.com/WoozChucky/rig-json@v0.1.0"), "j",
          str("'j' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch https:// URLs yet, only "
              "file:// ones")},
+        // The URL in its lock form, which names the library and is the
+        // one said.
+        {"https-lock-form", nullptr, str("https://GitHub.com/o/rig-x.git/@v1"), nullptr,
+         str("'x' (v1) is at https://github.com/o/rig-x; rig can't fetch https:// URLs yet, only file:// ones")},
         // The tag's files aren't those the lock pinned it to: it has moved.
         {"moved-tag", moved, at_v010, nullptr,
          string_printf(a, "'greet' (v0.1.0) from " STR_FMT " has the checksum %s, but rig.lock says %s; nothing was "
@@ -6612,7 +6617,10 @@ static String get_refusals_test(Arena *a, String rig) {
 // says to mark it with --gitea, with no lock written; with a lock whose
 // line of that repository is marked already, it's the line's update, the
 // marker kept, which this rig then refuses as it refuses every https://
-// fetch for now, the lock as it was.
+// fetch for now, the lock as it was. Another repository's marked line
+// marks nothing else, and a marked line of a host rig knows, which only a
+// hand edit writes, isn't taken: rig get never says to leave out a
+// --gitea the user didn't give.
 static String get_unknown_host_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "get-unknown-host");
     String above = expect_no_lock_above(a, c.dir);
@@ -6626,9 +6634,24 @@ static String get_unknown_host_test(Arena *a, String rig) {
     // get is given without it.
     const char *marked =
         string_cstr(a, string_printf(a, "rig.lock 1\nx https://git.example.org/me/rig-x.git gitea v1 %s\n", NO_TREE));
-    return expect_get_refused(a, rig, &c, "marked", marked, str("https://git.example.org/me/rig-x@v2"), nullptr,
-                              str("'x' (v2) is at https://git.example.org/me/rig-x.git; rig can't fetch https:// "
-                                  "URLs yet, only file:// ones"));
+    why = expect_get_refused(a, rig, &c, "marked", marked, str("https://git.example.org/me/rig-x@v2"), nullptr,
+                             str("'x' (v2) is at https://git.example.org/me/rig-x.git; rig can't fetch https:// "
+                                 "URLs yet, only file:// ones"));
+    if (why.count) return why;
+    const char *other =
+        string_cstr(a, string_printf(a, "rig.lock 1\ny https://git.example.org/me/rig-y gitea v1 %s\n", NO_TREE));
+    why = expect_get_refused(a, rig, &c, "other-marked", other, str("https://git.example.org/me/rig-x@v1"), nullptr,
+                             err);
+    if (why.count) return why;
+    why = expect_get_refused(a, rig, &c, "other-marked-known", other, str("https://github.com/o/rig-z@v1"), nullptr,
+                             str("'z' (v1) is at https://github.com/o/rig-z; rig can't fetch https:// URLs yet, only "
+                                 "file:// ones"));
+    if (why.count) return why;
+    const char *known =
+        string_cstr(a, string_printf(a, "rig.lock 1\ny https://codeberg.org/o/rig-y gitea v1 %s\n", NO_TREE));
+    return expect_get_refused(a, rig, &c, "known-marked", known, str("https://codeberg.org/o/rig-y@v1"), nullptr,
+                              str("'y' (v1) is at https://codeberg.org/o/rig-y; rig can't fetch https:// URLs yet, "
+                                  "only file:// ones"));
 }
 
 // get_gitea_on_a_known_host: --gitea with a host rig knows, or with a
