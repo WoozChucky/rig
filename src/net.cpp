@@ -16,11 +16,7 @@ static bool net_starts_with_folded(String s, const char *prefix) {
     return true;
 }
 
-// `text` as a message shows it, in the arena: each control byte (and DEL)
-// as '%' and two upper-case hex digits, as a URL escapes it, so the message
-// stays one line, and a server's Location can't move the cursor of the
-// terminal it's shown in.
-static String net_shown(Arena *a, String text) {
+String url_shown(Arena *a, String text) {
     Array<u8> out = {};
     for (s64 i = 0; i < text.count; i++) {
         u8 c = text.data[i];
@@ -53,7 +49,7 @@ static bool net_path_byte(u8 c) {
 
 bool url_parse(Arena *a, String text, Url *url, String *why) {
     *url = {};
-    String shown = net_shown(a, text);
+    String shown = url_shown(a, text);
     if (!net_starts_with_folded(text, "https://")) {
         *why = string_printf(a, "'" STR_FMT "' isn't an https:// URL; rig fetches only over HTTPS", STR_ARG(shown));
         return false;
@@ -223,7 +219,7 @@ bool url_resolve(Arena *a, const Url *base, String reference, Url *out, String *
     if (i > 0 && i < reference.count && reference.data[i] == ':') {
         if (!net_starts_with_folded(reference, "https:")) {
             *why = string_printf(a, "a redirect to '" STR_FMT "', which isn't https://",
-                                 STR_ARG(net_shown(a, reference)));
+                                 STR_ARG(url_shown(a, reference)));
             return false;
         }
         return net_parse_reference(a, reference, out, why);

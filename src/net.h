@@ -1,13 +1,19 @@
 // net.h: rig's network code (issue #254, spec 10.9): what rig get and rig
 // fetch use to download a tag's archive over HTTPS, and nothing else of
 // rig's does. This part is the https:// URLs: reading one (url_parse),
-// writing one (url_text), and following a redirect's Location from one
-// (url_resolve). It's pure, the same on both hosts, and opens no
-// connection.
+// writing one (url_text), showing one in a message (url_shown), and
+// following a redirect's Location from one (url_resolve). It's pure, the
+// same on both hosts, and opens no connection.
 
 #pragma once
 
 #include "base.h"
+
+// `text`, a URL, as a message shows it, in the arena: each control byte
+// (and DEL) as '%' and two upper-case hex digits, as a URL escapes it, so
+// the message stays one line, and a URL from a lock line or a server's
+// Location can't move the cursor of the terminal it's shown in.
+String url_shown(Arena *a, String text);
 
 // An https:// URL, as rig asks a server for it. Nothing else has a field:
 // the scheme is always https, and a URL with a user is refused.

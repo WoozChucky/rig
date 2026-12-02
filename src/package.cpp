@@ -119,7 +119,7 @@ bool repo_url_normal(Arena *a, String url, String *normal, String *why) {
     for (s64 i = 0; i < parsed.path.count; i++) query = query || parsed.path.data[i] == '?';
     if (fragment || query) {
         *why = string_printf(a, "'" STR_FMT "' has a query or a fragment; a repository's URL has neither",
-                             STR_ARG(load_shown_name(a, url)));
+                             STR_ARG(url_shown(a, url)));
         return false;
     }
     // The '/'s after it, then a ".git" after it, as the hosts' clone URLs
@@ -235,7 +235,7 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool fr
     shaped = shaped && (host == REPO_HOST_GITLAB ? segments >= 2 : segments == 2);
     if (!shaped) {
         *why = string_printf(a, "'" STR_FMT "' isn't a repository on " STR_FMT "; write https://" STR_FMT "/%s",
-                             STR_ARG(load_shown_name(a, repo_url)), STR_ARG(authority), STR_ARG(authority),
+                             STR_ARG(url_shown(a, repo_url)), STR_ARG(authority), STR_ARG(authority),
                              host == REPO_HOST_GITLAB ? "GROUP/PROJECT" : "OWNER/REPO");
         return false;
     }
@@ -279,7 +279,7 @@ bool fetch_files(Arena *a, String project_directory, String url, String tag, boo
         // Fetching the archive comes with the rest of #254's network code;
         // until then these are read, checked and kept, never fetched.
         *why = string_printf(a, " is at " STR_FMT "; rig can't fetch https:// URLs yet, only file:// ones",
-                             STR_ARG(load_shown_name(a, url)));
+                             STR_ARG(url_shown(a, url)));
         return false;
     }
     String archive = {}, reason = {};
@@ -691,6 +691,32 @@ static bool same_library(Arena *a, String project_directory, String x, String y)
     return true;
 }
 
+bool get_marks_gitea(Arena *a, const Project *project, String url, bool gitea) {
+    // A marked line of a host rig knows, which only a hand edit writes, is
+    // the line's mistake, not the user's, so its marker isn't taken (rig
+    // get would say to leave out a --gitea never given).
+    Url parsed = {};
+    String why = {};
+    bool unknown = url_parse(a, url, &parsed, &why) && repo_host(parsed.host) == REPO_HOST_UNKNOWN;
+    for (s64 i = 0; i < project->dependencies.count; i++) {
+        const Lock_Dependency *line = &project->dependencies.data[i];
+        gitea = gitea || (unknown && line->gitea && same_library(a, project->directory, line->url, url));
+    }
+    return gitea;
+}
+
+Get_Change get_lock_line(const Lock_Dependency *old, String name, String url, String tag, String checksum, bool gitea,
+                         Lock_Dependency *line) {
+    *line = {name, url, tag, checksum, {}, 0, gitea};
+    if (!old) return GET_ADDED;
+    if (!string_eq(old->tag, tag)) return GET_UPDATED;
+    // At its tag, a line whose marker isn't the one asked for is another
+    // line: --gitea adds the marker rig fetch asks for, and a known host's
+    // is dropped. Its via, if it had one, goes too.
+    if (old->gitea != gitea) return gitea ? GET_MARKED : GET_UNMARKED;
+    return old->via.count ? GET_DIRECT : GET_ALREADY;
+}
+
 // rig get's work once its words are read (command_get): the library at
 // `url` (as the lock writes it), tag `tag`, marked a Gitea or Forgejo
 // server's when `gitea` (--gitea), named `name` when `named` (as NAME),
@@ -708,21 +734,10 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     String why = {}, source = {}, checksum = {};
 
     // An https:// URL's host and shape first, as its archive's URL is
-    // where its files would come from. It's marked when --gitea says so,
-    // or when its host is one rig doesn't know and the lock has its line
-    // marked already: a line rig get --gitea wrote is updated without it.
-    // A marked line of a host rig knows, which only a hand edit writes, is
-    // the line's mistake, not the user's, so its marker isn't taken (rig
-    // get would say to leave out a --gitea never given), and the line rig
-    // get writes has none.
+    // where its files would come from, the URL marked as its line will be.
     bool https = package_starts_with(url, "https://");
     if (https) {
-        Url parsed = {};
-        bool unknown = url_parse(a, url, &parsed, &why) && repo_host(parsed.host) == REPO_HOST_UNKNOWN;
-        for (s64 i = 0; i < project->dependencies.count; i++) {
-            const Lock_Dependency *line = &project->dependencies.data[i];
-            gitea = gitea || (unknown && line->gitea && same_library(a, project->directory, line->url, url));
-        }
+        gitea = get_marks_gitea(a, project, url, gitea);
         String archive_url = {};
         if (!host_archive_url(a, url, tag, gitea, true, &archive_url, &why)) {
             package_error(why);
@@ -837,12 +852,10 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
         return 1;
     }
     // The line asked for is the lock's already: nothing to write, even in a
-    // lock whose lines aren't aligned. With a via, it's written without,
-    // and rig get says the lock changed. A line whose marker isn't the one
-    // asked for is another line, written as an update: --gitea adds the
-    // marker rig fetch asks for, and a known host's is dropped.
-    bool already = old && string_eq(old->tag, tag) && old->gitea == gitea;
-    if (already && !old->via.count) {
+    // lock whose lines aren't aligned.
+    Lock_Dependency line = {};
+    Get_Change change = get_lock_line(old, name, url, tag, checksum, gitea, &line);
+    if (change == GET_ALREADY) {
         printf(STR_FMT " " STR_FMT " is in rig.lock already\n", STR_ARG(name), STR_ARG(tag));
         return 0;
     }
@@ -854,7 +867,6 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     // dotfiles) is written beside the file it reaches, and renamed over
     // that, so the link stays a link and the file is the one that changes,
     // its mode kept (os_replace_file).
-    Lock_Dependency line = {name, url, tag, checksum, {}, 0, gitea};
     String lock = project->lock_path.count ? project->lock_path : path_join(a, project->directory, str("rig.lock"));
     String text = {};
     if (project->lock_path.count && !os_read_file(a, lock, &text)) {
@@ -877,9 +889,13 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
         os_remove_tree(partial);
         return 1;
     }
-    if (already) {
+    if (change == GET_DIRECT) {
         printf(STR_FMT " " STR_FMT " is a direct dependency now\n", STR_ARG(name), STR_ARG(tag));
-    } else if (old) {
+    } else if (change == GET_MARKED) {
+        printf(STR_FMT " " STR_FMT " is marked gitea now\n", STR_ARG(name), STR_ARG(tag));
+    } else if (change == GET_UNMARKED) {
+        printf(STR_FMT " " STR_FMT " is no longer marked gitea\n", STR_ARG(name), STR_ARG(tag));
+    } else if (change == GET_UPDATED) {
         printf("updated " STR_FMT " " STR_FMT " (was " STR_FMT ")\n", STR_ARG(name), STR_ARG(tag), STR_ARG(old->tag));
     } else {
         package_said("added", &line);

@@ -3,9 +3,10 @@
 // on, as rig fetch finds it there; how rig get edits a lock
 // (lock_set_dependency), writes a file:// URL into one (file_url_written),
 // and names a library (library_name); and (issue #254) an https:// URL's
-// lock form (repo_url_normal) and its tag's archive on its host
-// (host_archive_url). The commands themselves are tested end to end, by
-// bin/run-tests's lock cases (tests/runner.cpp).
+// lock form (repo_url_normal), its tag's archive on its host
+// (host_archive_url), and the line rig get writes for it, its gitea marker
+// (get_marks_gitea, get_lock_line). The commands themselves are tested end
+// to end, by bin/run-tests's lock cases (tests/runner.cpp).
 
 #include "test.h"
 
@@ -510,7 +511,79 @@ TEST(repo_url_normal_rules) {
     CHECK_STR(why, "'https://h/o/r#readme' has a query or a fragment; a repository's URL has neither");
     CHECK(!repo_url_normal(&a, str("https://me@h/o/r"), &normal, &why));
     CHECK_STR(why, "'https://me@h/o/r' holds a user name; rig fetches only public repositories");
+    // A control byte is shown escaped, as url_parse shows one, so the
+    // message stays one line and can't move the terminal's cursor.
+    CHECK(!repo_url_normal(&a, str("https://h/o/r?\x1b]0;t\x07"), &normal, &why));
+    CHECK_STR(why, "'https://h/o/r?%1B]0;t%07' has a query or a fragment; a repository's URL has neither");
+    CHECK(!host_archive_url(&a, str("https://github.com/o/r#\x1b[2J"), str("v1"), false, true, &normal, &why));
+    CHECK_STR(why, "'https://github.com/o/r#%1B[2J' has a query or a fragment; a repository's URL has neither");
+    CHECK(!host_archive_url(&a, str("https://github.com/\x1b[2J"), str("v1"), false, false, &normal, &why));
+    CHECK_STR(why, "'https://github.com/%1B[2J' isn't a repository on github.com; write https://github.com/OWNER/REPO");
     arena_free(&a);
+}
+
+// A lock line of the library `name` at `url`, tag `tag`, marked when
+// `gitea`, for get_marks_gitea and get_lock_line.
+static Lock_Dependency get_old_line(const char *name, const char *url, const char *tag, bool gitea) {
+    return {str(name), str(url), str(tag), str(LOCK_SUM_1), {}, 0, gitea};
+}
+
+TEST(get_marks_gitea) {
+    Arena a = arena_make();
+    Lock_Dependency lines[] = {
+        get_old_line("x", "https://git.example.org/me/rig-x", "v1", true),
+        get_old_line("y", "https://git.example.org/me/rig-y", "v1", false),
+        get_old_line("z", "https://codeberg.org/o/rig-z", "v1", true),
+    };
+    Project project = {str("/p"), str("/p/rig.lock"), {}, {lines, 3, 3}, {}, {}};
+    // --gitea marks it.
+    CHECK(get_marks_gitea(&a, &project, str("https://git.example.org/me/rig-new"), true));
+    CHECK(get_marks_gitea(&a, &project, str("https://git.example.org/me/rig-y"), true));
+    // A line rig get --gitea wrote keeps its marker without it, however its
+    // URL is spelled.
+    CHECK(get_marks_gitea(&a, &project, str("https://git.example.org/me/rig-x"), false));
+    CHECK(get_marks_gitea(&a, &project, str("https://Git.Example.org/me/rig-x.git/"), false));
+    // An unmarked line, another repository, and a known host's marked line
+    // (a hand edit) give none.
+    CHECK(!get_marks_gitea(&a, &project, str("https://git.example.org/me/rig-y"), false));
+    CHECK(!get_marks_gitea(&a, &project, str("https://git.example.org/me/rig-new"), false));
+    CHECK(!get_marks_gitea(&a, &project, str("https://codeberg.org/o/rig-z"), false));
+    arena_free(&a);
+}
+
+TEST(get_lock_line) {
+    Lock_Dependency line = {};
+    String url = str("https://git.example.org/me/rig-x");
+    // No line of the name: a new one, with the marker asked for.
+    CHECK_EQ(get_lock_line(nullptr, str("x"), url, str("v1"), str(LOCK_SUM_2), true, &line), GET_ADDED);
+    CHECK_STR(line.name, "x");
+    CHECK_STR(line.url, "https://git.example.org/me/rig-x");
+    CHECK_STR(line.tag, "v1");
+    CHECK_STR(line.checksum, LOCK_SUM_2);
+    CHECK(line.gitea);
+    CHECK_EQ(line.via.count, 0);
+    // The same tag and marker: the line it is.
+    Lock_Dependency marked = get_old_line("x", "https://git.example.org/me/rig-x", "v1", true);
+    Lock_Dependency unmarked = get_old_line("x", "https://git.example.org/me/rig-x", "v1", false);
+    CHECK_EQ(get_lock_line(&marked, str("x"), url, str("v1"), str(LOCK_SUM_1), true, &line), GET_ALREADY);
+    CHECK_EQ(get_lock_line(&unmarked, str("x"), url, str("v1"), str(LOCK_SUM_1), false, &line), GET_ALREADY);
+    // Another tag, the marker kept.
+    CHECK_EQ(get_lock_line(&marked, str("x"), url, str("v2"), str(LOCK_SUM_2), true, &line), GET_UPDATED);
+    CHECK_STR(line.tag, "v2");
+    CHECK(line.gitea);
+    // The same tag with another marker is a change of its own: --gitea adds
+    // it, and a known host's hand-written one is dropped.
+    CHECK_EQ(get_lock_line(&unmarked, str("x"), url, str("v1"), str(LOCK_SUM_1), true, &line), GET_MARKED);
+    CHECK(line.gitea);
+    CHECK_EQ(get_lock_line(&marked, str("x"), url, str("v1"), str(LOCK_SUM_1), false, &line), GET_UNMARKED);
+    CHECK(!line.gitea);
+    // A line with a via, asked for at its tag, is a direct dependency now.
+    String via_names[] = {str("a")};
+    Lock_Dependency needed = marked;
+    needed.via = {via_names, 1, 1};
+    CHECK_EQ(get_lock_line(&needed, str("x"), url, str("v1"), str(LOCK_SUM_1), true, &line), GET_DIRECT);
+    CHECK_EQ(line.via.count, 0);
+    CHECK(line.gitea);
 }
 
 TEST(file_url_written) {

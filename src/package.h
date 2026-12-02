@@ -19,7 +19,7 @@
 
 #include "archive.h"  // Archive_File
 #include "base.h"
-#include "load.h"  // Lock_Dependency
+#include "load.h"  // Lock_Dependency, Project
 
 // The archive the file:// URL `url` names for `tag`, in the arena: the
 // directory after file://, then TAG.tar.gz in it, so a tag holding '/'
@@ -51,7 +51,8 @@ bool file_url_archive(Arena *a, String project_directory, String url, String tag
 // and https://github.com/o/r/.git are https://github.com/o/r. rig
 // get writes a URL so into the lock, and two lines' URLs are one
 // repository when their forms are one. False with *why: url_parse's
-// reason, or for a query or a fragment, which name no repository,
+// reason, or for a query or a fragment, which name no repository, the URL
+// shown as url_parse shows it (url_shown),
 //   'https://h/o/r?x=1' has a query or a fragment; a repository's URL has neither
 bool repo_url_normal(Arena *a, String url, String *normal, String *why);
 
@@ -84,7 +85,8 @@ bool repo_url_normal(Arena *a, String url, String *normal, String *why);
 //     Forgejo server's line in rig.lock has gitea after its URL, as rig get --gitea writes it
 //   'codeberg.org' is a host rig knows; leave out --gitea
 //   'codeberg.org' is a host rig knows, so its line in rig.lock takes no gitea
-// and alike from both, the URL as given and the host with its port:
+// and alike from both, the URL as given (url_shown) and the host with its
+// port:
 //   'https://github.com/me' isn't a repository on github.com; write https://github.com/OWNER/REPO
 //   (https://gitlab.com/GROUP/PROJECT for GitLab, https://HOST/OWNER/REPO for the others)
 // or repo_url_normal's reason. A tag is a lock line's (lock_tag_is_valid),
@@ -202,6 +204,35 @@ String file_url_written(Arena *a, String url);
 // (a lock's module line is a module's name already).
 bool library_name(Arena *a, String url, String source, Array<Archive_File> files, String *name, String *why);
 
+// Whether rig get marks the line of the library at the https:// URL `url`
+// in `project`'s lock as a Gitea or Forgejo server's (spec 10.9): when
+// `gitea` (--gitea), or when its host is one rig doesn't know and a line
+// of the lock is the same repository (repo_url_normal) marked already, so
+// a line rig get --gitea wrote is updated without it. A marked line of a
+// host rig knows, which only a hand edit writes, gives no marker: rig get
+// writes that line without it.
+bool get_marks_gitea(Arena *a, const Project *project, String url, bool gitea);
+
+// What rig get does to the lock (get_lock_line), and what it says of it on
+// stdout.
+enum Get_Change {
+    GET_ADDED,     // a new line: `added NAME TAG`
+    GET_UPDATED,   // the name's line, at another tag: `updated NAME TAG (was OLD)`
+    GET_MARKED,    // the name's line at its tag, the marker added: `NAME TAG is marked gitea now`
+    GET_UNMARKED,  // the name's line at its tag, the marker dropped: `NAME TAG is no longer marked gitea`
+    GET_DIRECT,    // the name's line at its tag and marker, its via dropped: `NAME TAG is a direct dependency now`
+    GET_ALREADY,   // the name's line is the one asked for: nothing written, `NAME TAG is in rig.lock already`
+};
+
+// The line rig get writes for the library `name` at `url`, tag `tag`, its
+// files' checksum `checksum`, marked when `gitea` (get_marks_gitea), into
+// *line, with no via, where the lock's line of the name is `old` (nullptr
+// when there's none). Returns what writing it changes: a line at its tag
+// with another marker is GET_MARKED or GET_UNMARKED, its via, if it had
+// one, dropped too.
+Get_Change get_lock_line(const Lock_Dependency *old, String name, String url, String tag, String checksum, bool gitea,
+                         Lock_Dependency *line);
+
 // rig get [--gitea] URL@TAG [as NAME] (spec 10.1, 10.9): adds the library
 // at URL, tag TAG, to the project's rig.lock, or moves the line of its name
 // to TAG, fetching it as rig fetch does and putting its tree in the cache.
@@ -224,11 +255,7 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 //     not a file:// one`; an https:// URL's form (repo_url_normal);
 //   - the project's lock, as rig fetch reads it;
 //   - for an https:// URL, its host and its shape (host_archive_url, in
-//     rig get's words), the URL marked when --gitea is given or, on a host
-//     rig doesn't know, the lock has its line marked already, so a line
-//     rig get --gitea wrote is updated without it (a known host's marked
-//     line, a hand edit, is no --gitea, and its line is written without
-//     the marker);
+//     rig get's words), the URL marked as get_marks_gitea says;
 //   - for a file:// URL, the library's files (fetch_files), said as rig
 //     fetch says them, the library named by as NAME or its URL's last
 //     segment until its files name it; then a module.rig at their top,
@@ -270,15 +297,15 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 // that is a link is written beside the file it reaches, and renamed over
 // that file (os_real_path), so the link stays a link. When the name's line
 // is the one asked for already, its tag and its marker (and has no via),
-// nothing is written, even
-// in a lock that isn't aligned; with a via, the lock is written, the line
-// without it. An empty rig.lock, as `touch rig.lock` makes, is taken for a
-// new one.
+// nothing is written, even in a lock that isn't aligned; with a via, the
+// lock is written, the line without it. An empty rig.lock, as `touch
+// rig.lock` makes, is taken for a new one.
 //
-// What it did, on stdout: `added NAME TAG`, `updated NAME TAG (was OLD)`,
-// `NAME TAG is a direct dependency now` (its via dropped), or `NAME TAG is
-// in rig.lock already` (nothing written). Returns the exit status: 0, 1 on a
-// failure, and 2, with the usage, for no URL (--gitea alone among them),
-// `as` with no name after it, or any other word (--gitea after the URL, or
-// twice, among them).
+// What it did, on stdout, get_lock_line's Get_Change: `added NAME TAG`,
+// `updated NAME TAG (was OLD)`, `NAME TAG is marked gitea now`, `NAME TAG
+// is no longer marked gitea`, `NAME TAG is a direct dependency now` (its
+// via dropped), or `NAME TAG is in rig.lock already` (nothing written).
+// Returns the exit status: 0, 1 on a failure, and 2, with the usage, for
+// no URL (--gitea alone among them), `as` with no name after it, or any
+// other word (--gitea after the URL, or twice, among them).
 int command_get(Arena *a, Array<String> words, void (*print_usage)());
