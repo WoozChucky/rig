@@ -55,6 +55,39 @@ static String unit_tests_path(Arena *a) {
 #endif
 }
 
+// An environment variable as it was before a test changed it, to be put
+// back: whether it was set, and its value (UTF-8).
+struct Saved_Variable {
+    const char *name;
+    bool set;
+    String value;
+};
+
+static Saved_Variable variable_save(Arena *a, const char *name) {
+    Saved_Variable saved = {name, false, {}};
+    saved.set = os_environment(a, str(name), &saved.value);
+    return saved;
+}
+
+// Sets environment variable `name` to `value`, UTF-8 (on Windows in UTF-16,
+// as os_environment reads it), or unsets it when `value` is null.
+static void variable_set(Arena *a, const char *name, const char *value) {
+#ifdef _WIN32
+    SetEnvironmentVariableW(to_wide(a, str(name)), value ? to_wide(a, str(value)) : nullptr);
+#else
+    (void)a;
+    if (value) {
+        setenv(name, value, 1);
+    } else {
+        unsetenv(name);
+    }
+#endif
+}
+
+static void variable_restore(Arena *a, Saved_Variable saved) {
+    variable_set(a, saved.name, saved.set ? string_cstr(a, saved.value) : nullptr);
+}
+
 TEST(os_run_passes_arguments_unchanged) {
     // Each of these is mangled by some naive way of building a Windows
     // command line: spaces, quotes, backslashes before a quote or at the end,

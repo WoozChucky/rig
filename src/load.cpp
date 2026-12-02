@@ -159,7 +159,7 @@ static bool is_lock_checksum(String checksum) {
 
 bool lock_tag_is_valid(String tag) {
     if (tag.count == 0 || string_eq(tag, str("@"))) return false;
-    if (tag.data[0] == '/' || tag.data[tag.count - 1] == '/') return false;
+    if (tag.data[0] == '/' || tag.data[tag.count - 1] == '/' || tag.data[tag.count - 1] == '.') return false;
     for (s64 i = 0; i < tag.count; i++) {
         u8 c = tag.data[i];
         // Control characters (a zero byte among them, so strchr below never
@@ -316,8 +316,11 @@ bool project_read_lock(Arena *a, String lock_path, String text, Project *project
         after_format = false;
         // The line right after the format: the project's own module, when
         // it's a module line, which can be nowhere else, so that it's read
-        // before the dependencies, whose names may not be its.
-        if (string_eq(words[0], str("module"))) {
+        // before the dependencies, whose names may not be its. A line of a
+        // dependency's shape, four words or six with via, is a dependency's
+        // though its first word is module: a library may be named so.
+        bool dependency_shape = n == 4 || (n == 6 && string_eq(words[4], str("via")));
+        if (string_eq(words[0], str("module")) && !dependency_shape) {
             if (!first) {
                 message = str("a module line comes right after 'rig.lock 1'");
             } else if (n != 2) {

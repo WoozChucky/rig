@@ -302,11 +302,13 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why);
 // byte-order mark at the very start skipped, as the lexer skips one: blank
 // lines, and lines whose first word starts with '#', are skipped; the first
 // other line is `rig.lock 1`, the format; when the next such line's first
-// word is `module`, its second is the project's own module's name, which
-// must be a module's (letters, digits and '_', a letter first, not
-// program), and not Preload: Preload is always rig's (module_find), so a
-// project's own module named so would be no module. A project's own Basic
-// or Compiler takes the place of rig's, and is no mistake.
+// word is `module`, and it hasn't a dependency's four words, or six with
+// via (a library may be named module), its second is the project's own
+// module's name, which must be a module's (letters, digits and '_', a
+// letter first, not program), and not Preload: Preload is always rig's
+// (module_find), so a project's own module named so would be no module. A
+// project's own Basic or Compiler takes the place of rig's, and is no
+// mistake.
 //
 // Every line after those is a dependency's (Lock_Dependency), in any order
 // (rig get writes them sorted by name, but a hand edit or a merge may not
@@ -324,7 +326,7 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why);
 // The messages, LINE the line's number from 1:
 //   LOCK:1: expected 'rig.lock 1', the lock file's format   (at 1 when it has no other line)
 //   LOCK:LINE: rig.lock format 2 isn't one this rig reads; it reads 1
-//   LOCK:LINE: expected 'module NAME'                       (module with no name, or with more)
+//   LOCK:LINE: expected 'module NAME'                       (module with no name, or more, not a dependency's)
 //   LOCK:LINE: 'x-y' isn't a module's name                  (the module line's, a dependency's or a via name)
 //   LOCK:LINE: 'program' isn't a module's name: it names the program's own scope
 //   LOCK:LINE: 'Preload' isn't a name for the project's own module: Preload is always rig's
@@ -345,9 +347,9 @@ bool project_read_lock(Arena *a, String lock_path, String text, Project *project
 // check-ref-format), so every tag a repository can have is one, and none
 // that git refuses: not empty; no "..", no control character, space or any
 // of ~ ^ : ? * [ \; no "@{", and not "@" alone; no '/' first or last, and
-// no "//"; no segment, between '/'s, starting with '.' or ending in
-// ".lock". It may hold '/' (release/1.0): a file:// URL's archive is then
-// in a subdirectory (spec 10.9).
+// no "//"; no '.' last; no segment, between '/'s, starting with '.' or
+// ending in ".lock". It may hold '/' (release/1.0): a file:// URL's archive
+// is then in a subdirectory (spec 10.9).
 bool lock_tag_is_valid(String tag);
 
 // Module NAME's module.rig for a program of `project` (spec 2.14); {} when
