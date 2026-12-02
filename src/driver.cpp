@@ -560,7 +560,7 @@ static String count_word(Arena *a, s64 n) {
 // at the library's string, as they're the file's: under Linux's rules a
 // SONAME that isn't a file's name (is_file_name), and under Windows' a
 // dynamic library's DLL, the system's too, whose name isn't ASCII
-// (is_ascii):
+// (is_ascii), each such library's said:
 //   lib/libgreet.so has the SONAME '../escaped.so', which isn't a file's name
 //   lib/ärger.dll can't be linked dynamically: Windows finds a program's DLLs by ASCII names only
 // False on a diagnostic or a mistake; *libraries, the caller's to free, is
@@ -675,7 +675,12 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
     }
 
     // The link line, each file once, and the names shown for a copy clash.
+    // A dynamic file that can't be linked is said at its string, and the
+    // rest are still looked at, so each such file is said, as each library
+    // not found is; it's left off the line, so a clash is only ever between
+    // files that can be.
     Array<String> shown = {};
+    bool files_ok = true;
     for (s64 i = 0; ok && i < declared.count; i++) {
         Declared_Library *l = &declared[i];
         Link_Library link = {};
@@ -692,15 +697,15 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
         if (link.dynamic && !link.system && !host->windows && !is_file_name(link.copy_as)) {
             diag_error(d, l->decl->path_pos, STR_FMT " has the SONAME '" STR_FMT "', which isn't a file's name",
                        STR_ARG(shown_file), STR_ARG(link.copy_as));
-            ok = false;
-            break;
+            files_ok = false;
+            continue;
         }
         if (link.dynamic && host->windows && !is_ascii(path_last_name(link.file, HOST_IS_WINDOWS))) {
             diag_error(d, l->decl->path_pos,
                        STR_FMT " can't be linked dynamically: Windows finds a program's DLLs by ASCII names only",
                        STR_ARG(shown_file));
-            ok = false;
-            break;
+            files_ok = false;
+            continue;
         }
         for (s64 j = 0; j < libraries->count && link.copy_as.count; j++) {
             if (!same_copied_name(host, (*libraries)[j].copy_as, link.copy_as)) continue;
@@ -713,6 +718,7 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
         array_add(libraries, link);
         array_add(&shown, shown_file);
     }
+    ok = ok && files_ok;
     array_free(&shown);
     for (s64 i = 0; i < declared.count; i++) array_free(&declared[i].files.looked);
     array_free(&declared);
@@ -1131,10 +1137,10 @@ static bool source_named_rig(String path) {
 // name (spec 7.9), and says when there's none (exit 1). A source not
 // ending in .rig is refused (source_named_rig), and so is an output ending
 // in .rig: it's a mistake for the source's name, and the linker would
-// overwrite the source with the program. Then each --link file must be one rig can read (exit 1 at the
-// first that isn't, said as a main file that can't be read is), before the
-// program is read: a mistyped name is said at once, not after the program
-// has been compiled for nothing.
+// overwrite the source with the program. Then each --link file must be
+// one rig can read (exit 1 at the first that isn't, said as a main file
+// that can't be read is), before the program is read: a mistyped name is
+// said at once, not after the program has been compiled for nothing.
 int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
     for (s64 i = 0; i < words.count; i++) {
         if (string_eq(words[i], str("--stdin-for"))) {

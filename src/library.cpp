@@ -56,10 +56,12 @@ static bool take_file_start(void *context, String part) {
 
 // Whether the file starts as ELF does, "\x7fELF". Only its first part is
 // read, so a big library (libLLVM.so's hundreds of megabytes) costs no more
-// than a small one.
-static bool is_elf_file(String path) {
+// than a small one. *read says whether its first bytes could be read: one
+// that can't be (EACCES, EIO) isn't taken for ELF either, but says nothing
+// of what it is, where an empty file's bytes do.
+static bool is_elf_file(String path, bool *read) {
     File_Start start = {};
-    os_read_file_parts(path, take_file_start, &start);
+    *read = os_read_file_parts(path, take_file_start, &start) || start.count == 4;
     return start.count == 4 && memcmp(start.bytes, "\x7f" "ELF", 4) == 0;
 }
 
@@ -96,8 +98,11 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
     if (os_is_file(dynamic_path)) {
         // Linux: a libBASE.so that isn't ELF is no shared library rig can
         // link or copy (library.h). A #run still tries it, and the loader
-        // says why it can't load it.
-        files->not_elf = !host->windows && !is_elf_file(dynamic_path);
+        // says why it can't load it. One that can't be read is taken as it
+        // is, its copy saying why with the system's reason (link.cpp), as
+        // a #run's loader does.
+        bool read = true;
+        files->not_elf = !host->windows && !is_elf_file(dynamic_path, &read) && read;
         if (!files->not_elf) files->dynamic_file = dynamic_path;
         files->run_file = dynamic_path;
     }
@@ -169,7 +174,12 @@ void system_library_find(Arena *a, const Library_Host *host, String name, Librar
         String path = path_join(a, directory, plain);
         if (os_is_file(path)) {
             files->dynamic_file = path;
-            files->run_file = is_elf_file(path) ? path : highest_numbered(a, directory, prefix);
+            // One that can't be read isn't taken for a script: a #run
+            // tries it, and the loader says why it can't be read, with the
+            // system's reason, as library_find's does.
+            bool read = true;
+            bool elf = is_elf_file(path, &read);
+            files->run_file = elf || !read ? path : highest_numbered(a, directory, prefix);
             return;
         }
         String numbered = highest_numbered(a, directory, prefix);

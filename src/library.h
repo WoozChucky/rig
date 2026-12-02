@@ -48,8 +48,8 @@ struct Library_Files {
                            // (import_definition), never through this one
     String dynamic_file;   // PATH.dll, DIR/libBASE.so, a system library's file; empty when none
     bool not_elf;          // Linux: a #library's DIR/libBASE.so is there but isn't an ELF file, as a
-                           // linker script isn't, so it isn't dynamic_file (library_find says why). Only
-                           // for the messages
+                           // linker script isn't, so it isn't dynamic_file (library_find says why); not
+                           // one that can't be read, which is dynamic_file. Only for the messages
     String run_file;       // what a #run loads: dynamic_file, or, for a Linux system library whose
                            // libNAME.so is a linker script, the highest libNAME.so.N beside it, or for a
                            // #library's libBASE.so that isn't ELF the file itself, so the loader says
@@ -71,7 +71,10 @@ struct Library_Files {
 // into .build/libs/K for linking, a script's relative INPUT isn't found,
 // and the copy beside the program would be the script, which the loader
 // can't load. (A system library's script is another matter: see
-// system_library_find.) *files is set whole.
+// system_library_find.) A libBASE.so that can't be read isn't taken for
+// one that isn't ELF: it is the dynamic file, so its copy into
+// .build/libs/K says why it can't be read, with the system's reason, and
+// so does a #run's loader. *files is set whole.
 void library_find(Arena *a, const Library_Host *host, String written_base, String current_directory,
                   Library_Files *files);
 
@@ -83,8 +86,9 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
 // the first directory holding either is the one. A libNAME.so that isn't
 // an ELF file, a linker script as glibc's libm.so is, is linked as it is
 // (ld.lld reads the script), but a #run can't load it, so its run_file is
-// the highest libNAME.so.N in its directory, if there's one. *files is set
-// whole.
+// the highest libNAME.so.N in its directory, if there's one. One that
+// can't be read is no script: its run_file is itself, so the loader says
+// why. *files is set whole.
 void system_library_find(Arena *a, const Library_Host *host, String name, Library_Files *files);
 
 // What was looked for, for a message saying a library wasn't found:

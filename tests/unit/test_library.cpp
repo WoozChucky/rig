@@ -448,7 +448,8 @@ TEST(library_files_linux_not_elf) {
     // Under Linux's rules a libBASE.so that isn't ELF, a development
     // package's linker script, is no dynamic file (not_elf): the library is
     // its static file's then, or isn't found. A #run still loads it, for
-    // the loader to say what's wrong with it.
+    // the loader to say what's wrong with it. One that can't be read is
+    // another matter.
     Arena a = arena_make();
     String dir = library_test_directory(&a, "library_files_linux_not_elf");
     Library_Host host = {false, {}, {}};
@@ -467,6 +468,24 @@ TEST(library_files_linux_not_elf) {
     CHECK_STR(files.dynamic_file, string_cstr(&a, shared));
     CHECK(!files.not_elf);
     array_free(&files.looked);
+
+#ifndef _WIN32
+    // A libBASE.so that can't be read isn't said to be no ELF file: it's
+    // the dynamic file, and its copy says why it can't be read, with the
+    // system's reason. Here it's a link to /proc/self/mem, a file to stat
+    // but not to read at its start, where nothing is mapped (EIO), which
+    // holds for root too, as a file chmod 000 doesn't.
+    CHECK(os_remove_tree(shared));
+    CHECK(symlink("/proc/self/mem", string_cstr(&a, shared)) == 0);
+    String bytes = {};
+    CHECK(os_is_file(shared));
+    CHECK(!os_read_file(&a, shared, &bytes));
+    library_find(&a, &host, str("lib/greet"), dir, &files);
+    CHECK(!files.not_elf);
+    CHECK_STR(files.dynamic_file, string_cstr(&a, shared));
+    CHECK_STR(files.run_file, string_cstr(&a, shared));
+    array_free(&files.looked);
+#endif
     arena_free(&a);
 }
 
@@ -555,6 +574,19 @@ TEST(system_library_linux) {
     CHECK_STR(files.dynamic_file, string_cstr(&a, library_test_path(&a, dir, "a/libscript.so")));
     CHECK_STR(files.run_file, "");
     array_free(&files.looked);
+
+#ifndef _WIN32
+    // A libNAME.so that can't be read (a link to /proc/self/mem, as in
+    // library_files_linux_not_elf) is no script: a #run tries it, for the
+    // loader to say why, not a libNAME.so.N beside it.
+    String unreadable = library_test_path(&a, dir, "a/libdenied.so");
+    CHECK(symlink("/proc/self/mem", string_cstr(&a, unreadable)) == 0);
+    library_test_write(&a, dir, "a/libdenied.so.1", elf);
+    system_library_find(&a, &host, str("denied"), &files);
+    CHECK_STR(files.dynamic_file, string_cstr(&a, unreadable));
+    CHECK_STR(files.run_file, string_cstr(&a, unreadable));
+    array_free(&files.looked);
+#endif
 
     // The numbers are compared without their leading zeros: 2 is higher
     // than 01, whichever is listed first, and 007 is 7.

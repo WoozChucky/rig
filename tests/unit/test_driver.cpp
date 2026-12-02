@@ -595,6 +595,21 @@ TEST(choose_linking_soname_not_a_file_name) {
                                                 "name\n",
                                                 soname)));
     }
+    // Each library whose SONAME isn't a file's name is said, not only the
+    // first, and a good one between them is no matter.
+    driver_test_write(&a, dir, "lib/libgreet.so", make_test_elf(&a, "../escaped.so"));
+    driver_test_write(&a, dir, "lib/libfine.so", make_test_elf(&a, nullptr));
+    driver_test_write(&a, dir, "lib/libfast.so", make_test_elf(&a, "sub/libfast.so"));
+    diag_free(&d);
+    Ast_File *three = driver_test_program(&a, dir,
+                                          "greet :: #library \"lib/greet\";\n"
+                                          "fine :: #library \"lib/fine\";\n"
+                                          "fast :: #library \"lib/fast\";\n"
+                                          "main :: () {}\n",
+                                          &d);
+    CHECK_STR(choose(&a, dir, three, &d, &linux, {}),
+              "1:19: D/lib/libgreet.so has the SONAME '../escaped.so', which isn't a file's name\n"
+              "3:18: D/lib/libfast.so has the SONAME 'sub/libfast.so', which isn't a file's name\n");
     // Under Windows' rules no .so is read.
     driver_test_write(&a, dir, "lib/greet.dll", test_dll(&a));
     Library_Host windows = driver_test_host(&a, dir, true);
@@ -626,6 +641,19 @@ TEST(choose_linking_dll_name_not_ascii) {
     tree = driver_test_program(&a, dir, "s :: #system_library \"\xC3\xA4rger\";\nmain :: () {}\n", &d);
     CHECK_STR(choose(&a, dir, tree, &d, &windows, {}),
               "1:22: D/sys/\xC3\xA4rger.dll can't be linked dynamically: Windows finds a program's DLLs by ASCII "
+              "names only\n");
+    // Each such DLL is said, not only the first.
+    driver_test_write(&a, dir, "lib/\xC3\xB6l.dll", test_dll(&a));
+    diag_free(&d);
+    tree = driver_test_program(&a, dir,
+                               "aerger :: #library,dynamic \"lib/\xC3\xA4rger\";\n"
+                               "oel :: #library \"lib/\xC3\xB6l\";\n"
+                               "main :: () {}\n",
+                               &d);
+    CHECK_STR(choose(&a, dir, tree, &d, &windows, {}),
+              "1:28: D/lib/\xC3\xA4rger.dll can't be linked dynamically: Windows finds a program's DLLs by ASCII "
+              "names only\n"
+              "2:17: D/lib/\xC3\xB6l.dll can't be linked dynamically: Windows finds a program's DLLs by ASCII "
               "names only\n");
     // Under Linux's rules a .so's name is bytes, which the loader takes as
     // they are.

@@ -1423,9 +1423,8 @@ const char *operator_word(Token_Kind op);
 // (import J "json"), a library as (library raylib "lib/raylib"), (library
 // fast "lib/fast" dynamic) or (system_library opengl "opengl32"), and a
 // top-level run and #if as above, each on a line of its own among the
-// procedures, in source order. On a
-// loaded tree the declarations of the branches the loader took are in the
-// lists too (ast_add_declaration), so they print twice: in their #if's
-// block and each on a line of its own.
+// procedures, in source order. On a loaded tree the declarations of the
+// branches the loader took are in the lists too (ast_add_declaration), so
+// they print twice: in their #if's block and each on a line of its own.
 String ast_dump(Arena *a, Ast_File *file);
 String ast_dump_node(Arena *a, Ast *node);
