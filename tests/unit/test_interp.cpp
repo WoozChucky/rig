@@ -4156,9 +4156,9 @@ TEST(interp_system_library_glibc) {
     CHECK(global_named(&c, "SELF")->constant != 0);
     token_list_free(c.list);
     String expected = string_printf(&a,
-                                    "3:8: #run failed: runtime error: 'rig_nope' isn't in m's dynamic library " STR_FMT
+                                    "3:9: #run failed: runtime error: 'rig_nope' isn't in m's dynamic library " STR_FMT
                                     "\n"
-                                    "    in #run (test.rig:3:8)\n",
+                                    "    in #run (test.rig:3:9)\n",
                                     STR_ARG(files.run_file));
     CHECK_STR(check_source(&a, "m :: #system_library \"m\";\n"
                                "nope :: () -> s32 #foreign m \"rig_nope\";\n"
