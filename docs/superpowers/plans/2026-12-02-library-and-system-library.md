@@ -585,3 +585,5 @@ All three are answered: see **Settled by the maintainer** below, which the Decis
 3. **`--dynamic NAME` naming no library:** an error, unless a `#library` or `#system_library` of that name is declared in some `#if` branch, for any OS. A typo is caught, while a library declared for one OS can still be named on a command line shared between Windows and Linux.
 
 Also, from the plan's probes, replacing the design's wording: Windows import libraries are made by Rig reading the DLL's export table itself, writing a `.def`, and running `lld-link /lib /def:`. That is LLVM's own writer, as `build.bat` already uses for `ucrtbase.lib`, since the C API headers the pinned LLVM keeps can't reach `writeImportLibrary`. Nothing of the Windows SDK is needed.
+
+4. **Which import library a program links through** (asked after the plan check): when an import `.lib` sits beside a DLL, the program links through the import library Rig makes from the DLL's own exports (Decision 6), not through the user's `.lib`. So the program always imports exactly the DLL that's copied next to it. The user's `.lib` is used only to tell that the library is dynamic.
