@@ -1,5 +1,7 @@
 // The main file's own library, with only a dynamic file: linked
-// dynamically with no --dynamic, and copied next to the program (spec 7.6).
+// dynamically with no --dynamic, and copied next to the program (spec 7.6),
+// also when the program's path has no directory, `-o main`, built into the
+// directory rig runs in.
 solo :: #library "lib/solo";
 
 solo_add :: (a: s32, b: s32) -> s32 #foreign solo;

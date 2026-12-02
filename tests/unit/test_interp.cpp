@@ -4027,6 +4027,42 @@ TEST(interp_library_missing_function) {
     arena_free(&a);
 }
 
+TEST(interp_library_looks_in_its_own_file) {
+    // Two libraries whose files both export value: each procedure's is
+    // looked up in its own library's file, never in another the run has
+    // loaded, so one's value is 1 and two's is 2, and a function only two
+    // exports isn't one's, though two is loaded by then (spec 10.8).
+    Arena a = arena_make();
+    String one = interp_library_directory(&a, "library_looks_in_its_own_file_one");
+    String two = interp_library_directory(&a, "library_looks_in_its_own_file_two");
+    CHECK(interp_test_build_library(&a, one, "RIG_TEST_EXPORT int value(void) { return 1; }\n"));
+    CHECK(interp_test_build_library(&a, two,
+                                    "RIG_TEST_EXPORT int value(void) { return 2; }\n"
+                                    "RIG_TEST_EXPORT int two_only(void) { return 3; }\n"));
+    const char *text = string_cstr(&a, string_printf(&a,
+                                                     "one :: #library \"" STR_FMT "/lib/greet\";\n"
+                                                     "two :: #library \"" STR_FMT "/lib/greet\";\n"
+                                                     "one_value :: () -> s32 #foreign one \"value\";\n"
+                                                     "two_value :: () -> s32 #foreign two \"value\";\n"
+                                                     "missing :: () -> s32 #foreign one \"two_only\";\n"
+                                                     "ONE :: #run one_value();\n"
+                                                     "TWO :: #run two_value();\n"
+                                                     "MISSING :: #run missing();\n"
+                                                     "main :: () { }\n",
+                                                     STR_ARG(one), STR_ARG(two)));
+    Checked c = check_src(&a, text);
+    String expected = string_printf(&a,
+                                    "8:12: #run failed: runtime error: 'two_only' isn't in one's dynamic library " STR_FMT
+                                    "\n"
+                                    "    in #run (test.rig:8:12)\n",
+                                    STR_ARG(interp_library_file(&a, one, true)));
+    CHECK_STR(sorted_messages(&a, &c), string_cstr(&a, expected));
+    CHECK_EQ(global_named(&c, "ONE")->constant, 1u);
+    CHECK_EQ(global_named(&c, "TWO")->constant, 2u);
+    token_list_free(c.list);
+    arena_free(&a);
+}
+
 TEST(interp_library_unloadable) {
     // A dynamic file the system can't load, text here, fails the call with
     // the system's reason, which differs between systems: the message is
@@ -4152,6 +4188,7 @@ TEST(interp_system_library_glibc) {
                               "sqrt :: (x: float64) -> float64 #foreign m;\n"
                               "main :: () { }\n");
     CHECK_STR(sorted_messages(&a, &c), "");
+    CHECK_EQ(global_named(&c, "SQRT")->constant, f64_bits(2.0));
     CHECK_EQ(global_named(&c, "LEN")->constant, 3u);
     CHECK(global_named(&c, "SELF")->constant != 0);
     token_list_free(c.list);

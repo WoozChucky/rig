@@ -428,6 +428,29 @@ TEST(choose_linking_order) {
     arena_free(&a);
 }
 
+TEST(choose_linking_same_dynamic_file) {
+    // One dynamic file two modules declare, by two paths, is linked and
+    // copied once, not taken for two libraries copied as one name.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_same_dynamic_file");
+    String absolute = replaced(&a, path_absolute(&a, os_current_directory(&a), dir, HOST_IS_WINDOWS), str("\\"), "/");
+    driver_test_write(&a, dir, "modules/m/module.rig",
+                      string_printf(&a, "#scope_module\ndup :: #library \"" STR_FMT "/shared/dup\";\n",
+                                    STR_ARG(absolute)));
+    driver_test_write(&a, dir, "modules/n/module.rig", str("#scope_module\ndup :: #library \"../../shared/dup\";\n"));
+    driver_test_write(&a, dir, "shared/dup.dll", test_dll(&a));
+    driver_test_write(&a, dir, "shared/libdup.so", str("not ELF"));
+    Diagnostics d = {};
+    Ast_File *tree = driver_test_program(&a, dir, "#import \"m\";\n#import \"n\";\nmain :: () {}\n", &d);
+    Library_Host windows = driver_test_host(&a, dir, true), linux = driver_test_host(&a, dir, false);
+    CHECK_STR(choose(&a, dir, tree, &d, &windows, {}), "D/shared/dup.dll dynamic as dup.dll\n");
+    CHECK_STR(choose(&a, dir, tree, &d, &linux, {}), "D/shared/libdup.so dynamic as libdup.so\n");
+    array_free(&windows.linux_directories);
+    array_free(&linux.linux_directories);
+    diag_free(&d);
+    arena_free(&a);
+}
+
 TEST(choose_linking_not_found) {
     // A library with neither file, and a system library that isn't there,
     // are each said at the string, naming what was looked for; a --dynamic
@@ -715,6 +738,46 @@ TEST(import_library_of_no_dll) {
     String output = string_printf(&a, STR_FMT "/main.exe", STR_ARG(dir));
     CHECK(!link_executable(&a, TARGET_WINDOWS_X64, {}, libraries, dir, output, &error));
     CHECK_STR(driver_test_shown(&a, dir, error), "rig: error: 'D/lib/bad.dll' isn't a 64-bit Windows DLL");
+    array_free(&libraries);
+    arena_free(&a);
+}
+
+TEST(link_executable_makes_import_libraries_in_objects_imports) {
+    // link_executable makes a DLL's import library in the objects'
+    // directory's imports, as K-STEM.lib from K-STEM.def, K being the
+    // library's place on the link line: 1 here, after a static library.
+    // Nothing is made beside the DLL, where a greet.lib of the user's may
+    // be. The link itself fails, having no object to link, after that.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "link_executable_imports");
+    driver_test_write(&a, dir, "lib/first.lib", static_lib_bytes());
+    driver_test_write(&a, dir, "lib/greet.dll", test_dll(&a));
+    Array<Link_Library> libraries = {};
+    Link_Library first = {};
+    first.file = string_printf(&a, STR_FMT "/lib/first.lib", STR_ARG(dir));
+    array_add(&libraries, first);
+    Link_Library greet = {};
+    greet.file = string_printf(&a, STR_FMT "/lib/greet.dll", STR_ARG(dir));
+    greet.dynamic = true;
+    greet.copy_as = str("greet.dll");
+    array_add(&libraries, greet);
+    String objects = string_printf(&a, STR_FMT "/objects", STR_ARG(dir));
+    CHECK(os_make_directories(objects));
+    String error = {};
+    CHECK(!link_executable(&a, TARGET_WINDOWS_X64, {}, libraries, objects,
+                           string_printf(&a, STR_FMT "/main.exe", STR_ARG(dir)), &error));
+    String bytes = {};
+    CHECK(os_read_file(&a, string_printf(&a, STR_FMT "/objects/imports/1-greet.lib", STR_ARG(dir)), &bytes) &&
+          starts_with(bytes, "!<arch>\n"));
+    CHECK(os_read_file(&a, string_printf(&a, STR_FMT "/objects/imports/1-greet.def", STR_ARG(dir)), &bytes) &&
+          starts_with(bytes, "LIBRARY \"greet.dll\"\n"));
+    Array<String> names = {};
+    CHECK(os_list_directory(&a, string_printf(&a, STR_FMT "/objects/imports", STR_ARG(dir)), &names));
+    CHECK_EQ(names.count, 2);
+    array_free(&names);
+    CHECK(os_list_directory(&a, string_printf(&a, STR_FMT "/lib", STR_ARG(dir)), &names));
+    CHECK_EQ(names.count, 2);
+    array_free(&names);
     array_free(&libraries);
     arena_free(&a);
 }
