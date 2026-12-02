@@ -190,6 +190,111 @@ bool os_make_directory(String path) {
     return ok;
 }
 
+// lstat describes the entry itself, never what a link reaches.
+File_Kind os_file_kind(String path) {
+    Arena scratch = arena_make(1024);
+    struct stat st;
+    bool there = lstat(string_cstr(&scratch, path), &st) == 0;
+    if (!there) os_fail();
+    arena_free(&scratch);
+    if (!there) return FILE_KIND_NONE;
+    if (S_ISLNK(st.st_mode)) return FILE_KIND_LINK;
+    if (S_ISREG(st.st_mode)) return FILE_KIND_FILE;
+    if (S_ISDIR(st.st_mode)) return FILE_KIND_DIRECTORY;
+    return FILE_KIND_OTHER;
+}
+
+// mkdir fails with ENOENT when a parent is missing, and only then are the
+// parents made, from the nearest one upwards: what's before the last '/',
+// the '/'s before that name dropped too ("x/y/" gives "x"), but "/" kept
+// for a path at the root.
+bool os_make_directories(String path) {
+    if (os_make_directory(path)) return true;
+    if (os_last_error != ENOENT) return false;
+    s64 end = path.count;
+    while (end > 0 && path.data[end - 1] == '/') end--;
+    while (end > 0 && path.data[end - 1] != '/') end--;
+    if (end == 0) return false;  // no parent to make
+    while (end > 1 && path.data[end - 1] == '/') end--;
+    if (!os_make_directories(string_slice(path, 0, end))) return false;
+    return os_make_directory(path);
+}
+
+// renameat2's RENAME_NOREPLACE refuses a `to` that's there, as one step
+// with the rename. A file system that doesn't have it (some network and
+// FUSE ones) gives EINVAL, as a kernel older than 3.15 gives ENOSYS; then
+// `to` is looked at first, and renamed to only when nothing is there.
+bool os_rename_directory(String from, String to) {
+    Arena scratch = arena_make(1024);
+    const char *cfrom = string_cstr(&scratch, from), *cto = string_cstr(&scratch, to);
+    int result = renameat2(AT_FDCWD, cfrom, AT_FDCWD, cto, RENAME_NOREPLACE);
+    if (result != 0 && (errno == EINVAL || errno == ENOSYS)) {
+        struct stat st;
+        if (lstat(cto, &st) == 0) {
+            errno = EEXIST;
+        } else {
+            result = rename(cfrom, cto);
+        }
+    }
+    if (result != 0) os_fail();
+    arena_free(&scratch);
+    return result == 0;
+}
+
+bool os_replace_file(String from, String to) {
+    Arena scratch = arena_make(1024);
+    bool ok = rename(string_cstr(&scratch, from), string_cstr(&scratch, to)) == 0;
+    if (!ok) os_fail();
+    arena_free(&scratch);
+    return ok;
+}
+
+// Removes `name` in the directory `parent` (a descriptor; AT_FDCWD for the
+// current directory). Every entry is looked at with fstatat's
+// AT_SYMLINK_NOFOLLOW, so a link is unlinked as a link. A directory is
+// opened within its parent with O_NOFOLLOW, which refuses a link, so one
+// swapped in for the directory since it was looked at is never followed
+// (ELOOP), as rm -r guards against too; its names are read first, then
+// removed, each within it, and then it is. Something already gone by the
+// time it's removed (ENOENT) is no failure.
+static bool remove_at(int parent, const char *name) {
+    struct stat st;
+    if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT ? true : os_fail();
+    if (!S_ISDIR(st.st_mode)) return (unlinkat(parent, name, 0) == 0 || errno == ENOENT) ? true : os_fail();
+    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return os_fail();
+    DIR *d = fdopendir(fd);
+    if (!d) {
+        os_fail();
+        close(fd);
+        return false;
+    }
+    Arena scratch = arena_make(1024);
+    Array<const char *> names = {};
+    while (struct dirent *e = readdir(d)) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        array_add(&names, string_cstr(&scratch, str(e->d_name)));
+    }
+    bool ok = true;
+    for (s64 i = 0; ok && i < names.count; i++) ok = remove_at(dirfd(d), names[i]);
+    closedir(d);  // and fd with it
+    array_free(&names);
+    arena_free(&scratch);
+    if (!ok) return false;
+    return (unlinkat(parent, name, AT_REMOVEDIR) == 0 || errno == ENOENT) ? true : os_fail();
+}
+
+bool os_remove_tree(String path) {
+    Arena scratch = arena_make(1024);
+    bool ok = remove_at(AT_FDCWD, string_cstr(&scratch, path));
+    arena_free(&scratch);
+    return ok;
+}
+
+u64 os_process_id() {
+    return (u64)getpid();
+}
+
 static int compare_strings(const void *x, const void *y) {
     const String *a = (const String *)x, *b = (const String *)y;
     s64 n = a->count < b->count ? a->count : b->count;

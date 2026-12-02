@@ -78,3 +78,159 @@ String cache_tree_path(Arena *a, String cache, String checksum) {
     if (ends_in_one) return string_printf(a, STR_FMT STR_FMT, STR_ARG(cache), STR_ARG(checksum));
     return string_printf(a, STR_FMT "%c" STR_FMT, STR_ARG(cache), separator, STR_ARG(checksum));
 }
+
+void (*cache_install_after_write)(String partial) = nullptr;
+
+// `relative`, a path with '/' between its names (an Archive_File's), below
+// `directory`: joined as cache_tree_path joins, each '/' then the host's
+// separator, so the paths messages name are as the host writes them.
+static String cache_join(Arena *a, String directory, String relative) {
+    String joined = cache_tree_path(a, directory, relative);
+    if (CACHE_HOST_IS_WINDOWS) {
+        u8 *bytes = (u8 *)joined.data;  // string_printf's, in the arena, so ours to change
+        for (s64 i = joined.count - relative.count; i < joined.count; i++) {
+            if (bytes[i] == '/') bytes[i] = '\\';
+        }
+    }
+    return joined;
+}
+
+// "cannot write 'PATH': MESSAGE", with the last os_ function's reason.
+static String cache_cannot_write(Arena *a, String path) {
+    return string_printf(a, "cannot write '" STR_FMT "': " STR_FMT, STR_ARG(path), STR_ARG(os_error_message(a)));
+}
+
+// Writes `files` into the directory `partial`, which is there and empty,
+// making the directories each needs. False with *why at the first that
+// can't be written.
+static bool cache_write_files(Arena *a, String partial, Array<Archive_File> files, String *why) {
+    for (s64 i = 0; i < files.count; i++) {
+        String path = cache_join(a, partial, files[i].path);
+        // Its directory, when it's below `partial`: the path up to its last
+        // separator, which is past partial's own.
+        s64 end = path.count;
+        while (end > partial.count && !is_separator(path.data[end - 1], CACHE_HOST_IS_WINDOWS)) end--;
+        bool written = (end <= partial.count + 1 || os_make_directories(string_slice(path, 0, end - 1))) &&
+                       os_write_file(path, files[i].data);
+        if (!written) {
+            *why = cache_cannot_write(a, path);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool cache_install(Arena *a, String cache, String checksum, Array<Archive_File> files, String *why) {
+    String target = cache_tree_path(a, cache, checksum);
+    if (os_file_kind(target) == FILE_KIND_DIRECTORY) return true;
+    if (!os_make_directories(cache)) {
+        *why = cache_cannot_write(a, cache);
+        return false;
+    }
+
+    // A temporary directory nothing else has: the process's id keeps two
+    // rigs apart, and the count keeps one rig's installs apart. A name
+    // that's taken anyway was left by a killed rig whose id this process
+    // has now: it's passed over, never reused, as what's in it is unknown.
+    static u64 installs = 0;
+    String partial = {};
+    do {
+        String name = string_printf(a, ".partial-%llu-%llu", (unsigned long long)os_process_id(),
+                                    (unsigned long long)installs++);
+        partial = cache_tree_path(a, cache, name);
+    } while (os_file_kind(partial) != FILE_KIND_NONE);
+    if (!os_make_directory(partial)) {
+        *why = cache_cannot_write(a, partial);
+        return false;
+    }
+
+    bool ok = cache_write_files(a, partial, files, why);
+    if (ok && cache_install_after_write) cache_install_after_write(partial);
+    String written = {};
+    if (ok) ok = tree_hash_directory(a, partial, &written, why);
+    if (ok && !string_eq(written, checksum)) {
+        *why = string_printf(a, "what was written has the checksum " STR_FMT ", not " STR_FMT, STR_ARG(written),
+                             STR_ARG(checksum));
+        ok = false;
+    }
+    if (ok) {
+        if (os_rename_directory(partial, target)) return true;
+        // The rename's reason, before anything else asks the system.
+        String failure = cache_cannot_write(a, target);
+        if (os_file_kind(target) != FILE_KIND_DIRECTORY) {
+            *why = failure;
+            ok = false;
+        }
+    }
+    // Failed, or another rig's tree is in place: this one's goes. Should it
+    // not go, it's a .partial-* directory, which nothing reads.
+    os_remove_tree(partial);
+    return ok;
+}
+
+// Adds the regular files below `directory` to *files, each named by
+// `prefix` (its path from the tree's top, '/' after each name, empty at the
+// top) and its name.
+static bool cache_collect_files(Arena *a, String directory, String prefix, Array<Archive_File> *files,
+                                String *why) {
+    Array<String> names = {};
+    if (!os_list_directory(a, directory, &names)) {
+        *why = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(directory),
+                             STR_ARG(os_error_message(a)));
+        array_free(&names);
+        return false;
+    }
+    bool ok = true;
+    for (s64 i = 0; ok && i < names.count; i++) {
+        String path = cache_tree_path(a, directory, names[i]);
+        String relative = string_printf(a, STR_FMT STR_FMT, STR_ARG(prefix), STR_ARG(names[i]));
+        Archive_File file = {relative, {}};
+        switch (os_file_kind(path)) {
+        case FILE_KIND_FILE:
+            ok = os_read_file(a, path, &file.data);
+            if (ok) {
+                array_add(files, file);
+            } else {
+                *why = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(path),
+                                     STR_ARG(os_error_message(a)));
+            }
+            break;
+        case FILE_KIND_DIRECTORY:
+            ok = cache_collect_files(a, path, string_printf(a, STR_FMT "/", STR_ARG(relative)), files, why);
+            break;
+        case FILE_KIND_LINK:
+            *why = string_printf(a, "'" STR_FMT "' in the cache is a link", STR_ARG(path));
+            ok = false;
+            break;
+        case FILE_KIND_OTHER:
+            *why = string_printf(a, "'" STR_FMT "' in the cache isn't a file or a directory", STR_ARG(path));
+            ok = false;
+            break;
+        case FILE_KIND_NONE:  // listed, then gone, or not to be looked at
+            *why = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(path),
+                                 STR_ARG(os_error_message(a)));
+            ok = false;
+            break;
+        }
+    }
+    array_free(&names);
+    return ok;
+}
+
+// The files' bytes are read into an arena of the call's own, freed once
+// they're hashed, so a tree's bytes (up to what an archive may unpack to,
+// 1 GiB) are held only while it's hashed, not for as long as `a` lives.
+bool tree_hash_directory(Arena *a, String directory, String *checksum, String *why) {
+    Arena scratch = arena_make();
+    Array<Archive_File> files = {};
+    String reason = {};
+    bool ok = cache_collect_files(&scratch, directory, str(""), &files, &reason);
+    if (ok) {
+        *checksum = string_copy(a, tree_hash(&scratch, files));
+    } else {
+        *why = string_copy(a, reason);
+    }
+    array_free(&files);
+    arena_free(&scratch);
+    return ok;
+}

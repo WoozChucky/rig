@@ -66,6 +66,60 @@ String os_fold_case(Arena *a, String path);
 // Creates one directory (not its parents). True if it exists already.
 bool os_make_directory(String path);
 
+// What a path names, by the entry itself: a link is FILE_KIND_LINK, never
+// followed, whatever it reaches or if it reaches nothing. Linux: lstat's
+// type, a pipe, a device and a socket being FILE_KIND_OTHER; Windows: a
+// reparse point that names another file, a symbolic link or a junction
+// (a "name surrogate", as Windows calls them), is a link, while one that
+// only stores a file differently (OneDrive's files kept online, a
+// deduplicated one) is the file or directory it is, and a device, NUL say,
+// is FILE_KIND_OTHER. FILE_KIND_NONE when nothing is there, or it can't be
+// looked at (os_error_message says why). For the cache (cache.h), which
+// refuses a link in a library's tree and must remove one as a link.
+enum File_Kind { FILE_KIND_NONE, FILE_KIND_FILE, FILE_KIND_DIRECTORY, FILE_KIND_LINK, FILE_KIND_OTHER };
+File_Kind os_file_kind(String path);
+
+// Creates a directory and every parent it lacks, as mkdir -p does. True
+// when it exists already. False when it can't be made, or something on the
+// way is a file, with the reason of the directory that failed.
+bool os_make_directories(String path);
+
+// Renames the directory `from` to `to`, on the same file system, in one
+// step: anyone looking sees it at one name or the other, never half moved.
+// False when anything is at `to` already, an empty directory too, with the
+// system's "already exists" reason: a rename never replaces. Linux:
+// renameat2 with RENAME_NOREPLACE, where rename(2) would replace an empty
+// directory; on a file system without it (EINVAL), `to` is looked at first
+// and then renamed, which leaves a moment for another process to make an
+// empty `to` in between. Windows: MoveFileExW, which refuses an existing
+// `to` itself. While another program (an antivirus, the search indexer)
+// holds a file inside, Windows refuses with ERROR_ACCESS_DENIED or
+// ERROR_SHARING_VIOLATION, so those are tried again for up to 2 seconds, as
+// Go's module cache does.
+bool os_rename_directory(String from, String to);
+
+// Renames the file `from` to `to`, replacing `to` if it's there, in one
+// step: a reader sees the old file or the new one, never part of either.
+// For rewriting a file that others read, rig.lock, after writing the new
+// bytes beside it. Linux: rename(2); Windows: MoveFileExW with
+// MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH, tried again as
+// os_rename_directory is.
+bool os_replace_file(String from, String to);
+
+// Removes `path` and, when it's a directory, everything in it, at any
+// depth. A link is removed as a link, never followed: what it reaches is
+// left, a directory's files too. On Windows a read-only file is removed as
+// well. True when nothing is left, which includes nothing having been
+// there; false at the first entry that couldn't be removed, the rest left.
+// Linux: each directory is opened by name within its parent, refusing a
+// link (O_NOFOLLOW), so a directory swapped for a link while the tree is
+// removed isn't followed either.
+bool os_remove_tree(String path);
+
+// This process's id: no other running process has it, though a later one
+// may. The cache names its temporary directories with it (cache.h).
+u64 os_process_id();
+
 // The names in a directory, without "." and "..", sorted bytewise, added to
 // names (allocated in the arena).
 bool os_list_directory(Arena *a, String dir, Array<String> *names);

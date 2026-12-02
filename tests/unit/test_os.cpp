@@ -782,6 +782,209 @@ TEST(os_fold_case_folds_as_the_system_does) {
     arena_free(&a);
 }
 
+// Issue #253: what the cache needs to install a library's tree (cache.h):
+// the kind of an entry, directories with their parents, a rename that never
+// replaces, removing a tree, and the process's id.
+
+// Makes `link` a link to the directory `target`, both paths from the
+// current directory: on Linux a symbolic link; on Windows a junction, which
+// needs no privilege where a symbolic link does (os_is_file's test), made
+// by mklink /J, a built-in of cmd's with no program of its own. The target
+// is given absolute, so the link reaches it from wherever the link is.
+// False when it couldn't be made.
+static bool make_directory_link(Arena *a, String link, String target) {
+    String absolute = path_absolute(a, os_current_directory(a), target, HOST_IS_WINDOWS);
+#ifdef _WIN32
+    Array<String> argv = {};
+    array_add(&argv, str("cmd"));
+    array_add(&argv, str("/c"));
+    array_add(&argv, str("mklink"));
+    array_add(&argv, str("/J"));
+    array_add(&argv, path_absolute(a, os_current_directory(a), link, true));
+    array_add(&argv, absolute);
+    Process_Result result = {};
+    bool made = os_run(a, argv, &result) && result.exit_code == 0;
+    array_free(&argv);
+    return made;
+#else
+    return symlink(string_cstr(a, absolute), string_cstr(a, link)) == 0;
+#endif
+}
+
+TEST(os_file_kind_of_each) {
+    // The entry itself, never what a link reaches: the cache refuses a link
+    // in a tree, and removing a tree removes a link as a link.
+    Arena a = arena_make();
+    CHECK(os_remove_tree(str(".build/tests/file_kind")));
+    CHECK(os_make_directories(str(".build/tests/file_kind/d")));
+    CHECK(os_write_file(str(".build/tests/file_kind/f.rig"), str("x :: 1;\n")));
+    CHECK_EQ(os_file_kind(str(".build/tests/file_kind/f.rig")), FILE_KIND_FILE);
+    CHECK_EQ(os_file_kind(str(".build/tests/file_kind/d")), FILE_KIND_DIRECTORY);
+    CHECK_EQ(os_file_kind(str(".build/tests/file_kind/missing.rig")), FILE_KIND_NONE);
+    CHECK_EQ(os_file_kind(str(".build/tests/file_kind/f.rig/x.rig")), FILE_KIND_NONE);
+    // A link to a directory is a link, not the directory (a junction on
+    // Windows).
+    CHECK(make_directory_link(&a, str(".build/tests/file_kind/to_d"), str(".build/tests/file_kind/d")));
+    CHECK_EQ(os_file_kind(str(".build/tests/file_kind/to_d")), FILE_KIND_LINK);
+#ifdef _WIN32
+    // A device is neither a file nor a directory.
+    CHECK_EQ(os_file_kind(str("NUL")), FILE_KIND_OTHER);
+#else
+    // A link to a file, and one to nothing, are links too; a pipe and a
+    // device are neither a file nor a directory.
+    CHECK(symlink("f.rig", ".build/tests/file_kind/to_f.rig") == 0);
+    CHECK(symlink("missing.rig", ".build/tests/file_kind/dangling.rig") == 0);
+    CHECK_EQ(os_file_kind(str(".build/tests/file_kind/to_f.rig")), FILE_KIND_LINK);
+    CHECK_EQ(os_file_kind(str(".build/tests/file_kind/dangling.rig")), FILE_KIND_LINK);
+    CHECK(mkfifo(".build/tests/file_kind/p", 0644) == 0);
+    CHECK_EQ(os_file_kind(str(".build/tests/file_kind/p")), FILE_KIND_OTHER);
+    CHECK_EQ(os_file_kind(str("/dev/null")), FILE_KIND_OTHER);
+#endif
+    CHECK(os_remove_tree(str(".build/tests/file_kind")));
+    arena_free(&a);
+}
+
+TEST(os_make_directories_makes_parents) {
+    Arena a = arena_make();
+    CHECK(os_remove_tree(str(".build/tests/make_directories")));
+    CHECK(os_make_directories(str(".build/tests/make_directories/a/b/c")));
+    CHECK_EQ(os_file_kind(str(".build/tests/make_directories/a/b/c")), FILE_KIND_DIRECTORY);
+    // There already: still true.
+    CHECK(os_make_directories(str(".build/tests/make_directories/a/b/c")));
+    CHECK(os_make_directories(str(".build/tests/make_directories/a")));
+    // A separator at the end, the host's own separators, a name with a
+    // space and one outside ASCII, and an absolute path.
+    CHECK(os_make_directories(str(".build/tests/make_directories/x/y/")));
+    CHECK_EQ(os_file_kind(str(".build/tests/make_directories/x/y")), FILE_KIND_DIRECTORY);
+    String spaced = string_printf(&a, ".build%ctests%cmake_directories%cJo\xC3\xA3o Silva%cd", SEPARATOR, SEPARATOR,
+                                  SEPARATOR, SEPARATOR);
+    CHECK(os_make_directories(spaced));
+    CHECK_EQ(os_file_kind(spaced), FILE_KIND_DIRECTORY);
+    String absolute = path_absolute(&a, os_current_directory(&a), str(".build/tests/make_directories/abs/olute"),
+                                    HOST_IS_WINDOWS);
+    CHECK(os_make_directories(absolute));
+    CHECK_EQ(os_file_kind(absolute), FILE_KIND_DIRECTORY);
+    // A file on the way is no directory, and stays the file it is.
+    CHECK(os_write_file(str(".build/tests/make_directories/f"), str("")));
+    CHECK(!os_make_directories(str(".build/tests/make_directories/f/g/h")));
+    CHECK(!os_make_directories(str(".build/tests/make_directories/f")));
+    CHECK_EQ(os_file_kind(str(".build/tests/make_directories/f")), FILE_KIND_FILE);
+    CHECK(os_remove_tree(str(".build/tests/make_directories")));
+    arena_free(&a);
+}
+
+TEST(os_rename_directory_refuses_an_existing_one) {
+    // A tree goes into the cache by a rename, which must never replace a
+    // tree there, not even an empty directory (which Linux's rename(2)
+    // replaces): when one is there, another rig put it there first.
+    Arena a = arena_make();
+    CHECK(os_remove_tree(str(".build/tests/rename")));
+    CHECK(os_make_directories(str(".build/tests/rename/from/sub")));
+    CHECK(os_write_file(str(".build/tests/rename/from/sub/x.rig"), str("x\n")));
+    CHECK(os_make_directories(str(".build/tests/rename/full")));
+    CHECK(os_write_file(str(".build/tests/rename/full/y.rig"), str("y\n")));
+    CHECK(os_make_directories(str(".build/tests/rename/empty")));
+#ifdef _WIN32
+    const u32 EXISTS = ERROR_ALREADY_EXISTS;
+#else
+    const u32 EXISTS = EEXIST;
+#endif
+    CHECK(!os_rename_directory(str(".build/tests/rename/from"), str(".build/tests/rename/full")));
+    CHECK_STR(os_error_message(&a), reason(&a, EXISTS));
+    CHECK(!os_rename_directory(str(".build/tests/rename/from"), str(".build/tests/rename/empty")));
+    CHECK_STR(os_error_message(&a), reason(&a, EXISTS));
+    // Both left as they were.
+    String text = {};
+    CHECK(os_read_file(&a, str(".build/tests/rename/from/sub/x.rig"), &text));
+    CHECK_STR(text, "x\n");
+    CHECK(os_read_file(&a, str(".build/tests/rename/full/y.rig"), &text));
+    CHECK_STR(text, "y\n");
+    CHECK_EQ(os_file_kind(str(".build/tests/rename/full/sub")), FILE_KIND_NONE);
+    Array<String> names = {};
+    CHECK(os_list_directory(&a, str(".build/tests/rename/empty"), &names));
+    CHECK_EQ(names.count, 0);
+    array_free(&names);
+    // To a name nothing has, it moves, with everything in it.
+    CHECK(os_rename_directory(str(".build/tests/rename/from"), str(".build/tests/rename/moved")));
+    CHECK_EQ(os_file_kind(str(".build/tests/rename/from")), FILE_KIND_NONE);
+    CHECK(os_read_file(&a, str(".build/tests/rename/moved/sub/x.rig"), &text));
+    CHECK_STR(text, "x\n");
+    CHECK(os_remove_tree(str(".build/tests/rename")));
+    arena_free(&a);
+}
+
+TEST(os_replace_file_replaces_the_target) {
+    // rig.lock is rewritten so: written beside it, then renamed over it, so
+    // a reader sees the old lock or the new one, never half of one.
+    Arena a = arena_make();
+    CHECK(os_remove_tree(str(".build/tests/replace")));
+    CHECK(os_make_directories(str(".build/tests/replace")));
+    CHECK(os_write_file(str(".build/tests/replace/rig.lock"), str("rig.lock 1\n")));
+    CHECK(os_write_file(str(".build/tests/replace/rig.lock.partial"), str("rig.lock 1\nmodule m\n")));
+    CHECK(os_replace_file(str(".build/tests/replace/rig.lock.partial"), str(".build/tests/replace/rig.lock")));
+    String text = {};
+    CHECK(os_read_file(&a, str(".build/tests/replace/rig.lock"), &text));
+    CHECK_STR(text, "rig.lock 1\nmodule m\n");
+    CHECK_EQ(os_file_kind(str(".build/tests/replace/rig.lock.partial")), FILE_KIND_NONE);
+    // With nothing there, it's a plain rename.
+    CHECK(os_write_file(str(".build/tests/replace/a"), str("a")));
+    CHECK(os_replace_file(str(".build/tests/replace/a"), str(".build/tests/replace/b")));
+    CHECK(os_read_file(&a, str(".build/tests/replace/b"), &text));
+    CHECK_STR(text, "a");
+    CHECK(!os_replace_file(str(".build/tests/replace/missing"), str(".build/tests/replace/b")));
+    CHECK(os_remove_tree(str(".build/tests/replace")));
+    arena_free(&a);
+}
+
+TEST(os_remove_tree_keeps_what_links_reach) {
+    // A tree goes with everything in it, at any depth. A link in it goes as
+    // a link, and what it reaches stays: a tree in the cache with a link
+    // put in it by hand must never take the user's files with it.
+    Arena a = arena_make();
+    CHECK(os_remove_tree(str(".build/tests/remove_tree")));
+    CHECK(os_make_directories(str(".build/tests/remove_tree/tree/a/b")));
+    CHECK(os_make_directories(str(".build/tests/remove_tree/tree/empty")));
+    CHECK(os_make_directories(str(".build/tests/remove_tree/kept")));
+    CHECK(os_write_file(str(".build/tests/remove_tree/kept/keep.rig"), str("k\n")));
+    CHECK(os_write_file(str(".build/tests/remove_tree/tree/top.rig"), str("t\n")));
+    CHECK(os_write_file(str(".build/tests/remove_tree/tree/a/b/deep.rig"), str("d\n")));
+    CHECK(make_directory_link(&a, str(".build/tests/remove_tree/tree/a/link"), str(".build/tests/remove_tree/kept")));
+#ifdef _WIN32
+    // A read-only file goes too.
+    CHECK(os_write_file(str(".build/tests/remove_tree/tree/read_only.rig"), str("r\n")));
+    CHECK(SetFileAttributesW(L".build\\tests\\remove_tree\\tree\\read_only.rig", FILE_ATTRIBUTE_READONLY));
+#else
+    CHECK(symlink("../kept/keep.rig", ".build/tests/remove_tree/tree/file_link.rig") == 0);
+#endif
+    CHECK(os_remove_tree(str(".build/tests/remove_tree/tree")));
+    CHECK_EQ(os_file_kind(str(".build/tests/remove_tree/tree")), FILE_KIND_NONE);
+    String text = {};
+    CHECK(os_read_file(&a, str(".build/tests/remove_tree/kept/keep.rig"), &text));
+    CHECK_STR(text, "k\n");
+    // Nothing there: nothing to remove, which is no failure.
+    CHECK(os_remove_tree(str(".build/tests/remove_tree/tree")));
+    // A link given itself goes as a link; a file alone goes too.
+    CHECK(make_directory_link(&a, str(".build/tests/remove_tree/link"), str(".build/tests/remove_tree/kept")));
+    CHECK(os_remove_tree(str(".build/tests/remove_tree/link")));
+    CHECK_EQ(os_file_kind(str(".build/tests/remove_tree/link")), FILE_KIND_NONE);
+    CHECK(os_remove_tree(str(".build/tests/remove_tree/kept/keep.rig")));
+    CHECK_EQ(os_file_kind(str(".build/tests/remove_tree/kept/keep.rig")), FILE_KIND_NONE);
+    CHECK_EQ(os_file_kind(str(".build/tests/remove_tree/kept")), FILE_KIND_DIRECTORY);
+    CHECK(os_remove_tree(str(".build/tests/remove_tree")));
+    arena_free(&a);
+}
+
+TEST(os_process_id_is_this_process) {
+    // Each rig's temporary directories in the cache carry its id, so two
+    // never share one.
+#ifdef _WIN32
+    CHECK_EQ(os_process_id(), GetCurrentProcessId());
+#else
+    CHECK_EQ(os_process_id(), getpid());
+#endif
+    CHECK(os_process_id() != 0);
+}
+
 // Issue #77: the compiler works on a stack of its own, RIG_STACK_SIZE (8 MB)
 // on every system, rather than the main thread's (1 MB on Windows).
 

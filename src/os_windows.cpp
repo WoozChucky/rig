@@ -256,6 +256,193 @@ bool os_make_directory(String path) {
     return ok;
 }
 
+// The entry is opened for its attributes alone, sharing every access (so a
+// file another program holds open is still looked at), with
+// FILE_FLAG_OPEN_REPARSE_POINT, so a link is the link itself, not what it
+// reaches, and FILE_FLAG_BACKUP_SEMANTICS, so a directory opens too. Its
+// reparse tag says what a reparse point is: a name surrogate (a symbolic
+// link, a junction) names another file, and is a link; any other tag only
+// stores the file differently, and the file is what it is. GetFileType
+// tells a device or a pipe from a file on a disk. Should the entry not
+// open (a system file locked against even that), its attributes alone say
+// what it is, a reparse point taken for a link, the tag unknown.
+File_Kind os_file_kind(String path) {
+    Arena scratch = arena_make(1024);
+    wchar_t *wpath = to_wide(&scratch, path);
+    HANDLE file = CreateFileW(wpath, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                              nullptr);
+    File_Kind kind = FILE_KIND_NONE;
+    if (file != INVALID_HANDLE_VALUE) {
+        FILE_ATTRIBUTE_TAG_INFO info;
+        if (GetFileType(file) != FILE_TYPE_DISK) {
+            kind = FILE_KIND_OTHER;
+        } else if (!GetFileInformationByHandleEx(file, FileAttributeTagInfo, &info, sizeof info)) {
+            os_fail();
+        } else if ((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(info.ReparseTag)) {
+            kind = FILE_KIND_LINK;
+        } else {
+            kind = (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? FILE_KIND_DIRECTORY : FILE_KIND_FILE;
+        }
+        CloseHandle(file);
+    } else {
+        DWORD error = GetLastError();
+        DWORD attributes = GetFileAttributesW(wpath);
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            os_last_error = error;
+        } else if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            kind = FILE_KIND_LINK;
+        } else {
+            kind = (attributes & FILE_ATTRIBUTE_DIRECTORY) ? FILE_KIND_DIRECTORY : FILE_KIND_FILE;
+        }
+    }
+    arena_free(&scratch);
+    return kind;
+}
+
+// The length of the directory holding `path`'s last name, by the text:
+// what's before its last separator, the separators before that name
+// dropped too, but a root's kept whole ("C:\x" gives "C:\", "\\server\share\x"
+// "\\server\share", "x\y\" "x"). -1 when there's no separator in it, so no
+// parent to make.
+static s64 parent_length(String path) {
+    s64 end = path.count;
+    while (end > 0 && is_separator(path.data[end - 1], true)) end--;  // "x\y\" is "x\y"
+    while (end > 0 && !is_separator(path.data[end - 1], true)) end--;
+    if (end == 0) return -1;
+    s64 separator = end;  // just past the last separator
+    while (end > 0 && is_separator(path.data[end - 1], true)) end--;
+    // A drive's root, "C:\", keeps its separator: "C:" is the drive's
+    // current directory, not its root; so does a path at "\".
+    if (end == 0 || (end == 2 && path.data[1] == ':')) return separator;
+    return end;
+}
+
+// CreateDirectoryW fails with ERROR_PATH_NOT_FOUND when a parent is
+// missing, and only then are the parents made, from the nearest one
+// upwards, so a directory that's there, or one of a drive or a share's
+// root that can't be made, is never asked for.
+bool os_make_directories(String path) {
+    if (os_make_directory(path)) return true;
+    if (os_last_error != ERROR_PATH_NOT_FOUND) return false;
+    s64 parent = parent_length(path);
+    if (parent <= 0 || parent >= path.count) return false;
+    if (!os_make_directories(string_slice(path, 0, parent))) return false;
+    return os_make_directory(path);
+}
+
+// Whether a rename that failed with `error` is tried again: the errors
+// another program holding a file in it gives (an antivirus scanning a file
+// just written, the search indexer), for up to 2 seconds from `started`
+// (GetTickCount64's), as Go's module cache tries (cmd/go/internal/robustio).
+// It waits first, *wait milliseconds, twice as long each time, from 1 ms up
+// to 128.
+static bool held_for_now(DWORD error, ULONGLONG started, DWORD *wait) {
+    if (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION) return false;
+    if (GetTickCount64() - started >= 2000) return false;
+    Sleep(*wait);
+    if (*wait < 128) *wait *= 2;
+    return true;
+}
+
+// MoveFileExW with no flags refuses a `to` that's there, a directory or a
+// file, with ERROR_ALREADY_EXISTS. A `to` that's there by the time a
+// refusal is looked at, whatever the refusal was, ends the trying with
+// that reason, as nothing will change it.
+bool os_rename_directory(String from, String to) {
+    Arena scratch = arena_make(1024);
+    wchar_t *wfrom = to_wide(&scratch, from), *wto = to_wide(&scratch, to);
+    ULONGLONG started = GetTickCount64();
+    DWORD wait = 1;
+    bool ok = false;
+    for (;;) {
+        if (MoveFileExW(wfrom, wto, 0)) {
+            ok = true;
+            break;
+        }
+        DWORD error = GetLastError();
+        if (GetFileAttributesW(wto) != INVALID_FILE_ATTRIBUTES) {
+            os_last_error = ERROR_ALREADY_EXISTS;
+            break;
+        }
+        if (!held_for_now(error, started, &wait)) {
+            os_last_error = error;
+            break;
+        }
+    }
+    arena_free(&scratch);
+    return ok;
+}
+
+// MOVEFILE_WRITE_THROUGH returns only once the rename is on the disk, so a
+// crash right after leaves the new file, not the old one.
+bool os_replace_file(String from, String to) {
+    Arena scratch = arena_make(1024);
+    wchar_t *wfrom = to_wide(&scratch, from), *wto = to_wide(&scratch, to);
+    ULONGLONG started = GetTickCount64();
+    DWORD wait = 1;
+    bool ok = false;
+    for (;;) {
+        if (MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            ok = true;
+            break;
+        }
+        DWORD error = GetLastError();
+        if (!held_for_now(error, started, &wait)) {
+            os_last_error = error;
+            break;
+        }
+    }
+    arena_free(&scratch);
+    return ok;
+}
+
+// GetFileAttributesW describes the entry itself, never what a link
+// reaches. A directory that is a reparse point, a junction or a symbolic
+// link to a directory, is removed with RemoveDirectoryW, which removes the
+// link and nothing it reaches; a real directory is emptied first. A file,
+// a link to one among them, is removed with DeleteFileW, which refuses a
+// read-only one, so that attribute is cleared first.
+static bool remove_entry(Arena *a, String path) {
+    wchar_t *wpath = to_wide(a, path);
+    DWORD attributes = GetFileAttributesW(wpath);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        DWORD error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return true;
+        return os_fail();
+    }
+    if (attributes & FILE_ATTRIBUTE_READONLY) {
+        DWORD writable = attributes & ~(DWORD)FILE_ATTRIBUTE_READONLY;
+        SetFileAttributesW(wpath, writable ? writable : FILE_ATTRIBUTE_NORMAL);
+    }
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileW(wpath) ? true : os_fail();
+    if (!(attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        Array<String> names = {};
+        if (!os_list_directory(a, path, &names)) {
+            array_free(&names);
+            return false;
+        }
+        bool ok = true;
+        for (s64 i = 0; ok && i < names.count; i++) {
+            ok = remove_entry(a, string_printf(a, STR_FMT "\\" STR_FMT, STR_ARG(path), STR_ARG(names[i])));
+        }
+        array_free(&names);
+        if (!ok) return false;
+    }
+    return RemoveDirectoryW(wpath) ? true : os_fail();
+}
+
+bool os_remove_tree(String path) {
+    Arena scratch = arena_make();
+    bool ok = remove_entry(&scratch, path);
+    arena_free(&scratch);
+    return ok;
+}
+
+u64 os_process_id() {
+    return GetCurrentProcessId();
+}
+
 static int compare_strings(const void *x, const void *y) {
     const String *a = (const String *)x, *b = (const String *)y;
     s64 n = a->count < b->count ? a->count : b->count;
