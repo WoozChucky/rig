@@ -262,11 +262,20 @@ static int compare_lock_words(const void *x, const void *y) {
     return a.count < b.count ? -1 : a.count > b.count ? 1 : 0;
 }
 
-// Adds `s` to *out as a column `width` bytes wide, then the two spaces
-// between columns.
+// The places `s` takes in a column: its UTF-8 characters, not its bytes,
+// so a URL holding ã, two bytes, lines up with the others as an editor
+// shows them. A byte that isn't 10xxxxxx starts a character.
+static s64 lock_width(String s) {
+    s64 width = 0;
+    for (s64 i = 0; i < s.count; i++) width += (s.data[i] & 0xC0) != 0x80;
+    return width;
+}
+
+// Adds `s` to *out as a column `width` places wide (lock_width), then the
+// two spaces between columns.
 static void lock_column(Array<u8> *out, String s, s64 width) {
     package_append(out, s);
-    for (s64 i = s.count; i < width + 2; i++) array_add(out, (u8)' ');
+    for (s64 i = lock_width(s); i < width + 2; i++) array_add(out, (u8)' ');
 }
 
 String lock_set_dependency(Arena *a, String text, const Lock_Dependency *dependency) {
@@ -359,10 +368,10 @@ String lock_set_dependency(Arena *a, String text, const Lock_Dependency *depende
     s64 name_width = 0, url_width = 0, tag_width = 0, checksum_width = 0;
     for (s64 i = 0; i < entries.count; i++) {
         Lock_Words entry = entries[i];
-        if (entry.name.count > name_width) name_width = entry.name.count;
-        if (entry.url.count > url_width) url_width = entry.url.count;
-        if (entry.tag.count > tag_width) tag_width = entry.tag.count;
-        if (entry.checksum.count > checksum_width) checksum_width = entry.checksum.count;
+        if (lock_width(entry.name) > name_width) name_width = lock_width(entry.name);
+        if (lock_width(entry.url) > url_width) url_width = lock_width(entry.url);
+        if (lock_width(entry.tag) > tag_width) tag_width = lock_width(entry.tag);
+        if (lock_width(entry.checksum) > checksum_width) checksum_width = lock_width(entry.checksum);
     }
     String line_break = str("\n");
     for (s64 i = 0; i < lines.count; i++) {
@@ -593,7 +602,8 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
         return 1;
     }
     // The line asked for is the lock's already: nothing to write, even in a
-    // lock whose lines aren't aligned. With a via, it's written without.
+    // lock whose lines aren't aligned. With a via, it's written without,
+    // and rig get says the lock changed.
     bool already = old && string_eq(old->tag, tag);
     if (already && !old->via.count) {
         printf(STR_FMT " " STR_FMT " is in rig.lock already\n", STR_ARG(name), STR_ARG(tag));
@@ -619,7 +629,7 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
         return 1;
     }
     if (already) {
-        printf(STR_FMT " " STR_FMT " is in rig.lock already\n", STR_ARG(name), STR_ARG(tag));
+        printf(STR_FMT " " STR_FMT " is a direct dependency now\n", STR_ARG(name), STR_ARG(tag));
     } else if (old) {
         printf("updated " STR_FMT " " STR_FMT " (was " STR_FMT ")\n", STR_ARG(name), STR_ARG(tag), STR_ARG(old->tag));
     } else {

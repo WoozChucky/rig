@@ -98,8 +98,9 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
 //   - in aligned columns: name, URL, tag, checksum, then `via LIST` (`via`,
 //     a space, the names joined by ',') when the line has one, each column
 //     but a line's last padded with spaces to the longest entry of the
-//     column in the lock, then two spaces, so no line ends in a space, and
-//     a lock of one line has its words two spaces apart. A longer name or
+//     column in the lock (in UTF-8 characters, not bytes), then two
+//     spaces, so no line ends in a space, and a lock of one line has its
+//     words two spaces apart. A longer name or
 //     URL so realigns every line, which the maintainer chose over smaller
 //     diffs, for a lock that reads as a table;
 //   - each ending in the file's line break: "\r\n" when its first line
@@ -184,10 +185,12 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 // stored: to rig.lock.partial-PID beside it, then renamed over it
 // (os_replace_file), so a reader sees the old lock or the new one, never
 // half of one. When the name's line is the one asked for already (and has
-// no via), nothing is written, even in a lock that isn't aligned.
+// no via), nothing is written, even in a lock that isn't aligned; with a
+// via, the lock is written, the line without it.
 //
 // What it did, on stdout: `added NAME TAG`, `updated NAME TAG (was OLD)`,
-// or `NAME TAG is in rig.lock already`. Returns the exit status: 0, 1 on a
+// `NAME TAG is a direct dependency now` (its via dropped), or `NAME TAG is
+// in rig.lock already` (nothing written). Returns the exit status: 0, 1 on a
 // failure, and 2, with the usage, for no word, `as` with no name after it,
 // or any other word.
 int command_get(Arena *a, Array<String> words, void (*print_usage)());

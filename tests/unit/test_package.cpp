@@ -233,6 +233,23 @@ TEST(lock_set_dependency_sorts_and_aligns) {
               "module  file://m  v1  " LOCK_SUM_1 "\n");
     CHECK_STR(lock_set(&a, module_named, "module", "file://m", "v2", LOCK_SUM_3),
               "rig.lock 1\nmodule  file://m  v2  " LOCK_SUM_3 "\n");
+    // A column is as wide as its longest entry's characters, not its
+    // bytes: ã, two bytes in UTF-8, takes one place, as João takes four.
+    CHECK_STR(lock_set(&a, "rig.lock 1\nb file://m/abcd v1 " LOCK_SUM_1 "\n", "a", "file://m/Jo\xC3\xA3o", "v1",
+                       LOCK_SUM_2),
+              "rig.lock 1\n"
+              "a  file://m/Jo\xC3\xA3o  v1  " LOCK_SUM_2 "\n"
+              "b  file://m/abcd  v1  " LOCK_SUM_1 "\n");
+    // The line set has its via, the names joined by ',', aligned with the
+    // others' columns.
+    Lock_Dependency needed = {str("a"), str("file://a"), str("v1"), str(LOCK_SUM_2), {}, 0};
+    array_add(&needed.via, str("b"));
+    array_add(&needed.via, str("cc"));
+    CHECK_STR(lock_set_dependency(&a, str("rig.lock 1\nbb file://bb v10 " LOCK_SUM_1 "\n"), &needed),
+              "rig.lock 1\n"
+              "a   file://a   v1   " LOCK_SUM_2 "  via b,cc\n"
+              "bb  file://bb  v10  " LOCK_SUM_1 "\n");
+    array_free(&needed.via);
     arena_free(&a);
 }
 
@@ -263,6 +280,19 @@ TEST(lock_set_dependency_keeps_the_rest) {
               "rig.lock 1\r\n"
               "a  file://a  v1  " LOCK_SUM_2 "\r\n"
               "b  file://b  v1  " LOCK_SUM_1 "\r\n");
+    // The file's line break is its first one's: the dependency lines take
+    // "\n" here, though the old one ended in "\r\n".
+    CHECK_STR(lock_set(&a, "rig.lock 1\nb file://b v1 " LOCK_SUM_1 "\r\n", "a", "file://a", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "a  file://a  v1  " LOCK_SUM_2 "\n"
+              "b  file://b  v1  " LOCK_SUM_1 "\n");
+    // A last line without a line break stays so when no line comes after
+    // it.
+    CHECK_STR(lock_set(&a, "rig.lock 1\nb file://b v1 " LOCK_SUM_1 "\n# end", "c", "file://c", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "b  file://b  v1  " LOCK_SUM_1 "\n"
+              "c  file://c  v1  " LOCK_SUM_2 "\n"
+              "# end");
     arena_free(&a);
 }
 

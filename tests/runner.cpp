@@ -225,9 +225,10 @@
 // regular file, so the tree can't be installed; the file is left.
 // fetch_without_a_cache_directory: with no variable naming a cache, a lock
 // with a dependency line is refused, and one with none does nothing.
-// The get cases run rig get in a directory below CASE, giving it the test
-// archives' directory as it is, with '/' (archives_get_url), and check its
-// output, the cache, and the rig.lock it leaves, byte for byte.
+// The get cases run rig get in CASE or a directory below it, most giving
+// it the test archives' directory as it is, with '/' (archives_get_url),
+// and check its output, the cache, and the rig.lock it leaves, byte for
+// byte, with no rig.lock.partial-PID beside it.
 // get_creates_the_lock: with no lock above it, rig get makes one, and a
 // program builds with the library. get_names: by the library's own lock, by
 // its URL without rig-, and by as NAME, which is refused for a library the
@@ -238,7 +239,8 @@
 // neither a lock nor a tree. get_keeps_a_hand_written_lock: a CRLF lock
 // with comments, its lines out of order, comes out sorted and aligned, the
 // rest as it was. get_from_a_subdirectory: rig get in app/sub writes
-// app/rig.lock, a relative file:// URL being app's, as typed.
+// app/rig.lock, a relative file:// URL being app's, as typed, and the
+// same directory's absolute URL is the same library.
 // get_cannot_install and get_without_a_cache_directory: rig get's side of
 // fetch_cannot_install and fetch_without_a_cache_directory, the lock left
 // as it was. The cases that run rig with no lock aren't run when a
@@ -5287,8 +5289,8 @@ static String fetch_https_not_yet_test(Arena *a, String rig) {
 }
 
 // fetch_without_a_lock: with no rig.lock in the directory or above it,
-// rig fetch says so (the repository's root has none, nor, the test
-// assumes, anything above it).
+// rig fetch says so. No rig.lock may be in its directory or above it,
+// which expect_no_lock_above checks before rig runs.
 static String fetch_without_a_lock_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "no-lock");
     String why = expect_no_lock_above(a, c.dir);
@@ -5554,8 +5556,19 @@ static bool rig_get(Arena *a, String rig, String dir, Process_Result *r, String 
 }
 
 // What the rig.lock in `dir` holds: {} when it's `lock`, or, when `lock`
-// is null, when there's none; otherwise what it holds.
+// is null, when there's none, and no rig.lock.partial-PID is left beside
+// it; otherwise what it holds, or the file left.
 static String expect_lock(Arena *a, String dir, const char *what, const char *lock) {
+    Array<String> names = {};
+    os_list_directory(a, dir, &names);
+    String left = {};
+    for (s64 i = 0; i < names.count && !left.count; i++) {
+        if (starts_with(names[i], "rig.lock.partial-")) left = names[i];
+    }
+    array_free(&names);
+    if (left.count) {
+        return string_printf(a, "%s: rig get left " STR_FMT " in " STR_FMT, what, STR_ARG(left), STR_ARG(dir));
+    }
     String path = string_printf(a, STR_FMT "/rig.lock", STR_ARG(dir));
     String text = {};
     bool there = os_read_file(a, path, &text);
@@ -5606,10 +5619,10 @@ static String get_creates_the_lock_test(Arena *a, String rig) {
     return build_and_run_main(a, rig, app, str("Hello, get\n"));
 }
 
-// get_names: a library is named by its own lock's module line (greetings'
-// says greet), else by its URL's last segment without rig- (rig-shout is
-// shout), else as NAME; but a library already in the lock under one name
-// can't be added under another, and the lock is left as it was.
+// get_names: a library is named as NAME, else by its own lock's module
+// line (greetings' says greet), else by its URL's last segment without
+// rig- (rig-shout is shout); but a library already in the lock under one
+// name can't be added under another, and the lock is left as it was.
 static String get_names_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "get-names");
     String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
@@ -5691,7 +5704,7 @@ static String get_names_test(Arena *a, String rig) {
 // directory. The program then builds with the new tag's files. The same
 // again changes nothing, not a byte of the lock, even of one whose lines
 // are a space apart and out of order; and of a line with a via, only the
-// via goes.
+// via goes, which rig get says.
 static String get_updates_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "get-updates");
     String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
@@ -5746,7 +5759,7 @@ static String get_updates_test(Arena *a, String rig) {
         return string_printf(a, "can't write rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
     }
     if (!rig_get(a, rig, app, &r, &why, "greetings", "v0.2.0")) return why;
-    why = expect_result(a, "rig get of a line with via", &r, 0, str("greet v0.2.0 is in rig.lock already\n"), {});
+    why = expect_result(a, "rig get of a line with via", &r, 0, str("greet v0.2.0 is a direct dependency now\n"), {});
     if (why.count) return why;
     lock = string_printf(a, "rig.lock 1\ngreet  " STR_FMT "  v0.2.0  %s\n", STR_ARG(greetings), GREETINGS_V020);
     return expect_lock(a, app, "rig get of a line with via", string_cstr(a, lock));
@@ -5786,6 +5799,14 @@ static String get_refusals_test(Arena *a, String rig) {
     String at_v010 = string_printf(a, STR_FMT "@v0.1.0", STR_ARG(typed));
     char separator = HOST_IS_WINDOWS ? '\\' : '/';
     String bad = string_printf(a, STR_FMT "%cbad%c", STR_ARG(ARCHIVES), separator, separator);
+    // CASE/a@b, a directory with no archives, by its absolute URL.
+    String at_dir = path_absolute(a, os_current_directory(a), string_printf(a, STR_FMT "/a@b", STR_ARG(c.dir)),
+                                  HOST_IS_WINDOWS);
+    if (!os_make_directories(at_dir)) {
+        return string_printf(a, "can't make " STR_FMT ": " STR_FMT, STR_ARG(at_dir), STR_ARG(os_error_message(a)));
+    }
+    String at_url = string_printf(a, "file://" STR_FMT, STR_ARG(at_dir));
+    if (HOST_IS_WINDOWS) at_url = replace_all(a, at_url, "\\", str("/"));
     // A lock naming greet at another URL, and one pinning greet's v0.1.0 to
     // other files.
     const char *other_url = string_cstr(a, string_printf(a, "rig.lock 1\ngreet file:///elsewhere v0.1.0 %s\n", NO_TREE));
@@ -5824,11 +5845,21 @@ static String get_refusals_test(Arena *a, String rig) {
         {"no-tag", nullptr, typed, nullptr,
          string_printf(a, "'" STR_FMT "' names no tag; write URL@TAG, as in rig get file://archives/rig-json@v0.1.0",
                        STR_ARG(typed))},
+        {"empty-tag", nullptr, string_printf(a, STR_FMT "@", STR_ARG(typed)), nullptr,
+         string_printf(a, "'" STR_FMT "@' names no tag; write URL@TAG, as in rig get file://archives/rig-json@v0.1.0",
+                       STR_ARG(typed))},
+        // The word splits at its last '@': the URL may hold one.
+        {"at-in-url", nullptr, string_printf(a, STR_FMT "@v9", STR_ARG(at_url)), nullptr,
+         string_printf(a, "'a@b' (v9): cannot read '" STR_FMT "%cv9.tar.gz': " STR_FMT, STR_ARG(at_dir), separator,
+                       STR_ARG(no_such_file_message(a)))},
         {"bad-tag", nullptr, string_printf(a, STR_FMT "@a..b", STR_ARG(typed)), nullptr, str("'a..b' isn't a tag's name")},
         {"bad-scheme", nullptr, str("ftp://x@v1"), nullptr,
          str("'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs")},
         {"https", nullptr, str("https://github.com/WoozChucky/rig-json@v0.1.0"), nullptr,
          str("'json' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch https:// URLs yet, only "
+             "file:// ones")},
+        {"https-as", nullptr, str("https://github.com/WoozChucky/rig-json@v0.1.0"), "j",
+         str("'j' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch https:// URLs yet, only "
              "file:// ones")},
         // The tag's files aren't those the lock pinned it to: it has moved.
         {"moved-tag", moved, at_v010, nullptr,
@@ -5887,7 +5918,10 @@ static String get_keeps_a_hand_written_lock_test(Arena *a, String rig) {
 // an empty one. So file://../mirror/greetings, which is the mirror from
 // app/sub but the empty one from app, is refused, and
 // file://mirror/greetings, the mirror from app but nothing from app/sub,
-// is added; rig fetch and rig build in app then find what the line names.
+// is added; the mirror's absolute URL is then the same library, as
+// file://mirror/greetings is, each relative URL resolved from app. rig
+// fetch and rig build in app then find what the line names. Last, app/Mirror
+// is the same library on Windows, and on Linux another.
 static String get_from_a_subdirectory_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "get-subdirectory");
     String archive = {};
@@ -5924,10 +5958,65 @@ static String get_from_a_subdirectory_test(Arena *a, String rig) {
     if (why.count) return why;
     why = expect_cache(a, c.cache, GREETINGS_V010);
     if (why.count) return why;
+
+    // The mirror's absolute URL, from app/sub, is the line's library: the
+    // line is the one asked for already, its relative URL kept, and the
+    // library can't have a second name. Nor can it by the relative URL.
+    String absolute = path_absolute(a, os_current_directory(a),
+                                    string_printf(a, STR_FMT "/mirror/greetings", STR_ARG(app)), HOST_IS_WINDOWS);
+    String typed = string_printf(a, "file://" STR_FMT, STR_ARG(absolute));
+    if (HOST_IS_WINDOWS) typed = replace_all(a, typed, "\\", str("/"));
+    String word = string_printf(a, STR_FMT "@v0.1.0", STR_ARG(typed));
+    if (!run_rig_in(a, rig, sub, &r, &why, "get", string_cstr(a, word))) return why;
+    why = expect_result(a, "rig get of the absolute URL", &r, 0, str("greet v0.1.0 is in rig.lock already\n"), {});
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of the absolute URL", string_cstr(a, lock));
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, sub, &r, &why, "get", string_cstr(a, word), "as", "hello")) return why;
+    why = expect_result(a, "rig get of the absolute URL as hello", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: file://" STR_FMT " is already in rig.lock as 'greet'; a library "
+                                      "has one name in a project\n",
+                                      STR_ARG(url_path(a, absolute))));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of the absolute URL as hello", string_cstr(a, lock));
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, sub, &r, &why, "get", "file://mirror/greetings@v0.1.0", "as", "hello")) return why;
+    why = expect_result(a, "rig get as hello", &r, 1, {},
+                        str("rig: error: file://mirror/greetings is already in rig.lock as 'greet'; a library has one "
+                            "name in a project\n"));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get as hello", string_cstr(a, lock));
+    if (why.count) return why;
+
     if (!run_rig_in(a, rig, app, &r, &why, "fetch")) return why;
     why = expect_result(a, "rig fetch", &r, 0, {}, {});
     if (why.count) return why;
-    return build_and_run_main(a, rig, app, str("Hello, get\n"));
+    why = build_and_run_main(a, rig, app, str("Hello, get\n"));
+    if (why.count) return why;
+
+    // app/Mirror: on Windows, whose file systems ignore the case of
+    // letters, the same directory, so the same library; on Linux another
+    // directory, so another library, which can be added under another name.
+    if (!write_test_file(string_printf(a, STR_FMT "/Mirror/greetings/v0.1.0.tar.gz", STR_ARG(app)), archive)) {
+        return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    if (!run_rig_in(a, rig, app, &r, &why, "get", "file://Mirror/greetings@v0.1.0", "as", "hello")) return why;
+    if (HOST_IS_WINDOWS) {
+        why = expect_result(a, "rig get of app/Mirror", &r, 1, {},
+                            str("rig: error: file://Mirror/greetings is already in rig.lock as 'greet'; a library "
+                                "has one name in a project\n"));
+        if (why.count) return why;
+        return expect_lock(a, app, "rig get of app/Mirror", string_cstr(a, lock));
+    }
+    why = expect_result(a, "rig get of app/Mirror", &r, 0, str("added hello v0.1.0\n"), {});
+    if (why.count) return why;
+    lock = string_printf(a,
+                         "rig.lock 1\n"
+                         "greet  file://mirror/greetings  v0.1.0  %s\n"
+                         "hello  file://Mirror/greetings  v0.1.0  %s\n",
+                         GREETINGS_V010, GREETINGS_V010);
+    return expect_lock(a, app, "rig get of app/Mirror", string_cstr(a, lock));
 }
 
 // get_cannot_install: a tree that can't be installed, as RIG_CACHE names a
