@@ -373,3 +373,4 @@ int main(int argc, char **argv) {
 #include "test_archive.cpp"
 #include "test_cache.cpp"
 #include "test_package.cpp"
+#include "test_library.cpp"

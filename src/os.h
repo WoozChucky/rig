@@ -181,6 +181,12 @@ bool os_list_directory(Arena *a, String dir, Array<String> *names);
 // The directory holding the running program, without a trailing separator.
 String os_executable_directory(Arena *a);
 
+// Windows' system directory, where its own DLLs are, as
+// GetSystemDirectoryW gives it (C:\WINDOWS\system32), without a trailing
+// separator, in the arena: where a #system_library's NAME.dll is (spec
+// 7.6). Empty on Linux, which has none, and when Windows doesn't say.
+String os_system_directory(Arena *a);
+
 struct Process_Result {
     s32 exit_code;
     String out;      // everything the program wrote to stdout

@@ -459,6 +459,10 @@ String os_executable_directory(Arena *a) {
     return string_copy(a, {(const u8 *)path, n});
 }
 
+String os_system_directory(Arena *) {
+    return String{};
+}
+
 // Reads whatever is available on fd into buffer. False at the end of the
 // stream.
 static bool read_some(int fd, Array<u8> *buffer) {

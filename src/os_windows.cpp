@@ -610,6 +610,17 @@ String os_executable_directory(Arena *a) {
     return directory;
 }
 
+// GetSystemDirectoryW with no room says how much it needs, its zero
+// included; with the room, how many characters it wrote, without it.
+String os_system_directory(Arena *a) {
+    UINT needed = GetSystemDirectoryW(nullptr, 0);
+    if (!needed) return String{};
+    wchar_t *path = arena_new_array<wchar_t>(a, needed);
+    UINT n = GetSystemDirectoryW(path, needed);
+    if (!n || n >= needed) return String{};
+    return from_wide(a, path, (int)n);
+}
+
 // Appends one argument to a command line so that the C runtime's parser
 // gives it back unchanged. Windows passes a program one string; each
 // program splits it itself, and these are the rules Microsoft's C runtime
