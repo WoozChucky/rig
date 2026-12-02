@@ -1,0 +1,33 @@
+// A system library's functions (spec 7.6, 10.8), declared for each system:
+// on Windows ntdll's RtlComputeCrc32, under the name crc32, and the C
+// runtime's cbrt; on Linux zlib's crc32, and libm's cbrt through its own
+// #system_library, whose libm.so is a linker script that a #run can't load,
+// so it loads libm.so.6 beside it. Compiled, interpreted, in a top-level
+// #run and in a constant's, each call finds the same function.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#if OS == .WINDOWS {
+    crc :: #system_library "ntdll";
+    crc32 :: (crc: u32, data: *u8, n: u32) -> u32 #foreign crc "RtlComputeCrc32";
+    cbrt :: (x: float64) -> float64 #foreign libc;
+} else {
+    crc :: #system_library "z";
+    crc32 :: (crc: u64, data: *u8, n: u32) -> u64 #foreign crc;
+    math :: #system_library "m";
+    cbrt :: (x: float64) -> float64 #foreign math;
+}
+
+CRC :: #run crc32(0, "hello", 5);
+ROOT :: #run cbrt(27.0);
+
+#run {
+    printf("crc32 of hello: %llx\n", cast(u64) crc32(0, "hello", 5));
+    printf("cbrt of 27: %g\n", cbrt(27.0));
+}
+
+main :: () {
+    printf("crc32 of hello: %llx\n", cast(u64) crc32(0, "hello", 5));
+    printf("cbrt of 27: %g\n", cbrt(27.0));
+    printf("crc32 of hello, while compiling: %llx\n", cast(u64) CRC);
+    printf("cbrt of 27, while compiling: %g\n", ROOT);
+}

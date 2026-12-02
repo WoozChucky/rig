@@ -384,20 +384,6 @@ struct Declared_Library {
     bool dynamic;  // chosen dynamic
 };
 
-// The rules the host finds libraries by (library.h): its own, Windows'
-// system directory or the directories glibc is looked for in. The caller
-// frees linux_directories.
-static Library_Host host_library_rules(Arena *a) {
-    Library_Host host = {};
-    host.windows = HOST_IS_WINDOWS;
-    if (HOST_IS_WINDOWS) {
-        host.system_directory = os_system_directory(a);
-    } else {
-        host.linux_directories = linux_libc_candidates();
-    }
-    return host;
-}
-
 // The name of the scope file `file` is in: "program", or its module's
 // (Ast_Scope.name); "program" in a tree no loader made, which has no scopes.
 static String scope_name(Ast_File *tree, s32 file) {
@@ -681,7 +667,7 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
 static bool compilation_choose_linking(Compilation *c, Array<String> dynamic, Array<Link_Library> *libraries) {
     s64 start = os_nanoseconds();
     s64 errors = c->d.error_count;
-    Library_Host host = host_library_rules(c->arena);
+    Library_Host host = library_host_rules(c->arena);
     String error = {};
     bool ok = choose_linking(c->arena, c->tree, &c->d, &host, dynamic, libraries, &error);
     array_free(&host.linux_directories);

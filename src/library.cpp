@@ -2,9 +2,21 @@
 // ELF files for what linking them needs (see library.h).
 
 #include "library.h"
+#include "link.h"
 
 // ---------------------------------------------------------------------------
 // Finding the files
+
+Library_Host library_host_rules(Arena *a) {
+    Library_Host host = {};
+    host.windows = HOST_IS_WINDOWS;
+    if (HOST_IS_WINDOWS) {
+        host.system_directory = os_system_directory(a);
+    } else {
+        host.linux_directories = linux_libc_candidates();
+    }
+    return host;
+}
 
 // `path` as the host opens it: itself when it's absolute, else after
 // `directory`. On Windows that's path_absolute's, whose ".." the system

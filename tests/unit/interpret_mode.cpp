@@ -11,8 +11,9 @@
 //
 // Each --c-library PATH is a dynamic library, loaded first, before FILE is
 // read (os_load_library: a path, or a bare name the system searches for),
-// whose functions the program's foreign procedures are then found in,
-// after the C library's (interp_add_c_library): the runner builds a
+// whose functions the program's libc procedures are then found in, after
+// the C library's (interp_add_c_library; a library's procedure, #foreign
+// raylib, is found only in that library's dynamic file): the runner builds a
 // tests/run program's own C, NAME.c, into one, as it links that C into the
 // compiled program with rig build's --link. One that can't be loaded stops
 // it, with exit status 1: "unit-tests: error: cannot load 'PATH': REASON",

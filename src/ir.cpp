@@ -6,6 +6,7 @@
 Ir_Proc *ir_new_proc(Ir_Module *m, Arena *a, String name) {
     Ir_Proc *p = arena_new<Ir_Proc>(a);  // arena memory is zeroed: no parameters, results or blocks
     p->name = name;
+    p->library = -1;  // no library's: zero would be the first library
     array_add(&m->procs, p);
     return p;
 }
@@ -611,6 +612,9 @@ static String print_module(Arena *a, Ir_Module *m, bool debug) {
                 out_bytes(&p, proc->c_name);
                 out(&p, "\"");
             }
+            // A library's procedure names it; libc's names none, as it
+            // always has.
+            if (proc->library >= 0) out(&p, " from " STR_FMT, STR_ARG(m->libraries[proc->library].name));
             out(&p, "\n");
             continue;
         }

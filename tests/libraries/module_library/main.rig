@@ -1,9 +1,16 @@
 // A program calling a module's C library (spec 7.6): linked statically by
 // default, and dynamically with --dynamic greet, --dynamic all or
 // --dynamic greet.greet, its DLL or .so then copied next to the program.
+// Its top-level #run calls the same functions while compiling, through the
+// library's dynamic file, whichever way the program links it (spec 10.8).
 #import "greet";
 
 printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#run {
+    v := greet_scale(V2.{1.5, 3.0}, 2.0);
+    printf("while compiling: %d %d %d\n", greet_twice(21), cast(s32) v.x, cast(s32) v.y);
+}
 
 main :: () {
     v := greet_scale(V2.{1.5, 3.0}, 2.0);

@@ -1,0 +1,1 @@
+main.rig:11:5: runtime error: #run can't call 'helper_answer': helper has no dynamic library here (looked for @PROJECT@/modules/helper/lib/libhelper.so)

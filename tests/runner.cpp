@@ -199,8 +199,10 @@
 // any modules/, and the C its libraries are built from
 // (library_case_test). It's copied to .build/tests/libraries/NAME (emptied
 // first), and `RIG check main.rig` runs there before any library is built,
-// which must print NAME/expected.check.err and exit 1, or print nothing and
-// exit 0: a check needs no library's files. Then each line of
+// which must print NAME/expected.check.err (or the host's,
+// expected.windows.check.err or expected.linux.check.err) and exit 1, or
+// print nothing and exit 0: a check needs no library's files, but the
+// dynamic one an expression #run calls into (run_constant). Then each line of
 // NAME/libraries, `PATH KIND SOURCE.c [soname=NAME]`, PATH and SOURCE
 // relative to the case, is built with the pinned clang, -g, and the linker
 // beside RIG (build_case_library): KIND static into PATH.lib or
@@ -222,7 +224,15 @@
 // NAME/expected.err or the host's expected.windows.err or
 // expected.linux.err, has one build, which must exit 1, print it on stderr
 // (@PROJECT@ being the copy, absolute) and nothing on stdout, and make no
-// program. Each case is reported as tests/libraries/NAME.
+// program. A case without one is then interpreted (case_interpreted_test):
+// `UNIT_TESTS --interpret main.rig` in the copy, its #runs and main calling
+// the libraries' functions through their dynamic files, must print
+// NAME/expected.build.out then NAME/expected.out, nothing on stderr, and
+// exit as the program does; or, with NAME/expected.interp.err or the host's
+// expected.windows.interp.err or expected.linux.interp.err (a library with
+// no dynamic file, static_needs_system's), stop with that on stderr and
+// exit 101, having printed the start of what it would. Each case is
+// reported as tests/libraries/NAME.
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
@@ -4916,13 +4926,15 @@ static bool is_dynamic_library_name(String name) {
 #endif
 }
 
-// The case's error file, when it has one: expected.err, or the host's
-// expected.windows.err or expected.linux.err, in *expected. False when
-// there's none.
-static bool read_case_errors(Arena *a, String source, String *expected) {
+// The case's expected.WHAT, `what` being err (its build's errors),
+// check.err (rig check's) or interp.err (its interpreted run's), or else
+// the host's, expected.windows.WHAT or expected.linux.WHAT, since a message
+// naming a library's file names a .dll or a .so, in *expected. False when
+// it has neither.
+static bool read_case_expectation(Arena *a, String source, const char *what, String *expected) {
     const char *host = HOST_IS_WINDOWS ? "windows" : "linux";
-    return os_read_file(a, string_printf(a, STR_FMT "/expected.err", STR_ARG(source)), expected) ||
-           os_read_file(a, string_printf(a, STR_FMT "/expected.%s.err", STR_ARG(source), host), expected);
+    return os_read_file(a, string_printf(a, STR_FMT "/expected.%s", STR_ARG(source), what), expected) ||
+           os_read_file(a, string_printf(a, STR_FMT "/expected.%s.%s", STR_ARG(source), host, what), expected);
 }
 
 // Build `index` of a case, its line of `builds`, FLAGS... : COPIED...: rig
@@ -5036,14 +5048,62 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
     return expect_result(a, string_cstr(a, ran_what), &ran, expected_exit, expected_out, {});
 }
 
+// A case without a build error file interpreted, once its C is built:
+// UNIT_TESTS --interpret main.rig in `dir`, the case's copy, where its
+// #runs and main call its libraries' functions through their dynamic files
+// (spec 10.8). It must print expected.build.out, then expected.out, say
+// nothing on stderr, and exit with expected.exit (0 without one). With an
+// interpreted error file, expected.interp.err or the host's (its "looked
+// for" names a .dll or a .so), it must instead stop with that on stderr
+// (@PROJECT@ being the copy, absolute) and exit 101, having printed the
+// start of expected.build.out then expected.out, as far as it got. {} when
+// that holds, otherwise why not.
+static String case_interpreted_test(Arena *a, String unit_tests, String source, String dir) {
+    Array<String> argv = {};
+    array_add(&argv, path_absolute(a, os_current_directory(a), unit_tests, HOST_IS_WINDOWS));
+    array_add(&argv, str("--interpret"));
+    array_add(&argv, str("main.rig"));
+    Process_Result ran = {};
+    String why = {};
+    bool started = run_within(a, argv, dir, INTERPRETED_TIMEOUT, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String project = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+    ran.err = with_module_placeholders(a, ran.err, unit_tests_modules, unit_tests_bin_modules, project);
+    String build_out = {}, expected_out = {}, refusal = {};
+    os_read_file(a, string_printf(a, STR_FMT "/expected.build.out", STR_ARG(source)), &build_out);
+    if (!os_read_file(a, string_printf(a, STR_FMT "/expected.out", STR_ARG(source)), &expected_out)) {
+        return str("no expected.out");
+    }
+    String whole = string_printf(a, STR_FMT STR_FMT, STR_ARG(build_out), STR_ARG(expected_out));
+    if (!read_case_expectation(a, source, "interp.err", &refusal)) {
+        s32 expected_exit = 0;
+        why = read_exit_file(a, string_printf(a, STR_FMT "/expected.exit", STR_ARG(source)), &expected_exit);
+        if (why.count) return why;
+        return expect_result(a, "unit-tests --interpret main.rig", &ran, expected_exit, whole, {});
+    }
+    if (!string_eq(ran.err, refusal)) return first_difference(a, "the interpreted run's stderr", refusal, ran.err);
+    if (ran.exit_code != 101) {
+        return string_printf(a, "the interpreted run exited with " STR_FMT ", expected 101",
+                             STR_ARG(exit_code_text(a, ran.exit_code)));
+    }
+    if (ran.out.count > whole.count || !string_eq(ran.out, string_slice(whole, 0, ran.out.count))) {
+        return first_difference(a, "the interpreted run's stdout (the start of expected.build.out, then expected.out)",
+                                whole, ran.out);
+    }
+    return {};
+}
+
 // A case of tests/libraries (see the header): copied to
 // .build/tests/libraries/NAME (emptied first); rig check main.rig there
-// before any of its C is built, which must print expected.check.err (exit
-// 1) or nothing (exit 0), so a check needs no library's files; its
-// libraries built (build_case_library); then each line of `builds`
-// (case_build_test), a case with an error file having exactly one. {} when
-// it all holds, otherwise why not.
-static String library_case_test(Arena *a, String rig, String name) {
+// before any of its C is built, which must print expected.check.err, or
+// the host's (exit 1), or nothing (exit 0), so a check needs no library's
+// files but the dynamic one an expression #run calls into; its libraries
+// built (build_case_library); then each line of `builds`
+// (case_build_test), a case with an error file having exactly one; then,
+// for a case without one, its interpreted run (case_interpreted_test). {}
+// when it all holds, otherwise why not.
+static String library_case_test(Arena *a, String rig, String unit_tests, String name) {
     String source = string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(name));
     String dir = string_printf(a, ".build/tests/libraries/" STR_FMT, STR_ARG(name));
     os_remove_tree(dir);
@@ -5056,8 +5116,7 @@ static String library_case_test(Arena *a, String rig, String name) {
 
     // rig check, before there's any library file to find.
     String expected_check = {};
-    bool check_fails =
-        os_read_file(a, string_printf(a, STR_FMT "/expected.check.err", STR_ARG(source)), &expected_check);
+    bool check_fails = read_case_expectation(a, source, "check.err", &expected_check);
     Process_Result checked = {};
     String why = {};
     if (!run_rig_in(a, rig, dir, &checked, &why, "check", "main.rig")) return why;
@@ -5076,7 +5135,7 @@ static String library_case_test(Arena *a, String rig, String name) {
 
     // The builds.
     String builds = {}, expected_err = {};
-    bool has_errors = read_case_errors(a, source, &expected_err);
+    bool has_errors = read_case_expectation(a, source, "err", &expected_err);
     if (!why.count && !os_read_file(a, string_printf(a, STR_FMT "/builds", STR_ARG(source)), &builds)) {
         why = str("no builds file");
     }
@@ -5090,11 +5149,12 @@ static String library_case_test(Arena *a, String rig, String name) {
         array_free(&lines);
     }
     array_free(&libraries);
+    if (!why.count && !has_errors) why = case_interpreted_test(a, unit_tests, source, dir);
     return why;
 }
 
 // Every case of tests/libraries, each reported as tests/libraries/NAME.
-static void library_case_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+static void library_case_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed) {
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/libraries"), &names)) {
         report("tests/libraries", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
@@ -5103,7 +5163,7 @@ static void library_case_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
     }
     os_make_directories(str(".build/tests/libraries"));
     for (s64 i = 0; i < names.count; i++) {
-        String why = library_case_test(a, rig, names[i]);
+        String why = library_case_test(a, rig, unit_tests, names[i]);
         report(string_cstr(a, string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(names[i]))), why, passed, failed);
     }
     array_free(&names);
@@ -7588,7 +7648,7 @@ int main(int argc, char **argv) {
     run_directory(&a, rig, "", &ERROR_PROGRAMS, error_test, &passed, &failed);
     build_directory_tests(&a, rig, &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed);
-    library_case_tests(&a, rig, &passed, &failed);
+    library_case_tests(&a, rig, unit_tests, &passed, &failed);
     lock_tests(&a, rig, &passed, &failed);
     report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,
            &failed);

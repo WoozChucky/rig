@@ -30,6 +30,13 @@ struct Library_Host {
     Array<String> linux_directories;  // Linux: linux_libc_candidates() (link.h); unused by Windows'
 };
 
+// The rules the host rig runs on finds libraries by: its own, with
+// Windows' system directory (os_system_directory) or the directories glibc
+// is looked for in (linux_libc_candidates). What rig build links by
+// (driver.cpp) and what a #run loads by (interp.cpp). The caller frees
+// linux_directories.
+Library_Host library_host_rules(Arena *a);
+
 // A library's files, as library_find and system_library_find find them.
 // Each path is absolute, in the host's form, for opening; `looked` names
 // them as messages do.

@@ -28,6 +28,7 @@
 // themselves.
 
 #include "interp.h"
+#include "library.h"
 #include "os.h"
 #include "thunk.h"
 
@@ -335,22 +336,120 @@ void interp_add_c_library(void *library) {
     array_add(&interp_c_libraries, library);
 }
 
-// Foreign procedure k's C function, found by its C name (ir_c_name: the
-// one #foreign libc "free" gives, or else the procedure's own) the first
-// time it's needed and kept: the compiler's own copy of a standard C
-// function (interp_c_library_function: any of them on Windows, what
-// libc_nonshared.a links in on Linux), or else the system's
-// (os_find_c_function). On Windows the system's is looked up by the name
-// the backend declares (ir_windows_c_name): ucrtbase.dll exports a time
-// function of a time_t only as its 64-bit one, _mkgmtime as _mkgmtime64.
-// After both, each library interp_add_c_library added, in order, by that
-// same name, the one a compiled program's linker resolves. Null when none
-// has it, which isn't kept, so a later run looks again.
-static void *interp_c_function(Interp *in, s32 k) {
+// A library's dynamic file a #run has loaded (interp_library_function):
+// its absolute path, the one os_load_library was given, and its handle.
+struct Interp_Loaded_Library {
+    String path;
+    void *handle;
+};
+
+// The libraries' files loaded so far, each once. Process-wide, as
+// interp_c_libraries is: a file is loaded by the first run of any
+// interpreter that calls into it, rig build's #runs and the test mode's
+// main alike, and stays loaded for the process's life, every later one
+// finding it here. Never freed, for the same reason, nor the paths, which
+// are their own arena's.
+static Array<Interp_Loaded_Library> interp_loaded_libraries;
+static Arena interp_loaded_paths;
+
+// Foreign procedure p's C function, p being a library's (Ir_Proc.library,
+// spec 7.6), in *f: looked up only in that library's dynamic file (spec
+// 10.8), whatever rig build links. The file is found as rig build finds
+// it, by the host's rules (library_find, library_host_rules) from the
+// directory rig runs in, or system_library_find for a system library: the
+// one a #run loads (Library_Files.run_file), which is a Linux system
+// library's libNAME.so.N where its libNAME.so is a linker script. It's
+// loaded by its absolute path (os_load_library: LoadLibraryExW with the
+// altered search path, or dlopen RTLD_NOW | RTLD_LOCAL), the first time a
+// procedure of any library needs it (interp_loaded_libraries), and the
+// function looked up by its C name as it is: ir_windows_c_name's names are
+// the C runtime's, and a library's time is its own. The file and its
+// function are found anew each time, until the caller keeps the function
+// (interp_c_function). Otherwise false, with the failure in *why, in `a`,
+// the library's path as messages name it (the declaring file's, joined to
+// its string; a system library's file absolute):
+//   #run can't call 'InitWindow': raylib has no dynamic library here (looked for lib/raylib.dll)
+//   #run can't call 'InitWindow': raylib's dynamic library lib/raylib.dll can't be loaded: REASON
+//   'InitWindow' isn't in raylib's dynamic library lib/raylib.dll
+// the first also when the library has no file at all, the second with the
+// system's reason, each naming the C function, which is what was looked
+// for.
+static bool interp_library_function(Ir_Module *m, Ir_Proc *p, Arena *a, void **f, String *why) {
+    Ir_Library *library = &m->libraries[p->library];
+    String c_name = ir_c_name(p);
+    Arena scratch = {};
+    Library_Host host = library_host_rules(&scratch);
+    Library_Files files = {};
+    if (library->is_system) {
+        system_library_find(&scratch, &host, library->written_base, &files);
+    } else {
+        library_find(&scratch, &host, library->written_base, os_current_directory(&scratch), &files);
+    }
+    // The file a #run loads, as messages name it: a #library's dynamic
+    // file as written (the second of what was looked for, after the static
+    // one), a system library's absolute.
+    String shown = library->is_system ? files.run_file : files.looked[1];
+    void *handle = nullptr;
+    for (s64 i = 0; files.run_file.count && !handle && i < interp_loaded_libraries.count; i++) {
+        if (string_eq(interp_loaded_libraries[i].path, files.run_file)) handle = interp_loaded_libraries[i].handle;
+    }
+    if (!files.run_file.count) {
+        String looked = library->is_system ? library_looked_text(&scratch, &host, &files, true) : files.looked[1];
+        *why = string_printf(a,
+                             "#run can't call '" STR_FMT "': " STR_FMT " has no dynamic library here (looked for " STR_FMT
+                             ")",
+                             STR_ARG(c_name), STR_ARG(library->name), STR_ARG(looked));
+    } else if (!handle) {
+        String error = {};
+        if (os_load_library(&scratch, files.run_file, &handle, &error)) {
+            array_add(&interp_loaded_libraries, {string_copy(&interp_loaded_paths, files.run_file), handle});
+        } else {
+            *why = string_printf(a, "#run can't call '" STR_FMT "': " STR_FMT "'s dynamic library " STR_FMT
+                                    " can't be loaded: " STR_FMT,
+                                 STR_ARG(c_name), STR_ARG(library->name), STR_ARG(shown), STR_ARG(error));
+        }
+    }
+    *f = handle ? os_library_function(handle, c_name) : nullptr;
+    if (handle && !*f) {
+        *why = string_printf(a, "'" STR_FMT "' isn't in " STR_FMT "'s dynamic library " STR_FMT, STR_ARG(c_name),
+                             STR_ARG(library->name), STR_ARG(shown));
+    }
+    array_free(&files.looked);
+    array_free(&host.linux_directories);
+    arena_free(&scratch);
+    return *f != nullptr;
+}
+
+// The failure of foreign procedure p, a libc one, whose C function is
+// nowhere, in `a`. It names the C function, which is what was looked for:
+// c_free's is 'free'.
+static String interp_not_in_c(Arena *a, Ir_Proc *p) {
+    return string_printf(a, "'" STR_FMT "' isn't in the C library at compile time", STR_ARG(ir_c_name(p)));
+}
+
+// Foreign procedure k's C function, found the first time it's needed and
+// kept. A library's (Ir_Proc.library) only in its library's dynamic file
+// (interp_library_function). A libc one's by its C name (ir_c_name: the
+// one #foreign libc "free" gives, or else the procedure's own): the
+// compiler's own copy of a standard C function (interp_c_library_function:
+// any of them on Windows, what libc_nonshared.a links in on Linux), or
+// else the system's (os_find_c_function). On Windows the system's is
+// looked up by the name the backend declares (ir_windows_c_name):
+// ucrtbase.dll exports a time function of a time_t only as its 64-bit
+// one, _mkgmtime as _mkgmtime64. After both, each library
+// interp_add_c_library added, in order, by that same name, the one a
+// compiled program's linker resolves. Null when it isn't found, with why
+// in *why, in `a` (interp_library_function's, or interp_not_in_c's), which
+// isn't kept, so a later run looks again.
+static void *interp_c_function(Interp *in, s32 k, Arena *a, String *why) {
     void *f = in->c_functions[k];
     if (f) return f;
     Ir_Proc *p = in->module->procs[k];
     RIG_ASSERT(p->is_foreign);
+    if (p->library >= 0) {
+        if (interp_library_function(in->module, p, a, &f, why)) in->c_functions[k] = f;
+        return f;
+    }
     String c_name = ir_c_name(p);
     f = interp_c_library_function(c_name);
 #ifdef _WIN32
@@ -362,15 +461,9 @@ static void *interp_c_function(Interp *in, s32 k) {
     for (s64 i = 0; !f && i < interp_c_libraries.count; i++) {
         f = os_library_function(interp_c_libraries[i], system_name);
     }
+    if (!f) *why = interp_not_in_c(a, p);
     in->c_functions[k] = f;
     return f;
-}
-
-// The failure of foreign procedure p, whose C function is nowhere, in `a`.
-// It names the C function, which is what was looked for: c_free's is
-// 'free'.
-static String interp_not_in_c(Arena *a, Ir_Proc *p) {
-    return string_printf(a, "'" STR_FMT "' isn't in the C library at compile time", STR_ARG(ir_c_name(p)));
 }
 
 // Starts gathering a C call's arguments.
@@ -535,9 +628,8 @@ static bool interp_map_globals(Interp *in, Arena *a, String *error) {
                 address = (u64)in->globals[reloc->global];
             } else if (m->procs[reloc->global]->is_foreign) {
                 // A C function's value is its native address.
-                void *f = interp_c_function(in, reloc->global);
+                void *f = interp_c_function(in, reloc->global, a, error);
                 if (!f) {
-                    *error = interp_not_in_c(a, m->procs[reloc->global]);
                     in->globals.count = first;  // the arena keeps their bytes until interp_free
                     return false;
                 }
@@ -583,13 +675,13 @@ static void interp_fail(Interp *in, Interp_Record *frame, s32 block, s32 index, 
     }
 }
 
-// Stops the run as interp_fail does, because foreign procedure k's C
-// function is nowhere. The message is made in `a`, so it isn't given to
-// interp_fail, which would copy it again.
+// Stops the run as interp_fail does, because a foreign procedure's C
+// function wasn't found: `why` is interp_c_function's, already in `a`, so
+// it isn't given to interp_fail, which would copy it again.
 static void interp_fail_not_in_c(Interp *in, Interp_Record *frame, s32 block, s32 index, Arena *a,
-                                 Interp_Result *result, s32 k) {
+                                 Interp_Result *result, String why) {
     interp_fail(in, frame, block, index, a, result, {});
-    result->message = interp_not_in_c(a, in->module->procs[k]);
+    result->message = why;
 }
 
 // ---------------------------------------------------------------------------
@@ -666,9 +758,10 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
             // procedure has none: the checker refuses it as a value.
             RIG_ASSERT(!m->procs.data[instr->target]->is_compiler);
             if (m->procs.data[instr->target]->is_foreign) {
-                void *f = interp_c_function(in, instr->target);
+                String why = {};
+                void *f = interp_c_function(in, instr->target, a, &why);
                 if (!f) {
-                    interp_fail_not_in_c(in, frame, block, index, a, result, instr->target);
+                    interp_fail_not_in_c(in, frame, block, index, a, result, why);
                     return;
                 }
                 v[instr->result] = (u64)f;
@@ -710,9 +803,10 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
                     }
                 }
             } else if (m->procs.data[callee]->is_foreign) {
-                c_function = interp_c_function(in, callee);
+                String why = {};
+                c_function = interp_c_function(in, callee, a, &why);
                 if (!c_function) {
-                    interp_fail_not_in_c(in, frame, block, index, a, result, callee);
+                    interp_fail_not_in_c(in, frame, block, index, a, result, why);
                     return;
                 }
             }
@@ -1066,11 +1160,8 @@ void interp_run(Interp *in, s32 proc, Array<u64> args, Arena *a, Interp_Result *
         // A C function run by itself: called with the arguments as its
         // parameters type them, and no frames to fail in, as there's no
         // Rig procedure around it.
-        void *f = interp_c_function(in, proc);
-        if (!f) {
-            result->message = interp_not_in_c(a, p);
-            return;
-        }
+        void *f = interp_c_function(in, proc, a, &result->message);
+        if (!f) return;
         interp_c_start(in);
         for (s64 k = 0; k < args.count; k++) interp_c_argument(in, p, k, args[k], p->params[k].type);
         s64 count = interp_c_results(p);

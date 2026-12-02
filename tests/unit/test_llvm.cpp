@@ -669,6 +669,29 @@ TEST(llvm_windows_time_functions_are_the_64_bit_ones) {
     arena_free(&a);
 }
 
+TEST(llvm_a_librarys_time_is_its_own) {
+    // The 64-bit names are the C runtime's (spec 10.6): a library's own
+    // time and hypotf are declared under their own names on Windows too,
+    // while libc's beside them are still the UCRT's.
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a,
+                                "clock :: #library \"lib/clock\";\n"
+                                "time :: () -> s64 #foreign clock;\n"
+                                "c_hypotf :: (x: float32, y: float32) -> float32 #foreign clock \"hypotf\";\n"
+                                "c_time :: (t: *s64) -> s64 #foreign libc \"time\";\n"
+                                "main :: () {\n"
+                                "    t := time();\n"
+                                "    h := c_hypotf(3.0, 4.0);\n"
+                                "    u := c_time(null);\n"
+                                "}\n");
+    String text = llvm_text(&a, m, TARGET_WINDOWS_X64);
+    CHECK(contains(text, "declare i64 @time()"));
+    CHECK(contains(text, "declare float @hypotf(float, float)"));
+    CHECK(contains(text, "declare i64 @_time64(ptr)"));
+    CHECK(!contains(text, "@_hypotf("));
+    arena_free(&a);
+}
+
 TEST(llvm_windows_hypotf_is_the_ucrts_hypotf) {
     // The Universal C Runtime exports hypotf only as _hypotf (its <math.h>
     // defines hypotf as an inline function over it), so on Windows a

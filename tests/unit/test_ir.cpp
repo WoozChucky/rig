@@ -49,6 +49,52 @@ TEST(ir_of_a_foreign_c_name) {
     arena_free(&a);
 }
 
+TEST(ir_foreign_library) {
+    // A foreign procedure of a library (spec 7.6) names it in the module's
+    // libraries, which hold each library its procedures name once, in the
+    // order first named, as declared: its name, its path as messages show
+    // it, and whether it's the system's. Its declaration prints the
+    // library's name after the rest; a libc one prints as before, and
+    // names none.
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a,
+                                "greet :: #library \"lib/greet\";\n"
+                                "gl :: #system_library \"opengl32\";\n"
+                                "greet_twice :: (x: s32) -> s32 #foreign greet;\n"
+                                "greet_half :: (x: s32) -> s32 #foreign greet \"half\";\n"
+                                "glFlush :: () #foreign gl;\n"
+                                "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                                "main :: () {\n"
+                                "    glFlush();\n"
+                                "    greet_twice(greet_half(4));\n"
+                                "    puts(\"hi\");\n"
+                                "}\n");
+    String ir = ir_print(&a, m);
+    CHECK(contains(ir, "foreign proc @greet_twice(i32) -> i32 from greet\n"));
+    CHECK(contains(ir, "foreign proc @greet_half(i32) -> i32 \"half\" from greet\n"));
+    CHECK(contains(ir, "foreign proc @glFlush() from gl\n"));
+    CHECK(contains(ir, "foreign proc @puts(ptr) -> i32\n"));
+    CHECK_EQ(m->libraries.count, 2);
+    if (m->libraries.count == 2) {
+        // In the order the procedures are declared, which lowering
+        // declares them in: greet's first.
+        CHECK_STR(m->libraries[0].name, "greet");
+        CHECK_STR(m->libraries[0].written_base, "lib/greet");
+        CHECK(!m->libraries[0].is_system);
+        CHECK_STR(m->libraries[1].name, "gl");
+        CHECK_STR(m->libraries[1].written_base, "opengl32");
+        CHECK(m->libraries[1].is_system);
+    }
+    for (s64 i = 0; i < m->procs.count; i++) {
+        Ir_Proc *p = m->procs[i];
+        s32 expected = string_eq(p->name, str("greet_twice")) || string_eq(p->name, str("greet_half")) ? 0
+                       : string_eq(p->name, str("glFlush"))                                             ? 1
+                                                                                                        : -1;
+        CHECK_EQ(p->library, expected);
+    }
+    arena_free(&a);
+}
+
 TEST(ir_of_internal_call) {
     Arena a = arena_make();
     CHECK_STR(ir_print(&a, lower_tokens(&a, "IDENT:puts :: ( IDENT:s : * IDENT:u8 ) -> IDENT:s32 #foreign IDENT:libc ; | "

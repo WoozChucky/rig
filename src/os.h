@@ -390,8 +390,10 @@ void *os_find_c_function(String name);
 // *library null and the system's reason in *error (dlerror's, on Linux,
 // without the path it starts with; on Windows with `path` for the %1 of a
 // message that has one, "PATH is not a valid Win32 application"), in the
-// arena. For bin/unit-tests --interpret's --c-library
-// (interp_add_c_library).
+// arena. For a #run calling a library's function, which loads the
+// library's dynamic file by its absolute path (interp.cpp's
+// interp_library_function), and for bin/unit-tests --interpret's
+// --c-library (interp_add_c_library).
 bool os_load_library(Arena *a, String path, void **library, String *error);
 
 // The function, or other symbol, `name` that `library` (os_load_library's)

@@ -3795,6 +3795,212 @@ TEST(interp_windows_finds_the_64_bit_time_functions) {
 #endif
 
 // ---------------------------------------------------------------------------
+// A library's functions (spec 7.6, 10.8): a #run calls them through the
+// library's dynamic file, which the test writes, or builds from C, in
+// .build/tests/interp/NAME/lib/. The program is test.rig in the directory
+// the tests run in (check_src, check_source), so its #library "D/lib/greet"
+// names that file by D, .build/tests/interp/NAME.
+
+// .build/tests/interp/NAME, emptied of a last run's files, with its lib/
+// directory made: D in the test's #library "D/lib/greet".
+static String interp_library_directory(Arena *a, const char *name) {
+    String dir = string_printf(a, ".build/tests/interp/%s", name);
+    os_remove_tree(dir);
+    CHECK(os_make_directories(string_printf(a, STR_FMT "/lib", STR_ARG(dir))));
+    return dir;
+}
+
+// The host's file of the library "D/lib/greet": its static one,
+// D/lib/greet.lib or D/lib/libgreet.a, or its dynamic one, D/lib/greet.dll
+// or D/lib/libgreet.so (spec 7.6).
+static String interp_library_file(Arena *a, String dir, bool dynamic) {
+    if (HOST_IS_WINDOWS) return string_printf(a, STR_FMT "/lib/greet.%s", STR_ARG(dir), dynamic ? "dll" : "lib");
+    return string_printf(a, STR_FMT "/lib/libgreet.%s", STR_ARG(dir), dynamic ? "so" : "a");
+}
+
+#ifdef _WIN32
+// The pinned bin has no clang.exe: clang++.exe, given -x c, compiles C.
+static const char *INTERP_TEST_CLANG = "clang++.exe";
+static const char *INTERP_TEST_LLVM_DEPS = "deps/llvm-windows";
+#else
+static const char *INTERP_TEST_CLANG = "clang";
+static const char *INTERP_TEST_LLVM_DEPS = "deps/llvm-linux";
+#endif
+
+// One step of building a test's library, argv, run: false, with a line
+// saying what it wrote, when it can't start or exits with another status
+// than 0. Frees argv.
+static bool interp_test_build_step(Arena *a, Array<String> argv) {
+    Process_Result r = {};
+    bool ran = os_run(a, argv, &r);
+    if (!ran || r.exit_code != 0) {
+        fprintf(stderr, "  " STR_FMT " failed: " STR_FMT STR_FMT "\n", STR_ARG(argv[0]), STR_ARG(r.out),
+                STR_ARG(r.err));
+    }
+    array_free(&argv);
+    return ran && r.exit_code == 0;
+}
+
+// The C `text` built into the dynamic library D/lib/greet.dll, or
+// D/lib/libgreet.so, as the runner builds a test's C (runner.cpp's
+// c_library): with the pinned clang, found as the runner's find_clang finds
+// it, in $RIG_LLVM_DIR/bin or else the repository's deps, and linked by the
+// linker beside bin/unit-tests, the one rig links with, with no C runtime.
+// The C defines RIG_TEST_EXPORT, __declspec(dllexport) on Windows. False
+// when a step fails, or there's no clang: the unit tests have no skip, so
+// the test fails then, as the runner's C tests do.
+static bool interp_test_build_library(Arena *a, String dir, const char *text) {
+    String source = string_printf(a, STR_FMT "/lib/greet.c", STR_ARG(dir));
+    String object = string_printf(a, STR_FMT "/lib/greet%s", STR_ARG(dir), HOST_IS_WINDOWS ? ".obj" : ".o");
+    CHECK(os_write_file(source, str(text)));
+    const char *llvm = getenv("RIG_LLVM_DIR");
+    String clang = llvm && *llvm ? string_printf(a, "%s/bin/%s", llvm, INTERP_TEST_CLANG) : String{};
+    if (!clang.count || !os_file_exists(clang)) {
+        clang = string_printf(a, "%s/bin/%s", INTERP_TEST_LLVM_DEPS, INTERP_TEST_CLANG);
+    }
+    if (!os_file_exists(clang)) {
+        fprintf(stderr, "  no %s in $RIG_LLVM_DIR/bin or %s/bin to build the test's C with\n", INTERP_TEST_CLANG,
+                INTERP_TEST_LLVM_DEPS);
+        return false;
+    }
+    Array<String> compile = {};
+    array_add(&compile, clang);
+    const char *flags[] = {"-x", "c", "-std=c17", "-O2", "-ffreestanding", "-Wall", "-Werror"};
+    for (const char *flag : flags) array_add(&compile, str(flag));
+#ifdef _WIN32
+    array_add(&compile, str("--target=x86_64-pc-windows-msvc"));
+    array_add(&compile, str("-DRIG_TEST_EXPORT=__declspec(dllexport)"));
+#else
+    array_add(&compile, str("-fPIC"));
+    array_add(&compile, str("-DRIG_TEST_EXPORT="));
+#endif
+    array_add(&compile, str("-c"));
+    array_add(&compile, source);
+    array_add(&compile, str("-o"));
+    array_add(&compile, object);
+    if (!interp_test_build_step(a, compile)) return false;
+    String bin = os_executable_directory(a);
+    Array<String> link = {};
+#ifdef _WIN32
+    array_add(&link, string_printf(a, STR_FMT "\\lld-link.exe", STR_ARG(bin)));
+    const char *link_flags[] = {"/nologo", "/dll", "/noentry", "/nodefaultlib", "/noimplib"};
+    for (const char *flag : link_flags) array_add(&link, str(flag));
+    array_add(&link, string_printf(a, "/out:" STR_FMT, STR_ARG(interp_library_file(a, dir, true))));
+#else
+    array_add(&link, string_printf(a, STR_FMT "/ld.lld", STR_ARG(bin)));
+    array_add(&link, str("-shared"));
+    array_add(&link, str("-o"));
+    array_add(&link, interp_library_file(a, dir, true));
+#endif
+    array_add(&link, object);
+    return interp_test_build_step(a, link);
+}
+
+TEST(interp_library_static_only) {
+    // A library with only a static file has nothing a #run can load: the
+    // call fails, at its statement, naming the dynamic file looked for (as
+    // the library's path is written, joined to test.rig's directory, which
+    // is none), as it does with neither file there.
+    Arena a = arena_make();
+    String dir = interp_library_directory(&a, "library_static_only");
+    const char *text = string_cstr(&a, string_printf(&a,
+                                                     "greet :: #library \"" STR_FMT "/lib/greet\";\n"
+                                                     "greet_twice :: (x: s32) -> s32 #foreign greet;\n"
+                                                     "twice :: () -> s32 { return greet_twice(21); }\n"
+                                                     "TWICE :: #run twice();\n"
+                                                     "main :: () { }\n",
+                                                     STR_ARG(dir)));
+    String expected = string_printf(&a,
+                                    "4:10: #run failed: runtime error: #run can't call 'greet_twice': greet has no "
+                                    "dynamic library here (looked for " STR_FMT ")\n"
+                                    "    in twice (test.rig:3:22)\n"
+                                    "    in #run (test.rig:4:10)\n",
+                                    STR_ARG(interp_library_file(&a, dir, true)));
+    CHECK_STR(check_source(&a, text), string_cstr(&a, expected));
+    CHECK(os_write_file(interp_library_file(&a, dir, false), str("!<arch>\n")));
+    CHECK_STR(check_source(&a, text), string_cstr(&a, expected));
+    arena_free(&a);
+}
+
+// The C of the library the next tests build: a function of a number, and a
+// time of its own, which isn't the C runtime's.
+static const char *const INTERP_TEST_GREET_C = "RIG_TEST_EXPORT int greet_twice(int x) { return 2 * x; }\n"
+                                               "RIG_TEST_EXPORT long long time(void) { return 7; }\n";
+
+TEST(interp_library_calls_its_dynamic_file) {
+    // A #run calls a library's function from its dynamic file, by its C
+    // name as it is: a library's time is its own, never the C runtime's,
+    // which Windows would look up as _time64 (spec 10.6). Its constants are
+    // the C's results.
+    Arena a = arena_make();
+    String dir = interp_library_directory(&a, "library_calls_its_dynamic_file");
+    CHECK(interp_test_build_library(&a, dir, INTERP_TEST_GREET_C));
+    const char *text = string_cstr(&a, string_printf(&a,
+                                                     "greet :: #library \"" STR_FMT "/lib/greet\";\n"
+                                                     "greet_twice :: (x: s32) -> s32 #foreign greet;\n"
+                                                     "seven :: () -> s64 #foreign greet \"time\";\n"
+                                                     "TWICE :: #run greet_twice(21);\n"
+                                                     "SEVEN :: #run seven();\n"
+                                                     "main :: () { }\n",
+                                                     STR_ARG(dir)));
+    Checked c = check_src(&a, text);
+    CHECK_STR(sorted_messages(&a, &c), "");
+    CHECK_EQ(global_named(&c, "TWICE")->constant, 42u);
+    CHECK_EQ(global_named(&c, "SEVEN")->constant, 7u);
+    token_list_free(c.list);
+    arena_free(&a);
+}
+
+TEST(interp_library_missing_function) {
+    // A function the library's dynamic file doesn't export fails the call,
+    // naming the file as messages name it; the library's other functions
+    // are still called.
+    Arena a = arena_make();
+    String dir = interp_library_directory(&a, "library_missing_function");
+    CHECK(interp_test_build_library(&a, dir, INTERP_TEST_GREET_C));
+    const char *text = string_cstr(&a, string_printf(&a,
+                                                     "greet :: #library \"" STR_FMT "/lib/greet\";\n"
+                                                     "greet_twice :: (x: s32) -> s32 #foreign greet;\n"
+                                                     "nope :: () -> s32 #foreign greet;\n"
+                                                     "use_nope :: () -> s32 { return nope(); }\n"
+                                                     "TWICE :: #run greet_twice(21);\n"
+                                                     "NOPE :: #run use_nope();\n"
+                                                     "main :: () { }\n",
+                                                     STR_ARG(dir)));
+    String expected = string_printf(&a,
+                                    "6:9: #run failed: runtime error: 'nope' isn't in greet's dynamic library " STR_FMT
+                                    "\n"
+                                    "    in use_nope (test.rig:4:25)\n"
+                                    "    in #run (test.rig:6:9)\n",
+                                    STR_ARG(interp_library_file(&a, dir, true)));
+    CHECK_STR(check_source(&a, text), string_cstr(&a, expected));
+    arena_free(&a);
+}
+
+TEST(interp_library_unloadable) {
+    // A dynamic file the system can't load, text here, fails the call with
+    // the system's reason, which differs between systems: the message is
+    // compared up to it.
+    Arena a = arena_make();
+    String dir = interp_library_directory(&a, "library_unloadable");
+    CHECK(os_write_file(interp_library_file(&a, dir, true), str("not a library\n")));
+    const char *text = string_cstr(&a, string_printf(&a,
+                                                     "greet :: #library \"" STR_FMT "/lib/greet\";\n"
+                                                     "greet_twice :: (x: s32) -> s32 #foreign greet;\n"
+                                                     "TWICE :: #run greet_twice(21);\n"
+                                                     "main :: () { }\n",
+                                                     STR_ARG(dir)));
+    String start = string_printf(&a,
+                                 "3:10: #run failed: runtime error: #run can't call 'greet_twice': greet's dynamic "
+                                 "library " STR_FMT " can't be loaded: ",
+                                 STR_ARG(interp_library_file(&a, dir, true)));
+    String said = check_source(&a, text);
+    CHECK(said.count > start.count);
+    CHECK_STR(string_slice(said, 0, said.count < start.count ? said.count : start.count), string_cstr(&a, start));
+    arena_free(&a);
+}
+
+// ---------------------------------------------------------------------------
 // bin/unit-tests --interpret FILE.rig (interpret_mode.cpp), the mode the
 // test runner interprets every tests/run program with, run here as a child
 // process: a program's exit, or its failure, ends the process.

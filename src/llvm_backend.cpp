@@ -2243,13 +2243,15 @@ static LLVMTypeRef byte_global(LLVMContextRef c, Arena *a, Ir_Module *m, Ir_Glob
 // On Windows a few C names are declared under another (ir_windows_c_name),
 // so a foreign procedure links to the function a C program's call reaches.
 // The name declared is the one looked up, so time and _time64 declared both
-// are one declaration there too.
+// are one declaration there too. Those are the C runtime's names: a
+// library's procedure (Ir_Proc.library) is declared under its C name as it
+// is, since a library's own time is its own (spec 10.6).
 static void declare_foreign_functions(Backend *b, Ir_Module *m, Arena *a, LLVMValueRef *functions) {
     for (s64 i = 0; i < m->procs.count; i++) {
         Ir_Proc *p = m->procs[i];
         if (!p->is_foreign) continue;
         String c_name = ir_c_name(p);
-        if (b->target == TARGET_WINDOWS_X64) c_name = ir_windows_c_name(c_name);
+        if (b->target == TARGET_WINDOWS_X64 && p->library < 0) c_name = ir_windows_c_name(c_name);
         const char *name = string_cstr(a, c_name);
         LLVMValueRef existing = LLVMGetNamedFunction(b->module, name);
         if (existing && LLVMIsDeclaration(existing)) {

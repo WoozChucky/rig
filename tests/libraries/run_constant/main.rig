@@ -1,0 +1,13 @@
+// A constant's #run calls a library that has only a static file, which a
+// #run can't load (spec 7.6, 10.8): rig check, which runs it, says so at
+// the call, before the C is built and after, and rig build says the same.
+greet :: #library "lib/greet";
+
+greet_twice :: (x: s32) -> s32 #foreign greet;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+TWICE :: #run greet_twice(21);
+
+main :: () {
+    printf("%d\n", TWICE);
+}
