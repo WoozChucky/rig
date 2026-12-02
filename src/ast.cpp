@@ -219,6 +219,7 @@ Visibility ast_visibility(Ast *node) {
     case AST_STRUCT: return ((Ast_Struct *)node)->visibility;
     case AST_ENUM: return ((Ast_Enum *)node)->visibility;
     case AST_LOAD: return ((Ast_Load *)node)->visibility;
+    case AST_LIBRARY: return ((Ast_Library *)node)->visibility;
     default: return VISIBILITY_EXPORT;
     }
 }
@@ -800,6 +801,18 @@ static void dump_bare(Array<u8> *buffer, Ast *node) {
         out(buffer, ((Ast_Alias *)node)->name);
         out(buffer, ")");
         break;
+    case AST_LIBRARY: {
+        // (library raylib "lib/raylib"), (library fast "lib/fast" dynamic)
+        // for #library,dynamic, (system_library opengl "opengl32").
+        Ast_Library *library = (Ast_Library *)node;
+        out(buffer, library->is_system ? "(system_library " : "(library ");
+        out(buffer, library->name);
+        out(buffer, " ");
+        out_quoted(buffer, library->path);
+        if (library->is_dynamic) out(buffer, " dynamic");
+        out(buffer, ")");
+        break;
+    }
     }
 }
 
@@ -1235,7 +1248,8 @@ Ast *ast_clone(Arena *a, Ast *node) {
     case AST_ENUM:
     case AST_LOAD:
     case AST_BUILTIN:
-    case AST_ALIAS: break;
+    case AST_ALIAS:
+    case AST_LIBRARY: break;
     }
     RIG_ASSERT(!"not a node a procedure or a struct holds");
     return nullptr;
@@ -1381,6 +1395,7 @@ static String exported_name(Ast *node) {
     case AST_CONST: return ((Ast_Const *)node)->name;
     case AST_STRUCT: return ((Ast_Struct *)node)->name;
     case AST_ENUM: return ((Ast_Enum *)node)->name;
+    case AST_LIBRARY: return ((Ast_Library *)node)->name;
     default: return {};
     }
 }

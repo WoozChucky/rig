@@ -1,0 +1,9 @@
+tests/errors/library_misplaced.rig:5:1: error: #library needs a name, as in raylib :: #library "lib/raylib";
+    #library "lib/greet";
+    ^
+tests/errors/library_misplaced.rig:8:15: error: #library can only be at the top level, as in raylib :: #library "lib/raylib";
+        raylib :: #library "lib/raylib";
+                  ^
+tests/errors/library_misplaced.rig:11:7: error: #system_library can only be at the top level, as in opengl :: #system_library "opengl32";
+    gl := #system_library "GL";
+          ^

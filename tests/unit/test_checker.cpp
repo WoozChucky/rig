@@ -19901,6 +19901,7 @@ TEST(public_names_are_sorted_once_each) {
                        "Color :: enum { RED; }\n"
                        "LIMIT :: 3;\n"
                        "count: int;\n"
+                       "gl :: #system_library \"GL\";\n"
                        "operator + :: (a: Point, b: Point) -> Point { return a; }\n"
                        "B :: #import \"Basic\";\n"
                        "#if true { taken :: 1; } else { untaken :: 2; }\n"
@@ -19927,7 +19928,7 @@ TEST(public_names_are_sorted_once_each) {
     }
     CHECK(scope > 0);
     CHECK_STR(joined_names(&a, ast_public_names(tree, scope, &a)),
-              "Color LIMIT Point Shape count dup pick picker taken zeta ");
+              "Color LIMIT Point Shape count dup gl pick picker taken zeta ");
     CHECK_STR(joined_names(&a, ast_public_names(tree, 0, &a)), "main ");
     diag_free(&d);
     arena_free(&a);

@@ -5208,6 +5208,7 @@ static String declared_name(Ast *decl) {
     case AST_STRUCT: return ((Ast_Struct *)decl)->name;
     case AST_ENUM: return ((Ast_Enum *)decl)->name;
     case AST_LOAD: return ((Ast_Load *)decl)->alias;  // a named import's (spec 2.14)
+    case AST_LIBRARY: return ((Ast_Library *)decl)->name;
     default: RIG_ASSERT(!"not a top-level declaration"); return {};
     }
 }
@@ -5657,6 +5658,7 @@ static bool branch_declares(Checker *c, Ast_Block *block, String name, Position 
         case AST_CONST:
         case AST_STRUCT:
         case AST_ENUM:
+        case AST_LIBRARY:
             if (string_eq(declared_name(s), name) && seen_from(c, s, at)) return true;
             break;
         case AST_IF_DIRECTIVE: array_add(nested, (Ast_If_Directive *)s); break;
@@ -5911,7 +5913,9 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             resolve_enum(&c, (Ast_Enum *)decl);
         } else if (decl->kind == AST_PROC) {
             resolve_signature(&c, (Ast_Proc *)decl);
-        } else {
+        } else if (decl->kind != AST_LIBRARY) {
+            // A library (spec 7.6) declares its name, which #foreign
+            // names, and has nothing to work out yet.
             resolve_global(&c, decl);
         }
     }

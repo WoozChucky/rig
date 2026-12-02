@@ -1222,6 +1222,32 @@ check('the grammar colours a named import and the scope directives', () => {
     assertScopes('P :: *J.Node;', { P: TYPE, Node: TYPE });
 });
 
+// C libraries (issue #257, spec 7.6): a library's name is what #foreign
+// names, coloured as #foreign's library and a named import's name are;
+// #library and #system_library are directives, and so is #library's
+// dynamic modifier.
+check('the grammar colours a library declaration', () => {
+    // The second raylib is the path's, in the string.
+    assertScopes('raylib :: #library,dynamic "lib/raylib";', {
+        raylib: ['entity.name.namespace.rig', 'string.quoted.double.rig'],
+        '::': 'keyword.operator.declaration.rig',
+        '#library': 'keyword.other.directive.rig',
+        ',': 'punctuation.separator.comma.rig',
+        dynamic: 'keyword.other.directive.rig',
+    });
+    assertScopes('raylib :: #library "lib/raylib";', {
+        raylib: ['entity.name.namespace.rig', 'string.quoted.double.rig'],
+        '#library': 'keyword.other.directive.rig',
+    });
+    assertScopes('gl :: #system_library "GL";', {
+        gl: 'entity.name.namespace.rig',
+        '::': 'keyword.operator.declaration.rig',
+        '#system_library': 'keyword.other.directive.rig',
+    });
+    // The library's name after #foreign is coloured alike.
+    assertScopes('InitWindow :: () #foreign raylib;', { raylib: 'entity.name.namespace.rig' });
+});
+
 // Generic procedures (issue #226, spec 7.11): the '$' that declares a type
 // parameter has a scope of its own, and the name after it is a type's, as
 // every use of it is, in a procedure type's parameters too.

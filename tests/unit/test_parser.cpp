@@ -5445,6 +5445,128 @@ TEST(named_import) {
     arena_free(&a);
 }
 
+// Issue #257: C libraries declared by name (spec 7.6). A library is a
+// top-level declaration of its own, at its name, kept in Ast_File.globals in
+// source order.
+
+TEST(library_declarations) {
+    Arena a = arena_make();
+    Token_List *list = src("raylib :: #library \"lib/raylib\";\n"
+                           "fast :: #library,dynamic \"lib/fast\";\n"
+                           "opengl :: #system_library \"opengl32\";\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_STR(ast_dump(&a, file),
+              "(library raylib \"lib/raylib\")\n"
+              "(library fast \"lib/fast\" dynamic)\n"
+              "(system_library opengl \"opengl32\")\n");
+    CHECK_EQ(file->globals.count, 3);
+    if (file->globals.count == 3) {
+        CHECK_EQ(file->globals[0]->kind, AST_LIBRARY);
+        Ast_Library *raylib = (Ast_Library *)file->globals[0];
+        CHECK_STR(raylib->name, "raylib");
+        CHECK_STR(raylib->path, "lib/raylib");
+        CHECK_EQ(raylib->pos.line, 1);
+        CHECK_EQ(raylib->pos.col, 1);
+        CHECK_EQ(raylib->directive_pos.col, 11);
+        CHECK_EQ(raylib->path_pos.line, 1);
+        CHECK_EQ(raylib->path_pos.col, 20);
+        CHECK(!raylib->is_system);
+        CHECK(!raylib->is_dynamic);
+        CHECK_EQ(raylib->visibility, VISIBILITY_EXPORT);
+        CHECK_EQ(raylib->written_base.count, 0);
+        Ast_Library *fast = (Ast_Library *)file->globals[1];
+        CHECK(fast->is_dynamic);
+        CHECK(!fast->is_system);
+        CHECK_EQ(fast->path_pos.col, 26);
+        Ast_Library *opengl = (Ast_Library *)file->globals[2];
+        CHECK(opengl->is_system);
+        CHECK(!opengl->is_dynamic);
+        CHECK_STR(opengl->path, "opengl32");
+        CHECK_EQ(opengl->directive_pos.col, 11);
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(library_in_if_branch) {
+    // raylib's module declares its system libraries per OS (spec 4.9).
+    Arena a = arena_make();
+    Token_List *list = src("#if OS == .WINDOWS { gl :: #system_library \"opengl32\"; } else { gl :: #system_library \"GL\"; }\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_STR(ast_dump(&a, file), "(#if (binary == (name OS) (dot WINDOWS)) (block (system_library gl \"opengl32\")) "
+                                  "(block (system_library gl \"GL\")))\n");
+    CHECK_EQ(file->ifs.count, 1);
+    if (file->ifs.count == 1) {
+        Ast_If_Directive *chain = file->ifs[0];
+        CHECK_EQ(chain->then_block->statements.count, 1);
+        if (chain->then_block->statements.count == 1) {
+            CHECK_EQ(chain->then_block->statements[0]->kind, AST_LIBRARY);
+        }
+        CHECK(chain->else_part && chain->else_part->kind == AST_BLOCK);
+        if (chain->else_part && chain->else_part->kind == AST_BLOCK) {
+            Ast_Block *other = (Ast_Block *)chain->else_part;
+            CHECK_EQ(other->statements.count, 1);
+            if (other->statements.count == 1) {
+                CHECK_EQ(other->statements[0]->kind, AST_LIBRARY);
+                CHECK_STR(((Ast_Library *)other->statements[0])->path, "GL");
+            }
+        }
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(library_visibility) {
+    // A library takes the #scope_* before it, as any declaration does (spec
+    // 2.14).
+    Arena a = arena_make();
+    Token_List *list = src("#scope_file\ngreet :: #library \"lib/greet\";\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_STR(ast_dump(&a, file), "(scope_file (library greet \"lib/greet\"))\n");
+    CHECK_EQ(file->globals.count, 1);
+    if (file->globals.count == 1) {
+        CHECK_EQ(((Ast_Library *)file->globals[0])->visibility, VISIBILITY_FILE);
+        CHECK_EQ(ast_visibility(file->globals[0]), VISIBILITY_FILE);
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(library_mistakes) {
+    // Each mistake is one message, and leaves a broken entry carrying the
+    // name when the declaration has one, so a later #foreign x says nothing
+    // more.
+    Arena a = arena_make();
+    String errors;
+    CHECK_STR(parse_src(&a, "x :: #library;\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:14: expected a string after #library, as in raylib :: #library \"lib/raylib\";\n");
+    CHECK_STR(parse_src(&a, "x :: #system_library;\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:21: expected a string after #system_library, as in opengl :: #system_library \"opengl32\";\n");
+    CHECK_STR(parse_src(&a, "x :: #library,static \"a\";\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:15: unknown #library modifier 'static'; the one there is is 'dynamic'\n");
+    CHECK_STR(parse_src(&a, "x :: #system_library,dynamic \"a\";\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:22: #system_library takes no modifier: a system library is always linked dynamically\n");
+    CHECK_STR(parse_src(&a, "#library \"a\";\n", &errors), "(broken)\n");
+    CHECK_STR(errors, "1:1: #library needs a name, as in raylib :: #library \"lib/raylib\";\n");
+    CHECK_STR(parse_src(&a, "#system_library \"a\";\n", &errors), "(broken)\n");
+    CHECK_STR(errors, "1:1: #system_library needs a name, as in opengl :: #system_library \"opengl32\";\n");
+    CHECK_STR(parse_src(&a, "main :: () { x :: #library \"a\"; }\n", &errors), "(broken main)\n");
+    CHECK_STR(errors, "1:19: #library can only be at the top level, as in raylib :: #library \"lib/raylib\";\n");
+    CHECK_STR(parse_src(&a, "y := #system_library \"m\";\n", &errors), "(broken y)\n");
+    CHECK_STR(errors,
+              "1:6: #system_library can only be at the top level, as in opengl :: #system_library \"opengl32\";\n");
+
+    // A missing ';' is said as after any declaration, and the library kept,
+    // as a named import missing its ';' is.
+    CHECK_STR(parse_src(&a, "x :: #library \"a\"\nmain :: () {}\n", &errors),
+              "(library x \"a\")\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "2:1: expected ';', found identifier 'main'\n");
+    arena_free(&a);
+}
+
 TEST(qualified_types) {
     // A name, a '.' and a name where a type is written is a module's type,
     // J.Value: an AST_TYPE_NAME at the name, its qualifier J, starting at

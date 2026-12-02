@@ -234,7 +234,8 @@ static void walk_names(Ast *node, Name_Place place, bool (*action)(void *data, A
     case AST_ENUM:
     case AST_SWITCH:
     case AST_CASE:
-    case AST_ALIAS: break;
+    case AST_ALIAS:
+    case AST_LIBRARY: break;
     }
     RIG_ASSERT(!"not an expression or a written type");
 }
