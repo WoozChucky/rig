@@ -34,10 +34,12 @@
 // it, then each --link file in the order given (an object or a static
 // library of the user's: C the program's foreign procedures call, spec
 // 10.1), then the program's libraries in the order declared (on Windows a
-// DLL through the import library rig makes of it, in .build/imports), into
-// OUTPUT, by default NAME.exe or NAME in the current directory, NAME being
-// FILE.rig's name (the main file's) without its directory and .rig, and
-// copies each dynamic library of the program's own next to it (exit 0).
+// DLL through the import library rig makes of it, in .build/imports, and
+// on Linux a shared library linked by name as its copy in .build/libs),
+// into OUTPUT, by default NAME.exe or NAME in the current directory, NAME
+// being FILE.rig's name (the main file's) without its directory and .rig,
+// and copies each dynamic library of the program's own next to it (exit
+// 0).
 //
 // The checker runs the program's expression #runs while it checks, where it
 // first needs their values (spec 7.8), in rig check too: what they print
@@ -526,6 +528,7 @@ static String count_word(Arena *a, s64 n) {
 // *error, the first word's, alone, without "rig: error: ":
 //   --dynamic rayblib names no library of the program
 //   --dynamic shared names libraries of two modules, a and b; write --dynamic a.shared or --dynamic b.shared
+//   --dynamic shared names libraries of two scopes, the program and a; write --dynamic program.shared or --dynamic a.shared
 //   --dynamic greet: greet has no dynamic library (looked for lib/greet.dll)
 //
 // *libraries gets the libraries in declaration order, file by file in
@@ -602,17 +605,23 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
             *error = string_printf(a, "--dynamic " STR_FMT " names no library of the program", STR_ARG(word));
             ok = false;
         } else if (scopes.count > 1) {
+            // Modules', or scopes' when the program, which is no module,
+            // is one of them, named "the program".
             String names = {}, choices = {};
+            const char *kind = "modules";
             for (s64 j = 0; j < scopes.count; j++) {
                 const char *separator = j == 0 ? "" : j == scopes.count - 1 ? " and " : ", ";
                 const char *or_separator = j == 0 ? "" : j == scopes.count - 1 ? " or " : ", ";
-                names = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(names), separator, STR_ARG(scopes[j]));
+                bool program = string_eq(scopes[j], str("program"));
+                if (program) kind = "scopes";
+                names = string_printf(a, STR_FMT "%s%s" STR_FMT, STR_ARG(names), separator, program ? "the " : "",
+                                      STR_ARG(scopes[j]));
                 choices = string_printf(a, STR_FMT "%s--dynamic " STR_FMT "." STR_FMT, STR_ARG(choices), or_separator,
                                         STR_ARG(scopes[j]), STR_ARG(word));
             }
-            *error = string_printf(a, "--dynamic " STR_FMT " names libraries of " STR_FMT " modules, " STR_FMT
+            *error = string_printf(a, "--dynamic " STR_FMT " names libraries of " STR_FMT " %s, " STR_FMT
                                       "; write " STR_FMT,
-                                   STR_ARG(word), STR_ARG(count_word(a, scopes.count)), STR_ARG(names),
+                                   STR_ARG(word), STR_ARG(count_word(a, scopes.count)), kind, STR_ARG(names),
                                    STR_ARG(choices));
             ok = false;
         }

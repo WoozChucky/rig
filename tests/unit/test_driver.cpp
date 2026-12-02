@@ -299,6 +299,18 @@ TEST(choose_linking_mistakes) {
     // The first mistake is said, a word before it taken.
     CHECK_STR(choose(&a, dir, tree, &d, &windows, words({"a.shared", "rayblib", "shared"})),
               "error: --dynamic rayblib names no library of the program");
+    // The program and a module sharing the name: the program isn't a
+    // module, so the message says scopes.
+    diag_free(&d);
+    driver_test_write(&a, dir, "lib/shared.lib", static_lib_bytes());
+    tree = driver_test_program(&a, dir,
+                               "#import \"a\";\n"
+                               "shared :: #library \"lib/shared\";\n"
+                               "main :: () {}\n",
+                               &d);
+    CHECK_STR(choose(&a, dir, tree, &d, &windows, words({"shared"})),
+              "error: --dynamic shared names libraries of two scopes, the program and a; write --dynamic "
+              "program.shared or --dynamic a.shared");
     array_free(&windows.linux_directories);
     diag_free(&d);
     arena_free(&a);
@@ -356,8 +368,9 @@ TEST(choose_linking_import_library) {
 
 TEST(choose_linking_order) {
     // The libraries in the order declared, file by file in load order: the
-    // main file's, then module m's two, then the one in a taken #if branch
-    // of a file the main file loads after its imports. One file two modules
+    // main file's, the one in its taken #if branch where the branch is,
+    // between the two around it, then module m's two, then the one of a
+    // file the main file loads after its imports. One file two modules
     // declare, by two paths, is linked once, where the first declares it.
     Arena a = arena_make();
     String dir = driver_test_directory(&a, "choose_linking_order");
@@ -370,8 +383,9 @@ TEST(choose_linking_order) {
                                     "dup :: #library \"" STR_FMT "/shared/dup\";\n",
                                     STR_ARG(absolute)));
     driver_test_write(&a, dir, "modules/n/module.rig", str("#scope_module\ndup :: #library \"../../shared/dup\";\n"));
-    driver_test_write(&a, dir, "part.rig", str("#if true { branch :: #library \"lib/branch\"; }\n"));
-    const char *names[] = {"lib/first", "modules/m/lib/one", "modules/m/lib/two", "shared/dup", "lib/branch"};
+    driver_test_write(&a, dir, "part.rig", str("part :: #library \"lib/part\";\n"));
+    const char *names[] = {"lib/first",         "lib/branch", "lib/last", "modules/m/lib/one",
+                           "modules/m/lib/two", "shared/dup", "lib/part"};
     for (const char *name : names) {
         String path = str(name);
         s64 slash = path.count;
@@ -386,22 +400,28 @@ TEST(choose_linking_order) {
                                          "#import \"m\";\n"
                                          "#import \"n\";\n"
                                          "first :: #library \"lib/first\";\n"
+                                         "#if true { branch :: #library \"lib/branch\"; }\n"
+                                         "last :: #library \"lib/last\";\n"
                                          "#load \"part.rig\";\n"
                                          "main :: () {}\n",
                                          &d);
     Library_Host windows = driver_test_host(&a, dir, true), linux = driver_test_host(&a, dir, false);
     CHECK_STR(choose(&a, dir, tree, &d, &windows, {}),
               "D/lib/first.lib static\n"
+              "D/lib/branch.lib static\n"
+              "D/lib/last.lib static\n"
               "D/modules/m/lib/one.lib static\n"
               "D/modules/m/lib/two.lib static\n"
               "D/shared/dup.lib static\n"
-              "D/lib/branch.lib static\n");
+              "D/lib/part.lib static\n");
     CHECK_STR(choose(&a, dir, tree, &d, &linux, {}),
               "D/lib/libfirst.a static\n"
+              "D/lib/libbranch.a static\n"
+              "D/lib/liblast.a static\n"
               "D/modules/m/lib/libone.a static\n"
               "D/modules/m/lib/libtwo.a static\n"
               "D/shared/libdup.a static\n"
-              "D/lib/libbranch.a static\n");
+              "D/lib/libpart.a static\n");
     array_free(&windows.linux_directories);
     array_free(&linux.linux_directories);
     diag_free(&d);
@@ -658,6 +678,14 @@ TEST(import_library_failed_leaves_none) {
     CHECK(!import_library_of(&a, dir, string_printf(&a, STR_FMT "/no-lld-link.exe", STR_ARG(dir)), dll, &shown));
     CHECK(starts_with(shown, "couldn't run D/no-lld-link.exe: "));
     CHECK(!os_file_exists(string_printf(&a, STR_FMT "/imports/3-greet.lib", STR_ARG(dir))));
+    // The next build makes it, though the .def written before lld-link
+    // failed has the text it would write.
+    String lld_link = path_join(&a, os_executable_directory(&a), str("lld-link.exe"));
+    String bytes = {};
+    CHECK(import_library_of(&a, dir, lld_link, dll, &shown));
+    CHECK_STR(shown, "D/imports/3-greet.lib");
+    CHECK(os_read_file(&a, string_printf(&a, STR_FMT "/imports/3-greet.lib", STR_ARG(dir)), &bytes) &&
+          starts_with(bytes, "!<arch>\n"));
     arena_free(&a);
 }
 

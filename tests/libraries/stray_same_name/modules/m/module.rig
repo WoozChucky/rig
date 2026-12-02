@@ -1,0 +1,7 @@
+// Module m's dynamic library, lib/second, a file of the name the
+// program's lib/ has another of.
+m_second :: () -> s32 #foreign second "second_value";
+
+#scope_module
+
+second :: #library "lib/second";

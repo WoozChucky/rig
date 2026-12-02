@@ -146,10 +146,10 @@ TEST(link_command_windows_libraries) {
 TEST(link_command_linux_libraries) {
     // After the objects: a static library by its path; a dynamic one with
     // no SONAME, copied as its file's name, by its directory and file name,
-    // so the program needs it by that name and never by its path; one with
-    // a SONAME by its path, the program needing it by its SONAME, and not
-    // by -l:, which would find module a's libgreet.so for module b's too;
-    // and a system one by its path, as libc.so.6 is; then, since a
+    // so the program needs it by that name and never by its path; two with
+    // SONAMEs, of one file name, each by its path, the program needing it
+    // by its SONAME; and a system one by its path, as libc.so.6 is; then,
+    // since a
     // library is copied next to the program, a RUNPATH of $ORIGIN, at the
     // end.
     Arena a = arena_make();
@@ -215,6 +215,71 @@ TEST(link_command_linux_no_copy_no_rpath) {
     array_free(&files);
     array_free(&libraries);
     array_free(&argv);
+    arena_free(&a);
+}
+
+TEST(linux_linked_libraries_each_in_a_directory_of_its_own) {
+    // A library linked by -L DIR -l:FILE is given as a copy in a directory
+    // holding it alone, objects/libs/K, emptied first: in its own, module
+    // m's lib/libsecond.so would lose to the program's lib/, linked before
+    // it, which holds a libsecond.so nothing declares. The rest are given as
+    // they are, and the line has the copies' directories.
+    Arena a = arena_make();
+    String dir = str(".build/linux_linked_libraries");
+    CHECK(os_remove_tree(dir));
+    String objects = string_printf(&a, STR_FMT "/objects", STR_ARG(dir));
+    CHECK(os_make_directories(string_printf(&a, STR_FMT "/lib", STR_ARG(dir))));
+    CHECK(os_make_directories(string_printf(&a, STR_FMT "/m/lib", STR_ARG(dir))));
+    CHECK(os_make_directories(string_printf(&a, STR_FMT "/libs/1", STR_ARG(objects))));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/lib/libfirst.so", STR_ARG(dir)), str("first")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/lib/libsecond.so", STR_ARG(dir)), str("stray")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/m/lib/libsecond.so", STR_ARG(dir)), str("second")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/libs/1/libold.so", STR_ARG(objects)), str("old")));
+    Array<Link_Library> libraries = {};
+    array_add(&libraries, link_library("/l/libgreet.a", false, false, ""));
+    array_add(&libraries, link_library(string_cstr(&a, string_printf(&a, STR_FMT "/lib/libfirst.so", STR_ARG(dir))),
+                                       true, false, "libfirst.so"));
+    array_add(&libraries, link_library("/a/lib/libgreet.so", true, false, "libga.so.1"));
+    array_add(&libraries, link_library(string_cstr(&a, string_printf(&a, STR_FMT "/m/lib/libsecond.so", STR_ARG(dir))),
+                                       true, false, "libsecond.so"));
+    array_add(&libraries, link_library("/usr/lib/x86_64-linux-gnu/libz.so.1", true, true, ""));
+    Array<Link_Library> linked = {};
+    String error = {}, bytes = {};
+    CHECK(linux_linked_libraries(&a, libraries, objects, &linked, &error));
+    CHECK_STR(error, "");
+    CHECK(linked.count == 5);
+    if (linked.count == 5) {
+        CHECK_STR(linked[0].file, "/l/libgreet.a");
+        CHECK_STR(linked[1].file, ".build/linux_linked_libraries/objects/libs/1/libfirst.so");
+        CHECK_STR(linked[2].file, "/a/lib/libgreet.so");
+        CHECK_STR(linked[3].file, ".build/linux_linked_libraries/objects/libs/3/libsecond.so");
+        CHECK_STR(linked[4].file, "/usr/lib/x86_64-linux-gnu/libz.so.1");
+        CHECK_STR(linked[3].copy_as, "libsecond.so");
+        CHECK(os_read_file(&a, linked[1].file, &bytes));
+        CHECK_STR(bytes, "first");
+        CHECK(os_read_file(&a, linked[3].file, &bytes));
+        CHECK_STR(bytes, "second");
+    }
+    CHECK(!os_file_exists(string_printf(&a, STR_FMT "/libs/1/libold.so", STR_ARG(objects))));
+    Array<String> files = linux_rig_files(&a, str("DIR"));
+    Array<String> argv = link_command_linux(&a, files, str("LIBC"), {}, linked, str("p"));
+    CHECK(contains(joined(&a, argv), "[/l/libgreet.a][-L][.build/linux_linked_libraries/objects/libs/1][-l:libfirst.so]"
+                                     "[/a/lib/libgreet.so][-L][.build/linux_linked_libraries/objects/libs/3]"
+                                     "[-l:libsecond.so][/usr/lib/x86_64-linux-gnu/libz.so.1]"));
+    array_free(&argv);
+    array_free(&files);
+    array_free(&linked);
+
+    // A file that can't be read: rig's own error, and nothing linked.
+    libraries[1].file = str(".build/linux_linked_libraries/lib/libnone.so");
+    libraries[1].copy_as = str("libnone.so");
+    CHECK(!linux_linked_libraries(&a, libraries, objects, &linked, &error));
+    CHECK(starts_with(string_cstr(&a, error),
+                      "rig: error: cannot copy '.build/linux_linked_libraries/lib/libnone.so' to "
+                      "'.build/linux_linked_libraries/objects/libs/1/libnone.so': "));
+    CHECK(linked.count == 0);
+    array_free(&libraries);
+    CHECK(os_remove_tree(dir));
     arena_free(&a);
 }
 

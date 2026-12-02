@@ -1,0 +1,15 @@
+// The main file's dynamic library lib/first, and module m's,
+// modules/m/lib/second. The program's lib/ also holds a file named as m's
+// library is, which nothing declares: m's own file is the one linked, not
+// that one, though it's in the directory of a library linked before it
+// (spec 10.6).
+#import "m";
+
+first :: #library "lib/first";
+
+first_value :: () -> s32 #foreign first;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("first %d second %d\n", first_value(), m_second());
+}

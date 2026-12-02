@@ -137,15 +137,58 @@ Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<Stri
     for (s64 i = 0; i < libraries.count; i++) array_add(&argv, libraries[i].file);
     // Rig's runtime: the start-up, the stack probe, the printf family as
     // functions, which the Universal C Runtime doesn't export (spec 7.6),
-    // C's exit handlers. Then the import libraries of the two DLLs a
-    // program imports, made from their exports (spec 10.6): the Universal C
-    // Runtime, ucrtbase.dll, C's library (puts, malloc, memcpy and the
-    // runtime's own entry points), and Windows', kernel32.dll. The order
+    // C's exit handlers. Then the import libraries of the two DLLs every
+    // program imports (besides its dynamic libraries' DLLs, above), made
+    // from their exports (spec 10.6): the Universal C Runtime,
+    // ucrtbase.dll, C's library (puts, malloc, memcpy and the runtime's
+    // own entry points), and Windows', kernel32.dll. The order
     // doesn't matter to lld-link, which searches them all until nothing
     // more resolves; the runtime goes first only so that what it calls
     // follows it.
     for (s64 i = 1; i < rig_files.count; i++) array_add(&argv, rig_files[i]);
     return argv;
+}
+
+// True when `l` goes on ld.lld's line by its directory and file name,
+// -L DIR -l:FILE, as a dynamic library that isn't the system's and is
+// copied as its file's name does (link_command_linux); *name is FILE, the
+// part of l->file after its last '/', either way.
+static bool linked_by_name(const Link_Library *l, String *name) {
+    s64 slash = l->file.count;
+    while (slash > 0 && l->file.data[slash - 1] != '/') slash--;
+    *name = string_slice(l->file, slash, l->file.count - slash);
+    return l->dynamic && !l->system && string_eq(l->copy_as, *name);
+}
+
+bool linux_linked_libraries(Arena *a, Array<Link_Library> libraries, String objects_dir, Array<Link_Library> *linked,
+                            String *error) {
+    *linked = {};
+    for (s64 i = 0; i < libraries.count; i++) {
+        Link_Library l = libraries[i];
+        String name = {};
+        if (linked_by_name(&l, &name)) {
+            // Emptied first: a file an earlier build left there, another
+            // library's then, would be on the line too.
+            String dir = string_printf(a, STR_FMT "/libs/%lld", STR_ARG(objects_dir), (long long)i);
+            String copy = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(name));
+            String bytes = {};
+            if (!os_remove_tree(dir) || !os_make_directories(dir)) {
+                *error = string_printf(a, "rig: error: cannot create '" STR_FMT "': " STR_FMT, STR_ARG(dir),
+                                       STR_ARG(os_error_message(a)));
+                array_free(linked);
+                return false;
+            }
+            if (!os_read_file(a, l.file, &bytes) || !os_write_file(copy, bytes)) {
+                *error = string_printf(a, "rig: error: cannot copy '" STR_FMT "' to '" STR_FMT "': " STR_FMT,
+                                       STR_ARG(l.file), STR_ARG(copy), STR_ARG(os_error_message(a)));
+                array_free(linked);
+                return false;
+            }
+            l.file = copy;
+        }
+        array_add(linked, l);
+    }
+    return true;
 }
 
 Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_dir, Array<String> objects,
@@ -176,23 +219,25 @@ Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_
     // as -L DIR -l:FILE, recorded by FILE, the name the program then asks
     // the loader for, which finds the copy beside the program (-rpath,
     // below); every other by its path. Only those: the linker looks for
-    // each -l:FILE in every -L directory of the line, in their order, so of
-    // two files of one name in two directories it would take the first
-    // twice, and two libraries copied as their files' one name are refused
-    // before (choose_linking). A system library's file is given by its
-    // path, as libc.so.6 is: the system's libraries have SONAMEs, and a
-    // libNAME.so linker script is read by ld.lld.
+    // each -l:FILE in every -L directory of the line, in their order, so
+    // any file of that name in an earlier library's directory would be
+    // taken in its place. link_executable gives each such library in a
+    // directory of its own holding it alone (linux_linked_libraries), and
+    // two libraries copied as one name are refused before
+    // (choose_linking), so no -L directory holds another's FILE. A system
+    // library's file is given by its path, as libc.so.6 is: the system's
+    // libraries have SONAMEs, and a libNAME.so linker script is read by
+    // ld.lld.
     bool copied = false;
     for (s64 i = 0; i < libraries.count; i++) {
         const Link_Library *l = &libraries[i];
         if (l->copy_as.count) copied = true;
-        s64 slash = l->file.count;
-        while (slash > 0 && l->file.data[slash - 1] != '/') slash--;
-        String name = string_slice(l->file, slash, l->file.count - slash);
-        if (!l->dynamic || l->system || !string_eq(l->copy_as, name)) {
+        String name = {};
+        if (!linked_by_name(l, &name)) {
             array_add(&argv, l->file);
             continue;
         }
+        s64 slash = l->file.count - name.count;
         array_add(&argv, str("-L"));
         array_add(&argv, slash > 1 ? string_slice(l->file, 0, slash - 1) : str("/"));
         array_add(&argv, string_printf(a, "-l:" STR_FMT, STR_ARG(name)));

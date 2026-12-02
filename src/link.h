@@ -23,10 +23,12 @@
 // library is given by its path, and a dynamic one through the import
 // library link_executable makes of its DLL, in the build's .build/imports;
 // on Linux a static one by its path, a dynamic one by its directory and
-// file name (-L DIR -l:FILE) when it has no SONAME but that name, else by
-// its path too, and a system one by its path. A dynamic library the
-// program ships is copied next to it by the driver, and on Linux the
-// program then looks for it there (-rpath $ORIGIN).
+// file name (-L DIR -l:FILE) when it has no SONAME but that name, the
+// directory being one of its own that link_executable puts a copy of it
+// in, .build/libs/K, else by its path too, and a system one by its path.
+// A dynamic library the program ships is copied next to it by the
+// driver, and on Linux the program then looks for it there (-rpath
+// $ORIGIN).
 //
 // The command lines and the file checks (link.cpp) are compiled on both
 // hosts, so both are tested everywhere; link_executable (link_windows.cpp,
@@ -92,6 +94,20 @@ struct Link_Library {
 Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<String> objects,
                                    Array<Link_Library> libraries, String output);
 
+// The libraries as link_executable gives link_command_linux them, into
+// *linked, the caller's to free: each linked by its directory and file
+// name (-L DIR -l:FILE, a dynamic one copied as its file's name) as a copy
+// of its file, objects_dir/libs/K/FILE, K being its number on the line, a
+// directory emptied first that holds it alone; the rest as they are.
+// ld.lld looks for each -l:FILE in every -L directory of the line, in
+// their order, so FILE in its own directory would lose to any file of
+// that name in an earlier library's, one given by its path, linked
+// statically or declared by nobody. False with `error` set, as rig's own
+// error ("rig: error: cannot copy 'A' to 'B': MESSAGE"), and *linked
+// empty, when a directory can't be made or a file copied.
+bool linux_linked_libraries(Arena *a, Array<Link_Library> libraries, String objects_dir, Array<Link_Library> *linked,
+                            String *error);
+
 // ld.lld's arguments, argv[0] included:
 //   LD_LLD -o OUTPUT --eh-frame-hdr -m elf_x86_64
 //          -dynamic-linker /lib64/ld-linux-x86-64.so.2
@@ -103,7 +119,8 @@ Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<Stri
 // Rig's runtime, rig's, and LIBC glibc's (find_libc_directory). LIBRARIES
 // are the program's libraries in their order: a static one's file, a
 // dynamic one's file when it has a SONAME (copy_as isn't its file's name),
-// else its directory and name, -L LIBDIR -l:FILE, and a system one's file.
+// else its directory and name, -L LIBDIR -l:FILE, LIBDIR holding nothing
+// but FILE (linux_linked_libraries), and a system one's file.
 // -rpath $ORIGIN comes only when a library is copied next to the
 // program (copy_as). The objects' DWARF (.debug_* sections) is kept in the
 // executable as it is: ld.lld drops it only when told to (-S,
@@ -114,8 +131,9 @@ Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_
 // Links the objects and the libraries, in that order, into the executable
 // `output` for target t, which must be the host's: checks rig's files,
 // makes each dynamic library's import library on Windows, in
-// objects_dir/imports (objects_dir being the build's .build directory;
-// Linux doesn't use it), and runs the linker. False with `error` set:
+// objects_dir/imports (objects_dir being the build's .build directory),
+// or on Linux the copies of those linked by name, in objects_dir/libs
+// (linux_linked_libraries), and runs the linker. False with `error` set:
 // what's missing, a linker's own output, or, as rig's own error ("rig:
 // error: 'PATH' isn't a 64-bit Windows DLL"), a DLL that can't be read or
 // isn't one, or an import library's file that can't be written.
