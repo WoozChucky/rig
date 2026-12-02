@@ -24,16 +24,19 @@
 #   tf-psa-crypto/drivers/builtin/src/
 #                                    the built-in algorithms: hashes, ciphers,
 #                                    bignums, elliptic curves (46)
-#   tf-psa-crypto/extras/            PEM, ASN.1 and the like (10)
+#   tf-psa-crypto/extras/            public keys (pk*), message digests (md),
+#                                    LMS signatures, NIST key wrap (10)
 #   tf-psa-crypto/platform/          the entropy source, time, threads (4)
-#   tf-psa-crypto/utilities/         base64 and friends (7)
+#   tf-psa-crypto/utilities/         ASN.1, PEM, OIDs, base64, PKCS#5,
+#                                    constant-time helpers (7)
 # and the two projects' licences, LICENSE and tf-psa-crypto/LICENSE, which
 # the Linux release archive ships (third_party/README.md). The 110 .c files
 # counted above are those the release's own library/Makefile and
 # tf-psa-crypto/core/crypto-library.make compile with the default config.
-# Left out: the build files (CMakeLists.txt, Makefile, *.make), whose
-# .gitignores would hide files in Rig's tree, and drivers/everest and
-# drivers/p256-m, which compile to nothing unless the config turns them on.
+# Left out: the build files (CMakeLists.txt, Makefile, *.make), which Rig
+# doesn't use; the release's nested .gitignores, which would change what
+# git ignores in Rig's tree; and drivers/everest and drivers/p256-m, which
+# compile to nothing unless the config turns them on.
 # The generated sources (error.c, version_features.c, ...) ship in the
 # release, so no generator runs here.
 #

@@ -131,16 +131,20 @@ SYSTEM_LIBS="-lpthread -lrt -ldl -lm"
 # the runtime: no one steps through mbedTLS. Most builds don't compile them:
 # they're compiled again only when .build/mbedtls/stamp is missing, or a
 # file of third_party/mbedtls or this script, which holds their flags, is
-# newer than it. Then all of them are, in parallel, so a file a new release
-# removed leaves no object behind. A warning of theirs is shown but fails
-# nothing; the pinned clang gives none for 4.1.2.
+# newer than it, or the clang that compiled them isn't this one: the stamp
+# holds the first line of its --version, so a new LLVM (or another
+# RIG_LLVM_DIR) compiles them again too. Then all of them are, in parallel,
+# so a file a new release removed leaves no object behind. A warning of
+# theirs is shown but fails nothing; the pinned clang gives none for 4.1.2.
 MBEDTLS_DIRECTORIES="library tf-psa-crypto/core tf-psa-crypto/drivers/builtin/src tf-psa-crypto/extras
 tf-psa-crypto/platform tf-psa-crypto/utilities"
 MBEDTLS_FLAGS="-std=c99 -O2 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -I$MBEDTLS/include -I$MBEDTLS/library
 -I$MBEDTLS/tf-psa-crypto/include -I$MBEDTLS/tf-psa-crypto/drivers/builtin/include -I$MBEDTLS/tf-psa-crypto/core
 -I$MBEDTLS/tf-psa-crypto/drivers/builtin/src -I$MBEDTLS/tf-psa-crypto/dispatch -I$MBEDTLS/tf-psa-crypto/extras
 -I$MBEDTLS/tf-psa-crypto/platform -I$MBEDTLS/tf-psa-crypto/utilities"
-if [ ! -f .build/mbedtls/stamp ] || [ -n "$(find "$MBEDTLS" build.sh -newer .build/mbedtls/stamp | head -n 1)" ]; then
+MBEDTLS_COMPILER="$("$RUNTIME_CC" --version | head -n 1)"
+if [ ! -f .build/mbedtls/stamp ] || [ -n "$(find "$MBEDTLS" build.sh -newer .build/mbedtls/stamp | head -n 1)" ] ||
+    [ "$(cat .build/mbedtls/stamp)" != "$MBEDTLS_COMPILER" ]; then
     echo "build.sh: compiling mbedTLS"
     rm -rf .build/mbedtls
     mkdir -p .build/mbedtls
@@ -154,7 +158,7 @@ if [ ! -f .build/mbedtls/stamp ] || [ -n "$(find "$MBEDTLS" build.sh -newer .bui
             object=.build/mbedtls/$(printf %s "${source#"$MBEDTLS"/}" | tr / _)
             "$RUNTIME_CC" $MBEDTLS_FLAGS -c "$source" -o "${object%.c}.o" || exit 1
         done' sh
-    touch .build/mbedtls/stamp
+    printf '%s\n' "$MBEDTLS_COMPILER" > .build/mbedtls/stamp
 fi
 MBEDTLS_OBJECTS=".build/mbedtls/*.o"
 

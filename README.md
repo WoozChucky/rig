@@ -178,5 +178,5 @@ and the rules every change follows.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The compiler links LLVM, and its release archives ship LLVM's linker, so they also
-carry LLVM's and lld's licences ([third_party](third_party/README.md)).
+MIT, see [LICENSE](LICENSE). The compiler links LLVM (and, on Linux, mbedTLS), and its release archives ship
+LLVM's linker, so they also carry their licences ([third_party](third_party/README.md)).
