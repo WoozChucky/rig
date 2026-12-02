@@ -825,3 +825,5 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)());
 4. **Lock line layout:** **aligned columns**, as in the design's example (not single spaces). `rig get` and `rig remove` rewrite the dependency lines with each column padded to its longest entry (name, URL, tag, checksum, then `via ...`), separated by at least two spaces. Reading accepts any run of spaces or tabs between fields, so hand-edited or differently aligned locks still read. Comments and the format/`module` lines are kept as they are.
 5. **One library under two names:** (a) refused, naming the existing one.
 6. **Out-of-order lines** *(the recommendation, settled without asking)*: any order is read, and the lines are always written sorted.
+
+7. **Departures from the issue's "Done when"** (asked after the plan check): the lock file's EBNF goes in the new spec section 10.9, not Appendix A, which is Rig's source grammar. The VS Code grammar is unchanged, since there's no new directive. The programs live in `tests/projects`, because a `rig.lock` in `tests/run` or `tests/errors` would become every program's lock. The maintainer agreed to all three.
