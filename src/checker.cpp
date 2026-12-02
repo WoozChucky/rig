@@ -430,14 +430,16 @@ static Type *resolve_type_name(Checker *c, Ast_Type *written, bool behind_pointe
 // means, as resolve_type_name says of what it finds: a struct laid out, or
 // not behind a pointer; an enum; an alias's type. Null after saying why it
 // means none: a generic struct's name alone, a named import's ("'J' is a
-// module, not a type; name one of its declarations, as in J.name"),
-// anything else that is no type; or with nothing more said, for one whose
-// own mistake was said.
+// module, not a type; name one of its declarations, as in J.name"), a
+// library's (report_library_named), anything else that is no type; or with
+// nothing more said, for one whose own mistake was said.
 static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, bool behind_pointer) {
     if (decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) {
         report_generic_struct(c, (Ast_Struct *)decl, written->pos, written->qualifier);
     } else if (decl->kind == AST_LOAD) {
         report_module_as_value(c, (Ast_Load *)decl, written->pos, {}, true);
+    } else if (decl->kind == AST_LIBRARY) {
+        report_library_named(c, (Ast_Library *)decl, written->pos);
     } else if (decl->kind == AST_STRUCT) {
         Ast_Struct *s = (Ast_Struct *)decl;
         if (behind_pointer && s->resolve != RESOLVE_DONE) return s->declared;
@@ -994,6 +996,13 @@ void report_module_as_value(Checker *c, Ast_Load *module, Position at, String me
                "." STR_FMT,
                STR_ARG(module->alias), as_type ? "type" : "value", STR_ARG(module->alias),
                STR_ARG(member.count ? member : str("name")));
+}
+
+void report_library_named(Checker *c, Ast_Library *library, Position at) {
+    diag_error(c->diag, at,
+               "'" STR_FMT "' is a library; it's named only after #foreign, as in InitWindow :: () #foreign "
+               STR_FMT ";",
+               STR_ARG(library->name), STR_ARG(library->name));
 }
 
 String name_as_written(Checker *c, String qualifier, String name) {
@@ -3810,6 +3819,67 @@ static String shown_c_name(Arena *a, String name) {
     return shown;
 }
 
+// The library a foreign procedure's #foreign names (spec 7.6), into
+// Ast_Proc.library. libc is never looked up: it's always the C runtime,
+// which every program links, and the procedure has no library, whatever
+// the program calls libc. Any other name is looked up from the procedure's
+// file as a value's name is (find_name; a signature is checked at the top
+// level, its file's scopes in sight), so #scope_file, #scope_module, an
+// import's public names and a taken #if branch's all apply, and must be a
+// library: anything else, or nothing, is "'kernel' isn't a library;
+// declare one with #library or #system_library", at the name. Nothing more
+// is said of a name already said: one two imports both make public
+// (check_said_ambiguous), a declaration the parser gave up on (a broken
+// entry, `x :: #library;`, which keeps its name), or none at all once a
+// file couldn't be read (Checker.lost_a_file), which may have declared it.
+static void find_foreign_library(Checker *c, Ast_Proc *proc) {
+    if (string_eq(proc->foreign_library, str("libc"))) return;
+    Ast *found = find_name(c, proc->foreign_library, proc->library_pos);
+    if (found && found->kind == AST_LIBRARY) {
+        proc->library = (Ast_Library *)found;
+        return;
+    }
+    if (found && found->kind == AST_PROC && ((Ast_Proc *)found)->is_broken) return;
+    if (!found && (check_said_ambiguous(c, proc->library_pos) || c->lost_a_file)) return;
+    diag_error(c->diag, proc->library_pos,
+               "'" STR_FMT "' isn't a library; declare one with #library or #system_library",
+               STR_ARG(proc->foreign_library));
+}
+
+// A library's declaration (spec 7.6), checked in its turn in check()'s
+// pass, no file looked for, which only rig build does: its name isn't
+// libc, the C runtime's, which #foreign never looks up ("'libc' is the C
+// library's name; a library needs another", at the name); its string isn't
+// empty ("a library's path can't be empty", "a system library's name can't
+// be empty"), and a system library's has no '/' or '\', being a name the
+// system's directories are searched for, not a path ("'GL/x' can't be a
+// system library's name: it has a slash"), each at the string. Any other
+// path is taken, an absolute one too. Its written_base is what messages
+// about its files show: PATH joined to the declaring file's path, as a
+// #load's is (load_path), relative when that file's is, so lib/greet from
+// main.rig and src/lib/greet from src/main.rig; a system library's NAME as
+// it is.
+static void check_library(Checker *c, Ast_Library *library) {
+    if (string_eq(library->name, str("libc"))) {
+        diag_error(c->diag, library->pos, "'libc' is the C library's name; a library needs another");
+    }
+    if (!library->path.count) {
+        diag_error(c->diag, library->path_pos,
+                   library->is_system ? "a system library's name can't be empty" : "a library's path can't be empty");
+    }
+    bool slash = false;
+    for (s64 i = 0; i < library->path.count; i++) {
+        slash = slash || library->path.data[i] == '/' || library->path.data[i] == '\\';
+    }
+    if (library->is_system && slash) {
+        diag_error(c->diag, library->path_pos, "'" STR_FMT "' can't be a system library's name: it has a slash",
+                   STR_ARG(library->path));
+    }
+    library->written_base = library->is_system ? library->path
+                                               : load_path(c->arena, c->diag->files[library->pos.file].path,
+                                                           library->path, HOST_IS_WINDOWS);
+}
+
 // A foreign procedure's C name, `#foreign libc "free"` (spec 7.6), at the
 // string: at least one byte ("a foreign procedure's C name can't be
 // empty"), and no zero byte, where an object file's symbol names end
@@ -4177,10 +4247,7 @@ static void check_signature(Checker *c, Ast_Proc *proc, s32 base) {
         diag_error(c->diag, proc->results[1]->pos, "%s can return at most one value", who);
     }
     if (proc->is_c_variadic && !proc->is_foreign) refuse_c_dots(c, proc);
-    if (proc->is_foreign && !string_eq(proc->foreign_library, str("libc"))) {
-        diag_error(c->diag, proc->library_pos, "unknown library '" STR_FMT "'; the only one so far is 'libc'",
-                   STR_ARG(proc->foreign_library));
-    }
+    if (proc->is_foreign) find_foreign_library(c, proc);
     if (proc->is_foreign) check_c_name(c, proc);
     if (proc->is_compiler && !c->diag->files[proc->compiler_pos.file].in_module) {
         check_refuse_compiler(c, proc->compiler_pos);
@@ -5886,9 +5953,10 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     Array<Ast *> declarations = ast_declarations(file);
     bool lost_a_name = declare_top_level(&c, declarations, true);
     // Then every declaration in its turn, in source order: the structs'
-    // layouts, the enums' values, the signatures, the globals and the
-    // constants, each one that isn't done yet (one needed earlier was worked
-    // out there: resolve_struct, resolve_enum, resolve_signature,
+    // layouts, the enums' values, the signatures, the globals, the
+    // constants and the libraries (check_library, which nothing needs
+    // earlier), each one that isn't done yet (one needed earlier was
+    // worked out there: resolve_struct, resolve_enum, resolve_signature,
     // resolve_global), a generic struct its own check (spec 3.23,
     // check_generic_struct) and then the names in its fields that waited
     // for an alias (finish_generic_fields). One pass, so a chain of
@@ -5913,9 +5981,9 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             resolve_enum(&c, (Ast_Enum *)decl);
         } else if (decl->kind == AST_PROC) {
             resolve_signature(&c, (Ast_Proc *)decl);
-        } else if (decl->kind != AST_LIBRARY) {
-            // A library (spec 7.6) declares its name, which #foreign
-            // names, and has nothing to work out yet.
+        } else if (decl->kind == AST_LIBRARY) {
+            check_library(&c, (Ast_Library *)decl);
+        } else {
             resolve_global(&c, decl);
         }
     }

@@ -1,0 +1,9 @@
+tests/errors/foreign_not_a_library.rig:4:34: error: 'kernel' isn't a library; declare one with #library or #system_library
+    puts :: (s: *u8) -> s32 #foreign kernel;
+                                     ^
+tests/errors/foreign_not_a_library.rig:7:18: error: 'N' isn't a library; declare one with #library or #system_library
+    f :: () #foreign N;
+                     ^
+tests/errors/foreign_not_a_library.rig:8:18: error: 'J' isn't a library; declare one with #library or #system_library
+    g :: () #foreign J;
+                     ^

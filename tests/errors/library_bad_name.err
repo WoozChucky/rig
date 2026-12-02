@@ -1,0 +1,12 @@
+tests/errors/library_bad_name.rig:5:19: error: a library's path can't be empty
+    empty :: #library "";
+                      ^
+tests/errors/library_bad_name.rig:6:25: error: a system library's name can't be empty
+    none :: #system_library "";
+                            ^
+tests/errors/library_bad_name.rig:7:23: error: 'GL/gl' can't be a system library's name: it has a slash
+    gl :: #system_library "GL/gl";
+                          ^
+tests/errors/library_bad_name.rig:8:1: error: 'libc' is the C library's name; a library needs another
+    libc :: #library "lib/c";
+    ^

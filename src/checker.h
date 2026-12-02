@@ -1969,7 +1969,18 @@
 //   its result there (lower.cpp's lower_call_results, `first`).
 //
 // The program.
-// - #foreign's only library is libc, the C runtime every program links.
+// - #foreign's library is libc, the C runtime every program links, which
+//   is never looked up, or a library declared with #library or
+//   #system_library (spec 7.6), looked up from the procedure's file as a
+//   value's name is, and set as Ast_Proc.library: anything else is
+//   "'kernel' isn't a library; declare one with #library or
+//   #system_library", at the name. A library's name is no value and no
+//   type: "'raylib' is a library; it's named only after #foreign, as in
+//   InitWindow :: () #foreign raylib;". A library's string is checked with
+//   no file looked for: "a library's path can't be empty" ("a system
+//   library's name can't be empty"), "'GL/x' can't be a system library's
+//   name: it has a slash", and no library is called libc, "'libc' is the
+//   C library's name; a library needs another".
 // - A string after the library is the C function's name (issue #135),
 //   when it isn't the procedure's: c_free :: (p: *void) #foreign libc
 //   "free";. It has at least one byte, and no zero byte or white space,

@@ -300,6 +300,12 @@ void report_not_public(Checker *c, Ast_Load *module, String name, Position at);
 // the member that followed J, when one did, (J).x, else "name".
 void report_module_as_value(Checker *c, Ast_Load *module, Position at, String member, bool as_type);
 
+// "'raylib' is a library; it's named only after #foreign, as in InitWindow
+// :: () #foreign raylib;", at `at`, library `library`'s name where a value
+// or a type goes (spec 7.6): a library is neither, and only #foreign names
+// it.
+void report_library_named(Checker *c, Ast_Library *library, Position at);
+
 // Declaration name `name` as a use wrote it, for a message: J.count when the
 // use reached it through named import `qualifier`, J (spec 2.14), so a
 // module's declaration is named as the program can write it, never read as

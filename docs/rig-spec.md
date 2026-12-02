@@ -3502,7 +3502,7 @@ main :: () { puts("hi"); }
 hi
 ```
 
-A procedure declared with `#foreign` and a library name in place of a body is implemented outside the program, in C. The only library is `libc`, the platform's C runtime, which every program links (section 10.6): on Linux glibc's `libc` and `libm`, on Windows the Universal C Runtime, `ucrtbase.dll`, and `kernel32`. Another name is `unknown library 'm'; the only one so far is 'libc'`. The name doesn't choose where a C function comes from: the linker resolves the function's C name against everything on the link line, as it resolves any name, so a foreign procedure declared `#foreign libc` is also linked to a function of an object file or static library given to `rig build` with `--link` (section 10.1), when that file defines it. A `#run` can't call such a function, since the compiler's interpreter doesn't see those files (section 10.8). The procedure's name is the C function's name, unless a string after the library names the C function (below), and calls to it follow the platform's C calling convention (section 10.4).
+A procedure declared with `#foreign` and a library name in place of a body is implemented outside the program, in C. The library is `libc`, the platform's C runtime, which every program links (section 10.6): on Linux glibc's `libc` and `libm`, on Windows the Universal C Runtime, `ucrtbase.dll`, and `kernel32`; or one the program or a module declares with `#library` or `#system_library` (**Libraries**, below). The name doesn't choose where a C function comes from: the linker resolves the function's C name against everything on the link line, as it resolves any name, and a library's static file and the object files and static libraries given to `rig build` with `--link` (section 10.1) are on the link line alike, so a foreign procedure declared `#foreign libc` is also linked to a function of either, when that file defines it. A `#run` can't call such a function, since the compiler's interpreter doesn't see those files (section 10.8). The procedure's name is the C function's name, unless a string after the library names the C function (below), and calls to it follow the platform's C calling convention (section 10.4).
 
 A foreign procedure's parameters and result are numbers, enums, bools, pointers, `#c_call` procedure values (below), structs, unions and tagged unions, which C receives as these types:
 
@@ -3715,6 +3715,46 @@ A string literal is passed as its bytes' address, a C string ending with a zero,
 A call of a variadic foreign procedure follows the platform's convention for C's variadic functions (section 10.4). On Windows, the Universal C Runtime exports no `printf` or the rest of its family: a program links them from Rig's runtime, `rig_runtime.lib` (section 10.6).
 
 **Default values.** A foreign procedure's parameters may have default values (section 7.2), and so may a `#c_call` procedure's: `strtoll :: (s: *u8, end: **u8 = null, base: s32 = 10) -> s64 #foreign libc;` is called as `strtoll("42")`. A default is the Rig caller's: a Rig call that leaves parameters out passes their defaults, so C sees a full call, and C's own calls of a `#c_call` procedure, through the function pointer it was given, pass every argument, as the procedure's C type says. A variadic foreign procedure, which takes C's `..`, can't have default values, for now: `a procedure that takes C's '..' can't have default values, for now`, at the first default's `=`.
+
+**Libraries.** A C library the program calls into, other than `libc`, is declared at the top level, by a name and its `::` (section 2.7), in one of three forms:
+
+- `raylib :: #library "lib/raylib";` is a library of the program's or the module's own, at `PATH`, written with no extension and no `lib` prefix. `PATH` is relative to the directory of the declaring file, as a `#load`'s path is (section 2.13), unless it is absolute. Its files are `PATH.lib`, a static library, or `PATH.dll` on Windows, and the same path with `lib` before its last name, `lib/libraylib.a` or `lib/libraylib.so`, on Linux. It is linked statically when it has a static file, else dynamically;
+- `fast :: #library,dynamic "lib/fast";` is the same, linked only through its dynamic file, `lib/fast.dll` or `lib/libfast.so`;
+- `opengl :: #system_library "opengl32";` is a library of the system, found by its name where the system keeps its libraries, `NAME.dll` on Windows and `libNAME.so` on Linux, and always linked dynamically.
+
+Only `rig build` looks for these files, once the program has checked (section 10.6): `rig check` needs none. The string is checked with the program: a path can't be empty, `a library's path can't be empty` (`a system library's name can't be empty`), and a system library's name, which is a name and not a path, holds no `/` or `\`, `'GL/x' can't be a system library's name: it has a slash`, each at the string. Any other path is taken, an absolute one too. Nor can a library be called `libc`, the C runtime's name: `'libc' is the C library's name; a library needs another`, at the name.
+
+A library is declared as any top-level name is (section 4.6): in its file's scope, the program's or its module's, where a second declaration of its name is `'raylib' is already declared at PATH:L:C`, and `#scope_module`, `#scope_file` and `#scope_export` apply (section 2.14). A module's library is public unless a scope directive says otherwise, so a program that imports the module may name it after `#foreign` too. It may be declared in a top-level `#if`'s branch (section 4.9), where a program declares a system library for each system:
+
+```rig fragment
+#if OS == .WINDOWS {
+    gl :: #system_library "opengl32";
+} else {
+    gl :: #system_library "GL";
+}
+
+glFlush :: () #foreign gl;
+```
+
+`#foreign NAME` looks `NAME` up from the procedure's file as a value's name is looked up there (section 4.7), unless it is `libc`, which is never looked up: it is always the C runtime, even where the program calls something else `libc`. A name that names no library there, nothing or anything else, is `'kernel' isn't a library; declare one with #library or #system_library`, at the name. A library's name is named only after `#foreign`: it is no value and no type, and anywhere else it is `'raylib' is a library; it's named only after #foreign, as in InitWindow :: () #foreign raylib;`. A library is never part of the program's data, nor of its debug information.
+
+A module that wraps a C library declares the library beside the procedures that call into it, and its directory holds the library's files, `modules/raylib/lib/raylib.lib` here:
+
+```rig file=modules/raylib/module.rig
+raylib :: #library "lib/raylib";
+
+InitWindow :: (width: s32, height: s32, title: *u8) #foreign raylib;
+CloseWindow :: () #foreign raylib;
+```
+
+```rig fragment
+#import "raylib";
+
+open_and_close :: () {
+    InitWindow(800, 450, "hello");
+    CloseWindow();
+}
+```
 
 ### 7.7 Turning off bounds checks
 
@@ -5366,6 +5406,10 @@ The sections defining each construct give its messages. Some of those met most o
 | `#library can only be at the top level, as in raylib :: #library "lib/raylib";` | 2.7, 7.6 |
 | `unknown #library modifier 'static'; the one there is is 'dynamic'` | 2.7, 7.6 |
 | `'kernel' isn't a library; declare one with #library or #system_library` | 7.6 |
+| `'raylib' is a library; it's named only after #foreign, as in InitWindow :: () #foreign raylib;` | 7.6 |
+| `a library's path can't be empty` | 7.6 |
+| `'GL/x' can't be a system library's name: it has a slash` | 7.6 |
+| `'libc' is the C library's name; a library needs another` | 7.6 |
 | `#compiler is only for the modules that ship with rig` | 7.9 |
 | `a #compiler procedure is the compiler's: it takes no '#c_call'` | 7.9 |
 | `'create_workspace' can't be a value: the compiler does it` | 7.9 |
@@ -5851,7 +5895,7 @@ where `OBJECTS...` is the program's object file and then the files given with `-
 
 Nothing of glibc's development files (`libc6-dev` on Debian and Ubuntu, `glibc-devel` on Fedora) is looked for or read, so a program links the same on a system that has only glibc's shared libraries, which every glibc system has. A program needs `libc.so.6` and `libm.so.6`, in that order, and glibc's dynamic loader, `/lib64/ld-linux-x86-64.so.2`.
 
-The library named by `#foreign` is checked to be `libc`, and a foreign procedure resolves against whatever the link line provides. On Linux that is Rig's runtime and glibc's `libc`, its dynamic loader and `libm`, which holds C's `<math.h>` functions (`sqrt`, `sin`, `pow`): every program depends on `libm.so.6`, which is in glibc's own package beside `libc.so.6`, whether it calls one of its functions or not. Functions of any other library are not available, but those of a static library given with `--link` (below). On Windows it is the libraries above, so the C runtime's math functions (but `frexpf`, `ldexpf` and `fabsf`, above) and `kernel32`'s functions resolve too. On both, so do the functions of the files given with `--link` (section 10.1), which come before the C library on the link line.
+A foreign procedure resolves against whatever the link line provides. On Linux that is Rig's runtime and glibc's `libc`, its dynamic loader and `libm`, which holds C's `<math.h>` functions (`sqrt`, `sin`, `pow`): every program depends on `libm.so.6`, which is in glibc's own package beside `libc.so.6`, whether it calls one of its functions or not. Functions of any other library are not available, but those of a static library given with `--link` (below). On Windows it is the libraries above, so the C runtime's math functions (but `frexpf`, `ldexpf` and `fabsf`, above) and `kernel32`'s functions resolve too. On both, so do the functions of the files given with `--link` (section 10.1), which come before the C library on the link line.
 
 **The arguments.** On both systems the program's start-up code calls `main` with `argc` and `argv` (section 10.4): Rig's runtime's `mainCRTStartup` on Windows, through glibc's `__libc_start_main` from Rig's runtime's `_start` on Linux. On Windows the C runtime makes its own `argv`, `__argv`, from the command line, which Windows keeps in UTF-16, in the ANSI code page, where `Wörld`'s `ö` is one byte (`F6` in code page 1252) and `日本` is `??`, lost. So the start-up gives `main` the Universal C Runtime's wide arguments in its place: `_configure_wide_argv(1)`, which splits the command line, in UTF-16, into wide arguments by the same rules, expanding no wildcard, as the narrow `argv` was made, then `__p___argc` and `__p___wargv`, each argument converted to UTF-8 by `kernel32`'s `WideCharToMultiByte`, an unpaired surrogate, which a Windows command line may hold, becoming U+FFFD (`EF BF BD`). They are one block from the C runtime's heap, the pointers ended by a null as C's `argv` is, then the bytes, never freed. The narrow `argv` was split from the command line in the ANSI code page, so the two may count differently: U+FF02, a fullwidth quote, is `"` in code page 1252. The arguments are as many as the wide ones, the count `_configure_wide_argv` puts in the C runtime's `__argc`, and `__argc` then gets the narrow count back, so C code that reads it with `__argv`, which stays the narrow array, finds them matching. When the wide arguments can't be had or converted, or there is no memory for them, `main` gets the narrow ones. The environment stays the C runtime's narrow one, as a C program has it, and `main` is given none. Preload's `__save_command_line` saves the `argv` `main` is given (section 10.5). These functions are `ucrtbase.dll`'s and `kernel32.dll`'s, which every program imports already, so a program imports no library more. On Linux the arguments are `argv`'s bytes as the system gives them, with no encoding assumed.
 

@@ -130,7 +130,7 @@ TEST(integer_constants_must_fit) {
 TEST(unknown_library) {
     Arena a = arena_make();
     CHECK_STR(check_errors(&a, "IDENT:f :: ( ) #foreign IDENT:foo ; | IDENT:main :: ( ) { }"),
-              "1:11: unknown library 'foo'; the only one so far is 'libc'\n");
+              "1:11: 'foo' isn't a library; declare one with #library or #system_library\n");
     arena_free(&a);
 }
 
@@ -1662,7 +1662,7 @@ TEST(foreign_c_names) {
     CHECK_STR(check_source(&a,
                            "g :: () #foreign m \"\";\n"
                            "main :: () { }\n"),
-              "1:18: unknown library 'm'; the only one so far is 'libc'\n"
+              "1:18: 'm' isn't a library; declare one with #library or #system_library\n"
               "1:20: a foreign procedure's C name can't be empty\n");
     arena_free(&a);
 }
@@ -19948,6 +19948,150 @@ TEST(a_library_declares_its_name) {
     CHECK_STR(check_loaded(&a, "#if OS == .LINUX { zz :: #system_library \"a\"; }\n#if zz == 1 { }\nmain :: () {}\n",
                            SYSTEM_WINDOWS),
               "2:5: 'zz' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    arena_free(&a);
+}
+
+TEST(foreign_names_a_library) {
+    // #foreign NAME names the library declared as NAME (spec 7.6): the
+    // procedure's library is that declaration. A library's written_base is
+    // its path joined to the declaring file's, as a #load's is (load_path):
+    // lib/greet from main.rig, src/lib/greet from src/main.rig; a system
+    // library's is its name. No file is looked for.
+    Arena a = arena_make();
+    const char *text = "greet :: #library \"lib/greet\";\n"
+                       "gl :: #system_library \"GL\";\n"
+                       "f :: () #foreign greet;\n"
+                       "g :: () #foreign gl;\n"
+                       "main :: () { f(); g(); }\n";
+    const char *files[] = {"main.rig", "src/main.rig"};
+    const char *bases[] = {"lib/greet", "src/lib/greet"};
+    for (s64 i = 0; i < 2; i++) {
+        Token_List *list = src_named(files[i], text);
+        Ast_File *file = parse(list->tokens, &a, &list->diag);
+        CHECK(check(file, &a, &list->diag));
+        CHECK_STR(messages(&a, &list->diag), "");
+        Ast_Library *greet = (Ast_Library *)top_level_named(file, "greet");
+        Ast_Library *gl = (Ast_Library *)top_level_named(file, "gl");
+        CHECK(((Ast_Proc *)top_level_named(file, "f"))->library == greet);
+        CHECK(((Ast_Proc *)top_level_named(file, "g"))->library == gl);
+        CHECK_STR(greet->written_base, bases[i]);
+        CHECK_STR(gl->written_base, "GL");
+        token_list_free(list);
+    }
+    arena_free(&a);
+}
+
+TEST(foreign_libc_is_not_looked_up) {
+    // libc is always the C runtime: #foreign libc never looks the name up,
+    // so a constant called libc changes nothing, and the procedure has no
+    // library.
+    Arena a = arena_make();
+    Checked c = check_src(&a, "libc :: 5;\nputs :: (s: *u8) -> s32 #foreign libc;\nmain :: () {}\n");
+    CHECK(c.ok);
+    CHECK_STR(messages(&a, &c.list->diag), "");
+    CHECK(((Ast_Proc *)top_level_named(c.file, "puts"))->library == nullptr);
+    token_list_free(c.list);
+    arena_free(&a);
+}
+
+TEST(foreign_not_a_library) {
+    // Any name after #foreign but libc must name a library: nothing, a
+    // constant or a named import is said at the name.
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a, "f :: () #foreign kernel;\nmain :: () {}\n", SYSTEM_NONE),
+              "1:18: 'kernel' isn't a library; declare one with #library or #system_library\n");
+    CHECK_STR(check_loaded(&a, "N :: 3;\nf :: () #foreign N;\nmain :: () {}\n", SYSTEM_NONE),
+              "2:18: 'N' isn't a library; declare one with #library or #system_library\n");
+    CHECK_STR(check_loaded(&a, "J :: #import \"Basic\";\nf :: () #foreign J;\nmain :: () {}\n", SYSTEM_NONE),
+              "2:18: 'J' isn't a library; declare one with #library or #system_library\n");
+    arena_free(&a);
+}
+
+TEST(library_scopes) {
+    // #foreign NAME looks NAME up from the procedure's file as a value's
+    // name is (spec 2.14): a module's #scope_module library is its own
+    // files', a #scope_file one its file's, and a public one the program's
+    // too, as an import's public name. A library declared only in an #if's
+    // branch not taken is declared nowhere.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "library_scopes");
+    write_scope_module(&a, dir, "m", "module.rig",
+                       "#load \"part.rig\";\n"
+                       "pub :: #library \"lib/pub\";\n"
+                       "uses_own :: () #foreign own;\n"
+                       "uses_mine :: () #foreign mine;\n"
+                       "#scope_module\n"
+                       "own :: #library \"lib/own\";\n");
+    write_scope_module(&a, dir, "m", "part.rig",
+                       "uses_own_too :: () #foreign own;\n"
+                       "uses_mine_here :: () #foreign mine;\n"
+                       "#scope_file\n"
+                       "mine :: #library \"lib/mine\";\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n"
+                           "#if false { gl :: #system_library \"GL\"; }\n"
+                           "uses_pub :: () #foreign pub;\n"
+                           "uses_own :: () #foreign own;\n"
+                           "uses_gl :: () #foreign gl;\n"
+                           "main :: () {}\n"),
+              "main.rig:4:25: 'own' isn't a library; declare one with #library or #system_library\n"
+              "main.rig:5:24: 'gl' isn't a library; declare one with #library or #system_library\n"
+              "modules/m/module.rig:4:26: 'mine' isn't a library; declare one with #library or #system_library\n");
+    arena_free(&a);
+}
+
+TEST(library_as_value_or_type) {
+    // A library's name is named only after #foreign: as a value or a type
+    // it's said, and nothing more of what it was given to.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a, "greet :: #library \"lib/greet\";\nmain :: () { x := greet; y: greet; }\n"),
+              "2:19: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;\n"
+              "2:29: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;\n");
+    arena_free(&a);
+}
+
+TEST(library_string_checks) {
+    // A library's path, or a system library's name, is checked as rig check
+    // checks the program, at the string, no file looked for: neither can
+    // be empty, and a system library's name has no '/' or '\', being a
+    // name and not a path.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a, "a :: #library \"\";\n"
+                               "b :: #system_library \"\";\n"
+                               "c :: #system_library \"GL/x\";\n"
+                               "d :: #system_library \"GL\\\\x\";\n"
+                               "main :: () {}\n"),
+              "1:15: a library's path can't be empty\n"
+              "2:22: a system library's name can't be empty\n"
+              "3:22: 'GL/x' can't be a system library's name: it has a slash\n"
+              "4:22: 'GL\\x' can't be a system library's name: it has a slash\n");
+    arena_free(&a);
+}
+
+TEST(library_named_libc) {
+    // libc is the C runtime's name, which #foreign never looks up, so no
+    // library can take it.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a, "libc :: #library \"x\";\nmain :: () {}\n"),
+              "1:1: 'libc' is the C library's name; a library needs another\n");
+    CHECK_STR(check_source(&a, "libc :: #system_library \"c\";\nmain :: () {}\n"),
+              "1:1: 'libc' is the C library's name; a library needs another\n");
+    arena_free(&a);
+}
+
+TEST(library_declared_twice) {
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a, "greet :: #library \"a\";\ngreet :: #library \"b\";\nmain :: () {}\n"),
+              "2:1: 'greet' is already declared at test.rig:1:1\n");
+    arena_free(&a);
+}
+
+TEST(foreign_names_a_broken_library) {
+    // A library declaration the parser gave up on still declares its name
+    // (its broken entry), so #foreign x says nothing more.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a, "x :: #library;\nf :: () #foreign x;\nmain :: () {}\n"),
+              "1:14: expected a string after #library, as in raylib :: #library \"lib/raylib\";\n");
     arena_free(&a);
 }
 

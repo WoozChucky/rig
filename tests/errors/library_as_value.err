@@ -1,0 +1,15 @@
+tests/errors/library_as_value.rig:4:6: error: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;
+    K :: greet;
+         ^
+tests/errors/library_as_value.rig:5:21: error: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;
+    Pair :: struct { a: greet; }
+                        ^
+tests/errors/library_as_value.rig:8:10: error: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;
+        x := greet;
+             ^
+tests/errors/library_as_value.rig:9:9: error: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;
+        y: *greet;
+            ^
+tests/errors/library_as_value.rig:10:5: error: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;
+        greet();
+        ^
