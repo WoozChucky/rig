@@ -19934,6 +19934,23 @@ TEST(public_names_are_sorted_once_each) {
     arena_free(&a);
 }
 
+TEST(a_library_declares_its_name) {
+    // Issue #257: a library (spec 7.6) is a top-level declaration whose
+    // name is declared in its scope as any other's is: a second declaration
+    // of that name is refused, and one in a top-level #if's branch, taken or
+    // not, can't decide another top-level #if.
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a, "greet :: #library \"lib/greet\";\ngl :: #system_library \"GL\";\nmain :: () {}\n",
+                           SYSTEM_NONE),
+              "");
+    CHECK_STR(check_loaded(&a, "greet :: #library \"lib/greet\";\ngreet :: 1;\nmain :: () {}\n", SYSTEM_NONE),
+              "2:1: 'greet' is already declared at test.rig:1:1\n");
+    CHECK_STR(check_loaded(&a, "#if OS == .LINUX { zz :: #system_library \"a\"; }\n#if zz == 1 { }\nmain :: () {}\n",
+                           SYSTEM_WINDOWS),
+              "2:5: 'zz' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    arena_free(&a);
+}
+
 TEST(module_readmes_list_their_public_names) {
     // Each module that ships with rig lists in its README.md its public
     // names, every one ast_public_names gives, for Windows and for Linux,

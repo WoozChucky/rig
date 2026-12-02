@@ -16,7 +16,8 @@
 // And structs, unions and enums, declared at the top level, a struct with
 // parameters too, whose instances a type names (Map(string, int)), the files a
 // program loads (#load "PATH";), named there too, and the code it runs while
-// compiling for its effect (#run e; and #run { ... }), there too. And code
+// compiling for its effect (#run e; and #run { ... }), there too, and the C
+// libraries it calls into (raylib :: #library "lib/raylib";). And code
 // compiled for one system and not another (#if c { ... } else { ... }), at
 // the top level and in a body.
 // Each node kind is a struct that starts with Ast, so a pointer to any node
@@ -279,9 +280,9 @@ struct Ast_Proc : Ast {
     bool is_broken;             // the parser gave up on it
     String foreign_library;     // #foreign's library name
     Position library_pos;       // where that name is written
-    Ast_Library *library;       // the checker's: the library that name declares (spec 7.6); null for libc,
-                                // the C runtime, which is never looked up. Never cloned: a generic can't
-                                // be #foreign
+    Ast_Library *library;       // the checker's: the library that name names (spec 7.6), as #foreign finds
+                                // it; null for libc, the C runtime, which is never looked up. Never
+                                // cloned: a generic can't be #foreign
     bool has_c_name;            // #foreign libc "free": a string after the library names the C
                                 // function (spec 7.6); without one, its name is the procedure's
     String c_name;              // that string's bytes, escapes decoded; empty without one
@@ -1104,14 +1105,14 @@ struct Constant_Not_A_Type {
 // declarations come after those of the files loaded before it (load
 // order: order, below). Procedures (and broken entries, which are
 // Ast_Procs) are in procs; the globals, top-level variables (Ast_Var,
-// is_global set), constants (Ast_Const), structs (Ast_Struct) and enums
-// (Ast_Enum), in globals; the loads and imports (Ast_Load), in loads; the
-// top-level runs (Ast_Run, is_top_level set), in runs; the top-level #ifs
-// (Ast_If_Directive, is_top_level set, the first arm of each chain), in
-// ifs. Each list is in source order on its own; ast_declarations merges
-// procs and globals back by position. What a top-level #if's branches
-// declare is in none of the lists until the loader takes the branch
-// (ast_add_declaration).
+// is_global set), constants (Ast_Const), structs (Ast_Struct), enums
+// (Ast_Enum) and libraries (Ast_Library), in globals; the loads and imports
+// (Ast_Load), in loads; the top-level runs (Ast_Run, is_top_level set), in
+// runs; the top-level #ifs (Ast_If_Directive, is_top_level set, the first
+// arm of each chain), in ifs. Each list is in source order on its own;
+// ast_declarations merges procs and globals back by position. What a
+// top-level #if's branches declare is in none of the lists until the
+// loader takes the branch (ast_add_declaration).
 //
 // order is each file's place in load order (spec 2.13), by Position.file,
 // as Source_File.order is. Empty, as parse() and parse_into leave it, each

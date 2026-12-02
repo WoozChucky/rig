@@ -23,9 +23,10 @@
 // Names.
 // - The program and each module are scopes (spec 2.14, Ast_File.scopes),
 //   each with a top level of its own: the procedures, global variables,
-//   top-level constants, structs, unions and enums its files declare,
-//   visible in any order (Check_Scope.names), but for each file's
-//   #scope_file ones, its own (Checker.file_names). A scope's names and its
+//   top-level constants, structs, unions, enums and libraries (spec 7.6)
+//   its files declare, visible in any order (Check_Scope.names), but for
+//   each file's #scope_file ones, its own (Checker.file_names). A scope's
+//   names and its
 //   files' #scope_file names share one set per file: a global can't take a
 //   procedure's, nor a #scope_file name another file's public one, of one
 //   scope ("'x' is already declared at PATH:L:C", at the later in load

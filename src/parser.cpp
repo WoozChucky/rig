@@ -1012,21 +1012,22 @@ static bool type_declaration_follows(Parser *p, s64 ahead) {
     return kind == TOKEN_STRUCT || kind == TOKEN_UNION || kind == TOKEN_ENUM || kind == TOKEN_ENUM_FLAGS;
 }
 
-// Whether the next tokens are a procedure's or a type's (a struct's, a
-// union's or an enum's) declaration with the name in column 1, IDENT '::'
-// '(' ... or IDENT '::' 'struct' (or 'union', 'enum', 'enum_flags'), the
-// way a top-level one starts, or a #run { in column 1: inside a body (or a
+// Whether the next tokens are a procedure's, a type's (a struct's, a
+// union's or an enum's) or a library's declaration with the name in column
+// 1, IDENT '::' '(' ..., IDENT '::' 'struct' (or 'union', 'enum',
+// 'enum_flags') or IDENT '::' '#library' (or '#system_library'), the way a
+// top-level one starts, or a #run { in column 1: inside a body (or a
 // struct's, a union's or an enum's braces), a body that was never closed.
 // A constant (`N :: 5;`) isn't, in column 1 or not: it's a local constant,
 // a statement of the body, and indentation means nothing to the language.
 // Nor is a procedure type's alias (`Cb :: (a: int) -> int;`,
 // proc_type_alias_follows), which is a constant too.
-// Procedures, structs, unions and enums are declared only at the top
-// level, so none can be a statement; nor can #run { ... }, which only the
-// top level has (a #run in a body takes an expression, and a block isn't
-// one). An #if in column 1 isn't one either: in a body it's a statement,
-// unindented, as a constant may be (spec 4.9); unless a branch of it
-// declares a procedure or a type, or holds a #run { }
+// Procedures, structs, unions, enums and libraries are declared only at the
+// top level, so none can be a statement; nor can #run { ... }, which only
+// the top level has (a #run in a body takes an expression, and a block
+// isn't one). An #if in column 1 isn't one either: in a body it's a
+// statement, unindented, as a constant may be (spec 4.9); unless a branch
+// of it declares a procedure, a type or a library, or holds a #run { }
 // (branch_declares_top_level), which only a top-level #if's branch can.
 // An operator's declaration in column 1, `operator + :: (` (spec 7.13,
 // operator_at), is one too, a procedure only the top level declares; and so
@@ -1041,13 +1042,15 @@ static bool starts_declaration(Parser *p) {
     if (is_directive(t, "if")) return t->pos.col == 1 && branch_declares_top_level(p);
     if (operator_at(p, p->next)) return t->pos.col == 1;
     return t->kind == TOKEN_IDENT && t->pos.col == 1 && peek(p, 1)->kind == TOKEN_COLON_COLON &&
-           ((procedure_follows(p, 2) && !proc_type_alias_follows(p, 2)) || type_declaration_follows(p, 2));
+           ((procedure_follows(p, 2) && !proc_type_alias_follows(p, 2)) || type_declaration_follows(p, 2) ||
+            is_library_directive(peek(p, 2)));
 }
 
-// Whether a branch of the #if chain at the next token declares a procedure
-// or a type (a struct, a union or an enum), or holds a #run { }, right
-// inside its braces, IDENT '::' '(' ... or IDENT '::' 'struct' (or 'union',
-// 'enum', 'enum_flags'), an operator's `operator + :: (` (operator_at) or
+// Whether a branch of the #if chain at the next token declares a procedure,
+// a type (a struct, a union or an enum) or a library, or holds a #run { },
+// right inside its braces, IDENT '::' '(' ..., IDENT '::' 'struct' (or
+// 'union', 'enum', 'enum_flags'), IDENT '::' '#library' (or
+// '#system_library'), an operator's `operator + :: (` (operator_at) or
 // #run '{', indented or not: no body can hold any of them (a #run in a
 // body takes an expression), so it can only be a top-level #if, its
 // branches holding declarations, as the writer's indentation says (an #if
@@ -1083,7 +1086,7 @@ static bool branch_declares_top_level(Parser *p) {
             opens_branch = true;
         } else if (at_branch_level && t->kind == TOKEN_IDENT && peek(p, ahead + 1)->kind == TOKEN_COLON_COLON &&
                    ((procedure_follows(p, ahead + 2) && !proc_type_alias_follows(p, ahead + 2)) ||
-                    type_declaration_follows(p, ahead + 2))) {
+                    type_declaration_follows(p, ahead + 2) || is_library_directive(peek(p, ahead + 2)))) {
             return true;
         } else if (at_branch_level && is_directive(t, "run") && peek(p, ahead + 1)->kind == TOKEN_LBRACE) {
             return true;
@@ -2469,9 +2472,10 @@ static bool parse_generic_modify(Parser *p, Ast_Modify **modify) {
 // the top level", and a #scope_ directive "#scope_file can only be at the
 // top level", unless the recovery resumes at it: the '{' is then what's
 // missing (error_expected_or_load). A #run, an #if, a #caller_location, a
-// #type, a #complete, a #through or a #tagged there is "expected '{'" (on
-// the next line, a #run, an #if or a #scope_ directive is the top-level
-// declaration the recovery resumes at). A string after #foreign's library
+// #type, a #complete, a #through, a #tagged, a #library or a
+// #system_library there is "expected '{'" (on the next line, a #run, an #if
+// or a #scope_ directive is the top-level declaration the recovery resumes
+// at). A string after #foreign's library
 // is the C function's name, when it isn't the procedure's own (c_free ::
 // (p: *void) #foreign libc "free";): the procedure keeps its name in Rig.
 // #compiler, Jai's directive, declares a procedure the compiler does
@@ -2606,10 +2610,12 @@ static Ast_Proc *parse_procedure_rest(Parser *p, Ast_Proc *proc) {
         // a #scope_ directive starting the next line is where the recovery
         // resumes, as a #load is. A #caller_location is a value, as a #run
         // is, a #type starts one, a #complete or a #through is part of a
-        // switch, and a #tagged part of a union's declaration, so none is an
-        // unknown directive here either (spec 2.7).
+        // switch, a #tagged part of a union's declaration, and a #library or
+        // a #system_library part of a library's, so none is an unknown
+        // directive here either (spec 2.7).
         if (is_top_level_directive(t) || is_directive(t, "caller_location") || is_directive(t, "type") ||
-            is_directive(t, "complete") || is_directive(t, "through") || is_directive(t, "tagged")) {
+            is_directive(t, "complete") || is_directive(t, "through") || is_directive(t, "tagged") ||
+            is_library_directive(t)) {
             break;
         }
         bool compiler = is_directive(t, "compiler");

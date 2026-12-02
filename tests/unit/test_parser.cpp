@@ -5535,10 +5535,22 @@ TEST(library_visibility) {
     arena_free(&a);
 }
 
+// parse_src for text the lexer refuses part of, which src won't take: the
+// dump, and the lexer's and the parser's messages through *errors.
+static String lex_and_parse(Arena *a, const char *text, String *errors) {
+    Diagnostics d = {};
+    s32 file = diag_add_file(&d, str("test.rig"), str(text));
+    Array<Token> tokens = lex(&d, file, a);
+    String dump = ast_dump(a, parse(tokens, a, &d));
+    *errors = messages(a, &d);
+    array_free(&tokens);
+    diag_free(&d);
+    return dump;
+}
+
 TEST(library_mistakes) {
     // Each mistake is one message, and leaves a broken entry carrying the
-    // name when the declaration has one, so a later #foreign x says nothing
-    // more.
+    // name when the declaration has one, so the name is still declared.
     Arena a = arena_make();
     String errors;
     CHECK_STR(parse_src(&a, "x :: #library;\n", &errors), "(broken x)\n");
@@ -5564,6 +5576,60 @@ TEST(library_mistakes) {
     CHECK_STR(parse_src(&a, "x :: #library \"a\"\nmain :: () {}\n", &errors),
               "(library x \"a\")\n(proc main (params) (block))\n");
     CHECK_STR(errors, "2:1: expected ';', found identifier 'main'\n");
+
+    // A string the lexer reported is said once, by the lexer, after the
+    // directive or its comma; and a comma followed by no word is the word
+    // expected.
+    CHECK_STR(lex_and_parse(&a, "x :: #library \"a", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:15: unterminated string literal\n");
+    CHECK_STR(lex_and_parse(&a, "x :: #system_library,\"a", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:22: unterminated string literal\n");
+    CHECK_STR(parse_src(&a, "x :: #library, \"a\";\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:16: expected identifier, found string literal\n");
+    CHECK_STR(parse_src(&a, "x :: #system_library,dynamic;\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:22: #system_library takes no modifier: a system library is always linked dynamically\n");
+    arena_free(&a);
+}
+
+TEST(library_after_a_signature) {
+    // #library and #system_library are directives Rig knows, so not unknown
+    // ones after a signature: there they're where the body should be, as a
+    // #run is (spec 2.7).
+    Arena a = arena_make();
+    String errors;
+    CHECK_STR(parse_src(&a, "f :: () #library \"a\";\nmain :: () {}\n", &errors),
+              "(broken f)\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "1:9: expected '{', found directive\n");
+    parse_src(&a, "f :: () #no_abc #system_library \"a\";\n", &errors);
+    CHECK_STR(errors, "1:17: expected '{', found directive\n");
+    arena_free(&a);
+}
+
+TEST(unclosed_body_ends_at_a_library) {
+    // A library's declaration in column 1, as a struct's, can't be a
+    // statement: a body still open there was never closed, and the library
+    // and what follows are the top level's. So is a column-1 #if whose
+    // branch declares one, as raylib's module declares its system
+    // libraries.
+    Arena a = arena_make();
+    String errors;
+    String dump = parse_src(&a,
+                            "main :: () {\n"
+                            "    x := 1;\n"
+                            "raylib :: #library \"lib/raylib\";\n"
+                            "g :: () { }\n",
+                            &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'raylib'\n");
+    CHECK_STR(dump, "(broken main)\n(library raylib \"lib/raylib\")\n(proc g (params) (block))\n");
+    dump = parse_src(&a,
+                     "main :: () {\n"
+                     "    x := 1;\n"
+                     "#if OS == .WINDOWS { gl :: #system_library \"opengl32\"; }\n"
+                     "g :: () { }\n",
+                     &errors);
+    CHECK_STR(errors, "3:1: expected '}', found directive\n");
+    CHECK_STR(dump, "(broken main)\n(#if (binary == (name OS) (dot WINDOWS)) (block (system_library gl \"opengl32\")))\n"
+                    "(proc g (params) (block))\n");
     arena_free(&a);
 }
 

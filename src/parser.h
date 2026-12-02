@@ -21,7 +21,9 @@
 //               | '#load' STRING ';'                                another file of the program
 //               | [IDENT '::'] '#import' STRING ';'                 a module: the project's or one that ships with rig;
 //                                                                   IDENT names it, a named import
-//               | run                                               code run while compiling
+//               | IDENT '::' ('#library' [',' IDENT] | '#system_library') STRING ';'
+//                                                                   a C library (spec 7.6)
+//               | run                                              code run while compiling
 //               | if_directive                                      conditional: its blocks hold top_level*
 //               | '#scope_module' | '#scope_file' | '#scope_export'
 //                                                                   who sees what follows in the file
@@ -459,9 +461,9 @@
 // #scope_module, #scope_file and #scope_export (spec 2.14), each alone,
 // with no ';', set the visibility of every declaration after them at the
 // file's top level (Visibility): procedures, globals, constants, structs,
-// unions, enums and #imports, named ones too, those in a later top-level
-// #if's branches included, which take the visibility in force before the
-// #if. Operators, #loads and #runs take none. Each file starts at
+// unions, enums, libraries and #imports, named ones too, those in a later
+// top-level #if's branches included, which take the visibility in force
+// before the #if. Operators, #loads and #runs take none. Each file starts at
 // #scope_export. Anywhere but a file's top level, one is "#scope_file can
 // only be at the top level", at its '#', and a top-level #if's branch is no
 // file's top level: there it's "#scope_file can't be in an #if's branch,
@@ -474,6 +476,26 @@
 // error is what's missing. One in column 1 is where a body never closed, a
 // struct's fields or an enum's members end, as a procedure's declaration
 // in column 1 is: only a file's top level can hold it.
+//
+// A C library is declared by its name (spec 7.6): `raylib :: #library
+// "lib/raylib";`, `fast :: #library,dynamic "lib/fast";` or `opengl ::
+// #system_library "opengl32";`, an Ast_Library in Ast_File.globals, which
+// only a file's top level declares, a top-level #if's branch included.
+// Where a value goes, a local constant's in a body or a global's included,
+// either directive is "#library can only be at the top level, as in raylib
+// :: #library "lib/raylib";" (#system_library's own example), and starting
+// a declaration with no name before it, "#library needs a name, as in
+// ...", each at its '#'. A string must follow: "expected a string after
+// #library, as in ...". The one modifier, after a comma, is #library's
+// dynamic: any other word is "unknown #library modifier 'static'; the one
+// there is is 'dynamic'", and #system_library takes none, "#system_library
+// takes no modifier: a system library is always linked dynamically", each
+// at what follows the comma. After any of these the declaration is given
+// up, its broken entry keeping the name; one missing only its ';' is kept,
+// as a #load is. After a signature, either directive is where the body
+// should be ("expected '{'"); and a library's declaration in column 1 ends
+// a body never closed, as a struct's does, since only the top level holds
+// one.
 //
 // Code runs while compiling with #run (spec 7.8). #run e is a prefix
 // operator, binding as - and ! do (spec 5.2): #run f() + 1 is
@@ -528,11 +550,11 @@
 // '{' should be; one in column 1 is among the column-1 declarations a body
 // never closed is taken to end before (it doesn't end a body by itself:
 // unindented, it's a statement there; unless a branch of it, or of an #if
-// right inside one of its branches, declares a procedure or a struct, or
-// holds a #run { }, which only a top-level #if's branch can, and it then
-// ends the body as a procedure's declaration does), the skipping resumes at
-// it inside braces too, as at a procedure's declaration in column 1, and it
-// ends a struct's fields.
+// right inside one of its branches, declares a procedure, a struct or a
+// library, or holds a #run { }, which only a top-level #if's branch can,
+// and it then ends the body as a procedure's declaration does), the
+// skipping resumes at it inside braces too, as at a procedure's
+// declaration in column 1, and it ends a struct's fields.
 //
 // Errors read "expected ';', found '}'". After one, the parser keeps what it
 // can of the declaration, its name, as a broken entry (Ast_Proc.is_broken;
@@ -549,11 +571,12 @@
 // that failed (`counter : int = 1 2; f :: () {}`), the global keeping its
 // name.
 //
-// A body never closed ends at the end of the file or at a procedure's or a
-// struct's declaration in column 1 (`name :: (` or `Name :: struct`), a
-// #run { in column 1, a #scope_ directive in column 1, or an #if in column
-// 1 whose branch (or a nested #if's, right inside one) declares a procedure
-// or a struct, or holds a #run { }: a body can't hold any of them, and each
+// A body never closed ends at the end of the file or at a procedure's, a
+// struct's or a library's declaration in column 1 (`name :: (`, `Name ::
+// struct` or `name :: #library`), a #run { in column 1, a #scope_
+// directive in column 1, or an #if in column 1 whose branch (or a nested
+// #if's, right inside one) declares a procedure, a struct or a library, or
+// holds a #run { }: a body can't hold any of them, and each
 // can only start a top-level declaration. A constant in column 1 (`N ::
 // 5;`) is a local constant, as an indented one is, a procedure type's alias
 // (`Cb :: (n: int) -> int;`) too. A struct's braces never closed end there
