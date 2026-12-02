@@ -18,15 +18,15 @@
 **Spec:** GitHub issue #254 (`gh issue view 254 </dev/null`). Its Decisions are binding. Also read:
 - `docs/superpowers/specs/2026-11-29-milestone-6-libraries-design.md`: section 3 ("Hosts", "The network"), Scope, the non-goals (no proxies beyond WinHTTP's own; no authentication) and the anti-goals (a `rig build` or `rig check` never opens a connection);
 - `docs/superpowers/specs/2026-11-11-rig-language-design.md` section 8;
-- #253's plan, `docs/superpowers/plans/2026-12-01-lock-cache-offline.md` (on `issue/253-lock-cache-offline`, PR #269). Its Decisions 8, 12 to 15 and its Task 5 and 6 interfaces are what this plugs into.
+- #253's plan, `docs/superpowers/plans/2026-12-01-lock-cache-offline.md` (merged with PR #269). Its Decisions 8, 12 to 15 and its Task 5 and 6 interfaces are what this plugs into.
 
 ## Global Constraints
 
 - **Base.**
   - Start only after PR #269 (#253) is merged.
-  - Branch `issue/254-https-fetch` from that `main`, in worktree `C:\dev\rig-wt\254` (WSL: `~/rig-wt/254`).
+  - Branch `issue/254-https` from that `main`, in worktree `C:\dev\rig-wt\254` (WSL: `~/rig-wt/254`). Draft PR #278.
   - This plan is the first commit, as `docs/superpowers/plans/2026-12-02-https-fetch.md`.
-  - **Every line number below was taken at `cd277c6c`, or from #253's plan, before #253 merged.** Re-check each one against the merged `main` first, and fix the plan in its first commit where they moved. `src/package.*`, `src/cache.*`, `src/archive.*`, the 10.9 spec section and the runner's lock cases exist only after #253.
+  - **Every line number below was re-checked at `db5b4d2c`** (`main` with #253, PR #269, and #257, PR #276, merged), and corrected where it had moved since `cd277c6c` and #253's plan.
 - **Repository rules:**
   - `docs/rig-spec.md` is the source of truth. Each task changes it in the same commit as the behaviour it describes.
   - `site/features.md` extends #253's **Libraries** bullet.
@@ -54,7 +54,7 @@
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c build.bat
     .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; .\bin\run-tests.exe
     ```
-  - **Linux** (WSL, never `/mnt/c`). If needed, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/254 issue/254-https-fetch`. Then, from Git Bash:
+  - **Linux** (WSL, never `/mnt/c`). If needed, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/254 issue/254-https`. Then, from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
     set -e
@@ -74,25 +74,29 @@
     - Commit as `Nuno Silva` with the personal address. Check `git config user.email` first: never the work address.
     - No assistant, tool or session is mentioned anywhere: no `Co-Authored-By`, no trailers, no session links, in commits or in the PR.
   - A reviewer checks each task before the next starts. An independent review of the whole branch runs before the PR is marked ready. Every code and test finding gets fixed, minor ones included. Doc polish never holds the PR: it becomes `documentation` issues.
-  - **Order:**
-    - Tasks 1 (hosts, pure), 2 (vendoring and build) and 3 (HTTP, pure) touch different files, apart from `tests/unit/unit.cpp`'s list and `src/all.cpp`, so they may run in parallel worktrees.
+  - **Order:** the tasks run in order, 1 to 5.
+    - Task 1 creates `src/net.h`, `src/net.cpp` and `tests/unit/test_net.cpp`, which Tasks 2, 3 and 4 add to; Task 3 also consumes Task 1's `Url`. Task 2's build changes are otherwise independent of Tasks 1 and 3.
     - Task 4 needs 2 and 3. Task 5 needs all of them.
 
-## Facts (probed 2026-12-02; line numbers at `cd277c6c` unless marked #253)
+## Facts (probed 2026-12-02; line numbers at `db5b4d2c`)
 
-1. **What #253 provides** (its plan; only the plan is pushed so far, so re-check the names once it's merged):
-   - `bool fetch_files(Arena *a, String project_directory, String url, String tag, Array<Archive_File> *files, String *source, String *why)` is "the one place #254 adds https behind" (#253 Task 5). `*source` is what messages name the archive by.
-   - `https://` lines give `'json' (v0.1.0) is at https://…; rig can't fetch https:// URLs yet, only file:// ones` (#253 Decision 13). The runner case `fetch_https_not_yet` pins it, and so does `get_refusals`' last bullet (#253 Task 6). Task 5 removes both.
-   - `struct Lock_Dependency { String name, url, tag, checksum; Array<String> via; s64 line; }` is read by `project_read_lock` (#253 Decision 8; URLs are `https://` or `file://`, checked when fetched).
+1. **What #253 provides** (merged; names checked at `db5b4d2c`):
+   - `bool fetch_files(Arena *a, String project_directory, String url, String tag, Array<Archive_File> *files, String *source, String *why)` (`package.h:61`, `package.cpp:105-127`) is "the one place #254 adds https behind" (#253 Task 5). `*source` is what messages name the archive by. When it's empty, `*why` is the rest of a message that starts with `'NAME' (TAG)`, beginning with its own `": "` or `" "`, and the caller prints the two together (`package.cpp:182-186`, `534-537`).
+   - `rig get`'s `get_library` reads a `file://` library's files first, but defers an `https://` one until after its name and lock checks, only to refuse it (`package.cpp:527-548`, `608-612`).
+   - `https://` lines give `'json' (v0.1.0) is at https://…; rig can't fetch https:// URLs yet, only file:// ones` (#253 Decision 13). The runner case `fetch_https_not_yet` (`runner.cpp:5910-5925`) pins it, and so do `get_refusals`' `https` and `https-as` entries (`runner.cpp:6561-6566`; #253 Task 6). Task 5 removes all three.
+   - `struct Lock_Dependency { String name, url, tag, checksum; Array<String> via; s64 line; }` (`load.h:250-255`) is read by `project_read_lock` (#253 Decision 8; URLs are `https://` or `file://`, checked when fetched). `package.cpp:648` builds one by position, `{name, url, tag, checksum, {}, 0}`.
    - `String lock_set_dependency(Arena *, String text, const Lock_Dependency *)` writes the lock in aligned columns (#253 Decision 14, Settled 4).
+   - **Both read a line's words with `lock_words(line, words, 6)`** (`load.cpp:320`, `package.cpp:333`; `lock_words` is `static` in `load.cpp:110`, reached from `package.cpp` through the unity build), and each tells a dependency's line by its shape, 4 words or 6 with `via` (`load.cpp:346`, `package.cpp:335`). A line with the `gitea` marker and `via` has 7 words, so both read 7, and both shapes gain the marker's 5 and 7 (Decision 3).
    - `bool library_name(...)` takes the URL's last segment, without a leading `rig-`.
    - `#253 Q 5` (settled): one URL has one name in a lock.
-   - `archive_files(Arena *, String bytes, Array<Archive_File> *, String *why)`, `ARCHIVE_MAX_BYTES = 1ull << 30` and `archive_size_text` are in `src/archive.h` (seen in the #253 worktree: `archive.h:18, 54`).
-   - `os_environment(Arena *, String name, String *value)` is in `os.h` (#253 Task 3).
-   - The runner's lock cases each run in `.build/tests/lock/CASE/` with their own `RIG_CACHE` (#253 Decision 15).
+   - `archive_files(Arena *, String bytes, Array<Archive_File> *, String *why)`, `ARCHIVE_MAX_BYTES = 1ull << 30` and `archive_size_text` are in `src/archive.h` (`:113`, `:19`, `:56`). `archive_size_text(8)` is `8 bytes`.
+   - `void sha256(String bytes, u8 out[32])` is in `base.h:424` (#253).
+   - `os_environment(Arena *, String name, String *value)` is in `os.h:226` (#253 Task 3).
+   - The runner's lock cases each run in `.build/tests/lock/CASE/` with their own `RIG_CACHE` (#253 Decision 15). Their list is `lock_tests` (`runner.cpp:6984`), which takes `passed` and `failed` but no `skipped` count: the network cases need one, as `debug_tests`' `(*skipped)++` (`runner.cpp:7699`).
 2. **The command line:**
-   - `print_usage` is at `main.cpp:5-10`, and the dispatch at `:43-65`. #253 adds `rig get URL@TAG [as NAME]` and `rig fetch [--verify]`.
-   - `CONTRIBUTING.md:39-43` repeats the usage.
+   - `print_usage` is at `main.cpp:6-14`, and the dispatch at `:52-76` (in `run_command`). #253 added `rig get URL@TAG [as NAME]` and `rig fetch [--verify]`.
+   - `main.cpp:3` includes `"package.h"`, the only file of `src/` outside `package.*` that names it, and `main.cpp:68`, `:73` call `command_get` and `command_fetch`.
+   - `CONTRIBUTING.md:39-45` repeats the usage, and `runner.cpp:3255-3262`'s expected usage text pins it.
 3. **The builds:**
    - **`build.sh`:**
      - `RUNTIME_CC` (the pinned `clang`, used as C) is at `:47`;
@@ -108,10 +112,10 @@
 4. **Packaging and CI:**
    - **`scripts/package_linux.sh`:** `files=` at `:37`, the licence copies at `:50-51`, and its header comment lists the archive's files (`:16-18`).
    - `scripts/package_windows.bat` doesn't change.
-   - `third_party/README.md:5-8` is the licence table. `CONTRIBUTING.md:121` lists the archives' contents.
+   - `third_party/README.md:5-8` is the licence table. `CONTRIBUTING.md:130` lists the archives' contents.
    - **`ci.yml`:**
      - the Linux end-to-end steps set `RIG_DEBUGGER_TESTS: required` (`:52`, `:78`);
-     - the `debian:stable-slim` step (`:55-63`) runs `bin/unit-tests && bin/run-tests` in an image with no `ca-certificates`.
+     - the `debian:stable-slim` step (`:62-65`, its comment `:55-61`) runs `bin/unit-tests && bin/run-tests` in an image with no `ca-certificates`.
    - **`release.yml`:** Linux's end-to-end step is at `:155-159`. Windows' at `:235-236` is the only Windows run on GitHub.
    - `renovate.json` tracks LLVM with a regex manager, behind dashboard approval.
 5. **What the hosts serve** (`curl -sI`/`-D -`, HTTP/1.1, 2026-12-02):
@@ -146,7 +150,7 @@
      | `self-signed.badssl.com`, `untrusted-root.badssl.com` | `12175`, flags `0x8` (`INVALID_CA`) | |
 
    - **A local server** that answers plain HTTP, sends a TLS fatal alert, or closes at once gives `12030` (`ERROR_WINHTTP_CONNECTION_ERROR`) with no secure-failure flags. So on Windows only a certificate problem can be told apart as a TLS failure.
-7. **mbedTLS 4.1.2 LTS** (probed in WSL `~/rig-scratch/p254-41`):
+7. **mbedTLS 4.1.2 LTS** (probed in WSL `~/rig-scratch/p254-41`; the checksum, the counts, the layout, the error codes and the warning-free compile of the 110 files with the pinned clang re-checked at `~/rig-scratch/p254-check`):
    - **The release:**
      - `mbedtls-4.1.2.tar.bz2`, released 2026-11-16, 6.5 MB, SHA-256 `392215e5e4846df04e2f4c4516079303bd73edde837d8f3e68fb4d4d7ddf0126` (it matches the release's `mbedtls-4.1.2-sha256sum.txt`);
      - the latest 4.1.x. `BRANCHES.md` says 4.1 LTS is supported until March 2029.
@@ -207,10 +211,12 @@
    - Its tree checksum, by #253's recipe, is `sha256-7a9c4ddd4f0108b3dc687154b4cc86edcaae6c3bb7fee3c7dd0a7e3ed1b0b663`.
    - It has no top-level `module.rig`, so `rig get` refuses it as no Rig module. `rig fetch` of a lock line takes it.
 9. **The runner:**
-   - `debugger_required()` (`runner.cpp:5065-5068`) reads `RIG_DEBUGGER_TESTS`. Skips print `SKIP` and are counted (`:5141`).
-   - `TIMEOUT` is 60 s (`:373`). `os_run_for(…, seconds, …)` takes its own.
-10. **Unit tests read the repository's files** relative to the working directory, the root: `test_checker.cpp:19973` reads `modules/*/README.md`, and `test_ir.cpp:3815` lists `tests/run`. So a test that scans `src/` is in the suite's style.
-11. **Nothing in `src/` today** uses sockets, `getaddrinfo`, WinHTTP or mbedTLS (`grep` at `cd277c6c`).
+   - `debugger_required()` (`runner.cpp:7595-7598`) reads `RIG_DEBUGGER_TESTS`. Skips print `SKIP` and are counted (`:7697-7699`).
+   - `TIMEOUT` is 60 s (`:541`). `os_run_for(…, seconds, …)` takes its own.
+10. **Unit tests read the repository's files** relative to the working directory, the root: `test_checker.cpp:20228` reads `modules/*/README.md`, and `test_ir.cpp:3861` lists `tests/run`. So a test that scans `src/` is in the suite's style.
+    - `test_os.cpp:75-90`'s `variable_save`, `variable_set` and `variable_restore` set an environment variable for a test and put it back (`test_cache.cpp` uses them), so `test_net.cpp` goes after `test_os.cpp` in `unit.cpp`'s list.
+    - The tests run in the order they're defined, and `bin/unit-tests NAME` runs those whose name or file's name contains NAME.
+11. **Nothing in `src/` today** uses sockets, `getaddrinfo`, WinHTTP or mbedTLS (`grep` at `db5b4d2c`; `os.h` mentions "socket" only in comments, never `socket(`).
 
 ## Decisions this plan makes
 
@@ -232,7 +238,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Sett
    - **`rig get` without `--gitea`** on a URL that the lock already has with `gitea` keeps the marker. That's an update.
    - **An unknown host without the marker** is refused, and the message names `--gitea`.
 3. **The lock's marker** (`Lock_Dependency.gitea`, `bool`):
-   - **The EBNF** in 10.9 becomes `dependency = name, ws, url, [ws, "gitea"], ws, tag, ws, checksum, [ws, "via", ws, names]`.
+   - **The EBNF** in 10.9 (in its own notation, byte by byte) becomes `dependency_line = [ blank ] module_name blank url [ blank "gitea" ] blank tag blank checksum [ blank "via" blank module_name { "," module_name } ] [ blank ] line_end .`, with the reading rule below to settle a tag named `gitea`.
    - **Reading:** a line has the marker when it has at least 5 words, its third word is `gitea`, and its fifth is a checksum. Otherwise the third word is the tag. So a tag named `gitea` still reads.
    - **A marker on a `file://` URL** is the error `'gitea' marks a Gitea or Forgejo server's https:// URL, not a file:// one`.
    - **Whether the host is known** is checked by `rig fetch`/`rig get`, not by the loader. The loader learns no host names.
@@ -307,7 +313,8 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Sett
    - **An HTTP status:**
      - `HTTP 403 (forbidden); the host may be limiting how often it's asked, so try again later`;
      - `HTTP 429 (too many requests); try again later` (+ ` in N seconds` from `Retry-After`);
-     - `HTTP 5xx (…); the host failed, so try again later`, with the phrase from a fixed table (500, 502, 503, 504), else `HTTP NNN`.
+     - `HTTP 5xx (…); the host failed, so try again later`, with the phrase from a fixed table (500, 502, 503, 504), else `HTTP NNN`;
+     - any other status: `HTTP 404 (not found)` for 404 (Task 3's `https_get_failures`; the package turns a 404 into Decision 10's tag message), else `HTTP NNN`.
    - **The answer:**
      - `more than 5 redirects`;
      - `a redirect to 'URL', which isn't https://`;
@@ -318,7 +325,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Sett
      - `HOST sent it encoded as 'br', which rig doesn't read`.
 10. **What the commands print** (package):
     - `rig fetch`'s failures: `rig: error: 'NAME' (TAG): cannot fetch ARCHIVE_URL: REASON`.
-    - `rig get`'s: `rig: error: cannot fetch ARCHIVE_URL: REASON`, since the name may not be known yet.
+    - `rig get`'s: `rig: error: cannot fetch ARCHIVE_URL: REASON`, since the name may not be known yet. So every one of `rig get`'s `https://` refusals below (the hosts', the URL's shape, the missing tag) is said without #253's `'NAME' (TAG)` in front, while `rig fetch` says each after it, as `fetch_files`' `*why` convention has it (Fact 1); a `file://` URL's stay as #253 says them.
     - **A `404` or `410`** is the missing tag: `… REPO_URL has no tag 'TAG', or isn't a public repository (HTTP 404 from LAST_URL)`, where LAST_URL is the URL that answered (codeload, for GitHub).
     - `*source`, for #253's archive errors, is ARCHIVE_URL: `rig: error: https://…/v1.tar.gz: 'x/l.rig' is a symbolic link; …`.
     - **An unknown host:**
@@ -342,7 +349,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Sett
     - **`scripts/get_mbedtls.sh`** (`VERSION=4.1.2`, `SHA256=392215e5e4846df04e2f4c4516079303bd73edde837d8f3e68fb4d4d7ddf0126`):
       1. it downloads `mbedtls-$VERSION.tar.bz2` from the GitHub release and checks it;
       2. it removes `third_party/mbedtls`;
-      3. it copies that list in, with `find DIR -maxdepth 1 -type f \( -name '*.c' -o -name '*.h' \)` per directory.
+      3. it copies that list in, with `find DIR -type f \( -name '*.c' -o -name '*.h' \)` per directory, keeping each file's path. Recursive, since the public headers are in subdirectories (`include/mbedtls/`, `include/mbedtls/private/`, `tf-psa-crypto/include/psa/`, `tf-psa-crypto/include/tf-psa-crypto/`, `…/mbedtls/private/` and so on): `-maxdepth 1` copies 188 files and no public header. The source directories have no subdirectory, so this gives exactly Fact 7's 281.
 
       It's the only way the tree changes. The script's header names the list, and why each directory is there.
     - **`build.sh`:**
@@ -391,7 +398,8 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Sett
 
 **Spec sections:**
 - **10.9 "Hosts"** (new): the four known hosts and their archive URLs, GitLab's nested groups, `--gitea` and its marker, the URL's normal form, and Decision 10's refusals.
-- **10.9:** the lock's EBNF gains `[ws, "gitea"]` (Decision 3).
+- **10.9:** the lock's EBNF gains `[ blank "gitea" ]` (Decision 3).
+- **10.1:** the usage line becomes `rig get [--gitea] URL@TAG [as NAME]`, as `main.cpp`'s does in this task (the runner's usage case says it's spec 10.1's). Task 5 changes the rest of 10.1.
 - **9.3:** the messages.
 
 **Files:**
@@ -401,7 +409,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Sett
   - `src/load.h`, `src/load.cpp` (the marker, in `project_read_lock`);
   - `src/package.h`, `src/package.cpp` (`host_archive_url`, `repo_url_normal`, the marker in `lock_set_dependency`, `--gitea` in `command_get`, and the unknown-host and known-host refusals in `fetch_files`; a known host still gives #253's "can't fetch https:// URLs yet" until Task 5);
   - `src/main.cpp` (the usage);
-  - `tests/runner.cpp`, `tests/unit/unit.cpp`, `tests/unit/test_load.cpp`, `tests/unit/test_package.cpp`;
+  - `tests/runner.cpp` (the new cases, and the usage pinned at `:3255-3262`), `tests/unit/unit.cpp`, `tests/unit/test_load.cpp`, `tests/unit/test_package.cpp`;
   - `CONTRIBUTING.md` (the usage), `docs/rig-spec.md`.
 
 **Interfaces:**
@@ -422,8 +430,11 @@ bool url_resolve(Arena *a, const Url *base, String reference, Url *out, String *
 // The lock's form of a repository URL: lowercase host, no trailing '/' or ".git"; false with *why (Decision 2).
 bool repo_url_normal(Arena *a, String url, String *normal, String *why);
 // The archive URL of repo_url@tag (Decision 2); false with *why, one of Decision 10's sentences.
-bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, String *archive_url, String *why);
-// fetch_files gains `bool gitea` after `tag`.
+// `from_get`: the unknown-host and known-host refusals in rig get's words (naming --gitea), else in a
+// lock line's (rig fetch), since Decision 10 words them differently.
+bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool from_get, String *archive_url,
+                      String *why);
+// fetch_files gains `bool gitea, bool from_get` after `tag`, passed to host_archive_url.
 ```
 
 - [ ] **Step 1: Write the failing tests.**
@@ -508,7 +519,7 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, String 
   - **Linux,** `mbedtls_is_built_in`:
     - `MBEDTLS_VERSION_STRING` is `"4.1.2"`, and `TF_PSA_CRYPTO_VERSION_STRING` is `"1.1.2"`;
     - `psa_crypto_init() == PSA_SUCCESS`;
-    - `psa_hash_compute(PSA_ALG_SHA_256, "abc", …)` gives 32 bytes equal to #253's `sha256` of `"abc"`, `ba7816bf…20015ad`.
+    - `psa_hash_compute(PSA_ALG_SHA_256, "abc", …)` gives 32 bytes equal to #253's `sha256` (`base.h`) of `"abc"`, `ba7816bf…20015ad`.
   - **Windows,** `winhttp_is_linked`: `WinHttpCheckPlatform()` is `TRUE`.
 - [ ] **Step 3: Run it to see it fail.** Run `./build.sh` in WSL and `build.bat`. Expected: Linux fails to compile, since `mbedtls/version.h` isn't found; Windows fails to link, with an unresolved `WinHttpCheckPlatform`.
 - [ ] **Step 4: Change the builds and packaging** (Decision 13, and the files above). The renovate rule is:
@@ -527,7 +538,7 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, String 
 **Spec sections:** **10.9 "The network"** (new): HTTPS only; at most 5 redirects, each to `https://`; Decision 5's request and its no-retry rule; the error kinds. **9.4:** the limits (5 redirects, 30 s to connect, 60 s without data, 64 KiB of headers, 1 GiB fetched).
 
 **Files:**
-- Modify: `src/net.h`, `src/net.cpp`, `tests/unit/test_net.cpp`.
+- Modify: `src/net.h`, `src/net.cpp`, `src/package.cpp` (`net_permit()` in `command_get` and `command_fetch`), `tests/unit/test_net.cpp`, `docs/rig-spec.md`.
 
 **Interfaces:**
 - Consumes: Task 1's `Url`, `url_parse`, `url_resolve` and `url_text`; #253's `ARCHIVE_MAX_BYTES`.
@@ -596,8 +607,8 @@ String http_status_reason(Arena *a, s32 status, String retry_after);  // Decisio
     - `503`;
     - `Content-Encoding: br` → Decision 9's sentence;
     - a transport failure (`NET_TLS`, a reason) passes through as `why`.
-  - `network_refused_unless_permitted`: before `net_permit()`, `https_get` gives `rig opens network connections only for rig get and rig fetch` and never calls its transport. The debug assert is skipped in this test through the test hook `net_assert_permitted` (a `bool`, true in rig).
-  - `network_code_stays_in_its_files`: for every file in `src/` but `net.h`, `net.cpp`, `net_windows.cpp`, `net_linux.cpp`, `package.h`, `package.cpp` and `all.cpp`, none of these appears in its text: `https_get`, `net_get_once`, `net_permit`, `Net_Get_Once`, `fetch_files`, `"net.h"`, `"package.h"`, `winhttp`, `WinHttp`, `mbedtls`, `psa_crypto`, `getaddrinfo`, `socket(`. Only `main.cpp` may name `command_get` and `command_fetch`. A failure names the file and the word.
+  - `network_refused_unless_permitted`: before `net_permit()`, `https_get` gives `rig opens network connections only for rig get and rig fetch` and never calls its transport. The debug assert is skipped in this test through the test hook `net_assert_permitted` (a `bool`, true in rig). Nothing undoes `net_permit()`, and the tests run in the order they're defined (Fact 10), so this test is defined in `test_net.cpp` before every test that calls `net_permit()`, `https_get_redirects` and `https_get_failures` among them.
+  - `network_code_stays_in_its_files`: for every file in `src/` but `net.h`, `net.cpp`, `net_windows.cpp`, `net_linux.cpp`, `package.h`, `package.cpp` and `all.cpp`, none of these appears in its text: `https_get`, `net_get_once`, `net_permit`, `Net_Get_Once`, `fetch_files`, `"net.h"`, `"package.h"`, `winhttp`, `WinHttp`, `mbedtls`, `psa_crypto`, `getaddrinfo`, `socket(`, `command_get`, `command_fetch`. `main.cpp` alone may name `"package.h"`, `command_get` and `command_fetch`, which it includes and calls today (Fact 2). A failure names the file and the word.
 - [ ] **Step 2: Run them to see them fail.** Run `bin\unit-tests.exe http_` and `bin\unit-tests.exe network_`. Expected: compile errors.
 - [ ] **Step 3: Implement** Decisions 5, 6, 9 and 11 in `net.cpp`, with `net_permit()` called first thing in `command_get` and `command_fetch` (`package.cpp`).
 - [ ] **Step 4: Write the spec, then run the tests.** Run both hosts' full commands. Expected: all pass.
@@ -612,7 +623,7 @@ String http_status_reason(Arena *a, s32 status, String retry_after);  // Decisio
 
 **Files:**
 - Create: `src/net_windows.cpp`, `src/net_linux.cpp`, `tests/net/untrusted-ca.pem`. It's a self-signed P-256 certificate, `CN=rig-test-untrusted`, valid for 100 years, made with `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=rig-test-untrusted -days 36500 -keyout /dev/null -out tests/net/untrusted-ca.pem`. The recipe goes in `CONTRIBUTING.md`'s list of test files.
-- Modify: `src/net.h`, `src/net.cpp` (`ca_bundle_candidates`), `src/all.cpp`, `tests/unit/test_net.cpp`.
+- Modify: `src/net.h`, `src/net.cpp` (`ca_bundle_candidates`), `src/all.cpp`, `tests/unit/test_net.cpp`, `docs/rig-spec.md` (10.9 "The network"), `CONTRIBUTING.md` (the certificate's recipe).
 
 **Interfaces:**
 - Consumes: Task 3's `Http_Response`, `Net_Failure`, `http_request_text` and `http_parse_response`; Task 2's build.
@@ -647,7 +658,7 @@ Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file);
 ### Task 5: `rig get` and `rig fetch` over HTTPS, the live tests, and the docs
 
 **Spec sections:**
-- **10.1:** `rig get [--gitea] URL@TAG [as NAME]`, and the paragraphs on `get` and `fetch` say `https://` and its hosts. The "yet" sentences go.
+- **10.1:** the paragraphs on `get` and `fetch` say `https://` and its hosts (the usage line has `[--gitea]` since Task 1). The "yet" sentences go, there and in 10.9's **Fetching** and **Getting a library**.
 - **10.9:** fetching over HTTPS: what is downloaded (the archive URL of Task 1), Decision 10's messages, and offline builds unchanged.
 - **9.3:** the messages.
 
@@ -670,7 +681,7 @@ Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file);
     - `build_and_check_stay_offline`: a project whose lock has `json https://github.com/WoozChucky/rig-json v0.1.0 sha256-0f…` and an empty cache.
       - `rig build main.rig` and `rig check main.rig`, with `main.rig` = `#import "json"; main :: () {}`, each give #253's `'json' (v0.1.0) isn't in the cache; run rig fetch`.
       - The cache stays empty: no `sha256-*` and no `.partial-*`.
-    - #253's `fetch_https_not_yet` and `get_refusals`' https bullet are removed.
+    - #253's `fetch_https_not_yet` and `get_refusals`' `https` and `https-as` entries are removed.
   - **Network** (Decision 12):
     - `network_fetch_github`: `rig fetch` in a copy of `tests/projects/fetched_from_github` prints `fetched rig_source v0.2.0` and exits 0. `CACHE/sha256-7a9c4ddd…b663/VERSION` holds `0.2.0\n` (checked in the probe), and no `.partial-*` is left. A second `rig fetch` prints nothing.
     - `network_missing_tag`: the lock line with `v9.9.9` and any checksum → exactly `rig: error: 'rig_source' (v9.9.9): https://github.com/WoozChucky/rig has no tag 'v9.9.9', or isn't a public repository (HTTP 404 from https://codeload.github.com/WoozChucky/rig/tar.gz/refs/tags/v9.9.9)`, exit 1.
@@ -683,12 +694,12 @@ Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file);
   3. a 404 or 410 → Decision 10's tag message, any other failure → `cannot fetch ARCHIVE_URL: WHY`;
   4. `archive_files`, with `*source` = ARCHIVE_URL.
 
-  `rig get` writes `repo_url_normal`'s URL and the `gitea` marker. Then add the runner's `RIG_NETWORK_TESTS` gate (Decision 12, documented in its header and in `CONTRIBUTING.md` beside `RIG_DEBUGGER_TESTS`), and set it in both workflows.
+  `rig get` writes `repo_url_normal`'s URL and the `gitea` marker. Its `https://` branch reads the files first, as its `file://` one does (Fact 1), so the `module.rig` check, the name from the library's own lock and the checksum apply to both. Then add the runner's `RIG_NETWORK_TESTS` gate (Decision 12, documented in its header and in `CONTRIBUTING.md` beside `RIG_DEBUGGER_TESTS`), and set it in both workflows.
 - [ ] **Step 4: The docs.**
   - **`site/features.md`:** #253's **Libraries** bullet says `rig get https://github.com/OWNER/REPO@TAG`, names the four hosts and `--gitea`, and says that fetching is HTTPS only, through WinHTTP or mbedTLS, with builds never using the network.
   - **`README.md`:** one line after **Programs and modules**: `- **Libraries:** \`rig get https://github.com/OWNER/REPO@TAG\` locks a library in \`rig.lock\` by its files' checksum, \`rig fetch\` fills the cache over HTTPS, and builds stay offline.`
   - Finish the `## Changed` list.
-- [ ] **Step 5: Run the tests.** Run both hosts' full commands with `RIG_NETWORK_TESTS=required`, and once without it, which shows the four `SKIP`s. Then run both release builds with both test programs, `scripts/package_linux.sh`, and `cd site && npm ci && npm run docs:build`. Expected: everything passes.
+- [ ] **Step 5: Run the tests.** Run both hosts' full commands with `RIG_NETWORK_TESTS=required`, and once without it, which shows the network cases' `SKIP`s: four on Linux, three on Windows, which has no `network_untrusted_ca`. Then run both release builds with both test programs, `scripts/package_linux.sh`, and `cd site && npm ci && npm run docs:build`. Expected: everything passes.
 - [ ] **Step 6: Commit.** `git commit -m "Fetch libraries over HTTPS in rig get and rig fetch"`, then push. The independent review of the whole branch follows. The PR stays a draft, for the maintainer to mark ready.
 
 ## Not in this plan
@@ -738,7 +749,7 @@ None open. The four questions below were answered: see "Settled by the maintaine
 ## Settled by the maintainer
 
 1. **mbedTLS: 4.1 LTS now, not 3.6.** The plan uses the latest 4.1.x, **4.1.2** (with TF-PSA-Crypto 1.1.2), supported until March 2029.
-   - This departs from the issue's "mbedTLS 3.6 LTS" by the maintainer's decision. The spec and `third_party/README.md` name 4.1.2.
+   - This departed from the issue's first "mbedTLS 3.6 LTS" by the maintainer's decision; the issue now says 4.1 LTS, and its comment records the four answers. The spec and `third_party/README.md` name 4.1.2.
    - Fact 7 is its probe: checksum, layout, 110 files compiled with no warnings, TLS 1.3 to the five hosts with hostname checking.
    - What follows from it:
      - Decision 7: `psa_crypto_init` and no RNG setup; the session-ticket return read past;
