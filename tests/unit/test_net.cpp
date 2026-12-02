@@ -1,11 +1,23 @@
 // test_net.cpp: rig's network code (issue #254): the https:// URLs it
 // fetches from, as url_parse reads them and url_resolve follows a
 // redirect's Location from them. Pure, so the same on both hosts, and no
-// test here opens a connection.
+// test here opens a connection. Then, by host, that the library under each
+// host's HTTPS is in the build: mbedTLS, which build.sh compiles into rig
+// on Linux, and WinHTTP, which build.bat links on Windows.
 
 #include "test.h"
 
 #include "../../src/net.h"
+
+#ifdef _WIN32
+#include <winhttp.h>  // WinHttpCheckPlatform
+#else
+// From third_party/mbedtls, whose public headers build.sh puts on the
+// include path.
+#include "mbedtls/version.h"        // MBEDTLS_VERSION_STRING
+#include "psa/crypto.h"             // psa_crypto_init, psa_hash_compute
+#include "tf-psa-crypto/version.h"  // TF_PSA_CRYPTO_VERSION_STRING
+#endif
 
 // url_parse's answer for `text`: "HOST PORT PATH", or why it isn't a URL
 // rig fetches, as a C string for CHECK_STR, and whether it is one.
@@ -147,3 +159,31 @@ TEST(url_text_leaves_out_443) {
     CHECK_STR(url_text(&a, &url), "https://h:8443/p?q");
     arena_free(&a);
 }
+
+// --- The libraries under HTTPS (issue #254) ---
+
+#ifdef _WIN32
+// WinHTTP is linked: WinHttpCheckPlatform, its cheapest call, which asks
+// only whether this Windows has it. Every Windows rig runs on does.
+TEST(winhttp_is_linked) {
+    CHECK(WinHttpCheckPlatform() == TRUE);
+}
+#else
+// mbedTLS is compiled into rig, the release third_party/README.md names:
+// its version and TF-PSA-Crypto's, then its cryptography started and asked
+// for SHA-256, which must agree with rig's own sha256 (base.h) on FIPS
+// 180-4's "abc".
+TEST(mbedtls_is_built_in) {
+    Arena a = arena_make();
+    CHECK_STR(MBEDTLS_VERSION_STRING, "4.1.2");
+    CHECK_STR(TF_PSA_CRYPTO_VERSION_STRING, "1.1.2");
+    CHECK(psa_crypto_init() == PSA_SUCCESS);
+    u8 digest[32] = {};
+    size_t length = 0;
+    CHECK(psa_hash_compute(PSA_ALG_SHA_256, (const u8 *)"abc", 3, digest, sizeof digest, &length) == PSA_SUCCESS);
+    CHECK_EQ(length, 32);
+    CHECK_STR(hex_lower(&a, digest, 32), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK_STR(hex_lower(&a, digest, 32), string_cstr(&a, sha256_hex(&a, str("abc"))));
+    arena_free(&a);
+}
+#endif

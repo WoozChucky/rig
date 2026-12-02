@@ -1,10 +1,14 @@
 # Third-party licences
 
-Rig's compiler links LLVM's libraries statically, and its release archives ship LLVM's linker beside it (`ld.lld` on Linux, `lld-link.exe` on Windows). LLVM is under the Apache License 2.0 with LLVM Exceptions, which asks that whoever receives it gets a copy of the licence, so the archives carry these two files (CONTRIBUTING.md, "Releasing"):
+Rig's compiler links LLVM's libraries statically, and its release archives ship LLVM's linker beside it (`ld.lld` on Linux, `lld-link.exe` on Windows). LLVM is under the Apache License 2.0 with LLVM Exceptions, which asks that whoever receives it gets a copy of the licence. On Linux the compiler also links mbedTLS and TF-PSA-Crypto, its TLS for `rig get` and `rig fetch`, each under Apache-2.0 OR GPL-2.0-or-later; Rig takes them under the Apache License 2.0, which asks the same. Windows' compiler uses WinHTTP and links neither. So the archives carry these files (CONTRIBUTING.md, "Releasing"):
 
 | File | In the archives as | From |
 |---|---|---|
 | `llvm/LICENSE.TXT` | `LICENSE-LLVM.txt` | `llvm/LICENSE.TXT` of llvm-project at `llvmorg-23.1.5` |
 | `lld/LICENSE.TXT` | `LICENSE-LLD.txt` | `lld/LICENSE.TXT` of llvm-project at `llvmorg-23.1.5` |
+| `mbedtls/LICENSE` | `LICENSE-MBEDTLS.txt`, in the Linux archive only | `LICENSE` of the mbedTLS 4.1.2 release |
+| `mbedtls/tf-psa-crypto/LICENSE` | `LICENSE-TF-PSA-CRYPTO.txt`, in the Linux archive only | `tf-psa-crypto/LICENSE` of the mbedTLS 4.1.2 release (TF-PSA-Crypto 1.1.2) |
 
 They are copied byte for byte. LLVM's release archives, which `scripts/get_llvm.sh` and `get_llvm.bat` download, don't include them. When the scripts' pinned version changes, copy the new release's two files here and change the tag above.
+
+`mbedtls/` is upstream's source of mbedTLS 4.1.2 LTS and of TF-PSA-Crypto 1.1.2, which its release carries in `tf-psa-crypto/`: the subset `build.sh` compiles, the `.c` and `.h` files of the directories `scripts/get_mbedtls.sh` lists, with the two licences, byte for byte and at their paths in the release, its default configs included. That script is the only way it changes: it downloads the pinned release, checks its SHA-256, and copies the subset in again, so never edit a file here. When its pinned version changes, run it and change the versions above.

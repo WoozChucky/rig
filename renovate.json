@@ -22,6 +22,15 @@
       "prBodyNotes": [
         "**This pull request isn't complete as Renovate opens it.** Renovate changes only `VERSION=` in `scripts/get_llvm.sh` and `scripts/get_llvm.bat`. The release is also the compiler that builds Rig: `get_llvm` keeps its clang, which `build.sh` and `build.bat` use, so this changes the clang every build, CI's and the release's included, is made with, and the debug and release builds both have to pass on it. Before it can merge:\n\n- [ ] Download both archives of the new release (`LLVM-{{{newVersion}}}-Linux-X64.tar.xz` and `clang+llvm-{{{newVersion}}}-x86_64-pc-windows-msvc.tar.xz`), and put their SHA-256s in `SHA256=` of each script.\n- [ ] Update the LLVM cache keys: `llvm-{{{currentVersion}}}-linux` in `.github/workflows/ci.yml` and `.github/workflows/release.yml`, and `llvm-{{{currentVersion}}}-windows` in `release.yml`.\n- [ ] Update what names the LLVM version: `git grep -n \"{{{currentVersion}}}\" -- . \":!deps\" \":!docs/superpowers\"` (CONTRIBUTING.md, README.md, docs/rig-spec.md's `rig version` and debug producer strings, any test that pins them).\n- [ ] Copy `llvm/LICENSE.TXT` and `lld/LICENSE.TXT` of llvm-project at `llvmorg-{{{newVersion}}}` into `third_party/llvm/` and `third_party/lld/`, byte for byte, and change the tag in `third_party/README.md`: the release archives ship them.\n- [ ] Run `get_llvm`, build, and run `bin/unit-tests` and `bin/run-tests` (with `RIG_DEBUGGER_TESTS=required`) on Windows and Linux, for a debug build and a release build (`build.bat release`, `./build.sh release`), each with no warnings from the new clang.\n- [ ] Afterwards, run `get_llvm` again in each checkout, so its `deps/` holds the new release."
       ]
+    },
+    {
+      "description": "mbedTLS, rig's TLS on Linux, held to its 4.1 LTS line: the release's SHA-256 in scripts/get_mbedtls.sh and the tree that script copies into third_party/mbedtls change with it, so an update waits for approval on the dashboard",
+      "matchPackageNames": ["Mbed-TLS/mbedtls"],
+      "allowedVersions": "/^4\\.1\\./",
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "**This pull request isn't complete as Renovate opens it.** Renovate changes only `VERSION=` in `scripts/get_mbedtls.sh`. The release's sources are committed in `third_party/mbedtls`, which `build.sh` compiles into rig on Linux. Before it can merge:\n\n- [ ] Put the SHA-256 of `mbedtls-{{{newVersion}}}.tar.bz2` in `SHA256=`, checked against the release's `mbedtls-{{{newVersion}}}-sha256sum.txt`.\n- [ ] Check that the release's `library/Makefile` and `tf-psa-crypto/core/crypto-library.make` still compile the same directories as `COMPILED` in `get_mbedtls.sh` and `MBEDTLS_DIRECTORIES` in `build.sh`, and the 110 `.c` files the script counts; change the lists and the count if not.\n- [ ] Run `scripts/get_mbedtls.sh` on Linux, and commit only what it writes.\n- [ ] Change the mbedTLS and TF-PSA-Crypto versions in `third_party/README.md` (TF-PSA-Crypto's is `TF_PSA_CRYPTO_VERSION_STRING` in `third_party/mbedtls/tf-psa-crypto/include/tf-psa-crypto/build_info.h`), and wherever else they're named: `git grep -n \"{{{currentVersion}}}\" -- . \":!third_party/mbedtls\" \":!docs/superpowers\"` (CONTRIBUTING.md, docs/rig-spec.md, `mbedtls_is_built_in` in tests/unit/test_net.cpp).\n- [ ] Build, and run `bin/unit-tests` and `bin/run-tests` on Linux, for a debug build and a release build (`./build.sh release`), with no warning from mbedTLS's compile."
+      ]
     }
   ],
   "customManagers": [
@@ -33,6 +42,15 @@
       "depNameTemplate": "llvm/llvm-project",
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^llvmorg-(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "The mbedTLS release scripts/get_mbedtls.sh copies into third_party/mbedtls",
+      "managerFilePatterns": ["/^scripts/get_mbedtls\\.sh$/"],
+      "matchStrings": ["VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "Mbed-TLS/mbedtls",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^mbedtls-(?<version>.+)$"
     }
   ]
 }
