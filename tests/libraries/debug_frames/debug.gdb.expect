@@ -1,9 +1,10 @@
-Breakpoint 1, greet_twice (x=21) at
+greet_twice (x=21) at
 lib/greet.c:11
 #0  greet_twice (x=21) at
 lib/greet.c:11
 twice_it (context=
-x=21) at @ROOT@/.build/tests/libraries/debug_frames/main.rig:18
-main () at @ROOT@/.build/tests/libraries/debug_frames/main.rig:22
+x=21) at @ROOT@/.build/tests/libraries/debug_frames/main.rig:23
+main () at @ROOT@/.build/tests/libraries/debug_frames/main.rig:27
 x = 21
+No symbol "greet" in current context.
 !No symbol table

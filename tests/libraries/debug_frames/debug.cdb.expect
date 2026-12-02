@@ -1,7 +1,7 @@
 greet_twice [@ROOT@\.build\tests\libraries\debug_frames\lib\greet.c @ 11]
 twice_it+
-@ROOT@\.build\tests\libraries\debug_frames\main.rig @ 18]
+@ROOT@\.build\tests\libraries\debug_frames\main.rig @ 23]
 main+
-@ROOT@\.build\tests\libraries\debug_frames\main.rig @ 22]
+@ROOT@\.build\tests\libraries\debug_frames\main.rig @ 27]
 x = 0n21
 !Private symbols

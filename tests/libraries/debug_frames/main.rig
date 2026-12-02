@@ -5,7 +5,12 @@
 // program's (its PDB, or its DWARF); linked dynamically, with --dynamic
 // greet, it stays the library's own (the DLL's PDB, found by the path the
 // DLL records, or the .so's DWARF). Either way the backtrace goes from
-// greet.c's line to twice_it's and main's in this file. cdb breaks at
+// greet.c's line to twice_it's and main's in this file; each build's own
+// expectations, debug.0.* and debug.1.*, tell which way it was: cdb names
+// the frame main!greet_twice or greet!greet_twice, and gdb lists
+// libgreet.so among the shared libraries in the dynamic build alone. The
+// library, `greet`, has no value, so gdb finds no `greet` to print (its
+// last command, as an error ends the script). cdb breaks at
 // greet.c's line, the function's in either build, where `bm *!greet_twice`
 // would stop first at the program's own greet_twice when it's linked
 // dynamically: the import thunk that jumps to the DLL's.

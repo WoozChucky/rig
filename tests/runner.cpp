@@ -225,7 +225,10 @@
 // program's), then has each build's program run under the host's
 // debugger, as the debugger tests below run theirs, with the absolute
 // paths of the script and the program, and what it prints must hold
-// NAME/debug.gdb.expect or NAME/debug.cdb.expect (case_debug_test); a
+// NAME/debug.gdb.expect or NAME/debug.cdb.expect, and also, on its own,
+// the build's NAME/debug.I.gdb.expect or NAME/debug.I.cdb.expect when
+// there's one, I being the build's line in `builds`, from 0, for what
+// tells the builds apart (case_debug_test); a
 // debugger that can't be started skips that step, SKIP and counted, but
 // the rest of the case is tested. A case with an error file,
 // NAME/expected.err or the host's expected.windows.err or
@@ -5071,19 +5074,29 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
 
 // Defined with the debugger tests, below: a debugger script's expectations
 // read and checked, and a built program run under the host's debugger.
-static String read_debugger_expectations(Arena *a, String script, String *expected);
-static String run_under_debugger(Arena *a, String script, String program, String expected, bool *skipped);
+static String read_debugger_expectations(Arena *a, String path, String *expected);
+static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
+                                 bool *skipped);
 
 // Build `index`'s program, `program`, run under the host's debugger with
-// the case's script, `script` (debug.cdb or debug.gdb), what it prints held
-// to `expected`, as a tests/debug program's is (run_under_debugger): both
+// the case's script, `script` (debug.cdb or debug.gdb in `source`), what it
+// prints held to `expected`, as a tests/debug program's is
+// (run_under_debugger), and to the build's own expectations too when the
+// case has them, debug.INDEX.cdb.expect or debug.INDEX.gdb.expect: both
 // paths are given absolute, as cdb needs the program's. {} when it holds,
 // otherwise why not, naming the build; with *skipped set when the debugger
 // can't be started and isn't required.
-static String case_debug_test(Arena *a, String script, String program, String expected, s64 index, bool *skipped) {
+static String case_debug_test(Arena *a, String source, String script, String program, String expected, s64 index,
+                              bool *skipped) {
+    String own = {};
+    String own_path = string_printf(a, STR_FMT "/debug.%lld.%s.expect", STR_ARG(source), (long long)index, DEBUGGER);
+    if (os_file_exists(own_path)) {
+        String why = read_debugger_expectations(a, own_path, &own);
+        if (why.count) return why;
+    }
     String here = os_current_directory(a);
     String why = run_under_debugger(a, path_absolute(a, here, script, HOST_IS_WINDOWS),
-                                    path_absolute(a, here, program, HOST_IS_WINDOWS), expected, skipped);
+                                    path_absolute(a, here, program, HOST_IS_WINDOWS), expected, own, skipped);
     if (!why.count || *skipped) return why;
     return string_printf(a, "build %lld under %s: " STR_FMT, (long long)index, DEBUGGER, STR_ARG(why));
 }
@@ -5162,7 +5175,7 @@ static String library_case_test(Arena *a, String rig, String unit_tests, String 
             return string_printf(a, "no " STR_FMT ": a case with a debugger script needs one for each host's debugger",
                                  STR_ARG(script));
         }
-        String why = read_debugger_expectations(a, script, &expected_debug);
+        String why = read_debugger_expectations(a, string_printf(a, STR_FMT ".expect", STR_ARG(script)), &expected_debug);
         if (why.count) return why;
         String errors = {};
         if (read_case_expectation(a, source, "err", &errors)) {
@@ -5211,7 +5224,7 @@ static String library_case_test(Arena *a, String rig, String unit_tests, String 
             String program = {};
             why = case_build_test(a, rig, source, dir, libraries, lines[i], i, has_errors, expected_err, &program);
             if (!why.count && script.count && !*debugger_skipped) {
-                why = case_debug_test(a, script, program, expected_debug, i, debugger_skipped);
+                why = case_debug_test(a, source, script, program, expected_debug, i, debugger_skipped);
                 // No debugger: said once, and the case's other steps go on.
                 if (*debugger_skipped) {
                     printf("SKIP debug tests/libraries/" STR_FMT ": " STR_FMT "\n", STR_ARG(name), STR_ARG(why));
@@ -7552,20 +7565,19 @@ static bool debugger_required() {
     return value && strcmp(value, "required") == 0;
 }
 
-// The expectations of the debugger script `script`, its SCRIPT.expect, in
-// *expected, with @ROOT@ put in place. {} when they're there and expect
-// something, otherwise what's wrong with them.
-static String read_debugger_expectations(Arena *a, String script, String *expected) {
-    if (!os_read_file(a, string_printf(a, STR_FMT ".expect", STR_ARG(script)), expected)) {
-        return string_printf(a, "no " STR_FMT ".expect", STR_ARG(script));
-    }
+// The debugger expectations in the file `path`, a script's SCRIPT.expect
+// or a library case's build's own, in *expected, with @ROOT@ put in place.
+// {} when they're there and expect something, otherwise what's wrong with
+// them.
+static String read_debugger_expectations(Arena *a, String path, String *expected) {
+    if (!os_read_file(a, path, expected)) return string_printf(a, "no " STR_FMT, STR_ARG(path));
     if (!has_a_wanted_piece(*expected)) {
-        return string_printf(a, STR_FMT ".expect expects nothing: a debugger test needs a piece of text to find",
-                             STR_ARG(script));
+        return string_printf(a, STR_FMT " expects nothing: a debugger test needs a piece of text to find",
+                             STR_ARG(path));
     }
     if (s64 line = empty_forbidden_line(*expected)) {
-        return string_printf(a, STR_FMT ".expect:%lld is a '!' with nothing after it: say what the debugger mustn't print",
-                             STR_ARG(script), (long long)line);
+        return string_printf(a, STR_FMT ":%lld is a '!' with nothing after it: say what the debugger mustn't print",
+                             STR_ARG(path), (long long)line);
     }
     *expected = replace_all(a, *expected, "@ROOT@", repository_root(a));
     return {};
@@ -7574,10 +7586,12 @@ static String read_debugger_expectations(Arena *a, String script, String *expect
 // `program`, already built, run under the host's debugger with the
 // commands of `script` (debugger_command, which says how each is given),
 // what the debugger prints, its stdout and stderr in one stream, held to
-// `expected` (read_debugger_expectations). {} when it holds, otherwise why
-// not; with *skipped set when the debugger can't be started and isn't
-// required.
-static String run_under_debugger(Arena *a, String script, String program, String expected, bool *skipped) {
+// `expected` (read_debugger_expectations), then on its own, from the
+// output's start again, to `also`, a library case's build's own
+// expectations (or none). {} when it holds, otherwise why not; with
+// *skipped set when the debugger can't be started and isn't required.
+static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
+                                 bool *skipped) {
     *skipped = false;
     Array<String> argv = debugger_command(a, script, program);
     Process_Result ran = {};
@@ -7595,15 +7609,19 @@ static String run_under_debugger(Arena *a, String script, String program, String
         return string_printf(a, STR_FMT " took longer than %d seconds; its output:\n" STR_FMT, STR_ARG(debugger), TIMEOUT,
                              STR_ARG(output));
     }
-    bool forbidden = false;
-    String unmet = first_unmet(expected, output, &forbidden);
-    if (unmet.count && forbidden) {
-        return string_printf(a, "%s printed \"" STR_FMT "\", which it mustn't; its output:\n" STR_FMT, DEBUGGER,
-                             STR_ARG(unmet), STR_ARG(output));
-    }
-    if (unmet.count) {
-        return string_printf(a, "%s didn't print \"" STR_FMT "\" (after the expectations before it); its output:\n" STR_FMT,
-                             DEBUGGER, STR_ARG(unmet), STR_ARG(output));
+    String sets[] = {expected, also};
+    for (String set : sets) {
+        bool forbidden = false;
+        String unmet = first_unmet(set, output, &forbidden);
+        if (unmet.count && forbidden) {
+            return string_printf(a, "%s printed \"" STR_FMT "\", which it mustn't; its output:\n" STR_FMT, DEBUGGER,
+                                 STR_ARG(unmet), STR_ARG(output));
+        }
+        if (unmet.count) {
+            return string_printf(a,
+                                 "%s didn't print \"" STR_FMT "\" (after the expectations before it); its output:\n" STR_FMT,
+                                 DEBUGGER, STR_ARG(unmet), STR_ARG(output));
+        }
     }
     return {};
 }
@@ -7618,7 +7636,7 @@ static String debug_test(Arena *a, String rig, String root, String name, bool *s
         return string_printf(a, "no " STR_FMT ": a debugger test needs a script for each host's debugger", STR_ARG(script));
     }
     String expected = {};
-    String why = read_debugger_expectations(a, script, &expected);
+    String why = read_debugger_expectations(a, string_printf(a, STR_FMT ".expect", STR_ARG(script)), &expected);
     if (why.count) return why;
 
     String program = string_printf(a, ".build/tests/" STR_FMT "%s", STR_ARG(name), EXE);
@@ -7630,7 +7648,7 @@ static String debug_test(Arena *a, String rig, String root, String name, bool *s
 #else
     (void)root;
 #endif
-    return run_under_debugger(a, script, program, expected, skipped);
+    return run_under_debugger(a, script, program, expected, {}, skipped);
 }
 
 // Every program of tests/debug.
