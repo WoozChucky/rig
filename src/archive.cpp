@@ -309,17 +309,21 @@ static void inflate_dynamic(Inflate *s) {
     // An incomplete literal/length or distance code is refused, but for a
     // code of a single 1-bit code, which a block with one distance, or with
     // only its end of block, has: there's no other way to write it, and
-    // zlib and puff both take it. A distance code with no codes at all is a
-    // block with no back-references.
+    // zlib and puff both take it. As puff does, that's an incomplete code
+    // whose every code is 1 bit long: there's room for only two, so it's
+    // one. A distance code with no codes at all is a block with no
+    // back-references.
     Huffman literals, distances;
     fit = huffman_build(&literals, lengths, literal_count);
     if (fit < 0) return inflate_fail(s, "a block's literal/length code is over-subscribed");
-    if (fit > 0 && literal_count - literals.count[0] != 1) {
+    if (fit > 0 && literals.count[0] + literals.count[1] != literal_count) {
         return inflate_fail(s, "a block's literal/length code is incomplete");
     }
     fit = huffman_build(&distances, lengths + literal_count, distance_count);
     if (fit < 0) return inflate_fail(s, "a block's distance code is over-subscribed");
-    if (fit > 0 && distance_count - distances.count[0] != 1) return inflate_fail(s, "a block's distance code is incomplete");
+    if (fit > 0 && distances.count[0] + distances.count[1] != distance_count) {
+        return inflate_fail(s, "a block's distance code is incomplete");
+    }
     inflate_codes(s, &literals, &distances);
 }
 

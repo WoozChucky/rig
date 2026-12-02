@@ -135,6 +135,15 @@ TEST(inflate_limit) {
     array_add(&bytes, '>');
     CHECK(!inflate(in, &used, 91, &bytes, &why));
     array_free(&bytes);
+
+    // Each of the banana stream's limits runs out on a literal. A copy is
+    // checked too, before it's made, since copies are what unpack a few
+    // bytes to a great many: "aaaa" is the literal a and a copy of 3, which
+    // a limit of 3 stops and one of 4 holds.
+    in = from_hex(&a, DEFLATE_VECTORS[3].hex);
+    CHECK(!inflate_into(&a, in, 3, &out, &used, &why));
+    CHECK_STR(why, "it unpacks to more than its limit");
+    CHECK(inflate_into(&a, in, 4, &out, &used, &why));
     arena_free(&a);
 }
 
@@ -176,6 +185,40 @@ static void put_dynamic_header(Bit_Writer *w, int literals, int distances, int c
     put_bits(w, (u32)(distances - 1), 5);
     put_bits(w, (u32)(count - 4), 4);
     for (int i = 0; i < count; i++) put_bits(w, lengths[i], 3);
+}
+
+// A dynamic block whose literal/length and distance codes have `lengths`:
+// `literals` of them, then `distances`, each 0, 1 or 2. The code length
+// code has four codes of 2 bits: 0 is 00, 1 is 01, 2 is 10 and 18, a run
+// of 11 to 138 zeros, is 11.
+static void put_dynamic_block(Bit_Writer *w, const u8 *lengths, int literals, int distances) {
+    // 18 is third in deflate's order, 0 fourth, 2 sixteenth, 1 eighteenth.
+    const u8 code_lengths[18] = {0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2};
+    put_dynamic_header(w, literals, distances, 18, code_lengths);
+    int total = literals + distances;
+    for (int i = 0; i < total;) {
+        int zeros = 0;
+        while (i + zeros < total && zeros < 138 && lengths[i + zeros] == 0) zeros++;
+        if (zeros >= 11) {
+            put_code(w, 3, 2);
+            put_bits(w, (u32)(zeros - 11), 7);
+            i += zeros;
+        } else {
+            put_code(w, lengths[i], 2);
+            i++;
+        }
+    }
+}
+
+// A stored block: BFINAL, BTYPE 0, the rest of the byte padding, then LEN,
+// NLEN and the bytes.
+static void put_stored(Bit_Writer *w, String bytes, bool last) {
+    put_bits(w, last ? 1 : 0, 1);
+    put_bits(w, 0, 2);
+    put_bits(w, 0, 8 - w->used);
+    put_bits(w, (u32)bytes.count, 16);
+    put_bits(w, (u32)bytes.count ^ 0xffff, 16);
+    for (s64 i = 0; i < bytes.count; i++) put_bits(w, bytes.data[i], 8);
 }
 
 // Whether inflate takes the written stream; its reason in *why when not.
@@ -232,6 +275,64 @@ TEST(inflate_dynamic_codes) {
     CHECK(!inflate_written(&w, &why));
     CHECK_STR(why, "a block's code length code is incomplete");
 
+    // The literal/length and distance codes, over-subscribed (three codes of
+    // 1 bit) or incomplete: a single code of 2 bits, which the exception
+    // doesn't cover, or two. Every block here has one distance code of 1
+    // bit, or a literal/length code of 'a' and the end of block, 1 bit each.
+    u8 lengths[258 + 3] = {};
+    lengths['a'] = lengths['b'] = lengths[256] = lengths[257] = 1;
+    put_dynamic_block(&w, lengths, 257, 1);
+    CHECK(!inflate_written(&w, &why));
+    CHECK_STR(why, "a block's literal/length code is over-subscribed");
+    memset(lengths, 0, sizeof lengths);
+    lengths[256] = 2;
+    lengths[257] = 1;
+    put_dynamic_block(&w, lengths, 257, 1);
+    put_code(&w, 0, 2);  // the end of block
+    CHECK(!inflate_written(&w, &why));
+    CHECK_STR(why, "a block's literal/length code is incomplete");
+    lengths['a'] = 2;
+    put_dynamic_block(&w, lengths, 257, 1);
+    CHECK(!inflate_written(&w, &why));
+    CHECK_STR(why, "a block's literal/length code is incomplete");
+
+    memset(lengths, 0, sizeof lengths);
+    lengths['a'] = lengths[256] = 1;
+    lengths[257] = lengths[258] = lengths[259] = 1;
+    put_dynamic_block(&w, lengths, 257, 3);
+    CHECK(!inflate_written(&w, &why));
+    CHECK_STR(why, "a block's distance code is over-subscribed");
+    lengths[257] = 2;
+    put_dynamic_block(&w, lengths, 257, 1);
+    put_code(&w, 1, 1);  // the end of block
+    CHECK(!inflate_written(&w, &why));
+    CHECK_STR(why, "a block's distance code is incomplete");
+    lengths[258] = 2;
+    put_dynamic_block(&w, lengths, 257, 2);
+    CHECK(!inflate_written(&w, &why));
+    CHECK_STR(why, "a block's distance code is incomplete");
+
+    // Bits that start no code: 1 where the end of block is the only code,
+    // 0, and a length where the distance code has no codes at all. The
+    // second block's codes are 257 (length 3) 0, 'a' 10 and the end of
+    // block 11. Each is followed by zeros enough for the longest code.
+    memset(lengths, 0, sizeof lengths);
+    lengths[256] = lengths[257] = 1;
+    put_dynamic_block(&w, lengths, 257, 1);
+    put_code(&w, 1, 1);
+    put_bits(&w, 0, 16);
+    CHECK(!inflate_written(&w, &why));
+    CHECK_STR(why, "a block uses a code its Huffman code doesn't have");
+    memset(lengths, 0, sizeof lengths);
+    lengths['a'] = lengths[256] = 2;
+    lengths[257] = 1;
+    put_dynamic_block(&w, lengths, 258, 1);
+    put_code(&w, 2, 2);  // 'a'
+    put_code(&w, 0, 1);  // length 3, then its distance
+    put_bits(&w, 0, 16);
+    CHECK(!inflate_written(&w, &why));
+    CHECK_STR(why, "a block uses a code its Huffman code doesn't have");
+
     // 16, repeat the previous length, as the first length. The code length
     // code is 0 and 16, length 1 each: 0 is code 0, 16 code 1.
     const u8 zero_and_16[4] = {1, 0, 0, 1};
@@ -278,6 +379,93 @@ TEST(inflate_dynamic_codes) {
     put_code(&w, 30, 5);
     CHECK(!inflate_written(&w, &why));
     CHECK_STR(why, "a block uses distance code 30 or 31, which deflate doesn't define");
+}
+
+TEST(inflate_several_blocks) {
+    // Blocks one after another, to the one marked last: a fixed block "hi",
+    // whose 26 bits end partway through a byte, a stored block ", " whose
+    // length starts at the next byte, and a fixed block "rig" after it,
+    // whose bits start on a byte again.
+    Arena a = arena_make();
+    Bit_Writer w = {};
+    put_bits(&w, 0, 1);
+    put_bits(&w, 1, 2);
+    put_code(&w, 0x30 + 'h', 8);  // literals 0-143 are 00110000 and up
+    put_code(&w, 0x30 + 'i', 8);
+    put_code(&w, 0, 7);  // the end of block
+    put_stored(&w, str(", "), false);
+    put_bits(&w, 1, 1);
+    put_bits(&w, 1, 2);
+    put_code(&w, 0x30 + 'r', 8);
+    put_code(&w, 0x30 + 'i', 8);
+    put_code(&w, 0x30 + 'g', 8);
+    put_code(&w, 0, 7);
+    String out;
+    s64 used;
+    const char *why;
+    CHECK(inflate_into(&a, String{w.bytes.data, w.bytes.count}, ARCHIVE_MAX_BYTES, &out, &used, &why));
+    CHECK_STR(out, "hi, rig");
+    CHECK_EQ(used, w.bytes.count);
+    array_free(&w.bytes);
+
+    // deflate_stored writes a block for each 65535 bytes: 65545 are two.
+    u8 *data = arena_new_array<u8>(&a, 65545);
+    for (s64 i = 0; i < 65545; i++) data[i] = (u8)(i * 7 % 251);
+    String deflated = deflate_stored(&a, String{data, 65545});
+    CHECK(inflate_into(&a, deflated, ARCHIVE_MAX_BYTES, &out, &used, &why));
+    CHECK(string_eq(out, String{data, 65545}));
+    CHECK_EQ(used, deflated.count);
+    arena_free(&a);
+}
+
+TEST(inflate_every_length_and_distance) {
+    // Every length symbol, 257 to 285, and every distance code, 0 to 29,
+    // each once with its extra bits all 0 and once all 1, the shortest and
+    // the longest it stands for: so every entry of inflate's four tables is
+    // used, and its ends checked. The copies reach back into 33000 bytes of
+    // a stored block, which an LCG makes, so a wrong length or distance
+    // copies other bytes. The extra bits' counts are worked out here from
+    // the RFC's pattern, not taken from inflate's tables. What the stream
+    // unpacks to was checked with zlib (Python's zlib.decompress, wbits
+    // -15): 36702 bytes, whose CRC-32 is 84ffc69d.
+    Arena a = arena_make();
+    Bit_Writer w = {};
+    u8 *history = arena_new_array<u8>(&a, 33000);
+    u32 x = 1;
+    for (int i = 0; i < 33000; i++) {
+        x = x * 1103515245u + 12345u;
+        history[i] = (u8)(x >> 16);
+    }
+    put_stored(&w, String{history, 33000}, false);
+    put_bits(&w, 1, 1);
+    put_bits(&w, 1, 2);
+    for (u32 ones = 0; ones < 2; ones++) {
+        for (int i = 0; i < 30; i++) {
+            // Length symbol 257 + l: the first 8 have no extra bits, then 4
+            // each have 1 to 5, and 285 none. Its fixed code is 7 bits from
+            // 0000001 up to 279, then 8 bits from 11000000.
+            int l = i % 29;
+            int length_extra = l < 8 || l == 28 ? 0 : (l - 4) / 4;
+            if (257 + l < 280) put_code(&w, (u32)(1 + l), 7);
+            else put_code(&w, (u32)(0xc0 + 257 + l - 280), 8);
+            put_bits(&w, ones * ((1u << length_extra) - 1), length_extra);
+            // Distance code i, 5 bits: the first 4 have no extra bits, then
+            // 2 each have 1 to 13.
+            int distance_extra = i < 4 ? 0 : (i - 2) / 2;
+            put_code(&w, (u32)i, 5);
+            put_bits(&w, ones * ((1u << distance_extra) - 1), distance_extra);
+        }
+    }
+    put_code(&w, 0, 7);  // the end of block
+    String out;
+    s64 used;
+    const char *why;
+    CHECK(inflate_into(&a, String{w.bytes.data, w.bytes.count}, ARCHIVE_MAX_BYTES, &out, &used, &why));
+    CHECK_EQ(out.count, 36702);
+    CHECK_EQ(crc32(out), 0x84ffc69du);
+    CHECK_EQ(used, w.bytes.count);
+    array_free(&w.bytes);
+    arena_free(&a);
 }
 
 // --- gzip ---
@@ -414,6 +602,15 @@ TEST(gzip_header_fields) {
     CHECK_STR(gzip_refusal(&a, string_slice(plain, 0, 6)), "it's cut short");
     CHECK_STR(gzip_refusal(&a, string_slice(plain, 0, 14)), "it's cut short");
     CHECK_STR(gzip_refusal(&a, string_slice(plain, 0, plain.count - 1)), "it's cut short");
+    // Every proper prefix, from its first byte, with each set of optional
+    // fields: so a file can stop in any of them, the extra field's length
+    // and bytes, the name, the comment and the header CRC.
+    for (u8 flag : flags) {
+        String member = gzip_wrap(&a, deflated, text, flag);
+        for (s64 count = 1; count < member.count; count++) {
+            CHECK_STR(gzip_refusal(&a, string_slice(member, 0, count)), "it's cut short");
+        }
+    }
 
     // Two members read as one stream; anything else after a member is
     // refused. A member's back-reference can't reach into the member
@@ -451,8 +648,12 @@ TEST(inflate_survives_damage) {
     // changed three ways (its low bit, its high bit, all its bits), is
     // refused, or, where the change is to what gzip doesn't check (FTEXT,
     // the time, XFL, OS, the padding after the last block), unpacks to what
-    // it did before. Never a crash, a read past the end or an assertion:
-    // this runs in the debug build, where arrays check their indices.
+    // it did before. Never a crash or a failed assertion (string_slice
+    // checks its bounds). A read past the end that does neither goes unseen
+    // here: inflate and the header are read through pointers, not checked
+    // indices, and each prefix is a slice of the whole fixture, whose bytes
+    // go on after it. The exact cut-short reasons in inflate_refusals and
+    // gzip_header_fields are what show the reading stops at the end.
     Arena keep = arena_make(), a = arena_make();
     String fixture = git_fixture(), original, why;
     CHECK(gzip_unpack(&keep, fixture, ARCHIVE_MAX_BYTES, &original, &why));

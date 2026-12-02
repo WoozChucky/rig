@@ -375,7 +375,9 @@ void md5(String bytes, u8 out[16]);
 // The SHA-256 digest of `bytes` (FIPS 180-4) in `out`, its 32 bytes in the
 // order they're written: printed as 64 hex digits from out[0], it's what
 // sha256sum shows. A library's checksum in rig.lock is one (issue #253):
-// unlike MD5, no one can make a second file that matches it.
+// unlike MD5, for which anyone can make two different files with one
+// digest, no one can make two files with the same SHA-256, so a library's
+// author can't swap one tree for another under one checksum.
 void sha256(String bytes, u8 out[32]);
 
 // gzip's CRC-32 of `bytes` (RFC 1952: the reflected polynomial 0xEDB88320,
