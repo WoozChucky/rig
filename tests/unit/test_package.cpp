@@ -1,0 +1,387 @@
+// test_package.cpp: the commands that fetch libraries (issue #253): where a
+// file:// URL's archive is (file_url_archive), on the host the tests run
+// on, as rig fetch finds it there; how rig get edits a lock
+// (lock_set_dependency), writes a file:// URL into one (file_url_written),
+// and names a library (library_name). The commands themselves are tested
+// end to end, by bin/run-tests's lock cases (tests/runner.cpp).
+
+#include "test.h"
+
+#include "../../src/package.h"
+
+// file_url_archive's answer for `url` and `tag` in the project `project`:
+// the archive's path, or why there's none, as a C string for CHECK_STR, and
+// whether there's one.
+static const char *url_archive(Arena *a, const char *project, String url, const char *tag, bool *found) {
+    String archive = {}, why = {};
+    *found = file_url_archive(a, str(project), url, str(tag), &archive, &why);
+    return string_cstr(a, *found ? archive : why);
+}
+
+static const char *url_archive(Arena *a, const char *project, const char *url, const char *tag, bool *found) {
+    return url_archive(a, project, str(url), tag, found);
+}
+
+TEST(file_url_archive_rules) {
+    Arena a = arena_make();
+    bool found = false;
+#ifdef _WIN32
+    const char *project = "C:\\p";
+    // A relative directory is the project's; the archive is DIR/TAG.tar.gz,
+    // with the host's separators.
+    CHECK_STR(url_archive(&a, project, "file://archives/rig-json", "v1", &found),
+              "C:\\p\\archives\\rig-json\\v1.tar.gz");
+    CHECK(found);
+    // A drive is absolute, written after file:// or after file:///.
+    CHECK_STR(url_archive(&a, project, "file://C:/m", "v1", &found), "C:\\m\\v1.tar.gz");
+    CHECK(found);
+    CHECK_STR(url_archive(&a, project, "file:///C:/m", "v1", &found), "C:\\m\\v1.tar.gz");
+    CHECK(found);
+    CHECK_STR(url_archive(&a, project, "file://D:\\m\\n", "v1", &found), "D:\\m\\n\\v1.tar.gz");
+    CHECK(found);
+    // Escapes are decoded: %20 a space, %25 a '%', and a byte outside
+    // ASCII as itself.
+    CHECK_STR(url_archive(&a, project, "file://a%20b/c%25d", "v1", &found), "C:\\p\\a b\\c%d\\v1.tar.gz");
+    CHECK(found);
+    CHECK_STR(url_archive(&a, project, "file://C:/Users/Jo\xC3\xA3o%20Silva/m", "v1", &found),
+              "C:\\Users\\Jo\xC3\xA3o Silva\\m\\v1.tar.gz");
+    CHECK(found);
+    // A tag with '/' is a subdirectory.
+    CHECK_STR(url_archive(&a, project, "file://archives/rig-json", "release/1.0", &found),
+              "C:\\p\\archives\\rig-json\\release\\1.0.tar.gz");
+    CHECK(found);
+    // ".." takes the project's parent.
+    CHECK_STR(url_archive(&a, project, "file://../mirror/rig-json", "v1", &found), "C:\\mirror\\rig-json\\v1.tar.gz");
+    CHECK(found);
+#else
+    const char *project = "/p";
+    CHECK_STR(url_archive(&a, project, "file://archives/rig-json", "v1", &found), "/p/archives/rig-json/v1.tar.gz");
+    CHECK(found);
+    CHECK_STR(url_archive(&a, project, "file:///srv/m", "v1", &found), "/srv/m/v1.tar.gz");
+    CHECK(found);
+    CHECK_STR(url_archive(&a, project, "file://a%20b/c%25d", "v1", &found), "/p/a b/c%d/v1.tar.gz");
+    CHECK(found);
+    CHECK_STR(url_archive(&a, project, "file:///home/Jo\xC3\xA3o%20Silva/m", "v1", &found),
+              "/home/Jo\xC3\xA3o Silva/m/v1.tar.gz");
+    CHECK(found);
+    CHECK_STR(url_archive(&a, project, "file://archives/rig-json", "release/1.0", &found),
+              "/p/archives/rig-json/release/1.0.tar.gz");
+    CHECK(found);
+    CHECK_STR(url_archive(&a, project, "file://../mirror/rig-json", "v1", &found), "/mirror/rig-json/v1.tar.gz");
+    CHECK(found);
+    // On Linux a drive is a relative directory's name like any other.
+    CHECK_STR(url_archive(&a, project, "file://C:/m", "v1", &found), "/p/C:/m/v1.tar.gz");
+    CHECK(found);
+#endif
+    // Hex digits of either case: %2f is a '/', which separates.
+    CHECK_STR(url_archive(&a, project, "file://a%2fb%2Fc", "v1", &found),
+              HOST_IS_WINDOWS ? "C:\\p\\a\\b\\c\\v1.tar.gz" : "/p/a/b/c/v1.tar.gz");
+    CHECK(found);
+    // An escape may end the URL.
+    CHECK_STR(url_archive(&a, project, "file://a%20", "v1", &found),
+              HOST_IS_WINDOWS ? "C:\\p\\a \\v1.tar.gz" : "/p/a /v1.tar.gz");
+    CHECK(found);
+
+    // An escape is '%' and two hex digits; one cut short, or of other
+    // characters, is refused.
+    CHECK_STR(url_archive(&a, project, "file://x%2", "v1", &found), "'file://x%2' has a bad escape");
+    CHECK(!found);
+    CHECK_STR(url_archive(&a, project, "file://x%zz", "v1", &found), "'file://x%zz' has a bad escape");
+    CHECK(!found);
+    CHECK_STR(url_archive(&a, project, "file://x%", "v1", &found), "'file://x%' has a bad escape");
+    CHECK(!found);
+    // The escape's digits must be inside the URL: here the byte past its end
+    // is a hex digit, so a check that reads one byte too far would decode it.
+    CHECK_STR(url_archive(&a, project, String{(const u8 *)"file://x%2f", 10}, "v1", &found),
+              "'file://x%2' has a bad escape");
+    CHECK(!found);
+    // A zero byte, escaped or as it is (a lock's word may hold one), would
+    // end the path where the system reads it, naming another file.
+    CHECK_STR(url_archive(&a, project, "file://x%00y", "v1", &found),
+              "'file://x%00y' holds a zero byte, which no path can");
+    CHECK(!found);
+    CHECK_STR(url_archive(&a, project, String{(const u8 *)"file://x\0y", 10}, "v1", &found),
+              "'file://x\\0y' holds a zero byte, which no path can");
+    CHECK(!found);
+    // file:// with nothing after it names no directory: not the project's,
+    // nor the root.
+    CHECK_STR(url_archive(&a, project, "file://", "v1", &found), "'file://' names no directory");
+    CHECK(!found);
+    // Nor does a directory of separators alone: it would be the root, and on
+    // Windows "//TAG.tar.gz" would be a share on a server named by the tag.
+    CHECK_STR(url_archive(&a, project, "file:///", "v1", &found), "'file:///' names no directory");
+    CHECK(!found);
+    CHECK_STR(url_archive(&a, project, "file:////%2F", "v1", &found), "'file:////%2F' names no directory");
+    CHECK(!found);
+#ifdef _WIN32
+    CHECK_STR(url_archive(&a, project, "file://\\", "v1", &found), "'file://\\' names no directory");
+    CHECK(!found);
+    // On Windows, a share on a server, reached over the network, and a
+    // device's path are refused, however their separators are written:
+    // only a drive's directory, or the project's, is read.
+    const char *not_local[] = {"file:////h/s/x", "file://\\\\h\\s\\x", "file:///\\h/s", "file:////./pipe/x",
+                               "file:////?/C:/x", "file://%5C%5Ch%5Cs"};
+    for (const char *url : not_local) {
+        CHECK_STR(url_archive(&a, project, url, "v1", &found),
+                  string_cstr(&a, string_printf(&a,
+                                                "'%s' names a network share or a device; rig reads file:// "
+                                                "archives only from local directories",
+                                                url)));
+        CHECK(!found);
+    }
+    // A path that starts with one separator is the current drive's root's.
+    CHECK_STR(url_archive(&a, project, "file:///m", "v1", &found), "C:\\m\\v1.tar.gz");
+    CHECK(found);
+#else
+    // On Linux two separators are one, and a share's is a directory like
+    // any other.
+    CHECK_STR(url_archive(&a, project, "file:////h/s/x", "v1", &found), "/h/s/x/v1.tar.gz");
+    CHECK(found);
+#endif
+    // Only a file:// URL names an archive on the disk.
+    CHECK_STR(url_archive(&a, project, "https://github.com/WoozChucky/rig-json", "v1", &found),
+              "'https://github.com/WoozChucky/rig-json' isn't a file:// URL");
+    CHECK(!found);
+    arena_free(&a);
+}
+
+// Checksums for the lock lines below: any 64 lowercase hex digits will do,
+// as lock_set_dependency hashes nothing.
+#define LOCK_SUM_1 "sha256-1111111111111111111111111111111111111111111111111111111111111111"
+#define LOCK_SUM_2 "sha256-2222222222222222222222222222222222222222222222222222222222222222"
+#define LOCK_SUM_3 "sha256-3333333333333333333333333333333333333333333333333333333333333333"
+
+// lock_set_dependency's answer for lock `text` and the direct dependency
+// NAME URL TAG CHECKSUM, as a C string for CHECK_STR.
+static const char *lock_set(Arena *a, const char *text, const char *name, const char *url, const char *tag,
+                            const char *checksum) {
+    Lock_Dependency dependency = {str(name), str(url), str(tag), str(checksum), {}, 0};
+    return string_cstr(a, lock_set_dependency(a, str(text), &dependency));
+}
+
+TEST(lock_set_dependency_inserts_in_order) {
+    Arena a = arena_make();
+    const char *lock = "rig.lock 1\n"
+                       "b  file://b  v1  " LOCK_SUM_1 "\n"
+                       "d  file://d  v1  " LOCK_SUM_1 "\n";
+    // A new line goes where its name sorts: first, between, and last.
+    CHECK_STR(lock_set(&a, lock, "a", "file://a", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "a  file://a  v1  " LOCK_SUM_2 "\n"
+              "b  file://b  v1  " LOCK_SUM_1 "\n"
+              "d  file://d  v1  " LOCK_SUM_1 "\n");
+    CHECK_STR(lock_set(&a, lock, "c", "file://c", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "b  file://b  v1  " LOCK_SUM_1 "\n"
+              "c  file://c  v1  " LOCK_SUM_2 "\n"
+              "d  file://d  v1  " LOCK_SUM_1 "\n");
+    CHECK_STR(lock_set(&a, lock, "e", "file://e", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "b  file://b  v1  " LOCK_SUM_1 "\n"
+              "d  file://d  v1  " LOCK_SUM_1 "\n"
+              "e  file://e  v1  " LOCK_SUM_2 "\n");
+    // A name the lock has is replaced in its place.
+    CHECK_STR(lock_set(&a, lock, "b", "file://b", "v2", LOCK_SUM_3),
+              "rig.lock 1\n"
+              "b  file://b  v2  " LOCK_SUM_3 "\n"
+              "d  file://d  v1  " LOCK_SUM_1 "\n");
+    // A last line goes right after the last dependency line, before what
+    // follows it.
+    CHECK_STR(lock_set(&a,
+                       "rig.lock 1\n"
+                       "b  file://b  v1  " LOCK_SUM_1 "\n"
+                       "# the end\n",
+                       "e", "file://e", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "b  file://b  v1  " LOCK_SUM_1 "\n"
+              "e  file://e  v1  " LOCK_SUM_2 "\n"
+              "# the end\n");
+    // With no dependency line, the first goes after the module line, else
+    // after the format line, which gets a line break when it had none.
+    CHECK_STR(lock_set(&a, "rig.lock 1\nmodule m\n# mine\n", "x", "file://x", "v1", LOCK_SUM_2),
+              "rig.lock 1\nmodule m\nx  file://x  v1  " LOCK_SUM_2 "\n# mine\n");
+    CHECK_STR(lock_set(&a, "rig.lock 1", "x", "file://x", "v1", LOCK_SUM_2),
+              "rig.lock 1\nx  file://x  v1  " LOCK_SUM_2 "\n");
+    // Right after the format line, before a comment that follows it.
+    CHECK_STR(lock_set(&a, "rig.lock 1\n# end\n", "x", "file://x", "v1", LOCK_SUM_2),
+              "rig.lock 1\nx  file://x  v1  " LOCK_SUM_2 "\n# end\n");
+    // No lock yet: a new one, its header, then the line, its words two
+    // spaces apart.
+    CHECK_STR(lock_set(&a, "", "x", "file://x", "v1", LOCK_SUM_2),
+              "# rig.lock: written by rig get; commit it\n"
+              "rig.lock 1\n"
+              "x  file://x  v1  " LOCK_SUM_2 "\n");
+    arena_free(&a);
+}
+
+TEST(lock_set_dependency_sorts_and_aligns) {
+    Arena a = arena_make();
+    // Lines out of order, as a hand edit or a merge leaves them, a comment
+    // between them, and words a space apart: the comment keeps its place,
+    // and the dependency lines, the new one among them, are sorted into
+    // the dependency lines' places, then the new one's, right after the
+    // last. Each column is as wide as its longest entry, then two spaces;
+    // a line's last column has no space after it, and via is the last.
+    CHECK_STR(lock_set(&a,
+                       "rig.lock 1\n"
+                       "ddd file://d v1 " LOCK_SUM_1 " via bb\n"
+                       "# about bb\n"
+                       "bb file://bb/rig-bb v10.2 " LOCK_SUM_2 "\n",
+                       "c", "file://cccc", "v3", LOCK_SUM_3),
+              "rig.lock 1\n"
+              "bb   file://bb/rig-bb  v10.2  " LOCK_SUM_2 "\n"
+              "# about bb\n"
+              "c    file://cccc       v3     " LOCK_SUM_3 "\n"
+              "ddd  file://d          v1     " LOCK_SUM_1 "  via bb\n");
+    // By the names' bytes, not their letters: an upper-case letter before
+    // every lower-case one, and a name before a longer one it starts.
+    CHECK_STR(lock_set(&a,
+                       "rig.lock 1\n"
+                       "ab file://ab v1 " LOCK_SUM_1 "\n"
+                       "Zed file://z v1 " LOCK_SUM_1 "\n",
+                       "a", "file://a", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "Zed  file://z   v1  " LOCK_SUM_1 "\n"
+              "a    file://a   v1  " LOCK_SUM_2 "\n"
+              "ab   file://ab  v1  " LOCK_SUM_1 "\n");
+    // A library may be named module: right after the format line, a line
+    // of a dependency's words is its line, not the module line, so it's
+    // sorted and aligned with the others, and replaced as any other is.
+    const char *module_named = "rig.lock 1\nmodule file://m v1 " LOCK_SUM_1 "\n";
+    CHECK_STR(lock_set(&a, module_named, "b", "file://b", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "b       file://b  v1  " LOCK_SUM_2 "\n"
+              "module  file://m  v1  " LOCK_SUM_1 "\n");
+    CHECK_STR(lock_set(&a, module_named, "module", "file://m", "v2", LOCK_SUM_3),
+              "rig.lock 1\nmodule  file://m  v2  " LOCK_SUM_3 "\n");
+    // A column is as wide as its longest entry's characters, not its
+    // bytes: ã, two bytes in UTF-8, takes one place, as João takes four.
+    CHECK_STR(lock_set(&a, "rig.lock 1\nb file://m/abcd v1 " LOCK_SUM_1 "\n", "a", "file://m/Jo\xC3\xA3o", "v1",
+                       LOCK_SUM_2),
+              "rig.lock 1\n"
+              "a  file://m/Jo\xC3\xA3o  v1  " LOCK_SUM_2 "\n"
+              "b  file://m/abcd  v1  " LOCK_SUM_1 "\n");
+    // The line set has its via, the names joined by ',', aligned with the
+    // others' columns.
+    Lock_Dependency needed = {str("a"), str("file://a"), str("v1"), str(LOCK_SUM_2), {}, 0};
+    array_add(&needed.via, str("b"));
+    array_add(&needed.via, str("cc"));
+    CHECK_STR(lock_set_dependency(&a, str("rig.lock 1\nbb file://bb v10 " LOCK_SUM_1 "\n"), &needed),
+              "rig.lock 1\n"
+              "a   file://a   v1   " LOCK_SUM_2 "  via b,cc\n"
+              "bb  file://bb  v10  " LOCK_SUM_1 "\n");
+    array_free(&needed.via);
+    arena_free(&a);
+}
+
+TEST(lock_set_dependency_keeps_the_rest) {
+    Arena a = arena_make();
+    // A byte-order mark, CRLF line breaks, comments with spaces after them,
+    // one between the dependency lines, tabs between a line's words, and
+    // via on the line replaced and on another. All but the dependency
+    // lines is kept byte for byte; those are aligned, each ending as the
+    // file's first line does, the replaced one without its via (rig get
+    // makes it a direct dependency), the other with its own.
+    CHECK_STR(lock_set(&a,
+                       "\xEF\xBB\xBF# my lock  \r\n"
+                       "rig.lock 1\r\n"
+                       "module app\r\n"
+                       "json\thttps://x/rig-json\tv1\t" LOCK_SUM_1 " via utf8\r\n"
+                       "# between  \r\n"
+                       "utf8 file://utf8/x v2 " LOCK_SUM_2 " via json \r\n",
+                       "json", "file://j", "v1.5", LOCK_SUM_3),
+              "\xEF\xBB\xBF# my lock  \r\n"
+              "rig.lock 1\r\n"
+              "module app\r\n"
+              "json  file://j       v1.5  " LOCK_SUM_3 "\r\n"
+              "# between  \r\n"
+              "utf8  file://utf8/x  v2    " LOCK_SUM_2 "  via json\r\n");
+    // A new line in a CRLF lock ends in "\r\n" too.
+    CHECK_STR(lock_set(&a, "rig.lock 1\r\nb file://b v1 " LOCK_SUM_1 "\r\n", "a", "file://a", "v1", LOCK_SUM_2),
+              "rig.lock 1\r\n"
+              "a  file://a  v1  " LOCK_SUM_2 "\r\n"
+              "b  file://b  v1  " LOCK_SUM_1 "\r\n");
+    // The file's line break is its first one's: the dependency lines take
+    // "\n" here, though the old one ended in "\r\n".
+    CHECK_STR(lock_set(&a, "rig.lock 1\nb file://b v1 " LOCK_SUM_1 "\r\n", "a", "file://a", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "a  file://a  v1  " LOCK_SUM_2 "\n"
+              "b  file://b  v1  " LOCK_SUM_1 "\n");
+    // A last line without a line break stays so when no line comes after
+    // it.
+    CHECK_STR(lock_set(&a, "rig.lock 1\nb file://b v1 " LOCK_SUM_1 "\n# end", "c", "file://c", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "b  file://b  v1  " LOCK_SUM_1 "\n"
+              "c  file://c  v1  " LOCK_SUM_2 "\n"
+              "# end");
+    arena_free(&a);
+}
+
+TEST(file_url_written) {
+    Arena a = arena_make();
+#ifdef _WIN32
+    // '\' is a separator, written '/'; a space is %20; a letter outside
+    // ASCII is its UTF-8 bytes, as they are.
+    CHECK_STR(file_url_written(&a, str("file://C:\\Users\\Jo\xC3\xA3o Silva\\m")),
+              "file://C:/Users/Jo\xC3\xA3o%20Silva/m");
+#else
+    CHECK_STR(file_url_written(&a, str("file:///home/Jo\xC3\xA3o Silva/m")), "file:///home/Jo\xC3\xA3o%20Silva/m");
+    // On Linux '\' is a name's byte like any other.
+    CHECK_STR(file_url_written(&a, str("file://a\\b")), "file://a\\b");
+#endif
+    // A '%' is %25, so the URL reads back as the directory it names, and a
+    // control byte is %XX, so the line stays one line of words.
+    CHECK_STR(file_url_written(&a, str("file://a%20b")), "file://a%2520b");
+    CHECK_STR(file_url_written(&a, str("file://a\tb\x7f")), "file://a%09b%7F");
+    CHECK_STR(file_url_written(&a, str("file://archives/rig-json")), "file://archives/rig-json");
+    // Each written URL names the directory it was written from.
+    String archive = {}, why = {};
+    CHECK(file_url_archive(&a, str(HOST_IS_WINDOWS ? "C:\\p" : "/p"), file_url_written(&a, str("file://a %b")),
+                           str("v1"), &archive, &why));
+    CHECK_STR(archive, HOST_IS_WINDOWS ? "C:\\p\\a %b\\v1.tar.gz" : "/p/a %b/v1.tar.gz");
+    arena_free(&a);
+}
+
+// library_name's answer for the library at `url`, whose archive `source`
+// holds the files `files` (a module.rig, and the rig.lock `lock` when it
+// isn't null): the name, or why there's none, as a C string for CHECK_STR,
+// and whether there's one.
+static const char *named(Arena *a, const char *url, const char *source, const char *lock, bool *found) {
+    Array<Archive_File> files = {};
+    array_add(&files, Archive_File{str("module.rig"), str("x :: 1;\n")});
+    if (lock) array_add(&files, Archive_File{str("rig.lock"), str(lock)});
+    String name = {}, why = {};
+    *found = library_name(a, str(url), str(source), files, &name, &why);
+    array_free(&files);
+    return string_cstr(a, *found ? name : why);
+}
+
+TEST(library_name_rules) {
+    Arena a = arena_make();
+    bool found = false;
+    // The library's own lock names it, whatever its URL.
+    CHECK_STR(named(&a, "file://x/greetings", "A", "rig.lock 1\nmodule greet\n", &found), "greet");
+    CHECK(found);
+    // Else its URL's last segment, without rig-, a '/' after it ignored.
+    CHECK_STR(named(&a, "file://x/rig-shout", "A", nullptr, &found), "shout");
+    CHECK(found);
+    CHECK_STR(named(&a, "file://x/greetings/", "A", nullptr, &found), "greetings");
+    CHECK(found);
+    CHECK_STR(named(&a, "https://github.com/WoozChucky/rig-json", "A", nullptr, &found), "json");
+    CHECK(found);
+    // A lock with no module line names nothing.
+    CHECK_STR(named(&a, "file://x/rig-shout", "A", "# none\nrig.lock 1\n", &found), "shout");
+    CHECK(found);
+    // A segment that is rig- alone keeps it, and isn't a module's name.
+    CHECK_STR(named(&a, "file://x/rig-", "A", nullptr, &found),
+              "'rig-', from file://x/rig-, isn't a module's name; choose one with as NAME");
+    CHECK(!found);
+    CHECK_STR(named(&a, "file://x/rig-my-lib", "A", nullptr, &found),
+              "'my-lib', from file://x/rig-my-lib, isn't a module's name; choose one with as NAME");
+    CHECK(!found);
+    // A library's lock that isn't right is said as the archive's.
+    CHECK_STR(named(&a, "file://x/greetings", "ARCHIVE", "rig.lock 2\n", &found),
+              "ARCHIVE's rig.lock:1: rig.lock format 2 isn't one this rig reads; it reads 1");
+    CHECK(!found);
+    arena_free(&a);
+}

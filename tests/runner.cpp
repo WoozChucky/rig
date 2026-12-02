@@ -35,18 +35,41 @@
 // every program it runs inherits, compiled and interpreted, so
 // tests/run/basic_environment reads a variable whose value it knows, one
 // set to "", one whose value is outside ASCII and one whose name is (and
-// passes only under the runner).
+// passes only under the runner). It also empties .build/tests/cache and
+// sets RIG_CACHE to it, absolute, so every program it runs uses that cache
+// of libraries' trees (src/cache.h, spec 10.9), never the user's own; on
+// Windows in UTF-16, as the variables outside ASCII are.
 //
-// Then every program of tests/run again, interpreted: `bin/unit-tests
-// --interpret tests/run/NAME.rig`, with the words of NAME.flags after it,
-// then, when there is a NAME.c, `--c-library` and the library built from
-// it, .build/tests/NAME_c.dll or libNAME_c.so, linked by the linker beside
-// RIG, and then, when there is a NAME.args, `--` and its lines, which
-// interpret mode passes to main after the file's path, as the compiled
-// program's are after its own (spec 10.8), runs it on the compiler's IR
-// interpreter (tests/unit/interpret_mode.cpp; the runner has no compiler
-// in it), which must give what the compiled program gives, held to the
-// same NAME.out, NAME.exit and NAME.err (or nothing on stderr), its
+// Before any of those tests, though, come the test archives
+// (pack_test_archives), reported as one test. Each directory
+// tests/archives/LIB/TAG holds a library's files as its tag's archive holds
+// them, and is packed, with tests/archive_writer.cpp, into
+// .build/tests/archives/LIB/TAG.tar.gz, as git archive packs a tag: a pax
+// global header whose comment is 40 zeros (a commit's id), a top directory
+// LIB-TAG/, the directories, and the files, in their paths' byte order, gzip
+// of stored blocks. The bytes of tests/archives are pinned by the checksums
+// the tests expect (each computed with the sha256sum recipe of spec 10.9;
+// .gitattributes keeps them LF), so a change there changes those. The runner
+// makes a few archives of its own as well: greetings-tampered/v0.1.0.tar.gz,
+// greetings v0.1.0 with "Howdy, " for "Hello, ", whose checksum isn't
+// v0.1.0's; rig-my-lib/v1.0.0.tar.gz, rig-shout's files under a URL whose
+// name, my-lib, isn't a module's, for rig get to refuse; and in bad/,
+// TAG.tar.gz for each of the tar reader's refusals of an entry
+// (src/archive.h) and a few of a whole archive's (a header's checksum, data
+// cut short, no tar, a base-256 size, no gzip, a wrong CRC-32), each with the
+// reason rig must give (pack_bad_archives), and no_module.tar.gz, a tree with
+// no module.rig.
+//
+// After the compiled tests/run programs, every program of tests/run again,
+// interpreted: `bin/unit-tests --interpret tests/run/NAME.rig`, with the
+// words of NAME.flags after it, then, when there is a NAME.c, `--c-library`
+// and the library built from it, .build/tests/NAME_c.dll or libNAME_c.so,
+// linked by the linker beside RIG, and then, when there is a NAME.args, `--`
+// and its lines, which interpret mode passes to main after the file's path,
+// as the compiled program's are after its own (spec 10.8), runs it on the
+// compiler's IR interpreter (tests/unit/interpret_mode.cpp; the runner has no
+// compiler in it), which must give what the compiled program gives, held to
+// the same NAME.out, NAME.exit and NAME.err (or nothing on stderr), its
 // newlines normalised alike (interpreted_test).
 // Interpret mode runs the top-level #runs too, before main, so its stdout
 // is NAME.build.out followed by NAME.out. It is reported as `interpreted
@@ -113,8 +136,10 @@
 // rig names their files and a project's rig.lock: tests/run's, tests/errors'
 // or a tests/projects/NAME's (below), as none of them has a rig.lock above
 // it but tests/projects/NAME's own, or, for a tests/build case, its copy
-// under .build/tests/build/NAME (build_directory_test); the longest of the
-// three that matches is the one put in place.
+// under .build/tests/build/NAME (build_directory_test); and @CACHE@ for
+// the runner's cache (above), absolute, where a locked library's files are,
+// named by their absolute paths; the longest of the four that matches is
+// the one put in place.
 //
 // Only the NAME.rig files directly in tests/run, tests/errors and
 // tests/debug (below) are programs: their subdirectories, load/, hold the
@@ -154,7 +179,86 @@
 // and checked as they are. @PROJECT@ in their expectations is NAME's
 // absolute path. Each is reported as tests/projects/NAME/tests/P (or
 // errors/P), with "interpreted " or "rig check " before it
-// (project_tests).
+// (project_tests). A project with a NAME/fetch.out is fetched before its
+// programs run: `RIG fetch` runs in NAME, and must exit 0, say nothing on
+// stderr, and print NAME/fetch.out, reported as tests/projects/NAME: rig
+// fetch (project_fetch_test). Its lock names the test archives by a
+// relative file:// URL, file://../../../.build/tests/archives/LIB, so it
+// works from the repository's layout alone; @CACHE@ stands for the
+// runner's cache, where its libraries' files are. Every project shares
+// that cache, so a library is fetched by the first project that names it,
+// and a second one's fetch.out wouldn't list it. A project without a
+// fetch.out isn't fetched: modules_before_lock's lock names a tree no
+// archive holds, on purpose.
+//
+// Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
+// with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
+// runner's again after it), each reported by its name. They write their own
+// rig.lock, most naming the test archives by absolute file:// URLs
+// (file://ARCHIVES/LIB, ARCHIVES being .build/tests/archives, absolute, with
+// '/' and a space as %20), and check rig fetch's stdout, stderr and exit
+// status exactly, and, in most, what the cache holds after it: the sha256-*
+// trees fetched, and no .partial-* directory. An archive's path in a message
+// is absolute with the host's separators, a URL as the lock writes it.
+// fetch_fills_the_cache: a build before rig fetch says each import's library
+// isn't in the cache; rig fetch fetches both in the lock's order; the build
+// then works, and a second rig fetch does nothing.
+// fetch_from_a_subdirectory: rig fetch in app/sub finds app/rig.lock, whose
+// relative file:// URL is from app. fetch_from_a_directory_with_a_space: a
+// mirror under "mirror dir é", a cache under "cache dir é", and the project
+// under "app dir é", the mirror named by an absolute URL, then by a
+// relative one.
+// fetch_checksum_mismatch: greetings-tampered under v0.1.0's checksum is
+// refused, nothing stored. fetch_refuses_bad_archives: a line for each bad
+// archive, each refused in the lock's order, nothing stored.
+// fetch_missing_archive: a tag with no archive. fetch_https_not_yet: an
+// https:// line is refused, the line after it fetched. fetch_without_a_lock:
+// no rig.lock in the directory or above it (the repository's root has none,
+// and the case isn't run when a directory above it has one, as a get case
+// with no lock isn't, expect_no_lock_above). fetch_verify: rig fetch
+// --verify fetches a tree the cache doesn't hold, then says it's verified;
+// edited in the cache, the tree builds as edited, trusted by its name, and
+// rig fetch leaves it; rig fetch --verify then says it changed, exits 1,
+// and leaves it as it is. fetch_verify_link (Linux): a link in a tree is
+// refused by rig fetch --verify, and left. fetch_bad_lock: a lock that
+// isn't right is said by rig fetch as rig build says it. fetch_bad_url: a
+// file:// URL with a bad escape. fetch_cannot_install: RIG_CACHE names a
+// regular file, so the tree can't be installed; the file is left.
+// fetch_without_a_cache_directory: with no variable naming a cache, a lock
+// with a dependency line is refused, and one with none does nothing.
+// fetch_long_paths: a library whose file is past 300 characters below its
+// tree, past Windows' 260 in the cache, got, fetched, verified and built.
+// fetch_with_a_relative_cache: a relative RIG_CACHE is refused by rig
+// fetch, rig get and a build alike.
+// The get cases run rig get in CASE or a directory below it, most giving
+// it the test archives' directory as it is, with '/' (archives_get_url),
+// and check its output, the cache, and the rig.lock it leaves, byte for
+// byte, with no rig.lock.partial-PID beside it.
+// get_creates_the_lock: with no lock above it, rig get makes one, and a
+// program builds with the library. get_names: by the library's own lock, by
+// its URL without rig-, and by as NAME, which is refused for a library the
+// lock has under another name, its directory spelled as the lock spells it
+// or otherwise. get_updates: another tag replaces the line in its place,
+// realigned, and the same again writes nothing, even to a lock that isn't
+// aligned. get_refusals: each of rig get's refusals, with nothing written,
+// neither a lock nor a tree. get_keeps_a_hand_written_lock: a CRLF lock
+// with comments, its lines out of order, comes out sorted and aligned, the
+// rest as it was. get_from_a_subdirectory: rig get in app/sub writes
+// app/rig.lock, a relative file:// URL being app's, as typed, and the
+// same directory's absolute URL is the same library.
+// get_from_a_directory_with_a_space: rig get's side of
+// fetch_from_a_directory_with_a_space, the mirror's directory typed as it
+// is (on Windows with '\'), and written in the lock as a URL is.
+// get_cannot_install and get_without_a_cache_directory: rig get's side of
+// fetch_cannot_install and fetch_without_a_cache_directory, the lock left
+// as it was. get_cannot_write_the_lock: a lock that can't be replaced (on
+// Linux a link to a file whose name leaves no room for .partial-PID, on
+// Windows a rig.lock held open) is left as it was, no rig.lock.partial-PID
+// beside it, the tree kept. get_an_empty_lock: an empty rig.lock is written
+// as a new one. get_through_a_linked_lock (Linux): a rig.lock that is a
+// link stays one, the file it reaches written, its mode kept. The cases
+// that run rig with no lock aren't run when a directory above them has one
+// (expect_no_lock_above).
 //
 // Then a few fixed cases: tests/build/optimised_c's copies of tests/run's
 // programs, the same byte for byte (optimised_copies_test), rig build
@@ -359,6 +463,7 @@
 #include "../src/os_linux.cpp"
 #include <sys/resource.h>  // getrlimit and setrlimit, for c_stack_overflow_test
 #endif
+#include "archive_writer.cpp"  // the test archives (pack_test_archives)
 
 #ifdef _WIN32
 static const char *EXE = ".exe";
@@ -442,12 +547,6 @@ static String rig_bin_modules;
 static String unit_tests_modules;
 static String unit_tests_bin_modules;
 
-#ifdef _WIN32
-static const bool HOST_IS_WINDOWS = true;
-#else
-static const bool HOST_IS_WINDOWS = false;
-#endif
-
 // The places of the program at `program`, a path from here, as rig makes
 // its own (module_places): modules beside it, then modules above it, each
 // made absolute from the directory the runner runs in.
@@ -457,22 +556,31 @@ static void module_places_of(Arena *a, String program, String *modules, String *
     *modules = path_absolute(a, here, load_path(a, program, str("../modules"), HOST_IS_WINDOWS), HOST_IS_WINDOWS);
 }
 
+// The cache every program the runner starts uses (src/cache.h): main
+// empties .build/tests/cache and sets RIG_CACHE to it, absolute, so no test
+// reads or fills the user's own cache. @CACHE@ stands for it in
+// expectations (with_module_placeholders).
+static String runner_cache;
+
 // `text` with each place's text made its placeholder, @MODULES@ or
-// @BIN_MODULES@, and the program's project directory's, `project`, made
+// @BIN_MODULES@, the program's project directory's, `project`, made
 // @PROJECT@ (src/load.h: absolute, as rig names a project module's files
-// and the project's rig.lock). Where two match, the longest is taken, so a
-// project that holds a place (the repository's root holds modules/) leaves
-// the place's own placeholder. On Windows the rest of that path, up to the
-// first ':', '\'', ')', space or line break, has each '\' made '/', so
-// one expectation serves both hosts:
+// and the project's rig.lock), and the runner's cache's, runner_cache, made
+// @CACHE@ (a cached module's files are named by their absolute paths there).
+// Where two match, the longest is taken, so a project that holds a place
+// (the repository's root holds modules/) leaves the place's own
+// placeholder, and the cache, under .build/tests, never reads as a project
+// above it. On Windows the rest of that path, up to the first ':', '\'',
+// ')', space or line break, has each '\' made '/', so one expectation
+// serves both hosts:
 // @MODULES@/Basic/array.rig:27:23: runtime error: ...
 static String with_module_placeholders(Arena *a, String text, String modules, String bin_modules, String project) {
-    String places[3] = {bin_modules, modules, project};
-    const char *holders[3] = {"@BIN_MODULES@", "@MODULES@", "@PROJECT@"};
+    String places[4] = {bin_modules, modules, project, runner_cache};
+    const char *holders[4] = {"@BIN_MODULES@", "@MODULES@", "@PROJECT@", "@CACHE@"};
     Array<u8> out = {};
     for (s64 i = 0; i < text.count;) {
         s64 found = -1;
-        for (s64 k = 0; k < 3; k++) {
+        for (s64 k = 0; k < 4; k++) {
             String place = places[k];
             if (place.count && i + place.count <= text.count &&
                 memcmp(text.data + i, place.data, (size_t)place.count) == 0 &&
@@ -1647,27 +1755,6 @@ static bool read_expected_errors(Arena *a, const Program_Dir *place, String name
     return true;
 }
 
-// Removes the directory `dir` and everything in it, at any depth, if it's
-// there; a file of that name is removed too. A link to a directory would be
-// emptied as the directory is, so it's for the directories the runner makes
-// in .build, which hold none.
-static void remove_tree(Arena *a, String dir) {
-    Array<String> names = {};
-    if (os_list_directory(a, dir, &names)) {
-        for (s64 i = 0; i < names.count; i++) {
-            remove_tree(a, string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(names[i])));
-        }
-#ifdef _WIN32
-        _rmdir(string_cstr(a, dir));
-#else
-        rmdir(string_cstr(a, dir));
-#endif
-    } else {
-        remove(string_cstr(a, dir));
-    }
-    array_free(&names);
-}
-
 // Copies the directory `from` to `to`, which is made if it isn't there,
 // every file in it at any depth, byte for byte. False when something
 // couldn't be read or written (os_error_message says why).
@@ -1713,7 +1800,7 @@ static bool copy_program(Arena *a, String from, String to) {
 // other system's files too, when Windows and WSL share the tree.)
 static bool remove_nested_build(Arena *a, String dir) {
     String nested_build = string_printf(a, STR_FMT "/.build", STR_ARG(dir));
-    remove_tree(a, nested_build);
+    os_remove_tree(nested_build);
     return !os_file_exists(nested_build);
 }
 
@@ -1994,7 +2081,7 @@ static String built_program_test(Arena *a, String program, String directory, Str
 static bool build_copy(Arena *a, String rig, String name, String dir, bool merged, Process_Result *built,
                        String *why, bool quiet = true) {
     String source = string_printf(a, "tests/build/" STR_FMT, STR_ARG(name));
-    remove_tree(a, dir);
+    os_remove_tree(dir);
     if (os_file_exists(dir)) {
         *why = string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
         return false;
@@ -2158,7 +2245,7 @@ static String build_elsewhere(Arena *a, String rig, String dir, String name, Str
 // not.
 static String build_program_elsewhere_test(Arena *a, String rig) {
     String dir = str(".build/tests/elsewhere");
-    remove_tree(a, dir);
+    os_remove_tree(dir);
     if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
     if (!os_make_directory(dir)) {
         return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
@@ -2784,7 +2871,7 @@ static String unwritable_test(Arena *a, String rig, bool object_blocked) {
 // and its stderr has no reason in it, which is the system's.
 static String workspace_unwritable_test(Arena *a, String rig) {
     String dir = str(".build/tests/objects-blocked");
-    remove_tree(a, dir);
+    os_remove_tree(dir);
     if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
     String sub = string_printf(a, STR_FMT "/sub", STR_ARG(dir));
     if (!os_make_directory(dir) || !os_make_directory(sub)) {
@@ -2866,7 +2953,7 @@ static String no_preload_test(Arena *a, String rig, String unit_tests, const cha
     String gone[3] = {string_printf(a, STR_FMT "/modules", STR_ARG(bin)),
                       string_printf(a, STR_FMT "/modules", STR_ARG(dir)), program};
     for (String path : gone) {
-        remove_tree(a, path);
+        os_remove_tree(path);
         if (os_file_exists(path)) return string_printf(a, "couldn't remove " STR_FMT, STR_ARG(path));
     }
     if (!remove_nested_build(a, dir)) return str("couldn't remove the last run's .build/");
@@ -3069,6 +3156,23 @@ static const Command_Case COMMAND_CASES[] = {
      {"build", "tests/missing.rig", "--link", "tests/missing.o"},
      1,
      "rig: error: cannot read 'tests/missing.o': "},
+    // The whole usage, every command's line, as spec 10.1 gives it.
+    {"rig fetch with a word after it",
+     {"fetch", "extra"},
+     2,
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"
+     "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
+     "       rig get URL@TAG [as NAME]\n"
+     "       rig fetch [--verify]\n"
+     "       rig version [--verbose]\n"},
+    {"rig fetch --verify twice", {"fetch", "--verify", "--verify"}, 2, "usage: "},
+    {"rig fetch with an unknown option", {"fetch", "--frob"}, 2, "usage: "},
+    // rig get's command line is judged before anything is read or written,
+    // so none of these makes a rig.lock in the repository's root.
+    {"rig get with no URL", {"get"}, 2, "usage: "},
+    {"rig get with as and no name", {"get", "X@1", "as"}, 2, "usage: "},
+    {"rig get with a word after the name", {"get", "X@1", "as", "n", "extra"}, 2, "usage: "},
+    {"rig get with a word that isn't as", {"get", "X@1", "frob"}, 2, "usage: "},
     {"an output ending in .rig",
      {"build", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"},
      1,
@@ -4475,8 +4579,59 @@ static void check_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
 // NAME/errors/*.rig programs with errors, as tests/errors' are, built and
 // checked. @PROJECT@ in their expectations stands for NAME's absolute path.
 
+// Runs `RIG WORDS...` (up to the first nullptr) in `dir`. False with *why
+// when it couldn't be run.
+static bool run_rig_in(Arena *a, String rig, String dir, Process_Result *result, String *why, const char *w1,
+                       const char *w2 = nullptr, const char *w3 = nullptr, const char *w4 = nullptr) {
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    const char *words[] = {w1, w2, w3, w4};
+    for (const char *w : words) {
+        if (!w) break;
+        array_add(&argv, str(w));
+    }
+    bool started = run(a, argv, dir, result, why);
+    array_free(&argv);
+    return started;
+}
+
+// {} when `r` exited with `exit_code`, printed `out` and wrote `err` to
+// stderr, exactly; otherwise how it didn't, `what` naming the command.
+static String expect_result(Arena *a, const char *what, const Process_Result *r, s32 exit_code, String out,
+                            String err) {
+    if (r->exit_code != exit_code) {
+        return with_stderr(a,
+                           string_printf(a, "%s exited with " STR_FMT ", expected %d", what,
+                                         STR_ARG(exit_code_text(a, r->exit_code)), exit_code),
+                           r->err);
+    }
+    if (!string_eq(r->err, err)) {
+        return first_difference(a, string_cstr(a, string_printf(a, "%s's stderr", what)), err, r->err);
+    }
+    if (!string_eq(r->out, out)) {
+        return first_difference(a, string_cstr(a, string_printf(a, "%s's stdout", what)), out, r->out);
+    }
+    return {};
+}
+
+// `RIG fetch` in the project `project` (tests/projects/NAME), which has a
+// fetch.out: it must exit 0, say nothing on stderr, and print fetch.out,
+// the libraries it fetched into the runner's cache. {} when it did,
+// otherwise why not.
+static String project_fetch_test(Arena *a, String rig, String project) {
+    String expected = {};
+    os_read_file(a, string_printf(a, STR_FMT "/fetch.out", STR_ARG(project)), &expected);
+    Process_Result fetched = {};
+    String why = {};
+    if (!run_rig_in(a, rig, project, &fetched, &why, "fetch")) return why;
+    return expect_result(a, "rig fetch", &fetched, 0, expected, {});
+}
+
 // Every project's programs, each reported as tests/projects/NAME/tests/P
-// (or errors/P), and as "interpreted " and "rig check " that.
+// (or errors/P), and as "interpreted " and "rig check " that. A project
+// with a fetch.out is fetched first (project_fetch_test), reported as
+// tests/projects/NAME: rig fetch; one without isn't, as its lock may name
+// a tree no archive holds on purpose (modules_before_lock).
 static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed) {
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/projects"), &names)) {
@@ -4491,6 +4646,10 @@ static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, 
         os_make_directory(out);
         String tests = string_printf(a, STR_FMT "/tests", STR_ARG(project));
         String errors = string_printf(a, STR_FMT "/errors", STR_ARG(project));
+        if (os_file_exists(string_printf(a, STR_FMT "/fetch.out", STR_ARG(project)))) {
+            report(string_cstr(a, string_printf(a, STR_FMT ": rig fetch", STR_ARG(project))),
+                   project_fetch_test(a, rig, project), passed, failed);
+        }
         if (os_file_exists(tests)) {
             Program_Dir place = program_dir(a, tests, out, project);
             run_directory(a, rig, "", &place, run_test, passed, failed);
@@ -4504,6 +4663,1747 @@ static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, 
         }
     }
     array_free(&names);
+}
+
+// --- Libraries: the test archives and rig fetch ------------------------------
+//
+// See the header. tests/archives/LIB/TAG/ holds a library's files as its
+// tag's archive holds them; pack_test_archives packs each into
+// .build/tests/archives/LIB/TAG.tar.gz, with tests/archive_writer.cpp, and
+// makes the archives no tests/archives directory could hold: a tampered
+// copy, and the bad ones. The lock cases then fetch them.
+
+// .build/tests/archives, where the test archives are: absolute, with the
+// host's separators, as rig names an archive in a message (ARCHIVES), and
+// as a file:// URL names it, with '/' and its escapes (ARCHIVES_URL).
+static String ARCHIVES;
+static String ARCHIVES_URL;
+
+// The checksums of the test libraries (src/archive.h's tree hash), each
+// computed with the sha256sum recipe the specification quotes (section
+// 10.9). A changed byte in tests/archives changes them.
+static const char *GREETINGS_V010 = "sha256-3dc7270068fdf89687db5b3d04e6dfefbd1c3e175f57fec3f4a50ab216e09595";
+static const char *SHOUT_V100 = "sha256-c7b72363cfa46e3175be7e7d42879eb3bdb01a00b59ee23c60ed7d64732e4497";
+// greetings v0.1.0 with "Howdy, " for "Hello, ", as greetings-tampered
+// packs it; and with "Yo, ", as fetch_verify_test edits the cache's copy.
+static const char *GREETINGS_TAMPERED = "sha256-ba9ceadabcd64c5f0f86173b9d345dbba0de6d890b23d3186875edbad63fe9fd";
+static const char *GREETINGS_YO = "sha256-f4f617b90e79df87667bc3791e40c4f7438e7567789d0ee9f5a990d4edf53f51";
+// A checksum no archive has, for lock lines whose archive is refused
+// before its checksum matters.
+static const char *NO_TREE = "sha256-0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
+
+// `path` as a file:// URL's directory writes it (spec 10.9): '/' for each
+// separator, a space as %20 and a '%' as %25, so a checkout under a path
+// with a space is still one word of a lock line.
+static String url_path(Arena *a, String path) {
+    Array<u8> out = {};
+    for (s64 i = 0; i < path.count; i++) {
+        u8 c = path.data[i];
+        if (c == ' ' || c == '%') {
+            const char *escape = c == ' ' ? "%20" : "%25";
+            for (const char *e = escape; *e; e++) array_add(&out, (u8)*e);
+        } else {
+            array_add(&out, HOST_IS_WINDOWS && c == '\\' ? (u8)'/' : c);
+        }
+    }
+    String result = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    return result;
+}
+
+// Writes `data` to the file at `path`, making its directory first. False
+// when it can't (os_error_message says why).
+static bool write_test_file(String path, String data) {
+    s64 end = path.count;
+    while (end > 0 && path.data[end - 1] != '/') end--;
+    if (end > 1 && !os_make_directories(string_slice(path, 0, end - 1))) return false;
+    return os_write_file(path, data);
+}
+
+// Orders tar entries by their names' bytes, as a tag's archive is packed.
+static int compare_tar_entry_names(const void *x, const void *y) {
+    String a = ((const Tar_Entry *)x)->name, b = ((const Tar_Entry *)y)->name;
+    s64 n = a.count < b.count ? a.count : b.count;
+    int c = n ? memcmp(a.data, b.data, (size_t)n) : 0;
+    if (c) return c;
+    return a.count < b.count ? -1 : a.count > b.count ? 1 : 0;
+}
+
+// Adds the files and directories below `dir`, at any depth, to *entries,
+// each named `name` (the archive's path of `dir`, ending in '/') and its
+// own path below `dir`, a directory's with '/' after it. False when
+// something can't be listed or read.
+static bool library_entries(Arena *a, String dir, String name, Array<Tar_Entry> *entries) {
+    Array<String> names = {};
+    bool ok = os_list_directory(a, dir, &names);
+    for (s64 i = 0; ok && i < names.count; i++) {
+        String path = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(names[i]));
+        String entry = string_printf(a, STR_FMT STR_FMT, STR_ARG(name), STR_ARG(names[i]));
+        if (os_file_kind(path) == FILE_KIND_DIRECTORY) {
+            entry = string_printf(a, STR_FMT "/", STR_ARG(entry));
+            array_add(entries, Tar_Entry{entry, '5', {}, {}, false});
+            ok = library_entries(a, path, entry, entries);
+        } else {
+            String data = {};
+            ok = os_read_file(a, path, &data);
+            array_add(entries, Tar_Entry{entry, '0', data, {}, false});
+        }
+    }
+    array_free(&names);
+    return ok;
+}
+
+// The library in the directory `dir` packed as git archive packs a tag
+// (GitHub's, Codeberg's and GitLab's archives are git archive's): a pax
+// global header whose comment is a commit's id, 40 zeros here, then the
+// top directory `top`/, the directories and the files, in their names'
+// byte order, as a .tar.gz of stored blocks, written to `archive`. When
+// `changed_file` isn't null, the file TOP/`changed_file` gets each
+// `change` in its bytes made `to`. {} when it's written, otherwise why not.
+static String pack_library(Arena *a, String dir, String top, String archive, const char *changed_file = nullptr,
+                           const char *change = nullptr, const char *to = nullptr) {
+    Array<Tar_Entry> entries = {};
+    String top_entry = string_printf(a, STR_FMT "/", STR_ARG(top));
+    array_add(&entries, Tar_Entry{top_entry, '5', {}, {}, false});
+    String why = {};
+    if (!library_entries(a, dir, top_entry, &entries)) {
+        why = string_printf(a, "can't read " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
+    }
+    if (!why.count && changed_file) {
+        String changed = string_printf(a, STR_FMT "%s", STR_ARG(top_entry), changed_file);
+        for (s64 i = 0; i < entries.count; i++) {
+            if (string_eq(entries[i].name, changed)) entries[i].data = replace_all(a, entries[i].data, change, str(to));
+        }
+    }
+    if (!why.count) {
+        qsort(entries.data, (size_t)entries.count, sizeof(Tar_Entry), compare_tar_entry_names);
+        String bytes = tar_gz(a, entries, str("0000000000000000000000000000000000000000"));
+        if (!write_test_file(archive, bytes)) {
+            why = string_printf(a, "can't write " STR_FMT ": " STR_FMT, STR_ARG(archive), STR_ARG(os_error_message(a)));
+        }
+    }
+    array_free(&entries);
+    return why;
+}
+
+// One of the bad archives, .build/tests/archives/bad/TAG.tar.gz, and the
+// reason rig fetch must give for it, after its path: each of the tar
+// reader's refusals of an entry (src/archive.h), and a few of a whole
+// archive's, gzip's among them. fetch_refuses_bad_archives_test fetches
+// them all. No tag is a device's name (CON, PRN, AUX, NUL, COMn, LPTn):
+// Windows before 11 takes one with an extension, aux.tar.gz, for the device.
+struct Bad_Archive {
+    String tag;
+    String reason;
+};
+static Array<Bad_Archive> bad_archives;
+
+// A file entry for a bad archive, or one of `type`: its data `data`, a
+// link's target `link`.
+static Tar_Entry bad_entry(const char *name, char type = '0', const char *data = "x", const char *link = "") {
+    return {str(name), type, str(data), str(link), false};
+}
+
+// Writes `bytes` as bad/TAG.tar.gz and records why rig refuses it. {} when
+// it's written, otherwise why not.
+static String add_bad_archive(Arena *a, const char *tag, String bytes, String reason) {
+    String path = string_printf(a, ".build/tests/archives/bad/%s.tar.gz", tag);
+    if (!write_test_file(path, bytes)) {
+        return string_printf(a, "can't write " STR_FMT ": " STR_FMT, STR_ARG(path), STR_ARG(os_error_message(a)));
+    }
+    array_add(&bad_archives, Bad_Archive{str(tag), reason});
+    return {};
+}
+
+// The bytes of a tar archive as a .tar.gz, in stored blocks.
+static String gzipped(Arena *a, String tar) {
+    return gzip_wrap(a, deflate_stored(a, tar), tar, 0);
+}
+
+// Every bad archive, in bad_archives' order: the lock of
+// fetch_refuses_bad_archives_test names them in it. {} when they're all
+// written, otherwise the first that isn't, and why.
+static String pack_bad_archives(Arena *a) {
+    // An archive of up to two entries (tar_gz's, with no global header),
+    // and its reason.
+    struct Bad_Entries {
+        const char *tag;
+        Tar_Entry entries[2];
+        s64 count;
+        String reason;
+    };
+    // A segment past 255 bytes, a path past 4096, and a path below the top
+    // past 3072 in a name within 4096, the paths' first 100 bytes shown;
+    // each through a pax `path` record, as its name is past 100.
+    String segment = string_printf(a, "bad-segment/%0256d", 0);
+    String path = str("bad-path");
+    while (path.count <= 4096) path = string_printf(a, STR_FMT "/%0200d", STR_ARG(path), 0);
+    String deep = str("bad-deep");
+    while (deep.count - 9 <= 3072) deep = string_printf(a, STR_FMT "/%0200d", STR_ARG(deep), 0);
+    Bad_Entries table[] = {
+        {"link", {bad_entry("bad-link/", '5'), bad_entry("bad-link/l.rig", '2', "", "x.rig")}, 2,
+         str("'bad-link/l.rig' is a symbolic link; rig unpacks only files and directories")},
+        {"hard", {bad_entry("bad-hard/x.rig"), bad_entry("bad-hard/h.rig", '1', "", "bad-hard/x.rig")}, 2,
+         str("'bad-hard/h.rig' is a hard link; rig unpacks only files and directories")},
+        {"character", {bad_entry("bad-character/c", '3', "")}, 1,
+         str("'bad-character/c' is a device; rig unpacks only files and directories")},
+        {"block", {bad_entry("bad-block/b", '4', "")}, 1,
+         str("'bad-block/b' is a device; rig unpacks only files and directories")},
+        {"pipe", {bad_entry("bad-pipe/p", '6', "")}, 1,
+         str("'bad-pipe/p' is a pipe; rig unpacks only files and directories")},
+        {"sparse", {bad_entry("bad-sparse/s", 'S')}, 1,
+         str("'bad-sparse/s' is an entry of type 'S'; rig unpacks only files and directories")},
+        {"absolute", {bad_entry("/etc/x")}, 1, str("'/etc/x' is an absolute path")},
+        {"dotdot", {bad_entry("bad-dotdot/../x.rig")}, 1,
+         str("'bad-dotdot/../x.rig' reaches outside the archive with '..'")},
+        {"outside", {bad_entry("bad-outside/a.rig"), bad_entry("README.md")}, 2,
+         str("'README.md' is outside the archive's top directory; rig takes archives whose files are all in one "
+             "directory, as a tag's archive is")},
+        {"tops", {bad_entry("bad-tops/a.rig"), bad_entry("other/b.rig")}, 2,
+         str("'bad-tops/a.rig' and 'other/b.rig' are in two top directories; rig takes archives whose files are "
+             "all in one directory, as a tag's archive is")},
+        {"twice", {bad_entry("bad-twice/a.rig", '0', "1"), bad_entry("bad-twice/a.rig", '0', "2")}, 2,
+         str("'bad-twice/a.rig' is in the archive twice")},
+        {"both", {bad_entry("bad-both/a"), bad_entry("bad-both/a/b.rig")}, 2,
+         str("'bad-both/a' is both a file and a directory")},
+        {"backslash", {bad_entry("bad-backslash/a\\..\\..\\x")}, 1,
+         str("'bad-backslash/a\\..\\..\\x' holds a backslash, which Windows takes for a separator")},
+        {"colon", {bad_entry("bad-colon/x:y.rig")}, 1, str("'bad-colon/x:y.rig' has a name Windows can't hold")},
+        {"device", {bad_entry("bad-device/CON.rig")}, 1, str("'bad-device/CON.rig' has a name Windows can't hold")},
+        {"auxname", {bad_entry("bad-aux/aux")}, 1, str("'bad-aux/aux' has a name Windows can't hold")},
+        {"dot", {bad_entry("bad-dot/x.")}, 1, str("'bad-dot/x.' has a name Windows can't hold")},
+        {"space", {bad_entry("bad-space/x ")}, 1, str("'bad-space/x ' has a name Windows can't hold")},
+        {"newline", {bad_entry("bad-newline/new\nline")}, 1,
+         str("'bad-newline/new\\nline' has a name Windows can't hold")},
+        {"case", {bad_entry("bad-case/A.rig"), bad_entry("bad-case/a.rig")}, 2,
+         str("'bad-case/A.rig' and 'bad-case/a.rig' differ only in case")},
+        {"unicase", {bad_entry("bad-unicase/\xc3\xa9.rig"), bad_entry("bad-unicase/\xc3\x89.rig")}, 2,
+         str("'bad-unicase/\xc3\xa9.rig' and 'bad-unicase/\xc3\x89.rig' differ only in case")},
+        {"shortname", {bad_entry("bad-shortname/longfilename.rig"), bad_entry("bad-shortname/LONGFI~1.RIG")}, 2,
+         str("'bad-shortname/LONGFI~1.RIG' has the form of a Windows short name (8.3), which can name another "
+             "file")},
+        {"utf8", {bad_entry("bad-utf8/\xff.rig")}, 1, str("'bad-utf8/\\xff.rig' isn't UTF-8")},
+        {"segment", {{segment, '0', str("x"), {}, false}}, 1,
+         string_printf(a, "'" STR_FMT "' has a name longer than 255 bytes, which rig doesn't unpack",
+                       STR_ARG(segment))},
+        {"path", {{path, '0', str("x"), {}, false}}, 1,
+         string_printf(a, "'" STR_FMT "...' is a path longer than 4096 bytes, which rig doesn't unpack",
+                       STR_ARG(string_slice(path, 0, 100)))},
+        {"deep", {{deep, '0', str("x"), {}, false}}, 1,
+         string_printf(a, "'" STR_FMT "...' is a path longer than 3072 bytes below its top directory, which rig "
+                          "doesn't unpack",
+                       STR_ARG(string_slice(deep, 0, 100)))},
+    };
+    String why = {};
+    for (Bad_Entries &bad : table) {
+        if (why.count) break;
+        why = add_bad_archive(a, bad.tag, tar_gz(a, {bad.entries, bad.count, bad.count}, {}), bad.reason);
+    }
+
+    // Whole archives that aren't right: a header whose checksum is wrong
+    // (its time changed after it was sealed), data cut short, a block that
+    // isn't tar, a base-256 size (GNU's: the high bit of its first byte),
+    // bytes that aren't gzip, and gzip whose CRC-32 isn't its data's (a
+    // byte of the data's padding changed).
+    Tar_Entry one[] = {bad_entry("bad-header/a.rig")};
+    String tar = tar_build(a, {one, 1, 1}, {});
+    u8 *bytes = (u8 *)tar.data;  // tar_build's, in the arena, so ours to change
+    bytes[136] = '1';
+    if (!why.count) {
+        why = add_bad_archive(a, "header", gzipped(a, tar),
+                              str("the header of 'bad-header/a.rig' has a wrong checksum"));
+    }
+    Tar_Entry large[] = {{str("bad-short/a.rig"), '0', string_printf(a, "%01000d", 0), {}, false}};
+    tar = tar_build(a, {large, 1, 1}, {});
+    if (!why.count) {
+        why = add_bad_archive(a, "short", gzipped(a, string_slice(tar, 0, 512 + 600)),
+                              str("it's cut short, in 'bad-short/a.rig'"));
+    }
+    if (!why.count) {
+        why = add_bad_archive(a, "nottar", gzipped(a, string_printf(a, "%0512d", 0)), str("it isn't a tar archive"));
+    }
+    Tar_Entry huge[] = {bad_entry("bad-huge/a.rig")};
+    tar = tar_build(a, {huge, 1, 1}, {});
+    bytes = (u8 *)tar.data;
+    memset(bytes + 124, 0, 12);
+    bytes[124] = 0x80;
+    bytes[135] = 1;
+    tar_seal_header(bytes);
+    if (!why.count) {
+        why = add_bad_archive(a, "huge", gzipped(a, tar), str("'bad-huge/a.rig' is larger than rig unpacks"));
+    }
+    if (!why.count) why = add_bad_archive(a, "notgzip", str("this isn't gzip\n"), str("it isn't gzip-compressed"));
+    tar = tar_build(a, {one, 1, 1}, {});
+    String other = string_copy(a, tar);
+    ((u8 *)other.data)[600] = 'y';
+    if (!why.count) {
+        why = add_bad_archive(a, "crc", gzip_wrap(a, deflate_stored(a, tar), other, 0),
+                              str("its CRC-32 doesn't match what it unpacks to"));
+    }
+    return why;
+}
+
+// Packs every test archive (see the header): each tests/archives/LIB/TAG
+// into .build/tests/archives/LIB/TAG.tar.gz, greetings v0.1.0 again with
+// "Howdy, " for "Hello, " as greetings-tampered/v0.1.0.tar.gz, rig-shout
+// v1.0.0 again as rig-my-lib/v1.0.0.tar.gz, the bad ones, and
+// bad/no_module.tar.gz, a tree with no module.rig. {} when
+// they're all written, otherwise why not.
+static String pack_test_archives(Arena *a) {
+    os_remove_tree(str(".build/tests/archives"));
+    os_make_directory(str(".build/tests/archives"));
+    Array<String> libraries = {};
+    if (!os_list_directory(a, str("tests/archives"), &libraries)) {
+        return string_printf(a, "can't list tests/archives: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = {};
+    for (s64 i = 0; !why.count && i < libraries.count; i++) {
+        String library = string_printf(a, "tests/archives/" STR_FMT, STR_ARG(libraries[i]));
+        Array<String> tags = {};
+        os_list_directory(a, library, &tags);
+        for (s64 k = 0; !why.count && k < tags.count; k++) {
+            why = pack_library(a, string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(library), STR_ARG(tags[k])),
+                               string_printf(a, STR_FMT "-" STR_FMT, STR_ARG(libraries[i]), STR_ARG(tags[k])),
+                               string_printf(a, ".build/tests/archives/" STR_FMT "/" STR_FMT ".tar.gz",
+                                             STR_ARG(libraries[i]), STR_ARG(tags[k])));
+        }
+        array_free(&tags);
+    }
+    array_free(&libraries);
+    if (!why.count) {
+        why = pack_library(a, str("tests/archives/greetings/v0.1.0"), str("greetings-tampered-v0.1.0"),
+                           str(".build/tests/archives/greetings-tampered/v0.1.0.tar.gz"), "words.rig", "Hello, ",
+                           "Howdy, ");
+    }
+    if (!why.count) {
+        why = pack_library(a, str("tests/archives/rig-shout/v1.0.0"), str("rig-my-lib-v1.0.0"),
+                           str(".build/tests/archives/rig-my-lib/v1.0.0.tar.gz"));
+    }
+    if (!why.count) why = pack_bad_archives(a);
+    if (!why.count) {
+        Tar_Entry no_module[] = {bad_entry("no_module/", '5'), bad_entry("no_module/lib.rig", '0', "x :: 1;\n")};
+        String bytes = tar_gz(a, {no_module, 2, 2}, {});
+        if (!write_test_file(str(".build/tests/archives/bad/no_module.tar.gz"), bytes)) {
+            why = string_printf(a, "can't write bad/no_module.tar.gz: " STR_FMT, STR_ARG(os_error_message(a)));
+        }
+    }
+    return why;
+}
+
+// An environment variable as it was before a case unset it, to be put
+// back after it.
+struct Saved_Variable {
+    const char *name;
+    bool set;
+    String value;
+};
+
+// Sets environment variable `name` to `value` for every program the runner
+// starts from now (on Windows in UTF-16), or unsets it when `value` is
+// null.
+static void variable_set(Arena *a, const char *name, const char *value) {
+#ifdef _WIN32
+    SetEnvironmentVariableW(to_wide(a, str(name)), value ? to_wide(a, str(value)) : nullptr);
+#else
+    (void)a;
+    if (value) {
+        setenv(name, value, 1);
+    } else {
+        unsetenv(name);
+    }
+#endif
+}
+
+// Sets RIG_CACHE to `cache`, absolute, for every program the runner starts
+// from now (variable_set): main sets the runner's own so, and each lock
+// case its own.
+static void set_rig_cache(Arena *a, String cache) {
+    variable_set(a, "RIG_CACHE", string_cstr(a, cache));
+}
+
+// A lock case's place: its directory under .build/tests/lock, emptied and
+// made again, and its own cache in it (cache, absolute), which RIG_CACHE
+// names while the case runs (lock_case_start; lock_tests puts the runner's
+// back after each).
+struct Lock_Case {
+    String dir;    // from the repository's root
+    String cache;  // absolute, with the host's separators
+};
+
+static Lock_Case lock_case_start(Arena *a, const char *name, const char *cache_name = "cache") {
+    Lock_Case c = {};
+    c.dir = string_printf(a, ".build/tests/lock/%s", name);
+    // os_remove_tree takes the path in UTF-16 on Windows, so a last run's
+    // "cache dir é" goes too, and its tree isn't found already there.
+    os_remove_tree(c.dir);
+    os_make_directories(c.dir);
+    c.cache = path_absolute(a, os_current_directory(a), string_printf(a, STR_FMT "/%s", STR_ARG(c.dir), cache_name),
+                            HOST_IS_WINDOWS);
+    set_rig_cache(a, c.cache);
+    return c;
+}
+
+// {} when no rig.lock is in `dir` or a directory above it, up to the root;
+// otherwise why a case that needs none can't run. A case that runs rig
+// with no lock of its own checks this first: rig fetch and rig get look
+// for the nearest lock up to the root, past the repository's, so one above
+// the checkout (a clone under a Rig project, or a ~/rig.lock) would be
+// theirs, and rig get would add its line to that file, outside the tests.
+static String expect_no_lock_above(Arena *a, String dir) {
+    String at = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+    for (;;) {
+        String lock = path_absolute(a, at, str("rig.lock"), HOST_IS_WINDOWS);
+        if (os_file_exists(lock)) {
+            return string_printf(a,
+                                 "'" STR_FMT "' would be this case's lock, so it wasn't run; move it, or the "
+                                 "checkout",
+                                 STR_ARG(lock));
+        }
+        String parent = path_absolute(a, at, str(".."), HOST_IS_WINDOWS);
+        if (string_eq(parent, at)) return {};
+        at = parent;
+    }
+}
+
+// What the cache directory `cache` holds: {} when it's its trees `trees`
+// (sha256-* names, sorted, separated by spaces) and nothing else, no
+// .partial-* directory among them; otherwise what it holds. A cache that
+// isn't there holds nothing.
+static String expect_cache(Arena *a, String cache, const char *trees) {
+    Array<String> names = {};
+    os_list_directory(a, cache, &names);
+    String held = {};
+    for (s64 i = 0; i < names.count; i++) {
+        held = held.count ? string_printf(a, STR_FMT " " STR_FMT, STR_ARG(held), STR_ARG(names[i])) : names[i];
+    }
+    array_free(&names);
+    if (string_eq(held, str(trees))) return {};
+    return string_printf(a, "the cache holds \"" STR_FMT "\", expected \"%s\"", STR_ARG(held), trees);
+}
+
+// A file:// URL of the test archives' LIB directory.
+static String archives_url(Arena *a, const char *library) {
+    return string_printf(a, "file://" STR_FMT "/%s", STR_ARG(ARCHIVES_URL), library);
+}
+
+// The program most lock cases build: greet's library called with "lock",
+// so a build reaches greet's tree (fetch_fills_the_cache writes its own,
+// which calls shout's too).
+static const char *GREET_MAIN = "#import \"greet\";\n\nmain :: () {\n    greet(\"lock\");\n}\n";
+
+// Builds main.rig in `dir` (-o main) and runs it, which must print `out`.
+// {} when it does, otherwise why not.
+static String build_and_run_main(Arena *a, String rig, String dir, String out) {
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, dir, &r, &why, "build", "main.rig", "-o", "main")) return why;
+    if (r.exit_code != 0) {
+        return with_stderr(
+            a, string_printf(a, "rig build exited with " STR_FMT, STR_ARG(exit_code_text(a, r.exit_code))), r.err);
+    }
+    Array<String> argv = {};
+    array_add(&argv, string_printf(a, STR_FMT "/main%s", STR_ARG(dir), EXE));
+    bool started = run(a, argv, {}, &r, &why);
+    array_free(&argv);
+    if (!started) return why;
+    return expect_result(a, "main", &r, 0, out, {});
+}
+
+// fetch_fills_the_cache: a lock of two libraries and an empty cache. A
+// build fails, since its import's tree isn't there; rig fetch fetches both,
+// in the lock's order, leaving their trees and nothing else; the build then
+// works; and a second rig fetch has nothing to do.
+static String fetch_fills_the_cache_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "fills");
+    String lock = string_printf(a, "rig.lock 1\ngreet " STR_FMT " v0.1.0 %s\nshout " STR_FMT " v1.0.0 %s\n",
+                                STR_ARG(archives_url(a, "greetings")), GREETINGS_V010,
+                                STR_ARG(archives_url(a, "rig-shout")), SHOUT_V100);
+    const char *main_rig = "#import \"greet\";\n#import \"shout\";\n\nmain :: () {\n    greet(\"fetch\");\n"
+                           "    shout(\"loud\");\n}\n";
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(c.dir)), lock) ||
+        !write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(c.dir)), str(main_rig))) {
+        return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "build", "main.rig", "-o", "main")) return why;
+    why = expect_result(a, "rig build before rig fetch", &r, 1, {},
+                        str("main.rig:1:9: error: 'greet' (v0.1.0) isn't in the cache; run rig fetch\n"
+                            "    #import \"greet\";\n"
+                            "            ^\n"
+                            "main.rig:2:9: error: 'shout' (v1.0.0) isn't in the cache; run rig fetch\n"
+                            "    #import \"shout\";\n"
+                            "            ^\n"));
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 0, str("fetched greet v0.1.0\nfetched shout v1.0.0\n"), {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, string_cstr(a, string_printf(a, "%s %s", GREETINGS_V010, SHOUT_V100)));
+    if (why.count) return why;
+    why = build_and_run_main(a, rig, c.dir, str("Hello, fetch\nloud!\n"));
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    return expect_result(a, "a second rig fetch", &r, 0, {}, {});
+}
+
+// fetch_from_a_subdirectory: rig fetch in app/sub finds app/rig.lock, and
+// its file://../mirror/greetings is relative to app, the project, not to
+// the directory rig runs in.
+static String fetch_from_a_subdirectory_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "subdirectory");
+    String archive = {};
+    os_read_file(a, str(".build/tests/archives/greetings/v0.1.0.tar.gz"), &archive);
+    String lock = string_printf(a, "rig.lock 1\ngreet file://../mirror/greetings v0.1.0 %s\n", GREETINGS_V010);
+    String sub = string_printf(a, STR_FMT "/app/sub", STR_ARG(c.dir));
+    if (!write_test_file(string_printf(a, STR_FMT "/mirror/greetings/v0.1.0.tar.gz", STR_ARG(c.dir)), archive) ||
+        !write_test_file(string_printf(a, STR_FMT "/app/rig.lock", STR_ARG(c.dir)), lock) ||
+        !os_make_directories(sub)) {
+        return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, sub, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 0, str("fetched greet v0.1.0\n"), {});
+    if (why.count) return why;
+    return expect_cache(a, c.cache, GREETINGS_V010);
+}
+
+// fetch_from_a_directory_with_a_space: the mirror is under "mirror dir é",
+// written %20 in the URL, and the cache's directory and the project's have
+// a space and an é too; rig fetch fills the cache, and a build reads it.
+// Then, the cache emptied, the lock names the mirror by a URL relative to
+// the project, its é escaped, and rig fetch fills the cache again.
+static String fetch_from_a_directory_with_a_space_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "space", "cache dir \xC3\xA9");
+    String archive = {};
+    os_read_file(a, str(".build/tests/archives/greetings/v0.1.0.tar.gz"), &archive);
+    String mirror = string_printf(a, STR_FMT "/mirror dir \xC3\xA9/greetings", STR_ARG(c.dir));
+    String mirror_url = url_path(a, path_absolute(a, os_current_directory(a), mirror, HOST_IS_WINDOWS));
+    String lock = string_printf(a, "rig.lock 1\ngreet file://" STR_FMT " v0.1.0 %s\n", STR_ARG(mirror_url),
+                                GREETINGS_V010);
+    String app = string_printf(a, STR_FMT "/app dir \xC3\xA9", STR_ARG(c.dir));
+    if (!write_test_file(string_printf(a, STR_FMT "/v0.1.0.tar.gz", STR_ARG(mirror)), archive) ||
+        !write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), lock) ||
+        !write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(app)), str(GREET_MAIN))) {
+        return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    if (!ends_with(mirror_url, "/mirror%20dir%20\xC3\xA9/greetings")) {
+        return string_printf(a, "the URL's directory is " STR_FMT, STR_ARG(mirror_url));
+    }
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, app, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 0, str("fetched greet v0.1.0\n"), {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V010);
+    if (why.count) return why;
+    why = build_and_run_main(a, rig, app, str("Hello, lock\n"));
+    if (why.count) return why;
+
+    os_remove_tree(c.cache);
+    lock = string_printf(a, "rig.lock 1\ngreet file://../mirror%%20dir%%20%%C3%%A9/greetings v0.1.0 %s\n",
+                         GREETINGS_V010);
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), lock)) {
+        return string_printf(a, "can't write the relative rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    if (!run_rig_in(a, rig, app, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch by a relative URL", &r, 0, str("fetched greet v0.1.0\n"), {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V010);
+    if (why.count) return why;
+    return build_and_run_main(a, rig, app, str("Hello, lock\n"));
+}
+
+// Writes a lock case's rig.lock, `text` after its format line. {} when it
+// did, otherwise why not.
+static String write_case_lock(Arena *a, const Lock_Case *c, String text) {
+    String lock = string_printf(a, "rig.lock 1\n" STR_FMT, STR_ARG(text));
+    if (write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(c->dir)), lock)) return {};
+    return string_printf(a, "can't write the case's rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+}
+
+// fetch_checksum_mismatch: an archive whose files aren't those of the
+// lock's checksum is said, with both checksums, and nothing is stored.
+static String fetch_checksum_mismatch_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "mismatch");
+    String url = archives_url(a, "greetings-tampered");
+    String why =
+        write_case_lock(a, &c, string_printf(a, "greet " STR_FMT " v0.1.0 %s\n", STR_ARG(url), GREETINGS_V010));
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    String err = string_printf(a,
+                               "rig: error: 'greet' (v0.1.0) from " STR_FMT " has the checksum %s, but rig.lock says "
+                               "%s; nothing was stored\n",
+                               STR_ARG(url), GREETINGS_TAMPERED, GREETINGS_V010);
+    why = expect_result(a, "rig fetch", &r, 1, {}, err);
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// fetch_refuses_bad_archives: a lock with a line for each bad archive, as
+// tags of file://ARCHIVES/bad: each is refused, in the lock's order, its
+// path and its reason said, and nothing is stored.
+static String fetch_refuses_bad_archives_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "bad");
+    String lines = {}, err = {};
+    String url = archives_url(a, "bad");
+    for (s64 i = 0; i < bad_archives.count; i++) {
+        Bad_Archive bad = bad_archives[i];
+        // A checksum of each line's own, as one library's files have one
+        // name in a lock: the line's number in its last hex digits.
+        lines = string_printf(a, STR_FMT "bad_" STR_FMT " " STR_FMT " " STR_FMT " sha256-%064llx\n", STR_ARG(lines),
+                              STR_ARG(bad.tag), STR_ARG(url), STR_ARG(bad.tag), (unsigned long long)i + 1);
+        err = string_printf(a, STR_FMT "rig: error: " STR_FMT "%cbad%c" STR_FMT ".tar.gz: " STR_FMT "\n", STR_ARG(err),
+                            STR_ARG(ARCHIVES), HOST_IS_WINDOWS ? '\\' : '/', HOST_IS_WINDOWS ? '\\' : '/',
+                            STR_ARG(bad.tag), STR_ARG(bad.reason));
+    }
+    if (!bad_archives.count) return str("there are no bad archives: they weren't packed");
+    String why = write_case_lock(a, &c, lines);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 1, {}, err);
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// fetch_missing_archive: a tag with no archive in the directory is the
+// system's reason the archive can't be read, its path absolute.
+static String fetch_missing_archive_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "missing");
+    String why = write_case_lock(
+        a, &c, string_printf(a, "greet " STR_FMT " v9 %s\n", STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    String err = string_printf(a,
+                               "rig: error: 'greet' (v9): cannot read '" STR_FMT "%cgreetings%cv9.tar.gz': " STR_FMT
+                               "\n",
+                               STR_ARG(ARCHIVES), separator, separator, STR_ARG(no_such_file_message(a)));
+    return expect_result(a, "rig fetch", &r, 1, {}, err);
+}
+
+// fetch_https_not_yet: an https:// line is refused, for now, and the lines
+// after it are fetched all the same.
+static String fetch_https_not_yet_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "https");
+    String why = write_case_lock(a, &c,
+                                 string_printf(a,
+                                               "json https://github.com/WoozChucky/rig-json v0.1.0 %s\n"
+                                               "greet " STR_FMT " v0.1.0 %s\n",
+                                               NO_TREE, STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 1, str("fetched greet v0.1.0\n"),
+                        str("rig: error: 'json' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch "
+                            "https:// URLs yet, only file:// ones\n"));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, GREETINGS_V010);
+}
+
+// fetch_without_a_lock: with no rig.lock in the directory or above it,
+// rig fetch says so. No rig.lock may be in its directory or above it,
+// which expect_no_lock_above checks before rig runs.
+static String fetch_without_a_lock_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "no-lock");
+    String why = expect_no_lock_above(a, c.dir);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    String dir = path_absolute(a, os_current_directory(a), c.dir, HOST_IS_WINDOWS);
+    String err = string_printf(a, "rig: error: there's no rig.lock in '" STR_FMT "' or above it; rig get makes one\n",
+                               STR_ARG(dir));
+    return expect_result(a, "rig fetch", &r, 1, {}, err);
+}
+
+// fetch_verify: rig fetch --verify fetches a tree the cache doesn't hold,
+// as rig fetch does, and says one that has its checksum still is verified;
+// a build trusts a tree by its name, so one changed in the cache builds as
+// changed, and rig fetch leaves it as it is, saying nothing; rig fetch
+// --verify then says it changed, with its files' checksum, exits 1, and
+// leaves it as it is too.
+static String fetch_verify_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "verify");
+    String why = write_case_lock(
+        a, &c,
+        string_printf(a, "greet " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
+    if (why.count) return why;
+    if (!write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(c.dir)), str(GREET_MAIN))) {
+        return string_printf(a, "can't write main.rig: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch", "--verify")) return why;
+    why = expect_result(a, "rig fetch --verify of an empty cache", &r, 0, str("fetched greet v0.1.0\n"), {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V010);
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch", "--verify")) return why;
+    why = expect_result(a, "rig fetch --verify", &r, 0, str("verified greet v0.1.0\n"), {});
+    if (why.count) return why;
+
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    String tree = string_printf(a, STR_FMT "%c%s", STR_ARG(c.cache), separator, GREETINGS_V010);
+    String words = string_printf(a, STR_FMT "%cwords.rig", STR_ARG(tree), separator);
+    String yo = str("#scope_module\nsalutation :: () -> string { return \"Yo, \"; }\n");
+    if (!os_write_file(words, yo)) {
+        return string_printf(a, "can't change " STR_FMT ": " STR_FMT, STR_ARG(words), STR_ARG(os_error_message(a)));
+    }
+    why = build_and_run_main(a, rig, c.dir, str("Yo, lock\n"));
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch of a changed tree", &r, 0, {}, {});
+    if (why.count) return why;
+    String now = {};
+    os_read_file(a, words, &now);
+    if (!string_eq(now, yo)) return str("rig fetch changed the tree");
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch", "--verify")) return why;
+    String err = string_printf(a,
+                               "rig: error: 'greet' (v0.1.0) has changed in the cache, at " STR_FMT
+                               ": its files' checksum is %s; delete it and run rig fetch\n",
+                               STR_ARG(tree), GREETINGS_YO);
+    why = expect_result(a, "rig fetch --verify of a changed tree", &r, 1, {}, err);
+    if (why.count) return why;
+    now = {};
+    os_read_file(a, words, &now);
+    if (!string_eq(now, yo)) return str("rig fetch --verify changed the tree");
+    return {};
+}
+
+// fetch_verify_link: on Linux, a link put in a fetched tree by hand is
+// refused by rig fetch --verify, with the reason its files can't be hashed,
+// never followed, and the tree is left as it is. (Windows makes a link only
+// with a privilege a test can't count on.)
+#ifndef _WIN32
+static String fetch_verify_link_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "verify-link");
+    String why = write_case_lock(
+        a, &c,
+        string_printf(a, "greet " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 0, str("fetched greet v0.1.0\n"), {});
+    if (why.count) return why;
+    String link = string_printf(a, STR_FMT "/%s/link.rig", STR_ARG(c.cache), GREETINGS_V010);
+    if (symlink("words.rig", string_cstr(a, link)) != 0) {
+        return string_printf(a, "can't make " STR_FMT ": " STR_FMT, STR_ARG(link), STR_ARG(os_error_message(a)));
+    }
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch", "--verify")) return why;
+    why = expect_result(a, "rig fetch --verify of a tree with a link", &r, 1, {},
+                        string_printf(a, "rig: error: 'greet' (v0.1.0): '" STR_FMT "' in the cache is a link\n",
+                                      STR_ARG(link)));
+    if (why.count) return why;
+    if (os_file_kind(link) != FILE_KIND_LINK) return str("rig fetch --verify removed the link");
+    return expect_cache(a, c.cache, GREETINGS_V010);
+}
+#endif
+
+// fetch_long_paths: a library whose file is deep below its top, past 300
+// characters below the tree's directory, so past Windows' 260 in the cache:
+// rig get adds it, rig fetch fetches it again into an empty cache, rig
+// fetch --verify hashes it back, and a program builds with it, on Windows
+// as on Linux. The archive is written here, not kept in tests/archives,
+// whose checkout would need long paths too.
+static String fetch_long_paths_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "long-paths");
+    String deep = {};
+    for (int i = 0; i < 5; i++) {
+        deep = string_printf(a, STR_FMT "%sa-directory-%d-whose-name-is-long-enough-to-add-up-quickly",
+                             STR_ARG(deep), i ? "/" : "", i);
+    }
+    String module = string_printf(a,
+                                  "#import \"Basic\";\n#load \"" STR_FMT "/far.rig\";\n\n"
+                                  "far :: () {\n    print_line(far_word());\n}\n",
+                                  STR_ARG(deep));
+    Tar_Entry entries[] = {
+        bad_entry("far-v1/", '5'),
+        {string_printf(a, "far-v1/" STR_FMT "/far.rig", STR_ARG(deep)), '0',
+         str("#scope_module\nfar_word :: () -> string { return \"far\"; }\n"), {}, false},
+        {str("far-v1/module.rig"), '0', module, {}, false},
+    };
+    String mirror = string_printf(a, STR_FMT "/mirror/rig-far", STR_ARG(c.dir));
+    if (!write_test_file(string_printf(a, STR_FMT "/v1.tar.gz", STR_ARG(mirror)), tar_gz(a, {entries, 3, 3}, {})) ||
+        !write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(c.dir)),
+                         str("#import \"far\";\n\nmain :: () {\n    far();\n}\n"))) {
+        return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, c.dir);
+    if (why.count) return why;
+    Process_Result r = {};
+    String word = string_printf(a, "file://mirror/rig-far@v1");
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "get", string_cstr(a, word))) return why;
+    why = expect_result(a, "rig get", &r, 0, str("added far v1\n"), {});
+    if (why.count) return why;
+    // The tree's name, the lock's last word.
+    String lock = {};
+    os_read_file(a, string_printf(a, STR_FMT "/rig.lock", STR_ARG(c.dir)), &lock);
+    s64 at = lock.count;
+    while (at > 0 && lock.data[at - 1] != ' ') at--;
+    String checksum = string_slice(lock, at, lock.count - at - 1);
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    String file = string_printf(a, STR_FMT "%c" STR_FMT "%c" STR_FMT "/far.rig", STR_ARG(c.cache), separator,
+                                STR_ARG(checksum), separator, STR_ARG(deep));
+    if (file.count <= 300 || os_file_kind(file) != FILE_KIND_FILE) {
+        return string_printf(a, "rig get didn't install " STR_FMT, STR_ARG(file));
+    }
+    if (!os_remove_tree(c.cache)) {
+        return string_printf(a, "can't empty the cache: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 0, str("fetched far v1\n"), {});
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch", "--verify")) return why;
+    why = expect_result(a, "rig fetch --verify", &r, 0, str("verified far v1\n"), {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, string_cstr(a, checksum));
+    if (why.count) return why;
+    return build_and_run_main(a, rig, c.dir, str("far\n"));
+}
+
+// fetch_bad_lock: a lock that isn't right is said by rig fetch as a build
+// says it, its path and line first, and nothing is fetched.
+static String fetch_bad_lock_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "bad-lock");
+    String why = write_case_lock(
+        a, &c, string_printf(a, "greet " STR_FMT " v0.1.0 sha256-AB\n", STR_ARG(archives_url(a, "greetings"))));
+    if (why.count) return why;
+    if (!write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(c.dir)), str(GREET_MAIN))) {
+        return string_printf(a, "can't write main.rig: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String lock = path_absolute(a, os_current_directory(a), string_printf(a, STR_FMT "/rig.lock", STR_ARG(c.dir)),
+                                HOST_IS_WINDOWS);
+    String err = string_printf(a,
+                               "rig: error: " STR_FMT ":2: 'sha256-AB' isn't a checksum; a checksum is sha256- and 64 "
+                               "lowercase hex digits\n",
+                               STR_ARG(lock));
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 1, {}, err);
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, "");
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "build", "main.rig", "-o", "main")) return why;
+    return expect_result(a, "rig build", &r, 1, {}, err);
+}
+
+// fetch_bad_url: a file:// URL file_url_archive refuses is said after the
+// library's name and tag, and the lines after it are fetched all the same.
+static String fetch_bad_url_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "bad-url");
+    String why = write_case_lock(a, &c,
+                                 string_printf(a,
+                                               "json file://x%%2 v0.1.0 %s\n"
+                                               "greet " STR_FMT " v0.1.0 %s\n",
+                                               NO_TREE, STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 1, str("fetched greet v0.1.0\n"),
+                        str("rig: error: 'json' (v0.1.0): 'file://x%2' has a bad escape\n"));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, GREETINGS_V010);
+}
+
+// fetch_cannot_install: a tree that can't be installed, as RIG_CACHE names
+// a regular file, is said after the library's name and tag with
+// cache_install's reason, rig fetch exits 1, and the file is left. The
+// system's reason after the path differs by host, so it's taken as rig
+// gives it, as long as it's one line and not empty.
+static String fetch_cannot_install_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "cannot-install");
+    String why = write_case_lock(
+        a, &c,
+        string_printf(a, "greet " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
+    if (why.count) return why;
+    if (!os_write_file(c.cache, str("not a directory\n"))) {
+        return string_printf(a, "can't write " STR_FMT ": " STR_FMT, STR_ARG(c.cache), STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    String prefix = string_printf(a, "rig: error: 'greet' (v0.1.0): cannot write '" STR_FMT "': ", STR_ARG(c.cache));
+    String err = string_printf(a, STR_FMT "REASON\n", STR_ARG(prefix));
+    if (starts_with(r.err, string_cstr(a, prefix)) && ends_with(r.err, "\n")) {
+        String reason = string_slice(r.err, prefix.count, r.err.count - prefix.count - 1);
+        if (reason.count && !memchr(reason.data, '\n', (size_t)reason.count)) err = r.err;
+    }
+    why = expect_result(a, "rig fetch", &r, 1, {}, err);
+    if (why.count) return why;
+    if (os_file_kind(c.cache) != FILE_KIND_FILE) return str("rig fetch changed the file RIG_CACHE names");
+    return {};
+}
+
+// The variables that name the cache on this host (RIG_CACHE, then
+// LOCALAPPDATA, or XDG_CACHE_HOME and HOME), and cache_directory's reason
+// when none is set.
+#ifdef _WIN32
+static const char *CACHE_VARIABLES[] = {"RIG_CACHE", "LOCALAPPDATA"};
+static const char *NO_CACHE_DIRECTORY = "there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set";
+#else
+static const char *CACHE_VARIABLES[] = {"RIG_CACHE", "XDG_CACHE_HOME", "HOME"};
+static const char *NO_CACHE_DIRECTORY = "there's no cache directory: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set";
+#endif
+static const s64 CACHE_VARIABLE_COUNT = sizeof(CACHE_VARIABLES) / sizeof(CACHE_VARIABLES[0]);
+
+// Unsets every one of CACHE_VARIABLES, for the programs the runner starts
+// from now, keeping in saved[] (CACHE_VARIABLE_COUNT of them) what each was.
+static void cache_variables_unset(Arena *a, Saved_Variable *saved) {
+    for (s64 i = 0; i < CACHE_VARIABLE_COUNT; i++) {
+        saved[i] = {CACHE_VARIABLES[i], false, {}};
+        saved[i].set = os_environment(a, str(CACHE_VARIABLES[i]), &saved[i].value);
+        variable_set(a, CACHE_VARIABLES[i], nullptr);
+    }
+}
+
+// Puts back the variables cache_variables_unset unset, as they were.
+static void cache_variables_restore(Arena *a, const Saved_Variable *saved) {
+    for (s64 i = 0; i < CACHE_VARIABLE_COUNT; i++) {
+        variable_set(a, saved[i].name, saved[i].set ? string_cstr(a, saved[i].value) : nullptr);
+    }
+}
+
+// fetch_without_a_cache_directory: with RIG_CACHE and the host's variables
+// unset (cache_variables_unset), and put back after, a lock with a
+// dependency line is cache_directory's reason, exit 1, and nothing
+// fetched; a lock with none needs no cache, so it's 0, saying nothing.
+static String fetch_without_a_cache_directory_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "no-cache");
+    String why = write_case_lock(
+        a, &c,
+        string_printf(a, "greet " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
+    if (why.count) return why;
+    String empty = string_printf(a, STR_FMT "/empty", STR_ARG(c.dir));
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(empty)), str("rig.lock 1\n"))) {
+        return string_printf(a, "can't write empty/rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Saved_Variable saved[3] = {};
+    cache_variables_unset(a, saved);
+    Process_Result r = {};
+    bool started = run_rig_in(a, rig, c.dir, &r, &why, "fetch");
+    if (started) {
+        why = expect_result(a, "rig fetch", &r, 1, {}, string_printf(a, "rig: error: %s\n", NO_CACHE_DIRECTORY));
+    }
+    if (started && !why.count) started = run_rig_in(a, rig, empty, &r, &why, "fetch");
+    if (started && !why.count) why = expect_result(a, "rig fetch of a lock with no dependencies", &r, 0, {}, {});
+    cache_variables_restore(a, saved);
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// A file:// URL of the test archives' LIB directory as rig get is given it:
+// the directory as it is, with '/' for each separator, never escaped, which
+// rig get does itself (file_url_written), so a lock rig get writes holds
+// archives_url's escaped form.
+static String archives_get_url(Arena *a, const char *library) {
+    String typed = string_printf(a, "file://" STR_FMT "/%s", STR_ARG(ARCHIVES), library);
+    return HOST_IS_WINDOWS ? replace_all(a, typed, "\\", str("/")) : typed;
+}
+
+// `RIG get WORD [as NAME]` for the test archives' LIB at `tag`, as
+// archives_get_url names it.
+static bool rig_get(Arena *a, String rig, String dir, Process_Result *r, String *why, const char *library,
+                    const char *tag, const char *name = nullptr) {
+    String word = string_printf(a, STR_FMT "@%s", STR_ARG(archives_get_url(a, library)), tag);
+    return run_rig_in(a, rig, dir, r, why, "get", string_cstr(a, word), name ? "as" : nullptr, name);
+}
+
+// What the rig.lock in `dir` holds: {} when it's `lock`, or, when `lock`
+// is null, when there's none, and no rig.lock.partial-PID is left beside
+// it; otherwise what it holds, or the file left.
+static String expect_lock(Arena *a, String dir, const char *what, const char *lock) {
+    Array<String> names = {};
+    os_list_directory(a, dir, &names);
+    String left = {};
+    for (s64 i = 0; i < names.count && !left.count; i++) {
+        if (starts_with(names[i], "rig.lock.partial-")) left = names[i];
+    }
+    array_free(&names);
+    if (left.count) {
+        return string_printf(a, "%s: rig get left " STR_FMT " in " STR_FMT, what, STR_ARG(left), STR_ARG(dir));
+    }
+    String path = string_printf(a, STR_FMT "/rig.lock", STR_ARG(dir));
+    String text = {};
+    bool there = os_read_file(a, path, &text);
+    if (!lock) {
+        return there ? string_printf(a, "%s: rig get made a rig.lock: \"" STR_FMT "\"", what, STR_ARG(text)) : String{};
+    }
+    if (!there) return string_printf(a, "%s: there's no rig.lock", what);
+    if (string_eq(text, str(lock))) return {};
+    return first_difference(a, string_cstr(a, string_printf(a, "%s: rig.lock", what)), str(lock), text);
+}
+
+// The characters of `s`, UTF-8's, not its bytes: a lock's columns are as
+// wide as their longest entry's characters (spec 10.9), so a URL holding a
+// path outside ASCII (C:/Users/João) lines up as an editor shows it.
+static int characters(String s) {
+    int n = 0;
+    for (s64 i = 0; i < s.count; i++) n += (s.data[i] & 0xC0) != 0x80;
+    return n;
+}
+
+// The larger of the characters of `x` and `y`: a column's width.
+static int wider(String x, String y) {
+    return characters(x) > characters(y) ? characters(x) : characters(y);
+}
+
+// A lock's line as rig get writes it, its columns `widths` characters wide
+// (name, URL, tag), each padded with spaces to its width and then two more,
+// then the checksum, then `ending`.
+static String aligned_line(Arena *a, const int widths[3], String name, String url, const char *tag,
+                           const char *checksum, const char *ending = "\n") {
+    String columns[3] = {name, url, str(tag)};
+    String line = {};
+    for (int i = 0; i < 3; i++) {
+        line = string_printf(a, STR_FMT STR_FMT "%*s", STR_ARG(line), STR_ARG(columns[i]),
+                             widths[i] - characters(columns[i]) + 2, "");
+    }
+    return string_printf(a, STR_FMT "%s%s", STR_ARG(line), checksum, ending);
+}
+
+// The header rig get writes atop a lock it makes.
+static const char *GET_HEADER = "# rig.lock: written by rig get; commit it\nrig.lock 1\n";
+
+// greetings v0.2.0's checksum (GREETINGS_V010's kin).
+static const char *GREETINGS_V020 = "sha256-274abc8524dc758a6a0593ae032219adf46d216f37cfd85b95fea1ceb884d099";
+
+// The program the get cases build: greet's library called with "get".
+static const char *GET_MAIN = "#import \"greet\";\n\nmain :: () {\n    greet(\"get\");\n}\n";
+
+// get_creates_the_lock: rig get in a directory with no rig.lock above it
+// makes one there, its header and the line, puts the tree in the cache,
+// and a program then builds with it.
+static String get_creates_the_lock_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-creates");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(app)), str(GET_MAIN))) {
+        return string_printf(a, "can't write main.rig: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "greetings", "v0.1.0")) return why;
+    why = expect_result(a, "rig get", &r, 0, str("added greet v0.1.0\n"), {});
+    if (why.count) return why;
+    String lock = string_printf(a, "%sgreet  " STR_FMT "  v0.1.0  %s\n", GET_HEADER,
+                                STR_ARG(archives_url(a, "greetings")), GREETINGS_V010);
+    why = expect_lock(a, app, "rig get", string_cstr(a, lock));
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V010);
+    if (why.count) return why;
+    return build_and_run_main(a, rig, app, str("Hello, get\n"));
+}
+
+// get_names: a library is named as NAME, else by its own lock's module
+// line (greetings' says greet), else by its URL's last segment without
+// rig- (rig-shout is shout); but a library already in the lock under one
+// name can't be added under another, and the lock is left as it was.
+static String get_names_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-names");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    String other = string_printf(a, STR_FMT "/other", STR_ARG(c.dir));
+    if (!os_make_directories(app) || !os_make_directories(other)) {
+        return string_printf(a, "can't make the case's directories: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "greetings", "v0.1.0")) return why;
+    why = expect_result(a, "rig get of greetings", &r, 0, str("added greet v0.1.0\n"), {});
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "rig-shout", "v1.0.0")) return why;
+    why = expect_result(a, "rig get of rig-shout", &r, 0, str("added shout v1.0.0\n"), {});
+    if (why.count) return why;
+    String greetings = archives_url(a, "greetings"), shout = archives_url(a, "rig-shout");
+    int widths[3] = {5, wider(greetings, shout), 6};
+    String lock = string_printf(a, "%s" STR_FMT STR_FMT, GET_HEADER,
+                                STR_ARG(aligned_line(a, widths, str("greet"), greetings, "v0.1.0", GREETINGS_V010)),
+                                STR_ARG(aligned_line(a, widths, str("shout"), shout, "v1.0.0", SHOUT_V100)));
+    why = expect_lock(a, app, "rig get of rig-shout", string_cstr(a, lock));
+    if (why.count) return why;
+
+    if (!rig_get(a, rig, app, &r, &why, "greetings", "v0.1.0", "hello")) return why;
+    why = expect_result(a, "rig get as hello", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: " STR_FMT " is already in rig.lock as 'greet'; a library has one "
+                                      "name in a project\n",
+                                      STR_ARG(greetings)));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get as hello", string_cstr(a, lock));
+    if (why.count) return why;
+
+    // The same directory spelled otherwise is the same library: with a '/'
+    // after it, and on Windows with file:/// before its drive, in the other
+    // case. Its line is the one asked for already, and it can't have a
+    // second name. Each spelling, as typed and as rig get writes it.
+    String typed = archives_get_url(a, "greetings");
+    String spellings[2] = {string_printf(a, STR_FMT "/", STR_ARG(typed))};
+    String written[2] = {string_printf(a, STR_FMT "/", STR_ARG(greetings))};
+    if (HOST_IS_WINDOWS) {
+        // file://C:/... as file:///c:/...
+        spellings[1] = string_printf(a, "file:///%c" STR_FMT, typed.data[7] | 0x20,
+                                     STR_ARG(string_slice(typed, 8, typed.count - 8)));
+        written[1] = string_printf(a, "file:///%c" STR_FMT, greetings.data[7] | 0x20,
+                                   STR_ARG(string_slice(greetings, 8, greetings.count - 8)));
+    }
+    for (s64 i = 0; i < 2 && spellings[i].count; i++) {
+        String word = string_printf(a, STR_FMT "@v0.1.0", STR_ARG(spellings[i]));
+        const char *what = string_cstr(a, string_printf(a, "rig get " STR_FMT, STR_ARG(word)));
+        if (!run_rig_in(a, rig, app, &r, &why, "get", string_cstr(a, word))) return why;
+        why = expect_result(a, what, &r, 0, str("greet v0.1.0 is in rig.lock already\n"), {});
+        if (why.count) return why;
+        why = expect_lock(a, app, what, string_cstr(a, lock));
+        if (why.count) return why;
+        what = string_cstr(a, string_printf(a, "rig get " STR_FMT " as hello", STR_ARG(word)));
+        if (!run_rig_in(a, rig, app, &r, &why, "get", string_cstr(a, word), "as", "hello")) return why;
+        why = expect_result(a, what, &r, 1, {},
+                            string_printf(a,
+                                          "rig: error: " STR_FMT " is already in rig.lock as 'greet'; a library has "
+                                          "one name in a project\n",
+                                          STR_ARG(written[i])));
+        if (why.count) return why;
+        why = expect_lock(a, app, what, string_cstr(a, lock));
+        if (why.count) return why;
+    }
+
+    if (!rig_get(a, rig, other, &r, &why, "greetings", "v0.1.0", "hello")) return why;
+    why = expect_result(a, "rig get as hello in another project", &r, 0, str("added hello v0.1.0\n"), {});
+    if (why.count) return why;
+    lock = string_printf(a, "%shello  " STR_FMT "  v0.1.0  %s\n", GET_HEADER, STR_ARG(greetings), GREETINGS_V010);
+    return expect_lock(a, other, "rig get as hello in another project", string_cstr(a, lock));
+}
+
+// get_updates: rig get of another tag replaces the name's line in its
+// place, with the tag's checksum, and the lines are aligned again; the URL
+// is the lock's, though rig get was given it with a '/' after it, the same
+// directory. The program then builds with the new tag's files. The same
+// again changes nothing, not a byte of the lock, even of one whose lines
+// are a space apart and out of order; and of a line with a via, only the
+// via goes, which rig get says.
+static String get_updates_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-updates");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    String greetings = archives_url(a, "greetings");
+    // A lock whose other line is longer in every column, so greet's is
+    // padded, as rig get leaves it.
+    String lock = string_printf(a,
+                                "rig.lock 1\n"
+                                "greet          " STR_FMT "        v0.1.0      %s\n"
+                                "longer_name    " STR_FMT "/longer  v0.1.0-rc1  %s\n",
+                                STR_ARG(greetings), GREETINGS_V010, STR_ARG(greetings), NO_TREE);
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), lock) ||
+        !write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(app)), str(GET_MAIN))) {
+        return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    String why = {};
+    if (!rig_get(a, rig, app, &r, &why, "greetings/", "v0.2.0")) return why;
+    why = expect_result(a, "rig get of v0.2.0", &r, 0, str("updated greet v0.2.0 (was v0.1.0)\n"), {});
+    if (why.count) return why;
+    String longer = string_printf(a, STR_FMT "/longer", STR_ARG(greetings));
+    int widths[3] = {11, characters(longer), 10};
+    lock = string_printf(a, "rig.lock 1\n" STR_FMT STR_FMT,
+                         STR_ARG(aligned_line(a, widths, str("greet"), greetings, "v0.2.0", GREETINGS_V020)),
+                         STR_ARG(aligned_line(a, widths, str("longer_name"), longer, "v0.1.0-rc1", NO_TREE)));
+    why = expect_lock(a, app, "rig get of v0.2.0", string_cstr(a, lock));
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V020);
+    if (why.count) return why;
+    why = build_and_run_main(a, rig, app, str("Hi, get\n"));
+    if (why.count) return why;
+
+    // Again, of a lock as it might be written by hand: a space between the
+    // words, and the lines out of order. Written again it would be sorted
+    // and aligned, so it's left as it is only if it isn't written at all.
+    lock = string_printf(a, "rig.lock 1\nlonger_name " STR_FMT " v0.1.0-rc1 %s\ngreet " STR_FMT " v0.2.0 %s\n",
+                         STR_ARG(longer), NO_TREE, STR_ARG(greetings), GREETINGS_V020);
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), lock)) {
+        return string_printf(a, "can't write rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    if (!rig_get(a, rig, app, &r, &why, "greetings", "v0.2.0")) return why;
+    why = expect_result(a, "rig get of v0.2.0 again", &r, 0, str("greet v0.2.0 is in rig.lock already\n"), {});
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of v0.2.0 again", string_cstr(a, lock));
+    if (why.count) return why;
+
+    // The same line with a via, as a library another needs has: asked for
+    // itself, it's a direct dependency, written without its via.
+    String via = string_printf(a, "rig.lock 1\ngreet " STR_FMT " v0.2.0 %s via longer_name\n", STR_ARG(greetings),
+                               GREETINGS_V020);
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), via)) {
+        return string_printf(a, "can't write rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    if (!rig_get(a, rig, app, &r, &why, "greetings", "v0.2.0")) return why;
+    why = expect_result(a, "rig get of a line with via", &r, 0, str("greet v0.2.0 is a direct dependency now\n"), {});
+    if (why.count) return why;
+    lock = string_printf(a, "rig.lock 1\ngreet  " STR_FMT "  v0.2.0  %s\n", STR_ARG(greetings), GREETINGS_V020);
+    return expect_lock(a, app, "rig get of a line with via", string_cstr(a, lock));
+}
+
+// One of get_refusals' cases: in the fresh directory CASE/NAME, holding the
+// rig.lock `lock` when it isn't null, `RIG get WORD [as AS]` must exit 1,
+// print nothing, and say `err` after "rig: error: "; the lock must be as it
+// was (or still not there), and the cache empty.
+static String expect_get_refused(Arena *a, String rig, const Lock_Case *c, const char *name, const char *lock,
+                                 String word, const char *as, String err) {
+    String dir = string_printf(a, STR_FMT "/%s", STR_ARG(c->dir), name);
+    if (!os_make_directories(dir) ||
+        (lock && !write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(dir)), str(lock)))) {
+        return string_printf(a, "%s: can't write the case's files: " STR_FMT, name, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, dir, &r, &why, "get", string_cstr(a, word), as ? "as" : nullptr, as)) return why;
+    why = expect_result(a, name, &r, 1, {}, string_printf(a, "rig: error: " STR_FMT "\n", STR_ARG(err)));
+    if (why.count) return why;
+    why = expect_lock(a, dir, name, lock);
+    if (why.count) return why;
+    why = expect_cache(a, c->cache, "");
+    return why.count ? string_printf(a, "%s: " STR_FMT, name, STR_ARG(why)) : why;
+}
+
+// get_refusals: each refusal of rig get, said, exit 1, and nothing written,
+// neither a lock nor a tree.
+static String get_refusals_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-refusals");
+    // Some refusals have no lock of their own.
+    String above = expect_no_lock_above(a, c.dir);
+    if (above.count) return above;
+    String greetings = archives_url(a, "greetings");
+    String typed = archives_get_url(a, "greetings");
+    String at_v010 = string_printf(a, STR_FMT "@v0.1.0", STR_ARG(typed));
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    String bad = string_printf(a, STR_FMT "%cbad%c", STR_ARG(ARCHIVES), separator, separator);
+    // CASE/a@b, a directory with no archives, by its absolute URL.
+    String at_dir = path_absolute(a, os_current_directory(a), string_printf(a, STR_FMT "/a@b", STR_ARG(c.dir)),
+                                  HOST_IS_WINDOWS);
+    if (!os_make_directories(at_dir)) {
+        return string_printf(a, "can't make " STR_FMT ": " STR_FMT, STR_ARG(at_dir), STR_ARG(os_error_message(a)));
+    }
+    String at_url = string_printf(a, "file://" STR_FMT, STR_ARG(at_dir));
+    if (HOST_IS_WINDOWS) at_url = replace_all(a, at_url, "\\", str("/"));
+    // A lock naming greet at another URL, and one pinning greet's v0.1.0 to
+    // other files.
+    const char *other_url =
+        string_cstr(a, string_printf(a, "rig.lock 1\ngreet file:///elsewhere v0.1.0 %s\n", NO_TREE));
+    const char *moved = string_cstr(
+        a, string_printf(a, "rig.lock 1\ngreet " STR_FMT " v0.1.0 %s\n", STR_ARG(greetings), NO_TREE));
+    // And one naming greet's v0.1.0 files at another directory.
+    const char *same_files =
+        string_cstr(a, string_printf(a, "rig.lock 1\ngreet file:///elsewhere v0.1.0 %s\n", GREETINGS_V010));
+    struct Refusal {
+        const char *name;
+        const char *lock;  // null: none
+        String word;
+        const char *as;  // null: no as
+        String err;
+    };
+    const Refusal refusals[] = {
+        {"other-url", other_url, at_v010, nullptr,
+         str("'greet' is already file:///elsewhere; choose another name with as NAME")},
+        {"as-x-y", nullptr, at_v010, "x-y", str("'x-y' isn't a module's name; choose another with as NAME")},
+        {"as-preload", nullptr, at_v010, "Preload", str("'Preload' is always rig's; choose another name with as NAME")},
+        {"as-own-module", "rig.lock 1\nmodule app\n", at_v010, "app",
+         str("'app' is this project's own module; choose another name with as NAME")},
+        {"my-lib", nullptr, string_printf(a, STR_FMT "@v1.0.0", STR_ARG(archives_get_url(a, "rig-my-lib"))), nullptr,
+         string_printf(a, "'my-lib', from " STR_FMT ", isn't a module's name; choose one with as NAME",
+                       STR_ARG(archives_url(a, "rig-my-lib")))},
+        {"no-module", "rig.lock 1\n", string_printf(a, STR_FMT "@no_module", STR_ARG(archives_get_url(a, "bad"))),
+         nullptr,
+         string_printf(a, STR_FMT "no_module.tar.gz: it has no module.rig in its top directory, so it's no Rig module",
+                       STR_ARG(bad))},
+        {"bad-archive", nullptr, string_printf(a, STR_FMT "@link", STR_ARG(archives_get_url(a, "bad"))), nullptr,
+         string_printf(a, STR_FMT "link.tar.gz: 'bad-link/l.rig' is a symbolic link; rig unpacks only files and "
+                          "directories",
+                       STR_ARG(bad))},
+        // No archive to name: the library is named by its URL, until its
+        // files can name it.
+        {"missing-tag", nullptr, string_printf(a, STR_FMT "@v9", STR_ARG(typed)), nullptr,
+         string_printf(a, "'greetings' (v9): cannot read '" STR_FMT "%cgreetings%cv9.tar.gz': " STR_FMT,
+                       STR_ARG(ARCHIVES), separator, separator, STR_ARG(no_such_file_message(a)))},
+        {"no-tag", nullptr, typed, nullptr,
+         string_printf(a, "'" STR_FMT "' names no tag; write URL@TAG, as in rig get file://archives/rig-json@v0.1.0",
+                       STR_ARG(typed))},
+        {"empty-tag", nullptr, string_printf(a, STR_FMT "@", STR_ARG(typed)), nullptr,
+         string_printf(a, "'" STR_FMT "@' names no tag; write URL@TAG, as in rig get file://archives/rig-json@v0.1.0",
+                       STR_ARG(typed))},
+        // The word splits at its last '@': the URL may hold one.
+        {"at-in-url", nullptr, string_printf(a, STR_FMT "@v9", STR_ARG(at_url)), nullptr,
+         string_printf(a, "'a@b' (v9): cannot read '" STR_FMT "%cv9.tar.gz': " STR_FMT, STR_ARG(at_dir), separator,
+                       STR_ARG(no_such_file_message(a)))},
+        {"bad-tag", nullptr, string_printf(a, STR_FMT "@a..b", STR_ARG(typed)), nullptr,
+         str("'a..b' isn't a tag's name")},
+        {"bad-scheme", nullptr, str("ftp://x@v1"), nullptr,
+         str("'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs")},
+        {"https", nullptr, str("https://github.com/WoozChucky/rig-json@v0.1.0"), nullptr,
+         str("'json' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch https:// URLs yet, only "
+             "file:// ones")},
+        {"https-as", nullptr, str("https://github.com/WoozChucky/rig-json@v0.1.0"), "j",
+         str("'j' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch https:// URLs yet, only "
+             "file:// ones")},
+        // The tag's files aren't those the lock pinned it to: it has moved.
+        {"moved-tag", moved, at_v010, nullptr,
+         string_printf(a, "'greet' (v0.1.0) from " STR_FMT " has the checksum %s, but rig.lock says %s; nothing was "
+                          "stored",
+                       STR_ARG(greetings), GREETINGS_V010, NO_TREE)},
+        // Another directory holding the files of a library the lock has:
+        // the same library, under a second name.
+        {"same-files", same_files, at_v010, "g2",
+         str("'g2' (v0.1.0) has the files of 'greet', which rig.lock has already, its checksum the same; a library "
+             "has one name in a project")},
+    };
+    for (const Refusal &refusal : refusals) {
+        String why = expect_get_refused(a, rig, &c, refusal.name, refusal.lock, refusal.word, refusal.as, refusal.err);
+        if (why.count) return why;
+    }
+#ifndef _WIN32
+    // A word that isn't UTF-8, which only Linux's command line can hold.
+    String why = expect_get_refused(a, rig, &c, "not-utf8", nullptr, string_printf(a, STR_FMT "@v\xff", STR_ARG(typed)),
+                                    nullptr, str("the tag isn't UTF-8"));
+    if (why.count) return why;
+#endif
+    return {};
+}
+
+// get_an_empty_lock: an empty rig.lock, as `touch rig.lock` makes, is
+// taken for a new one, and written as rig get makes one.
+static String get_an_empty_lock_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-empty");
+    String why = write_case_lock(a, &c, {});
+    if (why.count) return why;
+    if (!os_write_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(c.dir)), {})) {
+        return string_printf(a, "can't empty rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    if (!rig_get(a, rig, c.dir, &r, &why, "greetings", "v0.1.0")) return why;
+    why = expect_result(a, "rig get", &r, 0, str("added greet v0.1.0\n"), {});
+    if (why.count) return why;
+    String lock = string_printf(a, "%sgreet  " STR_FMT "  v0.1.0  %s\n", GET_HEADER,
+                                STR_ARG(archives_url(a, "greetings")), GREETINGS_V010);
+    return expect_lock(a, c.dir, "rig get", string_cstr(a, lock));
+}
+
+// get_through_a_linked_lock: on Linux, a rig.lock that is a link to a lock
+// kept elsewhere stays a link: rig get writes the file it reaches, which
+// keeps its mode (600, its owner's alone), with nothing left beside either.
+// (Windows makes a link only with a privilege a test can't count on.)
+#ifndef _WIN32
+static String get_through_a_linked_lock_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-linked");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    String real = string_printf(a, STR_FMT "/real", STR_ARG(c.dir));
+    String real_lock = string_printf(a, STR_FMT "/rig.lock", STR_ARG(real));
+    String link = string_printf(a, STR_FMT "/rig.lock", STR_ARG(app));
+    if (!os_make_directories(app) || !write_test_file(real_lock, str("rig.lock 1\n")) ||
+        chmod(string_cstr(a, real_lock), 0600) != 0 || symlink("../real/rig.lock", string_cstr(a, link)) != 0) {
+        return string_printf(a, "can't make the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    String why = {};
+    if (!rig_get(a, rig, app, &r, &why, "greetings", "v0.1.0")) return why;
+    why = expect_result(a, "rig get", &r, 0, str("added greet v0.1.0\n"), {});
+    if (why.count) return why;
+    if (os_file_kind(link) != FILE_KIND_LINK) return str("rig get replaced the link with a file");
+    String lock = string_printf(a, "rig.lock 1\ngreet  " STR_FMT "  v0.1.0  %s\n",
+                                STR_ARG(archives_url(a, "greetings")), GREETINGS_V010);
+    why = expect_lock(a, real, "rig get", string_cstr(a, lock));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get", string_cstr(a, lock));
+    if (why.count) return why;
+    struct stat st;
+    if (stat(string_cstr(a, real_lock), &st) != 0 || (st.st_mode & 0777) != 0600) {
+        return string_printf(a, "rig get left the lock's mode %o, expected 600", (unsigned)(st.st_mode & 0777));
+    }
+    return {};
+}
+#endif
+
+// get_keeps_a_hand_written_lock: a lock written by hand, CRLF, with
+// comments and a blank line, its dependency lines a space apart and out of
+// order, gets greet's line, ending "\r\n" as its others do; the dependency
+// lines come out sorted, into their places, and aligned, and every other
+// line is as it was, byte for byte.
+static String get_keeps_a_hand_written_lock_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-hand-written");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    String shout = archives_url(a, "rig-shout"), greetings = archives_url(a, "greetings");
+    String lock = string_printf(a,
+                                "# the project's libraries  \r\n"
+                                "rig.lock 1\r\n"
+                                "\r\n"
+                                "shout " STR_FMT " v1.0.0 %s\r\n"
+                                "# kept where it is\r\n"
+                                "abc\tfile:///nowhere/rig-abc\tv9\t%s\r\n",
+                                STR_ARG(shout), SHOUT_V100, NO_TREE);
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), lock)) {
+        return string_printf(a, "can't write rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    String why = {};
+    if (!rig_get(a, rig, app, &r, &why, "greetings", "v0.1.0")) return why;
+    why = expect_result(a, "rig get", &r, 0, str("added greet v0.1.0\n"), {});
+    if (why.count) return why;
+    int widths[3] = {5, wider(greetings, shout), 6};
+    String expected = string_printf(
+        a,
+        "# the project's libraries  \r\n"
+        "rig.lock 1\r\n"
+        "\r\n" STR_FMT "# kept where it is\r\n" STR_FMT STR_FMT,
+        STR_ARG(aligned_line(a, widths, str("abc"), str("file:///nowhere/rig-abc"), "v9", NO_TREE, "\r\n")),
+        STR_ARG(aligned_line(a, widths, str("greet"), greetings, "v0.1.0", GREETINGS_V010, "\r\n")),
+        STR_ARG(aligned_line(a, widths, str("shout"), shout, "v1.0.0", SHOUT_V100, "\r\n")));
+    return expect_lock(a, app, "rig get", string_cstr(a, expected));
+}
+
+// get_from_a_subdirectory: rig get in app/sub writes app/rig.lock, the
+// nearest one, and makes none in app/sub; its relative file:// URL is
+// app's, the project's, not that of the directory rig runs in, and the
+// lock holds it as it was typed. The mirror is app/mirror, and CASE/mirror
+// an empty one. So file://../mirror/greetings, which is the mirror from
+// app/sub but the empty one from app, is refused, and
+// file://mirror/greetings, the mirror from app but nothing from app/sub,
+// is added; the mirror's absolute URL is then the same library, as
+// file://mirror/greetings is, each relative URL resolved from app. rig
+// fetch and rig build in app then find what the line names. Last, app/Mirror
+// is the same library on Windows, and on Linux another directory holding
+// the same files, which is the same library too.
+static String get_from_a_subdirectory_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-subdirectory");
+    String archive = {};
+    os_read_file(a, str(".build/tests/archives/greetings/v0.1.0.tar.gz"), &archive);
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    String sub = string_printf(a, STR_FMT "/sub", STR_ARG(app));
+    if (!write_test_file(string_printf(a, STR_FMT "/mirror/greetings/v0.1.0.tar.gz", STR_ARG(app)), archive) ||
+        !os_make_directories(string_printf(a, STR_FMT "/mirror/greetings", STR_ARG(c.dir))) ||
+        !write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), str("rig.lock 1\n")) ||
+        !write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(app)), str(GET_MAIN)) ||
+        !os_make_directories(sub)) {
+        return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, sub, &r, &why, "get", "file://../mirror/greetings@v0.1.0")) return why;
+    String missing = path_absolute(a, os_current_directory(a),
+                                   string_printf(a, STR_FMT "/mirror/greetings/v0.1.0.tar.gz", STR_ARG(c.dir)),
+                                   HOST_IS_WINDOWS);
+    why = expect_result(a, "rig get of a URL from app/sub", &r, 1, {},
+                        string_printf(a, "rig: error: 'greetings' (v0.1.0): cannot read '" STR_FMT "': " STR_FMT "\n",
+                                      STR_ARG(missing), STR_ARG(no_such_file_message(a))));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of a URL from app/sub", "rig.lock 1\n");
+    if (why.count) return why;
+
+    if (!run_rig_in(a, rig, sub, &r, &why, "get", "file://mirror/greetings@v0.1.0")) return why;
+    why = expect_result(a, "rig get", &r, 0, str("added greet v0.1.0\n"), {});
+    if (why.count) return why;
+    why = expect_lock(a, sub, "rig get", nullptr);
+    if (why.count) return why;
+    String lock = string_printf(a, "rig.lock 1\ngreet  file://mirror/greetings  v0.1.0  %s\n", GREETINGS_V010);
+    why = expect_lock(a, app, "rig get", string_cstr(a, lock));
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V010);
+    if (why.count) return why;
+
+    // The mirror's absolute URL, from app/sub, is the line's library: the
+    // line is the one asked for already, its relative URL kept, and the
+    // library can't have a second name. Nor can it by the relative URL.
+    String absolute = path_absolute(a, os_current_directory(a),
+                                    string_printf(a, STR_FMT "/mirror/greetings", STR_ARG(app)), HOST_IS_WINDOWS);
+    String typed = string_printf(a, "file://" STR_FMT, STR_ARG(absolute));
+    if (HOST_IS_WINDOWS) typed = replace_all(a, typed, "\\", str("/"));
+    String word = string_printf(a, STR_FMT "@v0.1.0", STR_ARG(typed));
+    if (!run_rig_in(a, rig, sub, &r, &why, "get", string_cstr(a, word))) return why;
+    why = expect_result(a, "rig get of the absolute URL", &r, 0, str("greet v0.1.0 is in rig.lock already\n"), {});
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of the absolute URL", string_cstr(a, lock));
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, sub, &r, &why, "get", string_cstr(a, word), "as", "hello")) return why;
+    why = expect_result(a, "rig get of the absolute URL as hello", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: file://" STR_FMT " is already in rig.lock as 'greet'; a library "
+                                      "has one name in a project\n",
+                                      STR_ARG(url_path(a, absolute))));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of the absolute URL as hello", string_cstr(a, lock));
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, sub, &r, &why, "get", "file://mirror/greetings@v0.1.0", "as", "hello")) return why;
+    why = expect_result(a, "rig get as hello", &r, 1, {},
+                        str("rig: error: file://mirror/greetings is already in rig.lock as 'greet'; a library has one "
+                            "name in a project\n"));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get as hello", string_cstr(a, lock));
+    if (why.count) return why;
+
+    if (!run_rig_in(a, rig, app, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 0, {}, {});
+    if (why.count) return why;
+    why = build_and_run_main(a, rig, app, str("Hello, get\n"));
+    if (why.count) return why;
+
+    // app/Mirror: on Windows, whose file systems ignore the case of
+    // letters, the same directory, so the same library; on Linux another
+    // directory, but holding the same files, so the same library still,
+    // which can't be added under another name either.
+    if (!write_test_file(string_printf(a, STR_FMT "/Mirror/greetings/v0.1.0.tar.gz", STR_ARG(app)), archive)) {
+        return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    if (!run_rig_in(a, rig, app, &r, &why, "get", "file://Mirror/greetings@v0.1.0", "as", "hello")) return why;
+    if (HOST_IS_WINDOWS) {
+        why = expect_result(a, "rig get of app/Mirror", &r, 1, {},
+                            str("rig: error: file://Mirror/greetings is already in rig.lock as 'greet'; a library "
+                                "has one name in a project\n"));
+        if (why.count) return why;
+        return expect_lock(a, app, "rig get of app/Mirror", string_cstr(a, lock));
+    }
+    why = expect_result(a, "rig get of app/Mirror", &r, 1, {},
+                        str("rig: error: 'hello' (v0.1.0) has the files of 'greet', which rig.lock has already, its "
+                            "checksum the same; a library has one name in a project\n"));
+    if (why.count) return why;
+    return expect_lock(a, app, "rig get of app/Mirror", string_cstr(a, lock));
+}
+
+// get_from_a_directory_with_a_space: rig get's side of
+// fetch_from_a_directory_with_a_space. The mirror's directory, under
+// "mirror dir é", is typed as it is, absolute, with its space and its é,
+// and on Windows its '\' separators; the line rig get writes holds it as a
+// URL is written (file_url_written: %20, '/', the é as it is), so the lock
+// is still one line of words, in aligned columns. Then, the cache emptied,
+// rig fetch fills it from that line, and a build reads it.
+static String get_from_a_directory_with_a_space_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-space", "cache dir \xC3\xA9");
+    String archive = {};
+    os_read_file(a, str(".build/tests/archives/greetings/v0.1.0.tar.gz"), &archive);
+    String mirror = string_printf(a, STR_FMT "/mirror dir \xC3\xA9/greetings", STR_ARG(c.dir));
+    String app = string_printf(a, STR_FMT "/app dir \xC3\xA9", STR_ARG(c.dir));
+    if (!write_test_file(string_printf(a, STR_FMT "/v0.1.0.tar.gz", STR_ARG(mirror)), archive) ||
+        !write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), str("rig.lock 1\n")) ||
+        !write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(app)), str(GET_MAIN))) {
+        return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String absolute = path_absolute(a, os_current_directory(a), mirror, HOST_IS_WINDOWS);
+    if (HOST_IS_WINDOWS && !memchr(absolute.data, '\\', (size_t)absolute.count)) {
+        return string_printf(a, "the mirror's directory has no '\\': " STR_FMT, STR_ARG(absolute));
+    }
+    String word = string_printf(a, "file://" STR_FMT "@v0.1.0", STR_ARG(absolute));
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, app, &r, &why, "get", string_cstr(a, word))) return why;
+    why = expect_result(a, "rig get", &r, 0, str("added greet v0.1.0\n"), {});
+    if (why.count) return why;
+    String url = url_path(a, absolute);
+    if (!ends_with(url, "/mirror%20dir%20\xC3\xA9/greetings")) {
+        return string_printf(a, "the URL's directory is " STR_FMT, STR_ARG(url));
+    }
+    String lock = string_printf(a, "rig.lock 1\ngreet  file://" STR_FMT "  v0.1.0  %s\n", STR_ARG(url), GREETINGS_V010);
+    why = expect_lock(a, app, "rig get", string_cstr(a, lock));
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V010);
+    if (why.count) return why;
+
+    os_remove_tree(c.cache);
+    if (!run_rig_in(a, rig, app, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 0, str("fetched greet v0.1.0\n"), {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V010);
+    if (why.count) return why;
+    return build_and_run_main(a, rig, app, str("Hello, get\n"));
+}
+
+// get_cannot_install: a tree that can't be installed, as RIG_CACHE names a
+// regular file, is said as rig fetch says it (fetch_cannot_install), rig
+// get exits 1, and neither the lock nor the file is changed: the tree
+// comes before the lock, so a lock never names one that wasn't stored.
+static String get_cannot_install_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-cannot-install");
+    String why = write_case_lock(a, &c, {});
+    if (why.count) return why;
+    if (!os_write_file(c.cache, str("not a directory\n"))) {
+        return string_printf(a, "can't write " STR_FMT ": " STR_FMT, STR_ARG(c.cache), STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    if (!rig_get(a, rig, c.dir, &r, &why, "greetings", "v0.1.0")) return why;
+    String prefix = string_printf(a, "rig: error: 'greet' (v0.1.0): cannot write '" STR_FMT "': ", STR_ARG(c.cache));
+    String err = string_printf(a, STR_FMT "REASON\n", STR_ARG(prefix));
+    if (starts_with(r.err, string_cstr(a, prefix)) && ends_with(r.err, "\n")) {
+        String reason = string_slice(r.err, prefix.count, r.err.count - prefix.count - 1);
+        if (reason.count && !memchr(reason.data, '\n', (size_t)reason.count)) err = r.err;
+    }
+    why = expect_result(a, "rig get", &r, 1, {}, err);
+    if (why.count) return why;
+    why = expect_lock(a, c.dir, "rig get", "rig.lock 1\n");
+    if (why.count) return why;
+    if (os_file_kind(c.cache) != FILE_KIND_FILE) return str("rig get changed the file RIG_CACHE names");
+    return {};
+}
+
+// get_cannot_write_the_lock: a lock that can't be written is said with the
+// system's reason, taken as in fetch_cannot_install, rig get exits 1, and
+// the lock is left as it was, no rig.lock.partial-PID beside it, while the
+// tree, stored first, stays in the cache. On Linux rig.lock is a link to a
+// file whose name is 250 bytes long, so the new lock written beside it,
+// NAME.partial-PID, has a name past the 255 bytes a name may have, which
+// no one can write, root included, and the message names the file the
+// link reaches, beside which the writing failed; on Windows the runner
+// holds rig.lock open, as an editor may, for longer than os_replace_file
+// waits, so it can't be replaced.
+static String get_cannot_write_the_lock_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-cannot-write");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+#ifdef _WIN32
+    bool made = write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), str("rig.lock 1\n"));
+#else
+    String long_name = string_printf(a, "%0250d", 0);
+    bool made = write_test_file(string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(c.dir), STR_ARG(long_name)),
+                                str("rig.lock 1\n")) &&
+                os_make_directories(app) &&
+                symlink(string_cstr(a, string_printf(a, "../" STR_FMT, STR_ARG(long_name))),
+                        string_cstr(a, string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)))) == 0;
+#endif
+    if (!made) {
+        return string_printf(a, "can't write the case's rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String lock = path_absolute(a, os_current_directory(a), string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)),
+                                HOST_IS_WINDOWS);
+#ifdef _WIN32
+    // Without FILE_SHARE_DELETE, which a file replaced needs.
+    HANDLE held = CreateFileW(to_wide(a, lock), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (held == INVALID_HANDLE_VALUE && !os_fail()) {
+        return string_printf(a, "can't open " STR_FMT ": " STR_FMT, STR_ARG(lock), STR_ARG(os_error_message(a)));
+    }
+#endif
+    Process_Result r = {};
+    String why = {};
+    bool started = rig_get(a, rig, app, &r, &why, "greetings", "v0.1.0");
+#ifdef _WIN32
+    CloseHandle(held);
+#endif
+    if (!started) return why;
+#ifdef _WIN32
+    String prefix = string_printf(a, "rig: error: cannot write '" STR_FMT "': ", STR_ARG(lock));
+#else
+    String prefix = string_printf(a, "rig: error: cannot write '" STR_FMT "', which '" STR_FMT "' links to: ",
+                                  STR_ARG(os_real_path(a, lock)), STR_ARG(lock));
+#endif
+    String err = string_printf(a, STR_FMT "REASON\n", STR_ARG(prefix));
+    if (starts_with(r.err, string_cstr(a, prefix)) && ends_with(r.err, "\n")) {
+        String reason = string_slice(r.err, prefix.count, r.err.count - prefix.count - 1);
+        if (reason.count && !memchr(reason.data, '\n', (size_t)reason.count)) err = r.err;
+    }
+    why = expect_result(a, "rig get", &r, 1, {}, err);
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get", "rig.lock 1\n");
+    if (why.count) return why;
+    return expect_cache(a, c.cache, GREETINGS_V010);
+}
+
+// The reason a relative RIG_CACHE is refused, on this host.
+static const char *RELATIVE_RIG_CACHE = HOST_IS_WINDOWS
+                                            ? "RIG_CACHE must be an absolute path, as in C:\\rig-cache"
+                                            : "RIG_CACHE must be an absolute path, as in /var/tmp/rig-cache";
+
+// fetch_with_a_relative_cache: a relative RIG_CACHE, which would be another
+// cache in each directory rig runs in, is refused by rig fetch, by rig get
+// and by a build that imports a locked library alike, and no cache is made
+// where rig runs; the lock is left as it was.
+static String fetch_with_a_relative_cache_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "relative-cache");
+    String lock = string_printf(a, "greet " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "greetings")),
+                                GREETINGS_V010);
+    String why = write_case_lock(a, &c, lock);
+    if (why.count) return why;
+    if (!write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(c.dir)), str(GREET_MAIN))) {
+        return string_printf(a, "can't write main.rig: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    variable_set(a, "RIG_CACHE", "cache");
+    Process_Result r = {};
+    String refused = string_printf(a, "rig: error: %s\n", RELATIVE_RIG_CACHE);
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 1, {}, refused);
+    if (why.count) return why;
+    if (!rig_get(a, rig, c.dir, &r, &why, "greetings", "v0.2.0")) return why;
+    why = expect_result(a, "rig get", &r, 1, {}, refused);
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "check", "main.rig")) return why;
+    why = expect_result(a, "rig check", &r, 1, {},
+                        string_printf(a,
+                                      "main.rig:1:9: error: 'greet' (v0.1.0) is in rig.lock, but %s\n"
+                                      "    #import \"greet\";\n"
+                                      "            ^\n",
+                                      RELATIVE_RIG_CACHE));
+    if (why.count) return why;
+    why = expect_lock(a, c.dir, "rig get", string_cstr(a, string_printf(a, "rig.lock 1\n" STR_FMT, STR_ARG(lock))));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// get_without_a_cache_directory: with no variable naming a cache
+// (cache_variables_unset), rig get is cache_directory's reason, exit 1,
+// and the lock is left as it was.
+static String get_without_a_cache_directory_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-no-cache");
+    String why = write_case_lock(a, &c, {});
+    if (why.count) return why;
+    Saved_Variable saved[3] = {};
+    cache_variables_unset(a, saved);
+    Process_Result r = {};
+    bool started = rig_get(a, rig, c.dir, &r, &why, "greetings", "v0.1.0");
+    if (started) why = expect_result(a, "rig get", &r, 1, {}, string_printf(a, "rig: error: %s\n", NO_CACHE_DIRECTORY));
+    cache_variables_restore(a, saved);
+    if (why.count) return why;
+    why = expect_lock(a, c.dir, "rig get", "rig.lock 1\n");
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// Every lock case, each with its own cache: RIG_CACHE is the runner's
+// again after each.
+static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+    struct Case {
+        const char *name;
+        String (*test)(Arena *, String);
+    };
+    const Case cases[] = {
+        {"fetch_fills_the_cache", fetch_fills_the_cache_test},
+        {"fetch_from_a_subdirectory", fetch_from_a_subdirectory_test},
+        {"fetch_from_a_directory_with_a_space", fetch_from_a_directory_with_a_space_test},
+        {"fetch_checksum_mismatch", fetch_checksum_mismatch_test},
+        {"fetch_refuses_bad_archives", fetch_refuses_bad_archives_test},
+        {"fetch_missing_archive", fetch_missing_archive_test},
+        {"fetch_https_not_yet", fetch_https_not_yet_test},
+        {"fetch_without_a_lock", fetch_without_a_lock_test},
+        {"fetch_verify", fetch_verify_test},
+#ifndef _WIN32
+        {"fetch_verify_link", fetch_verify_link_test},
+#endif
+        {"fetch_long_paths", fetch_long_paths_test},
+        {"fetch_bad_lock", fetch_bad_lock_test},
+        {"fetch_bad_url", fetch_bad_url_test},
+        {"fetch_cannot_install", fetch_cannot_install_test},
+        {"fetch_without_a_cache_directory", fetch_without_a_cache_directory_test},
+        {"fetch_with_a_relative_cache", fetch_with_a_relative_cache_test},
+        {"get_creates_the_lock", get_creates_the_lock_test},
+        {"get_names", get_names_test},
+        {"get_updates", get_updates_test},
+        {"get_refusals", get_refusals_test},
+        {"get_keeps_a_hand_written_lock", get_keeps_a_hand_written_lock_test},
+        {"get_from_a_subdirectory", get_from_a_subdirectory_test},
+        {"get_from_a_directory_with_a_space", get_from_a_directory_with_a_space_test},
+        {"get_cannot_install", get_cannot_install_test},
+        {"get_cannot_write_the_lock", get_cannot_write_the_lock_test},
+        {"get_without_a_cache_directory", get_without_a_cache_directory_test},
+        {"get_an_empty_lock", get_an_empty_lock_test},
+#ifndef _WIN32
+        {"get_through_a_linked_lock", get_through_a_linked_lock_test},
+#endif
+    };
+    os_make_directories(str(".build/tests/lock"));
+    for (const Case &c : cases) {
+        String why = c.test(a, rig);
+        set_rig_cache(a, runner_cache);
+        report(c.name, why, passed, failed);
+    }
 }
 
 // --- The specification's examples -------------------------------------------
@@ -4791,7 +6691,7 @@ static String spec_example_test(Arena *a, String rig, const Example *ex, Array<c
     String lock = string_printf(a, STR_FMT "/rig.lock", STR_ARG(dir));
     String modules = string_printf(a, STR_FMT "/modules", STR_ARG(dir));
     remove(string_cstr(a, lock));
-    remove_tree(a, modules);
+    os_remove_tree(modules);
     if (os_file_exists(lock) || os_file_exists(modules)) {
         return string_printf(a, "couldn't remove " STR_FMT " or " STR_FMT, STR_ARG(lock), STR_ARG(modules));
     }
@@ -5192,7 +7092,22 @@ int main(int argc, char **argv) {
     ERROR_PROGRAMS = program_dir(&a, str("tests/errors"), str(".build/tests"), str("tests/errors"));
     os_make_directory(str(".build"));
     os_make_directory(str(".build/tests"));
+    // The cache of libraries' trees (src/cache.h), emptied, and RIG_CACHE
+    // set to it, absolute, for every program the runner starts: rig's
+    // builds, checks and fetches, and the interpreted runs, none of which
+    // may read or fill the user's own. On Windows it's set in UTF-16, as the
+    // variables above outside ASCII are, so a checkout under a path
+    // _putenv_s's code page can't hold still works.
+    os_remove_tree(str(".build/tests/cache"));
+    os_make_directory(str(".build/tests/cache"));
+    runner_cache = path_absolute(&a, os_current_directory(&a), str(".build/tests/cache"), HOST_IS_WINDOWS);
+    set_rig_cache(&a, runner_cache);
+    ARCHIVES = path_absolute(&a, os_current_directory(&a), str(".build/tests/archives"), HOST_IS_WINDOWS);
+    ARCHIVES_URL = url_path(&a, ARCHIVES);
     s64 passed = 0, failed = 0;
+    // The test archives, before any test: tests/projects/locked fetches
+    // from them, and so do the lock cases.
+    report("tests/archives, packed into .build/tests/archives", pack_test_archives(&a), &passed, &failed);
     run_directory(&a, rig, "", &RUN_PROGRAMS, run_test, &passed, &failed);
     run_directory(&a, unit_tests, "interpreted ", &RUN_PROGRAMS, interpreted_test, &passed, &failed);
     report("rig build links an object and two static libraries, in the order given", link_order_test(&a, rig, false),
@@ -5229,6 +7144,7 @@ int main(int argc, char **argv) {
     run_directory(&a, rig, "", &ERROR_PROGRAMS, error_test, &passed, &failed);
     build_directory_tests(&a, rig, &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed);
+    lock_tests(&a, rig, &passed, &failed);
     report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,
            &failed);
     report("rig build sub/build.rig from its parent", build_program_elsewhere_test(&a, rig), &passed, &failed);

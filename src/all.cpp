@@ -13,11 +13,13 @@
 #else
 #include "os_linux.cpp"
 #endif
+#include "archive.cpp"
 #include "diag.cpp"
 #include "tokens.cpp"
 #include "lexer.cpp"
 #include "ast.cpp"
 #include "parser.cpp"
+#include "cache.cpp"
 #include "load.cpp"
 #include "types.cpp"
 #include "checker.cpp"
@@ -42,3 +44,4 @@
 #endif
 #include "build_report.cpp"
 #include "driver.cpp"
+#include "package.cpp"

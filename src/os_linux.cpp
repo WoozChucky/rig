@@ -76,6 +76,30 @@ bool os_read_file(Arena *a, String path, String *out) {
     return true;
 }
 
+bool os_read_file_parts(String path, void (*take)(void *context, String part), void *context) {
+    Arena scratch = arena_make(1024);
+    struct stat st;
+    int fd = open_to_read(&scratch, path, &st);
+    arena_free(&scratch);
+    if (fd < 0) return false;
+    const s64 PART = 1 << 20;
+    u8 *buffer = (u8 *)heap_realloc(nullptr, PART);
+    bool ok = true;
+    for (;;) {
+        ssize_t n = read(fd, buffer, (size_t)PART);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            ok = os_fail();
+            break;
+        }
+        if (n == 0) break;
+        take(context, String{buffer, (s64)n});
+    }
+    free(buffer);
+    close(fd);
+    return ok;
+}
+
 bool os_file_readable(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
@@ -188,6 +212,221 @@ bool os_make_directory(String path) {
     if (!ok) os_fail();
     arena_free(&scratch);
     return ok;
+}
+
+// mkdir itself refuses a name that's taken (EEXIST), whatever is there.
+bool os_make_new_directory(String path, bool *taken) {
+    Arena scratch = arena_make(1024);
+    bool ok = mkdir(string_cstr(&scratch, path), 0755) == 0;
+    *taken = !ok && errno == EEXIST;
+    if (!ok) os_fail();
+    arena_free(&scratch);
+    return ok;
+}
+
+// `path` without the '/'s at its end, though "/" stays itself. The kernel
+// takes a name followed by a '/' for a directory, following a link to
+// reach one, even for lstat and O_NOFOLLOW: "x/link/" would be what the
+// link reaches. Without them it's the entry itself, as Windows takes
+// "x\link\" to be.
+static String without_trailing_slashes(String path) {
+    s64 end = path.count;
+    while (end > 1 && path.data[end - 1] == '/') end--;
+    return string_slice(path, 0, end);
+}
+
+// lstat describes the entry itself, never what a link reaches.
+File_Kind os_file_kind(String path) {
+    Arena scratch = arena_make(1024);
+    struct stat st;
+    bool there = lstat(string_cstr(&scratch, without_trailing_slashes(path)), &st) == 0;
+    if (!there) os_fail();
+    arena_free(&scratch);
+    if (!there) return FILE_KIND_NONE;
+    if (S_ISLNK(st.st_mode)) return FILE_KIND_LINK;
+    if (S_ISREG(st.st_mode)) return FILE_KIND_FILE;
+    if (S_ISDIR(st.st_mode)) return FILE_KIND_DIRECTORY;
+    return FILE_KIND_OTHER;
+}
+
+// mkdir fails with ENOENT when a parent is missing, and only then are the
+// parents made, from the nearest one upwards: what's before the last '/',
+// the '/'s before that name dropped too ("x/y/" gives "x"), but "/" kept
+// for a path at the root.
+bool os_make_directories(String path) {
+    if (os_make_directory(path)) return true;
+    if (os_last_error != ENOENT) return false;
+    s64 end = path.count;
+    while (end > 0 && path.data[end - 1] == '/') end--;
+    while (end > 0 && path.data[end - 1] != '/') end--;
+    if (end == 0) return false;  // no parent to make
+    while (end > 1 && path.data[end - 1] == '/') end--;
+    if (!os_make_directories(string_slice(path, 0, end))) return false;
+    return os_make_directory(path);
+}
+
+// rename(2), unless anything is at `to`, which fails with EEXIST: `to` is
+// looked at first, and renamed to only when nothing is there. Not one
+// step, so another process may make `to` in between; for a file system
+// without RENAME_NOREPLACE.
+static int rename_unless_there(const char *from, const char *to) {
+    struct stat st;
+    if (lstat(to, &st) == 0) {
+        errno = EEXIST;
+        return -1;
+    }
+    return rename(from, to);
+}
+
+// renameat2's RENAME_NOREPLACE refuses a `to` that's there, as one step
+// with the rename. A file system that doesn't have it (some network and
+// FUSE ones) gives EINVAL, as a kernel older than 3.15 gives ENOSYS; then
+// it's rename_unless_there.
+bool os_rename_directory(String from, String to) {
+    Arena scratch = arena_make(1024);
+    const char *cfrom = string_cstr(&scratch, from), *cto = string_cstr(&scratch, to);
+    int result = renameat2(AT_FDCWD, cfrom, AT_FDCWD, cto, RENAME_NOREPLACE);
+    if (result != 0 && (errno == EINVAL || errno == ENOSYS)) result = rename_unless_there(cfrom, cto);
+    if (result != 0) os_fail();
+    arena_free(&scratch);
+    return result == 0;
+}
+
+// The mode is copied as best it can be: a `to` that isn't there, or a
+// chmod refused, leaves `from`'s as it was made.
+bool os_replace_file(String from, String to) {
+    Arena scratch = arena_make(1024);
+    const char *c_from = string_cstr(&scratch, from), *c_to = string_cstr(&scratch, to);
+    struct stat st;
+    if (stat(c_to, &st) == 0 && S_ISREG(st.st_mode)) chmod(c_from, st.st_mode & 07777);
+    bool ok = rename(c_from, c_to) == 0;
+    if (!ok) os_fail();
+    arena_free(&scratch);
+    return ok;
+}
+
+// Empties the directory open as *fd: its names are read first, then each
+// is removed within it. Every entry is looked at with fstatat's
+// AT_SYMLINK_NOFOLLOW, so a link is unlinked as a link. A directory is
+// opened within its parent with O_NOFOLLOW, which refuses a link, so one
+// swapped in for the directory since it was looked at is never followed
+// (ELOOP), as rm -r guards against too; it's emptied the same way, and
+// then removed. While it's emptied, *fd is closed: holding one descriptor
+// a level, a tree as deep as an archive's 3072 bytes of path allow (1536
+// levels) would run out of them (`ulimit -n`, 1024 as a rule). Once it's
+// emptied, the directory above is opened again as its "..", and taken
+// only when it's still this one (its device and inode), so nothing is
+// removed from a directory put there meanwhile. *fd is then the new
+// descriptor, or -1 when there's none, for the caller to close. Something
+// already gone by the time it's removed (ENOENT) is no failure.
+static bool empty_directory(int *fd) {
+    // fdopendir takes the descriptor it's given, so it's given a copy.
+    int listing = fcntl(*fd, F_DUPFD_CLOEXEC, 0);
+    if (listing < 0) return os_fail();
+    DIR *d = fdopendir(listing);
+    if (!d) {
+        os_fail();
+        close(listing);
+        return false;
+    }
+    Arena scratch = arena_make(1024);
+    Array<const char *> names = {};
+    while (struct dirent *e = readdir(d)) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        array_add(&names, string_cstr(&scratch, str(e->d_name)));
+    }
+    closedir(d);  // and listing with it
+    bool ok = true;
+    for (s64 i = 0; ok && i < names.count; i++) {
+        const char *name = names[i];
+        struct stat st, here, back;
+        if (fstatat(*fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            ok = errno == ENOENT ? true : os_fail();
+            continue;
+        }
+        if (!S_ISDIR(st.st_mode)) {
+            ok = (unlinkat(*fd, name, 0) == 0 || errno == ENOENT) ? true : os_fail();
+            continue;
+        }
+        if (fstat(*fd, &here) != 0) {
+            ok = os_fail();
+            continue;
+        }
+        int child = openat(*fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (child < 0) {
+            ok = os_fail();
+            continue;
+        }
+        close(*fd);
+        *fd = -1;
+        ok = empty_directory(&child);
+        if (ok) {
+            *fd = openat(child, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (*fd < 0 || fstat(*fd, &back) != 0) {
+                ok = os_fail();
+            } else if (back.st_dev != here.st_dev || back.st_ino != here.st_ino) {
+                errno = ENOENT;  // the directory it was in is no longer there
+                ok = os_fail();
+            }
+        }
+        if (child >= 0) close(child);
+        if (ok) ok = (unlinkat(*fd, name, AT_REMOVEDIR) == 0 || errno == ENOENT) ? true : os_fail();
+    }
+    array_free(&names);
+    arena_free(&scratch);
+    return ok;
+}
+
+// `path` itself is looked at, and a directory opened, as empty_directory
+// does an entry, by the path instead of within a parent.
+bool os_remove_tree(String path) {
+    Arena scratch = arena_make(1024);
+    const char *cpath = string_cstr(&scratch, without_trailing_slashes(path));
+    struct stat st;
+    bool ok = true;
+    if (lstat(cpath, &st) != 0) {
+        ok = errno == ENOENT ? true : os_fail();
+    } else if (!S_ISDIR(st.st_mode)) {
+        ok = (unlink(cpath) == 0 || errno == ENOENT) ? true : os_fail();
+    } else {
+        int fd = open(cpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        ok = fd >= 0 ? empty_directory(&fd) : os_fail();
+        if (fd >= 0) close(fd);
+        if (ok) ok = (rmdir(cpath) == 0 || errno == ENOENT) ? true : os_fail();
+    }
+    arena_free(&scratch);
+    return ok;
+}
+
+u64 os_process_id() {
+    return (u64)getpid();
+}
+
+bool os_process_alive(u64 pid) {
+    // A pid_t is an int: one past it, or 0 and below (a process group's
+    // to kill), is no process's.
+    if (pid == 0 || pid > 0x7fffffff) return false;
+    return kill((pid_t)pid, 0) == 0 || errno == EPERM;
+}
+
+String os_host_name(Arena *a) {
+    // HOST_NAME_MAX is 64; a longer name is cut short, and its end may
+    // then have no zero byte, which the last one here gives it.
+    char name[256] = {};
+    if (gethostname(name, sizeof name - 1) != 0) return String{};
+    return string_copy(a, str(name));
+}
+
+bool os_file_age(String path, s64 *seconds) {
+    Arena scratch = arena_make(1024);
+    struct stat st;
+    bool ok = lstat(string_cstr(&scratch, path), &st) == 0 || os_fail();
+    arena_free(&scratch);
+    if (!ok) return false;
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    *seconds = (s64)now.tv_sec - (s64)st.st_mtim.tv_sec;
+    return true;
 }
 
 static int compare_strings(const void *x, const void *y) {
@@ -478,6 +717,26 @@ String os_current_directory(Arena *a) {
     String s = string_copy(a, str(path));
     free(path);
     return s;
+}
+
+// getenv's value is the environment's own, which a later setenv may
+// change or free, so it's copied.
+bool os_environment(Arena *a, String name, String *value) {
+    const char *found = getenv(string_cstr(a, name));
+    if (!found) {
+        os_last_error = ENOENT;
+        return false;
+    }
+    *value = string_copy(a, str(found));
+    return true;
+}
+
+String os_real_path(Arena *a, String path) {
+    char *real = realpath(string_cstr(a, path), nullptr);
+    if (!real) return path;
+    String result = string_copy(a, str(real));
+    free(real);
+    return result;
 }
 
 String os_absolute_path(Arena *a, String path) {

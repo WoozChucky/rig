@@ -1,7 +1,8 @@
 // base.cpp: the containers that aren't templates (issue #3), making a path
 // absolute (milestone 2c), the path a #load names and whether a path names
-// a .rig file (issue #112), and MD5 (milestone 2c). The templates' bodies
-// are in base.h, where C++ needs them.
+// a .rig file (issue #112), MD5 (milestone 2c), and joining a path,
+// SHA-256, CRC-32, UTF-8 and hex digits (issue #253). The templates' bodies are in base.h, where C++
+// needs them.
 
 #include "base.h"
 
@@ -125,6 +126,20 @@ u64 arena_reserved(Arena *a) {
     for (Arena_Block *b = a->first; b; b = b->next) total += b->size;
     for (Arena_Block *b = a->big; b; b = b->next) total += b->size;
     return total;
+}
+
+String arena_adopt(Arena *a, Array<u8> *bytes) {
+    RIG_ASSERT(bytes->count >= ARENA_ADOPT_ROOM);
+    // The array's spare capacity goes back to the heap: realloc shrinks a
+    // block in place, so the bytes aren't copied.
+    u8 *data = (u8 *)heap_realloc(bytes->data, (u64)bytes->count);
+    Arena_Block *b = (Arena_Block *)data;
+    b->size = (u64)(bytes->count - ARENA_ADOPT_ROOM);
+    b->used = b->size;
+    b->next = a->big;
+    a->big = b;
+    *bytes = {};
+    return String{block_data(b), (s64)b->size};
 }
 
 void arena_free(Arena *a) {
@@ -347,6 +362,13 @@ String load_path(Arena *a, String from, String written, bool windows) {
     return joined;
 }
 
+String path_join(Arena *a, String directory, String name) {
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    bool ends_in_one = directory.count > 0 && is_separator(directory.data[directory.count - 1], HOST_IS_WINDOWS);
+    if (ends_in_one) return string_printf(a, STR_FMT STR_FMT, STR_ARG(directory), STR_ARG(name));
+    return string_printf(a, STR_FMT "%c" STR_FMT, STR_ARG(directory), separator, STR_ARG(name));
+}
+
 bool is_rig_file(String path) {
     if (path.count < 4) return false;
     const u8 *end = path.data + path.count - 4;
@@ -449,4 +471,201 @@ void md5(String bytes, u8 out[16]) {
     for (int i = 0; i < 4; i++) {
         for (int k = 0; k < 4; k++) out[4 * i + k] = (u8)(state[i] >> (8 * k));
     }
+}
+
+// ---------------------------------------------------------------------------
+// SHA-256 (FIPS 180-4)
+//
+// Padded as MD5 is, to a whole number of 64-byte blocks (0x80, zeros, the
+// length in bits in the last 8 bytes), but every number is big-endian: the
+// length, the words a block is read as, and the digest. A state of eight
+// 32-bit words, H0 to H7, starts at fixed values. Each block is spread
+// into a schedule of 64 words (its own sixteen, then each further word
+// mixed from four before it), and 64 rounds each mix one schedule word and
+// one constant into a working copy of the state, which is added back into
+// the state at the block's end. The digest is the final H0 to H7.
+
+// The constant of each round: the first 32 bits of the fractional parts of
+// the cube roots of the first 64 primes (FIPS 180-4, 4.2.2).
+static const u32 sha256_constants[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+};
+
+static u32 rotate_right(u32 x, u32 n) {
+    return (x >> n) | (x << (32 - n));
+}
+
+// Mixes one 64-byte block into the state.
+static void sha256_block(u32 state[8], const u8 *block) {
+    u32 w[64];
+    for (int i = 0; i < 16; i++) {
+        const u8 *b = block + 4 * i;
+        w[i] = (u32)b[0] << 24 | (u32)b[1] << 16 | (u32)b[2] << 8 | (u32)b[3];
+    }
+    for (int i = 16; i < 64; i++) {
+        u32 s0 = rotate_right(w[i - 15], 7) ^ rotate_right(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        u32 s1 = rotate_right(w[i - 2], 17) ^ rotate_right(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;  // wrapping, as every sum here
+    }
+    u32 a = state[0], b = state[1], c = state[2], d = state[3];
+    u32 e = state[4], f = state[5], g = state[6], h = state[7];
+    for (int i = 0; i < 64; i++) {
+        u32 sum1 = rotate_right(e, 6) ^ rotate_right(e, 11) ^ rotate_right(e, 25);
+        u32 choose = (e & f) ^ (~e & g);  // where E is 1, F; elsewhere G
+        u32 t1 = h + sum1 + choose + sha256_constants[i] + w[i];
+        u32 sum0 = rotate_right(a, 2) ^ rotate_right(a, 13) ^ rotate_right(a, 22);
+        u32 majority = (a & b) ^ (a & c) ^ (b & c);  // each bit as two of A, B and C have it
+        u32 t2 = sum0 + majority;
+        h = g;
+        g = f;
+        f = e;
+        e = d + t1;
+        d = c;
+        c = b;
+        b = a;
+        a = t1 + t2;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
+}
+
+void sha256_begin(Sha256 *s) {
+    // The first 32 bits of the fractional parts of the square roots of the
+    // first 8 primes (FIPS 180-4, 5.3.3).
+    const u32 initial[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                            0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    memcpy(s->state, initial, sizeof initial);
+    s->count = 0;
+}
+
+// Whole blocks are hashed as they're filled; what's left of one waits in
+// s->block for the next piece, or for the padding.
+void sha256_add(Sha256 *s, String bytes) {
+    if (bytes.count == 0) return;  // an empty view's data may be null, which memcpy mustn't be given
+    s64 at = 0;
+    s64 held = (s64)(s->count % 64);
+    s->count += (u64)bytes.count;
+    if (held > 0) {
+        s64 take = bytes.count < 64 - held ? bytes.count : 64 - held;
+        memcpy(s->block + held, bytes.data, (size_t)take);
+        at = take;
+        if (held + take < 64) return;
+        sha256_block(s->state, s->block);
+    }
+    for (; bytes.count - at >= 64; at += 64) sha256_block(s->state, bytes.data + at);
+    if (at < bytes.count) memcpy(s->block, bytes.data + at, (size_t)(bytes.count - at));
+}
+
+// The padding, as md5's: a 1 bit, zeros, and the message's length in bits,
+// 64 of them, most significant first, to the end of a block, in the one
+// block that's held or in two.
+void sha256_end(Sha256 *s, u8 out[32]) {
+    u8 tail[128] = {};
+    s64 rest = (s64)(s->count % 64);
+    if (rest > 0) memcpy(tail, s->block, (size_t)rest);
+    tail[rest] = 0x80;
+    s64 tail_size = rest + 9 <= 64 ? 64 : 128;
+    u64 bits = s->count * 8;
+    for (int i = 0; i < 8; i++) tail[tail_size - 1 - i] = (u8)(bits >> (8 * i));
+    for (s64 i = 0; i < tail_size; i += 64) sha256_block(s->state, tail + i);
+    for (int i = 0; i < 8; i++) {
+        for (int k = 0; k < 4; k++) out[4 * i + k] = (u8)(s->state[i] >> (24 - 8 * k));
+    }
+}
+
+void sha256(String bytes, u8 out[32]) {
+    Sha256 s;
+    sha256_begin(&s);
+    sha256_add(&s, bytes);
+    sha256_end(&s, out);
+}
+
+// ---------------------------------------------------------------------------
+// CRC-32 (gzip's, RFC 1952)
+//
+// The remainder of the message, read as a polynomial over GF(2), divided by
+// the CRC's polynomial. "Reflected": each byte's bits are taken from the
+// least significant up, so the register shifts right and the polynomial is
+// written bit-reversed, 0xEDB88320. The register starts as all ones and is
+// inverted at the end, which is why continuing from a CRC inverts it first.
+//
+// Four bits at a time, from a table of 16: each entry is what shifting
+// that 4-bit value out of the register's low end XORs into it, the CRC-32
+// step done four times. Two lookups a byte, against eight shifts done bit
+// by bit, and a table short enough to check by hand.
+static const u32 crc32_nibbles[16] = {
+    0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+    0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c, 0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
+};
+
+u32 crc32(String bytes, u32 crc) {
+    u32 c = ~crc;
+    for (s64 i = 0; i < bytes.count; i++) {
+        c ^= bytes.data[i];
+        c = (c >> 4) ^ crc32_nibbles[c & 15];
+        c = (c >> 4) ^ crc32_nibbles[c & 15];
+    }
+    return ~c;
+}
+
+// ---------------------------------------------------------------------------
+// UTF-8 (RFC 3629)
+
+int utf8_length(String s, s64 at) {
+    u8 c = s.data[at];
+    if (c < 0x80) return 1;
+    int length;
+    u8 low = 0x80, high = 0xbf;
+    if (c >= 0xc2 && c <= 0xdf) {
+        length = 2;  // 0xc0 and 0xc1 start only overlong forms
+    } else if (c >= 0xe0 && c <= 0xef) {
+        length = 3;
+        if (c == 0xe0) low = 0xa0;   // below: overlong
+        if (c == 0xed) high = 0x9f;  // above: the surrogates, U+D800 to U+DFFF
+    } else if (c >= 0xf0 && c <= 0xf4) {
+        length = 4;
+        if (c == 0xf0) low = 0x90;   // below: overlong
+        if (c == 0xf4) high = 0x8f;  // above: past U+10FFFF
+    } else {
+        return 0;
+    }
+    if (s.count - at < length) return 0;
+    if (s.data[at + 1] < low || s.data[at + 1] > high) return 0;
+    for (int i = 2; i < length; i++) {
+        if ((s.data[at + i] & 0xc0) != 0x80) return 0;
+    }
+    return length;
+}
+
+bool utf8_valid(String s) {
+    for (s64 i = 0; i < s.count;) {
+        int length = utf8_length(s, i);
+        if (length == 0) return false;
+        i += length;
+    }
+    return true;
+}
+
+String hex_lower(Arena *a, const u8 *bytes, s64 count) {
+    static const char digits[] = "0123456789abcdef";
+    // One more for the zero at the end, which the arena's zeroed bytes give.
+    u8 *out = arena_new_array<u8>(a, 2 * count + 1);
+    for (s64 i = 0; i < count; i++) {
+        out[2 * i] = (u8)digits[bytes[i] >> 4];
+        out[2 * i + 1] = (u8)digits[bytes[i] & 15];
+    }
+    return String{out, 2 * count};
 }

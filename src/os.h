@@ -19,6 +19,15 @@
 // a device, which could make the reading wait forever.
 bool os_read_file(Arena *a, String path, String *out);
 
+// The file's bytes as os_read_file would read them, but a part at a time,
+// each given to `take` with `context` as it's read, never all at once: for
+// a file too big to hold whole, a cached tree's (up to 1 GiB) hashed back
+// from the disk. A part is at most 1 MiB, held in a buffer of the call's
+// own and gone once `take` returns. False, with the reason, when the file
+// can't be opened or read, as os_read_file would refuse it (a directory, a
+// pipe), the parts given before it then being all there was.
+bool os_read_file_parts(String path, void (*take)(void *context, String part), void *context);
+
 // True if os_read_file could read the file, which is opened to see and
 // closed, never read: for rig build's --link files, which the linker reads
 // (a static library can be hundreds of megabytes). False, with the reason
@@ -66,6 +75,105 @@ String os_fold_case(Arena *a, String path);
 // Creates one directory (not its parents). True if it exists already.
 bool os_make_directory(String path);
 
+// Creates one directory (not its parents) that isn't there yet, in the one
+// step that looks and makes it, so no two callers, in this process or any
+// other, both get it. False when anything is at `path` already, a
+// directory or not, *taken then true, with the system's "already exists"
+// reason; false with *taken false when it can't be made for another
+// reason. For the cache's temporary directories (cache.h).
+bool os_make_new_directory(String path, bool *taken);
+
+// What a path names, by the entry itself: a link is FILE_KIND_LINK, never
+// followed, whatever it reaches or if it reaches nothing, also when the
+// path ends in a separator ("x/link/"). Linux: lstat's type, a pipe, a
+// device and a socket being FILE_KIND_OTHER; Windows: a
+// reparse point that names another file, a symbolic link or a junction
+// (a "name surrogate", as Windows calls them), is a link, while one that
+// only stores a file differently (OneDrive's files kept online, a
+// deduplicated one) is the file or directory it is, and a device, NUL say,
+// is FILE_KIND_OTHER. FILE_KIND_NONE when nothing is there, or it can't be
+// looked at (os_error_message says why). For the cache (cache.h), which
+// refuses a link in a library's tree and must remove one as a link.
+enum File_Kind { FILE_KIND_NONE, FILE_KIND_FILE, FILE_KIND_DIRECTORY, FILE_KIND_LINK, FILE_KIND_OTHER };
+File_Kind os_file_kind(String path);
+
+// Creates a directory and every parent it lacks, as mkdir -p does. True
+// when it exists already. False when it can't be made, or something on the
+// way is a file, with the reason of the directory that failed.
+bool os_make_directories(String path);
+
+// Renames the directory `from` to `to`, on the same file system, in one
+// step: anyone looking sees it at one name or the other, never half moved.
+// False when anything is at `to` already, an empty directory too, with the
+// system's "already exists" reason: a rename never replaces. Linux:
+// renameat2 with RENAME_NOREPLACE, where rename(2) would replace an empty
+// directory; on a file system without it (EINVAL), or a kernel older than
+// 3.15, which has no renameat2 (ENOSYS), `to` is looked at first
+// and then renamed, which leaves a moment for another process to make an
+// empty `to` in between. Windows: MoveFileExW, which refuses an existing
+// `to` itself. While another program (an antivirus, the search indexer)
+// holds a file inside, Windows refuses with ERROR_ACCESS_DENIED or
+// ERROR_SHARING_VIOLATION, so those are tried again for up to 2 seconds, as
+// Go's module cache does.
+bool os_rename_directory(String from, String to);
+
+// Renames the file `from` to `to`, replacing `to` if it's there, in one
+// step: a reader sees the old file or the new one, never part of either.
+// For rewriting a file that others read, rig.lock, after writing the new
+// bytes beside it. Linux: rename(2), `from` first given the mode of the
+// `to` it replaces, so a lock only its owner may read stays so; Windows:
+// MoveFileExW with MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH,
+// tried again as os_rename_directory is.
+bool os_replace_file(String from, String to);
+
+// Removes `path` and, when it's a directory, everything in it, at any
+// depth. A link is removed as a link, never followed, also when the path
+// ends in a separator: what it reaches is left, a directory's files too.
+// On Windows a read-only file is removed as well. True when nothing is
+// left, which includes nothing having been there; false at the first entry
+// that couldn't be removed, the rest left.
+// Linux: each directory is opened by name within its parent, refusing a
+// link (O_NOFOLLOW), so a directory swapped for a link while the tree is
+// removed isn't followed either; only a few are open at once, whatever the
+// tree's depth.
+bool os_remove_tree(String path);
+
+// This process's id: no other running process on this system has it,
+// though a later one may, and so may one in another PID namespace (another
+// container). The cache names its temporary directories with it (cache.h),
+// and rig get the rig.lock it writes before renaming it into place
+// (package.h).
+u64 os_process_id();
+
+// Whether a process with the id `pid` is running on this system, as far as
+// this process can see: false when there's none, so one that has ended,
+// for the cache to remove the temporary directories it left (cache.h).
+// One that has ended may have been followed by another with its id, which
+// counts as running; and one in another PID namespace (another container)
+// can't be seen, so counts as gone. Linux: kill with no signal, which
+// fails with ESRCH only when there's no such process (EPERM, one of
+// another user's, is running); Windows: OpenProcess, which fails with
+// ERROR_INVALID_PARAMETER only then, and a process that opens is running
+// until its exit code is set. Windows ignores an id's low two bits, so P
+// counts as running while P with them cleared does: harmless for the
+// cache, which then keeps more.
+bool os_process_alive(u64 pid);
+
+// This machine's name, as the system gives it (Linux: gethostname;
+// Windows: GetComputerNameExW's DNS host name), in the arena; empty when
+// it gives none. The cache names its temporary directories with it too
+// (cache.h), since one may be shared by machines (a network file system),
+// whose processes' ids say nothing of each other's.
+String os_host_name(Arena *a);
+
+// How long ago `path` was last modified, in whole seconds, by this
+// system's clock, into *seconds: negative when its time is ahead of the
+// clock (a file server's clock ahead of this one's). A link's own time,
+// not followed. False when there's nothing at `path`, or it can't be
+// looked at. For the cache's temporary directories, which are removed only
+// once they're old (cache.h).
+bool os_file_age(String path, s64 *seconds);
+
 // The names in a directory, without "." and "..", sorted bytewise, added to
 // names (allocated in the arena).
 bool os_list_directory(Arena *a, String dir, Array<String> *names);
@@ -100,6 +208,14 @@ Array<String> os_arguments(Arena *a, int argc, char **argv);
 // name it was reached by, $PWD, when that names it (os_linux.cpp says why).
 String os_current_directory(Arena *a);
 
+// The value of the environment variable `name`, as UTF-8, in the arena: for
+// where the cache is (cache.h). False when it isn't set; one set to "" is
+// set, and empty. Windows: GetEnvironmentVariableW, the process's own
+// variables in UTF-16, so a value outside the ANSI code page, a path like
+// C:\Users\João, comes through whole, as getenv's in the C runtime's copy
+// wouldn't; Linux: getenv, its bytes as they are.
+bool os_environment(Arena *a, String name, String *value);
+
 // `path` made absolute, from the current directory, in the system's own
 // form, into the arena; nothing on disk is looked at, so it needn't exist.
 // Windows: GetFullPathNameW's, so "/x.obj" is the current drive's root's
@@ -112,6 +228,15 @@ String os_current_directory(Arena *a);
 // Windows, '/' would otherwise be read as an option or a response file of
 // its own.
 String os_absolute_path(Arena *a, String path);
+
+// The file `path` names, by the path that reaches it with no link on the
+// way: every symbolic link (on Windows a junction too) followed, absolute,
+// in the arena. For rewriting a file that may be a link: rig get writes
+// rig.lock beside the file a link reaches and renames it over that file,
+// so the link stays a link (package.h). `path` itself when it can't be
+// followed (nothing is there, or a link reaches nothing). Linux: realpath;
+// Windows: GetFinalPathNameByHandleW of the file opened, without its \\?\.
+String os_real_path(Arena *a, String path);
 
 // os_run, with the program started in `directory`. A relative path in
 // argv[0] is still relative to the caller's directory.

@@ -1,0 +1,6 @@
+#import "Basic";
+
+shout :: (text: string) {
+    print_string(text);
+    print_line("!");
+}

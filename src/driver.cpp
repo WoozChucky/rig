@@ -136,10 +136,11 @@ String executable_path(Arena *a, String output, String name, Target t) {
 // given (a loaded one's from the file that loads it, an imported one's and
 // Preload's absolute, load.h), the debug information by its absolute path,
 // from the directory rig runs in (ir_lower). #import looks in the program's
-// project first, then in rig's own places, and Preload in those places
-// alone (module_find); a Preload not found there, or not read, or a
-// project's rig.lock that can't be read or isn't right, stops the loading
-// before anything is parsed (Ast_File.load_failure).
+// project first (its own module, its modules/, then the libraries its
+// rig.lock names, in the cache), then in rig's own places, and Preload in
+// those places alone (module_find); a Preload not found there, or not
+// read, or a project's rig.lock that can't be read or isn't right, stops
+// the loading before anything is parsed (Ast_File.load_failure).
 //
 // From compilation_check until compilation_end_runs, a #run's code may end
 // the process (C's exit), and the diagnostics found by then are printed as

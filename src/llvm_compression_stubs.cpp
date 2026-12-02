@@ -26,14 +26,12 @@ enum {
     Z_DATA_ERROR = -3,
 };
 
+// base's crc32 (String, u32) is the same CRC-32, which this one hands the
+// bytes to: C++ tells them apart by their parameters, and only this one has
+// C's linkage, which LLVM calls it by.
 unsigned long crc32(unsigned long crc, const unsigned char *buf, unsigned int len) {
     if (!buf) return 0;  // zlib: crc32(0, NULL, 0) gives the initial value
-    u32 c = ~(u32)crc;
-    for (unsigned int i = 0; i < len; i++) {
-        c ^= buf[i];
-        for (int bit = 0; bit < 8; bit++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
-    }
-    return ~c;
+    return crc32(String{buf, (s64)len}, (u32)crc);
 }
 
 unsigned long compressBound(unsigned long source_len) { return source_len; }

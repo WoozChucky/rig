@@ -1,6 +1,7 @@
 // test_base.cpp: the containers' tests (issue #3), most written before the
 // containers from the contract in base.h, then the tests of the helpers at
-// its end: MD5's and the paths' (path_absolute, load_path, is_rig_file).
+// its end: MD5's, SHA-256's, CRC-32's and hex_lower's (issue #253), and the
+// paths' (path_absolute, load_path, is_rig_file).
 
 #include "test.h"
 
@@ -374,9 +375,7 @@ TEST(hash_string_is_fnv1a) {
 static String md5_hex(Arena *a, const char *text) {
     u8 digest[16];
     md5(str(text), digest);
-    String hex = {};
-    for (int i = 0; i < 16; i++) hex = string_printf(a, STR_FMT "%02x", STR_ARG(hex), digest[i]);
-    return hex;
+    return hex_lower(a, digest, 16);
 }
 
 TEST(md5_matches_rfc_1321) {
@@ -394,6 +393,125 @@ TEST(md5_matches_rfc_1321) {
               "d174ab98d277d9f5a5611c2c9f419d9f");
     CHECK_STR(md5_hex(&a, "12345678901234567890123456789012345678901234567890123456789012345678901234567890"),
               "57edf4a22be3c955ac49da2e2107b67a");
+    arena_free(&a);
+}
+
+// --- SHA-256, CRC-32 and hex (a library's checksum and gzip's, issue #253) ---
+
+// sha256 of `bytes`, as the 64 lowercase hex digits sha256sum prints.
+static String sha256_hex(Arena *a, String bytes) {
+    u8 digest[32];
+    sha256(bytes, digest);
+    return hex_lower(a, digest, 32);
+}
+
+// `count` copies of the letter a, in the arena.
+static String letters_a(Arena *a, s64 count) {
+    u8 *bytes = arena_new_array<u8>(a, count);
+    memset(bytes, 'a', (size_t)count);
+    return String{bytes, count};
+}
+
+TEST(sha256_matches_fips_180_4) {
+    // FIPS 180-4's examples (one block, two blocks, and a million a's),
+    // then the lengths around a block's end: 55 bytes leave just room for
+    // the padding's 0x80 and 8-byte length in the block, 56 don't, so the
+    // length takes a block of its own, and 63, 64 and 65 cross the block's
+    // end itself.
+    Arena a = arena_make();
+    CHECK_STR(sha256_hex(&a, str("")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK_STR(sha256_hex(&a, str("abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK_STR(sha256_hex(&a, str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
+              "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    CHECK_STR(sha256_hex(&a, str("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmno"
+                                 "pqrlmnopqrsmnopqrstnopqrstu")),
+              "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 1000000)),
+              "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 55)), "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 56)), "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 63)), "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 64)), "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 65)), "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0");
+    arena_free(&a);
+}
+
+TEST(sha256_in_pieces) {
+    // The same digest whatever the pieces are, across a block's end, a
+    // piece filling what's held exactly, pieces of nothing, and the padding
+    // taking a block of its own.
+    Arena a = arena_make();
+    String text = str("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmno"
+                      "ijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu");
+    const char *whole = "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1";
+    const s64 sizes[] = {1, 3, 55, 63, 64, 65, 111, 112};
+    for (s64 size : sizes) {
+        Sha256 hash;
+        sha256_begin(&hash);
+        for (s64 at = 0; at < text.count; at += size) {
+            sha256_add(&hash, String{nullptr, 0});
+            sha256_add(&hash, string_slice(text, at, at + size <= text.count ? size : text.count - at));
+        }
+        u8 digest[32];
+        sha256_end(&hash, digest);
+        CHECK_STR(hex_lower(&a, digest, 32), whole);
+    }
+    Sha256 nothing;
+    sha256_begin(&nothing);
+    u8 digest[32];
+    sha256_end(&nothing, digest);
+    CHECK_STR(hex_lower(&a, digest, 32), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    arena_free(&a);
+}
+
+TEST(arena_adopt_takes_an_array) {
+    // An array's bytes, after the room left for the arena's record, become
+    // the arena's as they are, and go with it.
+    Arena a = arena_make(1024);
+    Array<u8> bytes = {};
+    for (s64 i = 0; i < ARENA_ADOPT_ROOM; i++) array_add(&bytes, 0);
+    for (int i = 0; i < 5000; i++) array_add(&bytes, (u8)('a' + i % 26));
+    String taken = arena_adopt(&a, &bytes);
+    CHECK_EQ(bytes.count, 0);
+    CHECK(bytes.data == nullptr);
+    CHECK_EQ(taken.count, 5000);
+    CHECK_EQ(taken.data[0], 'a');
+    CHECK_EQ(taken.data[4999], (u8)('a' + 4999 % 26));
+    CHECK_EQ(arena_reserved(&a), 5000);
+    // The arena goes on as before, and frees the block with its own.
+    CHECK_EQ(*(u8 *)arena_alloc(&a, 10), 0);
+    CHECK_EQ(arena_reserved(&a), 5000 + 1024);
+    arena_reset(&a);
+    CHECK_EQ(arena_reserved(&a), 1024);
+    arena_free(&a);
+}
+
+TEST(crc32_check_values) {
+    // CRC-32's check value is that of "123456789". A CRC continued from
+    // the CRC of the bytes before is the CRC of them all, which is how gzip
+    // takes it over output that grows; nothing at all is 0.
+    CHECK_EQ(crc32(str("123456789")), 0xcbf43926u);
+    CHECK_EQ(crc32(str("abc")), 0x352441c2u);
+    CHECK_EQ(crc32(str("456789"), crc32(str("123"))), 0xcbf43926u);
+    CHECK_EQ(crc32(str("")), 0);
+
+    // zlib's crc32, which LLVM calls (llvm_compression_stubs.cpp): the same
+    // CRC, continued the same way, and a null buffer, zlib's way to ask for
+    // the starting value, 0.
+    CHECK_EQ(crc32(0ul, (const unsigned char *)"123456789", 9u), 0xcbf43926u);
+    CHECK_EQ(crc32(crc32(0ul, (const unsigned char *)"123", 3u), (const unsigned char *)"456789", 6u), 0xcbf43926u);
+    CHECK_EQ(crc32(0ul, nullptr, 0u), 0);
+}
+
+TEST(hex_lower_is_zero_terminated) {
+    // Both of a byte's digits, high first, and the zero after the digits,
+    // which a byte allocated right after them must not take.
+    Arena a = arena_make();
+    const u8 bytes[] = {0x0f, 0xa0, 0x00, 0xff};
+    String hex = hex_lower(&a, bytes, 4);
+    *arena_new_array<u8>(&a, 1) = 'x';
+    CHECK_STR(hex, "0fa000ff");
+    CHECK_EQ(hex.data[hex.count], 0);
     arena_free(&a);
 }
 

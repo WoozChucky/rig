@@ -1,0 +1,3 @@
+tests/projects/not_fetched/errors/import_unknown.rig:1:9: error: there's no module 'nope' (looked in @PROJECT@/modules, @PROJECT@/rig.lock, @BIN_MODULES@ and @MODULES@)
+    #import "nope";
+            ^

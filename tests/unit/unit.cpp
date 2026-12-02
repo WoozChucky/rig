@@ -1,7 +1,8 @@
 // unit.cpp: the unit test program, bin/unit-tests. A unity build like rig:
 // the whole compiler (src/all.cpp), the harness, the --interpret mode
-// (interpret_mode.cpp), then every test file. A new test file is added to
-// the list at the end.
+// (interpret_mode.cpp), the archive writer the tests use
+// (tests/archive_writer.cpp), then every test file. A new test file is
+// added to the list at the end.
 //
 //   bin/unit-tests              every test
 //   bin/unit-tests lex          the tests whose names, or files' names, contain "lex"
@@ -343,6 +344,9 @@ int main(int argc, char **argv) {
 // The --interpret mode.
 #include "interpret_mode.cpp"
 
+// The writer of the tests' archives.
+#include "../archive_writer.cpp"
+
 // The test files.
 #include "test_harness.cpp"
 #include "test_base.cpp"
@@ -366,3 +370,6 @@ int main(int argc, char **argv) {
 #include "test_interp.cpp"
 #include "test_run.cpp"
 #include "test_compiler_module.cpp"
+#include "test_archive.cpp"
+#include "test_cache.cpp"
+#include "test_package.cpp"

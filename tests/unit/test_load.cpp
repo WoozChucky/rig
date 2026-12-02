@@ -9,10 +9,12 @@
 // (no_preload_options), but import_finds_basic_with_rigs_own_places, which
 // loads with rig's own places and finds Preload as file 1; then a program's
 // project, its rig.lock, where its modules are found, and the scope each
-// file is in (issue #252).
+// file is in (issue #252); then the lock's dependency lines, and a locked
+// module found in the cache (issue #253).
 // Each test writes its files under .build/tests/load/NAME/, NAME the
 // test's (or the test's with a suffix, when it needs a second directory),
-// and loads them from there. Uses test_os.cpp's SEPARATOR and reason.
+// and loads them from there. Uses test_os.cpp's SEPARATOR, reason,
+// Saved_Variable, variable_save, variable_set and variable_restore.
 
 #include "test.h"
 
@@ -2970,36 +2972,37 @@ TEST(project_without_a_lock_is_the_files_directory) {
     arena_free(&a);
 }
 
+// A checksum as a lock writes one: sha256- and 64 lowercase hex digits,
+// here 32 times the two of `pair`.
+#define LOCK_SUM(pair)                                                                                     \
+    "sha256-" pair pair pair pair pair pair pair pair pair pair pair pair pair pair pair pair pair pair pair \
+        pair pair pair pair pair pair pair pair pair pair pair pair pair
+
 TEST(project_lock_module_line) {
-    // Comments and blank lines before the format, then the module line;
-    // the dependency line after it is #253's, not read. A lock with \r\n
-    // line breaks and tabs between its words reads the same.
+    // Comments and blank lines before the format, then the module line,
+    // then a dependency's. A lock with \r\n line breaks and tabs between its
+    // words reads the same.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "project_lock_module_line");
     MAKE_DIRECTORIES(&a, dir, "p");
-    write_source(&a, dir, "p/rig.lock", "# c\n\nrig.lock 1\nmodule shapes\njson https://x v1 sha256-0\n");
+    write_source(&a, dir, "p/rig.lock", "# c\n\nrig.lock 1\nmodule shapes\njson https://x v1 " LOCK_SUM("0f") "\n");
     Project project = {};
     String why = {};
     CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
     CHECK_STR(why, "");
     CHECK_STR(project.own_module, "shapes");
+    CHECK_EQ(project.dependencies.count, 1);
 
     project = {};
     CHECK(project_read_lock(&a, str("LOCK"), str("  # c\r\n\t\r\nrig.lock\t1\r\n  module \t shapes  \r\n"), &project,
                             &why));
     CHECK_STR(project.own_module, "shapes");
+    // A dependency's line right after the format: the lock names no module
+    // of its own.
     project = {};
-    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\njson https://x v1 sha256-0\n"), &project, &why));
+    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\njson https://x v1 " LOCK_SUM("0f") "\n"), &project,
+                            &why));
     CHECK_EQ(project.own_module.count, 0);
-
-    // Only the line right after the format can be the module line: a
-    // module line after a dependency's is #253's, not read, so it names no
-    // module, and isn't judged.
-    project = {};
-    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\njson https://x v1 sha256-0\nmodule shapes\n"),
-                            &project, &why));
-    CHECK_EQ(project.own_module.count, 0);
-    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\njson a\nmodule x-y\n"), &project, &why));
 
     // A UTF-8 byte order mark before it all, which some Windows editors
     // write, is skipped, as before a source file's text.
@@ -3058,6 +3061,215 @@ TEST(project_lock_mistakes) {
     CHECK_EQ(d.files.count, 1);
     CHECK_EQ(tree->procs.count, 0);
     diag_free(&d);
+    arena_free(&a);
+}
+
+// Issue #253: the lock's dependency lines (spec 10.9), NAME URL TAG
+// CHECKSUM, then `via` and the names that need it, which project_read_lock
+// reads into Project.dependencies; and module_find's third place, the
+// cache's tree of a locked module.
+
+// Checks that `dependency` has these fields; `via` the names, comma
+// separated, "" for none.
+static void check_dependency(Arena *a, const Lock_Dependency &dependency, const char *name, const char *url,
+                             const char *tag, const char *checksum, const char *via, s64 line) {
+    CHECK_STR(dependency.name, name);
+    CHECK_STR(dependency.url, url);
+    CHECK_STR(dependency.tag, tag);
+    CHECK_STR(dependency.checksum, checksum);
+    String names = string_printf(a, "");
+    for (s64 i = 0; i < dependency.via.count; i++) {
+        names = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(names), i ? "," : "", STR_ARG(dependency.via.data[i]));
+    }
+    CHECK_STR(names, via);
+    CHECK_EQ(dependency.line, line);
+}
+
+TEST(lock_dependency_lines) {
+    // Two dependencies after the module line, each with its fields as
+    // written and its line; the second needed by json and app2 (via), which
+    // the lock needn't name: that's #255's to use.
+    Arena a = arena_make();
+    const char *json = "https://github.com/WoozChucky/rig-json";
+    Project project = {};
+    String why = {};
+    CHECK(project_read_lock(&a, str("LOCK"),
+                            str("rig.lock 1\nmodule app\n"
+                                "json https://github.com/WoozChucky/rig-json v0.1.0 " LOCK_SUM("0f") "\n"
+                                "utf8 file://../mirror/rig-utf8 release/1.2 " LOCK_SUM("a5") " via json,app2\n"),
+                            &project, &why));
+    CHECK_STR(why, "");
+    CHECK_STR(project.own_module, "app");
+    CHECK_EQ(project.dependencies.count, 2);
+    if (project.dependencies.count == 2) {
+        check_dependency(&a, project.dependencies.data[0], "json", json, "v0.1.0", LOCK_SUM("0f"), "", 3);
+        check_dependency(&a, project.dependencies.data[1], "utf8", "file://../mirror/rig-utf8", "release/1.2",
+                         LOCK_SUM("a5"), "json,app2", 4);
+    }
+
+    // The same, with a byte order mark, \r\n line breaks, runs of tabs and
+    // spaces between the words, trailing spaces, and a comment and a blank
+    // line between the dependencies; and out of order, as a hand edit or a
+    // merge may leave them, read as they are (rig get writes them sorted).
+    project = {};
+    CHECK(project_read_lock(&a, str("LOCK"),
+                            str("\xEF\xBB\xBFrig.lock 1\r\n"
+                                "utf8\t file://../mirror/rig-utf8  release/1.2\t\t" LOCK_SUM("a5")
+                                "  via  json,app2 \r\n"
+                                "# json, below\r\n\r\n"
+                                "json  https://github.com/WoozChucky/rig-json  v0.1.0  " LOCK_SUM("0f") "\r\n"),
+                            &project, &why));
+    CHECK_STR(why, "");
+    CHECK_EQ(project.own_module.count, 0);
+    CHECK_EQ(project.dependencies.count, 2);
+    if (project.dependencies.count == 2) {
+        check_dependency(&a, project.dependencies.data[0], "utf8", "file://../mirror/rig-utf8", "release/1.2",
+                         LOCK_SUM("a5"), "json,app2", 2);
+        check_dependency(&a, project.dependencies.data[1], "json", json, "v0.1.0", LOCK_SUM("0f"), "", 5);
+    }
+
+    // A library may be named module, as rig get names one fetched from a
+    // URL ending in rig-module: a line of four words, or six with via, its
+    // second a URL, is a dependency's whatever its first word, so right
+    // after the format it's no module line, and after another dependency
+    // it's no misplaced one.
+    project = {};
+    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\nmodule file://m/rig-module v1 " LOCK_SUM("0f") "\n"),
+                            &project, &why));
+    CHECK_STR(why, "");
+    CHECK_EQ(project.own_module.count, 0);
+    CHECK_EQ(project.dependencies.count, 1);
+    if (project.dependencies.count == 1) {
+        check_dependency(&a, project.dependencies.data[0], "module", "file://m/rig-module", "v1", LOCK_SUM("0f"), "",
+                         2);
+    }
+    project = {};
+    CHECK(project_read_lock(&a, str("LOCK"),
+                            str("rig.lock 1\nmodule app\njson https://x v1 " LOCK_SUM("0f") "\n"
+                                "module https://x/rig-module v1 " LOCK_SUM("a5") " via json\n"),
+                            &project, &why));
+    CHECK_STR(why, "");
+    CHECK_STR(project.own_module, "app");
+    CHECK_EQ(project.dependencies.count, 2);
+    if (project.dependencies.count == 2) {
+        check_dependency(&a, project.dependencies.data[1], "module", "https://x/rig-module", "v1", LOCK_SUM("a5"),
+                         "json", 4);
+    }
+
+    // A lock with no dependency lines has none.
+    project = {};
+    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\nmodule app\n"), &project, &why));
+    CHECK_EQ(project.dependencies.count, 0);
+    arena_free(&a);
+}
+
+TEST(lock_tags) {
+    // A tag follows git's rules for a ref's name (spec 10.9), and may hold
+    // '/'.
+    const char *good[] = {"v0.1.0", "release/1.0", "1", "v1.0-rc.1", "a.b", "a@b", "x.lockfile", "\xC3\xA9t\xC3\xA9"};
+    for (const char *tag : good) CHECK(lock_tag_is_valid(str(tag)));
+    const char *bad[] = {
+        "", "a..b", "..", "@", "a@{b", "/a", "a/", "a//b", "a/.b", ".a", "a.lock", "a/b.lock/c", "v1.", "a/b.",
+        "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b", "a\x01" "b", "a\x7f" "b", "a b",
+    };
+    for (const char *tag : bad) {
+        if (lock_tag_is_valid(str(tag))) test_fail(__FILE__, __LINE__, tag);
+    }
+}
+
+TEST(project_lock_dependency_mistakes) {
+    // Each dependency line that isn't right says why, at its line; and a
+    // module line anywhere but right after the format is one too.
+    Arena a = arena_make();
+    const char *expected = "expected a dependency, NAME URL TAG CHECKSUM, as in 'json "
+                           "https://github.com/WoozChucky/rig-json v0.1.0 sha256-\xE2\x80\xA6'";
+#define SUM " " LOCK_SUM("0f")
+    struct Dependency_Case {
+        const char *line;  // after "rig.lock 1\nmodule shapes\n", so at line 3
+        const char *why;   // after "LOCK:3: "
+    };
+    const Dependency_Case cases[] = {
+        {"json a", expected},
+        {"json https://x v1", expected},
+        {"json https://x v1" SUM " via", expected},
+        {"json https://x v1" SUM " from json", expected},
+        {"json https://x v1" SUM " via a b", expected},
+        {"json https://x v1" SUM " by a", expected},
+        {"x-y https://x v1" SUM, "'x-y' isn't a module's name"},
+        {"9lives https://x v1" SUM, "'9lives' isn't a module's name"},
+        {"program https://x v1" SUM, "'program' isn't a module's name: it names the program's own scope"},
+        {"json https://x v1" SUM " via a,x-y", "'x-y' isn't a module's name"},
+        {"json https://x v1" SUM " via a,", "via's list 'a,' has an empty name; its names are joined by ','"},
+        {"json https://x v1" SUM " via a,,b", "via's list 'a,,b' has an empty name; its names are joined by ','"},
+        {"json https://x v1" SUM " via ,a", "via's list ',a' has an empty name; its names are joined by ','"},
+        {"json https://x\xff v1" SUM, "the line's URL isn't UTF-8"},
+        {"json file://\xc3 v1" SUM, "the line's URL isn't UTF-8"},
+        {"json https://x v\xff" SUM, "the line's tag isn't UTF-8"},
+        {"Preload https://x v1" SUM, "'Preload' is always rig's, so no dependency can be named so"},
+        {"shapes https://x v1" SUM, "'shapes' is the project's own module, so no dependency can be named so"},
+        {"json ftp://x v1" SUM, "'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs"},
+        {"json http://x v1" SUM, "'http://x' isn't a URL rig fetches from; it takes https:// and file:// URLs"},
+        {"json https://x a..b" SUM, "'a..b' isn't a tag's name"},
+        {"json https://x v1 sha256-AB",
+         "'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"},
+        {"json https://x v1 sha256-0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F",
+         "'sha256-0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F' isn't a checksum; a checksum is "
+         "sha256- and 64 lowercase hex digits"},
+        {"json https://x v1 md5-0f0f",
+         "'md5-0f0f' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"},
+        {"json https://x v1 sha256-000000000000000000000000000000000000000000000000000000000000000g",
+         "'sha256-000000000000000000000000000000000000000000000000000000000000000g' isn't a checksum; a checksum is "
+         "sha256- and 64 lowercase hex digits"},
+        {"json https://x v1" SUM "0",
+         "'" LOCK_SUM("0f") "0' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"},
+        {"module other", "a module line comes right after 'rig.lock 1'"},
+    };
+#undef SUM
+    for (const Dependency_Case &c : cases) {
+        String text = string_printf(&a, "rig.lock 1\nmodule shapes\n%s\n", c.line);
+        Project project = {};
+        String why = {};
+        CHECK(!project_read_lock(&a, str("LOCK"), text, &project, &why));
+        CHECK_STR(why, string_cstr(&a, string_printf(&a, "LOCK:3: %s", c.why)));
+    }
+
+    // Those #252's test had, which were #253's then, and a name twice: at
+    // the second, naming the first's line. A line starting with module is
+    // a module line unless it has a dependency's shape and its second word
+    // starts as a URL does: then it's read as a dependency named module,
+    // which may be wrong as any other. A module line with a comment after
+    // it, which a lock has no place for, is a module line still.
+    const Lock_Case locks[] = {
+        {"rig.lock 1\njson a\nmodule x-y\n", "LOCK:2: expected a dependency, NAME URL TAG CHECKSUM, as in 'json "
+                                             "https://github.com/WoozChucky/rig-json v0.1.0 sha256-\xE2\x80\xA6'"},
+        {"rig.lock 1\njson https://x v1 " LOCK_SUM("0f") "\nmodule shapes\n",
+         "LOCK:3: a module line comes right after 'rig.lock 1'"},
+        {"rig.lock 1\nmodule a\nmodule b\n", "LOCK:3: a module line comes right after 'rig.lock 1'"},
+        {"rig.lock 1\nmodule a\nmodule b c\n", "LOCK:3: a module line comes right after 'rig.lock 1'"},
+        {"rig.lock 1\nmodule a b\n", "LOCK:2: expected 'module NAME'"},
+        {"rig.lock 1\nmodule a b c\n", "LOCK:2: expected 'module NAME'"},
+        {"rig.lock 1\nmodule shapes # mine\n", "LOCK:2: expected 'module NAME'"},
+        {"rig.lock 1\nmodule file://m v1 sha256-AB\n",
+         "LOCK:2: 'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"},
+        {"rig.lock 1\nmodule https://x v1 " LOCK_SUM("0f") " from json\n", "LOCK:2: expected 'module NAME'"},
+        {"rig.lock 1\nmodule module\nmodule https://x v1 " LOCK_SUM("0f") "\n",
+         "LOCK:3: 'module' is the project's own module, so no dependency can be named so"},
+        {"rig.lock 1\njson https://x v1 " LOCK_SUM("0f") "\n# again\n\njson file://m v2 " LOCK_SUM("a5") "\n",
+         "LOCK:5: 'json' is in rig.lock twice; it's first at line 2"},
+        // One library under two names: its URL and tag another line's, or
+        // its files, their checksum another line's.
+        {"rig.lock 1\njson file://x v1 " LOCK_SUM("0f") "\nj2 file://x v1 " LOCK_SUM("a5") "\n",
+         "LOCK:3: 'j2' is file://x at v1, which is 'json' at line 2; a library has one name in a project"},
+        {"rig.lock 1\njson file://x v1 " LOCK_SUM("0f") "\ng2 file://y v1 " LOCK_SUM("0f") "\n",
+         "LOCK:3: 'g2' has the files of 'json', at line 2, its checksum the same; a library has one name in a "
+         "project"},
+    };
+    for (const Lock_Case &c : locks) {
+        Project project = {};
+        String why = {};
+        CHECK(!project_read_lock(&a, str("LOCK"), str(c.text), &project, &why));
+        CHECK_STR(why, c.why);
+    }
     arena_free(&a);
 }
 
@@ -3120,15 +3332,15 @@ TEST(module_find_order) {
     String why = {};
     CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
     Array<String> looked = {};
-    CHECK_STR(module_find(&a, &project, &places, str("own"), &looked), absolute_in(&a, dir, "p/module.rig"));
+    CHECK_STR(module_find(&a, &project, &places, str("own"), &looked, &why), absolute_in(&a, dir, "p/module.rig"));
     looked.count = 0;
-    CHECK_STR(module_find(&a, &project, &places, str("util"), &looked),
+    CHECK_STR(module_find(&a, &project, &places, str("util"), &looked, &why),
               absolute_in(&a, dir, "p/modules/util/module.rig"));
     looked.count = 0;
-    CHECK_STR(module_find(&a, &project, &places, str("Basic"), &looked),
+    CHECK_STR(module_find(&a, &project, &places, str("Basic"), &looked, &why),
               module_file(&a, places.places[0], "Basic", "module.rig"));
     looked.count = 0;
-    CHECK_EQ(module_find(&a, &project, &places, str("Nope"), &looked).count, 0);
+    CHECK_EQ(module_find(&a, &project, &places, str("Nope"), &looked, &why).count, 0);
     CHECK_EQ(looked.count, 3);
     if (looked.count == 3) {
         CHECK_STR(looked[0], absolute_in(&a, dir, "p/modules"));
@@ -3144,7 +3356,7 @@ TEST(module_find_order) {
     Project other = {};
     CHECK(project_find(&a, str(in_directory(&a, dir, "r/main.rig")), &other, &why));
     looked.count = 0;
-    CHECK_EQ(module_find(&a, &other, &places, str("gone"), &looked).count, 0);
+    CHECK_EQ(module_find(&a, &other, &places, str("gone"), &looked, &why).count, 0);
     CHECK_EQ(looked.count, 4);
     if (looked.count == 4) {
         CHECK_STR(looked[0], absolute_in(&a, dir, "r/module.rig"));
@@ -3154,7 +3366,7 @@ TEST(module_find_order) {
     same.places[0] = places.places[0];
     same.places[1] = str(absolute_in(&a, dir, "r/modules"));
     looked.count = 0;
-    CHECK_EQ(module_find(&a, &other, &same, str("Nope"), &looked).count, 0);
+    CHECK_EQ(module_find(&a, &other, &same, str("Nope"), &looked, &why).count, 0);
     CHECK_EQ(looked.count, 2);
     if (looked.count == 2) {
         CHECK_STR(looked[0], absolute_in(&a, dir, "r/modules"));
@@ -3169,7 +3381,7 @@ TEST(module_find_order) {
     }
     same.places[1] = upper;
     looked.count = 0;
-    CHECK_EQ(module_find(&a, &other, &same, str("Nope"), &looked).count, 0);
+    CHECK_EQ(module_find(&a, &other, &same, str("Nope"), &looked, &why).count, 0);
     CHECK_EQ(looked.count, 2);
 #endif
     array_free(&looked);
@@ -3200,6 +3412,185 @@ TEST(module_find_order) {
                                        "always rig's",
                                    absolute_in(&a, dir, "s/rig.lock"));
     CHECK_STR(why, string_cstr(&a, refused));
+    arena_free(&a);
+}
+
+TEST(module_find_through_lock) {
+    // The lock's dependencies are the third place, after the project's
+    // modules/ and before rig's (spec 2.14): each locked module is
+    // CACHE/CHECKSUM/module.rig, trusted by its directory's name. util is
+    // the project's modules/ one though the lock names it too; Basic the
+    // cache's, before rig's own; gone isn't in the cache; bare's tree has no
+    // module.rig; plain's tree's name is a file, which rig fetch refuses as
+    // no directory too. Nope is nowhere, and the lock is among the places
+    // looked.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "module_find_through_lock");
+    Module_Places places = test_places(&a, dir);
+    write_module(&a, places.places[0], "Basic", "not_this_basic :: 1;\n");
+    MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/util", "cache", "cache/" LOCK_SUM("aa"),
+                     "cache/" LOCK_SUM("bb"), "cache/" LOCK_SUM("dd"));
+    write_source(&a, dir, "p/rig.lock",
+                 "rig.lock 1\n"
+                 "util  https://x/util   v1  " LOCK_SUM("aa") "\n"
+                 "Basic file://m/basic   v1  " LOCK_SUM("bb") "\n"
+                 "gone  https://x/gone   v1  " LOCK_SUM("cc") "\n"
+                 "bare  https://x/bare   v1  " LOCK_SUM("dd") "\n"
+                 "plain https://x/plain  v1  " LOCK_SUM("ee") "\n");
+    write_source(&a, dir, "p/modules/util/module.rig", "util :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("ee"), "not a tree\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("aa") "/module.rig", "not_this_util :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig", "basic :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("dd") "/other.rig", "other :: 1;\n");
+    Project project = {};
+    String why = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+    CHECK_EQ(project.dependencies.count, 5);
+    project.cache = str(absolute_in(&a, dir, "cache"));
+    Array<String> looked = {};
+    CHECK_STR(module_find(&a, &project, &places, str("util"), &looked, &why),
+              absolute_in(&a, dir, "p/modules/util/module.rig"));
+    CHECK_STR(why, "");
+    CHECK_STR(module_find(&a, &project, &places, str("Basic"), &looked, &why),
+              absolute_in(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig"));
+    CHECK_STR(why, "");
+    CHECK_EQ(module_find(&a, &project, &places, str("gone"), &looked, &why).count, 0);
+    CHECK_STR(why, "'gone' (v1) isn't in the cache; run rig fetch");
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("bare"), &looked, &why).count, 0);
+    String bare = string_printf(&a, "'bare' (v1) has no module.rig in the cache, at %s",
+                                absolute_in(&a, dir, "cache/" LOCK_SUM("dd")));
+    CHECK_STR(why, string_cstr(&a, bare));
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("plain"), &looked, &why).count, 0);
+    String plain = string_printf(&a, "'plain' (v1) isn't a directory in the cache, at %s; delete it and run rig fetch",
+                                 absolute_in(&a, dir, "cache/" LOCK_SUM("ee")));
+    CHECK_STR(why, string_cstr(&a, plain));
+    why = {};
+    looked.count = 0;
+    CHECK_EQ(module_find(&a, &project, &places, str("Nope"), &looked, &why).count, 0);
+    CHECK_STR(why, "");
+    CHECK_EQ(looked.count, 4);
+    if (looked.count == 4) {
+        CHECK_STR(looked[0], absolute_in(&a, dir, "p/modules"));
+        CHECK_STR(looked[1], absolute_in(&a, dir, "p/rig.lock"));
+        CHECK_STR(looked[2], string_cstr(&a, places.places[0]));
+        CHECK_STR(looked[3], string_cstr(&a, places.places[1]));
+    }
+
+    // With no cache directory, a locked module says why, but util, which
+    // the project's modules/ has, is found there first, and Nope is still
+    // in no place.
+    project.cache = {};
+    project.cache_failure = str("there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set");
+    CHECK_EQ(module_find(&a, &project, &places, str("Basic"), &looked, &why).count, 0);
+    CHECK_STR(why, "'Basic' (v1) is in rig.lock, but there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't "
+                   "set");
+    why = {};
+    CHECK_STR(module_find(&a, &project, &places, str("util"), &looked, &why),
+              absolute_in(&a, dir, "p/modules/util/module.rig"));
+    CHECK_STR(why, "");
+    CHECK_EQ(module_find(&a, &project, &places, str("Nope"), &looked, &why).count, 0);
+    CHECK_STR(why, "");
+    array_free(&looked);
+
+    // Loaded as rig loads it, with Load_Options.cache for the cache: Basic
+    // is the cache's file, named by its absolute path, and no file of rig's
+    // own modules, so it may declare no #compiler procedure; the project
+    // found has the cache. gone is said at the #import's string.
+    Diagnostics d = {};
+    Project found = {};
+    Load_Options options = no_preload_options();
+    options.modules = &places;
+    options.cache = str(absolute_in(&a, dir, "cache"));
+    options.project_found = &found;
+    load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")), str("#import \"Basic\";\nmain :: () {}\n"),
+                 &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 2);
+    if (d.files.count == 2) {
+        CHECK_STR(d.files[1].path, absolute_in(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig"));
+        CHECK(!d.files[1].in_module);
+    }
+    CHECK_STR(found.cache, absolute_in(&a, dir, "cache"));
+    CHECK_EQ(found.cache_failure.count, 0);
+    CHECK_EQ(found.dependencies.count, 5);
+    diag_free(&d);
+
+    d = {};
+    Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                                  str("#import \"gone\";\nmain :: () {}\n"), &options);
+    CHECK_EQ(d.messages.count, 1);
+    if (d.messages.count == 1) {
+        CHECK_STR(d.messages[0].message, "'gone' (v1) isn't in the cache; run rig fetch");
+        CHECK_EQ(d.messages[0].pos.line, 1);
+        CHECK_EQ(d.messages[0].pos.col, 9);
+    }
+    CHECK(tree->lost_a_file);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(lock_without_a_cache_directory) {
+    // With no Load_Options.cache and an environment that names no cache
+    // (RIG_CACHE and the host's variables unset, put back after), a project
+    // whose lock has a dependency is found with the reason, and a program
+    // that imports none of the lock's libraries loads all the same (spec
+    // 10.9); an #import of one says why, at its string. A lock with no
+    // dependencies doesn't look for a cache at all.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "lock_without_a_cache_directory");
+    Module_Places places = test_places(&a, dir);
+    MAKE_DIRECTORIES(&a, dir, "p", "q");
+    write_source(&a, dir, "p/rig.lock", "rig.lock 1\njson https://x/rig-json v0.1.0 " LOCK_SUM("0f") "\n");
+    write_source(&a, dir, "q/rig.lock", "rig.lock 1\nmodule own\n");
+#ifdef _WIN32
+    const char *names[] = {"RIG_CACHE", "LOCALAPPDATA"};
+    const char *none = "there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set";
+#else
+    const char *names[] = {"RIG_CACHE", "XDG_CACHE_HOME", "HOME"};
+    const char *none = "there's no cache directory: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set";
+#endif
+    const s64 count = sizeof(names) / sizeof(names[0]);
+    Saved_Variable saved[3] = {};
+    for (s64 i = 0; i < count; i++) {
+        saved[i] = variable_save(&a, names[i]);
+        variable_set(&a, names[i], nullptr);
+    }
+
+    Diagnostics d = {};
+    Project found = {};
+    Load_Options options = no_preload_options();
+    options.modules = &places;
+    options.project_found = &found;
+    load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")), str("main :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(found.cache.count, 0);
+    CHECK_STR(found.cache_failure, none);
+    diag_free(&d);
+
+    d = {};
+    found = {};
+    load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")), str("#import \"json\";\nmain :: () {}\n"),
+                 &options);
+    CHECK_EQ(d.messages.count, 1);
+    if (d.messages.count == 1) {
+        CHECK_STR(d.messages[0].message,
+                  string_cstr(&a, string_printf(&a, "'json' (v0.1.0) is in rig.lock, but %s", none)));
+        CHECK_EQ(d.messages[0].pos.line, 1);
+        CHECK_EQ(d.messages[0].pos.col, 9);
+    }
+    diag_free(&d);
+
+    d = {};
+    found = {};
+    load_program(&a, &d, str(in_directory(&a, dir, "q/main.rig")), str("main :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(found.cache.count, 0);
+    CHECK_EQ(found.cache_failure.count, 0);
+    diag_free(&d);
+
+    for (s64 i = 0; i < count; i++) variable_restore(&a, saved[i]);
     arena_free(&a);
 }
 
@@ -3590,6 +3981,51 @@ TEST(workspace_uses_the_given_project) {
     if (d.files.count == 2) CHECK_STR(d.files[1].path, absolute_in(&a, dir, "p/q/module.rig"));
     CHECK_STR(found.directory, absolute_in(&a, dir, "p/q"));
     CHECK_STR(found.own_module, "util");
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(workspace_keeps_the_lock) {
+    // A build program's project, whose lock has a dependency, found with its
+    // cache, is given to a workspace whose main file is elsewhere, with no
+    // cache of its own given: its #import "json" is the build program's
+    // cache's, and its project is the one given, the cache and the lock's
+    // dependencies, their via lists too, with it.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "workspace_keeps_the_lock");
+    Module_Places places = test_places(&a, dir);
+    MAKE_DIRECTORIES(&a, dir, "p", "w", "cache", "cache/" LOCK_SUM("0f"));
+    write_source(&a, dir, "p/rig.lock", "rig.lock 1\njson https://x/rig-json v0.1.0 " LOCK_SUM("0f") " via a,b\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("0f") "/module.rig", "json :: 1;\n");
+    Diagnostics d = {};
+    Project build = {};
+    Load_Options options = no_preload_options();
+    options.modules = &places;
+    options.cache = str(absolute_in(&a, dir, "cache"));
+    options.project_found = &build;
+    load_program(&a, &d, str(in_directory(&a, dir, "p/build.rig")), str("main :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_STR(build.cache, absolute_in(&a, dir, "cache"));
+    diag_free(&d);
+
+    d = {};
+    Project found = {};
+    Load_Options workspace = no_preload_options();
+    workspace.modules = &places;
+    workspace.project = &build;
+    workspace.project_found = &found;
+    load_program(&a, &d, str(in_directory(&a, dir, "w/main.rig")), str("#import \"json\";\nmain :: () {}\n"),
+                 &workspace);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 2);
+    if (d.files.count == 2) CHECK_STR(d.files[1].path, absolute_in(&a, dir, "cache/" LOCK_SUM("0f") "/module.rig"));
+    CHECK_STR(found.directory, absolute_in(&a, dir, "p"));
+    CHECK_STR(found.cache, absolute_in(&a, dir, "cache"));
+    CHECK_EQ(found.dependencies.count, 1);
+    if (found.dependencies.count == 1) {
+        check_dependency(&a, found.dependencies.data[0], "json", "https://x/rig-json", "v0.1.0", LOCK_SUM("0f"),
+                         "a,b", 2);
+    }
     diag_free(&d);
     arena_free(&a);
 }

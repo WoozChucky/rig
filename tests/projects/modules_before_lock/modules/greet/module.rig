@@ -1,0 +1,8 @@
+// The project's own greet, in its modules/, which an #import finds before
+// the lock's greet (spec 2.14): that one's tree is in no archive, and was
+// never fetched, so looking in the lock first would fail.
+#import "Basic";
+
+greet :: () {
+    print_line("the project's own greet");
+}

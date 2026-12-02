@@ -1,0 +1,7 @@
+#import "greet";
+
+#run { greet("while compiling"); }
+
+main :: () {
+    greet("lock");
+}

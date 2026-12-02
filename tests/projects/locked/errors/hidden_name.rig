@@ -1,0 +1,5 @@
+G :: #import "greet";
+
+main :: () {
+    G.salutation();
+}

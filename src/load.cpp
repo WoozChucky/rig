@@ -2,20 +2,9 @@
 
 #include "load.h"
 
+#include "cache.h"
 #include "checker.h"
 #include "os.h"
-
-// The paths are the host's: the files are read on it, whichever system the
-// program is built for. target_host() == TARGET_WINDOWS_X64 would answer
-// the same, but target_host() is the LLVM backend's (declared in ir.h),
-// which the front end doesn't depend on, and all.cpp includes it after the
-// loader; so here it's the compiler building rig that answers, as it does
-// for all.cpp's choice of os_windows.cpp.
-#ifdef _WIN32
-static const bool HOST_IS_WINDOWS = true;
-#else
-static const bool HOST_IS_WINDOWS = false;
-#endif
 
 // How the loader knows a file (load.h). By its id (os_file_id) when it has
 // one, `bytes` the id's 24 bytes. One with none is known by its path made
@@ -61,16 +50,6 @@ Module_Places module_places(Arena *a) {
     places.places[0] = path_absolute(a, rig_directory, str("modules"), HOST_IS_WINDOWS);
     places.places[1] = path_absolute(a, rig_directory, str("../modules"), HOST_IS_WINDOWS);
     return places;
-}
-
-// `directory`, absolute, then `name` after the host's separator, in the
-// arena; with no separator doubled when the directory is a root, which
-// ends in one already ("C:\", "/").
-static String path_join(Arena *a, String directory, String name) {
-    bool ends_in_one = directory.count > 0 && (directory.data[directory.count - 1] == MODULE_SEPARATOR ||
-                                               (HOST_IS_WINDOWS && directory.data[directory.count - 1] == '/'));
-    if (ends_in_one) return string_printf(a, STR_FMT STR_FMT, STR_ARG(directory), STR_ARG(name));
-    return string_printf(a, STR_FMT "%c" STR_FMT, STR_ARG(directory), MODULE_SEPARATOR, STR_ARG(name));
 }
 
 // The module NAME's module.rig in `place`, a directory holding modules, or
@@ -125,8 +104,9 @@ static String not_a_module_name(Arena *a, String name) {
 }
 
 // The words of a lock's `line`, separated by spaces and tabs (and a \r,
-// which a \r\n line break leaves at its end): the first `max` in words[],
-// and how many there are, those past max counted too.
+// which a \r\n line break leaves at its end, and which separates words
+// anywhere else too, as spec 10.9's blank says): the first `max` in
+// words[], and how many there are, those past max counted too.
 static s64 lock_words(String line, String *words, s64 max) {
     s64 n = 0;
     for (s64 i = 0; i < line.count;) {
@@ -143,89 +123,294 @@ static s64 lock_words(String line, String *words, s64 max) {
     return n;
 }
 
+// Whether `checksum` is one a lock holds: "sha256-" and 64 lowercase hex
+// digits, as the tree hash writes it (archive.h). Upper case is refused, so
+// a tree has one spelling, which is its directory's name in the cache byte
+// for byte, on Windows too, where the file system would take either.
+static bool is_lock_checksum(String checksum) {
+    if (checksum.count != 7 + 64 || memcmp(checksum.data, "sha256-", 7) != 0) return false;
+    for (s64 i = 7; i < checksum.count; i++) {
+        u8 c = checksum.data[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+bool lock_tag_is_valid(String tag) {
+    if (tag.count == 0 || string_eq(tag, str("@"))) return false;
+    if (tag.data[0] == '/' || tag.data[tag.count - 1] == '/' || tag.data[tag.count - 1] == '.') return false;
+    for (s64 i = 0; i < tag.count; i++) {
+        u8 c = tag.data[i];
+        // Control characters (a zero byte among them, so strchr below never
+        // matches the string's end), space, and git's special characters.
+        if (c < 0x20 || c == 0x7f || c == ' ' || strchr("~^:?*[\\", c)) return false;
+        u8 next = i + 1 < tag.count ? tag.data[i + 1] : 0;
+        if ((c == '.' && next == '.') || (c == '@' && next == '{') || (c == '/' && next == '/')) return false;
+    }
+    // Each segment between the '/'s: none starts with '.' (a hidden file's
+    // name, and "." and ".." among them), and none ends in ".lock", which
+    // git keeps for its own lock files.
+    for (s64 start = 0; start < tag.count;) {
+        s64 end = start;
+        while (end < tag.count && tag.data[end] != '/') end++;
+        String segment = string_slice(tag, start, end - start);
+        if (segment.data[0] == '.') return false;
+        if (segment.count >= 5 && memcmp(segment.data + segment.count - 5, ".lock", 5) == 0) return false;
+        start = end + 1;
+    }
+    return true;
+}
+
+// What a malformed dependency line is told: its shape, and an example.
+static const char *const LOCK_DEPENDENCY_SHAPE =
+    "expected a dependency, NAME URL TAG CHECKSUM, as in 'json https://github.com/WoozChucky/rig-json v0.1.0 "
+    "sha256-\xE2\x80\xA6'";
+
+// Whether `url` starts as a lock's URL must, with https:// or file://.
+static bool lock_url_scheme(String url) {
+    bool https = url.count >= 8 && memcmp(url.data, "https://", 8) == 0;
+    bool file = url.count >= 7 && memcmp(url.data, "file://", 7) == 0;
+    return https || file;
+}
+
+// Reads the dependency line whose `n` words are words[] (up to 6 of them
+// kept, lock_words) into *dependency, its strings copied into the arena,
+// after the lines `earlier` read, of a lock whose own module `project`
+// names. False with *message, the line's mistake without the lock's path
+// and line (project_read_lock adds them), in the arena.
+static bool read_dependency(Arena *a, const Project *project, Array<Lock_Dependency> earlier, const String *words,
+                            s64 n, s64 line, Lock_Dependency *dependency, String *message) {
+    // NAME URL TAG CHECKSUM, then `via LIST` or nothing.
+    if (n != 4 && !(n == 6 && string_eq(words[4], str("via")))) {
+        *message = str(LOCK_DEPENDENCY_SHAPE);
+        return false;
+    }
+    String name = words[0], url = words[1], tag = words[2], checksum = words[3];
+    // The name is the one #import gives, so it's a module's. Preload is
+    // never looked for in a project (module_find), and the project's own
+    // module is found first, so a dependency of either name would be
+    // reached by no #import. A dependency named Basic takes the place of
+    // rig's, as a project's modules/Basic does, and is no mistake.
+    if (!is_module_name(name)) {
+        *message = not_a_module_name(a, name);
+        return false;
+    }
+    if (string_eq(name, str("Preload"))) {
+        *message = str("'Preload' is always rig's, so no dependency can be named so");
+        return false;
+    }
+    if (string_eq(name, project->own_module)) {
+        *message = string_printf(a, "'" STR_FMT "' is the project's own module, so no dependency can be named so",
+                                 STR_ARG(name));
+        return false;
+    }
+    // The URL's scheme alone: the rest is the fetching's to judge (rig
+    // fetch, rig get), never a build's, which doesn't use it.
+    if (!lock_url_scheme(url)) {
+        *message = string_printf(a, "'" STR_FMT "' isn't a URL rig fetches from; it takes https:// and file:// URLs",
+                                 STR_ARG(load_shown_name(a, url)));
+        return false;
+    }
+    // The URL and the tag are shown in messages, and the tag is a path
+    // where a file:// URL's archive is: bytes that aren't UTF-8 would
+    // garble the one and name no file every host can hold. Neither is
+    // shown, as it can't be shown as it is.
+    if (!utf8_valid(url)) {
+        *message = str("the line's URL isn't UTF-8");
+        return false;
+    }
+    if (!utf8_valid(tag)) {
+        *message = str("the line's tag isn't UTF-8");
+        return false;
+    }
+    if (!lock_tag_is_valid(tag)) {
+        *message = string_printf(a, "'" STR_FMT "' isn't a tag's name", STR_ARG(load_shown_name(a, tag)));
+        return false;
+    }
+    if (!is_lock_checksum(checksum)) {
+        *message = string_printf(a,
+                                 "'" STR_FMT "' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits",
+                                 STR_ARG(load_shown_name(a, checksum)));
+        return false;
+    }
+    // The via names, split at their commas: a view in the arena, never
+    // grown, of room for as many as there are commas and one.
+    Array<String> via = {};
+    if (n == 6) {
+        String list = words[5];
+        s64 names = 1;
+        for (s64 i = 0; i < list.count; i++) names += list.data[i] == ',';
+        via = {arena_new_array<String>(a, names), 0, names};
+        for (s64 start = 0; start <= list.count;) {
+            s64 end = start;
+            while (end < list.count && list.data[end] != ',') end++;
+            String needed_by = string_slice(list, start, end - start);
+            if (needed_by.count == 0) {
+                *message = string_printf(a, "via's list '" STR_FMT "' has an empty name; its names are joined by ','",
+                                         STR_ARG(load_shown_name(a, list)));
+                return false;
+            }
+            if (!is_module_name(needed_by)) {
+                *message = not_a_module_name(a, needed_by);
+                return false;
+            }
+            via.data[via.count++] = string_copy(a, needed_by);
+            start = end + 1;
+        }
+    }
+    // A name twice, as a merge of two branches that each added it leaves:
+    // which line is meant is the user's to say. And a library under two
+    // names, its URL and tag or its files another line's (spec 10.9): a
+    // library has one name in a project, as two would compile it twice,
+    // with two copies of its types that don't match. rig get never writes
+    // either.
+    for (s64 i = 0; i < earlier.count; i++) {
+        const Lock_Dependency *other = &earlier.data[i];
+        if (string_eq(other->name, name)) {
+            *message = string_printf(a, "'" STR_FMT "' is in rig.lock twice; it's first at line %lld", STR_ARG(name),
+                                     (long long)other->line);
+            return false;
+        }
+        if (string_eq(other->url, url) && string_eq(other->tag, tag)) {
+            *message = string_printf(a,
+                                     "'" STR_FMT "' is " STR_FMT " at " STR_FMT ", which is '" STR_FMT
+                                     "' at line %lld; a library has one name in a project",
+                                     STR_ARG(name), STR_ARG(load_shown_name(a, url)), STR_ARG(tag),
+                                     STR_ARG(other->name), (long long)other->line);
+            return false;
+        }
+        if (string_eq(other->checksum, checksum)) {
+            *message = string_printf(a,
+                                     "'" STR_FMT "' has the files of '" STR_FMT
+                                     "', at line %lld, its checksum the same; a library has one name in a project",
+                                     STR_ARG(name), STR_ARG(other->name), (long long)other->line);
+            return false;
+        }
+    }
+    dependency->name = string_copy(a, name);
+    dependency->url = string_copy(a, url);
+    dependency->tag = string_copy(a, tag);
+    dependency->checksum = string_copy(a, checksum);
+    dependency->via = via;
+    dependency->line = line;
+    return true;
+}
+
 bool project_read_lock(Arena *a, String lock_path, String text, Project *project, String *why) {
     project->own_module = {};
+    project->dependencies = {};
     // A UTF-8 byte order mark first, which some Windows editors write, is
     // skipped, as the lexer skips one before a source file's text.
     if (text.count >= 3 && memcmp(text.data, "\xEF\xBB\xBF", 3) == 0) text = string_slice(text, 3, text.count - 3);
     bool format_read = false;
+    bool after_format = false;  // whether the line read is the first after the format's
+    // The dependencies, on the heap while they're read, then copied into
+    // the arena (Project.dependencies).
+    Array<Lock_Dependency> dependencies = {};
+    String message = {};  // the mistake of line `number`, when there's one
     s64 number = 0;
-    for (s64 start = 0; start < text.count;) {
+    for (s64 start = 0; start < text.count && !message.count;) {
         s64 end = start;
         while (end < text.count && text.data[end] != '\n') end++;
         String line = string_slice(text, start, end - start);
         start = end + 1;
         number++;
-        String words[2] = {};
-        s64 n = lock_words(line, words, 2);
+        // Six words at most are a line's; a seventh is counted, and wrong.
+        String words[6] = {};
+        s64 n = lock_words(line, words, 6);
         if (n == 0 || words[0].data[0] == '#') continue;  // blank, or a comment
         if (!format_read) {
             // `rig.lock 1`, and nothing else: another number is another
             // format, one a later rig may read; anything else isn't a lock.
             bool lock_word = string_eq(words[0], str("rig.lock"));
             if (lock_word && n == 2 && !string_eq(words[1], str("1"))) {
-                *why = string_printf(a,
-                                     STR_FMT ":%lld: rig.lock format " STR_FMT " isn't one this rig reads; it reads 1",
-                                     STR_ARG(lock_path), (long long)number, STR_ARG(load_shown_name(a, words[1])));
-                return false;
-            }
-            if (!lock_word || n != 2) {
-                *why = string_printf(a, STR_FMT ":%lld: expected 'rig.lock 1', the lock file's format",
-                                     STR_ARG(lock_path), (long long)number);
-                return false;
+                message = string_printf(a, "rig.lock format " STR_FMT " isn't one this rig reads; it reads 1",
+                                        STR_ARG(load_shown_name(a, words[1])));
+            } else if (!lock_word || n != 2) {
+                message = str("expected 'rig.lock 1', the lock file's format");
             }
             format_read = true;
+            after_format = true;
             continue;
         }
-        // The line after the format: the project's own module, when it's a
-        // module line. It and every line after are the dependencies' (#253)
-        // otherwise, not read here.
-        if (string_eq(words[0], str("module"))) {
-            if (n != 2) {
-                *why = string_printf(a, STR_FMT ":%lld: expected 'module NAME'", STR_ARG(lock_path), (long long)number);
-                return false;
+        bool first = after_format;
+        after_format = false;
+        // The line right after the format: the project's own module, when
+        // it's a module line, which can be nowhere else, so that it's read
+        // before the dependencies, whose names may not be its. A line of a
+        // dependency's shape, four words or six with via, whose second word
+        // starts as a URL must, is a dependency's though its first word is
+        // module: a library may be named so. Another, `module shapes # mine`
+        // say, with a comment a lock has no place for, is a module line,
+        // whose mistake is said as a module line's.
+        bool dependency_shape = (n == 4 || (n == 6 && string_eq(words[4], str("via")))) && lock_url_scheme(words[1]);
+        if (string_eq(words[0], str("module")) && !dependency_shape) {
+            if (!first) {
+                message = str("a module line comes right after 'rig.lock 1'");
+            } else if (n != 2) {
+                message = str("expected 'module NAME'");
+            } else if (!is_module_name(words[1])) {
+                message = not_a_module_name(a, words[1]);
+            } else if (string_eq(words[1], str("Preload"))) {
+                // Preload is always rig's: every program imports rig's, and
+                // an #import "Preload" never looks in a project
+                // (module_find), so a project's own module named so would
+                // be no module, and a #load of its module.rig no #import
+                // (spec 2.13, 2.14). Basic and Compiler aren't refused: a
+                // project's own takes the place of rig's, as one in
+                // PROJECT/modules does.
+                message = str("'Preload' isn't a name for the project's own module: Preload is always rig's");
+            } else {
+                project->own_module = string_copy(a, words[1]);
             }
-            if (!is_module_name(words[1])) {
-                *why = string_printf(a, STR_FMT ":%lld: " STR_FMT, STR_ARG(lock_path), (long long)number,
-                                     STR_ARG(not_a_module_name(a, words[1])));
-                return false;
-            }
-            // Preload is always rig's: every program imports rig's, and an
-            // #import "Preload" never looks in a project (module_find), so
-            // a project's own module named so would be no module, and a
-            // #load of its module.rig no #import (spec 2.13, 2.14). Basic
-            // and Compiler aren't refused: a project's own takes the place
-            // of rig's, as one in PROJECT/modules does.
-            if (string_eq(words[1], str("Preload"))) {
-                *why = string_printf(a,
-                                     STR_FMT ":%lld: 'Preload' isn't a name for the project's own module: Preload "
-                                             "is always rig's",
-                                     STR_ARG(lock_path), (long long)number);
-                return false;
-            }
-            project->own_module = string_copy(a, words[1]);
+            continue;
         }
-        return true;
+        // Every other line is a dependency's, in any order: rig get writes
+        // them sorted, but a hand edit or a merge needn't leave them so,
+        // and the build doesn't care.
+        Lock_Dependency dependency = {};
+        if (read_dependency(a, project, dependencies, words, n, number, &dependency, &message)) {
+            array_add(&dependencies, dependency);
+        }
     }
     if (!format_read) {
-        *why = string_printf(a, STR_FMT ":1: expected 'rig.lock 1', the lock file's format", STR_ARG(lock_path));
-        return false;
+        number = 1;
+        message = str("expected 'rig.lock 1', the lock file's format");
     }
-    return true;
+    if (message.count) {
+        *why = string_printf(a, STR_FMT ":%lld: " STR_FMT, STR_ARG(lock_path), (long long)number, STR_ARG(message));
+        project->own_module = {};
+    } else if (dependencies.count) {
+        // A view in the arena, never grown or freed (load.h).
+        Lock_Dependency *copied = arena_new_array<Lock_Dependency>(a, dependencies.count);
+        memcpy(copied, dependencies.data, (size_t)dependencies.count * sizeof(Lock_Dependency));
+        project->dependencies = {copied, dependencies.count, dependencies.count};
+    }
+    array_free(&dependencies);
+    return !message.count;
 }
 
 bool project_find(Arena *a, String path, Project *project, String *why) {
-    *project = {};
     Arena scratch = arena_make(1024);
     String here = os_current_directory(&scratch);
     String main_file = path_absolute(&scratch, here, path, HOST_IS_WINDOWS);
     String start = path_absolute(&scratch, here, path_join(&scratch, main_file, str("..")), HOST_IS_WINDOWS);
+    bool ok = project_find_in(a, start, project, why);
+    arena_free(&scratch);
+    return ok;
+}
+
+bool project_find_in(Arena *a, String directory, Project *project, String *why) {
+    *project = {};
+    Arena scratch = arena_make(1024);
+    String here = os_current_directory(&scratch);
+    String start = path_absolute(&scratch, here, directory, HOST_IS_WINDOWS);
     project->directory = string_copy(a, start);
     bool ok = true;
-    for (String directory = start;;) {
-        String lock = path_join(&scratch, directory, str("rig.lock"));
+    for (String at = start;;) {
+        String lock = path_join(&scratch, at, str("rig.lock"));
         if (os_is_file(lock)) {
-            project->directory = string_copy(a, directory);
+            project->directory = string_copy(a, at);
             project->lock_path = string_copy(a, lock);
             String text = {};
             if (!os_read_file(&scratch, lock, &text)) {
@@ -238,16 +423,58 @@ bool project_find(Arena *a, String path, Project *project, String *why) {
             break;
         }
         // The root is its own parent: ".." stays there (path_absolute).
-        String parent = path_absolute(&scratch, here, path_join(&scratch, directory, str("..")), HOST_IS_WINDOWS);
-        if (string_eq(parent, directory)) break;
-        directory = parent;
+        String parent = path_absolute(&scratch, here, path_join(&scratch, at, str("..")), HOST_IS_WINDOWS);
+        if (string_eq(parent, at)) break;
+        at = parent;
     }
     arena_free(&scratch);
     return ok;
 }
 
-String module_find(Arena *a, const Project *project, const Module_Places *places, String name,
-                   Array<String> *looked) {
+// The module.rig of `dependency`'s tree in `project`'s cache (module_find's
+// third place), trusted by its directory's name: nothing is hashed, and
+// nothing fetched, so a build stays offline (spec 10.9). {} with *why when
+// it can't be used: no cache, no tree there (never fetched), a link or
+// anything else but a directory there, or a tree with no module.rig at its
+// top, in the arena.
+static String locked_module(Arena *a, const Project *project, const Lock_Dependency *dependency, String *why) {
+    String shown = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(dependency->name),
+                                 STR_ARG(dependency->tag));
+    if (!project->cache.count) {
+        *why = string_printf(a, STR_FMT " is in rig.lock, but " STR_FMT, STR_ARG(shown),
+                             STR_ARG(project->cache_failure));
+        return {};
+    }
+    String tree = cache_tree_path(a, project->cache, dependency->checksum);
+    File_Kind kind = os_file_kind(tree);
+    if (kind == FILE_KIND_NONE) {
+        *why = string_printf(a, STR_FMT " isn't in the cache; run rig fetch", STR_ARG(shown));
+        return {};
+    }
+    // A link there, put by hand, is never followed: rig fetch refuses to
+    // install over it, and what it reaches has no checksum's name.
+    if (kind == FILE_KIND_LINK) {
+        *why = string_printf(a, STR_FMT " is a link in the cache, at " STR_FMT "; delete it and run rig fetch",
+                             STR_ARG(shown), STR_ARG(tree));
+        return {};
+    }
+    // Nor is a file there, or a pipe, which rig fetch refuses as no
+    // directory, a tree: it says so, as rig fetch does.
+    if (kind != FILE_KIND_DIRECTORY) {
+        *why = string_printf(a, STR_FMT " isn't a directory in the cache, at " STR_FMT "; delete it and run rig fetch",
+                             STR_ARG(shown), STR_ARG(tree));
+        return {};
+    }
+    String module = path_join(a, tree, str("module.rig"));
+    if (!os_file_exists(module)) {
+        *why = string_printf(a, STR_FMT " has no module.rig in the cache, at " STR_FMT, STR_ARG(shown), STR_ARG(tree));
+        return {};
+    }
+    return module;
+}
+
+String module_find(Arena *a, const Project *project, const Module_Places *places, String name, Array<String> *looked,
+                   String *why) {
     // Preload is rig's own, whatever the project holds.
     bool preload = string_eq(name, str("Preload"));
     bool has_project = project->directory.count > 0 && !preload;
@@ -259,9 +486,19 @@ String module_find(Arena *a, const Project *project, const Module_Places *places
     String dirs[3] = {};
     s64 count = 0;
     if (has_project) dirs[count++] = path_join(a, project->directory, str("modules"));
+    // The lock's dependencies come right after the project's modules, so
+    // dirs[first_place] is where they're looked in, before rig's places.
+    s64 first_place = count;
     dirs[count++] = places->places[0];
     dirs[count++] = places->places[1];
     for (s64 i = 0; i < count; i++) {
+        if (i == first_place && has_project && project->dependencies.count) {
+            array_add(looked, project->lock_path);
+            for (s64 k = 0; k < project->dependencies.count; k++) {
+                const Lock_Dependency *dependency = &project->dependencies.data[k];
+                if (string_eq(dependency->name, name)) return locked_module(a, project, dependency, why);
+            }
+        }
         // A place that is an earlier one, as the names' case doesn't count
         // on Windows, is looked in, and named, once.
         bool repeated = false;
@@ -456,8 +693,13 @@ static String module_loaded(Loading *l, String loaded, File_Key key) {
     while (directory_start > 0 && absolute.data[directory_start - 1] != MODULE_SEPARATOR) directory_start--;
     String directory = string_slice(absolute, directory_start, directory_end - directory_start);
     if (!is_module_name(directory)) return {};
+    // A locked module that can't be used (module_find's *why) is no module
+    // this file could be: the #load is a plain one. A cached tree's
+    // module.rig is in a directory named sha256-HEX, no module's name, so a
+    // #load of it is never an #import, as above.
     Array<String> looked = {};
-    String module = module_find(arena, &l->project, l->places, directory, &looked);
+    String unused = {};
+    String module = module_find(arena, &l->project, l->places, directory, &looked, &unused);
     array_free(&looked);
     if (!module.count || !same_key(file_key(arena, l->directory, module), key)) return {};
     return directory;
@@ -479,9 +721,12 @@ static String load_target(Loading *l, Ast_Load *load, s32 holder, String *why) {
             *why = not_a_module_name(arena, load->path);
             return {};
         }
+        // A locked module that can't be used says why (module_find) in
+        // place of "there's no module".
         Array<String> looked = {};
-        String module = module_find(arena, &l->project, l->places, load->path, &looked);
-        if (!module.count) *why = no_module_message(arena, load->path, looked);
+        String locked = {};
+        String module = module_find(arena, &l->project, l->places, load->path, &looked, &locked);
+        if (!module.count) *why = locked.count ? locked : no_module_message(arena, load->path, looked);
         array_free(&looked);
         return module;
     }
@@ -606,8 +851,11 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
 // string can say so, so l->tree->load_failure says why, in l->a, the tree's
 // arena, for the driver to say.
 static bool add_preload(Loading *l, s32 *preload) {
+    // Preload is never looked for in the lock (module_find), so there's no
+    // locked module's *why to say.
     Array<String> looked = {};
-    String module = module_find(&l->arena, &l->project, l->places, str("Preload"), &looked);
+    String unused = {};
+    String module = module_find(&l->arena, &l->project, l->places, str("Preload"), &looked, &unused);
     if (!module.count) l->tree->load_failure = no_module_message(l->a, str("Preload"), looked);
     array_free(&looked);
     if (!module.count) return false;
@@ -819,6 +1067,49 @@ static void walk_in_load_order(Loading *l, s32 preload, s32 main_file, s32 furth
     array_free(&walk.placed);
 }
 
+// `from` copied into the arena, its dependencies and their via lists too,
+// as views never grown (Project): a workspace's project, which its build
+// program's loading found, in an arena the workspace's tree may outlive.
+static Project project_copy(Arena *a, const Project *from) {
+    Project to = {};
+    to.directory = string_copy(a, from->directory);
+    to.lock_path = string_copy(a, from->lock_path);
+    to.own_module = string_copy(a, from->own_module);
+    to.cache = string_copy(a, from->cache);
+    to.cache_failure = string_copy(a, from->cache_failure);
+    s64 count = from->dependencies.count;
+    if (count) to.dependencies = {arena_new_array<Lock_Dependency>(a, count), count, count};
+    for (s64 i = 0; i < count; i++) {
+        const Lock_Dependency *d = &from->dependencies.data[i];
+        Lock_Dependency *copy = &to.dependencies.data[i];
+        *copy = {string_copy(a, d->name), string_copy(a, d->url), string_copy(a, d->tag),
+                 string_copy(a, d->checksum), {}, d->line};
+        if (d->via.count) copy->via = {arena_new_array<String>(a, d->via.count), d->via.count, d->via.count};
+        for (s64 k = 0; k < d->via.count; k++) copy->via.data[k] = string_copy(a, d->via.data[k]);
+    }
+    return to;
+}
+
+// Finds `project`'s cache (Project.cache, or cache_failure saying why
+// there's none), into the arena, when its lock has dependencies and it
+// isn't known yet: `given` when not empty (Load_Options.cache), else
+// cache_directory()'s, which reads the environment, in `scratch`. Found
+// whether or not the program imports a locked module, and never an error
+// here: a program that imports none builds with no cache at all.
+static void project_find_cache(Arena *a, Arena *scratch, Project *project, String given) {
+    if (!project->dependencies.count || project->cache.count || project->cache_failure.count) return;
+    if (given.count) {
+        project->cache = string_copy(a, given);
+        return;
+    }
+    String directory = {}, why = {};
+    if (cache_directory(scratch, &directory, &why)) {
+        project->cache = string_copy(a, directory);
+    } else {
+        project->cache_failure = string_copy(a, why);
+    }
+}
+
 Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const Load_Options *options) {
     Load_Options none = {};
     if (!options) options = &none;
@@ -871,14 +1162,15 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
     // the tree's load_failure saying why.
     bool project_read = true;
     if (options->project) {
-        l.project.directory = string_copy(a, options->project->directory);
-        l.project.lock_path = string_copy(a, options->project->lock_path);
-        l.project.own_module = string_copy(a, options->project->own_module);
+        l.project = project_copy(a, options->project);
     } else {
         String why = {};
         project_read = project_find(a, path, &l.project, &why);
         if (!project_read) l.tree->load_failure = why;
     }
+    // The cache, found once, before the driver is given the project for a
+    // workspace, which then uses this one.
+    if (project_read) project_find_cache(a, &l.arena, &l.project, options->cache);
     if (options->project_found) *options->project_found = l.project;
     // The project's own module's module.rig, known by its key, as for any
     // file, so a #load of it, however spelled, is an #import of the module.
