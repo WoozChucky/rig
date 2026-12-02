@@ -3199,7 +3199,12 @@ TEST(project_lock_dependency_mistakes) {
         {"9lives https://x v1" SUM, "'9lives' isn't a module's name"},
         {"program https://x v1" SUM, "'program' isn't a module's name: it names the program's own scope"},
         {"json https://x v1" SUM " via a,x-y", "'x-y' isn't a module's name"},
-        {"json https://x v1" SUM " via a,", "'' isn't a module's name"},
+        {"json https://x v1" SUM " via a,", "via's list 'a,' has an empty name; its names are joined by ','"},
+        {"json https://x v1" SUM " via a,,b", "via's list 'a,,b' has an empty name; its names are joined by ','"},
+        {"json https://x v1" SUM " via ,a", "via's list ',a' has an empty name; its names are joined by ','"},
+        {"json https://x\xff v1" SUM, "the line's URL isn't UTF-8"},
+        {"json file://\xc3 v1" SUM, "the line's URL isn't UTF-8"},
+        {"json https://x v\xff" SUM, "the line's tag isn't UTF-8"},
         {"Preload https://x v1" SUM, "'Preload' is always rig's, so no dependency can be named so"},
         {"shapes https://x v1" SUM, "'shapes' is the project's own module, so no dependency can be named so"},
         {"json ftp://x v1" SUM, "'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs"},
@@ -3251,6 +3256,13 @@ TEST(project_lock_dependency_mistakes) {
          "LOCK:3: 'module' is the project's own module, so no dependency can be named so"},
         {"rig.lock 1\njson https://x v1 " LOCK_SUM("0f") "\n# again\n\njson file://m v2 " LOCK_SUM("a5") "\n",
          "LOCK:5: 'json' is in rig.lock twice; it's first at line 2"},
+        // One library under two names: its URL and tag another line's, or
+        // its files, their checksum another line's.
+        {"rig.lock 1\njson file://x v1 " LOCK_SUM("0f") "\nj2 file://x v1 " LOCK_SUM("a5") "\n",
+         "LOCK:3: 'j2' is file://x at v1, which is 'json' at line 2; a library has one name in a project"},
+        {"rig.lock 1\njson file://x v1 " LOCK_SUM("0f") "\ng2 file://y v1 " LOCK_SUM("0f") "\n",
+         "LOCK:3: 'g2' has the files of 'json', at line 2, its checksum the same; a library has one name in a "
+         "project"},
     };
     for (const Lock_Case &c : locks) {
         Project project = {};

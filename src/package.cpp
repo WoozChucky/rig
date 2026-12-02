@@ -8,15 +8,18 @@
 #include "load.h"
 #include "os.h"
 
-// The value of hex digit `c`, of either case; -1 when it isn't one.
-static int hex_digit_value(u8 c) {
+// The value of hex digit `c`, of either case; -1 when it isn't one: a
+// file:// URL's %XX escapes.
+static int package_hex_digit(u8 c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
     return -1;
 }
 
-static bool starts_with_text(String s, const char *prefix) {
+// Whether `s` starts with `prefix`: a URL with its scheme, file:// or
+// https://.
+static bool package_starts_with(String s, const char *prefix) {
     String p = str(prefix);
     return s.count >= p.count && string_eq(string_slice(s, 0, p.count), p);
 }
@@ -27,7 +30,7 @@ static bool starts_with_text(String s, const char *prefix) {
 // with *why as file_url_archive says it.
 static bool file_url_path(Arena *a, String url, String *directory_path, String *why) {
     String shown = load_shown_name(a, url);
-    if (!starts_with_text(url, "file://")) {
+    if (!package_starts_with(url, "file://")) {
         *why = string_printf(a, "'" STR_FMT "' isn't a file:// URL", STR_ARG(shown));
         return false;
     }
@@ -39,8 +42,8 @@ static bool file_url_path(Arena *a, String url, String *directory_path, String *
     for (s64 i = 0; i < rest.count; i++) {
         u8 c = rest.data[i];
         if (c == '%') {
-            int high = i + 2 < rest.count ? hex_digit_value(rest.data[i + 1]) : -1;
-            int low = i + 2 < rest.count ? hex_digit_value(rest.data[i + 2]) : -1;
+            int high = i + 2 < rest.count ? package_hex_digit(rest.data[i + 1]) : -1;
+            int low = i + 2 < rest.count ? package_hex_digit(rest.data[i + 2]) : -1;
             if (high < 0 || low < 0) {
                 *why = string_printf(a, "'" STR_FMT "' has a bad escape", STR_ARG(shown));
                 return false;
@@ -74,6 +77,19 @@ static bool file_url_path(Arena *a, String url, String *directory_path, String *
         starts_with_drive(string_slice(path, 1, count - 1))) {
         path = string_slice(path, 1, count - 1);
     }
+    // On Windows, a path that starts with two separators is a share on a
+    // server, \\server\share, reached over the network (where Windows may
+    // send the user's credentials to whoever answers), or a device's,
+    // \\.\pipe\x or \\?\...: a committed lock must not reach either, so
+    // only a drive's path or one relative to the project is read. On Linux
+    // "//x" is "/x".
+    if (HOST_IS_WINDOWS && path.count >= 2 && is_separator(path.data[0], true) && is_separator(path.data[1], true)) {
+        *why = string_printf(a,
+                             "'" STR_FMT "' names a network share or a device; rig reads file:// archives only "
+                             "from local directories",
+                             STR_ARG(shown));
+        return false;
+    }
     *directory_path = path;
     return true;
 }
@@ -90,7 +106,7 @@ bool fetch_files(Arena *a, String project_directory, String url, String tag, Arr
                  String *source, String *why) {
     *source = {};
     // #254 fetches these; until then they're read and kept, never fetched.
-    if (starts_with_text(url, "https://")) {
+    if (package_starts_with(url, "https://")) {
         *why = string_printf(a, " is at " STR_FMT "; rig can't fetch https:// URLs yet, only file:// ones",
                              STR_ARG(load_shown_name(a, url)));
         return false;
@@ -413,7 +429,7 @@ String lock_set_dependency(Arena *a, String text, const Lock_Dependency *depende
 }
 
 String file_url_written(Arena *a, String url) {
-    if (!starts_with_text(url, "file://")) return url;
+    if (!package_starts_with(url, "file://")) return url;
     Array<u8> out = {};
     package_append(&out, str("file://"));
     for (s64 i = 7; i < url.count; i++) {
@@ -443,7 +459,9 @@ static String url_library_name(String url) {
     s64 start = end;
     while (start > 0 && url.data[start - 1] != '/') start--;
     String segment = string_slice(url, start, end - start);
-    if (segment.count > 4 && memcmp(segment.data, "rig-", 4) == 0) segment = string_slice(segment, 4, segment.count - 4);
+    if (segment.count > 4 && memcmp(segment.data, "rig-", 4) == 0) {
+        segment = string_slice(segment, 4, segment.count - 4);
+    }
     return segment;
 }
 
@@ -474,8 +492,8 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 // however it's spelled: file://C:/m, file:///C:/m, file://C:/m/ and a
 // relative URL to it are one, and on Windows, whose file systems ignore
 // the case of letters, so is file://c:/M (ASCII's letters compared so, the
-// rest byte for byte). Any other pair is one when its
-// text is: an https:// URL is written as it's fetched.
+// rest byte for byte). Any other pair is one when its text is: an https://
+// URL is written as it's fetched.
 static bool same_library(Arena *a, String project_directory, String x, String y) {
     String x_path = {}, y_path = {}, why = {};
     if (!file_url_path(a, x, &x_path, &why) || !file_url_path(a, y, &y_path, &why)) return string_eq(x, y);
@@ -499,7 +517,8 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
                        Array<Archive_File> *files) {
     String shown_url = load_shown_name(a, url);
     // How the messages name the library until its files name it: by the
-    // name as gives it, else its URL's, and its tag, as rig fetch does.
+    // name `as NAME` gives it, else its URL's, and its tag, as rig fetch
+    // does.
     if (!named) name = url_library_name(url);
     String library = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(load_shown_name(a, name)),
                                    STR_ARG(load_shown_name(a, tag)));
@@ -508,7 +527,7 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     // The files, read and checked before anything is decided by them, of a
     // URL this rig can fetch; an https:// one is refused below, once its
     // name and the lock have had their say.
-    bool https = starts_with_text(url, "https://");
+    bool https = package_starts_with(url, "https://");
     if (!https) {
         if (!fetch_files(a, project->directory, url, tag, files, &source, &why)) {
             if (source.count) {
@@ -569,6 +588,15 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
                                         STR_ARG(shown_url), STR_ARG(other->name)));
             return 1;
         }
+        // Another directory holding the same files is the same library
+        // too: one tree in the cache, which two names would load twice.
+        if (other != old && !https && string_eq(other->checksum, checksum)) {
+            package_error(string_printf(a,
+                                        STR_FMT " has the files of '" STR_FMT "', which rig.lock has already, its "
+                                                "checksum the same; a library has one name in a project",
+                                        STR_ARG(library), STR_ARG(other->name)));
+            return 1;
+        }
     }
     // The name's line keeps the lock's spelling of its URL, so moving it to
     // another tag changes the tag and the checksum alone, and asking for
@@ -612,7 +640,11 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
 
     // The lock, written beside itself and renamed over itself, so a build
     // reading it meanwhile reads the old one or the new one. With no lock,
-    // the project is the current directory, and the lock is made there.
+    // the project is the current directory, and the lock is made there. A
+    // lock that is a link (to a lock kept elsewhere, as some keep their
+    // dotfiles) is written beside the file it reaches, and renamed over
+    // that, so the link stays a link and the file is the one that changes,
+    // its mode kept (os_replace_file).
     Lock_Dependency line = {name, url, tag, checksum, {}, 0};
     String lock = project->lock_path.count ? project->lock_path : path_join(a, project->directory, str("rig.lock"));
     String text = {};
@@ -621,8 +653,9 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
                                     STR_ARG(os_error_message(a))));
         return 1;
     }
-    String partial = string_printf(a, STR_FMT ".partial-%llu", STR_ARG(lock), (unsigned long long)os_process_id());
-    if (!os_write_file(partial, lock_set_dependency(a, text, &line)) || !os_replace_file(partial, lock)) {
+    String target = project->lock_path.count ? os_real_path(a, lock) : lock;
+    String partial = string_printf(a, STR_FMT ".partial-%llu", STR_ARG(target), (unsigned long long)os_process_id());
+    if (!os_write_file(partial, lock_set_dependency(a, text, &line)) || !os_replace_file(partial, target)) {
         package_error(string_printf(a, "cannot write '" STR_FMT "': " STR_FMT, STR_ARG(lock),
                                     STR_ARG(os_error_message(a))));
         os_remove_tree(partial);
@@ -633,7 +666,7 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     } else if (old) {
         printf("updated " STR_FMT " " STR_FMT " (was " STR_FMT ")\n", STR_ARG(name), STR_ARG(tag), STR_ARG(old->tag));
     } else {
-        printf("added " STR_FMT " " STR_FMT "\n", STR_ARG(name), STR_ARG(tag));
+        package_said("added", &line);
     }
     return 0;
 }
@@ -663,6 +696,12 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)()) {
     }
     String typed = string_slice(word, 0, at);
     String tag = string_slice(word, at + 1, word.count - at - 1);
+    // As a lock line's are (load.h): neither could be shown or held as it
+    // is otherwise.
+    if (!utf8_valid(typed) || !utf8_valid(tag)) {
+        package_error(str(utf8_valid(typed) ? "the tag isn't UTF-8" : "the URL isn't UTF-8"));
+        return 1;
+    }
     // The URL and the tag by a lock line's rules, so the line rig get
     // writes is one that a build reads.
     if (!lock_url_scheme(typed)) {
@@ -678,8 +717,17 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)()) {
     Project project = {};
     String why = {};
     if (!project_find_in(a, str("."), &project, &why)) {
-        package_error(why);
-        return 1;
+        // An empty rig.lock, as `touch rig.lock` makes, is a new one: rig
+        // get writes it as it would make it. Any other lock that isn't
+        // right is said as a build says it.
+        String text = {};
+        bool empty = project.lock_path.count && os_read_file(a, project.lock_path, &text) && text.count == 0;
+        if (!empty) {
+            package_error(why);
+            return 1;
+        }
+        project.own_module = {};
+        project.dependencies = {};
     }
     Array<Archive_File> files = {};
     int status = get_library(a, &project, file_url_written(a, typed), tag, named, name, &files);

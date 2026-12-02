@@ -7,9 +7,11 @@
 // real tool's archive is in the tests too (test_archive.cpp's GIT_FIXTURE),
 // so the reader is checked against both.
 //
-// Test-only. The unit tests include it (tests/unit/unit.cpp). It uses only
-// common and base of the compiler (base's crc32 among them), so a program
-// that has only those of it can include it too.
+// Test-only. The unit tests include it (tests/unit/unit.cpp), and so does
+// bin/run-tests (tests/runner.cpp), to pack the test archives
+// (pack_test_archives). It uses only common and base of the compiler
+// (base's crc32 among them), so a program that has only those of it, as
+// the runner has, can include it.
 
 #include "../src/base.h"
 

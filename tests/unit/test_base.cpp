@@ -375,9 +375,7 @@ TEST(hash_string_is_fnv1a) {
 static String md5_hex(Arena *a, const char *text) {
     u8 digest[16];
     md5(str(text), digest);
-    String hex = {};
-    for (int i = 0; i < 16; i++) hex = string_printf(a, STR_FMT "%02x", STR_ARG(hex), digest[i]);
-    return hex;
+    return hex_lower(a, digest, 16);
 }
 
 TEST(md5_matches_rfc_1321) {
@@ -435,6 +433,56 @@ TEST(sha256_matches_fips_180_4) {
     CHECK_STR(sha256_hex(&a, letters_a(&a, 63)), "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34");
     CHECK_STR(sha256_hex(&a, letters_a(&a, 64)), "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
     CHECK_STR(sha256_hex(&a, letters_a(&a, 65)), "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0");
+    arena_free(&a);
+}
+
+TEST(sha256_in_pieces) {
+    // The same digest whatever the pieces are, across a block's end, a
+    // piece filling what's held exactly, pieces of nothing, and the padding
+    // taking a block of its own.
+    Arena a = arena_make();
+    String text = str("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmno"
+                      "ijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu");
+    const char *whole = "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1";
+    const s64 sizes[] = {1, 3, 55, 63, 64, 65, 111, 112};
+    for (s64 size : sizes) {
+        Sha256 hash;
+        sha256_begin(&hash);
+        for (s64 at = 0; at < text.count; at += size) {
+            sha256_add(&hash, String{nullptr, 0});
+            sha256_add(&hash, string_slice(text, at, at + size <= text.count ? size : text.count - at));
+        }
+        u8 digest[32];
+        sha256_end(&hash, digest);
+        CHECK_STR(hex_lower(&a, digest, 32), whole);
+    }
+    Sha256 nothing;
+    sha256_begin(&nothing);
+    u8 digest[32];
+    sha256_end(&nothing, digest);
+    CHECK_STR(hex_lower(&a, digest, 32), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    arena_free(&a);
+}
+
+TEST(arena_adopt_takes_an_array) {
+    // An array's bytes, after the room left for the arena's record, become
+    // the arena's as they are, and go with it.
+    Arena a = arena_make(1024);
+    Array<u8> bytes = {};
+    for (s64 i = 0; i < ARENA_ADOPT_ROOM; i++) array_add(&bytes, 0);
+    for (int i = 0; i < 5000; i++) array_add(&bytes, (u8)('a' + i % 26));
+    String taken = arena_adopt(&a, &bytes);
+    CHECK_EQ(bytes.count, 0);
+    CHECK(bytes.data == nullptr);
+    CHECK_EQ(taken.count, 5000);
+    CHECK_EQ(taken.data[0], 'a');
+    CHECK_EQ(taken.data[4999], (u8)('a' + 4999 % 26));
+    CHECK_EQ(arena_reserved(&a), 5000);
+    // The arena goes on as before, and frees the block with its own.
+    CHECK_EQ(*(u8 *)arena_alloc(&a, 10), 0);
+    CHECK_EQ(arena_reserved(&a), 5000 + 1024);
+    arena_reset(&a);
+    CHECK_EQ(arena_reserved(&a), 1024);
     arena_free(&a);
 }
 

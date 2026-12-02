@@ -34,7 +34,11 @@
 //   'file://x%2' has a bad escape            ('%' without two hex digits)
 //   'file://x%00' holds a zero byte, which no path can
 //   'file://' names no directory
+//   'file:////h/s' names a network share or a device; rig reads file:// archives only from local directories
 //   'https://x' isn't a file:// URL
+// the network share or device on Windows alone, for a directory starting
+// with two separators (\\server\share, \\.\pipe, \\?\C:): a committed
+// lock must not reach a server, nor a device.
 bool file_url_archive(Arena *a, String project_directory, String url, String tag, String *archive, String *why);
 
 // The files of the library at `url`, tag `tag`, appended to *files: its
@@ -77,8 +81,9 @@ bool fetch_files(Arena *a, String project_directory, String url, String tag, Arr
 // A line that fails doesn't stop the others. The lines printed go to
 // stdout, the errors, each `rig: error: ...`, to stderr. Returns the exit
 // status: 0 when every line was fetched or was there (and verified), 1 when
-// any failed, or there's no lock, or no cache directory (cache_directory's
-// reason), and 2, with the usage, for any other words.
+// any failed, or there's no lock, or the lock can't be read or isn't
+// right, or there's no cache directory (cache_directory's reason), and 2,
+// with the usage, for any other words.
 int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
 
 // The lock text `text`, one project_read_lock accepts, with `dependency`'s
@@ -100,9 +105,9 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
 //     but a line's last padded with spaces to the longest entry of the
 //     column in the lock (in UTF-8 characters, not bytes), then two
 //     spaces, so no line ends in a space, and a lock of one line has its
-//     words two spaces apart. A longer name or
-//     URL so realigns every line, which the maintainer chose over smaller
-//     diffs, for a lock that reads as a table;
+//     words two spaces apart. A longer name or URL so realigns every
+//     line, which the maintainer chose over smaller diffs, for a lock that
+//     reads as a table;
 //   - each ending in the file's line break: "\r\n" when its first line
 //     break is, else "\n".
 // The line set is `dependency`'s words, its via joined by ','; the line it
@@ -150,7 +155,8 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 //
 // In order, each failure `rig: error: MESSAGE` with status 1 and nothing
 // written, neither the lock nor the cache:
-//   - the URL's scheme and the tag, by a lock line's rules (load.h);
+//   - the URL and the tag, each UTF-8, `the URL isn't UTF-8` or `the tag
+//     isn't UTF-8`, and by a lock line's rules (load.h);
 //   - the project's lock, as rig fetch reads it;
 //   - for a file:// URL, the library's files (fetch_files), said as rig
 //     fetch says them, the library named by as NAME or its URL's last
@@ -171,7 +177,10 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 //     library when they name one directory, however it's spelled (a '/'
 //     after it, file:/// before a drive, relative or absolute, and on
 //     Windows the case of its letters); the name's line then keeps the
-//     lock's spelling;
+//     lock's spelling. Another directory holding the same files, their
+//     checksum another line's, is the same library under another name too,
+//     `'g2' (v1) has the files of 'greet', which rig.lock has already, its
+//     checksum the same; a library has one name in a project`;
 //   - an https:// URL, which this rig can't fetch yet (#254), as rig fetch
 //     says it;
 //   - the name's line at the same URL and tag with another checksum: the
@@ -181,12 +190,16 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 //     nothing was stored`, and the line must be removed by hand to take the
 //     new files.
 // Then the cache directory is found (cache_directory), the tree installed
-// (cache_install), and only then the lock written (lock_set_dependency), so it never names a tree that couldn't be
-// stored: to rig.lock.partial-PID beside it, then renamed over it
-// (os_replace_file), so a reader sees the old lock or the new one, never
-// half of one. When the name's line is the one asked for already (and has
-// no via), nothing is written, even in a lock that isn't aligned; with a
-// via, the lock is written, the line without it.
+// (cache_install), and only then the lock written (lock_set_dependency),
+// so it never names a tree that couldn't be stored: to
+// rig.lock.partial-PID beside it, then renamed over it (os_replace_file),
+// so a reader sees the old lock or the new one, never half of one. A lock
+// that is a link is written beside the file it reaches, and renamed over
+// that file (os_real_path), so the link stays a link. When the name's line
+// is the one asked for already (and has no via), nothing is written, even
+// in a lock that isn't aligned; with a via, the lock is written, the line
+// without it. An empty rig.lock, as `touch rig.lock` makes, is taken for a
+// new one.
 //
 // What it did, on stdout: `added NAME TAG`, `updated NAME TAG (was OLD)`,
 // `NAME TAG is a direct dependency now` (its via dropped), or `NAME TAG is

@@ -16,11 +16,11 @@
 
 // cache_directory_from with these values; *directory, or *why when it
 // fails, as a C string for CHECK_STR, and whether it succeeded.
-static const char *cache_place(Arena *a, bool windows, const char *current, const char *rig_cache,
-                               const char *local_app_data, const char *xdg_cache_home, const char *home, bool *found) {
+static const char *cache_place(Arena *a, bool windows, const char *rig_cache, const char *local_app_data,
+                               const char *xdg_cache_home, const char *home, bool *found) {
     String directory = {}, why = {};
-    *found = cache_directory_from(a, windows, str(current), str(rig_cache), str(local_app_data), str(xdg_cache_home),
-                                  str(home), &directory, &why);
+    *found = cache_directory_from(a, windows, str(rig_cache), str(local_app_data), str(xdg_cache_home), str(home),
+                                  &directory, &why);
     return string_cstr(a, *found ? directory : why);
 }
 
@@ -28,45 +28,58 @@ TEST(cache_directory_rules) {
     Arena a = arena_make();
     bool found = false;
 
-    // Windows: RIG_CACHE first, made absolute from the current directory;
-    // then LOCALAPPDATA's rig\cache, when it's absolute. XDG_CACHE_HOME and
-    // HOME are Linux's, and count for nothing here.
-    CHECK_STR(cache_place(&a, true, "C:\\w", "x\\c", "C:\\Users\\me\\AppData\\Local", "", "", &found), "C:\\w\\x\\c");
+    // Windows: RIG_CACHE first, which must be absolute; then LOCALAPPDATA's
+    // rig\cache, when it's absolute. XDG_CACHE_HOME and HOME are Linux's,
+    // and count for nothing here.
+    const char *relative_on_windows = "RIG_CACHE must be an absolute path, as in C:\\rig-cache";
+    const char *relatives_on_windows[] = {"x\\c", "C:x", "\\x", "."};
+    for (const char *relative : relatives_on_windows) {
+        CHECK_STR(cache_place(&a, true, relative, "C:\\Users\\me\\AppData\\Local", "", "", &found),
+                  relative_on_windows);
+        CHECK(!found);
+    }
+    CHECK_STR(cache_place(&a, true, "C:\\c\\..\\d/", "C:\\Users\\me\\AppData\\Local", "", "", &found), "C:\\d");
     CHECK(found);
-    CHECK_STR(cache_place(&a, true, "C:\\w", "D:/cache", "", "", "", &found), "D:\\cache");
+    CHECK_STR(cache_place(&a, true, "D:/cache", "", "", "", &found), "D:\\cache");
     CHECK(found);
-    CHECK_STR(cache_place(&a, true, "C:\\w", "", "C:\\Users\\Jo\xC3\xA3o Silva\\AppData\\Local", "", "", &found),
+    CHECK_STR(cache_place(&a, true, "", "C:\\Users\\Jo\xC3\xA3o Silva\\AppData\\Local", "", "", &found),
               "C:\\Users\\Jo\xC3\xA3o Silva\\AppData\\Local\\rig\\cache");
     CHECK(found);
-    CHECK_STR(cache_place(&a, true, "C:\\w", "", "\\\\server\\share\\me", "", "", &found),
+    CHECK_STR(cache_place(&a, true, "", "\\\\server\\share\\me", "", "", &found),
               "\\\\server\\share\\me\\rig\\cache");
     CHECK(found);
     const char *none_on_windows = "there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set";
-    CHECK_STR(cache_place(&a, true, "C:\\w", "", "AppData\\Local", "/x", "/home/me", &found), none_on_windows);
+    CHECK_STR(cache_place(&a, true, "", "AppData\\Local", "/x", "/home/me", &found), none_on_windows);
     CHECK(!found);
-    CHECK_STR(cache_place(&a, true, "C:\\w", "", "C:AppData", "", "", &found), none_on_windows);
+    CHECK_STR(cache_place(&a, true, "", "C:AppData", "", "", &found), none_on_windows);
     CHECK(!found);
-    CHECK_STR(cache_place(&a, true, "C:\\w", "", "\\Users\\me\\AppData\\Local", "", "", &found), none_on_windows);
+    CHECK_STR(cache_place(&a, true, "", "\\Users\\me\\AppData\\Local", "", "", &found), none_on_windows);
     CHECK(!found);
-    CHECK_STR(cache_place(&a, true, "C:\\w", "", "", "", "", &found), none_on_windows);
+    CHECK_STR(cache_place(&a, true, "", "", "", "", &found), none_on_windows);
     CHECK(!found);
 
     // Linux: RIG_CACHE first; then XDG_CACHE_HOME's rig, when it's absolute
     // (the XDG spec ignores a relative one); then HOME's .cache/rig.
     // LOCALAPPDATA is Windows', and counts for nothing here.
-    CHECK_STR(cache_place(&a, false, "/w", "c", "C:\\x", "/x", "/home/me", &found), "/w/c");
+    const char *relative_on_linux = "RIG_CACHE must be an absolute path, as in /var/tmp/rig-cache";
+    const char *relatives_on_linux[] = {"c", "./c", "C:\\x", "~/c"};
+    for (const char *relative : relatives_on_linux) {
+        CHECK_STR(cache_place(&a, false, relative, "", "/x", "/home/me", &found), relative_on_linux);
+        CHECK(!found);
+    }
+    CHECK_STR(cache_place(&a, false, "/w/./c/", "C:\\x", "/x", "/home/me", &found), "/w/c");
     CHECK(found);
-    CHECK_STR(cache_place(&a, false, "/w", "", "", "/x", "/home/me", &found), "/x/rig");
+    CHECK_STR(cache_place(&a, false, "", "", "/x", "/home/me", &found), "/x/rig");
     CHECK(found);
-    CHECK_STR(cache_place(&a, false, "/w", "", "", "rel", "/home/me", &found), "/home/me/.cache/rig");
+    CHECK_STR(cache_place(&a, false, "", "", "rel", "/home/me", &found), "/home/me/.cache/rig");
     CHECK(found);
-    CHECK_STR(cache_place(&a, false, "/w", "", "", "", "/home/Jo\xC3\xA3o Silva/", &found),
+    CHECK_STR(cache_place(&a, false, "", "", "", "/home/Jo\xC3\xA3o Silva/", &found),
               "/home/Jo\xC3\xA3o Silva/.cache/rig");
     CHECK(found);
     const char *none_on_linux = "there's no cache directory: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set";
-    CHECK_STR(cache_place(&a, false, "/w", "", "C:\\x", "", "", &found), none_on_linux);
+    CHECK_STR(cache_place(&a, false, "", "C:\\x", "", "", &found), none_on_linux);
     CHECK(!found);
-    CHECK_STR(cache_place(&a, false, "/w", "", "", "rel", "home", &found), none_on_linux);
+    CHECK_STR(cache_place(&a, false, "", "", "rel", "home", &found), none_on_linux);
     CHECK(!found);
 
     // A tree's directory: the cache, the host's separator, the checksum.
@@ -95,14 +108,14 @@ TEST(cache_directory_from_the_environment) {
     String directory = {}, why = {};
     if (cache_directory(&a, &directory, &why)) {
         CHECK(directory.count > 0);
-        CHECK_STR(path_absolute(&a, os_current_directory(&a), directory, CACHE_HOST_IS_WINDOWS),
+        CHECK_STR(path_absolute(&a, os_current_directory(&a), directory, HOST_IS_WINDOWS),
                   string_cstr(&a, directory));
     } else {
         CHECK(why.count > 0);
     }
 
-    // RIG_CACHE, set, is the cache, outside ASCII too, and made absolute
-    // from the current directory when it's relative; with it unset, the
+    // RIG_CACHE, set, is the cache, outside ASCII too, and refused when
+    // it's relative; with it unset, the
     // host's place is (LOCALAPPDATA's rig\cache; XDG_CACHE_HOME's rig, else
     // HOME's .cache/rig). What each held before is put back.
     Saved_Variable rig_cache = variable_save(&a, "RIG_CACHE");
@@ -120,9 +133,9 @@ TEST(cache_directory_from_the_environment) {
     CHECK_STR(directory, absolute);
     variable_set(&a, "RIG_CACHE", "rel");
     directory = {};
-    CHECK(cache_directory(&a, &directory, &why));
-    CHECK_STR(directory, string_cstr(&a, string_printf(&a, STR_FMT "%crel", STR_ARG(os_current_directory(&a)),
-                                                       SEPARATOR)));
+    CHECK(!cache_directory(&a, &directory, &why));
+    CHECK_STR(why, HOST_IS_WINDOWS ? "RIG_CACHE must be an absolute path, as in C:\\rig-cache"
+                                   : "RIG_CACHE must be an absolute path, as in /var/tmp/rig-cache");
     variable_set(&a, "RIG_CACHE", nullptr);
     directory = {};
 #ifdef _WIN32
@@ -147,35 +160,6 @@ TEST(cache_directory_from_the_environment) {
     variable_restore(&a, home);
 #endif
 
-    // os_environment: a variable that isn't set is false; PATH is set on
-    // every host the tests run on.
-    String value = {};
-    CHECK(!os_environment(&a, str("RIG_NO_SUCH_VARIABLE_FOR_THE_TESTS"), &value));
-    CHECK(os_environment(&a, str("PATH"), &value));
-    CHECK(value.count > 0);
-
-    // One set to "" is set, and empty; one outside ASCII is UTF-8 (on
-    // Windows set in UTF-16, as GetEnvironmentVariableW reads it).
-#ifdef _WIN32
-    CHECK(SetEnvironmentVariableW(L"RIG_CACHE_TEST_VALUE", L""));
-#else
-    CHECK(setenv("RIG_CACHE_TEST_VALUE", "", 1) == 0);
-#endif
-    value = str("x");
-    CHECK(os_environment(&a, str("RIG_CACHE_TEST_VALUE"), &value));
-    CHECK_EQ(value.count, 0);
-#ifdef _WIN32
-    CHECK(SetEnvironmentVariableW(L"RIG_CACHE_TEST_VALUE", L"C:\\Jo\u00E3o Silva\\\u65E5\u672C"));
-#else
-    CHECK(setenv("RIG_CACHE_TEST_VALUE", "C:\\Jo\xC3\xA3o Silva\\\xE6\x97\xA5\xE6\x9C\xAC", 1) == 0);
-#endif
-    CHECK(os_environment(&a, str("RIG_CACHE_TEST_VALUE"), &value));
-    CHECK_STR(value, "C:\\Jo\xC3\xA3o Silva\\\xE6\x97\xA5\xE6\x9C\xAC");
-#ifdef _WIN32
-    SetEnvironmentVariableW(L"RIG_CACHE_TEST_VALUE", nullptr);
-#else
-    unsetenv("RIG_CACHE_TEST_VALUE");
-#endif
     arena_free(&a);
 }
 
@@ -188,6 +172,9 @@ TEST(cache_directory_from_the_environment) {
 // a/empty.rig, and its checksum.
 static const char *const TREE_CHECKSUM = "sha256-7a97f02e5e505e45632ffbe5b0a162bb767d91ebb06b9af935efe0c8abc0d0ad";
 
+// The checksum of a tree with no files: the SHA-256 of no lines.
+static const char *const EMPTY_CHECKSUM = "sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 static Array<Archive_File> tree_files() {
     Array<Archive_File> files = {};
     array_add(&files, Archive_File{str("module.rig"), str("x :: 1;\n")});
@@ -197,8 +184,8 @@ static Array<Archive_File> tree_files() {
 }
 
 // A cache of the test's own, `name` under .build/tests/cache_install, with
-// a space and an ã in its last name, as nothing: removed if a run before
-// left it.
+// a space and an ã in its last name, not there yet: what a run before left
+// there is removed.
 static String fresh_cache(Arena *a, const char *name) {
     String cache = string_printf(a, ".build%ctests%ccache_install%c%s%cJo\xC3\xA3o cache", SEPARATOR, SEPARATOR,
                                  SEPARATOR, name, SEPARATOR);
@@ -265,9 +252,8 @@ TEST(cache_install_writes_the_tree) {
     CHECK_STR(cache_file(&a, cache_tree_path(&a, deeper, str(TREE_CHECKSUM)), "a/b.rig"), "y\n");
     // A tree with no files is a directory with none.
     Array<Archive_File> none = {};
-    const char *empty = "sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    CHECK(cache_install(&a, cache, str(empty), none, &why));
-    CHECK_STR(cache_names(&a, cache), string_cstr(&a, string_printf(&a, "more %s %s", TREE_CHECKSUM, empty)));
+    CHECK(cache_install(&a, cache, str(EMPTY_CHECKSUM), none, &why));
+    CHECK_STR(cache_names(&a, cache), string_cstr(&a, string_printf(&a, "more %s %s", TREE_CHECKSUM, EMPTY_CHECKSUM)));
     // A file two directories down: both are made, and the file is hashed
     // by its whole path from the top, a/c/d.rig (the checksum is Fact
     // 10's sha256sum recipe's for this tree).
@@ -304,13 +290,13 @@ static void a_file_got_there_first([[maybe_unused]] String partial) {
 }
 
 // What's at the tree's name is the file put there, nothing else is in the
-// cache, and the install failed with the rename's reason.
+// cache, and the install failed, saying it's no directory.
 static void check_the_file_is_left(Arena *a, String cache, String target, String why) {
     String text = {};
     CHECK(os_read_file(a, target, &text));
     CHECK_STR(text, "not a tree\n");
     CHECK_STR(cache_names(a, cache), TREE_CHECKSUM);
-    CHECK(starts_with(why, string_cstr(a, string_printf(a, "cannot write '" STR_FMT "': ", STR_ARG(target)))));
+    CHECK_STR(why, string_cstr(a, string_printf(a, "'" STR_FMT "' in the cache isn't a directory", STR_ARG(target))));
 }
 
 TEST(cache_install_when_another_got_there_first) {
@@ -353,6 +339,19 @@ TEST(cache_install_when_another_got_there_first) {
     CHECK(!cache_install(&a, cache, str(TREE_CHECKSUM), files, &why));
     cache_install_after_write = nullptr;
     check_the_file_is_left(&a, cache, target, why);
+
+    // A link at the tree's name (on Windows a junction), put there by hand,
+    // is no tree either, and never followed: what it reaches is left.
+    CHECK(os_remove_tree(target));
+    String elsewhere = string_printf(&a, STR_FMT "%celsewhere", STR_ARG(cache), SEPARATOR);
+    CHECK(os_make_directories(elsewhere));
+    CHECK(make_directory_link(&a, target, elsewhere));
+    why = {};
+    CHECK(!cache_install(&a, cache, str(TREE_CHECKSUM), files, &why));
+    CHECK_STR(why, string_cstr(&a, string_printf(&a, "'" STR_FMT "' in the cache is a link", STR_ARG(target))));
+    CHECK_EQ(os_file_kind(target), FILE_KIND_LINK);
+    CHECK_STR(cache_names(&a, elsewhere), "");
+    CHECK(os_remove_tree(target));
     array_free(&files);
     arena_free(&a);
 }
@@ -375,8 +374,8 @@ TEST(cache_install_leaves_nothing_on_failure) {
     array_add(&clash, Archive_File{str("a/b.rig"), str("y\n")});
     why = {};
     CHECK(!cache_install(&a, cache, str(TREE_CHECKSUM), clash, &why));
-    String expected = string_printf(&a, "cannot write '" STR_FMT "%c.partial-", STR_ARG(cache), SEPARATOR);
-    CHECK(why.count > expected.count && string_eq(string_slice(why, 0, expected.count), expected));
+    CHECK(starts_with(why, string_cstr(&a, string_printf(&a, "cannot write '" STR_FMT "%c%s.partial-", STR_ARG(cache),
+                                                         SEPARATOR, TREE_CHECKSUM))));
     // The file's path below the temporary directory has the host's
     // separators too, as it writes them: a\b.rig on Windows.
     CHECK(contains(why, string_cstr(&a, string_printf(&a, "%ca%cb.rig': ", SEPARATOR, SEPARATOR))));
@@ -392,8 +391,8 @@ TEST(cache_install_leaves_nothing_on_failure) {
         bool installed = cache_install(&a, cache, str(TREE_CHECKSUM), files, &why);
         CHECK(chmod(string_cstr(&a, cache), 0755) == 0);
         CHECK(!installed);
-        String start = string_printf(&a, "cannot write '" STR_FMT "/.partial-", STR_ARG(cache));
-        CHECK(why.count > start.count && string_eq(string_slice(why, 0, start.count), start));
+        CHECK(starts_with(why, string_cstr(&a, string_printf(&a, "cannot write '" STR_FMT "/%s.partial-",
+                                                             STR_ARG(cache), TREE_CHECKSUM))));
         String end = string_printf(&a, "': %s", reason(&a, EACCES));
         CHECK(why.count > end.count && string_eq(string_slice(why, why.count - end.count, end.count), end));
         CHECK_STR(cache_names(&a, cache), "");
@@ -444,28 +443,106 @@ TEST(cache_install_passes_over_a_name_that_is_taken) {
     cache_install_after_write = note_the_partial;
     CHECK(cache_install(&a, cache, str(TREE_CHECKSUM), files, &why));
     cache_install_after_write = nullptr;
-    // That one was CACHE/.partial-PID-N; the next one would be N + 1, which
-    // a leftover has, with a file in it.
+    // That one was CACHE/TREE_CHECKSUM.partial-PID-N; the next one, for the
+    // tree with no files, would be EMPTY_CHECKSUM.partial-PID-N+1, which a
+    // leftover has, with a file in it. Its process, this one, is running,
+    // so it isn't removed as one a killed rig left.
     s64 dash = noted_partial.count;
     while (dash > 0 && noted_partial.data[dash - 1] != '-') dash--;
     unsigned long long n = 0;
     for (s64 i = dash; i < noted_partial.count; i++) n = n * 10 + (unsigned long long)(noted_partial.data[i] - '0');
-    String leftover_name = string_printf(&a, STR_FMT "%llu", STR_ARG(string_slice(noted_partial, cache.count + 1,
-                                                                                  dash - cache.count - 1)),
+    s64 after_checksum = cache.count + 1 + (s64)strlen(TREE_CHECKSUM);
+    String leftover_name = string_printf(&a, "%s" STR_FMT "%llu", EMPTY_CHECKSUM,
+                                         STR_ARG(string_slice(noted_partial, after_checksum, dash - after_checksum)),
                                          n + 1);
     String leftover = cache_tree_path(&a, cache, leftover_name);
     CHECK(os_make_directories(leftover));
     CHECK(os_write_file(string_printf(&a, STR_FMT "%cjunk.rig", STR_ARG(leftover), SEPARATOR), str("junk\n")));
     // The tree with no files goes in under a name of its own.
     Array<Archive_File> none = {};
-    const char *empty = "sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    CHECK(cache_install(&a, cache, str(empty), none, &why));
+    CHECK(cache_install(&a, cache, str(EMPTY_CHECKSUM), none, &why));
     CHECK_STR(why, "");
-    CHECK_STR(cache_names(&a, cache), string_cstr(&a, string_printf(&a, STR_FMT " %s %s", STR_ARG(leftover_name),
-                                                                    TREE_CHECKSUM, empty)));
+    CHECK_STR(cache_names(&a, cache), string_cstr(&a, string_printf(&a, "%s %s " STR_FMT, TREE_CHECKSUM,
+                                                                    EMPTY_CHECKSUM, STR_ARG(leftover_name))));
     CHECK_STR(cache_names(&a, leftover), "junk.rig");
     CHECK_STR(cache_file(&a, leftover, "junk.rig"), "junk\n");
-    CHECK_STR(cache_names(&a, cache_tree_path(&a, cache, str(empty))), "");
+    CHECK_STR(cache_names(&a, cache_tree_path(&a, cache, str(EMPTY_CHECKSUM))), "");
+    array_free(&files);
+    arena_free(&a);
+}
+
+TEST(cache_install_removes_what_a_killed_rig_left) {
+    // A temporary directory whose process is gone, with a file and a
+    // directory in it, is removed by the next install; one of a process
+    // that's running, this one, is left. No process has the id 999999999:
+    // it's past Linux's largest (2^22), and on Windows, whose ids are
+    // multiples of 4, it's none.
+    Arena a = arena_make();
+    String cache = fresh_cache(&a, "killed");
+    String stale_name = string_printf(&a, "%s.partial-999999999-0", TREE_CHECKSUM);
+    String stale = cache_tree_path(&a, cache, stale_name);
+    CHECK(os_make_directories(string_printf(&a, STR_FMT "%ca", STR_ARG(stale), SEPARATOR)));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "%ca%cb.rig", STR_ARG(stale), SEPARATOR, SEPARATOR), str("b\n")));
+    String running_name = string_printf(&a, "%s.partial-%llu-999", TREE_CHECKSUM,
+                                        (unsigned long long)os_process_id());
+    CHECK(os_make_directories(cache_tree_path(&a, cache, running_name)));
+    // Names that only look like one are no temporary directory, and stay.
+    CHECK(os_make_directories(cache_tree_path(&a, cache, str("x.partial-999999999-0"))));
+    String no_number = string_printf(&a, "%s.partial-999999999-", TREE_CHECKSUM);
+    CHECK(os_make_directories(cache_tree_path(&a, cache, no_number)));
+    CHECK(!os_process_alive(999999999));
+    CHECK(os_process_alive(os_process_id()));
+
+    Array<Archive_File> none = {};
+    String why = {};
+    CHECK(cache_install(&a, cache, str(EMPTY_CHECKSUM), none, &why));
+    CHECK_STR(why, "");
+    CHECK_EQ(os_file_kind(stale), FILE_KIND_NONE);
+    CHECK_EQ(os_file_kind(cache_tree_path(&a, cache, running_name)), FILE_KIND_DIRECTORY);
+    CHECK_EQ(os_file_kind(cache_tree_path(&a, cache, str("x.partial-999999999-0"))), FILE_KIND_DIRECTORY);
+    CHECK_EQ(os_file_kind(cache_tree_path(&a, cache, no_number)), FILE_KIND_DIRECTORY);
+    CHECK_EQ(os_file_kind(cache_tree_path(&a, cache, str(EMPTY_CHECKSUM))), FILE_KIND_DIRECTORY);
+    Array<String> names = {};
+    CHECK(os_list_directory(&a, cache, &names));
+    CHECK_EQ(names.count, 4);
+    array_free(&names);
+    // A tree there already installs nothing, so removes nothing.
+    CHECK(os_make_directories(stale));
+    CHECK(cache_install(&a, cache, str(EMPTY_CHECKSUM), none, &why));
+    CHECK_EQ(os_file_kind(stale), FILE_KIND_DIRECTORY);
+    arena_free(&a);
+}
+
+TEST(cache_install_reaches_long_paths) {
+    // A tree whose paths run past Windows' 260 characters once in the cache
+    // (an absolute one, as RIG_CACHE must be), as Linux's run to 4096
+    // bytes: installed, read back at its own name, and listed.
+    Arena a = arena_make();
+    String cache = path_absolute(&a, os_current_directory(&a), fresh_cache(&a, "long"), HOST_IS_WINDOWS);
+    String deep = str("module.rig");
+    String directory = {};
+    for (int i = 0; i < 6; i++) {
+        directory = string_printf(&a, STR_FMT "%sdirectory-%d-with-a-name-long-enough-to-add-up-quickly",
+                                  STR_ARG(directory), i ? "/" : "", i);
+    }
+    String path = string_printf(&a, STR_FMT "/file-with-a-long-name-too.rig", STR_ARG(directory));
+    Array<Archive_File> files = {};
+    array_add(&files, Archive_File{deep, str("x :: 1;\n")});
+    array_add(&files, Archive_File{path, str("long :: 2;\n")});
+    String checksum = tree_hash(&a, files);
+    String why = {};
+    CHECK(cache_install(&a, cache, checksum, files, &why));
+    CHECK_STR(why, "");
+    String tree = cache_tree_path(&a, cache, checksum);
+    String file = string_printf(&a, STR_FMT "%c" STR_FMT, STR_ARG(tree), SEPARATOR, STR_ARG(path));
+    CHECK(file.count > 300);
+    CHECK_STR(cache_file(&a, tree, string_cstr(&a, path)), "long :: 2;\n");
+    String again = {};
+    CHECK(tree_hash_directory(&a, tree, &again, &why));
+    CHECK_STR(again, string_cstr(&a, checksum));
+    CHECK_EQ(os_file_kind(file), FILE_KIND_FILE);
+    CHECK(os_remove_tree(cache));
+    CHECK_EQ(os_file_kind(cache), FILE_KIND_NONE);
     array_free(&files);
     arena_free(&a);
 }
@@ -557,8 +634,7 @@ TEST(tree_hash_directory_refuses_links) {
     // A directory that isn't there can't be read.
     String missing = string_printf(&a, STR_FMT "%cmissing", STR_ARG(cache), SEPARATOR);
     CHECK(!tree_hash_directory(&a, missing, &checksum, &why));
-    String expected = string_printf(&a, "cannot read '" STR_FMT "': ", STR_ARG(missing));
-    CHECK(why.count > expected.count && string_eq(string_slice(why, 0, expected.count), expected));
+    CHECK(starts_with(why, string_cstr(&a, string_printf(&a, "cannot read '" STR_FMT "': ", STR_ARG(missing)))));
     CHECK(os_remove_tree(cache));
     array_free(&files);
     arena_free(&a);

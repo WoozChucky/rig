@@ -1,7 +1,7 @@
 // base.cpp: the containers that aren't templates (issue #3), making a path
 // absolute (milestone 2c), the path a #load names and whether a path names
-// a .rig file (issue #112), MD5 (milestone 2c), and SHA-256, CRC-32 and
-// hex digits (issue #253). The templates' bodies are in base.h, where C++
+// a .rig file (issue #112), MD5 (milestone 2c), and joining a path,
+// SHA-256, CRC-32, UTF-8 and hex digits (issue #253). The templates' bodies are in base.h, where C++
 // needs them.
 
 #include "base.h"
@@ -126,6 +126,20 @@ u64 arena_reserved(Arena *a) {
     for (Arena_Block *b = a->first; b; b = b->next) total += b->size;
     for (Arena_Block *b = a->big; b; b = b->next) total += b->size;
     return total;
+}
+
+String arena_adopt(Arena *a, Array<u8> *bytes) {
+    RIG_ASSERT(bytes->count >= ARENA_ADOPT_ROOM);
+    // The array's spare capacity goes back to the heap: realloc shrinks a
+    // block in place, so the bytes aren't copied.
+    u8 *data = (u8 *)heap_realloc(bytes->data, (u64)bytes->count);
+    Arena_Block *b = (Arena_Block *)data;
+    b->size = (u64)(bytes->count - ARENA_ADOPT_ROOM);
+    b->used = b->size;
+    b->next = a->big;
+    a->big = b;
+    *bytes = {};
+    return String{block_data(b), (s64)b->size};
 }
 
 void arena_free(Arena *a) {
@@ -348,6 +362,13 @@ String load_path(Arena *a, String from, String written, bool windows) {
     return joined;
 }
 
+String path_join(Arena *a, String directory, String name) {
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    bool ends_in_one = directory.count > 0 && is_separator(directory.data[directory.count - 1], HOST_IS_WINDOWS);
+    if (ends_in_one) return string_printf(a, STR_FMT STR_FMT, STR_ARG(directory), STR_ARG(name));
+    return string_printf(a, STR_FMT "%c" STR_FMT, STR_ARG(directory), separator, STR_ARG(name));
+}
+
 bool is_rig_file(String path) {
     if (path.count < 4) return false;
     const u8 *end = path.data + path.count - 4;
@@ -521,26 +542,55 @@ static void sha256_block(u32 state[8], const u8 *block) {
     state[7] += h;
 }
 
-void sha256(String bytes, u8 out[32]) {
+void sha256_begin(Sha256 *s) {
     // The first 32 bits of the fractional parts of the square roots of the
     // first 8 primes (FIPS 180-4, 5.3.3).
-    u32 state[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-    s64 whole = bytes.count / 64 * 64;
-    for (s64 i = 0; i < whole; i += 64) sha256_block(state, bytes.data + i);
+    const u32 initial[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                            0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    memcpy(s->state, initial, sizeof initial);
+    s->count = 0;
+}
 
-    // The rest and the padding, in one block or two, as md5's.
+// Whole blocks are hashed as they're filled; what's left of one waits in
+// s->block for the next piece, or for the padding.
+void sha256_add(Sha256 *s, String bytes) {
+    if (bytes.count == 0) return;  // an empty view's data may be null, which memcpy mustn't be given
+    s64 at = 0;
+    s64 held = (s64)(s->count % 64);
+    s->count += (u64)bytes.count;
+    if (held > 0) {
+        s64 take = bytes.count < 64 - held ? bytes.count : 64 - held;
+        memcpy(s->block + held, bytes.data, (size_t)take);
+        at = take;
+        if (held + take < 64) return;
+        sha256_block(s->state, s->block);
+    }
+    for (; bytes.count - at >= 64; at += 64) sha256_block(s->state, bytes.data + at);
+    if (at < bytes.count) memcpy(s->block, bytes.data + at, (size_t)(bytes.count - at));
+}
+
+// The padding, as md5's: a 1 bit, zeros, and the message's length in bits,
+// 64 of them, most significant first, to the end of a block, in the one
+// block that's held or in two.
+void sha256_end(Sha256 *s, u8 out[32]) {
     u8 tail[128] = {};
-    s64 rest = bytes.count - whole;
-    if (rest > 0) memcpy(tail, bytes.data + whole, (size_t)rest);
+    s64 rest = (s64)(s->count % 64);
+    if (rest > 0) memcpy(tail, s->block, (size_t)rest);
     tail[rest] = 0x80;
     s64 tail_size = rest + 9 <= 64 ? 64 : 128;
-    u64 bits = (u64)bytes.count * 8;
+    u64 bits = s->count * 8;
     for (int i = 0; i < 8; i++) tail[tail_size - 1 - i] = (u8)(bits >> (8 * i));
-    for (s64 i = 0; i < tail_size; i += 64) sha256_block(state, tail + i);
-
+    for (s64 i = 0; i < tail_size; i += 64) sha256_block(s->state, tail + i);
     for (int i = 0; i < 8; i++) {
-        for (int k = 0; k < 4; k++) out[4 * i + k] = (u8)(state[i] >> (24 - 8 * k));
+        for (int k = 0; k < 4; k++) out[4 * i + k] = (u8)(s->state[i] >> (24 - 8 * k));
     }
+}
+
+void sha256(String bytes, u8 out[32]) {
+    Sha256 s;
+    sha256_begin(&s);
+    sha256_add(&s, bytes);
+    sha256_end(&s, out);
 }
 
 // ---------------------------------------------------------------------------
@@ -569,6 +619,44 @@ u32 crc32(String bytes, u32 crc) {
         c = (c >> 4) ^ crc32_nibbles[c & 15];
     }
     return ~c;
+}
+
+// ---------------------------------------------------------------------------
+// UTF-8 (RFC 3629)
+
+int utf8_length(String s, s64 at) {
+    u8 c = s.data[at];
+    if (c < 0x80) return 1;
+    int length;
+    u8 low = 0x80, high = 0xbf;
+    if (c >= 0xc2 && c <= 0xdf) {
+        length = 2;  // 0xc0 and 0xc1 start only overlong forms
+    } else if (c >= 0xe0 && c <= 0xef) {
+        length = 3;
+        if (c == 0xe0) low = 0xa0;   // below: overlong
+        if (c == 0xed) high = 0x9f;  // above: the surrogates, U+D800 to U+DFFF
+    } else if (c >= 0xf0 && c <= 0xf4) {
+        length = 4;
+        if (c == 0xf0) low = 0x90;   // below: overlong
+        if (c == 0xf4) high = 0x8f;  // above: past U+10FFFF
+    } else {
+        return 0;
+    }
+    if (s.count - at < length) return 0;
+    if (s.data[at + 1] < low || s.data[at + 1] > high) return 0;
+    for (int i = 2; i < length; i++) {
+        if ((s.data[at + i] & 0xc0) != 0x80) return 0;
+    }
+    return length;
+}
+
+bool utf8_valid(String s) {
+    for (s64 i = 0; i < s.count;) {
+        int length = utf8_length(s, i);
+        if (length == 0) return false;
+        i += length;
+    }
+    return true;
 }
 
 String hex_lower(Arena *a, const u8 *bytes, s64 count) {

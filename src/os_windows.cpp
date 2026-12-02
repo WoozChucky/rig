@@ -27,6 +27,50 @@ static wchar_t *to_wide(Arena *a, String s) {
     return w;
 }
 
+// A path for the wide file functions, zero-terminated UTF-16 in the arena.
+// Without a manifest saying the program knows long paths, Windows holds
+// those functions to 260 characters (MAX_PATH), a name below a deep
+// directory in the cache past it, where Linux takes 4096 bytes. A path in
+// the \\?\ form isn't held to that, up to 32,767 characters, but isn't
+// made whole either: Windows takes it as it is, with no '/' turned into a
+// '\', no "." or ".." taken out, and a trailing dot or space kept. So a
+// path, "C:\x", "C:/x", a share's, "\\server\share\x", or one relative to
+// the current directory, is first made whole as Windows itself makes it
+// before opening it (GetFullPathNameW: absolute, from the current
+// directory, the current drive's or a drive's own; '\' separators; no "."
+// or ".."; a name's trailing dots and spaces dropped), then given the \\?\
+// form, \\?\C:\x or \\?\UNC\server\share\x, so it names the file it named
+// before, and a long one can be reached too. A path in the \\?\ or \\.\
+// form already, and one GetFullPathNameW takes for a device ("C:\x\CON" is
+// \\.\CON), are as they were. Only paths for the file functions go through
+// this: a command line, the linker's arguments among them, a child's
+// directory, and a library LoadLibraryExW loads take paths as they are.
+static wchar_t *to_wide_path(Arena *a, String path) {
+    wchar_t *wide = to_wide(a, path);
+    bool prefixed = path.count >= 4 && is_separator(path.data[0], true) && is_separator(path.data[1], true) &&
+                    (path.data[2] == '?' || path.data[2] == '.') && is_separator(path.data[3], true);
+    if (path.count == 0 || prefixed) return wide;
+    DWORD room = GetFullPathNameW(wide, 0, nullptr, nullptr);
+    if (!room) return wide;
+    // Room for \\?\UNC before it, of which the full path's own "\\" is two.
+    wchar_t *full = arena_new_array<wchar_t>(a, (s64)room + 8);
+    const s64 at = 8;
+    DWORD n = GetFullPathNameW(wide, room, full + at, nullptr);
+    if (!n || n >= room) return wide;
+    wchar_t *made = full + at;
+    if (made[0] == L'\\' && made[1] == L'\\') {
+        if (made[2] == L'?' || made[2] == L'.') return made;  // a device, \\.\CON
+        // \\server\share\x is \\?\UNC\server\share\x: "\\?\UNC" in place
+        // of its first '\'.
+        made -= 6;
+        memcpy(made, L"\\\\?\\UNC", 7 * sizeof(wchar_t));
+        return made;
+    }
+    made -= 4;
+    memcpy(made, L"\\\\?\\", 4 * sizeof(wchar_t));
+    return made;
+}
+
 // Zero-terminated UTF-16 to UTF-8 in the arena.
 static String from_wide(Arena *a, const wchar_t *w, int length = -1) {
     if (length < 0) length = (int)wcslen(w);
@@ -48,7 +92,7 @@ static String from_wide(Arena *a, const wchar_t *w, int length = -1) {
 // INVALID_HANDLE_VALUE with the reason remembered: for os_read_file and
 // os_file_readable.
 static HANDLE open_to_read(Arena *a, String path) {
-    wchar_t *wpath = to_wide(a, path);
+    wchar_t *wpath = to_wide_path(a, path);
     HANDLE file = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -87,6 +131,28 @@ bool os_read_file(Arena *a, String path, String *out) {
     CloseHandle(file);
     *out = {data, done};
     return true;
+}
+
+bool os_read_file_parts(String path, void (*take)(void *context, String part), void *context) {
+    Arena scratch = arena_make(1024);
+    HANDLE file = open_to_read(&scratch, path);
+    arena_free(&scratch);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    const DWORD PART = 1 << 20;
+    u8 *buffer = (u8 *)heap_realloc(nullptr, PART);
+    bool ok = true;
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(file, buffer, PART, &n, nullptr)) {
+            ok = os_fail();
+            break;
+        }
+        if (n == 0) break;
+        take(context, String{buffer, (s64)n});
+    }
+    free(buffer);
+    CloseHandle(file);
+    return ok;
 }
 
 bool os_file_readable(String path) {
@@ -130,7 +196,7 @@ bool os_read_stdin(Arena *a, String *out) {
 
 bool os_write_file(String path, String data) {
     Arena scratch = arena_make(1024);
-    HANDLE file = CreateFileW(to_wide(&scratch, path), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+    HANDLE file = CreateFileW(to_wide_path(&scratch, path), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     arena_free(&scratch);
     if (file == INVALID_HANDLE_VALUE) return os_fail();
@@ -151,7 +217,7 @@ bool os_write_file(String path, String data) {
 
 bool os_file_exists(String path) {
     Arena scratch = arena_make(1024);
-    bool exists = GetFileAttributesW(to_wide(&scratch, path)) != INVALID_FILE_ATTRIBUTES;
+    bool exists = GetFileAttributesW(to_wide_path(&scratch, path)) != INVALID_FILE_ATTRIBUTES;
     if (!exists) os_fail();
     arena_free(&scratch);
     return exists;
@@ -164,7 +230,7 @@ bool os_file_exists(String path) {
 // character device or a pipe, never a disk file.
 bool os_is_file(String path) {
     Arena scratch = arena_make(1024);
-    HANDLE file = CreateFileW(to_wide(&scratch, path), FILE_READ_ATTRIBUTES,
+    HANDLE file = CreateFileW(to_wide_path(&scratch, path), FILE_READ_ATTRIBUTES,
                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                               FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (file == INVALID_HANDLE_VALUE) os_fail();
@@ -195,7 +261,7 @@ bool os_is_file(String path) {
 // such an id would make every file the first one, so it counts as none.
 bool os_file_id(String path, u64 id[3]) {
     Arena scratch = arena_make(1024);
-    HANDLE file = CreateFileW(to_wide(&scratch, path), FILE_READ_ATTRIBUTES,
+    HANDLE file = CreateFileW(to_wide_path(&scratch, path), FILE_READ_ATTRIBUTES,
                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                               FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (file == INVALID_HANDLE_VALUE) os_fail();
@@ -244,7 +310,7 @@ String os_fold_case(Arena *a, String path) {
 
 bool os_make_directory(String path) {
     Arena scratch = arena_make(1024);
-    wchar_t *wpath = to_wide(&scratch, path);
+    wchar_t *wpath = to_wide_path(&scratch, path);
     bool ok = CreateDirectoryW(wpath, nullptr) != 0;
     if (!ok && GetLastError() == ERROR_ALREADY_EXISTS) {
         DWORD attributes = GetFileAttributesW(wpath);
@@ -260,7 +326,7 @@ bool os_make_directory(String path) {
 // (ERROR_ALREADY_EXISTS), whatever is there.
 bool os_make_new_directory(String path, bool *taken) {
     Arena scratch = arena_make(1024);
-    bool ok = CreateDirectoryW(to_wide(&scratch, path), nullptr) != 0;
+    bool ok = CreateDirectoryW(to_wide_path(&scratch, path), nullptr) != 0;
     *taken = !ok && GetLastError() == ERROR_ALREADY_EXISTS;
     if (!ok) os_fail();
     arena_free(&scratch);
@@ -279,7 +345,7 @@ bool os_make_new_directory(String path, bool *taken) {
 // what it is, a reparse point taken for a link, the tag unknown.
 File_Kind os_file_kind(String path) {
     Arena scratch = arena_make(1024);
-    wchar_t *wpath = to_wide(&scratch, path);
+    wchar_t *wpath = to_wide_path(&scratch, path);
     HANDLE file = CreateFileW(wpath, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                               nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
                               nullptr);
@@ -362,7 +428,7 @@ static bool held_for_now(DWORD error, ULONGLONG started, DWORD *wait) {
 // that reason, as nothing will change it.
 bool os_rename_directory(String from, String to) {
     Arena scratch = arena_make(1024);
-    wchar_t *wfrom = to_wide(&scratch, from), *wto = to_wide(&scratch, to);
+    wchar_t *wfrom = to_wide_path(&scratch, from), *wto = to_wide_path(&scratch, to);
     ULONGLONG started = GetTickCount64();
     DWORD wait = 1;
     bool ok = false;
@@ -392,7 +458,7 @@ bool os_rename_directory(String from, String to) {
 // leave `to` without the new file's bytes.
 bool os_replace_file(String from, String to) {
     Arena scratch = arena_make(1024);
-    wchar_t *wfrom = to_wide(&scratch, from), *wto = to_wide(&scratch, to);
+    wchar_t *wfrom = to_wide_path(&scratch, from), *wto = to_wide_path(&scratch, to);
     ULONGLONG started = GetTickCount64();
     DWORD wait = 1;
     bool ok = false;
@@ -418,11 +484,11 @@ bool os_replace_file(String from, String to) {
 // is a reparse point is a link only as os_file_kind tells one, a name
 // surrogate: one that's a reparse point for how it's stored (OneDrive's
 // folders) is a real directory, and emptied. One that can't be told is
-// taken for a link, never gone into. A file,
-// a link to one among them, is removed with DeleteFileW, which refuses a
-// read-only one, so that attribute is cleared first.
+// taken for a link, never gone into. Anything else, a file or a link to
+// one, is removed with DeleteFileW, which refuses a read-only file, so
+// that attribute is cleared first.
 static bool remove_entry(Arena *a, String path) {
-    wchar_t *wpath = to_wide(a, path);
+    wchar_t *wpath = to_wide_path(a, path);
     DWORD attributes = GetFileAttributesW(wpath);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         DWORD error = GetLastError();
@@ -461,6 +527,18 @@ u64 os_process_id() {
     return GetCurrentProcessId();
 }
 
+// A process whose exit code is STILL_ACTIVE (259) is running, or ended
+// with that code, which counts as running: a directory left is no harm.
+bool os_process_alive(u64 pid) {
+    if (pid > 0xffffffff) return false;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!process) return GetLastError() != ERROR_INVALID_PARAMETER;
+    DWORD code = 0;
+    bool running = !GetExitCodeProcess(process, &code) || code == STILL_ACTIVE;
+    CloseHandle(process);
+    return running;
+}
+
 static int compare_strings(const void *x, const void *y) {
     const String *a = (const String *)x, *b = (const String *)y;
     s64 n = a->count < b->count ? a->count : b->count;
@@ -471,7 +549,7 @@ static int compare_strings(const void *x, const void *y) {
 
 bool os_list_directory(Arena *a, String dir, Array<String> *names) {
     WIN32_FIND_DATAW found;
-    HANDLE search = FindFirstFileW(to_wide(a, string_printf(a, STR_FMT "\\*", STR_ARG(dir))), &found);
+    HANDLE search = FindFirstFileW(to_wide_path(a, string_printf(a, STR_FMT "\\*", STR_ARG(dir))), &found);
     if (search == INVALID_HANDLE_VALUE) return os_fail();
     s64 first = names->count;
     do {
@@ -858,6 +936,26 @@ bool os_environment(Arena *a, String name, String *value) {
 // GetFullPathNameW fails only for a path too long for it (32,767
 // characters), or an empty one, which --link's caller never gives; the path
 // as given is then the best there is.
+// Opened for nothing but its name, following links, as os_file_id opens a
+// file. The name comes in the \\?\ form, \\?\C:\x or \\?\UNC\server\share,
+// which is given back as C:\x or \\server\share.
+String os_real_path(Arena *a, String path) {
+    HANDLE file = CreateFileW(to_wide_path(a, path), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return path;
+    DWORD room = GetFinalPathNameByHandleW(file, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    wchar_t *name = room ? arena_new_array<wchar_t>(a, room) : nullptr;
+    DWORD n = name ? GetFinalPathNameByHandleW(file, name, room, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) : 0;
+    CloseHandle(file);
+    if (!n || n >= room) return path;
+    String real = from_wide(a, name, (int)n);
+    if (real.count >= 8 && memcmp(real.data, "\\\\?\\UNC\\", 8) == 0) {
+        return string_printf(a, "\\\\" STR_FMT, STR_ARG(string_slice(real, 8, real.count - 8)));
+    }
+    if (real.count >= 4 && memcmp(real.data, "\\\\?\\", 4) == 0) return string_slice(real, 4, real.count - 4);
+    return real;
+}
+
 String os_absolute_path(Arena *a, String path) {
     wchar_t *wpath = to_wide(a, path);
     DWORD n = GetFullPathNameW(wpath, 0, nullptr, nullptr);

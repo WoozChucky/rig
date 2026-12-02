@@ -10,15 +10,27 @@
 // file and base.cpp looks inside them. Array's and String's fields are
 // public, because the rest of the compiler reads them directly.
 //
-// At the end, helpers on bytes that need nothing else: making a path
-// absolute (milestone 2c's debug information), the path a #load names and
-// whether a path names a .rig file (issue #112), MD5 (the debug
-// information's too), and SHA-256, CRC-32 and hex digits (a library's
-// checksum and its archive's, issue #253).
+// At the end, helpers on bytes that need nothing else: making a path absolute
+// (milestone 2c's debug information) and joining one (a cached library's,
+// issue #253), the path a #load names and whether a path names a .rig file
+// (issue #112), MD5 (the debug information's too), and SHA-256, CRC-32, UTF-8
+// and hex digits (a library's checksum, its archive's, and its names, issue
+// #253).
 
 #pragma once
 
 #include "common.h"
+
+// Whether the compiler runs on Windows: the host whose paths it reads and
+// writes, whichever system a program is built for (target_host() answers
+// that, the LLVM backend's, which the front end doesn't depend on). The
+// compiler building rig answers it, as it does for all.cpp's choice of
+// os_windows.cpp.
+#ifdef _WIN32
+static const bool HOST_IS_WINDOWS = true;
+#else
+static const bool HOST_IS_WINDOWS = false;
+#endif
 
 // ---------------------------------------------------------------------------
 // Arena
@@ -78,6 +90,7 @@ u64 arena_reserved(Arena *a);
 // Gives the memory back to the system. The arena can be used again after,
 // as if new. Fine on an arena never used.
 void arena_free(Arena *a);
+
 
 template<typename T>
 T *arena_new(Arena *a) {
@@ -184,6 +197,18 @@ void array_free(Array<T> *a) {
     free(a->data);  // free(nullptr) does nothing, so a never-used array is fine
     *a = {};
 }
+
+// The room arena_adopt needs before an array's bytes: its record of them.
+const s64 ARENA_ADOPT_ROOM = sizeof(Arena_Block);
+
+// Hands the bytes of `bytes`, an array on the heap, to the arena `a`
+// without copying them, as a block of its own, freed with the arena's;
+// *bytes is left empty. Their first ARENA_ADOPT_ROOM bytes are room the
+// caller left for the arena's record of the block, and what's after them
+// is returned, the arena's from now. For a result too big to copy
+// cheaply, built in an array as it grows: gzip's unpacked archive, up to
+// 1 GiB, which a copy would hold twice at once.
+String arena_adopt(Arena *a, Array<u8> *bytes);
 
 // ---------------------------------------------------------------------------
 // Table
@@ -360,6 +385,11 @@ String path_absolute(Arena *a, String directory, String path, bool windows);
 // relative, it's read from the directory rig runs in, as `from` is.
 String load_path(Arena *a, String from, String written, bool windows);
 
+// `directory`, then `name` after the host's separator, in the arena; with
+// no separator doubled when the directory ends in one already, as a root
+// does ("C:\", "/"). Nothing is looked at on the disk.
+String path_join(Arena *a, String directory, String name);
+
 // Whether the path ends in .rig, in any case: on Windows HELLO.RIG and
 // hello.rig are the same file, and on Linux .RIG is still plainly meant.
 // rig build and rig check take only such a file, and a #load only names one.
@@ -376,9 +406,23 @@ void md5(String bytes, u8 out[16]);
 // order they're written: printed as 64 hex digits from out[0], it's what
 // sha256sum shows. A library's checksum in rig.lock is one (issue #253):
 // unlike MD5, for which anyone can make two different files with one
-// digest, no one can make two files with the same SHA-256, so a library's
-// author can't swap one tree for another under one checksum.
+// digest, no one is known to be able to make two files with the same
+// SHA-256, so a library's author can't swap one tree for another under one
+// checksum.
 void sha256(String bytes, u8 out[32]);
+
+// SHA-256 over bytes that come in pieces, as a file read a part at a time
+// (the cache hashes a tree back from the disk so, holding one part of a
+// file at a time, not the file): sha256_begin, then sha256_add with each
+// piece in order, then sha256_end gives what sha256 would for them joined.
+struct Sha256 {
+    u32 state[8];
+    u8 block[64];  // the bytes of a block not yet whole
+    u64 count;     // the bytes added so far
+};
+void sha256_begin(Sha256 *s);
+void sha256_add(Sha256 *s, String bytes);
+void sha256_end(Sha256 *s, u8 out[32]);
 
 // gzip's CRC-32 of `bytes` (RFC 1952: the reflected polynomial 0xEDB88320,
 // the one zlib and PNG use too), continuing from `crc`, the CRC-32 of the
@@ -386,6 +430,21 @@ void sha256(String bytes, u8 out[32]);
 // so it can be taken over data that comes in pieces. Of nothing it's 0.
 // A checksum against accidents only, which is what gzip asks of it.
 u32 crc32(String bytes, u32 crc = 0);
+
+// The length of the UTF-8 character that starts at s.data[at], 1 to 4
+// bytes (at must be inside s), or 0 when the bytes there aren't one (RFC 3629): a byte no
+// character starts with, a character cut short, one written in more bytes
+// than it needs (an overlong form, which a careless reader would take for
+// the shorter character, a '/' or a '.'), a UTF-16 surrogate, or a number
+// past U+10FFFF. The lead byte rules out 2-byte overlong forms and anything
+// past U+13FFFF; the second byte's range rules out the rest: 3- and 4-byte
+// overlong forms, the surrogates, and U+110000 to U+13FFFF.
+int utf8_length(String s, s64 at);
+
+// Whether `s` is UTF-8 throughout: each of its characters utf8_length's.
+// For names and words a user wrote, which messages show and a host's file
+// system holds: a library's archive's names, and a lock's URLs and tags.
+bool utf8_valid(String s);
 
 // `count` bytes as 2 * count lowercase hex digits, each byte's high digit
 // first, in the arena: how a digest is written. Zero-terminated (the zero

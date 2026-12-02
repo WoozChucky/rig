@@ -11,9 +11,9 @@
 // connection: only rig fetch and rig get (package.h) fill it.
 //
 // Where the cache is, in this order:
-//   RIG_CACHE, when it's set and not empty, made absolute from the current
-//     directory: for tests, which must never touch the user's own, and for
-//     anyone who wants it elsewhere;
+//   RIG_CACHE, when it's set and not empty, which must be absolute: for
+//     tests, which must never touch the user's own, and for anyone who
+//     wants it elsewhere;
 //   Windows: LOCALAPPDATA\rig\cache, when LOCALAPPDATA is absolute (the
 //     place for a user's data that is no roaming profile's, as a cache
 //     isn't);
@@ -26,13 +26,14 @@
 //
 // A tree goes into the cache whole or not at all (cache_install): written
 // into a temporary directory of its own beside the trees,
-// CACHE/.partial-PID-N/, hashed back from the disk, and only then renamed
-// to its checksum's name, in one step. So a build, or another rig fetching
-// the same tree, sees it whole or not at all, never half written, and a
-// sha256-HEX directory holds the files with that checksum as they were on
-// the disk when it was named so. A .partial-* directory is never read: one
-// left by a rig that was killed may be deleted. Nothing is ever removed
-// from the cache but those, and its files are left writable.
+// CACHE/sha256-HEX.partial-PID-N/, hashed back from the disk, and only then
+// renamed to its checksum's name, in one step. So a build, or another rig
+// fetching the same tree, sees it whole or not at all, never half written,
+// and a sha256-HEX directory holds the files with that checksum as they
+// were on the disk when it was named so. A .partial-* directory is never
+// read: one left by a rig that was killed is removed by the next install,
+// once its process is gone. Nothing is ever removed from the cache but
+// those, and its files are left writable.
 
 #pragma once
 
@@ -41,17 +42,18 @@
 
 // The cache's directory, by the rules above, from the values given: the
 // environment's (cache_directory), or a test's, for either host on either
-// (`windows`). `current_directory` is what a relative RIG_CACHE is made
-// absolute from. The result is absolute, with `windows`' separators
+// (`windows`). The result is absolute, with `windows`' separators
 // (path_absolute), in the arena. False with *why when there's none:
-//   there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set                (windows)
+//   RIG_CACHE must be an absolute path, as in C:\rig-cache                           (Windows)
+//   RIG_CACHE must be an absolute path, as in /var/tmp/rig-cache                     (Linux)
+//   there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set                (Windows)
 //   there's no cache directory: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set        (Linux)
 // a relative LOCALAPPDATA, XDG_CACHE_HOME or HOME counting as not set.
-bool cache_directory_from(Arena *a, bool windows, String current_directory, String rig_cache, String local_app_data,
-                          String xdg_cache_home, String home, String *directory, String *why);
+bool cache_directory_from(Arena *a, bool windows, String rig_cache, String local_app_data, String xdg_cache_home,
+                          String home, String *directory, String *why);
 
-// cache_directory_from with this process's environment (os_environment),
-// its current directory, and the host's rules.
+// cache_directory_from with this process's environment (os_environment)
+// and the host's rules.
 bool cache_directory(Arena *a, String *directory, String *why);
 
 // The directory of the tree with `checksum` ("sha256-HEX") in `cache`: the
@@ -61,23 +63,29 @@ String cache_tree_path(Arena *a, String cache, String checksum);
 
 // Puts the tree `files` (tar_files', whose paths are safe to write on every
 // host) in `cache`, as the tree with `checksum`, by the steps above:
-//   1. when CACHE/checksum is a directory, it's there already: done;
-//   2. else the cache is made, with its parents, and the files are written
-//      into a new CACHE/.partial-PID-N/, with the directories they need
+//   1. when CACHE/checksum is a directory, it's there already: done; when
+//      it's anything else, a link or a file, it's refused, as the rename
+//      would never replace it;
+//   2. else the cache is made, with its parents, the temporary directories
+//      of rigs that have ended are removed, and the files are written into
+//      a new CACHE/checksum.partial-PID-N/, with the directories they need
 //      (PID os_process_id's, N a number this process counts up for each
-//      name it tries; a name that's taken, by anything, is passed over);
+//      name it tries; a name that's taken, by anything, is passed over),
+//      a name longer than CACHE/checksum, so a path too long for the host
+//      fails here or in step 3, not once the tree is renamed;
 //   3. that directory is hashed from the disk (tree_hash_directory), which
 //      catches whatever the file system did to the names or the bytes, and
 //      must have `checksum`;
 //   4. it's renamed to CACHE/checksum (os_rename_directory, which never
 //      replaces);
 //   5. should the rename fail because CACHE/checksum is a directory by now,
-//      another rig installed the same tree meanwhile, and its is as good:
+//      another rig installed the same tree meanwhile, as good as this one:
 //      the temporary directory is removed, and it's done.
 // True when the tree is there, now or already. False with *why, in the
 // arena, when anything failed, the temporary directory then removed, so
 // nothing of the tree is left:
 //   cannot write 'PATH': MESSAGE                       (the system's MESSAGE)
+//   'CACHE/checksum' in the cache is a link            (or isn't a directory)
 //   what was written has the checksum sha256-X, not sha256-Y
 // or tree_hash_directory's reasons. The caller has checked the files'
 // checksum already (tree_hash); the second check is of what the disk holds.

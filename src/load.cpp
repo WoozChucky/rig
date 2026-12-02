@@ -6,18 +6,6 @@
 #include "checker.h"
 #include "os.h"
 
-// The paths are the host's: the files are read on it, whichever system the
-// program is built for. target_host() == TARGET_WINDOWS_X64 would answer
-// the same, but target_host() is the LLVM backend's (declared in ir.h),
-// which the front end doesn't depend on, and all.cpp includes it after the
-// loader; so here it's the compiler building rig that answers, as it does
-// for all.cpp's choice of os_windows.cpp.
-#ifdef _WIN32
-static const bool HOST_IS_WINDOWS = true;
-#else
-static const bool HOST_IS_WINDOWS = false;
-#endif
-
 // How the loader knows a file (load.h). By its id (os_file_id) when it has
 // one, `bytes` the id's 24 bytes. One with none is known by its path made
 // absolute (path_absolute), its case folded as the system folds names'
@@ -62,16 +50,6 @@ Module_Places module_places(Arena *a) {
     places.places[0] = path_absolute(a, rig_directory, str("modules"), HOST_IS_WINDOWS);
     places.places[1] = path_absolute(a, rig_directory, str("../modules"), HOST_IS_WINDOWS);
     return places;
-}
-
-// `directory`, absolute, then `name` after the host's separator, in the
-// arena; with no separator doubled when the directory is a root, which
-// ends in one already ("C:\", "/").
-static String path_join(Arena *a, String directory, String name) {
-    bool ends_in_one = directory.count > 0 && (directory.data[directory.count - 1] == MODULE_SEPARATOR ||
-                                               (HOST_IS_WINDOWS && directory.data[directory.count - 1] == '/'));
-    if (ends_in_one) return string_printf(a, STR_FMT STR_FMT, STR_ARG(directory), STR_ARG(name));
-    return string_printf(a, STR_FMT "%c" STR_FMT, STR_ARG(directory), MODULE_SEPARATOR, STR_ARG(name));
 }
 
 // The module NAME's module.rig in `place`, a directory holding modules, or
@@ -233,6 +211,18 @@ static bool read_dependency(Arena *a, const Project *project, Array<Lock_Depende
                                  STR_ARG(load_shown_name(a, url)));
         return false;
     }
+    // The URL and the tag are shown in messages, and the tag is a path
+    // where a file:// URL's archive is: bytes that aren't UTF-8 would
+    // garble the one and name no file every host can hold. Neither is
+    // shown, as it can't be shown as it is.
+    if (!utf8_valid(url)) {
+        *message = str("the line's URL isn't UTF-8");
+        return false;
+    }
+    if (!utf8_valid(tag)) {
+        *message = str("the line's tag isn't UTF-8");
+        return false;
+    }
     if (!lock_tag_is_valid(tag)) {
         *message = string_printf(a, "'" STR_FMT "' isn't a tag's name", STR_ARG(load_shown_name(a, tag)));
         return false;
@@ -255,6 +245,11 @@ static bool read_dependency(Arena *a, const Project *project, Array<Lock_Depende
             s64 end = start;
             while (end < list.count && list.data[end] != ',') end++;
             String needed_by = string_slice(list, start, end - start);
+            if (needed_by.count == 0) {
+                *message = string_printf(a, "via's list '" STR_FMT "' has an empty name; its names are joined by ','",
+                                         STR_ARG(load_shown_name(a, list)));
+                return false;
+            }
             if (!is_module_name(needed_by)) {
                 *message = not_a_module_name(a, needed_by);
                 return false;
@@ -264,11 +259,31 @@ static bool read_dependency(Arena *a, const Project *project, Array<Lock_Depende
         }
     }
     // A name twice, as a merge of two branches that each added it leaves:
-    // which line is meant is the user's to say.
+    // which line is meant is the user's to say. And a library under two
+    // names, its URL and tag or its files another line's (spec 10.9): a
+    // library has one name in a project, as two would compile it twice,
+    // with two copies of its types that don't match. rig get never writes
+    // either.
     for (s64 i = 0; i < earlier.count; i++) {
-        if (string_eq(earlier.data[i].name, name)) {
+        const Lock_Dependency *other = &earlier.data[i];
+        if (string_eq(other->name, name)) {
             *message = string_printf(a, "'" STR_FMT "' is in rig.lock twice; it's first at line %lld", STR_ARG(name),
-                                     (long long)earlier.data[i].line);
+                                     (long long)other->line);
+            return false;
+        }
+        if (string_eq(other->url, url) && string_eq(other->tag, tag)) {
+            *message = string_printf(a,
+                                     "'" STR_FMT "' is " STR_FMT " at " STR_FMT ", which is '" STR_FMT
+                                     "' at line %lld; a library has one name in a project",
+                                     STR_ARG(name), STR_ARG(load_shown_name(a, url)), STR_ARG(tag),
+                                     STR_ARG(other->name), (long long)other->line);
+            return false;
+        }
+        if (string_eq(other->checksum, checksum)) {
+            *message = string_printf(a,
+                                     "'" STR_FMT "' has the files of '" STR_FMT
+                                     "', at line %lld, its checksum the same; a library has one name in a project",
+                                     STR_ARG(name), STR_ARG(other->name), (long long)other->line);
             return false;
         }
     }
@@ -419,8 +434,8 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why) 
 // The module.rig of `dependency`'s tree in `project`'s cache (module_find's
 // third place), trusted by its directory's name: nothing is hashed, and
 // nothing fetched, so a build stays offline (spec 10.9). {} with *why when
-// it can't be used: no cache, no tree there (never fetched), or a tree with
-// no module.rig at its top, in the arena.
+// it can't be used: no cache, no tree there (never fetched), a link there,
+// or a tree with no module.rig at its top, in the arena.
 static String locked_module(Arena *a, const Project *project, const Lock_Dependency *dependency, String *why) {
     String shown = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(dependency->name),
                                  STR_ARG(dependency->tag));
@@ -430,8 +445,16 @@ static String locked_module(Arena *a, const Project *project, const Lock_Depende
         return {};
     }
     String tree = cache_tree_path(a, project->cache, dependency->checksum);
-    if (!os_file_exists(tree)) {
+    File_Kind kind = os_file_kind(tree);
+    if (kind == FILE_KIND_NONE) {
         *why = string_printf(a, STR_FMT " isn't in the cache; run rig fetch", STR_ARG(shown));
+        return {};
+    }
+    // A link there, put by hand, is never followed: rig fetch refuses to
+    // install over it, and what it reaches has no checksum's name.
+    if (kind == FILE_KIND_LINK) {
+        *why = string_printf(a, STR_FMT " is a link in the cache, at " STR_FMT "; delete it and run rig fetch",
+                             STR_ARG(shown), STR_ARG(tree));
         return {};
     }
     String module = path_join(a, tree, str("module.rig"));

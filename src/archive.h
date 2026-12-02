@@ -42,11 +42,12 @@ bool inflate(String in, s64 *used, u64 limit, Array<u8> *out, const char **why);
 //   its compressed data is damaged: WHY            (WHY: inflate's)
 //   its CRC-32 doesn't match what it unpacks to
 //   the size it records doesn't match what it unpacks to
-//   it unpacks to more than 1 GiB, which rig doesn't unpack
+//   it unpacks to more than LIMIT, which rig doesn't unpack
 //
-// and a few about the header (another compression method, a reserved flag,
-// a header CRC that doesn't match), or bytes after the last member that
-// aren't another one.
+// (LIMIT `limit` as archive_size_text writes it: 1 GiB for
+// ARCHIVE_MAX_BYTES), and a few about the header (another compression
+// method, a reserved flag, a header CRC that doesn't match), or bytes after
+// the last member that aren't another one.
 bool gzip_unpack(Arena *a, String bytes, u64 limit, String *out, String *why);
 
 // A number of bytes as a message gives a limit: in the largest of GiB, MiB
@@ -84,12 +85,17 @@ struct Archive_File {
 //     : * ? " < > |, a segment ending in a dot or a space, or a device
 //     name (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9, COM and LPT with a
 //     superscript 1, 2 or 3, CONIN$, CONOUT$);
-//   - two paths that differ only in ASCII case, which Windows makes one;
+//   - a name with the form of a Windows short name (8.3), LONGFI~1.RIG,
+//     which Windows may take for another file's, longfilename.rig;
+//   - two paths that differ only in case, which Windows makes one: in
+//     any letters' case, by Unicode's simple case folding (case_folding.h),
+//     so é and É, σ, ς and Σ;
 //   - a segment below the top directory that isn't UTF-8 or is longer
 //     than 255 bytes, or an entry name longer than 4096 bytes;
-//   - a header whose checksum is wrong, data that ends early, a size past
-//     what an octal size field holds (GNU's base-256), and anything that
-//     isn't tar.
+//   - a header whose checksum is wrong, data that ends early, a size field
+//     that isn't octal or one past what it holds (GNU's base-256), a pax
+//     header whose records aren't LENGTH KEY=VALUE or whose size is past
+//     2^62 bytes, and anything that isn't tar.
 //
 // False with *why a sentence naming the entry as the archive names it,
 // "'rig-json-v1/link.rig' is a symbolic link; rig unpacks only files and
@@ -109,8 +115,11 @@ bool archive_files(Arena *a, String bytes, Array<Archive_File> *files, String *w
 //   cd TREE && find . -type f -printf '%P\n' | LC_ALL=C sort |
 //       xargs -r -d '\n' sha256sum -- | sha256sum
 //
-// (-r runs nothing for an empty tree, which would hash nothing's own line;
-// -- keeps a path starting with '-' from being taken for an option.)
+// (-r runs no sha256sum for an empty tree: without it, xargs would run one
+// with no files, which hashes its empty input and prints a line of its
+// own, "e3b0...  -", so the result would be the hash of that line, not of
+// no lines. -- keeps a path starting with '-' from being taken for an
+// option.)
 //
 // It's Go's h1 tree hash (dirhash.Hash1), written in hex rather than
 // base64. Only the files' paths and bytes count: not their order in the
@@ -120,3 +129,16 @@ bool archive_files(Arena *a, String bytes, Array<Archive_File> *files, String *w
 // return, which tar_files ensures. `files` itself isn't changed: a copy is
 // sorted.
 String tree_hash(Arena *a, Array<Archive_File> files);
+
+// One file's line of the tree hash: its path, as an Archive_File's, and
+// the SHA-256 of its bytes.
+struct Tree_Hash_Line {
+    String path;
+    u8 digest[32];
+};
+
+// The tree hash of the files whose lines are `lines`, which tree_hash
+// makes from the files' bytes, and the cache from bytes it reads from the
+// disk a part at a time (Sha256), never holding a whole file. `lines`
+// itself isn't changed: a copy is sorted.
+String tree_hash_lines(Arena *a, Array<Tree_Hash_Line> lines);

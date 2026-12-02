@@ -8,7 +8,7 @@
 
 #include <time.h>  // time(), for the timeouts
 #ifndef _WIN32
-#include <errno.h>         // errno, EISDIR, EINVAL, ENOENT, ENOMEM (mincore's), ENOTDIR
+#include <errno.h>         // errno, EEXIST, EISDIR, EINVAL, ENOENT, ENOMEM (mincore's), ENOTDIR
 #include <fcntl.h>         // O_WRONLY, for the crash hook's child
 #include <signal.h>        // SIGSEGV, the touched reservation's death
 #include <spawn.h>         // posix_spawn, for the crash hook's child
@@ -17,7 +17,7 @@
 #include <sys/resource.h>  // getrlimit, setrlimit, for a deep tree's removal
 #include <sys/stat.h>      // mkfifo
 #include <sys/wait.h>      // waitpid, WIFSIGNALED and WTERMSIG, for the crash hook's child
-#include <unistd.h>        // symlink, unlink, sysconf
+#include <unistd.h>        // symlink, unlink, sysconf, getpid
 #endif
 
 #ifdef _WIN32
@@ -1161,6 +1161,28 @@ TEST(os_remove_tree_removes_a_deep_tree_with_few_descriptors) {
 }
 #endif
 
+TEST(os_environment_reads_variables) {
+    // A variable that isn't set is false; PATH is set on every host the
+    // tests run on. One set to "" is set, and empty; one outside ASCII is
+    // UTF-8 (on Windows set in UTF-16, as GetEnvironmentVariableW reads
+    // it, variable_set).
+    Arena a = arena_make();
+    String value = {};
+    CHECK(!os_environment(&a, str("RIG_NO_SUCH_VARIABLE_FOR_THE_TESTS"), &value));
+    CHECK(os_environment(&a, str("PATH"), &value));
+    CHECK(value.count > 0);
+    Saved_Variable saved = variable_save(&a, "RIG_OS_TEST_VALUE");
+    variable_set(&a, "RIG_OS_TEST_VALUE", "");
+    value = str("x");
+    CHECK(os_environment(&a, str("RIG_OS_TEST_VALUE"), &value));
+    CHECK_EQ(value.count, 0);
+    variable_set(&a, "RIG_OS_TEST_VALUE", "C:\\Jo\xC3\xA3o Silva\\\xE6\x97\xA5\xE6\x9C\xAC");
+    CHECK(os_environment(&a, str("RIG_OS_TEST_VALUE"), &value));
+    CHECK_STR(value, "C:\\Jo\xC3\xA3o Silva\\\xE6\x97\xA5\xE6\x9C\xAC");
+    variable_restore(&a, saved);
+    arena_free(&a);
+}
+
 TEST(os_process_id_is_this_process) {
     // Each rig's temporary directories in the cache carry its id, so two
     // never share one.
@@ -1170,6 +1192,80 @@ TEST(os_process_id_is_this_process) {
     CHECK_EQ(os_process_id(), getpid());
 #endif
     CHECK(os_process_id() != 0);
+}
+
+TEST(os_process_alive_tells_a_running_process) {
+    // The cache removes a temporary directory only when its process is
+    // gone. This one is running; no process has the id 999999999 (past
+    // Linux's largest, 2^22, and on Windows no multiple of 4), nor 0 (on
+    // Linux a process group's, on Windows the idle process's, which no rig
+    // is), nor an id past what the system's ids hold.
+    CHECK(os_process_alive(os_process_id()));
+    CHECK(!os_process_alive(999999999));
+    CHECK(!os_process_alive(0));
+    CHECK(!os_process_alive(1ull << 40));
+}
+
+TEST(os_reaches_long_paths) {
+    // A path past 260 characters, which Windows holds its file functions
+    // to unless the path has the \\?\ form (os_windows.cpp gives it one),
+    // is reached as Linux reaches one, by every file function, absolute or
+    // relative to the current directory; a '/' and a ".." in it still
+    // work, as Windows makes the path whole first.
+    Arena a = arena_make();
+    String root = path_absolute(&a, os_current_directory(&a), str(".build/tests/long_paths"), HOST_IS_WINDOWS);
+    CHECK(os_remove_tree(root));
+    String dir = root, relative = str(".build/tests/long_paths"), last = {};
+    for (int i = 0; i < 8; i++) {
+        last = string_printf(&a, "directory-%d-whose-name-is-long-enough", i);
+        dir = string_printf(&a, STR_FMT "%c" STR_FMT, STR_ARG(dir), SEPARATOR, STR_ARG(last));
+        relative = string_printf(&a, STR_FMT "/" STR_FMT, STR_ARG(relative), STR_ARG(last));
+    }
+    CHECK(dir.count > 300);
+    CHECK(os_make_directories(dir));
+    CHECK_EQ(os_file_kind(dir), FILE_KIND_DIRECTORY);
+    String file = string_printf(&a, STR_FMT "%cfile.rig", STR_ARG(dir), SEPARATOR);
+    CHECK(os_write_file(file, str("long\n")));
+    String text = {};
+    CHECK(os_read_file(&a, file, &text));
+    CHECK_STR(text, "long\n");
+    CHECK(os_file_exists(file));
+    CHECK(os_is_file(file));
+    CHECK(os_file_readable(file));
+    CHECK_EQ(os_file_kind(file), FILE_KIND_FILE);
+    u64 id[3] = {}, other_id[3] = {};
+    CHECK(os_file_id(file, id));
+    String other = string_printf(&a, STR_FMT "/../" STR_FMT "/file.rig", STR_ARG(dir), STR_ARG(last));
+    CHECK(os_read_file(&a, other, &text));
+    CHECK_STR(text, "long\n");
+    CHECK(os_file_id(other, other_id));
+    CHECK(memcmp(id, other_id, sizeof id) == 0);
+    String relative_file = string_printf(&a, STR_FMT "/file.rig", STR_ARG(relative));
+    CHECK(os_read_file(&a, relative_file, &text));
+    CHECK_STR(text, "long\n");
+    CHECK(os_file_id(relative_file, other_id));
+    CHECK(memcmp(id, other_id, sizeof id) == 0);
+    Array<String> names = {};
+    CHECK(os_list_directory(&a, dir, &names));
+    CHECK_EQ(names.count, 1);
+    if (names.count == 1) CHECK_STR(names[0], "file.rig");
+    array_free(&names);
+    bool taken = true;
+    String made = string_printf(&a, STR_FMT "%cmade", STR_ARG(dir), SEPARATOR);
+    CHECK(os_make_new_directory(made, &taken));
+    CHECK(!os_make_new_directory(made, &taken));
+    CHECK(taken);
+    String renamed = string_printf(&a, STR_FMT "%crenamed", STR_ARG(dir), SEPARATOR);
+    CHECK(os_rename_directory(made, renamed));
+    CHECK_EQ(os_file_kind(renamed), FILE_KIND_DIRECTORY);
+    String partial = string_printf(&a, STR_FMT "%cfile.partial", STR_ARG(dir), SEPARATOR);
+    CHECK(os_write_file(partial, str("new\n")));
+    CHECK(os_replace_file(partial, file));
+    CHECK(os_read_file(&a, file, &text));
+    CHECK_STR(text, "new\n");
+    CHECK(os_remove_tree(str(".build/tests/long_paths")));
+    CHECK_EQ(os_file_kind(root), FILE_KIND_NONE);
+    arena_free(&a);
 }
 
 // Issue #77: the compiler works on a stack of its own, RIG_STACK_SIZE (8 MB)

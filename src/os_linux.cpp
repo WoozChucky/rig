@@ -76,6 +76,30 @@ bool os_read_file(Arena *a, String path, String *out) {
     return true;
 }
 
+bool os_read_file_parts(String path, void (*take)(void *context, String part), void *context) {
+    Arena scratch = arena_make(1024);
+    struct stat st;
+    int fd = open_to_read(&scratch, path, &st);
+    arena_free(&scratch);
+    if (fd < 0) return false;
+    const s64 PART = 1 << 20;
+    u8 *buffer = (u8 *)heap_realloc(nullptr, PART);
+    bool ok = true;
+    for (;;) {
+        ssize_t n = read(fd, buffer, (size_t)PART);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            ok = os_fail();
+            break;
+        }
+        if (n == 0) break;
+        take(context, String{buffer, (s64)n});
+    }
+    free(buffer);
+    close(fd);
+    return ok;
+}
+
 bool os_file_readable(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
@@ -268,9 +292,14 @@ bool os_rename_directory(String from, String to) {
     return result == 0;
 }
 
+// The mode is copied as best it can be: a `to` that isn't there, or a
+// chmod refused, leaves `from`'s as it was made.
 bool os_replace_file(String from, String to) {
     Arena scratch = arena_make(1024);
-    bool ok = rename(string_cstr(&scratch, from), string_cstr(&scratch, to)) == 0;
+    const char *c_from = string_cstr(&scratch, from), *c_to = string_cstr(&scratch, to);
+    struct stat st;
+    if (stat(c_to, &st) == 0 && S_ISREG(st.st_mode)) chmod(c_from, st.st_mode & 07777);
+    bool ok = rename(c_from, c_to) == 0;
     if (!ok) os_fail();
     arena_free(&scratch);
     return ok;
@@ -371,6 +400,13 @@ bool os_remove_tree(String path) {
 
 u64 os_process_id() {
     return (u64)getpid();
+}
+
+bool os_process_alive(u64 pid) {
+    // A pid_t is an int: one past it, or 0 and below (a process group's
+    // to kill), is no process's.
+    if (pid == 0 || pid > 0x7fffffff) return false;
+    return kill((pid_t)pid, 0) == 0 || errno == EPERM;
 }
 
 static int compare_strings(const void *x, const void *y) {
@@ -673,6 +709,14 @@ bool os_environment(Arena *a, String name, String *value) {
     }
     *value = string_copy(a, str(found));
     return true;
+}
+
+String os_real_path(Arena *a, String path) {
+    char *real = realpath(string_cstr(a, path), nullptr);
+    if (!real) return path;
+    String result = string_copy(a, str(real));
+    free(real);
+    return result;
 }
 
 String os_absolute_path(Arena *a, String path) {

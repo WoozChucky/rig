@@ -116,6 +116,27 @@ TEST(file_url_archive_rules) {
 #ifdef _WIN32
     CHECK_STR(url_archive(&a, project, "file://\\", "v1", &found), "'file://\\' names no directory");
     CHECK(!found);
+    // On Windows, a share on a server, reached over the network, and a
+    // device's path are refused, however their separators are written:
+    // only a drive's directory, or the project's, is read.
+    const char *not_local[] = {"file:////h/s/x", "file://\\\\h\\s\\x", "file:///\\h/s", "file:////./pipe/x",
+                               "file:////?/C:/x", "file://%5C%5Ch%5Cs"};
+    for (const char *url : not_local) {
+        CHECK_STR(url_archive(&a, project, url, "v1", &found),
+                  string_cstr(&a, string_printf(&a,
+                                                "'%s' names a network share or a device; rig reads file:// "
+                                                "archives only from local directories",
+                                                url)));
+        CHECK(!found);
+    }
+    // A path that starts with one separator is the current drive's root's.
+    CHECK_STR(url_archive(&a, project, "file:///m", "v1", &found), "C:\\m\\v1.tar.gz");
+    CHECK(found);
+#else
+    // On Linux two separators are one, and a share's is a directory like
+    // any other.
+    CHECK_STR(url_archive(&a, project, "file:////h/s/x", "v1", &found), "/h/s/x/v1.tar.gz");
+    CHECK(found);
 #endif
     // Only a file:// URL names an archive on the disk.
     CHECK_STR(url_archive(&a, project, "https://github.com/WoozChucky/rig-json", "v1", &found),

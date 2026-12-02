@@ -691,7 +691,8 @@ TEST(gzip_header_fields) {
     String out, why;
     CHECK(gzip_unpack(&a, two, ARCHIVE_MAX_BYTES, &out, &why));
     CHECK_STR(out, "some text\nsome text\n");
-    CHECK_STR(gzip_refusal(&a, joined(&a, plain, str("xyz"))), "it has bytes after its compressed data that aren't gzip");
+    CHECK_STR(gzip_refusal(&a, joined(&a, plain, str("xyz"))),
+              "it has bytes after its compressed data that aren't gzip");
     CHECK_STR(gzip_refusal(&a, joined(&a, plain, gzip_wrap(&a, from_hex(&a, "030200"), str("xxx"), 0))),
               "its compressed data is damaged: a back-reference reaches before the start");
 
@@ -1110,6 +1111,17 @@ TEST(tar_refusals) {
               "error: 't/' and 'u' are in two top directories; rig takes archives whose files are all in one "
               "directory, as a tag's archive is");
 
+    // The top directory's name is never checked, as it's never written: a
+    // device's name, one ending in a dot, one holding a backslash or a
+    // colon, or one that isn't UTF-8, is taken, and the paths come out
+    // without it.
+    const char *tops[] = {"CON", "x.", "a\\b", "C:", "\xff", "LONGDI~1"};
+    for (const char *top : tops) {
+        Tar_Entry under[] = {entry(string_cstr(&a, string_printf(&a, "%s/", top)), '5'),
+                             entry(string_cstr(&a, string_printf(&a, "%s/m.rig", top)), '0', "1")};
+        CHECK_STR(tar_refusal(&a, under, 2), "m.rig=1\n");
+    }
+
     // A path twice, or both a file and a directory, however it's written.
     Tar_Entry twice[] = {entry("t/a.rig", '0', "1"), entry("t/a.rig", '0', "2")};
     CHECK_STR(tar_refusal(&a, twice, 2), "error: 't/a.rig' is in the archive twice");
@@ -1200,6 +1212,53 @@ TEST(tar_refusals) {
     CHECK_STR(tar_refusal(&a, case_prefix, 2), "A=1\na.rig=2\n");
     Tar_Entry case_prefix_dir[] = {entry("t/A/x.rig", '0', "1"), entry("t/a.rig", '0', "2")};
     CHECK_STR(tar_refusal(&a, case_prefix_dir, 2), "A/x.rig=1\na.rig=2\n");
+    // In any letters' case, not ASCII's alone, by Unicode's simple case
+    // folding: é and É, σ, ς and Σ, as files and as directories; the
+    // Kelvin sign, three bytes in UTF-8, and k, one; and the dotless ı and
+    // i, which Windows both takes for I. Each pair is named in the
+    // archive's order.
+    Tar_Entry e_cases[] = {entry("t/\xc3\xa9.rig"), entry("t/\xc3\x89.rig")};
+    CHECK_STR(tar_refusal(&a, e_cases, 2), "error: 't/\xc3\xa9.rig' and 't/\xc3\x89.rig' differ only in case");
+    Tar_Entry e_dir_cases[] = {entry("t/\xc3\xa9/x.rig"), entry("t/a.rig"), entry("t/\xc3\x89/y.rig")};
+    CHECK_STR(tar_refusal(&a, e_dir_cases, 3), "error: 't/\xc3\xa9' and 't/\xc3\x89' differ only in case");
+    Tar_Entry sigma_cases[] = {entry("t/\xcf\x83.rig"), entry("t/\xce\xa3.rig")};
+    CHECK_STR(tar_refusal(&a, sigma_cases, 2), "error: 't/\xcf\x83.rig' and 't/\xce\xa3.rig' differ only in case");
+    Tar_Entry final_sigma[] = {entry("t/\xcf\x82"), entry("t/\xce\xa3")};
+    CHECK_STR(tar_refusal(&a, final_sigma, 2), "error: 't/\xcf\x82' and 't/\xce\xa3' differ only in case");
+    Tar_Entry kelvin[] = {entry("t/k.rig"), entry("t/\xe2\x84\xaa.rig")};
+    CHECK_STR(tar_refusal(&a, kelvin, 2), "error: 't/k.rig' and 't/\xe2\x84\xaa.rig' differ only in case");
+    Tar_Entry kelvin_dirs[] = {entry("t/\xe2\x84\xaa/x.rig"), entry("t/k/y.rig")};
+    CHECK_STR(tar_refusal(&a, kelvin_dirs, 2), "error: 't/\xe2\x84\xaa' and 't/k' differ only in case");
+    Tar_Entry dotless[] = {entry("t/\xc4\xb1.rig"), entry("t/i.rig")};
+    CHECK_STR(tar_refusal(&a, dotless, 2), "error: 't/\xc4\xb1.rig' and 't/i.rig' differ only in case");
+    // Letters that don't fold alike are held: the dotted İ, which Windows
+    // takes for itself in upper case, beside i; the sharp s, whose upper
+    // case is two letters, beside ss.
+    Tar_Entry unfolded[] = {entry("t/\xc4\xb0", '0', "1"), entry("t/i", '0', "2"), entry("t/\xc3\x9f", '0', "3"),
+                            entry("t/ss", '0', "4")};
+    CHECK_STR(tar_refusal(&a, unfolded, 4), "\xc4\xb0=1\ni=2\n\xc3\x9f=3\nss=4\n");
+
+    // A name of the form of a Windows short name (8.3), which Windows may
+    // take for another file's: a file, or a directory on the way to one.
+    // Each is refused alone, as which file one names is up to the volume.
+    const char *short_names[] = {"t/LONGFI~1.RIG", "t/longfi~1.rig", "t/LONGDI~1/b.rig", "t/x~12345.r", "t/~1",
+                                 "t/\xc3\xa9t\xc3\xa9~1.r\xc3\xa9"};
+    for (const char *name : short_names) {
+        Tar_Entry one[] = {entry("t/longfilename.rig"), entry(name)};
+        CHECK_STR(tar_refusal(&a, one, 2),
+                  (const char *)string_printf(&a,
+                                              "error: '%s' has the form of a Windows short name (8.3), which can "
+                                              "name another file",
+                                              name)
+                      .data);
+    }
+    // Names that only look like one are held: a base of 9 characters, an
+    // extension of 4, two dots, no digit after the '~', or something after
+    // the digits.
+    Tar_Entry not_short[] = {entry("t/LONGFIL~1.RIG", '0', "1"), entry("t/A~1.RIGS", '0', "2"),
+                             entry("t/A~1.B.C", '0', "3"),        entry("t/A~.RIG", '0', "4"),
+                             entry("t/A~1B.RIG", '0', "5")};
+    CHECK_STR(tar_refusal(&a, not_short, 5), "LONGFIL~1.RIG=1\nA~1.RIGS=2\nA~1.B.C=3\nA~.RIG=4\nA~1B.RIG=5\n");
 
     // Names that aren't UTF-8: a byte that starts nothing, a sequence cut
     // short, overlong ones of 2, 3 and 4 bytes (each a '/'), a surrogate,

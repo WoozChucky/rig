@@ -4,6 +4,8 @@
 
 #include "archive.h"
 
+#include "case_folding.h"  // CASE_FOLD_RUNS
+
 // ---------------------------------------------------------------------------
 // Inflate (RFC 1951)
 //
@@ -108,7 +110,9 @@ static void inflate_stored(Inflate *s) {
     u32 length = (u32)p[0] | (u32)p[1] << 8;
     u32 complement = (u32)p[2] | (u32)p[3] << 8;
     s->next += 4;
-    if (length != (~complement & 0xffff)) return inflate_fail(s, "a stored block's length and its complement don't match");
+    if (length != (~complement & 0xffff)) {
+        return inflate_fail(s, "a stored block's length and its complement don't match");
+    }
     if (s->in.count - s->next < (s64)length) return inflate_fail(s, inflate_cut_short);
     if (!inflate_room(s, length)) return;
     inflate_append(s->out, s->in.data + s->next, length);
@@ -189,17 +193,18 @@ static int huffman_decode(Inflate *s, const Huffman *h) {
 
 // The lengths that symbols 257 to 285 stand for: a base, and how many extra
 // bits after the symbol are added to it. 285 is 258 with none, the longest.
-static const u16 length_bases[29] = {3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23, 27,
-                                     31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
-static const u8 length_extra_bits[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2,
-                                         2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+static const u16 inflate_length_bases[29] = {3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23, 27,
+                                             31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+static const u8 inflate_length_extra_bits[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2,
+                                                 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
 
 // The distances distance symbols 0 to 29 stand for, the same way: up to
 // 32768 back, deflate's window.
-static const u16 distance_bases[30] = {1,   2,   3,   4,   5,   7,    9,    13,   17,   25,   33,   49,   65,    97,    129,
-                                       193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
-static const u8 distance_extra_bits[30] = {0, 0, 0, 0, 1, 1, 2, 2,  3,  3,  4,  4,  5,  5,  6,
-                                           6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+static const u16 inflate_distance_bases[30] = {1,    2,    3,    4,    5,    7,     9,     13,    17,   25,
+                                               33,   49,   65,   97,   129,  193,   257,   385,   513,  769,
+                                               1025, 1537, 2049, 3073, 4097, 6145,  8193,  12289, 16385, 24577};
+static const u8 inflate_distance_extra_bits[30] = {0, 0, 0, 0, 1, 1, 2, 2,  3,  3,  4,  4,  5,  5,  6,
+                                                   6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
 
 // A compressed block's symbols, to its end of block, with the codes its
 // header gave or the fixed ones.
@@ -215,14 +220,18 @@ static void inflate_codes(Inflate *s, const Huffman *literals, const Huffman *di
         if (symbol == 256) return;
 
         symbol -= 257;
-        if (symbol >= 29) return inflate_fail(s, "a block uses literal/length code 286 or 287, which deflate doesn't define");
-        u32 length = length_bases[symbol] + inflate_bits(s, length_extra_bits[symbol]);
+        if (symbol >= 29) {
+            return inflate_fail(s, "a block uses literal/length code 286 or 287, which deflate doesn't define");
+        }
+        u32 length = inflate_length_bases[symbol] + inflate_bits(s, inflate_length_extra_bits[symbol]);
         int d = huffman_decode(s, distances);
         if (s->why) return;
         if (d >= 30) return inflate_fail(s, "a block uses distance code 30 or 31, which deflate doesn't define");
-        u32 distance = distance_bases[d] + inflate_bits(s, distance_extra_bits[d]);
+        u32 distance = inflate_distance_bases[d] + inflate_bits(s, inflate_distance_extra_bits[d]);
         if (s->why) return;
-        if ((s64)distance > s->out->count - s->start) return inflate_fail(s, "a back-reference reaches before the start");
+        if ((s64)distance > s->out->count - s->start) {
+            return inflate_fail(s, "a back-reference reaches before the start");
+        }
         if (!inflate_room(s, length)) return;
         // A byte at a time, each read after the one before it is written,
         // since the copy may overlap itself.
@@ -252,7 +261,7 @@ static void inflate_fixed(Inflate *s) {
 // The order a dynamic block gives the code length code's lengths in: the
 // ones most often used first, so a block can stop early and leave the rest
 // 0.
-static const u8 code_length_order[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+static const u8 inflate_code_length_order[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
 
 // A block whose codes it describes itself (RFC 1951, 3.2.7). The header
 // gives HLIT + 257 literal/length codes' lengths and HDIST + 1 distance
@@ -271,7 +280,7 @@ static void inflate_dynamic(Inflate *s) {
     if (distance_count > 30) return inflate_fail(s, "a block has more than 30 distance codes");
 
     u8 lengths[286 + 30] = {};
-    for (int i = 0; i < code_length_count; i++) lengths[code_length_order[i]] = (u8)inflate_bits(s, 3);
+    for (int i = 0; i < code_length_count; i++) lengths[inflate_code_length_order[i]] = (u8)inflate_bits(s, 3);
     if (s->why) return;
     // The code length code must be complete: no decoder takes one that
     // isn't (puff and zlib refuse it too).
@@ -351,6 +360,17 @@ bool inflate(String in, s64 *used, u64 limit, Array<u8> *out, const char **why) 
 }
 
 // ---------------------------------------------------------------------------
+// Sizes in messages
+
+String archive_size_text(Arena *a, u64 bytes) {
+    if (bytes != 0 && bytes % (1ull << 30) == 0) return string_printf(a, "%llu GiB", (unsigned long long)(bytes >> 30));
+    if (bytes != 0 && bytes % (1ull << 20) == 0) return string_printf(a, "%llu MiB", (unsigned long long)(bytes >> 20));
+    if (bytes != 0 && bytes % 1024 == 0) return string_printf(a, "%llu KiB", (unsigned long long)(bytes >> 10));
+    if (bytes == 1) return str("1 byte");
+    return string_printf(a, "%llu bytes", (unsigned long long)bytes);
+}
+
+// ---------------------------------------------------------------------------
 // gzip (RFC 1952)
 //
 // A gzip file is one or more members, each a header, raw deflate, and a
@@ -361,21 +381,13 @@ bool inflate(String in, s64 *used, u64 limit, Array<u8> *out, const char **why) 
 // data is read: the time, XFL and OS are ignored, as are the extra field,
 // the name and the comment, which are skipped.
 
-String archive_size_text(Arena *a, u64 bytes) {
-    if (bytes != 0 && bytes % (1ull << 30) == 0) return string_printf(a, "%llu GiB", (unsigned long long)(bytes >> 30));
-    if (bytes != 0 && bytes % (1ull << 20) == 0) return string_printf(a, "%llu MiB", (unsigned long long)(bytes >> 20));
-    if (bytes != 0 && bytes % 1024 == 0) return string_printf(a, "%llu KiB", (unsigned long long)(bytes >> 10));
-    if (bytes == 1) return str("1 byte");
-    return string_printf(a, "%llu bytes", (unsigned long long)bytes);
-}
-
 static const char gzip_cut_short[] = "it's cut short";
 
-static u32 read_u16_le(const u8 *p) {
+static u32 gzip_read_u16(const u8 *p) {
     return (u32)p[0] | (u32)p[1] << 8;
 }
 
-static u32 read_u32_le(const u8 *p) {
+static u32 gzip_read_u32(const u8 *p) {
     return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
 }
 
@@ -408,15 +420,19 @@ static String gzip_read_header(Arena *a, String bytes, s64 *at, bool first) {
     // A file whose bytes are a start of gzip's two first bytes is gzip cut
     // short, not something else.
     bool magic = rest >= 2 ? p[0] == 0x1f && p[1] == 0x8b : rest == 1 && p[0] == 0x1f;
-    if (!magic) return str(first ? "it isn't gzip-compressed" : "it has bytes after its compressed data that aren't gzip");
+    if (!magic) {
+        return str(first ? "it isn't gzip-compressed" : "it has bytes after its compressed data that aren't gzip");
+    }
     if (rest < 10) return str(gzip_cut_short);
-    if (p[2] != 8) return string_printf(a, "it's compressed with method %d, and rig reads only deflate, method 8", p[2]);
+    if (p[2] != 8) {
+        return string_printf(a, "it's compressed with method %d, and rig reads only deflate, method 8", p[2]);
+    }
     u8 flags = p[3];
     if (flags & RESERVED) return str("its header sets a flag gzip reserves");
     *at += 10;
     if (flags & FEXTRA) {
         if (bytes.count - *at < 2) return str(gzip_cut_short);
-        s64 length = read_u16_le(bytes.data + *at);
+        s64 length = gzip_read_u16(bytes.data + *at);
         *at += 2;
         if (bytes.count - *at < length) return str(gzip_cut_short);
         *at += length;
@@ -427,14 +443,20 @@ static String gzip_read_header(Arena *a, String bytes, s64 *at, bool first) {
         // The low 16 bits of the CRC-32 of the header before it.
         if (bytes.count - *at < 2) return str(gzip_cut_short);
         u32 header_crc = crc32(string_slice(bytes, start, *at - start)) & 0xffff;
-        if (header_crc != read_u16_le(bytes.data + *at)) return str("its header's CRC-16 doesn't match the header");
+        if (header_crc != gzip_read_u16(bytes.data + *at)) return str("its header's CRC-16 doesn't match the header");
         *at += 2;
     }
     return String{};
 }
 
+// The data is unpacked into an array on the heap, after room for the
+// arena's record of it, and then handed to the arena as it is
+// (arena_adopt), never copied: a copy would hold the archive's bytes, up
+// to 1 GiB, twice at once.
 bool gzip_unpack(Arena *a, String bytes, u64 limit, String *out, String *why) {
     Array<u8> data = {};
+    for (s64 i = 0; i < ARENA_ADOPT_ROOM; i++) array_add(&data, 0);
+    limit += (u64)ARENA_ADOPT_ROOM;
     String fault = {};
     s64 at = 0;
     do {
@@ -450,7 +472,7 @@ bool gzip_unpack(Arena *a, String bytes, u64 limit, String *out, String *why) {
             if (damage == inflate_cut_short) fault = str(gzip_cut_short);
             else if (damage == inflate_too_big) {
                 fault = string_printf(a, "it unpacks to more than " STR_FMT ", which rig doesn't unpack",
-                                      STR_ARG(archive_size_text(a, limit)));
+                                      STR_ARG(archive_size_text(a, limit - (u64)ARENA_ADOPT_ROOM)));
             } else fault = string_printf(a, "its compressed data is damaged: %s", damage);
             break;
         }
@@ -461,11 +483,11 @@ bool gzip_unpack(Arena *a, String bytes, u64 limit, String *out, String *why) {
             break;
         }
         String unpacked = {data.data + start, data.count - start};
-        if (crc32(unpacked) != read_u32_le(bytes.data + at)) {
+        if (crc32(unpacked) != gzip_read_u32(bytes.data + at)) {
             fault = str("its CRC-32 doesn't match what it unpacks to");
             break;
         }
-        if ((u32)unpacked.count != read_u32_le(bytes.data + at + 4)) {
+        if ((u32)unpacked.count != gzip_read_u32(bytes.data + at + 4)) {
             fault = str("the size it records doesn't match what it unpacks to");
             break;
         }
@@ -477,8 +499,7 @@ bool gzip_unpack(Arena *a, String bytes, u64 limit, String *out, String *why) {
         *why = fault;
         return false;
     }
-    *out = string_copy(a, String{data.data, data.count});
-    array_free(&data);
+    *out = arena_adopt(a, &data);
     *why = String{};
     return true;
 }
@@ -504,40 +525,6 @@ bool gzip_unpack(Arena *a, String bytes, u64 limit, String *out, String *why) {
 // 'L' entry before it, whose data is the name. git archive writes the
 // first two (and a pax 'g' header first, the commit's id in a comment),
 // GNU tar the last, and bsdtar pax headers with a time in them.
-
-// The length of the UTF-8 character that starts at s.data[at], 1 to 4
-// bytes, or 0 when the bytes there aren't one (RFC 3629): a byte no
-// character starts with, a character cut short, one written in more bytes
-// than it needs (an overlong form, which a careless reader would take for
-// the shorter character, a '/' or a '.'), a UTF-16 surrogate, or a number
-// past U+10FFFF. The lead byte rules out 2-byte overlong forms and anything
-// past U+13FFFF; the second byte's range rules out the rest: 3- and 4-byte
-// overlong forms, the surrogates, and U+110000 to U+13FFFF.
-static int utf8_length(String s, s64 at) {
-    u8 c = s.data[at];
-    if (c < 0x80) return 1;
-    int length;
-    u8 low = 0x80, high = 0xbf;
-    if (c >= 0xc2 && c <= 0xdf) {
-        length = 2;  // 0xc0 and 0xc1 start only overlong forms
-    } else if (c >= 0xe0 && c <= 0xef) {
-        length = 3;
-        if (c == 0xe0) low = 0xa0;   // below: overlong
-        if (c == 0xed) high = 0x9f;  // above: the surrogates, U+D800 to U+DFFF
-    } else if (c >= 0xf0 && c <= 0xf4) {
-        length = 4;
-        if (c == 0xf0) low = 0x90;   // below: overlong
-        if (c == 0xf4) high = 0x8f;  // above: past U+10FFFF
-    } else {
-        return 0;
-    }
-    if (s.count - at < length) return 0;
-    if (s.data[at + 1] < low || s.data[at + 1] > high) return 0;
-    for (int i = 2; i < length; i++) {
-        if ((s.data[at + i] & 0xc0) != 0x80) return 0;
-    }
-    return length;
-}
 
 // How an entry's name is shown in a message: as it is, but for the bytes
 // that would garble the message or the terminal, which are written as C
@@ -575,13 +562,87 @@ static u8 ascii_lower(u8 c) {
     return c >= 'A' && c <= 'Z' ? (u8)(c - 'A' + 'a') : c;
 }
 
-// Whether a and b are the same but for ASCII letters' case.
+// Whether a and b are the same but for ASCII letters' case: for the
+// devices' names, which are ASCII.
 static bool ascii_equal_folded(String a, String b) {
     if (a.count != b.count) return false;
     for (s64 i = 0; i < a.count; i++) {
         if (ascii_lower(a.data[i]) != ascii_lower(b.data[i])) return false;
     }
     return true;
+}
+
+// The code point `c` with its case folded, by Unicode's simple case
+// folding (case_folding.h): É as é, Σ and ς as σ, K as k. Two names that
+// fold to one are taken for one: NTFS takes two names for one when their
+// letters are the same in upper case, by a table of its own close to
+// Unicode's, so letters that fold alike are letters it may take for one.
+// A binary search of the table's runs.
+static u32 fold_code_point(u32 c) {
+    s64 low = 0, high = (s64)(sizeof CASE_FOLD_RUNS / sizeof CASE_FOLD_RUNS[0]) - 1;
+    while (low <= high) {
+        s64 middle = (low + high) / 2;
+        const Case_Fold_Run &run = CASE_FOLD_RUNS[middle];
+        if (c < run.first) {
+            high = middle - 1;
+        } else if (c > run.last) {
+            low = middle + 1;
+        } else {
+            return (c - run.first) % run.step == 0 ? (u32)((s64)c + run.delta) : c;
+        }
+    }
+    return c;
+}
+
+// The code point that starts at s.data[*at], moving *at past it. The
+// paths it's given are UTF-8 (tar_take_entry has checked them), but a
+// byte that starts no character is taken as itself, so it never reads
+// past the end.
+static u32 utf8_next(String s, s64 *at) {
+    int length = utf8_length(s, *at);
+    u32 c = s.data[*at];
+    if (length <= 1) {
+        (*at)++;
+        return c;
+    }
+    c &= length == 2 ? 0x1f : length == 3 ? 0x0f : 0x07;
+    for (int i = 1; i < length; i++) c = c << 6 | (s.data[*at + i] & 0x3f);
+    *at += length;
+    return c;
+}
+
+// Whether a and b, UTF-8, are the same once their case is folded
+// (fold_code_point), so the same but for case. Their bytes may differ in
+// count: K, the Kelvin sign, is 3 bytes, and the k it folds to 1.
+static bool equal_folded(String a, String b) {
+    s64 i = 0, k = 0;
+    while (i < a.count && k < b.count) {
+        if (fold_code_point(utf8_next(a, &i)) != fold_code_point(utf8_next(b, &k))) return false;
+    }
+    return i == a.count && k == b.count;
+}
+
+// Whether `segment` has the form of a short name, which Windows gives a
+// file whose name isn't one already (on volumes that keep them, as the
+// system's drive does): at most 8 characters, the last of them '~' and
+// digits, then, after a dot, an extension of at most 3 characters and no
+// dot: LONGFI~1.RIG for longfilename.rig, LONGDI~1 for longdirectory.
+// Windows opens the file by either name, so such a segment beside the
+// file it names would write that file twice; which file a short name
+// names is up to the volume, so any segment of the form is refused.
+static bool looks_like_short_name(String segment) {
+    s64 dot = 0;
+    while (dot < segment.count && segment.data[dot] != '.') dot++;
+    s64 base_characters = 0, extension_characters = 0;
+    for (s64 i = 0; i < dot; i++) base_characters += (segment.data[i] & 0xc0) != 0x80;
+    for (s64 i = dot + 1; i < segment.count; i++) {
+        if (segment.data[i] == '.') return false;
+        extension_characters += (segment.data[i] & 0xc0) != 0x80;
+    }
+    if (base_characters > 8 || extension_characters > 3) return false;
+    s64 digits = dot;
+    while (digits > 0 && segment.data[digits - 1] >= '0' && segment.data[digits - 1] <= '9') digits--;
+    return digits < dot && digits > 0 && segment.data[digits - 1] == '~';
 }
 
 // Whether Windows can hold `segment`, one non-empty segment of a path with
@@ -660,9 +721,11 @@ struct Tar_Reader {
 static const u64 TAR_MAX_SIZE = 1ull << 62;
 
 // The longest entry name rig reads, in bytes: Linux's PATH_MAX, a bound on
-// what rig reads and shows. Windows, without long paths, holds much
-// shorter ones, 260 characters, the cache's own directory included; the
-// step that writes the files out reports a path it can't write.
+// what rig reads and shows. Windows holds paths of up to 32,767
+// characters as rig reaches them (os_windows.cpp), the cache's own
+// directory included, so a path within this bound is one either host can
+// write; one the system can't is reported when the files are written out
+// (cache.h), before anything is installed.
 static const s64 TAR_MAX_PATH = 4096;
 
 // The longest segment rig takes, in bytes: Linux's NAME_MAX. A segment
@@ -816,10 +879,8 @@ static String tar_take_entry(Tar_Reader *r, String name, bool directory, String 
         String segment = string_slice(name, start, end - start);
         start = end + 1;
         if (segment.count == 0 || string_eq(segment, str("."))) continue;
-        for (s64 i = 0; i < segment.count;) {
-            int length = utf8_length(segment, i);
-            if (length == 0) return string_printf(a, "'" STR_FMT "' isn't UTF-8", STR_ARG(archive_shown_name(a, name)));
-            i += length;
+        if (!utf8_valid(segment)) {
+            return string_printf(a, "'" STR_FMT "' isn't UTF-8", STR_ARG(archive_shown_name(a, name)));
         }
         for (s64 i = 0; i < segment.count; i++) {
             if (segment.data[i] == '\\') {
@@ -829,6 +890,12 @@ static String tar_take_entry(Tar_Reader *r, String name, bool directory, String 
         }
         if (!windows_holds(segment)) {
             return string_printf(a, "'" STR_FMT "' has a name Windows can't hold",
+                                 STR_ARG(archive_shown_name(a, name)));
+        }
+        if (looks_like_short_name(segment)) {
+            return string_printf(a,
+                                 "'" STR_FMT "' has the form of a Windows short name (8.3), which can name another "
+                                 "file",
                                  STR_ARG(archive_shown_name(a, name)));
         }
         if (segment.count > TAR_MAX_SEGMENT) {
@@ -852,20 +919,22 @@ static String tar_take_entry(Tar_Reader *r, String name, bool directory, String 
     return String{};
 }
 
-// Orders paths by their bytes, with '/' below every other byte, then by
-// their entries' order. So a directory's paths come right after it, before
-// any path that only starts like it: a/b after a, but before a-b and a.b.
-// With `fold`, ASCII letters' case is ignored, so paths that differ only
-// in it come together too.
+// Orders paths by their characters, with '/' below every other one, then
+// by their entries' order. So a directory's paths come right after it,
+// before any path that only starts like it: a/b after a, but before a-b
+// and a.b. With `fold`, the characters' case is folded first
+// (fold_code_point), so paths that differ only in it come together too.
+// Without it, the order of code points is the order of UTF-8's bytes.
 static int compare_tar_paths_by(const Tar_Path *p, const Tar_Path *q, bool fold) {
-    s64 n = p->path.count < q->path.count ? p->path.count : q->path.count;
-    for (s64 i = 0; i < n; i++) {
-        u8 c = p->path.data[i], d = q->path.data[i];
-        int x = c == '/' ? 0 : 1 + (fold ? ascii_lower(c) : c);
-        int y = d == '/' ? 0 : 1 + (fold ? ascii_lower(d) : d);
+    s64 i = 0, k = 0;
+    while (i < p->path.count && k < q->path.count) {
+        u32 c = fold ? fold_code_point(utf8_next(p->path, &i)) : p->path.data[i++];
+        u32 d = fold ? fold_code_point(utf8_next(q->path, &k)) : q->path.data[k++];
+        s64 x = c == '/' ? 0 : 1 + (s64)c, y = d == '/' ? 0 : 1 + (s64)d;
         if (x != y) return x < y ? -1 : 1;
     }
-    if (p->path.count != q->path.count) return p->path.count < q->path.count ? -1 : 1;
+    bool p_left = i < p->path.count, q_left = k < q->path.count;
+    if (p_left != q_left) return p_left ? 1 : -1;
     return p->order < q->order ? -1 : p->order > q->order;
 }
 
@@ -945,23 +1014,25 @@ static String tar_check_paths(Tar_Reader *r) {
     // neighbours differ there when any two do. Neighbours are compared a
     // segment at a time, as long as their segments are equal but for case:
     // the first that differs in case is the fault, the two paths up to it
-    // its names.
+    // its names. Two segments equal but for case may differ in their
+    // bytes' count (equal_folded), so each path is walked on its own.
     qsort(paths, (size_t)count, sizeof(Tar_Path), compare_tar_paths_folded);
     for (s64 i = 1; i < count; i++) {
         String p = paths[i - 1].path, q = paths[i].path;
-        for (s64 start = 0; start < p.count;) {
-            s64 end = start;
-            while (end < p.count && p.data[end] != '/') end++;
-            if (end > q.count || (end < q.count && q.data[end] != '/')) break;
-            String x = string_slice(p, start, end - start), y = string_slice(q, start, end - start);
-            if (!ascii_equal_folded(x, y)) break;
+        for (s64 p_start = 0, q_start = 0; p_start < p.count && q_start < q.count;) {
+            s64 p_end = p_start, q_end = q_start;
+            while (p_end < p.count && p.data[p_end] != '/') p_end++;
+            while (q_end < q.count && q.data[q_end] != '/') q_end++;
+            String x = string_slice(p, p_start, p_end - p_start), y = string_slice(q, q_start, q_end - q_start);
+            if (!equal_folded(x, y)) break;
             if (!string_eq(x, y)) {
-                String first = tar_name_up_to(paths[i - 1].name, p, end);
-                String second = tar_name_up_to(paths[i].name, q, end);
+                String first = tar_name_up_to(paths[i - 1].name, p, p_end);
+                String second = tar_name_up_to(paths[i].name, q, q_end);
                 return string_printf(a, "'" STR_FMT "' and '" STR_FMT "' differ only in case",
                                      STR_ARG(archive_shown_name(a, first)), STR_ARG(archive_shown_name(a, second)));
             }
-            start = end + 1;
+            p_start = p_end + 1;
+            q_start = q_end + 1;
         }
     }
     return String{};
@@ -1029,10 +1100,12 @@ static String tar_read(Tar_Reader *r, String tar, Array<Archive_File> *files) {
             return string_printf(a, "the header of '" STR_FMT "' has a size that isn't an octal number",
                                  STR_ARG(archive_shown_name(a, name)));
         }
-        // The data and its padding to a whole block must be there.
+        // The data and its padding to a whole block must be there: the
+        // padding rounds the size up, so it's past the room whenever the
+        // size is.
         u64 room = (u64)(tar.count - at - 512);
         u64 padded = (size + 511) & ~511ull;
-        if (size > room || padded > room) {
+        if (padded > room) {
             return string_printf(a, "it's cut short, in '" STR_FMT "'", STR_ARG(archive_shown_name(a, name)));
         }
         String data = string_slice(tar, at + 512, (s64)size);
@@ -1108,8 +1181,8 @@ bool archive_files(Arena *a, String bytes, Array<Archive_File> *files, String *w
 // ---------------------------------------------------------------------------
 // The tree hash
 
-static int compare_archive_files(const void *x, const void *y) {
-    const Archive_File *p = (const Archive_File *)x, *q = (const Archive_File *)y;
+static int compare_tree_hash_lines(const void *x, const void *y) {
+    const Tree_Hash_Line *p = (const Tree_Hash_Line *)x, *q = (const Tree_Hash_Line *)y;
     s64 n = p->path.count < q->path.count ? p->path.count : q->path.count;
     int c = n ? memcmp(p->path.data, q->path.data, (size_t)n) : 0;
     if (c) return c;
@@ -1117,28 +1190,32 @@ static int compare_archive_files(const void *x, const void *y) {
 }
 
 String tree_hash(Arena *a, Array<Archive_File> files) {
-    Archive_File *sorted = arena_new_array<Archive_File>(a, files.count);
-    if (files.count) memcpy(sorted, files.data, (size_t)files.count * sizeof(Archive_File));
-    qsort(sorted, (size_t)files.count, sizeof(Archive_File), compare_archive_files);
-
-    // The lines sha256sum prints, "HEX  PATH\n", written into one buffer
-    // made to their size, then hashed.
-    s64 size = 0;
-    for (s64 i = 0; i < files.count; i++) size += 64 + 2 + sorted[i].path.count + 1;
-    u8 *lines = arena_new_array<u8>(a, size);
-    s64 at = 0;
+    Array<Tree_Hash_Line> lines = {};
     for (s64 i = 0; i < files.count; i++) {
-        u8 digest[32];
-        sha256(sorted[i].data, digest);
-        String hex = hex_lower(a, digest, 32);
-        memcpy(lines + at, hex.data, 64);
-        lines[at + 64] = ' ';
-        lines[at + 65] = ' ';
-        memcpy(lines + at + 66, sorted[i].path.data, (size_t)sorted[i].path.count);
-        at += 66 + sorted[i].path.count;
-        lines[at++] = '\n';
+        Tree_Hash_Line line = {files[i].path, {}};
+        sha256(files[i].data, line.digest);
+        array_add(&lines, line);
+    }
+    String checksum = tree_hash_lines(a, lines);
+    array_free(&lines);
+    return checksum;
+}
+
+String tree_hash_lines(Arena *a, Array<Tree_Hash_Line> lines) {
+    Tree_Hash_Line *sorted = arena_new_array<Tree_Hash_Line>(a, lines.count);
+    if (lines.count) memcpy(sorted, lines.data, (size_t)lines.count * sizeof(Tree_Hash_Line));
+    qsort(sorted, (size_t)lines.count, sizeof(Tree_Hash_Line), compare_tree_hash_lines);
+
+    // The lines sha256sum prints, "HEX  PATH\n", hashed one after another.
+    Sha256 hash;
+    sha256_begin(&hash);
+    for (s64 i = 0; i < lines.count; i++) {
+        sha256_add(&hash, hex_lower(a, sorted[i].digest, 32));
+        sha256_add(&hash, str("  "));
+        sha256_add(&hash, sorted[i].path);
+        sha256_add(&hash, str("\n"));
     }
     u8 digest[32];
-    sha256(String{lines, size}, digest);
+    sha256_end(&hash, digest);
     return string_printf(a, "sha256-" STR_FMT, STR_ARG(hex_lower(a, digest, 32)));
 }

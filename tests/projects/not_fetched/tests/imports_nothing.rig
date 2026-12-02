@@ -1,0 +1,7 @@
+// A program of a project whose lock names a library that isn't in the
+// cache builds, as it imports none of the lock's libraries (spec 10.9).
+#import "Basic";
+
+main :: () {
+    print_line("no library needed");
+}

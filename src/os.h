@@ -19,6 +19,15 @@
 // a device, which could make the reading wait forever.
 bool os_read_file(Arena *a, String path, String *out);
 
+// The file's bytes as os_read_file would read them, but a part at a time,
+// each given to `take` with `context` as it's read, never all at once: for
+// a file too big to hold whole, a cached tree's (up to 1 GiB) hashed back
+// from the disk. A part is at most 1 MiB, held in a buffer of the call's
+// own and gone once `take` returns. False, with the reason, when the file
+// can't be opened or read, as os_read_file would refuse it (a directory, a
+// pipe), the parts given before it then being all there was.
+bool os_read_file_parts(String path, void (*take)(void *context, String part), void *context);
+
 // True if os_read_file could read the file, which is opened to see and
 // closed, never read: for rig build's --link files, which the linker reads
 // (a static library can be hundreds of megabytes). False, with the reason
@@ -76,8 +85,8 @@ bool os_make_new_directory(String path, bool *taken);
 
 // What a path names, by the entry itself: a link is FILE_KIND_LINK, never
 // followed, whatever it reaches or if it reaches nothing, also when the
-// path ends in a separator ("x/link/"). Linux: lstat's
-// type, a pipe, a device and a socket being FILE_KIND_OTHER; Windows: a
+// path ends in a separator ("x/link/"). Linux: lstat's type, a pipe, a
+// device and a socket being FILE_KIND_OTHER; Windows: a
 // reparse point that names another file, a symbolic link or a junction
 // (a "name surrogate", as Windows calls them), is a link, while one that
 // only stores a file differently (OneDrive's files kept online, a
@@ -98,7 +107,8 @@ bool os_make_directories(String path);
 // False when anything is at `to` already, an empty directory too, with the
 // system's "already exists" reason: a rename never replaces. Linux:
 // renameat2 with RENAME_NOREPLACE, where rename(2) would replace an empty
-// directory; on a file system without it (EINVAL), `to` is looked at first
+// directory; on a file system without it (EINVAL), or a kernel older than
+// 3.15, which has no renameat2 (ENOSYS), `to` is looked at first
 // and then renamed, which leaves a moment for another process to make an
 // empty `to` in between. Windows: MoveFileExW, which refuses an existing
 // `to` itself. While another program (an antivirus, the search indexer)
@@ -110,17 +120,18 @@ bool os_rename_directory(String from, String to);
 // Renames the file `from` to `to`, replacing `to` if it's there, in one
 // step: a reader sees the old file or the new one, never part of either.
 // For rewriting a file that others read, rig.lock, after writing the new
-// bytes beside it. Linux: rename(2); Windows: MoveFileExW with
-// MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH, tried again as
-// os_rename_directory is.
+// bytes beside it. Linux: rename(2), `from` first given the mode of the
+// `to` it replaces, so a lock only its owner may read stays so; Windows:
+// MoveFileExW with MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH,
+// tried again as os_rename_directory is.
 bool os_replace_file(String from, String to);
 
 // Removes `path` and, when it's a directory, everything in it, at any
 // depth. A link is removed as a link, never followed, also when the path
 // ends in a separator: what it reaches is left, a directory's files too.
-// On Windows a read-only file is removed as
-// well. True when nothing is left, which includes nothing having been
-// there; false at the first entry that couldn't be removed, the rest left.
+// On Windows a read-only file is removed as well. True when nothing is
+// left, which includes nothing having been there; false at the first entry
+// that couldn't be removed, the rest left.
 // Linux: each directory is opened by name within its parent, refusing a
 // link (O_NOFOLLOW), so a directory swapped for a link while the tree is
 // removed isn't followed either; only a few are open at once, whatever the
@@ -129,8 +140,22 @@ bool os_remove_tree(String path);
 
 // This process's id: no other running process on this system has it,
 // though a later one may, and so may one in another PID namespace (another
-// container). The cache names its temporary directories with it (cache.h).
+// container). The cache names its temporary directories with it (cache.h),
+// and rig get the rig.lock it writes before renaming it into place
+// (package.h).
 u64 os_process_id();
+
+// Whether a process with the id `pid` is running on this system, as far as
+// this process can see: false when there's none, so one that has ended,
+// for the cache to remove the temporary directories it left (cache.h).
+// One that has ended may have been followed by another with its id, which
+// counts as running; and one in another PID namespace (another container)
+// can't be seen, so counts as gone. Linux: kill with no signal, which
+// fails with ESRCH only when there's no such process (EPERM, one of
+// another user's, is running); Windows: OpenProcess, which fails with
+// ERROR_INVALID_PARAMETER only then, and a process that opens is running
+// until its exit code is set.
+bool os_process_alive(u64 pid);
 
 // The names in a directory, without "." and "..", sorted bytewise, added to
 // names (allocated in the arena).
@@ -186,6 +211,15 @@ bool os_environment(Arena *a, String name, String *value);
 // Windows, '/' would otherwise be read as an option or a response file of
 // its own.
 String os_absolute_path(Arena *a, String path);
+
+// The file `path` names, by the path that reaches it with no link on the
+// way: every symbolic link (on Windows a junction too) followed, absolute,
+// in the arena. For rewriting a file that may be a link: rig get writes
+// rig.lock beside the file a link reaches and renames it over that file,
+// so the link stays a link (package.h). `path` itself when it can't be
+// followed (nothing is there, or a link reaches nothing). Linux: realpath;
+// Windows: GetFinalPathNameByHandleW of the file opened, without its \\?\.
+String os_real_path(Arena *a, String path);
 
 // os_run, with the program started in `directory`. A relative path in
 // argv[0] is still relative to the caller's directory.

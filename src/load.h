@@ -88,6 +88,7 @@
 //   there's no module 'Nope' (looked in DIR1, DIR2 and DIR3)   (every place looked, module_find)
 //   'json' (v0.1.0) isn't in the cache; run rig fetch          (a locked tree not fetched, module_find)
 //   'json' (v0.1.0) has no module.rig in the cache, at CACHE/sha256-HEX
+//   'json' (v0.1.0) is a link in the cache, at CACHE/sha256-HEX; delete it and run rig fetch
 //   'json' (v0.1.0) is in rig.lock, but there's no cache directory: ...   (cache_directory's reason)
 // A build never fetches, nor opens a connection: a library that isn't in
 // the cache is fetched by rig fetch, which the message says. A cached
@@ -323,7 +324,8 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why);
 // written, judged when it's fetched (package.h), never by a build. TAG is
 // a tag's name (lock_tag_is_valid). CHECKSUM is "sha256-" and 64
 // lowercase hex digits, as the tree hash writes it (archive.h). Each `via`
-// name is a module's. A name is in the lock once.
+// name is a module's. A name is in the lock once, and so is a library: no
+// two lines have one URL, written alike, at one tag, or one checksum.
 //
 // The messages, LINE the line's number from 1:
 //   LOCK:1: expected 'rig.lock 1', the lock file's format   (at 1 when it has no other line)
@@ -338,9 +340,13 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why);
 //   LOCK:LINE: 'Preload' is always rig's, so no dependency can be named so
 //   LOCK:LINE: 'shapes' is the project's own module, so no dependency can be named so
 //   LOCK:LINE: 'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs
+//   LOCK:LINE: the line's URL isn't UTF-8                   (or tag; neither shown, as it can't be)
 //   LOCK:LINE: 'a..b' isn't a tag's name
 //   LOCK:LINE: 'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits
+//   LOCK:LINE: via's list 'a,,b' has an empty name; its names are joined by ','
 //   LOCK:LINE: 'json' is in rig.lock twice; it's first at line 3
+//   LOCK:LINE: 'j2' is file://x at v1, which is 'json' at line 3; a library has one name in a project
+//   LOCK:LINE: 'j2' has the files of 'json', at line 3, its checksum the same; a library has one name in a project
 // The words are shown as load_shown_name shows a name. own_module and the
 // dependencies are copied into the arena; *why is in it.
 bool project_read_lock(Arena *a, String lock_path, String text, Project *project, String *why);
@@ -382,8 +388,10 @@ bool lock_tag_is_valid(String tag);
 // module" (load.h's messages): with no cache directory (project->cache
 // empty), "'json' (v0.1.0) is in rig.lock, but " and
 // project->cache_failure; with no tree there, "... isn't in the cache; run
-// rig fetch"; with a tree but no module.rig in it, "... has no module.rig
-// in the cache, at TREE". *why is left as it is otherwise.
+// rig fetch"; with a link there, never followed, "... is a link in the
+// cache, at TREE; delete it and run rig fetch"; with a tree but no
+// module.rig in it, "... has no module.rig in the cache, at TREE". *why is
+// left as it is otherwise.
 String module_find(Arena *a, const Project *project, const Module_Places *places, String name, Array<String> *looked,
                    String *why);
 
