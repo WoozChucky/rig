@@ -75,7 +75,8 @@ bool os_make_directory(String path);
 bool os_make_new_directory(String path, bool *taken);
 
 // What a path names, by the entry itself: a link is FILE_KIND_LINK, never
-// followed, whatever it reaches or if it reaches nothing. Linux: lstat's
+// followed, whatever it reaches or if it reaches nothing, also when the
+// path ends in a separator ("x/link/"). Linux: lstat's
 // type, a pipe, a device and a socket being FILE_KIND_OTHER; Windows: a
 // reparse point that names another file, a symbolic link or a junction
 // (a "name surrogate", as Windows calls them), is a link, while one that
@@ -115,8 +116,9 @@ bool os_rename_directory(String from, String to);
 bool os_replace_file(String from, String to);
 
 // Removes `path` and, when it's a directory, everything in it, at any
-// depth. A link is removed as a link, never followed: what it reaches is
-// left, a directory's files too. On Windows a read-only file is removed as
+// depth. A link is removed as a link, never followed, also when the path
+// ends in a separator: what it reaches is left, a directory's files too.
+// On Windows a read-only file is removed as
 // well. True when nothing is left, which includes nothing having been
 // there; false at the first entry that couldn't be removed, the rest left.
 // Linux: each directory is opened by name within its parent, refusing a

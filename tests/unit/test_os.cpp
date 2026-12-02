@@ -827,6 +827,10 @@ TEST(os_file_kind_of_each) {
     // Windows).
     CHECK(make_directory_link(&a, str(".build/tests/file_kind/to_d"), str(".build/tests/file_kind/d")));
     CHECK_EQ(os_file_kind(str(".build/tests/file_kind/to_d")), FILE_KIND_LINK);
+    // A separator at the end doesn't make it the directory it reaches
+    // (Linux's lstat would follow it), nor a directory anything else.
+    CHECK_EQ(os_file_kind(string_printf(&a, ".build/tests/file_kind/to_d%c", SEPARATOR)), FILE_KIND_LINK);
+    CHECK_EQ(os_file_kind(string_printf(&a, ".build/tests/file_kind/d%c", SEPARATOR)), FILE_KIND_DIRECTORY);
 #ifdef _WIN32
     // A device is neither a file nor a directory.
     CHECK_EQ(os_file_kind(str("NUL")), FILE_KIND_OTHER);
@@ -906,6 +910,21 @@ TEST(os_make_new_directory_refuses_a_taken_name) {
     arena_free(&a);
 }
 
+// That a refused rename left `from`, `full` and `empty` of
+// os_rename_directory_refuses_an_existing_one as they were.
+static void check_nothing_was_renamed(Arena *a) {
+    String text = {};
+    CHECK(os_read_file(a, str(".build/tests/rename/from/sub/x.rig"), &text));
+    CHECK_STR(text, "x\n");
+    CHECK(os_read_file(a, str(".build/tests/rename/full/y.rig"), &text));
+    CHECK_STR(text, "y\n");
+    CHECK_EQ(os_file_kind(str(".build/tests/rename/full/sub")), FILE_KIND_NONE);
+    Array<String> names = {};
+    CHECK(os_list_directory(a, str(".build/tests/rename/empty"), &names));
+    CHECK_EQ(names.count, 0);
+    array_free(&names);
+}
+
 TEST(os_rename_directory_refuses_an_existing_one) {
     // A tree goes into the cache by a rename, which must never replace a
     // tree there, not even an empty directory (which Linux's rename(2)
@@ -927,16 +946,23 @@ TEST(os_rename_directory_refuses_an_existing_one) {
     CHECK(!os_rename_directory(str(".build/tests/rename/from"), str(".build/tests/rename/empty")));
     CHECK_STR(os_error_message(&a), reason(&a, EXISTS));
     // Both left as they were.
+    check_nothing_was_renamed(&a);
     String text = {};
-    CHECK(os_read_file(&a, str(".build/tests/rename/from/sub/x.rig"), &text));
+#ifndef _WIN32
+    // The same through rename_unless_there, what's done on a file system
+    // without RENAME_NOREPLACE: called itself, as the tests' has it.
+    errno = 0;
+    CHECK(rename_unless_there(".build/tests/rename/from", ".build/tests/rename/full") != 0);
+    CHECK_EQ(errno, EEXIST);
+    errno = 0;
+    CHECK(rename_unless_there(".build/tests/rename/from", ".build/tests/rename/empty") != 0);
+    CHECK_EQ(errno, EEXIST);
+    check_nothing_was_renamed(&a);
+    CHECK(rename_unless_there(".build/tests/rename/from", ".build/tests/rename/free") == 0);
+    CHECK(os_read_file(&a, str(".build/tests/rename/free/sub/x.rig"), &text));
     CHECK_STR(text, "x\n");
-    CHECK(os_read_file(&a, str(".build/tests/rename/full/y.rig"), &text));
-    CHECK_STR(text, "y\n");
-    CHECK_EQ(os_file_kind(str(".build/tests/rename/full/sub")), FILE_KIND_NONE);
-    Array<String> names = {};
-    CHECK(os_list_directory(&a, str(".build/tests/rename/empty"), &names));
-    CHECK_EQ(names.count, 0);
-    array_free(&names);
+    CHECK(rename_unless_there(".build/tests/rename/free", ".build/tests/rename/from") == 0);  // back, for below
+#endif
     // To a name nothing has, it moves, with everything in it.
     CHECK(os_rename_directory(str(".build/tests/rename/from"), str(".build/tests/rename/moved")));
     CHECK_EQ(os_file_kind(str(".build/tests/rename/from")), FILE_KIND_NONE);
@@ -970,23 +996,32 @@ TEST(os_replace_file_replaces_the_target) {
 }
 
 #ifdef _WIN32
-// Closes the handle it's given after 100 ms, on a thread of its own: an
-// antivirus done with a file it was scanning.
-static DWORD WINAPI close_after_a_while(void *handle) {
-    Sleep(100);
-    CloseHandle((HANDLE)handle);
+// A file held open, and for how long.
+struct Hold {
+    HANDLE file;
+    DWORD milliseconds;
+};
+
+// Closes the file of the Hold it's given once its time is up, on a thread
+// of its own: an antivirus done with a file it was scanning.
+static DWORD WINAPI close_after_a_while(void *data) {
+    Hold *hold = (Hold *)data;
+    Sleep(hold->milliseconds);
+    CloseHandle(hold->file);
     return 0;
 }
 
 // Opens `path` as a scanner may, without FILE_SHARE_DELETE, which keeps it,
 // and the directory it's in, from being renamed while it's open, and starts
-// the thread that lets it go. The thread, or null when the file wouldn't
-// open.
-static HANDLE hold_for_a_while(Arena *a, String path) {
+// the thread that lets it go after `milliseconds`. The thread, or null when
+// the file wouldn't open.
+static HANDLE hold_for_a_while(Arena *a, String path, DWORD milliseconds = 100) {
     HANDLE file = CreateFileW(to_wide(a, path), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return nullptr;
-    return CreateThread(nullptr, 0, close_after_a_while, file, 0, nullptr);
+    Hold *hold = arena_new<Hold>(a);
+    *hold = {file, milliseconds};
+    return CreateThread(nullptr, 0, close_after_a_while, hold, 0, nullptr);
 }
 
 TEST(os_rename_waits_for_a_file_held_for_now) {
@@ -1025,6 +1060,35 @@ TEST(os_rename_waits_for_a_file_held_for_now) {
     CHECK(os_remove_tree(str(".build/tests/held")));
     arena_free(&a);
 }
+
+TEST(os_rename_gives_up_on_a_file_held_too_long) {
+    // A file held for longer, by an editor that keeps it open say, isn't
+    // waited for: after 2 seconds the rename fails with the system's
+    // reason, and everything is left where it was. os_replace_file tries
+    // again by the same rule (held_for_now).
+    Arena a = arena_make();
+    CHECK(os_remove_tree(str(".build/tests/held_long")));
+    CHECK(os_make_directories(str(".build/tests/held_long/from")));
+    CHECK(os_write_file(str(".build/tests/held_long/from/x.rig"), str("x\n")));
+    ULONGLONG started = GetTickCount64();
+    HANDLE thread = hold_for_a_while(&a, str(".build/tests/held_long/from/x.rig"), 3000);
+    CHECK(thread != nullptr);
+    CHECK(!os_rename_directory(str(".build/tests/held_long/from"), str(".build/tests/held_long/to")));
+    ULONGLONG took = GetTickCount64() - started;
+    String why = os_error_message(&a);
+    CHECK(took >= 2000);
+    CHECK(took < 2900);  // before the file is let go
+    CHECK(string_eq(why, str(reason(&a, ERROR_ACCESS_DENIED))) ||
+          string_eq(why, str(reason(&a, ERROR_SHARING_VIOLATION))));
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    String text = {};
+    CHECK(os_read_file(&a, str(".build/tests/held_long/from/x.rig"), &text));
+    CHECK_STR(text, "x\n");
+    CHECK_EQ(os_file_kind(str(".build/tests/held_long/to")), FILE_KIND_NONE);
+    CHECK(os_remove_tree(str(".build/tests/held_long")));
+    arena_free(&a);
+}
 #endif
 
 TEST(os_remove_tree_keeps_what_links_reach) {
@@ -1058,6 +1122,13 @@ TEST(os_remove_tree_keeps_what_links_reach) {
     CHECK(make_directory_link(&a, str(".build/tests/remove_tree/link"), str(".build/tests/remove_tree/kept")));
     CHECK(os_remove_tree(str(".build/tests/remove_tree/link")));
     CHECK_EQ(os_file_kind(str(".build/tests/remove_tree/link")), FILE_KIND_NONE);
+    // So does one named with a separator at its end, which Linux would
+    // otherwise take for the directory it reaches, and empty.
+    CHECK(make_directory_link(&a, str(".build/tests/remove_tree/link"), str(".build/tests/remove_tree/kept")));
+    CHECK(os_remove_tree(string_printf(&a, ".build/tests/remove_tree/link%c", SEPARATOR)));
+    CHECK_EQ(os_file_kind(str(".build/tests/remove_tree/link")), FILE_KIND_NONE);
+    CHECK(os_read_file(&a, str(".build/tests/remove_tree/kept/keep.rig"), &text));
+    CHECK_STR(text, "k\n");
     CHECK(os_remove_tree(str(".build/tests/remove_tree/kept/keep.rig")));
     CHECK_EQ(os_file_kind(str(".build/tests/remove_tree/kept/keep.rig")), FILE_KIND_NONE);
     CHECK_EQ(os_file_kind(str(".build/tests/remove_tree/kept")), FILE_KIND_DIRECTORY);

@@ -200,11 +200,22 @@ bool os_make_new_directory(String path, bool *taken) {
     return ok;
 }
 
+// `path` without the '/'s at its end, though "/" stays itself. The kernel
+// takes a name followed by a '/' for a directory, following a link to
+// reach one, even for lstat and O_NOFOLLOW: "x/link/" would be what the
+// link reaches. Without them it's the entry itself, as Windows takes
+// "x\link\" to be.
+static String without_trailing_slashes(String path) {
+    s64 end = path.count;
+    while (end > 1 && path.data[end - 1] == '/') end--;
+    return string_slice(path, 0, end);
+}
+
 // lstat describes the entry itself, never what a link reaches.
 File_Kind os_file_kind(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool there = lstat(string_cstr(&scratch, path), &st) == 0;
+    bool there = lstat(string_cstr(&scratch, without_trailing_slashes(path)), &st) == 0;
     if (!there) os_fail();
     arena_free(&scratch);
     if (!there) return FILE_KIND_NONE;
@@ -230,22 +241,28 @@ bool os_make_directories(String path) {
     return os_make_directory(path);
 }
 
+// rename(2), unless anything is at `to`, which fails with EEXIST: `to` is
+// looked at first, and renamed to only when nothing is there. Not one
+// step, so another process may make `to` in between; for a file system
+// without RENAME_NOREPLACE.
+static int rename_unless_there(const char *from, const char *to) {
+    struct stat st;
+    if (lstat(to, &st) == 0) {
+        errno = EEXIST;
+        return -1;
+    }
+    return rename(from, to);
+}
+
 // renameat2's RENAME_NOREPLACE refuses a `to` that's there, as one step
 // with the rename. A file system that doesn't have it (some network and
 // FUSE ones) gives EINVAL, as a kernel older than 3.15 gives ENOSYS; then
-// `to` is looked at first, and renamed to only when nothing is there.
+// it's rename_unless_there.
 bool os_rename_directory(String from, String to) {
     Arena scratch = arena_make(1024);
     const char *cfrom = string_cstr(&scratch, from), *cto = string_cstr(&scratch, to);
     int result = renameat2(AT_FDCWD, cfrom, AT_FDCWD, cto, RENAME_NOREPLACE);
-    if (result != 0 && (errno == EINVAL || errno == ENOSYS)) {
-        struct stat st;
-        if (lstat(cto, &st) == 0) {
-            errno = EEXIST;
-        } else {
-            result = rename(cfrom, cto);
-        }
-    }
+    if (result != 0 && (errno == EINVAL || errno == ENOSYS)) result = rename_unless_there(cfrom, cto);
     if (result != 0) os_fail();
     arena_free(&scratch);
     return result == 0;
@@ -335,7 +352,7 @@ static bool empty_directory(int *fd) {
 // does an entry, by the path instead of within a parent.
 bool os_remove_tree(String path) {
     Arena scratch = arena_make(1024);
-    const char *cpath = string_cstr(&scratch, path);
+    const char *cpath = string_cstr(&scratch, without_trailing_slashes(path));
     struct stat st;
     bool ok = true;
     if (lstat(cpath, &st) != 0) {

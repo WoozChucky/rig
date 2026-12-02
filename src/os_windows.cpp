@@ -385,8 +385,11 @@ bool os_rename_directory(String from, String to) {
     return ok;
 }
 
-// MOVEFILE_WRITE_THROUGH returns only once the rename is on the disk, so a
-// crash right after leaves the new file, not the old one.
+// MOVEFILE_REPLACE_EXISTING replaces `to` in one step, so a reader sees the
+// old file or the new one. Nothing here flushes the new file's bytes to the
+// disk (MOVEFILE_WRITE_THROUGH waits for that only when the move is done as
+// a copy and a delete, to another volume), so a crash right after may
+// leave `to` without the new file's bytes.
 bool os_replace_file(String from, String to) {
     Arena scratch = arena_make(1024);
     wchar_t *wfrom = to_wide(&scratch, from), *wto = to_wide(&scratch, to);

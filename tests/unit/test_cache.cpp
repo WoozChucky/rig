@@ -1,15 +1,17 @@
 // test_cache.cpp: the cache of libraries' trees (issue #253): where it is
 // (cache_directory_from, for both hosts on either, since it only reads the
 // values it's given), where a tree is in it, and installing one. Uses
-// test_os.cpp's SEPARATOR, variable_save, variable_set, variable_restore and
-// make_directory_link, and helpers.cpp's starts_with and contains.
+// test_os.cpp's SEPARATOR, variable_save, variable_set, variable_restore,
+// make_directory_link and reason, and helpers.cpp's starts_with and
+// contains.
 
 #include "test.h"
 
 #include "../../src/cache.h"
 
 #ifndef _WIN32
-#include <sys/stat.h>  // mkfifo
+#include <sys/stat.h>  // mkfifo, chmod
+#include <unistd.h>    // geteuid
 #endif
 
 // cache_directory_from with these values; *directory, or *why when it
@@ -379,6 +381,42 @@ TEST(cache_install_leaves_nothing_on_failure) {
     // separators too, as it writes them: a\b.rig on Windows.
     CHECK(contains(why, string_cstr(&a, string_printf(&a, "%ca%cb.rig': ", SEPARATOR, SEPARATOR))));
     CHECK_STR(cache_names(&a, cache), "");
+#ifndef _WIN32
+    // A cache it can't write in (unless it runs as root, whom a mode
+    // doesn't stop): its temporary directory can't be made, for a reason
+    // other than a name that's taken, which fails the install at once
+    // rather than trying the next name.
+    if (geteuid() != 0) {
+        CHECK(chmod(string_cstr(&a, cache), 0555) == 0);
+        why = {};
+        bool installed = cache_install(&a, cache, str(TREE_CHECKSUM), files, &why);
+        CHECK(chmod(string_cstr(&a, cache), 0755) == 0);
+        CHECK(!installed);
+        String start = string_printf(&a, "cannot write '" STR_FMT "/.partial-", STR_ARG(cache));
+        CHECK(why.count > start.count && string_eq(string_slice(why, 0, start.count), start));
+        String end = string_printf(&a, "': %s", reason(&a, EACCES));
+        CHECK(why.count > end.count && string_eq(string_slice(why, why.count - end.count, end.count), end));
+        CHECK_STR(cache_names(&a, cache), "");
+    }
+#endif
+    // A cache that can't be made, below a file: the cache's path and the
+    // system's reason, and the file is left as it was.
+    String file = string_printf(&a, STR_FMT "%cf", STR_ARG(cache), SEPARATOR);
+    CHECK(os_write_file(file, str("a file\n")));
+    String below = string_printf(&a, STR_FMT "%ccache", STR_ARG(file), SEPARATOR);
+#ifdef _WIN32
+    const u32 NOT_A_DIRECTORY = ERROR_DIRECTORY;
+#else
+    const u32 NOT_A_DIRECTORY = ENOTDIR;
+#endif
+    why = {};
+    CHECK(!cache_install(&a, below, str(TREE_CHECKSUM), files, &why));
+    CHECK_STR(why, string_cstr(&a, string_printf(&a, "cannot write '" STR_FMT "': %s", STR_ARG(below),
+                                                 reason(&a, NOT_A_DIRECTORY))));
+    String text = {};
+    CHECK(os_read_file(&a, file, &text));
+    CHECK_STR(text, "a file\n");
+    CHECK_STR(cache_names(&a, cache), "f");
     array_free(&clash);
     array_free(&files);
     arena_free(&a);
@@ -451,11 +489,11 @@ TEST(cache_install_checks_what_it_wrote) {
     cache_install_after_write = change_a_file;
     CHECK(!cache_install(&a, cache, str(TREE_CHECKSUM), files, &why));
     cache_install_after_write = nullptr;
-    String start = str("what was written has the checksum sha256-");
-    CHECK(why.count > start.count && string_eq(string_slice(why, 0, start.count), start));
-    String end = string_printf(&a, ", not %s", TREE_CHECKSUM);
-    CHECK(why.count > end.count && string_eq(string_slice(why, why.count - end.count, end.count), end));
-    CHECK_EQ(why.count, start.count + 64 + end.count);
+    // The changed tree's checksum, Fact 10's sha256sum recipe's for
+    // module.rig, a/b.rig as "changed\n" and an empty a/empty.rig.
+    CHECK_STR(why, string_cstr(&a, string_printf(&a, "what was written has the checksum sha256-2a695b48c8d0e8380a2cb90b"
+                                                     "7394429cfa90f0eea009ac7c62239f68a8beba6e, not %s",
+                                                 TREE_CHECKSUM)));
     CHECK_STR(cache_names(&a, cache), "");
     array_free(&files);
     arena_free(&a);
@@ -489,6 +527,33 @@ TEST(tree_hash_directory_refuses_links) {
     // Removed, the tree is the files it was.
     CHECK(tree_hash_directory(&a, tree, &checksum, &why));
     CHECK_STR(checksum, TREE_CHECKSUM);
+    // A file that can't be read is named, with the system's reason: on
+    // Windows one another program holds open sharing nothing, on Linux one
+    // with no permissions (unless it runs as root, whom a mode doesn't
+    // stop).
+    String unreadable = string_printf(&a, STR_FMT "%ca%cb.rig", STR_ARG(tree), SEPARATOR, SEPARATOR);
+#ifdef _WIN32
+    HANDLE holder = CreateFileW(to_wide(&a, unreadable), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(holder != INVALID_HANDLE_VALUE);
+    bool refused = holder != INVALID_HANDLE_VALUE;
+    const u32 CANNOT_READ = ERROR_SHARING_VIOLATION;
+#else
+    CHECK(chmod(string_cstr(&a, unreadable), 0) == 0);
+    bool refused = geteuid() != 0;
+    const u32 CANNOT_READ = EACCES;
+#endif
+    if (refused) {
+        why = {};
+        CHECK(!tree_hash_directory(&a, tree, &checksum, &why));
+        CHECK_STR(why, string_cstr(&a, string_printf(&a, "cannot read '" STR_FMT "': %s", STR_ARG(unreadable),
+                                                     reason(&a, CANNOT_READ))));
+    }
+#ifdef _WIN32
+    if (holder != INVALID_HANDLE_VALUE) CloseHandle(holder);
+#else
+    CHECK(chmod(string_cstr(&a, unreadable), 0644) == 0);
+#endif
     // A directory that isn't there can't be read.
     String missing = string_printf(&a, STR_FMT "%cmissing", STR_ARG(cache), SEPARATOR);
     CHECK(!tree_hash_directory(&a, missing, &checksum, &why));
