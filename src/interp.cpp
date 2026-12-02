@@ -71,13 +71,24 @@ struct Interp_Record {
     u64 *values;            // the procedure's value_count values, right after this record
 };
 
+// A library whose dynamic file a run has loaded (interp_library_function):
+// the file's handle, null until then, and its path as messages name it.
+struct Interp_Library {
+    void *handle;
+    String shown;  // in Interp.memory
+};
+
 struct Interp {
     Ir_Module *module;
-    Arena memory;                // the globals' bytes, and each procedure's Interp_Proc
+    Arena memory;                // the globals' bytes, each procedure's Interp_Proc, each library's shown path
     Array<u8 *> globals;         // by Ir_Module.globals index, the ones mapped so far
     Array<Interp_Proc *> procs;  // by Ir_Module.procs index, null until first called
     Array<void *> c_functions;   // by Ir_Module.procs index: a foreign one's C function, null until found
-    u8 *proc_base;               // INTERP_PROC_RANGE reserved bytes (os_reserve_inaccessible)
+    // By Ir_Module.libraries index, each library's dynamic file once a run
+    // has loaded it: found and loaded once, whichever of its functions the
+    // runs call.
+    Array<Interp_Library> libraries;
+    u8 *proc_base;              // INTERP_PROC_RANGE reserved bytes (os_reserve_inaccessible)
     u8 *stack, *stack_end;       // the data stack, RIG_STACK_SIZE bytes
     u8 *top;                     // its first free byte
     // A C call's arguments, gathered afresh for each call (interp_c_argument)
@@ -352,31 +363,25 @@ struct Interp_Loaded_Library {
 static Array<Interp_Loaded_Library> interp_loaded_libraries;
 static Arena interp_loaded_paths;
 
-// Foreign procedure p's C function, p being a library's (Ir_Proc.library,
-// spec 7.6), in *f: looked up only in that library's dynamic file (spec
-// 10.8), whatever rig build links. The file is found as rig build finds
-// it, by the host's rules (library_find, library_host_rules) from the
-// directory rig runs in, or system_library_find for a system library: the
-// one a #run loads (Library_Files.run_file), which is a Linux system
-// library's libNAME.so.N where its libNAME.so is a linker script. It's
-// loaded by its absolute path (os_load_library: LoadLibraryExW with the
-// altered search path, or dlopen RTLD_NOW | RTLD_LOCAL), the first time a
-// procedure of any library needs it (interp_loaded_libraries), and the
-// function looked up by its C name as it is: ir_windows_c_name's names are
-// the C runtime's, and a library's time is its own. The file and its
-// function are found anew each time, until the caller keeps the function
-// (interp_c_function). Otherwise false, with the failure in *why, in `a`,
-// the library's path as messages name it (the declaring file's, joined to
-// its string; a system library's file absolute):
+// Library `library`'s dynamic file, loaded into *loaded, for a call of the
+// C function c_name. The file is found as rig build finds it, by the
+// host's rules (library_find, library_host_rules) from the directory rig
+// runs in, or system_library_find for a system library: the one a #run
+// loads (Library_Files.run_file), which is a Linux system library's
+// libNAME.so.N where its libNAME.so is a linker script. It's loaded by its
+// absolute path (os_load_library: LoadLibraryExW with the altered search
+// path, or dlopen RTLD_NOW | RTLD_LOCAL), the first time a procedure of
+// any library needs it (interp_loaded_libraries). Otherwise false, with the
+// failure in *why, in `a`, the library's path as messages name it (the
+// declaring file's, joined to its string; a system library's file
+// absolute):
 //   #run can't call 'InitWindow': raylib has no dynamic library here (looked for lib/raylib.dll)
 //   #run can't call 'InitWindow': raylib's dynamic library lib/raylib.dll can't be loaded: REASON
-//   'InitWindow' isn't in raylib's dynamic library lib/raylib.dll
 // the first also when the library has no file at all, the second with the
 // system's reason, each naming the C function, which is what was looked
-// for.
-static bool interp_library_function(Ir_Module *m, Ir_Proc *p, Arena *a, void **f, String *why) {
-    Ir_Library *library = &m->libraries[p->library];
-    String c_name = ir_c_name(p);
+// for. A failure isn't kept: a later call looks again.
+static bool interp_load_library(Interp *in, Ir_Library *library, String c_name, Arena *a, Interp_Library *loaded,
+                                String *why) {
     Arena scratch = {};
     Library_Host host = library_host_rules(&scratch);
     Library_Files files = {};
@@ -409,14 +414,36 @@ static bool interp_library_function(Ir_Module *m, Ir_Proc *p, Arena *a, void **f
                                  STR_ARG(c_name), STR_ARG(library->name), STR_ARG(shown), STR_ARG(error));
         }
     }
-    *f = handle ? os_library_function(handle, c_name) : nullptr;
-    if (handle && !*f) {
-        *why = string_printf(a, "'" STR_FMT "' isn't in " STR_FMT "'s dynamic library " STR_FMT, STR_ARG(c_name),
-                             STR_ARG(library->name), STR_ARG(shown));
-    }
+    if (handle) *loaded = {handle, string_copy(&in->memory, shown)};
     array_free(&files.looked);
     array_free(&host.linux_directories);
     arena_free(&scratch);
+    return handle != nullptr;
+}
+
+// Foreign procedure p's C function, p being a library's (Ir_Proc.library,
+// spec 7.6), in *f: looked up only in that library's dynamic file (spec
+// 10.8), whatever rig build links, by its C name as it is:
+// ir_windows_c_name's names are the C runtime's, and a library's time is
+// its own. The file is found and loaded once for the interpreter
+// (interp_load_library, Interp.libraries), so each later function of the
+// library is only looked up in it; the function is found anew each time,
+// until the caller keeps it (interp_c_function). Otherwise false, with the
+// failure in *why, in `a`: interp_load_library's, or
+//   'InitWindow' isn't in raylib's dynamic library lib/raylib.dll
+static bool interp_library_function(Interp *in, Ir_Proc *p, Arena *a, void **f, String *why) {
+    Ir_Module *m = in->module;
+    while (in->libraries.count < m->libraries.count) array_add(&in->libraries, {});
+    Ir_Library *library = &m->libraries[p->library];
+    Interp_Library *loaded = &in->libraries[p->library];
+    String c_name = ir_c_name(p);
+    *f = nullptr;
+    if (!loaded->handle && !interp_load_library(in, library, c_name, a, loaded, why)) return false;
+    *f = os_library_function(loaded->handle, c_name);
+    if (!*f) {
+        *why = string_printf(a, "'" STR_FMT "' isn't in " STR_FMT "'s dynamic library " STR_FMT, STR_ARG(c_name),
+                             STR_ARG(library->name), STR_ARG(loaded->shown));
+    }
     return *f != nullptr;
 }
 
@@ -447,7 +474,7 @@ static void *interp_c_function(Interp *in, s32 k, Arena *a, String *why) {
     Ir_Proc *p = in->module->procs[k];
     RIG_ASSERT(p->is_foreign);
     if (p->library >= 0) {
-        if (interp_library_function(in->module, p, a, &f, why)) in->c_functions[k] = f;
+        if (interp_library_function(in, p, a, &f, why)) in->c_functions[k] = f;
         return f;
     }
     String c_name = ir_c_name(p);
@@ -1130,6 +1157,7 @@ void interp_free(Interp *in) {
     array_free(&in->globals);
     array_free(&in->procs);
     array_free(&in->c_functions);
+    array_free(&in->libraries);
     array_free(&in->c_types);
     array_free(&in->c_exts);
     array_free(&in->c_byvals);

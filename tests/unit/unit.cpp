@@ -10,7 +10,7 @@
 //   bin/unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]
 //                               runs a program interpreted (interpret_mode.cpp),
 //                               as bin/run-tests does with every tests/run program;
-//                               each --c-library is a library its foreign procedures
+//                               each --c-library is a library its libc procedures
 //                               are found in too; the words after -- are the
 //                               program's arguments
 
