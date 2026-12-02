@@ -20012,9 +20012,13 @@ TEST(library_scopes) {
     // name is (spec 2.14): a module's #scope_module library is its own
     // files', a #scope_file one its file's, and a public one the program's
     // too, as an import's public name. A library declared only in an #if's
-    // branch not taken is declared nowhere.
+    // branch not taken is declared nowhere. Each one's written_base is its
+    // path joined to its own file's, not the main file's: the module's
+    // absolute DIR/modules/m/lib/pub, and sub/part.rig's DIR/sub/lib/x.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "library_scopes");
+    os_make_directory(string_printf(&a, STR_FMT "/sub", STR_ARG(dir)));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/sub/part.rig", STR_ARG(dir)), str("x :: #library \"lib/x\";\n")));
     write_scope_module(&a, dir, "m", "module.rig",
                        "#load \"part.rig\";\n"
                        "pub :: #library \"lib/pub\";\n"
@@ -20027,16 +20031,28 @@ TEST(library_scopes) {
                        "uses_mine_here :: () #foreign mine;\n"
                        "#scope_file\n"
                        "mine :: #library \"lib/mine\";\n");
+    Ast_File *tree = nullptr;
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\";\n"
                            "#if false { gl :: #system_library \"GL\"; }\n"
                            "uses_pub :: () #foreign pub;\n"
                            "uses_own :: () #foreign own;\n"
                            "uses_gl :: () #foreign gl;\n"
-                           "main :: () {}\n"),
+                           "main :: () {}\n"
+                           "#load \"sub/part.rig\";\n",
+                           &tree),
               "main.rig:4:25: 'own' isn't a library; declare one with #library or #system_library\n"
               "main.rig:5:24: 'gl' isn't a library; declare one with #library or #system_library\n"
               "modules/m/module.rig:4:26: 'mine' isn't a library; declare one with #library or #system_library\n");
+    String absolute = replaced(&a, path_absolute(&a, os_current_directory(&a), dir, HOST_IS_WINDOWS), str("\\"), "/");
+    const char *names[] = {"pub", "own", "mine"};
+    for (s64 i = 0; i < 3; i++) {
+        String base = ((Ast_Library *)top_level_named(tree, names[i]))->written_base;
+        CHECK_STR(replaced(&a, base, str("\\"), "/"),
+                  string_cstr(&a, string_printf(&a, STR_FMT "/modules/m/lib/%s", STR_ARG(absolute), names[i])));
+    }
+    CHECK_STR(replaced(&a, ((Ast_Library *)top_level_named(tree, "x"))->written_base, str("\\"), "/"),
+              string_cstr(&a, string_printf(&a, STR_FMT "/sub/lib/x", STR_ARG(dir))));
     arena_free(&a);
 }
 
@@ -20057,6 +20073,8 @@ TEST(library_through_a_named_import) {
     // A module's library reached through a named import is named as
     // written, A.greet, as a value, a type or a place; #foreign takes a
     // plain name, so the message says a plain #import is the way to name it.
+    // Nor does #foreign greet look through the named import's public names:
+    // there greet isn't a library.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "library_through_a_named_import");
     write_scope_module(&a, dir, "a", "module.rig", "greet :: #library \"lib/greet\";\n");
@@ -20064,9 +20082,12 @@ TEST(library_through_a_named_import) {
                        "InitWindow :: () #foreign greet;\n";
     CHECK_STR(check_scoped(&a, dir,
                            "A :: #import \"a\";\n"
-                           "main :: () { x := A.greet; y: A.greet; A.greet = 1; }\n"),
+                           "main :: () { x := A.greet; y: A.greet; A.greet = 1; }\n"
+                           "f :: () #foreign greet;\n"),
               string_cstr(&a, string_printf(&a, "main.rig:2:21: 'A.greet' %smain.rig:2:33: 'A.greet' %s"
-                                                "main.rig:2:42: 'A.greet' %s",
+                                                "main.rig:2:42: 'A.greet' %s"
+                                                "main.rig:3:18: 'greet' isn't a library; declare one with "
+                                                "#library or #system_library\n",
                                             said, said, said)));
     arena_free(&a);
 }
@@ -20116,7 +20137,9 @@ TEST(library_string_checks) {
     // checks the program, at the string, no file looked for: neither can
     // be empty, nor hold a zero byte, where the system's paths end, and a
     // system library's name has no '/' or '\', being a name and not a path.
-    // A zero byte is all that's said of a name that has a slash too.
+    // A zero byte is all that's said of a name that has a slash too. The
+    // name is shown as Rig writes it in a string, so a control byte can't
+    // break the message's line.
     Arena a = arena_make();
     CHECK_STR(check_source(&a, "a :: #library \"\";\n"
                                "b :: #system_library \"\";\n"
@@ -20125,14 +20148,16 @@ TEST(library_string_checks) {
                                "e :: #library \"lib/gr\\0eet\";\n"
                                "f :: #system_library \"G\\0L\";\n"
                                "g :: #system_library \"G\\0L/x\";\n"
+                               "h :: #system_library \"GL/\\n\";\n"
                                "main :: () {}\n"),
               "1:15: a library's path can't be empty\n"
               "2:22: a system library's name can't be empty\n"
               "3:22: 'GL/x' can't be a system library's name: it has a slash\n"
-              "4:22: 'GL\\x' can't be a system library's name: it has a slash\n"
+              "4:22: 'GL\\\\x' can't be a system library's name: it has a slash\n"
               "5:15: a library's path can't contain a zero byte\n"
               "6:22: a system library's name can't contain a zero byte\n"
-              "7:22: a system library's name can't contain a zero byte\n");
+              "7:22: a system library's name can't contain a zero byte\n"
+              "8:22: 'GL/\\n' can't be a system library's name: it has a slash\n");
     arena_free(&a);
 }
 

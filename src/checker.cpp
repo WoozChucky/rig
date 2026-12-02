@@ -3800,11 +3800,11 @@ static Type *proc_type_of_signature(Ast_Proc *proc) {
     return t;
 }
 
-// A C name as Rig writes it in a string, for a message: \t \n \r \0 \\ and
-// \" escaped, any other control byte as \xHH (Rig has no such escape, but
-// C does), so none of them reaches the terminal or breaks the message's
-// line.
-static String shown_c_name(Arena *a, String name) {
+// A string's bytes, a C name or a system library's name, as Rig writes them
+// in a string, for a message: \t \n \r \0 \\ and \" escaped, any other
+// control byte as \xHH (Rig has no such escape, but C does), so none of
+// them reaches the terminal or breaks the message's line.
+static String shown_string(Arena *a, String name) {
     Array<u8> text = {};
     for (s64 i = 0; i < name.count; i++) {
         u8 b = name.data[i];
@@ -3870,9 +3870,10 @@ static void find_foreign_library(Checker *c, Ast_Proc *proc) {
 // end ("a library's path can't contain a zero byte", "a system library's
 // name can't contain a zero byte"), and a system library's has no '/' or
 // '\', being a name the system's directories are searched for, not a path
-// ("'GL/x' can't be a system library's name: it has a slash"), each at the
-// string, a name with a zero byte saying only that. Any other path is
-// taken, an absolute one too. Its written_base is what messages about its
+// ("'GL/x' can't be a system library's name: it has a slash", the name
+// shown as Rig writes it, shown_string), each at the string, a name with a
+// zero byte saying only that. Any other path is taken, an absolute one too.
+// Its written_base is what messages about its
 // files show: PATH joined to the declaring file's path, as a #load's is
 // (load_path), relative when that file's is, so lib/greet from main.rig and
 // src/lib/greet from src/main.rig; a system library's NAME as it is.
@@ -3895,7 +3896,7 @@ static void check_library(Checker *c, Ast_Library *library) {
                                       : "a library's path can't contain a zero byte");
     } else if (library->is_system && slash) {
         diag_error(c->diag, library->path_pos, "'" STR_FMT "' can't be a system library's name: it has a slash",
-                   STR_ARG(library->path));
+                   STR_ARG(shown_string(c->arena, library->path)));
     }
     library->written_base = library->is_system ? library->path
                                                : load_path(c->arena, c->diag->files[library->pos.file].path,
@@ -3944,7 +3945,7 @@ static void check_c_name(Checker *c, Ast_Proc *proc) {
     }
     if (zero || space) {
         diag_error(c->diag, at, "'" STR_FMT "' can't be a C function's name: it has %s",
-                   STR_ARG(shown_c_name(c->arena, name)), zero ? "a zero byte" : "white space");
+                   STR_ARG(shown_string(c->arena, name)), zero ? "a zero byte" : "white space");
     } else if ((proc->has_c_name || check_scope_of(c, proc->pos.file) != 0) && string_eq(name, str("main"))) {
         diag_error(c->diag, at, "'main' can't be a C function's name: it's where the program starts");
     } else if (name.count >= 6 && string_eq(string_slice(name, 0, 6), str("__rig_"))) {

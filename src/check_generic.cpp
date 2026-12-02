@@ -1604,7 +1604,7 @@ static String float_text(Arena *a, f64 value, Type *t) {
 // bool true or false; a float the shortest that reads back (float_text); an
 // enum's value its first member of it, Mode.B, or else a cast, cast(Mode) 7
 // (an enum_flags' set of several members, say); a string in quotes, its
-// bytes escaped as a message shows a C name (checker.cpp's shown_c_name).
+// bytes escaped as a message shows a C name (checker.cpp's shown_string).
 // An enum's type is written by `name_of`: type_name, Mode.B, or for a
 // qualified name type_name_qualified, m.Mode.B, or for a debugger
 // type_name_debug, m::Mode.B.
@@ -1630,7 +1630,7 @@ static String constant_text(Arena *a, Ast_Const *constant, String (*name_of)(Are
         return string_printf(a, "cast(" STR_FMT ") %llu", STR_ARG(type), (unsigned long long)bits);
     }
     case TYPE_STRING:
-        return string_printf(a, "\"" STR_FMT "\"", STR_ARG(shown_c_name(a, constant_string(constant->value))));
+        return string_printf(a, "\"" STR_FMT "\"", STR_ARG(shown_string(a, constant_string(constant->value))));
     default: RIG_ASSERT(!"not a constant parameter's type"); return {};
     }
 }
