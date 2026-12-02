@@ -23,10 +23,13 @@ bool os_read_file(Arena *a, String path, String *out);
 // each given to `take` with `context` as it's read, never all at once: for
 // a file too big to hold whole, a cached tree's (up to 1 GiB) hashed back
 // from the disk. A part is at most 1 MiB, held in a buffer of the call's
-// own and gone once `take` returns. False, with the reason, when the file
-// can't be opened or read, as os_read_file would refuse it (a directory, a
-// pipe), the parts given before it then being all there was.
-bool os_read_file_parts(String path, void (*take)(void *context, String part), void *context);
+// own and gone once `take` returns. `take` returns whether to go on: false
+// ends the reading there, the rest of the file never read (a reader of a
+// file's first bytes needs no more), and the call is still true. False,
+// with the reason, when the file can't be opened or read, as os_read_file
+// would refuse it (a directory, a pipe), the parts given before it then
+// being all there was.
+bool os_read_file_parts(String path, bool (*take)(void *context, String part), void *context);
 
 // True if os_read_file could read the file, which is opened to see and
 // closed, never read: for rig build's --link files, which the linker reads

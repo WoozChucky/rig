@@ -140,7 +140,7 @@ bool os_read_file(Arena *a, String path, String *out) {
     return true;
 }
 
-bool os_read_file_parts(String path, void (*take)(void *context, String part), void *context) {
+bool os_read_file_parts(String path, bool (*take)(void *context, String part), void *context) {
     Arena scratch = arena_make(1024);
     HANDLE file = open_to_read(&scratch, path);
     arena_free(&scratch);
@@ -155,7 +155,7 @@ bool os_read_file_parts(String path, void (*take)(void *context, String part), v
             break;
         }
         if (n == 0) break;
-        take(context, String{buffer, (s64)n});
+        if (!take(context, String{buffer, (s64)n})) break;
     }
     free(buffer);
     CloseHandle(file);

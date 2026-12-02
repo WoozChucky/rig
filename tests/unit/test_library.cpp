@@ -24,6 +24,22 @@ static String library_test_path(Arena *a, String dir, const char *relative) {
     return path_absolute(a, dir, str(relative), HOST_IS_WINDOWS);
 }
 
+// `path` with '/' for each '\': an absolute path that Linux's rules split
+// at its separators, on either host, since Windows takes '/' for one too.
+static String library_test_slashes(Arena *a, String path) {
+    String copy = string_copy(a, path);
+    for (s64 i = 0; i < copy.count; i++) {
+        if (copy.data[i] == '\\') ((u8 *)copy.data)[i] = '/';
+    }
+    return copy;
+}
+
+// A directory rig could run in that holds none of a test's files, for
+// finding them by absolute paths.
+static String library_test_elsewhere() {
+    return str(HOST_IS_WINDOWS ? "C:\\nonexistent" : "/nonexistent");
+}
+
 // Writes `bytes` to `relative` under `dir`, making its directories.
 static void library_test_write(Arena *a, String dir, const char *relative, String bytes) {
     String path = library_test_path(a, dir, relative);
@@ -76,14 +92,15 @@ static String import_object(Arena *a, const char *symbol, const char *dll, u16 v
     return {b, 20 + names};
 }
 
-// A first linker member ("/") whose symbol count, big-endian, is 65535: its
-// first four bytes are an import object's two signatures, so only its name
-// keeps it from counting as one.
+// The start of a first linker member ("/") whose symbol count, big-endian,
+// is 65535, then zeros: its first six bytes are an import object's two
+// signatures and version 0, and it's as long as an import object's header,
+// so only its name keeps it from counting as one.
 static String linker_member(Arena *a) {
-    u8 *b = arena_new_array<u8>(a, 8);
+    u8 *b = arena_new_array<u8>(a, 24);
     b[2] = 0xFF;
     b[3] = 0xFF;
-    return {b, 8};
+    return {b, 24};
 }
 
 // An import library of the kind lld-link writes beside a DLL: a linker
@@ -105,8 +122,10 @@ static String test_import_library(Arena *a) {
 // them. The functions are listed in the reverse of the names' order, so a
 // reader that skips the ordinals gets the wrong functions, and one more,
 // exported by ordinal alone, ends the list. A code export points into
-// .text, a data one into .rdata past the export directory, and a forwarded
-// one at its "NTDLL.RtlAllocateHeap", inside the export directory.
+// .text, and a forwarded one at its "NTDLL.RtlAllocateHeap", inside the
+// export directory. A data one points into .rdata's last 0x200 bytes in
+// memory (RVA 0x2400 on), which the file doesn't hold, as a zero-initialised
+// global is in the tail lld-link gives .data with no bytes in the file.
 
 enum Test_Export { TEST_EXPORT_CODE, TEST_EXPORT_DATA, TEST_EXPORT_FORWARDED };
 
@@ -136,7 +155,7 @@ static String make_test_dll(Arena *a, const char *const *names, const Test_Expor
     put_le(sections + 20, 0x200, 4);          // PointerToRawData
     put_le(sections + 36, 0x60000020, 4);     // code, executable, readable
     memcpy(sections + 40, ".rdata", 6);
-    put_le(sections + 48, 0x400, 4);
+    put_le(sections + 48, 0x600, 4);          // bigger in memory than in the file
     put_le(sections + 52, 0x2000, 4);
     put_le(sections + 56, 0x400, 4);
     put_le(sections + 60, 0x400, 4);
@@ -161,7 +180,7 @@ static String make_test_dll(Arena *a, const char *const *names, const Test_Expor
         cursor += (u32)strlen(names[i]) + 1;
         u32 rva = 0;
         if (kinds[i] == TEST_EXPORT_CODE) rva = 0x1000 + 16 * (u32)i;
-        if (kinds[i] == TEST_EXPORT_DATA) rva = 0x2300 + 8 * (u32)i;
+        if (kinds[i] == TEST_EXPORT_DATA) rva = 0x2400 + 8 * (u32)i;
         if (kinds[i] == TEST_EXPORT_FORWARDED) {
             const char *target = "NTDLL.RtlAllocateHeap";
             rva = cursor;
@@ -174,7 +193,7 @@ static String make_test_dll(Arena *a, const char *const *names, const Test_Expor
     put_le(directory + 12, cursor, 4);                 // Name: the DLL's
     memcpy(rdata + cursor, "test.dll", 8);
     cursor += 9;
-    RIG_ASSERT(cursor < 0x2300);
+    RIG_ASSERT(cursor < 0x2400);
     put_le(optional + 112, 0x2000, 4);                 // the export directory's RVA
     put_le(optional + 116, cursor - 0x2000, 4);        // and size
     return {b, TEST_DLL_SIZE};
@@ -191,11 +210,25 @@ static String test_dll(Arena *a) {
 }
 
 // ---------------------------------------------------------------------------
-// A shared object as small as ELF allows, 0x300 bytes: the header, a
-// PT_LOAD mapping the whole file at 0x10000, a PT_DYNAMIC at 0x100 in the
-// file, and the string table at 0x200 that DT_STRTAB names by its address,
-// 0x10200, so a reader must map it through the PT_LOAD. With `soname`,
-// DT_SONAME names it in the string table; without, there's none.
+// A shared object as small as ELF allows, 0x300 bytes: the header, two
+// PT_LOADs, a PT_DYNAMIC at 0x100 in the file, and the string table at
+// 0x200 that DT_STRTAB names by its address. The first PT_LOAD maps the
+// file's first 0x100 bytes at 0x10000, and so doesn't hold the string
+// table; the second maps the rest, from 0x100 in the file, at 0x20000, so
+// the table's address is 0x20100, and a reader must find the PT_LOAD that
+// holds it and add that one's place in the file. With `soname`, DT_SONAME
+// names it in the string table; without, there's none.
+static void put_test_segment(u8 *header, u64 type, u64 place, u64 address, u64 size) {
+    put_le(header + 0, type, 4);
+    put_le(header + 4, 4, 4);         // readable
+    put_le(header + 8, place, 8);     // p_offset
+    put_le(header + 16, address, 8);  // p_vaddr
+    put_le(header + 24, address, 8);  // p_paddr
+    put_le(header + 32, size, 8);     // p_filesz
+    put_le(header + 40, size, 8);     // p_memsz
+    put_le(header + 48, 8, 8);        // p_align
+}
+
 static String make_test_elf(Arena *a, const char *soname) {
     u8 *b = arena_new_array<u8>(a, 0x300);
     memcpy(b, "\x7f" "ELF", 4);
@@ -208,28 +241,13 @@ static String make_test_elf(Arena *a, const char *soname) {
     put_le(b + 32, 64, 8);            // e_phoff
     put_le(b + 52, 64, 2);            // e_ehsize
     put_le(b + 54, 56, 2);            // e_phentsize
-    put_le(b + 56, 2, 2);             // e_phnum
-    u8 *load = b + 64;
-    put_le(load + 0, 1, 4);           // PT_LOAD
-    put_le(load + 4, 4, 4);           // readable
-    put_le(load + 8, 0, 8);           // p_offset
-    put_le(load + 16, 0x10000, 8);    // p_vaddr
-    put_le(load + 24, 0x10000, 8);    // p_paddr
-    put_le(load + 32, 0x300, 8);      // p_filesz
-    put_le(load + 40, 0x300, 8);      // p_memsz
-    put_le(load + 48, 0x1000, 8);
-    u8 *dynamic = b + 120;
-    put_le(dynamic + 0, 2, 4);        // PT_DYNAMIC
-    put_le(dynamic + 4, 6, 4);
-    put_le(dynamic + 8, 0x100, 8);
-    put_le(dynamic + 16, 0x10100, 8);
-    put_le(dynamic + 24, 0x10100, 8);
-    put_le(dynamic + 32, 0x40, 8);
-    put_le(dynamic + 40, 0x40, 8);
-    put_le(dynamic + 48, 8, 8);
+    put_le(b + 56, 3, 2);             // e_phnum
+    put_test_segment(b + 64, 1, 0, 0x10000, 0x100);           // PT_LOAD
+    put_test_segment(b + 120, 1, 0x100, 0x20000, 0x200);      // PT_LOAD
+    put_test_segment(b + 176, 2, 0x100, 0x20000, 0x40);       // PT_DYNAMIC
     u8 *entry = b + 0x100;
     put_le(entry + 0, 5, 8);          // DT_STRTAB
-    put_le(entry + 8, 0x10200, 8);
+    put_le(entry + 8, 0x20100, 8);
     entry += 16;
     if (soname) {
         put_le(entry + 0, 14, 8);     // DT_SONAME
@@ -302,6 +320,17 @@ TEST(library_files_windows) {
     library_find(&a, &host, str("greet"), dir, &files);
     CHECK_STR(files.static_file, string_cstr(&a, library_test_path(&a, dir, "greet.lib")));
     check_looked(&a, &host, &files, "greet.lib", "greet.dll", "greet.lib and greet.dll");
+    array_free(&files.looked);
+
+    // An absolute base, as a module's library has (Decision 5), is opened
+    // as it is, wherever rig runs, and named so.
+    const char *lib_name = string_cstr(&a, library_test_path(&a, dir, "greet.lib"));
+    const char *dll_name = string_cstr(&a, library_test_path(&a, dir, "greet.dll"));
+    library_find(&a, &host, library_test_path(&a, dir, "greet"), library_test_elsewhere(), &files);
+    CHECK_STR(files.static_file, lib_name);
+    CHECK_STR(files.dynamic_file, "");
+    check_looked(&a, &host, &files, lib_name, dll_name,
+                 string_cstr(&a, string_printf(&a, "%s and %s", lib_name, dll_name)));
     array_free(&files.looked);
     arena_free(&a);
 }
@@ -394,6 +423,21 @@ TEST(library_files_linux) {
     CHECK_STR(files.dynamic_file, string_cstr(&a, library_test_path(&a, dir, "libgreet.so")));
     check_looked(&a, &host, &files, "libgreet.a", "libgreet.so", "libgreet.a and libgreet.so");
     array_free(&files.looked);
+
+    // An absolute base, as a module's library has (Decision 5): lib goes
+    // before its last name, and the file is opened as it is, wherever rig
+    // runs. Its separators are '/', which Linux's rules split at.
+    String so = library_test_path(&a, dir, "libgreet.so");
+    const char *a_name = string_cstr(&a, library_test_slashes(&a, library_test_path(&a, dir, "libgreet.a")));
+    const char *so_name = string_cstr(&a, library_test_slashes(&a, so));
+    library_find(&a, &host, library_test_slashes(&a, library_test_path(&a, dir, "greet")), library_test_elsewhere(),
+                 &files);
+    CHECK_STR(files.static_file, "");
+    CHECK_STR(files.dynamic_file, string_cstr(&a, so));
+    CHECK_STR(files.run_file, string_cstr(&a, so));
+    check_looked(&a, &host, &files, a_name, so_name,
+                 string_cstr(&a, string_printf(&a, "%s and %s", a_name, so_name)));
+    array_free(&files.looked);
     arena_free(&a);
 }
 
@@ -470,6 +514,26 @@ TEST(system_library_linux) {
     CHECK_STR(files.run_file, string_cstr(&a, library_test_path(&a, dir, "a/libm.so.6")));
     array_free(&files.looked);
 
+    // A linker script with no libNAME.so.N beside it links, but a #run has
+    // nothing to load: never the script.
+    library_test_write(&a, dir, "a/libscript.so", str("/* GNU ld script */\nGROUP ( libscript.so.1 )\n"));
+    system_library_find(&a, &host, str("script"), &files);
+    CHECK_STR(files.dynamic_file, string_cstr(&a, library_test_path(&a, dir, "a/libscript.so")));
+    CHECK_STR(files.run_file, "");
+    array_free(&files.looked);
+
+    // The numbers are compared without their leading zeros: 2 is higher
+    // than 01, whichever is listed first, and 007 is 7.
+    library_test_write(&a, dir, "a/libq.so.2", elf);
+    library_test_write(&a, dir, "a/libq.so.01", elf);
+    system_library_find(&a, &host, str("q"), &files);
+    CHECK_STR(files.dynamic_file, string_cstr(&a, library_test_path(&a, dir, "a/libq.so.2")));
+    array_free(&files.looked);
+    CHECK(higher_number(str("2"), str("01")));
+    CHECK(!higher_number(str("01"), str("2")));
+    CHECK(!higher_number(str("007"), str("7")));
+    CHECK(!higher_number(str("7"), str("007")));
+
     // The first directory with either form wins: a's libz.so.1 over b's
     // libz.so.
     library_test_write(&a, dir, "a/libz.so.1", elf);
@@ -507,16 +571,20 @@ TEST(dll_exports_reads_names) {
     Arena a = arena_make();
     Array<Dll_Export> exports = {};
     String why = {};
+    // Added after what the array holds already.
+    array_add(&exports, Dll_Export{str("held"), false});
     CHECK(dll_exports(&a, test_dll(&a), &exports, &why));
     // The four named ones, in the table's order; the one by ordinal alone
-    // is left out; the forwarded one is code.
-    CHECK_EQ(exports.count, 4);
-    if (exports.count == 4) {
-        for (s64 i = 0; i < 4; i++) CHECK_STR(exports[i].name, TEST_DLL_NAMES[i]);
-        CHECK(!exports[0].is_data);
-        CHECK(exports[1].is_data);
-        CHECK(!exports[2].is_data);
+    // is left out; the forwarded one is code; the data one, in its
+    // section's part with no bytes in the file, is data.
+    CHECK_EQ(exports.count, 5);
+    if (exports.count == 5) {
+        CHECK_STR(exports[0].name, "held");
+        for (s64 i = 0; i < 4; i++) CHECK_STR(exports[i + 1].name, TEST_DLL_NAMES[i]);
+        CHECK(!exports[1].is_data);
+        CHECK(exports[2].is_data);
         CHECK(!exports[3].is_data);
+        CHECK(!exports[4].is_data);
     }
     array_free(&exports);
 
@@ -526,15 +594,36 @@ TEST(dll_exports_reads_names) {
     CHECK(dll_exports(&a, bare, &exports, &why));
     CHECK_EQ(exports.count, 0);
     array_free(&exports);
+
+    // Nor does one whose optional header has no directories, its count
+    // (NumberOfRvaAndSizes) 0: the export directory's slot, with bytes in
+    // it still, isn't one.
+    String no_directories = string_copy(&a, test_dll(&a));
+    put_le((u8 *)no_directories.data + 0x58 + 108, 0, 4);
+    CHECK(dll_exports(&a, no_directories, &exports, &why));
+    CHECK_EQ(exports.count, 0);
+    array_free(&exports);
+
+    // Nor one whose optional header ends before the export directory's
+    // slot: what follows it, the section table, isn't read for one.
+    String short_optional = string_copy(&a, test_dll(&a));
+    put_le((u8 *)short_optional.data + 0x44 + 16, 112, 2);
+    CHECK(dll_exports(&a, short_optional, &exports, &why));
+    CHECK_EQ(exports.count, 0);
+    array_free(&exports);
     arena_free(&a);
 }
 
-// Whether dll_exports refuses `bytes` with `expected`.
+// Whether dll_exports refuses `bytes` with `expected`, leaving the array it
+// adds to, which holds one export already, as it was.
 static void check_refused(Arena *a, String bytes, const char *expected) {
     Array<Dll_Export> exports = {};
+    array_add(&exports, Dll_Export{str("held"), false});
     String why = {};
     CHECK(!dll_exports(a, bytes, &exports, &why));
     CHECK_STR(why, expected);
+    CHECK_EQ(exports.count, 1);
+    if (exports.count >= 1) CHECK_STR(exports[0].name, "held");
     array_free(&exports);
 }
 
@@ -573,6 +662,11 @@ TEST(dll_exports_refuses) {
     u32 names = (u32)name_rva.data[TEST_DLL_NAMES_RVA_AT] | (u32)name_rva.data[TEST_DLL_NAMES_RVA_AT + 1] << 8;
     put_le((u8 *)name_rva.data + names - 0x2000 + 0x400, 0x9000, 4);
     check_refused(&a, name_rva, damaged);
+    // The last name's, so the names before it are read first: they go
+    // too.
+    String last_name_rva = string_copy(&a, test_dll(&a));
+    put_le((u8 *)last_name_rva.data + names - 0x2000 + 0x400 + 4 * 3, 0x9000, 4);
+    check_refused(&a, last_name_rva, damaged);
 
     // A name's RVA in .rdata, but past the file's end: the section says it
     // is bigger than the file holds.
@@ -699,6 +793,15 @@ TEST(import_library_detection) {
     add_archive_member(&bytes, "greet.obj/", {object, 20});
     CHECK(!is_import_library(archive_bytes(&a, &bytes)));
 
+    // A DLL whose name is longer than a member's 16 bytes: its import
+    // objects are named "/N", N being their name's place in the long names
+    // ("//"). "/0" is an object, no linker member.
+    for (const char *c = "!<arch>\n"; *c; c++) array_add(&bytes, (u8)*c);
+    add_archive_member(&bytes, "/", linker_member(&a));
+    add_archive_member(&bytes, "//", str("a_long_library_name.dll/\n"));
+    add_archive_member(&bytes, "/0", import_object(&a, "greet_twice", "a_long_library_name.dll", 0));
+    CHECK(is_import_library(archive_bytes(&a, &bytes)));
+
     // A /bigobj object's header: the same two signatures, version 2.
     for (const char *c = "!<arch>\n"; *c; c++) array_add(&bytes, (u8)*c);
     add_archive_member(&bytes, "big.obj/", import_object(&a, "x", "x", 2));
@@ -713,31 +816,36 @@ TEST(import_library_detection) {
 
 #ifdef _WIN32
     // What lld-link itself writes: an import library from import_definition's
-    // .def, and a static one from an object.
+    // .def, for a DLL of a short name and for one of a long name, whose
+    // import objects are "/N", and a static one from an object.
     String dir = library_test_directory(&a, "import_library_detection");
     String lld_link = path_join(&a, os_executable_directory(&a), str("lld-link.exe"));
     Array<Dll_Export> exports = {};
     array_add(&exports, Dll_Export{str("greet_counter"), true});
     array_add(&exports, Dll_Export{str("?f@@YAXXZ"), false});
     array_add(&exports, Dll_Export{str("greet_twice"), false});
-    String def = path_join(&a, dir, str("greet.def"));
-    CHECK(os_write_file(def, import_definition(&a, str("greet.dll"), exports)));
-    String made = path_join(&a, dir, str("greet.lib"));
     Array<String> argv = {};
-    array_add(&argv, lld_link);
-    array_add(&argv, str("/lib"));
-    array_add(&argv, str("/nologo"));
-    array_add(&argv, str("/machine:x64"));
-    array_add(&argv, string_printf(&a, "/def:" STR_FMT, STR_ARG(def)));
-    array_add(&argv, string_printf(&a, "/out:" STR_FMT, STR_ARG(made)));
     Process_Result result = {};
-    CHECK(os_run(&a, argv, &result));
-    if (result.exit_code != 0) fprintf(stderr, "  " STR_FMT STR_FMT "\n", STR_ARG(result.out), STR_ARG(result.err));
-    CHECK_EQ(result.exit_code, 0);
-    String library = {};
-    CHECK(os_read_file(&a, made, &library));
-    CHECK(is_import_library(library));
-    array_free(&argv);
+    const char *dll_names[] = {"greet", "a_long_library_name"};
+    for (s64 n = 0; n < 2; n++) {
+        const char *dll_name = dll_names[n];
+        String def = string_printf(&a, STR_FMT "\\%s.def", STR_ARG(dir), dll_name);
+        CHECK(os_write_file(def, import_definition(&a, string_printf(&a, "%s.dll", dll_name), exports)));
+        String made = string_printf(&a, STR_FMT "\\%s.lib", STR_ARG(dir), dll_name);
+        array_add(&argv, lld_link);
+        array_add(&argv, str("/lib"));
+        array_add(&argv, str("/nologo"));
+        array_add(&argv, str("/machine:x64"));
+        array_add(&argv, string_printf(&a, "/def:" STR_FMT, STR_ARG(def)));
+        array_add(&argv, string_printf(&a, "/out:" STR_FMT, STR_ARG(made)));
+        CHECK(os_run(&a, argv, &result));
+        if (result.exit_code != 0) fprintf(stderr, "  " STR_FMT STR_FMT "\n", STR_ARG(result.out), STR_ARG(result.err));
+        CHECK_EQ(result.exit_code, 0);
+        String library = {};
+        CHECK(os_read_file(&a, made, &library));
+        CHECK(is_import_library(library));
+        array_free(&argv);
+    }
 
     String object_path = path_join(&a, dir, str("hello.obj"));
     String error = {};

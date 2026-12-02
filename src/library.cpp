@@ -120,13 +120,16 @@ struct File_Start {
     s64 count;
 };
 
-static void take_file_start(void *context, String part) {
+// Takes a part's bytes until there are four, then stops the reading.
+static bool take_file_start(void *context, String part) {
     File_Start *start = (File_Start *)context;
     for (s64 i = 0; i < part.count && start->count < 4; i++) start->bytes[start->count++] = part.data[i];
+    return start->count < 4;
 }
 
-// Whether the file starts as ELF does, "\x7fELF". It's read a part at a
-// time, so a big library is never held whole for its four bytes.
+// Whether the file starts as ELF does, "\x7fELF". Only its first part is
+// read, so a big library (libLLVM.so's hundreds of megabytes) costs no more
+// than a small one.
 static bool is_elf_file(String path) {
     File_Start start = {};
     os_read_file_parts(path, take_file_start, &start);

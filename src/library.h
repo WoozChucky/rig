@@ -9,8 +9,8 @@
 // `opengl :: #system_library "opengl32";` is opengl32.dll in Windows'
 // system directory, or a libNAME.so (or libNAME.so.N) in one of the
 // directories glibc is looked for in on Linux. rig build finds every
-// library a program declares once the program has checked, and a #run
-// the one it calls into; rig check finds none.
+// library a program declares once the program has checked; a #run, in rig
+// check too, finds the one it calls into; rig check finds no other.
 //
 // Everything here is compiled on both hosts, and both hosts' rules are
 // tested on either: the caller says which rules (Library_Host.windows) and

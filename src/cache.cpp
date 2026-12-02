@@ -296,9 +296,10 @@ bool cache_install(Arena *a, String cache, String checksum, Array<Archive_File> 
 }
 
 // os_read_file_parts' `take` for a file being hashed: each part goes into
-// the hash.
-static void cache_hash_part(void *context, String part) {
+// the hash, and the reading goes on to the end.
+static bool cache_hash_part(void *context, String part) {
     sha256_add((Sha256 *)context, part);
+    return true;
 }
 
 // Adds the regular files below `directory` to *lines, each named by
