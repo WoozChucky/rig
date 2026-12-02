@@ -13,7 +13,8 @@
 // module found in the cache (issue #253).
 // Each test writes its files under .build/tests/load/NAME/, NAME the
 // test's (or the test's with a suffix, when it needs a second directory),
-// and loads them from there. Uses test_os.cpp's SEPARATOR and reason.
+// and loads them from there. Uses test_os.cpp's SEPARATOR, reason,
+// Saved_Variable, variable_save, variable_set and variable_restore.
 
 #include "test.h"
 
@@ -3128,9 +3129,10 @@ TEST(lock_dependency_lines) {
     }
 
     // A library may be named module, as rig get names one fetched from a
-    // URL ending in rig-module: a line of four words, or six with via, is a
-    // dependency's whatever its first word, so right after the format it's
-    // no module line, and after another dependency it's no misplaced one.
+    // URL ending in rig-module: a line of four words, or six with via, its
+    // second a URL, is a dependency's whatever its first word, so right
+    // after the format it's no module line, and after another dependency
+    // it's no misplaced one.
     project = {};
     CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\nmodule file://m/rig-module v1 " LOCK_SUM("0f") "\n"),
                             &project, &why));
@@ -3228,8 +3230,10 @@ TEST(project_lock_dependency_mistakes) {
 
     // Those #252's test had, which were #253's then, and a name twice: at
     // the second, naming the first's line. A line starting with module is
-    // a module line unless it has a dependency's shape: then it's read as a
-    // dependency named module, which may be wrong as any other.
+    // a module line unless it has a dependency's shape and its second word
+    // starts as a URL does: then it's read as a dependency named module,
+    // which may be wrong as any other. A module line with a comment after
+    // it, which a lock has no place for, is a module line still.
     const Lock_Case locks[] = {
         {"rig.lock 1\njson a\nmodule x-y\n", "LOCK:2: expected a dependency, NAME URL TAG CHECKSUM, as in 'json "
                                              "https://github.com/WoozChucky/rig-json v0.1.0 sha256-\xE2\x80\xA6'"},
@@ -3238,7 +3242,10 @@ TEST(project_lock_dependency_mistakes) {
         {"rig.lock 1\nmodule a\nmodule b\n", "LOCK:3: a module line comes right after 'rig.lock 1'"},
         {"rig.lock 1\nmodule a\nmodule b c\n", "LOCK:3: a module line comes right after 'rig.lock 1'"},
         {"rig.lock 1\nmodule a b\n", "LOCK:2: expected 'module NAME'"},
-        {"rig.lock 1\nmodule a b c\n", "LOCK:2: 'a' isn't a URL rig fetches from; it takes https:// and file:// URLs"},
+        {"rig.lock 1\nmodule a b c\n", "LOCK:2: expected 'module NAME'"},
+        {"rig.lock 1\nmodule shapes # mine\n", "LOCK:2: expected 'module NAME'"},
+        {"rig.lock 1\nmodule file://m v1 sha256-AB\n",
+         "LOCK:2: 'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"},
         {"rig.lock 1\nmodule https://x v1 " LOCK_SUM("0f") " from json\n", "LOCK:2: expected 'module NAME'"},
         {"rig.lock 1\nmodule module\nmodule https://x v1 " LOCK_SUM("0f") "\n",
          "LOCK:3: 'module' is the project's own module, so no dependency can be named so"},

@@ -126,8 +126,9 @@ static String not_a_module_name(Arena *a, String name) {
 }
 
 // The words of a lock's `line`, separated by spaces and tabs (and a \r,
-// which a \r\n line break leaves at its end): the first `max` in words[],
-// and how many there are, those past max counted too.
+// which a \r\n line break leaves at its end, and which separates words
+// anywhere else too, as spec 10.9's blank says): the first `max` in
+// words[], and how many there are, those past max counted too.
 static s64 lock_words(String line, String *words, s64 max) {
     s64 n = 0;
     for (s64 i = 0; i < line.count;) {
@@ -187,6 +188,13 @@ static const char *const LOCK_DEPENDENCY_SHAPE =
     "expected a dependency, NAME URL TAG CHECKSUM, as in 'json https://github.com/WoozChucky/rig-json v0.1.0 "
     "sha256-\xE2\x80\xA6'";
 
+// Whether `url` starts as a lock's URL must, with https:// or file://.
+static bool lock_url_scheme(String url) {
+    bool https = url.count >= 8 && memcmp(url.data, "https://", 8) == 0;
+    bool file = url.count >= 7 && memcmp(url.data, "file://", 7) == 0;
+    return https || file;
+}
+
 // Reads the dependency line whose `n` words are words[] (up to 6 of them
 // kept, lock_words) into *dependency, its strings copied into the arena,
 // after the lines `earlier` read, of a lock whose own module `project`
@@ -220,9 +228,7 @@ static bool read_dependency(Arena *a, const Project *project, Array<Lock_Depende
     }
     // The URL's scheme alone: the rest is the fetching's to judge (rig
     // fetch, rig get), never a build's, which doesn't use it.
-    bool https = url.count >= 8 && memcmp(url.data, "https://", 8) == 0;
-    bool file = url.count >= 7 && memcmp(url.data, "file://", 7) == 0;
-    if (!https && !file) {
+    if (!lock_url_scheme(url)) {
         *message = string_printf(a, "'" STR_FMT "' isn't a URL rig fetches from; it takes https:// and file:// URLs",
                                  STR_ARG(load_shown_name(a, url)));
         return false;
@@ -317,9 +323,12 @@ bool project_read_lock(Arena *a, String lock_path, String text, Project *project
         // The line right after the format: the project's own module, when
         // it's a module line, which can be nowhere else, so that it's read
         // before the dependencies, whose names may not be its. A line of a
-        // dependency's shape, four words or six with via, is a dependency's
-        // though its first word is module: a library may be named so.
-        bool dependency_shape = n == 4 || (n == 6 && string_eq(words[4], str("via")));
+        // dependency's shape, four words or six with via, whose second word
+        // starts as a URL must, is a dependency's though its first word is
+        // module: a library may be named so. Another, `module shapes # mine`
+        // say, with a comment a lock has no place for, is a module line,
+        // whose mistake is said as a module line's.
+        bool dependency_shape = (n == 4 || (n == 6 && string_eq(words[4], str("via")))) && lock_url_scheme(words[1]);
         if (string_eq(words[0], str("module")) && !dependency_shape) {
             if (!first) {
                 message = str("a module line comes right after 'rig.lock 1'");

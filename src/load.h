@@ -298,17 +298,19 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why);
 // project->dependencies; false with *why as above.
 //
 // The format (spec 10.1, 10.9), a line at a time, a line ending at "\n" or
-// "\r\n", its words separated by runs of spaces and tabs, a UTF-8
-// byte-order mark at the very start skipped, as the lexer skips one: blank
-// lines, and lines whose first word starts with '#', are skipped; the first
-// other line is `rig.lock 1`, the format; when the next such line's first
-// word is `module`, and it hasn't a dependency's four words, or six with
-// via (a library may be named module), its second is the project's own
-// module's name, which must be a module's (letters, digits and '_', a
-// letter first, not program), and not Preload: Preload is always rig's
-// (module_find), so a project's own module named so would be no module. A
-// project's own Basic or Compiler takes the place of rig's, and is no
-// mistake.
+// "\r\n", its words separated by runs of spaces and tabs (a "\r" among
+// them counts as one), a UTF-8 byte-order mark at the very start skipped,
+// as the lexer skips one: blank lines, and lines whose first word starts
+// with '#', are skipped; the first other line is `rig.lock 1`, the format;
+// when the next such line's first word is `module`, and it hasn't a
+// dependency's four words, or six with via, its second starting with
+// https:// or file:// as a URL does (a library may be named module;
+// `module shapes # mine` is a module line still, and wrong), its second is
+// the project's own module's name, which must be a module's (letters,
+// digits and '_', a letter first, not program), and not Preload: Preload
+// is always rig's (module_find), so a project's own module named so would
+// be no module. A project's own Basic or Compiler takes the place of rig's,
+// and is no mistake.
 //
 // Every line after those is a dependency's (Lock_Dependency), in any order
 // (rig get writes them sorted by name, but a hand edit or a merge may not
