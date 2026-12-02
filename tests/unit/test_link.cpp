@@ -28,7 +28,7 @@ TEST(windows_link_command) {
     Arena a = arena_make();
     Array<String> objects = strings({".build\\hello world.obj", "extra.obj"});
     Array<String> files = windows_rig_files(&a, str("C:\\Rig"));
-    Array<String> argv = link_command_windows(&a, files, objects, str("my hello.exe"));
+    Array<String> argv = link_command_windows(&a, files, objects, {}, str("my hello.exe"));
     Array<String> expected = strings({
         "C:\\Rig\\lld-link.exe",
         "/NOLOGO",
@@ -51,10 +51,10 @@ TEST(windows_link_command) {
     array_free(&argv);
     // The PDB is the program's name with .pdb for its .exe (in any case),
     // or added to a name with another extension.
-    argv = link_command_windows(&a, files, objects, str(".build\\tests\\lines.EXE"));
+    argv = link_command_windows(&a, files, objects, {}, str(".build\\tests\\lines.EXE"));
     CHECK(contains(joined(&a, argv), "[/PDB:.build\\tests\\lines.pdb]"));
     array_free(&argv);
-    argv = link_command_windows(&a, files, objects, str("lines.bin"));
+    argv = link_command_windows(&a, files, objects, {}, str("lines.bin"));
     CHECK(contains(joined(&a, argv), "[/PDB:lines.bin.pdb]"));
     array_free(&objects);
     array_free(&files);
@@ -67,7 +67,7 @@ TEST(linux_link_command) {
     Arena a = arena_make();
     Array<String> objects = strings({".build/hello.o"});
     Array<String> files = linux_rig_files(&a, str("/opt/rig/bin"));
-    Array<String> argv = link_command_linux(&a, files, str("/usr/lib/x86_64-linux-gnu"), objects, str("hello"));
+    Array<String> argv = link_command_linux(&a, files, str("/usr/lib/x86_64-linux-gnu"), objects, {}, str("hello"));
     Array<String> expected = strings({
         "/opt/rig/bin/ld.lld",
         "-o",
@@ -90,6 +90,196 @@ TEST(linux_link_command) {
     array_free(&files);
     array_free(&expected);
     array_free(&argv);
+    arena_free(&a);
+}
+
+// A Link_Library, for the command lines' tests.
+static Link_Library link_library(const char *file, bool dynamic, bool system, const char *copy_as) {
+    Link_Library l = {};
+    l.file = str(file);
+    l.dynamic = dynamic;
+    l.system = system;
+    l.copy_as = str(copy_as);
+    return l;
+}
+
+TEST(link_command_windows_libraries) {
+    // The program's libraries go after the objects (the program's and
+    // --link's), in their order, each a static library or a DLL's import
+    // library, before Rig's runtime.
+    Arena a = arena_make();
+    Array<String> objects = strings({"o.obj", "x.lib"});
+    Array<String> files = windows_rig_files(&a, str("DIR"));
+    Array<Link_Library> libraries = {};
+    array_add(&libraries, link_library("C:\\l\\greet.lib", false, false, ""));
+    array_add(&libraries, link_library("C:\\b\\imports\\1-user32.lib", true, true, ""));
+    Array<String> argv = link_command_windows(&a, files, objects, libraries, str("p.exe"));
+    Array<String> expected = strings({
+        "DIR\\lld-link.exe",
+        "/NOLOGO",
+        "/INCREMENTAL:NO",
+        "/SUBSYSTEM:CONSOLE",
+        "/MACHINE:X64",
+        "/OUT:p.exe",
+        "/DEBUG:FULL",
+        "/PDB:p.pdb",
+        "/NODEFAULTLIB",
+        "/lldignoreenv",
+        "/ENTRY:mainCRTStartup",
+        "o.obj",
+        "x.lib",
+        "C:\\l\\greet.lib",
+        "C:\\b\\imports\\1-user32.lib",
+        "DIR\\rig_runtime.lib",
+        "DIR\\ucrtbase.lib",
+        "DIR\\kernel32.lib",
+    });
+    CHECK_STR(joined(&a, argv), string_cstr(&a, joined(&a, expected)));
+    array_free(&objects);
+    array_free(&files);
+    array_free(&libraries);
+    array_free(&expected);
+    array_free(&argv);
+    arena_free(&a);
+}
+
+TEST(link_command_linux_libraries) {
+    // After the objects: a static library by its path; a dynamic one with
+    // no SONAME, copied as its file's name, by its directory and file name,
+    // so the program needs it by that name and never by its path; two with
+    // SONAMEs, of one file name, each by its path, the program needing it
+    // by its SONAME; and a system one by its path, as libc.so.6 is; then,
+    // since a
+    // library is copied next to the program, a RUNPATH of $ORIGIN, at the
+    // end.
+    Arena a = arena_make();
+    Array<String> objects = strings({"p.o", "x.a"});
+    Array<String> files = linux_rig_files(&a, str("DIR"));
+    Array<Link_Library> libraries = {};
+    array_add(&libraries, link_library("/l/libgreet.a", false, false, ""));
+    array_add(&libraries, link_library("/l/libfast.so", true, false, "libfast.so"));
+    array_add(&libraries, link_library("/a/lib/libgreet.so", true, false, "libga.so.1"));
+    array_add(&libraries, link_library("/b/lib/libgreet.so", true, false, "libgb.so.1"));
+    array_add(&libraries, link_library("/usr/lib/x86_64-linux-gnu/libz.so.1", true, true, ""));
+    Array<String> argv = link_command_linux(&a, files, str("LIBC"), objects, libraries, str("p"));
+    Array<String> expected = strings({
+        "DIR/ld.lld",
+        "-o",
+        "p",
+        "--eh-frame-hdr",
+        "-m",
+        "elf_x86_64",
+        "-dynamic-linker",
+        "/lib64/ld-linux-x86-64.so.2",
+        "DIR/rig_runtime.o",
+        "p.o",
+        "x.a",
+        "/l/libgreet.a",
+        "-L",
+        "/l",
+        "-l:libfast.so",
+        "/a/lib/libgreet.so",
+        "/b/lib/libgreet.so",
+        "/usr/lib/x86_64-linux-gnu/libz.so.1",
+        "LIBC/libc.so.6",
+        "--as-needed",
+        "/lib64/ld-linux-x86-64.so.2",
+        "--no-as-needed",
+        "LIBC/libm.so.6",
+        "-rpath",
+        "$ORIGIN",
+    });
+    CHECK_STR(joined(&a, argv), string_cstr(&a, joined(&a, expected)));
+    array_free(&objects);
+    array_free(&files);
+    array_free(&libraries);
+    array_free(&expected);
+    array_free(&argv);
+    arena_free(&a);
+}
+
+TEST(link_command_linux_no_copy_no_rpath) {
+    // With nothing copied, a static library and a system one, there's no
+    // RUNPATH: the line ends as a program without libraries' does.
+    Arena a = arena_make();
+    Array<String> objects = strings({"p.o"});
+    Array<String> files = linux_rig_files(&a, str("DIR"));
+    Array<Link_Library> libraries = {};
+    array_add(&libraries, link_library("/l/libgreet.a", false, false, ""));
+    array_add(&libraries, link_library("/usr/lib/x86_64-linux-gnu/libz.so.1", true, true, ""));
+    Array<String> argv = link_command_linux(&a, files, str("LIBC"), objects, libraries, str("p"));
+    CHECK(contains(joined(&a, argv), "[p.o][/l/libgreet.a][/usr/lib/x86_64-linux-gnu/libz.so.1][LIBC/libc.so.6]"));
+    CHECK(ends_with(string_cstr(&a, joined(&a, argv)), "[LIBC/libm.so.6]"));
+    CHECK(!contains(joined(&a, argv), "-rpath"));
+    array_free(&objects);
+    array_free(&files);
+    array_free(&libraries);
+    array_free(&argv);
+    arena_free(&a);
+}
+
+TEST(linux_linked_libraries_each_in_a_directory_of_its_own) {
+    // A library linked by -L DIR -l:FILE is given as a copy in a directory
+    // holding it alone, objects/libs/K, emptied first: in its own, module
+    // m's lib/libsecond.so would lose to the program's lib/, linked before
+    // it, which holds a libsecond.so nothing declares. The rest are given as
+    // they are, and the line has the copies' directories.
+    Arena a = arena_make();
+    String dir = str(".build/linux_linked_libraries");
+    CHECK(os_remove_tree(dir));
+    String objects = string_printf(&a, STR_FMT "/objects", STR_ARG(dir));
+    CHECK(os_make_directories(string_printf(&a, STR_FMT "/lib", STR_ARG(dir))));
+    CHECK(os_make_directories(string_printf(&a, STR_FMT "/m/lib", STR_ARG(dir))));
+    CHECK(os_make_directories(string_printf(&a, STR_FMT "/libs/1", STR_ARG(objects))));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/lib/libfirst.so", STR_ARG(dir)), str("first")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/lib/libsecond.so", STR_ARG(dir)), str("stray")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/m/lib/libsecond.so", STR_ARG(dir)), str("second")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/libs/1/libold.so", STR_ARG(objects)), str("old")));
+    Array<Link_Library> libraries = {};
+    array_add(&libraries, link_library("/l/libgreet.a", false, false, ""));
+    array_add(&libraries, link_library(string_cstr(&a, string_printf(&a, STR_FMT "/lib/libfirst.so", STR_ARG(dir))),
+                                       true, false, "libfirst.so"));
+    array_add(&libraries, link_library("/a/lib/libgreet.so", true, false, "libga.so.1"));
+    array_add(&libraries, link_library(string_cstr(&a, string_printf(&a, STR_FMT "/m/lib/libsecond.so", STR_ARG(dir))),
+                                       true, false, "libsecond.so"));
+    array_add(&libraries, link_library("/usr/lib/x86_64-linux-gnu/libz.so.1", true, true, ""));
+    Array<Link_Library> linked = {};
+    String error = {}, bytes = {};
+    CHECK(linux_linked_libraries(&a, libraries, objects, &linked, &error));
+    CHECK_STR(error, "");
+    CHECK(linked.count == 5);
+    if (linked.count == 5) {
+        CHECK_STR(linked[0].file, "/l/libgreet.a");
+        CHECK_STR(linked[1].file, ".build/linux_linked_libraries/objects/libs/1/libfirst.so");
+        CHECK_STR(linked[2].file, "/a/lib/libgreet.so");
+        CHECK_STR(linked[3].file, ".build/linux_linked_libraries/objects/libs/3/libsecond.so");
+        CHECK_STR(linked[4].file, "/usr/lib/x86_64-linux-gnu/libz.so.1");
+        CHECK_STR(linked[3].copy_as, "libsecond.so");
+        CHECK(os_read_file(&a, linked[1].file, &bytes));
+        CHECK_STR(bytes, "first");
+        CHECK(os_read_file(&a, linked[3].file, &bytes));
+        CHECK_STR(bytes, "second");
+    }
+    CHECK(!os_file_exists(string_printf(&a, STR_FMT "/libs/1/libold.so", STR_ARG(objects))));
+    Array<String> files = linux_rig_files(&a, str("DIR"));
+    Array<String> argv = link_command_linux(&a, files, str("LIBC"), {}, linked, str("p"));
+    CHECK(contains(joined(&a, argv), "[/l/libgreet.a][-L][.build/linux_linked_libraries/objects/libs/1][-l:libfirst.so]"
+                                     "[/a/lib/libgreet.so][-L][.build/linux_linked_libraries/objects/libs/3]"
+                                     "[-l:libsecond.so][/usr/lib/x86_64-linux-gnu/libz.so.1]"));
+    array_free(&argv);
+    array_free(&files);
+    array_free(&linked);
+
+    // A file that can't be read: rig's own error, and nothing linked.
+    libraries[1].file = str(".build/linux_linked_libraries/lib/libnone.so");
+    libraries[1].copy_as = str("libnone.so");
+    CHECK(!linux_linked_libraries(&a, libraries, objects, &linked, &error));
+    CHECK(starts_with(string_cstr(&a, error),
+                      "rig: error: cannot copy '.build/linux_linked_libraries/lib/libnone.so' to "
+                      "'.build/linux_linked_libraries/objects/libs/1/libnone.so': "));
+    CHECK(linked.count == 0);
+    array_free(&libraries);
+    CHECK(os_remove_tree(dir));
     arena_free(&a);
 }
 
@@ -783,7 +973,8 @@ TEST(windows_an_ordinary_options_function_collides_in_every_program) {
     Array<String> objects = {};
     array_add(&objects, object);
     CHECK(llvm_emit_object(m, target_host(), object, false, &a, &error));
-    CHECK(!link_executable(&a, target_host(), objects, str(".build/ordinary-options-test.exe"), &error));
+    CHECK(!link_executable(&a, target_host(), objects, {}, str(".build"), str(".build/ordinary-options-test.exe"),
+                           &error));
     CHECK(contains(error, "duplicate symbol: __local_stdio_printf_options"));
     array_free(&objects);
     arena_free(&a);
@@ -1743,7 +1934,7 @@ TEST(windows_links_with_rigs_files_alone) {
     Array<String> objects = {};
     array_add(&objects, object);
     Array<String> files = windows_rig_files(&a, dir);
-    Array<String> argv = link_command_windows(&a, files, objects, str(".build/verbose-link-test.exe"));
+    Array<String> argv = link_command_windows(&a, files, objects, {}, str(".build/verbose-link-test.exe"));
     array_add(&argv, str("/VERBOSE"));
     Process_Result result = {};
     bool ran = emitted && os_run(&a, argv, &result);
@@ -1939,7 +2130,7 @@ TEST(linker_failure_gives_its_output) {
     Array<String> objects = {};
     array_add(&objects, str(".build/no-such-object.o"));
     String error = {};
-    CHECK(!link_executable(&a, target_host(), objects, str(".build/never-linked"), &error));
+    CHECK(!link_executable(&a, target_host(), objects, {}, str(".build"), str(".build/never-linked"), &error));
     CHECK(contains(error, "no-such-object"));
     CHECK(!contains(error, "\r"));
     array_free(&objects);

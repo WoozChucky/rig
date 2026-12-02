@@ -1,0 +1,11 @@
+// Modules a and b each have a dynamic library lib/greet, two different
+// files that would be copied next to the program as one name: a mistake,
+// said before anything is linked (spec 10.6).
+#import "a";
+#import "b";
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("%d %d\n", a_greet(), b_greet());
+}

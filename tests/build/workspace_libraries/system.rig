@@ -1,0 +1,29 @@
+// A workspace's program calling a system library's function, which it
+// declares for each system: shlwapi.dll's PathFindExtensionA on Windows,
+// zlib's crc32 on Linux.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#if OS == .WINDOWS {
+    shlwapi :: #system_library "shlwapi";
+    PathFindExtensionA :: (path: *u8) -> *u8 #foreign shlwapi;
+
+    // 42 when the system finds notes.txt's extension, .txt, else 0.
+    answer :: () -> s32 {
+        extension := PathFindExtensionA("notes.txt");
+        if extension[0] == 46 && extension[1] == 116 && extension[2] == 120 { return 42; }
+        return 0;
+    }
+} else {
+    zlib :: #system_library "z";
+    crc32 :: (crc: u64, data: *u8, length: u32) -> u64 #foreign zlib;
+
+    // 42 when zlib's CRC-32 of "hello" is the one it is, 3610a686, else 0.
+    answer :: () -> s32 {
+        if crc32(0, "hello", 5) == 0x3610a686 { return 42; }
+        return 0;
+    }
+}
+
+main :: () {
+    printf("the system says %d\n", answer());
+}

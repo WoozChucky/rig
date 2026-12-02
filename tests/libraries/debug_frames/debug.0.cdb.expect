@@ -1,0 +1,2 @@
+main!greet_twice [@ROOT@\.build\tests\libraries\debug_frames\lib\greet.c @ 11]
+!greet.dll

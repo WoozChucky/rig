@@ -1,0 +1,1 @@
+lib/greet dynamic lib/greet.c soname=libgreet.so.3

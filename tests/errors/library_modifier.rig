@@ -1,0 +1,7 @@
+// #library takes one modifier, dynamic, after a comma (spec 7.6), and
+// #system_library none: a system library is always linked dynamically.
+// Each mistake is reported at the word after the comma.
+raylib :: #library,static "lib/raylib";
+gl :: #system_library,dynamic "GL";
+
+main :: () {}

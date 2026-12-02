@@ -1,0 +1,3 @@
+lib/first dynamic lib/first.c
+modules/m/lib/second dynamic modules/m/lib/second.c
+lib/second dynamic lib/stray.c

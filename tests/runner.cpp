@@ -125,21 +125,22 @@
 // rig names a module's file (spec 2.14) by its absolute path, so in a .err,
 // .interp.err, .check.err or tests/build's expected.err (below), @MODULES@
 // stands for <RIG's directory>/../modules, the repository's modules/, and
-// @BIN_MODULES@ for <RIG's directory>/modules, each absolute: the places
-// rig looks for a module in. Before comparing, the runner puts the
-// placeholders in place of the places in what was printed (bin/unit-tests's
-// places for an interpreted run), and on Windows makes each '\' in the rest
-// of such a path '/', so `@MODULES@/Basic/array.rig:27:23:` serves both
-// hosts (with_module_placeholders). The tests assume the repository's
-// layout, bin/ beside modules/. @PROJECT@ likewise stands for the program's
-// project directory (spec 10.1), absolute, where its own modules are, as
-// rig names their files and a project's rig.lock: tests/run's, tests/errors'
-// or a tests/projects/NAME's (below), as none of them has a rig.lock above
-// it but tests/projects/NAME's own, or, for a tests/build case, its copy
-// under .build/tests/build/NAME (build_directory_test); and @CACHE@ for
-// the runner's cache (above), absolute, where a locked library's files are,
-// named by their absolute paths; the longest of the four that matches is
-// the one put in place.
+// @BIN_MODULES@ for <RIG's directory>/modules, each absolute: the places rig
+// looks for a module in. Before comparing, the runner puts the placeholders
+// in place of the places in what was printed (bin/unit-tests's places for an
+// interpreted run), and on Windows makes each '\' in the rest of such a path
+// '/', so `@MODULES@/Basic/array.rig:27:23:` serves both hosts
+// (with_module_placeholders). The tests assume the repository's layout, bin/
+// beside modules/. @PROJECT@ likewise stands for the program's project
+// directory (spec 10.1), absolute, where its own modules are, as rig names
+// their files and a project's rig.lock: tests/run's, tests/errors' or a
+// tests/projects/NAME's (below), as none of them has a rig.lock above it but
+// tests/projects/NAME's own, or, for a tests/build case, its copy under
+// .build/tests/build/NAME (build_directory_test), and for a tests/libraries
+// case its copy under .build/tests/libraries/NAME (library_case_test); and
+// @CACHE@ for the runner's cache (above), absolute, where a locked library's
+// files are, named by their absolute paths; the longest of the four that
+// matches is the one put in place.
 //
 // Only the NAME.rig files directly in tests/run, tests/errors and
 // tests/debug (below) are programs: their subdirectories, load/, hold the
@@ -157,8 +158,9 @@
 // must be the number in NAME/expected.exit (0 when there's none), its
 // stdout NAME/expected.build.out (what the top-level #runs print while
 // compiling, the build program's and then each workspace's, and no report:
-// --quiet, as for tests/run), and its stderr NAME/expected.err (its
-// placeholders as above), each empty when there's none.
+// --quiet, as for tests/run), and its stderr NAME/expected.err, or the
+// host's NAME/expected.windows.err or expected.linux.err (its placeholders
+// as above), each empty when there's none.
 // NAME/expected.programs names the executables rig must build, one a line,
 // without the host's suffix (.exe on Windows): each is run in the copy, and
 // must exit 0, write nothing to stderr, and print NAME/PROGRAM.out. Without
@@ -190,6 +192,61 @@
 // and a second one's fetch.out wouldn't list it. A project without a
 // fetch.out isn't fetched: modules_before_lock's lock names a tree no
 // archive holds, on purpose.
+//
+// After tests/projects, tests/libraries: each subdirectory NAME is a program
+// with C libraries of its own (#library, spec 7.6), its main.rig, any
+// modules/, and the C its libraries are built from (library_case_test). It's
+// copied to .build/tests/libraries/NAME (emptied first), and `RIG check
+// main.rig` runs there before any library is built, which must print
+// NAME/expected.check.err (or the host's, expected.windows.check.err or
+// expected.linux.check.err) and exit 1, or print nothing and exit 0: a check
+// needs no library's files, but the dynamic one an expression #run calls
+// into (run_constant). Then each line of NAME/libraries, `PATH KIND SOURCE.c
+// [soname=NAME]`, PATH and SOURCE relative to the case, is built with the
+// pinned clang, -g, and the linker beside RIG (build_case_library): KIND
+// static into PATH.lib or DIR/libBASE.a, dynamic into PATH.dll (with its
+// PDB, and /noimplib) or DIR/libBASE.so (-soname NAME with soname=, which
+// Windows ignores), both into both, and implib as dynamic but leaving the
+// DLL's import library, PATH.lib, beside it, as Visual Studio's linker does.
+// Then each line I of NAME/builds, `FLAGS... : COPIED...`, counted from 0,
+// is `RIG build main.rig -o out/I/main FLAGS... --quiet` in the copy
+// (case_build_test), or without that -o when FLAGS give one, `-o PROGRAM`,
+// the program's directory then PROGRAM's, made if it isn't there: it must
+// exit 0, print NAME/expected.build.out and nothing on stderr, and leave
+// next to the program the dynamic libraries COPIED names by their base names
+// (greet: greet.dll on Windows, the soname= of its line or else libgreet.so
+// on Linux) and no other .dll or .so; the program, run by its absolute path
+// from the repository's root, so only its own directory can hold its
+// libraries, must print NAME/expected.out and exit with NAME/expected.exit
+// (0 without one). A case with a debugger script, NAME/debug.gdb and
+// NAME/debug.cdb (one for each host's debugger, as a tests/debug program's),
+// then has each build's program run under the host's debugger, as the
+// debugger tests below run theirs, with the absolute paths of the script and
+// the program, and what it prints must hold NAME/debug.gdb.expect or
+// NAME/debug.cdb.expect, and also, on its own, the build's
+// NAME/debug.I.gdb.expect or NAME/debug.I.cdb.expect when there's one, I
+// being the build's line in `builds`, from 0, for what tells the builds
+// apart (case_debug_test); a debugger that can't be started skips that step,
+// SKIP and counted, but the rest of the case is tested. A case with an error
+// file, NAME/expected.err or the host's expected.windows.err or
+// expected.linux.err, has one build, which must exit 1, print it on stderr
+// (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err, and
+// @WRITE_DIRECTORY@ the system's reason a directory can't be written as a
+// file, write_directory_message) and nothing on stdout, and make no program,
+// unless the error is a copy beside it that failed ("rig: error: cannot copy
+// ..."), which comes once the program is linked. A case without one is then
+// interpreted (case_interpreted_test): `UNIT_TESTS --interpret main.rig` in
+// the copy, its #runs and main calling the libraries' functions through
+// their dynamic files, must print NAME/expected.build.out then
+// NAME/expected.out, nothing on stderr, and exit as the program does; or,
+// with NAME/expected.interp.err or the host's expected.windows.interp.err or
+// expected.linux.interp.err (a library with no dynamic file,
+// static_needs_system's), stop with that on stderr and exit 101, having
+// printed the start of what it would. A case whose program is a build
+// program (spec 7.9) has NAME/build.rig in place of main.rig: rig check and
+// rig build take build.rig, rig build with no -o, which it refuses for a
+// build program, the workspace's output_name making out/I/main instead; and
+// it isn't interpreted. Each case is reported as tests/libraries/NAME.
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
@@ -291,16 +348,16 @@
 // rig build refuses it, with nothing run), of a build program with errors
 // (said as rig build says them), and of one without (which it refuses on
 // stderr before its top-level #runs: there's no main to run), rig build of a
-// build program with -o, --no-bounds-checks, --link or two of them (refused
-// on stderr before its top-level #runs, the first one's refusal alone, in
-// that order, but after its errors), a failed top-level #run's error after
-// the runs' output, and after a later run's exit(), when stdout and stderr
-// are one pipe (run_output_order_test), rig check's output of a constant's
-// #run and of a #modify block before its diagnostics, in one pipe
+// build program with -o, --no-bounds-checks, --link, --dynamic or two of
+// them (refused on stderr before its top-level #runs, the first one's refusal
+// alone, in that order, but after its errors), a failed top-level #run's error
+// after the runs' output, and after a later run's exit(), when stdout and
+// stderr are one pipe (run_output_order_test), rig check's output of a
+// constant's #run and of a #modify block before its diagnostics, in one pipe
 // (check_run_output_test), a .build/ or an object file rig can't write, a
-// workspace's .build/ that it can't make, said after what the workspace's
-// #run printed when both are in one pipe (workspace_unwritable_test), rig
-// check (alone, and with --stdin-for a file it doesn't load), rig build and
+// workspace's .build/ that it can't make, said after what the workspace's #run
+// printed when both are in one pipe (workspace_unwritable_test), rig check
+// (alone, and with --stdin-for a file it doesn't load), rig build and
 // bin/unit-tests --interpret of tests/run/hello.rig by copies of rig and
 // bin/unit-tests in .build/tests/no-preload/bin, with no modules/ beside them
 // or above: each says there's no module 'Preload', alone on stderr (not that
@@ -386,8 +443,9 @@
 // cdb is $RIG_CDB when that's set, and otherwise the Windows SDK's, at
 // C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe; it needs
 // the program's absolute path, and -y makes it look for the PDB beside the
-// program only (never on Microsoft's symbol server). The debugger's stdout
-// and stderr are one stream, the program's output mixed in.
+// program only (never on Microsoft's symbol server), and a DLL's by the
+// path the DLL records. The debugger's stdout and stderr are one stream,
+// the program's output mixed in.
 //
 // An expectation file holds one piece of text a line, which must appear, in
 // the order given, inside lines of the output: each piece after the one before
@@ -465,12 +523,17 @@
 #endif
 #include "archive_writer.cpp"  // the test archives (pack_test_archives)
 
+// The host's suffixes of an executable and an object file, and its
+// debugger, whose name is a debugger script's suffix (NAME.cdb, NAME.gdb):
+// the debugger tests' and the tests/libraries cases' (both in the header).
 #ifdef _WIN32
 static const char *EXE = ".exe";
 static const char *OBJ = ".obj";
+static const char *DEBUGGER = "cdb";
 #else
 static const char *EXE = "";
 static const char *OBJ = ".o";
+static const char *DEBUGGER = "gdb";
 #endif
 
 // Seconds any one program may take, but an interpreted one
@@ -1746,6 +1809,16 @@ static String directory_message(Arena *a) {
     return os_error_message(a);
 }
 
+// The system's reason a directory can't be written as a file (os.h's
+// os_write_file: "Is a directory" on Linux, on Windows in English "Access
+// is denied."), asked of the system as directory_message asks, by writing
+// .build/tests, which is there by the time a tests/libraries case runs:
+// what @WRITE_DIRECTORY@ stands for in a tests/libraries error file.
+static String write_directory_message(Arena *a) {
+    if (os_write_file(str(".build/tests"), {})) return str("(.build/tests is written as a file)");
+    return os_error_message(a);
+}
+
 // DIR/NAME.err (tests/errors', a project's errors/), which the program must
 // print, its @NO_SUCH_FILE@ replaced (no_such_file_message); false when
 // there's none.
@@ -1965,19 +2038,20 @@ static String interpreted_build_program_test(Arena *a, String unit_tests) {
 
 // rig build of a build program (spec 7.9) with -o .build/tests/output (when
 // `output`), then --no-bounds-checks (when `no_bounds_checks`), then
-// --link NOT_LINKED (when `link`): its build options decide what the first
-// two would, and a workspace can't be given an object to link yet, so rig
+// --link NOT_LINKED (when `link`), then --dynamic NAME (when `dynamic`): its
+// build options decide what the first two would, and a workspace can't be
+// given an object to link or a library to link dynamically yet, so rig
 // refuses them, once the program has checked. PRINTING_BUILD_PROGRAM,
 // which checks clean, must be refused before its top-level #run runs, exit
 // 2: its stdout and stderr in one pipe are the line its expression #run
 // printed while checking, then the first given's refusal: -o's, else
-// --no-bounds-checks', else --link's. With `has_errors`,
+// --no-bounds-checks', else --link's, else --dynamic's. With `has_errors`,
 // tests/errors/build_type_error.rig's errors come first, and alone: its
 // .err, exit 1, and no refusal after. Apart, stdout must be what was
 // printed while checking alone and stderr the rest (separate_streams_test).
 // Either way rig writes no program. {} when it does, otherwise why not.
 static String build_program_options_test(Arena *a, String rig, bool has_errors, bool output, bool no_bounds_checks,
-                                         bool link = false) {
+                                         bool link = false, bool dynamic = false) {
     String source = str("tests/errors/build_type_error.rig");
     String expected_out = {}, expected_err = {};
     s32 status = 1;
@@ -1994,7 +2068,8 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
                                                 "set the output\n"
                            : no_bounds_checks ? "rig: error: --no-bounds-checks can't be used with a build program; "
                                                 "its build options set the bounds checks\n"
-                                              : "rig: error: --link can't be used with a build program, for now\n");
+                           : link             ? "rig: error: --link can't be used with a build program, for now\n"
+                                              : "rig: error: --dynamic can't be used with a build program, for now\n");
         status = 2;
     }
     String expected = string_printf(a, STR_FMT STR_FMT, STR_ARG(expected_out), STR_ARG(expected_err));
@@ -2018,6 +2093,12 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
         }
         array_add(&argv, str("--link"));
         array_add(&argv, str(NOT_LINKED));
+    }
+    if (dynamic) {
+        // A name of no library: the refusal comes before it would be
+        // judged.
+        array_add(&argv, str("--dynamic"));
+        array_add(&argv, str("rayblib"));
     }
     Process_Result built = {};
     bool started = os_run_merged(a, argv, {}, TIMEOUT, &built);
@@ -2131,8 +2212,9 @@ static Array<String> names_in(String list) {
 // A case of tests/build: the directory tests/build/NAME, holding build.rig,
 // copied to .build/tests/build/NAME (emptied first), where `RIG build
 // --quiet` runs with no file. Its exit code, stdout and stderr must be NAME's
-// expected.exit, expected.build.out and expected.err (0 and nothing without
-// them; expected.err's @NO_SUCH_FILE@ replaced, no_such_file_message), and
+// expected.exit, expected.build.out and expected.err, or the host's
+// expected.windows.err or expected.linux.err (0 and nothing without them;
+// the error file's @NO_SUCH_FILE@ replaced, no_such_file_message), and
 // no file expected.absent names, one a line, may be in the copy, as named,
 // with the host's executable suffix, or with its object file's: what a
 // workspace that failed must not have written. Each program
@@ -2148,7 +2230,9 @@ static String build_directory_test(Arena *a, String rig, String name) {
     if (why.count) return why;
     String expected_out = {}, expected_err = {}, programs = {}, absent = {};
     os_read_file(a, string_printf(a, STR_FMT "/expected.build.out", STR_ARG(source)), &expected_out);
-    if (os_read_file(a, string_printf(a, STR_FMT "/expected.err", STR_ARG(source)), &expected_err)) {
+    const char *host = HOST_IS_WINDOWS ? "windows" : "linux";
+    if (os_read_file(a, string_printf(a, STR_FMT "/expected.err", STR_ARG(source)), &expected_err) ||
+        os_read_file(a, string_printf(a, STR_FMT "/expected.%s.err", STR_ARG(source), host), &expected_err)) {
         expected_err = replace_all(a, expected_err, "@NO_SUCH_FILE@", no_such_file_message(a));
     }
     bool has_programs = os_read_file(a, string_printf(a, STR_FMT "/expected.programs", STR_ARG(source)), &programs);
@@ -3095,11 +3179,11 @@ static const Command_Case COMMAND_CASES[] = {
     {"no command",
      {nullptr},
      2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"},
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"},
     {"an unknown command",
      {"frob"},
      2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"},
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"},
     // Run in the repository's root, which has no build.rig.
     {"rig build with no file", {"build"}, 1, "rig: error: no file given and no build.rig in the current directory\n"},
     {"--no-bounds-checks twice", {"build", "tests/run/hello.rig", "--no-bounds-checks", "--no-bounds-checks"}, 2,
@@ -3156,11 +3240,22 @@ static const Command_Case COMMAND_CASES[] = {
      {"build", "tests/missing.rig", "--link", "tests/missing.o"},
      1,
      "rig: error: cannot read 'tests/missing.o': "},
+    {"--dynamic with no name", {"build", "tests/run/hello.rig", "--dynamic"}, 2, "usage: "},
+    {"--dynamic with an empty name", {"build", "tests/run/hello.rig", "--dynamic", ""}, 2, "usage: "},
+    // The word after --dynamic is its name, whatever it is, but
+    // --stdin-for is still refused.
+    {"--dynamic of --stdin-for", {"build", "tests/run/hello.rig", "--dynamic", "--stdin-for"}, 2, "usage: "},
+    // A name is known to be no library's only once the program has
+    // checked: said alone, with nothing built.
+    {"--dynamic of a name of no library",
+     {"build", "tests/run/hello.rig", "-o", ".build/tests/no_library", "--dynamic", "rayblib"},
+     1,
+     "rig: error: --dynamic rayblib names no library of the program\n"},
     // The whole usage, every command's line, as spec 10.1 gives it.
     {"rig fetch with a word after it",
      {"fetch", "extra"},
      2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"
      "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
      "       rig get URL@TAG [as NAME]\n"
      "       rig fetch [--verify]\n"
@@ -4423,7 +4518,7 @@ static const Command_Case CHECK_CASES[] = {
     {"rig check with no file",
      {"check"},
      2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"
      "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"},
     {"rig check with two files", {"check", "tests/run/hello.rig", "tests/run/hello.rig"}, 2, "usage: "},
     {"rig check with -o", {"check", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"}, 2, "usage: "},
@@ -4436,6 +4531,9 @@ static const Command_Case CHECK_CASES[] = {
     {"rig check with --link", {"check", "tests/run/hello.rig", "--link", "a.o"}, 2, "usage: "},
     {"rig check with --link before the file", {"check", "--link", "tests/run/hello.rig"}, 2, "usage: "},
     {"rig check with only --link", {"check", "--link"}, 2, "usage: "},
+    // --dynamic likewise: check links nothing.
+    {"rig check with --dynamic", {"check", "tests/run/hello.rig", "--dynamic", "a"}, 2, "usage: "},
+    {"rig check with --dynamic before the file", {"check", "--dynamic", "tests/run/hello.rig"}, 2, "usage: "},
     // Each --quiet case notices what the other misses: were --quiet skipped,
     // the first would check hello.rig and exit 0; were it taken for the
     // file, the second would say '--quiet' isn't a .rig file and exit 1.
@@ -4661,6 +4759,530 @@ static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, 
             run_directory(a, rig, "", &place, error_test, passed, failed);
             run_directory(a, rig, "rig check ", &place, check_error_test, passed, failed);
         }
+    }
+    array_free(&names);
+}
+
+// --- C libraries: tests/libraries --------------------------------------------
+//
+// See the header. A case is a directory tests/libraries/NAME, copied to
+// .build/tests/libraries/NAME, where its C libraries are built and its
+// program checked, built and run (library_case_test).
+
+// One line of a case's `libraries` file, PATH KIND SOURCE.c [soname=NAME]:
+// the library's PATH as its #library writes it, without its extension or
+// lib prefix, relative to the case; KIND static, dynamic, both or implib;
+// its C, relative to the case; and its SONAME, for a Linux .so, if any.
+struct Case_Library {
+    String path;
+    String kind;
+    String source;
+    String soname;
+};
+
+// The words of `line`, split at spaces and tabs (a \r too), in a new
+// array, the caller's to free.
+static Array<String> line_words(String line) {
+    Array<String> words = {};
+    s64 start = 0;
+    for (s64 i = 0; i <= line.count; i++) {
+        bool space = i == line.count || line.data[i] == ' ' || line.data[i] == '\t' || line.data[i] == '\r';
+        if (!space) continue;
+        if (i > start) array_add(&words, string_slice(line, start, i - start));
+        start = i + 1;
+    }
+    return words;
+}
+
+// PATH's directory, with its '/', and its last name: lib/ and greet for
+// lib/greet, nothing and greet for greet.
+static void split_library_path(String path, String *directory, String *base) {
+    s64 slash = path.count;
+    while (slash > 0 && path.data[slash - 1] != '/') slash--;
+    *directory = string_slice(path, 0, slash);
+    *base = string_slice(path, slash, path.count - slash);
+}
+
+// The case's library `l`'s C compiled into `object`, under `dir`, the
+// case's copy, with -g, so its frames show in a debugger: exported from a
+// DLL when `exported` (Windows' __declspec(dllexport)), position
+// independent when `pic` (a Linux .so's). {} when it's built, otherwise
+// why not.
+static String compile_case_c(Arena *a, String clang, String dir, const Case_Library *l, const char *exported,
+                             bool pic, String object) {
+    String source = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(l->source));
+    Array<String> argv = c_compile_command(a, clang, source, exported, pic, object);
+    array_add(&argv, str("-g"));
+    return c_build_step(a, "clang", argv);
+}
+
+// The case's library `l` built in `dir`, the case's copy, with the pinned
+// clang and the linker beside rig: static into PATH.lib (lld-link /lib) or
+// DIR/libBASE.a (c_archive), dynamic into PATH.dll (with its PDB,
+// PATH.pdb, and no import library but for implib, for which lld-link
+// leaves PATH.lib beside it, as Visual Studio's linker does) or
+// DIR/libBASE.so (-soname NAME when the line gives one; Windows ignores
+// it), PATH's directory made when it isn't there. Each by way of its own
+// object, PATH.static.obj or .o and PATH.dynamic.obj or .o. {} when it's
+// built, otherwise why not.
+static String build_case_library(Arena *a, String rig, String clang, String dir, const Case_Library *l) {
+    String directory = {}, base = {};
+    split_library_path(l->path, &directory, &base);
+    String path = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(l->path));
+    bool both = string_eq(l->kind, str("both"));
+    bool implib = string_eq(l->kind, str("implib"));
+    bool is_static = both || string_eq(l->kind, str("static"));
+    bool is_dynamic = both || implib || string_eq(l->kind, str("dynamic"));
+    if (!is_static && !is_dynamic) {
+        return string_printf(a, "unknown kind '" STR_FMT "' of library " STR_FMT, STR_ARG(l->kind), STR_ARG(l->path));
+    }
+    // The library's directory, which its C needn't be in.
+    String library_directory = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(directory));
+    if (directory.count && !os_make_directories(library_directory)) {
+        return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(library_directory),
+                             STR_ARG(os_error_message(a)));
+    }
+    if (is_static) {
+        String object = string_printf(a, STR_FMT ".static%s", STR_ARG(path), OBJ);
+        String why = compile_case_c(a, clang, dir, l, "", false, object);
+        if (why.count) return why;
+        Array<String> objects = {};
+        array_add(&objects, object);
+#ifdef _WIN32
+        String archive = string_printf(a, STR_FMT ".lib", STR_ARG(path));
+#else
+        String archive = string_printf(a, STR_FMT "/" STR_FMT "lib" STR_FMT ".a", STR_ARG(dir), STR_ARG(directory),
+                                       STR_ARG(base));
+#endif
+        why = c_archive(a, rig, objects, archive);
+        array_free(&objects);
+        if (why.count) return why;
+    }
+    if (is_dynamic) {
+        String object = string_printf(a, STR_FMT ".dynamic%s", STR_ARG(path), OBJ);
+        Array<String> argv = {};
+#ifdef _WIN32
+        String why = compile_case_c(a, clang, dir, l, "__declspec(dllexport)", false, object);
+        if (why.count) return why;
+        String fltused = fltused_object(a, clang, &why);
+        if (why.count) return why;
+        array_add(&argv, load_path(a, rig, str("lld-link.exe"), HOST_IS_WINDOWS));
+        const char *flags[] = {"/nologo", "/dll", "/noentry", "/nodefaultlib", "/debug"};
+        for (const char *flag : flags) array_add(&argv, str(flag));
+        if (!implib) array_add(&argv, str("/noimplib"));
+        array_add(&argv, string_printf(a, "/pdb:" STR_FMT ".pdb", STR_ARG(path)));
+        array_add(&argv, string_printf(a, "/out:" STR_FMT ".dll", STR_ARG(path)));
+        array_add(&argv, object);
+        array_add(&argv, fltused);
+        array_add(&argv, load_path(a, rig, str("ucrtbase.lib"), HOST_IS_WINDOWS));
+        array_add(&argv, load_path(a, rig, str("kernel32.lib"), HOST_IS_WINDOWS));
+        return c_build_step(a, "lld-link", argv);
+#else
+        String why = compile_case_c(a, clang, dir, l, "", true, object);
+        if (why.count) return why;
+        array_add(&argv, load_path(a, rig, str("ld.lld"), HOST_IS_WINDOWS));
+        array_add(&argv, str("-shared"));
+        if (l->soname.count) {
+            array_add(&argv, str("-soname"));
+            array_add(&argv, l->soname);
+        }
+        array_add(&argv, str("-o"));
+        array_add(&argv, string_printf(a, STR_FMT "/" STR_FMT "lib" STR_FMT ".so", STR_ARG(dir), STR_ARG(directory),
+                                       STR_ARG(base)));
+        array_add(&argv, object);
+        return c_build_step(a, "ld.lld", argv);
+#endif
+    }
+    return {};
+}
+
+// The case's `libraries` file read into *libraries, a line each (blank
+// lines skipped). {} when it's read and right, or there's none, otherwise
+// what's wrong.
+static String read_case_libraries(Arena *a, String source, Array<Case_Library> *libraries) {
+    String text = {};
+    if (!os_read_file(a, string_printf(a, STR_FMT "/libraries", STR_ARG(source)), &text)) return {};
+    Array<String> lines = names_in(text);
+    String why = {};
+    for (s64 i = 0; i < lines.count && !why.count; i++) {
+        Array<String> words = line_words(lines[i]);
+        Case_Library l = {};
+        if (words.count == 4 && starts_with(words[3], "soname=")) {
+            l.soname = string_slice(words[3], 7, words[3].count - 7);
+        } else if (words.count != 3) {
+            why = string_printf(a, "the libraries line '" STR_FMT "' isn't PATH KIND SOURCE.c [soname=NAME]",
+                                STR_ARG(lines[i]));
+        }
+        if (!why.count) {
+            l.path = words[0];
+            l.kind = words[1];
+            l.source = words[2];
+            array_add(libraries, l);
+        }
+        array_free(&words);
+    }
+    array_free(&lines);
+    return why;
+}
+
+// The name library `base` (its PATH's last name) has when copied next to
+// the program: BASE.dll on Windows; on Linux its soname= when its line has
+// one, else libBASE.so.
+static String copied_library_name(Arena *a, Array<Case_Library> libraries, String base) {
+#ifdef _WIN32
+    (void)libraries;
+    return string_printf(a, STR_FMT ".dll", STR_ARG(base));
+#else
+    for (s64 i = 0; i < libraries.count; i++) {
+        String directory = {}, its_base = {};
+        split_library_path(libraries[i].path, &directory, &its_base);
+        if (string_eq(its_base, base) && libraries[i].soname.count) return libraries[i].soname;
+    }
+    return string_printf(a, "lib" STR_FMT ".so", STR_ARG(base));
+#endif
+}
+
+// Whether `name` is a dynamic library's: NAME.dll on Windows; NAME.so or
+// NAME.so.N on Linux.
+static bool is_dynamic_library_name(String name) {
+#ifdef _WIN32
+    return ends_with(name, ".dll");
+#else
+    for (s64 i = 0; i + 3 <= name.count; i++) {
+        if (memcmp(name.data + i, ".so", 3) == 0 && (i + 3 == name.count || name.data[i + 3] == '.')) return true;
+    }
+    return false;
+#endif
+}
+
+// The case's expected.WHAT, `what` being err (its build's errors),
+// check.err (rig check's) or interp.err (its interpreted run's), or else
+// the host's, expected.windows.WHAT or expected.linux.WHAT, since a message
+// naming a library's file names a .dll or a .so, in *expected. False when
+// it has neither.
+static bool read_case_expectation(Arena *a, String source, const char *what, String *expected) {
+    const char *host = HOST_IS_WINDOWS ? "windows" : "linux";
+    return os_read_file(a, string_printf(a, STR_FMT "/expected.%s", STR_ARG(source), what), expected) ||
+           os_read_file(a, string_printf(a, STR_FMT "/expected.%s.%s", STR_ARG(source), host, what), expected);
+}
+
+// Build `index` of a case, its line of `builds`, FLAGS... : COPIED...: rig
+// build main.rig -o out/INDEX/main FLAGS... --quiet in `dir`, the case's
+// copy, without the -o when FLAGS have their own, -o PROGRAM, whose
+// directory is then the program's (made first, as out/INDEX is). With an
+// error file (`has_errors`, `expected_err`), rig must exit 1 with it on
+// stderr, nothing on stdout, and make no program, but for a copy that
+// failed, said once the program is linked. Otherwise it must exit 0, print
+// expected.build.out (nothing without one) and nothing on stderr, leave next
+// to the program the dynamic libraries COPIED names (copied_library_name)
+// and no other, and the program, run by its absolute path from here, the
+// repository's root, as nothing on PATH or LD_LIBRARY_PATH would find them,
+// must print expected.out and exit with expected.exit. {} when all that
+// holds, otherwise why not; *program_made is then the program's path, which
+// the case's debugger script runs it under (case_debug_test), or {} for a
+// case with an error file, which makes none.
+//
+// A case whose program is a build program (`build_program`, build.rig in
+// place of main.rig) is built as rig build build.rig FLAGS... --quiet, with
+// no -o, which rig refuses for one: its workspace's output_name is what
+// makes out/INDEX/main.
+static String case_build_test(Arena *a, String rig, String source, String dir, Array<Case_Library> libraries,
+                              String line, s64 index, bool has_errors, String expected_err, bool build_program,
+                              String *program_made) {
+    *program_made = {};
+    Array<String> words = line_words(line);
+    s64 colon = 0;
+    while (colon < words.count && !string_eq(words[colon], str(":"))) colon++;
+    if (colon == words.count) {
+        array_free(&words);
+        return string_printf(a, "the builds line '" STR_FMT "' has no ':'", STR_ARG(line));
+    }
+    // The program, out/INDEX/main unless FLAGS name it with -o, and its
+    // directory, made here.
+    String program = string_printf(a, "out/%lld/main", (long long)index);
+    bool named = false;
+    for (s64 i = 0; i + 1 < colon; i++) {
+        if (!string_eq(words[i], str("-o"))) continue;
+        program = words[i + 1];
+        named = true;
+    }
+    s64 slash = program.count;
+    while (slash > 0 && program.data[slash - 1] != '/') slash--;
+    String out_dir = dir;
+    if (slash) {
+        out_dir = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(string_slice(program, 0, slash - 1)));
+    }
+    os_make_directories(out_dir);
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, str(build_program ? "build.rig" : "main.rig"));
+    if (!named && !build_program) {
+        array_add(&argv, str("-o"));
+        array_add(&argv, program);
+    }
+    for (s64 i = 0; i < colon; i++) array_add(&argv, words[i]);
+    array_add(&argv, str("--quiet"));
+    Process_Result built = {};
+    String why = {};
+    bool started = run(a, argv, dir, &built, &why);
+    array_free(&argv);
+    String what = string_printf(a, "build %lld (" STR_FMT ")", (long long)index, STR_ARG(line));
+    String executable = string_printf(a, STR_FMT "/" STR_FMT "%s", STR_ARG(dir), STR_ARG(program), EXE);
+    String project = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+    if (!started) {
+        why = string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(what), STR_ARG(why));
+    } else if (has_errors) {
+        built.err = with_module_placeholders(a, built.err, rig_modules, rig_bin_modules, project);
+        why = expect_result(a, string_cstr(a, what), &built, 1, {}, expected_err);
+        // A copy beside the program fails once the program is linked: that
+        // one error leaves the program made.
+        bool copy_failed = starts_with(expected_err, "rig: error: cannot copy ");
+        if (!why.count && !copy_failed && os_file_exists(executable)) {
+            why = string_printf(a, STR_FMT " made " STR_FMT, STR_ARG(what), STR_ARG(executable));
+        }
+    } else {
+        String expected_out = {};
+        os_read_file(a, string_printf(a, STR_FMT "/expected.build.out", STR_ARG(source)), &expected_out);
+        why = expect_result(a, string_cstr(a, what), &built, 0, expected_out, {});
+    }
+    // The dynamic libraries next to the program: those COPIED names, and
+    // no other.
+    Array<String> names = {};
+    if (!why.count && !has_errors && os_list_directory(a, out_dir, &names)) {
+        for (s64 i = colon + 1; i < words.count && !why.count; i++) {
+            String copied = copied_library_name(a, libraries, words[i]);
+            bool there = false;
+            for (s64 j = 0; j < names.count; j++) there = there || string_eq(names[j], copied);
+            if (!there) why = string_printf(a, STR_FMT " left no " STR_FMT " next to the program", STR_ARG(what), STR_ARG(copied));
+        }
+        for (s64 j = 0; j < names.count && !why.count; j++) {
+            if (!is_dynamic_library_name(names[j])) continue;
+            bool named = false;
+            for (s64 i = colon + 1; i < words.count; i++) {
+                named = named || string_eq(names[j], copied_library_name(a, libraries, words[i]));
+            }
+            if (!named) {
+                why = string_printf(a, STR_FMT " left " STR_FMT " next to the program, which builds doesn't name",
+                                    STR_ARG(what), STR_ARG(names[j]));
+            }
+        }
+    }
+    array_free(&names);
+    array_free(&words);
+    if (why.count || has_errors) return why;
+
+    // The program, from here, by its absolute path.
+    String expected_out = {};
+    if (!os_read_file(a, string_printf(a, STR_FMT "/expected.out", STR_ARG(source)), &expected_out)) {
+        return str("no expected.out");
+    }
+    s32 expected_exit = 0;
+    why = read_exit_file(a, string_printf(a, STR_FMT "/expected.exit", STR_ARG(source)), &expected_exit);
+    if (why.count) return why;
+    Array<String> command = {};
+    array_add(&command, path_absolute(a, os_current_directory(a), executable, HOST_IS_WINDOWS));
+    Process_Result ran = {};
+    started = run(a, command, {}, &ran, &why);
+    array_free(&command);
+    if (!started) return why;
+    String ran_what = string_printf(a, "the program of " STR_FMT, STR_ARG(what));
+    why = expect_result(a, string_cstr(a, ran_what), &ran, expected_exit, expected_out, {});
+    if (!why.count) *program_made = executable;
+    return why;
+}
+
+// Defined with the debugger tests, below: a debugger script's expectations
+// read and checked, and a built program run under the host's debugger.
+static String read_debugger_expectations(Arena *a, String path, String *expected);
+static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
+                                 bool *skipped);
+
+// Build `index`'s program, `program`, run under the host's debugger with
+// the case's script, `script` (debug.cdb or debug.gdb in `source`), what it
+// prints held to `expected`, as a tests/debug program's is
+// (run_under_debugger), and to the build's own expectations too when the
+// case has them, debug.INDEX.cdb.expect or debug.INDEX.gdb.expect: both
+// paths are given absolute, as cdb needs the program's. {} when it holds,
+// otherwise why not, naming the build; with *skipped set when the debugger
+// can't be started and isn't required.
+static String case_debug_test(Arena *a, String source, String script, String program, String expected, s64 index,
+                              bool *skipped) {
+    String own = {};
+    String own_path = string_printf(a, STR_FMT "/debug.%lld.%s.expect", STR_ARG(source), (long long)index, DEBUGGER);
+    if (os_file_exists(own_path)) {
+        String why = read_debugger_expectations(a, own_path, &own);
+        if (why.count) return why;
+    }
+    String here = os_current_directory(a);
+    String why = run_under_debugger(a, path_absolute(a, here, script, HOST_IS_WINDOWS),
+                                    path_absolute(a, here, program, HOST_IS_WINDOWS), expected, own, skipped);
+    if (!why.count || *skipped) return why;
+    return string_printf(a, "build %lld under %s: " STR_FMT, (long long)index, DEBUGGER, STR_ARG(why));
+}
+
+// A case without a build error file interpreted, once its C is built:
+// UNIT_TESTS --interpret main.rig in `dir`, the case's copy, where its
+// #runs and main call its libraries' functions through their dynamic files
+// (spec 10.8). It must print expected.build.out, then expected.out, say
+// nothing on stderr, and exit with expected.exit (0 without one). With an
+// interpreted error file, expected.interp.err or the host's (its "looked
+// for" names a .dll or a .so), it must instead stop with that on stderr
+// (@PROJECT@ being the copy, absolute) and exit 101, having printed the
+// start of expected.build.out then expected.out, as far as it got. {} when
+// that holds, otherwise why not.
+static String case_interpreted_test(Arena *a, String unit_tests, String source, String dir) {
+    Array<String> argv = {};
+    array_add(&argv, path_absolute(a, os_current_directory(a), unit_tests, HOST_IS_WINDOWS));
+    array_add(&argv, str("--interpret"));
+    array_add(&argv, str("main.rig"));
+    Process_Result ran = {};
+    String why = {};
+    bool started = run_within(a, argv, dir, INTERPRETED_TIMEOUT, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String project = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+    ran.err = with_module_placeholders(a, ran.err, unit_tests_modules, unit_tests_bin_modules, project);
+    String build_out = {}, expected_out = {}, refusal = {};
+    os_read_file(a, string_printf(a, STR_FMT "/expected.build.out", STR_ARG(source)), &build_out);
+    if (!os_read_file(a, string_printf(a, STR_FMT "/expected.out", STR_ARG(source)), &expected_out)) {
+        return str("no expected.out");
+    }
+    String whole = string_printf(a, STR_FMT STR_FMT, STR_ARG(build_out), STR_ARG(expected_out));
+    if (!read_case_expectation(a, source, "interp.err", &refusal)) {
+        s32 expected_exit = 0;
+        why = read_exit_file(a, string_printf(a, STR_FMT "/expected.exit", STR_ARG(source)), &expected_exit);
+        if (why.count) return why;
+        return expect_result(a, "unit-tests --interpret main.rig", &ran, expected_exit, whole, {});
+    }
+    if (!string_eq(ran.err, refusal)) return first_difference(a, "the interpreted run's stderr", refusal, ran.err);
+    if (ran.exit_code != 101) {
+        return string_printf(a, "the interpreted run exited with " STR_FMT ", expected 101",
+                             STR_ARG(exit_code_text(a, ran.exit_code)));
+    }
+    if (ran.out.count > whole.count || !string_eq(ran.out, string_slice(whole, 0, ran.out.count))) {
+        return first_difference(a, "the interpreted run's stdout (the start of expected.build.out, then expected.out)",
+                                whole, ran.out);
+    }
+    return {};
+}
+
+// A case of tests/libraries (see the header): copied to
+// .build/tests/libraries/NAME (emptied first); rig check main.rig (or
+// build.rig, a build program's case's) there before any of its C is
+// built, which must print expected.check.err, or the host's (exit 1), or
+// nothing (exit 0), so a check needs no library's files but the dynamic
+// one an expression #run calls into; its libraries built
+// (build_case_library); then each line of `builds` (case_build_test), a
+// case with an error file having exactly one, each program then run under
+// the host's debugger when the case has a debugger script
+// (case_debug_test); then, for a case without one that isn't a build
+// program's, its interpreted run (case_interpreted_test). {} when it all
+// holds, otherwise why not; with *debugger_skipped set when the debugger
+// can't be started and isn't required, the rest of the case being tested
+// all the same.
+static String library_case_test(Arena *a, String rig, String unit_tests, String name, bool *debugger_skipped) {
+    *debugger_skipped = false;
+    String source = string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(name));
+    String dir = string_printf(a, ".build/tests/libraries/" STR_FMT, STR_ARG(name));
+
+    // The debugger script, the host's of debug.cdb and debug.gdb, when the
+    // case has either: one without the host's is an error, as a tests/debug
+    // program's is.
+    String script = {}, expected_debug = {};
+    if (os_file_exists(string_printf(a, STR_FMT "/debug.cdb", STR_ARG(source))) ||
+        os_file_exists(string_printf(a, STR_FMT "/debug.gdb", STR_ARG(source)))) {
+        script = string_printf(a, STR_FMT "/debug.%s", STR_ARG(source), DEBUGGER);
+        if (!os_file_exists(script)) {
+            return string_printf(a, "no " STR_FMT ": a case with a debugger script needs one for each host's debugger",
+                                 STR_ARG(script));
+        }
+        String why = read_debugger_expectations(a, string_printf(a, STR_FMT ".expect", STR_ARG(script)), &expected_debug);
+        if (why.count) return why;
+        String errors = {};
+        if (read_case_expectation(a, source, "err", &errors)) {
+            return str("a case with an error file makes no program to run under a debugger");
+        }
+    }
+
+    os_remove_tree(dir);
+    if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+    if (!copy_tree(a, source, dir)) {
+        return string_printf(a, "couldn't copy " STR_FMT " to " STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    String project = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+    bool build_program = os_file_exists(string_printf(a, STR_FMT "/build.rig", STR_ARG(source)));
+    const char *main_file = build_program ? "build.rig" : "main.rig";
+
+    // rig check, before there's any library file to find.
+    String expected_check = {};
+    bool check_fails = read_case_expectation(a, source, "check.err", &expected_check);
+    Process_Result checked = {};
+    String why = {};
+    if (!run_rig_in(a, rig, dir, &checked, &why, "check", main_file)) return why;
+    checked.err = with_module_placeholders(a, checked.err, rig_modules, rig_bin_modules, project);
+    why = expect_result(a, string_cstr(a, string_printf(a, "rig check %s", main_file)), &checked,
+                        check_fails ? 1 : 0, {}, expected_check);
+    if (why.count) return why;
+
+    // The libraries' C.
+    Array<Case_Library> libraries = {};
+    why = read_case_libraries(a, source, &libraries);
+    String clang = {};
+    if (!why.count && libraries.count) why = clang_for(a, str("its libraries' C"), &clang);
+    for (s64 i = 0; i < libraries.count && !why.count; i++) {
+        why = build_case_library(a, rig, clang, dir, &libraries[i]);
+    }
+
+    // The builds.
+    String builds = {}, expected_err = {};
+    bool has_errors = read_case_expectation(a, source, "err", &expected_err);
+    if (!why.count && !os_read_file(a, string_printf(a, STR_FMT "/builds", STR_ARG(source)), &builds)) {
+        why = str("no builds file");
+    }
+    if (!why.count) {
+        expected_err = replace_all(a, expected_err, "@NO_SUCH_FILE@", no_such_file_message(a));
+        expected_err = replace_all(a, expected_err, "@WRITE_DIRECTORY@", write_directory_message(a));
+        Array<String> lines = names_in(builds);
+        if (has_errors && lines.count != 1) why = str("a case with an error file has exactly one build");
+        for (s64 i = 0; i < lines.count && !why.count; i++) {
+            String program = {};
+            why = case_build_test(a, rig, source, dir, libraries, lines[i], i, has_errors, expected_err, build_program,
+                                  &program);
+            if (!why.count && script.count && !*debugger_skipped) {
+                why = case_debug_test(a, source, script, program, expected_debug, i, debugger_skipped);
+                // No debugger: said once, and the case's other steps go on.
+                if (*debugger_skipped) {
+                    printf("SKIP debug tests/libraries/" STR_FMT ": " STR_FMT "\n", STR_ARG(name), STR_ARG(why));
+                    fflush(stdout);
+                    why = {};
+                }
+            }
+        }
+        array_free(&lines);
+    }
+    array_free(&libraries);
+    if (!why.count && !has_errors && !build_program) why = case_interpreted_test(a, unit_tests, source, dir);
+    return why;
+}
+
+// Every case of tests/libraries, each reported as tests/libraries/NAME; a
+// case whose debugger couldn't be started (and isn't required) is also
+// counted in *skipped, as a tests/debug program is.
+static void library_case_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
+    Array<String> names = {};
+    if (!os_list_directory(a, str("tests/libraries"), &names)) {
+        report("tests/libraries", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
+               failed);
+        return;
+    }
+    os_make_directories(str(".build/tests/libraries"));
+    for (s64 i = 0; i < names.count; i++) {
+        bool debugger_skipped = false;
+        String why = library_case_test(a, rig, unit_tests, names[i], &debugger_skipped);
+        if (debugger_skipped) (*skipped)++;
+        report(string_cstr(a, string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(names[i]))), why, passed, failed);
     }
     array_free(&names);
 }
@@ -6840,14 +7462,14 @@ static void spec_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
 // --- Debugger tests ----------------------------------------------------------
 //
 // See the header: tests/debug/NAME.rig run under gdb or cdb, with what the
-// debugger prints held to NAME.gdb.expect or NAME.cdb.expect.
+// debugger prints held to NAME.gdb.expect or NAME.cdb.expect. A
+// tests/libraries case with a debugger script runs its programs under the
+// debugger the same way, with read_debugger_expectations and
+// run_under_debugger (case_debug_test).
 
 #ifdef _WIN32
-static const char *DEBUGGER = "cdb";
 static const char *DEFAULT_CDB = "C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe";
 static const char SEPARATOR = '\\';
-#else
-static const char *DEBUGGER = "gdb";
 #endif
 
 // The repository's root, absolute, with the host's separators: what @ROOT@
@@ -6938,26 +7560,33 @@ static s64 empty_forbidden_line(String expected) {
     return 0;
 }
 
-// The debugger's command line for the program built from tests/debug/NAME.
-static Array<String> debugger_command(Arena *a, String root, String name) {
+// The host's debugger's command line, running `program` with the commands
+// of `script`. On Windows both are absolute, with '\' (cdb needs the
+// program's absolute path), and cdb looks for the program's PDB in the
+// program's directory alone (-y), never on Microsoft's symbol server; a
+// DLL's PDB it finds by the path the DLL records. On Linux gdb takes them
+// as they're given.
+static Array<String> debugger_command(Arena *a, String script, String program) {
     Array<String> argv = {};
 #ifdef _WIN32
+    s64 slash = program.count;
+    while (slash > 0 && program.data[slash - 1] != '\\') slash--;
     const char *cdb = getenv("RIG_CDB");
     array_add(&argv, str(cdb && *cdb ? cdb : DEFAULT_CDB));
     array_add(&argv, str("-lines"));
     array_add(&argv, str("-y"));
-    array_add(&argv, string_printf(a, STR_FMT "\\.build\\tests", STR_ARG(root)));
+    array_add(&argv, string_slice(program, 0, slash ? slash - 1 : 0));
     array_add(&argv, str("-c"));
-    array_add(&argv, string_printf(a, "$<" STR_FMT "\\tests\\debug\\" STR_FMT ".cdb", STR_ARG(root), STR_ARG(name)));
-    array_add(&argv, string_printf(a, STR_FMT "\\.build\\tests\\" STR_FMT ".exe", STR_ARG(root), STR_ARG(name)));
+    array_add(&argv, string_printf(a, "$<" STR_FMT, STR_ARG(script)));
+    array_add(&argv, program);
 #else
-    (void)root;
+    (void)a;
     array_add(&argv, str("gdb"));
     array_add(&argv, str("-batch"));
     array_add(&argv, str("-nx"));
     array_add(&argv, str("-x"));
-    array_add(&argv, string_printf(a, "tests/debug/" STR_FMT ".gdb", STR_ARG(name)));
-    array_add(&argv, string_printf(a, ".build/tests/" STR_FMT, STR_ARG(name)));
+    array_add(&argv, script);
+    array_add(&argv, program);
 #endif
     return argv;
 }
@@ -6968,34 +7597,35 @@ static bool debugger_required() {
     return value && strcmp(value, "required") == 0;
 }
 
-// tests/debug/NAME.rig built and run under the host's debugger. {} when it
-// passes, otherwise why not; with *skipped set when the debugger can't be
-// started and isn't required.
-static String debug_test(Arena *a, String rig, String root, String name, bool *skipped) {
+// The debugger expectations in the file `path`, a script's SCRIPT.expect
+// or a library case's build's own, in *expected, with @ROOT@ put in place.
+// {} when they're there and expect something, otherwise what's wrong with
+// them.
+static String read_debugger_expectations(Arena *a, String path, String *expected) {
+    if (!os_read_file(a, path, expected)) return string_printf(a, "no " STR_FMT, STR_ARG(path));
+    if (!has_a_wanted_piece(*expected)) {
+        return string_printf(a, STR_FMT " expects nothing: a debugger test needs a piece of text to find",
+                             STR_ARG(path));
+    }
+    if (s64 line = empty_forbidden_line(*expected)) {
+        return string_printf(a, STR_FMT ":%lld is a '!' with nothing after it: say what the debugger mustn't print",
+                             STR_ARG(path), (long long)line);
+    }
+    *expected = replace_all(a, *expected, "@ROOT@", repository_root(a));
+    return {};
+}
+
+// `program`, already built, run under the host's debugger with the
+// commands of `script` (debugger_command, which says how each is given),
+// what the debugger prints, its stdout and stderr in one stream, held to
+// `expected` (read_debugger_expectations), then on its own, from the
+// output's start again, to `also`, a library case's build's own
+// expectations (or none). {} when it holds, otherwise why not; with
+// *skipped set when the debugger can't be started and isn't required.
+static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
+                                 bool *skipped) {
     *skipped = false;
-    String script = string_printf(a, "tests/debug/" STR_FMT ".%s", STR_ARG(name), DEBUGGER);
-    if (!os_file_exists(script)) {
-        return string_printf(a, "no " STR_FMT ": a debugger test needs a script for each host's debugger", STR_ARG(script));
-    }
-    String expected = {};
-    if (!os_read_file(a, string_printf(a, STR_FMT ".expect", STR_ARG(script)), &expected)) {
-        return string_printf(a, "no " STR_FMT ".expect", STR_ARG(script));
-    }
-    if (!has_a_wanted_piece(expected)) {
-        return string_printf(a, STR_FMT ".expect expects nothing: a debugger test needs a piece of text to find",
-                             STR_ARG(script));
-    }
-    if (s64 line = empty_forbidden_line(expected)) {
-        return string_printf(a, STR_FMT ".expect:%lld is a '!' with nothing after it: say what the debugger mustn't print",
-                             STR_ARG(script), (long long)line);
-    }
-    expected = replace_all(a, expected, "@ROOT@", root);
-
-    String program = string_printf(a, ".build/tests/" STR_FMT "%s", STR_ARG(name), EXE);
-    String why = build_program(a, build_command(a, rig, "tests/debug", name, program), {}, program);
-    if (why.count) return why;
-
-    Array<String> argv = debugger_command(a, root, name);
+    Array<String> argv = debugger_command(a, script, program);
     Process_Result ran = {};
     bool started = os_run_merged(a, argv, {}, TIMEOUT, &ran);
     String debugger = argv[0];
@@ -7011,17 +7641,44 @@ static String debug_test(Arena *a, String rig, String root, String name, bool *s
         return string_printf(a, STR_FMT " took longer than %d seconds; its output:\n" STR_FMT, STR_ARG(debugger), TIMEOUT,
                              STR_ARG(output));
     }
-    bool forbidden = false;
-    String unmet = first_unmet(expected, output, &forbidden);
-    if (unmet.count && forbidden) {
-        return string_printf(a, "%s printed \"" STR_FMT "\", which it mustn't; its output:\n" STR_FMT, DEBUGGER,
-                             STR_ARG(unmet), STR_ARG(output));
-    }
-    if (unmet.count) {
-        return string_printf(a, "%s didn't print \"" STR_FMT "\" (after the expectations before it); its output:\n" STR_FMT,
-                             DEBUGGER, STR_ARG(unmet), STR_ARG(output));
+    String sets[] = {expected, also};
+    for (String set : sets) {
+        bool forbidden = false;
+        String unmet = first_unmet(set, output, &forbidden);
+        if (unmet.count && forbidden) {
+            return string_printf(a, "%s printed \"" STR_FMT "\", which it mustn't; its output:\n" STR_FMT, DEBUGGER,
+                                 STR_ARG(unmet), STR_ARG(output));
+        }
+        if (unmet.count) {
+            return string_printf(a,
+                                 "%s didn't print \"" STR_FMT "\" (after the expectations before it); its output:\n" STR_FMT,
+                                 DEBUGGER, STR_ARG(unmet), STR_ARG(output));
+        }
     }
     return {};
+}
+
+// tests/debug/NAME.rig built and run under the host's debugger. {} when it
+// passes, otherwise why not; with *skipped set when the debugger can't be
+// started and isn't required.
+static String debug_test(Arena *a, String rig, String name, bool *skipped) {
+    *skipped = false;
+    String script = string_printf(a, "tests/debug/" STR_FMT ".%s", STR_ARG(name), DEBUGGER);
+    if (!os_file_exists(script)) {
+        return string_printf(a, "no " STR_FMT ": a debugger test needs a script for each host's debugger", STR_ARG(script));
+    }
+    String expected = {};
+    String why = read_debugger_expectations(a, string_printf(a, STR_FMT ".expect", STR_ARG(script)), &expected);
+    if (why.count) return why;
+
+    String program = string_printf(a, ".build/tests/" STR_FMT "%s", STR_ARG(name), EXE);
+    why = build_program(a, build_command(a, rig, "tests/debug", name, program), {}, program);
+    if (why.count) return why;
+    // The debugger is given both by their absolute paths, as
+    // case_debug_test gives them.
+    String here = os_current_directory(a);
+    return run_under_debugger(a, path_absolute(a, here, script, HOST_IS_WINDOWS),
+                              path_absolute(a, here, program, HOST_IS_WINDOWS), expected, {}, skipped);
 }
 
 // Every program of tests/debug.
@@ -7031,12 +7688,11 @@ static void debug_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *ski
         report("tests/debug", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
         return;
     }
-    String root = repository_root(a);
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
         bool skip = false;
-        String why = debug_test(a, rig, root, name, &skip);
+        String why = debug_test(a, rig, name, &skip);
         if (skip) {
             printf("SKIP debug " STR_FMT ": " STR_FMT "\n", STR_ARG(name), STR_ARG(why));
             fflush(stdout);
@@ -7104,7 +7760,7 @@ int main(int argc, char **argv) {
     set_rig_cache(&a, runner_cache);
     ARCHIVES = path_absolute(&a, os_current_directory(&a), str(".build/tests/archives"), HOST_IS_WINDOWS);
     ARCHIVES_URL = url_path(&a, ARCHIVES);
-    s64 passed = 0, failed = 0;
+    s64 passed = 0, failed = 0, skipped = 0;
     // The test archives, before any test: tests/projects/locked fetches
     // from them, and so do the lock cases.
     report("tests/archives, packed into .build/tests/archives", pack_test_archives(&a), &passed, &failed);
@@ -7144,6 +7800,7 @@ int main(int argc, char **argv) {
     run_directory(&a, rig, "", &ERROR_PROGRAMS, error_test, &passed, &failed);
     build_directory_tests(&a, rig, &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed);
+    library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     lock_tests(&a, rig, &passed, &failed);
     report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,
            &failed);
@@ -7187,8 +7844,14 @@ int main(int argc, char **argv) {
            build_program_options_test(&a, rig, false, false, false, true), &passed, &failed);
     report("rig build refuses --no-bounds-checks and --link with a build program, saying --no-bounds-checks' alone",
            build_program_options_test(&a, rig, false, false, true, true), &passed, &failed);
+    report("rig build refuses --dynamic with a build program",
+           build_program_options_test(&a, rig, false, false, false, false, true), &passed, &failed);
+    report("rig build refuses --link and --dynamic with a build program, saying --link's alone",
+           build_program_options_test(&a, rig, false, false, false, true, true), &passed, &failed);
     report("rig build of a build program with errors, given --link: the errors, not the refusal",
            build_program_options_test(&a, rig, true, false, false, true), &passed, &failed);
+    report("rig build of a build program with errors, given --dynamic: the errors, not the refusal",
+           build_program_options_test(&a, rig, true, false, false, false, true), &passed, &failed);
     report("rig build of a build program with errors, given -o: the errors, not the refusal",
            build_program_options_test(&a, rig, true, true, false), &passed, &failed);
     report("rig build of a build program with errors, given --no-bounds-checks: the errors, not the refusal",
@@ -7224,7 +7887,6 @@ int main(int argc, char **argv) {
     report("rig version --verbose", version_test(&a, rig, true), &passed, &failed);
     check_tests(&a, rig, &passed, &failed);
     spec_tests(&a, rig, &passed, &failed);
-    s64 skipped = 0;
     debug_tests(&a, rig, &passed, &failed, &skipped);
     printf("%lld passed, %lld failed", (long long)passed, (long long)failed);
     if (skipped) printf(", %lld skipped", (long long)skipped);

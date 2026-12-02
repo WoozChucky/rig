@@ -1,0 +1,4 @@
+main.rig:9:10: error: #run failed: runtime error: #run can't call 'greet_twice': greet has no dynamic library here (looked for lib/libgreet.so)
+    TWICE :: #run greet_twice(21);
+             ^
+    in #run (main.rig:9:10)

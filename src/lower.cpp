@@ -2691,6 +2691,7 @@ static void add_c_signature(Lowering *l, Ir_Proc *p, C_Signature *s, Type **para
 // before its arguments (lower_call_results).
 static Ir_Proc *signature_of(Lowering *l, Type *t) {
     Ir_Proc *p = arena_new<Ir_Proc>(l->arena);  // in no module: only a call's signature
+    p->library = -1;                            // no library's, as ir_new_proc's procedures
     if (t->is_c_call) {
         C_Signature s = c_signature_of_type(l, t);
         add_c_signature(l, p, &s, t->params, t->param_count, t->result_count ? t->results[0] : nullptr);
@@ -5578,6 +5579,29 @@ static s32 lower_global(Lowering *l, Ast_Var *var) {
     return index;
 }
 
+// The index in the module's libraries (Ir_Module.libraries) of `library`,
+// the one a foreign procedure names, added the first time a procedure
+// names it. A library is the same one when its name, its path and its kind
+// are: two declarations of it, a file loaded twice, are one library, as
+// linking takes them (spec 7.6). Its strings are the module's own copies,
+// as a C name's are (declare_proc).
+static s32 lower_library_index(Lowering *l, Ast_Library *library) {
+    Array<Ir_Library> *libraries = &l->module->libraries;
+    for (s64 i = 0; i < libraries->count; i++) {
+        Ir_Library *known = &libraries->data[i];
+        if (string_eq(known->name, library->name) && string_eq(known->written_base, library->written_base) &&
+            known->is_system == library->is_system) {
+            return (s32)i;
+        }
+    }
+    Ir_Library added = {};
+    added.name = string_copy(l->arena, library->name);
+    added.written_base = string_copy(l->arena, library->written_base);
+    added.is_system = library->is_system;
+    array_add(libraries, added);
+    return (s32)(libraries->count - 1);
+}
+
 // Procedure `source` declared: an Ir_Proc with its parameters and results,
 // appended to the module and entered in proc_index by its node
 // (declaration_key: two scopes' declarations of one name, or their
@@ -5616,6 +5640,9 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
     if (!has_body && !source->has_c_name && !string_eq(p->name, source->name)) {
         p->c_name = string_copy(l->arena, source->name);
     }
+    // #foreign raylib: the library its C function is in, which the
+    // interpreter finds it in (interp.h); libc's names none.
+    if (source->library) p->library = lower_library_index(l, source->library);
     p->debug_scope = debug_scope_at(l, source->instance ? source->instance->generic->pos : source->pos);
     p->is_variadic = source->is_c_variadic;  // C's '..', a foreign one: the checker made sure
     if (is_c_signature(source)) {

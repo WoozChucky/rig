@@ -1,0 +1,12 @@
+// A library's string is checked with the program, no file looked for
+// (spec 7.6): a path or a system library's name can't be empty, nor hold a
+// zero byte, where the system's paths end, a system library's name holds no
+// slash, and libc, the C runtime's name, is no library's.
+empty :: #library "";
+none :: #system_library "";
+gl :: #system_library "GL/gl";
+libc :: #library "lib/c";
+zero :: #library "lib/gr\0eet";
+nul :: #system_library "G\0L";
+
+main :: () {}

@@ -1,0 +1,8 @@
+l+t
+l+s
+l+l
+bp `greet.c:11`
+g
+k
+dv
+q

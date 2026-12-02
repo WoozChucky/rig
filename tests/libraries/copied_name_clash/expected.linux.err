@@ -1,0 +1,1 @@
+rig: error: two libraries would be copied beside the program as 'libgreet.so': @PROJECT@/modules/a/lib/libgreet.so and @PROJECT@/modules/b/lib/libgreet.so

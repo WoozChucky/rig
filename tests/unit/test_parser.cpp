@@ -4557,18 +4557,25 @@ TEST(parses_using_parameters) {
 
 // Issue #226: types where a value goes (spec 5.20).
 
-// The messages of lexing and parsing `body`, as body_dump places it, for a
-// body the lexer refuses part of: src wants text that lexes cleanly.
-static String lex_and_parse_messages(Arena *a, const char *body) {
-    String text = string_printf(a, "f :: () {\n    %s\n}\n", body);
+// parse_src for text the lexer refuses part of, which src won't take: the
+// dump, and the lexer's and the parser's messages through *errors.
+static String lex_and_parse(Arena *a, const char *text, String *errors) {
     Diagnostics d = {};
-    s32 file = diag_add_file(&d, str("test.rig"), text);
+    s32 file = diag_add_file(&d, str("test.rig"), str(text));
     Array<Token> tokens = lex(&d, file, a);
-    parse(tokens, a, &d);
-    String result = messages(a, &d);
+    String dump = ast_dump(a, parse(tokens, a, &d));
+    *errors = messages(a, &d);
     array_free(&tokens);
     diag_free(&d);
-    return result;
+    return dump;
+}
+
+// The messages of lexing and parsing `body`, as body_dump places it, for a
+// body the lexer refuses part of (lex_and_parse).
+static String lex_and_parse_messages(Arena *a, const char *body) {
+    String errors = {};
+    lex_and_parse(a, string_cstr(a, string_printf(a, "f :: () {\n    %s\n}\n", body)), &errors);
+    return errors;
 }
 
 TEST(parses_types_where_values_go) {
@@ -5442,6 +5449,203 @@ TEST(named_import) {
     CHECK_STR(parse_src(&a, "J :: #import \"json\"\nmain :: () {}\n", &errors),
               "(import J \"json\")\n(proc main (params) (block))\n");
     CHECK_STR(errors, "2:1: expected ';', found identifier 'main'\n");
+    arena_free(&a);
+}
+
+// Issue #257: C libraries declared by name (spec 7.6). A library is a
+// top-level declaration of its own, at its name, kept in Ast_File.globals in
+// source order.
+
+TEST(library_declarations) {
+    Arena a = arena_make();
+    Token_List *list = src("raylib :: #library \"lib/raylib\";\n"
+                           "fast :: #library,dynamic \"lib/fast\";\n"
+                           "opengl :: #system_library \"opengl32\";\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_STR(ast_dump(&a, file),
+              "(library raylib \"lib/raylib\")\n"
+              "(library fast \"lib/fast\" dynamic)\n"
+              "(system_library opengl \"opengl32\")\n");
+    CHECK_EQ(file->globals.count, 3);
+    if (file->globals.count == 3) {
+        CHECK_EQ(file->globals[0]->kind, AST_LIBRARY);
+        Ast_Library *raylib = (Ast_Library *)file->globals[0];
+        CHECK_STR(raylib->name, "raylib");
+        CHECK_STR(raylib->path, "lib/raylib");
+        CHECK_EQ(raylib->pos.line, 1);
+        CHECK_EQ(raylib->pos.col, 1);
+        CHECK_EQ(raylib->path_pos.line, 1);
+        CHECK_EQ(raylib->path_pos.col, 20);
+        CHECK(!raylib->is_system);
+        CHECK(!raylib->is_dynamic);
+        CHECK_EQ(raylib->visibility, VISIBILITY_EXPORT);
+        CHECK_EQ(raylib->written_base.count, 0);
+        Ast_Library *fast = (Ast_Library *)file->globals[1];
+        CHECK(fast->is_dynamic);
+        CHECK(!fast->is_system);
+        CHECK_EQ(fast->path_pos.col, 26);
+        Ast_Library *opengl = (Ast_Library *)file->globals[2];
+        CHECK(opengl->is_system);
+        CHECK(!opengl->is_dynamic);
+        CHECK_STR(opengl->path, "opengl32");
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(library_in_if_branch) {
+    // raylib's module declares its system libraries per OS (spec 4.9).
+    Arena a = arena_make();
+    Token_List *list = src("#if OS == .WINDOWS { gl :: #system_library \"opengl32\"; } else { gl :: #system_library \"GL\"; }\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_STR(ast_dump(&a, file), "(#if (binary == (name OS) (dot WINDOWS)) (block (system_library gl \"opengl32\")) "
+                                  "(block (system_library gl \"GL\")))\n");
+    CHECK_EQ(file->ifs.count, 1);
+    if (file->ifs.count == 1) {
+        Ast_If_Directive *chain = file->ifs[0];
+        CHECK_EQ(chain->then_block->statements.count, 1);
+        if (chain->then_block->statements.count == 1) {
+            CHECK_EQ(chain->then_block->statements[0]->kind, AST_LIBRARY);
+        }
+        CHECK(chain->else_part && chain->else_part->kind == AST_BLOCK);
+        if (chain->else_part && chain->else_part->kind == AST_BLOCK) {
+            Ast_Block *other = (Ast_Block *)chain->else_part;
+            CHECK_EQ(other->statements.count, 1);
+            if (other->statements.count == 1) {
+                CHECK_EQ(other->statements[0]->kind, AST_LIBRARY);
+                CHECK_STR(((Ast_Library *)other->statements[0])->path, "GL");
+            }
+        }
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(library_visibility) {
+    // A library takes the #scope_* before it, as any declaration does (spec
+    // 2.14).
+    Arena a = arena_make();
+    Token_List *list = src("#scope_file\ngreet :: #library \"lib/greet\";\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK_STR(ast_dump(&a, file), "(scope_file (library greet \"lib/greet\"))\n");
+    CHECK_EQ(file->globals.count, 1);
+    if (file->globals.count == 1) {
+        CHECK_EQ(((Ast_Library *)file->globals[0])->visibility, VISIBILITY_FILE);
+        CHECK_EQ(ast_visibility(file->globals[0]), VISIBILITY_FILE);
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(library_mistakes) {
+    // Each mistake is one message, and leaves a broken entry carrying the
+    // name when the declaration has one, so the name is still declared.
+    Arena a = arena_make();
+    String errors;
+    CHECK_STR(parse_src(&a, "x :: #library;\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:14: expected a string after #library, as in raylib :: #library \"lib/raylib\";\n");
+    CHECK_STR(parse_src(&a, "x :: #system_library;\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:21: expected a string after #system_library, as in opengl :: #system_library \"opengl32\";\n");
+    CHECK_STR(parse_src(&a, "x :: #library,static \"a\";\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:15: unknown #library modifier 'static'; the one there is is 'dynamic'\n");
+    CHECK_STR(parse_src(&a, "x :: #system_library,dynamic \"a\";\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:22: #system_library takes no modifier: a system library is always linked dynamically\n");
+    CHECK_STR(parse_src(&a, "#library \"a\";\n", &errors), "(broken)\n");
+    CHECK_STR(errors, "1:1: #library needs a name, as in raylib :: #library \"lib/raylib\";\n");
+    CHECK_STR(parse_src(&a, "#system_library \"a\";\n", &errors), "(broken)\n");
+    CHECK_STR(errors, "1:1: #system_library needs a name, as in opengl :: #system_library \"opengl32\";\n");
+    CHECK_STR(parse_src(&a, "main :: () { x :: #library \"a\"; }\n", &errors), "(broken main)\n");
+    CHECK_STR(errors, "1:19: #library can only be at the top level, as in raylib :: #library \"lib/raylib\";\n");
+    CHECK_STR(parse_src(&a, "y := #system_library \"m\";\n", &errors), "(broken y)\n");
+    CHECK_STR(errors,
+              "1:6: #system_library can only be at the top level, as in opengl :: #system_library \"opengl32\";\n");
+
+    // A missing ';' is said as after any declaration, and the library kept,
+    // as a named import missing its ';' is.
+    CHECK_STR(parse_src(&a, "x :: #library \"a\"\nmain :: () {}\n", &errors),
+              "(library x \"a\")\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "2:1: expected ';', found identifier 'main'\n");
+    // What stands where the ';' should is skipped up to the next
+    // declaration, on the next line or later on the same one, and said
+    // nothing more of.
+    CHECK_STR(parse_src(&a, "x :: #library \"a\" 5\nmain :: () {}\n", &errors),
+              "(library x \"a\")\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "1:19: expected ';', found integer literal\n");
+    CHECK_STR(parse_src(&a, "x :: #system_library \"a\" * main :: () {}\n", &errors),
+              "(system_library x \"a\")\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "1:26: expected ';', found '*'\n");
+
+    // A string the lexer reported is said once, by the lexer, after the
+    // directive or its comma; and a comma followed by no word is the word
+    // expected.
+    CHECK_STR(lex_and_parse(&a, "x :: #library \"a", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:15: unterminated string literal\n");
+    CHECK_STR(lex_and_parse(&a, "x :: #system_library,\"a", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:22: unterminated string literal\n");
+    CHECK_STR(parse_src(&a, "x :: #library, \"a\";\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:16: expected identifier, found string literal\n");
+    CHECK_STR(parse_src(&a, "x :: #system_library,dynamic;\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:22: #system_library takes no modifier: a system library is always linked dynamically\n");
+    arena_free(&a);
+}
+
+TEST(library_after_a_signature) {
+    // #library and #system_library are directives Rig knows, so not unknown
+    // ones after a signature: there they're where the body should be, as a
+    // #run is (spec 2.7).
+    Arena a = arena_make();
+    String errors;
+    CHECK_STR(parse_src(&a, "f :: () #library \"a\";\nmain :: () {}\n", &errors),
+              "(broken f)\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "1:9: expected '{', found directive\n");
+    parse_src(&a, "f :: () #no_abc #system_library \"a\";\n", &errors);
+    CHECK_STR(errors, "1:17: expected '{', found directive\n");
+    arena_free(&a);
+}
+
+TEST(unclosed_body_ends_at_a_library) {
+    // A library's declaration in column 1, as a struct's, can't be a
+    // statement: a body still open there was never closed, and the library
+    // and what follows are the top level's. So is a column-1 #if whose
+    // branch declares one, as raylib's module declares its system
+    // libraries.
+    Arena a = arena_make();
+    String errors;
+    String dump = parse_src(&a,
+                            "main :: () {\n"
+                            "    x := 1;\n"
+                            "raylib :: #library \"lib/raylib\";\n"
+                            "g :: () { }\n",
+                            &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'raylib'\n");
+    CHECK_STR(dump, "(broken main)\n(library raylib \"lib/raylib\")\n(proc g (params) (block))\n");
+    dump = parse_src(&a,
+                     "main :: () {\n"
+                     "    x := 1;\n"
+                     "#if OS == .WINDOWS { gl :: #system_library \"opengl32\"; }\n"
+                     "g :: () { }\n",
+                     &errors);
+    CHECK_STR(errors, "3:1: expected '}', found directive\n");
+    CHECK_STR(dump, "(broken main)\n(#if (binary == (name OS) (dot WINDOWS)) (block (system_library gl \"opengl32\")))\n"
+                    "(proc g (params) (block))\n");
+    // A struct's fields and an enum's members end there too.
+    dump = parse_src(&a,
+                     "S :: struct {\n"
+                     "    a: int;\n"
+                     "raylib :: #library \"lib/raylib\";\n",
+                     &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'raylib'\n");
+    CHECK_STR(dump, "(broken S)\n(library raylib \"lib/raylib\")\n");
+    dump = parse_src(&a,
+                     "Mode :: enum {\n"
+                     "    FAST;\n"
+                     "gl :: #system_library \"GL\";\n",
+                     &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'gl'\n");
+    CHECK_STR(dump, "(broken Mode)\n(system_library gl \"GL\")\n");
     arena_free(&a);
 }
 

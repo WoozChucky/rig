@@ -5,7 +5,8 @@
 
 static void print_usage() {
     fprintf(stderr,
-            "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...\n"
+            "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... "
+            "[--dynamic NAME]...\n"
             "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
             "       rig get URL@TAG [as NAME]\n"
             "       rig fetch [--verify]\n"

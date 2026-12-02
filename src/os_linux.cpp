@@ -3,7 +3,7 @@
 #include "os.h"
 
 #include <dirent.h>
-#include <dlfcn.h>  // dlopen and dlsym, for os_find_c_function
+#include <dlfcn.h>  // dlopen, dlsym, dlinfo, dladdr1: os_find_c_function, os_load_library, os_library_function
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -76,7 +76,7 @@ bool os_read_file(Arena *a, String path, String *out) {
     return true;
 }
 
-bool os_read_file_parts(String path, void (*take)(void *context, String part), void *context) {
+bool os_read_file_parts(String path, bool (*take)(void *context, String part), void *context) {
     Arena scratch = arena_make(1024);
     struct stat st;
     int fd = open_to_read(&scratch, path, &st);
@@ -93,7 +93,7 @@ bool os_read_file_parts(String path, void (*take)(void *context, String part), v
             break;
         }
         if (n == 0) break;
-        take(context, String{buffer, (s64)n});
+        if (!take(context, String{buffer, (s64)n})) break;
     }
     free(buffer);
     close(fd);
@@ -457,6 +457,10 @@ String os_executable_directory(Arena *a) {
     while (n > 0 && path[n - 1] != '/') n--;
     if (n > 1) n--;  // drop the slash, unless it's the root
     return string_copy(a, {(const u8 *)path, n});
+}
+
+String os_system_directory(Arena *) {
+    return String{};
 }
 
 // Reads whatever is available on fd into buffer. False at the end of the
@@ -905,9 +909,21 @@ bool os_load_library(Arena *a, String path, void **library, String *error) {
     return true;
 }
 
+// dlsym on a handle searches its file, then the libraries it needs, so a
+// library that links libc would give libc's strlen as its own. The symbol
+// is kept only when it's in the file itself: when the file dladdr1 says
+// holds it (its link_map) is the handle's, which dlinfo gives. Both write
+// a struct link_map *, kept here as a void *: <link.h>, which declares it,
+// is a name src/ has a file of its own by.
 void *os_library_function(void *library, String name) {
     Arena scratch = arena_make(1024);
     void *f = dlsym(library, string_cstr(&scratch, name));
     arena_free(&scratch);
+    void *own = nullptr, *holder = nullptr;
+    Dl_info info = {};
+    if (f && (dlinfo(library, RTLD_DI_LINKMAP, &own) != 0 || !dladdr1(f, &info, &holder, RTLD_DL_LINKMAP) ||
+              holder != own)) {
+        f = nullptr;
+    }
     return f;
 }

@@ -1,0 +1,16 @@
+// Modules a and b each have a library called greet, lib/greet, two
+// different files: each module's procedures are its own library's, linked
+// statically, and called by the top-level #run from its own library's
+// dynamic file, never the other's (spec 7.6, 10.8).
+#import "a";
+#import "b";
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#run {
+    printf("while compiling: %d %d\n", a_value(), b_value());
+}
+
+main :: () {
+    printf("%d %d\n", a_value(), b_value());
+}

@@ -74,6 +74,8 @@
 //   foreign proc @printf(ptr, ...) -> i32       a variadic one, called as @printf(%0, %1, %2)
 //   foreign proc @c_free(ptr) "free"            one with a C name of its own, its symbol;
 //                                               calls and values still name @c_free
+//   foreign proc @InitWindow(i32, i32, ptr) from raylib
+//                                               one of a library's (#foreign raylib): Ir_Library
 //   compiler proc @create_workspace(ptr, ptr)   one the compiler does itself, while compiling
 //                                               (#compiler, spec 7.9): no body
 //   foreign proc @add(f64, f64) -> f64          C taking and giving Vector2s by value, on Linux:
@@ -595,6 +597,11 @@ struct Ir_Proc {
                                // its symbol is another (a module's m.puts is C's puts, and
                                // Compiler.create_workspace the compiler's create_workspace);
                                // empty otherwise, the C name then being `name` (ir_c_name)
+    s32 library;               // a foreign one's library (#foreign raylib, spec 7.6): its index in
+                               // Ir_Module.libraries; -1 for libc's, the C runtime's, and for every
+                               // other procedure. ir_new_proc sets it, and lower.cpp's
+                               // signature_of for its call signatures: arena memory comes zeroed,
+                               // with no initializer run, so a `= -1` here would never apply
     bool is_variadic;          // a foreign one declared with '..', C's '...': a call passes
                                // more arguments after params, each already widened by C's
                                // default argument promotions (types.h's type_c_promoted)
@@ -633,6 +640,20 @@ struct Ir_Proc {
                                // empty for the program's and Preload's, and the compiler's own
 };
 
+// A C library a foreign procedure names (#foreign raylib, spec 7.6), as
+// its declaration says it, for the interpreter, which calls the library's
+// functions through its dynamic file (interp.h), and for the backend,
+// which leaves a library's C names as they are (ir_windows_c_name is the C
+// runtime's). Linking needs more than this, and reads the declarations
+// (driver.cpp's choose_linking).
+struct Ir_Library {
+    String name;          // as declared: raylib
+    String written_base;  // Ast_Library.written_base: its path as messages show it, joined to the
+                          // declaring file's, without an extension (lib/raylib); a system library's
+                          // name (opengl32)
+    bool is_system;       // #system_library
+};
+
 // A file of the program, for a debugger: how to find it, and whether the
 // file it finds is the one the program was built from.
 struct Ir_Source {
@@ -651,6 +672,8 @@ struct Ir_Module {
                              // first needed); a compile-time module lowered on demand has the
                              // three helpers first, then the runs' procedures and what they
                              // reach, in the order needed (ir_lower_run)
+    Array<Ir_Library> libraries;  // those its foreign procedures name (Ir_Proc.library), each
+                                  // once, in the order first named; never libc
     // The source files, for a debugger. A module built by hand has none,
     // and gets no debug information.
     Array<Ir_Source> sources;  // indexed by Position.file
@@ -685,9 +708,9 @@ inline bool ir_is_float(Ir_Type t) { return t == IR_F32 || t == IR_F64; }
 // The name of the C function foreign procedure p is: its C name when it has
 // one, otherwise its own. What links it (the backend's symbol) and what the
 // interpreter looks up, but on Windows a few of the C runtime's functions
-// (the time functions of a time_t, hypotf) are declared, and looked up in
-// ucrtbase.dll, under the UCRT's names for them instead
-// (ir_windows_c_name); p->name stays its symbol everywhere else. For a
+// (the time functions of a time_t, hypotf), a libc procedure's, are
+// declared, and looked up in ucrtbase.dll, under the UCRT's names for them
+// instead (ir_windows_c_name); p->name stays its symbol everywhere else. For a
 // #compiler procedure, the name the compiler knows it by
 // (compiler_module_call).
 inline String ir_c_name(Ir_Proc *p) { return p->c_name.count ? p->c_name : p->name; }
@@ -696,8 +719,9 @@ inline String ir_c_name(Ir_Proc *p) { return p->c_name.count ? p->c_name : p->na
 // Runtime's export for one of the C runtime's functions it exports only
 // under another name, a time function of a time_t by its 64-bit name (time
 // is _time64) and hypotf as _hypotf, and otherwise the C name itself. The
-// backend declares a foreign procedure under it on Windows, and the
-// interpreter looks it up in ucrtbase.dll by it.
+// backend declares a libc foreign procedure under it on Windows, and the
+// interpreter looks it up in ucrtbase.dll by it; a library's procedure
+// (Ir_Proc.library) keeps its C name, as a library's time is its own.
 String ir_windows_c_name(String c_name);
 
 // Building a module. Structs live in the arena, Arrays on the heap, as long

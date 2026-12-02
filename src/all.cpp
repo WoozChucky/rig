@@ -37,6 +37,7 @@
 #include "llvm_backend.cpp"
 #include "llvm_compression_stubs.cpp"
 #include "link.cpp"
+#include "library.cpp"
 #ifdef _WIN32
 #include "link_windows.cpp"
 #else

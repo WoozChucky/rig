@@ -1,0 +1,3 @@
+tests/errors/library_checked_before_runs.rig:7:19: error: a library's path can't be empty
+    greet :: #library "";
+                      ^

@@ -1,0 +1,10 @@
+// A module that wraps a C library of its own, lib/greet, beside its
+// procedures (spec 7.6): lib/greet.lib and lib/greet.dll on Windows,
+// lib/libgreet.a and lib/libgreet.so on Linux, which the runner builds from
+// lib/greet.c.
+greet :: #library "lib/greet";
+
+V2 :: struct { x: float32; y: float32; }
+
+greet_twice :: (x: s32) -> s32 #foreign greet;
+greet_scale :: (v: V2, k: float32) -> V2 #foreign greet;

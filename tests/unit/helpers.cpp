@@ -237,11 +237,12 @@ static Ast *top_level_named(Ast_File *f, const char *name) {
     }
     for (s64 i = 0; i < f->globals.count; i++) {
         Ast *g = f->globals[i];
-        String n = g->kind == AST_VAR      ? ((Ast_Var *)g)->name
-                   : g->kind == AST_STRUCT ? ((Ast_Struct *)g)->name
-                   : g->kind == AST_CONST  ? ((Ast_Const *)g)->name
-                   : g->kind == AST_ENUM   ? ((Ast_Enum *)g)->name
-                                           : String{};
+        String n = g->kind == AST_VAR       ? ((Ast_Var *)g)->name
+                   : g->kind == AST_STRUCT  ? ((Ast_Struct *)g)->name
+                   : g->kind == AST_CONST   ? ((Ast_Const *)g)->name
+                   : g->kind == AST_ENUM    ? ((Ast_Enum *)g)->name
+                   : g->kind == AST_LIBRARY ? ((Ast_Library *)g)->name
+                                            : String{};
         if (string_eq(n, str(name))) return g;
     }
     fprintf(stderr, "top_level_named: no top-level declaration is called '%s'\n", name);
@@ -512,7 +513,7 @@ static String link_module(Arena *a, Ir_Module *m, const char *name) {
     Array<String> objects = {};
     array_add(&objects, object);
     bool emitted = llvm_emit_object(m, target_host(), object, false, a, &error);
-    bool linked = emitted && link_executable(a, target_host(), objects, program, &error);
+    bool linked = emitted && link_executable(a, target_host(), objects, {}, str(".build"), program, &error);
     if (!linked) fprintf(stderr, "  link_module: " STR_FMT "\n", STR_ARG(error));
     CHECK(linked);
     array_free(&objects);

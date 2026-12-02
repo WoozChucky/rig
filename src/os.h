@@ -23,10 +23,13 @@ bool os_read_file(Arena *a, String path, String *out);
 // each given to `take` with `context` as it's read, never all at once: for
 // a file too big to hold whole, a cached tree's (up to 1 GiB) hashed back
 // from the disk. A part is at most 1 MiB, held in a buffer of the call's
-// own and gone once `take` returns. False, with the reason, when the file
-// can't be opened or read, as os_read_file would refuse it (a directory, a
-// pipe), the parts given before it then being all there was.
-bool os_read_file_parts(String path, void (*take)(void *context, String part), void *context);
+// own and gone once `take` returns. `take` returns whether to go on: false
+// ends the reading there, the rest of the file never read (a reader of a
+// file's first bytes needs no more), and the call is still true. False,
+// with the reason, when the file can't be opened or read, as os_read_file
+// would refuse it (a directory, a pipe), the parts given before it then
+// being all there was.
+bool os_read_file_parts(String path, bool (*take)(void *context, String part), void *context);
 
 // True if os_read_file could read the file, which is opened to see and
 // closed, never read: for rig build's --link files, which the linker reads
@@ -180,6 +183,12 @@ bool os_list_directory(Arena *a, String dir, Array<String> *names);
 
 // The directory holding the running program, without a trailing separator.
 String os_executable_directory(Arena *a);
+
+// Windows' system directory, where its own DLLs are, as
+// GetSystemDirectoryW gives it (C:\WINDOWS\system32), without a trailing
+// separator, in the arena: where a #system_library's NAME.dll is (spec
+// 7.6). Empty on Linux, which has none, and when Windows doesn't say.
+String os_system_directory(Arena *a);
 
 struct Process_Result {
     s32 exit_code;
@@ -381,10 +390,14 @@ void *os_find_c_function(String name);
 // *library null and the system's reason in *error (dlerror's, on Linux,
 // without the path it starts with; on Windows with `path` for the %1 of a
 // message that has one, "PATH is not a valid Win32 application"), in the
-// arena. For bin/unit-tests --interpret's --c-library
-// (interp_add_c_library).
+// arena. For a #run calling a library's function, which loads the
+// library's dynamic file by its absolute path (interp.cpp's
+// interp_load_library), and for bin/unit-tests --interpret's
+// --c-library (interp_add_c_library).
 bool os_load_library(Arena *a, String path, void **library, String *error);
 
 // The function, or other symbol, `name` that `library` (os_load_library's)
-// exports, or null: GetProcAddress, dlsym.
+// exports itself, or null: GetProcAddress, which searches only the file's
+// own exports; dlsym, which searches the libraries the file needs too, so
+// what it finds in one of those is refused.
 void *os_library_function(void *library, String name);

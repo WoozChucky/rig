@@ -1,0 +1,1 @@
+rig: error: two libraries would be copied beside the program as 'greet.dll': @PROJECT@/modules/a/lib/greet.dll and @PROJECT@/modules/b/lib/greet.dll

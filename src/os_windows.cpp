@@ -140,7 +140,7 @@ bool os_read_file(Arena *a, String path, String *out) {
     return true;
 }
 
-bool os_read_file_parts(String path, void (*take)(void *context, String part), void *context) {
+bool os_read_file_parts(String path, bool (*take)(void *context, String part), void *context) {
     Arena scratch = arena_make(1024);
     HANDLE file = open_to_read(&scratch, path);
     arena_free(&scratch);
@@ -155,7 +155,7 @@ bool os_read_file_parts(String path, void (*take)(void *context, String part), v
             break;
         }
         if (n == 0) break;
-        take(context, String{buffer, (s64)n});
+        if (!take(context, String{buffer, (s64)n})) break;
     }
     free(buffer);
     CloseHandle(file);
@@ -608,6 +608,17 @@ String os_executable_directory(Arena *a) {
     String directory = from_wide(a, path, (int)n);
     free(path);
     return directory;
+}
+
+// GetSystemDirectoryW with no room says how much it needs, its zero
+// included; with the room, how many characters it wrote, without it.
+String os_system_directory(Arena *a) {
+    UINT needed = GetSystemDirectoryW(nullptr, 0);
+    if (!needed) return String{};
+    wchar_t *path = arena_new_array<wchar_t>(a, needed);
+    UINT n = GetSystemDirectoryW(path, needed);
+    if (!n || n >= needed) return String{};
+    return from_wide(a, path, (int)n);
 }
 
 // Appends one argument to a command line so that the C runtime's parser

@@ -10,7 +10,7 @@
 //   bin/unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]
 //                               runs a program interpreted (interpret_mode.cpp),
 //                               as bin/run-tests does with every tests/run program;
-//                               each --c-library is a library its foreign procedures
+//                               each --c-library is a library its libc procedures
 //                               are found in too; the words after -- are the
 //                               program's arguments
 
@@ -364,7 +364,6 @@ int main(int argc, char **argv) {
 #include "test_llvm.cpp"
 #include "test_link.cpp"
 #include "test_build_report.cpp"
-#include "test_driver.cpp"
 #include "test_grammar.cpp"
 #include "test_version.cpp"
 #include "test_interp.cpp"
@@ -373,3 +372,7 @@ int main(int argc, char **argv) {
 #include "test_archive.cpp"
 #include "test_cache.cpp"
 #include "test_package.cpp"
+#include "test_library.cpp"
+// After test_library.cpp: its tests of choosing libraries write the
+// library files that one makes.
+#include "test_driver.cpp"

@@ -1,0 +1,14 @@
+// Workspaces whose programs declare C libraries (spec 7.6, 7.9): each
+// chooses its own as rig build of its file would, by the default rule,
+// before its top-level #runs run. The system's one links into the first's
+// executable; the second's isn't there, which is said before its #run
+// prints anything, and it builds nothing.
+#import "Compiler";
+
+#run {
+    system := create_workspace("system");
+    add_build_file(system, "system.rig");
+
+    missing := create_workspace("missing");
+    add_build_file(missing, "missing.rig");
+}

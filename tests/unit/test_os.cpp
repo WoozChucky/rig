@@ -558,6 +558,41 @@ TEST(os_files_round_trip) {
     arena_free(&a);
 }
 
+// os_read_file_parts' `take` for the test below: counts the parts and their
+// bytes, and stops the reading after `stop_after` parts.
+struct Parts_Read {
+    s64 parts, bytes, stop_after;
+};
+
+static bool count_part(void *context, String part) {
+    Parts_Read *read = (Parts_Read *)context;
+    read->parts++;
+    read->bytes += part.count;
+    return read->parts < read->stop_after;
+}
+
+TEST(os_read_file_parts_stops_when_take_says_so) {
+    // A file of two parts, 1 MiB and 10 bytes: read to its end, both are
+    // given; stopped after the first, the second never is, and the call is
+    // still a success.
+    Arena a = arena_make();
+    CHECK(os_make_directories(str(".build/tests/file_parts")));
+    s64 size = ((s64)1 << 20) + 10;
+    u8 *bytes = arena_new_array<u8>(&a, size);
+    memset(bytes, 'x', (size_t)size);
+    String path = str(".build/tests/file_parts/big.bin");
+    CHECK(os_write_file(path, {bytes, size}));
+    Parts_Read all = {0, 0, 100};
+    CHECK(os_read_file_parts(path, count_part, &all));
+    CHECK_EQ(all.parts, 2);
+    CHECK_EQ(all.bytes, size);
+    Parts_Read first = {0, 0, 1};
+    CHECK(os_read_file_parts(path, count_part, &first));
+    CHECK_EQ(first.parts, 1);
+    CHECK_EQ(first.bytes, (s64)1 << 20);
+    arena_free(&a);
+}
+
 // Whether two of os_file_id's ids are one file's.
 static bool same_file_id(const u64 x[3], const u64 y[3]) {
     return x[0] == y[0] && x[1] == y[1] && x[2] == y[2];
@@ -1542,6 +1577,10 @@ TEST(os_loads_a_library) {
     double (*cosine)(double) = (double (*)(double))os_library_function(library, str("cos"));
     CHECK(cosine != nullptr);
     if (cosine) CHECK(cosine(0) == 1);
+    // libm.so.6 needs libc.so.6, which exports strlen, and dlsym on libm's
+    // handle would find it there: a library's function is only what its
+    // own file exports (spec 10.8).
+    CHECK(os_library_function(library, str("strlen")) == nullptr);
 #endif
     CHECK(os_library_function(library, str("no_such_function_anywhere")) == nullptr);
     arena_free(&a);

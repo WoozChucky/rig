@@ -1,0 +1,9 @@
+// #foreign names libc, the C runtime, or a library the program declares
+// with #library or #system_library (spec 7.6). A name declared as nothing,
+// or as anything but a library, is said at the name.
+puts :: (s: *u8) -> s32 #foreign kernel;
+N :: 3;
+J :: #import "Basic";
+f :: () #foreign N;
+g :: () #foreign J;
+main :: () { puts("Hello"); }

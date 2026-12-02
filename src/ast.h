@@ -16,7 +16,8 @@
 // And structs, unions and enums, declared at the top level, a struct with
 // parameters too, whose instances a type names (Map(string, int)), the files a
 // program loads (#load "PATH";), named there too, and the code it runs while
-// compiling for its effect (#run e; and #run { ... }), there too. And code
+// compiling for its effect (#run e; and #run { ... }), there too, and the C
+// libraries it calls into (raylib :: #library "lib/raylib";). And code
 // compiled for one system and not another (#if c { ... } else { ... }), at
 // the top level and in a body.
 // Each node kind is a struct that starts with Ast, so a pointer to any node
@@ -94,6 +95,7 @@ enum Ast_Kind : u8 {
     AST_ALIAS,         // Ast_Alias: a name for a type: an instance's type parameter (spec 7.11), or a
                        // type alias, V :: Vec2; (spec 3.22, Ast_Const.alias)
     AST_TYPE_INSTANCE,  // Ast_Type: Map(string, int), an instance of a generic struct (spec 3.23)
+    AST_LIBRARY,       // Ast_Library: raylib :: #library "lib/raylib";  opengl :: #system_library "opengl32";
 };
 
 // How a value becomes an Any where the checker converts it (spec 3.16).
@@ -132,9 +134,10 @@ struct Ast {
 // - VISIBILITY_MODULE, #scope_module: its scope's files alone;
 // - VISIBILITY_FILE, #scope_file: its own file alone.
 // The procedures (an operator's aside, which is in no scope), globals,
-// constants, structs, unions and enums have one, and so has an #import,
-// which after #scope_file imports for its own file alone; a #load and a
-// #run take none. Which names a lookup finds by it is the checker's to say.
+// constants, structs, unions, enums and libraries have one, and so has an
+// #import, which after #scope_file imports for its own file alone; a #load
+// and a #run take none. Which names a lookup finds by it is the checker's
+// to say.
 enum Visibility : u8 { VISIBILITY_EXPORT, VISIBILITY_MODULE, VISIBILITY_FILE };
 
 // A type as written. Its node is at its first token: the name (an
@@ -219,6 +222,7 @@ struct Ast_Instance;
 struct Ast_Modify;
 struct Modify_Run;
 struct Ast_Var;
+struct Ast_Library;
 
 // A procedure: a declaration, or the procedure a top-level #run { ... } runs
 // as (Ast_Run.proc), or the one a generic's #modify { ... } is
@@ -276,6 +280,9 @@ struct Ast_Proc : Ast {
     bool is_broken;             // the parser gave up on it
     String foreign_library;     // #foreign's library name
     Position library_pos;       // where that name is written
+    Ast_Library *library;       // the checker's: the library that name names (spec 7.6), as #foreign finds
+                                // it; null for libc, the C runtime, which is never looked up. Never
+                                // cloned: a generic can't be #foreign
     bool has_c_name;            // #foreign libc "free": a string after the library names the C
                                 // function (spec 7.6); without one, its name is the procedure's
     String c_name;              // that string's bytes, escapes decoded; empty without one
@@ -989,6 +996,31 @@ struct Ast_Load : Ast {
                         // -1 for a plain #load or a failed one
 };
 
+// A C library the program calls into (spec 7.6), a top-level declaration of
+// its own, in Ast_File.globals; pos is its name:
+// - `raylib :: #library "lib/raylib";`, the library at PATH, relative to the
+//   declaring file and written with no extension: lib/raylib.lib or
+//   lib/raylib.dll on Windows, lib/libraylib.a or lib/libraylib.so on Linux;
+// - `fast :: #library,dynamic "lib/fast";`, the same, linked only through
+//   its dynamic file;
+// - `opengl :: #system_library "opengl32";`, a library of the system, found
+//   by its NAME where the system keeps its libraries, always dynamic.
+// Only a file's top level, a top-level #if's branch included, declares one
+// (parser.cpp's parse_library). Its name is declared, scoped and made public
+// as any top-level name, and is named only after #foreign (`InitWindow :: ()
+// #foreign raylib;`): it's no value and no type, isn't lowered and isn't in
+// the debug information.
+struct Ast_Library : Ast {
+    String name;
+    String path;             // the string's bytes, escapes decoded: PATH, or a system library's NAME
+    Position path_pos;       // the string, where messages about its files point
+    bool is_system;          // #system_library
+    bool is_dynamic;         // #library,dynamic
+    Visibility visibility;   // the #scope_* before it in its file (spec 2.14)
+    String written_base;     // the checker's: PATH joined to the declaring file's path (base.h's
+                             // load_path), as messages show it; the NAME itself for a system library
+};
+
 // #run: code run while compiling (spec 7.8). pos is the '#run'.
 // - As an expression, #run e is a prefix operator, binding as - and ! do
 //   (5.2): #run f() + 1 is (#run f()) + 1.
@@ -1011,9 +1043,10 @@ struct Ast_Run : Ast {
 // #if condition { ... } else ...: conditional compilation (spec 4.9), an
 // arm of a chain; pos is the '#if'. At the top level (is_top_level) each
 // branch's statements are top-level declarations in source order (procs,
-// broken entries included, globals, constants, structs, loads, runs and
-// nested #ifs); in a body, statements. The decision is on the chain's first
-// arm, made by the loader at the top level and by the checker in a body.
+// broken entries included, globals, constants, structs, libraries, loads,
+// runs and nested #ifs); in a body, statements. The decision is on the
+// chain's first arm, made by the loader at the top level and by the checker
+// in a body.
 struct Ast_If_Directive : Ast {
     Ast *condition;
     Ast_Block *then_block;
@@ -1071,14 +1104,14 @@ struct Constant_Not_A_Type {
 // declarations come after those of the files loaded before it (load
 // order: order, below). Procedures (and broken entries, which are
 // Ast_Procs) are in procs; the globals, top-level variables (Ast_Var,
-// is_global set), constants (Ast_Const), structs (Ast_Struct) and enums
-// (Ast_Enum), in globals; the loads and imports (Ast_Load), in loads; the
-// top-level runs (Ast_Run, is_top_level set), in runs; the top-level #ifs
-// (Ast_If_Directive, is_top_level set, the first arm of each chain), in
-// ifs. Each list is in source order on its own; ast_declarations merges
-// procs and globals back by position. What a top-level #if's branches
-// declare is in none of the lists until the loader takes the branch
-// (ast_add_declaration).
+// is_global set), constants (Ast_Const), structs (Ast_Struct), enums
+// (Ast_Enum) and libraries (Ast_Library), in globals; the loads and imports
+// (Ast_Load), in loads; the top-level runs (Ast_Run, is_top_level set), in
+// runs; the top-level #ifs (Ast_If_Directive, is_top_level set, the first
+// arm of each chain), in ifs. Each list is in source order on its own;
+// ast_declarations merges procs and globals back by position. What a
+// top-level #if's branches declare is in none of the lists until the
+// loader takes the branch (ast_add_declaration).
 //
 // order is each file's place in load order (spec 2.13), by Position.file,
 // as Source_File.order is. Empty, as parse() and parse_into leave it, each
@@ -1232,12 +1265,12 @@ Visibility ast_visibility(Ast *node);
 // The top-level names that scope `scope` of `file` makes public (visibility EXPORT, its files' alone),
 // sorted, in the arena: what a README lists.
 //
-// They are the names of its procedures, globals, constants (type aliases among them), structs, unions
-// and enums declared under #scope_export, or before any #scope_* (spec 2.14), in the files of that
-// scope, the taken branches of its top-level #ifs included, each once, in byte order. An operator is
-// in no scope, so it has none, nor has a broken entry, which the parser gave up on; nor is a named
-// import's name among them, which is never public. The list's elements are in the arena too, so the
-// caller neither frees it nor adds to it.
+// They are the names of its procedures, globals, constants (type aliases among them), structs, unions,
+// enums and libraries (spec 7.6) declared under #scope_export, or before any #scope_* (spec 2.14), in
+// the files of that scope, the taken branches of its top-level #ifs included, each once, in byte
+// order. An operator is in no scope, so it has none, nor has a broken entry, which the parser gave up
+// on; nor is a named import's name among them, which is never public. The list's elements are in the
+// arena too, so the caller neither frees it nor adds to it.
 Array<String> ast_public_names(Ast_File *file, s32 scope, Arena *a);
 
 // Whether position a comes before position b in the program: file by file
@@ -1386,10 +1419,12 @@ const char *operator_word(Token_Kind op);
 // (type (view int)) for []int, (type (proc-type (params int) (returns
 // int))) for #type (int) -> int.
 // Globals print as locals do, (var counter int) and (const LIMIT (int 100)),
-// a load as (load "world/map.rig"), and a top-level run and #if as above,
-// each on a line of its own among the procedures, in source order. On a
-// loaded tree the declarations of the branches the loader took are in the
-// lists too (ast_add_declaration), so they print twice: in their #if's
-// block and each on a line of its own.
+// a load as (load "world/map.rig"), an import as (import "Basic") or
+// (import J "json"), a library as (library raylib "lib/raylib"), (library
+// fast "lib/fast" dynamic) or (system_library opengl "opengl32"), and a
+// top-level run and #if as above, each on a line of its own among the
+// procedures, in source order. On a loaded tree the declarations of the
+// branches the loader took are in the lists too (ast_add_declaration), so
+// they print twice: in their #if's block and each on a line of its own.
 String ast_dump(Arena *a, Ast_File *file);
 String ast_dump_node(Arena *a, Ast *node);

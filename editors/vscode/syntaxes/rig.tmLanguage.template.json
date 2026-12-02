@@ -144,6 +144,21 @@
                     }
                 },
                 {
+                    "comment": "#library,dynamic (spec 7.6): the modifier after #library's comma is a directive's word, coloured as the directive is. Hand-written: dynamic is the only modifier, and isn't a keyword.",
+                    "match": "(#library)\\s*(,)\\s*(dynamic)\\b",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.other.directive.rig"
+                        },
+                        "2": {
+                            "name": "punctuation.separator.comma.rig"
+                        },
+                        "3": {
+                            "name": "keyword.other.directive.rig"
+                        }
+                    }
+                },
+                {
                     "name": "keyword.other.directive.rig",
                     "match": "#[A-Za-z_][A-Za-z0-9_]*"
                 },
@@ -209,6 +224,18 @@
                 {
                     "comment": "NAME :: #import \"MODULE\"; is a named import (spec 2.14): NAME names the module, whose declarations are reached through it, NAME.x, so it's coloured as #foreign's library is. The #import after it is a directive as any.",
                     "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)\\s*(?=#import\\b)",
+                    "captures": {
+                        "1": {
+                            "name": "entity.name.namespace.rig"
+                        },
+                        "2": {
+                            "name": "keyword.operator.declaration.rig"
+                        }
+                    }
+                },
+                {
+                    "comment": "NAME :: #library \"PATH\"; and NAME :: #system_library \"NAME\"; declare a C library (spec 7.6): NAME is what #foreign names, so it's coloured as #foreign's library is, and as a named import's name. The directive after it is a directive as any, #library,dynamic's modifier included.",
+                    "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)\\s*(?=#(?:library|system_library)\\b)",
                     "captures": {
                         "1": {
                             "name": "entity.name.namespace.rig"

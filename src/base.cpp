@@ -200,6 +200,15 @@ String string_slice(String s, s64 start, s64 count) {
     return {s.data + start, count};
 }
 
+String string_list(Arena *a, Array<String> items, const char *last) {
+    String all = string_printf(a, "");
+    for (s64 i = 0; i < items.count; i++) {
+        const char *separator = i == 0 ? "" : i == items.count - 1 ? last : ", ";
+        all = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(all), separator, STR_ARG(items[i]));
+    }
+    return all;
+}
+
 // ---------------------------------------------------------------------------
 // Table
 
@@ -367,6 +376,14 @@ String path_join(Arena *a, String directory, String name) {
     bool ends_in_one = directory.count > 0 && is_separator(directory.data[directory.count - 1], HOST_IS_WINDOWS);
     if (ends_in_one) return string_printf(a, STR_FMT STR_FMT, STR_ARG(directory), STR_ARG(name));
     return string_printf(a, STR_FMT "%c" STR_FMT, STR_ARG(directory), separator, STR_ARG(name));
+}
+
+String path_last_name(String path, bool windows) {
+    s64 start = path.count;
+    while (start > 0 && !is_separator(path.data[start - 1], windows) && !(windows && path.data[start - 1] == ':')) {
+        start--;
+    }
+    return string_slice(path, start, path.count - start);
 }
 
 bool is_rig_file(String path) {

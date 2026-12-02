@@ -1,0 +1,3 @@
+main.rig:4:21: error: there's no library 'lib/nowhere' (looked for lib/libnowhere.a and lib/libnowhere.so)
+    nowhere :: #library "lib/nowhere";
+                        ^

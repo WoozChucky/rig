@@ -1,0 +1,12 @@
+// A library's name is named only after #foreign (spec 7.6): it's no value,
+// no type and no place, so each use as one is said, and nothing more of it.
+greet :: #library "lib/greet";
+K :: greet;
+Pair :: struct { a: greet; }
+
+main :: () {
+    x := greet;
+    y: *greet;
+    greet();
+    greet = 1;
+}

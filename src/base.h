@@ -210,6 +210,11 @@ const s64 ARENA_ADOPT_ROOM = sizeof(Arena_Block);
 // 1 GiB, which a copy would hold twice at once.
 String arena_adopt(Arena *a, Array<u8> *bytes);
 
+// `items` joined for a message, in the arena: the last two by `last`
+// (" and ", " or "), any others by ", ". So "a", "a and b", "a, b and c";
+// "" for none.
+String string_list(Arena *a, Array<String> items, const char *last);
+
 // ---------------------------------------------------------------------------
 // Table
 
@@ -389,6 +394,13 @@ String load_path(Arena *a, String from, String written, bool windows);
 // no separator doubled when the directory ends in one already, as a root
 // does ("C:\", "/"). Nothing is looked at on the disk.
 String path_join(Arena *a, String directory, String name);
+
+// The last name of `path`, after its last separator: '/', and with
+// `windows` '\' and a drive's ':' too, so "C:main.exe"'s is "main.exe".
+// What comes before it, path.count less the name's count, is the
+// directory, its separator included; a path with no separator is a name
+// alone. Nothing is looked at on the disk.
+String path_last_name(String path, bool windows);
 
 // Whether the path ends in .rig, in any case: on Windows HELLO.RIG and
 // hello.rig are the same file, and on Linux .RIG is still plainly meant.

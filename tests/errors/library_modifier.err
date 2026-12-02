@@ -1,0 +1,6 @@
+tests/errors/library_modifier.rig:4:20: error: unknown #library modifier 'static'; the one there is is 'dynamic'
+    raylib :: #library,static "lib/raylib";
+                       ^
+tests/errors/library_modifier.rig:5:23: error: #system_library takes no modifier: a system library is always linked dynamically
+    gl :: #system_library,dynamic "GL";
+                          ^

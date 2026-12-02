@@ -25,9 +25,23 @@
 //   of an address that isn't a procedure".
 //
 // C is called for real. A foreign procedure is found by its C name (the
-// one #foreign libc "free" gives, or else its own) the first time it's
-// needed (called, its value taken, a global's relocation written), and its
-// value is that native address:
+// one #foreign libc "free" or #foreign raylib "Init" gives, or else its
+// own) the first time it's needed (called, its value taken, a global's
+// relocation written), and its value is that native address. A library's
+// procedure (#foreign raylib, Ir_Proc.library) is found only in its
+// library's dynamic file, the one rig build would find for it (library.h),
+// loaded by its absolute path the first time any run needs one of its
+// functions, in any of those ways, and kept loaded for the process's life,
+// by its C name as it is (ir_windows_c_name's names are the C runtime's);
+// a Linux system library's that its file doesn't export is then looked for
+// as a libc procedure's is, but for interp_add_c_library's libraries, as
+// glibc's libpthread.so.0 has its functions in libc.so.6. It fails when
+// the library has no dynamic file ("#run can't call 'NAME': raylib has no
+// dynamic library here (looked for lib/raylib.dll)"), when the file can't
+// be loaded ("#run can't call 'NAME': raylib's dynamic library
+// lib/raylib.dll can't be loaded: REASON"), or when the file doesn't
+// export it ("'NAME' isn't in raylib's dynamic library lib/raylib.dll").
+// A libc procedure is found:
 // - on Windows, a standard C function is the compiler's own copy
 //   (interp_c_library_function): the compiler's C runtime is linked in
 //   statically, and compile-time printf must write into its stdout buffer,
@@ -172,11 +186,13 @@ bool interp_map(Interp *in, Arena *a, String *error);
 s32 interp_global_at(Interp *in, u64 address);
 
 // A library (os_load_library's handle) whose functions every interpreter
-// finds after the C library's, for bin/unit-tests --interpret's
-// --c-library: process-wide, searched in the order added, and kept for the
-// process's life. A foreign procedure the C library has is always the C
-// library's, so a test's library can't shadow one. rig itself adds none,
-// so a #run of rig build finds only what spec 10.8 says.
+// finds a libc procedure's in after the C library's, for bin/unit-tests
+// --interpret's --c-library: process-wide, searched in the order added,
+// and kept for the process's life. A foreign procedure the C library has
+// is always the C library's, so a test's library can't shadow one, and a
+// library's procedure (#foreign raylib) is looked for in its own library
+// alone, never here. rig itself adds none, so a #run of rig build finds
+// only what spec 10.8 says.
 void interp_add_c_library(void *library);
 
 // "    in NAME (PATH:L:C)\n" for each frame, PATH from paths[pos.file].

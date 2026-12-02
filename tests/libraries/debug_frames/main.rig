@@ -1,0 +1,28 @@
+// A library's frames in a debugger, from its own symbols (spec 10.7): the
+// runner runs each build under gdb with debug.gdb or under cdb with
+// debug.cdb, stopped in the library's greet_twice, called from twice_it.
+// Linked statically, the library's debug information is gathered into the
+// program's (its PDB, or its DWARF); linked dynamically, with --dynamic
+// greet, it stays the library's own (the DLL's PDB, found by the path the
+// DLL records, or the .so's DWARF). Either way the backtrace goes from
+// greet.c's line to twice_it's and main's in this file; each build's own
+// expectations, debug.0.* and debug.1.*, tell which way it was: cdb names
+// the frame main!greet_twice or greet!greet_twice; gdb finds greet.c's
+// line before the program runs, or lists libgreet.so once it does. The
+// library, `greet`, has no value: gdb has no `greet` to print (its last
+// command, as an error ends the script). cdb breaks at greet.c's line, the
+// function's in either build, where `bm *!greet_twice` would stop first at
+// the program's own greet_twice when it's linked dynamically: the import
+// thunk that jumps to the DLL's.
+greet :: #library "lib/greet";
+
+greet_twice :: (x: s32) -> s32 #foreign greet;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+twice_it :: (x: s32) -> s32 {
+    return greet_twice(x);
+}
+
+main :: () {
+    printf("%d\n", twice_it(21));
+}
