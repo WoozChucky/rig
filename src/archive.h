@@ -83,7 +83,7 @@ struct Archive_File {
 //     : * ? " < > |, a segment ending in a dot or a space, or a device
 //     name (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9);
 //   - two paths that differ only in ASCII case, which Windows makes one;
-//   - a path that isn't UTF-8;
+//   - a path that isn't UTF-8, or one longer than 4096 bytes;
 //   - a header whose checksum is wrong, data that ends early, a size past
 //     what an octal size field holds (GNU's base-256), and anything that
 //     isn't tar.
@@ -104,7 +104,10 @@ bool archive_files(Arena *a, String bytes, Array<Archive_File> *files, String *w
 // files, so a tree's checksum can be checked with tools every host has:
 //
 //   cd TREE && find . -type f -printf '%P\n' | LC_ALL=C sort |
-//       xargs -d '\n' sha256sum | sha256sum
+//       xargs -r -d '\n' sha256sum -- | sha256sum
+//
+// (-r runs nothing for an empty tree, which would hash nothing's own line;
+// -- keeps a path starting with '-' from being taken for an option.)
 //
 // It's Go's h1 tree hash (dirhash.Hash1), written in hex rather than
 // base64. Only the files' paths and bytes count: not their order in the

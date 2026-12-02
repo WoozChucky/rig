@@ -540,8 +540,9 @@ static int utf8_length(String s, s64 at) {
 // How an entry's name is shown in a message: as it is, but for the bytes
 // that would garble the message or the terminal, which are written as C
 // writes them: \n, \t, \r, \0, and \xHH for the other control characters
-// and for each byte that isn't part of a UTF-8 character. A backslash is
-// shown as it is.
+// (C0's, DEL, and C1's, U+0080 to U+009F, C2 80 to C2 9F in UTF-8, which
+// some terminals act on: U+009B starts an escape sequence) and for each
+// byte that isn't part of a UTF-8 character. A backslash is shown as it is.
 static String archive_shown_name(Arena *a, String name) {
     // Each byte is at most 4 of the result, and snprintf's zero 1 more.
     u8 *out = arena_new_array<u8>(a, 4 * name.count + 1);
@@ -549,7 +550,8 @@ static String archive_shown_name(Arena *a, String name) {
     for (s64 i = 0; i < name.count;) {
         u8 c = name.data[i];
         int length = utf8_length(name, i);
-        if (length > 0 && c >= 0x20 && c != 0x7f) {
+        bool c1 = c == 0xc2 && length == 2 && name.data[i + 1] < 0xa0;
+        if (length > 0 && c >= 0x20 && c != 0x7f && !c1) {
             memcpy(out + n, name.data + i, (size_t)length);
             n += length;
             i += length;
@@ -619,13 +621,15 @@ static bool windows_holds(String segment) {
     return true;
 }
 
-// A path tar_files has taken, kept until every entry is read to check the
-// paths against each other: each file's and each directory's, and each
-// directory a path passes through, listed or not, since files in A/x and
-// a/y are refused as much as files A and a are.
+// A path tar_files has taken, one for each file and each directory entry,
+// kept until every entry is read to check the paths against each other.
+// The directories a path passes through, listed or not, aren't kept apart:
+// they're the starts of the paths, which the checks compare too, since
+// files in A/x and a/y are refused as much as files A and a are. So what's
+// kept grows with the entries, never with how deep their paths go.
 struct Tar_Path {
     String path;  // below the top directory
-    String name;  // the archive's name for it: its entry's, or the part of one up to it
+    String name;  // the archive's name for it, its entry's
     s64 order;    // its entry's place in the archive, so a message names the earlier first
     bool file;
 };
@@ -651,6 +655,11 @@ struct Tar_Reader {
 // unpacks holds (ARCHIVE_MAX_BYTES), and small enough that rounding it up
 // to whole blocks can't wrap.
 static const u64 TAR_MAX_SIZE = 1ull << 62;
+
+// The longest entry name rig reads, in bytes: Linux's PATH_MAX, so no
+// longer than a path either host can create, even before the cache's own
+// directory is put in front of it.
+static const s64 TAR_MAX_PATH = 4096;
 
 // A header's text field: its bytes up to its first zero byte, or all of
 // them when it fills the field.
@@ -693,6 +702,12 @@ static bool tar_checksum_matches(const u8 *header) {
     return (s64)recorded == unsigned_sum || (s64)recorded == signed_sum;
 }
 
+// Why a pax header named `name` is refused when tar_pax_records can't read
+// its records.
+static String tar_pax_malformed(Arena *a, String name) {
+    return string_printf(a, "the pax header '" STR_FMT "' is malformed", STR_ARG(archive_shown_name(a, name)));
+}
+
 // Reads a pax 'x' header's records, `data`, into what the next entry
 // takes: `path` and `size`. An empty value takes back what an earlier
 // record said, as POSIX has it. Other keys (times, owners, linkpath) are
@@ -700,35 +715,34 @@ static bool tar_checksum_matches(const u8 *header) {
 // isn't LENGTH KEY=VALUE\n, with LENGTH the record's own length in
 // decimal, its digits and line break included, or a size isn't a number.
 static String tar_pax_records(Tar_Reader *r, String name, String data) {
-    String malformed = string_printf(r->a, "the pax header '" STR_FMT "' is malformed",
-                                     STR_ARG(archive_shown_name(r->a, name)));
     for (s64 at = 0; at < data.count;) {
         s64 length = 0, i = at;
         while (i < data.count && data.data[i] >= '0' && data.data[i] <= '9') {
             length = length * 10 + (data.data[i++] - '0');
-            if (length > data.count) return malformed;
+            if (length > data.count) return tar_pax_malformed(r->a, name);
         }
-        if (i == at || i == data.count || data.data[i] != ' ') return malformed;
+        if (i == at || i == data.count || data.data[i] != ' ') return tar_pax_malformed(r->a, name);
         // The line break that ends the record must come after the space.
         s64 end = at + length - 1;
-        if (length > data.count - at || end <= i || data.data[end] != '\n') return malformed;
+        if (length > data.count - at || end <= i || data.data[end] != '\n') return tar_pax_malformed(r->a, name);
         String record = string_slice(data, i + 1, end - (i + 1));
         s64 equals = 0;
         while (equals < record.count && record.data[equals] != '=') equals++;
-        if (equals == 0 || equals == record.count) return malformed;
+        if (equals == 0 || equals == record.count) return tar_pax_malformed(r->a, name);
         String key = string_slice(record, 0, equals);
         String value = string_slice(record, equals + 1, record.count - equals - 1);
         if (string_eq(key, str("path"))) {
             r->has_pax_path = value.count > 0;
             r->pax_path = value;
         } else if (string_eq(key, str("size"))) {
-            // Digits past TAR_MAX_SIZE are still checked, but no longer
-            // added, so the number can't wrap.
+            // A number that would pass TAR_MAX_SIZE / 10 before its next
+            // digit is held at TAR_MAX_SIZE + 1, and its digits are still
+            // checked, so it can't wrap round to a small one.
             u64 size = 0;
             for (s64 k = 0; k < value.count; k++) {
                 u8 c = value.data[k];
-                if (c < '0' || c > '9') return malformed;
-                if (size <= TAR_MAX_SIZE) size = size * 10 + (u64)(c - '0');
+                if (c < '0' || c > '9') return tar_pax_malformed(r->a, name);
+                size = size > TAR_MAX_SIZE / 10 ? TAR_MAX_SIZE + 1 : size * 10 + (u64)(c - '0');
             }
             r->has_pax_size = value.count > 0;
             r->pax_size = size;
@@ -741,9 +755,8 @@ static String tar_pax_records(Tar_Reader *r, String name, String data) {
 
 // Takes the entry `name`, a file with `data` or a directory, applying
 // archive.h's rules for its path: the empty string, or why it's refused.
-// The file goes in *files, and its path and the directories it passes
-// through in r->paths, for tar_check_paths. The entry that is the top
-// directory itself is passed over.
+// The file goes in *files, and its path in r->paths, for tar_check_paths.
+// The entry that is the top directory itself is passed over.
 static String tar_take_entry(Tar_Reader *r, String name, bool directory, String data, Array<Archive_File> *files) {
     Arena *a = r->a;
     const char *one_top = "rig takes archives whose files are all in one directory, as a tag's archive is";
@@ -764,7 +777,8 @@ static String tar_take_entry(Tar_Reader *r, String name, bool directory, String 
     }
 
     // The top directory: the first segment, the same for every entry. Its
-    // name isn't checked further, since nothing is written under it.
+    // name isn't checked further, since it's removed from every path and
+    // never written.
     s64 slash = 0;
     while (slash < name.count && name.data[slash] != '/') slash++;
     if (slash == name.count && !directory) {
@@ -783,10 +797,9 @@ static String tar_take_entry(Tar_Reader *r, String name, bool directory, String 
     }
 
     // The path below the top, its empty and "." segments dropped, each one
-    // left checked. It's never longer than the name. Each directory it
-    // passes through is kept with the part of the name up to it.
+    // left checked. It's never longer than the name.
     u8 *path = arena_new_array<u8>(a, name.count);
-    s64 count = 0, name_end = 0;
+    s64 count = 0;
     for (s64 start = slash + 1; start <= name.count;) {
         s64 end = start;
         while (end < name.count && name.data[end] != '/') end++;
@@ -808,13 +821,9 @@ static String tar_take_entry(Tar_Reader *r, String name, bool directory, String 
             return string_printf(a, "'" STR_FMT "' has a name Windows can't hold",
                                  STR_ARG(archive_shown_name(a, name)));
         }
-        if (count > 0) {
-            array_add(&r->paths, Tar_Path{String{path, count}, string_slice(name, 0, name_end), order, false});
-            path[count++] = '/';
-        }
+        if (count > 0) path[count++] = '/';
         memcpy(path + count, segment.data, (size_t)segment.count);
         count += segment.count;
-        name_end = end;
     }
 
     if (count == 0) {
@@ -829,36 +838,61 @@ static String tar_take_entry(Tar_Reader *r, String name, bool directory, String 
     return String{};
 }
 
-// Orders paths by their bytes, then by their entries' order.
-static int compare_tar_paths(const void *x, const void *y) {
-    const Tar_Path *p = (const Tar_Path *)x, *q = (const Tar_Path *)y;
-    s64 n = p->path.count < q->path.count ? p->path.count : q->path.count;
-    int c = n ? memcmp(p->path.data, q->path.data, (size_t)n) : 0;
-    if (c) return c;
-    if (p->path.count != q->path.count) return p->path.count < q->path.count ? -1 : 1;
-    return p->order < q->order ? -1 : p->order > q->order;
-}
-
-// The same with ASCII letters' case ignored, so paths that differ only in
-// it come together.
-static int compare_tar_paths_folded(const void *x, const void *y) {
-    const Tar_Path *p = (const Tar_Path *)x, *q = (const Tar_Path *)y;
+// Orders paths by their bytes, with '/' below every other byte, then by
+// their entries' order. So a directory's paths come right after it, before
+// any path that only starts like it: a/b after a, but before a-b and a.b.
+// With `fold`, ASCII letters' case is ignored, so paths that differ only
+// in it come together too.
+static int compare_tar_paths_by(const Tar_Path *p, const Tar_Path *q, bool fold) {
     s64 n = p->path.count < q->path.count ? p->path.count : q->path.count;
     for (s64 i = 0; i < n; i++) {
-        u8 c = ascii_lower(p->path.data[i]), d = ascii_lower(q->path.data[i]);
-        if (c != d) return c < d ? -1 : 1;
+        u8 c = p->path.data[i], d = q->path.data[i];
+        int x = c == '/' ? 0 : 1 + (fold ? ascii_lower(c) : c);
+        int y = d == '/' ? 0 : 1 + (fold ? ascii_lower(d) : d);
+        if (x != y) return x < y ? -1 : 1;
     }
     if (p->path.count != q->path.count) return p->path.count < q->path.count ? -1 : 1;
     return p->order < q->order ? -1 : p->order > q->order;
 }
 
+static int compare_tar_paths(const void *x, const void *y) {
+    return compare_tar_paths_by((const Tar_Path *)x, (const Tar_Path *)y, false);
+}
+
+static int compare_tar_paths_folded(const void *x, const void *y) {
+    return compare_tar_paths_by((const Tar_Path *)x, (const Tar_Path *)y, true);
+}
+
+// The part of the entry name `name` that gives its path's first `count`
+// bytes, which end at a segment's end: the whole name for the whole path,
+// else the name up to that segment, its top and the empty and "."
+// segments tar_take_entry dropped included.
+static String tar_name_up_to(String name, String path, s64 count) {
+    if (count == path.count) return name;
+    s64 start = 0;
+    while (start < name.count && name.data[start] != '/') start++;
+    s64 taken = 0;
+    for (start++; start <= name.count;) {
+        s64 end = start;
+        while (end < name.count && name.data[end] != '/') end++;
+        String segment = string_slice(name, start, end - start);
+        if (segment.count && !string_eq(segment, str("."))) {
+            taken += (taken ? 1 : 0) + segment.count;
+            if (taken >= count) return string_slice(name, 0, end);
+        }
+        start = end + 1;
+    }
+    return name;
+}
+
 // The checks of every path against the others, once all are read, by
-// sorting them: equal paths come together, and so, sorted with case
-// ignored, do those that differ only in case. A path may be a directory
-// many times over (each file in it passes through it, and a directory may
-// be listed more than once), which is no fault; it may be a file once, and
-// not a file and a directory both. The empty string when they're all
-// right, else the first fault in the sorted order.
+// sorting them: equal paths come together, each directory's paths right
+// after it, and, sorted with case ignored, paths whose starts differ only
+// in case. A path may be a directory many times over (a directory may be
+// listed more than once), which is no fault; it may be a file once, and
+// not a file and a directory both, listed or with paths under it. The
+// empty string when they're all right, else the first fault in the sorted
+// order.
 static String tar_check_paths(Tar_Reader *r) {
     Arena *a = r->a;
     Tar_Path *paths = r->paths.data;
@@ -879,20 +913,41 @@ static String tar_check_paths(Tar_Reader *r) {
                 file = &paths[end];
             }
         }
+        // A path under the file would be the next one.
+        if (file && end < count) {
+            String under = paths[end].path, path = file->path;
+            if (under.count > path.count && under.data[path.count] == '/' &&
+                string_eq(string_slice(under, 0, path.count), path)) {
+                directory = true;
+            }
+        }
         if (file && directory) {
             return string_printf(a, "'" STR_FMT "' is both a file and a directory",
                                  STR_ARG(archive_shown_name(a, file->name)));
         }
         i = end;
     }
-    // In a run of paths that are equal but for case, two neighbours differ
-    // when any two do.
+    // In a run of paths whose starts are equal but for case, two
+    // neighbours differ there when any two do. Neighbours are compared a
+    // segment at a time, as long as their segments are equal but for case:
+    // the first that differs in case is the fault, the two paths up to it
+    // its names.
     qsort(paths, (size_t)count, sizeof(Tar_Path), compare_tar_paths_folded);
     for (s64 i = 1; i < count; i++) {
-        if (ascii_equal_folded(paths[i - 1].path, paths[i].path) && !string_eq(paths[i - 1].path, paths[i].path)) {
-            return string_printf(a, "'" STR_FMT "' and '" STR_FMT "' differ only in case",
-                                 STR_ARG(archive_shown_name(a, paths[i - 1].name)),
-                                 STR_ARG(archive_shown_name(a, paths[i].name)));
+        String p = paths[i - 1].path, q = paths[i].path;
+        for (s64 start = 0; start < p.count;) {
+            s64 end = start;
+            while (end < p.count && p.data[end] != '/') end++;
+            if (end > q.count || (end < q.count && q.data[end] != '/')) break;
+            String x = string_slice(p, start, end - start), y = string_slice(q, start, end - start);
+            if (!ascii_equal_folded(x, y)) break;
+            if (!string_eq(x, y)) {
+                String first = tar_name_up_to(paths[i - 1].name, p, end);
+                String second = tar_name_up_to(paths[i].name, q, end);
+                return string_printf(a, "'" STR_FMT "' and '" STR_FMT "' differ only in case",
+                                     STR_ARG(archive_shown_name(a, first)), STR_ARG(archive_shown_name(a, second)));
+            }
+            start = end + 1;
         }
     }
     return String{};
@@ -932,10 +987,17 @@ static String tar_read(Tar_Reader *r, String tar, Array<Archive_File> *files) {
         String own_name = name;
         if (!meta && r->has_pax_path) name = r->pax_path;
         else if (!meta && r->has_long_name) name = r->long_name;
+        // A pax record or an 'L' entry could make a name of most of the
+        // archive, which no host can create, and which would cost memory
+        // many times its size to check and to show. Its start is shown.
+        if (name.count > TAR_MAX_PATH) {
+            return string_printf(a, "'" STR_FMT "...' is a path longer than %d bytes, which rig doesn't unpack",
+                                 STR_ARG(archive_shown_name(a, string_slice(name, 0, 100))), (int)TAR_MAX_PATH);
+        }
         previous = name;
-        String shown = archive_shown_name(a, name);
         if (!tar_checksum_matches(header)) {
-            return string_printf(a, "the header of '" STR_FMT "' has a wrong checksum", STR_ARG(shown));
+            return string_printf(a, "the header of '" STR_FMT "' has a wrong checksum",
+                                 STR_ARG(archive_shown_name(a, name)));
         }
 
         // The entry's size: a pax header's, else the header's own in
@@ -945,18 +1007,20 @@ static String tar_read(Tar_Reader *r, String tar, Array<Archive_File> *files) {
         u64 size;
         bool from_pax = !meta && r->has_pax_size;
         if (from_pax ? r->pax_size_too_big : (header[124] & 0x80) != 0) {
-            return string_printf(a, "'" STR_FMT "' is larger than rig unpacks", STR_ARG(shown));
+            return string_printf(a, "'" STR_FMT "' is larger than rig unpacks", STR_ARG(archive_shown_name(a, name)));
         }
         if (from_pax) {
             size = r->pax_size;
         } else if (!tar_octal(header + 124, 12, &size)) {
             return string_printf(a, "the header of '" STR_FMT "' has a size that isn't an octal number",
-                                 STR_ARG(shown));
+                                 STR_ARG(archive_shown_name(a, name)));
         }
         // The data and its padding to a whole block must be there.
         u64 room = (u64)(tar.count - at - 512);
         u64 padded = (size + 511) & ~511ull;
-        if (size > room || padded > room) return string_printf(a, "it's cut short, in '" STR_FMT "'", STR_ARG(shown));
+        if (size > room || padded > room) {
+            return string_printf(a, "it's cut short, in '" STR_FMT "'", STR_ARG(archive_shown_name(a, name)));
+        }
         String data = string_slice(tar, at + 512, (s64)size);
         at += 512 + (s64)padded;
 
@@ -985,8 +1049,8 @@ static String tar_read(Tar_Reader *r, String tar, Array<Archive_File> *files) {
                               : type == '6'                ? "a pipe"
                                                            : nullptr;
         if (refused) {
-            return string_printf(a, "'" STR_FMT "' is %s; rig unpacks only files and directories", STR_ARG(shown),
-                                 refused);
+            return string_printf(a, "'" STR_FMT "' is %s; rig unpacks only files and directories",
+                                 STR_ARG(archive_shown_name(a, name)), refused);
         }
         // '0' is a file, and so are V7 tar's zero byte and '7', a
         // "contiguous" file, which no system makes differently; a file
@@ -995,7 +1059,8 @@ static String tar_read(Tar_Reader *r, String tar, Array<Archive_File> *files) {
         if (!directory && type != '0' && type != 0 && type != '7') {
             return string_printf(a, "'" STR_FMT "' is an entry of type '" STR_FMT
                                     "'; rig unpacks only files and directories",
-                                 STR_ARG(shown), STR_ARG(archive_shown_name(a, String{&header[156], 1})));
+                                 STR_ARG(archive_shown_name(a, name)),
+                                 STR_ARG(archive_shown_name(a, String{&header[156], 1})));
         }
         if (name.count && name.data[name.count - 1] == '/') directory = true;
         String fault = tar_take_entry(r, name, directory, data, files);

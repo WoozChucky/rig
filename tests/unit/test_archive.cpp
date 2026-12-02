@@ -1,6 +1,7 @@
 // test_archive.cpp: reading a library's archive (issue #253): Rig's own
-// inflate, and gzip around it. The archives are made by
-// tests/archive_writer.cpp, except GIT_FIXTURE, which is git archive's.
+// inflate, gzip around it, tar inside it with the rules for its entries,
+// and the tree hash. The archives are made by tests/archive_writer.cpp,
+// except GIT_FIXTURE, which is git archive's.
 
 #include "test.h"
 
@@ -773,7 +774,8 @@ static String sha256_text(Arena *a, String bytes) {
 TEST(tree_hash_vector) {
     // The tree checksum is the SHA-256 of what sha256sum prints for the
     // tree's files, sorted by path: `find . -type f -printf '%P\n' |
-    // LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum` gives this one.
+    // LC_ALL=C sort | xargs -r -d '\n' sha256sum -- | sha256sum` gives this
+    // one.
     // The files' order in the list changes nothing; an empty file counts.
     Arena a = arena_make();
     const char *const tree[3][2] = {{"module.rig", "x :: 1;\n"}, {"a/b.rig", "y\n"}, {"a/empty.rig", ""}};
@@ -792,6 +794,23 @@ TEST(tree_hash_vector) {
                                  STR_ARG(sha256_text(&a, str("1\n"))));
     String by_bytes = string_printf(&a, "sha256-" STR_FMT, STR_ARG(sha256_text(&a, lines)));
     CHECK_STR(hash_of(&a, cased, 2), (const char *)by_bytes.data);
+
+    // The whole path's bytes, not its segments one by one as a directory
+    // walk would take them: a-b.rig (0x2d), a.rig (0x2e), then a/b.rig
+    // (0x2f). And the list given isn't sorted itself, only a copy of it.
+    Array<Archive_File> unsorted = {};
+    array_add(&unsorted, Archive_File{str("a/b.rig"), str("3\n")});
+    array_add(&unsorted, Archive_File{str("a.rig"), str("2\n")});
+    array_add(&unsorted, Archive_File{str("a-b.rig"), str("1\n")});
+    lines = string_printf(&a, STR_FMT "  a-b.rig\n" STR_FMT "  a.rig\n" STR_FMT "  a/b.rig\n",
+                         STR_ARG(sha256_text(&a, str("1\n"))), STR_ARG(sha256_text(&a, str("2\n"))),
+                         STR_ARG(sha256_text(&a, str("3\n"))));
+    by_bytes = string_printf(&a, "sha256-" STR_FMT, STR_ARG(sha256_text(&a, lines)));
+    CHECK_STR(tree_hash(&a, unsorted), (const char *)by_bytes.data);
+    CHECK_STR(unsorted.data[0].path, "a/b.rig");
+    CHECK_STR(unsorted.data[1].path, "a.rig");
+    CHECK_STR(unsorted.data[2].path, "a-b.rig");
+    array_free(&unsorted);
     arena_free(&a);
 }
 
@@ -840,8 +859,8 @@ TEST(tar_reads_git_archive) {
     arena_free(&a);
 }
 
-// An entry of type `type` for tar_build, its data and its link's target
-// `text` and `link`, with a POSIX header (`gnu` false).
+// An entry named `name` of type `type` for tar_build, with its data `data`
+// and its link's target `link`, and a POSIX header (`gnu` false).
 static Tar_Entry entry(const char *name, char type = '0', const char *data = "", const char *link = "") {
     return Tar_Entry{str(name), type, str(data), str(link), false};
 }
@@ -925,6 +944,36 @@ TEST(tar_formats) {
     Tar_Entry dirs[] = {entry("t/"), entry("t/v7/"), entry("t/v7/a.rig", '0', "a"), entry("t/empty/", '5')};
     CHECK_STR(tar_listing(&a, tar_of(&a, dirs, 4)), "v7/a.rig=a\n");
 
+    // Files of V7's type, a zero byte, and of type '7', a "contiguous"
+    // file, are files like '0'. A 'K' entry, a long link target, is
+    // skipped.
+    Tar_Entry types[] = {entry("t/v7.rig", 0, "v"), entry("t/c.rig", '7', "c"),
+                         {str("././@LongLink"), 'K', str("t/target.rig"), {}, true}, entry("t/f.rig", '0', "f")};
+    CHECK_STR(tar_listing(&a, tar_of(&a, types, 4)), "v7.rig=v\nc.rig=c\nf.rig=f\n");
+
+    // A pax `path` record wins over an 'L' entry's name, whichever comes
+    // first, as in GNU tar; one with an empty value takes back the record
+    // before it, and the entry keeps its own name.
+    Tar_Entry both[] = {{str("t/PaxHeaders/gnu"), 'x', pax_record(&a, str("path"), str("t/pax.rig")), {}, false},
+                        {str("././@LongLink"), 'L', str("t/gnu.rig"), {}, true},
+                        entry("t/own.rig", '0', "p")};
+    CHECK_STR(tar_listing(&a, tar_of(&a, both, 3)), "pax.rig=p\n");
+    Tar_Entry swapped[] = {both[1], both[0], both[2]};
+    CHECK_STR(tar_listing(&a, tar_of(&a, swapped, 3)), "pax.rig=p\n");
+    String revoked = string_printf(&a, STR_FMT STR_FMT, STR_ARG(pax_record(&a, str("path"), str("t/p.rig"))),
+                                   STR_ARG(pax_record(&a, str("path"), String{})));
+    Tar_Entry taken_back[] = {{str("t/PaxHeaders/own"), 'x', revoked, {}, false}, entry("t/own.rig", '0', "o")};
+    CHECK_STR(tar_listing(&a, tar_of(&a, taken_back, 2)), "own.rig=o\n");
+
+    // A name as long as rig takes, 4096 bytes.
+    String longest = str("t/");
+    for (int i = 0; i < 4090; i++) longest = string_printf(&a, STR_FMT "x", STR_ARG(longest));
+    longest = string_printf(&a, STR_FMT ".rig", STR_ARG(longest));
+    CHECK_EQ(longest.count, 4096);
+    Tar_Entry at_limit[] = {{longest, '0', str("ok"), {}, true}};
+    CHECK_STR(tar_listing(&a, tar_of(&a, at_limit, 1)),
+              (const char *)string_printf(&a, STR_FMT "=ok\n", STR_ARG(string_slice(longest, 2, 4094))).data);
+
     // A pax `size` record takes the place of the header's size, here 0.
     // Read with the header's, the file's data would be taken for the next
     // header.
@@ -991,6 +1040,12 @@ TEST(tar_refusals) {
     Tar_Entry symlink[] = {entry("t/", '5'), entry("t/l.rig", '2', "", "x.rig")};
     CHECK_STR(tar_refusal(&a, symlink, 2),
               "error: 't/l.rig' is a symbolic link; rig unpacks only files and directories");
+    // A link with a long target, in a 'K' entry before it: the link is
+    // named, not the 'K' entry.
+    Tar_Entry long_target[] = {{str("././@LongLink"), 'K', str("t/target.rig"), {}, true},
+                               entry("t/l.rig", '2', "", "t/target.rig")};
+    CHECK_STR(tar_refusal(&a, long_target, 2),
+              "error: 't/l.rig' is a symbolic link; rig unpacks only files and directories");
     Tar_Entry hard[] = {entry("t/x.rig"), entry("t/h.rig", '1', "", "t/x.rig")};
     CHECK_STR(tar_refusal(&a, hard, 2), "error: 't/h.rig' is a hard link; rig unpacks only files and directories");
     Tar_Entry character[] = {entry("t/c", '3')};
@@ -1014,6 +1069,10 @@ TEST(tar_refusals) {
     CHECK_STR(tar_refusal(&a, outside, 2),
               "error: 'README.md' is outside the archive's top directory; rig takes archives whose files are all "
               "in one directory, as a tag's archive is");
+    Tar_Entry top_itself[] = {entry("t/.", '0', "x")};
+    CHECK_STR(tar_refusal(&a, top_itself, 1),
+              "error: 't/.' is outside the archive's top directory; rig takes archives whose files are all in one "
+              "directory, as a tag's archive is");
     Tar_Entry two_tops[] = {entry("t/a.rig"), entry("u/b.rig")};
     CHECK_STR(tar_refusal(&a, two_tops, 2),
               "error: 't/a.rig' and 'u/b.rig' are in two top directories; rig takes archives whose files are all "
@@ -1032,6 +1091,10 @@ TEST(tar_refusals) {
     CHECK_STR(tar_refusal(&a, file_and_dir, 2), "error: 't/a' is both a file and a directory");
     Tar_Entry dir_then_file[] = {entry("t/a/", '5'), entry("t/a")};
     CHECK_STR(tar_refusal(&a, dir_then_file, 2), "error: 't/a' is both a file and a directory");
+    // Found with paths between them that sort after a and before a/ by
+    // their bytes: a-b.rig and a.rig.
+    Tar_Entry between[] = {entry("t/a"), entry("t/a-b.rig"), entry("t/a.rig"), entry("t/a/b.rig")};
+    CHECK_STR(tar_refusal(&a, between, 4), "error: 't/a' is both a file and a directory");
     // A directory listed twice is harmless, and so is one listed after its
     // files.
     Tar_Entry dir_twice[] = {entry("t/a/", '5'), entry("t/a/b.rig", '0', "b"), entry("t/a/", '5')};
@@ -1048,22 +1111,29 @@ TEST(tar_refusals) {
     // characters Windows reserves; a segment ending in a dot or a space,
     // which Windows drops; and the device names, in any case, with any
     // extension, a space before it, or a superscript digit (COM¹).
-    const char *unholdable[] = {"t/x:y.rig", "t/C:x",        "t/x*y",  "t/x?",     "t/\"q\"",    "t/<a>",
-                                "t/a|b",     "t/x.",         "t/x ",   "t/d./a.rig", "t/CON.rig", "t/aux",
-                                "t/Prn",     "t/nul.tar.gz", "t/Com1", "t/LPT9.c", "t/con .rig", "t/COM\xc2\xb9"};
+    const char *unholdable[] = {"t/x:y.rig", "t/C:x",     "t/x*y",        "t/x?",   "t/\"q\"",  "t/<a",
+                                "t/a>",      "t/a|b",     "t/x.",         "t/x ",   "t/d./a.rig", "t/CON.rig",
+                                "t/aux",     "t/Prn",     "t/nul.tar.gz", "t/Com1", "t/LPT9.c", "t/con .rig",
+                                "t/COM\xc2\xb9"};
     for (const char *name : unholdable) {
         Tar_Entry one[] = {entry(name)};
         CHECK_STR(tar_refusal(&a, one, 1),
                   (const char *)string_printf(&a, "error: '%s' has a name Windows can't hold", name).data);
     }
-    // Names that only look like them are held.
-    Tar_Entry fine[] = {entry("t/console.rig", '0', "1"), entry("t/COM10", '0', "2"), entry("t/.hidden", '0', "3"),
-                        entry("t/a.b.c", '0', "4"),       entry("t/LPT", '0', "5")};
-    CHECK_STR(tar_refusal(&a, fine, 5), "console.rig=1\nCOM10=2\n.hidden=3\na.b.c=4\nLPT=5\n");
+    // Names that only look like them are held, and so is one with a
+    // character of four bytes in UTF-8, U+1F600.
+    Tar_Entry fine[] = {entry("t/console.rig", '0', "1"), entry("t/COM10", '0', "2"),
+                        entry("t/.hidden", '0', "3"),     entry("t/a.b.c", '0', "4"),
+                        entry("t/LPT", '0', "5"),         entry("t/\xf0\x9f\x98\x80", '0', "6")};
+    CHECK_STR(tar_refusal(&a, fine, 6), "console.rig=1\nCOM10=2\n.hidden=3\na.b.c=4\nLPT=5\n\xf0\x9f\x98\x80=6\n");
     Tar_Entry newline[] = {entry("t/new\nline")};
     CHECK_STR(tar_refusal(&a, newline, 1), "error: 't/new\\nline' has a name Windows can't hold");
     Tar_Entry tab[] = {entry("t/a\tb\x01")};
     CHECK_STR(tar_refusal(&a, tab, 1), "error: 't/a\\tb\\x01' has a name Windows can't hold");
+    // A C1 control character, U+009B, which a terminal may take for the
+    // start of an escape sequence: shown as its two bytes.
+    Tar_Entry c1[] = {entry("t/x\xc2\x9b" "31m:y")};
+    CHECK_STR(tar_refusal(&a, c1, 1), "error: 't/x\\xc2\\x9b31m:y' has a name Windows can't hold");
 
     // Paths that differ only in case: two files, or two directories that
     // would be one, so their files would go in one.
@@ -1071,9 +1141,16 @@ TEST(tar_refusals) {
     CHECK_STR(tar_refusal(&a, cases, 2), "error: 't/A.rig' and 't/a.rig' differ only in case");
     Tar_Entry dir_cases[] = {entry("t/Src/x.rig"), entry("t/src/y.rig")};
     CHECK_STR(tar_refusal(&a, dir_cases, 2), "error: 't/Src' and 't/src' differ only in case");
+    // Found with a path between them that sorts after a and before a/ by
+    // its bytes, a-b.rig, and for a file and a directory.
+    Tar_Entry dir_cases_between[] = {entry("t/A/x.rig"), entry("t/a-b.rig"), entry("t/a/y.rig")};
+    CHECK_STR(tar_refusal(&a, dir_cases_between, 3), "error: 't/A' and 't/a' differ only in case");
+    Tar_Entry file_dir_cases[] = {entry("t/A"), entry("t/a/y.rig")};
+    CHECK_STR(tar_refusal(&a, file_dir_cases, 2), "error: 't/A' and 't/a' differ only in case");
 
     // Names that aren't UTF-8: a byte that starts nothing, a sequence cut
-    // short, an overlong one and a surrogate.
+    // short, overlong ones of 2, 3 and 4 bytes (each a '/'), a surrogate,
+    // and a number past U+10FFFF.
     Tar_Entry not_utf8[] = {entry("t/\xff.rig")};
     CHECK_STR(tar_refusal(&a, not_utf8, 1), "error: 't/\\xff.rig' isn't UTF-8");
     Tar_Entry cut[] = {entry("t/\xc3")};
@@ -1082,6 +1159,24 @@ TEST(tar_refusals) {
     CHECK_STR(tar_refusal(&a, overlong, 1), "error: 't/\\xc0\\xaf' isn't UTF-8");
     Tar_Entry surrogate[] = {entry("t/\xed\xa0\x80")};
     CHECK_STR(tar_refusal(&a, surrogate, 1), "error: 't/\\xed\\xa0\\x80' isn't UTF-8");
+    Tar_Entry overlong3[] = {entry("t/\xe0\x80\xaf")};
+    CHECK_STR(tar_refusal(&a, overlong3, 1), "error: 't/\\xe0\\x80\\xaf' isn't UTF-8");
+    Tar_Entry overlong4[] = {entry("t/\xf0\x80\x80\xaf")};
+    CHECK_STR(tar_refusal(&a, overlong4, 1), "error: 't/\\xf0\\x80\\x80\\xaf' isn't UTF-8");
+    Tar_Entry past_unicode[] = {entry("t/\xf4\x90\x80\x80")};
+    CHECK_STR(tar_refusal(&a, past_unicode, 1), "error: 't/\\xf4\\x90\\x80\\x80' isn't UTF-8");
+
+    // A path longer than 4096 bytes, shown by its first 100.
+    String too_long = str("t/");
+    for (int i = 0; i < 4091; i++) too_long = string_printf(&a, STR_FMT "x", STR_ARG(too_long));
+    too_long = string_printf(&a, STR_FMT ".rig", STR_ARG(too_long));
+    CHECK_EQ(too_long.count, 4097);
+    Tar_Entry past_limit[] = {{too_long, '0', str("no"), {}, true}};
+    CHECK_STR(tar_refusal(&a, past_limit, 1),
+              (const char *)string_printf(&a, "error: '" STR_FMT "...' is a path longer than 4096 bytes, which rig "
+                                              "doesn't unpack",
+                                          STR_ARG(string_slice(too_long, 0, 100)))
+                  .data);
 
     // Damaged archives: a header whose checksum doesn't match (its time
     // changed after it was sealed), data cut short, a header cut short,
@@ -1121,16 +1216,21 @@ TEST(tar_refusals) {
 
     // A pax header whose records aren't LENGTH KEY=VALUE\n, each in its own
     // way: a length that isn't a number, one past the data, a record with
-    // no '=', or not ending in a line break.
-    const char *bad_records[] = {"x path=a\n", "99 path=a\n", "9 patha\n\n", "10 path=ab"};
+    // no '=', or not ending in a line break; and a size that isn't a
+    // number.
+    const char *bad_records[] = {"x path=a\n", "99 path=a\n", "9 patha\n\n", "10 path=ab", "11 size=5x\n"};
     for (const char *records : bad_records) {
         Tar_Entry pax[] = {{str("t/PaxHeaders/a"), 'x', str(records), {}, false}, entry("t/a.rig")};
         CHECK_STR(tar_refusal(&a, pax, 2), "error: the pax header 't/PaxHeaders/a' is malformed");
     }
-    // A pax size past what a size can be.
-    String huge_size = pax_record(&a, str("size"), str("99999999999999999999"));
-    Tar_Entry huge[] = {{str("t/PaxHeaders/a"), 'x', huge_size, {}, false}, entry("t/a.rig")};
-    CHECK_STR(tar_refusal(&a, huge, 2), "error: 't/a.rig' is larger than rig unpacks");
+    // A pax size past what a size can be: just past 2^62, past 2^64, and
+    // one that 64 bits would wrap to 4.
+    const char *huge_sizes[] = {"4611686018427387905", "99999999999999999999", "18446744073709551620"};
+    for (const char *huge_size : huge_sizes) {
+        Tar_Entry huge[] = {{str("t/PaxHeaders/a"), 'x', pax_record(&a, str("size"), str(huge_size)), {}, false},
+                            entry("t/a.rig")};
+        CHECK_STR(tar_refusal(&a, huge, 2), "error: 't/a.rig' is larger than rig unpacks");
+    }
 
     // A refused archive leaves the list as it was, the files it took
     // before the fault gone again.

@@ -118,7 +118,7 @@
      - So a long *directory* name, whose last segment can't fit the name field, goes through pax, and a short file name under it through `prefix`. In Task 1's fixture the pax `path` header is the `src/nnn…/` directory entry's, and both long files come through `prefix` (checked with git 2.53).
    - **GNU tar** (1.35, `tar czf`): its magic is `ustar  \0`, and long names are `L` entries named `././@LongLink`. With `-C dir .` every path starts `./`, under a `./` directory entry.
    - **Windows' `tar.exe`** (bsdtar 3.8.9): pax `x` headers with `path` and `mtime` records, the `prefix` field used, and a gzip mtime.
-10. **Pinned values** (Python's `hashlib`, and for trees `cd T && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum`, which agree):
+10. **Pinned values** (Python's `hashlib`, and for trees `cd T && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -r -d '\n' sha256sum -- | sha256sum`, which agree; `-r` runs nothing for an empty tree and `--` keeps a path starting with `-` from being taken for an option, and the spec quotes this form):
     - **SHA-256:**
       - `""` → `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`;
       - `"abc"` → `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`;
@@ -193,7 +193,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Q n)
      - a path that is both a file and a directory;
      - **(Q 2)** names Windows can't hold: `\`, `:`, `*?"<>|`, control characters (`\n` among them, which would break the hash's lines), a segment ending in `.` or a space, or `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` and `LPT1`-`LPT9` with any extension, in any case;
      - two paths that differ only in ASCII case;
-     - a path that isn't UTF-8.
+     - a path that isn't UTF-8, or one longer than 4096 bytes (Linux's `PATH_MAX`).
    - Refusals are the same on every host, so a lock that fetches on one fetches on the other.
 6. **The tree hash.** `"sha256-"` + hex of SHA-256 over `HEX  PATH\n`, one line per regular file, two spaces, sorted by the bytes of `PATH`. Empty files count, directories don't, and modes are ignored. It equals Fact 10's `sha256sum` recipe, which the spec quotes so anyone can check a tree.
 7. **Limit:** an archive that unpacks to more than 1 GiB (`ARCHIVE_MAX_BYTES = 1 << 30`) is refused, a defence against a few kilobytes that inflate to gigabytes. It's listed in spec 9.4.
@@ -440,6 +440,7 @@ String tar_gz(Arena *a, Array<Tar_Entry> entries, String global_comment);    // 
     - `'t/new\nline' has a name Windows can't hold` (the name shown with `\n` written as `\n`, as `load_shown_name` shows `\0`);
     - `'t/A.rig' and 't/a.rig' differ only in case`;
     - `'t/\xff.rig' isn't UTF-8` (the byte shown as `\xff`);
+    - a name past 4096 bytes: `'NAME...' is a path longer than 4096 bytes, which rig doesn't unpack`, its first 100 bytes shown;
     - a header with a wrong checksum: `the header of 't/a.rig' has a wrong checksum`;
     - data cut inside an entry: `it's cut short, in 't/a.rig'`;
     - 512 bytes of `x`: `it isn't a tar archive`;
