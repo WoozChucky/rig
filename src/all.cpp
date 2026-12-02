@@ -13,6 +13,7 @@
 #else
 #include "os_linux.cpp"
 #endif
+#include "archive.cpp"
 #include "diag.cpp"
 #include "tokens.cpp"
 #include "lexer.cpp"

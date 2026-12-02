@@ -397,6 +397,56 @@ TEST(md5_matches_rfc_1321) {
     arena_free(&a);
 }
 
+// --- SHA-256 and CRC-32 (a library's checksum and gzip's, issue #253) ---
+
+// sha256 of `bytes`, as the 64 lowercase hex digits sha256sum prints.
+static String sha256_hex(Arena *a, String bytes) {
+    u8 digest[32];
+    sha256(bytes, digest);
+    return hex_lower(a, digest, 32);
+}
+
+// `count` copies of the letter a, in the arena.
+static String letters_a(Arena *a, s64 count) {
+    u8 *bytes = arena_new_array<u8>(a, count);
+    memset(bytes, 'a', (size_t)count);
+    return String{bytes, count};
+}
+
+TEST(sha256_matches_fips_180_4) {
+    // FIPS 180-4's examples (one block, two blocks, and a million a's),
+    // then the lengths around a block's end: 55 bytes leave just room for
+    // the padding's 0x80 and 8-byte length in the block, 56 don't, so the
+    // length takes a block of its own, and 63, 64 and 65 cross the block's
+    // end itself.
+    Arena a = arena_make();
+    CHECK_STR(sha256_hex(&a, str("")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK_STR(sha256_hex(&a, str("abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK_STR(sha256_hex(&a, str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
+              "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    CHECK_STR(sha256_hex(&a, str("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmno"
+                                 "pqrlmnopqrsmnopqrstnopqrstu")),
+              "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 1000000)),
+              "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 55)), "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 56)), "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 63)), "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 64)), "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
+    CHECK_STR(sha256_hex(&a, letters_a(&a, 65)), "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0");
+    arena_free(&a);
+}
+
+TEST(crc32_check_values) {
+    // CRC-32's check value is that of "123456789". A CRC continued from
+    // the CRC of the bytes before is the CRC of them all, which is how gzip
+    // takes it over output that grows; nothing at all is 0.
+    CHECK_EQ(crc32(str("123456789")), 0xcbf43926u);
+    CHECK_EQ(crc32(str("abc")), 0x352441c2u);
+    CHECK_EQ(crc32(str("456789"), crc32(str("123"))), 0xcbf43926u);
+    CHECK_EQ(crc32(str("")), 0);
+}
+
 // path_absolute on Windows (`windows` true) or Linux, from `directory`.
 static String absolute(Arena *a, const char *directory, const char *path, bool windows) {
     return path_absolute(a, str(directory), str(path), windows);

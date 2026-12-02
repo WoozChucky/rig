@@ -12,8 +12,9 @@
 //
 // At the end, helpers on bytes that need nothing else: making a path
 // absolute (milestone 2c's debug information), the path a #load names and
-// whether a path names a .rig file (issue #112), and MD5 (the debug
-// information's too).
+// whether a path names a .rig file (issue #112), MD5 (the debug
+// information's too), and SHA-256, CRC-32 and hex digits (a library's
+// checksum and its archive's, issue #253).
 
 #pragma once
 
@@ -370,3 +371,21 @@ bool is_rig_file(String path);
 // as a checksum against an accidental change it's what debuggers ask for
 // (DWARF 5's and CodeView's file checksums).
 void md5(String bytes, u8 out[16]);
+
+// The SHA-256 digest of `bytes` (FIPS 180-4) in `out`, its 32 bytes in the
+// order they're written: printed as 64 hex digits from out[0], it's what
+// sha256sum shows. A library's checksum in rig.lock is one (issue #253):
+// unlike MD5, no one can make a second file that matches it.
+void sha256(String bytes, u8 out[32]);
+
+// gzip's CRC-32 of `bytes` (RFC 1952: the reflected polynomial 0xEDB88320,
+// the one zlib and PNG use too), continuing from `crc`, the CRC-32 of the
+// bytes before them: crc32(b, crc32(a)) is the CRC-32 of a followed by b,
+// so it can be taken over data that comes in pieces. Of nothing it's 0.
+// A checksum against accidents only, which is what gzip asks of it.
+u32 crc32(String bytes, u32 crc = 0);
+
+// `count` bytes as 2 * count lowercase hex digits, each byte's high digit
+// first, in the arena: how a digest is written. Zero-terminated (the zero
+// isn't counted), as string_printf's results are.
+String hex_lower(Arena *a, const u8 *bytes, s64 count);
