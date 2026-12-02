@@ -45,4 +45,6 @@
 #endif
 #include "build_report.cpp"
 #include "driver.cpp"
+// The network's code, right before package.cpp, its only user.
+#include "net.cpp"
 #include "package.cpp"

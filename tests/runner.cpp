@@ -269,7 +269,10 @@
 // refused, nothing stored. fetch_refuses_bad_archives: a line for each bad
 // archive, each refused in the lock's order, nothing stored.
 // fetch_missing_archive: a tag with no archive. fetch_https_not_yet: an
-// https:// line is refused, the line after it fetched. fetch_without_a_lock:
+// https:// line is refused, the line after it fetched. fetch_unknown_host:
+// a line of a host rig doesn't know without the gitea marker, and one of a
+// host it knows with it, are refused in a lock line's words, and a marked
+// line of another host as fetch_https_not_yet's. fetch_without_a_lock:
 // no rig.lock in the directory or above it (the repository's root has none,
 // and the case isn't run when a directory above it has one, as a get case
 // with no lock isn't, expect_no_lock_above). fetch_verify: rig fetch
@@ -298,9 +301,12 @@
 // or otherwise. get_updates: another tag replaces the line in its place,
 // realigned, and the same again writes nothing, even to a lock that isn't
 // aligned. get_refusals: each of rig get's refusals, with nothing written,
-// neither a lock nor a tree. get_keeps_a_hand_written_lock: a CRLF lock
-// with comments, its lines out of order, comes out sorted and aligned, the
-// rest as it was. get_from_a_subdirectory: rig get in app/sub writes
+// neither a lock nor a tree. get_unknown_host: an https:// URL of a host rig
+// doesn't know says to use --gitea, but not when the lock's line of it is
+// marked already. get_gitea_on_a_known_host: --gitea with a host rig knows,
+// or with a file:// URL, is refused. get_keeps_a_hand_written_lock: a CRLF
+// lock with comments, its lines out of order, comes out sorted and aligned,
+// the rest as it was. get_from_a_subdirectory: rig get in app/sub writes
 // app/rig.lock, a relative file:// URL being app's, as typed, and the
 // same directory's absolute URL is the same library.
 // get_from_a_directory_with_a_space: rig get's side of
@@ -3257,7 +3263,7 @@ static const Command_Case COMMAND_CASES[] = {
      2,
      "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"
      "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
-     "       rig get URL@TAG [as NAME]\n"
+     "       rig get [--gitea] URL@TAG [as NAME]\n"
      "       rig fetch [--verify]\n"
      "       rig version [--verbose]\n"},
     {"rig fetch --verify twice", {"fetch", "--verify", "--verify"}, 2, "usage: "},
@@ -3268,6 +3274,10 @@ static const Command_Case COMMAND_CASES[] = {
     {"rig get with as and no name", {"get", "X@1", "as"}, 2, "usage: "},
     {"rig get with a word after the name", {"get", "X@1", "as", "n", "extra"}, 2, "usage: "},
     {"rig get with a word that isn't as", {"get", "X@1", "frob"}, 2, "usage: "},
+    // --gitea comes only before the URL, and once.
+    {"rig get --gitea with no URL", {"get", "--gitea"}, 2, "usage: "},
+    {"rig get with --gitea after the URL", {"get", "X@1", "--gitea"}, 2, "usage: "},
+    {"rig get with --gitea twice", {"get", "--gitea", "--gitea", "X@1"}, 2, "usage: "},
     {"an output ending in .rig",
      {"build", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"},
      1,
@@ -6558,6 +6568,16 @@ static String get_refusals_test(Arena *a, String rig) {
          str("'a..b' isn't a tag's name")},
         {"bad-scheme", nullptr, str("ftp://x@v1"), nullptr,
          str("'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs")},
+        // An https:// URL that names no repository rig fetches, said
+        // without a name, as there's none yet (spec 10.9's hosts).
+        {"https-user", nullptr, str("https://me@github.com/o/rig-x@v1"), nullptr,
+         str("'https://me@github.com/o/rig-x' holds a user name; rig fetches only public repositories")},
+        {"https-query", nullptr, str("https://github.com/o/rig-x?a=1@v1"), nullptr,
+         str("'https://github.com/o/rig-x?a=1' has a query or a fragment; a repository's URL has neither")},
+        {"https-shape", nullptr, str("https://github.com/o@v1"), nullptr,
+         str("'https://github.com/o' isn't a repository on github.com; write https://github.com/OWNER/REPO")},
+        {"https-gitlab-shape", nullptr, str("https://gitlab.com/o@v1"), "x",
+         str("'https://gitlab.com/o' isn't a repository on gitlab.com; write https://gitlab.com/GROUP/PROJECT")},
         {"https", nullptr, str("https://github.com/WoozChucky/rig-json@v0.1.0"), nullptr,
          str("'json' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch https:// URLs yet, only "
              "file:// ones")},
@@ -6586,6 +6606,90 @@ static String get_refusals_test(Arena *a, String rig) {
     if (why.count) return why;
 #endif
     return {};
+}
+
+// get_unknown_host: rig get of an https:// URL on a host rig doesn't know
+// says to mark it with --gitea, with no lock written; with a lock whose
+// line of that repository is marked already, it's the line's update, the
+// marker kept, which this rig then refuses as it refuses every https://
+// fetch for now, the lock as it was.
+static String get_unknown_host_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-unknown-host");
+    String above = expect_no_lock_above(a, c.dir);
+    if (above.count) return above;
+    String err = str("'git.example.org' isn't a host rig knows (github.com, gitlab.com, codeberg.org, gitea.com); for "
+                     "a Gitea or Forgejo server, write rig get --gitea https://git.example.org/me/rig-x@v1");
+    String why = expect_get_refused(a, rig, &c, "no-lock", nullptr, str("https://git.example.org/me/rig-x@v1"),
+                                    nullptr, err);
+    if (why.count) return why;
+    // The lock's line, written by hand with ".git", is the repository rig
+    // get is given without it.
+    const char *marked =
+        string_cstr(a, string_printf(a, "rig.lock 1\nx https://git.example.org/me/rig-x.git gitea v1 %s\n", NO_TREE));
+    return expect_get_refused(a, rig, &c, "marked", marked, str("https://git.example.org/me/rig-x@v2"), nullptr,
+                              str("'x' (v2) is at https://git.example.org/me/rig-x.git; rig can't fetch https:// "
+                                  "URLs yet, only file:// ones"));
+}
+
+// get_gitea_on_a_known_host: --gitea with a host rig knows, or with a
+// file:// URL, is refused, with nothing written.
+static String get_gitea_on_a_known_host_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-gitea-known");
+    String above = expect_no_lock_above(a, c.dir);
+    if (above.count) return above;
+    struct Refusal {
+        const char *name;
+        const char *word;
+        const char *err;
+    };
+    const Refusal refusals[] = {
+        {"codeberg", "https://codeberg.org/o/r@v1",
+         "rig: error: 'codeberg.org' is a host rig knows; leave out --gitea\n"},
+        {"file", "file://archives/rig-x@v1",
+         "rig: error: --gitea marks a Gitea or Forgejo server's https:// URL, not a file:// one\n"},
+    };
+    for (const Refusal &refusal : refusals) {
+        String dir = string_printf(a, STR_FMT "/%s", STR_ARG(c.dir), refusal.name);
+        if (!os_make_directories(dir)) {
+            return string_printf(a, "can't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
+        }
+        Process_Result r = {};
+        String why = {};
+        if (!run_rig_in(a, rig, dir, &r, &why, "get", "--gitea", refusal.word)) return why;
+        why = expect_result(a, refusal.name, &r, 1, {}, str(refusal.err));
+        if (why.count) return why;
+        why = expect_lock(a, dir, refusal.name, nullptr);
+        if (why.count) return why;
+    }
+    return expect_cache(a, c.cache, "");
+}
+
+// fetch_unknown_host: rig fetch of a lock whose lines name a host rig
+// doesn't know without the gitea marker, and a host it knows with one, says
+// each in a lock line's words, after its name and tag; a marked line of a
+// host it doesn't know is taken, and refused only as every https:// fetch is
+// for now. Nothing is stored.
+static String fetch_unknown_host_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "fetch-unknown-host");
+    String why = write_case_lock(a, &c,
+                                 string_printf(a,
+                                               "x https://git.example.org/me/rig-x v1 %s\n"
+                                               "y https://codeberg.org/o/rig-y gitea v1 sha256-%064x\n"
+                                               "z https://git.example.org/me/rig-z gitea v1 sha256-%064x\n",
+                                               NO_TREE, 1u, 2u));
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 1, {},
+                        str("rig: error: 'x' (v1): 'git.example.org' isn't a host rig knows (github.com, gitlab.com, "
+                            "codeberg.org, gitea.com); a Gitea or Forgejo server's line in rig.lock has gitea after "
+                            "its URL, as rig get --gitea writes it\n"
+                            "rig: error: 'y' (v1): 'codeberg.org' is a host rig knows, so its line in rig.lock takes "
+                            "no gitea\n"
+                            "rig: error: 'z' (v1) is at https://git.example.org/me/rig-z; rig can't fetch https:// "
+                            "URLs yet, only file:// ones\n"));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
 }
 
 // get_an_empty_lock: an empty rig.lock, as `touch rig.lock` makes, is
@@ -6994,6 +7098,7 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
         {"fetch_refuses_bad_archives", fetch_refuses_bad_archives_test},
         {"fetch_missing_archive", fetch_missing_archive_test},
         {"fetch_https_not_yet", fetch_https_not_yet_test},
+        {"fetch_unknown_host", fetch_unknown_host_test},
         {"fetch_without_a_lock", fetch_without_a_lock_test},
         {"fetch_verify", fetch_verify_test},
 #ifndef _WIN32
@@ -7009,6 +7114,8 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
         {"get_names", get_names_test},
         {"get_updates", get_updates_test},
         {"get_refusals", get_refusals_test},
+        {"get_unknown_host", get_unknown_host_test},
+        {"get_gitea_on_a_known_host", get_gitea_on_a_known_host_test},
         {"get_keeps_a_hand_written_lock", get_keeps_a_hand_written_lock_test},
         {"get_from_a_subdirectory", get_from_a_subdirectory_test},
         {"get_from_a_directory_with_a_space", get_from_a_directory_with_a_space_test},

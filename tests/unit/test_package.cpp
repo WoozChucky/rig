@@ -2,8 +2,10 @@
 // file:// URL's archive is (file_url_archive), on the host the tests run
 // on, as rig fetch finds it there; how rig get edits a lock
 // (lock_set_dependency), writes a file:// URL into one (file_url_written),
-// and names a library (library_name). The commands themselves are tested
-// end to end, by bin/run-tests's lock cases (tests/runner.cpp).
+// and names a library (library_name); and (issue #254) an https:// URL's
+// lock form (repo_url_normal) and its tag's archive on its host
+// (host_archive_url). The commands themselves are tested end to end, by
+// bin/run-tests's lock cases (tests/runner.cpp).
 
 #include "test.h"
 
@@ -152,10 +154,11 @@ TEST(file_url_archive_rules) {
 #define LOCK_SUM_3 "sha256-3333333333333333333333333333333333333333333333333333333333333333"
 
 // lock_set_dependency's answer for lock `text` and the direct dependency
-// NAME URL TAG CHECKSUM, as a C string for CHECK_STR.
+// NAME URL TAG CHECKSUM, with the gitea marker when `gitea`, as a C string
+// for CHECK_STR.
 static const char *lock_set(Arena *a, const char *text, const char *name, const char *url, const char *tag,
-                            const char *checksum) {
-    Lock_Dependency dependency = {str(name), str(url), str(tag), str(checksum), {}, 0};
+                            const char *checksum, bool gitea = false) {
+    Lock_Dependency dependency = {str(name), str(url), str(tag), str(checksum), {}, 0, gitea};
     return string_cstr(a, lock_set_dependency(a, str(text), &dependency));
 }
 
@@ -263,7 +266,7 @@ TEST(lock_set_dependency_sorts_and_aligns) {
               "b  file://m/abcd  v1  " LOCK_SUM_1 "\n");
     // The line set has its via, the names joined by ',', aligned with the
     // others' columns.
-    Lock_Dependency needed = {str("a"), str("file://a"), str("v1"), str(LOCK_SUM_2), {}, 0};
+    Lock_Dependency needed = {str("a"), str("file://a"), str("v1"), str(LOCK_SUM_2), {}, 0, false};
     array_add(&needed.via, str("b"));
     array_add(&needed.via, str("cc"));
     CHECK_STR(lock_set_dependency(&a, str("rig.lock 1\nbb file://bb v10 " LOCK_SUM_1 "\n"), &needed),
@@ -314,6 +317,182 @@ TEST(lock_set_dependency_keeps_the_rest) {
               "b  file://b  v1  " LOCK_SUM_1 "\n"
               "c  file://c  v1  " LOCK_SUM_2 "\n"
               "# end");
+    arena_free(&a);
+}
+
+TEST(lock_set_dependency_gitea_column) {
+    Arena a = arena_make();
+    // A line with the gitea marker gives the lock a column for it, after
+    // the URLs, which the lines without it fill with spaces, so the tags
+    // stay aligned; no line ends in a space. The spaces are written apart
+    // here: a column's padding, then the two between columns.
+    const char *marked = "rig.lock 1\n"
+                         "a  https://h/a" "    " "  " "     " "  " "v1  " LOCK_SUM_1 "\n"
+                         "b  https://h/bb" "   " "  " "     " "  " "v2  " LOCK_SUM_2 "\n"
+                         "c  https://x.org/c" "" "  " "gitea" "  " "v3  " LOCK_SUM_3 "\n";
+    CHECK_STR(lock_set(&a,
+                       "rig.lock 1\n"
+                       "a https://h/a v1 " LOCK_SUM_1 "\n"
+                       "b https://h/bb v2 " LOCK_SUM_2 "\n",
+                       "c", "https://x.org/c", "v3", LOCK_SUM_3, true),
+              marked);
+    // The same line without the marker: no line has one, so the column
+    // goes.
+    CHECK_STR(lock_set(&a, marked, "c", "https://x.org/c", "v3", LOCK_SUM_3),
+              "rig.lock 1\n"
+              "a  https://h/a" "    " "  " "v1  " LOCK_SUM_1 "\n"
+              "b  https://h/bb" "   " "  " "v2  " LOCK_SUM_2 "\n"
+              "c  https://x.org/c" "" "  " "v3  " LOCK_SUM_3 "\n");
+    // A line read with the marker keeps it, and its via; a tag named gitea
+    // is a tag (its fifth word isn't a checksum), and lines up with the
+    // others.
+    CHECK_STR(lock_set(&a,
+                       "rig.lock 1\n"
+                       "e https://z/e gitea " LOCK_SUM_3 "\n"
+                       "d https://y/d gitea v1 " LOCK_SUM_1 " via e\n",
+                       "a", "file://a", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "a  file://a" "   " "  " "     " "  " "v1" "   " "  " LOCK_SUM_2 "\n"
+              "d  https://y/d" "" "  " "gitea" "  " "v1" "   " "  " LOCK_SUM_1 "  via e\n"
+              "e  https://z/e" "" "  " "     " "  " "gitea" "" "  " LOCK_SUM_3 "\n");
+    arena_free(&a);
+}
+
+// host_archive_url's answer for `repo_url` at `tag`: the archive's URL, or
+// why there's none, as a C string, and whether there's one.
+static const char *archive_url(Arena *a, const char *repo_url, const char *tag, bool gitea, bool from_get,
+                               bool *found) {
+    String url = {}, why = {};
+    *found = host_archive_url(a, str(repo_url), str(tag), gitea, from_get, &url, &why);
+    return string_cstr(a, *found ? url : why);
+}
+
+TEST(host_archive_url_rules) {
+    Arena a = arena_make();
+    bool found = false;
+    // Each host's archive of a tag.
+    CHECK_STR(archive_url(&a, "https://github.com/WoozChucky/rig-json", "v0.1.0", false, true, &found),
+              "https://github.com/WoozChucky/rig-json/archive/refs/tags/v0.1.0.tar.gz");
+    CHECK(found);
+    // GitLab's groups nest: the project is the last segment, which names
+    // the file.
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/b/c", "v1", false, true, &found),
+              "https://gitlab.com/a/b/c/-/archive/v1/c-v1.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/b", "v1", false, false, &found),
+              "https://gitlab.com/a/b/-/archive/v1/b-v1.tar.gz");
+    CHECK(found);
+    // A tag's '/' stays in a path, and is '-' in GitLab's file name.
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/b/c", "release/1.0", false, true, &found),
+              "https://gitlab.com/a/b/c/-/archive/release/1.0/c-release-1.0.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://github.com/o/r", "release/1.0", false, true, &found),
+              "https://github.com/o/r/archive/refs/tags/release/1.0.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://codeberg.org/dnkl/tllist", "1.1.0", false, true, &found),
+              "https://codeberg.org/dnkl/tllist/archive/1.1.0.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://gitea.com/gitea/act_runner", "v0.2.11", false, false, &found),
+              "https://gitea.com/gitea/act_runner/archive/v0.2.11.tar.gz");
+    CHECK(found);
+    // A Gitea or Forgejo server of the user's, port and all.
+    CHECK_STR(archive_url(&a, "https://git.example.org:3000/me/x", "v1", true, true, &found),
+              "https://git.example.org:3000/me/x/archive/v1.tar.gz");
+    CHECK(found);
+    // The repository's URL is taken in its lock's form: the host in lower
+    // case, no ".git" or '/' after it, no :443.
+    CHECK_STR(archive_url(&a, "https://GitHub.com:443/o/r.git/", "v1", false, false, &found),
+              "https://github.com/o/r/archive/refs/tags/v1.tar.gz");
+    CHECK(found);
+    // A byte of the tag outside a path's characters is escaped.
+    CHECK_STR(archive_url(&a, "https://github.com/o/r", "v1#2", false, true, &found),
+              "https://github.com/o/r/archive/refs/tags/v1%232.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://codeberg.org/o/r", "v1%\xC3\xA9+@", false, true, &found),
+              "https://codeberg.org/o/r/archive/v1%25%C3%A9+@.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/b", "x#y/z", false, true, &found),
+              "https://gitlab.com/a/b/-/archive/x%23y/z/b-x%23y-z.tar.gz");
+    CHECK(found);
+
+    // An unknown host, in rig get's words and in a lock line's.
+    const char *hosts = "(github.com, gitlab.com, codeberg.org, gitea.com)";
+    CHECK_STR(archive_url(&a, "https://git.example.org/me/rig-x", "v1", false, true, &found),
+              string_cstr(&a, string_printf(&a,
+                                            "'git.example.org' isn't a host rig knows %s; for a Gitea or Forgejo "
+                                            "server, write rig get --gitea https://git.example.org/me/rig-x@v1",
+                                            hosts)));
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://git.example.org/me/rig-x", "v1", false, false, &found),
+              string_cstr(&a, string_printf(&a,
+                                            "'git.example.org' isn't a host rig knows %s; a Gitea or Forgejo "
+                                            "server's line in rig.lock has gitea after its URL, as rig get --gitea "
+                                            "writes it",
+                                            hosts)));
+    CHECK(!found);
+    // www.github.com is another host.
+    CHECK_STR(archive_url(&a, "https://www.github.com/o/r", "v1", false, false, &found),
+              string_cstr(&a, string_printf(&a,
+                                            "'www.github.com' isn't a host rig knows %s; a Gitea or Forgejo "
+                                            "server's line in rig.lock has gitea after its URL, as rig get --gitea "
+                                            "writes it",
+                                            hosts)));
+    CHECK(!found);
+    // The repository's shape.
+    CHECK_STR(archive_url(&a, "https://github.com/me", "v1", false, true, &found),
+              "'https://github.com/me' isn't a repository on github.com; write https://github.com/OWNER/REPO");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://github.com/a/b/c", "v1", false, false, &found),
+              "'https://github.com/a/b/c' isn't a repository on github.com; write https://github.com/OWNER/REPO");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://github.com/a//b", "v1", false, false, &found),
+              "'https://github.com/a//b' isn't a repository on github.com; write https://github.com/OWNER/REPO");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a", "v1", false, true, &found),
+              "'https://gitlab.com/a' isn't a repository on gitlab.com; write https://gitlab.com/GROUP/PROJECT");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/-/b", "v1", false, true, &found),
+              "'https://gitlab.com/a/-/b' isn't a repository on gitlab.com; write https://gitlab.com/GROUP/PROJECT");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://codeberg.org/a/b/c", "v1", false, true, &found),
+              "'https://codeberg.org/a/b/c' isn't a repository on codeberg.org; write "
+              "https://codeberg.org/OWNER/REPO");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://git.example.org:3000/x", "v1", true, true, &found),
+              "'https://git.example.org:3000/x' isn't a repository on git.example.org:3000; write "
+              "https://git.example.org:3000/OWNER/REPO");
+    CHECK(!found);
+    // The gitea marker on a host rig knows, in both words.
+    CHECK_STR(archive_url(&a, "https://codeberg.org/o/r", "v1", true, true, &found),
+              "'codeberg.org' is a host rig knows; leave out --gitea");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://codeberg.org/o/r", "v1", true, false, &found),
+              "'codeberg.org' is a host rig knows, so its line in rig.lock takes no gitea");
+    CHECK(!found);
+    // A URL that isn't one rig fetches from is url_parse's reason.
+    CHECK_STR(archive_url(&a, "https://me@github.com/o/r", "v1", false, true, &found),
+              "'https://me@github.com/o/r' holds a user name; rig fetches only public repositories");
+    CHECK(!found);
+    arena_free(&a);
+}
+
+TEST(repo_url_normal_rules) {
+    Arena a = arena_make();
+    String normal = {}, why = {};
+    // The host in lower case, no :443, no '/' or ".git" after it.
+    CHECK(repo_url_normal(&a, str("https://GitHub.com/o/r.git/"), &normal, &why));
+    CHECK_STR(normal, "https://github.com/o/r");
+    CHECK(repo_url_normal(&a, str("https://h:443/o/r//"), &normal, &why));
+    CHECK_STR(normal, "https://h/o/r");
+    CHECK(repo_url_normal(&a, str("https://h:3000/o/R"), &normal, &why));
+    CHECK_STR(normal, "https://h:3000/o/R");
+    // A repository's URL has no query or fragment, nor a user.
+    CHECK(!repo_url_normal(&a, str("https://h/o/r?x=1"), &normal, &why));
+    CHECK_STR(why, "'https://h/o/r?x=1' has a query or a fragment; a repository's URL has neither");
+    CHECK(!repo_url_normal(&a, str("https://h/o/r#readme"), &normal, &why));
+    CHECK_STR(why, "'https://h/o/r#readme' has a query or a fragment; a repository's URL has neither");
+    CHECK(!repo_url_normal(&a, str("https://me@h/o/r"), &normal, &why));
+    CHECK_STR(why, "'https://me@h/o/r' holds a user name; rig fetches only public repositories");
     arena_free(&a);
 }
 

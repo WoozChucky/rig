@@ -173,13 +173,34 @@ static bool lock_url_scheme(String url) {
     return https || file;
 }
 
-// Reads the dependency line whose `n` words are words[] (up to 6 of them
-// kept, lock_words) into *dependency, its strings copied into the arena,
-// after the lines `earlier` read, of a lock whose own module `project`
-// names. False with *message, the line's mistake without the lock's path
-// and line (project_read_lock adds them), in the arena.
+// The most words a lock line has that's kept (lock_words): a dependency's
+// seven, with the gitea marker and via; one past is counted, and wrong.
+static const s64 LOCK_MAX_WORDS = 7;
+
+// Whether the line whose `*n` words are words[] (lock_words, up to
+// LOCK_MAX_WORDS kept) has the gitea marker after its URL (spec 10.9): five
+// words or more, its third gitea and its fifth a checksum. When it has, the
+// marker is taken out of words[] and *n, so the line reads as one without
+// it, NAME URL TAG CHECKSUM and maybe via. A line whose third word is gitea
+// but whose fifth isn't a checksum has a tag named gitea, and is left as it
+// is: with four words, or six with via, it's a dependency's.
+static bool lock_gitea_marker(String *words, s64 *n) {
+    if (*n < 5 || !string_eq(words[2], str("gitea")) || !is_lock_checksum(words[4])) return false;
+    for (s64 i = 2; i + 1 < LOCK_MAX_WORDS; i++) words[i] = words[i + 1];
+    words[LOCK_MAX_WORDS - 1] = {};
+    (*n)--;
+    return true;
+}
+
+// Reads the dependency line whose `n` words are words[] (up to
+// LOCK_MAX_WORDS of them kept, lock_words, the gitea marker taken out,
+// `gitea` saying whether there was one) into *dependency, its strings
+// copied into the arena, after the lines `earlier` read, of a lock whose
+// own module `project` names. False with *message, the line's mistake
+// without the lock's path and line (project_read_lock adds them), in the
+// arena.
 static bool read_dependency(Arena *a, const Project *project, Array<Lock_Dependency> earlier, const String *words,
-                            s64 n, s64 line, Lock_Dependency *dependency, String *message) {
+                            s64 n, bool gitea, s64 line, Lock_Dependency *dependency, String *message) {
     // NAME URL TAG CHECKSUM, then `via LIST` or nothing.
     if (n != 4 && !(n == 6 && string_eq(words[4], str("via")))) {
         *message = str(LOCK_DEPENDENCY_SHAPE);
@@ -209,6 +230,12 @@ static bool read_dependency(Arena *a, const Project *project, Array<Lock_Depende
     if (!lock_url_scheme(url)) {
         *message = string_printf(a, "'" STR_FMT "' isn't a URL rig fetches from; it takes https:// and file:// URLs",
                                  STR_ARG(load_shown_name(a, url)));
+        return false;
+    }
+    // The marker says which server's archive URL to ask for, which a
+    // directory on the disk hasn't.
+    if (gitea && memcmp(url.data, "file://", 7) == 0) {
+        *message = str("'gitea' marks a Gitea or Forgejo server's https:// URL, not a file:// one");
         return false;
     }
     // The URL and the tag are shown in messages, and the tag is a path
@@ -293,6 +320,7 @@ static bool read_dependency(Arena *a, const Project *project, Array<Lock_Depende
     dependency->checksum = string_copy(a, checksum);
     dependency->via = via;
     dependency->line = line;
+    dependency->gitea = gitea;
     return true;
 }
 
@@ -315,9 +343,9 @@ bool project_read_lock(Arena *a, String lock_path, String text, Project *project
         String line = string_slice(text, start, end - start);
         start = end + 1;
         number++;
-        // Six words at most are a line's; a seventh is counted, and wrong.
-        String words[6] = {};
-        s64 n = lock_words(line, words, 6);
+        // Seven words at most are a line's; an eighth is counted, and wrong.
+        String words[LOCK_MAX_WORDS] = {};
+        s64 n = lock_words(line, words, LOCK_MAX_WORDS);
         if (n == 0 || words[0].data[0] == '#') continue;  // blank, or a comment
         if (!format_read) {
             // `rig.lock 1`, and nothing else: another number is another
@@ -342,7 +370,9 @@ bool project_read_lock(Arena *a, String lock_path, String text, Project *project
         // starts as a URL must, is a dependency's though its first word is
         // module: a library may be named so. Another, `module shapes # mine`
         // say, with a comment a lock has no place for, is a module line,
-        // whose mistake is said as a module line's.
+        // whose mistake is said as a module line's. A dependency's gitea
+        // marker is taken out first, so its line has that shape too.
+        bool gitea = lock_gitea_marker(words, &n);
         bool dependency_shape = (n == 4 || (n == 6 && string_eq(words[4], str("via")))) && lock_url_scheme(words[1]);
         if (string_eq(words[0], str("module")) && !dependency_shape) {
             if (!first) {
@@ -369,7 +399,7 @@ bool project_read_lock(Arena *a, String lock_path, String text, Project *project
         // them sorted, but a hand edit or a merge needn't leave them so,
         // and the build doesn't care.
         Lock_Dependency dependency = {};
-        if (read_dependency(a, project, dependencies, words, n, number, &dependency, &message)) {
+        if (read_dependency(a, project, dependencies, words, n, gitea, number, &dependency, &message)) {
             array_add(&dependencies, dependency);
         }
     }
@@ -1083,7 +1113,7 @@ static Project project_copy(Arena *a, const Project *from) {
         const Lock_Dependency *d = &from->dependencies.data[i];
         Lock_Dependency *copy = &to.dependencies.data[i];
         *copy = {string_copy(a, d->name), string_copy(a, d->url), string_copy(a, d->tag),
-                 string_copy(a, d->checksum), {}, d->line};
+                 string_copy(a, d->checksum), {}, d->line, d->gitea};
         if (d->via.count) copy->via = {arena_new_array<String>(a, d->via.count), d->via.count, d->via.count};
         for (s64 k = 0; k < d->via.count; k++) copy->via.data[k] = string_copy(a, d->via.data[k]);
     }

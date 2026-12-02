@@ -39,7 +39,7 @@ bin/rig version
 ```text
 rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...
 rig check FILE.rig [--stdin | --stdin-for FILE.rig]
-rig get URL@TAG [as NAME]
+rig get [--gitea] URL@TAG [as NAME]
 rig fetch [--verify]
 rig version [--verbose]
 ```
