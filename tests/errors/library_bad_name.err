@@ -10,3 +10,9 @@ tests/errors/library_bad_name.rig:7:23: error: 'GL/gl' can't be a system library
 tests/errors/library_bad_name.rig:8:1: error: 'libc' is the C library's name; a library needs another
     libc :: #library "lib/c";
     ^
+tests/errors/library_bad_name.rig:9:18: error: a library's path can't contain a zero byte
+    zero :: #library "lib/gr\0eet";
+                     ^
+tests/errors/library_bad_name.rig:10:24: error: a system library's name can't contain a zero byte
+    nul :: #system_library "G\0L";
+                           ^

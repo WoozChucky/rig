@@ -20041,30 +20041,98 @@ TEST(library_scopes) {
 }
 
 TEST(library_as_value_or_type) {
-    // A library's name is named only after #foreign: as a value or a type
-    // it's said, and nothing more of what it was given to.
+    // A library's name is named only after #foreign: as a value, a type or
+    // a place it's said, and nothing more of what it was given to.
     Arena a = arena_make();
-    CHECK_STR(check_source(&a, "greet :: #library \"lib/greet\";\nmain :: () { x := greet; y: greet; }\n"),
+    CHECK_STR(check_source(&a, "greet :: #library \"lib/greet\";\n"
+                               "main :: () { x := greet; y: greet; greet = 1; greet += 1; }\n"),
               "2:19: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;\n"
-              "2:29: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;\n");
+              "2:29: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;\n"
+              "2:36: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;\n"
+              "2:47: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;\n");
+    arena_free(&a);
+}
+
+TEST(library_through_a_named_import) {
+    // A module's library reached through a named import is named as
+    // written, A.greet, as a value, a type or a place; #foreign takes a
+    // plain name, so the message says a plain #import is the way to name it.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "library_through_a_named_import");
+    write_scope_module(&a, dir, "a", "module.rig", "greet :: #library \"lib/greet\";\n");
+    const char *said = "is a library; #foreign names a module's library only through a plain #import, as in "
+                       "InitWindow :: () #foreign greet;\n";
+    CHECK_STR(check_scoped(&a, dir,
+                           "A :: #import \"a\";\n"
+                           "main :: () { x := A.greet; y: A.greet; A.greet = 1; }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:2:21: 'A.greet' %smain.rig:2:33: 'A.greet' %s"
+                                                "main.rig:2:42: 'A.greet' %s",
+                                            said, said, said)));
+    arena_free(&a);
+}
+
+TEST(foreign_says_nothing_more_of_a_name_said) {
+    // A name two imports both make public is said ambiguous at #foreign,
+    // and isn't said to be no library too; nor is a name declared nowhere
+    // once a file couldn't be read (lost_a_file), which may have declared
+    // it.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "foreign_says_nothing_more_of_a_name_said");
+    write_scope_module(&a, dir, "a", "module.rig", "greet :: #library \"lib/a\";\n");
+    write_scope_module(&a, dir, "b", "module.rig", "greet :: #library \"lib/b\";\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"a\";\n#import \"b\";\nf :: () #foreign greet;\nmain :: () {}\n"),
+              "main.rig:3:18: 'greet' is both a's (at DIR/modules/a/module.rig:1:1) and b's (at "
+              "DIR/modules/b/module.rig:1:1); import one by name, as in A :: #import \"a\";\n");
+    Token_List *list = src("f :: () #foreign greet;\nmain :: () {}\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    file->lost_a_file = true;
+    check(file, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(foreign_library_in_a_branch_while_deciding) {
+    // A top-level #if's condition that reaches a foreign procedure's
+    // signature is decided knowing only the base: its library, declared in
+    // another #if's branch, is no unknown name there, but one no condition
+    // may use, as any name a branch declares (check_in_a_branch), never "'gl'
+    // isn't a library".
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a,
+                           "#if OS == .WINDOWS { gl :: #system_library \"opengl32\"; } "
+                           "else { gl :: #system_library \"GL\"; }\n"
+                           "glFlush :: () -> s32 #foreign gl;\n"
+                           "#if glFlush != null { X :: 1; }\n"
+                           "main :: () {}\n",
+                           SYSTEM_WINDOWS),
+              "2:31: 'gl' is declared in a top-level #if, so it can't decide another top-level #if\n"
+              "3:5: the condition of '#if' must be known while compiling\n");
     arena_free(&a);
 }
 
 TEST(library_string_checks) {
     // A library's path, or a system library's name, is checked as rig check
     // checks the program, at the string, no file looked for: neither can
-    // be empty, and a system library's name has no '/' or '\', being a
-    // name and not a path.
+    // be empty, nor hold a zero byte, where the system's paths end, and a
+    // system library's name has no '/' or '\', being a name and not a path.
+    // A zero byte is all that's said of a name that has a slash too.
     Arena a = arena_make();
     CHECK_STR(check_source(&a, "a :: #library \"\";\n"
                                "b :: #system_library \"\";\n"
                                "c :: #system_library \"GL/x\";\n"
                                "d :: #system_library \"GL\\\\x\";\n"
+                               "e :: #library \"lib/gr\\0eet\";\n"
+                               "f :: #system_library \"G\\0L\";\n"
+                               "g :: #system_library \"G\\0L/x\";\n"
                                "main :: () {}\n"),
               "1:15: a library's path can't be empty\n"
               "2:22: a system library's name can't be empty\n"
               "3:22: 'GL/x' can't be a system library's name: it has a slash\n"
-              "4:22: 'GL\\x' can't be a system library's name: it has a slash\n");
+              "4:22: 'GL\\x' can't be a system library's name: it has a slash\n"
+              "5:15: a library's path can't contain a zero byte\n"
+              "6:22: a system library's name can't contain a zero byte\n"
+              "7:22: a system library's name can't contain a zero byte\n");
     arena_free(&a);
 }
 

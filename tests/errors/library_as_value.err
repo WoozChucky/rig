@@ -13,3 +13,6 @@ tests/errors/library_as_value.rig:9:9: error: 'greet' is a library; it's named o
 tests/errors/library_as_value.rig:10:5: error: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;
         greet();
         ^
+tests/errors/library_as_value.rig:11:5: error: 'greet' is a library; it's named only after #foreign, as in InitWindow :: () #foreign greet;
+        greet = 1;
+        ^

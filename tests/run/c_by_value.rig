@@ -3,8 +3,9 @@
 // against c_by_value.c, built by the pinned clang: linked into the program
 // (rig build's --link) and loaded by the interpreted run (--c-library), so
 // both are held to what C itself does with each one. Its functions are
-// declared #foreign libc, the only library name there is: the linker, or
-// the interpreter after the C library, finds them in the test's C.
+// declared #foreign libc, with no #library: the linker, or the interpreter
+// after the C library, finds them in the test's C, which is on the link
+// line or loaded (spec 7.6, 10.8).
 //
 // For each shape a line: its name, then rig_test_check_X of the values
 // c_by_value.c writes, written here too (1 when C got them all), then the

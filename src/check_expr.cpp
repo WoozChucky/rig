@@ -1281,7 +1281,9 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
     // A named import's name (spec 2.14) is no value: only J.x is.
     case AST_LOAD: report_module_as_value(c, (Ast_Load *)decl, name->pos, {}, false); return nullptr;
     // A library's name (spec 7.6) is named only after #foreign.
-    case AST_LIBRARY: report_library_named(c, (Ast_Library *)decl, name->pos); return nullptr;
+    case AST_LIBRARY:
+        report_library_named(c, (Ast_Library *)decl, name->pos, name->module ? name->module->alias : String{});
+        return nullptr;
     default: RIG_ASSERT(!"not a declaration"); return nullptr;
     }
 }
@@ -3851,7 +3853,9 @@ static bool name_is_place(Checker *c, Ast_Name *name, bool for_writing) {
     case AST_ALIAS: report_type_as_value(c, name); return false;  // a type parameter's, an alias's too
     // A named import's name (spec 2.14), no value at all.
     case AST_LOAD: report_module_as_value(c, (Ast_Load *)decl, name->pos, {}, false); return false;
-    case AST_LIBRARY: report_library_named(c, (Ast_Library *)decl, name->pos); return false;  // spec 7.6
+    case AST_LIBRARY:  // spec 7.6
+        report_library_named(c, (Ast_Library *)decl, name->pos, name->module ? name->module->alias : String{});
+        return false;
     default: RIG_ASSERT(!"not a declaration");
     }
     diag_error(c->diag, name->pos, for_writing ? "can't assign to '" STR_FMT "': it's %s"

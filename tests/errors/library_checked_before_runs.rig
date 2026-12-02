@@ -1,0 +1,9 @@
+// A library's string is checked before any #run runs (spec 7.6, 7.8), so
+// exit() in a #run reached before the library's declaration still prints
+// its mistake, found by then.
+exit :: (status: s32) #foreign libc;
+stop :: () -> int { exit(1); return 0; }
+N :: #run stop();
+greet :: #library "";
+
+main :: () {}

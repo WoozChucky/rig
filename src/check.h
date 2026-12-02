@@ -303,8 +303,11 @@ void report_module_as_value(Checker *c, Ast_Load *module, Position at, String me
 // "'raylib' is a library; it's named only after #foreign, as in InitWindow
 // :: () #foreign raylib;", at `at`, library `library`'s name where a value
 // or a type goes (spec 7.6): a library is neither, and only #foreign names
-// it.
-void report_library_named(Checker *c, Ast_Library *library, Position at);
+// it. Reached through named import `qualifier`, R.raylib, it's named so,
+// and #foreign, which takes a plain name, can't name it that way: "'R.raylib'
+// is a library; #foreign names a module's library only through a plain
+// #import, as in InitWindow :: () #foreign raylib;".
+void report_library_named(Checker *c, Ast_Library *library, Position at, String qualifier);
 
 // Declaration name `name` as a use wrote it, for a message: J.count when the
 // use reached it through named import `qualifier`, J (spec 2.14), so a

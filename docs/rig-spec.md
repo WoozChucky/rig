@@ -3722,9 +3722,9 @@ A call of a variadic foreign procedure follows the platform's convention for C's
 - `fast :: #library,dynamic "lib/fast";` is the same, linked only through its dynamic file, `lib/fast.dll` or `lib/libfast.so`;
 - `opengl :: #system_library "opengl32";` is a library of the system, found by its name where the system keeps its libraries, `NAME.dll` on Windows and `libNAME.so` on Linux, and always linked dynamically.
 
-Only `rig build` looks for these files, once the program has checked (section 10.6): `rig check` needs none. The string is checked with the program: a path can't be empty, `a library's path can't be empty` (`a system library's name can't be empty`), and a system library's name, which is a name and not a path, holds no `/` or `\`, `'GL/x' can't be a system library's name: it has a slash`, each at the string. Any other path is taken, an absolute one too. Nor can a library be called `libc`, the C runtime's name: `'libc' is the C library's name; a library needs another`, at the name.
+Only `rig build` looks for these files, once the program has checked (section 10.6): `rig check` needs none. The string is checked with the program, before any `#run` runs (section 7.8): a path can't be empty, `a library's path can't be empty` (`a system library's name can't be empty`), nor hold a zero byte (`\0`), since the system's paths and names end at one, `a library's path can't contain a zero byte` (`a system library's name can't contain a zero byte`), and a system library's name, which is a name and not a path, holds no `/` or `\`, `'GL/x' can't be a system library's name: it has a slash`, each at the string, a string with a zero byte saying only that. Any other path is taken, an absolute one too. Nor can a library be called `libc`, the C runtime's name: `'libc' is the C library's name; a library needs another`, at the name.
 
-A library is declared as any top-level name is (section 4.6): in its file's scope, the program's or its module's, where a second declaration of its name is `'raylib' is already declared at PATH:L:C`, and `#scope_module`, `#scope_file` and `#scope_export` apply (section 2.14). A module's library is public unless a scope directive says otherwise, so a program that imports the module may name it after `#foreign` too. It may be declared in a top-level `#if`'s branch (section 4.9), where a program declares a system library for each system:
+A library is declared as any top-level name is (section 4.6): in its file's scope, the program's or its module's, where a second declaration of its name is `'raylib' is already declared at PATH:L:C`, and `#scope_module`, `#scope_file` and `#scope_export` apply (section 2.14). A module's library is public unless a scope directive says otherwise, so a program that imports the module plainly, `#import "raylib";`, may name it after `#foreign` too. `#foreign` takes a plain name, so a library reached only through a named import, `R :: #import "raylib";`, can't be named there, for now: `#foreign raylib` is `'raylib' isn't a library; ...`, and `R.raylib` anywhere is `'R.raylib' is a library; #foreign names a module's library only through a plain #import, as in InitWindow :: () #foreign raylib;`. It may be declared in a top-level `#if`'s branch (section 4.9), where a program declares a system library for each system:
 
 ```rig fragment
 #if OS == .WINDOWS {
@@ -5407,7 +5407,9 @@ The sections defining each construct give its messages. Some of those met most o
 | `unknown #library modifier 'static'; the one there is is 'dynamic'` | 2.7, 7.6 |
 | `'kernel' isn't a library; declare one with #library or #system_library` | 7.6 |
 | `'raylib' is a library; it's named only after #foreign, as in InitWindow :: () #foreign raylib;` | 7.6 |
+| `'R.raylib' is a library; #foreign names a module's library only through a plain #import, as in InitWindow :: () #foreign raylib;` | 7.6 |
 | `a library's path can't be empty` | 7.6 |
+| `a library's path can't contain a zero byte` | 7.6 |
 | `'GL/x' can't be a system library's name: it has a slash` | 7.6 |
 | `'libc' is the C library's name; a library needs another` | 7.6 |
 | `#compiler is only for the modules that ship with rig` | 7.9 |

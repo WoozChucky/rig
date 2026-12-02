@@ -439,7 +439,7 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
     } else if (decl->kind == AST_LOAD) {
         report_module_as_value(c, (Ast_Load *)decl, written->pos, {}, true);
     } else if (decl->kind == AST_LIBRARY) {
-        report_library_named(c, (Ast_Library *)decl, written->pos);
+        report_library_named(c, (Ast_Library *)decl, written->pos, written->qualifier);
     } else if (decl->kind == AST_STRUCT) {
         Ast_Struct *s = (Ast_Struct *)decl;
         if (behind_pointer && s->resolve != RESOLVE_DONE) return s->declared;
@@ -998,7 +998,14 @@ void report_module_as_value(Checker *c, Ast_Load *module, Position at, String me
                STR_ARG(member.count ? member : str("name")));
 }
 
-void report_library_named(Checker *c, Ast_Library *library, Position at) {
+void report_library_named(Checker *c, Ast_Library *library, Position at, String qualifier) {
+    if (qualifier.count) {
+        diag_error(c->diag, at,
+                   "'" STR_FMT "' is a library; #foreign names a module's library only through a plain #import, as "
+                   "in InitWindow :: () #foreign " STR_FMT ";",
+                   STR_ARG(name_as_written(c, qualifier, library->name)), STR_ARG(library->name));
+        return;
+    }
     diag_error(c->diag, at,
                "'" STR_FMT "' is a library; it's named only after #foreign, as in InitWindow :: () #foreign "
                STR_FMT ";",
@@ -3832,6 +3839,13 @@ static String shown_c_name(Arena *a, String name) {
 // (check_said_ambiguous), a declaration the parser gave up on (a broken
 // entry, `x :: #library;`, which keeps its name), or none at all once a
 // file couldn't be read (Checker.lost_a_file), which may have declared it.
+// A decider, which knows only the base, finds no library a top-level #if's
+// branch declares, as `#if OS == .WINDOWS { gl :: ... } else { gl :: ... }`
+// does: a condition that reaches the signature uses that name, which is
+// "'gl' is declared in a top-level #if, so it can't decide another
+// top-level #if" (check_in_a_branch), as any such name is, never "isn't a
+// library". The procedure then has no library, but the program has that
+// error.
 static void find_foreign_library(Checker *c, Ast_Proc *proc) {
     if (string_eq(proc->foreign_library, str("libc"))) return;
     Ast *found = find_name(c, proc->foreign_library, proc->library_pos);
@@ -3841,24 +3855,27 @@ static void find_foreign_library(Checker *c, Ast_Proc *proc) {
     }
     if (found && found->kind == AST_PROC && ((Ast_Proc *)found)->is_broken) return;
     if (!found && (check_said_ambiguous(c, proc->library_pos) || c->lost_a_file)) return;
+    if (!found && c->deciding && check_in_a_branch(c, proc->foreign_library, proc->library_pos)) return;
     diag_error(c->diag, proc->library_pos,
                "'" STR_FMT "' isn't a library; declare one with #library or #system_library",
                STR_ARG(proc->foreign_library));
 }
 
-// A library's declaration (spec 7.6), checked in its turn in check()'s
-// pass, no file looked for, which only rig build does: its name isn't
-// libc, the C runtime's, which #foreign never looks up ("'libc' is the C
-// library's name; a library needs another", at the name); its string isn't
-// empty ("a library's path can't be empty", "a system library's name can't
-// be empty"), and a system library's has no '/' or '\', being a name the
-// system's directories are searched for, not a path ("'GL/x' can't be a
-// system library's name: it has a slash"), each at the string. Any other
-// path is taken, an absolute one too. Its written_base is what messages
-// about its files show: PATH joined to the declaring file's path, as a
-// #load's is (load_path), relative when that file's is, so lib/greet from
-// main.rig and src/lib/greet from src/main.rig; a system library's NAME as
-// it is.
+// A library's declaration (spec 7.6), checked before check()'s pass, so
+// before any #run, no file looked for, which only rig build does: its name
+// isn't libc, the C runtime's, which #foreign never looks up ("'libc' is
+// the C library's name; a library needs another", at the name); its string
+// isn't empty ("a library's path can't be empty", "a system library's name
+// can't be empty"), holds no zero byte, where the system's paths and names
+// end ("a library's path can't contain a zero byte", "a system library's
+// name can't contain a zero byte"), and a system library's has no '/' or
+// '\', being a name the system's directories are searched for, not a path
+// ("'GL/x' can't be a system library's name: it has a slash"), each at the
+// string, a name with a zero byte saying only that. Any other path is
+// taken, an absolute one too. Its written_base is what messages about its
+// files show: PATH joined to the declaring file's path, as a #load's is
+// (load_path), relative when that file's is, so lib/greet from main.rig and
+// src/lib/greet from src/main.rig; a system library's NAME as it is.
 static void check_library(Checker *c, Ast_Library *library) {
     if (string_eq(library->name, str("libc"))) {
         diag_error(c->diag, library->pos, "'libc' is the C library's name; a library needs another");
@@ -3867,11 +3884,16 @@ static void check_library(Checker *c, Ast_Library *library) {
         diag_error(c->diag, library->path_pos,
                    library->is_system ? "a system library's name can't be empty" : "a library's path can't be empty");
     }
-    bool slash = false;
+    bool slash = false, zero = false;
     for (s64 i = 0; i < library->path.count; i++) {
         slash = slash || library->path.data[i] == '/' || library->path.data[i] == '\\';
+        zero = zero || library->path.data[i] == 0;
     }
-    if (library->is_system && slash) {
+    if (zero) {
+        diag_error(c->diag, library->path_pos,
+                   library->is_system ? "a system library's name can't contain a zero byte"
+                                      : "a library's path can't contain a zero byte");
+    } else if (library->is_system && slash) {
         diag_error(c->diag, library->path_pos, "'" STR_FMT "' can't be a system library's name: it has a slash",
                    STR_ARG(library->path));
     }
@@ -5952,10 +5974,15 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // First every name (declare_top_level), saying what's wrong with them.
     Array<Ast *> declarations = ast_declarations(file);
     bool lost_a_name = declare_top_level(&c, declarations, true);
+    // Then the libraries (check_library), before anything can run: a #run
+    // the pass below reaches may call a foreign procedure of one declared
+    // after it, and needs its string checked and its written_base made.
+    for (s64 i = 0; i < declarations.count; i++) {
+        if (declarations[i]->kind == AST_LIBRARY) check_library(&c, (Ast_Library *)declarations[i]);
+    }
     // Then every declaration in its turn, in source order: the structs'
-    // layouts, the enums' values, the signatures, the globals, the
-    // constants and the libraries (check_library, which nothing needs
-    // earlier), each one that isn't done yet (one needed earlier was
+    // layouts, the enums' values, the signatures, the globals and the
+    // constants, each one that isn't done yet (one needed earlier was
     // worked out there: resolve_struct, resolve_enum, resolve_signature,
     // resolve_global), a generic struct its own check (spec 3.23,
     // check_generic_struct) and then the names in its fields that waited
@@ -5981,9 +6008,7 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             resolve_enum(&c, (Ast_Enum *)decl);
         } else if (decl->kind == AST_PROC) {
             resolve_signature(&c, (Ast_Proc *)decl);
-        } else if (decl->kind == AST_LIBRARY) {
-            check_library(&c, (Ast_Library *)decl);
-        } else {
+        } else if (decl->kind != AST_LIBRARY) {
             resolve_global(&c, decl);
         }
     }
