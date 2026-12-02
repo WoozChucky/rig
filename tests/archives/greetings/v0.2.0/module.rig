@@ -1,0 +1,7 @@
+#import "Basic";
+#load "words.rig";
+
+greet :: (name: string) {
+    print_string(salutation());
+    print_line(name);
+}

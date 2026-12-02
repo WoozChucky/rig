@@ -44,3 +44,4 @@
 #endif
 #include "build_report.cpp"
 #include "driver.cpp"
+#include "package.cpp"

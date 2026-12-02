@@ -1,0 +1,3 @@
+tests/projects/locked/errors/hidden_name.rig:4:7: error: 'salutation' isn't one of greet's public names; it's #scope_module, at @CACHE@/sha256-3dc7270068fdf89687db5b3d04e6dfefbd1c3e175f57fec3f4a50ab216e09595/words.rig:2:1
+        G.salutation();
+          ^

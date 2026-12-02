@@ -1,5 +1,6 @@
 // main.cpp: the rig command and its subcommands.
 
+#include "package.h"
 #include "version.h"
 
 static void print_usage() {
@@ -57,6 +58,11 @@ static void run_command(void *data) {
         // (driver.cpp).
         Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
         status = command_check(&a, words, print_usage);
+    } else if (args.count >= 2 && string_eq(args[1], str("fetch"))) {
+        // rig fetch: the project's libraries into the cache (package.cpp),
+        // the only command that fetches anything.
+        Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
+        status = command_fetch(&a, words, print_usage);
     } else {
         print_usage();
     }

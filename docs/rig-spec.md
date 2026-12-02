@@ -5395,6 +5395,14 @@ The sections defining each construct give its messages. Some of those met most o
 | `rig: error: LOCK:3: 'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits` | 10.9 |
 | `rig: error: LOCK:4: 'json' is in rig.lock twice; it's first at line 3` | 10.9 |
 | `rig: error: cannot read 'LOCK': MESSAGE` | 10.1 |
+| `rig: error: there's no rig.lock in 'DIR' or above it; rig get makes one` | 10.1 |
+| `rig: error: 'json' (v0.1.0) from file://vendor/rig-json has the checksum sha256-…, but rig.lock says sha256-…; nothing was stored` | 10.9 |
+| `rig: error: 'json' (v0.1.0) has changed in the cache, at CACHE/sha256-…: its files' checksum is sha256-…; delete it and run rig fetch` | 10.9 |
+| `rig: error: 'json' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch https:// URLs yet, only file:// ones` | 10.9 |
+| `rig: error: 'json' (v9): cannot read 'PATH': MESSAGE` | 10.9 |
+| `rig: error: PATH: 'rig-json-v1/link.rig' is a symbolic link; rig unpacks only files and directories` | 10.9 |
+| `rig: error: PATH: 't/CON.rig' has a name Windows can't hold` | 10.9 |
+| `rig: error: PATH: it unpacks to more than 1 GiB, which rig doesn't unpack` | 9.4, 10.9 |
 | `#run in a body must be a value, as in x := #run f();` | 2.7, 7.8 |
 | `#run can't use 'x': it's a local, which doesn't exist while compiling` | 7.8, 7.12 |
 | `main is where the program starts; #run can't call it` | 7.8 |
@@ -5514,6 +5522,8 @@ The compiler limits how deeply a program's constructs nest:
 
 An `else if` chain, and an `else #if` chain, may have any number of arms.
 
+A library's archive (section 10.9) unpacks to at most 1 GiB: more is `it unpacks to more than 1 GiB, which rig doesn't unpack`, said after the archive's path, as deflate packs a run of one byte about a thousand to one, so a few kilobytes could otherwise unpack to more memory than there is. Its paths are at most 4096 bytes long, Linux's `PATH_MAX`, `'NAME...' is a path longer than 4096 bytes, which rig doesn't unpack` with its first 100 bytes shown, and each name between `/`s at most 255, Linux's `NAME_MAX`, within the 255 UTF-16 units NTFS allows: `'NAME' has a name longer than 255 bytes, which rig doesn't unpack`.
+
 ## 10. Implementation
 
 This section describes the compiler in this repository: how it compiles a Rig program (its command line, its stages, and the machine-level conventions of the programs it makes), the interpreter that runs a program's code inside it, and where a project's libraries come from.
@@ -5523,6 +5533,7 @@ This section describes the compiler in this repository: how it compiles a Rig pr
 ```text
 rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]...
 rig check FILE.rig [--stdin | --stdin-for FILE.rig]
+rig fetch [--verify]
 rig version [--verbose]
 ```
 
@@ -5634,6 +5645,17 @@ a module of the project's own
 
 A lock that isn't right is said alone, before anything is checked, with status 1: `rig: error: LOCK:LINE: MESSAGE`, LOCK being the lock's absolute path and LINE its line, from 1, and MESSAGE one of `expected 'rig.lock 1', the lock file's format` (at line 1 when the lock has nothing but blank lines and comments), `rig.lock format 2 isn't one this rig reads; it reads 1`, `expected 'module NAME'` (a module line with no name, or with more than one word after it, but not a dependency's shape with a URL second), `'x-y' isn't a module's name`, `'program' isn't a module's name: it names the program's own scope`, `'Preload' isn't a name for the project's own module: Preload is always rig's` and `a module line comes right after 'rig.lock 1'`, or one of a dependency line's (section 10.9). One that can't be read is `rig: error: cannot read 'LOCK': MESSAGE`, with the system's reason.
 
+**`rig fetch`** fills the cache (section 10.9) with the libraries the project's `rig.lock` names, so that its programs build; no other command fetches anything, and a build never does. Its project is that of the current directory: the nearest `rig.lock` at or above it, found as a main file's is (above). With none, it is `rig: error: there's no rig.lock in 'DIR' or above it; rig get makes one`, DIR the current directory, absolute, and a lock that can't be read or isn't right is said as for `rig build`. It takes the lock's dependency lines in their order. A library whose tree the cache holds already is left as it is. Any other is fetched from its URL at its tag, its files checked against its line's checksum, and put in the cache, and `fetched NAME TAG` is printed. With `--verify`, each library whose tree the cache holds is hashed again, from the disk, and `verified NAME TAG` is printed when its files still have the lock's checksum. A library that can't be fetched or verified is said, `rig: error: MESSAGE` (section 10.9), and the lines after it are fetched all the same. What it prints goes to its standard output, the errors to its standard error:
+
+```text
+$ rig fetch
+fetched json v0.1.0
+fetched utf8 v1.2.0
+$ rig fetch --verify
+verified json v0.1.0
+verified utf8 v1.2.0
+```
+
 **`rig version`** says which compiler this is, on one line: its version, the commit of Rig's repository it was built from with that commit's date, and the version of the LLVM linked into it:
 
 ```text
@@ -5658,7 +5680,9 @@ build: release
 
 Both `build` and `check` take only a source file whose name ends in `.rig`, in any case: `rig: error: 'hello.txt' isn't a .rig file`. So does `--stdin-for`, its file's name judged after the main file's, and both before anything is read. A main file that cannot be read is `rig: error: cannot read 'hello.rig': MESSAGE`, with the system's reason (`rig: error: cannot read standard input: MESSAGE` with `--stdin`). With `--stdin-for` the main file is read from disk first, and standard input only once it has been, so a main file that cannot be read is said without waiting for standard input; standard input that cannot be read is then `rig: error: cannot read standard input: MESSAGE`. The project's `rig.lock` (below), then Preload, which every program imports, are looked for once the main file is read, and standard input with `--stdin` or `--stdin-for`; a lock that isn't right is said as Preload's absence is. For Preload, one that can't be found is `rig: error: there's no module 'Preload' (looked in DIR1 and DIR2)`, and one that can't be read `rig: error: cannot read 'PATH': MESSAGE`, alone, before anything is checked or whether the program loads the `--stdin-for` file is said (section 2.14). A loaded file that cannot be read, or isn't a `.rig` file, is a diagnostic at its `#load`'s string instead (section 2.13). A program that never loads the `--stdin-for` file is `rig: error: 'main.rig' doesn't load 'helper.rig'`, the two files named as the command line names them, alone: nothing is checked, and what loading the program found isn't printed, since that file isn't part of it. A program that loads it only in a branch of an `#if` not taken on this system, at any depth in that branch, is `rig: error: 'main.rig' loads 'linux.rig' only in an #if branch not taken`, alone too: the file isn't part of the program here, though it is on the other system, and an editor then shows nothing for it (the VS Code extension says why, once, in its output channel, `Rig`). A file that only a file loaded in a branch not taken loads is `doesn't load`, since that file isn't read. When a `#load` or an `#import` in any branch of an `#if` chain one of whose conditions has an error (any arm, before or after it), at any depth in it, names the file, rig says neither, even when one in a branch not taken names it too: no branch was taken, so the file may well be part of the program, which is checked, its errors printed, the condition's among them.
 
-The exit status is 0 on success; 1 when the program has errors (a `#run` that fails among them), cannot be read, or has a `--link` file that cannot be, has no Preload that can be found and read (section 2.14), has a project whose `rig.lock` can't be read or isn't right (above), has an `#import` of a locked library that isn't in the cache (section 10.9), doesn't load the `--stdin-for` file or loads it only in an `#if` branch not taken, or cannot be built or linked, when `rig build` is given no file and there is no `build.rig`, and when one of a build program's workspaces fails or the build program has an error of its own (section 7.9); and 2 when the command line is malformed (no command or an unknown one, no file for `rig check`, two files, an option but `--link` given twice, `-o`, `--link` or `--stdin-for` without a name or with an empty one, `--stdin` with `--stdin-for`, `-o`, `--no-bounds-checks`, `--quiet` or `--link` given to `rig check`, `--stdin-for` given to `rig build`, even as `-o`'s or `--link`'s name, or anything but `--verbose` after `rig version`), in which case the usage is printed, and when `-o`, `--no-bounds-checks` or `--link` is given with a build program (above), in which case it isn't. A word that is not an option is taken as the file's name: an unknown option alone is a file that isn't a `.rig` file, and beside the file it is a second file. The word after `-o`, `--link` or `--stdin-for` is its name, whatever it is: `--stdin-for --stdin` names a file `--stdin`, which isn't a `.rig` file. A `#run` whose code calls C's `exit` ends `rig` there, `rig build` or `rig check`, with the status it gives, after the diagnostics found so far (section 7.8).
+The exit status is 0 on success; 1 when the program has errors (a `#run` that fails among them), cannot be read, or has a `--link` file that cannot be, has no Preload that can be found and read (section 2.14), has a project whose `rig.lock` can't be read or isn't right (above), has an `#import` of a locked library that isn't in the cache (section 10.9), doesn't load the `--stdin-for` file or loads it only in an `#if` branch not taken, or cannot be built or linked, when `rig build` is given no file and there is no `build.rig`, and when one of a build program's workspaces fails or the build program has an error of its own (section 7.9); and 2 when the command line is malformed (no command or an unknown one, no file for `rig check`, two files, an option but `--link` given twice, `-o`, `--link` or `--stdin-for` without a name or with an empty one, `--stdin` with `--stdin-for`, `-o`, `--no-bounds-checks`, `--quiet` or `--link` given to `rig check`, `--stdin-for` given to `rig build`, even as `-o`'s or `--link`'s name, anything but `--verbose` after `rig version`, or anything but `--verify`, once, after `rig fetch`), in which case the usage is printed, and when `-o`, `--no-bounds-checks` or `--link` is given with a build program (above), in which case it isn't. A word that is not an option is taken as the file's name: an unknown option alone is a file that isn't a `.rig` file, and beside the file it is a second file. The word after `-o`, `--link` or `--stdin-for` is its name, whatever it is: `--stdin-for --stdin` names a file `--stdin`, which isn't a `.rig` file. A `#run` whose code calls C's `exit` ends `rig` there, `rig build` or `rig check`, with the status it gives, after the diagnostics found so far (section 7.8).
+
+`rig fetch` exits with 0 when every library its lock names is in the cache, fetched or there already (and, with `--verify`, verified), and with 1 when one couldn't be fetched or verified, when there is no `rig.lock` at or above the current directory or it can't be read or isn't right, and when the lock has dependency lines but there is no cache directory (section 10.9).
 
 ### 10.2 The compiler's stages
 
@@ -5956,6 +5980,33 @@ example.rig:1:9: error: 'json' (v0.1.0) isn't in the cache; run rig fetch
     #import "json";
             ^
 ```
+
+**The checksum** of a library is that of its tree's files: `sha256-` and the SHA-256, in 64 lowercase hex digits, of one line for each regular file, its own bytes' SHA-256 in lowercase hex, two spaces, its path from the tree's top with `/` between its names, and a line feed, the lines sorted by their paths' bytes. Only the files' paths and bytes count: not their order in the archive, their modes or their times, nor the directories, so an empty directory counts for nothing, while an empty file counts. The lines are what `sha256sum` prints for the sorted files, so anyone can check a tree, a cache's or a checkout's, with the tools a Linux system has:
+
+```text
+cd TREE && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -r -d '\n' sha256sum -- | sha256sum
+```
+
+(`-r` runs nothing for an empty tree, and `--` keeps a path starting with `-` from being taken for an option.) It is Go's `h1` tree hash (`dirhash.Hash1`), written in hex rather than in base64.
+
+**The archive** a library comes in is a `.tar.gz`, as a host serves a tag's (`git archive`'s): gzip (RFC 1952), its members one after another, each one's CRC-32 and size checked, around tar, POSIX ustar with pax extended headers, or GNU tar's. Rig reads them itself. All of an archive's files are in one top directory, whatever its name (`rig-json-v0.1.0/`, or `./` from `tar -C DIR .`), which is removed: the tree is what that directory holds. Nothing of an archive is written before all of it has been read and checked, and one is refused when:
+
+- an entry is neither a file nor a directory: `'rig-json-v1/link.rig' is a symbolic link; rig unpacks only files and directories`, and likewise `is a hard link`, `is a device` and `is a pipe`, or `is an entry of type 'S'` for a type tar has no name for here;
+- a path is absolute, `'/etc/x' is an absolute path`, or has a `..` anywhere, `'t/../x.rig' reaches outside the archive with '..'`;
+- a file isn't in the top directory, or there are two: `'README.md' is outside the archive's top directory; rig takes archives whose files are all in one directory, as a tag's archive is`, and `'t/a.rig' and 'u/b.rig' are in two top directories; rig takes archives whose files are all in one directory, as a tag's archive is`;
+- a path is there twice, `'t/a.rig' is in the archive twice`, or is both a file and a directory, `'t/a' is both a file and a directory`;
+- a name is one Windows can't hold, refused on every system, so that a library that unpacks on one unpacks on the others the same: a backslash, which Windows takes for a separator, `'t/a\b.rig' holds a backslash, which Windows takes for a separator`; or a control character, one of `: * ? " < > |`, a name ending in `.` or a space, or a device's name, `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9` (and `COM` and `LPT` with a superscript 1, 2 or 3), `CONIN$` or `CONOUT$`, in any case and with any extension, `'t/CON.rig' has a name Windows can't hold`;
+- two paths differ only in the case of ASCII letters, which Windows takes for one: `'t/A.rig' and 't/a.rig' differ only in case`;
+- a name isn't UTF-8, `'t/\xff.rig' isn't UTF-8`, a name between `/`s is longer than 255 bytes, or a path longer than 4096 (section 9.4);
+- the archive isn't gzip or isn't tar, is damaged or cut short, or unpacks to more than 1 GiB (section 9.4): `it isn't gzip-compressed`, `its compressed data is damaged: WHY`, `its CRC-32 doesn't match what it unpacks to`, `it isn't a tar archive`, `the header of 't/a.rig' has a wrong checksum`, `it's cut short, in 't/a.rig'`.
+
+Each is said after the archive's path: `rig: error: /srv/mirror/rig-json/v1.tar.gz: 'rig-json-v1/link.rig' is a symbolic link; rig unpacks only files and directories`. A name is shown as the archive has it, a control character in it written as an escape (`\n`, `\t`, `\x01`), and so is a byte that isn't UTF-8 (`\xff`).
+
+**`file://` URLs** name a directory on the disk holding a library's archives, one for each tag, `DIR/TAG.tar.gz`, so the archive of a tag holding `/` (`release/1.0`) is in a subdirectory: a mirror, or the archives a project keeps beside its lock. The directory is written after `file://`, with `/` between its names (on Windows `\` too), and `%` and two hex digits for a byte, so that a lock line's word can name one holding a space (`%20`) or a `%` (`%25`); other bytes outside ASCII are written as they are. A relative directory is relative to the project's, so the archives a project keeps work in every checkout of it: `file://vendor/rig-json`. An absolute one is as written: `file:///srv/mirror/rig-json`, and on Windows `file://C:/mirror/rig-json` or `file:///C:/mirror/rig-json`. A `%` not followed by two hex digits is `'file://x%2' has a bad escape`, a zero byte, which no path can hold, `'file://x%00' holds a zero byte, which no path can`, and nothing after `file://` is `'file://' names no directory`, each after the library's name and tag: `rig: error: 'json' (v0.1.0): 'file://x%2' has a bad escape`.
+
+**Fetching.** `rig fetch` (section 10.1) puts the trees the lock names in the cache. For each dependency line whose tree isn't there, it reads the line's archive and checks it (above), works out the checksum of its files, and compares it with the line's. When they differ nothing is stored: `rig: error: 'json' (v0.1.0) from file://vendor/rig-json has the checksum sha256-…, but rig.lock says sha256-…; nothing was stored`. Otherwise the tree is installed (above). An archive that can't be read is `rig: error: 'json' (v9): cannot read 'PATH': MESSAGE`, with the system's reason, and a tree that can't be installed `rig: error: 'json' (v0.1.0): REASON`, with one of the reasons above. An `https://` URL is read and kept, but this rig can't fetch it yet: `rig: error: 'json' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch https:// URLs yet, only file:// ones`. A lock with dependency lines and no cache directory is `rig: error: there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set` (on Linux `RIG_CACHE, XDG_CACHE_HOME and HOME aren't set`), and nothing is fetched.
+
+A tree the cache holds already is trusted by its name, as a build trusts it, and left as it is. `rig fetch --verify` hashes it again, from the disk: a tree whose files no longer have its checksum, edited by hand or damaged, is `rig: error: 'json' (v0.1.0) has changed in the cache, at CACHE/sha256-…: its files' checksum is sha256-…; delete it and run rig fetch`, and one holding a link or anything else that is neither a file nor a directory is `rig: error: 'json' (v0.1.0): 'PATH' in the cache is a link` (above). Such a tree is left as it is, since a command asked to check changes nothing; deleting it and running `rig fetch` puts the lock's files back.
 
 ## Appendix A: Grammar
 
