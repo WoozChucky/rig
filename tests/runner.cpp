@@ -220,7 +220,14 @@
 // Linux) and no other .dll or .so; the program, run by its absolute path
 // from the repository's root, so only its own directory can hold its
 // libraries, must print NAME/expected.out and exit with NAME/expected.exit
-// (0 without one). A case with an error file,
+// (0 without one). A case with a debugger script, NAME/debug.gdb and
+// NAME/debug.cdb (one for each host's debugger, as a tests/debug
+// program's), then has each build's program run under the host's
+// debugger, as the debugger tests below run theirs, with the absolute
+// paths of the script and the program, and what it prints must hold
+// NAME/debug.gdb.expect or NAME/debug.cdb.expect (case_debug_test); a
+// debugger that can't be started skips that step, SKIP and counted, but
+// the rest of the case is tested. A case with an error file,
 // NAME/expected.err or the host's expected.windows.err or
 // expected.linux.err, has one build, which must exit 1, print it on stderr
 // (@PROJECT@ being the copy, absolute) and nothing on stdout, and make no
@@ -430,8 +437,9 @@
 // cdb is $RIG_CDB when that's set, and otherwise the Windows SDK's, at
 // C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe; it needs
 // the program's absolute path, and -y makes it look for the PDB beside the
-// program only (never on Microsoft's symbol server). The debugger's stdout
-// and stderr are one stream, the program's output mixed in.
+// program only (never on Microsoft's symbol server), and a DLL's by the
+// path the DLL records. The debugger's stdout and stderr are one stream,
+// the program's output mixed in.
 //
 // An expectation file holds one piece of text a line, which must appear, in
 // the order given, inside lines of the output: each piece after the one before
@@ -509,12 +517,19 @@
 #endif
 #include "archive_writer.cpp"  // the test archives (pack_test_archives)
 
+// The host's suffixes of an executable and an object file, and its
+// debugger, whose name is a debugger script's suffix (NAME.cdb, NAME.gdb):
+// the debugger tests' and the tests/libraries cases' (both in the header).
 #ifdef _WIN32
 static const char *EXE = ".exe";
 static const char *OBJ = ".obj";
+static const char *DEBUGGER = "cdb";
+static const char *DEFAULT_CDB = "C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe";
+static const char SEPARATOR = '\\';
 #else
 static const char *EXE = "";
 static const char *OBJ = ".o";
+static const char *DEBUGGER = "gdb";
 #endif
 
 // Seconds any one program may take, but an interpreted one
@@ -4948,9 +4963,13 @@ static bool read_case_expectation(Arena *a, String source, const char *what, Str
 // (copied_library_name) and no other, and the program, run by its
 // absolute path from here, the repository's root, as nothing on PATH or
 // LD_LIBRARY_PATH would find them, must print expected.out and exit with
-// expected.exit. {} when all that holds, otherwise why not.
+// expected.exit. {} when all that holds, otherwise why not; *program_made
+// is then the program's path, which the case's debugger script runs it
+// under (case_debug_test), or {} for a case with an error file, which
+// makes none.
 static String case_build_test(Arena *a, String rig, String source, String dir, Array<Case_Library> libraries,
-                              String line, s64 index, bool has_errors, String expected_err) {
+                              String line, s64 index, bool has_errors, String expected_err, String *program_made) {
+    *program_made = {};
     Array<String> words = line_words(line);
     s64 colon = 0;
     while (colon < words.count && !string_eq(words[colon], str(":"))) colon++;
@@ -5045,7 +5064,28 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
     array_free(&command);
     if (!started) return why;
     String ran_what = string_printf(a, "the program of " STR_FMT, STR_ARG(what));
-    return expect_result(a, string_cstr(a, ran_what), &ran, expected_exit, expected_out, {});
+    why = expect_result(a, string_cstr(a, ran_what), &ran, expected_exit, expected_out, {});
+    if (!why.count) *program_made = executable;
+    return why;
+}
+
+// Defined with the debugger tests, below: a debugger script's expectations
+// read and checked, and a built program run under the host's debugger.
+static String read_debugger_expectations(Arena *a, String script, String *expected);
+static String run_under_debugger(Arena *a, String script, String program, String expected, bool *skipped);
+
+// Build `index`'s program, `program`, run under the host's debugger with
+// the case's script, `script` (debug.cdb or debug.gdb), what it prints held
+// to `expected`, as a tests/debug program's is (run_under_debugger): both
+// paths are given absolute, as cdb needs the program's. {} when it holds,
+// otherwise why not, naming the build; with *skipped set when the debugger
+// can't be started and isn't required.
+static String case_debug_test(Arena *a, String script, String program, String expected, s64 index, bool *skipped) {
+    String here = os_current_directory(a);
+    String why = run_under_debugger(a, path_absolute(a, here, script, HOST_IS_WINDOWS),
+                                    path_absolute(a, here, program, HOST_IS_WINDOWS), expected, skipped);
+    if (!why.count || *skipped) return why;
+    return string_printf(a, "build %lld under %s: " STR_FMT, (long long)index, DEBUGGER, STR_ARG(why));
 }
 
 // A case without a build error file interpreted, once its C is built:
@@ -5100,12 +5140,36 @@ static String case_interpreted_test(Arena *a, String unit_tests, String source, 
 // the host's (exit 1), or nothing (exit 0), so a check needs no library's
 // files but the dynamic one an expression #run calls into; its libraries
 // built (build_case_library); then each line of `builds`
-// (case_build_test), a case with an error file having exactly one; then,
-// for a case without one, its interpreted run (case_interpreted_test). {}
-// when it all holds, otherwise why not.
-static String library_case_test(Arena *a, String rig, String unit_tests, String name) {
+// (case_build_test), a case with an error file having exactly one, each
+// program then run under the host's debugger when the case has a debugger
+// script (case_debug_test); then, for a case without one, its interpreted
+// run (case_interpreted_test). {} when it all holds, otherwise why not;
+// with *debugger_skipped set when the debugger can't be started and isn't
+// required, the rest of the case being tested all the same.
+static String library_case_test(Arena *a, String rig, String unit_tests, String name, bool *debugger_skipped) {
+    *debugger_skipped = false;
     String source = string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(name));
     String dir = string_printf(a, ".build/tests/libraries/" STR_FMT, STR_ARG(name));
+
+    // The debugger script, the host's of debug.cdb and debug.gdb, when the
+    // case has either: one without the host's is an error, as a tests/debug
+    // program's is.
+    String script = {}, expected_debug = {};
+    if (os_file_exists(string_printf(a, STR_FMT "/debug.cdb", STR_ARG(source))) ||
+        os_file_exists(string_printf(a, STR_FMT "/debug.gdb", STR_ARG(source)))) {
+        script = string_printf(a, STR_FMT "/debug.%s", STR_ARG(source), DEBUGGER);
+        if (!os_file_exists(script)) {
+            return string_printf(a, "no " STR_FMT ": a case with a debugger script needs one for each host's debugger",
+                                 STR_ARG(script));
+        }
+        String why = read_debugger_expectations(a, script, &expected_debug);
+        if (why.count) return why;
+        String errors = {};
+        if (read_case_expectation(a, source, "err", &errors)) {
+            return str("a case with an error file makes no program to run under a debugger");
+        }
+    }
+
     os_remove_tree(dir);
     if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
     if (!copy_tree(a, source, dir)) {
@@ -5144,7 +5208,17 @@ static String library_case_test(Arena *a, String rig, String unit_tests, String 
         Array<String> lines = names_in(builds);
         if (has_errors && lines.count != 1) why = str("a case with an error file has exactly one build");
         for (s64 i = 0; i < lines.count && !why.count; i++) {
-            why = case_build_test(a, rig, source, dir, libraries, lines[i], i, has_errors, expected_err);
+            String program = {};
+            why = case_build_test(a, rig, source, dir, libraries, lines[i], i, has_errors, expected_err, &program);
+            if (!why.count && script.count && !*debugger_skipped) {
+                why = case_debug_test(a, script, program, expected_debug, i, debugger_skipped);
+                // No debugger: said once, and the case's other steps go on.
+                if (*debugger_skipped) {
+                    printf("SKIP debug tests/libraries/" STR_FMT ": " STR_FMT "\n", STR_ARG(name), STR_ARG(why));
+                    fflush(stdout);
+                    why = {};
+                }
+            }
         }
         array_free(&lines);
     }
@@ -5153,8 +5227,10 @@ static String library_case_test(Arena *a, String rig, String unit_tests, String 
     return why;
 }
 
-// Every case of tests/libraries, each reported as tests/libraries/NAME.
-static void library_case_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed) {
+// Every case of tests/libraries, each reported as tests/libraries/NAME; a
+// case whose debugger couldn't be started (and isn't required) is also
+// counted in *skipped, as a tests/debug program is.
+static void library_case_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/libraries"), &names)) {
         report("tests/libraries", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
@@ -5163,7 +5239,9 @@ static void library_case_tests(Arena *a, String rig, String unit_tests, s64 *pas
     }
     os_make_directories(str(".build/tests/libraries"));
     for (s64 i = 0; i < names.count; i++) {
-        String why = library_case_test(a, rig, unit_tests, names[i]);
+        bool debugger_skipped = false;
+        String why = library_case_test(a, rig, unit_tests, names[i], &debugger_skipped);
+        if (debugger_skipped) (*skipped)++;
         report(string_cstr(a, string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(names[i]))), why, passed, failed);
     }
     array_free(&names);
@@ -7344,15 +7422,10 @@ static void spec_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
 // --- Debugger tests ----------------------------------------------------------
 //
 // See the header: tests/debug/NAME.rig run under gdb or cdb, with what the
-// debugger prints held to NAME.gdb.expect or NAME.cdb.expect.
-
-#ifdef _WIN32
-static const char *DEBUGGER = "cdb";
-static const char *DEFAULT_CDB = "C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe";
-static const char SEPARATOR = '\\';
-#else
-static const char *DEBUGGER = "gdb";
-#endif
+// debugger prints held to NAME.gdb.expect or NAME.cdb.expect. A
+// tests/libraries case with a debugger script runs its programs under the
+// debugger the same way, with read_debugger_expectations and
+// run_under_debugger (case_debug_test).
 
 // The repository's root, absolute, with the host's separators: what @ROOT@
 // stands for. The runner runs there. Windows takes either slash, so a '/'
@@ -7442,26 +7515,33 @@ static s64 empty_forbidden_line(String expected) {
     return 0;
 }
 
-// The debugger's command line for the program built from tests/debug/NAME.
-static Array<String> debugger_command(Arena *a, String root, String name) {
+// The host's debugger's command line, running `program` with the commands
+// of `script`. On Windows both are absolute, with '\' (cdb needs the
+// program's absolute path), and cdb looks for the program's PDB in the
+// program's directory alone (-y), never on Microsoft's symbol server; a
+// DLL's PDB it finds by the path the DLL records. On Linux gdb takes them
+// as they're given.
+static Array<String> debugger_command(Arena *a, String script, String program) {
     Array<String> argv = {};
 #ifdef _WIN32
+    s64 slash = program.count;
+    while (slash > 0 && program.data[slash - 1] != '\\') slash--;
     const char *cdb = getenv("RIG_CDB");
     array_add(&argv, str(cdb && *cdb ? cdb : DEFAULT_CDB));
     array_add(&argv, str("-lines"));
     array_add(&argv, str("-y"));
-    array_add(&argv, string_printf(a, STR_FMT "\\.build\\tests", STR_ARG(root)));
+    array_add(&argv, string_slice(program, 0, slash ? slash - 1 : 0));
     array_add(&argv, str("-c"));
-    array_add(&argv, string_printf(a, "$<" STR_FMT "\\tests\\debug\\" STR_FMT ".cdb", STR_ARG(root), STR_ARG(name)));
-    array_add(&argv, string_printf(a, STR_FMT "\\.build\\tests\\" STR_FMT ".exe", STR_ARG(root), STR_ARG(name)));
+    array_add(&argv, string_printf(a, "$<" STR_FMT, STR_ARG(script)));
+    array_add(&argv, program);
 #else
-    (void)root;
+    (void)a;
     array_add(&argv, str("gdb"));
     array_add(&argv, str("-batch"));
     array_add(&argv, str("-nx"));
     array_add(&argv, str("-x"));
-    array_add(&argv, string_printf(a, "tests/debug/" STR_FMT ".gdb", STR_ARG(name)));
-    array_add(&argv, string_printf(a, ".build/tests/" STR_FMT, STR_ARG(name)));
+    array_add(&argv, script);
+    array_add(&argv, program);
 #endif
     return argv;
 }
@@ -7472,34 +7552,34 @@ static bool debugger_required() {
     return value && strcmp(value, "required") == 0;
 }
 
-// tests/debug/NAME.rig built and run under the host's debugger. {} when it
-// passes, otherwise why not; with *skipped set when the debugger can't be
-// started and isn't required.
-static String debug_test(Arena *a, String rig, String root, String name, bool *skipped) {
-    *skipped = false;
-    String script = string_printf(a, "tests/debug/" STR_FMT ".%s", STR_ARG(name), DEBUGGER);
-    if (!os_file_exists(script)) {
-        return string_printf(a, "no " STR_FMT ": a debugger test needs a script for each host's debugger", STR_ARG(script));
-    }
-    String expected = {};
-    if (!os_read_file(a, string_printf(a, STR_FMT ".expect", STR_ARG(script)), &expected)) {
+// The expectations of the debugger script `script`, its SCRIPT.expect, in
+// *expected, with @ROOT@ put in place. {} when they're there and expect
+// something, otherwise what's wrong with them.
+static String read_debugger_expectations(Arena *a, String script, String *expected) {
+    if (!os_read_file(a, string_printf(a, STR_FMT ".expect", STR_ARG(script)), expected)) {
         return string_printf(a, "no " STR_FMT ".expect", STR_ARG(script));
     }
-    if (!has_a_wanted_piece(expected)) {
+    if (!has_a_wanted_piece(*expected)) {
         return string_printf(a, STR_FMT ".expect expects nothing: a debugger test needs a piece of text to find",
                              STR_ARG(script));
     }
-    if (s64 line = empty_forbidden_line(expected)) {
+    if (s64 line = empty_forbidden_line(*expected)) {
         return string_printf(a, STR_FMT ".expect:%lld is a '!' with nothing after it: say what the debugger mustn't print",
                              STR_ARG(script), (long long)line);
     }
-    expected = replace_all(a, expected, "@ROOT@", root);
+    *expected = replace_all(a, *expected, "@ROOT@", repository_root(a));
+    return {};
+}
 
-    String program = string_printf(a, ".build/tests/" STR_FMT "%s", STR_ARG(name), EXE);
-    String why = build_program(a, build_command(a, rig, "tests/debug", name, program), {}, program);
-    if (why.count) return why;
-
-    Array<String> argv = debugger_command(a, root, name);
+// `program`, already built, run under the host's debugger with the
+// commands of `script` (debugger_command, which says how each is given),
+// what the debugger prints, its stdout and stderr in one stream, held to
+// `expected` (read_debugger_expectations). {} when it holds, otherwise why
+// not; with *skipped set when the debugger can't be started and isn't
+// required.
+static String run_under_debugger(Arena *a, String script, String program, String expected, bool *skipped) {
+    *skipped = false;
+    Array<String> argv = debugger_command(a, script, program);
     Process_Result ran = {};
     bool started = os_run_merged(a, argv, {}, TIMEOUT, &ran);
     String debugger = argv[0];
@@ -7526,6 +7606,31 @@ static String debug_test(Arena *a, String rig, String root, String name, bool *s
                              DEBUGGER, STR_ARG(unmet), STR_ARG(output));
     }
     return {};
+}
+
+// tests/debug/NAME.rig built and run under the host's debugger. {} when it
+// passes, otherwise why not; with *skipped set when the debugger can't be
+// started and isn't required.
+static String debug_test(Arena *a, String rig, String root, String name, bool *skipped) {
+    *skipped = false;
+    String script = string_printf(a, "tests/debug/" STR_FMT ".%s", STR_ARG(name), DEBUGGER);
+    if (!os_file_exists(script)) {
+        return string_printf(a, "no " STR_FMT ": a debugger test needs a script for each host's debugger", STR_ARG(script));
+    }
+    String expected = {};
+    String why = read_debugger_expectations(a, script, &expected);
+    if (why.count) return why;
+
+    String program = string_printf(a, ".build/tests/" STR_FMT "%s", STR_ARG(name), EXE);
+    why = build_program(a, build_command(a, rig, "tests/debug", name, program), {}, program);
+    if (why.count) return why;
+#ifdef _WIN32
+    script = string_printf(a, STR_FMT "\\tests\\debug\\" STR_FMT ".cdb", STR_ARG(root), STR_ARG(name));
+    program = string_printf(a, STR_FMT "\\.build\\tests\\" STR_FMT ".exe", STR_ARG(root), STR_ARG(name));
+#else
+    (void)root;
+#endif
+    return run_under_debugger(a, script, program, expected, skipped);
 }
 
 // Every program of tests/debug.
@@ -7608,7 +7713,7 @@ int main(int argc, char **argv) {
     set_rig_cache(&a, runner_cache);
     ARCHIVES = path_absolute(&a, os_current_directory(&a), str(".build/tests/archives"), HOST_IS_WINDOWS);
     ARCHIVES_URL = url_path(&a, ARCHIVES);
-    s64 passed = 0, failed = 0;
+    s64 passed = 0, failed = 0, skipped = 0;
     // The test archives, before any test: tests/projects/locked fetches
     // from them, and so do the lock cases.
     report("tests/archives, packed into .build/tests/archives", pack_test_archives(&a), &passed, &failed);
@@ -7648,7 +7753,7 @@ int main(int argc, char **argv) {
     run_directory(&a, rig, "", &ERROR_PROGRAMS, error_test, &passed, &failed);
     build_directory_tests(&a, rig, &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed);
-    library_case_tests(&a, rig, unit_tests, &passed, &failed);
+    library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     lock_tests(&a, rig, &passed, &failed);
     report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,
            &failed);
@@ -7735,7 +7840,6 @@ int main(int argc, char **argv) {
     report("rig version --verbose", version_test(&a, rig, true), &passed, &failed);
     check_tests(&a, rig, &passed, &failed);
     spec_tests(&a, rig, &passed, &failed);
-    s64 skipped = 0;
     debug_tests(&a, rig, &passed, &failed, &skipped);
     printf("%lld passed, %lld failed", (long long)passed, (long long)failed);
     if (skipped) printf(", %lld skipped", (long long)skipped);
