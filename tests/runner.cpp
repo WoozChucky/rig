@@ -233,16 +233,24 @@
 // the rest of the case is tested. A case with an error file,
 // NAME/expected.err or the host's expected.windows.err or
 // expected.linux.err, has one build, which must exit 1, print it on stderr
-// (@PROJECT@ being the copy, absolute) and nothing on stdout, and make no
-// program. A case without one is then interpreted (case_interpreted_test):
+// (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err, and
+// @WRITE_DIRECTORY@ the system's reason a directory can't be written as a
+// file, write_directory_message) and nothing on stdout, and make no
+// program, unless the error is a copy beside it that failed ("rig: error:
+// cannot copy ..."), which comes once the program is linked. A case
+// without one is then interpreted (case_interpreted_test):
 // `UNIT_TESTS --interpret main.rig` in the copy, its #runs and main calling
 // the libraries' functions through their dynamic files, must print
 // NAME/expected.build.out then NAME/expected.out, nothing on stderr, and
 // exit as the program does; or, with NAME/expected.interp.err or the host's
 // expected.windows.interp.err or expected.linux.interp.err (a library with
 // no dynamic file, static_needs_system's), stop with that on stderr and
-// exit 101, having printed the start of what it would. Each case is
-// reported as tests/libraries/NAME.
+// exit 101, having printed the start of what it would. A case whose
+// program is a build program (spec 7.9) has NAME/build.rig in place of
+// main.rig: rig check and rig build take build.rig, rig build with no -o,
+// which it refuses for a build program, the workspace's output_name making
+// out/I/main instead; and it isn't interpreted. Each case is reported as
+// tests/libraries/NAME.
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
@@ -1805,6 +1813,16 @@ static String no_such_file_message(Arena *a) {
 static String directory_message(Arena *a) {
     String text = {};
     if (os_read_file(a, str("tests/run"), &text)) return str("(tests/run is read as a file)");
+    return os_error_message(a);
+}
+
+// The system's reason a directory can't be written as a file (os.h's
+// os_write_file: "Is a directory" on Linux, on Windows in English "Access
+// is denied."), asked of the system as directory_message asks, by writing
+// .build/tests, which is there by the time a tests/libraries case runs:
+// what @WRITE_DIRECTORY@ stands for in a tests/libraries error file.
+static String write_directory_message(Arena *a) {
+    if (os_write_file(str(".build/tests"), {})) return str("(.build/tests is written as a file)");
     return os_error_message(a);
 }
 
@@ -4960,7 +4978,8 @@ static bool read_case_expectation(Arena *a, String source, const char *what, Str
 // copy, without the -o when FLAGS have their own, -o PROGRAM, whose
 // directory is then the program's (made first, as out/INDEX is). With an
 // error file (`has_errors`, `expected_err`), rig must exit 1 with it on
-// stderr, nothing on stdout, and make no program. Otherwise it must exit
+// stderr, nothing on stdout, and make no program, but for a copy that
+// failed, said once the program is linked. Otherwise it must exit
 // 0, print expected.build.out (nothing without one) and nothing on
 // stderr, leave next to the program the dynamic libraries COPIED names
 // (copied_library_name) and no other, and the program, run by its
@@ -4970,8 +4989,14 @@ static bool read_case_expectation(Arena *a, String source, const char *what, Str
 // is then the program's path, which the case's debugger script runs it
 // under (case_debug_test), or {} for a case with an error file, which
 // makes none.
+//
+// A case whose program is a build program (`build_program`, build.rig in
+// place of main.rig) is built as rig build build.rig FLAGS... --quiet, with
+// no -o, which rig refuses for one: its workspace's output_name is what
+// makes out/INDEX/main.
 static String case_build_test(Arena *a, String rig, String source, String dir, Array<Case_Library> libraries,
-                              String line, s64 index, bool has_errors, String expected_err, String *program_made) {
+                              String line, s64 index, bool has_errors, String expected_err, bool build_program,
+                              String *program_made) {
     *program_made = {};
     Array<String> words = line_words(line);
     s64 colon = 0;
@@ -4999,8 +5024,8 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
     Array<String> argv = {};
     array_add(&argv, rig);
     array_add(&argv, str("build"));
-    array_add(&argv, str("main.rig"));
-    if (!named) {
+    array_add(&argv, str(build_program ? "build.rig" : "main.rig"));
+    if (!named && !build_program) {
         array_add(&argv, str("-o"));
         array_add(&argv, program);
     }
@@ -5018,7 +5043,10 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
     } else if (has_errors) {
         built.err = with_module_placeholders(a, built.err, rig_modules, rig_bin_modules, project);
         why = expect_result(a, string_cstr(a, what), &built, 1, {}, expected_err);
-        if (!why.count && os_file_exists(executable)) {
+        // A copy beside the program fails once the program is linked: that
+        // one error leaves the program made.
+        bool copy_failed = starts_with(expected_err, "rig: error: cannot copy ");
+        if (!why.count && !copy_failed && os_file_exists(executable)) {
             why = string_printf(a, STR_FMT " made " STR_FMT, STR_ARG(what), STR_ARG(executable));
         }
     } else {
@@ -5148,17 +5176,19 @@ static String case_interpreted_test(Arena *a, String unit_tests, String source, 
 }
 
 // A case of tests/libraries (see the header): copied to
-// .build/tests/libraries/NAME (emptied first); rig check main.rig there
-// before any of its C is built, which must print expected.check.err, or
-// the host's (exit 1), or nothing (exit 0), so a check needs no library's
-// files but the dynamic one an expression #run calls into; its libraries
-// built (build_case_library); then each line of `builds`
-// (case_build_test), a case with an error file having exactly one, each
-// program then run under the host's debugger when the case has a debugger
-// script (case_debug_test); then, for a case without one, its interpreted
-// run (case_interpreted_test). {} when it all holds, otherwise why not;
-// with *debugger_skipped set when the debugger can't be started and isn't
-// required, the rest of the case being tested all the same.
+// .build/tests/libraries/NAME (emptied first); rig check main.rig (or
+// build.rig, a build program's case's) there before any of its C is
+// built, which must print expected.check.err, or the host's (exit 1), or
+// nothing (exit 0), so a check needs no library's files but the dynamic
+// one an expression #run calls into; its libraries built
+// (build_case_library); then each line of `builds` (case_build_test), a
+// case with an error file having exactly one, each program then run under
+// the host's debugger when the case has a debugger script
+// (case_debug_test); then, for a case without one that isn't a build
+// program's, its interpreted run (case_interpreted_test). {} when it all
+// holds, otherwise why not; with *debugger_skipped set when the debugger
+// can't be started and isn't required, the rest of the case being tested
+// all the same.
 static String library_case_test(Arena *a, String rig, String unit_tests, String name, bool *debugger_skipped) {
     *debugger_skipped = false;
     String source = string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(name));
@@ -5190,15 +5220,18 @@ static String library_case_test(Arena *a, String rig, String unit_tests, String 
                              STR_ARG(os_error_message(a)));
     }
     String project = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+    bool build_program = os_file_exists(string_printf(a, STR_FMT "/build.rig", STR_ARG(source)));
+    const char *main_file = build_program ? "build.rig" : "main.rig";
 
     // rig check, before there's any library file to find.
     String expected_check = {};
     bool check_fails = read_case_expectation(a, source, "check.err", &expected_check);
     Process_Result checked = {};
     String why = {};
-    if (!run_rig_in(a, rig, dir, &checked, &why, "check", "main.rig")) return why;
+    if (!run_rig_in(a, rig, dir, &checked, &why, "check", main_file)) return why;
     checked.err = with_module_placeholders(a, checked.err, rig_modules, rig_bin_modules, project);
-    why = expect_result(a, "rig check main.rig", &checked, check_fails ? 1 : 0, {}, expected_check);
+    why = expect_result(a, string_cstr(a, string_printf(a, "rig check %s", main_file)), &checked,
+                        check_fails ? 1 : 0, {}, expected_check);
     if (why.count) return why;
 
     // The libraries' C.
@@ -5218,11 +5251,13 @@ static String library_case_test(Arena *a, String rig, String unit_tests, String 
     }
     if (!why.count) {
         expected_err = replace_all(a, expected_err, "@NO_SUCH_FILE@", no_such_file_message(a));
+        expected_err = replace_all(a, expected_err, "@WRITE_DIRECTORY@", write_directory_message(a));
         Array<String> lines = names_in(builds);
         if (has_errors && lines.count != 1) why = str("a case with an error file has exactly one build");
         for (s64 i = 0; i < lines.count && !why.count; i++) {
             String program = {};
-            why = case_build_test(a, rig, source, dir, libraries, lines[i], i, has_errors, expected_err, &program);
+            why = case_build_test(a, rig, source, dir, libraries, lines[i], i, has_errors, expected_err, build_program,
+                                  &program);
             if (!why.count && script.count && !*debugger_skipped) {
                 why = case_debug_test(a, source, script, program, expected_debug, i, debugger_skipped);
                 // No debugger: said once, and the case's other steps go on.
@@ -5236,7 +5271,7 @@ static String library_case_test(Arena *a, String rig, String unit_tests, String 
         array_free(&lines);
     }
     array_free(&libraries);
-    if (!why.count && !has_errors) why = case_interpreted_test(a, unit_tests, source, dir);
+    if (!why.count && !has_errors && !build_program) why = case_interpreted_test(a, unit_tests, source, dir);
     return why;
 }
 

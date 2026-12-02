@@ -21,18 +21,25 @@
 // isn't one ("rig: error: 'PATH' isn't a 64-bit Windows DLL", "rig: error:
 // 'PATH' is a DLL whose export table is damaged": dll_exports) or a file
 // can't be removed or written, or else lld-link's own output.
+//
+// The DLL is read whole into an arena of its own, freed once the .def text
+// is made in `a`, so a large DLL's bytes aren't kept through the link.
 static bool make_import_library(Arena *a, String lld_link, String dll, s64 index, String imports, String *library,
                                 String *error) {
+    Arena scratch = arena_make();
     String bytes = {};
-    if (!os_read_file(a, dll, &bytes)) {
+    if (!os_read_file(&scratch, dll, &bytes)) {
         *error = string_printf(a, "rig: error: cannot read '" STR_FMT "': " STR_FMT, STR_ARG(dll),
                                STR_ARG(os_error_message(a)));
+        arena_free(&scratch);
         return false;
     }
     Array<Dll_Export> exports = {};
     String why = {};
-    if (!dll_exports(a, bytes, &exports, &why)) {
+    if (!dll_exports(&scratch, bytes, &exports, &why)) {
         *error = string_printf(a, "rig: error: '" STR_FMT "' " STR_FMT, STR_ARG(dll), STR_ARG(why));
+        array_free(&exports);
+        arena_free(&scratch);
         return false;
     }
     s64 start = dll.count;
@@ -41,6 +48,7 @@ static bool make_import_library(Arena *a, String lld_link, String dll, s64 index
     String stem = name.count > 4 ? string_slice(name, 0, name.count - 4) : name;
     String text = import_definition(a, name, exports);
     array_free(&exports);
+    arena_free(&scratch);
 
     String base = path_join(a, imports, string_printf(a, "%lld-" STR_FMT, (long long)index, STR_ARG(stem)));
     String definition = string_printf(a, STR_FMT ".def", STR_ARG(base));

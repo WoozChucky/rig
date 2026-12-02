@@ -41,9 +41,14 @@ static String list_with_and(Arena *a, Array<String> items) {
 
 // Whether `path` is a file and an import library. One that can't be read
 // is taken for a static library: the linker then says what's wrong with it.
-static bool file_is_import_library(Arena *a, String path) {
+// The file is read whole into an arena of its own, freed before returning,
+// so a large static library's bytes aren't kept through the build.
+static bool file_is_import_library(String path) {
+    Arena scratch = arena_make();
     String bytes = {};
-    return os_read_file(a, path, &bytes) && is_import_library(bytes);
+    bool import = os_read_file(&scratch, path, &bytes) && is_import_library(bytes);
+    arena_free(&scratch);
+    return import;
 }
 
 void library_find(Arena *a, const Library_Host *host, String written_base, String current_directory,
@@ -72,7 +77,7 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
         // Windows: a .lib may be the DLL's import library, as Visual Studio
         // and lld-link write one beside a DLL. That one is no static library:
         // the library is then the DLL's, linked dynamically.
-        if (host->windows && file_is_import_library(a, static_path)) {
+        if (host->windows && file_is_import_library(static_path)) {
             files->import_library = static_path;
         } else {
             files->static_file = static_path;

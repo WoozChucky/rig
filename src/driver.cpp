@@ -22,8 +22,9 @@
 // compilation_load), and so does rig check. Then it finds the files of
 // every C library the program declares (#library, #system_library: spec
 // 7.6) and chooses each static or dynamic, --dynamic asking for dynamic
-// ones (choose_linking), and stops when one isn't found (a diagnostic) or
-// a --dynamic word is a mistake (exit 1).
+// ones (choose_linking), and stops when one isn't found (a diagnostic), a
+// --dynamic word is a mistake, or two libraries would be copied as one
+// name (exit 1).
 // Otherwise it lowers the program (without the bounds checks of a[i] with
 // --no-bounds-checks, spec 8.5). Lowering finds errors of its own, a call
 // of a #compiler procedure the program would make (spec 7.9), printed as
@@ -36,11 +37,12 @@
 // 10.1), then the program's libraries in the order declared (on Windows a
 // static library by its path and a DLL through the import library rig
 // makes of it, in .build/imports; on Linux a static library, a shared
-// library with a SONAME and a system library by its path, and any other
-// shared library by name, as its copy in .build/libs/K), into OUTPUT, by default NAME.exe or NAME in the current directory, NAME
-// being FILE.rig's name (the main file's) without its directory and .rig,
-// and copies each dynamic library of the program's own next to it (exit
-// 0).
+// library whose SONAME isn't its file name and a system library by its
+// path, and any other shared library (no SONAME, or that name) by name, as
+// its copy in .build/libs/K), into OUTPUT, by default NAME.exe or NAME in
+// the current directory, NAME being FILE.rig's name (the main file's)
+// without its directory and .rig, and copies each dynamic library of the
+// program's own next to it (exit 0).
 //
 // The checker runs the program's expression #runs while it checks, where it
 // first needs their values (spec 7.8), in rig check too: what they print
@@ -470,12 +472,18 @@ static String last_name(String path) {
 // import library names (link_windows.cpp); under Linux's the SONAME of its .so,
 // the name the program asks the loader for, or else its file name, which
 // -l:FILE records then (link.cpp). A .so that can't be read is named by its
-// file: the linker says what's wrong with it.
+// file: the linker says what's wrong with it. The .so is read whole into an
+// arena of its own, freed once its SONAME is copied out, so a large one's
+// bytes aren't kept in `a` through the rest of the build.
 static String copied_name(Arena *a, const Library_Host *host, String file) {
     String name = last_name(file);
     if (host->windows) return name;
+    Arena scratch = arena_make();
     String bytes = {}, soname = {};
-    if (os_read_file(a, file, &bytes) && elf_soname(a, bytes, &soname) && soname.count) return soname;
+    if (os_read_file(&scratch, file, &bytes) && elf_soname(&scratch, bytes, &soname) && soname.count) {
+        name = string_copy(a, soname);
+    }
+    arena_free(&scratch);
     return name;
 }
 
@@ -709,12 +717,16 @@ static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String execu
         if (!l->copy_as.count) continue;
         String target = string_printf(a, STR_FMT STR_FMT, STR_ARG(directory), STR_ARG(l->copy_as));
         if (load_same_file(l->file, target) && os_file_exists(target)) continue;
+        // Read into an arena of its own, freed once written, as copied_name's.
+        Arena scratch = arena_make();
         String bytes = {};
-        if (!os_read_file(a, l->file, &bytes) || !os_write_file(target, bytes)) {
+        bool copied = os_read_file(&scratch, l->file, &bytes) && os_write_file(target, bytes);
+        if (!copied) {
             *error = string_printf(a, "cannot copy '" STR_FMT "' to '" STR_FMT "': " STR_FMT, STR_ARG(l->file),
                                    STR_ARG(target), STR_ARG(os_error_message(a)));
-            return false;
         }
+        arena_free(&scratch);
+        if (!copied) return false;
     }
     return true;
 }
@@ -943,8 +955,9 @@ static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
 // yet (exit 2, said for the first of them given alone, in that order),
 // before anything runs. An ordinary program's libraries are then found and
 // chosen static or dynamic, by the --dynamic words in `dynamic`
-// (compilation_choose_linking): one not found, or a --dynamic mistake,
-// stops the build before its top-level #runs run (exit 1). A failed
+// (compilation_choose_linking): one not found, a --dynamic mistake, or two
+// libraries that would be copied as one name, stops the build before its
+// top-level #runs run (exit 1). A failed
 // top-level #run stops the build there (exit 1): no workspace is built.
 // `report` gets the program's block of rig build's report, titled `path`,
 // its total from here to its executable written; or a build program's, its

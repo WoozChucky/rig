@@ -1577,6 +1577,10 @@ TEST(os_loads_a_library) {
     double (*cosine)(double) = (double (*)(double))os_library_function(library, str("cos"));
     CHECK(cosine != nullptr);
     if (cosine) CHECK(cosine(0) == 1);
+    // libm.so.6 needs libc.so.6, which exports strlen, and dlsym on libm's
+    // handle would find it there: a library's function is only what its
+    // own file exports (spec 10.8).
+    CHECK(os_library_function(library, str("strlen")) == nullptr);
 #endif
     CHECK(os_library_function(library, str("no_such_function_anywhere")) == nullptr);
     arena_free(&a);

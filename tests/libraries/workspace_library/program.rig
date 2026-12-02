@@ -1,0 +1,12 @@
+// The workspace's program: a static library's function and a dynamic
+// one's, each of a library it declares itself.
+adder :: #library "lib/adder";
+greet :: #library "lib/greet";
+
+add :: (a: s32, b: s32) -> s32 #foreign adder;
+greet_twice :: (x: s32) -> s32 #foreign greet;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("%d %d\n", add(3, 4), greet_twice(21));
+}

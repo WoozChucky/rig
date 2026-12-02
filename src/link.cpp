@@ -171,16 +171,23 @@ bool linux_linked_libraries(Arena *a, Array<Link_Library> libraries, String obje
             // library's then, would be on the line too.
             String dir = string_printf(a, STR_FMT "/libs/%lld", STR_ARG(objects_dir), (long long)i);
             String copy = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(name));
-            String bytes = {};
             if (!os_remove_tree(dir) || !os_make_directories(dir)) {
                 *error = string_printf(a, "rig: error: cannot create '" STR_FMT "': " STR_FMT, STR_ARG(dir),
                                        STR_ARG(os_error_message(a)));
                 array_free(linked);
                 return false;
             }
-            if (!os_read_file(a, l.file, &bytes) || !os_write_file(copy, bytes)) {
+            // Read into an arena of its own, freed once written, so a large
+            // .so's bytes aren't kept in `a` through the link.
+            Arena scratch = arena_make();
+            String bytes = {};
+            bool copied = os_read_file(&scratch, l.file, &bytes) && os_write_file(copy, bytes);
+            if (!copied) {
                 *error = string_printf(a, "rig: error: cannot copy '" STR_FMT "' to '" STR_FMT "': " STR_FMT,
                                        STR_ARG(l.file), STR_ARG(copy), STR_ARG(os_error_message(a)));
+            }
+            arena_free(&scratch);
+            if (!copied) {
                 array_free(linked);
                 return false;
             }
