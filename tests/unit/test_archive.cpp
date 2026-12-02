@@ -981,16 +981,20 @@ TEST(tar_formats) {
     Tar_Entry global_ignored[] = {{str("pax_global_header"), 'g', global, {}, false}, entry("t/a.rig", '0', "a")};
     CHECK_STR(tar_listing(&a, tar_of(&a, global_ignored, 2)), "a.rig=a\n");
 
-    // A name as long as rig takes, 4096 bytes, in segments of 99.
+    // A name as long as rig reads, 4096 bytes, whose path below the top is
+    // as long as rig takes, 3072 bytes, in segments of 99: after the top,
+    // 511 "./", which are dropped.
+    String below = {};
+    for (int i = 0; i < 3068; i++) below = string_printf(&a, STR_FMT "%c", STR_ARG(below), i % 100 == 99 ? '/' : 'x');
+    below = string_printf(&a, STR_FMT ".rig", STR_ARG(below));
+    CHECK_EQ(below.count, 3072);
     String longest = str("t/");
-    for (int i = 0; i < 4090; i++) {
-        longest = string_printf(&a, STR_FMT "%c", STR_ARG(longest), i % 100 == 99 ? '/' : 'x');
-    }
-    longest = string_printf(&a, STR_FMT ".rig", STR_ARG(longest));
+    for (int i = 0; i < 511; i++) longest = string_printf(&a, STR_FMT "./", STR_ARG(longest));
+    longest = string_printf(&a, STR_FMT STR_FMT, STR_ARG(longest), STR_ARG(below));
     CHECK_EQ(longest.count, 4096);
     Tar_Entry at_limit[] = {{longest, '0', str("ok"), {}, true}};
     CHECK_STR(tar_listing(&a, tar_of(&a, at_limit, 1)),
-              (const char *)string_printf(&a, STR_FMT "=ok\n", STR_ARG(string_slice(longest, 2, 4094))).data);
+              (const char *)string_printf(&a, STR_FMT "=ok\n", STR_ARG(below)).data);
 
     // A pax `size` record takes the place of the header's size, here 0.
     // Read with the header's, the file's data would be taken for the next
@@ -1215,8 +1219,10 @@ TEST(tar_refusals) {
     // In any letters' case, not ASCII's alone, by Unicode's simple case
     // folding: é and É, σ, ς and Σ, as files and as directories; the
     // Kelvin sign, three bytes in UTF-8, and k, one; and the dotless ı and
-    // i, which Windows both takes for I. Each pair is named in the
-    // archive's order.
+    // i, whose upper case is I for both. NTFS keeps ς and σ, the Kelvin
+    // sign and k, and ı and i apart, but they're refused on every host all
+    // the same, so the same archives unpack on each, and on any file
+    // system that ignores case. Each pair is named in the archive's order.
     Tar_Entry e_cases[] = {entry("t/\xc3\xa9.rig"), entry("t/\xc3\x89.rig")};
     CHECK_STR(tar_refusal(&a, e_cases, 2), "error: 't/\xc3\xa9.rig' and 't/\xc3\x89.rig' differ only in case");
     Tar_Entry e_dir_cases[] = {entry("t/\xc3\xa9/x.rig"), entry("t/a.rig"), entry("t/\xc3\x89/y.rig")};
@@ -1314,6 +1320,22 @@ TEST(tar_refusals) {
               (const char *)string_printf(&a, "error: '" STR_FMT "...' is a path longer than 4096 bytes, which rig "
                                               "doesn't unpack",
                                           STR_ARG(string_slice(too_long, 0, 100)))
+                  .data);
+    // A path below the top directory longer than 3072 bytes, which a cache
+    // on Linux might not hold, though the name is within 4096: refused on
+    // every host, shown by its first 100. In segments of 99, so none is
+    // past 255 bytes.
+    String too_deep = str("t/");
+    for (int i = 0; i < 3069; i++) {
+        too_deep = string_printf(&a, STR_FMT "%c", STR_ARG(too_deep), i % 100 == 99 ? '/' : 'x');
+    }
+    too_deep = string_printf(&a, STR_FMT ".rig", STR_ARG(too_deep));
+    CHECK_EQ(too_deep.count, 2 + 3073);
+    Tar_Entry past_depth[] = {{too_deep, '0', str("no"), {}, true}};
+    CHECK_STR(tar_refusal(&a, past_depth, 1),
+              (const char *)string_printf(&a, "error: '" STR_FMT "...' is a path longer than 3072 bytes below its "
+                                              "top directory, which rig doesn't unpack",
+                                          STR_ARG(string_slice(too_deep, 0, 100)))
                   .data);
 
     // Damaged archives: a header whose checksum doesn't match (its time

@@ -1,9 +1,10 @@
 // case_folding.h: Unicode's simple case folding, for archive.cpp, which
-// takes two names of an archive that differ only in case for one, as
-// Windows does (issue #253). Written by scripts/case_folding.py from the
-// Unicode Character Database's CaseFolding.txt, version 18.0.0: its
-// mappings of status C and S, and U+0131 to U+0069 (the script says why).
-// Don't edit it: run the script again, as its header says.
+// refuses two names of an archive that fold alike, on every host (issue
+// #253): more pairs than Windows takes for one, every one of those among
+// them. Written by scripts/case_folding.py from the Unicode Character
+// Database's CaseFolding.txt, version 18.0.0: its mappings of status C and
+// S, and U+0131 to U+0069 (the script says why). Don't edit it: run the
+// script again, as its header says.
 //
 // The data is Unicode's, under the Unicode License v3
 // (https://www.unicode.org/license.txt), whose notice follows, as the

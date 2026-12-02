@@ -573,12 +573,18 @@ static bool ascii_equal_folded(String a, String b) {
 }
 
 // The code point `c` with its case folded, by Unicode's simple case
-// folding (case_folding.h): É as é, Σ and ς as σ, K as k. Two names that
-// fold to one are taken for one: NTFS takes two names for one when their
-// letters are the same in upper case, by a table of its own close to
-// Unicode's, so letters that fold alike are letters it may take for one.
-// A binary search of the table's runs.
+// folding (case_folding.h): É as é, Σ and ς as σ, K as k, and ı as i. Two
+// names that fold to one are refused together (tar_check_paths), on every
+// host. That's more pairs than NTFS takes for one: it compares names in
+// upper case, by a table of its own, which keeps ı and i, ς and σ, ſ and
+// s, and K and the Kelvin sign apart, though they fold alike. But every
+// pair it takes for one folds alike, so each is refused, and refusing the
+// rest too keeps the archives that unpack the same on every host, and on
+// other file systems that ignore case. ASCII's letters fold to their
+// lower case at once; any other code point by a binary search of the
+// table's runs.
 static u32 fold_code_point(u32 c) {
+    if (c < 0x80) return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c;
     s64 low = 0, high = (s64)(sizeof CASE_FOLD_RUNS / sizeof CASE_FOLD_RUNS[0]) - 1;
     while (low <= high) {
         s64 middle = (low + high) / 2;
@@ -599,8 +605,12 @@ static u32 fold_code_point(u32 c) {
 // byte that starts no character is taken as itself, so it never reads
 // past the end.
 static u32 utf8_next(String s, s64 *at) {
-    int length = utf8_length(s, *at);
     u32 c = s.data[*at];
+    if (c < 0x80) {
+        (*at)++;
+        return c;
+    }
+    int length = utf8_length(s, *at);
     if (length <= 1) {
         (*at)++;
         return c;
@@ -611,15 +621,22 @@ static u32 utf8_next(String s, s64 *at) {
     return c;
 }
 
-// Whether a and b, UTF-8, are the same once their case is folded
-// (fold_code_point), so the same but for case. Their bytes may differ in
-// count: K, the Kelvin sign, is 3 bytes, and the k it folds to 1.
-static bool equal_folded(String a, String b) {
-    s64 i = 0, k = 0;
-    while (i < a.count && k < b.count) {
-        if (fold_code_point(utf8_next(a, &i)) != fold_code_point(utf8_next(b, &k))) return false;
+// The bytes the code point `c` is in UTF-8, at most 4, written to `out`,
+// when it isn't null: their count.
+static int utf8_put(u32 c, u8 *out) {
+    if (c < 0x80) {
+        if (out) out[0] = (u8)c;
+        return 1;
     }
-    return i == a.count && k == b.count;
+    int length = c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    if (out) {
+        for (int i = length - 1; i > 0; i--) {
+            out[i] = (u8)(0x80 | (c & 0x3f));
+            c >>= 6;
+        }
+        out[0] = (u8)((length == 2 ? 0xc0 : length == 3 ? 0xe0 : 0xf0) | c);
+    }
+    return length;
 }
 
 // Whether `segment` has the form of a short name, which Windows gives a
@@ -696,6 +713,7 @@ struct Tar_Path {
     String name;  // the archive's name for it, its entry's
     s64 order;    // its entry's place in the archive: of equal paths, the earlier sorts first
     bool file;
+    String key;   // what it's sorted by (tar_sort_keys), while tar_check_paths sorts
 };
 
 // What tar_files keeps from one header to the next.
@@ -720,13 +738,24 @@ struct Tar_Reader {
 // to whole blocks can't wrap.
 static const u64 TAR_MAX_SIZE = 1ull << 62;
 
-// The longest entry name rig reads, in bytes: Linux's PATH_MAX, a bound on
-// what rig reads and shows. Windows holds paths of up to 32,767
-// characters as rig reaches them (os_windows.cpp), the cache's own
-// directory included, so a path within this bound is one either host can
-// write; one the system can't is reported when the files are written out
-// (cache.h), before anything is installed.
+// The longest entry name rig reads, in bytes, its top directory and any
+// empty and "." segments included: Linux's PATH_MAX, a bound on what rig
+// reads and shows, checked as soon as the name is read.
 static const s64 TAR_MAX_PATH = 4096;
+
+// The longest path below the top directory rig takes, in bytes: 3072, a
+// bound every host can write. The file is written at CACHE/TEMPORARY/PATH
+// (cache.h), and Linux holds that whole path to PATH_MAX, 4096 bytes with
+// its zero byte; the temporary directory's name takes up to about 190
+// (cache_partial_name), so a path within this bound is written on Linux
+// whenever the cache's own path is under about 800 bytes. Windows holds
+// paths of up to 32,767 characters as rig reaches them (os_windows.cpp),
+// far past it. With no such bound, a path a little short of 4096 bytes
+// would install on Windows and not on Linux; this one is the same on both
+// hosts, so a tree installs on both or on neither. A cache deep enough
+// that the system can't write a path all the same is reported when the
+// files are written out, before anything is installed.
+static const s64 TAR_MAX_TREE_PATH = 3072;
 
 // The longest segment rig takes, in bytes: Linux's NAME_MAX. A segment
 // within it is within NTFS's limit too, 255 UTF-16 units, since no
@@ -914,36 +943,64 @@ static String tar_take_entry(Tar_Reader *r, String name, bool directory, String 
         return string_printf(a, "'" STR_FMT "' is outside the archive's top directory; %s",
                              STR_ARG(archive_shown_name(a, name)), one_top);
     }
-    array_add(&r->paths, Tar_Path{String{path, count}, name, order, !directory});
+    // Its start is shown, as of a name past TAR_MAX_PATH.
+    if (count > TAR_MAX_TREE_PATH) {
+        return string_printf(a,
+                             "'" STR_FMT "...' is a path longer than %d bytes below its top directory, which rig "
+                             "doesn't unpack",
+                             STR_ARG(archive_shown_name(a, string_slice(name, 0, 100))), (int)TAR_MAX_TREE_PATH);
+    }
+    array_add(&r->paths, Tar_Path{String{path, count}, name, order, !directory, {}});
     if (!directory) array_add(files, Archive_File{String{path, count}, data});
     return String{};
 }
 
-// Orders paths by their characters, with '/' below every other one, then
-// by their entries' order. So a directory's paths come right after it,
-// before any path that only starts like it: a/b after a, but before a-b
-// and a.b. With `fold`, the characters' case is folded first
-// (fold_code_point), so paths that differ only in it come together too.
-// Without it, the order of code points is the order of UTF-8's bytes.
-static int compare_tar_paths_by(const Tar_Path *p, const Tar_Path *q, bool fold) {
-    s64 i = 0, k = 0;
-    while (i < p->path.count && k < q->path.count) {
-        u32 c = fold ? fold_code_point(utf8_next(p->path, &i)) : p->path.data[i++];
-        u32 d = fold ? fold_code_point(utf8_next(q->path, &k)) : q->path.data[k++];
-        s64 x = c == '/' ? 0 : 1 + (s64)c, y = d == '/' ? 0 : 1 + (s64)d;
-        if (x != y) return x < y ? -1 : 1;
+// Gives each path its key, what it sorts by, in the arena: its bytes, with
+// each '/' a zero byte, which no path holds (windows_holds refuses control
+// characters), so '/' sorts below every other character; with `fold`, its
+// characters' case folded first (fold_code_point), and written back in
+// UTF-8. UTF-8's bytes sort as its code points do, so keys compared by
+// their bytes sort as the paths' characters, and each path is folded once,
+// here, rather than at each of the sort's comparisons. Folding keeps '/'
+// as it is and makes no other character '/' or a zero byte, so a key has
+// a segment for each of its path's, between zero bytes.
+static void tar_sort_keys(Arena *a, Tar_Path *paths, s64 count, bool fold) {
+    s64 total = 0;
+    for (s64 i = 0; i < count; i++) {
+        String path = paths[i].path;
+        if (!fold) {
+            total += path.count;
+            continue;
+        }
+        for (s64 at = 0; at < path.count;) total += utf8_put(fold_code_point(utf8_next(path, &at)), nullptr);
     }
-    bool p_left = i < p->path.count, q_left = k < q->path.count;
-    if (p_left != q_left) return p_left ? 1 : -1;
-    return p->order < q->order ? -1 : p->order > q->order;
+    u8 *out = arena_new_array<u8>(a, total ? total : 1);
+    for (s64 i = 0; i < count; i++) {
+        String path = paths[i].path;
+        u8 *key = out;
+        for (s64 at = 0; at < path.count;) {
+            u32 c = fold ? fold_code_point(utf8_next(path, &at)) : path.data[at++];
+            if (c == '/') {
+                *out++ = 0;
+            } else {
+                out += utf8_put(c, out);
+            }
+        }
+        paths[i].key = String{key, out - key};
+    }
 }
 
+// Orders paths by their keys (tar_sort_keys), then by their entries'
+// order. So a directory's paths come right after it, before any path that
+// only starts like it: a/b after a, but before a-b and a.b; and, with the
+// keys folded, paths that differ only in case come together too.
 static int compare_tar_paths(const void *x, const void *y) {
-    return compare_tar_paths_by((const Tar_Path *)x, (const Tar_Path *)y, false);
-}
-
-static int compare_tar_paths_folded(const void *x, const void *y) {
-    return compare_tar_paths_by((const Tar_Path *)x, (const Tar_Path *)y, true);
+    const Tar_Path *p = (const Tar_Path *)x, *q = (const Tar_Path *)y;
+    s64 both = p->key.count < q->key.count ? p->key.count : q->key.count;
+    int order = both ? memcmp(p->key.data, q->key.data, (size_t)both) : 0;
+    if (order) return order < 0 ? -1 : 1;
+    if (p->key.count != q->key.count) return p->key.count < q->key.count ? -1 : 1;
+    return p->order < q->order ? -1 : p->order > q->order;
 }
 
 // The part of the entry name `name` that gives its path's first `count`
@@ -981,8 +1038,12 @@ static String tar_check_paths(Tar_Reader *r) {
     Tar_Path *paths = r->paths.data;
     s64 count = r->paths.count;
     if (count == 0) return String{};
+    // The keys, each sort's in turn, in an arena of the call's own.
+    Arena keys = arena_make();
+    String fault = {};
+    tar_sort_keys(&keys, paths, count, false);
     qsort(paths, (size_t)count, sizeof(Tar_Path), compare_tar_paths);
-    for (s64 i = 0; i < count;) {
+    for (s64 i = 0; i < count && !fault.count;) {
         const Tar_Path *file = nullptr;
         bool directory = false;
         s64 end = i;
@@ -990,12 +1051,14 @@ static String tar_check_paths(Tar_Reader *r) {
             if (!paths[end].file) {
                 directory = true;
             } else if (file) {
-                return string_printf(a, "'" STR_FMT "' is in the archive twice",
-                                     STR_ARG(archive_shown_name(a, paths[end].name)));
+                fault = string_printf(a, "'" STR_FMT "' is in the archive twice",
+                                      STR_ARG(archive_shown_name(a, paths[end].name)));
+                break;
             } else {
                 file = &paths[end];
             }
         }
+        if (fault.count) break;
         // A path under the file would be the next one.
         if (file && end < count) {
             String under = paths[end].path, path = file->path;
@@ -1005,37 +1068,54 @@ static String tar_check_paths(Tar_Reader *r) {
             }
         }
         if (file && directory) {
-            return string_printf(a, "'" STR_FMT "' is both a file and a directory",
-                                 STR_ARG(archive_shown_name(a, file->name)));
+            fault = string_printf(a, "'" STR_FMT "' is both a file and a directory",
+                                  STR_ARG(archive_shown_name(a, file->name)));
         }
         i = end;
     }
     // In a run of paths whose starts are equal but for case, two
     // neighbours differ there when any two do. Neighbours are compared a
-    // segment at a time, as long as their segments are equal but for case:
-    // the first that differs in case is the fault, the two paths up to it
-    // its names. Two segments equal but for case may differ in their
-    // bytes' count (equal_folded), so each path is walked on its own.
-    qsort(paths, (size_t)count, sizeof(Tar_Path), compare_tar_paths_folded);
-    for (s64 i = 1; i < count; i++) {
-        String p = paths[i - 1].path, q = paths[i].path;
-        for (s64 p_start = 0, q_start = 0; p_start < p.count && q_start < q.count;) {
-            s64 p_end = p_start, q_end = q_start;
+    // segment at a time, as long as their segments are equal but for case,
+    // which their folded keys' segments say: the first that differs in
+    // case is the fault, the two paths up to it its names. Two segments
+    // equal but for case may differ in their bytes' count (the Kelvin sign
+    // is 3 bytes, the k it folds to 1), so each path and each key is
+    // walked on its own.
+    if (!fault.count) {
+        arena_reset(&keys);
+        tar_sort_keys(&keys, paths, count, true);
+        qsort(paths, (size_t)count, sizeof(Tar_Path), compare_tar_paths);
+    }
+    for (s64 i = 1; i < count && !fault.count; i++) {
+        String p = paths[i - 1].path, q = paths[i].path, p_key = paths[i - 1].key, q_key = paths[i].key;
+        s64 p_start = 0, q_start = 0, p_key_start = 0, q_key_start = 0;
+        while (p_start < p.count && q_start < q.count) {
+            s64 p_end = p_start, q_end = q_start, p_key_end = p_key_start, q_key_end = q_key_start;
             while (p_end < p.count && p.data[p_end] != '/') p_end++;
             while (q_end < q.count && q.data[q_end] != '/') q_end++;
+            while (p_key_end < p_key.count && p_key.data[p_key_end] != 0) p_key_end++;
+            while (q_key_end < q_key.count && q_key.data[q_key_end] != 0) q_key_end++;
+            String folded_x = string_slice(p_key, p_key_start, p_key_end - p_key_start);
+            String folded_y = string_slice(q_key, q_key_start, q_key_end - q_key_start);
+            if (!string_eq(folded_x, folded_y)) break;
             String x = string_slice(p, p_start, p_end - p_start), y = string_slice(q, q_start, q_end - q_start);
-            if (!equal_folded(x, y)) break;
             if (!string_eq(x, y)) {
                 String first = tar_name_up_to(paths[i - 1].name, p, p_end);
                 String second = tar_name_up_to(paths[i].name, q, q_end);
-                return string_printf(a, "'" STR_FMT "' and '" STR_FMT "' differ only in case",
-                                     STR_ARG(archive_shown_name(a, first)), STR_ARG(archive_shown_name(a, second)));
+                fault = string_printf(a, "'" STR_FMT "' and '" STR_FMT "' differ only in case",
+                                      STR_ARG(archive_shown_name(a, first)), STR_ARG(archive_shown_name(a, second)));
+                break;
             }
             p_start = p_end + 1;
             q_start = q_end + 1;
+            p_key_start = p_key_end + 1;
+            q_key_start = q_key_end + 1;
         }
     }
-    return String{};
+    // The keys are gone with their arena.
+    for (s64 i = 0; i < count; i++) paths[i].key = {};
+    arena_free(&keys);
+    return fault;
 }
 
 // Reads the archive's headers, one after another, to its end, taking each

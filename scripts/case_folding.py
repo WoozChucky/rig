@@ -11,12 +11,19 @@
 # several, as German's sharp s to "ss") and T (Turkic, which only Turkish
 # and Azeri text use).
 #
-# One mapping is added: U+0131, the dotless i, to U+0069, i. NTFS takes two
-# names for one when they're the same in upper case, and the dotless i's
-# upper case is I, as i's is, while its simple case folding is itself. It's
-# the only letter whose upper case folds to another letter than it does
-# (checked against Python's unicodedata), so with it, two names that are
-# one on NTFS fold to one here.
+# One mapping is added: U+0131, the dotless i, to U+0069, i. Its simple
+# case folding is itself, but its upper case is I, as i's is, so a file
+# system that compares names by their upper case could take the two for
+# one. It's the only letter whose upper case folds to another letter than
+# it does (checked against Python's unicodedata), so with it, two names
+# that are the same in upper case fold to one here.
+#
+# rig refuses two names of an archive that fold alike, on every host. That
+# is more than NTFS takes for one: it compares names in upper case by a
+# table of its own, which keeps ı and i, ς and σ, ſ and s, and K and the
+# Kelvin sign apart. But every pair NTFS takes for one folds alike, so each
+# is refused, and refusing the rest too keeps the same archives unpacking
+# on every host, and on other file systems that ignore case.
 #
 # The table is runs, to keep it short: code points `first` to `last`, every
 # `step`th one (1, or 2 where upper and lower case alternate, as in Latin
@@ -104,11 +111,12 @@ def main():
     licence = '\n'.join(('// ' + line).rstrip() for line in LICENCE.split('\n'))
     out = open(sys.argv[2], 'w', encoding='utf-8', newline='\n')
     print(f'''// case_folding.h: Unicode's simple case folding, for archive.cpp, which
-// takes two names of an archive that differ only in case for one, as
-// Windows does (issue #253). Written by scripts/case_folding.py from the
-// Unicode Character Database's CaseFolding.txt, version {version}: its
-// mappings of status C and S, and U+0131 to U+0069 (the script says why).
-// Don't edit it: run the script again, as its header says.
+// refuses two names of an archive that fold alike, on every host (issue
+// #253): more pairs than Windows takes for one, every one of those among
+// them. Written by scripts/case_folding.py from the Unicode Character
+// Database's CaseFolding.txt, version {version}: its mappings of status C and
+// S, and U+0131 to U+0069 (the script says why). Don't edit it: run the
+// script again, as its header says.
 //
 // The data is Unicode's, under the Unicode License v3
 // (https://www.unicode.org/license.txt), whose notice follows, as the

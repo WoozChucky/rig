@@ -87,11 +87,17 @@ struct Archive_File {
 //     superscript 1, 2 or 3, CONIN$, CONOUT$);
 //   - a name with the form of a Windows short name (8.3), LONGFI~1.RIG,
 //     which Windows may take for another file's, longfilename.rig;
-//   - two paths that differ only in case, which Windows makes one: in
-//     any letters' case, by Unicode's simple case folding (case_folding.h),
-//     so é and É, σ, ς and Σ;
+//   - two paths that differ only in case: in any letters' case, by
+//     Unicode's simple case folding (case_folding.h), so é and É, σ, ς
+//     and Σ, and ı and i. That's more pairs than NTFS takes for one
+//     (it keeps ς and σ, and ı and i, apart), but every pair it does take
+//     for one is among them, and refusing them all, on every host, keeps
+//     the same archives unpacking everywhere, on any file system that
+//     ignores case;
 //   - a segment below the top directory that isn't UTF-8 or is longer
-//     than 255 bytes, or an entry name longer than 4096 bytes;
+//     than 255 bytes, a path below it longer than 3072 bytes, which every
+//     host can write (archive.cpp says why), or an entry name longer than
+//     4096 bytes;
 //   - a header whose checksum is wrong, data that ends early, a size field
 //     that isn't octal or one past what it holds (GNU's base-256), a pax
 //     header whose records aren't LENGTH KEY=VALUE or whose size is past
