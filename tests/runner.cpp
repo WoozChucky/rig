@@ -6059,7 +6059,8 @@ static String get_keeps_a_hand_written_lock_test(Arena *a, String rig) {
 // is added; the mirror's absolute URL is then the same library, as
 // file://mirror/greetings is, each relative URL resolved from app. rig
 // fetch and rig build in app then find what the line names. Last, app/Mirror
-// is the same library on Windows, and on Linux another.
+// is the same library on Windows, and on Linux another directory holding
+// the same files, which is the same library too.
 static String get_from_a_subdirectory_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "get-subdirectory");
     String archive = {};
@@ -6135,7 +6136,8 @@ static String get_from_a_subdirectory_test(Arena *a, String rig) {
 
     // app/Mirror: on Windows, whose file systems ignore the case of
     // letters, the same directory, so the same library; on Linux another
-    // directory, so another library, which can be added under another name.
+    // directory, but holding the same files, so the same library still,
+    // which can't be added under another name either.
     if (!write_test_file(string_printf(a, STR_FMT "/Mirror/greetings/v0.1.0.tar.gz", STR_ARG(app)), archive)) {
         return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
     }
@@ -6147,13 +6149,10 @@ static String get_from_a_subdirectory_test(Arena *a, String rig) {
         if (why.count) return why;
         return expect_lock(a, app, "rig get of app/Mirror", string_cstr(a, lock));
     }
-    why = expect_result(a, "rig get of app/Mirror", &r, 0, str("added hello v0.1.0\n"), {});
+    why = expect_result(a, "rig get of app/Mirror", &r, 1, {},
+                        str("rig: error: 'hello' (v0.1.0) has the files of 'greet', which rig.lock has already, its "
+                            "checksum the same; a library has one name in a project\n"));
     if (why.count) return why;
-    lock = string_printf(a,
-                         "rig.lock 1\n"
-                         "greet  file://mirror/greetings  v0.1.0  %s\n"
-                         "hello  file://Mirror/greetings  v0.1.0  %s\n",
-                         GREETINGS_V010, GREETINGS_V010);
     return expect_lock(a, app, "rig get of app/Mirror", string_cstr(a, lock));
 }
 
