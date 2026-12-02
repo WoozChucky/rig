@@ -241,9 +241,14 @@
 // rest as it was. get_from_a_subdirectory: rig get in app/sub writes
 // app/rig.lock, a relative file:// URL being app's, as typed, and the
 // same directory's absolute URL is the same library.
+// get_from_a_directory_with_a_space: rig get's side of
+// fetch_from_a_directory_with_a_space, the mirror's directory typed as it
+// is (on Windows with '\'), and written in the lock as a URL is.
 // get_cannot_install and get_without_a_cache_directory: rig get's side of
 // fetch_cannot_install and fetch_without_a_cache_directory, the lock left
-// as it was. The cases that run rig with no lock aren't run when a
+// as it was. get_cannot_write_the_lock: a lock that can't be replaced (a
+// read-only directory on Linux, a rig.lock held open on Windows) is left
+// as it was, no rig.lock.partial-PID beside it, the tree kept. The cases that run rig with no lock aren't run when a
 // directory above them has one (expect_no_lock_above).
 //
 // Then a few fixed cases: tests/build/optimised_c's copies of tests/run's
@@ -5076,8 +5081,9 @@ static String archives_url(Arena *a, const char *library) {
     return string_printf(a, "file://" STR_FMT "/%s", STR_ARG(ARCHIVES_URL), library);
 }
 
-// The program the lock cases build: greet's and, with `shout`, shout's
-// library called, so a build reaches each tree.
+// The program most lock cases build: greet's library called with "lock",
+// so a build reaches greet's tree (fetch_fills_the_cache writes its own,
+// which calls shout's too).
 static const char *GREET_MAIN = "#import \"greet\";\n\nmain :: () {\n    greet(\"lock\");\n}\n";
 
 // Builds main.rig in `dir` (-o main) and runs it, which must print `out`.
@@ -6019,7 +6025,54 @@ static String get_from_a_subdirectory_test(Arena *a, String rig) {
     return expect_lock(a, app, "rig get of app/Mirror", string_cstr(a, lock));
 }
 
-// get_cannot_install: a tree that can't be installed, as RIG_CACHE names a
+// get_from_a_directory_with_a_space: rig get's side of
+// fetch_from_a_directory_with_a_space. The mirror's directory, under
+// "mirror dir é", is typed as it is, absolute, with its space and its é,
+// and on Windows its '\' separators; the line rig get writes holds it as a
+// URL is written (file_url_written: %20, '/', the é as it is), so the lock
+// is still one line of words, in aligned columns. Then, the cache emptied,
+// rig fetch fills it from that line, and a build reads it.
+static String get_from_a_directory_with_a_space_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-space", "cache dir \xC3\xA9");
+    String archive = {};
+    os_read_file(a, str(".build/tests/archives/greetings/v0.1.0.tar.gz"), &archive);
+    String mirror = string_printf(a, STR_FMT "/mirror dir \xC3\xA9/greetings", STR_ARG(c.dir));
+    String app = string_printf(a, STR_FMT "/app dir \xC3\xA9", STR_ARG(c.dir));
+    if (!write_test_file(string_printf(a, STR_FMT "/v0.1.0.tar.gz", STR_ARG(mirror)), archive) ||
+        !write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), str("rig.lock 1\n")) ||
+        !write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(app)), str(GET_MAIN))) {
+        return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String absolute = path_absolute(a, os_current_directory(a), mirror, HOST_IS_WINDOWS);
+    if (HOST_IS_WINDOWS && !memchr(absolute.data, '\\', (size_t)absolute.count)) {
+        return string_printf(a, "the mirror's directory has no '\\': " STR_FMT, STR_ARG(absolute));
+    }
+    String word = string_printf(a, "file://" STR_FMT "@v0.1.0", STR_ARG(absolute));
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, app, &r, &why, "get", string_cstr(a, word))) return why;
+    why = expect_result(a, "rig get", &r, 0, str("added greet v0.1.0\n"), {});
+    if (why.count) return why;
+    String url = url_path(a, absolute);
+    if (!ends_with(url, "/mirror%20dir%20\xC3\xA9/greetings")) {
+        return string_printf(a, "the URL's directory is " STR_FMT, STR_ARG(url));
+    }
+    String lock = string_printf(a, "rig.lock 1\ngreet  file://" STR_FMT "  v0.1.0  %s\n", STR_ARG(url), GREETINGS_V010);
+    why = expect_lock(a, app, "rig get", string_cstr(a, lock));
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V010);
+    if (why.count) return why;
+
+    os_remove_tree(c.cache);
+    if (!run_rig_in(a, rig, app, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 0, str("fetched greet v0.1.0\n"), {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V010);
+    if (why.count) return why;
+    return build_and_run_main(a, rig, app, str("Hello, get\n"));
+}
+
+// get_cannot_install:a tree that can't be installed, as RIG_CACHE names a
 // regular file, is said as rig fetch says it (fetch_cannot_install), rig
 // get exits 1, and neither the lock nor the file is changed: the tree
 // comes before the lock, so a lock never names one that wasn't stored.
@@ -6044,6 +6097,58 @@ static String get_cannot_install_test(Arena *a, String rig) {
     if (why.count) return why;
     if (os_file_kind(c.cache) != FILE_KIND_FILE) return str("rig get changed the file RIG_CACHE names");
     return {};
+}
+
+// get_cannot_write_the_lock: a lock that can't be written is said with the
+// system's reason, taken as in fetch_cannot_install, rig get exits 1, and
+// the lock is left as it was, no rig.lock.partial-PID beside it, while the
+// tree, stored first, stays in the cache. On Linux the project's directory
+// is read-only, so rig.lock.partial-PID can't be made in it (but root
+// writes it all the same, so there the case passes untried); on Windows
+// the runner holds rig.lock open, as an editor may, for longer than
+// os_replace_file waits, so it can't be replaced.
+static String get_cannot_write_the_lock_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-cannot-write");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), str("rig.lock 1\n"))) {
+        return string_printf(a, "can't write the case's rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String lock = path_absolute(a, os_current_directory(a), string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)),
+                                HOST_IS_WINDOWS);
+#ifdef _WIN32
+    // Without FILE_SHARE_DELETE, which a file replaced needs.
+    HANDLE held = CreateFileW(to_wide(a, lock), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (held == INVALID_HANDLE_VALUE && !os_fail()) {
+        return string_printf(a, "can't open " STR_FMT ": " STR_FMT, STR_ARG(lock), STR_ARG(os_error_message(a)));
+    }
+#else
+    if (geteuid() == 0) return {};
+    if (chmod(string_cstr(a, app), 0555) != 0 && !os_fail()) {
+        return string_printf(a, "can't make " STR_FMT " read-only: " STR_FMT, STR_ARG(app),
+                             STR_ARG(os_error_message(a)));
+    }
+#endif
+    Process_Result r = {};
+    String why = {};
+    bool started = rig_get(a, rig, app, &r, &why, "greetings", "v0.1.0");
+#ifdef _WIN32
+    CloseHandle(held);
+#else
+    chmod(string_cstr(a, app), 0755);
+#endif
+    if (!started) return why;
+    String prefix = string_printf(a, "rig: error: cannot write '" STR_FMT "': ", STR_ARG(lock));
+    String err = string_printf(a, STR_FMT "REASON\n", STR_ARG(prefix));
+    if (starts_with(r.err, string_cstr(a, prefix)) && ends_with(r.err, "\n")) {
+        String reason = string_slice(r.err, prefix.count, r.err.count - prefix.count - 1);
+        if (reason.count && !memchr(reason.data, '\n', (size_t)reason.count)) err = r.err;
+    }
+    why = expect_result(a, "rig get", &r, 1, {}, err);
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get", "rig.lock 1\n");
+    if (why.count) return why;
+    return expect_cache(a, c.cache, GREETINGS_V010);
 }
 
 // get_without_a_cache_directory: with no variable naming a cache
@@ -6095,7 +6200,9 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
         {"get_refusals", get_refusals_test},
         {"get_keeps_a_hand_written_lock", get_keeps_a_hand_written_lock_test},
         {"get_from_a_subdirectory", get_from_a_subdirectory_test},
+        {"get_from_a_directory_with_a_space", get_from_a_directory_with_a_space_test},
         {"get_cannot_install", get_cannot_install_test},
+        {"get_cannot_write_the_lock", get_cannot_write_the_lock_test},
         {"get_without_a_cache_directory", get_without_a_cache_directory_test},
     };
     os_make_directories(str(".build/tests/lock"));

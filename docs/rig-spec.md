@@ -5531,7 +5531,7 @@ The compiler limits how deeply a program's constructs nest:
 
 An `else if` chain, and an `else #if` chain, may have any number of arms.
 
-A library's archive (section 10.9) unpacks to at most 1 GiB: more is `it unpacks to more than 1 GiB, which rig doesn't unpack`, said after the archive's path, as deflate packs a run of one byte about a thousand to one, so an archive of a few dozen megabytes could otherwise unpack to more memory than there is (one of a megabyte already unpacks to a gigabyte, the most rig takes). Its paths are at most 4096 bytes long, Linux's `PATH_MAX`, `'NAME...' is a path longer than 4096 bytes, which rig doesn't unpack` with its first 100 bytes shown, and each name between `/`s at most 255, Linux's `NAME_MAX`, within the 255 UTF-16 units NTFS allows: `'NAME' has a name longer than 255 bytes, which rig doesn't unpack`.
+A library's archive (section 10.9) unpacks to at most 1 GiB: more is `it unpacks to more than 1 GiB, which rig doesn't unpack`, said after the archive's path, as deflate packs a run of one byte about a thousand to one, so an archive of a few dozen megabytes could otherwise unpack to more memory than there is (one of a megabyte already unpacks to a gigabyte, the most rig takes). Its paths are at most 4096 bytes long, Linux's `PATH_MAX`, `'NAME...' is a path longer than 4096 bytes, which rig doesn't unpack` with its first 100 bytes shown, and each name below the archive's top directory at most 255, Linux's `NAME_MAX`, within the 255 UTF-16 units NTFS allows: `'NAME' has a name longer than 255 bytes, which rig doesn't unpack`.
 
 ## 10. Implementation
 
@@ -6012,7 +6012,7 @@ cd TREE && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -r -d '\n' sha2
 
 (`-r` runs nothing for an empty tree, and `--` keeps a path starting with `-` from being taken for an option.) It is Go's `h1` tree hash (`dirhash.Hash1`), written in hex rather than in base64.
 
-**The archive** a library comes in is a `.tar.gz`, as a host serves a tag's (`git archive`'s): gzip (RFC 1952), its members one after another, each one's CRC-32 and size checked, around tar, POSIX ustar with pax extended headers, or GNU tar's. Rig reads them itself. All of an archive's files are in one top directory, whatever its name (`rig-json-v0.1.0/`, or `./` from `tar -C DIR .`), which is removed: the tree is what that directory holds. Nothing of an archive is written before all of it has been read and checked, and one is refused when:
+**The archive** a library comes in is a `.tar.gz`, as a host serves a tag's (`git archive`'s): gzip (RFC 1952), its members one after another, each one's CRC-32 and size checked, around tar, POSIX ustar with pax extended headers, or GNU tar's. Rig reads them itself. All of an archive's files are in one top directory, whatever its name (`rig-json-v0.1.0/`, or `./` from `tar -C DIR .`), which is removed, its name never checked, since it isn't written: the tree is what that directory holds. Nothing of an archive is written before all of it has been read and checked, and one is refused when:
 
 - an entry is neither a file nor a directory: `'rig-json-v1/link.rig' is a symbolic link; rig unpacks only files and directories`, and likewise `is a hard link`, `is a device` and `is a pipe`, or `is an entry of type 'S'` for a type tar has no name for here;
 - a path is absolute, `'/etc/x' is an absolute path`, or has a `..` anywhere, `'t/../x.rig' reaches outside the archive with '..'`;
