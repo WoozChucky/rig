@@ -1,5 +1,6 @@
-// archive.cpp: reading a library's .tar.gz (see archive.h): inflate, then
-// gzip around it.
+// archive.cpp: reading a library's .tar.gz (see archive.h): inflate, gzip
+// around it, tar inside it with the rules for its entries, and the tree
+// hash of the files it holds.
 
 #include "archive.h"
 
@@ -480,4 +481,585 @@ bool gzip_unpack(Arena *a, String bytes, u64 limit, String *out, String *why) {
     array_free(&data);
     *why = String{};
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// tar (POSIX ustar and pax, and GNU tar's)
+//
+// A tar archive is a series of 512-byte blocks: each entry is a header
+// block, then its data padded with zeros to a whole block. A zero block
+// ends the archive (POSIX asks for two; one is enough to know), and so
+// does the end of the data at a block's end. The header holds text and
+// octal numbers at fixed places:
+//
+//   0    name, 100 bytes          156  type, 1 byte
+//   124  size, 12 bytes, octal    157  the name a link points to
+//   148  checksum, 8 bytes        257  magic, 8 bytes with the version
+//   345  prefix, 155 bytes (POSIX only)
+//
+// The rest (mode, owner, time) rig doesn't use. A name past 100 bytes is
+// written in one of three ways: POSIX's prefix field, the path up to a '/'
+// with the name field after it; a pax 'x' header before the entry, whose
+// data holds records, "LENGTH KEY=VALUE\n", `path` among them; or GNU's
+// 'L' entry before it, whose data is the name. git archive writes the
+// first two (and a pax 'g' header first, the commit's id in a comment),
+// GNU tar the last, and bsdtar pax headers with a time in them.
+
+// The length of the UTF-8 character that starts at s.data[at], 1 to 4
+// bytes, or 0 when the bytes there aren't one (RFC 3629): a byte no
+// character starts with, a character cut short, one written in more bytes
+// than it needs (an overlong form, which a careless reader would take for
+// the shorter character, a '/' or a '.'), a UTF-16 surrogate, or a number
+// past U+10FFFF. The second byte's range is what rules out the last three.
+static int utf8_length(String s, s64 at) {
+    u8 c = s.data[at];
+    if (c < 0x80) return 1;
+    int length;
+    u8 low = 0x80, high = 0xbf;
+    if (c >= 0xc2 && c <= 0xdf) {
+        length = 2;  // 0xc0 and 0xc1 start only overlong forms
+    } else if (c >= 0xe0 && c <= 0xef) {
+        length = 3;
+        if (c == 0xe0) low = 0xa0;   // below: overlong
+        if (c == 0xed) high = 0x9f;  // above: the surrogates, U+D800 to U+DFFF
+    } else if (c >= 0xf0 && c <= 0xf4) {
+        length = 4;
+        if (c == 0xf0) low = 0x90;   // below: overlong
+        if (c == 0xf4) high = 0x8f;  // above: past U+10FFFF
+    } else {
+        return 0;
+    }
+    if (s.count - at < length) return 0;
+    if (s.data[at + 1] < low || s.data[at + 1] > high) return 0;
+    for (int i = 2; i < length; i++) {
+        if ((s.data[at + i] & 0xc0) != 0x80) return 0;
+    }
+    return length;
+}
+
+// How an entry's name is shown in a message: as it is, but for the bytes
+// that would garble the message or the terminal, which are written as C
+// writes them: \n, \t, \r, \0, and \xHH for the other control characters
+// and for each byte that isn't part of a UTF-8 character. A backslash is
+// shown as it is.
+static String archive_shown_name(Arena *a, String name) {
+    // Each byte is at most 4 of the result, and snprintf's zero 1 more.
+    u8 *out = arena_new_array<u8>(a, 4 * name.count + 1);
+    s64 n = 0;
+    for (s64 i = 0; i < name.count;) {
+        u8 c = name.data[i];
+        int length = utf8_length(name, i);
+        if (length > 0 && c >= 0x20 && c != 0x7f) {
+            memcpy(out + n, name.data + i, (size_t)length);
+            n += length;
+            i += length;
+            continue;
+        }
+        const char *named = c == '\n' ? "\\n" : c == '\t' ? "\\t" : c == '\r' ? "\\r" : c == 0 ? "\\0" : nullptr;
+        if (named) {
+            memcpy(out + n, named, 2);
+            n += 2;
+        } else {
+            n += snprintf((char *)out + n, 5, "\\x%02x", c);
+        }
+        i++;
+    }
+    return String{out, n};
+}
+
+static u8 ascii_lower(u8 c) {
+    return c >= 'A' && c <= 'Z' ? (u8)(c - 'A' + 'a') : c;
+}
+
+// Whether a and b are the same but for ASCII letters' case.
+static bool ascii_equal_folded(String a, String b) {
+    if (a.count != b.count) return false;
+    for (s64 i = 0; i < a.count; i++) {
+        if (ascii_lower(a.data[i]) != ascii_lower(b.data[i])) return false;
+    }
+    return true;
+}
+
+// Whether Windows can hold `segment`, one non-empty segment of a path with
+// no backslash in it (the caller refuses that first, with its own reason),
+// as a file's or a directory's name. It can't when the name has a control
+// character or one of : * ? " < > | (a colon would also make C:x a drive
+// and x:y a stream); when it ends in a dot or a space, which Windows
+// drops, so x. would be written as x; or when its part before the first
+// dot, spaces at its end dropped, is a device's name in any case: CON,
+// PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9, and COM and LPT with a
+// superscript 1, 2 or 3, which Windows takes for those too. NUL.tar.gz and
+// "con .rig" are the device, so writing them would write nothing, or to a
+// serial port.
+static bool windows_holds(String segment) {
+    for (s64 i = 0; i < segment.count; i++) {
+        u8 c = segment.data[i];
+        if (c < 0x20 || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') return false;
+    }
+    u8 last = segment.data[segment.count - 1];
+    if (last == '.' || last == ' ') return false;
+
+    s64 stem = 0;
+    while (stem < segment.count && segment.data[stem] != '.') stem++;
+    while (stem > 0 && segment.data[stem - 1] == ' ') stem--;
+    String name = string_slice(segment, 0, stem);
+    const char *const devices[] = {"con", "prn", "aux", "nul"};
+    for (const char *device : devices) {
+        if (ascii_equal_folded(name, str(device))) return false;
+    }
+    if (name.count < 4) return true;
+    String head = string_slice(name, 0, 3), number = string_slice(name, 3, name.count - 3);
+    if (!ascii_equal_folded(head, str("com")) && !ascii_equal_folded(head, str("lpt"))) return true;
+    if (number.count == 1 && number.data[0] >= '1' && number.data[0] <= '9') return false;
+    // ¹ is U+00B9, ² U+00B2 and ³ U+00B3: C2 B9, C2 B2 and C2 B3 in UTF-8.
+    if (number.count == 2 && number.data[0] == 0xc2 &&
+        (number.data[1] == 0xb9 || number.data[1] == 0xb2 || number.data[1] == 0xb3)) {
+        return false;
+    }
+    return true;
+}
+
+// A path tar_files has taken, kept until every entry is read to check the
+// paths against each other: each file's and each directory's, and each
+// directory a path passes through, listed or not, since files in A/x and
+// a/y are refused as much as files A and a are.
+struct Tar_Path {
+    String path;  // below the top directory
+    String name;  // the archive's name for it: its entry's, or the part of one up to it
+    s64 order;    // its entry's place in the archive, so a message names the earlier first
+    bool file;
+};
+
+// What tar_files keeps from one header to the next.
+struct Tar_Reader {
+    Arena *a;
+    // What the pax and GNU headers before an entry said of it: its name,
+    // from a pax `path` record or an 'L' entry (pax's wins, as in GNU
+    // tar), and its size, from a pax `size` record. The entry uses them up.
+    bool has_pax_path, has_long_name, has_pax_size, pax_size_too_big;
+    String pax_path, long_name;
+    u64 pax_size;
+    // The top directory, once an entry has given it, and that entry's name
+    // for a message about another top.
+    bool has_top;
+    String top, top_entry;
+    s64 entries;  // the files and directories read so far
+    Array<Tar_Path> paths;
+};
+
+// The largest size rig reads, 2^62 bytes: far past anything an archive it
+// unpacks holds (ARCHIVE_MAX_BYTES), and small enough that rounding it up
+// to whole blocks can't wrap.
+static const u64 TAR_MAX_SIZE = 1ull << 62;
+
+// A header's text field: its bytes up to its first zero byte, or all of
+// them when it fills the field.
+static String tar_text(const u8 *field, s64 width) {
+    s64 count = 0;
+    while (count < width && field[count] != 0) count++;
+    return String{field, count};
+}
+
+// A header's octal number field: spaces, octal digits, then zero bytes or
+// spaces to the field's end (tools differ in which, and some fill the
+// field with digits). No digits is 0. False when the field holds anything
+// else. Twelve octal digits, the most a field has, can't overflow.
+static bool tar_octal(const u8 *field, s64 width, u64 *value) {
+    s64 i = 0;
+    while (i < width && field[i] == ' ') i++;
+    u64 v = 0;
+    while (i < width && field[i] >= '0' && field[i] <= '7') v = v * 8 + (u64)(field[i++] - '0');
+    for (; i < width; i++) {
+        if (field[i] != 0 && field[i] != ' ') return false;
+    }
+    *value = v;
+    return true;
+}
+
+// Whether a header's checksum field matches its bytes: their sum, with
+// the checksum field itself taken as eight spaces. POSIX sums the bytes as
+// unsigned numbers; some old tars summed them as signed ones, which
+// differs when a name has bytes from 0x80 up, so either is taken, as GNU
+// tar and bsdtar take either.
+static bool tar_checksum_matches(const u8 *header) {
+    u64 recorded;
+    if (!tar_octal(header + 148, 8, &recorded)) return false;
+    s64 unsigned_sum = 0, signed_sum = 0;
+    for (int i = 0; i < 512; i++) {
+        u8 c = i >= 148 && i < 156 ? (u8)' ' : header[i];
+        unsigned_sum += c;
+        signed_sum += (s8)c;
+    }
+    return (s64)recorded == unsigned_sum || (s64)recorded == signed_sum;
+}
+
+// Reads a pax 'x' header's records, `data`, into what the next entry
+// takes: `path` and `size`. An empty value takes back what an earlier
+// record said, as POSIX has it. Other keys (times, owners, linkpath) are
+// ignored. `name` is the header's own name, for the message when a record
+// isn't LENGTH KEY=VALUE\n, with LENGTH the record's own length in
+// decimal, its digits and line break included, or a size isn't a number.
+static String tar_pax_records(Tar_Reader *r, String name, String data) {
+    String malformed = string_printf(r->a, "the pax header '" STR_FMT "' is malformed",
+                                     STR_ARG(archive_shown_name(r->a, name)));
+    for (s64 at = 0; at < data.count;) {
+        s64 length = 0, i = at;
+        while (i < data.count && data.data[i] >= '0' && data.data[i] <= '9') {
+            length = length * 10 + (data.data[i++] - '0');
+            if (length > data.count) return malformed;
+        }
+        if (i == at || i == data.count || data.data[i] != ' ') return malformed;
+        // The line break that ends the record must come after the space.
+        s64 end = at + length - 1;
+        if (length > data.count - at || end <= i || data.data[end] != '\n') return malformed;
+        String record = string_slice(data, i + 1, end - (i + 1));
+        s64 equals = 0;
+        while (equals < record.count && record.data[equals] != '=') equals++;
+        if (equals == 0 || equals == record.count) return malformed;
+        String key = string_slice(record, 0, equals);
+        String value = string_slice(record, equals + 1, record.count - equals - 1);
+        if (string_eq(key, str("path"))) {
+            r->has_pax_path = value.count > 0;
+            r->pax_path = value;
+        } else if (string_eq(key, str("size"))) {
+            // Digits past TAR_MAX_SIZE are still checked, but no longer
+            // added, so the number can't wrap.
+            u64 size = 0;
+            for (s64 k = 0; k < value.count; k++) {
+                u8 c = value.data[k];
+                if (c < '0' || c > '9') return malformed;
+                if (size <= TAR_MAX_SIZE) size = size * 10 + (u64)(c - '0');
+            }
+            r->has_pax_size = value.count > 0;
+            r->pax_size = size;
+            r->pax_size_too_big = size > TAR_MAX_SIZE;
+        }
+        at += length;
+    }
+    return String{};
+}
+
+// Takes the entry `name`, a file with `data` or a directory, applying
+// archive.h's rules for its path: the empty string, or why it's refused.
+// The file goes in *files, and its path and the directories it passes
+// through in r->paths, for tar_check_paths. The entry that is the top
+// directory itself is passed over.
+static String tar_take_entry(Tar_Reader *r, String name, bool directory, String data, Array<Archive_File> *files) {
+    Arena *a = r->a;
+    const char *one_top = "rig takes archives whose files are all in one directory, as a tag's archive is";
+    s64 order = r->entries++;
+    if (name.count && name.data[0] == '/') {
+        return string_printf(a, "'" STR_FMT "' is an absolute path", STR_ARG(archive_shown_name(a, name)));
+    }
+    // ".." anywhere, the top included, before anything else: it's what an
+    // archive that means harm writes.
+    for (s64 start = 0; start <= name.count;) {
+        s64 end = start;
+        while (end < name.count && name.data[end] != '/') end++;
+        if (string_eq(string_slice(name, start, end - start), str(".."))) {
+            return string_printf(a, "'" STR_FMT "' reaches outside the archive with '..'",
+                                 STR_ARG(archive_shown_name(a, name)));
+        }
+        start = end + 1;
+    }
+
+    // The top directory: the first segment, the same for every entry. Its
+    // name isn't checked further, since nothing is written under it.
+    s64 slash = 0;
+    while (slash < name.count && name.data[slash] != '/') slash++;
+    if (slash == name.count && !directory) {
+        return string_printf(a, "'" STR_FMT "' is outside the archive's top directory; %s",
+                             STR_ARG(archive_shown_name(a, name)), one_top);
+    }
+    String top = string_slice(name, 0, slash);
+    if (!r->has_top) {
+        r->has_top = true;
+        r->top = top;
+        r->top_entry = name;
+    } else if (!string_eq(top, r->top)) {
+        return string_printf(a, "'" STR_FMT "' and '" STR_FMT "' are in two top directories; %s",
+                             STR_ARG(archive_shown_name(a, r->top_entry)), STR_ARG(archive_shown_name(a, name)),
+                             one_top);
+    }
+
+    // The path below the top, its empty and "." segments dropped, each one
+    // left checked. It's never longer than the name. Each directory it
+    // passes through is kept with the part of the name up to it.
+    u8 *path = arena_new_array<u8>(a, name.count);
+    s64 count = 0, name_end = 0;
+    for (s64 start = slash + 1; start <= name.count;) {
+        s64 end = start;
+        while (end < name.count && name.data[end] != '/') end++;
+        String segment = string_slice(name, start, end - start);
+        start = end + 1;
+        if (segment.count == 0 || string_eq(segment, str("."))) continue;
+        for (s64 i = 0; i < segment.count;) {
+            int length = utf8_length(segment, i);
+            if (length == 0) return string_printf(a, "'" STR_FMT "' isn't UTF-8", STR_ARG(archive_shown_name(a, name)));
+            i += length;
+        }
+        for (s64 i = 0; i < segment.count; i++) {
+            if (segment.data[i] == '\\') {
+                return string_printf(a, "'" STR_FMT "' holds a backslash, which Windows takes for a separator",
+                                     STR_ARG(archive_shown_name(a, name)));
+            }
+        }
+        if (!windows_holds(segment)) {
+            return string_printf(a, "'" STR_FMT "' has a name Windows can't hold",
+                                 STR_ARG(archive_shown_name(a, name)));
+        }
+        if (count > 0) {
+            array_add(&r->paths, Tar_Path{String{path, count}, string_slice(name, 0, name_end), order, false});
+            path[count++] = '/';
+        }
+        memcpy(path + count, segment.data, (size_t)segment.count);
+        count += segment.count;
+        name_end = end;
+    }
+
+    if (count == 0) {
+        // The top directory itself, as "t/", "./" or "t/./": passed over. A
+        // file there ("t/.") is a file at the top.
+        if (directory) return String{};
+        return string_printf(a, "'" STR_FMT "' is outside the archive's top directory; %s",
+                             STR_ARG(archive_shown_name(a, name)), one_top);
+    }
+    array_add(&r->paths, Tar_Path{String{path, count}, name, order, !directory});
+    if (!directory) array_add(files, Archive_File{String{path, count}, data});
+    return String{};
+}
+
+// Orders paths by their bytes, then by their entries' order.
+static int compare_tar_paths(const void *x, const void *y) {
+    const Tar_Path *p = (const Tar_Path *)x, *q = (const Tar_Path *)y;
+    s64 n = p->path.count < q->path.count ? p->path.count : q->path.count;
+    int c = n ? memcmp(p->path.data, q->path.data, (size_t)n) : 0;
+    if (c) return c;
+    if (p->path.count != q->path.count) return p->path.count < q->path.count ? -1 : 1;
+    return p->order < q->order ? -1 : p->order > q->order;
+}
+
+// The same with ASCII letters' case ignored, so paths that differ only in
+// it come together.
+static int compare_tar_paths_folded(const void *x, const void *y) {
+    const Tar_Path *p = (const Tar_Path *)x, *q = (const Tar_Path *)y;
+    s64 n = p->path.count < q->path.count ? p->path.count : q->path.count;
+    for (s64 i = 0; i < n; i++) {
+        u8 c = ascii_lower(p->path.data[i]), d = ascii_lower(q->path.data[i]);
+        if (c != d) return c < d ? -1 : 1;
+    }
+    if (p->path.count != q->path.count) return p->path.count < q->path.count ? -1 : 1;
+    return p->order < q->order ? -1 : p->order > q->order;
+}
+
+// The checks of every path against the others, once all are read, by
+// sorting them: equal paths come together, and so, sorted with case
+// ignored, do those that differ only in case. A path may be a directory
+// many times over (each file in it passes through it, and a directory may
+// be listed more than once), which is no fault; it may be a file once, and
+// not a file and a directory both. The empty string when they're all
+// right, else the first fault in the sorted order.
+static String tar_check_paths(Tar_Reader *r) {
+    Arena *a = r->a;
+    Tar_Path *paths = r->paths.data;
+    s64 count = r->paths.count;
+    if (count == 0) return String{};
+    qsort(paths, (size_t)count, sizeof(Tar_Path), compare_tar_paths);
+    for (s64 i = 0; i < count;) {
+        const Tar_Path *file = nullptr;
+        bool directory = false;
+        s64 end = i;
+        for (; end < count && string_eq(paths[end].path, paths[i].path); end++) {
+            if (!paths[end].file) {
+                directory = true;
+            } else if (file) {
+                return string_printf(a, "'" STR_FMT "' is in the archive twice",
+                                     STR_ARG(archive_shown_name(a, paths[end].name)));
+            } else {
+                file = &paths[end];
+            }
+        }
+        if (file && directory) {
+            return string_printf(a, "'" STR_FMT "' is both a file and a directory",
+                                 STR_ARG(archive_shown_name(a, file->name)));
+        }
+        i = end;
+    }
+    // In a run of paths that are equal but for case, two neighbours differ
+    // when any two do.
+    qsort(paths, (size_t)count, sizeof(Tar_Path), compare_tar_paths_folded);
+    for (s64 i = 1; i < count; i++) {
+        if (ascii_equal_folded(paths[i - 1].path, paths[i].path) && !string_eq(paths[i - 1].path, paths[i].path)) {
+            return string_printf(a, "'" STR_FMT "' and '" STR_FMT "' differ only in case",
+                                 STR_ARG(archive_shown_name(a, paths[i - 1].name)),
+                                 STR_ARG(archive_shown_name(a, paths[i].name)));
+        }
+    }
+    return String{};
+}
+
+// Reads the archive's headers, one after another, to its end, taking each
+// file and directory as tar_take_entry does: the empty string, or why the
+// archive is refused.
+static String tar_read(Tar_Reader *r, String tar, Array<Archive_File> *files) {
+    Arena *a = r->a;
+    String previous = {};  // the last header's name, for a block after it that isn't one
+    for (s64 at = 0; at < tar.count;) {
+        if (tar.count - at < 512) return str(at == 0 ? "it isn't a tar archive" : "it's cut short");
+        const u8 *header = tar.data + at;
+        bool zero = true;
+        for (int i = 0; i < 512 && zero; i++) zero = header[i] == 0;
+        if (zero) break;
+
+        // POSIX's magic is "ustar" and a zero byte, then the version, "00";
+        // GNU's is "ustar  " and a zero byte, across both fields.
+        bool posix = memcmp(header + 257, "ustar", 6) == 0;
+        bool gnu = memcmp(header + 257, "ustar  ", 8) == 0;
+        if (!posix && !gnu) {
+            if (at == 0) return str("it isn't a tar archive");
+            return string_printf(a, "it has a block that isn't a tar header after '" STR_FMT "'",
+                                 STR_ARG(archive_shown_name(a, previous)));
+        }
+
+        // The entry's name: the header's own, after POSIX's prefix, which
+        // GNU uses for other things; for a file or a directory, the one a
+        // pax header or an 'L' entry before it gave, if one did.
+        u8 type = header[156];
+        bool meta = type == 'x' || type == 'g' || type == 'L' || type == 'K';
+        String name = tar_text(header, 100);
+        String prefix = posix ? tar_text(header + 345, 155) : String{};
+        if (prefix.count) name = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(prefix), STR_ARG(name));
+        String own_name = name;
+        if (!meta && r->has_pax_path) name = r->pax_path;
+        else if (!meta && r->has_long_name) name = r->long_name;
+        previous = name;
+        String shown = archive_shown_name(a, name);
+        if (!tar_checksum_matches(header)) {
+            return string_printf(a, "the header of '" STR_FMT "' has a wrong checksum", STR_ARG(shown));
+        }
+
+        // The entry's size: a pax header's, else the header's own in
+        // octal. A size field whose first byte has its high bit set is
+        // GNU's base-256, for sizes past the 8 GiB eleven octal digits
+        // hold, which is far past what rig unpacks.
+        u64 size;
+        bool from_pax = !meta && r->has_pax_size;
+        if (from_pax ? r->pax_size_too_big : (header[124] & 0x80) != 0) {
+            return string_printf(a, "'" STR_FMT "' is larger than rig unpacks", STR_ARG(shown));
+        }
+        if (from_pax) {
+            size = r->pax_size;
+        } else if (!tar_octal(header + 124, 12, &size)) {
+            return string_printf(a, "the header of '" STR_FMT "' has a size that isn't an octal number",
+                                 STR_ARG(shown));
+        }
+        // The data and its padding to a whole block must be there.
+        u64 room = (u64)(tar.count - at - 512);
+        u64 padded = (size + 511) & ~511ull;
+        if (size > room || padded > room) return string_printf(a, "it's cut short, in '" STR_FMT "'", STR_ARG(shown));
+        String data = string_slice(tar, at + 512, (s64)size);
+        at += 512 + (s64)padded;
+
+        if (type == 'x') {
+            String fault = tar_pax_records(r, own_name, data);
+            if (fault.count) return fault;
+            continue;
+        }
+        if (type == 'L') {
+            // GNU's long name, ending in a zero byte.
+            r->has_long_name = true;
+            r->long_name = tar_text(data.data, data.count);
+            continue;
+        }
+        // A pax global header applies to every entry after it, and holds
+        // nothing rig uses (git archive's is the commit's id); 'K' is a
+        // long link target, for a link, which is refused anyway.
+        if (type == 'g' || type == 'K') continue;
+
+        // A file or a directory, or an entry that is refused: what the
+        // headers before it said was for it alone.
+        r->has_pax_path = r->has_long_name = r->has_pax_size = r->pax_size_too_big = false;
+        const char *refused = type == '1'                  ? "a hard link"
+                              : type == '2'                ? "a symbolic link"
+                              : type == '3' || type == '4' ? "a device"
+                              : type == '6'                ? "a pipe"
+                                                           : nullptr;
+        if (refused) {
+            return string_printf(a, "'" STR_FMT "' is %s; rig unpacks only files and directories", STR_ARG(shown),
+                                 refused);
+        }
+        // '0' is a file, and so are V7 tar's zero byte and '7', a
+        // "contiguous" file, which no system makes differently; a file
+        // whose name ends in '/' is V7's directory.
+        bool directory = type == '5';
+        if (!directory && type != '0' && type != 0 && type != '7') {
+            return string_printf(a, "'" STR_FMT "' is an entry of type '" STR_FMT
+                                    "'; rig unpacks only files and directories",
+                                 STR_ARG(shown), STR_ARG(archive_shown_name(a, String{&header[156], 1})));
+        }
+        if (name.count && name.data[name.count - 1] == '/') directory = true;
+        String fault = tar_take_entry(r, name, directory, data, files);
+        if (fault.count) return fault;
+    }
+    return String{};
+}
+
+bool tar_files(Arena *a, String tar, Array<Archive_File> *files, String *why) {
+    Tar_Reader r = {};
+    r.a = a;
+    s64 first = files->count;
+    String fault = tar_read(&r, tar, files);
+    if (!fault.count) fault = tar_check_paths(&r);
+    array_free(&r.paths);
+    if (fault.count) {
+        files->count = first;
+        *why = fault;
+        return false;
+    }
+    *why = String{};
+    return true;
+}
+
+bool archive_files(Arena *a, String bytes, Array<Archive_File> *files, String *why) {
+    String tar;
+    if (!gzip_unpack(a, bytes, ARCHIVE_MAX_BYTES, &tar, why)) return false;
+    return tar_files(a, tar, files, why);
+}
+
+// ---------------------------------------------------------------------------
+// The tree hash
+
+static int compare_archive_files(const void *x, const void *y) {
+    const Archive_File *p = (const Archive_File *)x, *q = (const Archive_File *)y;
+    s64 n = p->path.count < q->path.count ? p->path.count : q->path.count;
+    int c = n ? memcmp(p->path.data, q->path.data, (size_t)n) : 0;
+    if (c) return c;
+    return p->path.count < q->path.count ? -1 : p->path.count > q->path.count;
+}
+
+String tree_hash(Arena *a, Array<Archive_File> files) {
+    Archive_File *sorted = arena_new_array<Archive_File>(a, files.count);
+    if (files.count) memcpy(sorted, files.data, (size_t)files.count * sizeof(Archive_File));
+    qsort(sorted, (size_t)files.count, sizeof(Archive_File), compare_archive_files);
+
+    // The lines sha256sum prints, "HEX  PATH\n", written into one buffer
+    // made to their size, then hashed.
+    s64 size = 0;
+    for (s64 i = 0; i < files.count; i++) size += 64 + 2 + sorted[i].path.count + 1;
+    u8 *lines = arena_new_array<u8>(a, size);
+    s64 at = 0;
+    for (s64 i = 0; i < files.count; i++) {
+        u8 digest[32];
+        sha256(sorted[i].data, digest);
+        String hex = hex_lower(a, digest, 32);
+        memcpy(lines + at, hex.data, 64);
+        lines[at + 64] = ' ';
+        lines[at + 65] = ' ';
+        memcpy(lines + at + 66, sorted[i].path.data, (size_t)sorted[i].path.count);
+        at += 66 + sorted[i].path.count;
+        lines[at++] = '\n';
+    }
+    u8 digest[32];
+    sha256(String{lines, size}, digest);
+    return string_printf(a, "sha256-" STR_FMT, STR_ARG(hex_lower(a, digest, 32)));
 }

@@ -751,3 +751,423 @@ TEST(inflate_survives_damage) {
     arena_free(&a);
     arena_free(&keep);
 }
+
+// --- The tree hash ---
+
+// The tree hash of `count` files, each a path and its text.
+static String hash_of(Arena *a, const char *const (*files)[2], s64 count) {
+    Array<Archive_File> list = {};
+    for (s64 i = 0; i < count; i++) array_add(&list, Archive_File{str(files[i][0]), str(files[i][1])});
+    String hash = tree_hash(a, list);
+    array_free(&list);
+    return hash;
+}
+
+// sha256 of `bytes`, as the 64 lowercase hex digits sha256sum shows.
+static String sha256_text(Arena *a, String bytes) {
+    u8 digest[32];
+    sha256(bytes, digest);
+    return hex_lower(a, digest, 32);
+}
+
+TEST(tree_hash_vector) {
+    // The tree checksum is the SHA-256 of what sha256sum prints for the
+    // tree's files, sorted by path: `find . -type f -printf '%P\n' |
+    // LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum` gives this one.
+    // The files' order in the list changes nothing; an empty file counts.
+    Arena a = arena_make();
+    const char *const tree[3][2] = {{"module.rig", "x :: 1;\n"}, {"a/b.rig", "y\n"}, {"a/empty.rig", ""}};
+    const char *const reversed[3][2] = {{"a/empty.rig", ""}, {"a/b.rig", "y\n"}, {"module.rig", "x :: 1;\n"}};
+    const char *expected = "sha256-7a97f02e5e505e45632ffbe5b0a162bb767d91ebb06b9af935efe0c8abc0d0ad";
+    CHECK_STR(hash_of(&a, tree, 3), expected);
+    CHECK_STR(hash_of(&a, reversed, 3), expected);
+
+    // No files: the SHA-256 of nothing.
+    CHECK_STR(hash_of(&a, tree, 0), "sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+    // Paths are sorted by their bytes, as LC_ALL=C sort does: B (0x42)
+    // before a (0x61), whatever a locale's order would be.
+    const char *const cased[2][2] = {{"a.rig", "1\n"}, {"B.rig", "2\n"}};
+    String lines = string_printf(&a, STR_FMT "  B.rig\n" STR_FMT "  a.rig\n", STR_ARG(sha256_text(&a, str("2\n"))),
+                                 STR_ARG(sha256_text(&a, str("1\n"))));
+    String by_bytes = string_printf(&a, "sha256-" STR_FMT, STR_ARG(sha256_text(&a, lines)));
+    CHECK_STR(hash_of(&a, cased, 2), (const char *)by_bytes.data);
+    arena_free(&a);
+}
+
+// --- tar ---
+
+TEST(tar_reads_git_archive) {
+    // git archive's own archive: a pax global header, which is skipped, a
+    // directory named in a pax `path` record (read without it, the entry's
+    // name would be its header's, HASH.data, a second top directory), and
+    // paths split into ustar's prefix and name fields. Directories aren't
+    // listed; the files are, in the archive's order, under the top
+    // directory rig-fixture-v1.0.0/, which is removed.
+    Arena a = arena_make();
+    Array<Archive_File> files = {};
+    String why;
+    CHECK(archive_files(&a, git_fixture(), &files, &why));
+    CHECK_STR(why, "");
+    String n110 = {}, p95 = {};
+    for (int i = 0; i < 110; i++) n110 = string_printf(&a, STR_FMT "n", STR_ARG(n110));
+    for (int i = 0; i < 95; i++) p95 = string_printf(&a, STR_FMT "p", STR_ARG(p95));
+    String long_path = string_printf(&a, "src/" STR_FMT "/long.rig", STR_ARG(n110));
+    String prefixed_path = string_printf(&a, "src/deep/" STR_FMT "/prefixed.rig", STR_ARG(p95));
+    CHECK_EQ(long_path.count, 123);
+    CHECK_EQ(prefixed_path.count, 117);
+    CHECK_EQ(files.count, 5);
+    if (files.count == 5) {
+        CHECK_STR(files.data[0].path, "empty.rig");
+        CHECK_STR(files.data[0].data, "");
+        CHECK_STR(files.data[1].path, "module.rig");
+        CHECK_STR(files.data[1].data, "x :: 1;\n");
+        CHECK_STR(files.data[2].path, "src/b.rig");
+        CHECK_STR(files.data[2].data, "y :: 2;\n");
+        CHECK_STR(files.data[3].path, (const char *)prefixed_path.data);
+        CHECK_STR(files.data[3].data, "w :: 4;\n");
+        CHECK_STR(files.data[4].path, (const char *)long_path.data);
+        CHECK_STR(files.data[4].data, "z :: 3;\n");
+    }
+    CHECK_STR(tree_hash(&a, files), "sha256-1062065e84fbab43e48e9713ca4b2a7168fce51521778a7666c89e76bb346add");
+    array_free(&files);
+
+    // archive_files passes on gzip_unpack's reason when it isn't gzip.
+    CHECK(!archive_files(&a, str("not gzip"), &files, &why));
+    CHECK_STR(why, "it isn't gzip-compressed");
+    CHECK_EQ(files.count, 0);
+    array_free(&files);
+    arena_free(&a);
+}
+
+// An entry of type `type` for tar_build, its data and its link's target
+// `text` and `link`, with a POSIX header (`gnu` false).
+static Tar_Entry entry(const char *name, char type = '0', const char *data = "", const char *link = "") {
+    return Tar_Entry{str(name), type, str(data), str(link), false};
+}
+
+// The archive of `count` entries, made by tar_build with no global header.
+static String tar_of(Arena *a, const Tar_Entry *entries, s64 count) {
+    Array<Tar_Entry> list = {};
+    for (s64 i = 0; i < count; i++) array_add(&list, entries[i]);
+    String tar = tar_build(a, list, String{});
+    array_free(&list);
+    return tar;
+}
+
+// What tar_files makes of `tar`: each file's path and data, "PATH=DATA" a
+// line, or "error: WHY".
+static String tar_listing(Arena *a, String tar) {
+    Array<Archive_File> files = {};
+    String why;
+    String listing = {};
+    if (!tar_files(a, tar, &files, &why)) {
+        listing = string_printf(a, "error: " STR_FMT, STR_ARG(why));
+    } else {
+        listing = string_printf(a, "");
+        for (s64 i = 0; i < files.count; i++) {
+            listing = string_printf(a, STR_FMT STR_FMT "=" STR_FMT "\n", STR_ARG(listing), STR_ARG(files.data[i].path),
+                                    STR_ARG(files.data[i].data));
+        }
+    }
+    array_free(&files);
+    return listing;
+}
+
+// The header at `at` with its size field set to `size`, 11 octal digits,
+// and its checksum made right again.
+static void set_header_size(String tar, s64 at, u64 size) {
+    u8 *header = (u8 *)tar.data + at;
+    for (int i = 10; i >= 0; i--) {
+        header[124 + i] = (u8)('0' + (size & 7));
+        size >>= 3;
+    }
+    tar_seal_header(header);
+}
+
+TEST(tar_formats) {
+    Arena a = arena_make();
+
+    // GNU's magic, and a name past 100 bytes in an 'L' entry before it.
+    String long_name = str("t/");
+    for (int i = 0; i < 120; i++) long_name = string_printf(&a, STR_FMT "g", STR_ARG(long_name));
+    long_name = string_printf(&a, STR_FMT ".rig", STR_ARG(long_name));
+    Tar_Entry gnu[] = {{str("t/"), '5', {}, {}, true}, {long_name, '0', str("long"), {}, true}};
+    CHECK_STR(tar_listing(&a, tar_of(&a, gnu, 2)),
+              (const char *)string_printf(&a, STR_FMT "=long\n", STR_ARG(string_slice(long_name, 2, 124))).data);
+
+    // A long name in a pax `path` record instead, as tar_build writes it
+    // for a POSIX header, behind a pax global header (git archive's).
+    Tar_Entry posix_long[] = {{long_name, '0', str("pax"), {}, false}};
+    Array<Tar_Entry> list = {};
+    array_add(&list, posix_long[0]);
+    CHECK_STR(tar_listing(&a, tar_build(&a, list, str("0000000000000000000000000000000000000000"))),
+              (const char *)string_printf(&a, STR_FMT "=pax\n", STR_ARG(string_slice(long_name, 2, 124))).data);
+    array_free(&list);
+
+    // A pax header as bsdtar writes it, a `path` and an `mtime`: the path
+    // is taken, the time ignored, and the next entry's own name is not
+    // used. The header after an entry is no longer it.
+    String records = string_printf(&a, STR_FMT STR_FMT, STR_ARG(pax_record(&a, str("mtime"), str("1764460800.25"))),
+                                   STR_ARG(pax_record(&a, str("path"), str("t/from-pax.rig"))));
+    Tar_Entry bsdtar[] = {entry("t/", '5'), {str("t/PaxHeaders/short"), 'x', records, {}, false},
+                          entry("t/short", '0', "1"), entry("t/next.rig", '0', "2")};
+    CHECK_STR(tar_listing(&a, tar_of(&a, bsdtar, 4)), "from-pax.rig=1\nnext.rig=2\n");
+
+    // An archive made with tar -C dir .: every path starts with ./, under a
+    // ./ entry, so the top directory is "." itself.
+    Tar_Entry dot[] = {entry("./", '5'), entry("./module.rig", '0', "m"), entry("./src/", '5'),
+                       entry("./src/x.rig", '0', "x")};
+    CHECK_STR(tar_listing(&a, tar_of(&a, dot, 4)), "module.rig=m\nsrc/x.rig=x\n");
+
+    // A V7 directory, a regular file's type with a name ending in /, and
+    // an empty directory: neither is a file, and neither is listed.
+    Tar_Entry dirs[] = {entry("t/"), entry("t/v7/"), entry("t/v7/a.rig", '0', "a"), entry("t/empty/", '5')};
+    CHECK_STR(tar_listing(&a, tar_of(&a, dirs, 4)), "v7/a.rig=a\n");
+
+    // A pax `size` record takes the place of the header's size, here 0.
+    // Read with the header's, the file's data would be taken for the next
+    // header.
+    Tar_Entry sized[] = {entry("t/", '5'),
+                         {str("t/PaxHeaders/s.rig"), 'x', pax_record(&a, str("size"), str("5")), {}, false},
+                         entry("t/s.rig", '0', "hello"), entry("t/after.rig", '0', "after")};
+    String tar = tar_of(&a, sized, 4);
+    set_header_size(tar, 3 * 512, 0);
+    CHECK_STR(tar_listing(&a, tar), "s.rig=hello\nafter.rig=after\n");
+
+    // The end of the data at a block boundary, with no zero blocks, ends
+    // the archive as they would; so does a single zero block, and what
+    // comes after it isn't read. No entries at all is an empty archive.
+    Tar_Entry two[] = {entry("t/a.rig", '0', "a"), entry("t/b.rig", '0', "b")};
+    tar = tar_of(&a, two, 2);
+    CHECK_STR(tar_listing(&a, string_slice(tar, 0, tar.count - 1024)), "a.rig=a\nb.rig=b\n");
+    CHECK_STR(tar_listing(&a, string_slice(tar, 0, 1024)), "a.rig=a\n");
+    String after_zero = string_copy(&a, tar);
+    memset((u8 *)after_zero.data + 1024, 0, 512);
+    CHECK_STR(tar_listing(&a, after_zero), "a.rig=a\n");
+    CHECK_STR(tar_listing(&a, String{}), "");
+
+    // Empty and . segments are dropped after the top, whatever the top is.
+    Tar_Entry dotted[] = {entry("a/./b//c.rig", '0', "c")};
+    CHECK_STR(tar_listing(&a, tar_of(&a, dotted, 1)), "b/c.rig=c\n");
+
+    // UTF-8 names are names like any other, and a header checksummed with
+    // its bytes taken as signed, as some old tars did, is read too: the
+    // name's bytes from 0x80 up make the two sums differ.
+    Tar_Entry utf8[] = {entry("t/ação.rig", '0', "ç")};
+    tar = tar_of(&a, utf8, 1);
+    CHECK_STR(tar_listing(&a, tar), "ação.rig=ç\n");
+    u8 *header = (u8 *)tar.data;
+    memset(header + 148, ' ', 8);
+    s32 sum = 0;
+    for (int i = 0; i < 512; i++) sum += (s8)header[i];
+    snprintf((char *)header + 148, 8, "%06o", (unsigned)sum);
+    CHECK_STR(tar_listing(&a, tar), "ação.rig=ç\n");
+
+    // A header's ustar prefix field is read for POSIX headers alone: GNU
+    // tar keeps other fields there.
+    tar = tar_of(&a, two, 1);
+    memcpy((u8 *)tar.data + 345, "t/deep", 6);
+    memmove((u8 *)tar.data, "a.rig\0\0", 7);
+    tar_seal_header((u8 *)tar.data);
+    CHECK_STR(tar_listing(&a, tar), "deep/a.rig=a\n");
+    Tar_Entry gnu_prefix[] = {{str("t/a.rig"), '0', str("a"), {}, true}};
+    tar = tar_of(&a, gnu_prefix, 1);
+    memcpy((u8 *)tar.data + 345, "junk", 4);
+    tar_seal_header((u8 *)tar.data);
+    CHECK_STR(tar_listing(&a, tar), "a.rig=a\n");
+    arena_free(&a);
+}
+
+// tar_files' reason for refusing the archive of `count` entries.
+static String tar_refusal(Arena *a, const Tar_Entry *entries, s64 count) {
+    return tar_listing(a, tar_of(a, entries, count));
+}
+
+TEST(tar_refusals) {
+    Arena a = arena_make();
+
+    // Entries that aren't files or directories.
+    Tar_Entry symlink[] = {entry("t/", '5'), entry("t/l.rig", '2', "", "x.rig")};
+    CHECK_STR(tar_refusal(&a, symlink, 2),
+              "error: 't/l.rig' is a symbolic link; rig unpacks only files and directories");
+    Tar_Entry hard[] = {entry("t/x.rig"), entry("t/h.rig", '1', "", "t/x.rig")};
+    CHECK_STR(tar_refusal(&a, hard, 2), "error: 't/h.rig' is a hard link; rig unpacks only files and directories");
+    Tar_Entry character[] = {entry("t/c", '3')};
+    CHECK_STR(tar_refusal(&a, character, 1), "error: 't/c' is a device; rig unpacks only files and directories");
+    Tar_Entry block[] = {entry("t/b", '4')};
+    CHECK_STR(tar_refusal(&a, block, 1), "error: 't/b' is a device; rig unpacks only files and directories");
+    Tar_Entry pipe[] = {entry("t/p", '6')};
+    CHECK_STR(tar_refusal(&a, pipe, 1), "error: 't/p' is a pipe; rig unpacks only files and directories");
+    Tar_Entry sparse[] = {entry("t/s", 'S')};
+    CHECK_STR(tar_refusal(&a, sparse, 1),
+              "error: 't/s' is an entry of type 'S'; rig unpacks only files and directories");
+
+    // Paths that reach out of the archive, or out of its top directory.
+    Tar_Entry absolute[] = {entry("/etc/x")};
+    CHECK_STR(tar_refusal(&a, absolute, 1), "error: '/etc/x' is an absolute path");
+    Tar_Entry dotdot[] = {entry("t/../x.rig")};
+    CHECK_STR(tar_refusal(&a, dotdot, 1), "error: 't/../x.rig' reaches outside the archive with '..'");
+    Tar_Entry dotdot_top[] = {entry("../x.rig")};
+    CHECK_STR(tar_refusal(&a, dotdot_top, 1), "error: '../x.rig' reaches outside the archive with '..'");
+    Tar_Entry outside[] = {entry("t/a.rig"), entry("README.md")};
+    CHECK_STR(tar_refusal(&a, outside, 2),
+              "error: 'README.md' is outside the archive's top directory; rig takes archives whose files are all "
+              "in one directory, as a tag's archive is");
+    Tar_Entry two_tops[] = {entry("t/a.rig"), entry("u/b.rig")};
+    CHECK_STR(tar_refusal(&a, two_tops, 2),
+              "error: 't/a.rig' and 'u/b.rig' are in two top directories; rig takes archives whose files are all "
+              "in one directory, as a tag's archive is");
+    Tar_Entry two_top_dirs[] = {entry("t/", '5'), entry("u", '5')};
+    CHECK_STR(tar_refusal(&a, two_top_dirs, 2),
+              "error: 't/' and 'u' are in two top directories; rig takes archives whose files are all in one "
+              "directory, as a tag's archive is");
+
+    // A path twice, or both a file and a directory, however it's written.
+    Tar_Entry twice[] = {entry("t/a.rig", '0', "1"), entry("t/a.rig", '0', "2")};
+    CHECK_STR(tar_refusal(&a, twice, 2), "error: 't/a.rig' is in the archive twice");
+    Tar_Entry twice_written[] = {entry("t/a.rig", '0', "1"), entry("t/./a.rig", '0', "2")};
+    CHECK_STR(tar_refusal(&a, twice_written, 2), "error: 't/./a.rig' is in the archive twice");
+    Tar_Entry file_and_dir[] = {entry("t/a"), entry("t/a/b.rig")};
+    CHECK_STR(tar_refusal(&a, file_and_dir, 2), "error: 't/a' is both a file and a directory");
+    Tar_Entry dir_then_file[] = {entry("t/a/", '5'), entry("t/a")};
+    CHECK_STR(tar_refusal(&a, dir_then_file, 2), "error: 't/a' is both a file and a directory");
+    // A directory listed twice is harmless, and so is one listed after its
+    // files.
+    Tar_Entry dir_twice[] = {entry("t/a/", '5'), entry("t/a/b.rig", '0', "b"), entry("t/a/", '5')};
+    CHECK_STR(tar_refusal(&a, dir_twice, 3), "a/b.rig=b\n");
+
+    // Names Windows can't hold, refused on every host.
+    Tar_Entry backslash[] = {entry("t/a\\b.rig")};
+    CHECK_STR(tar_refusal(&a, backslash, 1),
+              "error: 't/a\\b.rig' holds a backslash, which Windows takes for a separator");
+    Tar_Entry escape[] = {entry("t/a\\..\\..\\x")};
+    CHECK_STR(tar_refusal(&a, escape, 1),
+              "error: 't/a\\..\\..\\x' holds a backslash, which Windows takes for a separator");
+    // A colon, which also makes a drive (C:x) or a stream (x:y); the other
+    // characters Windows reserves; a segment ending in a dot or a space,
+    // which Windows drops; and the device names, in any case, with any
+    // extension, a space before it, or a superscript digit (COM¹).
+    const char *unholdable[] = {"t/x:y.rig", "t/C:x",        "t/x*y",  "t/x?",     "t/\"q\"",    "t/<a>",
+                                "t/a|b",     "t/x.",         "t/x ",   "t/d./a.rig", "t/CON.rig", "t/aux",
+                                "t/Prn",     "t/nul.tar.gz", "t/Com1", "t/LPT9.c", "t/con .rig", "t/COM\xc2\xb9"};
+    for (const char *name : unholdable) {
+        Tar_Entry one[] = {entry(name)};
+        CHECK_STR(tar_refusal(&a, one, 1),
+                  (const char *)string_printf(&a, "error: '%s' has a name Windows can't hold", name).data);
+    }
+    // Names that only look like them are held.
+    Tar_Entry fine[] = {entry("t/console.rig", '0', "1"), entry("t/COM10", '0', "2"), entry("t/.hidden", '0', "3"),
+                        entry("t/a.b.c", '0', "4"),       entry("t/LPT", '0', "5")};
+    CHECK_STR(tar_refusal(&a, fine, 5), "console.rig=1\nCOM10=2\n.hidden=3\na.b.c=4\nLPT=5\n");
+    Tar_Entry newline[] = {entry("t/new\nline")};
+    CHECK_STR(tar_refusal(&a, newline, 1), "error: 't/new\\nline' has a name Windows can't hold");
+    Tar_Entry tab[] = {entry("t/a\tb\x01")};
+    CHECK_STR(tar_refusal(&a, tab, 1), "error: 't/a\\tb\\x01' has a name Windows can't hold");
+
+    // Paths that differ only in case: two files, or two directories that
+    // would be one, so their files would go in one.
+    Tar_Entry cases[] = {entry("t/A.rig"), entry("t/a.rig")};
+    CHECK_STR(tar_refusal(&a, cases, 2), "error: 't/A.rig' and 't/a.rig' differ only in case");
+    Tar_Entry dir_cases[] = {entry("t/Src/x.rig"), entry("t/src/y.rig")};
+    CHECK_STR(tar_refusal(&a, dir_cases, 2), "error: 't/Src' and 't/src' differ only in case");
+
+    // Names that aren't UTF-8: a byte that starts nothing, a sequence cut
+    // short, an overlong one and a surrogate.
+    Tar_Entry not_utf8[] = {entry("t/\xff.rig")};
+    CHECK_STR(tar_refusal(&a, not_utf8, 1), "error: 't/\\xff.rig' isn't UTF-8");
+    Tar_Entry cut[] = {entry("t/\xc3")};
+    CHECK_STR(tar_refusal(&a, cut, 1), "error: 't/\\xc3' isn't UTF-8");
+    Tar_Entry overlong[] = {entry("t/\xc0\xaf")};
+    CHECK_STR(tar_refusal(&a, overlong, 1), "error: 't/\\xc0\\xaf' isn't UTF-8");
+    Tar_Entry surrogate[] = {entry("t/\xed\xa0\x80")};
+    CHECK_STR(tar_refusal(&a, surrogate, 1), "error: 't/\\xed\\xa0\\x80' isn't UTF-8");
+
+    // Damaged archives: a header whose checksum doesn't match (its time
+    // changed after it was sealed), data cut short, a header cut short,
+    // something that isn't tar, a block after an entry that isn't a
+    // header, a size that isn't octal, and a size in base-256, GNU's form
+    // for sizes past 8 GiB.
+    Tar_Entry one_file[] = {entry("t/a.rig", '0', "x")};
+    String tar = tar_of(&a, one_file, 1);
+    ((u8 *)tar.data)[136] ^= 1;
+    CHECK_STR(tar_listing(&a, tar), "error: the header of 't/a.rig' has a wrong checksum");
+    char thousand[1001];
+    memset(thousand, 'd', 1000);
+    thousand[1000] = 0;
+    Tar_Entry big[] = {entry("t/a.rig", '0', thousand)};
+    tar = tar_of(&a, big, 1);
+    CHECK_STR(tar_listing(&a, string_slice(tar, 0, 512 + 600)), "error: it's cut short, in 't/a.rig'");
+    CHECK_STR(tar_listing(&a, string_slice(tar, 0, 512 + 1000)), "error: it's cut short, in 't/a.rig'");
+    tar = tar_of(&a, one_file, 1);
+    CHECK_STR(tar_listing(&a, string_slice(tar, 0, 1024 + 100)), "error: it's cut short");
+    u8 xs[512];
+    memset(xs, 'x', 512);
+    CHECK_STR(tar_listing(&a, String{xs, 512}), "error: it isn't a tar archive");
+    CHECK_STR(tar_listing(&a, str("hello")), "error: it isn't a tar archive");
+    String followed = string_copy(&a, tar);
+    memset((u8 *)followed.data + 1024, 'x', 512);
+    CHECK_STR(tar_listing(&a, followed), "error: it has a block that isn't a tar header after 't/a.rig'");
+    tar = tar_of(&a, one_file, 1);
+    memcpy((u8 *)tar.data + 124, "0000000009x", 11);
+    tar_seal_header((u8 *)tar.data);
+    CHECK_STR(tar_listing(&a, tar), "error: the header of 't/a.rig' has a size that isn't an octal number");
+    tar = tar_of(&a, one_file, 1);
+    memset((u8 *)tar.data + 124, 0, 12);
+    ((u8 *)tar.data)[124] = 0x80;
+    ((u8 *)tar.data)[135] = 1;
+    tar_seal_header((u8 *)tar.data);
+    CHECK_STR(tar_listing(&a, tar), "error: 't/a.rig' is larger than rig unpacks");
+
+    // A pax header whose records aren't LENGTH KEY=VALUE\n, each in its own
+    // way: a length that isn't a number, one past the data, a record with
+    // no '=', or not ending in a line break.
+    const char *bad_records[] = {"x path=a\n", "99 path=a\n", "9 patha\n\n", "10 path=ab"};
+    for (const char *records : bad_records) {
+        Tar_Entry pax[] = {{str("t/PaxHeaders/a"), 'x', str(records), {}, false}, entry("t/a.rig")};
+        CHECK_STR(tar_refusal(&a, pax, 2), "error: the pax header 't/PaxHeaders/a' is malformed");
+    }
+    // A pax size past what a size can be.
+    String huge_size = pax_record(&a, str("size"), str("99999999999999999999"));
+    Tar_Entry huge[] = {{str("t/PaxHeaders/a"), 'x', huge_size, {}, false}, entry("t/a.rig")};
+    CHECK_STR(tar_refusal(&a, huge, 2), "error: 't/a.rig' is larger than rig unpacks");
+
+    // A refused archive leaves the list as it was, the files it took
+    // before the fault gone again.
+    Array<Archive_File> files = {};
+    array_add(&files, Archive_File{str("kept.rig"), str("")});
+    Tar_Entry late[] = {entry("t/a.rig"), entry("t/b.rig"), entry("t/l", '2')};
+    String why;
+    CHECK(!tar_files(&a, tar_of(&a, late, 3), &files, &why));
+    CHECK_EQ(files.count, 1);
+    array_free(&files);
+    arena_free(&a);
+}
+
+TEST(tar_survives_damage) {
+    // The git archive's tar, cut at every byte and with each byte changed
+    // three ways, is either refused with a reason or read: never a crash or
+    // a failed assertion. As in inflate_survives_damage, a read past the
+    // end of a prefix goes unseen, since it's a slice of the whole; the
+    // cut-short reasons tar_refusals checks show the reading stops there.
+    Arena keep = arena_make(), a = arena_make();
+    String tar, why;
+    CHECK(gzip_unpack(&keep, git_fixture(), ARCHIVE_MAX_BYTES, &tar, &why));
+    Array<Archive_File> files = {};
+    for (s64 count = 0; count < tar.count; count++) {
+        if (!tar_files(&a, string_slice(tar, 0, count), &files, &why)) CHECK(why.count > 0);
+        files.count = 0;
+        arena_reset(&a);
+    }
+    const u8 flips[] = {0x01, 0x80, 0xff};
+    for (s64 at = 0; at < tar.count; at++) {
+        for (u8 flip : flips) {
+            if (!tar_files(&a, with_byte(&a, tar, at, tar.data[at] ^ flip), &files, &why)) CHECK(why.count > 0);
+            files.count = 0;
+        }
+        arena_reset(&a);
+    }
+    array_free(&files);
+    arena_free(&a);
+    arena_free(&keep);
+}

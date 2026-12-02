@@ -52,3 +52,64 @@ bool gzip_unpack(Arena *a, String bytes, u64 limit, String *out, String *why);
 // and KiB that holds it whole ("1 GiB"), else in bytes ("1025 bytes",
 // "1 byte").
 String archive_size_text(Arena *a, u64 bytes);
+
+// One regular file of an archive. `path` is below the archive's top
+// directory, which is removed: '/' between its segments, none of them
+// empty, "." or "..", and each one a name every host can hold (tar_files
+// has the rules). `data` is the file's bytes.
+struct Archive_File {
+    String path;
+    String data;
+};
+
+// The regular files of the tar archive `tar` (POSIX ustar, with pax
+// headers, or GNU tar's), appended to *files in the archive's order, the
+// top directory removed from their paths. Directories aren't listed, so an
+// empty one is lost, as git loses one. Each path is in the arena; each
+// file's data is a slice of `tar`, which must outlive them.
+//
+// An archive is taken only when every file in it can be written as it
+// says on every host, so a library that unpacks on one unpacks the same on
+// the other. Refused, before anything of it reaches the disk:
+//
+//   - an entry that isn't a file or a directory: a link, a device, a pipe;
+//   - an absolute path, or a ".." segment anywhere;
+//   - a file directly in the archive, or entries in two top directories:
+//     a tag's archive has all its files in one (git archive's is named for
+//     the repository and the tag, so its name isn't checked);
+//   - a path twice, or one that is both a file and a directory;
+//   - a name Windows can't hold, below the top directory: a backslash,
+//     which it takes for a separator, a control character, one of
+//     : * ? " < > |, a segment ending in a dot or a space, or a device
+//     name (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9);
+//   - two paths that differ only in ASCII case, which Windows makes one;
+//   - a path that isn't UTF-8;
+//   - a header whose checksum is wrong, data that ends early, a size past
+//     what an octal size field holds (GNU's base-256), and anything that
+//     isn't tar.
+//
+// False with *why a sentence naming the entry as the archive names it,
+// "'rig-json-v1/link.rig' is a symbolic link; rig unpacks only files and
+// directories", and *files as it was.
+bool tar_files(Arena *a, String tar, Array<Archive_File> *files, String *why);
+
+// The files of the .tar.gz `bytes`: gzip_unpack, at most ARCHIVE_MAX_BYTES,
+// then tar_files. *why is either one's reason.
+bool archive_files(Arena *a, String bytes, Array<Archive_File> *files, String *why);
+
+// The checksum of a tree of files, as rig.lock writes it: "sha256-" and 64
+// lowercase hex digits, the SHA-256 of one line for each file, its data's
+// SHA-256 in hex, two spaces and its path, then a line break, the lines
+// sorted by the paths' bytes. That's what sha256sum prints for the sorted
+// files, so a tree's checksum can be checked with tools every host has:
+//
+//   cd TREE && find . -type f -printf '%P\n' | LC_ALL=C sort |
+//       xargs -d '\n' sha256sum | sha256sum
+//
+// It's Go's h1 tree hash (dirhash.Hash1), written in hex rather than
+// base64. Only the files' paths and bytes count: not their order in the
+// archive, their modes, their times or the directories, so the same tree
+// has one checksum however it was packed. The paths must hold no line
+// break, which tar_files ensures. `files` itself isn't changed: a copy is
+// sorted.
+String tree_hash(Arena *a, Array<Archive_File> files);
