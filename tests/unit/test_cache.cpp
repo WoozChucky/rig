@@ -2,11 +2,15 @@
 // (cache_directory_from, for both hosts on either, since it only reads the
 // values it's given), where a tree is in it, and installing one. Uses
 // test_os.cpp's SEPARATOR, variable_save, variable_set, variable_restore and
-// make_directory_link.
+// make_directory_link, and helpers.cpp's starts_with and contains.
 
 #include "test.h"
 
 #include "../../src/cache.h"
+
+#ifndef _WIN32
+#include <sys/stat.h>  // mkfifo
+#endif
 
 // cache_directory_from with these values; *directory, or *why when it
 // fails, as a C string for CHECK_STR, and whether it succeeded.
@@ -221,6 +225,13 @@ static String cache_file(Arena *a, String tree, const char *path) {
     return text;
 }
 
+// How many times cache_install's hook was called: how many trees it wrote.
+static int writes_seen = 0;
+
+static void count_a_write([[maybe_unused]] String partial) {
+    writes_seen++;
+}
+
 TEST(cache_install_writes_the_tree) {
     Arena a = arena_make();
     String cache = fresh_cache(&a, "writes");
@@ -238,8 +249,13 @@ TEST(cache_install_writes_the_tree) {
     String checksum = {};
     CHECK(tree_hash_directory(&a, tree, &checksum, &why));
     CHECK_STR(checksum, TREE_CHECKSUM);
-    // Installed again, it's there already: true, and nothing changes.
+    // Installed again, it's there already: true, nothing is written, and
+    // nothing changes.
+    writes_seen = 0;
+    cache_install_after_write = count_a_write;
     CHECK(cache_install(&a, cache, str(TREE_CHECKSUM), files, &why));
+    cache_install_after_write = nullptr;
+    CHECK_EQ(writes_seen, 0);
     CHECK_STR(cache_names(&a, cache), TREE_CHECKSUM);
     // A cache that isn't there yet is made, with its parents.
     String deeper = string_printf(&a, STR_FMT "%cmore%ccache", STR_ARG(cache), SEPARATOR, SEPARATOR);
@@ -250,6 +266,21 @@ TEST(cache_install_writes_the_tree) {
     const char *empty = "sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     CHECK(cache_install(&a, cache, str(empty), none, &why));
     CHECK_STR(cache_names(&a, cache), string_cstr(&a, string_printf(&a, "more %s %s", TREE_CHECKSUM, empty)));
+    // A file two directories down: both are made, and the file is hashed
+    // by its whole path from the top, a/c/d.rig (the checksum is Fact
+    // 10's sha256sum recipe's for this tree).
+    Array<Archive_File> deep = {};
+    array_add(&deep, Archive_File{str("module.rig"), str("x :: 1;\n")});
+    array_add(&deep, Archive_File{str("a/c/d.rig"), str("d\n")});
+    const char *deep_checksum = "sha256-051d0dc635cbff25d296b6fb5f3097432eda62a9216ed97ea7d42c845dbc27f6";
+    CHECK(cache_install(&a, cache, str(deep_checksum), deep, &why));
+    CHECK_STR(why, "");
+    String deep_tree = cache_tree_path(&a, cache, str(deep_checksum));
+    CHECK_STR(cache_file(&a, deep_tree, "module.rig"), "x :: 1;\n");
+    CHECK_STR(cache_file(&a, deep_tree, "a/c/d.rig"), "d\n");
+    CHECK(tree_hash_directory(&a, deep_tree, &checksum, &why));
+    CHECK_STR(checksum, deep_checksum);
+    array_free(&deep);
     array_free(&files);
     arena_free(&a);
 }
@@ -263,6 +294,21 @@ static void another_got_there_first([[maybe_unused]] String partial) {
     os_make_directories(another_target);
     os_write_file(string_printf(&scratch, STR_FMT "%cother.rig", STR_ARG(another_target), SEPARATOR), str("other\n"));
     arena_free(&scratch);
+}
+
+// A file at the tree's name, put there by "something else" from the hook.
+static void a_file_got_there_first([[maybe_unused]] String partial) {
+    os_write_file(another_target, str("not a tree\n"));
+}
+
+// What's at the tree's name is the file put there, nothing else is in the
+// cache, and the install failed with the rename's reason.
+static void check_the_file_is_left(Arena *a, String cache, String target, String why) {
+    String text = {};
+    CHECK(os_read_file(a, target, &text));
+    CHECK_STR(text, "not a tree\n");
+    CHECK_STR(cache_names(a, cache), TREE_CHECKSUM);
+    CHECK(starts_with(why, string_cstr(a, string_printf(a, "cannot write '" STR_FMT "': ", STR_ARG(target)))));
 }
 
 TEST(cache_install_when_another_got_there_first) {
@@ -290,6 +336,21 @@ TEST(cache_install_when_another_got_there_first) {
     CHECK_STR(cache_names(&a, cache), TREE_CHECKSUM);
     CHECK_STR(cache_file(&a, target, "other.rig"), "other\n");
     CHECK_STR(cache_file(&a, target, "module.rig"), "(not there)");
+
+    // A file at the tree's name, before it starts or while it writes, is
+    // no tree: the rename is refused, which fails the install, and the
+    // file is left as it was.
+    CHECK(os_remove_tree(target));
+    CHECK(os_write_file(target, str("not a tree\n")));
+    why = {};
+    CHECK(!cache_install(&a, cache, str(TREE_CHECKSUM), files, &why));
+    check_the_file_is_left(&a, cache, target, why);
+    CHECK(os_remove_tree(target));
+    cache_install_after_write = a_file_got_there_first;
+    why = {};
+    CHECK(!cache_install(&a, cache, str(TREE_CHECKSUM), files, &why));
+    cache_install_after_write = nullptr;
+    check_the_file_is_left(&a, cache, target, why);
     array_free(&files);
     arena_free(&a);
 }
@@ -314,8 +375,59 @@ TEST(cache_install_leaves_nothing_on_failure) {
     CHECK(!cache_install(&a, cache, str(TREE_CHECKSUM), clash, &why));
     String expected = string_printf(&a, "cannot write '" STR_FMT "%c.partial-", STR_ARG(cache), SEPARATOR);
     CHECK(why.count > expected.count && string_eq(string_slice(why, 0, expected.count), expected));
+    // The file's path below the temporary directory has the host's
+    // separators too, as it writes them: a\b.rig on Windows.
+    CHECK(contains(why, string_cstr(&a, string_printf(&a, "%ca%cb.rig': ", SEPARATOR, SEPARATOR))));
     CHECK_STR(cache_names(&a, cache), "");
     array_free(&clash);
+    array_free(&files);
+    arena_free(&a);
+}
+
+// The temporary directory cache_install wrote a tree into, as its hook saw
+// it, copied into `noted_in`.
+static Arena *noted_in;
+static String noted_partial;
+
+static void note_the_partial(String partial) {
+    noted_partial = string_copy(noted_in, partial);
+}
+
+TEST(cache_install_passes_over_a_name_that_is_taken) {
+    // A temporary directory left by a rig that was killed, whose id this
+    // process has now, or made by a rig in another PID namespace with the
+    // same id, is never written into: its name is passed over, and what's
+    // in it is left as it is.
+    Arena a = arena_make();
+    String cache = fresh_cache(&a, "taken");
+    Array<Archive_File> files = tree_files();
+    String why = {};
+    noted_in = &a;
+    cache_install_after_write = note_the_partial;
+    CHECK(cache_install(&a, cache, str(TREE_CHECKSUM), files, &why));
+    cache_install_after_write = nullptr;
+    // That one was CACHE/.partial-PID-N; the next one would be N + 1, which
+    // a leftover has, with a file in it.
+    s64 dash = noted_partial.count;
+    while (dash > 0 && noted_partial.data[dash - 1] != '-') dash--;
+    unsigned long long n = 0;
+    for (s64 i = dash; i < noted_partial.count; i++) n = n * 10 + (unsigned long long)(noted_partial.data[i] - '0');
+    String leftover_name = string_printf(&a, STR_FMT "%llu", STR_ARG(string_slice(noted_partial, cache.count + 1,
+                                                                                  dash - cache.count - 1)),
+                                         n + 1);
+    String leftover = cache_tree_path(&a, cache, leftover_name);
+    CHECK(os_make_directories(leftover));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "%cjunk.rig", STR_ARG(leftover), SEPARATOR), str("junk\n")));
+    // The tree with no files goes in under a name of its own.
+    Array<Archive_File> none = {};
+    const char *empty = "sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    CHECK(cache_install(&a, cache, str(empty), none, &why));
+    CHECK_STR(why, "");
+    CHECK_STR(cache_names(&a, cache), string_cstr(&a, string_printf(&a, STR_FMT " %s %s", STR_ARG(leftover_name),
+                                                                    TREE_CHECKSUM, empty)));
+    CHECK_STR(cache_names(&a, leftover), "junk.rig");
+    CHECK_STR(cache_file(&a, leftover, "junk.rig"), "junk\n");
+    CHECK_STR(cache_names(&a, cache_tree_path(&a, cache, str(empty))), "");
     array_free(&files);
     arena_free(&a);
 }
@@ -352,7 +464,7 @@ TEST(cache_install_checks_what_it_wrote) {
 TEST(tree_hash_directory_refuses_links) {
     // A tree in the cache holds files and directories only, as an archive
     // does: a link (put there by hand; on Windows a junction) is refused,
-    // never followed.
+    // never followed, as is anything else that's neither.
     Arena a = arena_make();
     String cache = fresh_cache(&a, "links");
     Array<Archive_File> files = tree_files();
@@ -364,8 +476,17 @@ TEST(tree_hash_directory_refuses_links) {
     String checksum = {};
     CHECK(!tree_hash_directory(&a, tree, &checksum, &why));
     CHECK_STR(why, string_cstr(&a, string_printf(&a, "'" STR_FMT "' in the cache is a link", STR_ARG(link))));
-    // Removed, the tree is the files it was.
     CHECK(os_remove_tree(link));
+#ifndef _WIN32
+    // A pipe is refused too, being neither a file nor a directory.
+    String pipe = string_printf(&a, STR_FMT "/a/p", STR_ARG(tree));
+    CHECK(mkfifo(string_cstr(&a, pipe), 0644) == 0);
+    CHECK(!tree_hash_directory(&a, tree, &checksum, &why));
+    CHECK_STR(why, string_cstr(&a, string_printf(&a, "'" STR_FMT "' in the cache isn't a file or a directory",
+                                                 STR_ARG(pipe))));
+    CHECK(os_remove_tree(pipe));
+#endif
+    // Removed, the tree is the files it was.
     CHECK(tree_hash_directory(&a, tree, &checksum, &why));
     CHECK_STR(checksum, TREE_CHECKSUM);
     // A directory that isn't there can't be read.

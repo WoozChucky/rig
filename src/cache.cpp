@@ -1,5 +1,6 @@
-// cache.cpp: the cache of libraries' trees (see cache.h): where it is, and
-// where a tree is in it.
+// cache.cpp: the cache of libraries' trees (see cache.h): where it is,
+// where a tree is in it, installing a tree whole or not at all, and
+// hashing one from the disk.
 
 #include "cache.h"
 
@@ -128,20 +129,25 @@ bool cache_install(Arena *a, String cache, String checksum, Array<Archive_File> 
         return false;
     }
 
-    // A temporary directory nothing else has: the process's id keeps two
-    // rigs apart, and the count keeps one rig's installs apart. A name
-    // that's taken anyway was left by a killed rig whose id this process
-    // has now: it's passed over, never reused, as what's in it is unknown.
+    // A temporary directory nothing else has, claimed by making it, which
+    // fails when its name is taken: no two rigs ever share one. The
+    // process's id and a count make names that are seldom taken; one is
+    // when a killed rig left it under an id this process has now, or when
+    // a rig in another PID namespace (a container sharing the cache) has
+    // the same id. A taken name is passed over, never reused, as what's in
+    // it is unknown.
     static u64 installs = 0;
     String partial = {};
-    do {
+    for (;;) {
         String name = string_printf(a, ".partial-%llu-%llu", (unsigned long long)os_process_id(),
                                     (unsigned long long)installs++);
         partial = cache_tree_path(a, cache, name);
-    } while (os_file_kind(partial) != FILE_KIND_NONE);
-    if (!os_make_directory(partial)) {
-        *why = cache_cannot_write(a, partial);
-        return false;
+        bool taken = false;
+        if (os_make_new_directory(partial, &taken)) break;
+        if (!taken) {
+            *why = cache_cannot_write(a, partial);
+            return false;
+        }
     }
 
     bool ok = cache_write_files(a, partial, files, why);

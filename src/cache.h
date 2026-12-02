@@ -64,7 +64,8 @@ String cache_tree_path(Arena *a, String cache, String checksum);
 //   1. when CACHE/checksum is a directory, it's there already: done;
 //   2. else the cache is made, with its parents, and the files are written
 //      into a new CACHE/.partial-PID-N/, with the directories they need
-//      (PID os_process_id's, N a count of this process's installs);
+//      (PID os_process_id's, N a number this process counts up for each
+//      name it tries; a name that's taken, by anything, is passed over);
 //   3. that directory is hashed from the disk (tree_hash_directory), which
 //      catches whatever the file system did to the names or the bytes, and
 //      must have `checksum`;

@@ -190,6 +190,16 @@ bool os_make_directory(String path) {
     return ok;
 }
 
+// mkdir itself refuses a name that's taken (EEXIST), whatever is there.
+bool os_make_new_directory(String path, bool *taken) {
+    Arena scratch = arena_make(1024);
+    bool ok = mkdir(string_cstr(&scratch, path), 0755) == 0;
+    *taken = !ok && errno == EEXIST;
+    if (!ok) os_fail();
+    arena_free(&scratch);
+    return ok;
+}
+
 // lstat describes the entry itself, never what a link reaches.
 File_Kind os_file_kind(String path) {
     Arena scratch = arena_make(1024);
@@ -249,24 +259,28 @@ bool os_replace_file(String from, String to) {
     return ok;
 }
 
-// Removes `name` in the directory `parent` (a descriptor; AT_FDCWD for the
-// current directory). Every entry is looked at with fstatat's
+// Empties the directory open as *fd: its names are read first, then each
+// is removed within it. Every entry is looked at with fstatat's
 // AT_SYMLINK_NOFOLLOW, so a link is unlinked as a link. A directory is
 // opened within its parent with O_NOFOLLOW, which refuses a link, so one
 // swapped in for the directory since it was looked at is never followed
-// (ELOOP), as rm -r guards against too; its names are read first, then
-// removed, each within it, and then it is. Something already gone by the
-// time it's removed (ENOENT) is no failure.
-static bool remove_at(int parent, const char *name) {
-    struct stat st;
-    if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT ? true : os_fail();
-    if (!S_ISDIR(st.st_mode)) return (unlinkat(parent, name, 0) == 0 || errno == ENOENT) ? true : os_fail();
-    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return os_fail();
-    DIR *d = fdopendir(fd);
+// (ELOOP), as rm -r guards against too; it's emptied the same way, and
+// then removed. While it's emptied, *fd is closed: holding one descriptor
+// a level, a tree as deep as an archive's 4096 bytes of path allow (2000
+// levels) would run out of them (`ulimit -n`, 1024 as a rule). Once it's
+// emptied, the directory above is opened again as its "..", and taken
+// only when it's still this one (its device and inode), so nothing is
+// removed from a directory put there meanwhile. *fd is then the new
+// descriptor, or -1 when there's none, for the caller to close. Something
+// already gone by the time it's removed (ENOENT) is no failure.
+static bool empty_directory(int *fd) {
+    // fdopendir takes the descriptor it's given, so it's given a copy.
+    int listing = fcntl(*fd, F_DUPFD_CLOEXEC, 0);
+    if (listing < 0) return os_fail();
+    DIR *d = fdopendir(listing);
     if (!d) {
         os_fail();
-        close(fd);
+        close(listing);
         return false;
     }
     Arena scratch = arena_make(1024);
@@ -275,18 +289,65 @@ static bool remove_at(int parent, const char *name) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
         array_add(&names, string_cstr(&scratch, str(e->d_name)));
     }
+    closedir(d);  // and listing with it
     bool ok = true;
-    for (s64 i = 0; ok && i < names.count; i++) ok = remove_at(dirfd(d), names[i]);
-    closedir(d);  // and fd with it
+    for (s64 i = 0; ok && i < names.count; i++) {
+        const char *name = names[i];
+        struct stat st, here, back;
+        if (fstatat(*fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            ok = errno == ENOENT ? true : os_fail();
+            continue;
+        }
+        if (!S_ISDIR(st.st_mode)) {
+            ok = (unlinkat(*fd, name, 0) == 0 || errno == ENOENT) ? true : os_fail();
+            continue;
+        }
+        if (fstat(*fd, &here) != 0) {
+            ok = os_fail();
+            continue;
+        }
+        int child = openat(*fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (child < 0) {
+            ok = os_fail();
+            continue;
+        }
+        close(*fd);
+        *fd = -1;
+        ok = empty_directory(&child);
+        if (ok) {
+            *fd = openat(child, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (*fd < 0 || fstat(*fd, &back) != 0) {
+                ok = os_fail();
+            } else if (back.st_dev != here.st_dev || back.st_ino != here.st_ino) {
+                errno = ENOENT;  // the directory it was in is no longer there
+                ok = os_fail();
+            }
+        }
+        if (child >= 0) close(child);
+        if (ok) ok = (unlinkat(*fd, name, AT_REMOVEDIR) == 0 || errno == ENOENT) ? true : os_fail();
+    }
     array_free(&names);
     arena_free(&scratch);
-    if (!ok) return false;
-    return (unlinkat(parent, name, AT_REMOVEDIR) == 0 || errno == ENOENT) ? true : os_fail();
+    return ok;
 }
 
+// `path` itself is looked at, and a directory opened, as empty_directory
+// does an entry, by the path instead of within a parent.
 bool os_remove_tree(String path) {
     Arena scratch = arena_make(1024);
-    bool ok = remove_at(AT_FDCWD, string_cstr(&scratch, path));
+    const char *cpath = string_cstr(&scratch, path);
+    struct stat st;
+    bool ok = true;
+    if (lstat(cpath, &st) != 0) {
+        ok = errno == ENOENT ? true : os_fail();
+    } else if (!S_ISDIR(st.st_mode)) {
+        ok = (unlink(cpath) == 0 || errno == ENOENT) ? true : os_fail();
+    } else {
+        int fd = open(cpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        ok = fd >= 0 ? empty_directory(&fd) : os_fail();
+        if (fd >= 0) close(fd);
+        if (ok) ok = (rmdir(cpath) == 0 || errno == ENOENT) ? true : os_fail();
+    }
     arena_free(&scratch);
     return ok;
 }

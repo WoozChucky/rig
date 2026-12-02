@@ -66,6 +66,14 @@ String os_fold_case(Arena *a, String path);
 // Creates one directory (not its parents). True if it exists already.
 bool os_make_directory(String path);
 
+// Creates one directory (not its parents) that isn't there yet, in the one
+// step that looks and makes it, so no two callers, in this process or any
+// other, both get it. False when anything is at `path` already, a
+// directory or not, *taken then true, with the system's "already exists"
+// reason; false with *taken false when it can't be made for another
+// reason. For the cache's temporary directories (cache.h).
+bool os_make_new_directory(String path, bool *taken);
+
 // What a path names, by the entry itself: a link is FILE_KIND_LINK, never
 // followed, whatever it reaches or if it reaches nothing. Linux: lstat's
 // type, a pipe, a device and a socket being FILE_KIND_OTHER; Windows: a
@@ -113,11 +121,13 @@ bool os_replace_file(String from, String to);
 // there; false at the first entry that couldn't be removed, the rest left.
 // Linux: each directory is opened by name within its parent, refusing a
 // link (O_NOFOLLOW), so a directory swapped for a link while the tree is
-// removed isn't followed either.
+// removed isn't followed either; only a few are open at once, whatever the
+// tree's depth.
 bool os_remove_tree(String path);
 
-// This process's id: no other running process has it, though a later one
-// may. The cache names its temporary directories with it (cache.h).
+// This process's id: no other running process on this system has it,
+// though a later one may, and so may one in another PID namespace (another
+// container). The cache names its temporary directories with it (cache.h).
 u64 os_process_id();
 
 // The names in a directory, without "." and "..", sorted bytewise, added to

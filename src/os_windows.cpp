@@ -256,6 +256,17 @@ bool os_make_directory(String path) {
     return ok;
 }
 
+// CreateDirectoryW itself refuses a name that's taken
+// (ERROR_ALREADY_EXISTS), whatever is there.
+bool os_make_new_directory(String path, bool *taken) {
+    Arena scratch = arena_make(1024);
+    bool ok = CreateDirectoryW(to_wide(&scratch, path), nullptr) != 0;
+    *taken = !ok && GetLastError() == ERROR_ALREADY_EXISTS;
+    if (!ok) os_fail();
+    arena_free(&scratch);
+    return ok;
+}
+
 // The entry is opened for its attributes alone, sharing every access (so a
 // file another program holds open is still looked at), with
 // FILE_FLAG_OPEN_REPARSE_POINT, so a link is the link itself, not what it
@@ -398,9 +409,13 @@ bool os_replace_file(String from, String to) {
 }
 
 // GetFileAttributesW describes the entry itself, never what a link
-// reaches. A directory that is a reparse point, a junction or a symbolic
-// link to a directory, is removed with RemoveDirectoryW, which removes the
-// link and nothing it reaches; a real directory is emptied first. A file,
+// reaches. A directory that is a link, a junction or a symbolic link to a
+// directory, is removed with RemoveDirectoryW, which removes the link and
+// nothing it reaches; a real directory is emptied first. A directory that
+// is a reparse point is a link only as os_file_kind tells one, a name
+// surrogate: one that's a reparse point for how it's stored (OneDrive's
+// folders) is a real directory, and emptied. One that can't be told is
+// taken for a link, never gone into. A file,
 // a link to one among them, is removed with DeleteFileW, which refuses a
 // read-only one, so that attribute is cleared first.
 static bool remove_entry(Arena *a, String path) {
@@ -416,7 +431,7 @@ static bool remove_entry(Arena *a, String path) {
         SetFileAttributesW(wpath, writable ? writable : FILE_ATTRIBUTE_NORMAL);
     }
     if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileW(wpath) ? true : os_fail();
-    if (!(attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    if (!(attributes & FILE_ATTRIBUTE_REPARSE_POINT) || os_file_kind(path) == FILE_KIND_DIRECTORY) {
         Array<String> names = {};
         if (!os_list_directory(a, path, &names)) {
             array_free(&names);

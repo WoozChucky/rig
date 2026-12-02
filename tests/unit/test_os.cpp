@@ -8,15 +8,16 @@
 
 #include <time.h>  // time(), for the timeouts
 #ifndef _WIN32
-#include <errno.h>     // errno, EISDIR, EINVAL, ENOENT, ENOMEM (mincore's), ENOTDIR
-#include <fcntl.h>     // O_WRONLY, for the crash hook's child
-#include <signal.h>    // SIGSEGV, the touched reservation's death
-#include <spawn.h>     // posix_spawn, for the crash hook's child
-#include <stdlib.h>    // realpath, setenv, unsetenv
-#include <sys/mman.h>  // mincore
-#include <sys/stat.h>  // mkfifo
-#include <sys/wait.h>  // waitpid, WIFSIGNALED and WTERMSIG, for the crash hook's child
-#include <unistd.h>    // symlink, unlink, sysconf
+#include <errno.h>         // errno, EISDIR, EINVAL, ENOENT, ENOMEM (mincore's), ENOTDIR
+#include <fcntl.h>         // O_WRONLY, for the crash hook's child
+#include <signal.h>        // SIGSEGV, the touched reservation's death
+#include <spawn.h>         // posix_spawn, for the crash hook's child
+#include <stdlib.h>        // realpath, setenv, unsetenv
+#include <sys/mman.h>      // mincore
+#include <sys/resource.h>  // getrlimit, setrlimit, for a deep tree's removal
+#include <sys/stat.h>      // mkfifo
+#include <sys/wait.h>      // waitpid, WIFSIGNALED and WTERMSIG, for the crash hook's child
+#include <unistd.h>        // symlink, unlink, sysconf
 #endif
 
 #ifdef _WIN32
@@ -873,6 +874,38 @@ TEST(os_make_directories_makes_parents) {
     arena_free(&a);
 }
 
+TEST(os_make_new_directory_refuses_a_taken_name) {
+    // The cache's temporary directories are claimed so: a name anything
+    // has, a directory or a file, is refused, never shared, where
+    // os_make_directory would share a directory that's there.
+    Arena a = arena_make();
+    CHECK(os_remove_tree(str(".build/tests/make_new")));
+    CHECK(os_make_directories(str(".build/tests/make_new")));
+#ifdef _WIN32
+    const u32 EXISTS = ERROR_ALREADY_EXISTS;
+#else
+    const u32 EXISTS = EEXIST;
+#endif
+    bool taken = true;
+    CHECK(os_make_new_directory(str(".build/tests/make_new/d"), &taken));
+    CHECK(!taken);
+    CHECK_EQ(os_file_kind(str(".build/tests/make_new/d")), FILE_KIND_DIRECTORY);
+    CHECK(!os_make_new_directory(str(".build/tests/make_new/d"), &taken));
+    CHECK(taken);
+    CHECK_STR(os_error_message(&a), reason(&a, EXISTS));
+    CHECK(os_write_file(str(".build/tests/make_new/f"), str("")));
+    taken = false;
+    CHECK(!os_make_new_directory(str(".build/tests/make_new/f"), &taken));
+    CHECK(taken);
+    CHECK_STR(os_error_message(&a), reason(&a, EXISTS));
+    CHECK_EQ(os_file_kind(str(".build/tests/make_new/f")), FILE_KIND_FILE);
+    // A parent that isn't there fails otherwise: the name isn't taken.
+    CHECK(!os_make_new_directory(str(".build/tests/make_new/missing/d"), &taken));
+    CHECK(!taken);
+    CHECK(os_remove_tree(str(".build/tests/make_new")));
+    arena_free(&a);
+}
+
 TEST(os_rename_directory_refuses_an_existing_one) {
     // A tree goes into the cache by a rename, which must never replace a
     // tree there, not even an empty directory (which Linux's rename(2)
@@ -936,6 +969,64 @@ TEST(os_replace_file_replaces_the_target) {
     arena_free(&a);
 }
 
+#ifdef _WIN32
+// Closes the handle it's given after 100 ms, on a thread of its own: an
+// antivirus done with a file it was scanning.
+static DWORD WINAPI close_after_a_while(void *handle) {
+    Sleep(100);
+    CloseHandle((HANDLE)handle);
+    return 0;
+}
+
+// Opens `path` as a scanner may, without FILE_SHARE_DELETE, which keeps it,
+// and the directory it's in, from being renamed while it's open, and starts
+// the thread that lets it go. The thread, or null when the file wouldn't
+// open.
+static HANDLE hold_for_a_while(Arena *a, String path) {
+    HANDLE file = CreateFileW(to_wide(a, path), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return nullptr;
+    return CreateThread(nullptr, 0, close_after_a_while, file, 0, nullptr);
+}
+
+TEST(os_rename_waits_for_a_file_held_for_now) {
+    // A file just written into the cache, or a rig.lock, may be held open
+    // for a moment by an antivirus or the search indexer, and a rename is
+    // refused meanwhile: it's tried again, for up to 2 seconds, and goes
+    // once the file is let go.
+    Arena a = arena_make();
+    CHECK(os_remove_tree(str(".build/tests/held")));
+    CHECK(os_make_directories(str(".build/tests/held/from")));
+    CHECK(os_write_file(str(".build/tests/held/from/x.rig"), str("x\n")));
+    ULONGLONG started = GetTickCount64();
+    HANDLE thread = hold_for_a_while(&a, str(".build/tests/held/from/x.rig"));
+    CHECK(thread != nullptr);
+    CHECK(os_rename_directory(str(".build/tests/held/from"), str(".build/tests/held/to")));
+    CHECK(GetTickCount64() - started >= 80);  // the clock ticks every 16 ms or so
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    String text = {};
+    CHECK(os_read_file(&a, str(".build/tests/held/to/x.rig"), &text));
+    CHECK_STR(text, "x\n");
+    CHECK_EQ(os_file_kind(str(".build/tests/held/from")), FILE_KIND_NONE);
+
+    // A file renamed over one that's held, as rig.lock is.
+    CHECK(os_write_file(str(".build/tests/held/rig.lock"), str("rig.lock 1\n")));
+    CHECK(os_write_file(str(".build/tests/held/rig.lock.partial"), str("rig.lock 1\nmodule m\n")));
+    started = GetTickCount64();
+    thread = hold_for_a_while(&a, str(".build/tests/held/rig.lock"));
+    CHECK(thread != nullptr);
+    CHECK(os_replace_file(str(".build/tests/held/rig.lock.partial"), str(".build/tests/held/rig.lock")));
+    CHECK(GetTickCount64() - started >= 80);
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    CHECK(os_read_file(&a, str(".build/tests/held/rig.lock"), &text));
+    CHECK_STR(text, "rig.lock 1\nmodule m\n");
+    CHECK(os_remove_tree(str(".build/tests/held")));
+    arena_free(&a);
+}
+#endif
+
 TEST(os_remove_tree_keeps_what_links_reach) {
     // A tree goes with everything in it, at any depth. A link in it goes as
     // a link, and what it reaches stays: a tree in the cache with a link
@@ -973,6 +1064,31 @@ TEST(os_remove_tree_keeps_what_links_reach) {
     CHECK(os_remove_tree(str(".build/tests/remove_tree")));
     arena_free(&a);
 }
+
+#ifndef _WIN32
+TEST(os_remove_tree_removes_a_deep_tree_with_few_descriptors) {
+    // A library's tree may be 2000 directories deep (4096 bytes of path),
+    // more than the descriptors a process may have open (`ulimit -n`, 1024
+    // as a rule): removing it mustn't hold one a level. With the limit at
+    // 64, a tree 300 deep goes, its file at the bottom too.
+    Arena a = arena_make();
+    CHECK(os_remove_tree(str(".build/tests/remove_deep")));
+    String path = str(".build/tests/remove_deep");
+    for (int i = 0; i < 300; i++) path = string_printf(&a, STR_FMT "/d", STR_ARG(path));
+    CHECK(os_make_directories(path));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/f.rig", STR_ARG(path)), str("f\n")));
+    struct rlimit was = {};
+    CHECK(getrlimit(RLIMIT_NOFILE, &was) == 0);
+    struct rlimit low = was;
+    low.rlim_cur = 64;
+    CHECK(setrlimit(RLIMIT_NOFILE, &low) == 0);
+    bool removed = os_remove_tree(str(".build/tests/remove_deep"));
+    CHECK(setrlimit(RLIMIT_NOFILE, &was) == 0);
+    CHECK(removed);
+    CHECK_EQ(os_file_kind(str(".build/tests/remove_deep")), FILE_KIND_NONE);
+    arena_free(&a);
+}
+#endif
 
 TEST(os_process_id_is_this_process) {
     // Each rig's temporary directories in the cache carry its id, so two
