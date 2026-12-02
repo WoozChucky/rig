@@ -75,9 +75,9 @@
    - `Project` (`load.h:237-241`) is `directory`, `lock_path` and `own_module`.
    - `project_find(a, path, ...)` (`load.cpp:217-247`) starts at a main file's directory.
    - `module_find` (`load.cpp:249-277`) tries the project's own module, then the `dirs[]` loop: `PROJECT/modules`, place 1, place 2. The comment `(lock dependencies, #253)` in #252's plan, Decision 3, marks step 3's slot.
-   - `module_find` has three callers: `load_target` (`:483`), `module_loaded` (`:460`, a `#load` of a `module.rig`) and `add_preload` (`:610`). A new parameter reaches all three. A cached tree's directory is `sha256-HEX`, no module's name, so `module_loaded` never takes a `#load` of a cached `module.rig` for an `#import`.
+   - `module_find` has three callers: `load_target` (`:483`), `module_loaded` (`:460`, a `#load` of a `module.rig`) and `add_preload` (`:610`). A new parameter reaches all three, and `test_load.cpp`'s seven calls. A cached tree's directory is `sha256-HEX`, no module's name, so `module_loaded` never takes a `#load` of a cached `module.rig` for an `#import`.
    - `no_module_message` is at `:429-437`, and `load_target` calls `module_find` at `:483-486`.
-   - `load_program` copies a given project's three strings for a workspace (`:873-877`). New `Project` fields need copying there too. It hands the project to the driver at `:881` (`*options->project_found = l.project`), right after reading it, so anything `load_program` adds to `l.project` (the cache) must be set before that line, or a workspace never gets it.
+   - `load_program` copies a given project's three strings for a workspace (`:873-877`). New `Project` fields need copying there too. It hands the project to the driver at `:882` (`*options->project_found = l.project`), right after reading it, so anything `load_program` adds to `l.project` (the cache) must be set before that line, or a workspace never gets it.
    - `is_module_name` is at `:107`.
 2. **#252 tests this issue changes:**
    - `tests/unit/test_load.cpp:2973` `project_lock_module_line` uses `json https://x v1 sha256-0` and `json a` as lines "#253's, not read". Both become errors, so the test's lines get valid checksums, and its last two cases become `project_lock_dependency_mistakes` cases.
@@ -93,11 +93,13 @@
    - `CONTRIBUTING.md:39-43` ("Using rig") repeats the usage block, which gains the new commands with the spec's.
 5. **Checksums and archives today.**
    - `md5` is written for Rig: `base.cpp:357-452`, `base.h:367-372`, tested at `test_base.cpp:373-398`. That's the precedent for `sha256` and `crc32`.
-   - Nothing in `src/` hashes with SHA-256, computes a CRC-32, inflates or reads tar.
+   - Nothing in `src/` hashes with SHA-256, inflates or reads tar. The one CRC-32 is zlib's, below.
    - The zlib that LLVM was built with is stubbed out (`src/llvm_compression_stubs.cpp`; `build.bat` says it isn't shipped). `third_party/` holds only LLVM's and lld's licences.
+     - The stubs define zlib's own `extern "C" unsigned long crc32(unsigned long crc, const unsigned char *buf, unsigned int len)` (`:29`), a real CRC-32 that `llvm::crc32` calls. It stays, with zlib's signature, for LLVM.
+     - `base`'s `crc32(String, u32)` has C++ linkage, so it overloads that one: legal (one function of a name may have C linkage), and clean under `-Wall -Wextra` with the pinned clang (checked). The runner doesn't include the stubs, so there it's the only one.
 6. **`os.h` lacks most of what the cache needs.**
    - It has `os_read_file`, `os_write_file`, `os_file_exists`, `os_is_file` (#252), `os_make_directory` (one level, `:67`) and `os_list_directory` (sorted names, no kinds, `:71`).
-   - There's no environment lookup: the only `getenv` is `os_linux.cpp:468`'s `PWD`.
+   - There's no environment lookup: the only `getenv` rig calls is `os_linux.cpp:468`'s `PWD`. (`interp_c_functions.cpp:112` only hands C's `getenv` to interpreted programs.)
    - There's no rename, recursive removal or process id.
    - Windows paths go through `to_wide` (`os_windows.cpp:22`) with no `\\?\` prefix, so a path past 260 characters fails.
 7. **The runner** (`tests/runner.cpp` at `cd277c6c`):
@@ -350,7 +352,7 @@ String gzip_wrap(Arena *a, String deflated, String data, u8 flags);  // header (
   - write `src/` + 110 `n` + `/long.rig` (`z :: 3;\n`), and `src/deep/` + 95 `p` + `/prefixed.rig` (`w :: 4;\n`);
   - commit with `GIT_AUTHOR_DATE=2026-11-30T00:00:00Z GIT_COMMITTER_DATE=2026-11-30T00:00:00Z git commit` (each variable its own assignment; give the scratch repository a `user.name` and `user.email` first, which only change the commit id in the global header), tag `v1.0.0`, and run `git archive --format=tar.gz --prefix=rig-fixture-v1.0.0/ v1.0.0`.
 
-  That gives 490 bytes (10240 unpacked), holding a pax global header, a pax `path` header (the `src/nnn…/` directory entry's, Fact 9), a ustar `prefix` (both long files'), and a dynamic first block. Embed it in `test_archive.cpp` as `GIT_FIXTURE[]`, with this recipe in a comment.
+  That gives about 490 bytes (489 or 490: the commit id in the global header changes how it compresses), 10240 unpacked, holding a pax global header, a pax `path` header (the `src/nnn…/` directory entry's, Fact 9), a ustar `prefix` (both long files'), and a dynamic first block. Embed it in `test_archive.cpp` as `GIT_FIXTURE[]`, with this recipe in a comment.
 - [ ] **Step 2: Write the failing tests.**
   - `test_base.cpp`:
     - `sha256_matches_fips_180_4`: Fact 10's vectors, the boundary lengths in full:
@@ -367,7 +369,7 @@ String gzip_wrap(Arena *a, String deflated, String data, u8 flags);  // header (
     - `gzip_reads_git_archive`: `GIT_FIXTURE` unpacks to 10240 bytes, whose first header's name is `pax_global_header`.
     - `gzip_header_fields`: `gzip_wrap` with each of FEXTRA, FNAME, FCOMMENT and FHCRC, and all four, round-trips `"some text\n"`. A wrong FHCRC, `CM` = 7, a reserved flag, and a changed CRC-32 or `ISIZE` each give their message. Two members give the concatenation. A member followed by `"xyz"` is refused.
     - `inflate_survives_damage`: every prefix of `GIT_FIXTURE`, and the fixture with each byte in turn XOR `0x01`, `0x80` and `0xFF`, gives an error or (for a few flips) bytes whose CRC-32 check fails. It never crashes or trips an assert, in the debug build.
-- [ ] **Step 3: Run them to see them fail.** Run `bin\unit-tests.exe sha256`, `bin\unit-tests.exe crc32` and `bin\unit-tests.exe inflate`. Expected: compile errors, since `sha256`, `crc32` and `inflate` are undeclared.
+- [ ] **Step 3: Run them to see them fail.** Run `bin\unit-tests.exe sha256`, `bin\unit-tests.exe crc32` and `bin\unit-tests.exe inflate`. Expected: compile errors, since `sha256` and `inflate` are undeclared, and no `crc32` takes a `String` (the stubs' zlib one is declared, Fact 5).
 - [ ] **Step 4: Implement** Decisions 2, 3 and 7. The output grows in an `Array<u8>` (heap) and is copied into the arena once.
 - [ ] **Step 5: Run the tests** on both hosts' full commands. Expected: all pass.
 - [ ] **Step 6: Commit.** `git commit -m "Add SHA-256, CRC-32 and a gzip reader with Rig's own inflate"`, then push and open the draft PR.
@@ -410,7 +412,7 @@ String tar_gz(Arena *a, Array<Tar_Entry> entries, String global_comment);    // 
     - `empty.rig` (0 bytes);
     - `module.rig`;
     - `src/b.rig`;
-    - the 123-byte `src/nnn…/long.rig` and the 117-byte `src/deep/ppp…/prefixed.rig`, each from the ustar prefix.
+    - `src/nnn…/long.rig` and `src/deep/ppp…/prefixed.rig`, paths of 123 and 117 bytes, each from the ustar prefix.
 
     The `src/nnn…/` directory's name comes from its pax `path` header: read without it, that entry would be `HASH.data`, a second top directory, and refused.
 
@@ -482,11 +484,11 @@ String tar_gz(Arena *a, Array<Tar_Entry> entries, String global_comment);    // 
 - Create:
   - `src/cache.h` and `src/cache.cpp`, `tests/unit/test_cache.cpp`;
   - `tests/projects/not_fetched/`:
-    - `rig.lock`: `rig.lock 1\njson https://github.com/WoozChucky/rig-json v0.1.0 sha256-` + 64 `0f`;
+    - `rig.lock`: `rig.lock 1\njson https://github.com/WoozChucky/rig-json v0.1.0 sha256-` + `0f` 32 times (64 hex digits);
     - `errors/import_not_fetched.rig` with its `.err`;
     - `errors/import_unknown.rig` with its `.err`;
   - `tests/projects/modules_before_lock/`:
-    - `rig.lock`: `rig.lock 1\ngreet https://github.com/WoozChucky/rig-greet v0.1.0 sha256-` + 64 `0f`, a tree no archive holds. It has no `fetch.out`, so the runner never fetches it (Decision 15), and a lookup that wrongly tried the lock before `modules/` would fail with "isn't in the cache";
+    - `rig.lock`: `rig.lock 1\ngreet https://github.com/WoozChucky/rig-greet v0.1.0 sha256-` + `0f` 32 times, a tree no archive holds. It has no `fetch.out`, so the runner never fetches it (Decision 15), and a lookup that wrongly tried the lock before `modules/` would fail with "isn't in the cache";
     - `modules/greet/module.rig`;
     - `tests/uses_project_greet.rig` with its `.out`;
   - `tests/projects/bad_dependency/`: `rig.lock` (`rig.lock 1\njson https://x v1 sha256-AB\n`), and `errors/any.rig` with its `.err`.
@@ -532,7 +534,7 @@ bool os_environment(Arena *a, String name, String *value);  // false when unset;
       - `gone` → `{}`, with `why` = `'gone' (v1) isn't in the cache; run rig fetch`;
       - a tree with no `module.rig` → Decision 11's message;
       - `Nope` → `{}`, with `looked` = `PROJECT/modules`, `PROJECT/rig.lock`, place 1 and place 2;
-      - `Project.cache` empty with `cache_failure` set → `'util' (v1) is in rig.lock, but there's no cache directory: …`, while `Nope` is still "there's no module".
+      - `Project.cache` empty with `cache_failure` set → `'Basic' (v1) is in rig.lock, but there's no cache directory: …` (not `util`, which `PROJECT/modules` still gives first), while `Nope` is still "there's no module".
     - `workspace_keeps_the_lock`: `Load_Options.project` with dependencies reaches a cached module from a workspace main file elsewhere.
   - `test_cache.cpp`, `cache_directory_rules`:
     - **Windows** (`windows` true): `RIG_CACHE` = `x\c` from `C:\w` → `C:\w\x\c`; LOCALAPPDATA `C:\Users\João Silva\AppData\Local` → `…\Local\rig\cache`; LOCALAPPDATA relative or empty, with no `RIG_CACHE` → `there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set`.
@@ -541,14 +543,14 @@ bool os_environment(Arena *a, String name, String *value);  // false when unset;
 - [ ] **Step 2: Run them to see them fail.** Run `bin\unit-tests.exe lock_dependency` and `bin\unit-tests.exe cache_directory`. Expected: compile errors, since `Lock_Dependency` is undeclared.
 - [ ] **Step 3: Implement** Decisions 8, 9 and 11.
   - `project_read_lock` reads every line, and `project_find` calls `project_find_in`.
-  - `load_program` sets `cache` and `cache_failure` before it fills `*options->project_found` (`:881`, Fact 1), and copies `dependencies`, `cache` and `cache_failure` for a workspace (`:873-877`).
+  - `load_program` sets `cache` and `cache_failure` before it fills `*options->project_found` (`:882`, Fact 1), and copies `dependencies`, `cache` and `cache_failure` for a workspace (`:873-877`).
   - `module_find`'s new `why` reaches its three callers (Fact 1): `load_target` says it in place of `no_module_message`; `module_loaded` and `add_preload` pass one and ignore it (Preload is never looked for in the lock).
   - `os_environment` uses `GetEnvironmentVariableW` on Windows (UTF-16 to UTF-8) and `getenv` on Linux.
 - [ ] **Step 4: The runner and the end-to-end tests.**
   - The runner: Decision 15's `RIG_CACHE` and `@CACHE@`, documented in its header and in `CONTRIBUTING.md`.
   - `tests/projects/not_fetched`:
-    - `import_not_fetched.rig` is `#import "json";\n\nmain :: () {}\n`, and its `.err` is `@PROJECT@/errors/import_not_fetched.rig:1:9: error: 'json' (v0.1.0) isn't in the cache; run rig fetch`, then the line and caret.
-    - `import_unknown.rig` imports `nope`: `there's no module 'nope' (looked in @PROJECT@/modules, @PROJECT@/rig.lock, @BIN_MODULES@ and @MODULES@)`.
+    - `import_not_fetched.rig` is `#import "json";\n\nmain :: () {}\n`, and its `.err` is `tests/projects/not_fetched/errors/import_not_fetched.rig:1:9: error: 'json' (v0.1.0) isn't in the cache; run rig fetch`, then the line and caret. (The main file is named as the runner passes it, relative, as in `tests/errors`; `@PROJECT@` stands only for the absolute paths rig makes.)
+    - `import_unknown.rig` imports `nope`, written as `import_not_fetched.rig` is: `tests/projects/not_fetched/errors/import_unknown.rig:1:9: error: there's no module 'nope' (looked in @PROJECT@/modules, @PROJECT@/rig.lock, @BIN_MODULES@ and @MODULES@)`.
   - `modules_before_lock`: `module.rig` declares `#import "Basic"; greet :: () { print_line("the project's own greet"); }`, and the test prints that line, compiled, interpreted and checked, with an empty cache.
   - `bad_dependency/errors/any.err`: `rig: error: @PROJECT@/rig.lock:2: 'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits`.
 - [ ] **Step 5: Write the spec, then run the tests.** Write the sections above and add the `## Changed` entries. Then run both hosts' full commands. Expected: everything passes, the spec example included, and #252's project tests are unchanged.
@@ -670,7 +672,7 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
   - **Archives:** Decision 15's generation, before any test. The bad ones go in `.build/tests/archives/bad/NAME.tar.gz`, one per Task 2 refusal of an entry, plus `no_module` (a tree without `module.rig`, for Task 6). `.build/tests/archives/greetings-tampered/v0.1.0.tar.gz` is v0.1.0 with `"Howdy, "`.
   - **Projects:** fetching before a project's programs (Decision 15).
   - `tests/projects/locked/tests/uses_greet.rig` is `#import "greet";\n\n#run { greet("while compiling"); }\n\nmain :: () {\n    greet("lock");\n}\n`. Its `.build.out` is `Hello, while compiling`, and its `.out` is `Hello, lock`. It's interpreted too, its output the two lines.
-  - `errors/hidden_name.rig` is `G :: #import "greet";\n\nmain :: () {\n    G.salutation();\n}\n`. Its `.err` is `'salutation' isn't one of greet's public names; it's #scope_module, at @CACHE@/sha256-3dc7…09595/words.rig:2:1`, at `salutation`.
+  - `errors/hidden_name.rig` is `G :: #import "greet";\n\nmain :: () {\n    G.salutation();\n}\n`. Its `.err` is `tests/projects/locked/errors/hidden_name.rig:4:7: error: 'salutation' isn't one of greet's public names; it's #scope_module, at @CACHE@/sha256-3dc7…09595/words.rig:2:1`, then the line and the caret at `salutation`. `@CACHE@` is a fourth place of `with_module_placeholders` (`:469`), so on Windows the rest of the path's `\` become `/` as after the others.
   - **The fetch cases,** each `report`ed by name:
     - `fetch_fills_the_cache`: a lock with `greet` (`file://ARCH/greetings`, absolute) and `shout`, and an empty cache.
       - `rig build` fails with `import_not_fetched`'s message.
@@ -681,6 +683,7 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
     - `fetch_checksum_mismatch`: a lock line pointing at `greetings-tampered` with v0.1.0's checksum gives exactly `rig: error: 'greet' (v0.1.0) from file://ARCH/greetings-tampered has the checksum sha256-<tampered>, but rig.lock says sha256-3dc7…09595; nothing was stored`. It exits 1, and the cache holds no `sha256-*` and no `.partial-*`.
     - `fetch_refuses_bad_archives`: one lock with a line per bad archive (`bad_link file://ARCH/bad link sha256-0f…`, and so on) gives each refusal, in lock order, as `rig: error: ARCH/bad/link.tar.gz: 'bad-link/l.rig' is a symbolic link; …`. It exits 1 with nothing stored.
     - `fetch_missing_archive`: `rig: error: 'greet' (v9): cannot read 'ARCH/greetings/v9.tar.gz': @NO_SUCH_FILE@`.
+    - In these messages an archive's path is `file_url_archive`'s, absolute with the host's separators (`C:\m\v1.tar.gz`, Step 1), so on Windows the cases expect `ARCH\bad\link.tar.gz` and `ARCH\greetings\v9.tar.gz`, ARCH there with `\` too. A URL (`from file://ARCH/greetings-tampered`) is as the lock writes it, with `/`.
     - `fetch_https_not_yet`: a lock with `json https://github.com/WoozChucky/rig-json v0.1.0 …` and `greet` prints `fetched greet v0.1.0`, then the https message on stderr, and exits 1.
     - `fetch_without_a_lock`: `rig: error: there's no rig.lock in 'DIR' or above it; rig get makes one`, exit 1.
     - `fetch_verify`:
@@ -714,8 +717,9 @@ String lock_set_dependency(Arena *a, String text, const Lock_Dependency *depende
 // `url` as the lock keeps it (Decision 12): '/' separators, %20, %25, %XX for control bytes.
 String file_url_written(Arena *a, String url);
 // The name rig get gives url's library: its own lock's module line among `files`, else the URL's last segment
-// without "rig-"; false with *why (a library lock that isn't right, or a name that isn't a module's).
-bool library_name(Arena *a, String url, Array<Archive_File> files, String *name, String *why);
+// without "rig-"; false with *why (a library lock that isn't right, "SOURCE's rig.lock:LINE: MESSAGE", or a name
+// that isn't a module's). `source` is what messages name the archive by (fetch_files' *source).
+bool library_name(Arena *a, String url, String source, Array<Archive_File> files, String *name, String *why);
 int command_get(Arena *a, Array<String> words, void (*print_usage)());
 ```
 
@@ -728,7 +732,7 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)());
     - an archive whose `rig.lock` says `module greet`, from `file://x/greetings` → `greet`;
     - `file://x/rig-shout` with no lock → `shout`;
     - `file://x/rig-my-lib` → `'my-lib', from file://x/rig-my-lib, isn't a module's name; choose one with as NAME`;
-    - a library lock `rig.lock 2` → `ARCHIVE's rig.lock:1: rig.lock format 2 isn't one this rig reads; it reads 1`.
+    - a library lock `rig.lock 2`, with `source` `ARCHIVE` → `ARCHIVE's rig.lock:1: rig.lock format 2 isn't one this rig reads; it reads 1`.
 - [ ] **Step 2: Run them to see them fail.** Run `bin\unit-tests.exe lock_set` and `bin\unit-tests.exe library_name`. Expected: compile errors.
 - [ ] **Step 3: Implement** Decision 14. The usage becomes (in `main.cpp`, the spec and `CONTRIBUTING.md`):
   ```
@@ -753,10 +757,10 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)());
     - a lock with `greet file:///elsewhere …`: `'greet' is already file:///elsewhere; choose another name with as NAME`;
     - `as x-y`, `as Preload`, and `as app` with `module app` in the lock;
     - `rig-my-lib`, a copy of `rig-shout` packed by the runner;
-    - `bad/no_module`: `ARCH/bad/no_module.tar.gz: it has no module.rig in its top directory, so it's no Rig module`;
+    - `bad/no_module`: `ARCH/bad/no_module.tar.gz: it has no module.rig in its top directory, so it's no Rig module` (the archive's path with the host's separators, as in Task 5's cases);
     - a bad archive (`bad/link`), with no lock before, leaves no lock;
     - `rig get file://ARCH/greetings` (no tag): `'file://ARCH/greetings' names no tag; write URL@TAG, as in rig get file://archives/rig-json@v0.1.0`;
-    - `rig get https://github.com/WoozChucky/rig-json@v0.1.0`: the https message.
+    - `rig get https://github.com/WoozChucky/rig-json@v0.1.0`: the https message. Nothing is fetched to read a library lock from, so its name is `as NAME`'s, else the URL's last segment without `rig-`: `'json' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch https:// URLs yet, only file:// ones`.
   - `get_keeps_a_hand_written_lock`: a CRLF lock with comments, its dependency lines single-spaced and out of order, gets its line inserted with `\r\n`. The dependency lines come out sorted and aligned, and everything else is unchanged.
   - `COMMAND_CASES`: `rig get`, `rig get X@1 as`, `rig get X@1 as n extra` and `rig get X@1 frob` each exit 2 with the usage.
 - [ ] **Step 5: The docs.**
