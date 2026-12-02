@@ -250,13 +250,18 @@ static bool pe_section(const Pe_File *pe, u64 rva, u64 *entry) {
 }
 
 // Where the RVA `rva` is in the file: its offset in its section, after the
-// section's place in the file (at 20). False when no section holds it; a
-// place past the file's end is refused when it's read.
+// section's place in the file (at 20). False when no section holds it, or
+// it's in the section's tail that the file has no bytes of (past its size
+// in the file, at 16), which the loader fills with zeros: the file's bytes
+// at that place are whatever follows the section's. A place past the
+// file's end is refused when it's read.
 static bool pe_place(const Pe_File *pe, u64 rva, u64 *place) {
-    u64 entry = 0, start = 0, file_offset = 0;
+    u64 entry = 0, start = 0, raw_size = 0, file_offset = 0;
     if (!pe_section(pe, rva, &entry)) return false;
     file_number(pe->bytes, entry + 12, 4, &start);
+    file_number(pe->bytes, entry + 16, 4, &raw_size);
     file_number(pe->bytes, entry + 20, 4, &file_offset);
+    if (rva - start >= raw_size) return false;
     *place = rva - start + file_offset;
     return true;
 }

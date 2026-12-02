@@ -9,6 +9,10 @@
 
 #include "test.h"
 
+#ifndef _WIN32
+#include <unistd.h>  // symlink
+#endif
+
 // .build/tests/library/NAME, emptied of what an earlier run left and made
 // again, as an absolute path in the host's form, for a test's files.
 static String library_test_directory(Arena *a, const char *name) {
@@ -496,14 +500,19 @@ TEST(system_library_linux) {
     array_free(&files.looked);
 
     // libGL.so.1.7.0's N isn't one number, and libGL.so.x's is no number
-    // at all: neither is the soname form ldconfig makes. (libGL.so., with
-    // no N, would be another, but Windows drops a name's last dot.)
+    // at all: neither is the soname form ldconfig makes.
     library_test_write(&a, dir, "a/libGL.so.1.7.0", elf);
     library_test_write(&a, dir, "a/libGL.so.x", elf);
     system_library_find(&a, &host, str("GL"), &files);
     CHECK_STR(files.dynamic_file, "");
     CHECK_STR(files.run_file, "");
     array_free(&files.looked);
+    // Nor is libGL.so., with no N, which is asked directly: Windows drops a
+    // name's last dot, so no file of that name can be made there.
+    String number = {};
+    CHECK(!numbered_library(str("libGL.so."), str("libGL.so."), &number));
+    CHECK(numbered_library(str("libGL.so.1"), str("libGL.so."), &number));
+    CHECK_STR(number, "1");
 
     // libm.so is a linker script: it's what links, and a #run loads the
     // highest libm.so.N beside it.
@@ -550,6 +559,25 @@ TEST(system_library_linux) {
     CHECK_STR(files.dynamic_file, string_cstr(&a, library_test_path(&a, dir, "b/libpng.so")));
     CHECK_STR(files.run_file, string_cstr(&a, library_test_path(&a, dir, "b/libpng.so")));
     array_free(&files.looked);
+
+#ifndef _WIN32
+    // As a real system has them: libsym.so.1 a symlink to the file,
+    // libsym.so.1.2.3, which isn't the soname form. The link is what's
+    // found, and with a libsym.so link to the same ELF file, that one.
+    String sym_one = library_test_path(&a, dir, "a/libsym.so.1");
+    String sym_plain = library_test_path(&a, dir, "a/libsym.so");
+    library_test_write(&a, dir, "a/libsym.so.1.2.3", elf);
+    CHECK(symlink("libsym.so.1.2.3", string_cstr(&a, sym_one)) == 0);
+    system_library_find(&a, &host, str("sym"), &files);
+    CHECK_STR(files.dynamic_file, string_cstr(&a, sym_one));
+    CHECK_STR(files.run_file, string_cstr(&a, sym_one));
+    array_free(&files.looked);
+    CHECK(symlink("libsym.so.1.2.3", string_cstr(&a, sym_plain)) == 0);
+    system_library_find(&a, &host, str("sym"), &files);
+    CHECK_STR(files.dynamic_file, string_cstr(&a, sym_plain));
+    CHECK_STR(files.run_file, string_cstr(&a, sym_plain));
+    array_free(&files.looked);
+#endif
 
     // Not found, with every directory in the message; a directory that
     // isn't there is passed over.
@@ -692,6 +720,23 @@ TEST(dll_exports_refuses) {
     put_le((u8 *)unended.data + names - 0x2000 + 0x400, 0x2000 + TEST_DLL_SIZE - 0x400 - 2, 4);
     memset((u8 *)unended.data + TEST_DLL_SIZE - 2, 'x', 2);
     check_refused(&a, unended, damaged);
+
+    // An empty name: its RVA at a zero byte, the export directory's first
+    // (Characteristics, which is 0).
+    String empty = string_copy(&a, test_dll(&a));
+    put_le((u8 *)empty.data + names - 0x2000 + 0x400, 0x2000, 4);
+    check_refused(&a, empty, damaged);
+
+    // A name's RVA in .rdata's tail that the file has no bytes of, when
+    // the file goes on after the section's bytes: what's there in the
+    // file isn't the section's, which the loader fills with zeros. .rdata
+    // here holds 0x200 bytes in the file, and the name's place would be
+    // 0x100 past them, where "tail" is written.
+    String tail = string_copy(&a, test_dll(&a));
+    put_le((u8 *)tail.data + 0x148 + 40 + 16, 0x200, 4);
+    put_le((u8 *)tail.data + names - 0x2000 + 0x400, 0x2300, 4);
+    memcpy((u8 *)tail.data + 0x700, "tail", 5);
+    check_refused(&a, tail, damaged);
     arena_free(&a);
 }
 
@@ -807,12 +852,16 @@ TEST(import_library_detection) {
     add_archive_member(&bytes, "big.obj/", import_object(&a, "x", "x", 2));
     CHECK(!is_import_library(archive_bytes(&a, &bytes)));
 
-    // A member whose size runs past the file's end, or isn't a number.
+    // A member whose size runs past the file's end, or isn't a number, or
+    // is one followed by something other than spaces.
     String cut = test_import_library(&a);
     CHECK(!is_import_library(string_slice(cut, 0, cut.count - 30)));
     String wrong_size = string_copy(&a, test_import_library(&a));
     memcpy((u8 *)wrong_size.data + 8 + 48, "x         ", 10);
     CHECK(!is_import_library(wrong_size));
+    String unpadded_size = string_copy(&a, test_import_library(&a));
+    memcpy((u8 *)unpadded_size.data + 8 + 48, "24x       ", 10);
+    CHECK(!is_import_library(unpadded_size));
 
 #ifdef _WIN32
     // What lld-link itself writes: an import library from import_definition's
@@ -879,12 +928,26 @@ TEST(elf_soname_reads) {
     CHECK(elf_soname(&a, make_test_elf(&a, nullptr), &soname));
     CHECK_STR(soname, "");
 
-    // Not ELF64: a linker script, nothing, a 32-bit ELF.
+    // Not little-endian ELF64: a linker script, nothing, a 32-bit ELF, a
+    // big-endian one.
     CHECK(!elf_soname(&a, str("/* GNU ld script */\nGROUP ( libm.so.6 )\n"), &soname));
     CHECK(!elf_soname(&a, {}, &soname));
     String elf32 = string_copy(&a, make_test_elf(&a, "libgreet.so.3"));
     ((u8 *)elf32.data)[4] = 1;
     CHECK(!elf_soname(&a, elf32, &soname));
+    String big_endian = string_copy(&a, make_test_elf(&a, "libgreet.so.3"));
+    ((u8 *)big_endian.data)[5] = 2;
+    CHECK(!elf_soname(&a, big_endian, &soname));
+
+    // Program headers 40 bytes apart (e_phentsize), fewer than ELF64's 56:
+    // no SONAME is read through them, though each holds the fields read.
+    String narrow = string_copy(&a, make_test_elf(&a, "libgreet.so.3"));
+    u8 *headers = (u8 *)narrow.data;
+    put_le(headers + 54, 40, 2);
+    for (int i = 1; i < 3; i++) memmove(headers + 64 + 40 * i, headers + 64 + 56 * i, 40);
+    soname = str("left over");
+    CHECK(elf_soname(&a, narrow, &soname));
+    CHECK_STR(soname, "");
 
     // Damaged past the header: DT_SONAME past the string table's end, and
     // a PT_DYNAMIC past the file's. ELF still, with no SONAME to give.

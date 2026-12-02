@@ -92,8 +92,9 @@ struct Dll_Export {
 // export directory exports nothing. False for anything else, with *why
 // "it isn't a 64-bit Windows DLL" (no PE, a 32-bit or another machine's
 // file, an executable that isn't a DLL), or "its export table is damaged"
-// (a place in it no section holds, or that is past the file's end, an
-// ordinal past the table of functions, a name with no end); *exports is
+// (a place in it no section holds, or whose bytes the file doesn't have,
+// past its section's or the file's end, an ordinal past the table of
+// functions, a name that is empty or has no end); *exports is
 // then as it was. Never reads past `bytes`.
 bool dll_exports(Arena *a, String bytes, Array<Dll_Export> *exports, String *why);
 
