@@ -53,8 +53,13 @@ bool file_url_archive(Arena *a, String project_directory, String url, String tag
         directory[count++] = c;
     }
     // Nothing would be the project's own directory, or with the tag's '/'
-    // the root: neither is a place anyone means.
-    if (count == 0) {
+    // the root: neither is a place anyone means. Nor is a directory of
+    // separators alone, which is the root too, and on Windows, written
+    // "//TAG.tar.gz", a share on a server the tag names, reached over the
+    // network.
+    s64 separators = 0;
+    while (separators < count && is_separator(directory[separators], HOST_IS_WINDOWS)) separators++;
+    if (separators == count) {
         *why = string_printf(a, "'" STR_FMT "' names no directory", STR_ARG(shown));
         return false;
     }

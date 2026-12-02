@@ -88,6 +88,11 @@ TEST(file_url_archive_rules) {
     CHECK(!found);
     CHECK_STR(url_archive(&a, project, "file://x%", "v1", &found), "'file://x%' has a bad escape");
     CHECK(!found);
+    // The escape's digits must be inside the URL: here the byte past its end
+    // is a hex digit, so a check that reads one byte too far would decode it.
+    CHECK_STR(url_archive(&a, project, String{(const u8 *)"file://x%2f", 10}, "v1", &found),
+              "'file://x%2' has a bad escape");
+    CHECK(!found);
     // A zero byte, escaped or as it is (a lock's word may hold one), would
     // end the path where the system reads it, naming another file.
     CHECK_STR(url_archive(&a, project, "file://x%00y", "v1", &found),
@@ -100,6 +105,16 @@ TEST(file_url_archive_rules) {
     // nor the root.
     CHECK_STR(url_archive(&a, project, "file://", "v1", &found), "'file://' names no directory");
     CHECK(!found);
+    // Nor does a directory of separators alone: it would be the root, and on
+    // Windows "//TAG.tar.gz" would be a share on a server named by the tag.
+    CHECK_STR(url_archive(&a, project, "file:///", "v1", &found), "'file:///' names no directory");
+    CHECK(!found);
+    CHECK_STR(url_archive(&a, project, "file:////%2F", "v1", &found), "'file:////%2F' names no directory");
+    CHECK(!found);
+#ifdef _WIN32
+    CHECK_STR(url_archive(&a, project, "file://\\", "v1", &found), "'file://\\' names no directory");
+    CHECK(!found);
+#endif
     // Only a file:// URL names an archive on the disk.
     CHECK_STR(url_archive(&a, project, "https://github.com/WoozChucky/rig-json", "v1", &found),
               "'https://github.com/WoozChucky/rig-json' isn't a file:// URL");

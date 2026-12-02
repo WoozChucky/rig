@@ -203,7 +203,9 @@
 // the build then works, and a second rig fetch does nothing.
 // fetch_from_a_subdirectory: rig fetch in app/sub finds app/rig.lock, whose
 // relative file:// URL is from app. fetch_from_a_directory_with_a_space: a
-// mirror under "mirror dir é", and a cache under "cache dir é".
+// mirror under "mirror dir é", a cache under "cache dir é", and the project
+// under "app dir é", the mirror named by an absolute URL, then by a
+// relative one.
 // fetch_checksum_mismatch: greetings-tampered under v0.1.0's checksum is
 // refused, nothing stored. fetch_refuses_bad_archives: a line for each bad
 // archive, each refused in the lock's order, nothing stored.
@@ -217,9 +219,10 @@
 // and leaves it as it is. fetch_verify_link (Linux): a link in a tree is
 // refused by rig fetch --verify, and left. fetch_bad_lock: a lock that
 // isn't right is said by rig fetch as rig build says it. fetch_bad_url: a
-// file:// URL with a bad escape. fetch_without_a_cache_directory: with no
-// variable naming a cache, a lock with a dependency line is refused, and
-// one with none does nothing.
+// file:// URL with a bad escape. fetch_cannot_install: RIG_CACHE names a
+// regular file, so the tree can't be installed; the file is left.
+// fetch_without_a_cache_directory: with no variable naming a cache, a lock
+// with a dependency line is refused, and one with none does nothing.
 //
 // Then a few fixed cases: tests/build/optimised_c's copies of tests/run's
 // programs, the same byte for byte (optimised_copies_test), rig build
@@ -4715,9 +4718,9 @@ static bool library_entries(Arena *a, String dir, String name, Array<Tar_Entry> 
 // (Fact 8 of the plan): a pax global header whose comment is a commit's id,
 // 40 zeros here, then the top directory `top`/, the directories and the
 // files, in their names' byte order, as a .tar.gz of stored blocks, written
-// to `archive`. `change`, when it isn't null, has the file named
-// TOP/`changed_file` given its bytes with each `change` made `to`. {} when
-// it's written, otherwise why not.
+// to `archive`. `changed_file`, when it isn't null, names the file
+// TOP/`changed_file` whose bytes get each `change` made `to`. {} when it's
+// written, otherwise why not.
 static String pack_library(Arena *a, String dir, String top, String archive, const char *changed_file = nullptr,
                            const char *change = nullptr, const char *to = nullptr) {
     Array<Tar_Entry> entries = {};
@@ -4748,7 +4751,8 @@ static String pack_library(Arena *a, String dir, String top, String archive, con
 // reason rig fetch must give for it, after its path: each of the tar
 // reader's refusals of an entry (src/archive.h), and a few of a whole
 // archive's, gzip's among them. fetch_refuses_bad_archives_test fetches
-// them all.
+// them all. No tag is a device's name (CON, PRN, AUX, NUL, COMn, LPTn):
+// Windows before 11 takes one with an extension, aux.tar.gz, for the device.
 struct Bad_Archive {
     String tag;
     String reason;
@@ -4824,7 +4828,7 @@ static String pack_bad_archives(Arena *a) {
          str("'bad-backslash/a\\..\\..\\x' holds a backslash, which Windows takes for a separator")},
         {"colon", {bad_entry("bad-colon/x:y.rig")}, 1, str("'bad-colon/x:y.rig' has a name Windows can't hold")},
         {"device", {bad_entry("bad-device/CON.rig")}, 1, str("'bad-device/CON.rig' has a name Windows can't hold")},
-        {"aux", {bad_entry("bad-aux/aux")}, 1, str("'bad-aux/aux' has a name Windows can't hold")},
+        {"auxname", {bad_entry("bad-aux/aux")}, 1, str("'bad-aux/aux' has a name Windows can't hold")},
         {"dot", {bad_entry("bad-dot/x.")}, 1, str("'bad-dot/x.' has a name Windows can't hold")},
         {"space", {bad_entry("bad-space/x ")}, 1, str("'bad-space/x ' has a name Windows can't hold")},
         {"newline", {bad_entry("bad-newline/new\nline")}, 1,
@@ -5100,8 +5104,10 @@ static String fetch_from_a_subdirectory_test(Arena *a, String rig) {
 }
 
 // fetch_from_a_directory_with_a_space: the mirror is under "mirror dir é",
-// written %20 in the URL, and the cache's directory has a space and an é
-// too; rig fetch fills it, and a build reads it.
+// written %20 in the URL, and the cache's directory and the project's have
+// a space and an é too; rig fetch fills the cache, and a build reads it.
+// Then, the cache emptied, the lock names the mirror by a URL relative to
+// the project, its é escaped, and rig fetch fills the cache again.
 static String fetch_from_a_directory_with_a_space_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "space", "cache dir \xC3\xA9");
     String archive = {};
@@ -5110,7 +5116,7 @@ static String fetch_from_a_directory_with_a_space_test(Arena *a, String rig) {
     String mirror_url = url_path(a, path_absolute(a, os_current_directory(a), mirror, HOST_IS_WINDOWS));
     String lock = string_printf(a, "rig.lock 1\ngreet file://" STR_FMT " v0.1.0 %s\n", STR_ARG(mirror_url),
                                 GREETINGS_V010);
-    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    String app = string_printf(a, STR_FMT "/app dir \xC3\xA9", STR_ARG(c.dir));
     if (!write_test_file(string_printf(a, STR_FMT "/v0.1.0.tar.gz", STR_ARG(mirror)), archive) ||
         !write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), lock) ||
         !write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(app)), str(GREET_MAIN))) {
@@ -5123,6 +5129,20 @@ static String fetch_from_a_directory_with_a_space_test(Arena *a, String rig) {
     String why = {};
     if (!run_rig_in(a, rig, app, &r, &why, "fetch")) return why;
     why = expect_result(a, "rig fetch", &r, 0, str("fetched greet v0.1.0\n"), {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, GREETINGS_V010);
+    if (why.count) return why;
+    why = build_and_run_main(a, rig, app, str("Hello, lock\n"));
+    if (why.count) return why;
+
+    os_remove_tree(c.cache);
+    lock = string_printf(a, "rig.lock 1\ngreet file://../mirror%%20dir%%20%%C3%%A9/greetings v0.1.0 %s\n",
+                         GREETINGS_V010);
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), lock)) {
+        return string_printf(a, "can't write the relative rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    if (!run_rig_in(a, rig, app, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch by a relative URL", &r, 0, str("fetched greet v0.1.0\n"), {});
     if (why.count) return why;
     why = expect_cache(a, c.cache, GREETINGS_V010);
     if (why.count) return why;
@@ -5354,6 +5374,34 @@ static String fetch_bad_url_test(Arena *a, String rig) {
     return expect_cache(a, c.cache, GREETINGS_V010);
 }
 
+// fetch_cannot_install: a tree that can't be installed, as RIG_CACHE names
+// a regular file, is said after the library's name and tag with
+// cache_install's reason, rig fetch exits 1, and the file is left. The
+// system's reason after the path differs by host, so it's taken as rig
+// gives it, as long as it's one line and not empty.
+static String fetch_cannot_install_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "cannot-install");
+    String why = write_case_lock(
+        a, &c,
+        string_printf(a, "greet " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
+    if (why.count) return why;
+    if (!os_write_file(c.cache, str("not a directory\n"))) {
+        return string_printf(a, "can't write " STR_FMT ": " STR_FMT, STR_ARG(c.cache), STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    String prefix = string_printf(a, "rig: error: 'greet' (v0.1.0): cannot write '" STR_FMT "': ", STR_ARG(c.cache));
+    String err = string_printf(a, STR_FMT "REASON\n", STR_ARG(prefix));
+    if (starts_with(r.err, string_cstr(a, prefix)) && ends_with(r.err, "\n")) {
+        String reason = string_slice(r.err, prefix.count, r.err.count - prefix.count - 1);
+        if (reason.count && !memchr(reason.data, '\n', (size_t)reason.count)) err = r.err;
+    }
+    why = expect_result(a, "rig fetch", &r, 1, {}, err);
+    if (why.count) return why;
+    if (os_file_kind(c.cache) != FILE_KIND_FILE) return str("rig fetch changed the file RIG_CACHE names");
+    return {};
+}
+
 // An environment variable as it was before a case unset it, to be put
 // back after it.
 struct Saved_Variable {
@@ -5441,7 +5489,8 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
 #endif
         {"fetch_bad_lock", fetch_bad_lock_test},
         {"fetch_bad_url", fetch_bad_url_test},
-        {"fetch_without_a_cache_directory", fetch_without_a_cache_directory_test},
+        {"fetch_cannot_install", fetch_cannot_install_test},
+        {"fetch_without_a_cache_directory",fetch_without_a_cache_directory_test},
     };
     os_make_directories(str(".build/tests/lock"));
     for (const Case &c : cases) {
