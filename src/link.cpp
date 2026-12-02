@@ -169,26 +169,33 @@ Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_
     for (s64 i = 0; i < objects.count; i++) array_add(&argv, objects[i]);
     // The program's libraries, in the order declared (spec 7.6), before the
     // C library, so a name a library defines is its own and not libc's. A
-    // shared library given by its path is recorded as needed by that path,
-    // where it may not be on another machine, unless it has a SONAME; given
-    // as -L DIR -l:FILE, it's recorded by its SONAME, or else by FILE, the
-    // name the program then asks the loader for, which finds the copy
-    // beside the program (-rpath, below). A system library's file is given
-    // by its path, as libc.so.6 is: the system's libraries have SONAMEs,
-    // and a libNAME.so linker script is read by ld.lld.
+    // shared library given by its path is recorded as needed by its SONAME
+    // when it has one, the name it's copied beside the program as, and
+    // else by that path, where it may not be on another machine. So one
+    // copied as its file's name (copy_as), which has no other SONAME, goes
+    // as -L DIR -l:FILE, recorded by FILE, the name the program then asks
+    // the loader for, which finds the copy beside the program (-rpath,
+    // below); every other by its path. Only those: the linker looks for
+    // each -l:FILE in every -L directory of the line, in their order, so of
+    // two files of one name in two directories it would take the first
+    // twice, and two libraries copied as their files' one name are refused
+    // before (choose_linking). A system library's file is given by its
+    // path, as libc.so.6 is: the system's libraries have SONAMEs, and a
+    // libNAME.so linker script is read by ld.lld.
     bool copied = false;
     for (s64 i = 0; i < libraries.count; i++) {
         const Link_Library *l = &libraries[i];
         if (l->copy_as.count) copied = true;
-        if (!l->dynamic || l->system) {
+        s64 slash = l->file.count;
+        while (slash > 0 && l->file.data[slash - 1] != '/') slash--;
+        String name = string_slice(l->file, slash, l->file.count - slash);
+        if (!l->dynamic || l->system || !string_eq(l->copy_as, name)) {
             array_add(&argv, l->file);
             continue;
         }
-        s64 slash = l->file.count;
-        while (slash > 0 && l->file.data[slash - 1] != '/') slash--;
         array_add(&argv, str("-L"));
         array_add(&argv, slash > 1 ? string_slice(l->file, 0, slash - 1) : str("/"));
-        array_add(&argv, string_printf(a, "-l:" STR_FMT, STR_ARG(string_slice(l->file, slash, l->file.count - slash))));
+        array_add(&argv, string_printf(a, "-l:" STR_FMT, STR_ARG(name)));
     }
     // The C library, its shared libraries by path, as the dynamic loader
     // loads them: libc itself, and libm, where glibc keeps most of C's

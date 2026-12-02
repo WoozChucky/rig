@@ -1,11 +1,18 @@
-// test_driver.cpp: rig build's names for what it writes (issue #12), and
-// how it chooses a program's libraries static or dynamic (choose_linking,
-// spec 7.6). The rest of rig build is tested end to end, by bin/run-tests.
+// test_driver.cpp: rig build's names for what it writes (issue #12), how
+// it chooses a program's libraries static or dynamic (choose_linking, spec
+// 7.6), copies them next to the program (copy_libraries), and, on Windows,
+// makes their import libraries (link_windows.cpp's make_import_library).
+// The rest of rig build is tested end to end, by bin/run-tests.
 // unit.cpp includes this after test_library.cpp, whose DLLs, import
 // libraries and ELF files made byte by byte these tests write as a
 // library's files.
 
 #include "test.h"
+
+#ifdef _WIN32
+#include <io.h>  // _chmod, for copy_libraries_onto_itself
+#endif
+#include <sys/stat.h>  // chmod, _S_IREAD
 
 TEST(program_name_is_the_file_name_without_rig) {
     CHECK_STR(program_name(str("tests/run/hello.rig")), "hello");
@@ -449,3 +456,234 @@ TEST(choose_linking_copy_clash) {
     diag_free(&d);
     arena_free(&a);
 }
+
+// A program under .build/tests/driver/NAME importing modules a and b,
+// which each declare a library, lib/A_NAME and lib/B_NAME, with a DLL and
+// a .so of their own (whose bytes aren't read under Windows' rules, nor a
+// .so's that isn't ELF under Linux'), and its choose_linking by Windows'
+// rules (`windows`) or Linux's.
+static String choose_two_names(Arena *a, const char *name, const char *a_name, const char *b_name, bool windows) {
+    String dir = driver_test_directory(a, name);
+    const char *modules[] = {"a", "b"};
+    const char *names[] = {a_name, b_name};
+    for (s64 i = 0; i < 2; i++) {
+        driver_test_write(a, dir, string_cstr(a, string_printf(a, "modules/%s/module.rig", modules[i])),
+                          string_printf(a, "#scope_module\ngreet :: #library \"lib/%s\";\n", names[i]));
+        driver_test_write(a, dir, string_cstr(a, string_printf(a, "modules/%s/lib/%s.dll", modules[i], names[i])),
+                          test_dll(a));
+        driver_test_write(a, dir, string_cstr(a, string_printf(a, "modules/%s/lib/lib%s.so", modules[i], names[i])),
+                          string_printf(a, "module %s's", modules[i]));
+    }
+    Diagnostics d = {};
+    Ast_File *tree = driver_test_program(a, dir, "#import \"a\";\n#import \"b\";\nmain :: () {}\n", &d);
+    Library_Host host = driver_test_host(a, dir, windows);
+    String chosen = choose(a, dir, tree, &d, &host, {});
+    array_free(&host.linux_directories);
+    diag_free(&d);
+    return chosen;
+}
+
+TEST(choose_linking_copy_clash_case) {
+    // Under Windows' rules, where a name's case doesn't matter, two DLLs
+    // whose names differ in case alone would be copied as one file; under
+    // Linux', two such .so files are two names.
+    Arena a = arena_make();
+    CHECK_STR(choose_two_names(&a, "choose_linking_copy_clash_case", "Greet", "greet", true),
+              "error: two libraries would be copied beside the program as 'greet.dll': "
+              "D/modules/a/lib/Greet.dll and D/modules/b/lib/greet.dll");
+    CHECK_STR(choose_two_names(&a, "choose_linking_copy_clash_case", "Greet", "greet", false),
+              "D/modules/a/lib/libGreet.so dynamic as libGreet.so\n"
+              "D/modules/b/lib/libgreet.so dynamic as libgreet.so\n");
+    // On Windows, any letter's case, as the system folds names': Ärger.dll
+    // is ärger.dll there. (On Linux os_fold_case folds only what Windows'
+    // rules fold here, the ASCII letters.)
+    if (HOST_IS_WINDOWS) {
+        CHECK_STR(choose_two_names(&a, "choose_linking_copy_clash_case", "\xC3\x84rger", "\xC3\xA4rger", true),
+                  "error: two libraries would be copied beside the program as '\xC3\xA4rger.dll': "
+                  "D/modules/a/lib/\xC3\x84rger.dll and D/modules/b/lib/\xC3\xA4rger.dll");
+    }
+    arena_free(&a);
+}
+
+TEST(choose_linking_branches_not_taken) {
+    // A --dynamic word naming a library declared only in a branch not
+    // taken, at any depth, is taken: one in an #if nested in such a branch,
+    // one in an else #if after it, and a module's, by MODULE.NAME, which
+    // names that module's alone.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_branches_not_taken");
+    driver_test_write(&a, dir, "modules/m/module.rig",
+                      str("#if false { other :: #system_library \"nosuch\"; }\n"));
+    driver_test_write(&a, dir, "modules/n/module.rig", str("n_value :: 1;\n"));
+    Diagnostics d = {};
+    Ast_File *tree = driver_test_program(&a, dir,
+                                         "#import \"m\";\n"
+                                         "#import \"n\";\n"
+                                         "#if false {\n"
+                                         "    #if true { nested :: #system_library \"nosuch\"; }\n"
+                                         "} else #if false {\n"
+                                         "    chained :: #system_library \"nosuch\";\n"
+                                         "} else #if true {\n"
+                                         "} else {\n"
+                                         "    last :: #system_library \"nosuch\";\n"
+                                         "}\n"
+                                         "main :: () {}\n",
+                                         &d);
+    Library_Host host = driver_test_host(&a, dir, HOST_IS_WINDOWS);
+    CHECK_STR(choose(&a, dir, tree, &d, &host, words({"nested", "chained", "last", "program.nested"})), "");
+    CHECK_STR(choose(&a, dir, tree, &d, &host, words({"other", "m.other"})), "");
+    CHECK_STR(choose(&a, dir, tree, &d, &host, words({"n.other"})),
+              "error: --dynamic n.other names no library of the program");
+    CHECK_STR(choose(&a, dir, tree, &d, &host, words({"program.other"})),
+              "error: --dynamic program.other names no library of the program");
+    CHECK_STR(choose(&a, dir, tree, &d, &host, words({"m.nested"})),
+              "error: --dynamic m.nested names no library of the program");
+    array_free(&host.linux_directories);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(copy_libraries_fails) {
+    // A library that can't be copied next to the program, there being a
+    // directory of its name there, says so; nothing is written.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "copy_libraries_fails");
+    driver_test_write(&a, dir, "lib/greet.dll", test_dll(&a));
+    CHECK(os_make_directories(string_printf(&a, STR_FMT "/out/greet.dll", STR_ARG(dir))));
+    Array<Link_Library> libraries = {};
+    Link_Library l = {};
+    l.file = string_printf(&a, STR_FMT "/lib/greet.dll", STR_ARG(dir));
+    l.dynamic = true;
+    l.copy_as = str("greet.dll");
+    array_add(&libraries, l);
+    String error = {};
+    CHECK(!copy_libraries(&a, libraries, string_printf(&a, STR_FMT "/out/main", STR_ARG(dir)), &error));
+    CHECK(starts_with(driver_test_shown(&a, dir, error), "cannot copy 'D/lib/greet.dll' to 'D/out/greet.dll': "));
+    CHECK(os_file_kind(string_printf(&a, STR_FMT "/out/greet.dll", STR_ARG(dir))) == FILE_KIND_DIRECTORY);
+    array_free(&libraries);
+    arena_free(&a);
+}
+
+TEST(copy_libraries_onto_itself) {
+    // A copy onto the library's own file, the program built into its
+    // directory, is skipped: the file, made read-only here, isn't written,
+    // which would fail.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "copy_libraries_onto_itself");
+    driver_test_write(&a, dir, "lib/greet.dll", str("greet's bytes"));
+    String file = string_printf(&a, STR_FMT "/lib/greet.dll", STR_ARG(dir));
+#ifdef _WIN32
+    CHECK(_chmod(string_cstr(&a, file), _S_IREAD) == 0);
+#else
+    CHECK(chmod(string_cstr(&a, file), 0444) == 0);
+#endif
+    Array<Link_Library> libraries = {};
+    Link_Library l = {};
+    l.file = path_absolute(&a, os_current_directory(&a), file, HOST_IS_WINDOWS);
+    l.dynamic = true;
+    l.copy_as = str("greet.dll");
+    array_add(&libraries, l);
+    String error = {};
+    CHECK(copy_libraries(&a, libraries, string_printf(&a, STR_FMT "/lib/main", STR_ARG(dir)), &error));
+    CHECK_STR(error, "");
+    String bytes = {};
+    CHECK(os_read_file(&a, file, &bytes));
+    CHECK_STR(bytes, "greet's bytes");
+    array_free(&libraries);
+    arena_free(&a);
+}
+
+#ifdef _WIN32
+// ---------------------------------------------------------------------------
+// Windows' import libraries (link_windows.cpp's make_import_library and
+// link_executable), made with the lld-link.exe beside bin/unit-tests.exe,
+// where build.bat puts it beside rig.exe.
+
+// make_import_library of `dll` as the program's library 3, in dir/imports,
+// with the lld-link at `lld_link`: true or false, and its .lib or error
+// (driver_test_shown) in *shown.
+static bool import_library_of(Arena *a, String dir, String lld_link, String dll, String *shown) {
+    String imports = string_printf(a, STR_FMT "/imports", STR_ARG(dir));
+    CHECK(os_make_directories(imports));
+    String library = {}, error = {};
+    bool ok = make_import_library(a, lld_link, dll, 3, imports, &library, &error);
+    *shown = driver_test_shown(a, dir, ok ? library : error);
+    return ok;
+}
+
+TEST(import_library_made_once) {
+    // The import library is imports/K-STEM.lib, made from K-STEM.def; a
+    // .def whose text is the one on disk, with its .lib there, isn't made
+    // again, and a DLL whose exports changed makes both again.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "import_library_made_once");
+    String lld_link = path_join(&a, os_executable_directory(&a), str("lld-link.exe"));
+    driver_test_write(&a, dir, "lib/greet.dll", test_dll(&a));
+    String dll = string_printf(&a, STR_FMT "/lib/greet.dll", STR_ARG(dir));
+    String library = string_printf(&a, STR_FMT "/imports/3-greet.lib", STR_ARG(dir));
+    String definition = string_printf(&a, STR_FMT "/imports/3-greet.def", STR_ARG(dir));
+    String shown = {}, bytes = {};
+    CHECK(import_library_of(&a, dir, lld_link, dll, &shown));
+    CHECK_STR(shown, "D/imports/3-greet.lib");
+    CHECK(os_read_file(&a, library, &bytes) && starts_with(bytes, "!<arch>\n"));
+    CHECK(os_read_file(&a, definition, &bytes) && contains(bytes, "greet_twice"));
+
+    // Made already: what's there is taken.
+    CHECK(os_write_file(library, str("made before")));
+    CHECK(import_library_of(&a, dir, lld_link, dll, &shown));
+    CHECK(os_read_file(&a, library, &bytes));
+    CHECK_STR(bytes, "made before");
+
+    // Another DLL's exports: made again.
+    const char *const names[] = {"greet_more"};
+    const Test_Export kinds[] = {TEST_EXPORT_CODE};
+    driver_test_write(&a, dir, "lib/greet.dll", make_test_dll(&a, names, kinds, 1));
+    CHECK(import_library_of(&a, dir, lld_link, dll, &shown));
+    CHECK(os_read_file(&a, library, &bytes) && starts_with(bytes, "!<arch>\n"));
+    CHECK(os_read_file(&a, definition, &bytes) && contains(bytes, "greet_more") && !contains(bytes, "greet_twice"));
+    arena_free(&a);
+}
+
+TEST(import_library_failed_leaves_none) {
+    // An import library lld-link failed to make leaves no .lib, the last
+    // one removed first, so the next build doesn't take it for a good one;
+    // in a directory whose name isn't ASCII too.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "import_library_jos\xC3\xA9");
+    driver_test_write(&a, dir, "lib/greet.dll", test_dll(&a));
+    driver_test_write(&a, dir, "imports/3-greet.lib", str("an old import library"));
+    driver_test_write(&a, dir, "imports/3-greet.def", str("an old DLL's names"));
+    String dll = string_printf(&a, STR_FMT "/lib/greet.dll", STR_ARG(dir));
+    String shown = {};
+    CHECK(!import_library_of(&a, dir, string_printf(&a, STR_FMT "/no-lld-link.exe", STR_ARG(dir)), dll, &shown));
+    CHECK(starts_with(shown, "couldn't run D/no-lld-link.exe: "));
+    CHECK(!os_file_exists(string_printf(&a, STR_FMT "/imports/3-greet.lib", STR_ARG(dir))));
+    arena_free(&a);
+}
+
+TEST(import_library_of_no_dll) {
+    // A file that isn't a DLL is rig's own error, naming it, from
+    // make_import_library and so from link_executable.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "import_library_of_no_dll");
+    String lld_link = path_join(&a, os_executable_directory(&a), str("lld-link.exe"));
+    driver_test_write(&a, dir, "lib/bad.dll", str("not a dll at all"));
+    String dll = path_absolute(&a, os_current_directory(&a), string_printf(&a, STR_FMT "/lib/bad.dll", STR_ARG(dir)),
+                               HOST_IS_WINDOWS);
+    String shown = {};
+    CHECK(!import_library_of(&a, dir, lld_link, dll, &shown));
+    CHECK_STR(shown, "rig: error: 'D/lib/bad.dll' isn't a 64-bit Windows DLL");
+    Array<Link_Library> libraries = {};
+    Link_Library l = {};
+    l.file = dll;
+    l.dynamic = true;
+    l.copy_as = str("bad.dll");
+    array_add(&libraries, l);
+    String error = {};
+    String output = string_printf(&a, STR_FMT "/main.exe", STR_ARG(dir));
+    CHECK(!link_executable(&a, TARGET_WINDOWS_X64, {}, libraries, dir, output, &error));
+    CHECK_STR(driver_test_shown(&a, dir, error), "rig: error: 'D/lib/bad.dll' isn't a 64-bit Windows DLL");
+    array_free(&libraries);
+    arena_free(&a);
+}
+#endif

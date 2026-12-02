@@ -144,17 +144,22 @@ TEST(link_command_windows_libraries) {
 }
 
 TEST(link_command_linux_libraries) {
-    // After the objects: a static library by its path, a dynamic one by
-    // its directory and file name, so the program needs it by its SONAME or
-    // file name and never by its path, and a system one by its path, as
-    // libc.so.6 is; then, since a library is copied next to the program, a
-    // RUNPATH of $ORIGIN, at the end.
+    // After the objects: a static library by its path; a dynamic one with
+    // no SONAME, copied as its file's name, by its directory and file name,
+    // so the program needs it by that name and never by its path; one with
+    // a SONAME by its path, the program needing it by its SONAME, and not
+    // by -l:, which would find module a's libgreet.so for module b's too;
+    // and a system one by its path, as libc.so.6 is; then, since a
+    // library is copied next to the program, a RUNPATH of $ORIGIN, at the
+    // end.
     Arena a = arena_make();
     Array<String> objects = strings({"p.o", "x.a"});
     Array<String> files = linux_rig_files(&a, str("DIR"));
     Array<Link_Library> libraries = {};
     array_add(&libraries, link_library("/l/libgreet.a", false, false, ""));
     array_add(&libraries, link_library("/l/libfast.so", true, false, "libfast.so"));
+    array_add(&libraries, link_library("/a/lib/libgreet.so", true, false, "libga.so.1"));
+    array_add(&libraries, link_library("/b/lib/libgreet.so", true, false, "libgb.so.1"));
     array_add(&libraries, link_library("/usr/lib/x86_64-linux-gnu/libz.so.1", true, true, ""));
     Array<String> argv = link_command_linux(&a, files, str("LIBC"), objects, libraries, str("p"));
     Array<String> expected = strings({
@@ -173,6 +178,8 @@ TEST(link_command_linux_libraries) {
         "-L",
         "/l",
         "-l:libfast.so",
+        "/a/lib/libgreet.so",
+        "/b/lib/libgreet.so",
         "/usr/lib/x86_64-linux-gnu/libz.so.1",
         "LIBC/libc.so.6",
         "--as-needed",

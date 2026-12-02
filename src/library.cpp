@@ -288,7 +288,7 @@ bool dll_exports(Arena *a, String bytes, Array<Dll_Export> *exports, String *why
     // The whole section table must be in the file.
     if (headers) headers = pe.sections + 40 * section_count <= (u64)bytes.count;
     if (!headers) {
-        *why = str("it isn't a 64-bit Windows DLL");
+        *why = str("isn't a 64-bit Windows DLL");
         return false;
     }
 
@@ -327,7 +327,7 @@ bool dll_exports(Arena *a, String bytes, Array<Dll_Export> *exports, String *why
     }
     if (!ok) {
         exports->count = first;
-        *why = str("its export table is damaged");
+        *why = str("is a DLL whose export table is damaged");
         return false;
     }
     return true;

@@ -159,8 +159,9 @@
 // must be the number in NAME/expected.exit (0 when there's none), its
 // stdout NAME/expected.build.out (what the top-level #runs print while
 // compiling, the build program's and then each workspace's, and no report:
-// --quiet, as for tests/run), and its stderr NAME/expected.err (its
-// placeholders as above), each empty when there's none.
+// --quiet, as for tests/run), and its stderr NAME/expected.err, or the
+// host's NAME/expected.windows.err or expected.linux.err (its placeholders
+// as above), each empty when there's none.
 // NAME/expected.programs names the executables rig must build, one a line,
 // without the host's suffix (.exe on Windows): each is run in the copy, and
 // must exit 0, write nothing to stderr, and print NAME/PROGRAM.out. Without
@@ -208,14 +209,16 @@
 // into both, and implib as dynamic but leaving the DLL's import library,
 // PATH.lib, beside it, as Visual Studio's linker does. Then each line I of
 // NAME/builds, `FLAGS... : COPIED...`, counted from 0, is `RIG build
-// main.rig -o out/I/main FLAGS... --quiet` in the copy (case_build_test): it
-// must exit 0, print NAME/expected.build.out and nothing on stderr, and
-// leave next to the program the dynamic libraries COPIED names by their
-// base names (greet: greet.dll on Windows, the soname= of its line or else
-// libgreet.so on Linux) and no other .dll or .so; the program, run by its
-// absolute path from the repository's root, so only its own directory can
-// hold its libraries, must print NAME/expected.out and exit with
-// NAME/expected.exit (0 without one). A case with an error file,
+// main.rig -o out/I/main FLAGS... --quiet` in the copy (case_build_test),
+// or without that -o when FLAGS give one, `-o PROGRAM`, the program's
+// directory then PROGRAM's, made if it isn't there: it must exit 0, print
+// NAME/expected.build.out and nothing on stderr, and leave next to the
+// program the dynamic libraries COPIED names by their base names (greet:
+// greet.dll on Windows, the soname= of its line or else libgreet.so on
+// Linux) and no other .dll or .so; the program, run by its absolute path
+// from the repository's root, so only its own directory can hold its
+// libraries, must print NAME/expected.out and exit with NAME/expected.exit
+// (0 without one). A case with an error file,
 // NAME/expected.err or the host's expected.windows.err or
 // expected.linux.err, has one build, which must exit 1, print it on stderr
 // (@PROJECT@ being the copy, absolute) and nothing on stdout, and make no
@@ -2170,8 +2173,9 @@ static Array<String> names_in(String list) {
 // A case of tests/build: the directory tests/build/NAME, holding build.rig,
 // copied to .build/tests/build/NAME (emptied first), where `RIG build
 // --quiet` runs with no file. Its exit code, stdout and stderr must be NAME's
-// expected.exit, expected.build.out and expected.err (0 and nothing without
-// them; expected.err's @NO_SUCH_FILE@ replaced, no_such_file_message), and
+// expected.exit, expected.build.out and expected.err, or the host's
+// expected.windows.err or expected.linux.err (0 and nothing without them;
+// the error file's @NO_SUCH_FILE@ replaced, no_such_file_message), and
 // no file expected.absent names, one a line, may be in the copy, as named,
 // with the host's executable suffix, or with its object file's: what a
 // workspace that failed must not have written. Each program
@@ -2187,7 +2191,9 @@ static String build_directory_test(Arena *a, String rig, String name) {
     if (why.count) return why;
     String expected_out = {}, expected_err = {}, programs = {}, absent = {};
     os_read_file(a, string_printf(a, STR_FMT "/expected.build.out", STR_ARG(source)), &expected_out);
-    if (os_read_file(a, string_printf(a, STR_FMT "/expected.err", STR_ARG(source)), &expected_err)) {
+    const char *host = HOST_IS_WINDOWS ? "windows" : "linux";
+    if (os_read_file(a, string_printf(a, STR_FMT "/expected.err", STR_ARG(source)), &expected_err) ||
+        os_read_file(a, string_printf(a, STR_FMT "/expected.%s.err", STR_ARG(source), host), &expected_err)) {
         expected_err = replace_all(a, expected_err, "@NO_SUCH_FILE@", no_such_file_message(a));
     }
     bool has_programs = os_read_file(a, string_printf(a, STR_FMT "/expected.programs", STR_ARG(source)), &programs);
@@ -4921,12 +4927,14 @@ static bool read_case_errors(Arena *a, String source, String *expected) {
 
 // Build `index` of a case, its line of `builds`, FLAGS... : COPIED...: rig
 // build main.rig -o out/INDEX/main FLAGS... --quiet in `dir`, the case's
-// copy. With an error file (`has_errors`, `expected_err`), rig must exit 1
-// with it on stderr, nothing on stdout, and make no program. Otherwise it
-// must exit 0, print expected.build.out (nothing without one) and nothing
-// on stderr, leave next to the program the dynamic libraries COPIED names
-// (copied_library_name) and no other, and the program, run by its absolute
-// path from here, the repository's root, as nothing on PATH or
+// copy, without the -o when FLAGS have their own, -o PROGRAM, whose
+// directory is then the program's (made first, as out/INDEX is). With an
+// error file (`has_errors`, `expected_err`), rig must exit 1 with it on
+// stderr, nothing on stdout, and make no program. Otherwise it must exit
+// 0, print expected.build.out (nothing without one) and nothing on
+// stderr, leave next to the program the dynamic libraries COPIED names
+// (copied_library_name) and no other, and the program, run by its
+// absolute path from here, the repository's root, as nothing on PATH or
 // LD_LIBRARY_PATH would find them, must print expected.out and exit with
 // expected.exit. {} when all that holds, otherwise why not.
 static String case_build_test(Arena *a, String rig, String source, String dir, Array<Case_Library> libraries,
@@ -4938,15 +4946,30 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
         array_free(&words);
         return string_printf(a, "the builds line '" STR_FMT "' has no ':'", STR_ARG(line));
     }
-    String out_dir = string_printf(a, STR_FMT "/out/%lld", STR_ARG(dir), (long long)index);
-    os_make_directories(out_dir);
+    // The program, out/INDEX/main unless FLAGS name it with -o, and its
+    // directory, made here.
     String program = string_printf(a, "out/%lld/main", (long long)index);
+    bool named = false;
+    for (s64 i = 0; i + 1 < colon; i++) {
+        if (!string_eq(words[i], str("-o"))) continue;
+        program = words[i + 1];
+        named = true;
+    }
+    s64 slash = program.count;
+    while (slash > 0 && program.data[slash - 1] != '/') slash--;
+    String out_dir = dir;
+    if (slash) {
+        out_dir = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(string_slice(program, 0, slash - 1)));
+    }
+    os_make_directories(out_dir);
     Array<String> argv = {};
     array_add(&argv, rig);
     array_add(&argv, str("build"));
     array_add(&argv, str("main.rig"));
-    array_add(&argv, str("-o"));
-    array_add(&argv, program);
+    if (!named) {
+        array_add(&argv, str("-o"));
+        array_add(&argv, program);
+    }
     for (s64 i = 0; i < colon; i++) array_add(&argv, words[i]);
     array_add(&argv, str("--quiet"));
     Process_Result built = {};

@@ -7,8 +7,8 @@
 // static libraries gave a program), and the import libraries of the
 // Universal C Runtime, ucrtbase.dll, and of kernel32.dll, made from the
 // names they export. build.bat puts all four beside rig.exe; a program
-// imports the two DLLs, which every Windows 10 and later has, and nothing
-// else.
+// imports the two DLLs, which every Windows 10 and later has, and besides
+// them only the DLLs of the libraries it links dynamically (below).
 //
 // Linux: ld.lld, with Rig's runtime, rig_runtime.o (the start-up, _start,
 // and the three functions glibc keeps out of libc.so.6), both beside rig,
@@ -23,9 +23,10 @@
 // library is given by its path, and a dynamic one through the import
 // library link_executable makes of its DLL, in the build's .build/imports;
 // on Linux a static one by its path, a dynamic one by its directory and
-// file name (-L DIR -l:FILE), and a system one by its path. A dynamic
-// library the program ships is copied next to it by the driver, and on
-// Linux the program then looks for it there (-rpath $ORIGIN).
+// file name (-L DIR -l:FILE) when it has no SONAME but that name, else by
+// its path too, and a system one by its path. A dynamic library the
+// program ships is copied next to it by the driver, and on Linux the
+// program then looks for it there (-rpath $ORIGIN).
 //
 // The command lines and the file checks (link.cpp) are compiled on both
 // hosts, so both are tested everywhere; link_executable (link_windows.cpp,
@@ -101,8 +102,9 @@ Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<Stri
 // its order, the paths check_rig_files checked; DIR is the directory of
 // Rig's runtime, rig's, and LIBC glibc's (find_libc_directory). LIBRARIES
 // are the program's libraries in their order: a static one's file, a
-// dynamic one's directory and name, -L LIBDIR -l:FILE, and a system one's
-// file. -rpath $ORIGIN comes only when a library is copied next to the
+// dynamic one's file when it has a SONAME (copy_as isn't its file's name),
+// else its directory and name, -L LIBDIR -l:FILE, and a system one's file.
+// -rpath $ORIGIN comes only when a library is copied next to the
 // program (copy_as). The objects' DWARF (.debug_* sections) is kept in the
 // executable as it is: ld.lld drops it only when told to (-S,
 // --strip-debug).
@@ -114,7 +116,8 @@ Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_
 // makes each dynamic library's import library on Windows, in
 // objects_dir/imports (objects_dir being the build's .build directory;
 // Linux doesn't use it), and runs the linker. False with `error` set:
-// what's missing, a DLL that can't be read or isn't one, or a linker's own
-// output.
+// what's missing, a linker's own output, or, as rig's own error ("rig:
+// error: 'PATH' isn't a 64-bit Windows DLL"), a DLL that can't be read or
+// isn't one, or an import library's file that can't be written.
 bool link_executable(Arena *a, Target t, Array<String> objects, Array<Link_Library> libraries, String objects_dir,
                      String output, String *error);

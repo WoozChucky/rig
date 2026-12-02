@@ -1,0 +1,2 @@
+-o lib/main : greet
+-o elsewhere/deeper/main : greet

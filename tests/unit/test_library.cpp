@@ -657,8 +657,8 @@ static void check_refused(Arena *a, String bytes, const char *expected) {
 
 TEST(dll_exports_refuses) {
     Arena a = arena_make();
-    const char *not_a_dll = "it isn't a 64-bit Windows DLL";
-    const char *damaged = "its export table is damaged";
+    const char *not_a_dll = "isn't a 64-bit Windows DLL";
+    const char *damaged = "is a DLL whose export table is damaged";
     check_refused(&a, {}, not_a_dll);
 
     // MZ, with e_lfanew pointing at the end of the file: no PE signature.

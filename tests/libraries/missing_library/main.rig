@@ -1,8 +1,12 @@
 // A library whose files aren't there: rig check is clean, as it needs
-// none, and rig build says what it looked for, at the string (spec 7.6).
+// none, and rig build says what it looked for, at the string (spec 7.6),
+// before its top-level #run runs: the build prints nothing.
 nowhere :: #library "lib/nowhere";
 
 nowhere_at_all :: () #foreign nowhere;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#run printf("ran\n");
 
 main :: () {
     nowhere_at_all();

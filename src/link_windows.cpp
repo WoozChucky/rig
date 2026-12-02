@@ -17,20 +17,22 @@
 // there, isn't made again: a rebuild doesn't run lld-link /lib for each
 // system DLL. The .lib is removed before lld-link runs, so one it failed
 // to make is never taken for a good one next time. False with `error` set:
-// the DLL can't be read or isn't one ("'PATH' isn't a 64-bit Windows DLL",
-// "... its export table is damaged"), a file can't be written, or lld-link's
-// own output.
+// rig's own error, as "rig: error: ...", when the DLL can't be read or
+// isn't one ("rig: error: 'PATH' isn't a 64-bit Windows DLL", "rig: error:
+// 'PATH' is a DLL whose export table is damaged": dll_exports) or a file
+// can't be removed or written, or else lld-link's own output.
 static bool make_import_library(Arena *a, String lld_link, String dll, s64 index, String imports, String *library,
                                 String *error) {
     String bytes = {};
     if (!os_read_file(a, dll, &bytes)) {
-        *error = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(dll), STR_ARG(os_error_message(a)));
+        *error = string_printf(a, "rig: error: cannot read '" STR_FMT "': " STR_FMT, STR_ARG(dll),
+                               STR_ARG(os_error_message(a)));
         return false;
     }
     Array<Dll_Export> exports = {};
     String why = {};
     if (!dll_exports(a, bytes, &exports, &why)) {
-        *error = string_printf(a, "'" STR_FMT "' " STR_FMT, STR_ARG(dll), STR_ARG(why));
+        *error = string_printf(a, "rig: error: '" STR_FMT "' " STR_FMT, STR_ARG(dll), STR_ARG(why));
         return false;
     }
     s64 start = dll.count;
@@ -45,9 +47,13 @@ static bool make_import_library(Arena *a, String lld_link, String dll, s64 index
     *library = string_printf(a, STR_FMT ".lib", STR_ARG(base));
     String old = {};
     if (os_read_file(a, definition, &old) && string_eq(old, text) && os_is_file(*library)) return true;
-    remove(string_cstr(a, *library));
+    if (!os_remove_tree(*library)) {
+        *error = string_printf(a, "rig: error: cannot remove '" STR_FMT "': " STR_FMT, STR_ARG(*library),
+                               STR_ARG(os_error_message(a)));
+        return false;
+    }
     if (!os_write_file(definition, text)) {
-        *error = string_printf(a, "cannot write '" STR_FMT "': " STR_FMT, STR_ARG(definition),
+        *error = string_printf(a, "rig: error: cannot write '" STR_FMT "': " STR_FMT, STR_ARG(definition),
                                STR_ARG(os_error_message(a)));
         return false;
     }
@@ -80,7 +86,7 @@ bool link_executable(Arena *a, Target t, Array<String> objects, Array<Link_Libra
         Link_Library l = libraries[i];
         if (l.dynamic) {
             if (!os_make_directory(imports)) {
-                *error = string_printf(a, "cannot create '" STR_FMT "': " STR_FMT, STR_ARG(imports),
+                *error = string_printf(a, "rig: error: cannot create '" STR_FMT "': " STR_FMT, STR_ARG(imports),
                                        STR_ARG(os_error_message(a)));
                 ok = false;
                 break;

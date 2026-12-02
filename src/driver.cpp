@@ -449,20 +449,15 @@ static bool branch_declares_library(Ast_File *tree, String word) {
     return found;
 }
 
-// Whether `x` and `y` are one file: by the system's id for each when both
-// have one (os_file_id), so ../shared/lib/libgreet.a from two modules'
-// directories is one file, else by their text.
-static bool same_file(String x, String y) {
-    u64 x_id[3], y_id[3];
-    if (os_file_id(x, x_id) && os_file_id(y, y_id)) return memcmp(x_id, y_id, sizeof x_id) == 0;
-    return string_eq(x, y);
-}
-
 // Whether two names a library would be copied as are one file's name next
 // to the program: on Windows, whose names' case doesn't matter, in any
-// case of their ASCII letters (a DLL's name is ASCII in practice).
-static bool same_copied_name(const Library_Host *host, String x, String y) {
+// case, folded as the system folds names' (os_fold_case: Ärger.dll is
+// ärger.dll). os_fold_case folds nothing on Linux, where only the unit
+// tests use Windows' rules, so the ASCII letters' case is folded here too.
+static bool same_copied_name(Arena *a, const Library_Host *host, String x, String y) {
     if (!host->windows) return string_eq(x, y);
+    x = os_fold_case(a, x);
+    y = os_fold_case(a, y);
     if (x.count != y.count) return false;
     for (s64 i = 0; i < x.count; i++) {
         u8 cx = x.data[i], cy = y.data[i];
@@ -534,7 +529,7 @@ static String count_word(Arena *a, s64 n) {
 //   --dynamic greet: greet has no dynamic library (looked for lib/greet.dll)
 //
 // *libraries gets the libraries in declaration order, file by file in
-// load order (ast_declarations), each file once (same_file): two
+// load order (ast_declarations), each file once (load_same_file): two
 // declarations of one file are one library on the line, as the first one
 // is chosen. A dynamic library that isn't the system's is copied next to
 // the program, as copied_name names it; two different files that would
@@ -645,11 +640,13 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
         link.system = l->decl->is_system;
         link.file = l->dynamic ? l->files.dynamic_file : l->files.static_file;
         bool linked = false;
-        for (s64 j = 0; j < libraries->count && !linked; j++) linked = same_file((*libraries)[j].file, link.file);
+        for (s64 j = 0; j < libraries->count && !linked; j++) {
+            linked = load_same_file((*libraries)[j].file, link.file);
+        }
         if (linked) continue;
         if (link.dynamic && !link.system) link.copy_as = copied_name(a, host, link.file);
         for (s64 j = 0; j < libraries->count && link.copy_as.count; j++) {
-            if (!same_copied_name(host, (*libraries)[j].copy_as, link.copy_as)) continue;
+            if (!same_copied_name(a, host, (*libraries)[j].copy_as, link.copy_as)) continue;
             *error = string_printf(a, "two libraries would be copied beside the program as '" STR_FMT "': " STR_FMT
                                       " and " STR_FMT,
                                    STR_ARG(link.copy_as), STR_ARG(shown[j]), STR_ARG(l->files.looked[1]));
@@ -698,11 +695,13 @@ static const char *object_extension(Target t) {
 
 // Copies each of `libraries` that has a copy_as next to the program
 // `executable`, by that name, its bytes as they are, where the program
-// finds it when it runs (spec 10.6). A copy onto the file
-// itself, the program built into its library's directory, is skipped, as
-// os_file_id knows it. False when a copy fails, said as "rig: error:
-// cannot copy 'A' to 'B': MESSAGE".
-static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String executable) {
+// finds it when it runs (spec 10.6). A copy whose target is the library's
+// own file is skipped, as load_same_file knows it: the program built into
+// its library's directory, on Windows, or on Linux when the library is
+// copied as its file's name, having no other SONAME. False when a copy
+// fails, said in *error, without "rig: error: ": "cannot copy 'A' to 'B':
+// MESSAGE".
+static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String executable, String *error) {
     s64 end = executable.count;
     while (end > 0 && executable.data[end - 1] != '/' &&
            !(HOST_IS_WINDOWS && (executable.data[end - 1] == '\\' || executable.data[end - 1] == ':'))) {
@@ -713,11 +712,11 @@ static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String execu
         const Link_Library *l = &libraries[i];
         if (!l->copy_as.count) continue;
         String target = string_printf(a, STR_FMT STR_FMT, STR_ARG(directory), STR_ARG(l->copy_as));
-        if (same_file(l->file, target) && os_file_exists(target)) continue;
+        if (load_same_file(l->file, target) && os_file_exists(target)) continue;
         String bytes = {};
         if (!os_read_file(a, l->file, &bytes) || !os_write_file(target, bytes)) {
-            fprintf(stderr, "rig: error: cannot copy '" STR_FMT "' to '" STR_FMT "': " STR_FMT "\n", STR_ARG(l->file),
-                    STR_ARG(target), STR_ARG(os_error_message(a)));
+            *error = string_printf(a, "cannot copy '" STR_FMT "' to '" STR_FMT "': " STR_FMT, STR_ARG(l->file),
+                                   STR_ARG(target), STR_ARG(os_error_message(a)));
             return false;
         }
     }
@@ -787,8 +786,9 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
         fprintf(stderr, "rig: error: linking failed\n");
         return 1;
     }
-    bool copied = copy_libraries(a, libraries, executable);
+    bool copied = copy_libraries(a, libraries, executable, &error);
     c->times.phases[PHASE_LINKING] += os_nanoseconds() - start;
+    if (!copied) fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
     return copied ? 0 : 1;
 }
 

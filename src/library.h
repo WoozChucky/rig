@@ -90,11 +90,12 @@ struct Dll_Export {
 // RVA inside the export directory) is code, as the loader follows it; one
 // exported by ordinal alone has no name, and is left out. A DLL with no
 // export directory exports nothing. False for anything else, with *why
-// "it isn't a 64-bit Windows DLL" (no PE, a 32-bit or another machine's
-// file, an executable that isn't a DLL), or "its export table is damaged"
-// (a place in it no section holds, or whose bytes the file doesn't have,
-// past its section's or the file's end, an ordinal past the table of
-// functions, a name that is empty or has no end); *exports is
+// what follows the file's name in a message ("'PATH' isn't ..."): "isn't
+// a 64-bit Windows DLL" (no PE, a 32-bit or another machine's file, an
+// executable that isn't a DLL), or "is a DLL whose export table is
+// damaged" (a place in it no section holds, or whose bytes the file
+// doesn't have, past its section's or the file's end, an ordinal past the
+// table of functions, a name that is empty or has no end); *exports is
 // then as it was. Never reads past `bytes`.
 bool dll_exports(Arena *a, String bytes, Array<Dll_Export> *exports, String *why);
 
