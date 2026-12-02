@@ -31,13 +31,16 @@
 // Ir_Proc.library) is found only in its library's dynamic file, the one rig
 // build would find for it (library.h), loaded by its absolute path the
 // first time any run calls into it and kept loaded for the process's life,
-// by its C name as it is (ir_windows_c_name's names are the C runtime's).
-// It fails when the library has no dynamic file ("#run can't call 'NAME':
-// raylib has no dynamic library here (looked for lib/raylib.dll)"), when
-// the file can't be loaded ("#run can't call 'NAME': raylib's dynamic
-// library lib/raylib.dll can't be loaded: REASON"), or when the file
-// doesn't export it ("'NAME' isn't in raylib's dynamic library
-// lib/raylib.dll"). A libc procedure is found:
+// by its C name as it is (ir_windows_c_name's names are the C runtime's);
+// a Linux system library's that its file doesn't export is then looked for
+// as a libc procedure's is, but for interp_add_c_library's libraries, as
+// glibc's libpthread.so.0 has its functions in libc.so.6. It fails when
+// the library has no dynamic file ("#run can't call 'NAME': raylib has no
+// dynamic library here (looked for lib/raylib.dll)"), when the file can't
+// be loaded ("#run can't call 'NAME': raylib's dynamic library
+// lib/raylib.dll can't be loaded: REASON"), or when the file doesn't
+// export it ("'NAME' isn't in raylib's dynamic library lib/raylib.dll").
+// A libc procedure is found:
 // - on Windows, a standard C function is the compiler's own copy
 //   (interp_c_library_function): the compiler's C runtime is linked in
 //   statically, and compile-time printf must write into its stdout buffer,

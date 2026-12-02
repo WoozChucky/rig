@@ -634,7 +634,9 @@ static bool import_library_of(Arena *a, String dir, String lld_link, String dll,
 TEST(import_library_made_once) {
     // The import library is imports/K-STEM.lib, made from K-STEM.def; a
     // .def whose text is the one on disk, with its .lib there, isn't made
-    // again, and a DLL whose exports changed makes both again.
+    // again, and a DLL whose exports changed makes both again. The .def
+    // names the DLL by its file's name, greet.dll, the one it's copied next
+    // to the program as, not by the name inside it, test.dll.
     Arena a = arena_make();
     String dir = driver_test_directory(&a, "import_library_made_once");
     String lld_link = path_join(&a, os_executable_directory(&a), str("lld-link.exe"));
@@ -646,7 +648,9 @@ TEST(import_library_made_once) {
     CHECK(import_library_of(&a, dir, lld_link, dll, &shown));
     CHECK_STR(shown, "D/imports/3-greet.lib");
     CHECK(os_read_file(&a, library, &bytes) && starts_with(bytes, "!<arch>\n"));
-    CHECK(os_read_file(&a, definition, &bytes) && contains(bytes, "greet_twice"));
+    CHECK(os_read_file(&a, definition, &bytes));
+    CHECK_STR(bytes, "LIBRARY \"greet.dll\"\nEXPORTS\n    \"?f@@YAXXZ\"\n    \"greet_counter\" DATA\n    \"greet_heap\"\n"
+                     "    \"greet_twice\"\n");
 
     // Made already: what's there is taken.
     CHECK(os_write_file(library, str("made before")));

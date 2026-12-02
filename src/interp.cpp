@@ -363,6 +363,31 @@ struct Interp_Loaded_Library {
 static Array<Interp_Loaded_Library> interp_loaded_libraries;
 static Arena interp_loaded_paths;
 
+// Why a #run can't call c_name, of `library`, whose files (by `host`'s
+// rules) have no run_file, in `a`. Most often there's no dynamic file:
+//   #run can't call 'InitWindow': raylib has no dynamic library here (looked for lib/raylib.dll)
+// naming what was looked for, a system library's names in each directory on
+// Linux. A Linux system library's libNAME.so may be there but not ELF, a
+// linker script, with no libNAME.so.N beside it to load instead:
+//   #run can't call 'f': foo's dynamic library /usr/lib/x86_64-linux-gnu/libfoo.so can't be loaded:
+//   it isn't an ELF file, and there's no libfoo.so.N beside it
+// (on one line).
+static String interp_no_run_file(Arena *a, const Library_Host *host, const Ir_Library *library, String c_name,
+                                 const Library_Files *files) {
+    if (files->dynamic_file.count) {
+        return string_printf(a,
+                             "#run can't call '" STR_FMT "': " STR_FMT "'s dynamic library " STR_FMT
+                             " can't be loaded: it isn't an ELF file, and there's no " STR_FMT " beside it",
+                             STR_ARG(c_name), STR_ARG(library->name), STR_ARG(files->dynamic_file),
+                             STR_ARG(files->looked.data[1]));
+    }
+    String looked = library->is_system ? library_looked_text(a, host, files, true) : files->looked.data[1];
+    return string_printf(a,
+                         "#run can't call '" STR_FMT "': " STR_FMT " has no dynamic library here (looked for " STR_FMT
+                         ")",
+                         STR_ARG(c_name), STR_ARG(library->name), STR_ARG(looked));
+}
+
 // Library `library`'s dynamic file, loaded into *loaded, for a call of the
 // C function c_name. The file is found as rig build finds it, by the
 // host's rules (library_find, library_host_rules) from the directory rig
@@ -377,9 +402,9 @@ static Arena interp_loaded_paths;
 // absolute):
 //   #run can't call 'InitWindow': raylib has no dynamic library here (looked for lib/raylib.dll)
 //   #run can't call 'InitWindow': raylib's dynamic library lib/raylib.dll can't be loaded: REASON
-// the first also when the library has no file at all, the second with the
-// system's reason, each naming the C function, which is what was looked
-// for. A failure isn't kept: a later call looks again.
+// the first interp_no_run_file's, also when the library has no file at
+// all, the second with the system's reason, each naming the C function,
+// which is what was looked for. A failure isn't kept: a later call looks again.
 static bool interp_load_library(Interp *in, Ir_Library *library, String c_name, Arena *a, Interp_Library *loaded,
                                 String *why) {
     Arena scratch = {};
@@ -399,11 +424,7 @@ static bool interp_load_library(Interp *in, Ir_Library *library, String c_name, 
         if (string_eq(interp_loaded_libraries[i].path, files.run_file)) handle = interp_loaded_libraries[i].handle;
     }
     if (!files.run_file.count) {
-        String looked = library->is_system ? library_looked_text(&scratch, &host, &files, true) : files.looked[1];
-        *why = string_printf(a,
-                             "#run can't call '" STR_FMT "': " STR_FMT " has no dynamic library here (looked for " STR_FMT
-                             ")",
-                             STR_ARG(c_name), STR_ARG(library->name), STR_ARG(looked));
+        *why = interp_no_run_file(a, &host, library, c_name, &files);
     } else if (!handle) {
         String error = {};
         if (os_load_library(&scratch, files.run_file, &handle, &error)) {
@@ -423,7 +444,8 @@ static bool interp_load_library(Interp *in, Ir_Library *library, String c_name, 
 
 // Foreign procedure p's C function, p being a library's (Ir_Proc.library,
 // spec 7.6), in *f: looked up only in that library's dynamic file (spec
-// 10.8), whatever rig build links, by its C name as it is:
+// 10.8), and then, a Linux system library's, in glibc, whatever rig build
+// links, by its C name as it is:
 // ir_windows_c_name's names are the C runtime's, and a library's time is
 // its own. The file is found and loaded once for the interpreter
 // (interp_load_library, Interp.libraries), so each later function of the
@@ -440,6 +462,16 @@ static bool interp_library_function(Interp *in, Ir_Proc *p, Arena *a, void **f, 
     *f = nullptr;
     if (!loaded->handle && !interp_load_library(in, library, c_name, a, loaded, why)) return false;
     *f = os_library_function(loaded->handle, c_name);
+#ifndef _WIN32
+    // On Linux a system library's function its file doesn't export is
+    // looked for as a libc procedure's is, in the compiler's own copies,
+    // then libc, the loader and libm: every program is linked with them
+    // after its libraries (spec 10.6), so its linker finds the name there.
+    // Since glibc 2.34, libpthread.so.0, libdl.so.2 and librt.so.1 hold
+    // none of their functions, which are libc.so.6's.
+    if (!*f && library->is_system) *f = interp_c_library_function(c_name);
+    if (!*f && library->is_system) *f = os_find_c_function(c_name);
+#endif
     if (!*f) {
         *why = string_printf(a, "'" STR_FMT "' isn't in " STR_FMT "'s dynamic library " STR_FMT, STR_ARG(c_name),
                              STR_ARG(library->name), STR_ARG(loaded->shown));

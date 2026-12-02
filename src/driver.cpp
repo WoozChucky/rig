@@ -34,9 +34,10 @@
 // it, then each --link file in the order given (an object or a static
 // library of the user's: C the program's foreign procedures call, spec
 // 10.1), then the program's libraries in the order declared (on Windows a
-// DLL through the import library rig makes of it, in .build/imports, and
-// on Linux a shared library linked by name as its copy in .build/libs),
-// into OUTPUT, by default NAME.exe or NAME in the current directory, NAME
+// static library by its path and a DLL through the import library rig
+// makes of it, in .build/imports; on Linux a static library, a shared
+// library with a SONAME and a system library by its path, and any other
+// shared library by name, as its copy in .build/libs/K), into OUTPUT, by default NAME.exe or NAME in the current directory, NAME
 // being FILE.rig's name (the main file's) without its directory and .rig,
 // and copies each dynamic library of the program's own next to it (exit
 // 0).

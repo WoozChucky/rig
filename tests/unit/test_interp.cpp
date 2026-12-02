@@ -4097,27 +4097,72 @@ TEST(interp_system_library_failures) {
     arena_free(&a);
 }
 
+TEST(interp_system_library_script_only) {
+    // A Linux system library whose libNAME.so is a linker script, with no
+    // libNAME.so.N beside it, links, but a #run has no file to load: the
+    // message names the script, which was found, and says why it can't be
+    // loaded. With neither file, it names what was looked for, and where.
+    // Linux's rules, in a directory of the test's own, on either host.
+    Arena a = arena_make();
+    String dir = interp_library_directory(&a, "system_library_script_only");
+    Library_Host host = {false, {}, {}};
+    array_add(&host.linux_directories, dir);
+    String script = path_join(&a, dir, str("libscript.so"));
+    CHECK(os_write_file(script, str("/* GNU ld script */\nGROUP ( libscript.so.1 )\n")));
+    Ir_Library library = {str("s"), str("script"), true};
+    Library_Files files = {};
+    system_library_find(&a, &host, str("script"), &files);
+    String expected = string_printf(&a,
+                                    "#run can't call 'f': s's dynamic library " STR_FMT
+                                    " can't be loaded: it isn't an ELF file, and there's no libscript.so.N beside it",
+                                    STR_ARG(script));
+    CHECK_STR(interp_no_run_file(&a, &host, &library, str("f"), &files), string_cstr(&a, expected));
+    array_free(&files.looked);
+    system_library_find(&a, &host, str("none"), &files);
+    expected = string_printf(&a,
+                             "#run can't call 'f': s has no dynamic library here (looked for libnone.so and "
+                             "libnone.so.N in " STR_FMT ")",
+                             STR_ARG(dir));
+    CHECK_STR(interp_no_run_file(&a, &host, &library, str("f"), &files), string_cstr(&a, expected));
+    array_free(&files.looked);
+    array_free(&host.linux_directories);
+    arena_free(&a);
+}
+
 #ifndef _WIN32
-TEST(interp_system_library_not_its_needs) {
-    // A library's function is looked for in its own file alone, never in
-    // the libraries the file needs (spec 10.8), though dlsym on its handle
-    // searches those too: libm.so.6 needs libc.so.6, whose strlen isn't
-    // libm's. Windows' GetProcAddress searches a DLL's own exports alone.
+TEST(interp_system_library_glibc) {
+    // On Linux a system library's function that its file doesn't export is
+    // looked for in glibc, libc.so.6, the loader and libm.so.6, as the
+    // program's linker finds it there (spec 10.8): since glibc 2.34
+    // libpthread.so.0 holds none of its functions, pthread_self among them,
+    // which are libc.so.6's; m's strlen is libc's too. A name glibc doesn't
+    // have either still names the library's file.
     Arena a = arena_make();
     Library_Host host = library_host_rules(&a);
     Library_Files files = {};
     system_library_find(&a, &host, str("m"), &files);
     CHECK(files.run_file.count > 0);
+    Checked c = check_src(&a, "m :: #system_library \"m\";\n"
+                              "pt :: #system_library \"pthread\";\n"
+                              "mlen :: (s: *u8) -> u64 #foreign m \"strlen\";\n"
+                              "pthread_self :: () -> u64 #foreign pt;\n"
+                              "SQRT :: #run sqrt(4.0);\n"
+                              "LEN :: #run mlen(\"abc\");\n"
+                              "SELF :: #run pthread_self();\n"
+                              "sqrt :: (x: float64) -> float64 #foreign m;\n"
+                              "main :: () { }\n");
+    CHECK_STR(sorted_messages(&a, &c), "");
+    CHECK_EQ(global_named(&c, "LEN")->constant, 3u);
+    CHECK(global_named(&c, "SELF")->constant != 0);
+    token_list_free(c.list);
     String expected = string_printf(&a,
-                                    "4:8: #run failed: runtime error: 'strlen' isn't in m's dynamic library " STR_FMT
+                                    "3:8: #run failed: runtime error: 'rig_nope' isn't in m's dynamic library " STR_FMT
                                     "\n"
-                                    "    in #run (test.rig:4:8)\n",
+                                    "    in #run (test.rig:3:8)\n",
                                     STR_ARG(files.run_file));
     CHECK_STR(check_source(&a, "m :: #system_library \"m\";\n"
-                               "mlen :: (s: *u8) -> u64 #foreign m \"strlen\";\n"
-                               "SQRT :: #run sqrt(4.0);\n"
-                               "LEN :: #run mlen(\"abc\");\n"
-                               "sqrt :: (x: float64) -> float64 #foreign m;\n"
+                               "nope :: () -> s32 #foreign m \"rig_nope\";\n"
+                               "NOPE :: #run nope();\n"
                                "main :: () { }\n"),
               string_cstr(&a, expected));
     array_free(&files.looked);
