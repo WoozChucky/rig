@@ -338,12 +338,15 @@ Hello from Basic
 - **Finding a module.** rig looks for module NAME in these places, in this order, and the first that has it is the one:
   1. the project's own module: `PROJECT/module.rig`, beside the project's `rig.lock`, when the lock's `module` line names NAME (section 10.1);
   2. the project's modules: `PROJECT/modules`;
-  3. beside rig's own executable, `<rig's directory>/modules`, where a release archive and an installation keep the modules, beside `rig` (section 10.6);
-  4. above it, `<rig's directory>/../modules`, the repository's, where a compiler built from it is `bin/rig`, beside the root's `modules`.
+  3. the project's libraries: when the lock has a dependency line named NAME (section 10.9), the `module.rig` at the top of that library's tree in the cache, `CACHE/sha256-HEX/module.rig`;
+  4. beside rig's own executable, `<rig's directory>/modules`, where a release archive and an installation keep the modules, beside `rig` (section 10.6);
+  5. above it, `<rig's directory>/../modules`, the repository's, where a compiler built from it is `bin/rig`, beside the root's `modules`.
 
-  In each of the last three, module NAME is a directory named NAME holding a file `module.rig`. The project, `PROJECT` here, is the directory of the nearest `rig.lock` above the main file, or the main file's own directory when there is none (section 10.1), so a program's own modules are found from where it is, and rig's from where rig is, whatever the directory rig runs in. A project's module named as one of rig's, its own `Basic` say, takes the place of rig's for the project's programs. Preload is always rig's own, looked for in the last two places alone (below).
-- **Names.** A module's name is ASCII letters, digits and `_`, a letter first: `Basic`, `Compiler`. Anything else is `'../modules/Basic' isn't a module's name`, at the string, and nothing is looked for, so an `#import` never reaches a file by its path, as a `#load` does. Nor is `program` a module's name: it's what messages call the program's own scope (section 9.1), so a module of that name would write its types as the program's. `#import "program";` is `'program' isn't a module's name: it names the program's own scope`, and so is a lock's `module program` (section 10.1). Nor may a project's own module be named `Preload`, which is always rig's: a lock's `module Preload` is `'Preload' isn't a name for the project's own module: Preload is always rig's` (section 10.1). A project's own `Basic` or `Compiler`, named so by its lock or in `PROJECT/modules`, takes the place of rig's, as above. The name is matched as written, case counting, on Windows too, whose file system would open `modules\basic` for `modules\Basic`: `#import "basic";` doesn't find `Basic`. A module in none of the places is `there's no module 'Nope' (looked in PROJECT/modules, DIR1 and DIR2)`, at the string, naming every place looked in, in order, each absolute, with the system's separators, and each once: a place that is an earlier one (a project at the repository's root has rig's own `modules` for its modules) is left out. When the lock names the module but `PROJECT/module.rig` isn't there, that file comes first in the list.
-- **The module's files.** The `module.rig` found, a project's module's as rig's, is named by its absolute path, in diagnostics (section 9.1), in runtime errors and in the debug information, so an editor and a debugger find it wherever the program is; the files it loads are named from it, absolute too. From there the `#import` is a `#load` of that path. The file is known by the same identity as a loaded one (section 2.13), so a module imported twice, or imported by one file and loaded by the path of its `module.rig` by another, is read once, under the name of whichever reached it first. A `#load` whose file is, by that identity, the `module.rig` that `#import` would find for the name of the directory holding it, or the project's own module's, is an `#import` of the module: `#load "modules/json/module.rig";` imports `json`. It takes its place in load order where its `#import` is met. A module's file that can't be read is `cannot read 'PATH': MESSAGE`, as for a `#load`.
+  In the second and the last two, module NAME is a directory named NAME holding a file `module.rig`. The project, `PROJECT` here, is the directory of the nearest `rig.lock` above the main file, or the main file's own directory when there is none (section 10.1), so a program's own modules are found from where it is, and rig's from where rig is, whatever the directory rig runs in. A project's module named as one of rig's, its own `Basic` say, or a library its lock names so, takes the place of rig's for the project's programs. Preload is always rig's own, looked for in the last two places alone (below).
+
+  A library the lock names is found by its checksum's directory in the cache, which is trusted by its name: nothing is hashed and nothing is fetched, so a build stays offline (section 10.9). One whose tree isn't in the cache is `'json' (v0.1.0) isn't in the cache; run rig fetch`, at the string, with the library's name and its tag; one whose tree has no `module.rig` at its top is `'json' (v0.1.0) has no module.rig in the cache, at CACHE/sha256-HEX`; and when there's no cache directory at all, `'json' (v0.1.0) is in rig.lock, but there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set` (on Linux `RIG_CACHE, XDG_CACHE_HOME and HOME aren't set`). Each ends the search: the places after it aren't looked in. The project's `modules` come first, so a library the project keeps a copy of in `modules` builds without the cache. A program that imports no library the lock names builds whatever the cache holds, or with no cache at all.
+- **Names.** A module's name is ASCII letters, digits and `_`, a letter first: `Basic`, `Compiler`. Anything else is `'../modules/Basic' isn't a module's name`, at the string, and nothing is looked for, so an `#import` never reaches a file by its path, as a `#load` does. Nor is `program` a module's name: it's what messages call the program's own scope (section 9.1), so a module of that name would write its types as the program's. `#import "program";` is `'program' isn't a module's name: it names the program's own scope`, and so is a lock's `module program` (section 10.1). Nor may a project's own module be named `Preload`, which is always rig's: a lock's `module Preload` is `'Preload' isn't a name for the project's own module: Preload is always rig's` (section 10.1). A project's own `Basic` or `Compiler`, named so by its lock or in `PROJECT/modules`, takes the place of rig's, as above. The name is matched as written, case counting, on Windows too, whose file system would open `modules\basic` for `modules\Basic`: `#import "basic";` doesn't find `Basic`. A module in none of the places is `there's no module 'Nope' (looked in PROJECT/modules, DIR1 and DIR2)`, at the string, naming every place looked in, in order, each absolute, with the system's separators, and each once: a place that is an earlier one (a project at the repository's root has rig's own `modules` for its modules) is left out. When the lock names the module but `PROJECT/module.rig` isn't there, that file comes first in the list; when the lock has dependency lines, the lock itself, `PROJECT/rig.lock`, comes right after `PROJECT/modules`: `there's no module 'nope' (looked in PROJECT/modules, PROJECT/rig.lock, DIR1 and DIR2)`.
+- **The module's files.** The `module.rig` found, a project's module's, a library's in the cache and rig's alike, is named by its absolute path, in diagnostics (section 9.1), in runtime errors and in the debug information, so an editor and a debugger find it wherever the program is; the files it loads are named from it, absolute too: a library's are under its tree in the cache, `CACHE/sha256-HEX/words.rig`. A library's tree is in a directory named by its checksum, no module's name, so a `#load` of its `module.rig` by its path is a plain `#load`, never an `#import` of the library. From there the `#import` is a `#load` of that path. The file is known by the same identity as a loaded one (section 2.13), so a module imported twice, or imported by one file and loaded by the path of its `module.rig` by another, is read once, under the name of whichever reached it first. A `#load` whose file is, by that identity, the `module.rig` that `#import` would find for the name of the directory holding it, or the project's own module's, is an `#import` of the module: `#load "modules/json/module.rig";` imports `json`. It takes its place in load order where its `#import` is met. A module's file that can't be read is `cannot read 'PATH': MESSAGE`, as for a `#load`.
 - **Which scope a file belongs to.** Each file of a program belongs to one scope: the program's, or a module's (Preload's among them). The main file, and a workspace's other files (section 7.9), are the program's, even one that is a module's `module.rig`: an `#import` of that module then imports the program's scope. Any other module's `module.rig` is its module's, whichever `#import`, or `#load` that is an `#import` (above), reaches it first. Any other file belongs to the scope of the file whose `#load` first reads it, in the order files are read (section 2.13): a file a module's files load is the module's, and one the program's files load is the program's. A file can't be in two: a `#load` of a file read already for another scope is `'PATH' is loaded by both json and the program; a file belongs to one module`, at the `#load`'s string, PATH the file's absolute path, the scope that has it named first, and the program as `the program`; that `#load` fails (section 2.13). A `#load` that names a module's `module.rig` under another directory's name (on Windows in another case, `modules/JSON/module.rig` for `modules/json`, or through a link) isn't an `#import`, so the file is the scope's of the file that loads it; an `#import` of the module after it is then that error, `'PATH' is loaded by both the program and json`, at the `#import`'s string, as the `#load` is when it comes after the `#import`, and the later one fails. A file's own `#load`s and `#import`s are followed when it is parsed, in the order files are read, so the main file's `#load` reads its file before the `module.rig` of a module the main file imports is parsed, and so before the files that module loads, whatever their order in the main file. What the files of each scope see is below (Scopes).
 
 A program's project can hold modules of its own, as `modules/greet` here, beside the program, which imports it as it would one of rig's:
@@ -547,7 +550,7 @@ The program prints:
 64 bytes from the heap
 ```
 
-- **A file of rig's own modules.** A file whose absolute path is inside one of the two places beside rig and above it, at any depth, is one of rig's own modules' files, whether an `#import` reached it or a `#load` did, the main file included; on Windows the case of the path doesn't count there, as it doesn't in a file's name. Only such a file may declare a `#compiler` procedure (section 7.9): a project's modules, outside those places, may not.
+- **A file of rig's own modules.** A file whose absolute path is inside one of the two places beside rig and above it, at any depth, is one of rig's own modules' files, whether an `#import` reached it or a `#load` did, the main file included; on Windows the case of the path doesn't count there, as it doesn't in a file's name. Only such a file may declare a `#compiler` procedure (section 7.9): a project's modules, outside those places, may not, nor may the libraries in the cache (section 10.9).
 
 ## 3. Types
 
@@ -5349,6 +5352,9 @@ The sections defining each construct give its messages. Some of those met most o
 | `'../x' isn't a module's name` | 2.14 |
 | `'program' isn't a module's name: it names the program's own scope` | 2.14 |
 | `there's no module 'Nope' (looked in PROJECT/modules, DIR1 and DIR2)` | 2.14 |
+| `'json' (v0.1.0) isn't in the cache; run rig fetch` | 2.14, 10.9 |
+| `'json' (v0.1.0) has no module.rig in the cache, at CACHE/sha256-HEX` | 2.14, 10.9 |
+| `'json' (v0.1.0) is in rig.lock, but there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set` | 2.14, 10.9 |
 | `'PATH' is loaded by both json and the program; a file belongs to one module` | 2.14 |
 | `#scope_file can only be at the top level` | 2.7, 2.14 |
 | `#scope_file can't be in an #if's branch, for now` | 2.7, 2.14 |
@@ -5380,6 +5386,14 @@ The sections defining each construct give its messages. Some of those met most o
 | `rig: error: LOCK:2: 'x-y' isn't a module's name` | 10.1 |
 | `rig: error: LOCK:2: 'program' isn't a module's name: it names the program's own scope` | 2.14, 10.1 |
 | `rig: error: LOCK:2: 'Preload' isn't a name for the project's own module: Preload is always rig's` | 2.14, 10.1 |
+| `rig: error: LOCK:3: a module line comes right after 'rig.lock 1'` | 10.1 |
+| `rig: error: LOCK:3: expected a dependency, NAME URL TAG CHECKSUM, as in 'json https://github.com/WoozChucky/rig-json v0.1.0 sha256-…'` | 10.9 |
+| `rig: error: LOCK:3: 'Preload' is always rig's, so no dependency can be named so` | 10.9 |
+| `rig: error: LOCK:3: 'shapes' is the project's own module, so no dependency can be named so` | 10.9 |
+| `rig: error: LOCK:3: 'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs` | 10.9 |
+| `rig: error: LOCK:3: 'a..b' isn't a tag's name` | 10.9 |
+| `rig: error: LOCK:3: 'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits` | 10.9 |
+| `rig: error: LOCK:4: 'json' is in rig.lock twice; it's first at line 3` | 10.9 |
 | `rig: error: cannot read 'LOCK': MESSAGE` | 10.1 |
 | `#run in a body must be a value, as in x := #run f();` | 2.7, 7.8 |
 | `#run can't use 'x': it's a local, which doesn't exist while compiling` | 7.8, 7.12 |
@@ -5502,7 +5516,7 @@ An `else if` chain, and an `else #if` chain, may have any number of arms.
 
 ## 10. Implementation
 
-This section describes the compiler in this repository: how it compiles a Rig program (its command line, its stages, and the machine-level conventions of the programs it makes), and the interpreter that runs a program's code inside it.
+This section describes the compiler in this repository: how it compiles a Rig program (its command line, its stages, and the machine-level conventions of the programs it makes), the interpreter that runs a program's code inside it, and where a project's libraries come from.
 
 ### 10.1 The rig command
 
@@ -5585,8 +5599,8 @@ Each time is measured once, around its stage, on a clock that only goes forward.
 
 - Blank lines, and lines whose first word starts with `#`, are skipped.
 - The first other line is `rig.lock 1`, the lock's format.
-- When the next such line's first word is `module`, its second word is the name of the project's own module, which must be a module's name (section 2.14), and not `Preload`, which is always rig's: `module shapes` makes `#import "shapes";` the project's `module.rig`.
-- The lines after those are the project's dependencies, for a later rig to read; this one doesn't.
+- When the next such line's first word is `module`, its second word is the name of the project's own module, which must be a module's name (section 2.14), and not `Preload`, which is always rig's: `module shapes` makes `#import "shapes";` the project's `module.rig`. A `module` line anywhere else is `a module line comes right after 'rig.lock 1'`.
+- The lines after those are the project's dependencies (section 10.9).
 
 A project whose lock names its own module, `shapes`, its `module.rig` beside the lock, and a program of the project that imports it:
 
@@ -5618,7 +5632,7 @@ The program prints:
 a module of the project's own
 ```
 
-A lock that isn't right is said alone, before anything is checked, with status 1: `rig: error: LOCK:LINE: MESSAGE`, LOCK being the lock's absolute path and LINE its line, from 1, and MESSAGE one of `expected 'rig.lock 1', the lock file's format` (at line 1 when the lock has nothing but blank lines and comments), `rig.lock format 2 isn't one this rig reads; it reads 1`, `expected 'module NAME'` (a module line with no name, or with more than one word after it), `'x-y' isn't a module's name`, `'program' isn't a module's name: it names the program's own scope` and `'Preload' isn't a name for the project's own module: Preload is always rig's`. One that can't be read is `rig: error: cannot read 'LOCK': MESSAGE`, with the system's reason.
+A lock that isn't right is said alone, before anything is checked, with status 1: `rig: error: LOCK:LINE: MESSAGE`, LOCK being the lock's absolute path and LINE its line, from 1, and MESSAGE one of `expected 'rig.lock 1', the lock file's format` (at line 1 when the lock has nothing but blank lines and comments), `rig.lock format 2 isn't one this rig reads; it reads 1`, `expected 'module NAME'` (a module line with no name, or with more than one word after it), `'x-y' isn't a module's name`, `'program' isn't a module's name: it names the program's own scope`, `'Preload' isn't a name for the project's own module: Preload is always rig's` and `a module line comes right after 'rig.lock 1'`, or one of a dependency line's (section 10.9). One that can't be read is `rig: error: cannot read 'LOCK': MESSAGE`, with the system's reason.
 
 **`rig version`** says which compiler this is, on one line: its version, the commit of Rig's repository it was built from with that commit's date, and the version of the LLVM linked into it:
 
@@ -5644,7 +5658,7 @@ build: release
 
 Both `build` and `check` take only a source file whose name ends in `.rig`, in any case: `rig: error: 'hello.txt' isn't a .rig file`. So does `--stdin-for`, its file's name judged after the main file's, and both before anything is read. A main file that cannot be read is `rig: error: cannot read 'hello.rig': MESSAGE`, with the system's reason (`rig: error: cannot read standard input: MESSAGE` with `--stdin`). With `--stdin-for` the main file is read from disk first, and standard input only once it has been, so a main file that cannot be read is said without waiting for standard input; standard input that cannot be read is then `rig: error: cannot read standard input: MESSAGE`. The project's `rig.lock` (below), then Preload, which every program imports, are looked for once the main file is read, and standard input with `--stdin` or `--stdin-for`; a lock that isn't right is said as Preload's absence is. For Preload, one that can't be found is `rig: error: there's no module 'Preload' (looked in DIR1 and DIR2)`, and one that can't be read `rig: error: cannot read 'PATH': MESSAGE`, alone, before anything is checked or whether the program loads the `--stdin-for` file is said (section 2.14). A loaded file that cannot be read, or isn't a `.rig` file, is a diagnostic at its `#load`'s string instead (section 2.13). A program that never loads the `--stdin-for` file is `rig: error: 'main.rig' doesn't load 'helper.rig'`, the two files named as the command line names them, alone: nothing is checked, and what loading the program found isn't printed, since that file isn't part of it. A program that loads it only in a branch of an `#if` not taken on this system, at any depth in that branch, is `rig: error: 'main.rig' loads 'linux.rig' only in an #if branch not taken`, alone too: the file isn't part of the program here, though it is on the other system, and an editor then shows nothing for it (the VS Code extension says why, once, in its output channel, `Rig`). A file that only a file loaded in a branch not taken loads is `doesn't load`, since that file isn't read. When a `#load` or an `#import` in any branch of an `#if` chain one of whose conditions has an error (any arm, before or after it), at any depth in it, names the file, rig says neither, even when one in a branch not taken names it too: no branch was taken, so the file may well be part of the program, which is checked, its errors printed, the condition's among them.
 
-The exit status is 0 on success; 1 when the program has errors (a `#run` that fails among them), cannot be read, or has a `--link` file that cannot be, has no Preload that can be found and read (section 2.14), has a project whose `rig.lock` can't be read or isn't right (above), doesn't load the `--stdin-for` file or loads it only in an `#if` branch not taken, or cannot be built or linked, when `rig build` is given no file and there is no `build.rig`, and when one of a build program's workspaces fails or the build program has an error of its own (section 7.9); and 2 when the command line is malformed (no command or an unknown one, no file for `rig check`, two files, an option but `--link` given twice, `-o`, `--link` or `--stdin-for` without a name or with an empty one, `--stdin` with `--stdin-for`, `-o`, `--no-bounds-checks`, `--quiet` or `--link` given to `rig check`, `--stdin-for` given to `rig build`, even as `-o`'s or `--link`'s name, or anything but `--verbose` after `rig version`), in which case the usage is printed, and when `-o`, `--no-bounds-checks` or `--link` is given with a build program (above), in which case it isn't. A word that is not an option is taken as the file's name: an unknown option alone is a file that isn't a `.rig` file, and beside the file it is a second file. The word after `-o`, `--link` or `--stdin-for` is its name, whatever it is: `--stdin-for --stdin` names a file `--stdin`, which isn't a `.rig` file. A `#run` whose code calls C's `exit` ends `rig` there, `rig build` or `rig check`, with the status it gives, after the diagnostics found so far (section 7.8).
+The exit status is 0 on success; 1 when the program has errors (a `#run` that fails among them), cannot be read, or has a `--link` file that cannot be, has no Preload that can be found and read (section 2.14), has a project whose `rig.lock` can't be read or isn't right (above), has an `#import` of a locked library that isn't in the cache (section 10.9), doesn't load the `--stdin-for` file or loads it only in an `#if` branch not taken, or cannot be built or linked, when `rig build` is given no file and there is no `build.rig`, and when one of a build program's workspaces fails or the build program has an error of its own (section 7.9); and 2 when the command line is malformed (no command or an unknown one, no file for `rig check`, two files, an option but `--link` given twice, `-o`, `--link` or `--stdin-for` without a name or with an empty one, `--stdin` with `--stdin-for`, `-o`, `--no-bounds-checks`, `--quiet` or `--link` given to `rig check`, `--stdin-for` given to `rig build`, even as `-o`'s or `--link`'s name, or anything but `--verbose` after `rig version`), in which case the usage is printed, and when `-o`, `--no-bounds-checks` or `--link` is given with a build program (above), in which case it isn't. A word that is not an option is taken as the file's name: an unknown option alone is a file that isn't a `.rig` file, and beside the file it is a second file. The word after `-o`, `--link` or `--stdin-for` is its name, whatever it is: `--stdin-for --stdin` names a file `--stdin`, which isn't a `.rig` file. A `#run` whose code calls C's `exit` ends `rig` there, `rig build` or `rig check`, with the status it gives, after the diagnostics found so far (section 7.8).
 
 ### 10.2 The compiler's stages
 
@@ -5866,6 +5880,80 @@ The procedures the compiler adds (section 10.5) are left out. A run that fails b
 A failing `#run` writes them after its message (section 7.8), the outermost frame being the `#run`'s own procedure, `in #run (PATH:LINE:COL)`, and, for a `#run` in an instance's body, the instance's chain after them, `    in 'limit' with T = Big, called at PATH:LINE:COL` (section 7.11), which is the checker's, not a frame. A `#modify` block that fails while it runs writes them the same way (section 7.12), its outermost frame its own, `in #modify (PATH:LINE:COL)`, at the place in its block where it failed or made the call that did, then the checker's line of the instance its bindings would have made, `    in 'bad' with T = int, called at PATH:LINE:COL`, and that use's chain. The test mode that runs a program interpreted, `bin/unit-tests --interpret` (`CONTRIBUTING.md`), writes only the innermost frame's position before the message (the file alone when there is no frame), as a compiled program does: `tables.rig:40:17: runtime error: index 10 is out of bounds (count 10)`. A call of `__runtime_error` it writes as the compiled program does too, its `text` as given, so a failed `assert` names its caller's place interpreted as compiled. Its command line is `bin/unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]`. Each `--c-library` names a dynamic library (a `.dll` on Windows, a `.so` on Linux, by its path, or a bare name the system searches for), loaded before `FILE` is read, whose functions a foreign procedure the C library doesn't have is then found in, in the order given: the test suite builds a test's own C into one for its interpreted run, as it links that C into the compiled program with `rig build --link`. One that can't be loaded is `unit-tests: error: cannot load 'PATH': MESSAGE`, status 1, with the system's reason. The test mode is no part of rig: a `#run` of `rig build` finds only the functions above. It calls `main` with `argc` and `argv` as a compiled program's start-up would (section 10.4): `argv[0]` is FILE as given, then each word after the `--`, as it is, a `--` or `--no-bounds-checks` there included, since the `--` ends the test mode's own words (so a word after it is never FILE: `--interpret greet.rig -- x.rig` runs greet.rig with `x.rig` as its argument, and `--interpret -- x.rig`, with no FILE, prints the usage), each a copy ended by a zero, as rig reads its own command line: in UTF-8 on Windows, and on Linux as the system's bytes, no encoding assumed. `__save_command_line` saves that `argv` as given (section 10.5), as it does a compiled program's, so given the same words, the program gets the arguments after its name that it would compiled. On Windows the test mode, as rig does, takes its words from the C runtime's wide arguments, split from the command line by the rules that split a compiled program's (section 10.6), so the same command line, a `""` inside quotes included, gives the program the same words interpreted as compiled. It refuses a build program (section 7.9), which has no `main` to run, once it has checked with no errors and before its top-level `#run`s: `unit-tests: error: a build program can't be interpreted`, status 1. A Preload that can't be found or read (section 2.14) it says as rig does, after `unit-tests: error: `, status 1, before anything is checked.
 
 **No step limit.** The interpreter counts no steps: an endless loop runs until the compiler is stopped (Ctrl-C), as the compiled program would. An editor checking as one types may stop it (section 7.8).
+
+### 10.9 Libraries: rig.lock, the cache and the checksum
+
+A project's **libraries**, the modules it uses that are neither its own nor rig's, are named in its `rig.lock` (section 10.1), each pinned to the checksum of its files. Their trees are kept in a cache that every project of the user's shares, one directory per checksum, and an `#import` of one finds it there, after the project's `modules` and before rig's own modules (section 2.14). A build only reads them: it never fetches a library, never opens a connection, and never depends on anything in the cache but the trees its lock names.
+
+**The dependency lines.** After the format line and the optional `module` line (section 10.1), every line that isn't blank or a comment is a dependency's: the name `#import` gives the library, the URL it is fetched from, its tag, and the checksum of its files, then, for a library that another one needs rather than the project itself, `via` and the names of those that need it. A lock as `rig get` writes it, its columns aligned (the checksums shortened here):
+
+```text
+# rig.lock: written by rig get; commit it
+rig.lock 1
+module chess
+json  https://github.com/WoozChucky/rig-json  v0.1.0  sha256-9f2c...
+utf8  https://github.com/someone/rig-utf8     v1.2.0  sha256-41ab...  via json
+```
+
+The whole file, a byte at a time, in the notation of Appendix A:
+
+```ebnf
+lock_file       = [ bom ] { skipped_line } format_line { skipped_line } [ module_line ]
+                  { skipped_line | dependency_line } .
+skipped_line    = [ blank ] [ "#" { any byte but a line feed } ] line_end .
+format_line     = [ blank ] "rig.lock" blank "1" [ blank ] line_end .
+module_line     = [ blank ] "module" blank module_name [ blank ] line_end .
+dependency_line = [ blank ] module_name blank url blank tag blank checksum
+                  [ blank "via" blank module_name { "," module_name } ] [ blank ] line_end .
+module_name     = ascii_letter { ascii_letter | digit | "_" } .   (not program; section 2.14)
+ascii_letter    = "A" … "Z" | "a" … "z" .
+url             = ( "https://" | "file://" ) { word_byte } .
+tag             = word_byte { word_byte } .                       (a tag's name, below)
+checksum        = "sha256-" lower_hex { lower_hex } .             (64 lower_hex)
+lower_hex       = digit | "a" … "f" .
+word_byte       = any byte but a space, a tab, a carriage return and a line feed .
+blank           = ( " " | "\t" ) { " " | "\t" } .
+line_end        = [ "\r" ] "\n" | the end of the file .
+bom             = the bytes EF BB BF .
+```
+
+- **The name** is a module's name (section 2.14), the one `#import` gives the library. It isn't `Preload`, which is always rig's, `'Preload' is always rig's, so no dependency can be named so`, nor the project's own module's, which the lookup finds first, `'shapes' is the project's own module, so no dependency can be named so`. A library named as one of rig's, `Basic` say, takes the place of rig's for the project's programs, as a project's `modules/Basic` does.
+- **The URL** starts with `https://` or `file://`, and is otherwise kept as written: it is judged when the library is fetched, never by a build, which doesn't use it. Anything else is `'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs`.
+- **The tag** is a tag's name, by git's rules for the name of a ref: it isn't empty; it holds no `..`, no control character or space, and none of `~ ^ : ? * [ \`; it holds no `@{`, and isn't `@` alone; it has no `/` first or last, and no `//`; and no part of it between `/`s starts with `.` or ends in `.lock`. It may hold `/`, as `release/1.0` does. Anything else is `'a..b' isn't a tag's name`.
+- **The checksum** is `sha256-` and 64 lowercase hex digits: the checksum of the library's files, and the name of its tree's directory in the cache. Anything else is `'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits`.
+- **`via`** is followed by the names of the libraries that need this one, each a module's name, joined by commas with no space. It is read and kept for a later rig: this one finds a library by its name alone, `via` or not.
+- A line of any other shape, with too few words or too many, a fifth that isn't `via`, or `via` with nothing after it, is `expected a dependency, NAME URL TAG CHECKSUM, as in 'json https://github.com/WoozChucky/rig-json v0.1.0 sha256-…'`.
+- A name is in the lock once. A second line of it, as a merge of two branches that each added it may leave, is `'json' is in rig.lock twice; it's first at line 3`, at the second.
+- The lines may come in any order. `rig get` writes them sorted by name, but a lock edited by hand or merged needn't be, and is read as it is.
+
+Each mistake is said as section 10.1 says a lock's, `rig: error: LOCK:LINE: MESSAGE`, alone, before anything is checked, with status 1, whether the program imports the library or not.
+
+**The cache** is the first of these directories that can be had:
+
+- `RIG_CACHE`, when it is set and not empty, made absolute from the current directory;
+- on Windows, `%LOCALAPPDATA%\rig\cache`, when `LOCALAPPDATA` is an absolute path;
+- on Linux, `$XDG_CACHE_HOME/rig`, when `XDG_CACHE_HOME` is an absolute path (the XDG Base Directory specification says a relative one is to be ignored), else `$HOME/.cache/rig`, when `HOME` is one.
+
+With none of them there's no cache, `there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set` on Windows and `there's no cache directory: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set` on Linux, which only an `#import` of a library the lock names says (section 2.14). The cache is looked for once a build, and only when the lock has dependency lines; a build program's workspaces use their build program's (section 7.9). Each library's tree is a directory named by its checksum, `CACHE/sha256-HEX/`, holding the files of the library's archive without its top directory, with `module.rig` at its top.
+
+**Offline builds.** `rig build` and `rig check` read only the program's source, the project's `modules`, its `rig.lock`, and the trees its lock names in the cache. A tree is trusted by its directory's name: a build hashes nothing, so a file changed by hand in the cache changes what builds. A library whose tree isn't in the cache is an error at the `#import` that names it, which says to run `rig fetch`; the build fetches nothing. A program of a project whose lock has dependencies, but which imports none of them, builds with nothing in the cache, and with no cache at all.
+
+```rig file=rig.lock
+rig.lock 1
+json  https://github.com/WoozChucky/rig-json  v0.1.0  sha256-0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f
+```
+
+```rig error
+#import "json";
+
+main :: () {}
+```
+
+```text
+example.rig:1:9: error: 'json' (v0.1.0) isn't in the cache; run rig fetch
+    #import "json";
+            ^
+```
 
 ## Appendix A: Grammar
 

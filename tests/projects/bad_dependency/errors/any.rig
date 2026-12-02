@@ -1,0 +1,4 @@
+// A program whose project's rig.lock has a dependency line whose checksum
+// isn't one (spec 10.9): said alone, with the lock's path and line, before
+// anything is checked, status 1. The program itself is fine.
+main :: () {}

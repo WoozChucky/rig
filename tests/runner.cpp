@@ -35,7 +35,10 @@
 // every program it runs inherits, compiled and interpreted, so
 // tests/run/basic_environment reads a variable whose value it knows, one
 // set to "", one whose value is outside ASCII and one whose name is (and
-// passes only under the runner).
+// passes only under the runner). It also empties .build/tests/cache and
+// sets RIG_CACHE to it, absolute, so every program it runs uses that cache
+// of libraries' trees (src/cache.h, spec 10.9), never the user's own; on
+// Windows in UTF-16, as the variables outside ASCII are.
 //
 // Then every program of tests/run again, interpreted: `bin/unit-tests
 // --interpret tests/run/NAME.rig`, with the words of NAME.flags after it,
@@ -113,8 +116,10 @@
 // rig names their files and a project's rig.lock: tests/run's, tests/errors'
 // or a tests/projects/NAME's (below), as none of them has a rig.lock above
 // it but tests/projects/NAME's own, or, for a tests/build case, its copy
-// under .build/tests/build/NAME (build_directory_test); the longest of the
-// three that matches is the one put in place.
+// under .build/tests/build/NAME (build_directory_test); and @CACHE@ for
+// the runner's cache (above), absolute, where a locked library's files are,
+// named by their absolute paths; the longest of the four that matches is
+// the one put in place.
 //
 // Only the NAME.rig files directly in tests/run, tests/errors and
 // tests/debug (below) are programs: their subdirectories, load/, hold the
@@ -457,22 +462,31 @@ static void module_places_of(Arena *a, String program, String *modules, String *
     *modules = path_absolute(a, here, load_path(a, program, str("../modules"), HOST_IS_WINDOWS), HOST_IS_WINDOWS);
 }
 
+// The cache every program the runner starts uses (src/cache.h): main
+// empties .build/tests/cache and sets RIG_CACHE to it, absolute, so no test
+// reads or fills the user's own cache. @CACHE@ stands for it in
+// expectations (with_module_placeholders).
+static String runner_cache;
+
 // `text` with each place's text made its placeholder, @MODULES@ or
-// @BIN_MODULES@, and the program's project directory's, `project`, made
+// @BIN_MODULES@, the program's project directory's, `project`, made
 // @PROJECT@ (src/load.h: absolute, as rig names a project module's files
-// and the project's rig.lock). Where two match, the longest is taken, so a
-// project that holds a place (the repository's root holds modules/) leaves
-// the place's own placeholder. On Windows the rest of that path, up to the
-// first ':', '\'', ')', space or line break, has each '\' made '/', so
-// one expectation serves both hosts:
+// and the project's rig.lock), and the runner's cache's, runner_cache, made
+// @CACHE@ (a cached module's files are named by their absolute paths there).
+// Where two match, the longest is taken, so a project that holds a place
+// (the repository's root holds modules/) leaves the place's own
+// placeholder, and the cache, under .build/tests, never reads as a project
+// above it. On Windows the rest of that path, up to the first ':', '\'',
+// ')', space or line break, has each '\' made '/', so one expectation
+// serves both hosts:
 // @MODULES@/Basic/array.rig:27:23: runtime error: ...
 static String with_module_placeholders(Arena *a, String text, String modules, String bin_modules, String project) {
-    String places[3] = {bin_modules, modules, project};
-    const char *holders[3] = {"@BIN_MODULES@", "@MODULES@", "@PROJECT@"};
+    String places[4] = {bin_modules, modules, project, runner_cache};
+    const char *holders[4] = {"@BIN_MODULES@", "@MODULES@", "@PROJECT@", "@CACHE@"};
     Array<u8> out = {};
     for (s64 i = 0; i < text.count;) {
         s64 found = -1;
-        for (s64 k = 0; k < 3; k++) {
+        for (s64 k = 0; k < 4; k++) {
             String place = places[k];
             if (place.count && i + place.count <= text.count &&
                 memcmp(text.data + i, place.data, (size_t)place.count) == 0 &&
@@ -5192,6 +5206,20 @@ int main(int argc, char **argv) {
     ERROR_PROGRAMS = program_dir(&a, str("tests/errors"), str(".build/tests"), str("tests/errors"));
     os_make_directory(str(".build"));
     os_make_directory(str(".build/tests"));
+    // The cache of libraries' trees (src/cache.h), emptied, and RIG_CACHE
+    // set to it, absolute, for every program the runner starts: rig's
+    // builds, checks and fetches, and the interpreted runs, none of which
+    // may read or fill the user's own. On Windows it's set in UTF-16, as the
+    // variables above outside ASCII are, so a checkout under a path
+    // _putenv_s's code page can't hold still works.
+    remove_tree(&a, str(".build/tests/cache"));
+    os_make_directory(str(".build/tests/cache"));
+    runner_cache = path_absolute(&a, os_current_directory(&a), str(".build/tests/cache"), HOST_IS_WINDOWS);
+#ifdef _WIN32
+    SetEnvironmentVariableW(L"RIG_CACHE", to_wide(&a, runner_cache));
+#else
+    setenv("RIG_CACHE", string_cstr(&a, runner_cache), 1);
+#endif
     s64 passed = 0, failed = 0;
     run_directory(&a, rig, "", &RUN_PROGRAMS, run_test, &passed, &failed);
     run_directory(&a, unit_tests, "interpreted ", &RUN_PROGRAMS, interpreted_test, &passed, &failed);

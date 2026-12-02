@@ -1,0 +1,1 @@
+rig: error: @PROJECT@/rig.lock:2: 'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits

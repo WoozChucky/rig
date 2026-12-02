@@ -100,6 +100,14 @@ Array<String> os_arguments(Arena *a, int argc, char **argv);
 // name it was reached by, $PWD, when that names it (os_linux.cpp says why).
 String os_current_directory(Arena *a);
 
+// The value of the environment variable `name`, as UTF-8, in the arena: for
+// where the cache is (cache.h). False when it isn't set; one set to "" is
+// set, and empty. Windows: GetEnvironmentVariableW, the process's own
+// variables in UTF-16, so a value outside the ANSI code page, a path like
+// C:\Users\João, comes through whole, as getenv's in the C runtime's copy
+// wouldn't; Linux: getenv, its bytes as they are.
+bool os_environment(Arena *a, String name, String *value);
+
 // `path` made absolute, from the current directory, in the system's own
 // form, into the arena; nothing on disk is looked at, so it needn't exist.
 // Windows: GetFullPathNameW's, so "/x.obj" is the current drive's root's

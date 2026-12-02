@@ -627,6 +627,29 @@ String os_current_directory(Arena *a) {
     return from_wide(a, path, (int)n);
 }
 
+// Asked twice: first for the room the value needs, its zero included,
+// which is 0 only when the variable isn't set (one set to "" needs 1);
+// then for the value, which an empty one gives as 0 characters too, so the
+// last error, cleared first, tells it from one unset meanwhile. A value
+// that grows between the two (another thread setting it) is asked for
+// again.
+bool os_environment(Arena *a, String name, String *value) {
+    wchar_t *wname = to_wide(a, name);
+    DWORD room = GetEnvironmentVariableW(wname, nullptr, 0);
+    for (;;) {
+        if (room == 0) return os_fail();
+        wchar_t *buffer = arena_new_array<wchar_t>(a, room);
+        SetLastError(ERROR_SUCCESS);
+        DWORD n = GetEnvironmentVariableW(wname, buffer, room);
+        if (n == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return os_fail();
+        if (n < room) {
+            *value = from_wide(a, buffer, (int)n);
+            return true;
+        }
+        room = n;
+    }
+}
+
 // GetFullPathNameW fails only for a path too long for it (32,767
 // characters), or an empty one, which --link's caller never gives; the path
 // as given is then the best there is.

@@ -19,6 +19,7 @@
 #include "lexer.cpp"
 #include "ast.cpp"
 #include "parser.cpp"
+#include "cache.cpp"
 #include "load.cpp"
 #include "types.cpp"
 #include "checker.cpp"

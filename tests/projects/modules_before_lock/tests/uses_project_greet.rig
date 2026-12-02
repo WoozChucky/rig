@@ -1,0 +1,8 @@
+// A program whose project's lock names greet, a library not in the cache,
+// and whose modules/ has a greet too: the #import finds the project's
+// modules/ first (spec 2.14), so it builds, with nothing fetched.
+#import "greet";
+
+main :: () {
+    greet();
+}

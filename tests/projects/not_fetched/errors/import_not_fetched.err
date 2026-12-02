@@ -1,0 +1,3 @@
+tests/projects/not_fetched/errors/import_not_fetched.rig:1:9: error: 'json' (v0.1.0) isn't in the cache; run rig fetch
+    #import "json";
+            ^

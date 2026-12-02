@@ -480,6 +480,18 @@ String os_current_directory(Arena *a) {
     return s;
 }
 
+// getenv's value is the environment's own, which a later setenv may
+// change or free, so it's copied.
+bool os_environment(Arena *a, String name, String *value) {
+    const char *found = getenv(string_cstr(a, name));
+    if (!found) {
+        os_last_error = ENOENT;
+        return false;
+    }
+    *value = string_copy(a, str(found));
+    return true;
+}
+
 String os_absolute_path(Arena *a, String path) {
     if (path.count && path.data[0] == '/') return path;
     return string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(os_current_directory(a)), STR_ARG(path));
