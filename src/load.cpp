@@ -434,8 +434,9 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why) 
 // The module.rig of `dependency`'s tree in `project`'s cache (module_find's
 // third place), trusted by its directory's name: nothing is hashed, and
 // nothing fetched, so a build stays offline (spec 10.9). {} with *why when
-// it can't be used: no cache, no tree there (never fetched), a link there,
-// or a tree with no module.rig at its top, in the arena.
+// it can't be used: no cache, no tree there (never fetched), a link or
+// anything else but a directory there, or a tree with no module.rig at its
+// top, in the arena.
 static String locked_module(Arena *a, const Project *project, const Lock_Dependency *dependency, String *why) {
     String shown = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(dependency->name),
                                  STR_ARG(dependency->tag));
@@ -454,6 +455,13 @@ static String locked_module(Arena *a, const Project *project, const Lock_Depende
     // install over it, and what it reaches has no checksum's name.
     if (kind == FILE_KIND_LINK) {
         *why = string_printf(a, STR_FMT " is a link in the cache, at " STR_FMT "; delete it and run rig fetch",
+                             STR_ARG(shown), STR_ARG(tree));
+        return {};
+    }
+    // Nor is a file there, or a pipe, which rig fetch refuses as no
+    // directory, a tree: it says so, as rig fetch does.
+    if (kind != FILE_KIND_DIRECTORY) {
+        *why = string_printf(a, STR_FMT " isn't a directory in the cache, at " STR_FMT "; delete it and run rig fetch",
                              STR_ARG(shown), STR_ARG(tree));
         return {};
     }

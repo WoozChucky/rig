@@ -656,8 +656,15 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     String target = project->lock_path.count ? os_real_path(a, lock) : lock;
     String partial = string_printf(a, STR_FMT ".partial-%llu", STR_ARG(target), (unsigned long long)os_process_id());
     if (!os_write_file(partial, lock_set_dependency(a, text, &line)) || !os_replace_file(partial, target)) {
-        package_error(string_printf(a, "cannot write '" STR_FMT "': " STR_FMT, STR_ARG(lock),
-                                    STR_ARG(os_error_message(a))));
+        // A link's target is named, as it's beside the target that the
+        // writing failed.
+        String reason = os_error_message(a);
+        if (os_file_kind(lock) != FILE_KIND_LINK) {
+            package_error(string_printf(a, "cannot write '" STR_FMT "': " STR_FMT, STR_ARG(lock), STR_ARG(reason)));
+        } else {
+            package_error(string_printf(a, "cannot write '" STR_FMT "', which '" STR_FMT "' links to: " STR_FMT,
+                                        STR_ARG(target), STR_ARG(lock), STR_ARG(reason)));
+        }
         os_remove_tree(partial);
         return 1;
     }

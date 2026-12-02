@@ -3421,7 +3421,9 @@ TEST(module_find_through_lock) {
     // CACHE/CHECKSUM/module.rig, trusted by its directory's name. util is
     // the project's modules/ one though the lock names it too; Basic the
     // cache's, before rig's own; gone isn't in the cache; bare's tree has no
-    // module.rig. Nope is nowhere, and the lock is among the places looked.
+    // module.rig; plain's tree's name is a file, which rig fetch refuses as
+    // no directory too. Nope is nowhere, and the lock is among the places
+    // looked.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "module_find_through_lock");
     Module_Places places = test_places(&a, dir);
@@ -3433,15 +3435,17 @@ TEST(module_find_through_lock) {
                  "util  https://x/util   v1  " LOCK_SUM("aa") "\n"
                  "Basic file://m/basic   v1  " LOCK_SUM("bb") "\n"
                  "gone  https://x/gone   v1  " LOCK_SUM("cc") "\n"
-                 "bare  https://x/bare   v1  " LOCK_SUM("dd") "\n");
+                 "bare  https://x/bare   v1  " LOCK_SUM("dd") "\n"
+                 "plain https://x/plain  v1  " LOCK_SUM("ee") "\n");
     write_source(&a, dir, "p/modules/util/module.rig", "util :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("ee"), "not a tree\n");
     write_source(&a, dir, "cache/" LOCK_SUM("aa") "/module.rig", "not_this_util :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig", "basic :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("dd") "/other.rig", "other :: 1;\n");
     Project project = {};
     String why = {};
     CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
-    CHECK_EQ(project.dependencies.count, 4);
+    CHECK_EQ(project.dependencies.count, 5);
     project.cache = str(absolute_in(&a, dir, "cache"));
     Array<String> looked = {};
     CHECK_STR(module_find(&a, &project, &places, str("util"), &looked, &why),
@@ -3457,6 +3461,11 @@ TEST(module_find_through_lock) {
     String bare = string_printf(&a, "'bare' (v1) has no module.rig in the cache, at %s",
                                 absolute_in(&a, dir, "cache/" LOCK_SUM("dd")));
     CHECK_STR(why, string_cstr(&a, bare));
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("plain"), &looked, &why).count, 0);
+    String plain = string_printf(&a, "'plain' (v1) isn't a directory in the cache, at %s; delete it and run rig fetch",
+                                 absolute_in(&a, dir, "cache/" LOCK_SUM("ee")));
+    CHECK_STR(why, string_cstr(&a, plain));
     why = {};
     looked.count = 0;
     CHECK_EQ(module_find(&a, &project, &places, str("Nope"), &looked, &why).count, 0);
@@ -3505,7 +3514,7 @@ TEST(module_find_through_lock) {
     }
     CHECK_STR(found.cache, absolute_in(&a, dir, "cache"));
     CHECK_EQ(found.cache_failure.count, 0);
-    CHECK_EQ(found.dependencies.count, 4);
+    CHECK_EQ(found.dependencies.count, 5);
     diag_free(&d);
 
     d = {};

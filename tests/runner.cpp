@@ -4832,11 +4832,14 @@ static String pack_bad_archives(Arena *a) {
         s64 count;
         String reason;
     };
-    // A segment past 255 bytes, and a path past 4096, its first 100 bytes
-    // shown; each through a pax `path` record, as its name is past 100.
+    // A segment past 255 bytes, a path past 4096, and a path below the top
+    // past 3072 in a name within 4096, the paths' first 100 bytes shown;
+    // each through a pax `path` record, as its name is past 100.
     String segment = string_printf(a, "bad-segment/%0256d", 0);
     String path = str("bad-path");
     while (path.count <= 4096) path = string_printf(a, STR_FMT "/%0200d", STR_ARG(path), 0);
+    String deep = str("bad-deep");
+    while (deep.count - 9 <= 3072) deep = string_printf(a, STR_FMT "/%0200d", STR_ARG(deep), 0);
     Bad_Entries table[] = {
         {"link", {bad_entry("bad-link/", '5'), bad_entry("bad-link/l.rig", '2', "", "x.rig")}, 2,
          str("'bad-link/l.rig' is a symbolic link; rig unpacks only files and directories")},
@@ -4886,6 +4889,10 @@ static String pack_bad_archives(Arena *a) {
         {"path", {{path, '0', str("x"), {}, false}}, 1,
          string_printf(a, "'" STR_FMT "...' is a path longer than 4096 bytes, which rig doesn't unpack",
                        STR_ARG(string_slice(path, 0, 100)))},
+        {"deep", {{deep, '0', str("x"), {}, false}}, 1,
+         string_printf(a, "'" STR_FMT "...' is a path longer than 3072 bytes below its top directory, which rig "
+                          "doesn't unpack",
+                       STR_ARG(string_slice(deep, 0, 100)))},
     };
     String why = {};
     for (Bad_Entries &bad : table) {
@@ -6236,9 +6243,10 @@ static String get_cannot_install_test(Arena *a, String rig) {
 // tree, stored first, stays in the cache. On Linux rig.lock is a link to a
 // file whose name is 250 bytes long, so the new lock written beside it,
 // NAME.partial-PID, has a name past the 255 bytes a name may have, which
-// no one can write, root included; on Windows the runner holds rig.lock
-// open, as an editor may, for longer than os_replace_file waits, so it
-// can't be replaced.
+// no one can write, root included, and the message names the file the
+// link reaches, beside which the writing failed; on Windows the runner
+// holds rig.lock open, as an editor may, for longer than os_replace_file
+// waits, so it can't be replaced.
 static String get_cannot_write_the_lock_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "get-cannot-write");
     String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
@@ -6272,7 +6280,12 @@ static String get_cannot_write_the_lock_test(Arena *a, String rig) {
     CloseHandle(held);
 #endif
     if (!started) return why;
+#ifdef _WIN32
     String prefix = string_printf(a, "rig: error: cannot write '" STR_FMT "': ", STR_ARG(lock));
+#else
+    String prefix = string_printf(a, "rig: error: cannot write '" STR_FMT "', which '" STR_FMT "' links to: ",
+                                  STR_ARG(os_real_path(a, lock)), STR_ARG(lock));
+#endif
     String err = string_printf(a, STR_FMT "REASON\n", STR_ARG(prefix));
     if (starts_with(r.err, string_cstr(a, prefix)) && ends_with(r.err, "\n")) {
         String reason = string_slice(r.err, prefix.count, r.err.count - prefix.count - 1);

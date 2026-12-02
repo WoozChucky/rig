@@ -89,6 +89,7 @@
 //   'json' (v0.1.0) isn't in the cache; run rig fetch          (a locked tree not fetched, module_find)
 //   'json' (v0.1.0) has no module.rig in the cache, at CACHE/sha256-HEX
 //   'json' (v0.1.0) is a link in the cache, at CACHE/sha256-HEX; delete it and run rig fetch
+//   'json' (v0.1.0) isn't a directory in the cache, at CACHE/sha256-HEX; delete it and run rig fetch
 //   'json' (v0.1.0) is in rig.lock, but there's no cache directory: ...   (cache_directory's reason)
 // A build never fetches, nor opens a connection: a library that isn't in
 // the cache is fetched by rig fetch, which the message says. A cached
@@ -389,7 +390,9 @@ bool lock_tag_is_valid(String tag);
 // empty), "'json' (v0.1.0) is in rig.lock, but " and
 // project->cache_failure; with no tree there, "... isn't in the cache; run
 // rig fetch"; with a link there, never followed, "... is a link in the
-// cache, at TREE; delete it and run rig fetch"; with a tree but no
+// cache, at TREE; delete it and run rig fetch"; with anything else that
+// isn't a directory there, a file, "... isn't a directory in the cache,
+// at TREE; delete it and run rig fetch"; with a tree but no
 // module.rig in it, "... has no module.rig in the cache, at TREE". *why is
 // left as it is otherwise.
 String module_find(Arena *a, const Project *project, const Module_Places *places, String name, Array<String> *looked,
