@@ -1,0 +1,5 @@
+// The project's own utf8, no copy of a library (it has no .rig-vendor):
+// the lock's utf8 is json's alone, so the program's #import "utf8" finds
+// this one, as it would with no such line, while json's finds its own
+// utf8 1.2.0 in the cache (spec 2.14).
+utf8_version :: () -> string { return "the project's own utf8"; }

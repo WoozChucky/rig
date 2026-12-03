@@ -503,14 +503,18 @@ static String locked_module(Arena *a, const Project *project, const Lock_Depende
     return module;
 }
 
+const Lock_Dependency *lock_line_named(Array<Lock_Dependency> lines, String name) {
+    for (s64 i = 0; i < lines.count; i++) {
+        if (string_eq(lines.data[i].name, name)) return &lines.data[i];
+    }
+    return nullptr;
+}
+
 // Whether `name` names a direct line of `project`'s lock, one with no via:
 // the only names a via list grants anything by (lock_import_allowed).
 static bool names_a_direct_line(const Project *project, String name) {
-    for (s64 i = 0; i < project->dependencies.count; i++) {
-        const Lock_Dependency *line = &project->dependencies.data[i];
-        if (string_eq(line->name, name)) return line->via.count == 0;
-    }
-    return false;
+    const Lock_Dependency *line = lock_line_named(project->dependencies, name);
+    return line && line->via.count == 0;
 }
 
 String lock_via_owners(Arena *a, Array<String> via) {
@@ -550,27 +554,47 @@ bool lock_import_allowed(Arena *a, const Project *project, s64 importer, const L
     return false;
 }
 
+// Whether `modules`/NAME, the project's modules/ and the name of a lock
+// line, is rig vendor's copy of a lock line: it holds the marker
+// (VENDOR_MARKER), whatever the marker says. Without one it's a module of
+// the project's own.
+static bool vendored(Arena *a, String modules, String name) {
+    String marker = path_join(a, path_join(a, modules, name), str(VENDOR_MARKER));
+    return os_file_kind(marker) == FILE_KIND_FILE;
+}
+
 String module_find(Arena *a, const Project *project, const Module_Places *places, String name, s64 importer,
-                   Array<String> *looked, String *why) {
+                   Array<String> *looked, String *why, s64 *library) {
+    if (library) *library = IMPORTER_PROGRAM;
     // Preload is rig's own, whatever the project holds, and whoever imports
     // it.
     bool preload = string_eq(name, str("Preload"));
     bool has_project = project->directory.count > 0 && !preload;
     bool from_library = has_project && importer != IMPORTER_PROGRAM;
-    // The lock's line of NAME, if any: whether the importer may have it is
-    // asked before anything is looked for, so the answer doesn't depend on
-    // where its tree is, or whether it's there.
-    const Lock_Dependency *locked = nullptr;
-    for (s64 k = 0; has_project && k < project->dependencies.count && !locked; k++) {
-        if (string_eq(project->dependencies.data[k].name, name)) locked = &project->dependencies.data[k];
-    }
-    if (locked && !lock_import_allowed(a, project, importer, locked, why)) return {};
+    // The lock's line of NAME, if any, and whether the importer may import
+    // it, asked before anything is looked for, so the answer doesn't depend
+    // on where its tree is, or whether it's there. A line it may not import
+    // is invisible to it: `locked` is null then, and the lookup goes on as
+    // with no line of NAME, `refused` saying why when that finds nothing.
+    const Lock_Dependency *line = has_project ? lock_line_named(project->dependencies, name) : nullptr;
+    const Lock_Dependency *locked = line;
+    String refused = {};
+    if (line && !lock_import_allowed(a, project, importer, line, &refused)) locked = nullptr;
+    s64 index = locked ? locked - project->dependencies.data : IMPORTER_PROGRAM;
+    String modules = has_project ? path_join(a, project->directory, str("modules")) : String{};
     // From a library, a lock name is that library's copy kept in the
-    // project's modules/, then its tree in the cache.
+    // project's modules/, then its tree in the cache. A copy of a via line
+    // is one only with rig vendor's marker: without one, it's the program's
+    // own module, which the program sees in place of the line.
     if (from_library && locked) {
-        String copy = module_in_place(a, path_join(a, project->directory, str("modules")), name);
-        if (copy.count) return copy;
-        return locked_module(a, project, locked, why);
+        String copy = module_in_place(a, modules, name);
+        if (copy.count && (!locked->via.count || vendored(a, modules, name))) {
+            if (library) *library = index;
+            return copy;
+        }
+        String module = locked_module(a, project, locked, why);
+        if (module.count && library) *library = index;
+        return module;
     }
     // The project's own module is the program's side's alone.
     if (has_project && !from_library && project->own_module.count && string_eq(project->own_module, name)) {
@@ -580,7 +604,7 @@ String module_find(Arena *a, const Project *project, const Module_Places *places
     }
     String dirs[3] = {};
     s64 count = 0;
-    if (has_project && !from_library) dirs[count++] = path_join(a, project->directory, str("modules"));
+    if (has_project && !from_library) dirs[count++] = modules;
     // The lock's dependencies come right after the project's modules, so
     // dirs[first_place] is where they're looked in, before rig's places. A
     // library, whose lock names were looked at above, only names the lock
@@ -591,7 +615,11 @@ String module_find(Arena *a, const Project *project, const Module_Places *places
     for (s64 i = 0; i < count; i++) {
         if (i == first_place && has_project && project->dependencies.count) {
             array_add(looked, project->lock_path);
-            if (locked) return locked_module(a, project, locked, why);
+            if (locked) {
+                String module = locked_module(a, project, locked, why);
+                if (module.count && library) *library = index;
+                return module;
+            }
         }
         // A place that is an earlier one, as the names' case doesn't count
         // on Windows, is looked in, and named, once.
@@ -602,8 +630,19 @@ String module_find(Arena *a, const Project *project, const Module_Places *places
         if (repeated) continue;
         array_add(looked, dirs[i]);
         String module = module_in_place(a, dirs[i], name);
-        if (module.count) return module;
+        if (!module.count) continue;
+        // The project's modules/NAME: the lock line's copy when the program
+        // may import the line; when it may not, a copy rig vendor made of
+        // the line is the line's library still, passed over, and any other
+        // module there is the program's own.
+        if (i < first_place && locked) {
+            if (library) *library = index;
+        } else if (i < first_place && line && vendored(a, modules, name)) {
+            continue;
+        }
+        return module;
     }
+    if (refused.count) *why = refused;
     return {};
 }
 
@@ -690,9 +729,10 @@ struct Loading {
     // Which side of the lookup each scope's files are on, by the scope's
     // index (new_scope): a locked library's, its index in
     // project.dependencies, or the program's side's, IMPORTER_PROGRAM. A
-    // module is the library its lock line names, whether its files are its
-    // tree in the cache or a copy in the project's modules/, so a name in
-    // the lock is that library throughout the project (module_find).
+    // module found as a lock line's, its tree in the cache or its copy in
+    // the project's modules/, is that line's library; any other is the
+    // program's side's, rig's Basic among them though a via line is named
+    // Basic, as that line is invisible to whoever reached it (module_find).
     Array<s64> scope_library;
     // The file given with its text (rig check --stdin-for), when there's
     // one (substitute), known by its key as any file is, so it's found
@@ -748,16 +788,14 @@ static s32 add_file(Loading *l, String path, String text, File_Key key, const Po
 // A new scope of the program, the module NAME's, copied into the tree's
 // arena (the name may be in the loading's), its module.rig not yet known
 // (-1, which the caller sets once the file is added); its index. Its side
-// (Loading.scope_library) is the lock line named NAME's, when there's one:
-// the program's scope, Preload's and the project's own module's never are,
-// as no lock line may be named so (project_read_lock).
-static s32 new_scope(Loading *l, String name) {
+// (Loading.scope_library) is `library`: the index of the lock line whose
+// copy or tree its module.rig is (module_find's *library), or
+// IMPORTER_PROGRAM. It's the file found that says, not the name: rig's
+// Basic, which a library whose lock has a Basic of its own doesn't see,
+// is on the program's side, beside that library's Basic.
+static s32 new_scope(Loading *l, String name, s64 library) {
     Ast_Scope scope = {string_copy(l->a, name), {}, -1};
     array_add(&l->tree->scopes, scope);
-    s64 library = IMPORTER_PROGRAM;
-    for (s64 k = 0; k < l->project.dependencies.count && library == IMPORTER_PROGRAM; k++) {
-        if (string_eq(l->project.dependencies.data[k].name, name)) library = k;
-    }
     array_add(&l->scope_library, library);
     return (s32)(l->tree->scopes.count - 1);
 }
@@ -801,8 +839,11 @@ static String no_module_message(Arena *a, String name, Array<String> looked) {
 // or its tree's in the cache, whatever directory the path names it by, is
 // refused as that #import would be, *refused then the message, in the
 // loading arena: a plain #load would put the library's file in the holder's
-// scope, the via rule sidestepped.
-static String module_loaded(Loading *l, String loaded, File_Key key, s32 holder, String *refused) {
+// scope, the via rule sidestepped. Its copy is one only when rig vendor
+// made it (module_find): a modules/NAME without the marker is the
+// program's own module. *library is the module's side, module_find's.
+static String module_loaded(Loading *l, String loaded, File_Key key, s32 holder, String *refused, s64 *library) {
+    *library = IMPORTER_PROGRAM;
     if (l->has_own_module && same_key(key, l->own_module_key)) return l->project.own_module;
     Arena *arena = &l->arena;
     String absolute = path_absolute(arena, l->directory, loaded, HOST_IS_WINDOWS);
@@ -822,8 +863,10 @@ static String module_loaded(Loading *l, String loaded, File_Key key, s32 holder,
         const Lock_Dependency *line = &l->project.dependencies.data[k];
         String why = {};
         if (lock_import_allowed(arena, &l->project, importer, line, &why)) continue;
-        String copy = module_in_place(arena, path_join(arena, l->project.directory, str("modules")), line->name);
-        bool is_copy = copy.count && same_key(file_key(arena, l->directory, copy), key);
+        String modules = path_join(arena, l->project.directory, str("modules"));
+        String copy = module_in_place(arena, modules, line->name);
+        bool is_copy = copy.count && vendored(arena, modules, line->name) &&
+                       same_key(file_key(arena, l->directory, copy), key);
         bool is_tree = false;
         if (l->project.cache.count) {
             String tree = path_join(arena, cache_tree_path(arena, l->project.cache, line->checksum), str("module.rig"));
@@ -845,9 +888,11 @@ static String module_loaded(Loading *l, String loaded, File_Key key, s32 holder,
     // #load of it is never an #import, as above.
     Array<String> looked = {};
     String unused = {};
-    String module = module_find(arena, &l->project, l->places, directory, importer, &looked, &unused);
+    s64 side = IMPORTER_PROGRAM;
+    String module = module_find(arena, &l->project, l->places, directory, importer, &looked, &unused, &side);
     array_free(&looked);
     if (!module.count || !same_key(file_key(arena, l->directory, module), key)) return {};
+    *library = side;
     return directory;
 }
 
@@ -856,8 +901,9 @@ static String module_loaded(Loading *l, String loaded, File_Key key, s32 holder,
 // {} when it names none, with *why the message saying so, in the loading
 // arena. Nothing is read, and nothing said: follow_load says *why, and
 // note_not_taken asks it of the loads of a branch not taken, which say
-// nothing.
-static String load_target(Loading *l, Ast_Load *load, s32 holder, String *why) {
+// nothing. An #import's module's side is *library, when it isn't null
+// (module_find's).
+static String load_target(Loading *l, Ast_Load *load, s32 holder, String *why, s64 *library = nullptr) {
     Arena *arena = &l->arena;
     if (load->is_import) {
         // The module's module.rig, by its absolute path: from here on, the
@@ -872,8 +918,8 @@ static String load_target(Loading *l, Ast_Load *load, s32 holder, String *why) {
         // module".
         Array<String> looked = {};
         String locked = {};
-        String module =
-            module_find(arena, &l->project, l->places, load->path, importer_of(l, holder), &looked, &locked);
+        String module = module_find(arena, &l->project, l->places, load->path, importer_of(l, holder), &looked,
+                                    &locked, library);
         if (!module.count) *why = locked.count ? locked : no_module_message(arena, load->path, looked);
         array_free(&looked);
         return module;
@@ -911,7 +957,8 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     load->file = -1;
     load->imports = -1;
     String why = {};
-    String loaded = load_target(l, load, holder, &why);
+    s64 library = IMPORTER_PROGRAM;
+    String loaded = load_target(l, load, holder, &why, &library);
     if (!loaded.count) {
         diag_error(d, load->path_pos, STR_FMT, STR_ARG(why));
         tree->lost_a_file = true;
@@ -924,7 +971,7 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     // tree's, that the holder may not import fails as its #import would,
     // with its message.
     String refused = {};
-    String module = load->is_import ? load->path : module_loaded(l, loaded, key, holder, &refused);
+    String module = load->is_import ? load->path : module_loaded(l, loaded, key, holder, &refused, &library);
     if (refused.count) {
         diag_error(d, load->path_pos, STR_FMT, STR_ARG(refused));
         tree->lost_a_file = true;
@@ -985,7 +1032,7 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     // module.rig in a new scope, its module's, any other file in its
     // holder's.
     if (module.count) {
-        s32 scope = new_scope(l, module);
+        s32 scope = new_scope(l, module, library);
         load->file = add_file(l, loaded, loaded_text, key, &load->pos, scope);
         tree->scopes[scope].module_file = load->file;
         load->imports = scope;
@@ -1031,7 +1078,7 @@ static bool add_preload(Loading *l, s32 *preload) {
                                               STR_ARG(os_error_message(&l->arena)));
         return false;
     }
-    s32 scope = new_scope(l, str("Preload"));
+    s32 scope = new_scope(l, str("Preload"), IMPORTER_PROGRAM);
     *preload = add_file(l, module, text, key, nullptr, scope);
     l->tree->scopes[scope].module_file = *preload;
     l->tree->preload_scope = scope;
@@ -1277,7 +1324,7 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
     l.tree->system = options->system;
     l.tree->preload_scope = -1;
     // Scope 0, the program's, which the main file and the further files are in.
-    new_scope(&l, str("program"));
+    new_scope(&l, str("program"), IMPORTER_PROGRAM);
     l.arena = arena_make();
     l.directory = os_current_directory(&l.arena);
     Module_Places own_places = {};

@@ -3616,6 +3616,11 @@ TEST(module_find_for_a_library) {
     write_source(&a, dir, "p/modules/util/module.rig", "util :: 1;\n");
     write_source(&a, dir, "p/modules/Basic/module.rig", "not_rigs_basic :: 1;\n");
     write_source(&a, dir, "p/modules/utf8/module.rig", "utf8_length :: 1;\n");
+    // utf8's copy is rig vendor's, its marker says: a via line's copy is
+    // the line's only then (module_find_invisible_via_lines has one
+    // without).
+    write_source(&a, dir, "p/modules/utf8/.rig-vendor",
+                 "# made by rig vendor; utf8 https://x/utf8 v1 " LOCK_SUM("cc") "\n");
     write_source(&a, dir, "p/modules/json/module.rig",
                  "#import \"Basic\";\n#import \"util2\";\n#import \"util\";\n#import \"app\";\n"
                  "#load \"../util/module.rig\";\n#load \"../utf8/module.rig\";\n");
@@ -3718,7 +3723,8 @@ TEST(module_find_via_rules) {
     // Who may import a lock's via line (spec 2.14): the libraries it's via,
     // and those whose own via shares a name with its, never the program's
     // side. The check comes before the tree is looked for, so the program's
-    // #import "utf8" is refused though modules/utf8 is there, and a line
+    // #import "utf8" is refused though modules/utf8, rig vendor's copy, is
+    // there (its marker says so), and a line
     // whose tree isn't in the cache says who may import it all the same.
     // odd's via names no direct line, as a stale hand edit leaves it: the
     // lock still reads, and the name grants nothing, to anyone. deep's via
@@ -3741,6 +3747,8 @@ TEST(module_find_via_rules) {
                  "trio   https://x/trio         v1      " LOCK_SUM("88") "  via json,chess,gone\n"
                  "deep   https://x/deep         v1      " LOCK_SUM("99") "  via utf8\n");
     write_source(&a, dir, "p/modules/utf8/module.rig", "utf8_length :: 1;\n");
+    write_source(&a, dir, "p/modules/utf8/.rig-vendor",
+                 "# made by rig vendor; utf8 https://x/utf8 v1.2.0 " LOCK_SUM("66") "\n");
     write_source(&a, dir, "p/modules/chess/module.rig", "#load \"../utf8/module.rig\";\n");
     write_source(&a, dir, "p/other/utf8/module.rig", "other_utf8 :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("11") "/module.rig", "bytes :: 1;\n");
@@ -3751,7 +3759,7 @@ TEST(module_find_via_rules) {
     CHECK_STR(why, "");
     CHECK_EQ(project.dependencies.count, 9);
     project.cache = str(absolute_in(&a, dir, "cache"));
-    const s64 bytes = 0, chess = 1, json = 2, odd = 3, utf8 = 5, deep = 8;
+    const s64 bytes = 0, chess = 1, json = 2, odd = 3, utf8 = 5, trio = 7, deep = 8;
     Array<String> looked = {};
 
     // From the program: refused, with the line's URL and tag to get it.
@@ -3763,8 +3771,7 @@ TEST(module_find_via_rules) {
     CHECK_STR(module_find(&a, &project, &places, str("utf8"), json, &looked, &why),
               absolute_in(&a, dir, "p/modules/utf8/module.rig"));
     CHECK_STR(why, "");
-    // From utf8, via json as bytes is: the dependencies json's modules
-    // reach.
+    // From utf8, via json as bytes is: the libraries json's lock reaches.
     CHECK_STR(module_find(&a, &project, &places, str("bytes"), utf8, &looked, &why),
               absolute_in(&a, dir, "cache/" LOCK_SUM("11") "/module.rig"));
     CHECK_STR(why, "");
@@ -3811,10 +3818,10 @@ TEST(module_find_via_rules) {
     }
     // trio's gone grants nothing either: odd, via gone too, is refused.
     why = {};
-    CHECK(!lock_import_allowed(&a, &project, odd, &project.dependencies[7], &why));
+    CHECK(!lock_import_allowed(&a, &project, odd, &project.dependencies[trio], &why));
     CHECK_STR(why, "'trio' is json's, chess's and gone's dependency, not odd's");
     why = {};
-    CHECK(lock_import_allowed(&a, &project, bytes, &project.dependencies[7], &why));
+    CHECK(lock_import_allowed(&a, &project, bytes, &project.dependencies[trio], &why));
     CHECK(lock_import_allowed(&a, &project, IMPORTER_PROGRAM, &project.dependencies[json], &why));
     CHECK_STR(why, "");
     // deep, via utf8, a via line: refused from the program, from utf8,
@@ -3883,6 +3890,161 @@ TEST(module_find_via_rules) {
         CHECK_EQ(ast_scope_of(tree, 1), 0);
     }
     for (s64 i = 0; i < tree->scopes.count; i++) CHECK(!string_eq(tree->scopes[i].name, str("utf8")));
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(module_find_invisible_via_lines) {
+    // A via line is invisible to the importers that may not import it
+    // (spec 2.14): their #import looks on as if the lock hadn't the line,
+    // and is refused only when that finds nothing. lib's own lock has a
+    // library it calls Basic, a line via lib: lib finds it, while the
+    // program and other, another library, find rig's Basic. json's utf8 is
+    // json's: the program finds its own modules/utf8, which holds no
+    // marker, while json finds its utf8 in the cache. zip, via lib too, is
+    // nowhere else, so the program and other are refused; its copy in
+    // modules/, rig vendor's by its marker, is the line's library, not the
+    // program's own.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "module_find_invisible_via_lines");
+    Module_Places places = test_places(&a, dir);
+    write_module(&a, places.places[0], "Basic", "#import \"helper\";\nrigs_basic :: 1;\n");
+    MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/utf8", "p/modules/zip", "p/modules/helper", "cache",
+                     "cache/" LOCK_SUM("aa"), "cache/" LOCK_SUM("bb"), "cache/" LOCK_SUM("cc"),
+                     "cache/" LOCK_SUM("dd"), "cache/" LOCK_SUM("ee"), "cache/" LOCK_SUM("ff"));
+    write_source(&a, dir, "p/rig.lock",
+                 "rig.lock 1\n"
+                 "Basic  https://x/mybasic  v1  " LOCK_SUM("bb") "  via lib\n"
+                 "json   https://x/json     v1  " LOCK_SUM("dd") "\n"
+                 "lib    https://x/lib      v1  " LOCK_SUM("aa") "\n"
+                 "other  https://x/other    v1  " LOCK_SUM("cc") "\n"
+                 "utf8   https://x/utf8     v1  " LOCK_SUM("ee") "  via json\n"
+                 "zip    https://x/zip      v1  " LOCK_SUM("ff") "  via lib\n");
+    write_source(&a, dir, "p/modules/utf8/module.rig", "programs_utf8 :: 1;\n");
+    write_source(&a, dir, "p/modules/zip/module.rig", "zip :: 1;\n");
+    write_source(&a, dir, "p/modules/zip/.rig-vendor",
+                 "# made by rig vendor; zip https://x/zip v1 " LOCK_SUM("ff") "\n");
+    write_source(&a, dir, "p/modules/helper/module.rig", "helper :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("aa") "/module.rig", "#import \"Basic\";\n#import \"zip\";\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig", "libs_basic :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("cc") "/module.rig", "#import \"Basic\";\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("dd") "/module.rig", "#import \"utf8\";\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("ee") "/module.rig", "jsons_utf8 :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("ff") "/module.rig", "zip :: 1;\n");
+    Project project = {};
+    String why = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+    CHECK_STR(why, "");
+    CHECK_EQ(project.dependencies.count, 6);
+    project.cache = str(absolute_in(&a, dir, "cache"));
+    const s64 basic = 0, json = 1, lib = 2, other = 3, utf8 = 4, zip = 5;
+    String rigs_basic = str(module_file(&a, places.places[0], "Basic", "module.rig"));
+    Array<String> looked = {};
+    s64 side = 0;
+
+    // Basic: rig's for the program and for other, each on the program's
+    // side; lib's own, its line's, for lib.
+    CHECK_STR(module_find(&a, &project, &places, str("Basic"), IMPORTER_PROGRAM, &looked, &why, &side),
+              string_cstr(&a, rigs_basic));
+    CHECK_STR(why, "");
+    CHECK_EQ(side, IMPORTER_PROGRAM);
+    side = 0;
+    CHECK_STR(module_find(&a, &project, &places, str("Basic"), other, &looked, &why, &side),
+              string_cstr(&a, rigs_basic));
+    CHECK_STR(why, "");
+    CHECK_EQ(side, IMPORTER_PROGRAM);
+    CHECK_STR(module_find(&a, &project, &places, str("Basic"), lib, &looked, &why, &side),
+              absolute_in(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig"));
+    CHECK_STR(why, "");
+    CHECK_EQ(side, basic);
+
+    // utf8: the program's own for the program, json's in the cache for
+    // json, though modules/utf8 is there: without the marker it's no copy
+    // of the line's.
+    side = 0;
+    CHECK_STR(module_find(&a, &project, &places, str("utf8"), IMPORTER_PROGRAM, &looked, &why, &side),
+              absolute_in(&a, dir, "p/modules/utf8/module.rig"));
+    CHECK_STR(why, "");
+    CHECK_EQ(side, IMPORTER_PROGRAM);
+    CHECK_STR(module_find(&a, &project, &places, str("utf8"), json, &looked, &why, &side),
+              absolute_in(&a, dir, "cache/" LOCK_SUM("ee") "/module.rig"));
+    CHECK_STR(why, "");
+    CHECK_EQ(side, utf8);
+    // From other, nothing else has a utf8: every place looked, then the
+    // line's refusal.
+    looked.count = 0;
+    CHECK_EQ(module_find(&a, &project, &places, str("utf8"), other, &looked, &why).count, 0);
+    CHECK_STR(why, "'utf8' is json's dependency, not other's");
+    CHECK_EQ(looked.count, 3);
+    if (looked.count == 3) {
+        CHECK_STR(looked[0], absolute_in(&a, dir, "p/rig.lock"));
+        CHECK_STR(looked[1], string_cstr(&a, places.places[0]));
+        CHECK_STR(looked[2], string_cstr(&a, places.places[1]));
+    }
+
+    // zip: its copy in modules/ is rig vendor's, so the program passes it
+    // over, finds nothing else, and is refused; lib finds the copy.
+    why = {};
+    looked.count = 0;
+    CHECK_EQ(module_find(&a, &project, &places, str("zip"), IMPORTER_PROGRAM, &looked, &why).count, 0);
+    CHECK_STR(why, "'zip' is lib's dependency, not this program's; rig get https://x/zip@v1 to use it directly");
+    CHECK_EQ(looked.count, 4);
+    if (looked.count == 4) {
+        CHECK_STR(looked[0], absolute_in(&a, dir, "p/modules"));
+        CHECK_STR(looked[1], absolute_in(&a, dir, "p/rig.lock"));
+    }
+    why = {};
+    CHECK_STR(module_find(&a, &project, &places, str("zip"), lib, &looked, &why, &side),
+              absolute_in(&a, dir, "p/modules/zip/module.rig"));
+    CHECK_STR(why, "");
+    CHECK_EQ(side, zip);
+    array_free(&looked);
+
+    // Loaded as rig loads it: no message, two scopes named Basic and two
+    // named utf8. Rig's Basic is on the program's side, whoever reached it
+    // first, so its #import "helper" finds the project's modules/helper,
+    // as the program's side does: had its side been the name's, lib's
+    // Basic line's, it would look at the lock and rig's places alone, and
+    // find none.
+    Load_Options options = no_preload_options();
+    options.modules = &places;
+    options.cache = project.cache;
+    Diagnostics d = {};
+    Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                                  str("#import \"other\";\n#import \"lib\";\n#import \"Basic\";\n#import \"json\";\n"
+                                      "#import \"utf8\";\nmain :: () {}\n"),
+                                  &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK(!tree->lost_a_file);
+    s64 basics = 0, utf8s = 0, helpers = 0;
+    for (s64 i = 0; i < tree->scopes.count; i++) {
+        basics += string_eq(tree->scopes[i].name, str("Basic"));
+        utf8s += string_eq(tree->scopes[i].name, str("utf8"));
+        helpers += string_eq(tree->scopes[i].name, str("helper"));
+    }
+    CHECK_EQ(basics, 2);
+    CHECK_EQ(utf8s, 2);
+    CHECK_EQ(helpers, 1);
+    diag_free(&d);
+
+    // The program's #load of its own modules/utf8/module.rig is an #import
+    // of its own utf8, no refusal: the file isn't json's utf8's copy.
+    d = {};
+    tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                        str("#load \"modules/utf8/module.rig\";\nmain :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK(!tree->lost_a_file);
+    utf8s = 0;
+    for (s64 i = 0; i < tree->scopes.count; i++) utf8s += string_eq(tree->scopes[i].name, str("utf8"));
+    CHECK_EQ(utf8s, 1);
+    diag_free(&d);
+    // Its #load of zip's copy, rig vendor's, is refused, as its #import is.
+    d = {};
+    tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                        str("#load \"modules/zip/module.rig\";\nmain :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d),
+              "1:7: 'zip' is lib's dependency, not this program's; rig get https://x/zip@v1 to use it directly\n");
+    CHECK(tree->lost_a_file);
     diag_free(&d);
     arena_free(&a);
 }

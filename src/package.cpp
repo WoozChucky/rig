@@ -794,14 +794,6 @@ bool lock_lines_equal(Array<Lock_Dependency> x, Array<Lock_Dependency> y) {
     return true;
 }
 
-// The line of `lines` named `name`, or null.
-static const Lock_Dependency *lock_line_named(Array<Lock_Dependency> lines, String name) {
-    for (s64 i = 0; i < lines.count; i++) {
-        if (string_eq(lines.data[i].name, name)) return &lines.data[i];
-    }
-    return nullptr;
-}
-
 // Whether the via lists `x` and `y` hold the same names, in any order.
 static bool via_same_names(Array<String> x, Array<String> y) {
     if (x.count != y.count) return false;
@@ -1793,11 +1785,6 @@ int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String 
     array_free(&files);
     return status;
 }
-
-// The file rig vendor writes in each copy it makes, PROJECT/modules/NAME/
-// .rig-vendor (spec 10.9): what tells its copies from the project's own
-// modules. It isn't a .rig file, so no build reads it.
-static const char *VENDOR_MARKER = ".rig-vendor";
 
 // rig remove's Lock_Reader context (command_remove_in): read_library_lock's,
 // with no fetching, the project's lock's lines, which rig fetch fetches, and

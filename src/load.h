@@ -71,16 +71,19 @@
 // PROJECT/modules/NAME/module.rig; then, when the lock has a dependency
 // line for NAME (issue #253, spec 10.9), the module.rig of its tree in the
 // cache (cache.h), CACHE/sha256-HEX/module.rig, trusted by its directory's
-// name, nothing hashed; then NAME/module.rig in the first of the
-// places beside rig that has it (Module_Places, module_lookup). That's the
+// name, nothing hashed; then NAME/module.rig in the first of the places
+// beside rig that has it (Module_Places, module_lookup). That's the
 // program's side's lookup: the program's files, its own module's, its
-// modules/' and rig's own modules'. A library's files, a locked library's tree or its copy in
-// PROJECT/modules/NAME, look at the lock's names alone (its copy first,
-// then the cache) and at the places, so a library builds the same in any
-// project; which side a file is on is its scope's (Loading.scope_library).
-// A lock line with `via` may be imported only by the libraries it's via,
-// and by those their locks reach (lock_import_allowed). Preload is
-// always rig's own, looked for in the places alone. A module's name is
+// modules/' and rig's own modules'. A library's files, a locked library's
+// tree or its copy in PROJECT/modules/NAME, look at the lock's names alone
+// (its copy first, then the cache) and at the places, so a library builds
+// the same in any project; which side a file is on is its scope's
+// (Loading.scope_library). A lock line with `via` may be imported only by
+// the libraries it's via, and by those their locks reach
+// (lock_import_allowed); to every other importer it's invisible, its
+// lookup going on as if the lock hadn't the line, and only when that finds
+// nothing is the line's refusal said. Preload is always rig's own, looked
+// for in the places alone. A module's name is
 // letters, digits and '_', a letter first, so it's never a path; nor is it
 // program, the name messages give the program's own scope. It's matched as
 // written, on Windows too. The file found is named by its absolute path,
@@ -100,6 +103,8 @@
 //   'json' (v0.1.0) is in rig.lock, but there's no cache directory: ...   (cache_directory's reason)
 //   'utf8' is json's dependency, not this program's; rig get URL@TAG to use it directly
 //   'utf8' is json's dependency, not sneaky's                (a library's #import, in its file)
+// (those two only when nothing else of the name is found, and also at a
+// #load of a via library's module.rig the holder may not import, below)
 // A build never fetches, nor opens a connection: a library that isn't in
 // the cache is fetched by rig fetch, which the message says. A cached
 // tree's files are outside the places, so they're no files of rig's own
@@ -385,6 +390,12 @@ bool lock_tag_is_valid(String tag);
 // Project.dependencies instead.
 const s64 IMPORTER_PROGRAM = -1;
 
+// The file rig vendor writes in each copy it makes, PROJECT/modules/NAME/
+// .rig-vendor (spec 10.9; package.h's vendor_marker): what tells its
+// copies from the project's own modules, for rig vendor and for a build
+// (module_find). It isn't a .rig file, so no build compiles it.
+const char *const VENDOR_MARKER = ".rig-vendor";
+
 // Whether `importer` (IMPORTER_PROGRAM, or a library's index in
 // project->dependencies) may #import `dependency`, a line of project's lock
 // (spec 2.14); false with *why, the message, in the arena.
@@ -392,13 +403,15 @@ const s64 IMPORTER_PROGRAM = -1;
 // A direct line, with no via, may be imported by anyone. A via line is the
 // libraries' that need it, and only theirs: a library may import it when
 // it's named in the line's via, or when its own via shares a name with the
-// line's, as utf8 (via json) may import bytes (via json), the dependencies
-// json's modules reach. The program's side never may, which keeps a
+// line's, as utf8 (via json) may import bytes (via json), the libraries
+// json's lock reaches. The program's side never may, which keeps a
 // program from leaning on a library it didn't choose and that a later
 // rig get or rig remove may take away. A via name counts only when it
 // names a direct line of the lock: one a hand edit left naming a line
 // that's gone, or a via line, is no error, the lock still reading, but it
-// grants nothing, and the next rig get or rig remove writes it again. The
+// grants nothing, and the next rig get or rig remove writes it again. A
+// line the importer may not import is invisible to it (module_find), so
+// the message is said only when nothing else of the name is found. The
 // messages, naming every via name in the line's order ("json's", "json's
 // and chess's", "a's, b's and c's"):
 //   'utf8' is json's dependency, not this program's; rig get URL@TAG to use it directly
@@ -415,56 +428,73 @@ bool lock_import_allowed(Arena *a, const Project *project, s64 importer, const L
 // via line, package.h).
 String lock_via_owners(Arena *a, Array<String> via);
 
+// The line of `lines` named `name`, or null: a lock's line of a name.
+const Lock_Dependency *lock_line_named(Array<Lock_Dependency> lines, String name);
+
 // Module NAME's module.rig for a file of a program of `project` (spec
 // 2.14), the file's side being `importer` (IMPORTER_PROGRAM, or the index
 // in project->dependencies of the library whose file holds the #import);
 // {} when none, *looked then holding every place looked, in order, each
 // once, for the message, or *why saying why a locked module can't be used,
-// or can't be imported from there (lock_import_allowed). That check comes
-// first, before any place is looked in, so it's the same answer with or
-// without the library's tree, in the cache or in modules/.
+// or why nothing was found when a via line of NAME the importer may not
+// import (lock_import_allowed) is in the lock. When `library` isn't null,
+// *library is the side of the module found: the index of the lock line
+// whose copy or tree it is, or IMPORTER_PROGRAM for any other module (the
+// project's own, one of its modules/, rig's).
 //
-// From a library: when the lock has a dependency named NAME,
-// PROJECT/modules/NAME/module.rig, the library's copy kept in the project,
-// then its tree in the cache, as below; otherwise PROJECT/rig.lock, then
-// the places' alone, *looked getting those three. Never the project's own
-// module, nor the rest of its modules/: a library's #import means what its
-// own lock says, in any project, and a project's modules/Basic doesn't
+// A via line of NAME that the importer may not import is invisible to it:
+// the lookup goes on as it would with no line of NAME, so the program's
+// own modules/NAME, or rig's NAME, is found, and a library's dependency
+// named Basic takes rig's Basic from no one but the libraries it's via.
+// Only when that finds nothing is lock_import_allowed's message *why. A
+// copy of that line in the project's modules/, one holding rig vendor's
+// marker (VENDOR_MARKER), is the line's library, so it's passed over, not
+// taken for the program's own.
+//
+// From a library: when the lock has a dependency named NAME that the
+// library may import, PROJECT/modules/NAME/module.rig, the line's copy
+// kept in the project, then its tree in the cache, as below. A copy of a
+// direct line is the line's whether rig vendor made it or not, as it's
+// the program's NAME too; one of a via line only when it holds the
+// marker: without one, it's the program's own module, which the program
+// sees in place of the line it may not import. Otherwise PROJECT/rig.lock,
+// then the places' alone, *looked getting those three. Never the project's
+// own module, nor the rest of its modules/: a library's #import means what
+// its own lock says, in any project, and a project's modules/Basic doesn't
 // replace rig's for its libraries.
 //
 // From the program's side, in order: PROJECT/module.rig, when the lock's
-// own module is NAME; then
-// PROJECT/modules/NAME/module.rig, the directory's name matched byte for
-// byte, as module_lookup matches it; then, when the lock has a dependency
-// named NAME, CACHE/CHECKSUM/module.rig (cache_tree_path), trusted by its
-// directory's name: nothing is hashed, and nothing fetched; then the
-// places' (module_lookup's rule). Preload is looked for in the places
-// alone: it's what the language itself refers to, so a project may not
-// replace it, and every program, a workspace's included, has the same one.
-// *looked gets each place looked in, in that order, up to the one that has
-// the module: first PROJECT/module.rig, when the lock names NAME but the
-// file isn't there; then PROJECT/modules; then PROJECT/rig.lock, the
-// lock's path, when it has dependency lines; then each of the places. A
-// place whose text is an earlier one's (its case folded on Windows: a
-// project at the repository's root has rig's second place for its modules)
-// is left out, and searched once. Its strings are in the arena, which the
-// result is in too. A project with no directory (a zeroed one) has no
-// places of its own. NAME must be a module's name, which the caller
-// checked.
+// own module is NAME; then PROJECT/modules/NAME/module.rig, the
+// directory's name matched byte for byte, as module_lookup matches it;
+// then, when the lock has a dependency named NAME, CACHE/CHECKSUM/
+// module.rig (cache_tree_path), trusted by its directory's name: nothing
+// is hashed, and nothing fetched; then the places' (module_lookup's rule).
+// Preload is looked for in the places alone: it's what the language itself
+// refers to, so a project may not replace it, and every program, a
+// workspace's included, has the same one. *looked gets each place looked
+// in, in that order, up to the one that has the module: first
+// PROJECT/module.rig, when the lock names NAME but the file isn't there;
+// then PROJECT/modules; then PROJECT/rig.lock, the lock's path, when it
+// has dependency lines; then each of the places. A place whose text is an
+// earlier one's (its case folded on Windows: a project at the repository's
+// root has rig's second place for its modules) is left out, and searched
+// once. Its strings are in the arena, which the result is in too. A
+// project with no directory (a zeroed one) has no places of its own. NAME
+// must be a module's name, which the caller checked.
 //
-// A dependency named NAME whose tree can't be used ends the search, with
-// {} and *why, in the arena, the caller saying it in place of "there's no
-// module" (load.h's messages): with no cache directory (project->cache
-// empty), "'json' (v0.1.0) is in rig.lock, but " and
-// project->cache_failure; with no tree there, "... isn't in the cache; run
-// rig fetch"; with a link there, never followed, "... is a link in the
-// cache, at TREE; delete it and run rig fetch"; with anything else that
-// isn't a directory there, a file, "... isn't a directory in the cache,
-// at TREE; delete it and run rig fetch"; with a tree but no
+// A dependency named NAME, that the importer may import, whose tree can't
+// be used ends the search, with {} and *why, in the arena, the caller
+// saying it in place of "there's no module" (load.h's messages): with no
+// cache directory (project->cache empty), "'json' (v0.1.0) is in rig.lock,
+// but " and project->cache_failure; with no tree there, "... isn't in the
+// cache; run rig fetch"; with a link there, never followed, "... is a link
+// in the cache, at TREE; delete it and run rig fetch"; with anything else
+// that isn't a directory there, a file, "... isn't a directory in the
+// cache, at TREE; delete it and run rig fetch"; with a tree but no
 // module.rig in it, "... has no module.rig in the cache, at TREE". *why is
 // left as it is otherwise.
 String module_find(Arena *a, const Project *project, const Module_Places *places, String name, s64 importer,
-                   Array<String> *looked, String *why);
+                   Array<String> *looked, String *why, s64 *library = nullptr);
 
 // What load_program may be given besides the main file, each optional.
 struct Load_Options {

@@ -1,0 +1,3 @@
+tests/projects/via_hidden/errors/imports_bytes.rig:3:9: error: 'bytes' is json's dependency, not this program's; rig get file://../../../.build/tests/archives/bytes@v1.0.0 to use it directly
+    #import "bytes";
+            ^

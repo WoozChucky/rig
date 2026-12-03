@@ -1,0 +1,6 @@
+// fancy: a library whose own rig.lock names a library it calls Basic,
+// plainbasic (tests/archives). Its #import "Basic" finds that one, its
+// lock's, which no other importer in the project sees (spec 2.14).
+#import "Basic";
+
+fancy_word :: () -> string { return basic_word(); }
