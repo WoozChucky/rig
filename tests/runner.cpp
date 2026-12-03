@@ -831,6 +831,14 @@ static String line_of(String s, s64 index, bool *exists) {
     return string_slice(s, start, end - start);
 }
 
+// Where `needle` first occurs in `haystack` from `from` on, or -1.
+static s64 find_from(String haystack, s64 from, String needle) {
+    for (s64 i = from; i + needle.count <= haystack.count; i++) {
+        if (memcmp(haystack.data + i, needle.data, (size_t)needle.count) == 0) return i;
+    }
+    return -1;
+}
+
 // Says where `got` first differs from `expected`, line by line.
 static String first_difference(Arena *a, const char *what, String expected, String got) {
     for (s64 i = 0;; i++) {
@@ -8529,23 +8537,20 @@ static String network_get_rig_json_test(Arena *a, String rig) {
     why = expect_lock(a, app, "rig get of rig-json", string_cstr(a, lock));
     if (why.count) return why;
     // fetched_from_github's lock, which network_fetch_rig_json fetches, is
-    // this one below its own comment: past its version line, every column
-    // the same, via json included, which rig fetch alone wouldn't check.
+    // this one with its own comment in place of rig get's: from its version
+    // line, the first line after that comment, every column the same, via
+    // json included, which rig fetch alone wouldn't check. A difference is
+    // said by the committed file's own line numbers.
     String committed = {};
     why = read_fetched_file(a, "rig.lock", &committed);
     if (why.count) return why;
-    String version = str("rig.lock 1\n");
-    s64 at = 0;
-    while (at + version.count <= committed.count && !string_eq(string_slice(committed, at, version.count), version)) {
-        at++;
-    }
-    if (at + version.count > committed.count) {
-        return str("tests/projects/fetched_from_github/rig.lock has no \"rig.lock 1\" line");
-    }
-    String lines = string_slice(committed, at + version.count, committed.count - at - version.count);
-    String held = string_printf(a, "%s" STR_FMT, GET_HEADER, STR_ARG(lines));
-    if (!string_eq(held, lock)) {
-        return first_difference(a, "tests/projects/fetched_from_github/rig.lock, under rig get's comment,", lock, held);
+    s64 at = find_from(committed, 0, str("\nrig.lock 1\n"));
+    if (at < 0) return str("tests/projects/fetched_from_github/rig.lock has no \"rig.lock 1\" line after its comment");
+    s64 lines = find_from(lock, 0, str("rig.lock 1\n"));
+    String expected = string_printf(a, STR_FMT STR_FMT, STR_ARG(string_slice(committed, 0, at + 1)),
+                                    STR_ARG(string_slice(lock, lines, lock.count - lines)));
+    if (!string_eq(committed, expected)) {
+        return first_difference(a, "tests/projects/fetched_from_github/rig.lock", expected, committed);
     }
     why = expect_cache(a, c.cache, string_cstr(a, string_printf(a, "%s %s", RIG_JSON_V010, RIG_UTF8_V010)));
     if (why.count) return why;
@@ -9217,14 +9222,6 @@ static String debugger_path(Arena *a, String path) {
 // stands for. The runner runs there.
 static String repository_root(Arena *a) {
     return debugger_path(a, os_current_directory(a));
-}
-
-// Where `needle` first occurs in `haystack` from `from` on, or -1.
-static s64 find_from(String haystack, s64 from, String needle) {
-    for (s64 i = from; i + needle.count <= haystack.count; i++) {
-        if (memcmp(haystack.data + i, needle.data, (size_t)needle.count) == 0) return i;
-    }
-    return -1;
 }
 
 // The first piece of `expected` (one a line, empty lines ignored) that
