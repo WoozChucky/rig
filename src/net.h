@@ -1,9 +1,17 @@
 // net.h: rig's network code (issue #254, spec 10.9): what rig get and rig
 // fetch use to download a tag's archive over HTTPS, and nothing else of
-// rig's does. This part is the https:// URLs: reading one (url_parse),
-// writing one (url_text), showing one in a message (url_shown), and
-// following a redirect's Location from one (url_resolve). It's pure, the
-// same on both hosts, and opens no connection.
+// rig's does. Its parts:
+//   - the https:// URLs: reading one (url_parse), writing one (url_text),
+//     showing one in a message (url_shown), and following a redirect's
+//     Location from one (url_resolve);
+//   - HTTP/1.1: the request Linux's transport sends (http_request_text),
+//     and the answer it reads (http_parse_response);
+//   - https_get: one archive's GET, following redirects, with the reasons
+//     a failure gives, through a host's transport that does one request;
+//   - the gate (net_permit), which lets only rig get and rig fetch reach
+//     the network.
+// All of these are pure, the same on both hosts, and open no connection:
+// the transports, which do, are net_windows.cpp's and net_linux.cpp's.
 
 #pragma once
 
@@ -63,3 +71,139 @@ String url_text(Arena *a, const Url *url);
 // let anyone on the way change the archive), or with url_parse's reason
 // when the URL it names isn't one rig fetches.
 bool url_resolve(Arena *a, const Url *base, String reference, Url *out, String *why);
+
+// ---------------------------------------------------------------------------
+// HTTP
+
+// The most redirects one fetch follows (spec 10.9): GitHub takes one to
+// codeload, and a renamed repository one more, so five leave room, while a
+// loop between two URLs still ends.
+const s64 NET_MAX_REDIRECTS = 5;
+
+// The most bytes an answer's headers take, the status lines of any 1xx
+// answers before it included (spec 9.4): a server whose headers never end
+// is refused there instead of filling memory.
+const s64 HTTP_MAX_HEADER_BYTES = 64 * 1024;
+
+// One answer to a GET, as https_get reads it from a transport: its status,
+// the three headers rig looks at, and its body. A header that's absent is
+// empty.
+struct Http_Response {
+    s32 status;
+    String location, content_encoding, retry_after;  // empty when absent
+    String body;
+};
+
+// What went wrong in a transport's request, for https_get to pass on: the
+// kind of failure, for the tests, and the reason, one of spec 10.9's
+// sentences, which name the host ("github.com refused the connection").
+enum Net_Failure_Kind {
+    NET_NO_CONNECTION,  // the name, the connection or the reading failed
+    NET_TLS,            // the certificate or the handshake failed
+    NET_ANSWER,         // the server's answer isn't one rig reads
+};
+struct Net_Failure {
+    Net_Failure_Kind kind;
+    String reason;
+};
+
+// One GET of `url`, following no redirect, with at most `limit` bytes of
+// body: true with *response, whatever its status, or false with *failure.
+// A host's transport is one (net_get_once, net_windows.cpp's or
+// net_linux.cpp's); the tests give https_get a fake one.
+typedef bool (*Net_Get_Once)(Arena *a, const Url *url, u64 limit, Http_Response *response, Net_Failure *failure);
+
+// What https_get got.
+struct Net_Result {
+    bool ok;
+    String body;      // when ok: the 200 answer's body
+    s32 status;       // the last HTTP status, 0 when none came
+    String last_url;  // the URL that answered last, or was asked last when none answered; empty when none was
+    String why;       // when !ok: the reason, one of spec 10.9's sentences
+};
+
+// GETs `url`, an https:// URL as url_parse reads it, through `get_once`,
+// with at most `limit` bytes of body, following the redirects spec 10.9
+// allows: 301, 302, 303, 307 and 308, at most NET_MAX_REDIRECTS of them,
+// each Location resolved against the URL that answered (url_resolve) and
+// so to https:// alone. Nothing of one answer goes into the next request:
+// no cookie and no Referer. Only a 200 is the archive; its body is
+// refused when the answer is encoded (a Content-Encoding but identity),
+// since rig asks for none and reads only the archive's own gzip. No
+// request is tried again. The reasons, besides the transport's and
+// url_resolve's:
+//   rig opens network connections only for rig get and rig fetch   (no net_permit)
+//   more than 5 redirects
+//   a redirect (HTTP 302) with no Location
+//   HOST sent it encoded as 'br', which rig doesn't read
+//   it's larger than 1 GiB, which rig doesn't fetch      (`limit` in archive_size_text's words)
+//   HTTP 404 (not found), and the others of http_status_reason
+// A 404 is the failure the package turns into a missing tag, by `status`.
+Net_Result https_get(Arena *a, String url, u64 limit, Net_Get_Once get_once);
+
+// The gate (spec 10.9): rig get and rig fetch call this first thing, and
+// https_get refuses to run before it's called. With the source scan of the
+// unit tests (network_code_stays_in_its_files), it keeps rig build, rig
+// check and the rest of the compiler off the network: a call that reaches
+// https_get from anywhere else is a bug in rig, which stops rig with an
+// assertion (RIG_ASSERT, in every build) when net_assert_permitted is
+// true. Nothing undoes it: a process that may fetch may fetch till it
+// exits.
+void net_permit();
+
+// Whether https_get, called before net_permit, stops rig with an assertion,
+// as it does in rig (true); a unit test sets it false to see the refusal
+// itself.
+extern bool net_assert_permitted;
+
+// The bytes of Linux's GET of `url` (spec 10.9), in the arena: HTTP/1.1,
+// with Host (the port in it unless 443), User-Agent: rig/VERSION (the
+// build stamp's), Accept: */*, Accept-Encoding: identity, so the archive
+// comes as it is, and Connection: close, so the answer ends at the
+// connection's close.
+String http_request_text(Arena *a, const Url *url);
+
+// Reads `raw`, the whole of an answer from `host`, read until the
+// connection closed, into *response (spec 10.9), its strings slices of raw
+// or in the arena: the status line, HTTP/1.x and a status, 100 to 599; the
+// headers, whose names are in any case, a bare LF ending a line as a CRLF
+// does, and which with the status lines are at most HTTP_MAX_HEADER_BYTES;
+// then the body. 1xx answers before the answer are skipped. The body is
+// chunked when Transfer-Encoding says so, which wins over a Content-Length
+// (chunk extensions and trailers skipped); else Content-Length's bytes;
+// else the bytes to the close. At most `limit` bytes of body are taken.
+// False with *why, one of spec 10.9's sentences: the answer's own two,
+//   the answer was cut short       (a status line or headers with no end, fewer bytes than
+//                                   Content-Length says, a chunk past the data, no last chunk)
+//   it's larger than 1 GiB, which rig doesn't fetch      (`limit` in archive_size_text's words)
+// or `HOST's answer isn't HTTP rig reads: WHY`, WHY one of
+//   its status line is 'ICY 200 OK'
+//   its headers are longer than 64 KiB
+//   it folds a header onto a second line            (RFC 9112 forbids it in an answer to a client)
+//   its header line 'LINE' has no ':' after a name
+//   its Transfer-Encoding is 'gzip, chunked', and rig reads only chunked
+//   it has two Content-Lengths, 5 and 6
+//   its Content-Length '-1' isn't a number
+//   its chunk size 'zz' isn't hex
+//   a chunk doesn't end where its size says
+// The server's bytes in these (a line, a header's value, a chunk's size)
+// are shown with each control byte and each byte outside ASCII as '%' and
+// two hex digits, at most 100 of them, then "..." when there are more. A
+// Location, Content-Encoding or Retry-After header is read without the
+// blanks around its value; of two, the first is kept. Nothing is checked
+// against `host`, which only names the server in the reasons.
+bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Response *response, String *why);
+
+// The reason for an answer of HTTP `status` that isn't 200 or a redirect
+// (spec 10.9), in the arena, `retry_after` the answer's Retry-After:
+//   HTTP 403 (forbidden); the host may be limiting how often it's asked, so try again later
+//   HTTP 429 (too many requests); try again later in 60 seconds
+//   HTTP 503 (service unavailable); the host failed, so try again later
+//   HTTP 404 (not found)
+//   HTTP 418
+// A 429's " in N seconds" is there only when Retry-After is a number of
+// seconds, at most 9 digits; a date isn't worked out. A 5xx's phrase is
+// one of 500's, 502's, 503's and 504's, and others have none: a server's
+// own reason phrase isn't shown, so a message never holds what a server
+// wrote there.
+String http_status_reason(Arena *a, s32 status, String retry_after);

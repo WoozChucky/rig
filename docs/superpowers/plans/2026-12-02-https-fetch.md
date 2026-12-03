@@ -566,8 +566,10 @@ Net_Result https_get(Arena *a, String url, u64 limit, Net_Get_Once get_once);
 void net_permit();                                     // Decision 11
 extern bool net_assert_permitted;                      // true in rig; a test sets it false to see the refusal
 String http_request_text(Arena *a, const Url *url);    // Linux's request bytes (Decision 5)
-// The whole of an answer read until the close (Decision 6); false with *why, without the host.
-bool http_parse_response(Arena *a, String raw, u64 limit, Http_Response *response, String *why);
+// The whole of an answer from `host` read until the close (Decision 6); false with *why, Decision 9's
+// reason as it is: `the answer was cut short`, `it's larger than …`, or `HOST's answer isn't HTTP rig
+// reads: WHY`. (`host` names the server in that last one only, so the transport passes *why on as it is.)
+bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Response *response, String *why);
 String http_status_reason(Arena *a, s32 status, String retry_after);  // Decision 9's HTTP sentences
 ```
 

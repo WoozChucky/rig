@@ -381,6 +381,9 @@ static bool fetch_dependency(Arena *a, String project_directory, String cache, c
 }
 
 int command_fetch(Arena *a, Array<String> words, void (*print_usage)()) {
+    // First thing: rig fetch is one of the two commands that may reach the
+    // network (net.h's gate).
+    net_permit();
     bool verify = false;
     for (s64 i = 0; i < words.count; i++) {
         if (string_eq(words[i], str("--verify")) && !verify) {
@@ -904,6 +907,9 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
 }
 
 int command_get(Arena *a, Array<String> words, void (*print_usage)()) {
+    // First thing: rig get is one of the two commands that may reach the
+    // network (net.h's gate).
+    net_permit();
     // --gitea comes only before the URL, so the words after it are rig
     // get's without it.
     bool gitea = words.count > 0 && string_eq(words[0], str("--gitea"));

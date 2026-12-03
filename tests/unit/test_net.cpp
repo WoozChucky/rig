@@ -1,7 +1,10 @@
 // test_net.cpp: rig's network code (issue #254): the https:// URLs it
 // fetches from, as url_parse reads them and url_resolve follows a
-// redirect's Location from them. Pure, so the same on both hosts, and no
-// test here opens a connection. Then, by host, that the library under each
+// redirect's Location from them; the HTTP/1.1 request Linux sends and the
+// answers it reads; https_get's redirects and its reasons, through a fake
+// transport; and the two guards that keep the network out of the compiler's
+// core. Pure, so the same on both hosts, and no test here opens a
+// connection. Then, by host, that the library under each
 // host's HTTPS is in the build: mbedTLS, which build.sh compiles into rig
 // on Linux, and WinHTTP, which build.bat links on Windows.
 
@@ -157,6 +160,509 @@ TEST(url_text_leaves_out_443) {
     CHECK_STR(url_text(&a, &url), "https://h/p?q");
     url.port = 8443;
     CHECK_STR(url_text(&a, &url), "https://h:8443/p?q");
+    arena_free(&a);
+}
+
+// --- HTTP: the request, the answer, redirects and the gate ---
+
+TEST(http_request_text_exact) {
+    Arena a = arena_make();
+    Url url = {};
+    String why = {};
+    CHECK(url_parse(&a, str("https://codeberg.org/dnkl/tllist/archive/1.1.0.tar.gz"), &url, &why));
+    String expected = string_printf(&a,
+                                    "GET /dnkl/tllist/archive/1.1.0.tar.gz HTTP/1.1\r\n"
+                                    "Host: codeberg.org\r\n"
+                                    "User-Agent: rig/" STR_FMT "\r\n"
+                                    "Accept: */*\r\n"
+                                    "Accept-Encoding: identity\r\n"
+                                    "Connection: close\r\n"
+                                    "\r\n",
+                                    STR_ARG(build_stamp().version));
+    CHECK_STR(http_request_text(&a, &url), string_cstr(&a, expected));
+    // A port other than 443 is in Host, and the query is in the path.
+    CHECK(url_parse(&a, str("https://h:8443/p?q=1"), &url, &why));
+    String request = http_request_text(&a, &url);
+    CHECK_STR(string_slice(request, 0, 38), "GET /p?q=1 HTTP/1.1\r\nHost: h:8443\r\nUse");
+    arena_free(&a);
+}
+
+// http_parse_response's answer for `raw` from host "h", at most `limit`
+// bytes of body: "STATUS [LOCATION] [ENCODING] [RETRY-AFTER] BODY", or why
+// it isn't one rig reads, as a C string, and whether it is one.
+static const char *http_parsed(Arena *a, String raw, u64 limit, bool *ok) {
+    Http_Response response = {};
+    String why = {};
+    *ok = http_parse_response(a, str("h"), raw, limit, &response, &why);
+    if (!*ok) return string_cstr(a, why);
+    return string_cstr(a, string_printf(a, "%d [" STR_FMT "] [" STR_FMT "] [" STR_FMT "] " STR_FMT, response.status,
+                                        STR_ARG(response.location), STR_ARG(response.content_encoding),
+                                        STR_ARG(response.retry_after), STR_ARG(response.body)));
+}
+
+TEST(http_parse_bodies) {
+    Arena a = arena_make();
+    bool ok = false;
+    u64 limit = ARCHIVE_MAX_BYTES;
+    // Content-Length: that many bytes, and nothing after them.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello, and more"), limit, &ok),
+              "200 [] [] [] hello");
+    CHECK(ok);
+    // Chunked, a chunk's extension and the trailers skipped.
+    CHECK_STR(http_parsed(&a,
+                          str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                              "5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX-T: 1\r\n\r\n"),
+                          limit, &ok),
+              "200 [] [] [] hello world");
+    CHECK(ok);
+    // A size's hex digits in either case, with leading zeros.
+    CHECK_STR(http_parsed(&a,
+                          str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                              "0000000000000000000A\r\n0123456789\r\n0\r\n\r\n"),
+                          limit, &ok),
+              "200 [] [] [] 0123456789");
+    CHECK(ok);
+    // Header names in any case, chunked too.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\ncOnTeNt-LeNgTh: 2\r\n\r\nhi"), limit, &ok), "200 [] [] [] hi");
+    CHECK(ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nTRANSFER-ENCODING: Chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"), limit,
+                          &ok),
+              "200 [] [] [] hi");
+    CHECK(ok);
+    // A bare LF ends a line, in the headers and the chunks alike.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\nContent-Length: 2\n\nhi"), limit, &ok), "200 [] [] [] hi");
+    CHECK(ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\nTransfer-Encoding: chunked\n\n2\nhi\n0\n\n"), limit, &ok),
+              "200 [] [] [] hi");
+    CHECK(ok);
+    // A 1xx answer is skipped: the one after it is the answer.
+    CHECK_STR(http_parsed(&a,
+                          str("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n"
+                              "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"),
+                          limit, &ok),
+              "200 [] [] [] hi");
+    CHECK(ok);
+    // Neither length: the bytes to the close. HTTP/1.0, and a status line
+    // with no reason phrase, are read too.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.0 200\r\n\r\nto the end"), limit, &ok), "200 [] [] [] to the end");
+    CHECK(ok);
+    // Chunked beside a Content-Length: the chunks win.
+    CHECK_STR(http_parsed(&a,
+                          str("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nTransfer-Encoding: chunked\r\n\r\n"
+                              "2\r\nhi\r\n0\r\n\r\n"),
+                          limit, &ok),
+              "200 [] [] [] hi");
+    CHECK(ok);
+    // The headers https_get needs, their values without the blanks around
+    // them; the same Content-Length twice is one.
+    CHECK_STR(http_parsed(&a,
+                          str("HTTP/1.1 302 Found\r\n"
+                              "Location:  https://codeload.github.com/o/r/tar.gz/refs/tags/v1 \r\n"
+                              "Content-Length: 0\r\nContent-Length: 0\r\n\r\n"),
+                          limit, &ok),
+              "302 [https://codeload.github.com/o/r/tar.gz/refs/tags/v1] [] [] ");
+    CHECK(ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\n\r\n"),
+                          limit, &ok),
+              "429 [] [] [60] ");
+    CHECK(ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Encoding:\tbr\r\nContent-Length: 1\r\n\r\nx"), limit,
+                          &ok),
+              "200 [] [br] [] x");
+    CHECK(ok);
+    // A body of exactly the limit is taken.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n12345678"), 8, &ok),
+              "200 [] [] [] 12345678");
+    CHECK(ok);
+    arena_free(&a);
+}
+
+TEST(http_parse_refusals) {
+    Arena a = arena_make();
+    bool ok = false;
+    u64 limit = ARCHIVE_MAX_BYTES;
+    // A status line that isn't HTTP/1.x and three digits, shown with its
+    // control bytes and those outside ASCII escaped.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 2x\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its status line is 'HTTP/1.1 2x'");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("ICY 200 OK\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its status line is 'ICY 200 OK'");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/2 200\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its status line is 'HTTP/2 200'");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("\x1b[2J\xff\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its status line is '%1B[2J%FF'");
+    CHECK(!ok);
+    // A status outside 100 to 599, and a status line's first 100 bytes
+    // alone, then "...".
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 600 X\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its status line is 'HTTP/1.1 600 X'");
+    CHECK(!ok);
+    String long_line = string_printf(&a, "ICY %0150d\r\n\r\n", 7);
+    String shown = string_printf(&a, "h's answer isn't HTTP rig reads: its status line is 'ICY %096d...'", 0);
+    CHECK_STR(http_parsed(&a, long_line, limit, &ok), string_cstr(&a, shown));
+    CHECK(!ok);
+    // Nothing at all, and a header block with no end, are cut short.
+    CHECK_STR(http_parsed(&a, str(""), limit, &ok), "the answer was cut short");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"), limit, &ok), "the answer was cut short");
+    CHECK(!ok);
+    // Headers past 64 KiB, ended or not.
+    Array<u8> big = {};
+    const char *start = "HTTP/1.1 200 OK\r\nX-Big: ";
+    for (const char *c = start; *c; c++) array_add(&big, (u8)*c);
+    for (s64 i = 0; i < 65536; i++) array_add(&big, (u8)'x');
+    String unended = {big.data, big.count};
+    CHECK_STR(http_parsed(&a, unended, limit, &ok),
+              "h's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
+    CHECK(!ok);
+    for (const char *c = "\r\n\r\n"; *c; c++) array_add(&big, (u8)*c);
+    CHECK_STR(http_parsed(&a, {big.data, big.count}, limit, &ok),
+              "h's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
+    CHECK(!ok);
+    array_free(&big);
+    // A header folded onto a second line, and a line with no ':'.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nX-A: 1\r\n  more\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: it folds a header onto a second line");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nNo colon\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its header line 'No colon' has no ':' after a name");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nX-A : 1\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its header line 'X-A : 1' has no ':' after a name");
+    CHECK(!ok);
+    // A transfer coding but chunked.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its Transfer-Encoding is 'gzip, chunked', and rig reads only chunked");
+    CHECK(!ok);
+    // Content-Length: two of them that differ, and one that isn't a number.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!"), limit,
+                          &ok),
+              "h's answer isn't HTTP rig reads: it has two Content-Lengths, 5 and 6");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 5, 6\r\n\r\nhello!"), limit, &ok),
+              "h's answer isn't HTTP rig reads: it has two Content-Lengths, 5 and 6");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its Content-Length '-1' isn't a number");
+    CHECK(!ok);
+    // Fewer bytes than Content-Length says.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nfour"), limit, &ok),
+              "the answer was cut short");
+    CHECK(!ok);
+    // A chunk past the data, however large its size, and no last chunk.
+    const char *chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    CHECK_STR(http_parsed(&a, string_printf(&a, "%sffffffffffffffff\r\nhello\r\n0\r\n\r\n", chunked), limit, &ok),
+              "the answer was cut short");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, string_printf(&a, "%sfffffffffffffffffffffffff\r\nhello", chunked), limit, &ok),
+              "the answer was cut short");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, string_printf(&a, "%s10\r\nshort", chunked), limit, &ok), "the answer was cut short");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, string_printf(&a, "%s5\r\nhello\r\n", chunked), limit, &ok), "the answer was cut short");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, string_printf(&a, "%s5\r\nhello\r\n0\r\nX-T: 1\r\n", chunked), limit, &ok),
+              "the answer was cut short");
+    CHECK(!ok);
+    // A chunk size that isn't hex, and a chunk longer than its size.
+    CHECK_STR(http_parsed(&a, string_printf(&a, "%szz\r\n", chunked), limit, &ok),
+              "h's answer isn't HTTP rig reads: its chunk size 'zz' isn't hex");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, string_printf(&a, "%s5\r\nhello!!\r\n0\r\n\r\n", chunked), limit, &ok),
+              "h's answer isn't HTTP rig reads: a chunk doesn't end where its size says");
+    CHECK(!ok);
+    // A body past the limit, however it's framed: archive_size_text's
+    // words, "8 bytes" for 8.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n123456789"), 8, &ok),
+              "it's larger than 8 bytes, which rig doesn't fetch");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 4294967296\r\n\r\n"), 8, &ok),
+              "it's larger than 8 bytes, which rig doesn't fetch");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, string_printf(&a, "%s5\r\n12345\r\n4\r\n6789\r\n0\r\n\r\n", chunked), 8, &ok),
+              "it's larger than 8 bytes, which rig doesn't fetch");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\n\r\n123456789"), 8, &ok),
+              "it's larger than 8 bytes, which rig doesn't fetch");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999\r\n\r\n"), limit, &ok),
+              "it's larger than 1 GiB, which rig doesn't fetch");
+    CHECK(!ok);
+    arena_free(&a);
+}
+
+// The fake transport https_get is given below: a table of the answers it
+// gives, by URL, and the URLs it was asked for, in order, one per line. An
+// answer with no status is a transport's failure, `body` its reason. A URL
+// it has no answer for fails the test.
+struct Fake_Answer {
+    const char *url;
+    s32 status;  // 0: the transport fails, of `kind`, `body` its reason
+    const char *location, *content_encoding, *retry_after, *body;
+    Net_Failure_Kind kind;
+};
+static const Fake_Answer *fake_answers;
+static s64 fake_answer_count;
+static String fake_asked;
+
+static bool fake_get_once(Arena *a, const Url *url, u64 limit, Http_Response *response, Net_Failure *failure) {
+    (void)limit;
+    String text = url_text(a, url);
+    fake_asked = string_printf(a, STR_FMT STR_FMT "\n", STR_ARG(fake_asked), STR_ARG(text));
+    for (s64 i = 0; i < fake_answer_count; i++) {
+        const Fake_Answer *answer = &fake_answers[i];
+        if (!string_eq(text, str(answer->url))) continue;
+        if (answer->status == 0) {
+            *failure = {answer->kind, str(answer->body)};
+            return false;
+        }
+        response->status = answer->status;
+        response->location = str(answer->location ? answer->location : "");
+        response->content_encoding = str(answer->content_encoding ? answer->content_encoding : "");
+        response->retry_after = str(answer->retry_after ? answer->retry_after : "");
+        response->body = str(answer->body ? answer->body : "");
+        return true;
+    }
+    test_fail(__FILE__, __LINE__, string_cstr(a, string_printf(a, "nothing answers " STR_FMT, STR_ARG(text))));
+    *failure = {NET_NO_CONNECTION, str("no answer")};
+    return false;
+}
+
+// https_get of `url` from the answers, at most `limit` bytes: "ok BODY" or
+// "failed WHY", then " (STATUS from LAST_URL)", as a C string; *asked is
+// the URLs the transport was asked for, one per line.
+static const char *fake_fetched(Arena *a, const char *url, const Fake_Answer *answers, s64 count, u64 limit,
+                                const char **asked) {
+    fake_answers = answers;
+    fake_answer_count = count;
+    fake_asked = {};
+    Net_Result result = https_get(a, str(url), limit, fake_get_once);
+    *asked = string_cstr(a, fake_asked);
+    return string_cstr(a, string_printf(a, "%s " STR_FMT " (%d from " STR_FMT ")", result.ok ? "ok" : "failed",
+                                        STR_ARG(result.ok ? result.body : result.why), result.status,
+                                        STR_ARG(result.last_url)));
+}
+
+// Defined before every test that calls net_permit(), which nothing undoes,
+// since the tests run in the order they're defined.
+TEST(network_refused_unless_permitted) {
+    Arena a = arena_make();
+    static const Fake_Answer answers[] = {{"https://h/x", 200, nullptr, nullptr, nullptr, "body", NET_ANSWER}};
+    const char *asked = nullptr;
+    // The debug check is off for this test, so the refusal is seen instead
+    // of the assertion that stops rig.
+    net_assert_permitted = false;
+    CHECK_STR(fake_fetched(&a, "https://h/x", answers, 1, 100, &asked),
+              "failed rig opens network connections only for rig get and rig fetch (0 from )");
+    CHECK_STR(asked, "");
+    net_assert_permitted = true;
+    arena_free(&a);
+}
+
+TEST(https_get_redirects) {
+    net_permit();
+    Arena a = arena_make();
+    const char *asked = nullptr;
+    // GitHub's archive is at codeload, which answers last.
+    static const Fake_Answer github[] = {
+        {"https://github.com/o/r/archive/refs/tags/v1.tar.gz", 302,
+         "https://codeload.github.com/o/r/tar.gz/refs/tags/v1", nullptr, nullptr, "", NET_ANSWER},
+        {"https://codeload.github.com/o/r/tar.gz/refs/tags/v1", 200, nullptr, nullptr, nullptr, "archive", NET_ANSWER},
+    };
+    CHECK_STR(fake_fetched(&a, "https://github.com/o/r/archive/refs/tags/v1.tar.gz", github, 2, 100, &asked),
+              "ok archive (200 from https://codeload.github.com/o/r/tar.gz/refs/tags/v1)");
+    CHECK_STR(asked,
+              "https://github.com/o/r/archive/refs/tags/v1.tar.gz\n"
+              "https://codeload.github.com/o/r/tar.gz/refs/tags/v1\n");
+    // A renamed repository: a 301 to its new name, then GitHub's 302.
+    static const Fake_Answer renamed[] = {
+        {"https://github.com/old/r/archive/refs/tags/v1.tar.gz", 301,
+         "https://github.com/new/r/archive/refs/tags/v1.tar.gz", nullptr, nullptr, "", NET_ANSWER},
+        {"https://github.com/new/r/archive/refs/tags/v1.tar.gz", 302,
+         "https://codeload.github.com/new/r/tar.gz/refs/tags/v1", nullptr, nullptr, "", NET_ANSWER},
+        {"https://codeload.github.com/new/r/tar.gz/refs/tags/v1", 200, nullptr, nullptr, nullptr, "archive",
+         NET_ANSWER},
+    };
+    CHECK_STR(fake_fetched(&a, "https://github.com/old/r/archive/refs/tags/v1.tar.gz", renamed, 3, 100, &asked),
+              "ok archive (200 from https://codeload.github.com/new/r/tar.gz/refs/tags/v1)");
+    // gitea.com's relative Location, on the same host, and one with a
+    // query, which is kept.
+    static const Fake_Answer relative[] = {
+        {"https://gitea.com/gitea/act_runner/archive/v1.tar.gz", 301, "/gitea/runner/archive/v1.tar.gz?x=1", nullptr,
+         nullptr, "", NET_ANSWER},
+        {"https://gitea.com/gitea/runner/archive/v1.tar.gz?x=1", 200, nullptr, nullptr, nullptr, "archive",
+         NET_ANSWER},
+    };
+    CHECK_STR(fake_fetched(&a, "https://gitea.com/gitea/act_runner/archive/v1.tar.gz", relative, 2, 100, &asked),
+              "ok archive (200 from https://gitea.com/gitea/runner/archive/v1.tar.gz?x=1)");
+    // 303, 307 and 308 are followed as 301 and 302 are.
+    s32 others[] = {303, 307, 308};
+    for (s32 status : others) {
+        Fake_Answer moved[] = {
+            {"https://h/a", status, "https://h/b", nullptr, nullptr, "", NET_ANSWER},
+            {"https://h/b", 200, nullptr, nullptr, nullptr, "archive", NET_ANSWER},
+        };
+        CHECK_STR(fake_fetched(&a, "https://h/a", moved, 2, 100, &asked), "ok archive (200 from https://h/b)");
+    }
+    // Five redirects are followed; a sixth is refused, before it's asked.
+    static const Fake_Answer six[] = {
+        {"https://h/0", 302, "/1", nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/1", 302, "/2", nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/2", 302, "/3", nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/3", 302, "/4", nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/4", 302, "/5", nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/5", 302, "/6", nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/6", 200, nullptr, nullptr, nullptr, "archive", NET_ANSWER},
+    };
+    CHECK_STR(fake_fetched(&a, "https://h/1", six, 7, 100, &asked), "ok archive (200 from https://h/6)");
+    CHECK_STR(fake_fetched(&a, "https://h/0", six, 7, 100, &asked),
+              "failed more than 5 redirects (302 from https://h/5)");
+    CHECK_STR(asked, "https://h/0\nhttps://h/1\nhttps://h/2\nhttps://h/3\nhttps://h/4\nhttps://h/5\n");
+    // A loop ends there too.
+    static const Fake_Answer loop[] = {
+        {"https://h/a", 302, "/b", nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/b", 302, "/a", nullptr, nullptr, "", NET_ANSWER},
+    };
+    CHECK_STR(fake_fetched(&a, "https://h/a", loop, 2, 100, &asked),
+              "failed more than 5 redirects (302 from https://h/b)");
+    // Never to http://: nothing more is asked.
+    static const Fake_Answer downgrade[] = {{"https://h/a", 302, "http://h/p", nullptr, nullptr, "", NET_ANSWER}};
+    CHECK_STR(fake_fetched(&a, "https://h/a", downgrade, 1, 100, &asked),
+              "failed a redirect to 'http://h/p', which isn't https:// (302 from https://h/a)");
+    CHECK_STR(asked, "https://h/a\n");
+    // A redirect with no Location.
+    static const Fake_Answer nowhere[] = {{"https://h/a", 302, nullptr, nullptr, nullptr, "", NET_ANSWER}};
+    CHECK_STR(fake_fetched(&a, "https://h/a", nowhere, 1, 100, &asked),
+              "failed a redirect (HTTP 302) with no Location (302 from https://h/a)");
+    arena_free(&a);
+}
+
+TEST(https_get_failures) {
+    net_permit();
+    Arena a = arena_make();
+    const char *asked = nullptr;
+    // Any status but 200 is a failure, said by http_status_reason, from the
+    // URL that answered.
+    static const Fake_Answer answers[] = {
+        {"https://github.com/o/r/archive/refs/tags/v9.tar.gz", 302,
+         "https://codeload.github.com/o/r/tar.gz/refs/tags/v9", nullptr, nullptr, "", NET_ANSWER},
+        {"https://codeload.github.com/o/r/tar.gz/refs/tags/v9", 404, nullptr, nullptr, nullptr, "404: Not Found",
+         NET_ANSWER},
+        {"https://h/429", 429, nullptr, nullptr, "60", "", NET_ANSWER},
+        {"https://h/429-1", 429, nullptr, nullptr, "1", "", NET_ANSWER},
+        {"https://h/429-date", 429, nullptr, nullptr, "Wed, 21 Oct 2026 07:28:00 GMT", "", NET_ANSWER},
+        {"https://h/403", 403, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/500", 500, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/502", 502, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/503", 503, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/504", 504, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/599", 599, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/410", 410, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/304", 304, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/br", 200, nullptr, "br", nullptr, "x", NET_ANSWER},
+        {"https://h/identity", 200, nullptr, "Identity", nullptr, "x", NET_ANSWER},
+        {"https://h/big", 200, nullptr, nullptr, nullptr, "123456789", NET_ANSWER},
+        {"https://h/tls", 0, nullptr, nullptr, nullptr, "a TLS failure: the handshake with h failed", NET_TLS},
+    };
+    s64 count = sizeof answers / sizeof answers[0];
+    CHECK_STR(fake_fetched(&a, "https://github.com/o/r/archive/refs/tags/v9.tar.gz", answers, count, 100, &asked),
+              "failed HTTP 404 (not found) (404 from https://codeload.github.com/o/r/tar.gz/refs/tags/v9)");
+    CHECK_STR(fake_fetched(&a, "https://h/429", answers, count, 100, &asked),
+              "failed HTTP 429 (too many requests); try again later in 60 seconds (429 from https://h/429)");
+    CHECK_STR(fake_fetched(&a, "https://h/429-1", answers, count, 100, &asked),
+              "failed HTTP 429 (too many requests); try again later in 1 second (429 from https://h/429-1)");
+    CHECK_STR(fake_fetched(&a, "https://h/429-date", answers, count, 100, &asked),
+              "failed HTTP 429 (too many requests); try again later (429 from https://h/429-date)");
+    CHECK_STR(fake_fetched(&a, "https://h/403", answers, count, 100, &asked),
+              "failed HTTP 403 (forbidden); the host may be limiting how often it's asked, so try again later "
+              "(403 from https://h/403)");
+    CHECK_STR(fake_fetched(&a, "https://h/500", answers, count, 100, &asked),
+              "failed HTTP 500 (internal server error); the host failed, so try again later (500 from https://h/500)");
+    CHECK_STR(fake_fetched(&a, "https://h/502", answers, count, 100, &asked),
+              "failed HTTP 502 (bad gateway); the host failed, so try again later (502 from https://h/502)");
+    CHECK_STR(fake_fetched(&a, "https://h/503", answers, count, 100, &asked),
+              "failed HTTP 503 (service unavailable); the host failed, so try again later (503 from https://h/503)");
+    CHECK_STR(fake_fetched(&a, "https://h/504", answers, count, 100, &asked),
+              "failed HTTP 504 (gateway timeout); the host failed, so try again later (504 from https://h/504)");
+    CHECK_STR(fake_fetched(&a, "https://h/599", answers, count, 100, &asked),
+              "failed HTTP 599; the host failed, so try again later (599 from https://h/599)");
+    CHECK_STR(fake_fetched(&a, "https://h/410", answers, count, 100, &asked),
+              "failed HTTP 410 (410 from https://h/410)");
+    CHECK_STR(fake_fetched(&a, "https://h/304", answers, count, 100, &asked),
+              "failed HTTP 304 (304 from https://h/304)");
+    // An encoded body is refused; identity, in any case, is no encoding.
+    CHECK_STR(fake_fetched(&a, "https://h/br", answers, count, 100, &asked),
+              "failed h sent it encoded as 'br', which rig doesn't read (200 from https://h/br)");
+    CHECK_STR(fake_fetched(&a, "https://h/identity", answers, count, 100, &asked),
+              "ok x (200 from https://h/identity)");
+    // A body past the limit, which the transport should have refused.
+    CHECK_STR(fake_fetched(&a, "https://h/big", answers, count, 8, &asked),
+              "failed it's larger than 8 bytes, which rig doesn't fetch (200 from https://h/big)");
+    // The transport's failure is the reason, with no status.
+    CHECK_STR(fake_fetched(&a, "https://h/tls", answers, count, 100, &asked),
+              "failed a TLS failure: the handshake with h failed (0 from https://h/tls)");
+    // A URL that isn't one rig fetches is never asked for.
+    CHECK_STR(fake_fetched(&a, "http://h/x", answers, count, 100, &asked),
+              "failed 'http://h/x' isn't an https:// URL; rig fetches only over HTTPS (0 from )");
+    CHECK_STR(asked, "");
+    // http_status_reason's control characters: a Retry-After isn't a number
+    // unless it's all digits, and one too long to be sensible is left out.
+    CHECK_STR(http_status_reason(&a, 429, str("12345678901")), "HTTP 429 (too many requests); try again later");
+    CHECK_STR(http_status_reason(&a, 429, str("6x")), "HTTP 429 (too many requests); try again later");
+    arena_free(&a);
+}
+
+// Whether `needle` is somewhere in `text`.
+static bool text_holds(String text, const char *needle) {
+    s64 n = (s64)strlen(needle);
+    for (s64 i = 0; i + n <= text.count; i++) {
+        if (memcmp(text.data + i, needle, (size_t)n) == 0) return true;
+    }
+    return false;
+}
+
+// The network stays out of the compiler's core (issue #254): no file of
+// src/ but the network's own, the package commands' and all.cpp, which
+// includes them, names the network's code, rig get's and rig fetch's, or
+// a host's TLS and socket APIs. main.cpp alone may include package.h and
+// call the two commands. A later edit that calls https_get, or
+// fetch_files, from load.cpp or driver.cpp fails here; net_permit's gate
+// (above) is the second line, at run time.
+TEST(network_code_stays_in_its_files) {
+    Arena a = arena_make();
+    Array<String> names = {};
+    CHECK(os_list_directory(&a, str("src"), &names));
+    const char *own[] = {"net.h", "net.cpp", "net_windows.cpp", "net_linux.cpp", "package.h", "package.cpp", "all.cpp"};
+    const char *words[] = {"https_get", "net_get_once", "net_permit", "Net_Get_Once", "fetch_files", "\"net.h\"",
+                           "\"package.h\"", "winhttp", "WinHttp", "mbedtls", "psa_crypto", "getaddrinfo",
+                           "socket(", "command_get", "command_fetch"};
+    s64 scanned = 0;
+    for (s64 i = 0; i < names.count; i++) {
+        bool exempt = false;
+        for (const char *name : own) exempt = exempt || string_eq(names[i], str(name));
+        if (exempt) continue;
+        String text = {};
+        CHECK(os_read_file(&a, string_printf(&a, "src/" STR_FMT, STR_ARG(names[i])), &text));
+        scanned++;
+        bool main_file = string_eq(names[i], str("main.cpp"));
+        for (const char *word : words) {
+            if (main_file && (strcmp(word, "\"package.h\"") == 0 || strcmp(word, "command_get") == 0 ||
+                              strcmp(word, "command_fetch") == 0)) {
+                continue;
+            }
+            if (text_holds(text, word)) {
+                test_fail(__FILE__, __LINE__,
+                          string_cstr(&a, string_printf(&a, "src/" STR_FMT " names %s, which only the network's "
+                                                            "files and the package commands may",
+                                                        STR_ARG(names[i]), word)));
+            }
+        }
+    }
+    // The scan saw the compiler: a listing gone wrong would pass it empty.
+    CHECK(scanned > 50);
     arena_free(&a);
 }
 
