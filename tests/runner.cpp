@@ -204,7 +204,9 @@
 // that cache, so a library is fetched by the first project that names it,
 // and a second one's fetch.out wouldn't list it. A project without a
 // fetch.out isn't fetched: modules_before_lock's lock names a tree no
-// archive holds, on purpose.
+// archive holds, on purpose. fetched_from_github has no fetch.out, tests/
+// or errors/, so nothing here builds it: its programs need the network,
+// and only the network cases (below) build them.
 //
 // After tests/projects, tests/libraries: each subdirectory NAME is a program
 // with C libraries of its own (#library, spec 7.6), its main.rig, any
