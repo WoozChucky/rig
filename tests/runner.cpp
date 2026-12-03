@@ -362,7 +362,15 @@
 // bytes-badlock's, refused at its archive's; get_drops_what_nothing_needs,
 // chess v1.1.0 then v1.0.0, which moves utf8 and removes bytes; and
 // fetch_with_via_lines, rig fetch of json's lines, via ones as direct
-// ones. Existing get cases whose lock has a direct line no archive holds,
+// ones. Then rig remove's: remove_direct_and_its_dependencies, json removed
+// after it was got, with utf8 and bytes, which nothing needs then, the
+// lock's header left and the cache untouched; remove_keeps_what_another_needs,
+// json removed beside chess v1.1.0, utf8 and bytes staying via chess;
+// remove_a_direct_one_another_needs, a direct utf8 that json needs too
+// removed, staying via json; and remove_writes_nothing_on_refusal, a via
+// line, a name the lock hasn't, a direct line whose tree an empty cache
+// lacks, and a direct utf8 settling a clash, each refused with the lock as
+// it was. Existing get cases whose lock has a direct line no archive holds,
 // at NO_TREE, first make CACHE/NO_TREE, an empty tree with no lock, since
 // rig get now reads every direct line's own lock (get_updates,
 // get_keeps_a_hand_written_lock). The cases that run rig with no lock
@@ -3337,9 +3345,13 @@ static const Command_Case COMMAND_CASES[] = {
      "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
      "       rig get [--gitea] URL@TAG [as NAME]\n"
      "       rig fetch [--verify]\n"
+     "       rig remove NAME\n"
      "       rig version [--verbose]\n"},
     {"rig fetch --verify twice", {"fetch", "--verify", "--verify"}, 2, "usage: "},
     {"rig fetch with an unknown option", {"fetch", "--frob"}, 2, "usage: "},
+    // rig remove takes one name, judged before any lock is read.
+    {"rig remove with no name", {"remove"}, 2, "usage: "},
+    {"rig remove with two names", {"remove", "a", "b"}, 2, "usage: "},
     // rig get's command line is judged before anything is read or written,
     // so none of these makes a rig.lock in the repository's root.
     {"rig get with no URL", {"get"}, 2, "usage: "},
@@ -7729,6 +7741,146 @@ static String fetch_with_via_lines_test(Arena *a, String rig) {
     return expect_cache(a, c.cache, json_trees(a, ""));
 }
 
+// remove_direct_and_its_dependencies: after rig get of json, rig remove
+// json takes out its line and the two lines nothing needs then, leaving the
+// lock's header alone. The cache keeps the three trees: it's shared, and
+// never pruned.
+static String remove_direct_and_its_dependencies_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "remove-direct");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, app, &r, &why, "remove", "json")) return why;
+    why = expect_result(a, "rig remove json", &r, 0,
+                        str("removed json v0.1.0\nremoved bytes v1.0.0, which nothing needs now\nremoved utf8 v1.2.0, "
+                            "which nothing needs now\n"),
+                        {});
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig remove json", GET_HEADER);
+    if (why.count) return why;
+    return expect_cache(a, c.cache, json_trees(a, ""));
+}
+
+// remove_keeps_what_another_needs: with json and chess v1.1.0, which both
+// need utf8 and bytes, rig remove json leaves those two via chess alone.
+static String remove_keeps_what_another_needs_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "remove-keeps");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
+    why = expect_lock(a, app, "rig get of chess", string_cstr(a, expected_lock(a, CHESS_JSON_LINES, 4)));
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, app, &r, &why, "remove", "json")) return why;
+    why = expect_result(a, "rig remove json", &r, 0,
+                        str("removed json v0.1.0\nbytes v1.0.0 is via chess now\nutf8 v1.2.0 is via chess now\n"), {});
+    if (why.count) return why;
+    const Expected_Line lines[] = {
+        {"bytes", "bytes", "v1.0.0", BYTES_V100, "chess"},
+        {"chess", "chess", "v1.1.0", CHESS_V110, nullptr},
+        {"utf8", "utf8", "v1.2.0", UTF8_V120, "chess"},
+    };
+    return expect_lock(a, app, "rig remove json", string_cstr(a, expected_lock(a, lines, 3)));
+}
+
+// remove_a_direct_one_another_needs: utf8 got directly, then json, which
+// needs it too: rig remove utf8 leaves its line, via json now, and bytes,
+// which utf8's own lock and json's both needed, is via json alone. The lock
+// is then the one rig get of json alone writes.
+static String remove_a_direct_one_another_needs_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "remove-direct-needed");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v1.2.0")) return why;
+    why = expect_result(a, "rig get of utf8", &r, 0, str("added utf8 v1.2.0\nadded bytes v1.0.0 via utf8\n"), {});
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "json", "v0.1.0")) return why;
+    why = expect_result(a, "rig get of json", &r, 0, str("added json v0.1.0\nbytes v1.0.0 is via json,utf8 now\n"),
+                        {});
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, app, &r, &why, "remove", "utf8")) return why;
+    why = expect_result(a, "rig remove utf8", &r, 0,
+                        str("utf8 v1.2.0 is no longer a direct dependency; it stays via json\nbytes v1.0.0 is via json "
+                            "now\n"),
+                        {});
+    if (why.count) return why;
+    return expect_lock(a, app, "rig remove utf8", string_cstr(a, expected_lock(a, JSON_LINES, 3)));
+}
+
+// rig remove NAME in `dir`, which must fail with `err` on stderr (after
+// `rig: error: `), printing nothing, and leave the lock `lock` byte for
+// byte, no rig.lock.partial-PID beside it. {} when it does, otherwise why
+// not.
+static String expect_remove_refused(Arena *a, String rig, String dir, const char *name, String lock, String err) {
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, dir, &r, &why, "remove", name)) return why;
+    String what = string_printf(a, "rig remove %s", name);
+    why = expect_result(a, string_cstr(a, what), &r, 1, {},
+                        string_printf(a, "rig: error: " STR_FMT "\n", STR_ARG(err)));
+    if (why.count) return why;
+    return expect_lock(a, dir, string_cstr(a, what), string_cstr(a, lock));
+}
+
+// remove_writes_nothing_on_refusal: each refusal of rig remove exits 1 and
+// writes nothing: a via line, which goes only once nothing needs it; a name
+// the lock hasn't; a direct line whose tree an empty cache lacks, whose own
+// lock it can't read then (rig remove never fetches); and utf8 v2.0.0,
+// direct, which settles json's and chess v1.0.0's clash, said with chess's
+// side first, as the direct lines are walked in name order.
+static String remove_writes_nothing_on_refusal_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "remove-refused");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    String lock = expected_lock(a, JSON_LINES, 3);
+    why = expect_remove_refused(a, rig, app, "utf8", lock,
+                                str("'utf8' is json's dependency, not this program's; rig remove takes it out once "
+                                    "nothing needs it"));
+    if (why.count) return why;
+    why = expect_remove_refused(a, rig, app, "nope", lock, str("there's no 'nope' in rig.lock"));
+    if (why.count) return why;
+
+    // json's and chess's lines, as a fresh clone has them, and a cache of
+    // their own, empty.
+    String fresh = string_printf(a, STR_FMT "/fresh", STR_ARG(c.dir));
+    String chess_lock = expected_lock(a, CHESS_JSON_LINES, 4);
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(fresh)), chess_lock)) {
+        return string_printf(a, "can't write rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    set_rig_cache(a, path_absolute(a, os_current_directory(a), string_printf(a, STR_FMT "/empty", STR_ARG(c.dir)),
+                                   HOST_IS_WINDOWS));
+    why = expect_remove_refused(a, rig, fresh, "json", chess_lock,
+                                str("'chess' (v1.1.0) isn't in the cache, and rig remove reads its rig.lock; run rig "
+                                    "fetch first"));
+    if (why.count) return why;
+    set_rig_cache(a, c.cache);
+
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v2.0.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of utf8 v2.0.0 failed"), r.err);
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.0.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of chess v1.0.0 failed"), r.err);
+    const Expected_Line settled[] = {
+        {"bytes", "bytes", "v1.0.0", BYTES_V100, "json"},
+        {"chess", "chess", "v1.0.0", CHESS_V100, nullptr},
+        {"json", "json", "v0.1.0", JSON_V010, nullptr},
+        {"utf8", "utf8", "v2.0.0", UTF8_V200, nullptr},
+    };
+    return expect_remove_refused(a, rig, app, "utf8", expected_lock(a, settled, 4),
+                                 string_printf(a,
+                                               "utf8 can't go: chess wants utf8 v2.0.0 but json wants utf8 v1.2.0; "
+                                               "run rig get " STR_FMT "@TAG to choose one",
+                                               STR_ARG(archives_url(a, "utf8"))));
+}
+
 // --- The network cases -------------------------------------------------------
 //
 // See the header: lock cases that fetch from github.com, run only when
@@ -7910,6 +8062,10 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skip
         {"get_fetches_a_lock_that_isnt_right", get_fetches_a_lock_that_isnt_right_test},
         {"get_drops_what_nothing_needs", get_drops_what_nothing_needs_test},
         {"fetch_with_via_lines", fetch_with_via_lines_test},
+        {"remove_direct_and_its_dependencies", remove_direct_and_its_dependencies_test},
+        {"remove_keeps_what_another_needs", remove_keeps_what_another_needs_test},
+        {"remove_a_direct_one_another_needs", remove_a_direct_one_another_needs_test},
+        {"remove_writes_nothing_on_refusal", remove_writes_nothing_on_refusal_test},
     };
     const Case network_cases[] = {
         {"network_fetch_github", network_fetch_github_test},

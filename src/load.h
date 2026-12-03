@@ -408,6 +408,13 @@ const s64 IMPORTER_PROGRAM = -1;
 bool lock_import_allowed(Arena *a, const Project *project, s64 importer, const Lock_Dependency *dependency,
                          String *why);
 
+// The names of the via list `via` as the messages of a via line name its
+// owners, in the arena: each with 's, in the list's order, the last two
+// joined by " and ", the others by ", ": "json's", "json's and chess's",
+// "a's, b's and c's" (lock_import_allowed's messages, and rig remove's of a
+// via line, package.h).
+String lock_via_owners(Arena *a, Array<String> via);
+
 // Module NAME's module.rig for a file of a program of `project` (spec
 // 2.14), the file's side being `importer` (IMPORTER_PROGRAM, or the index
 // in project->dependencies of the library whose file holds the #import);

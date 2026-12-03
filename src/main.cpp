@@ -10,6 +10,7 @@ static void print_usage() {
             "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
             "       rig get [--gitea] URL@TAG [as NAME]\n"
             "       rig fetch [--verify]\n"
+            "       rig remove NAME\n"
             "       rig version [--verbose]\n");
 }
 
@@ -71,6 +72,12 @@ static void run_command(void *data) {
         // It and rig get are the only commands that fetch anything.
         Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
         status = command_fetch(&a, words, print_usage);
+    } else if (args.count >= 2 && string_eq(args[1], str("remove"))) {
+        // rig remove: a direct dependency out of the project's rig.lock,
+        // with the lines nothing needs then (package.cpp). It reads the
+        // cache alone, and fetches nothing.
+        Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
+        status = command_remove(&a, words, print_usage);
     } else {
         print_usage();
     }

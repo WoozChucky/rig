@@ -1,8 +1,9 @@
-// package.h: the commands that fetch a project's libraries (issue #253,
-// spec 10.1 and 10.9): rig fetch, which fills the cache (cache.h) with the
-// trees a project's rig.lock names, each checked against its checksum, and
-// rig get, which adds a library to the lock, or moves it to another tag,
-// fetching it as rig fetch does. This is the only code of rig that fetches
+// package.h: the commands of a project's libraries (issue #253, spec 10.1
+// and 10.9): rig fetch, which fills the cache (cache.h) with the trees a
+// project's rig.lock names, each checked against its checksum; rig get,
+// which adds a library to the lock, or moves it to another tag, fetching it
+// as rig fetch does; and (issue #255) rig remove, which takes one out,
+// reading the cache alone. This is the only code of rig that fetches
 // anything: a build never calls it, so it never opens a connection (load.h
 // finds a library in the cache alone), and the network code (net.h) is
 // reached only from here, through fetch_files.
@@ -499,3 +500,60 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)());
 // Returns command_get's exit status.
 int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, Net_Get_Once get_once,
                    String *said, String *error);
+
+// rig remove NAME (spec 10.1, 10.9; issue #255): takes the direct
+// dependency NAME out of the project's rig.lock, with the lines nothing
+// needs once it's gone, the via lines rebuilt (lock_resolve) from the
+// direct lines left and their libraries' own locks, read from the cache.
+// It never fetches anything (it doesn't call net_permit, so net.h's gate
+// stops any connection), and never touches the cache, which every project
+// shares and nothing prunes. `words` are the words after "remove": exactly
+// one, NAME; any other count is 2, with the usage. The project is the
+// nearest rig.lock from the current directory up (project_find_in).
+//
+// In order, each failure `rig: error: MESSAGE` with status 1 and nothing
+// written:
+//   - the lock: with none, `there's no rig.lock in 'DIR' or above it;
+//     there's nothing to remove`, DIR the current directory, absolute; one
+//     that can't be read or isn't right, as a build says it;
+//   - NAME: not in the lock, `there's no 'json' in rig.lock` (NAME as
+//     load_shown_name shows it); a via line, which goes once nothing needs
+//     it, `'utf8' is json's dependency, not this program's; rig remove takes
+//     it out once nothing needs it`, the via names as lock_via_owners lists
+//     them;
+//   - the cache directory (cache_directory), when a direct line is left
+//     whose lock must be read;
+//   - the lock rebuilt from the other direct lines: a tree the cache lacks,
+//     `'chess' (v1.1.0) isn't in the cache, and rig remove reads its
+//     rig.lock; run rig fetch first`, or a library lock that can't be read or
+//     isn't right, as rig get says them; and a clash NAME's line settled,
+//     `utf8 can't go: ` and lock_resolve's message, as in `utf8 can't go:
+//     chess wants utf8 v2.0.0 but json wants utf8 v1.2.0; run rig get URL@TAG
+//     to choose one`, the direct lines walked in name order;
+//   - the lock written as rig get writes it (lock_write_dependencies,
+//     through rig.lock.partial-PID and os_replace_file), its failure said as
+//     rig get says it.
+//
+// What it did, on stdout, a line each: NAME's first, `removed json v0.1.0`,
+// or, when a library left still needs it, `utf8 v1.2.0 is no longer a direct
+// dependency; it stays via json`, or, when that library needs it at
+// another tag (or URL, or with other files), lock_changes' line for it with
+// `; it's no longer a direct dependency` after it, `updated utf8 v1.2.0
+// (was v2.0.0) via json; it's no longer a direct dependency`; then
+// lock_changes' lines for the others, `removed utf8 v1.2.0, which nothing
+// needs now` say; then, for each line that went whose PROJECT/modules/NAME
+// has the marker rig vendor writes in its copies, .rig-vendor, in the
+// lines' name order, `modules/json, which rig vendor made, is still there;
+// delete it, or the project keeps using it`: a copy whose line is gone is
+// a module of the project's own, found before rig's, and rig remove never
+// deletes one. Returns the exit status: 0, 1 on a failure, 2 with the
+// usage.
+int command_remove(Arena *a, Array<String> words, void (*print_usage)());
+
+// command_remove's work in `directory` (rig remove's is "."), for its unit
+// test: what it did, the lines command_remove prints on stdout, joined by
+// "\n", in *said (empty on a failure), and why it failed, the message
+// command_remove prints after `rig: error: `, in *error (empty unless the
+// status is 1). Returns command_remove's exit status.
+int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, String *said,
+                      String *error);

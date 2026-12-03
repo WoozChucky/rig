@@ -1414,6 +1414,41 @@ Get_Change get_lock_line(const Lock_Dependency *old, String name, const Library_
     return old->via.count ? GET_DIRECT : GET_ALREADY;
 }
 
+// Writes `project`'s lock with its dependency lines replaced by `lines`
+// (lock_write_dependencies), as rig get and rig remove write it: beside
+// itself, rig.lock.partial-PID, then renamed over itself (os_replace_file),
+// so a build reading it meanwhile reads the old one or the new one. With no
+// lock, the project is the current directory, and rig get's lock is made
+// there. A lock that is a link (to a lock kept elsewhere, as some keep their
+// dotfiles) is written beside the file it reaches, and renamed over that,
+// so the link stays a link and the file is the one that changes, its mode
+// kept (os_replace_file). False with *why, the whole of a message, the
+// partial file removed and the lock left as it was.
+static bool lock_write_file(Arena *a, const Project *project, Array<Lock_Dependency> lines, String *why) {
+    String lock = project->lock_path.count ? project->lock_path : path_join(a, project->directory, str("rig.lock"));
+    String text = {};
+    if (project->lock_path.count && !os_read_file(a, lock, &text)) {
+        *why = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(lock), STR_ARG(os_error_message(a)));
+        return false;
+    }
+    String target = project->lock_path.count ? os_real_path(a, lock) : lock;
+    String partial = string_printf(a, STR_FMT ".partial-%llu", STR_ARG(target), (unsigned long long)os_process_id());
+    if (!os_write_file(partial, lock_write_dependencies(a, text, lines)) || !os_replace_file(partial, target)) {
+        // A link's target is named, as it's beside the target that the
+        // writing failed.
+        String reason = os_error_message(a);
+        if (os_file_kind(lock) != FILE_KIND_LINK) {
+            *why = string_printf(a, "cannot write '" STR_FMT "': " STR_FMT, STR_ARG(lock), STR_ARG(reason));
+        } else {
+            *why = string_printf(a, "cannot write '" STR_FMT "', which '" STR_FMT "' links to: " STR_FMT,
+                                 STR_ARG(target), STR_ARG(lock), STR_ARG(reason));
+        }
+        os_remove_tree(partial);
+        return false;
+    }
+    return true;
+}
+
 // Says rig get failed with `message`, into *error (command_get_in's), which
 // command_get prints after `rig: error: `: one message for each failure.
 static void get_error(String *error, String message) {
@@ -1631,34 +1666,8 @@ static int get_library(Arena *a, const Project *project, const Library_Source *a
         *said = told;
         return 0;
     }
-
-    // The lock, written beside itself and renamed over itself, so a build
-    // reading it meanwhile reads the old one or the new one. With no lock,
-    // the project is the current directory, and the lock is made there. A
-    // lock that is a link (to a lock kept elsewhere, as some keep their
-    // dotfiles) is written beside the file it reaches, and renamed over
-    // that, so the link stays a link and the file is the one that changes,
-    // its mode kept (os_replace_file).
-    String lock = project->lock_path.count ? project->lock_path : path_join(a, project->directory, str("rig.lock"));
-    String text = {};
-    if (project->lock_path.count && !os_read_file(a, lock, &text)) {
-        get_error(error, string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(lock),
-                                       STR_ARG(os_error_message(a))));
-        return 1;
-    }
-    String target = project->lock_path.count ? os_real_path(a, lock) : lock;
-    String partial = string_printf(a, STR_FMT ".partial-%llu", STR_ARG(target), (unsigned long long)os_process_id());
-    if (!os_write_file(partial, lock_write_dependencies(a, text, lines)) || !os_replace_file(partial, target)) {
-        // A link's target is named, as it's beside the target that the
-        // writing failed.
-        String reason = os_error_message(a);
-        if (os_file_kind(lock) != FILE_KIND_LINK) {
-            get_error(error, string_printf(a, "cannot write '" STR_FMT "': " STR_FMT, STR_ARG(lock), STR_ARG(reason)));
-        } else {
-            get_error(error, string_printf(a, "cannot write '" STR_FMT "', which '" STR_FMT "' links to: " STR_FMT,
-                                           STR_ARG(target), STR_ARG(lock), STR_ARG(reason)));
-        }
-        os_remove_tree(partial);
+    if (!lock_write_file(a, project, lines, &why)) {
+        get_error(error, why);
         return 1;
     }
     *said = told;
@@ -1766,4 +1775,158 @@ int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String 
     int status = get_library(a, &project, &library, named, name, &files, get_once, said, error);
     array_free(&files);
     return status;
+}
+
+// The file rig vendor writes in each copy it makes, PROJECT/modules/NAME/
+// .rig-vendor (spec 10.9): what tells its copies from the project's own
+// modules. It isn't a .rig file, so no build reads it.
+static const char *VENDOR_MARKER = ".rig-vendor";
+
+// rig remove's Lock_Reader context (command_remove_in): read_library_lock's,
+// with no fetching, and whether it failed, so a lock that can't be read is
+// told from lock_resolve's clashes, which rig remove says after `NAME can't
+// go: `.
+struct Remove_Reader {
+    Lock_Trees trees;
+    bool failed;
+};
+
+// rig remove's Lock_Reader: read_library_lock, from the cache alone,
+// noting a failure in the context's Remove_Reader.
+static bool remove_read_library_lock(void *context, Arena *a, const Lock_Dependency *library,
+                                     Array<Lock_Dependency> *lines, String *why) {
+    Remove_Reader *reader = (Remove_Reader *)context;
+    bool ok = read_library_lock(&reader->trees, a, library, lines, why);
+    if (!ok) reader->failed = true;
+    return ok;
+}
+
+int command_remove(Arena *a, Array<String> words, void (*print_usage)()) {
+    // No net_permit: rig remove reads the cache alone, and net.h's gate
+    // stops any connection it would open.
+    String said = {}, error = {};
+    int status = command_remove_in(a, words, print_usage, str("."), &said, &error);
+    if (said.count) printf(STR_FMT "\n", STR_ARG(said));
+    if (error.count) package_error(error);
+    return status;
+}
+
+int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, String *said,
+                      String *error) {
+    *said = {};
+    *error = {};
+    if (words.count != 1) {
+        print_usage();
+        return 2;
+    }
+    String name = words[0];
+
+    Project project = {};
+    String why = {};
+    if (!project_find_in(a, directory, &project, &why)) {
+        *error = why;
+        return 1;
+    }
+    if (!project.lock_path.count) {
+        *error = string_printf(a, "there's no rig.lock in '" STR_FMT "' or above it; there's nothing to remove",
+                               STR_ARG(project.directory));
+        return 1;
+    }
+    // Only a direct line is the user's to remove: a via line is the
+    // libraries' that need it, and goes with the last of them.
+    const Lock_Dependency *old = lock_line_named(project.dependencies, name);
+    if (!old) {
+        *error = string_printf(a, "there's no '" STR_FMT "' in rig.lock", STR_ARG(load_shown_name(a, name)));
+        return 1;
+    }
+    if (old->via.count) {
+        *error = string_printf(a,
+                               "'" STR_FMT "' is " STR_FMT " dependency, not this program's; rig remove takes it out "
+                               "once nothing needs it",
+                               STR_ARG(name), STR_ARG(lock_via_owners(a, old->via)));
+        return 1;
+    }
+
+    // The lock rebuilt (lock_resolve) from the direct lines left, each
+    // library's own lock read from the cache: a tree it lacks, or a clash
+    // the line taken out settled, stops it here, with nothing written. With
+    // no direct line left, no lock is read, and no cache is needed, as rig
+    // fetch needs none for a lock with nothing to fetch. No line is rig
+    // get's target, so there are no notes.
+    Array<Lock_Dependency> direct = {};
+    for (s64 i = 0; i < project.dependencies.count; i++) {
+        const Lock_Dependency *line = &project.dependencies.data[i];
+        if (!line->via.count && line != old) array_add(&direct, *line);
+    }
+    String cache = {};
+    if (direct.count && !cache_directory(a, &cache, &why)) {
+        array_free(&direct);
+        *error = why;
+        return 1;
+    }
+    Remove_Reader reader = {{cache, false, project.directory, nullptr, {}, {}}, false};
+    Array<Lock_Dependency> lines = {};
+    Array<String> notes = {};
+    bool resolved = lock_resolve(a, project.directory, project.own_module, direct, {}, remove_read_library_lock,
+                                 &reader, &lines, &notes, &why);
+    array_free(&direct);
+    array_free(&reader.trees.fetched);
+    array_free(&reader.trees.givers);
+    if (!resolved) {
+        *error = reader.failed ? why : string_printf(a, STR_FMT " can't go: " STR_FMT, STR_ARG(name), STR_ARG(why));
+        return 1;
+    }
+
+    // What changed: NAME's line first, gone, or kept via a library that
+    // needs it, said as lock_changes says a line that's no longer direct,
+    // and when that library's lock has it at another tag, URL or checksum,
+    // as lock_changes says that, then that it's no longer direct.
+    Array<u8> out = {};
+    const Lock_Dependency *now = lock_line_named(lines, name);
+    if (!now) {
+        package_append(&out, string_printf(a, "removed " STR_FMT " " STR_FMT, STR_ARG(name), STR_ARG(old->tag)));
+    } else {
+        Lock_Dependency before = *old, after = *now;
+        Array<String> changed = lock_changes(a, {&before, 1, 1}, {&after, 1, 1}, {});
+        package_append(&out, changed[0]);
+        bool moved = !string_eq(old->tag, now->tag) || !string_eq(old->url, now->url) || old->gitea != now->gitea ||
+                     !string_eq(old->checksum, now->checksum);
+        if (moved) package_append(&out, str("; it's no longer a direct dependency"));
+    }
+    // Then each other line that changed.
+    Array<String> changes = lock_changes(a, project.dependencies, lines, name);
+    for (s64 i = 0; i < changes.count; i++) {
+        array_add(&out, (u8)'\n');
+        package_append(&out, changes[i]);
+    }
+    // Then the copies rig vendor made of the lines that went, in their
+    // names' order: each is a module of the project's own now, which its
+    // programs find in modules/ before rig's, so the user must know it's
+    // there. rig remove deletes nothing of the project's.
+    Array<Lock_Dependency> gone = {};
+    for (s64 i = 0; i < project.dependencies.count; i++) {
+        const Lock_Dependency *line = &project.dependencies.data[i];
+        if (!lock_line_named(lines, line->name)) array_add(&gone, *line);
+    }
+    package_sort(gone, compare_lock_dependencies);
+    String modules = path_join(a, project.directory, str("modules"));
+    for (s64 i = 0; i < gone.count; i++) {
+        String marker = path_join(a, path_join(a, modules, gone[i].name), str(VENDOR_MARKER));
+        if (os_file_kind(marker) != FILE_KIND_FILE) continue;
+        package_append(&out, string_printf(a,
+                                           "\nmodules/" STR_FMT ", which rig vendor made, is still there; delete it, "
+                                           "or the project keeps using it",
+                                           STR_ARG(gone[i].name)));
+    }
+    array_free(&gone);
+    String told = string_copy(a, {out.data, out.count});
+    array_free(&out);
+
+    // The lock always changes: NAME's line goes, or loses being direct.
+    if (!lock_write_file(a, &project, lines, &why)) {
+        *error = why;
+        return 1;
+    }
+    *said = told;
+    return 0;
 }

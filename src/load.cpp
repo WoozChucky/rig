@@ -513,6 +513,15 @@ static bool names_a_direct_line(const Project *project, String name) {
     return false;
 }
 
+String lock_via_owners(Arena *a, Array<String> via) {
+    String owners = str("");
+    for (s64 i = 0; i < via.count; i++) {
+        const char *before = i == 0 ? "" : i == via.count - 1 ? " and " : ", ";
+        owners = string_printf(a, STR_FMT "%s" STR_FMT "'s", STR_ARG(owners), before, STR_ARG(via.data[i]));
+    }
+    return owners;
+}
+
 bool lock_import_allowed(Arena *a, const Project *project, s64 importer, const Lock_Dependency *dependency,
                          String *why) {
     if (!dependency->via.count) return true;
@@ -527,12 +536,7 @@ bool lock_import_allowed(Arena *a, const Project *project, s64 importer, const L
             }
         }
     }
-    // "json's", "json's and chess's", "a's, b's and c's".
-    String owners = string_printf(a, "");
-    for (s64 i = 0; i < dependency->via.count; i++) {
-        const char *before = i == 0 ? "" : i == dependency->via.count - 1 ? " and " : ", ";
-        owners = string_printf(a, STR_FMT "%s" STR_FMT "'s", STR_ARG(owners), before, STR_ARG(dependency->via.data[i]));
-    }
+    String owners = lock_via_owners(a, dependency->via);
     if (importer == IMPORTER_PROGRAM) {
         *why = string_printf(a,
                              "'" STR_FMT "' is " STR_FMT " dependency, not this program's; rig get %s" STR_FMT

@@ -13,7 +13,8 @@
 // (library_lock_url), the lock written with its dependency lines replaced
 // (lock_write_dependencies), what rig get says changed (lock_changes), and
 // its refusal of an https:// library whose lock has a relative file:// line
-// (command_get_in).
+// (command_get_in); and what rig remove refuses, writes and says
+// (command_remove_in), in a project and a cache of the test's own.
 // The commands themselves are tested end to end, by bin/run-tests's lock
 // cases (tests/runner.cpp).
 
@@ -1668,5 +1669,138 @@ TEST(lock_resolve_repairs_via) {
                        "chess file://m/chess v1.1.0 " SUM_CHESS_11 " via json,zed\n",
                        ""),
               "bytes v1.0.0 via chess,json\nchess v1.1.0\njson v0.1.0\nutf8 v1.2.0 via chess,json\n");
+    arena_free(&a);
+}
+
+// command_remove_in in the project `project` for the words `first` and
+// `second` (none when null): what it says it did, or "status N: ERROR" when
+// it fails, ERROR what rig remove says after `rig: error: ` (empty for the
+// usage's 2), as get_said says rig get's.
+static const char *remove_said(Arena *a, String project, const char *first, const char *second = nullptr) {
+    String words[] = {first ? str(first) : String{}, second ? str(second) : String{}};
+    s64 count = second ? 2 : first ? 1 : 0;
+    String said = {}, error = {};
+    int status = command_remove_in(a, {words, count, 2}, get_no_usage, project, &said, &error);
+    return string_cstr(a, status ? string_printf(a, "status %d: " STR_FMT, status, STR_ARG(error)) : said);
+}
+
+// A tree of command_remove_rules' cache, CACHE/CHECKSUM, holding `lock` as
+// its rig.lock, or nothing when it's null: all rig remove reads of it.
+static void cached_tree(Arena *a, String cache, const char *checksum, const char *lock) {
+    String tree = path_join(a, cache, str(checksum));
+    CHECK(os_make_directories(tree));
+    if (lock) CHECK(os_write_file(path_join(a, tree, str("rig.lock")), str(lock)));
+}
+
+// json's lines in command_remove_rules' locks: json, and utf8 and bytes,
+// which its own lock reaches, via it.
+#define REMOVE_BYTES "bytes file://m/bytes v1.0.0 " SUM_BYTES_1 " via json\n"
+#define REMOVE_JSON "json file://m/json v0.1.0 " SUM_JSON "\n"
+#define REMOVE_UTF8 "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_12 " via json\n"
+
+TEST(command_remove_rules) {
+    // rig remove in a project of the test's own, under .build/tests, and a
+    // cache of its own beside it (RIG_CACHE), never the user's. Its trees
+    // are made by hand: each a directory named by its checksum, which rig
+    // remove trusts as a build does, holding the library's rig.lock alone,
+    // all rig remove reads of it. json needs utf8 v1.2.0, which needs bytes;
+    // chess v1.0.0 needs utf8 v2.0.0; chess v1.1.0's tree isn't there.
+    Arena a = arena_make();
+    String root = string_printf(&a, ".build%ctests%ccommand_remove_rules", SEPARATOR, SEPARATOR);
+    CHECK(os_remove_tree(root));
+    String project = path_join(&a, root, str("p"));
+    CHECK(os_make_directories(project));
+    String lock = path_join(&a, project, str("rig.lock"));
+    String partial = string_printf(&a, STR_FMT ".partial-%llu", STR_ARG(path_join(&a, os_current_directory(&a), lock)),
+                                   (unsigned long long)os_process_id());
+    String cache = path_join(&a, os_current_directory(&a), path_join(&a, root, str("cache")));
+    Saved_Variable rig_cache = variable_save(&a, "RIG_CACHE");
+    variable_set(&a, "RIG_CACHE", string_cstr(&a, cache));
+    cached_tree(&a, cache, SUM_JSON,
+                "rig.lock 1\nmodule json\nbytes file://../bytes v1.0.0 " SUM_BYTES_1
+                " via utf8\nutf8 file://../utf8 v1.2.0 " SUM_UTF8_12 "\n");
+    cached_tree(&a, cache, SUM_UTF8_12, "rig.lock 1\nmodule utf8\nbytes file://../bytes v1.0.0 " SUM_BYTES_1 "\n");
+    cached_tree(&a, cache, SUM_BYTES_1, nullptr);
+    cached_tree(&a, cache, SUM_CHESS_10, "rig.lock 1\nmodule chess\nutf8 file://../utf8 v2.0.0 " SUM_UTF8_20 "\n");
+    cached_tree(&a, cache, SUM_UTF8_20, nullptr);
+
+    // One name, no more and no fewer: 2, with the usage.
+    CHECK(os_write_file(lock, str("rig.lock 1\n" REMOVE_BYTES REMOVE_JSON REMOVE_UTF8)));
+    CHECK_STR(remove_said(&a, project, nullptr), "status 2: ");
+    CHECK_STR(remove_said(&a, project, "json", "utf8"), "status 2: ");
+
+    // No lock at or above the directory: nothing to remove.
+    String none = path_join(&a, root, str("none"));
+    CHECK(os_make_directories(none));
+    CHECK_STR(remove_said(&a, none, "json"),
+              string_cstr(&a, string_printf(&a, "status 1: there's no rig.lock in '" STR_FMT
+                                                "' or above it; there's nothing to remove",
+                                            STR_ARG(path_absolute(&a, os_current_directory(&a), none,
+                                                                  HOST_IS_WINDOWS)))));
+
+    // A name the lock hasn't, and a via line, which only goes once nothing
+    // needs it: refused, the lock as it was.
+    const char *json_lock = "rig.lock 1\n" REMOVE_BYTES REMOVE_JSON REMOVE_UTF8;
+    CHECK_STR(remove_said(&a, project, "nope"), "status 1: there's no 'nope' in rig.lock");
+    CHECK_STR(remove_said(&a, project, "utf8"),
+              "status 1: 'utf8' is json's dependency, not this program's; rig remove takes it out once nothing "
+              "needs it");
+    CHECK_STR(file_text(&a, lock), json_lock);
+    // A via of two, as a hand edit leaves it, names both in its order.
+    CHECK(os_write_file(lock, str("rig.lock 1\nutf8 file://m/utf8 v1.2.0 " SUM_UTF8_12 " via json,chess\n")));
+    CHECK_STR(remove_said(&a, project, "utf8"),
+              "status 1: 'utf8' is json's and chess's dependency, not this program's; rig remove takes it out once "
+              "nothing needs it");
+
+    // A direct line whose tree the cache lacks: its lock can't be read, so
+    // nothing is decided, nor written.
+    const char *missing = "rig.lock 1\n" REMOVE_BYTES "chess file://m/chess v1.1.0 " SUM_CHESS_11 "\n" REMOVE_JSON
+                          REMOVE_UTF8;
+    CHECK(os_write_file(lock, str(missing)));
+    CHECK_STR(remove_said(&a, project, "json"),
+              "status 1: 'chess' (v1.1.0) isn't in the cache, and rig remove reads its rig.lock; run rig fetch "
+              "first");
+    CHECK_STR(file_text(&a, lock), missing);
+
+    // A direct utf8 v2.0.0 settles json's and chess v1.0.0's clash; without
+    // it they clash again, chess first, the direct line walked first.
+    const char *settled = "rig.lock 1\n" REMOVE_BYTES "chess file://m/chess v1.0.0 " SUM_CHESS_10 "\n" REMOVE_JSON
+                          "utf8 file://m/utf8 v2.0.0 " SUM_UTF8_20 "\n";
+    CHECK(os_write_file(lock, str(settled)));
+    CHECK_STR(remove_said(&a, project, "utf8"),
+              "status 1: utf8 can't go: chess wants utf8 v2.0.0 but json wants utf8 v1.2.0; run rig get "
+              "file://m/utf8@TAG to choose one");
+    CHECK_STR(file_text(&a, lock), settled);
+    CHECK(os_file_kind(partial) == FILE_KIND_NONE);
+
+    // A direct utf8 that json needs at another tag stays, at json's tag,
+    // via json, said as moved and no longer direct.
+    CHECK(os_write_file(lock, str("rig.lock 1\n" REMOVE_BYTES REMOVE_JSON "utf8 file://m/utf8 v2.0.0 " SUM_UTF8_20
+                                  "\n")));
+    CHECK_STR(remove_said(&a, project, "utf8"),
+              "updated utf8 v1.2.0 (was v2.0.0) via json; it's no longer a direct dependency");
+    CHECK_STR(file_text(&a, lock), "rig.lock 1\n"
+                                   "bytes  file://m/bytes  v1.0.0  " SUM_BYTES_1 "  via json\n"
+                                   "json   file://m/json   v0.1.0  " SUM_JSON "\n"
+                                   "utf8   file://m/utf8   v1.2.0  " SUM_UTF8_12 "  via json\n");
+
+    // json removed takes utf8 and bytes with it, the rest of the lock kept
+    // byte for byte. Its copy rig vendor made is left, and said; utf8's,
+    // with no marker, the project's own, is neither.
+    CHECK(os_write_file(lock, str("# mine\nrig.lock 1\n" REMOVE_BYTES REMOVE_JSON REMOVE_UTF8)));
+    String vendored = path_join(&a, project, str("modules/json"));
+    CHECK(os_make_directories(vendored));
+    CHECK(os_write_file(path_join(&a, vendored, str(".rig-vendor")), str("# made by rig vendor\n")));
+    CHECK(os_make_directories(path_join(&a, project, str("modules/utf8"))));
+    CHECK_STR(remove_said(&a, project, "json"),
+              "removed json v0.1.0\n"
+              "removed bytes v1.0.0, which nothing needs now\n"
+              "removed utf8 v1.2.0, which nothing needs now\n"
+              "modules/json, which rig vendor made, is still there; delete it, or the project keeps using it");
+    CHECK_STR(file_text(&a, lock), "# mine\nrig.lock 1\n");
+    CHECK(os_file_kind(path_join(&a, vendored, str(".rig-vendor"))) == FILE_KIND_FILE);
+    CHECK(os_file_kind(partial) == FILE_KIND_NONE);
+
+    variable_restore(&a, rig_cache);
     arena_free(&a);
 }
