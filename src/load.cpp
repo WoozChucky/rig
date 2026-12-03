@@ -792,11 +792,12 @@ static String no_module_message(Arena *a, String name, Array<String> looked) {
 // costs no listing of a directory. module_find looks from `holder`, the
 // file the #load is in, as an #import there would: from a library, the
 // project's modules/util/module.rig is a plain file, no module. A file that
-// is the copy in the project's modules/ of a locked library the holder's
-// side may not import (lock_import_allowed) is refused as that #import
-// would be, *refused then the message, in the loading arena: a plain #load
-// would put the library's file in the holder's scope, the via rule
-// sidestepped.
+// is, by its identity, the module.rig of a locked library the holder's side
+// may not import (lock_import_allowed), its copy in the project's modules/
+// or its tree's in the cache, whatever directory the path names it by, is
+// refused as that #import would be, *refused then the message, in the
+// loading arena: a plain #load would put the library's file in the holder's
+// scope, the via rule sidestepped.
 static String module_loaded(Loading *l, String loaded, File_Key key, s32 holder, String *refused) {
     if (l->has_own_module && same_key(key, l->own_module_key)) return l->project.own_module;
     Arena *arena = &l->arena;
@@ -806,24 +807,34 @@ static String module_loaded(Loading *l, String loaded, File_Key key, s32 holder,
     while (name_start > 0 && absolute.data[name_start - 1] != MODULE_SEPARATOR) name_start--;
     String file_name = string_slice(absolute, name_start, end - name_start);
     if (!string_eq(os_fold_case(arena, file_name), os_fold_case(arena, str("module.rig")))) return {};
+    // Each locked library the holder's side may not import: its two
+    // module.rig files are compared with this one, as the directory's name
+    // can be another spelling of the copy's (on Windows in another case, or
+    // through a link), or the tree's sha256-HEX. Any other module.rig in a
+    // directory of its name is a plain #load's file (module_find, below,
+    // gives none).
+    s64 importer = importer_of(l, holder);
+    for (s64 k = 0; k < l->project.dependencies.count; k++) {
+        const Lock_Dependency *line = &l->project.dependencies.data[k];
+        String why = {};
+        if (lock_import_allowed(arena, &l->project, importer, line, &why)) continue;
+        String copy = module_in_place(arena, path_join(arena, l->project.directory, str("modules")), line->name);
+        bool is_copy = copy.count && same_key(file_key(arena, l->directory, copy), key);
+        bool is_tree = false;
+        if (l->project.cache.count) {
+            String tree = path_join(arena, cache_tree_path(arena, l->project.cache, line->checksum), str("module.rig"));
+            is_tree = same_key(file_key(arena, l->directory, tree), key);
+        }
+        if (is_copy || is_tree) {
+            *refused = why;
+            return {};
+        }
+    }
     s64 directory_end = name_start > 0 ? name_start - 1 : 0;
     s64 directory_start = directory_end;
     while (directory_start > 0 && absolute.data[directory_start - 1] != MODULE_SEPARATOR) directory_start--;
     String directory = string_slice(absolute, directory_start, directory_end - directory_start);
     if (!is_module_name(directory)) return {};
-    // A locked library the holder's side may not import: its copy in
-    // modules/ is refused, any other module.rig in a directory of its name
-    // is a plain #load's file.
-    s64 importer = importer_of(l, holder);
-    for (s64 k = 0; k < l->project.dependencies.count; k++) {
-        const Lock_Dependency *line = &l->project.dependencies.data[k];
-        if (!string_eq(line->name, directory)) continue;
-        String why = {};
-        if (lock_import_allowed(arena, &l->project, importer, line, &why)) break;
-        String copy = module_in_place(arena, path_join(arena, l->project.directory, str("modules")), directory);
-        if (copy.count && same_key(file_key(arena, l->directory, copy), key)) *refused = why;
-        return {};
-    }
     // A locked module that can't be used (module_find's *why) is no module
     // this file could be: the #load is a plain one. A cached tree's
     // module.rig is in a directory named sha256-HEX, no module's name, so a
@@ -905,8 +916,9 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     File_Key key = file_key(&l->arena, l->directory, loaded);
     // The module the load imports, by name: an #import's, or the one whose
     // module.rig a #load names; {} for a plain #load, whose file is in its
-    // holder's scope. A #load of a library's copy that the holder may not
-    // import fails as its #import would, with its message.
+    // holder's scope. A #load of a library's module.rig, its copy's or its
+    // tree's, that the holder may not import fails as its #import would,
+    // with its message.
     String refused = {};
     String module = load->is_import ? load->path : module_loaded(l, loaded, key, holder, &refused);
     if (refused.count) {

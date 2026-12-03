@@ -3727,8 +3727,8 @@ TEST(module_find_via_rules) {
     Arena a = arena_make();
     String dir = load_test_directory(&a, "module_find_via_rules");
     Module_Places places = test_places(&a, dir);
-    MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/utf8", "cache", "cache/" LOCK_SUM("11"),
-                     "cache/" LOCK_SUM("55"));
+    MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/utf8", "p/modules/chess", "p/other", "p/other/utf8",
+                     "cache", "cache/" LOCK_SUM("11"), "cache/" LOCK_SUM("55"));
     write_source(&a, dir, "p/rig.lock",
                  "rig.lock 1\n"
                  "bytes  https://x/bytes        v1.0.0  " LOCK_SUM("11") "  via json\n"
@@ -3741,6 +3741,8 @@ TEST(module_find_via_rules) {
                  "trio   https://x/trio         v1      " LOCK_SUM("88") "  via json,chess,gone\n"
                  "deep   https://x/deep         v1      " LOCK_SUM("99") "  via utf8\n");
     write_source(&a, dir, "p/modules/utf8/module.rig", "utf8_length :: 1;\n");
+    write_source(&a, dir, "p/modules/chess/module.rig", "#load \"../utf8/module.rig\";\n");
+    write_source(&a, dir, "p/other/utf8/module.rig", "other_utf8 :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("11") "/module.rig", "bytes :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("55") "/module.rig", "pair :: 1;\n");
     Project project = {};
@@ -3829,6 +3831,59 @@ TEST(module_find_via_rules) {
         CHECK_STR(why, string_cstr(&a, refused));
     }
     array_free(&looked);
+
+    // A #load of a via library's module.rig is refused as its #import
+    // would be, whatever path names the file: bytes's tree in the cache,
+    // whose directory is no module's name, from the program.
+    Load_Options options = no_preload_options();
+    options.modules = &places;
+    options.cache = project.cache;
+    Diagnostics d = {};
+    Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                                  str("#load \"../cache/" LOCK_SUM("11") "/module.rig\";\nmain :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), "1:7: 'bytes' is json's dependency, not this program's; rig get https://x/bytes@v1.0.0 "
+                                "to use it directly\n");
+    CHECK(tree->lost_a_file);
+    CHECK_EQ(d.files.count, 1);
+    diag_free(&d);
+#ifdef _WIN32
+    // utf8's copy, named in another case, is the same file.
+    d = {};
+    tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                        str("#load \"modules/UTF8/module.rig\";\nmain :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), "1:7: 'utf8' is json's dependency, not this program's; rig get https://x/utf8@v1.2.0 "
+                                "to use it directly\n");
+    CHECK(tree->lost_a_file);
+    CHECK_EQ(d.files.count, 1);
+    diag_free(&d);
+#endif
+    // From a library, chess's copy in modules/, which doesn't need utf8:
+    // its #load of utf8's copy says so in chess's words, at the #load's
+    // string in chess's file, and utf8's file joins no scope.
+    d = {};
+    tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")), str("#import \"chess\";\nmain :: () {}\n"),
+                        &options);
+    CHECK_STR(messages(&a, &d), "1:7: 'utf8' is json's dependency, not chess's\n");
+    if (d.messages.count) {
+        CHECK_STR(d.files[d.messages[0].pos.file].path, absolute_in(&a, dir, "p/modules/chess/module.rig"));
+    }
+    CHECK(tree->lost_a_file);
+    CHECK_EQ(d.files.count, 2);
+    diag_free(&d);
+    // Another module.rig in a directory named utf8 is no copy of utf8's:
+    // a plain #load, its file the program's, and no scope is utf8's.
+    d = {};
+    tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                        str("#load \"other/utf8/module.rig\";\nmain :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK(!tree->lost_a_file);
+    CHECK_EQ(d.files.count, 2);
+    if (d.files.count == 2) {
+        CHECK(ends_with(string_cstr(&a, d.files[1].path), "p/other/utf8/module.rig"));
+        CHECK_EQ(ast_scope_of(tree, 1), 0);
+    }
+    for (s64 i = 0; i < tree->scopes.count; i++) CHECK(!string_eq(tree->scopes[i].name, str("utf8")));
+    diag_free(&d);
     arena_free(&a);
 }
 
