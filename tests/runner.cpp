@@ -6628,16 +6628,16 @@ static String get_refusals_test(Arena *a, String rig) {
 }
 
 // get_unknown_host: rig get of an https:// URL on a host rig doesn't know
-// says to mark it with --gitea, the command it suggests keeping an `as
-// NAME` that rig get takes, with no lock written; with a lock whose line of that repository
-// is marked already, it's the line's update, the marker kept, so its
-// archive is fetched, from 127.0.0.1:1, which refuses the connection, the
-// lock as it was. Another repository's marked line marks nothing else, and
-// a marked line of a host rig knows, which only a hand edit writes, isn't
-// taken: rig get never says to leave out a --gitea the user didn't give.
-// Neither of those two reaches the network: the path rig get is given has
-// a segment too many, so it's refused as no repository on its host, which
-// rig says after a marker's refusal, had the marker been taken.
+// says to mark it with --gitea, the command it suggests keeping an `as NAME`
+// that rig get takes, with no lock written; with a lock whose line of that
+// repository is marked already, it's the line's update, the marker kept, so
+// its archive is fetched, from 127.0.0.1:1, which refuses the connection,
+// the lock as it was. Another repository's marked line marks nothing else,
+// and a marked line of a host rig knows, which only a hand edit writes,
+// isn't taken: rig get never says to leave out a --gitea the user didn't
+// give. Neither of those two reaches the network: the path rig get is given
+// has a segment too many, so it's refused as no repository on its host,
+// which rig says after a marker's refusal, had the marker been taken.
 static String get_unknown_host_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "get-unknown-host");
     String above = expect_no_lock_above(a, c.dir);

@@ -1002,14 +1002,27 @@ TEST(http_read_answer_stops_at_its_end) {
     }
     // A chunk whose size takes the body past the limit is refused as soon
     // as its size is read, not once that much has come: the first chunk's,
-    // or a later one's past what the chunks before it left.
-    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffff\r\n"), 0, true, 100, 0};
-    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "answer: it's larger than 1 GiB, which rig doesn't fetch");
-    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n4\r\n"), 0, true, 100, 0};
-    CHECK_STR(read_answer(&a, &reader, 8), "answer: it's larger than 8 bytes, which rig doesn't fetch");
-    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n3\r\n678\r\n0\r\n\r\n"), 0, true,
-              100, 0};
-    CHECK_STR(read_answer(&a, &reader, 8), "200 [] hello678");
+    // or a later one's past what the chunks before it left; one that takes
+    // it to the limit is read. In pieces of every size, so the size comes
+    // in the read that ends the headers, which parses it, or in one after,
+    // which only the chunks' tracker looks at.
+    struct {
+        const char *body;
+        u64 limit;
+        const char *answer;
+    } sized[] = {
+        {"ffffffff\r\n", ARCHIVE_MAX_BYTES, "answer: it's larger than 1 GiB, which rig doesn't fetch"},
+        {"5\r\nhello\r\n4\r\n", 8, "answer: it's larger than 8 bytes, which rig doesn't fetch"},
+        {"1\r\n", 0, "answer: it's larger than 0 bytes, which rig doesn't fetch"},
+        {"5\r\nhello\r\n3\r\n678\r\n0\r\n\r\n", 8, "200 [] hello678"},
+    };
+    for (auto &c : sized) {
+        String text = string_printf(&a, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%s", c.body);
+        for (s64 piece = 1; piece <= text.count; piece++) {
+            reader = {text, 0, true, piece, 0};
+            CHECK_STR(read_answer(&a, &reader, c.limit), c.answer);
+        }
+    }
     // A chunked body that goes wrong is said at once, without waiting for
     // the close: a size that isn't hex, and a chunk's data with more after
     // it than its line break.
@@ -1068,10 +1081,14 @@ TEST(http_read_answer_bounds) {
 }
 
 // Headers that come a line a read, as a server that sends each in a TLS
-// record of its own has mbedTLS read them, cost memory that grows with
-// their bytes alone: 2000 Transfer-Encoding lines, which HTTP joins into
-// one list, refused once they've ended, and 2000 1xx answers before the
-// answer, each skipped once.
+// record of its own has mbedTLS read them, are parsed once, and cost
+// memory that grows with their bytes alone: 2000 Transfer-Encoding lines,
+// which HTTP joins into one list, parsed when their blank line comes and
+// refused then; and 2000 1xx answers before the answer, each parse
+// starting past those the last one ended. So each answer's status line is
+// read at most twice: by the parse that ends the answer before it (the
+// reads, cut short by the room left, end mid-answer), and by the one that
+// ends its own headers.
 TEST(http_read_answer_headers_a_line_a_read) {
     Arena a = arena_make();
     Array<u8> head = {};
@@ -1089,8 +1106,10 @@ TEST(http_read_answer_headers_a_line_a_read) {
                                    "...', and rig reads only chunked",
                                    STR_ARG(first));
     u64 before = arena_reserved(&a);
+    s64 lines_before = http_status_lines_read;
     Fake_Reader reader = {{head.data, head.count}, 0, true, 22, 0};
     CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), string_cstr(&a, refused));
+    CHECK(http_status_lines_read - lines_before == 1);
     u64 used = arena_reserved(&a) - before;
     CHECK(used < 4 * (u64)head.count + (u64)HTTP_MAX_HEADER_BYTES);
     array_free(&head);
@@ -1102,8 +1121,10 @@ TEST(http_read_answer_headers_a_line_a_read) {
     }
     for (const char *c = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"; *c; c++) array_add(&head, (u8)*c);
     before = arena_reserved(&a);
+    lines_before = http_status_lines_read;
     reader = {{head.data, head.count}, 0, true, 25, 0};
     CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "200 [] hi");
+    CHECK(http_status_lines_read - lines_before <= 2 * 2001);
     used = arena_reserved(&a) - before;
     CHECK(used < 4 * (u64)head.count + (u64)HTTP_MAX_HEADER_BYTES);
     array_free(&head);

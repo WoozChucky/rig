@@ -508,6 +508,12 @@ static String http_transfer_encodings(Arena *a, String raw, s64 at) {
 // from next. Until the answer's headers have ended, it allocates nothing
 // in the arena but to say why it refuses one, so parsing an answer as it
 // comes costs no memory.
+//
+// http_status_lines_read counts the status lines it reads, in all. Only
+// the unit tests, which see net.cpp's statics, read it, to check that
+// http_read_answer doesn't parse an answer again with each read that
+// brings more of it. Rig reads answers on one thread.
+static s64 http_status_lines_read = 0;
 static bool http_parse(Arena *a, String host, String raw, s64 from, u64 limit, Http_Response *response, String *why,
                        Http_Framing *framing) {
     *response = {};
@@ -538,6 +544,7 @@ static bool http_parse(Arena *a, String host, String raw, s64 from, u64 limit, H
             fault = http_headers_too_long(a);
             break;
         }
+        http_status_lines_read++;
         response->status = http_status(line);
         if (!response->status) {
             fault = string_printf(a, "its status line is '" STR_FMT "'", STR_ARG(http_shown(a, line)));
