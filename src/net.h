@@ -342,6 +342,13 @@ Net_Failure winhttp_answer_failure(Arena *a, u32 error, u32 secure_flags, bool b
 // itself; nor a 204 or a 304, which has no body whatever its
 // Content-Length says. Pure.
 bool winhttp_cut_short(s32 status, bool has_transfer_encoding, bool has_length, u64 length, u64 got);
+
+// Whether an answer of HTTP `status` is past `limit` before its body is
+// read, as Linux's http_read_answer refuses it once it holds 64 KiB: one
+// whose Content-Length (`has_length`, `length`) is more than `limit`. Not
+// one with a Transfer-Encoding, nor a 204 or a 304, as winhttp_cut_short
+// says. Pure.
+bool winhttp_too_big(s32 status, bool has_transfer_encoding, bool has_length, u64 length, u64 limit);
 #else
 // An mbedTLS `error` (mbedtls_ssl_handshake's) as net_get_once's failure,
 // `verify_flags` the certificate's verification's (mbedtls_ssl_get_verify_

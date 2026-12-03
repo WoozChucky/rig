@@ -2,7 +2,9 @@
 // WinHTTP, Windows' own HTTP client, which takes the system's proxy
 // settings, and checks the server's certificate against Windows'
 // certificate store, with Windows' TLS (Schannel). WinHTTP reads the HTTP
-// itself; rig asks it for the status, three headers and the body.
+// itself; rig asks it for the status, the three headers https_get looks
+// at, Content-Length and Transfer-Encoding (to tell a body past the limit
+// or cut short), and the body.
 
 #include "net.h"
 
@@ -61,6 +63,11 @@ Net_Failure winhttp_answer_failure(Arena *a, u32 error, u32 secure_flags, bool b
 bool winhttp_cut_short(s32 status, bool has_transfer_encoding, bool has_length, u64 length, u64 got) {
     if (status == 204 || status == 304 || has_transfer_encoding) return false;
     return has_length && got < length;
+}
+
+bool winhttp_too_big(s32 status, bool has_transfer_encoding, bool has_length, u64 length, u64 limit) {
+    if (status == 204 || status == 304 || has_transfer_encoding) return false;
+    return has_length && length > limit;
 }
 
 // The value of the answer's header `query` (WINHTTP_QUERY_LOCATION, say),
@@ -140,6 +147,16 @@ static bool winhttp_request(Arena *a, HINTERNET connection, const Url *url, u64 
     DWORD status = 0, size = sizeof status;
     ok = ok && WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
+    // Its Content-Length and whether it has a Transfer-Encoding: a body its
+    // length says is past the limit is refused before it's read, as on
+    // Linux, and one read to its end is checked against its length.
+    u64 length = 0;
+    DWORD length_size = sizeof length;
+    bool has_length = ok && WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+                                                WINHTTP_HEADER_NAME_BY_INDEX, &length, &length_size,
+                                                WINHTTP_NO_HEADER_INDEX);
+    bool has_transfer_encoding = ok && winhttp_header(a, request, WINHTTP_QUERY_TRANSFER_ENCODING).data != nullptr;
+    bool too_big = ok && winhttp_too_big((s32)status, has_transfer_encoding, has_length, length, limit);
     // The body, at most `limit` bytes, which WinHTTP has taken out of its
     // chunks, read into an array on the heap with room left at its start
     // for arena_adopt, which hands it to the arena without a copy.
@@ -149,8 +166,7 @@ static bool winhttp_request(Arena *a, HINTERNET connection, const Url *url, u64 
     bool reading = ok;  // whether a failure from here on is the body's
     Array<u8> body = {};
     for (s64 i = 0; ok && i < ARENA_ADOPT_ROOM; i++) array_add(&body, (u8)0);
-    bool too_big = false;
-    while (ok) {
+    while (ok && !too_big) {
         if (body.count == body.capacity) {
             // Its room for the body doubled, at least to 64 KiB, but never
             // past one byte more than `limit`, which is enough to see it's
@@ -176,12 +192,6 @@ static bool winhttp_request(Arena *a, HINTERNET connection, const Url *url, u64 
     // its end with no error, is cut short, as on Linux.
     bool cut_short = false;
     if (ok && !too_big) {
-        u64 length = 0;
-        DWORD length_size = sizeof length;
-        bool has_length = WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
-                                              WINHTTP_HEADER_NAME_BY_INDEX, &length, &length_size,
-                                              WINHTTP_NO_HEADER_INDEX);
-        bool has_transfer_encoding = winhttp_header(a, request, WINHTTP_QUERY_TRANSFER_ENCODING).data != nullptr;
         cut_short = winhttp_cut_short((s32)status, has_transfer_encoding, has_length, length,
                                       (u64)(body.count - ARENA_ADOPT_ROOM));
     }

@@ -910,6 +910,27 @@ TEST(http_read_answer_pieces) {
     CHECK_EQ(response.body.count, 200000);
     CHECK(response.body.count == 200000 && memcmp(response.body.data, big.data + head, 200000) == 0);
     array_free(&big);
+    // A chunked body of exactly the limit, 1 MiB in chunks of 64 bytes:
+    // with its framing, 6 bytes a chunk, it's past the limit and the
+    // headers, but within the eighth more held for the framing.
+    big = {};
+    for (const char *c = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"; *c; c++) array_add(&big, (u8)*c);
+    for (s64 chunk = 0; chunk < (1 << 20) / 64; chunk++) {
+        for (const char *c = "40\r\n"; *c; c++) array_add(&big, (u8)*c);
+        for (s64 i = 0; i < 64; i++) array_add(&big, (u8)('a' + (chunk * 64 + i) % 26));
+        array_add(&big, (u8)'\r');
+        array_add(&big, (u8)'\n');
+    }
+    for (const char *c = "0\r\n\r\n"; *c; c++) array_add(&big, (u8)*c);
+    CHECK((u64)big.count > (1 << 20) + (u64)HTTP_MAX_HEADER_BYTES);
+    reader = {{big.data, big.count}, 0, false, 1 << 20, 0};
+    response = {};
+    CHECK(http_read_answer(&a, str("h"), 1 << 20, fake_read, &reader, &response, &failure));
+    CHECK_EQ(response.body.count, 1 << 20);
+    bool same = response.body.count == 1 << 20;
+    for (s64 i = 0; same && i < response.body.count; i++) same = response.body.data[i] == (u8)('a' + i % 26);
+    CHECK(same);
+    array_free(&big);
     // What the answer's framing says is cut short, at the close.
     reader = {str("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nfour"), 0, false, 100, 0};
     CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "answer: the answer was cut short");
@@ -966,6 +987,9 @@ TEST(ca_bundle_candidates_order) {
               "/etc/ssl/certs (install ca-certificates, or set SSL_CERT_FILE)");
     CHECK_STR(failure_text(&a, ca_bundle_failure(&a, str("github.com"), str("/x.pem"))),
               "TLS: a TLS failure: SSL_CERT_FILE names '/x.pem', which holds no certificate rig can read");
+    // Its control bytes escaped, so the message stays one line.
+    CHECK_STR(failure_text(&a, ca_bundle_failure(&a, str("h"), str("/x\n.pem"))),
+              "TLS: a TLS failure: SSL_CERT_FILE names '/x%0A.pem', which holds no certificate rig can read");
     arena_free(&a);
 }
 
@@ -1106,6 +1130,19 @@ TEST(winhttp_cut_short_bodies) {
     CHECK(!winhttp_cut_short(200, true, true, 10, 4));
     CHECK(!winhttp_cut_short(204, false, true, 10, 0));
     CHECK(!winhttp_cut_short(304, false, true, 10, 0));
+}
+
+// A body whose Content-Length is past the limit is refused before it's
+// read, as Linux refuses it once it holds 64 KiB: but with a
+// Transfer-Encoding, which wins, and in a 204 or a 304, which has none.
+TEST(winhttp_too_big_bodies) {
+    CHECK(winhttp_too_big(200, false, true, 2000000000, ARCHIVE_MAX_BYTES));
+    CHECK(winhttp_too_big(302, false, true, 9, 8));
+    CHECK(!winhttp_too_big(200, false, true, 8, 8));
+    CHECK(!winhttp_too_big(200, false, false, 0, 8));
+    CHECK(!winhttp_too_big(200, true, true, 9, 8));
+    CHECK(!winhttp_too_big(204, false, true, 9, 8));
+    CHECK(!winhttp_too_big(304, false, true, 9, 8));
 }
 #else
 // mbedTLS's errors, Fact 7 of the plan's probe, and the verification's
