@@ -14,9 +14,11 @@
 //     (net_failure), the reading of an answer to the connection's close
 //     (http_read_answer), and where Linux looks for CA certificates
 //     (ca_bundle_candidates).
-// All of these are pure, the same on both hosts, and open no connection:
-// the transports, which do, are net_windows.cpp's and net_linux.cpp's,
-// each one net_get_once, declared at the end.
+// All of these are the same on both hosts, and none opens a connection
+// itself: https_get and http_read_answer reach the network only through
+// the transport or the reader they're given. The transports, which do,
+// are net_windows.cpp's and net_linux.cpp's, each one net_get_once,
+// declared at the end.
 
 #pragma once
 

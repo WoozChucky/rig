@@ -695,6 +695,7 @@ TEST(command_get_https) {
                                                                                                     str("cache")))));
     static const Fake_Answer answers[] = {
         {"https://git.example.org/me/rig-x/archive/v1.tar.gz", 200, nullptr, nullptr, nullptr, nullptr, NET_ANSWER},
+        {"https://git.example.org/me/rig-x/archive/v2.tar.gz", 200, nullptr, nullptr, nullptr, nullptr, NET_ANSWER},
         {"https://codeberg.org/me/rig-x/archive/v1.tar.gz", 200, nullptr, nullptr, nullptr, nullptr, NET_ANSWER},
     };
     fake_answers = answers;
@@ -739,6 +740,28 @@ TEST(command_get_https) {
     CHECK_STR(file_text(&a, lock),
               string_cstr(&a, string_printf(&a, "rig.lock 1\nx  https://codeberg.org/me/rig-x  v1  " STR_FMT "\n",
                                             STR_ARG(checksum))));
+
+    // A line spelling the repository another way is the same library: at
+    // its tag, the line it is; at another, its URL as the lock spells it.
+    String spelled = string_printf(&a, "rig.lock 1\nx https://Git.Example.org/me/rig-x.git gitea v1 " STR_FMT "\n",
+                                   STR_ARG(checksum));
+    CHECK(os_write_file(lock, spelled));
+    CHECK_STR(get_said(&a, project, "https://git.example.org/me/rig-x@v1", nullptr), "x v1 is in rig.lock already");
+    CHECK_STR(file_text(&a, lock), string_cstr(&a, spelled));
+    CHECK_STR(get_said(&a, project, "https://git.example.org/me/rig-x@v2", nullptr), "updated x v2 (was v1)");
+    CHECK_STR(file_text(&a, lock),
+              string_cstr(&a, string_printf(&a, "rig.lock 1\nx  https://Git.Example.org/me/rig-x.git  gitea  v2  " STR_FMT
+                                                "\n",
+                                            STR_ARG(checksum))));
+
+    // Another repository serving the files a line of the lock has is
+    // refused, the lock left as it was: one tree, which two names would
+    // load twice.
+    String other = string_printf(&a, "rig.lock 1\ny https://codeberg.org/me/rig-y v1 " STR_FMT "\n",
+                                 STR_ARG(checksum));
+    CHECK(os_write_file(lock, other));
+    CHECK_STR(get_said(&a, project, "--gitea", "https://git.example.org/me/rig-x@v1"), "status 1");
+    CHECK_STR(file_text(&a, lock), string_cstr(&a, other));
 
     fake_archive = {};
     variable_restore(&a, rig_cache);

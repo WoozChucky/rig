@@ -802,11 +802,12 @@ bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *con
     // sum can't overflow.
     u64 body_most = limit < HTTP_TOO_BIG ? limit : HTTP_TOO_BIG;
     u64 most = body_most + body_most / 8 + (u64)HTTP_MAX_HEADER_BYTES;
-    // Read into an array on the heap, which grows as the answer does, room
-    // left at its start for arena_adopt to hand it to the arena whole: the
-    // answer is never copied, so a body of Content-Length's bytes, a slice
-    // of it, is held once. A chunked body is copied once, out of its
-    // framing, into an array of its own (http_parse_response).
+    // Read into an array on the heap, which grows as the answer does (each
+    // growth reallocates it, as any array's does), room left at its start
+    // for arena_adopt to hand it to the arena whole, without a copy: so a
+    // body of Content-Length's bytes, a slice of it, is held once when the
+    // read is done. A chunked body is copied once, out of its framing, into
+    // an array of its own (http_parse_response).
     Array<u8> raw = {};
     for (s64 i = 0; i < ARENA_ADOPT_ROOM; i++) array_add(&raw, (u8)0);
     bool headers_looked_at = false;

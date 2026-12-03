@@ -1405,7 +1405,16 @@ TEST(net_connection_refused) {
     Test_Socket s = test_socket_bound(&port, false);
     CHECK(s != TEST_NO_SOCKET);
     test_socket_close(s);
+#ifdef _WIN32
     CHECK_STR(got_from(&a, port), "no connection: 127.0.0.1 refused the connection");
+#else
+    // With no CA certificates to be had, so that the refusal is said
+    // whatever they are: Linux reads them once it has connected.
+    Saved_Variable saved = variable_save(&a, "SSL_CERT_FILE");
+    variable_set(&a, "SSL_CERT_FILE", "/nonexistent.pem");
+    CHECK_STR(got_from(&a, port), "no connection: 127.0.0.1 refused the connection");
+    variable_restore(&a, saved);
+#endif
     arena_free(&a);
 }
 
