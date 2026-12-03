@@ -1,0 +1,3 @@
+#load "../modules/utf8/module.rig";
+
+main :: () {}

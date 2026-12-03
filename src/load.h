@@ -73,8 +73,8 @@
 // cache (cache.h), CACHE/sha256-HEX/module.rig, trusted by its directory's
 // name, nothing hashed; then NAME/module.rig in the first of the
 // places beside rig that has it (Module_Places, module_lookup). That's the
-// program's side's lookup: the program's files, its own module's and its
-// modules/'. A library's files, a locked library's tree or its copy in
+// program's side's lookup: the program's files, its own module's, its
+// modules/' and rig's own modules'. A library's files, a locked library's tree or its copy in
 // PROJECT/modules/NAME, look at the lock's names alone (its copy first,
 // then the cache) and at the places, so a library builds the same in any
 // project; which side a file is on is its scope's (Loading.scope_library).
@@ -258,9 +258,9 @@ String module_lookup(Arena *a, const Module_Places *places, String name);
 // hash `checksum` (archive.h), so its tree is CACHE/checksum (cache.h).
 struct Lock_Dependency {
     String name, url, tag, checksum;  // checksum: "sha256-" and 64 lowercase hex digits
-    Array<String> via;                // the direct dependencies that need it, when it's no direct one,
-                                      // the only importers it has (lock_import_allowed); empty for a
-                                      // direct one
+    Array<String> via;                // the direct dependencies that need it, when it's no direct one:
+                                      // only they, and the libraries whose own via shares one of these
+                                      // names, may import it (lock_import_allowed); empty for a direct one
     s64 line;                         // its line in the lock, from 1, for messages
     bool gitea;                       // the line has `gitea` after its URL: a Gitea or Forgejo server's,
                                       // which rig get --gitea writes (#254, package.h's host_archive_url)

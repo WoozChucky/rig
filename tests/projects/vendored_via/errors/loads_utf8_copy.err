@@ -1,0 +1,3 @@
+tests/projects/vendored_via/errors/loads_utf8_copy.rig:1:7: error: 'utf8' is json's dependency, not this program's; rig get file://../../../.build/tests/archives/utf8@v1.2.0 to use it directly
+    #load "../modules/utf8/module.rig";
+          ^

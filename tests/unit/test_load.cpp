@@ -3604,18 +3604,21 @@ TEST(module_find_for_a_library) {
     String dir = load_test_directory(&a, "module_find_for_a_library");
     Module_Places places = test_places(&a, dir);
     write_module(&a, places.places[0], "Basic", "basic :: 1;\n");
-    MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/util", "p/modules/Basic", "p/modules/json", "cache",
-                     "cache/" LOCK_SUM("aa"), "cache/" LOCK_SUM("bb"));
+    MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/util", "p/modules/Basic", "p/modules/json",
+                     "p/modules/utf8", "cache", "cache/" LOCK_SUM("aa"), "cache/" LOCK_SUM("bb"));
     write_source(&a, dir, "p/rig.lock",
                  "rig.lock 1\n"
                  "module app\n"
                  "json   https://x/json   v1  " LOCK_SUM("aa") "\n"
+                 "utf8   https://x/utf8   v1  " LOCK_SUM("cc") "  via json\n"
                  "util2  https://x/util2  v1  " LOCK_SUM("bb") "\n");
     write_source(&a, dir, "p/module.rig", "app :: 1;\n");
     write_source(&a, dir, "p/modules/util/module.rig", "util :: 1;\n");
     write_source(&a, dir, "p/modules/Basic/module.rig", "not_rigs_basic :: 1;\n");
+    write_source(&a, dir, "p/modules/utf8/module.rig", "utf8_length :: 1;\n");
     write_source(&a, dir, "p/modules/json/module.rig",
-                 "#import \"Basic\";\n#import \"util2\";\n#import \"util\";\n#import \"app\";\n");
+                 "#import \"Basic\";\n#import \"util2\";\n#import \"util\";\n#import \"app\";\n"
+                 "#load \"../util/module.rig\";\n#load \"../utf8/module.rig\";\n");
     write_source(&a, dir, "cache/" LOCK_SUM("aa") "/module.rig", "not_this_json :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig", "util2 :: 1;\n");
     Project project = {};
@@ -3653,7 +3656,10 @@ TEST(module_find_for_a_library) {
     // Loaded as rig loads it: the program's Basic is the project's, and
     // json's, its copy in modules/, is the places', two scopes of one name;
     // json's #import "util" and #import "app" find nothing, said in json's
-    // file.
+    // file. json's #loads of module.rig files are asked from json's side,
+    // as its #imports are: the project's modules/util/module.rig, no module
+    // from there, is a plain #load, its file in json's scope, while utf8's
+    // copy, which json may import, is an #import of utf8.
     Diagnostics d = {};
     Load_Options options = no_preload_options();
     options.modules = &places;
@@ -3681,6 +3687,29 @@ TEST(module_find_for_a_library) {
     }
     CHECK(has_project_basic);
     CHECK(has_rigs_basic);
+    // The two are named as json's #loads write them, from json's directory.
+    String util_scope = {}, utf8_scope = {};
+    for (s64 i = 0; i < d.files.count; i++) {
+        String scope = tree->scopes[ast_scope_of(tree, (s32)i)].name;
+        const char *path = string_cstr(&a, d.files[i].path);
+        if (ends_with(path, "../util/module.rig")) util_scope = scope;
+        if (ends_with(path, "../utf8/module.rig")) utf8_scope = scope;
+    }
+    CHECK_STR(util_scope, "json");
+    CHECK_STR(utf8_scope, "utf8");
+    for (s64 i = 0; i < tree->scopes.count; i++) CHECK(!string_eq(tree->scopes[i].name, str("util")));
+    diag_free(&d);
+
+    // The program's #load of utf8's copy is refused, as its #import would
+    // be, at the #load's string: the file is utf8's, which only json may
+    // import, so it joins no scope.
+    d = {};
+    tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                        str("#load \"modules/utf8/module.rig\";\nmain :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), "1:7: 'utf8' is json's dependency, not this program's; rig get https://x/utf8@v1 to "
+                                "use it directly\n");
+    CHECK(tree->lost_a_file);
+    CHECK_EQ(d.files.count, 1);
     diag_free(&d);
     arena_free(&a);
 }
@@ -3692,7 +3721,9 @@ TEST(module_find_via_rules) {
     // #import "utf8" is refused though modules/utf8 is there, and a line
     // whose tree isn't in the cache says who may import it all the same.
     // odd's via names no direct line, as a stale hand edit leaves it: the
-    // lock still reads, and the name grants nothing, to anyone.
+    // lock still reads, and the name grants nothing, to anyone. deep's via
+    // names utf8, a via line, which grants nothing either: not even utf8
+    // may import it.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "module_find_via_rules");
     Module_Places places = test_places(&a, dir);
@@ -3707,7 +3738,8 @@ TEST(module_find_via_rules) {
                  "pair   https://x/pair         v1      " LOCK_SUM("55") "  via json,chess\n"
                  "utf8   https://x/utf8         v1.2.0  " LOCK_SUM("66") "  via json\n"
                  "tea    https://h/o/tea  gitea v1      " LOCK_SUM("77") "  via json\n"
-                 "trio   https://x/trio         v1      " LOCK_SUM("88") "  via json,chess,gone\n");
+                 "trio   https://x/trio         v1      " LOCK_SUM("88") "  via json,chess,gone\n"
+                 "deep   https://x/deep         v1      " LOCK_SUM("99") "  via utf8\n");
     write_source(&a, dir, "p/modules/utf8/module.rig", "utf8_length :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("11") "/module.rig", "bytes :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("55") "/module.rig", "pair :: 1;\n");
@@ -3715,9 +3747,9 @@ TEST(module_find_via_rules) {
     String why = {};
     CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
     CHECK_STR(why, "");
-    CHECK_EQ(project.dependencies.count, 8);
+    CHECK_EQ(project.dependencies.count, 9);
     project.cache = str(absolute_in(&a, dir, "cache"));
-    const s64 bytes = 0, chess = 1, json = 2, odd = 3, utf8 = 5;
+    const s64 bytes = 0, chess = 1, json = 2, odd = 3, utf8 = 5, deep = 8;
     Array<String> looked = {};
 
     // From the program: refused, with the line's URL and tag to get it.
@@ -3783,6 +3815,19 @@ TEST(module_find_via_rules) {
     CHECK(lock_import_allowed(&a, &project, bytes, &project.dependencies[7], &why));
     CHECK(lock_import_allowed(&a, &project, IMPORTER_PROGRAM, &project.dependencies[json], &why));
     CHECK_STR(why, "");
+    // deep, via utf8, a via line: refused from the program, from utf8,
+    // whose name its via has, from deep, whose own via shares utf8, and
+    // from json, which utf8 is via.
+    CHECK_EQ(module_find(&a, &project, &places, str("deep"), IMPORTER_PROGRAM, &looked, &why).count, 0);
+    CHECK_STR(why, "'deep' is utf8's dependency, not this program's; rig get https://x/deep@v1 to use it directly");
+    const s64 deep_importers[] = {utf8, deep, json};
+    for (s64 importer : deep_importers) {
+        why = {};
+        CHECK_EQ(module_find(&a, &project, &places, str("deep"), importer, &looked, &why).count, 0);
+        String refused = string_printf(&a, "'deep' is utf8's dependency, not " STR_FMT "'s",
+                                       STR_ARG(project.dependencies[importer].name));
+        CHECK_STR(why, string_cstr(&a, refused));
+    }
     array_free(&looked);
     arena_free(&a);
 }
