@@ -648,7 +648,7 @@ Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file);
   - `ca_bundle_candidates_order`: `""` gives Go's six files, then `/etc/ssl/certs`. `"/x.pem"` gives `/x.pem` alone.
   - **Windows,** `winhttp_failure_reasons`: Fact 6's errors and flags, and `12182`, each give Decision 9's sentence, exactly.
   - **Linux,** `tls_failure_reasons`: Fact 7's errors and flags each give Decision 9's sentence, exactly.
-  - **The local-server tests** use a test helper, `test_server_start(const char *reply, s64 count, u16 *port)`. It's a thread (`CreateThread` with Winsock, or `pthread` with BSD sockets) that listens on `127.0.0.1:0`, accepts one connection, reads up to 4 KiB, writes `reply`, and closes. Each test calls `net_permit()`.
+  - **The local-server tests** use a test helper, `test_server_start(const char *reply, s64 count, u16 *port)`. It's a thread (`CreateThread` with Winsock, or `pthread` with BSD sockets) that listens on `127.0.0.1:0` and serves every connection until the test stops it (WinHTTP connects again after a failed handshake): it reads up to 4 KiB, writes `reply`, then reads until the client closes, at most 10 s, so it sends no reset, and it gives up after 30 s with no connection. The refusal test needs no server: it binds a port, closes it, and connects to it. Each test calls `net_permit()`.
     - `net_connection_refused`: a port bound, then closed, then asked → `NET_NO_CONNECTION`, `127.0.0.1 refused the connection`.
     - `net_tls_alert`: the reply is the fatal alert `15 03 03 00 02 02 28`.
       - On Linux, with `SSL_CERT_FILE` set to `tests/net/untrusted-ca.pem` for the test (restored after): `NET_TLS`, `a TLS failure: the handshake with 127.0.0.1 failed`.

@@ -66,6 +66,15 @@ struct Library_Source {
     bool gitea;
 };
 
+// The command a library is fetched for, which chooses the words of
+// fetch_files' and host_archive_url's messages: rig fetch's, for a lock
+// line, or rig get's, which name no library (rig get may not know its name
+// yet), and whose suggested command keeps the name `as NAME` gave.
+struct Fetch_Command {
+    bool get;        // rig get; else rig fetch
+    String as_name;  // rig get's `as NAME`; empty when it had none
+};
+
 // The archive URL of `library`, a repository's at an https:// URL, into
 // *archive_url, in the arena (spec 10.9), the URL taken in its lock form
 // (repo_url_normal) and its path's segments, between its '/'s, read:
@@ -85,8 +94,9 @@ struct Library_Source {
 //
 // False with *why, the whole of a message. A host rig doesn't know, with
 // no marker, and a host it knows, with one, are said in rig get's words
-// when `from_get`, naming --gitea, else in a lock line's, which rig fetch
-// says after the library's name and tag:
+// when `command` is rig get, naming --gitea, the command it suggests with
+// ` as NAME` after it when rig get had one, else in a lock line's, which
+// rig fetch says after the library's name and tag:
 //   'git.example.org' isn't a host rig knows (github.com, gitlab.com, codeberg.org, gitea.com); for a Gitea or
 //     Forgejo server, write rig get --gitea https://git.example.org/me/rig-x@v1
 //   'git.example.org' isn't a host rig knows (github.com, gitlab.com, codeberg.org, gitea.com); a Gitea or
@@ -99,21 +109,21 @@ struct Library_Source {
 //   (https://gitlab.com/GROUP/PROJECT for GitLab, https://HOST/OWNER/REPO for the others)
 // or repo_url_normal's reason. A tag is a lock line's (lock_tag_is_valid),
 // which the caller checked.
-bool host_archive_url(Arena *a, const Library_Source *library, bool from_get, String *archive_url, String *why);
+bool host_archive_url(Arena *a, const Library_Source *library, const Fetch_Command *command, String *archive_url,
+                      String *why);
 
-// The files of `library`, appended to *files: its
-// archive read and unpacked, every entry checked (archive_files), its top
-// directory removed. Nothing is written: the caller checks the files'
-// checksum (tree_hash) and installs them (cache_install). *source is what
-// messages name the archive by: for a file:// URL its path
-// (file_url_archive), for an https:// one its archive's URL
-// (host_archive_url). An https:// URL's archive is fetched (https_get,
-// net.h: only rig get and rig fetch may call this), whole, into the arena,
-// as a file:// one is read. The files' bytes are in the arena, which the
-// caller frees once the tree is installed (an archive may unpack to 1 GiB);
-// *files itself grows on the heap, for the caller's array_free. `from_get`
-// says whether rig get asks, for an https:// URL's archive
-// (host_archive_url).
+// The files of `library`, appended to *files: its archive read and
+// unpacked, every entry checked (archive_files), its top directory
+// removed. Nothing is written: the caller checks the files' checksum
+// (tree_hash) and installs them (cache_install). *source is what messages
+// name the archive by: for a file:// URL its path (file_url_archive), for
+// an https:// one its archive's URL (host_archive_url). An https:// URL's
+// archive is fetched (https_get, net.h, which only rig get and rig fetch
+// may reach), whole, into the arena, as a file:// one is read. The files'
+// bytes are in the arena, which the caller frees once the tree is
+// installed (an archive may unpack to 1 GiB); *files itself grows on the
+// heap, for the caller's array_free. `command` is the one that asks, for
+// an https:// URL's messages (host_archive_url).
 //
 // False with *why. When the archive was read but isn't one rig takes,
 // *source is set, and *why is archive_files' reason, which a message says
@@ -122,21 +132,21 @@ bool host_archive_url(Arena *a, const Library_Source *library, bool from_get, St
 // starting with its own ": ":
 //   : cannot read 'PATH': MESSAGE                (the archive isn't there)
 //   : 'file://x%2' has a bad escape              (file_url_archive's)
-//   : 'git.example.org' isn't a host rig knows ...   (host_archive_url's, in a lock line's words)
-//   : cannot fetch https://github.com/o/rig-x/archive/refs/tags/v1.tar.gz: REASON   (https_get's reason)
+//   : 'h' isn't a host rig knows ...             (host_archive_url's, in a lock line's words)
+//   : cannot fetch ARCHIVE_URL: REASON           (https_get's reason)
 //   : https://github.com/o/rig-x has no tag 'v9', or isn't a public repository (HTTP 404 from URL)
 //   : https://gitlab.com/o/x has no tag 'v9', or isn't a public repository (redirected to
 //     https://gitlab.com/users/sign_in)
-// the first of these two for a 404 or a 410, URL being the one that
+// the first of the last two for a 404 or a 410, URL being the one that
 // answered, after any redirects (for GitHub, codeload.github.com's); the
 // second for a fetch redirected to GitLab's sign-in page, whatever that
 // answers, which is how gitlab.com answers for a project that isn't there
-// or isn't public. An https:// URL's
-// refusals and failures, when `from_get`, are the whole of a message, in
-// rig get's words: rig get may not know the library's name yet, so it says
-// them without one. `get_once` is the transport https_get is given: the
-// host's (net_get_once), or a unit test's fake one.
-bool fetch_files(Arena *a, String project_directory, const Library_Source *library, bool from_get,
+// or isn't public. An https:// URL's refusals and failures, when rig get
+// asks, are the whole of a message, in rig get's words: rig get may not
+// know the library's name yet, so it says them without one. `get_once` is
+// the transport https_get is given: the host's (net_get_once), or a unit
+// test's fake one.
+bool fetch_files(Arena *a, String project_directory, const Library_Source *library, const Fetch_Command *command,
                  Array<Archive_File> *files, String *source, String *why, Net_Get_Once get_once);
 
 // rig fetch [--verify] (spec 10.1, 10.9): `words`, the words after "fetch",
@@ -181,22 +191,20 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
 //   - in aligned columns: name, URL, the gitea marker (a column only when
 //     some line has it, spaces on the lines without), tag, checksum, then
 //     `via LIST` (`via`, a space, the names joined by ',') when the line
-//     has one, each column
-//     but a line's last padded with spaces to the longest entry of the
-//     column in the lock (in UTF-8 characters, not bytes), then two
-//     spaces, so no line ends in a space, and a lock of one line has its
-//     words two spaces apart. A longer name or URL so realigns every
-//     line, which the maintainer chose over smaller diffs, for a lock that
-//     reads as a table;
+//     has one, each column but a line's last padded with spaces to the
+//     longest entry of the column in the lock (in UTF-8 characters, not
+//     bytes), then two spaces, so no line ends in a space, and a lock of
+//     one line has its words two spaces apart. A longer name or URL so
+//     realigns every line, which the maintainer chose over smaller diffs,
+//     for a lock that reads as a table;
 //   - each ending in the file's line break: "\r\n" when its first line
 //     break is, else "\n".
 // The line set is `dependency`'s words, its marker and its via joined by
 // ','; the line it replaces loses its own via (a library rig get was asked
 // for is a direct dependency) and its own marker, and every other line
-// keeps its words, its marker and its via included. A
-// text with no format line, the empty one when there's no lock yet, is a
-// new lock: "# rig.lock: written by rig get; commit it", "rig.lock 1", then
-// the line.
+// keeps its words, its marker and its via included. A text with no format
+// line, the empty one when there's no lock yet, is a new lock:
+// "# rig.lock: written by rig get; commit it", "rig.lock 1", then the line.
 String lock_set_dependency(Arena *a, String text, const Lock_Dependency *dependency);
 
 // `url` as a lock line keeps it, in the arena (spec 10.9): a file:// URL as

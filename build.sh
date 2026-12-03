@@ -5,7 +5,9 @@
 #   ./build.sh release    an optimised build (-O2)
 #
 # Unity build: each program is one translation unit (src/rig.cpp includes
-# every source file), so this script is the whole build system. LLVM comes
+# every source file), so this script is the whole build system; rig and the
+# unit tests also link mbedTLS's C objects, which it compiles too, and only
+# when they've changed (below). LLVM comes
 # from scripts/get_llvm.sh, in deps/llvm-linux unless RIG_LLVM_DIR says
 # otherwise, and is linked statically. The compiler that builds Rig comes
 # from there too: the pinned release's clang++, so every build, here or on
@@ -13,8 +15,10 @@
 # another compiler to try one (CXX=clang++-22 ./build.sh). Rig's runtime,
 # which rig links into every program, is built here too (at the end), with
 # the pinned clang whatever CXX says, freestanding, so the programs rig
-# builds need nothing of glibc's development files (spec 10.6). So is
-# mbedTLS, rig's TLS on Linux, from third_party/mbedtls (below).
+# builds need nothing of glibc's development files (spec 10.6). mbedTLS,
+# rig's TLS on Linux, from third_party/mbedtls, is compiled with that clang
+# too, but before rig, which links it, and as ordinary C against glibc's
+# headers (below).
 #
 # Every build is stamped with Rig's version, from the VERSION file, and the
 # commit it is built from, from git (below; `rig version` shows them).
@@ -42,9 +46,9 @@ if [ -z "$CXX" ]; then
         exit 1
     fi
 fi
-# Rig's runtime is compiled by the pinned clang whatever CXX says (at the
-# end), so that clang is looked for now, with CXX set too, not after the
-# minutes of building Rig.
+# mbedTLS (before rig) and Rig's runtime (at the end) are compiled by the
+# pinned clang whatever CXX says, so that clang is looked for now, with CXX
+# set too, before anything is compiled.
 RUNTIME_CC="$LLVM/bin/clang"
 if [ ! -x "$RUNTIME_CC" ]; then
     echo "build.sh: clang not found in $LLVM; run scripts/get_llvm.sh again" >&2
@@ -137,6 +141,8 @@ SYSTEM_LIBS="-lpthread -lrt -ldl -lm"
 # same release in another directory doesn't. Then all of them are, in parallel,
 # so a file a new release removed leaves no object behind. A warning of
 # theirs is shown but fails nothing; the pinned clang gives none for 4.1.2.
+# The directories are scripts/get_mbedtls.sh's COMPILED too, the ones it
+# copies: a change to one list is a change to both.
 MBEDTLS_DIRECTORIES="library tf-psa-crypto/core tf-psa-crypto/drivers/builtin/src tf-psa-crypto/extras
 tf-psa-crypto/platform tf-psa-crypto/utilities"
 MBEDTLS_FLAGS="-std=c99 -O2 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -I$MBEDTLS/include -I$MBEDTLS/library

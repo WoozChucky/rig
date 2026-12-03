@@ -368,7 +368,8 @@ static const char *archive_url(Arena *a, const char *repo_url, const char *tag, 
                                bool *found) {
     String url = {}, why = {};
     Library_Source library = {str(repo_url), str(tag), gitea};
-    *found = host_archive_url(a, &library, from_get, &url, &why);
+    Fetch_Command command = {from_get, {}};
+    *found = host_archive_url(a, &library, &command, &url, &why);
     return string_cstr(a, *found ? url : why);
 }
 
@@ -435,6 +436,16 @@ TEST(host_archive_url_rules) {
                                             "writes it",
                                             hosts)));
     CHECK(!found);
+    // rig get's suggested command keeps the name its `as NAME` gave.
+    Library_Source unknown = {str("https://git.example.org/me/rig-x"), str("v1"), false};
+    Fetch_Command get_as = {true, str("foo")};
+    String suggested = {}, why = {};
+    CHECK(!host_archive_url(&a, &unknown, &get_as, &suggested, &why));
+    CHECK_STR(why, string_cstr(&a, string_printf(&a,
+                                                 "'git.example.org' isn't a host rig knows %s; for a Gitea or "
+                                                 "Forgejo server, write rig get --gitea "
+                                                 "https://git.example.org/me/rig-x@v1 as foo",
+                                                 hosts)));
     // www.github.com is another host.
     CHECK_STR(archive_url(&a, "https://www.github.com/o/r", "v1", false, false, &found),
               string_cstr(&a, string_printf(&a,
@@ -520,10 +531,11 @@ TEST(repo_url_normal_rules) {
     CHECK(!repo_url_normal(&a, str("https://h/o/r?\x1b]0;t\x07"), &normal, &why));
     CHECK_STR(why, "'https://h/o/r?%1B]0;t%07' has a query or a fragment; a repository's URL has neither");
     Library_Source fragment = {str("https://github.com/o/r#\x1b[2J"), str("v1"), false};
-    CHECK(!host_archive_url(&a, &fragment, true, &normal, &why));
+    Fetch_Command get = {true, {}}, fetch = {false, {}};
+    CHECK(!host_archive_url(&a, &fragment, &get, &normal, &why));
     CHECK_STR(why, "'https://github.com/o/r#%1B[2J' has a query or a fragment; a repository's URL has neither");
     Library_Source owner = {str("https://github.com/\x1b[2J"), str("v1"), false};
-    CHECK(!host_archive_url(&a, &owner, false, &normal, &why));
+    CHECK(!host_archive_url(&a, &owner, &fetch, &normal, &why));
     CHECK_STR(why, "'https://github.com/%1B[2J' isn't a repository on github.com; write https://github.com/OWNER/REPO");
     arena_free(&a);
 }
@@ -540,7 +552,8 @@ static const char *fetch_failed(Arena *a, const char *url, const char *tag, bool
     Array<Archive_File> files = {};
     String source = {}, why = {};
     Library_Source library = {str(url), str(tag), false};
-    CHECK(!fetch_files(a, str("/p"), &library, from_get, &files, &source, &why, fake_get_once));
+    Fetch_Command command = {from_get, {}};
+    CHECK(!fetch_files(a, str("/p"), &library, &command, &files, &source, &why, fake_get_once));
     CHECK_EQ(source.count, 0);
     array_free(&files);
     return string_cstr(a, why);
@@ -652,7 +665,8 @@ TEST(fetch_files_archives) {
     fake_archive = served_archive(&a, module, 2);
     fake_asked = {};
     Library_Source marked = {str("https://git.example.org/me/rig-x"), str("v1"), true};
-    CHECK(fetch_files(&a, str("/p"), &marked, true, &files, &source, &why, fake_get_once));
+    Fetch_Command get = {true, {}}, fetch = {false, {}};
+    CHECK(fetch_files(&a, str("/p"), &marked, &get, &files, &source, &why, fake_get_once));
     CHECK_STR(fake_asked, "https://git.example.org/me/rig-x/archive/v1.tar.gz\n");
     CHECK_EQ(fake_limit, ARCHIVE_MAX_BYTES);
     CHECK_STR(source, "https://git.example.org/me/rig-x/archive/v1.tar.gz");
@@ -670,7 +684,7 @@ TEST(fetch_files_archives) {
     Library_Source linked = {str("https://github.com/o/rig-l"), str("v1"), false};
     for (int from_get = 0; from_get < 2; from_get++) {
         source = {};
-        CHECK(!fetch_files(&a, str("/p"), &linked, from_get, &files, &source, &why, fake_get_once));
+        CHECK(!fetch_files(&a, str("/p"), &linked, from_get ? &get : &fetch, &files, &source, &why, fake_get_once));
         CHECK_STR(source, "https://github.com/o/rig-l/archive/refs/tags/v1.tar.gz");
         CHECK_STR(why, "'rig-l-1/l.rig' is a symbolic link; rig unpacks only files and directories");
         array_free(&files);
@@ -678,7 +692,7 @@ TEST(fetch_files_archives) {
     // A body that isn't gzip at all.
     source = {};
     Library_Source plain = {str("https://codeberg.org/o/r"), str("v2"), false};
-    CHECK(!fetch_files(&a, str("/p"), &plain, false, &files, &source, &why, fake_get_once));
+    CHECK(!fetch_files(&a, str("/p"), &plain, &fetch, &files, &source, &why, fake_get_once));
     CHECK_STR(source, "https://codeberg.org/o/r/archive/v2.tar.gz");
     CHECK_STR(why, "it isn't gzip-compressed");
     CHECK_EQ(fake_limit, ARCHIVE_MAX_BYTES);

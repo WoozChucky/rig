@@ -231,7 +231,7 @@ static s64 net_tls_read(void *context, u8 *buffer, s64 room, Net_Failure *failur
 static bool net_load_ca(Arena *a, String host, mbedtls_x509_crt *ca, Net_Failure *failure) {
     String ssl_cert_file = {};
     if (!os_environment(a, str("SSL_CERT_FILE"), &ssl_cert_file)) ssl_cert_file = {};
-    Array<String> candidates = ca_bundle_candidates(a, ssl_cert_file);
+    Array<String> candidates = ca_bundle_candidates(ssl_cert_file);
     bool loaded = false;
     for (s64 i = 0; i < candidates.count && !loaded; i++) {
         // A fresh chain for each, so one that held only certificates

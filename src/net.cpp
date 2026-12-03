@@ -1,6 +1,9 @@
 // net.cpp: rig's network code that is the same on both hosts (see net.h):
 // the https:// URLs it fetches from, the HTTP/1.1 it speaks, https_get's
-// redirects and reasons, and the gate.
+// redirects and reasons, the gate, and what the transports share: the
+// reasons a failure gives (net_failure), where Linux looks for CA
+// certificates, and the reading of an answer to its end
+// (http_read_answer).
 
 #include "net.h"
 
@@ -25,15 +28,12 @@ static bool net_starts_with_folded(String s, const char *prefix) {
 // (`server`), each byte outside ASCII so too, and only its first 100 bytes,
 // with "..." after them when there are more.
 static String net_shown(Arena *a, String text, bool server) {
-    const char *hex = "0123456789ABCDEF";
     Array<u8> out = {};
     s64 shown = server && text.count > 100 ? 100 : text.count;
     for (s64 i = 0; i < shown; i++) {
         u8 c = text.data[i];
         if (c < 0x20 || c == 0x7f || (server && c > 0x7f)) {
-            array_add(&out, (u8)'%');
-            array_add(&out, (u8)hex[c >> 4]);
-            array_add(&out, (u8)hex[c & 15]);
+            url_escape(&out, c);
         } else {
             array_add(&out, c);
         }
@@ -50,36 +50,52 @@ String url_shown(Arena *a, String text) {
     return net_shown(a, text, false);
 }
 
-// `text`, some of a server's answer, as a message shows it, in the arena:
-// its first 100 bytes, with "..." after them when there are more, each
-// control byte and each byte outside ASCII as '%' and two upper-case hex
-// digits. A server's bytes are anyone's, so they can't move the cursor of
-// the terminal they're shown in, or be invalid UTF-8 in a message.
+// `text`, some of a server's answer, as a message shows it (net_shown's
+// server form): a server's bytes are anyone's, so they can't move the
+// cursor of the terminal they're shown in, or be invalid UTF-8 in a
+// message.
 static String http_shown(Arena *a, String text) {
     return net_shown(a, text, true);
 }
 
-// Whether `c` is a hex digit, of either case: a '%' escape's.
-static bool net_is_hex(u8 c) {
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+void url_escape(Array<u8> *out, u8 c) {
+    const char *hex = "0123456789ABCDEF";
+    array_add(out, (u8)'%');
+    array_add(out, (u8)hex[c >> 4]);
+    array_add(out, (u8)hex[c & 15]);
 }
 
-// Whether `c` may be in a URL's path or query as it is (RFC 3986's pchar,
-// '/' and '?'): letters, digits, "-._~", "!$&'()*+,;=", ':', '@', '/' and
-// '?', and '%', which starts an escape.
-static bool net_path_byte(u8 c) {
+int url_hex_digit(u8 c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool url_pchar(u8 c) {
     if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return true;
-    return c != 0 && strchr("-._~!$&'()*+,;=:@/?%", c) != nullptr;
+    return c != 0 && strchr("-._~!$&'()*+,;=:@", c) != nullptr;
+}
+
+// Whether `c` may be in a URL's path or query as it is: url_pchar's, '/'
+// and '?', and '%', which starts an escape.
+static bool net_path_byte(u8 c) {
+    return url_pchar(c) || c == '/' || c == '?' || c == '%';
+}
+
+// net_parse's refusal of `text`: false, with *why `'TEXT' FAULT`, the text
+// shown as net_shown shows it, which only a refusal needs.
+static bool net_refused(Arena *a, String text, bool server, const char *fault, String *why) {
+    *why = string_printf(a, "'" STR_FMT "' %s", STR_ARG(net_shown(a, text, server)), fault);
+    return false;
 }
 
 // url_parse, `server` saying whether `text` is a server's bytes, a
 // redirect's Location, which the reasons show as http_shown does.
 static bool net_parse(Arena *a, String text, bool server, Url *url, String *why) {
     *url = {};
-    String shown = net_shown(a, text, server);
     if (!net_starts_with_folded(text, "https://")) {
-        *why = string_printf(a, "'" STR_FMT "' isn't an https:// URL; rig fetches only over HTTPS", STR_ARG(shown));
-        return false;
+        return net_refused(a, text, server, "isn't an https:// URL; rig fetches only over HTTPS", why);
     }
     // The authority, up to the path, the query or the fragment.
     s64 start = 8, end = 8;
@@ -87,17 +103,12 @@ static bool net_parse(Arena *a, String text, bool server, Url *url, String *why)
     String authority = string_slice(text, start, end - start);
     for (s64 i = 0; i < authority.count; i++) {
         if (authority.data[i] == '@') {
-            *why = string_printf(a, "'" STR_FMT "' holds a user name; rig fetches only public repositories",
-                                 STR_ARG(shown));
-            return false;
+            return net_refused(a, text, server, "holds a user name; rig fetches only public repositories", why);
         }
     }
     if (authority.count && authority.data[0] == '[') {
-        *why = string_printf(a,
-                             "'" STR_FMT "' has an IPv6 address for its host; rig takes a host's name or an IPv4 "
-                             "address",
-                             STR_ARG(shown));
-        return false;
+        return net_refused(a, text, server,
+                           "has an IPv6 address for its host; rig takes a host's name or an IPv4 address", why);
     }
     // The port, after the authority's last ':': digits, 1 to 65535, the
     // number read no further than past that, so a long one can't overflow.
@@ -116,15 +127,11 @@ static bool net_parse(Arena *a, String text, bool server, Url *url, String *why)
             port = port * 10 + (u32)(c - '0');
         }
         if (!ok || port == 0 || port > 65535) {
-            *why = string_printf(a, "'" STR_FMT "' has a port that isn't 1 to 65535", STR_ARG(shown));
-            return false;
+            return net_refused(a, text, server, "has a port that isn't 1 to 65535", why);
         }
         url->port = (u16)port;
     }
-    if (host.count == 0) {
-        *why = string_printf(a, "'" STR_FMT "' names no host", STR_ARG(shown));
-        return false;
-    }
+    if (host.count == 0) return net_refused(a, text, server, "names no host", why);
     // The host, in lower case: names are compared so (github.com is
     // GitHub.com), and a known host is told by its name.
     u8 *lower = arena_new_array<u8>(a, host.count);
@@ -132,9 +139,7 @@ static bool net_parse(Arena *a, String text, bool server, Url *url, String *why)
         u8 c = host.data[i];
         bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
         if (!letter && !(c >= '0' && c <= '9') && c != '-' && c != '.') {
-            *why = string_printf(a, "'" STR_FMT "' has a host that isn't ASCII letters, digits, '-' and '.'",
-                                 STR_ARG(shown));
-            return false;
+            return net_refused(a, text, server, "has a host that isn't ASCII letters, digits, '-' and '.'", why);
         }
         lower[i] = letter ? (u8)(c | 0x20) : c;
     }
@@ -149,14 +154,12 @@ static bool net_parse(Arena *a, String text, bool server, Url *url, String *why)
     if (rest.count == 0 || rest.data[0] != '/') array_add(&path, (u8)'/');
     for (s64 i = 0; i < rest.count; i++) {
         u8 c = rest.data[i];
-        bool escape = c == '%' && i + 2 < rest.count && net_is_hex(rest.data[i + 1]) && net_is_hex(rest.data[i + 2]);
+        bool escape = c == '%' && i + 2 < rest.count && url_hex_digit(rest.data[i + 1]) >= 0 &&
+                      url_hex_digit(rest.data[i + 2]) >= 0;
         if (net_path_byte(c) && (c != '%' || escape)) {
             array_add(&path, c);
         } else {
-            const char *hex = "0123456789ABCDEF";
-            array_add(&path, (u8)'%');
-            array_add(&path, (u8)hex[c >> 4]);
-            array_add(&path, (u8)hex[c & 15]);
+            url_escape(&path, c);
         }
     }
     url->path = string_copy(a, {path.data, path.count});
@@ -370,10 +373,6 @@ static s32 http_status(String line) {
     return status >= 100 && status <= 599 ? status : 0;
 }
 
-// A body bigger than any limit: a Content-Length's digits stop adding up
-// past it, so a long one can't overflow (2^60 * 10 + 9 still fits a u64).
-const u64 HTTP_TOO_BIG = 1ull << 60;
-
 // How a chunked body went (http_chunks).
 enum Http_Chunks {
     HTTP_CHUNKS,          // the body is whole
@@ -391,10 +390,8 @@ enum Http_Chunks {
 static bool http_chunk_size(String line, u64 *size) {
     *size = 0;
     s64 digits = 0;
-    while (digits < line.count && net_is_hex(line.data[digits])) {
-        u8 c = line.data[digits];
-        u64 value = c <= '9' ? (u64)(c - '0') : (u64)((c | 0x20) - 'a' + 10);
-        if (*size <= HTTP_TOO_BIG / 16) *size = *size * 16 + value;
+    while (digits < line.count && url_hex_digit(line.data[digits]) >= 0) {
+        if (*size <= HTTP_TOO_BIG / 16) *size = *size * 16 + (u64)url_hex_digit(line.data[digits]);
         digits++;
     }
     String after = http_trim(string_slice(line, digits, line.count - digits));
@@ -803,8 +800,7 @@ Net_Failure net_failure(Arena *a, Net_Fault fault, String host) {
     return {};
 }
 
-Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file) {
-    (void)a;  // nothing to make: the paths are ssl_cert_file and constants
+Array<String> ca_bundle_candidates(String ssl_cert_file) {
     Array<String> candidates = {};
     if (ssl_cert_file.count) {
         array_add(&candidates, ssl_cert_file);
@@ -830,7 +826,7 @@ Net_Failure ca_bundle_failure(Arena *a, String host, String ssl_cert_file) {
                                        "rig can read",
                                        STR_ARG(url_shown(a, ssl_cert_file)))};
     }
-    Array<String> candidates = ca_bundle_candidates(a, {});
+    Array<String> candidates = ca_bundle_candidates({});
     String looked = string_list(a, candidates, " and ");
     array_free(&candidates);
     return {NET_TLS, string_printf(a,

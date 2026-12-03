@@ -4,7 +4,9 @@
 // answers it reads; https_get's redirects and its reasons, through a fake
 // transport; and the two guards that keep the network out of the compiler's
 // core; and how Linux's transport reads an answer, through a fake reader.
-// Pure, so the same on both hosts, and none of these opens a connection.
+// These are the same on both hosts, and none opens a connection: the gate's
+// test sets the gate (net_permit), which nothing undoes, and the source
+// scan reads src/ from the disk; the rest are pure.
 // Then, by host, that the library under each host's HTTPS is in the build:
 // mbedTLS, which build.sh compiles into rig on Linux, and WinHTTP, which
 // build.bat links on Windows. Last, the transports themselves: how each
@@ -1034,14 +1036,14 @@ TEST(http_read_answer_bounds) {
 TEST(ca_bundle_candidates_order) {
     Arena a = arena_make();
     // Go's six files, in its order, then the directory.
-    Array<String> candidates = ca_bundle_candidates(&a, str(""));
+    Array<String> candidates = ca_bundle_candidates(str(""));
     CHECK_STR(string_list(&a, candidates, " and "),
               "/etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem, "
               "/etc/pki/tls/cacert.pem, /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem, /etc/ssl/cert.pem and "
               "/etc/ssl/certs");
     array_free(&candidates);
     // SSL_CERT_FILE alone, when it's set.
-    candidates = ca_bundle_candidates(&a, str("/x.pem"));
+    candidates = ca_bundle_candidates(str("/x.pem"));
     CHECK_STR(string_list(&a, candidates, " and "), "/x.pem");
     array_free(&candidates);
     // What a fetch says when none holds a certificate.

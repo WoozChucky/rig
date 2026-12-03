@@ -18,7 +18,10 @@
 // itself: https_get and http_read_answer reach the network only through
 // the transport or the reader they're given. The transports, which do,
 // are net_windows.cpp's and net_linux.cpp's, each one net_get_once,
-// declared at the end.
+// declared in the last part, with the pure functions each host's
+// transport says its errors with (winhttp_failure and the rest on
+// Windows, tls_failure and the rest on Linux), which that host's file
+// defines.
 
 #pragma once
 
@@ -30,6 +33,21 @@
 // cursor of the terminal it's shown in. (A server's Location is shown as
 // the rest of a server's bytes are: see url_resolve.)
 String url_shown(Arena *a, String text);
+
+// Adds the byte `c` to *out as a URL escapes it (RFC 3986): '%' and two
+// upper-case hex digits. Every escape rig writes is so: a URL's path, a
+// tag in an archive's URL, a file:// URL in a lock, a byte a message
+// shows.
+void url_escape(Array<u8> *out, u8 c);
+
+// The value of `c` as a hex digit, of either case, as an escape's are; -1
+// when it isn't one.
+int url_hex_digit(u8 c);
+
+// Whether `c` stands for itself in a segment of a URL's path: RFC 3986's
+// pchar, letters, digits, "-._~", "!$&'()*+,;=", ':' and '@', but '%',
+// which starts an escape.
+bool url_pchar(u8 c);
 
 // An https:// URL, as rig asks a server for it. Nothing else has a field:
 // the scheme is always https, and a URL with a user is refused.
@@ -100,6 +118,12 @@ const s64 NET_MAX_REDIRECTS = 5;
 // what it holds shows headers past this and never reading more than a
 // fixed cap, Windows' given this as WinHTTP's own limit.
 const s64 HTTP_MAX_HEADER_BYTES = 64 * 1024;
+
+// A body bigger than any limit: a Content-Length's digits, or a chunk's
+// size, stop adding up past it, so a long one can't overflow (2^60 * 10 +
+// 9 still fits a u64); and a limit past it is held to it, so the room the
+// transports make for a body plus its framing can't either.
+const u64 HTTP_TOO_BIG = 1ull << 60;
 
 // One answer to a GET, as https_get reads it from a transport: its status,
 // the three headers rig looks at, and its body. A header that's absent is
@@ -263,14 +287,15 @@ enum Net_Fault {
 Net_Failure net_failure(Arena *a, Net_Fault fault, String host);
 
 // Where Linux's transport looks for the CA certificates it trusts, in the
-// order it looks (spec 10.9), in an array the caller frees: when
-// `ssl_cert_file`, SSL_CERT_FILE's value, isn't empty, that file alone;
-// else the files that hold them on the common distributions, Go's list
-// (Debian and Ubuntu's, Fedora's, openSUSE's, OpenELEC's, CentOS and RHEL
-// 7's, Alpine's), then the directory /etc/ssl/certs, the one
-// entry that isn't a file. The first that holds a certificate rig can read
-// is the one used. Pure, so tested on both hosts.
-Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file);
+// order it looks (spec 10.9), in an array the caller frees, its strings
+// `ssl_cert_file` or constants: when `ssl_cert_file`, SSL_CERT_FILE's
+// value, isn't empty, that file alone; else the files that hold them on
+// the common distributions, Go's list (Debian and Ubuntu's, Fedora's,
+// openSUSE's, OpenELEC's, CentOS and RHEL 7's, Alpine's), then the
+// directory /etc/ssl/certs, the one entry that isn't a file. The first
+// that holds a certificate rig can read is the one used. Pure, so tested
+// on both hosts.
+Array<String> ca_bundle_candidates(String ssl_cert_file);
 
 // The failure when none of ca_bundle_candidates(ssl_cert_file) holds a
 // certificate rig can read, fetching from `host`, in the arena (spec 10.9):
@@ -325,8 +350,11 @@ bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *con
 // request once it's connected, so a fetch that can't connect never depends
 // on them. Both speak TLS 1.2 or 1.3, and check the certificate's name
 // against url's host. They wait as NET_CONNECT_SECONDS and
-// NET_READ_SECONDS say, and fail with net_failure's reasons, or with
-// http_read_answer's and http_too_big's.
+// NET_READ_SECONDS say. They fail with net_failure's reasons (Windows'
+// through winhttp_failure and winhttp_request_failure, Linux's through
+// tls_failure and errno_fault) or http_too_big's; Linux's also with
+// http_read_answer's, ca_bundle_failure's, and `a TLS failure: rig's
+// cryptography couldn't start (PSA error -N)` should PSA fail to start.
 bool net_get_once(Arena *a, const Url *url, u64 limit, Http_Response *response, Net_Failure *failure);
 
 #ifdef _WIN32
@@ -382,8 +410,9 @@ bool winhttp_cut_short(s32 status, bool has_transfer_encoding, bool has_length, 
 bool winhttp_too_big(s32 status, bool has_transfer_encoding, bool has_length, u64 length, u64 limit);
 #else
 // An mbedTLS `error` (mbedtls_ssl_handshake's) as net_get_once's failure,
-// `verify_flags` the certificate's verification's (mbedtls_ssl_get_verify_
-// result, MBEDTLS_X509_BADCERT_*), for `host`. Pure. A certificate that
+// `verify_flags` the certificate's verification's
+// (mbedtls_ssl_get_verify_result, MBEDTLS_X509_BADCERT_*), for `host`.
+// Pure. A certificate that
 // failed verification (MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) is told by its
 // flags: its authority first, then its name, then its dates (expired, or
 // not valid yet); any other error, or a verification with none of those

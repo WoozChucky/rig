@@ -229,12 +229,12 @@ jobs:
 
       # The debugger tests run if the image has cdb, and are skipped if
       # not: RIG_DEBUGGER_TESTS isn't "required" here, since Windows'
-      # are checked locally before each push (CONTRIBUTING.md). The
-      # network cases are required: this is the one run on GitHub of
-      # WinHTTP's fetches from github.com.
+      # are checked locally before each push (CONTRIBUTING.md).
       - name: Unit tests
         run: bin\unit-tests.exe --self-test && bin\unit-tests.exe
 
+      # The network cases are required: this is the one run on GitHub of
+      # WinHTTP's fetches from github.com.
       - name: End-to-end tests
         env:
           RIG_NETWORK_TESTS: required

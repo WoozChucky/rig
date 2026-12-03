@@ -272,11 +272,11 @@
 // of a host rig doesn't know without the gitea marker, and one of a host it
 // knows with it, are refused in a lock line's words, and a marked line of
 // another host is fetched, from 127.0.0.1:1, which refuses the connection.
-// fetch_without_a_lock:
-// no rig.lock in the directory or above it (the repository's root has none,
-// and the case isn't run when a directory above it has one, as a get case
-// with no lock isn't, expect_no_lock_above). fetch_verify: rig fetch
-// --verify fetches a tree the cache doesn't hold, then says it's verified;
+// fetch_without_a_lock: no rig.lock in the directory or above it (the
+// repository's root has none, and the case isn't run when a directory
+// above it has one, as a get case with no lock isn't,
+// expect_no_lock_above). fetch_verify: rig fetch --verify fetches a tree
+// the cache doesn't hold, then says it's verified;
 // edited in the cache, the tree builds as edited, trusted by its name, and
 // rig fetch leaves it; rig fetch --verify then says it changed, exits 1,
 // and leaves it as it is. fetch_verify_link (Linux): a link in a tree is
@@ -302,19 +302,19 @@
 // realigned, and the same again writes nothing, even to a lock that isn't
 // aligned. get_refusals: each of rig get's refusals, with nothing written,
 // neither a lock nor a tree. get_unknown_host: an https:// URL of a host rig
-// doesn't know says to use --gitea, but not when the lock's line of it is
-// marked already, and a marked line of a host rig knows isn't taken for
-// --gitea. get_gitea_on_a_known_host: --gitea with a host rig knows,
-// or with a file:// URL, is refused. get_no_connection: rig get --gitea of
-// a repository on 127.0.0.1:1, typed in its lock form and not, says the
-// archive's URL and the refused connection, and writes nothing.
-// build_and_check_stay_offline: a lock naming a github.com library the
-// cache doesn't hold, which rig build and rig check say isn't in the cache,
-// fetching nothing. get_keeps_a_hand_written_lock: a CRLF
-// lock with comments, its lines out of order, comes out sorted and aligned,
-// the rest as it was. get_from_a_subdirectory: rig get in app/sub writes
-// app/rig.lock, a relative file:// URL being app's, as typed, and the
-// same directory's absolute URL is the same library.
+// doesn't know says to use --gitea, keeping an `as NAME`, but not when the
+// lock's line of it is marked already, and a marked line of a host rig
+// knows isn't taken for --gitea. get_gitea_on_a_known_host: --gitea with a
+// host rig knows, or with a file:// URL, is refused. get_no_connection:
+// rig get --gitea of a repository on 127.0.0.1:1, typed in its lock form
+// and not, says the archive's URL and the refused connection, and writes
+// nothing. build_and_check_stay_offline: a lock naming a github.com
+// library the cache doesn't hold, which rig build and rig check say isn't
+// in the cache, fetching nothing. get_keeps_a_hand_written_lock: a CRLF
+// lock with comments, its lines out of order, comes out sorted and
+// aligned, the rest as it was. get_from_a_subdirectory: rig get in
+// app/sub writes app/rig.lock, a relative file:// URL being app's, as
+// typed, and the same directory's absolute URL is the same library.
 // get_from_a_directory_with_a_space: rig get's side of
 // fetch_from_a_directory_with_a_space, the mirror's directory typed as it
 // is (on Windows with '\'), and written in the lock as a URL is.
@@ -4719,10 +4719,10 @@ static void check_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
 // NAME/errors/*.rig programs with errors, as tests/errors' are, built and
 // checked. @PROJECT@ in their expectations stands for NAME's absolute path.
 
-// Runs `RIG WORDS...` (up to the first nullptr) in `dir`. False with *why
-// when it couldn't be run.
-static bool run_rig_in(Arena *a, String rig, String dir, Process_Result *result, String *why, const char *w1,
-                       const char *w2 = nullptr, const char *w3 = nullptr, const char *w4 = nullptr) {
+// Runs `RIG WORDS...` (up to the first nullptr) in `dir`, within `seconds`
+// (run_within). False with *why when it couldn't be run.
+static bool run_rig_within(Arena *a, String rig, String dir, s32 seconds, Process_Result *result, String *why,
+                           const char *w1, const char *w2, const char *w3, const char *w4) {
     Array<String> argv = {};
     array_add(&argv, rig);
     const char *words[] = {w1, w2, w3, w4};
@@ -4730,22 +4730,21 @@ static bool run_rig_in(Arena *a, String rig, String dir, Process_Result *result,
         if (!w) break;
         array_add(&argv, str(w));
     }
-    bool started = run(a, argv, dir, result, why);
+    bool started = run_within(a, argv, dir, seconds, result, why);
     array_free(&argv);
     return started;
 }
 
-// run_rig_in for a network case: `RIG WORDS...` in `dir`, within
-// NETWORK_TIMEOUT seconds.
+// run_rig_within, in TIMEOUT seconds, as every case but a network one.
+static bool run_rig_in(Arena *a, String rig, String dir, Process_Result *result, String *why, const char *w1,
+                       const char *w2 = nullptr, const char *w3 = nullptr, const char *w4 = nullptr) {
+    return run_rig_within(a, rig, dir, TIMEOUT, result, why, w1, w2, w3, w4);
+}
+
+// run_rig_within for a network case, in NETWORK_TIMEOUT seconds.
 static bool run_rig_online(Arena *a, String rig, String dir, Process_Result *result, String *why, const char *w1,
                            const char *w2 = nullptr) {
-    Array<String> argv = {};
-    array_add(&argv, rig);
-    array_add(&argv, str(w1));
-    if (w2) array_add(&argv, str(w2));
-    bool started = run_within(a, argv, dir, NETWORK_TIMEOUT, result, why);
-    array_free(&argv);
-    return started;
+    return run_rig_within(a, rig, dir, NETWORK_TIMEOUT, result, why, w1, w2, nullptr, nullptr);
 }
 
 // {} when `r` exited with `exit_code`, printed `out` and wrote `err` to
@@ -6629,10 +6628,11 @@ static String get_refusals_test(Arena *a, String rig) {
 }
 
 // get_unknown_host: rig get of an https:// URL on a host rig doesn't know
-// says to mark it with --gitea, with no lock written; with a lock whose
-// line of that repository is marked already, it's the line's update, the
-// marker kept, so its archive is fetched, from 127.0.0.1:1, which refuses
-// the connection, the lock as it was. Another repository's marked line
+// says to mark it with --gitea, the command it suggests keeping an `as
+// NAME`, with no lock written; with a lock whose line of that repository
+// is marked already, it's the line's update, the marker kept, so its
+// archive is fetched, from 127.0.0.1:1, which refuses the connection, the
+// lock as it was. Another repository's marked line
 // marks nothing else, and a marked line of a host rig knows, which only a
 // hand edit writes, isn't taken: rig get never says to leave out a
 // --gitea the user didn't give. Neither of those two reaches the network:
@@ -6647,6 +6647,10 @@ static String get_unknown_host_test(Arena *a, String rig) {
                      "a Gitea or Forgejo server, write rig get --gitea https://git.example.org/me/rig-x@v1");
     String why = expect_get_refused(a, rig, &c, "no-lock", nullptr, str("https://git.example.org/me/rig-x@v1"),
                                     nullptr, err);
+    if (why.count) return why;
+    // The command it suggests keeps the name `as NAME` gave.
+    why = expect_get_refused(a, rig, &c, "as-name", nullptr, str("https://git.example.org/me/rig-x@v1"), "foo",
+                             string_printf(a, STR_FMT " as foo", STR_ARG(err)));
     if (why.count) return why;
     // The lock's line, written by hand with ".git", is the repository rig
     // get is given without it.
