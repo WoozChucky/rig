@@ -179,6 +179,7 @@ The issue's Decisions are binding. These are the rest. **(Q n)** marks a decisio
 6. **What `rig get` and `rig remove` print** on stdout, after the target's own line (#253's `Get_Change` texts, or `removed json v0.1.0`). Each line that changed is listed, in name order (`lock_changes`):
    - `added utf8 v1.2.0 via json`;
    - `updated utf8 v1.3.0 (was v1.2.0) via json`;
+   - `changed utf8 v1.2.0: file://B/utf8 sha256-B (was file://A/utf8 sha256-A) via json` (the same tag with another URL, marker or checksum: a mirror, or a tag that moved since; ` gitea` follows a marked line's URL);
    - `utf8 v1.2.0 is via chess,json now` (its `via` changed alone);
    - `removed utf8 v1.2.0, which nothing needs now`;
    - `utf8 v1.2.0 is no longer a direct dependency; it stays via json` (`rig remove` of a direct line a library needs);

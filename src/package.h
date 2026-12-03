@@ -239,12 +239,16 @@ bool lock_lines_equal(Array<Lock_Dependency> x, Array<Lock_Dependency> y);
 //   added utf8 v1.2.0 via json                       (or `added utf8 v1.2.0`, a direct one)
 //   removed utf8 v1.2.0, which nothing needs now
 //   updated utf8 v1.3.0 (was v1.2.0) via json        (no via for a direct one)
+//   changed utf8 v1.2.0: file://B/utf8 sha256-B (was file://A/utf8 sha256-A) via json
 //   utf8 v1.2.0 is via chess,json now                (its via changed alone)
 //   utf8 v1.2.0 is no longer a direct dependency; it stays via json
 //   utf8 v1.2.0 is a direct dependency now
-// the via names as `after` has them. A via whose names are the same in
-// another order is no change, nor are a line's URL, checksum or marker
-// alone, which rig get says of its target itself.
+// the via names as `after` has them. `changed` is for a line at the same
+// tag with another URL, marker or checksum (a mirror, or a tag that moved
+// since), its words as the lock writes them, " gitea" after a marked
+// line's URL, said instead of any change of its via; and `updated`, for a
+// line at another tag, instead of any other change. A via whose names are the same in another order is
+// no change.
 Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_Dependency> after, String skip);
 
 // The URL in a project's lock of the line URL `line_url` of the rig.lock of
@@ -267,9 +271,12 @@ Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_D
 // repo_url_normal's or file_url_archive's reason, or
 //   'file://../utf8' is a relative file:// URL, which only a library from a file:// directory can use
 //   'file://../../../x' reaches above file:///m/json's root
+//   'file://..' names file:///json's root, not a library's directory
 // the first in an https:// library's lock, whose relative directory would
 // name nothing on its host; the second for a ".." past an absolute
-// library directory's root, its drive or '/'.
+// library directory's root, its drive or '/'; the third for a join that
+// ends at that root, which file_url_archive would refuse too, or name a
+// drive's whole disk.
 bool library_lock_url(Arena *a, String library_url, String line_url, String *url, String *why);
 
 // Reads the dependency lines of the rig.lock of `library`, a line of a

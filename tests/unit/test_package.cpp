@@ -459,6 +459,9 @@ TEST(lock_write_dependencies_places) {
               "a  file://a  v1  " LOCK_SUM_2 "\n"
               "b  file://b  v1  " LOCK_SUM_1 "  via a\n");
     CHECK_STR(lock_written(&a, "# mine", ""), "# mine\n# rig.lock: written by rig get; commit it\nrig.lock 1\n");
+    // A byte order mark alone is kept, and the header follows it on its
+    // first line.
+    CHECK_STR(lock_written(&a, "\xEF\xBB\xBF", ""), "\xEF\xBB\xBF# rig.lock: written by rig get; commit it\nrig.lock 1\n");
     arena_free(&a);
 }
 
@@ -503,6 +506,24 @@ TEST(lock_changes_lines) {
               "removed old v1, which nothing needs now\n"
               "updated utf8 v1.3.0 (was v1.2.0) via json\n"
               "yaml v1 is a direct dependency now\n");
+    // At the same tag, another URL, marker or checksum (a mirror, a marker
+    // written by hand, a tag that moved) is a change, its words said as
+    // the lock has them, rather than a change of its via; at another tag,
+    // `updated` says it.
+    CHECK_STR(lock_changed(&a,
+                           "forge https://h/forge v1 " LOCK_SUM_1 " via json\n"
+                           "mirror file://a/mirror v1 " LOCK_SUM_2 " via json\n"
+                           "moved file://moved v1 " LOCK_SUM_3 " via json\n"
+                           "tagged file://a/tagged v1 " LOCK_SUM_4 " via json\n",
+                           "forge https://h/forge gitea v1 " LOCK_SUM_1 " via json\n"
+                           "mirror file://b/mirror v1 " LOCK_SUM_2 " via json\n"
+                           "moved file://moved v1 " LOCK_SUM_5 " via chess,json\n"
+                           "tagged file://b/tagged v2 " LOCK_SUM_6 " via json\n",
+                           ""),
+              "changed forge v1: https://h/forge gitea " LOCK_SUM_1 " (was https://h/forge " LOCK_SUM_1 ") via json\n"
+              "changed mirror v1: file://b/mirror " LOCK_SUM_2 " (was file://a/mirror " LOCK_SUM_2 ") via json\n"
+              "changed moved v1: file://moved " LOCK_SUM_5 " (was file://moved " LOCK_SUM_3 ") via chess,json\n"
+              "updated tagged v2 (was v1) via json\n");
     // Not skipped, json's line is said too: added, and with no via.
     CHECK_STR(lock_changed(&a, "", "json file://json v0.1.0 " LOCK_SUM_9 "\n", ""), "added json v0.1.0\n");
     // Nothing changed, nothing said.
@@ -1169,8 +1190,18 @@ TEST(library_lock_url_rules) {
     // Another drive is absolute, and stays as it is.
     CHECK_STR(lock_url(&a, "file://C:/m/json", "file://D:/u", &found), "file://D:/u");
     CHECK(found);
+    // Nothing left of a drive's path is its root, the whole disk.
+    CHECK_STR(lock_url(&a, "file://C:/json", "file://..", &found),
+              "'file://..' names file://C:/json's root, not a library's directory");
+    CHECK(!found);
 #else
     CHECK_STR(lock_url(&a, "file:///srv/m/json", "file://../utf8", &found), "file:///srv/m/utf8");
+    CHECK(found);
+    // '\' separates nothing on Linux: "..\u" is one segment, a name.
+    CHECK_STR(lock_url(&a, "file://m/json", "file://..\\u", &found), "file://m/json/..\\u");
+    CHECK(found);
+    // Nor is "C:" a drive: file://C:/m/json is relative, its ".." folded.
+    CHECK_STR(lock_url(&a, "file://C:/m/json", "file://../utf8", &found), "file://C:/m/utf8");
     CHECK(found);
 #endif
     // A project-relative library's: a ".." the base can't take away is
@@ -1210,6 +1241,10 @@ TEST(library_lock_url_rules) {
     CHECK_STR(lock_url(&a, "file:///m/json", "file://../../../u", &found),
               "'file://../../../u' reaches above file:///m/json's root");
     CHECK(!found);
+    // At the root, '/', which names no library's directory.
+    CHECK_STR(lock_url(&a, "file:///json", "file://..", &found),
+              "'file://..' names file:///json's root, not a library's directory");
+    CHECK(!found);
     // A URL file_url_archive refuses is refused so.
     CHECK_STR(lock_url(&a, "file://m/json", "file://x%2", &found), "'file://x%2' has a bad escape");
     CHECK(!found);
@@ -1231,6 +1266,14 @@ TEST(library_lock_url_rules) {
 #define SUM_OTHER RESOLVE_SUM("07e40000")
 #define SUM_X_1 RESOLVE_SUM("a1a1a1a1")
 #define SUM_X_2 RESOLVE_SUM("a2a2a2a2")
+
+// The m directory of lock_resolve's tests' project (resolved's, C:\p or
+// /p) as an absolute file:// URL: file://m, written another way.
+#ifdef _WIN32
+#define RESOLVE_M_ABSOLUTE "file://C:/p/m"
+#else
+#define RESOLVE_M_ABSOLUTE "file:///p/m"
+#endif
 
 // A library's own rig.lock, as lock_resolve's tests' reader has it: the
 // library's name and tag, then its dependency lines (lock_lines' body), or
@@ -1254,9 +1297,11 @@ static const Fake_Library_Lock fake_library_locks[] = {
     {"chess", "v1.0.0", "utf8 file://m/utf8 v2.0.0 " SUM_UTF8_20 "\n", nullptr},
     {"chess", "v1.1.0", "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_12 "\n", nullptr},
     // near's own lock says bytes v2.0.0, utf8's v1.0.0: the nearer wins.
+    // utf8 comes first, so a walk that followed it at once, depth first,
+    // would meet utf8's bytes before near's own.
     {"near", "v1",
-     "bytes file://m/bytes v2.0.0 " SUM_BYTES_2 "\n"
-     "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_12 "\n",
+     "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_12 "\n"
+     "bytes file://m/bytes v2.0.0 " SUM_BYTES_2 "\n",
      nullptr},
     // Cycles: yin and yang need each other, and ring1, ring2 and ring3 go
     // round.
@@ -1265,6 +1310,16 @@ static const Fake_Library_Lock fake_library_locks[] = {
     {"ring1", "v1", "ring2 file://m/ring2 v1 " RESOLVE_SUM("20000002") "\n", nullptr},
     {"ring2", "v1", "ring3 file://m/ring3 v1 " RESOLVE_SUM("20000003") "\n", nullptr},
     {"ring3", "v1", "ring1 file://m/ring1 v1 " RESOLVE_SUM("20000001") "\n", nullptr},
+    // Cycles back to loop at another tag (v1's, through back), and from
+    // another URL (v2's, through away).
+    {"loop", "v1", "back file://m/back v1 " RESOLVE_SUM("bac00001") "\n", nullptr},
+    {"back", "v1", "loop file://m/loop v0 " RESOLVE_SUM("10000000") "\n", nullptr},
+    {"loop", "v2", "away file://m/away v1 " RESOLVE_SUM("a0a00001") "\n", nullptr},
+    {"away", "v1", "loop file://n/loop v2 " RESOLVE_SUM("10000002") "\n", nullptr},
+    // utf8 at another tag, from a third library, and written as an
+    // absolute URL to the test project's m directory.
+    {"later", "v1", "utf8 file://m/utf8 v2.0.0 " SUM_UTF8_20 "\n", nullptr},
+    {"absolute", "v1", "utf8 " RESOLVE_M_ABSOLUTE "/utf8 v2.0.0 " SUM_UTF8_20 "\n", nullptr},
     // Clashes with json's utf8: its tag at other files, another library
     // named utf8, and the project's own module's name.
     {"moved", "v1", "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_MOVED "\n", nullptr},
@@ -1407,6 +1462,19 @@ TEST(lock_resolve_refusals) {
                        ""),
               "error: forge_a wants x v1 but forge_b wants x v2; run rig get --gitea https://git.example.org/o/x@TAG "
               "to choose one");
+    // The earlier line is named by the direct line walked first that
+    // needs it: chess, before json, both wanting utf8 v1.2.0.
+    CHECK_STR(resolved(&a, DIRECT_JSON DIRECT_CHESS_11 "later file://m/later v1 " SUM_OTHER "\n", ""),
+              "error: chess wants utf8 v1.2.0 but later wants utf8 v2.0.0; run rig get file://m/utf8@TAG to choose "
+              "one");
+    // One library written two ways, relative and absolute, at two tags:
+    // the command's URL is the earlier line's, as it's written.
+    CHECK_STR(resolved(&a, DIRECT_JSON "absolute file://m/absolute v1 " SUM_OTHER "\n", "absolute"),
+              "error: json wants utf8 v1.2.0 but absolute wants utf8 v2.0.0; run rig get file://m/utf8@TAG to choose "
+              "one");
+    CHECK_STR(resolved(&a, DIRECT_JSON "absolute file://m/absolute v1 " SUM_OTHER "\n", ""),
+              "error: absolute wants utf8 v2.0.0 but json wants utf8 v1.2.0; run rig get " RESOLVE_M_ABSOLUTE
+              "/utf8@TAG to choose one");
     // One tag with two checksums.
     CHECK_STR(resolved(&a, DIRECT_JSON "moved file://m/moved v1 " SUM_OTHER "\n", ""),
               "error: json and moved want utf8 v1.2.0 with different checksums, " SUM_UTF8_12 " and " SUM_UTF8_MOVED
@@ -1449,6 +1517,9 @@ TEST(lock_resolve_settles) {
                         "utf8 v2.0.0\n";
     CHECK_STR(resolved(&a, direct, "", "", &asked), lines);
     CHECK_STR(asked, "json v0.1.0\nbytes v1.0.0\nutf8 v2.0.0\n");
+    // However either is written: json's file://m/utf8 is the project's
+    // directory's m/utf8, the direct line's absolute URL.
+    CHECK_STR(resolved(&a, DIRECT_JSON "utf8 " RESOLVE_M_ABSOLUTE "/utf8 v2.0.0 " SUM_UTF8_20 "\n", ""), lines);
     // When rig get's target is either line, it's told what it kept.
     const char *noted = "bytes v1.0.0 via json\n"
                         "json v0.1.0\n"
@@ -1478,6 +1549,11 @@ TEST(lock_resolve_cycles_and_diamonds) {
     CHECK_STR(resolved(&a, "yin file://m/yin v1 " RESOLVE_SUM("71000000") "\n", ""), "yang v1 via yin\nyin v1\n");
     CHECK_STR(resolved(&a, "ring1 file://m/ring1 v1 " RESOLVE_SUM("20000001") "\n", ""),
               "ring1 v1\nring2 v1 via ring1\nring3 v1 via ring1\n");
+    // Coming back at another tag, or from another URL, it's skipped too:
+    // no note of the tag back wants loop at, though loop is rig get's
+    // target, and no clash with the line from away's lock.
+    CHECK_STR(resolved(&a, "loop file://m/loop v1 " RESOLVE_SUM("10000001") "\n", "loop"), "back v1 via loop\nloop v1\n");
+    CHECK_STR(resolved(&a, "loop file://m/loop v2 " RESOLVE_SUM("10000002") "\n", "loop"), "away v1 via loop\nloop v2\n");
     // The nearer lock wins: near's own bytes, not the one utf8's lock has.
     CHECK_STR(resolved(&a, "near file://m/near v1 " SUM_OTHER "\n", ""),
               "bytes v2.0.0 via near\nnear v1\nutf8 v1.2.0 via near\n");

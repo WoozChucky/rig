@@ -494,6 +494,14 @@ static int compare_lock_dependencies(const void *x, const void *y) {
     return package_compare(((const Lock_Dependency *)x)->name, ((const Lock_Dependency *)y)->name);
 }
 
+// Sorts `items` in place with qsort and `compare`. An array of one item or
+// none is sorted already, and none may have no data at all, which qsort
+// must never be given, even for no items (C11 7.22.5).
+template<typename T>
+static void package_sort(Array<T> items, int (*compare)(const void *, const void *)) {
+    if (items.count > 1) qsort(items.data, (size_t)items.count, sizeof(T), compare);
+}
+
 // `items`, an array on the heap, copied into the arena as a view that's
 // never grown or freed, as Project.dependencies is; {} for none. The heap's
 // copy is the caller's to free.
@@ -598,8 +606,11 @@ static String lock_write_words(Arena *a, String text, Array<Lock_Words> entries)
     // No format line: a new lock, after whatever the text holds (nothing,
     // when there's no lock yet), which then has one to put the lines after.
     if (read.format_at < 0) {
+        // Whether the text after its byte order mark, if it has one, is
+        // empty or ends its last line: else the header starts a line of
+        // its own.
+        bool broken = text.count == read.bom.count || text.data[text.count - 1] == '\n';
         lock_text_free(&read);
-        bool broken = text.count == 0 || text.data[text.count - 1] == '\n';
         String header = string_printf(a, STR_FMT "%s# rig.lock: written by rig get; commit it\nrig.lock 1\n",
                                       STR_ARG(text), broken ? "" : "\n");
         return lock_write_words(a, header, entries);
@@ -628,7 +639,7 @@ static String lock_write_words(Arena *a, String text, Array<Lock_Words> entries)
         memmove(lines.data + at + more, lines.data + at, (size_t)(lines.count - more - at) * sizeof(Lock_Line));
         for (s64 i = 0; i < more; i++) lines.data[at + i] = {{}, {}, true, false};
     }
-    qsort(entries.data, (size_t)entries.count, sizeof(Lock_Words), compare_lock_words);
+    package_sort(entries, compare_lock_words);
 
     // The columns' widths, and the file's line break: its first one's. The
     // marker's column is there only when some line has the marker, so a
@@ -767,6 +778,13 @@ static bool via_same_names(Array<String> x, Array<String> y) {
     return true;
 }
 
+// The URL, the marker when it has one, and the checksum of the line `line`,
+// as the lock writes them, one space between them, in the arena.
+static String lock_words_shown(Arena *a, const Lock_Dependency *line) {
+    return string_printf(a, STR_FMT "%s " STR_FMT, STR_ARG(load_shown_name(a, line->url)),
+                         line->gitea ? " gitea" : "", STR_ARG(line->checksum));
+}
+
 // `via`'s names joined by ',', as the lock writes them, in the arena.
 static String via_text(Arena *a, Array<String> via) {
     String text = str("");
@@ -785,7 +803,7 @@ Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_D
     }
     // compare_strings (os_*.cpp's) orders them by their bytes, as
     // package_compare does.
-    qsort(names.data, (size_t)names.count, sizeof(String), compare_strings);
+    package_sort(names, compare_strings);
 
     Array<String> said = {};
     for (s64 i = 0; i < names.count; i++) {
@@ -803,6 +821,14 @@ Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_D
         } else if (!string_eq(old->tag, now->tag)) {
             array_add(&said, string_printf(a, "updated " STR_FMT " " STR_FMT " (was " STR_FMT ")" STR_FMT,
                                            STR_ARG(name), STR_ARG(now->tag), STR_ARG(old->tag), STR_ARG(after_via)));
+        } else if (!string_eq(old->url, now->url) || old->gitea != now->gitea ||
+                   !string_eq(old->checksum, now->checksum)) {
+            // The tag's the same, but not the library or its files: a mirror,
+            // or a tag that moved since. Its words are said as the lock has
+            // them, the marker between the URL and the checksum.
+            array_add(&said, string_printf(a, "changed " STR_FMT " " STR_FMT ": " STR_FMT " (was " STR_FMT ")" STR_FMT,
+                                           STR_ARG(name), STR_ARG(now->tag), STR_ARG(lock_words_shown(a, now)),
+                                           STR_ARG(lock_words_shown(a, old)), STR_ARG(after_via)));
         } else if (!old->via.count && now->via.count) {
             array_add(&said, string_printf(a,
                                            STR_FMT " " STR_FMT " is no longer a direct dependency; it stays via "
@@ -973,6 +999,14 @@ bool library_lock_url(Arena *a, String library_url, String line_url, String *url
                              STR_ARG(load_shown_name(a, library_url)));
         return false;
     }
+    // Nothing left of an absolute path is its root, '/' or a drive, which
+    // is no library's directory (file_url_archive refuses '/' too).
+    if (root && !segments.count) {
+        array_free(&segments);
+        *why = string_printf(a, "'" STR_FMT "' names " STR_FMT "'s root, not a library's directory", STR_ARG(shown),
+                             STR_ARG(load_shown_name(a, library_url)));
+        return false;
+    }
     // Written back from the root, '/' between the segments: nothing left of
     // a relative path is the project's own directory, ".".
     Array<u8> joined = {};
@@ -1115,7 +1149,7 @@ bool lock_resolve(Arena *a, String project_directory, String own_module, Array<L
         line.via = {};
         array_add(&resolved, Resolved_Line{line, true, {}});
     }
-    qsort(resolved.data, (size_t)resolved.count, sizeof(Resolved_Line), compare_resolved_lines);
+    package_sort(resolved, compare_resolved_lines);
     for (s64 i = 0; i + 1 < resolved.count; i++) {
         if (!string_eq(resolved[i].line.name, last)) continue;
         Resolved_Line target = resolved[i];
@@ -1174,10 +1208,10 @@ bool lock_resolve(Arena *a, String project_directory, String own_module, Array<L
         for (s64 i = 0; i < resolved.count; i++) {
             Lock_Dependency line = resolved[i].line;
             line.via = package_in_arena(a, resolved[i].via);
-            qsort(line.via.data, (size_t)line.via.count, sizeof(String), compare_strings);
+            package_sort(line.via, compare_strings);
             array_add(&result, line);
         }
-        qsort(result.data, (size_t)result.count, sizeof(Lock_Dependency), compare_lock_dependencies);
+        package_sort(result, compare_lock_dependencies);
         *lines = package_in_arena(a, result);
         *notes = package_in_arena(a, notes_found);
     }
