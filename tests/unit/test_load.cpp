@@ -3088,7 +3088,8 @@ static void check_dependency(Arena *a, const Lock_Dependency &dependency, const 
 TEST(lock_dependency_lines) {
     // Two dependencies after the module line, each with its fields as
     // written and its line; the second needed by json and app2 (via), which
-    // the lock needn't name: that's #255's to use.
+    // the lock needn't name: a via name that names no direct line is read,
+    // and grants nothing (spec 2.14, module_find_via_rules).
     Arena a = arena_make();
     const char *json = "https://github.com/WoozChucky/rig-json";
     Project project = {};
@@ -3315,6 +3316,12 @@ TEST(project_lock_dependency_mistakes) {
          "LOCK:3: 'module' is the project's own module, so no dependency can be named so"},
         {"rig.lock 1\njson https://x v1 " LOCK_SUM("0f") "\n# again\n\njson file://m v2 " LOCK_SUM("a5") "\n",
          "LOCK:5: 'json' is in rig.lock twice; it's first at line 2"},
+        // Two names of other case alone, refused on every host, Linux's
+        // too, whose names' case counts: Windows would hold rig vendor's
+        // two copies as one directory.
+        {"rig.lock 1\nlib_2 https://x v1 " LOCK_SUM("0f") "\nLib_2 https://y v1 " LOCK_SUM("a5") "\n",
+         "LOCK:3: 'Lib_2' differs from 'lib_2', at line 2, only in case; names in a lock must differ in more, as "
+         "Windows holds modules/Lib_2 and modules/lib_2 as one"},
         // One library under two names: its URL and tag another line's, or
         // its files, their checksum another line's.
         {"rig.lock 1\njson file://x v1 " LOCK_SUM("0f") "\nj2 file://x v1 " LOCK_SUM("a5") "\n",
@@ -4044,6 +4051,92 @@ TEST(module_find_invisible_via_lines) {
                         str("#load \"modules/zip/module.rig\";\nmain :: () {}\n"), &options);
     CHECK_STR(messages(&a, &d),
               "1:7: 'zip' is lib's dependency, not this program's; rig get https://x/zip@v1 to use it directly\n");
+    CHECK(tree->lost_a_file);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(module_find_stale_vendored_copy) {
+    // A copy rig vendor made whose marker isn't of the lock's line any more
+    // (spec 10.9), as rig get leaves it when it moves the line, is refused
+    // where it would be the line's, from the program's side and from a
+    // library's, naming both tags, or both trees at one tag, and the
+    // lookup ends there; so is one whose marker isn't one of the line's,
+    // or can't be read. A copy of the line's tree, whatever its URL, is
+    // the line's. A via line's stale copy is no matter to the program,
+    // which may not import the line: it's passed over, and the via
+    // refusal said.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "module_find_stale_vendored_copy");
+    Module_Places places = test_places(&a, dir);
+    MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/greet", "p/modules/utf8", "p/modules/tea", "p/modules/odd",
+                     "p/modules/zed", "p/modules/zed/.rig-vendor", "cache", "cache/" LOCK_SUM("bb"));
+    write_source(&a, dir, "p/rig.lock",
+                 "rig.lock 1\n"
+                 "greet  https://x/greet  v0.2.0  " LOCK_SUM("aa") "\n"
+                 "json   https://x/json   v1      " LOCK_SUM("bb") "\n"
+                 "odd    https://x/odd    v1      " LOCK_SUM("ee") "\n"
+                 "tea    https://x/tea    v1      " LOCK_SUM("dd") "\n"
+                 "utf8   https://x/utf8   v2      " LOCK_SUM("cc") "  via json\n"
+                 "zed    https://x/zed    v1      " LOCK_SUM("ff") "\n");
+    const char *modules[] = {"greet", "utf8", "tea", "odd", "zed"};
+    for (const char *name : modules) {
+        write_source(&a, dir, string_cstr(&a, string_printf(&a, "p/modules/%s/module.rig", name)), "x :: 1;\n");
+    }
+    write_source(&a, dir, "p/modules/greet/.rig-vendor",
+                 "# made by rig vendor; greet https://x/greet v0.1.0 " LOCK_SUM("11") "\n");
+    write_source(&a, dir, "p/modules/utf8/.rig-vendor",
+                 "# made by rig vendor; utf8 https://x/utf8 v2 " LOCK_SUM("99") "\n");
+    write_source(&a, dir, "p/modules/tea/.rig-vendor", "# made by rig vendor\n");
+    write_source(&a, dir, "p/modules/odd/.rig-vendor",
+                 "# made by rig vendor; odd https://mirror/odd v1 " LOCK_SUM("ee") "\r\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig", "#import \"greet\";\n");
+    Project project = {};
+    String why = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+    CHECK_STR(why, "");
+    project.cache = str(absolute_in(&a, dir, "cache"));
+    const s64 json = 1, odd = 2;
+    Array<String> looked = {};
+    s64 side = 0;
+
+    const char *greet_stale = "modules/greet is rig vendor's copy of greet v0.1.0; run rig vendor to copy v0.2.0";
+    CHECK_EQ(module_find(&a, &project, &places, str("greet"), IMPORTER_PROGRAM, &looked, &why).count, 0);
+    CHECK_STR(why, greet_stale);
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("greet"), json, &looked, &why).count, 0);
+    CHECK_STR(why, greet_stale);
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("utf8"), json, &looked, &why).count, 0);
+    CHECK_STR(why, "modules/utf8 is rig vendor's copy of utf8 v2 at " LOCK_SUM("99") "; run rig vendor to copy v2 at "
+                   LOCK_SUM("cc"));
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("utf8"), IMPORTER_PROGRAM, &looked, &why).count, 0);
+    CHECK_STR(why, "'utf8' is json's dependency, not this program's; rig get https://x/utf8@v2 to use it directly");
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("tea"), IMPORTER_PROGRAM, &looked, &why).count, 0);
+    CHECK_STR(why, "modules/tea's .rig-vendor isn't rig vendor's marker of tea; move modules/tea away, then run rig "
+                   "vendor");
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("zed"), IMPORTER_PROGRAM, &looked, &why).count, 0);
+    String cannot = string_printf(&a, "cannot read '%s': ", absolute_in(&a, dir, "p/modules/zed/.rig-vendor"));
+    CHECK(why.count > cannot.count && memcmp(why.data, cannot.data, (size_t)cannot.count) == 0);
+    why = {};
+    CHECK_STR(module_find(&a, &project, &places, str("odd"), IMPORTER_PROGRAM, &looked, &why, &side),
+              absolute_in(&a, dir, "p/modules/odd/module.rig"));
+    CHECK_STR(why, "");
+    CHECK_EQ(side, odd);
+    array_free(&looked);
+
+    // Said at the #import, the program's and json's, in json's file in the
+    // cache.
+    Load_Options options = no_preload_options();
+    options.modules = &places;
+    options.cache = project.cache;
+    Diagnostics d = {};
+    Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                                  str("#import \"json\";\n#import \"greet\";\nmain :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), string_cstr(&a, string_printf(&a, "2:9: %s\n1:9: %s\n", greet_stale, greet_stale)));
     CHECK(tree->lost_a_file);
     diag_free(&d);
     arena_free(&a);

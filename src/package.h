@@ -2,9 +2,12 @@
 // and 10.9): rig fetch, which fills the cache (cache.h) with the trees a
 // project's rig.lock names, each checked against its checksum; rig get,
 // which adds a library to the lock, or moves it to another tag, fetching it
-// as rig fetch does; and (issue #255) rig remove, which takes one out,
-// reading the cache alone, and rig vendor, which copies the locked trees
-// from the cache into the project's modules/. This is the only code of rig
+// as rig fetch does; and (issue #255) the lock rebuilt from the libraries'
+// own locks, every line they reach marked via the direct lines that need
+// it (lock_resolve, library_lock_url), with what changed in it
+// (lock_changes); rig remove, which takes a library out, reading the cache
+// alone; and rig vendor, which copies the locked trees from the cache into
+// the project's modules/. This is the only code of rig
 // that fetches anything: a build never calls it, so it never opens a
 // connection (load.h finds a library in the cache alone), and the network
 // code (net.h) is reached only from here, through fetch_files.
@@ -250,8 +253,8 @@ bool lock_lines_equal(Array<Lock_Dependency> x, Array<Lock_Dependency> y);
 // tag with another URL, marker or checksum (a mirror, or a tag that moved
 // since), its words as the lock writes them, " gitea" after a marked
 // line's URL, said instead of any change of its via; and `updated`, for a
-// line at another tag, instead of any other change. A via whose names are the same in another order is
-// no change.
+// line at another tag, instead of any other change. A via whose names are
+// the same in another order is no change.
 Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_Dependency> after, String skip);
 
 // The URL in a project's lock of the line URL `line_url` of the rig.lock of
@@ -487,7 +490,12 @@ Get_Change get_lock_line(const Lock_Dependency *old, String name, const Library_
 // with `; it's a direct dependency now` after the second to fourth when the
 // line had a via; then lock_changes' lines for the others, `added utf8
 // v1.2.0 via json` say; then lock_resolve's notes, `kept utf8 v2.0.0, which
-// json wants at v1.2.0`.
+// json wants at v1.2.0`; then the notes about the copies rig vendor made
+// in PROJECT/modules, as rig remove says them (command_remove): of a line
+// that went, `modules/json, which rig vendor made, is still there; delete
+// it, or the project keeps using it`, and of a line whose tree isn't the
+// copy's (vendored_copy, load.h), `modules/greet is rig vendor's copy of
+// greet v0.1.0; run rig vendor to copy v0.2.0`, which a build refuses.
 // Returns the exit status: 0, 1 on a failure, and 2, with the usage, for
 // no URL (--gitea alone among them), `as` with no name after it, or any
 // other word (--gitea after the URL, or twice, among them).
@@ -553,13 +561,16 @@ int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String 
 // `; it's no longer a direct dependency` after it, `updated utf8 v1.2.0
 // (was v2.0.0) via json; it's no longer a direct dependency`; then
 // lock_changes' lines for the others, `removed utf8 v1.2.0, which nothing
-// needs now` say; then, for each line that went whose PROJECT/modules/NAME
-// has the marker rig vendor writes in its copies, .rig-vendor, in the
-// lines' name order, `modules/json, which rig vendor made, is still there;
-// delete it, or the project keeps using it`: a copy whose line is gone is
-// a module of the project's own, found before rig's, and rig remove never
-// deletes one. Returns the exit status: 0, 1 on a failure, 2 with the
-// usage.
+// needs now` say; then the notes about the copies rig vendor made in
+// PROJECT/modules, those it has a marker of, .rig-vendor (VENDOR_MARKER),
+// in the lines' name order: of each line that went, `modules/json, which
+// rig vendor made, is still there; delete it, or the project keeps using
+// it`, as a copy whose line is gone is a module of the project's own,
+// found before rig's, and rig remove never deletes one; and of each line
+// whose tree isn't the copy's any more (vendored_copy, load.h), `modules/
+// utf8 is rig vendor's copy of utf8 v2.0.0; run rig vendor to copy
+// v1.2.0`, which a build refuses until rig vendor copies the line again.
+// Returns the exit status: 0, 1 on a failure, 2 with the usage.
 int command_remove(Arena *a, Array<String> words, void (*print_usage)());
 
 // command_remove's work in `directory` (rig remove's is "."), for its unit
@@ -601,13 +612,15 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
 //     'PROJECT/modules/json': REASON`, a link in it say; and, for a line to
 //     copy, the cache directory, a tree the cache lacks, `'json' (v0.1.0)
 //     isn't in the cache; run rig fetch, then rig vendor`, a link or a file
-//     at its name, as a build says it, one that has changed there, as rig fetch --verify says it, or one holding a
-//     .rig-vendor of its own at its top, `'json' (v0.1.0) has a .rig-vendor
+//     at its name, as a build says it, one that has changed there, as rig
+//     fetch --verify says it, or one holding a .rig-vendor of its own at
+//     its top, `'json' (v0.1.0) has a .rig-vendor
 //     at its top, the name of rig vendor's marker; it can't be vendored`.
 // Then each line, in the lock's order, said on stdout as it's done: `json
 // v0.1.0 is vendored already`, `vendored json v0.1.0`, or, for a copy
 // replaced, `vendored json v0.2.0 (was v0.1.0)`, the old copy's tag from its
-// marker. A copy is written beside NAME and renamed into place, the old one
+// marker, or its checksum when that's the line's tag, `vendored json
+// v0.1.0 (was sha256-...)`. A copy is written beside NAME and renamed into place, the old one
 // renamed aside first and removed after (vendor_install), so modules/NAME
 // is always a whole copy. A failure, `'json' (v0.1.0): cannot write 'PATH':
 // MESSAGE` say, stops it there, status 1, with the old copy put back and
@@ -652,9 +665,4 @@ extern void (*vendor_install_before_rename)(String partial, String copy);
 // a copy is known by its checksum.
 String vendor_marker(Arena *a, const Lock_Dependency *line);
 
-// Reads a marker's text into *line (its name, URL, tag and checksum, in
-// the arena; no via, no gitea). False for a text that isn't one: anything
-// but that one line, the four words each one space apart, the checksum a
-// lock's (sha256- and 64 lowercase hex digits), in UTF-8. Its line break
-// may be "\r\n", as git may check it out on Windows, or missing.
-bool vendor_marker_read(Arena *a, String text, Lock_Dependency *line);
+// (Its reading, vendor_marker_read, is load.h's, as a build reads it too.)

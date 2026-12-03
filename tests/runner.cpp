@@ -59,12 +59,12 @@
 // fetches utf8; json-unreachable/v0.1.0.tar.gz, json v0.1.0 whose own lock
 // has utf8's line at v9.9.9, a tag utf8 has no archive of;
 // bytes-badlock/v1.0.0.tar.gz, bytes v1.0.0 whose own lock has a third
-// line named x-y, which isn't a module's name; and in bad/,
-// TAG.tar.gz for each of the tar reader's refusals of an entry
-// (src/archive.h) and a few of a whole archive's (a header's checksum, data
-// cut short, no tar, a base-256 size, no gzip, a wrong CRC-32), each with the
-// reason rig must give (pack_bad_archives), and no_module.tar.gz, a tree with
-// no module.rig.
+// line named x-y, which isn't a module's name; and in bad/, TAG.tar.gz for
+// each of the tar reader's refusals of an entry (src/archive.h) and a few
+// of a whole archive's (a header's checksum, data cut short, no tar, a
+// base-256 size, no gzip, a wrong CRC-32), each with the reason rig must
+// give (pack_bad_archives), and no_module.tar.gz, a tree with no
+// module.rig.
 //
 // After the compiled tests/run programs, every program of tests/run again,
 // interpreted: `bin/unit-tests --interpret tests/run/NAME.rig`, with the
@@ -193,10 +193,11 @@
 // tests/projects/NAME/tests/P under gdb (or cdb), and skipped as those are
 // without the debugger; @CACHE@ in its expectations stands for the
 // runner's cache, as @ROOT@ does for the repository's root, so a locked
-// library's frame names its file there (project_debug_tests). A project with a NAME/fetch.out is fetched before its
-// programs run: `RIG fetch` runs in NAME, and must exit 0, say nothing on
-// stderr, and print NAME/fetch.out, reported as tests/projects/NAME: rig
-// fetch (project_fetch_test). Its lock names the test archives by a
+// library's frame names its file there (project_debug_tests). A project
+// with a NAME/fetch.out is fetched before its programs run: `RIG fetch`
+// runs in NAME, and must exit 0, say nothing on stderr, and print
+// NAME/fetch.out, reported as tests/projects/NAME: rig fetch
+// (project_fetch_test). Its lock names the test archives by a
 // relative file:// URL, file://../../../.build/tests/archives/LIB, so it
 // works from the repository's layout alone; @CACHE@ stands for the
 // runner's cache, where its libraries' files are. Every project shares
@@ -362,36 +363,43 @@
 // bytes-badlock's, refused at its archive's; get_drops_what_nothing_needs,
 // chess v1.1.0 then v1.0.0, which moves utf8 and removes bytes; and
 // fetch_with_via_lines, rig fetch of json's lines, via ones as direct
-// ones. Then rig remove's: remove_direct_and_its_dependencies, json removed
-// after it was got, with utf8 and bytes, which nothing needs then, the
-// lock's header left and the cache untouched; remove_keeps_what_another_needs,
-// json removed beside chess v1.1.0, utf8 and bytes staying via chess;
-// remove_a_direct_one_another_needs, a direct utf8 that json needs too
-// removed, staying via json; remove_a_direct_one_that_settled_a_tag, a
-// direct utf8 v2.0.0 that kept json's v1.2.0 out of the lock and the cache,
-// whose removal is refused, naming the rig get that fetches v1.2.0, which
-// rig fetch can't, and goes once that's run; and
-// remove_writes_nothing_on_refusal, a via
-// line, a name the lock hasn't, a direct line whose tree an empty cache
-// lacks, and a direct utf8 settling a clash, each refused with the lock as
-// it was. Then rig vendor's: vendor_copies_every_line, json's three trees
-// copied into app/modules after rig get of json, each byte for byte with
-// its .rig-vendor marker, the lock as it was, the program built with an
-// empty cache from the copies alone, and its #import "utf8" still refused;
-// vendor_again, each copy left as vendored already, then utf8's replaced
-// once rig get moved it to v2.0.0; vendor_refusals, a modules/json of the
-// project's own, a copy edited since, a tree the cache lacks, a tree
-// edited in the cache, and no lock, each refused with nothing written in
-// modules/, not even chess's copy, a line before the refused one;
-// vendor_cannot_write, a copy that can't be replaced (on Linux a read-only
-// modules/, on Windows a file of the old copy held open), left as it was
-// with no .partial-* or .old-* beside it, then replaced once it can be;
+// ones. Then rig remove's: remove_direct_and_its_dependencies, json
+// removed after it was got, with utf8 and bytes, which nothing needs then,
+// the lock's header left and the cache untouched;
+// remove_keeps_what_another_needs, json removed beside chess v1.1.0, utf8
+// and bytes staying via chess; remove_a_direct_one_another_needs, a direct
+// utf8 that json needs too removed, staying via json;
+// remove_a_direct_one_that_settled_a_tag, a direct utf8 v2.0.0 that kept
+// json's v1.2.0 out of the lock and the cache, whose removal is refused,
+// naming the rig get that fetches v1.2.0, which rig fetch can't, and once
+// that's run, removed, utf8 staying via json at v1.2.0; and
+// remove_writes_nothing_on_refusal, a via line, a name the lock hasn't, a
+// direct line whose tree an empty cache lacks, and a direct utf8 settling
+// a clash, each refused with the lock as it was. Then rig vendor's:
+// vendor_copies_every_line, json's three trees copied into app/modules
+// after rig get of json, each byte for byte with its .rig-vendor marker,
+// the lock as it was, the program built with an empty cache from the
+// copies alone, and its #import "utf8" still refused; vendor_again, each
+// copy left as vendored already, then rig get moving utf8 to v2.0.0, which
+// says utf8's copy is v1.2.0's, a build refusing that copy, and rig vendor
+// replacing it; vendor_refusals, a modules/json of the project's own, a
+// copy edited since, a tree the cache lacks, a tree edited in the cache,
+// and no lock, each refused with nothing written in modules/, not even
+// chess's copy, a line before the refused one; vendor_cannot_write, a copy
+// that can't be replaced (on Linux a read-only modules/, on Windows a file
+// of the old copy held open), left as it was with no .partial-* or .old-*
+// beside it, then replaced once it can be;
 // vendor_without_a_cache_directory, no cache variable set, each copy there
 // already left, then a line to copy refused as no cache directory;
-// and remove_leaves_a_vendored_copy, rig remove json naming the three
-// copies rig vendor made, which it leaves. Existing get cases whose lock has a direct line no archive holds,
-// at NO_TREE, first make CACHE/NO_TREE, an empty tree with no lock, since
-// rig get now reads every direct line's own lock (get_updates,
+// remove_leaves_a_vendored_copy, rig remove json naming the three copies
+// rig vendor made, which it leaves; get_notes_vendored_copies, rig get of
+// chess v1.0.0 after rig vendor of chess v1.1.0's lines, naming the copy
+// of bytes, which went, and those of chess and utf8, of their old trees;
+// and get_refuses_names_in_another_case, rig get as LIB beside lib
+// refused, and rig vendor of a lock with both refused as it's read.
+// Existing get cases whose lock has a direct line no archive holds, at
+// NO_TREE, first make CACHE/NO_TREE, an empty tree with no lock, since rig
+// get now reads every direct line's own lock (get_updates,
 // get_keeps_a_hand_written_lock). The cases that run rig with no lock
 // aren't run when a directory above them has one (expect_no_lock_above).
 // Every case so far stays on the machine: the https:// URLs they fetch are
@@ -6427,9 +6435,11 @@ static bool rig_get(Arena *a, String rig, String dir, Process_Result *r, String 
     return run_rig_in(a, rig, dir, r, why, "get", string_cstr(a, word), name ? "as" : nullptr, name);
 }
 
-// What the rig.lock in `dir` holds: {} when it's `lock`, or, when `lock`
-// is null, when there's none, and no rig.lock.partial-PID is left beside
-// it; otherwise what it holds, or the file left.
+// What the rig.lock in `dir` holds after `what`, the command run (`rig
+// get of json`, `rig remove json`), which failures name: {} when it's
+// `lock`, or, when `lock` is null, when there's none, and no
+// rig.lock.partial-PID is left beside it; otherwise what it holds, or the
+// file left.
 static String expect_lock(Arena *a, String dir, const char *what, const char *lock) {
     Array<String> names = {};
     os_list_directory(a, dir, &names);
@@ -6439,13 +6449,13 @@ static String expect_lock(Arena *a, String dir, const char *what, const char *lo
     }
     array_free(&names);
     if (left.count) {
-        return string_printf(a, "%s: rig get left " STR_FMT " in " STR_FMT, what, STR_ARG(left), STR_ARG(dir));
+        return string_printf(a, "%s left " STR_FMT " in " STR_FMT, what, STR_ARG(left), STR_ARG(dir));
     }
     String path = string_printf(a, STR_FMT "/rig.lock", STR_ARG(dir));
     String text = {};
     bool there = os_read_file(a, path, &text);
     if (!lock) {
-        return there ? string_printf(a, "%s: rig get made a rig.lock: \"" STR_FMT "\"", what, STR_ARG(text)) : String{};
+        return there ? string_printf(a, "%s made a rig.lock: \"" STR_FMT "\"", what, STR_ARG(text)) : String{};
     }
     if (!there) return string_printf(a, "%s: there's no rig.lock", what);
     if (string_eq(text, str(lock))) return {};
@@ -8078,9 +8088,11 @@ static String vendor_copies_every_line_test(Arena *a, String rig) {
 }
 
 // vendor_again: rig vendor a second time leaves each copy, said vendored
-// already; once rig get has moved utf8 to v2.0.0, its copy, unchanged
-// since rig vendor made it, is replaced, the other two left, and the
-// program builds with utf8 2.0.0. No temporary directory is left.
+// already; rig get then moves utf8 to v2.0.0, saying that utf8's copy is
+// v1.2.0's, and a build, json's #import "utf8" finding that copy, is
+// refused; rig vendor then replaces it, unchanged since rig vendor made
+// it, the other two left, and the program builds with utf8 2.0.0. No
+// temporary directory is left.
 static String vendor_again_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "vendor-again");
     String app = {};
@@ -8094,7 +8106,21 @@ static String vendor_again_test(Arena *a, String rig) {
                         {});
     if (why.count) return why;
     if (!rig_get(a, rig, app, &r, &why, "utf8", "v2.0.0")) return why;
-    if (r.exit_code != 0) return with_stderr(a, str("rig get of utf8 v2.0.0 failed"), r.err);
+    why = expect_result(a, "rig get of utf8 v2.0.0", &r, 0,
+                        str("updated utf8 v2.0.0 (was v1.2.0); it's a direct dependency now\n"
+                            "kept utf8 v2.0.0, which json wants at v1.2.0\n"
+                            "modules/utf8 is rig vendor's copy of utf8 v1.2.0; run rig vendor to copy v2.0.0\n"),
+                        {});
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, app, &r, &why, "build", "main.rig", "-o", "main")) return why;
+    String json_module =
+        path_absolute(a, app_modules(a, app, "json"), str("module.rig"), HOST_IS_WINDOWS);
+    why = expect_result(a, "rig build before rig vendor", &r, 1, {},
+                        string_printf(a,
+                                      STR_FMT ":2:9: error: modules/utf8 is rig vendor's copy of utf8 v1.2.0; run "
+                                              "rig vendor to copy v2.0.0\n    #import \"utf8\";\n            ^\n",
+                                      STR_ARG(json_module)));
+    if (why.count) return why;
     if (!run_rig_in(a, rig, app, &r, &why, "vendor")) return why;
     why = expect_result(a, "rig vendor after utf8 v2.0.0", &r, 0,
                         str("bytes v1.0.0 is vendored already\njson v0.1.0 is vendored already\nvendored utf8 v2.0.0 "
@@ -8342,6 +8368,84 @@ static String remove_leaves_a_vendored_copy_test(Arena *a, String rig) {
     return expect_vendored(a, app, "json", "json", "v0.1.0", JSON_V010);
 }
 
+// get_notes_vendored_copies: rig get of chess v1.1.0, then rig vendor of
+// its three lines; rig get of chess v1.0.0 then says, after its changes,
+// in the names' order, that bytes' copy, a line that went, is still
+// there, and that chess's and utf8's copies are of the trees they had
+// before; it writes nothing in modules/.
+static String get_notes_vendored_copies_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-notes-vendored");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of chess v1.1.0 failed"), r.err);
+    if (!run_rig_in(a, rig, app, &r, &why, "vendor")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig vendor failed"), r.err);
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.0.0")) return why;
+    why = expect_result(a, "rig get of chess v1.0.0", &r, 0,
+                        str("updated chess v1.0.0 (was v1.1.0)\nremoved bytes v1.0.0, which nothing needs now\n"
+                            "updated utf8 v2.0.0 (was v1.2.0) via chess\n"
+                            "modules/bytes, which rig vendor made, is still there; delete it, or the project keeps "
+                            "using it\n"
+                            "modules/chess is rig vendor's copy of chess v1.1.0; run rig vendor to copy v1.0.0\n"
+                            "modules/utf8 is rig vendor's copy of utf8 v1.2.0; run rig vendor to copy v2.0.0\n"),
+                        {});
+    if (why.count) return why;
+    why = expect_modules(a, app, "bytes chess utf8");
+    if (why.count) return why;
+    return expect_vendored(a, app, "chess", "chess", "v1.1.0", CHESS_V110);
+}
+
+// get_refuses_names_in_another_case: rig get of greetings as lib, then of
+// rig-shout as LIB, a name lib's in another case alone, which no lock may
+// hold beside it, is refused, the lock as it was; and rig vendor of a lock
+// written by hand with both refuses it as it reads it, at the second
+// line, with nothing written in modules/ (on Windows the two copies would
+// be one directory).
+static String get_refuses_names_in_another_case_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-case");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "greetings", "v0.1.0", "lib")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of greetings as lib failed"), r.err);
+    String lock = {};
+    os_read_file(a, string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), &lock);
+    if (!rig_get(a, rig, app, &r, &why, "rig-shout", "v1.0.0", "LIB")) return why;
+    why = expect_result(a, "rig get of rig-shout as LIB", &r, 1, {},
+                        str("rig: error: 'LIB' differs from 'lib', which rig.lock has, only in case; choose another "
+                            "name with as NAME\n"));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of rig-shout as LIB", string_cstr(a, lock));
+    if (why.count) return why;
+    String both = string_printf(a, "rig.lock 1\nlib " STR_FMT " v0.1.0 %s\nLIB " STR_FMT " v1.0.0 %s\n",
+                                STR_ARG(archives_url(a, "greetings")), GREETINGS_V010,
+                                STR_ARG(archives_url(a, "rig-shout")), SHOUT_V100);
+    String lock_path = string_printf(a, STR_FMT "/rig.lock", STR_ARG(app));
+    if (!write_test_file(lock_path, both)) {
+        return string_printf(a, "can't write rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    if (!run_rig_in(a, rig, app, &r, &why, "vendor")) return why;
+    String absolute_lock = path_absolute(a, os_current_directory(a), lock_path, HOST_IS_WINDOWS);
+    why = expect_result(a, "rig vendor", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: " STR_FMT ":3: 'LIB' differs from 'lib', at line 2, only in case; "
+                                      "names in a lock must differ in more, as Windows holds modules/LIB and "
+                                      "modules/lib as one\n",
+                                      STR_ARG(absolute_lock)));
+    if (why.count) return why;
+    return os_file_kind(app_modules(a, app)) == FILE_KIND_NONE ? String{} : str("rig vendor made app/modules");
+}
+
 // --- The network cases -------------------------------------------------------
 //
 // See the header: lock cases that fetch from github.com, run only when
@@ -8534,6 +8638,8 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skip
         {"vendor_cannot_write", vendor_cannot_write_test},
         {"vendor_without_a_cache_directory", vendor_without_a_cache_directory_test},
         {"remove_leaves_a_vendored_copy", remove_leaves_a_vendored_copy_test},
+        {"get_notes_vendored_copies", get_notes_vendored_copies_test},
+        {"get_refuses_names_in_another_case", get_refuses_names_in_another_case_test},
     };
     const Case network_cases[] = {
         {"network_fetch_github", network_fetch_github_test},

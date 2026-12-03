@@ -298,6 +298,20 @@ static bool read_dependency(Arena *a, const Project *project, Array<Lock_Depende
                                      (long long)other->line);
             return false;
         }
+        // Two names of other case alone: on Windows, whose names' case
+        // doesn't count, rig vendor's copies of both would be one
+        // directory, modules/lib. Refused on every host, so a lock that
+        // reads on one reads on all, as names Windows can't hold are
+        // refused everywhere in an archive (archive.h).
+        if (lock_names_differ_in_case_alone(other->name, name)) {
+            *message = string_printf(a,
+                                     "'" STR_FMT "' differs from '" STR_FMT "', at line %lld, only in case; names in "
+                                     "a lock must differ in more, as Windows holds modules/" STR_FMT " and modules/"
+                                     STR_FMT " as one",
+                                     STR_ARG(name), STR_ARG(other->name), (long long)other->line, STR_ARG(name),
+                                     STR_ARG(other->name));
+            return false;
+        }
         if (string_eq(other->url, url) && string_eq(other->tag, tag)) {
             *message = string_printf(a,
                                      "'" STR_FMT "' is " STR_FMT " at " STR_FMT ", which is '" STR_FMT
@@ -503,6 +517,17 @@ static String locked_module(Arena *a, const Project *project, const Lock_Depende
     return module;
 }
 
+bool lock_names_differ_in_case_alone(String x, String y) {
+    if (x.count != y.count || string_eq(x, y)) return false;
+    for (s64 i = 0; i < x.count; i++) {
+        u8 c = x.data[i], d = y.data[i];
+        if (c >= 'A' && c <= 'Z') c = (u8)(c - 'A' + 'a');
+        if (d >= 'A' && d <= 'Z') d = (u8)(d - 'A' + 'a');
+        if (c != d) return false;
+    }
+    return true;
+}
+
 const Lock_Dependency *lock_line_named(Array<Lock_Dependency> lines, String name) {
     for (s64 i = 0; i < lines.count; i++) {
         if (string_eq(lines.data[i].name, name)) return &lines.data[i];
@@ -554,13 +579,96 @@ bool lock_import_allowed(Arena *a, const Project *project, s64 importer, const L
     return false;
 }
 
+bool vendor_marker_read(Arena *a, String text, Lock_Dependency *line) {
+    String start = str(VENDOR_MARKER_START);
+    if (text.count < start.count || memcmp(text.data, start.data, (size_t)start.count) != 0 || !utf8_valid(text)) {
+        return false;
+    }
+    String rest = string_slice(text, start.count, text.count - start.count);
+    // One line: its break, "\n", or "\r\n" as git may check it out on
+    // Windows, or none, and nothing after it. A "\r" with no "\n" after it
+    // is no break.
+    if (rest.count && rest.data[rest.count - 1] == '\n') {
+        rest.count--;
+        if (rest.count && rest.data[rest.count - 1] == '\r') rest.count--;
+    }
+    // NAME URL TAG CHECKSUM: four words, each one space after the last.
+    String words[4] = {};
+    s64 count = 0, begin = 0;
+    for (s64 i = 0; i <= rest.count; i++) {
+        if (i < rest.count && rest.data[i] == '\r') return false;
+        if (i < rest.count && rest.data[i] == '\n') return false;
+        if (i < rest.count && rest.data[i] != ' ') continue;
+        if (i == begin || count == 4) return false;
+        words[count++] = string_slice(rest, begin, i - begin);
+        begin = i + 1;
+    }
+    if (count != 4 || !is_lock_checksum(words[3])) return false;
+    *line = {};
+    line->name = string_copy(a, words[0]);
+    line->url = string_copy(a, words[1]);
+    line->tag = string_copy(a, words[2]);
+    line->checksum = string_copy(a, words[3]);
+    return true;
+}
+
 // Whether `modules`/NAME, the project's modules/ and the name of a lock
-// line, is rig vendor's copy of a lock line: it holds the marker
-// (VENDOR_MARKER), whatever the marker says. Without one it's a module of
-// the project's own.
+// line, is rig vendor's copy of a lock line: there's something at its
+// marker's name (VENDOR_MARKER), whatever it says. Without one it's a
+// module of the project's own.
 static bool vendored(Arena *a, String modules, String name) {
     String marker = path_join(a, path_join(a, modules, name), str(VENDOR_MARKER));
-    return os_file_kind(marker) == FILE_KIND_FILE;
+    return os_file_kind(marker) != FILE_KIND_NONE;
+}
+
+Vendored_Copy vendored_copy(Arena *a, String project_directory, const Lock_Dependency *line, String *stale) {
+    String modules = path_join(a, project_directory, str("modules"));
+    if (!vendored(a, modules, line->name)) return VENDORED_NONE;
+    String marker_path = path_join(a, path_join(a, modules, line->name), str(VENDOR_MARKER));
+    String text = {};
+    if (!os_read_file(a, marker_path, &text)) {
+        *stale = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(marker_path),
+                               STR_ARG(os_error_message(a)));
+        return VENDORED_STALE;
+    }
+    Lock_Dependency marker = {};
+    if (!vendor_marker_read(a, text, &marker) || !string_eq(marker.name, line->name)) {
+        *stale = string_printf(a,
+                               "modules/" STR_FMT "'s .rig-vendor isn't rig vendor's marker of " STR_FMT
+                               "; move modules/" STR_FMT " away, then run rig vendor",
+                               STR_ARG(line->name), STR_ARG(line->name), STR_ARG(line->name));
+        return VENDORED_STALE;
+    }
+    if (string_eq(marker.checksum, line->checksum)) return VENDORED_CURRENT;
+    // The two tags, or, when they're the same, each with its checksum.
+    String was = load_shown_name(a, marker.tag), now = line->tag;
+    if (string_eq(marker.tag, line->tag)) {
+        was = string_printf(a, STR_FMT " at " STR_FMT, STR_ARG(was), STR_ARG(marker.checksum));
+        now = string_printf(a, STR_FMT " at " STR_FMT, STR_ARG(now), STR_ARG(line->checksum));
+    }
+    *stale = string_printf(a, "modules/" STR_FMT " is rig vendor's copy of " STR_FMT " " STR_FMT
+                              "; run rig vendor to copy " STR_FMT,
+                           STR_ARG(line->name), STR_ARG(line->name), STR_ARG(was), STR_ARG(now));
+    return VENDORED_STALE;
+}
+
+// Whether `copy`, the module.rig found in the project's modules/ for lock
+// line `line`, is the line's (module_find): any module there of a direct
+// line, as it's the program's NAME too, but of a via line only a copy rig
+// vendor made, its marker there. False with *why when it's rig vendor's
+// copy of another tree, or its marker isn't the line's (vendored_copy):
+// building it would build what the lock doesn't say, so it's refused, and
+// the lookup ends there.
+static bool lock_copy_usable(Arena *a, const Project *project, const Lock_Dependency *line, bool *usable,
+                             String *why) {
+    String stale = {};
+    Vendored_Copy copy = vendored_copy(a, project->directory, line, &stale);
+    if (copy == VENDORED_STALE) {
+        *why = stale;
+        return false;
+    }
+    *usable = copy == VENDORED_CURRENT || !line->via.count;
+    return true;
 }
 
 String module_find(Arena *a, const Project *project, const Module_Places *places, String name, s64 importer,
@@ -588,7 +696,9 @@ String module_find(Arena *a, const Project *project, const Module_Places *places
     // own module, which the program sees in place of the line.
     if (from_library && locked) {
         String copy = module_in_place(a, modules, name);
-        if (copy.count && (!locked->via.count || vendored(a, modules, name))) {
+        bool usable = false;
+        if (copy.count && !lock_copy_usable(a, project, locked, &usable, why)) return {};
+        if (usable) {
             if (library) *library = index;
             return copy;
         }
@@ -636,6 +746,8 @@ String module_find(Arena *a, const Project *project, const Module_Places *places
         // the line is the line's library still, passed over, and any other
         // module there is the program's own.
         if (i < first_place && locked) {
+            bool usable = false;
+            if (!lock_copy_usable(a, project, locked, &usable, why)) return {};
             if (library) *library = index;
         } else if (i < first_place && line && vendored(a, modules, name)) {
             continue;

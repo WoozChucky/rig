@@ -11,10 +11,12 @@
 // how a lock is rebuilt from its libraries' own locks (lock_resolve, with a
 // fake reader of those locks), the URLs of their lines
 // (library_lock_url), the lock written with its dependency lines replaced
-// (lock_write_dependencies), what rig get says changed (lock_changes), and
-// its refusal of an https:// library whose lock has a relative file:// line
-// (command_get_in); what rig remove refuses, writes and says
-// (command_remove_in), in a project and a cache of the test's own; and rig
+// (lock_write_dependencies), what rig get and rig remove say changed
+// (lock_changes), whether two sets of lines are one lock's in any order
+// (lock_lines_equal), and rig get's refusal of an https:// library whose
+// lock has a relative file:// line (command_get_in); what rig remove
+// refuses, writes and says (command_remove_in), its notes of rig vendor's
+// copies among it, in a project and a cache of the test's own; and rig
 // vendor's marker (vendor_marker, vendor_marker_read), and what rig vendor
 // refuses, writes and says (command_vendor_in), when its writing fails too,
 // through its hooks (vendor_install_after_write,
@@ -1405,6 +1407,8 @@ static const Fake_Library_Lock fake_library_locks[] = {
     {"moved", "v1", "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_MOVED "\n", nullptr},
     {"elsewhere", "v1", "utf8 file://n/utf8 v1.2.0 " SUM_UTF8_N "\n", nullptr},
     {"rogue", "v1", "app file://m/app v1 " SUM_OTHER "\n", nullptr},
+    // Another library, named as json's utf8 in another case.
+    {"shouty", "v1", "UTF8 file://n/shouty_utf8 v1 " SUM_UTF8_N "\n", nullptr},
     // json's utf8 v1.2.0 under another name: its URL (v1), or its files
     // at another URL (v2).
     {"wide", "v1", "unicode file://m/utf8 v1.2.0 " SUM_UTF8_12 "\n", nullptr},
@@ -1593,6 +1597,15 @@ TEST(lock_resolve_refusals) {
     // The project's own module's name.
     CHECK_STR(resolved(&a, "rogue file://m/rogue v1 " SUM_JSON "\n", "", "app"),
               "error: rogue wants a library named 'app', which is this project's own module");
+    // A name another line's in another case alone, a line another
+    // library's lock added or a direct one: no lock may hold both
+    // (project_read_lock), whatever the host.
+    CHECK_STR(resolved(&a, DIRECT_JSON "shouty file://m/shouty v1 " SUM_OTHER "\n", ""),
+              "error: shouty wants a library named 'UTF8', which differs from 'utf8', in rig.lock, only in case; "
+              "names in a lock must differ in more");
+    CHECK_STR(resolved(&a, DIRECT_JSON "UTF8 file://n/x v1 " SUM_OTHER "\n", ""),
+              "error: json wants a library named 'utf8', which differs from 'UTF8', in rig.lock, only in case; names "
+              "in a lock must differ in more");
     // The reader's failure, as it says it, a direct line's lock or one
     // further down.
     CHECK_STR(resolved(&a, "broken file://m/broken v1 " SUM_JSON "\n", ""),
@@ -1882,18 +1895,33 @@ TEST(command_remove_rules) {
 
     // A direct utf8 that json needs at another tag stays, at json's tag,
     // via json, said as moved and no longer direct. Its copy rig vendor
-    // made isn't said: its line stays.
-    CHECK(os_write_file(lock, str("rig.lock 1\n" REMOVE_BYTES REMOVE_JSON "utf8 file://m/utf8 v2.0.0 " SUM_UTF8_20
-                                  "\n")));
+    // made, of v2.0.0, is said last (vendor_notes): its line stays, but at
+    // another tree, which a build refuses until rig vendor copies v1.2.0.
+    const char *direct_utf8 = "rig.lock 1\n" REMOVE_BYTES REMOVE_JSON "utf8 file://m/utf8 v2.0.0 " SUM_UTF8_20 "\n";
+    CHECK(os_write_file(lock, str(direct_utf8)));
     String utf8_marker = path_join(&a, project, str("modules/utf8/.rig-vendor"));
     CHECK(os_make_directories(path_join(&a, project, str("modules/utf8"))));
-    CHECK(os_write_file(utf8_marker, str("# made by rig vendor\n")));
+    CHECK(os_write_file(utf8_marker, str("# made by rig vendor; utf8 file://m/utf8 v2.0.0 " SUM_UTF8_20 "\n")));
     CHECK_STR(remove_said(&a, project, "utf8"),
-              "updated utf8 v1.2.0 (was v2.0.0) via json; it's no longer a direct dependency");
+              "updated utf8 v1.2.0 (was v2.0.0) via json; it's no longer a direct dependency\n"
+              "modules/utf8 is rig vendor's copy of utf8 v2.0.0; run rig vendor to copy v1.2.0");
     const char *json_aligned = "rig.lock 1\n"
                                "bytes  file://m/bytes  v1.0.0  " SUM_BYTES_1 "  via json\n"
                                "json   file://m/json   v0.1.0  " SUM_JSON "\n"
                                "utf8   file://m/utf8   v1.2.0  " SUM_UTF8_12 "  via json\n";
+    CHECK_STR(file_text(&a, lock), json_aligned);
+    // A copy of the tree the line has now, whatever its URL, isn't said;
+    // one whose marker isn't a marker of utf8 is.
+    CHECK(os_write_file(lock, str(direct_utf8)));
+    CHECK(os_write_file(utf8_marker, str("# made by rig vendor; utf8 file://n/utf8 v1.2.0 " SUM_UTF8_12 "\n")));
+    CHECK_STR(remove_said(&a, project, "utf8"),
+              "updated utf8 v1.2.0 (was v2.0.0) via json; it's no longer a direct dependency");
+    CHECK(os_write_file(lock, str(direct_utf8)));
+    CHECK(os_write_file(utf8_marker, str("# made by rig vendor\n")));
+    CHECK_STR(remove_said(&a, project, "utf8"),
+              "updated utf8 v1.2.0 (was v2.0.0) via json; it's no longer a direct dependency\n"
+              "modules/utf8's .rig-vendor isn't rig vendor's marker of utf8; move modules/utf8 away, then run rig "
+              "vendor");
     CHECK_STR(file_text(&a, lock), json_aligned);
     CHECK(remove(string_cstr(&a, utf8_marker)) == 0);
     // At json's tag from another URL (a mirror), or with other files, it's
@@ -2267,6 +2295,21 @@ TEST(command_vendor_rules) {
     CHECK_STR(vendor_said(&a, project),
               "json v0.1.0 is vendored already\nnested v1.0.0 is vendored already\nutf8 v1.2.0 is vendored already");
     CHECK(os_remove_tree(nested_copy));
+
+    // json at its tag with other files, a tag that moved, or a mirror's:
+    // its copy is replaced, said with the old copy's checksum, as its tag
+    // is the line's; then the same back.
+    String moved_line = string_printf(&a, "json file://m/json v0.1.0 " STR_FMT "\n", STR_ARG(json_2));
+    CHECK(os_write_file(lock, string_printf(&a, "rig.lock 1\n" STR_FMT "%s", STR_ARG(moved_line), utf8_line)));
+    CHECK_STR(vendor_said(&a, project),
+              string_cstr(&a, string_printf(&a, "vendored json v0.1.0 (was " STR_FMT ")\nutf8 v1.2.0 is vendored "
+                                                "already",
+                                            STR_ARG(json_1))));
+    CHECK(os_write_file(lock, lock_1));
+    CHECK_STR(vendor_said(&a, project),
+              string_cstr(&a, string_printf(&a, "vendored json v0.1.0 (was " STR_FMT ")\nutf8 v1.2.0 is vendored "
+                                                "already",
+                                            STR_ARG(json_2))));
 
     // A tree the cache lacks is to be fetched first. A link at its name
     // (on Windows a junction), or a file, put there by hand, is said as a

@@ -1,7 +1,10 @@
 // package.cpp: the commands that fetch a project's libraries (see
 // package.h): where a file:// URL's archive is, and an https:// one's on
 // its host, fetching a library's files, rig fetch, and rig get, with how it
-// names a library and edits a lock; rig remove; and rig vendor.
+// names a library and edits a lock; the lock rebuilt from the libraries'
+// own locks (lock_resolve, its Lock_Readers, library_lock_url) and what
+// changed in it (lock_changes, lock_lines_equal); rig remove; and rig
+// vendor.
 
 #include "package.h"
 
@@ -519,6 +522,12 @@ static int package_compare(String a, String b) {
     return a.count < b.count ? -1 : a.count > b.count ? 1 : 0;
 }
 
+// Orders Strings by their bytes (package_compare), for qsort: a lock's
+// names, and a via's, which the lock keeps in that order on every host.
+static int compare_names(const void *x, const void *y) {
+    return package_compare(*(const String *)x, *(const String *)y);
+}
+
 // Orders dependency lines by their names' bytes, as rig get writes them.
 static int compare_lock_words(const void *x, const void *y) {
     return package_compare(((const Lock_Words *)x)->name, ((const Lock_Words *)y)->name);
@@ -697,6 +706,14 @@ static String lock_write_words(Arena *a, String text, Array<Lock_Words> entries)
         }
     }
 
+    // The last line written: a last line without a line break gets one
+    // when a line now follows it, as the one before a line added at the end
+    // does.
+    s64 last_written = -1;
+    for (s64 i = 0; i < lines.count; i++) {
+        if (!lines[i].dropped) last_written = i;
+    }
+
     Array<u8> out = {};
     package_append(&out, read.bom);
     s64 next = 0;
@@ -717,10 +734,7 @@ static String lock_write_words(Arena *a, String text, Array<Lock_Words> entries)
             }
             package_append(&out, line_break);
         } else {
-            // A last line without a line break gets one when a line now
-            // follows it.
-            bool followed = false;
-            for (s64 j = i + 1; j < lines.count; j++) followed = followed || !lines[j].dropped;
+            bool followed = i < last_written;
             package_append(&out, lines[i].text);
             package_append(&out, lines[i].ending.count || !followed ? lines[i].ending : line_break);
         }
@@ -732,18 +746,20 @@ static String lock_write_words(Arena *a, String text, Array<Lock_Words> entries)
     return result;
 }
 
-// A lock line's words as lock_write_words takes them, its via names joined
-// by ',', in the arena.
-static Lock_Words lock_words_of(Arena *a, const Lock_Dependency *line) {
-    Array<u8> joined = {};
-    for (s64 i = 0; i < line->via.count; i++) {
-        if (i) array_add(&joined, (u8)',');
-        package_append(&joined, line->via.data[i]);
+// `via`'s names joined by ',', as the lock writes them, in the arena: the
+// one place that says how (lock_words_of, lock_changes).
+static String via_text(Arena *a, Array<String> via) {
+    String text = str("");
+    for (s64 i = 0; i < via.count; i++) {
+        text = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(text), i ? "," : "", STR_ARG(via.data[i]));
     }
-    Lock_Words words = {line->name, line->url, line->tag, line->checksum, string_copy(a, {joined.data, joined.count}),
-                        line->gitea};
-    array_free(&joined);
-    return words;
+    return text;
+}
+
+// A lock line's words as lock_write_words takes them, its via names joined
+// by ',' (via_text), in the arena.
+static Lock_Words lock_words_of(Arena *a, const Lock_Dependency *line) {
+    return {line->name, line->url, line->tag, line->checksum, via_text(a, line->via), line->gitea};
 }
 
 String lock_write_dependencies(Arena *a, String text, Array<Lock_Dependency> lines) {
@@ -812,13 +828,13 @@ static String lock_words_shown(Arena *a, const Lock_Dependency *line) {
                          line->gitea ? " gitea" : "", STR_ARG(line->checksum));
 }
 
-// `via`'s names joined by ',', as the lock writes them, in the arena.
-static String via_text(Arena *a, Array<String> via) {
-    String text = str("");
-    for (s64 i = 0; i < via.count; i++) {
-        text = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(text), i ? "," : "", STR_ARG(via.data[i]));
-    }
-    return text;
+// Whether lines `x` and `y`, of one name, are another library or tree:
+// another tag, URL, marker or checksum, which lock_changes says as
+// `updated` or `changed`, whatever their via (rig remove's `; it's no
+// longer a direct dependency` follows that line).
+static bool lock_line_moved(const Lock_Dependency *x, const Lock_Dependency *y) {
+    return !string_eq(x->tag, y->tag) || !string_eq(x->url, y->url) || x->gitea != y->gitea ||
+           !string_eq(x->checksum, y->checksum);
 }
 
 Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_Dependency> after, String skip) {
@@ -828,9 +844,7 @@ Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_D
     for (s64 i = 0; i < after.count; i++) {
         if (!lock_line_named(before, after.data[i].name)) array_add(&names, after.data[i].name);
     }
-    // compare_strings (os_*.cpp's) orders them by their bytes, as
-    // package_compare does.
-    package_sort(names, compare_strings);
+    package_sort(names, compare_names);
 
     Array<String> said = {};
     for (s64 i = 0; i < names.count; i++) {
@@ -848,8 +862,7 @@ Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_D
         } else if (!string_eq(old->tag, now->tag)) {
             array_add(&said, string_printf(a, "updated " STR_FMT " " STR_FMT " (was " STR_FMT ")" STR_FMT,
                                            STR_ARG(name), STR_ARG(now->tag), STR_ARG(old->tag), STR_ARG(after_via)));
-        } else if (!string_eq(old->url, now->url) || old->gitea != now->gitea ||
-                   !string_eq(old->checksum, now->checksum)) {
+        } else if (lock_line_moved(old, now)) {
             // The tag's the same, but not the library or its files: a mirror,
             // or a tag that moved since. Its words are said as the lock has
             // them, the marker between the URL and the checksum.
@@ -873,6 +886,45 @@ Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_D
     array_free(&said);
     array_free(&names);
     return result;
+}
+
+// The notes rig get and rig remove print last, after the lines that
+// changed, about the copies rig vendor made in the project at
+// `project_directory`'s modules/, each on a line of its own after a "\n",
+// appended to *out, in their names' order: for each line of `before` that
+// `after` hasn't, whose copy is still there, a module of the project's
+// own now, which its programs find in modules/ before rig's, so the user
+// must know it's there (`modules/json, which rig vendor made, is still
+// there; delete it, or the project keeps using it`); and for each line of
+// `after` whose copy isn't of its tree any more (vendored_copy's message,
+// `modules/greet is rig vendor's copy of greet v0.1.0; run rig vendor to
+// copy v0.2.0`), which a build refuses until rig vendor copies the line
+// again. Nothing of the project's is deleted or written.
+static void vendor_notes(Arena *a, String project_directory, Array<Lock_Dependency> before,
+                         Array<Lock_Dependency> after, Array<u8> *out) {
+    Array<Lock_Dependency> lines = {};
+    for (s64 i = 0; i < after.count; i++) array_add(&lines, after.data[i]);
+    for (s64 i = 0; i < before.count; i++) {
+        if (!lock_line_named(after, before.data[i].name)) array_add(&lines, before.data[i]);
+    }
+    package_sort(lines, compare_lock_dependencies);
+    for (s64 i = 0; i < lines.count; i++) {
+        const Lock_Dependency *line = &lines.data[i];
+        String stale = {};
+        if (!lock_line_named(after, line->name)) {
+            String marker = path_join(a, path_join(a, path_join(a, project_directory, str("modules")), line->name),
+                                      str(VENDOR_MARKER));
+            if (os_file_kind(marker) == FILE_KIND_NONE) continue;
+            package_append(out, string_printf(a,
+                                              "\nmodules/" STR_FMT ", which rig vendor made, is still there; delete "
+                                              "it, or the project keeps using it",
+                                              STR_ARG(line->name)));
+        } else if (vendored_copy(a, project_directory, line, &stale) == VENDORED_STALE) {
+            array_add(out, (u8)'\n');
+            package_append(out, stale);
+        }
+    }
+    array_free(&lines);
 }
 
 String file_url_written(Arena *a, String url) {
@@ -1161,9 +1213,17 @@ static bool resolve_meet(Arena *a, String project_directory, String own_module, 
         return true;
     }
     // A new line: unless another name has the library already, its URL or
-    // its files (#253: a library has one name in a project).
+    // its files (#253: a library has one name in a project), or is its
+    // name in another case (project_read_lock refuses both in a lock).
     for (s64 i = 0; i < lines.count; i++) {
         const Lock_Dependency *r = &lines.data[i].line;
+        if (lock_names_differ_in_case_alone(r->name, name)) {
+            *why = string_printf(a,
+                                 STR_FMT " wants a library named '" STR_FMT "', which differs from '" STR_FMT
+                                 "', in rig.lock, only in case; names in a lock must differ in more",
+                                 STR_ARG(d), STR_ARG(name), STR_ARG(r->name));
+            return false;
+        }
         if (same_library(a, project_directory, r->url, line->url) || string_eq(r->checksum, line->checksum)) {
             *why = string_printf(a,
                                  STR_FMT " wants " STR_FMT " " STR_FMT " as '" STR_FMT "', which rig.lock has as '"
@@ -1246,7 +1306,7 @@ bool lock_resolve(Arena *a, String project_directory, String own_module, Array<L
         for (s64 i = 0; i < resolved.count; i++) {
             Lock_Dependency line = resolved[i].line;
             line.via = package_in_arena(a, resolved[i].via);
-            package_sort(line.via, compare_strings);
+            package_sort(line.via, compare_names);
             array_add(&result, line);
         }
         package_sort(result, compare_lock_dependencies);
@@ -1289,8 +1349,9 @@ struct Lock_Trees {
     String project_directory;  // which relative file:// URLs are the project's from
     Net_Get_Once get_once;     // how an https:// archive is fetched (fetch_files)
     Array<Fetched_Tree> fetched;  // on the heap; the target's files get_library's caller's, the others' in the arena
-    Array<Lock_Giver> givers;     // on the heap: the direct lines' checksums, then each a library's lock gave
-                                  // first
+    // On the heap: the direct lines' checksums, then each one a library's
+    // lock gave first.
+    Array<Lock_Giver> givers;
 };
 
 // Reads the rig.lock of the library of lock line `library`, from the first
@@ -1350,10 +1411,12 @@ static bool read_library_lock(void *context, Arena *a, const Lock_Dependency *li
             }
             Array<Archive_File> files = {};
             String source = {};
-            bool ok = fetch_checked(a, trees->project_directory, library, giver, trees->get_once, &files, &source, why);
+            if (!fetch_checked(a, trees->project_directory, library, giver, trees->get_once, &files, &source, why)) {
+                array_free(&files);
+                return false;
+            }
             Array<Archive_File> kept = package_in_arena(a, files);
             array_free(&files);
-            if (!ok) return false;
             array_add(&trees->fetched, Fetched_Tree{library->name, library->tag, library->checksum, source, kept});
             tree = &trees->fetched.data[trees->fetched.count - 1];
         }
@@ -1555,6 +1618,16 @@ static int get_library(Arena *a, const Project *project, const Library_Source *a
                                            STR_ARG(shown_url), STR_ARG(other->name)));
             return 1;
         }
+        // A name of other case alone, which no lock may hold beside it
+        // (project_read_lock), as rig vendor's copies would share a
+        // directory on Windows.
+        if (lock_names_differ_in_case_alone(other->name, name)) {
+            get_error(error, string_printf(a,
+                                           "'" STR_FMT "' differs from '" STR_FMT "', which rig.lock has, only in "
+                                           "case; choose another name with as NAME",
+                                           STR_ARG(name), STR_ARG(other->name)));
+            return 1;
+        }
         // Another directory or repository holding the same files is the
         // same library too: one tree in the cache, which two names would
         // load twice.
@@ -1625,8 +1698,11 @@ static int get_library(Arena *a, const Project *project, const Library_Source *a
     for (s64 i = 0; i < trees.fetched.count; i++) {
         const Fetched_Tree *tree = &trees.fetched.data[i];
         if (!cache_install(a, cache, tree->checksum, tree->files, &why)) {
-            get_error(error, string_printf(a, "'" STR_FMT "' (" STR_FMT "): " STR_FMT, STR_ARG(tree->name),
-                                           STR_ARG(tree->tag), STR_ARG(why)));
+            Lock_Dependency installed = {};
+            installed.name = tree->name;
+            installed.tag = tree->tag;
+            get_error(error, string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(dependency_shown(a, &installed)),
+                                           STR_ARG(why)));
             array_free(&trees.fetched);
             return 1;
         }
@@ -1666,6 +1742,9 @@ static int get_library(Arena *a, const Project *project, const Library_Source *a
         array_add(&out, (u8)'\n');
         package_append(&out, notes[i]);
     }
+    // Then the copies rig vendor made of lines that went, or of a tree
+    // another than their line's now (vendor_notes).
+    vendor_notes(a, project->directory, project->dependencies, lines, &out);
     String told = string_copy(a, {out.data, out.count});
     array_free(&out);
 
@@ -1941,9 +2020,7 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
         Lock_Dependency before = *old, after = *now;
         Array<String> changed = lock_changes(a, {&before, 1, 1}, {&after, 1, 1}, {});
         package_append(&out, changed[0]);
-        bool moved = !string_eq(old->tag, now->tag) || !string_eq(old->url, now->url) || old->gitea != now->gitea ||
-                     !string_eq(old->checksum, now->checksum);
-        if (moved) package_append(&out, str("; it's no longer a direct dependency"));
+        if (lock_line_moved(old, now)) package_append(&out, str("; it's no longer a direct dependency"));
     }
     // Then each other line that changed.
     Array<String> changes = lock_changes(a, project.dependencies, lines, name);
@@ -1951,26 +2028,9 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
         array_add(&out, (u8)'\n');
         package_append(&out, changes[i]);
     }
-    // Then the copies rig vendor made of the lines that went, in their
-    // names' order: each is a module of the project's own now, which its
-    // programs find in modules/ before rig's, so the user must know it's
-    // there. rig remove deletes nothing of the project's.
-    Array<Lock_Dependency> gone = {};
-    for (s64 i = 0; i < project.dependencies.count; i++) {
-        const Lock_Dependency *line = &project.dependencies.data[i];
-        if (!lock_line_named(lines, line->name)) array_add(&gone, *line);
-    }
-    package_sort(gone, compare_lock_dependencies);
-    String modules = path_join(a, project.directory, str("modules"));
-    for (s64 i = 0; i < gone.count; i++) {
-        String marker = path_join(a, path_join(a, modules, gone[i].name), str(VENDOR_MARKER));
-        if (os_file_kind(marker) != FILE_KIND_FILE) continue;
-        package_append(&out, string_printf(a,
-                                           "\nmodules/" STR_FMT ", which rig vendor made, is still there; delete it, "
-                                           "or the project keeps using it",
-                                           STR_ARG(gone[i].name)));
-    }
-    array_free(&gone);
+    // Then the copies rig vendor made of the lines that went, or of a tree
+    // another than their line's now (vendor_notes).
+    vendor_notes(a, project.directory, project.dependencies, lines, &out);
     String told = string_copy(a, {out.data, out.count});
     array_free(&out);
 
@@ -1983,55 +2043,9 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
     return 0;
 }
 
-// What starts the marker's one line: a comment's '#', so a person who
-// opens it reads what it is, then what made it.
-static const char *VENDOR_MARKER_START = "# made by rig vendor; ";
-
 String vendor_marker(Arena *a, const Lock_Dependency *line) {
     return string_printf(a, "%s" STR_FMT " " STR_FMT " " STR_FMT " " STR_FMT "\n", VENDOR_MARKER_START,
                          STR_ARG(line->name), STR_ARG(line->url), STR_ARG(line->tag), STR_ARG(line->checksum));
-}
-
-// Whether `s` is a checksum as a lock writes one: "sha256-" and 64
-// lowercase hex digits.
-static bool vendor_checksum(String s) {
-    if (s.count != 71 || !package_starts_with(s, "sha256-")) return false;
-    for (s64 i = 7; i < s.count; i++) {
-        u8 c = s.data[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-    }
-    return true;
-}
-
-bool vendor_marker_read(Arena *a, String text, Lock_Dependency *line) {
-    String start = str(VENDOR_MARKER_START);
-    if (!package_starts_with(text, VENDOR_MARKER_START) || !utf8_valid(text)) return false;
-    String rest = string_slice(text, start.count, text.count - start.count);
-    // One line: its break, "\n", or "\r\n" as git may check it out on
-    // Windows, or none, and nothing after it. A "\r" with no "\n" after it
-    // is no break.
-    if (rest.count && rest.data[rest.count - 1] == '\n') {
-        rest.count--;
-        if (rest.count && rest.data[rest.count - 1] == '\r') rest.count--;
-    }
-    // NAME URL TAG CHECKSUM: four words, each one space after the last.
-    String words[4] = {};
-    s64 count = 0, begin = 0;
-    for (s64 i = 0; i <= rest.count; i++) {
-        if (i < rest.count && rest.data[i] == '\r') return false;
-        if (i < rest.count && rest.data[i] == '\n') return false;
-        if (i < rest.count && rest.data[i] != ' ') continue;
-        if (i == begin || count == 4) return false;
-        words[count++] = string_slice(rest, begin, i - begin);
-        begin = i + 1;
-    }
-    if (count != 4 || !vendor_checksum(words[3])) return false;
-    *line = {};
-    line->name = string_copy(a, words[0]);
-    line->url = string_copy(a, words[1]);
-    line->tag = string_copy(a, words[2]);
-    line->checksum = string_copy(a, words[3]);
-    return true;
 }
 
 // What rig vendor does with one line of the lock (command_vendor_in),
@@ -2045,7 +2059,7 @@ enum Vendor_Action {
 struct Vendor_Line {
     const Lock_Dependency *line;
     Vendor_Action action;
-    String old_tag;  // VENDOR_REPLACE's: the tag the old copy's marker gives
+    String old_tag, old_checksum;  // VENDOR_REPLACE's: those the old copy's marker gives
 };
 
 // Decides what rig vendor does with lock line `line` (Vendor_Action), into
@@ -2079,7 +2093,7 @@ struct Vendor_Line {
 //     case, as the marker's write would land on a .RIG-VENDOR too.
 static bool vendor_check(Arena *a, String modules, String *cache, const Lock_Dependency *line, Vendor_Line *plan,
                          String *why) {
-    *plan = {line, VENDOR_NEW, {}};
+    *plan = {line, VENDOR_NEW, {}, {}};
     String copy = path_join(a, modules, line->name);
     File_Kind kind = os_file_kind(copy);
     if (kind != FILE_KIND_NONE) {
@@ -2111,6 +2125,7 @@ static bool vendor_check(Arena *a, String modules, String *cache, const Lock_Dep
         }
         plan->action = VENDOR_REPLACE;
         plan->old_tag = marker.tag;
+        plan->old_checksum = marker.checksum;
     }
     if (!cache->count && !cache_directory(a, cache, why)) return false;
     String tree = cache_tree_path(a, *cache, line->checksum);
@@ -2341,8 +2356,11 @@ int command_vendor_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
                 break;
             }
             told = string_printf(a, "vendored " STR_FMT " " STR_FMT, STR_ARG(line->name), STR_ARG(line->tag));
+            // The old copy's tag, or, at the line's tag (a tag that moved,
+            // a mirror's other files), its checksum, which tells it apart.
             if (plan[i].action == VENDOR_REPLACE) {
-                told = string_printf(a, STR_FMT " (was " STR_FMT ")", STR_ARG(told), STR_ARG(plan[i].old_tag));
+                String was = string_eq(plan[i].old_tag, line->tag) ? plan[i].old_checksum : plan[i].old_tag;
+                told = string_printf(a, STR_FMT " (was " STR_FMT ")", STR_ARG(told), STR_ARG(load_shown_name(a, was)));
             }
             if (left.count) {
                 *error = left;

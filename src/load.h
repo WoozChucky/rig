@@ -105,6 +105,10 @@
 //   'utf8' is json's dependency, not sneaky's                (a library's #import, in its file)
 // (those two only when nothing else of the name is found, and also at a
 // #load of a via library's module.rig the holder may not import, below)
+//   modules/greet is rig vendor's copy of greet v0.1.0; run rig vendor to copy v0.2.0
+//   modules/greet's .rig-vendor isn't rig vendor's marker of greet; move modules/greet away, then run rig vendor
+// (a copy rig vendor made of a line's other tree, or whose marker isn't the
+// line's, where it would be the line's library: vendored_copy)
 // A build never fetches, nor opens a connection: a library that isn't in
 // the cache is fetched by rig fetch, which the message says. A cached
 // tree's files are outside the places, so they're no files of rig's own
@@ -118,8 +122,14 @@
 // its lock's line), Preload's being the tree's preload_scope; and any other
 // file is the scope of the load that first reads it, its holder's. A #load
 // whose file is, by its identity, the module.rig that module_find gives for
-// the name of the directory holding it, or the project's own module, is an
+// the name of the directory holding it, asked from the side of the #load's
+// holder as its #import would be, or the project's own module, is an
 // #import of that module: `#load "modules/json/module.rig";` imports json.
+// A #load of the module.rig of a locked library the holder's side may not
+// import (lock_import_allowed), by its identity its copy rig vendor made in
+// the project's modules/ or its tree's in the cache, is refused with that
+// #import's message, as the #load would put the library's file in the
+// holder's scope (module_loaded).
 // Each #import records the scope it imports (Ast_Load.imports): the
 // program's when the module.rig is the main file or a further file, which
 // then takes the module's name (Ast_Scope.imported_as). A file that a
@@ -263,9 +273,10 @@ String module_lookup(Arena *a, const Module_Places *places, String name);
 // hash `checksum` (archive.h), so its tree is CACHE/checksum (cache.h).
 struct Lock_Dependency {
     String name, url, tag, checksum;  // checksum: "sha256-" and 64 lowercase hex digits
-    Array<String> via;                // the direct dependencies that need it, when it's no direct one:
-                                      // only they, and the libraries whose own via shares one of these
-                                      // names, may import it (lock_import_allowed); empty for a direct one
+    // The direct dependencies that need it, when it's no direct one: only
+    // they, and the libraries whose own via shares one of these names, may
+    // import it (lock_import_allowed). Empty for a direct one.
+    Array<String> via;
     s64 line;                         // its line in the lock, from 1, for messages
     bool gitea;                       // the line has `gitea` after its URL: a Gitea or Forgejo server's,
                                       // which rig get --gitea writes (#254, package.h's host_archive_url)
@@ -347,8 +358,10 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why);
 // it's fetched (package.h), never by a build. TAG is a tag's name
 // (lock_tag_is_valid). CHECKSUM is "sha256-" and 64 lowercase hex digits,
 // as the tree hash writes it (archive.h). Each `via` name is a module's. A
-// name is in the lock once, and so is a library: no two lines have one
-// URL, written alike, at one tag, or one checksum.
+// name is in the lock once, in any case: no two names differ in their
+// letters' case alone (lock_names_differ_in_case_alone), on every host, so
+// a lock reads the same on all of them. A library is in it once too: no
+// two lines have one URL, written alike, at one tag, or one checksum.
 //
 // The messages, LINE the line's number from 1:
 //   LOCK:1: expected 'rig.lock 1', the lock file's format   (at 1 when it has no other line)
@@ -369,6 +382,8 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why);
 //   LOCK:LINE: 'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits
 //   LOCK:LINE: via's list 'a,,b' has an empty name; its names are joined by ','
 //   LOCK:LINE: 'json' is in rig.lock twice; it's first at line 3
+//   LOCK:LINE: 'LIB' differs from 'lib', at line 3, only in case; names in a lock must differ in more, as
+//              Windows holds modules/LIB and modules/lib as one
 //   LOCK:LINE: 'j2' is file://x at v1, which is 'json' at line 3; a library has one name in a project
 //   LOCK:LINE: 'j2' has the files of 'json', at line 3, its checksum the same; a library has one name in a project
 // The words are shown as load_shown_name shows a name. own_module and the
@@ -393,8 +408,43 @@ const s64 IMPORTER_PROGRAM = -1;
 // The file rig vendor writes in each copy it makes, PROJECT/modules/NAME/
 // .rig-vendor (spec 10.9; package.h's vendor_marker): what tells its
 // copies from the project's own modules, for rig vendor and for a build
-// (module_find). It isn't a .rig file, so no build compiles it.
+// (module_find). It isn't a .rig file, so no build compiles it. Its one
+// line starts with VENDOR_MARKER_START, a comment's '#', so a person who
+// opens it reads what it is, then what made it.
 const char *const VENDOR_MARKER = ".rig-vendor";
+const char *const VENDOR_MARKER_START = "# made by rig vendor; ";
+
+// Reads a marker's text into *line (its name, URL, tag and checksum, in
+// the arena; no via, no gitea). False for a text that isn't one: anything
+// but that one line, VENDOR_MARKER_START then four words each one space
+// apart, the checksum a lock's (sha256- and 64 lowercase hex digits), in
+// UTF-8. Its line break may be "\r\n", as git may check it out on
+// Windows, or missing.
+bool vendor_marker_read(Arena *a, String text, Lock_Dependency *line);
+
+// What PROJECT/modules/NAME, in the project at `project_directory`, is to
+// the lock line NAME, `line`, by its marker (VENDOR_MARKER):
+enum Vendored_Copy {
+    VENDORED_NONE,     // no marker there: no copy rig vendor made, a module of the project's own if anything
+    VENDORED_CURRENT,  // rig vendor's copy of the line: its marker has the line's name and checksum
+    VENDORED_STALE,    // a marker that hasn't: rig vendor's copy of another tree, or one that isn't the line's
+};
+
+// vendored_copy: which Vendored_Copy PROJECT/modules/NAME is, `line`
+// NAME's line; for VENDORED_STALE, *stale says so, in the arena, as a
+// build's error at the #import (module_find) and rig get's and rig
+// remove's note (package.h) say it, a copy of another tag
+//   modules/greet is rig vendor's copy of greet v0.1.0; run rig vendor to copy v0.2.0
+// of another tree at the line's tag (a tag that moved, a mirror's files),
+//   modules/greet is rig vendor's copy of greet v0.1.0 at sha256-OLD; run rig vendor to copy v0.1.0 at sha256-NEW
+// a marker that isn't one, or names another library
+//   modules/greet's .rig-vendor isn't rig vendor's marker of greet; move modules/greet away, then run rig vendor
+// or one that can't be read, `cannot read 'PATH': MESSAGE`. Only the
+// marker is read: its files aren't hashed, as a tree in the cache isn't,
+// so a build stays as quick as with the cache; rig vendor checks them.
+// Its URL isn't compared either: a copy is known by its checksum, as rig
+// vendor knows it (vendored already).
+Vendored_Copy vendored_copy(Arena *a, String project_directory, const Lock_Dependency *line, String *stale);
 
 // Whether `importer` (IMPORTER_PROGRAM, or a library's index in
 // project->dependencies) may #import `dependency`, a line of project's lock
@@ -430,6 +480,13 @@ String lock_via_owners(Arena *a, Array<String> via);
 
 // The line of `lines` named `name`, or null: a lock's line of a name.
 const Lock_Dependency *lock_line_named(Array<Lock_Dependency> lines, String name);
+
+// Whether two module names (ASCII letters, digits and '_') differ in their
+// letters' case alone, as lib and LIB do: names no lock may hold together
+// (project_read_lock), since rig vendor would copy both into one directory
+// of modules/ on Windows, whose names' case doesn't count. Equal names
+// don't: they're one name.
+bool lock_names_differ_in_case_alone(String x, String y);
 
 // Module NAME's module.rig for a file of a program of `project` (spec
 // 2.14), the file's side being `importer` (IMPORTER_PROGRAM, or the index
