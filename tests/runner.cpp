@@ -481,7 +481,8 @@
 // missing linker and says how to get it back, then that linking failed, exit
 // 1, and makes no program (no_runtime_test), a copy of rig in
 // .build/tests/no-libclang/bin with all of that beside it but libclang, and
-// none on PATH: rig version, build and check work, and rig bindings names
+// none the loader could find instead (PATH on Windows, LD_LIBRARY_PATH on
+// Linux): rig version, build and check work, and rig bindings names
 // the libclang it can't load, exit 1, while each mistake of its command
 // line and files is said as ever, before libclang is loaded, then the same
 // with a text file in libclang's place (no_libclang_test), the command
@@ -3686,6 +3687,26 @@ static const Command_Case COMMAND_CASES[] = {
      1,
      "rig: error: --library 'my lib' isn't a name; it's the name of the library the bindings call, as in --library "
      "raylib\n"},
+    {"rig bindings with a library starting with a digit",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "2d"},
+     1,
+     "rig: error: --library '2d' isn't a name; it's the name of the library the bindings call, as in --library "
+     "raylib\n"},
+    {"rig bindings with a library with a letter outside ASCII",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "caf\xC3\xA9"},
+     1,
+     "rig: error: --library 'caf\xC3\xA9' isn't a name; it's the name of the library the bindings call, as in "
+     "--library raylib\n"},
+    {"rig bindings with a library named main",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "main"},
+     1,
+     "rig: error: --library main is where a Rig program starts; it's the name of the library the bindings call, as "
+     "in --library raylib\n"},
+    {"rig bindings with a library starting with __rig_",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "__rig_lib"},
+     1,
+     "rig: error: --library __rig_lib starts with __rig_, as the compiler's own names do; it's the name of the "
+     "library the bindings call, as in --library raylib\n"},
     {"rig bindings with a library named as a keyword",
      {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "context"},
      1,
@@ -3762,6 +3783,16 @@ static const Command_Case COMMAND_CASES[] = {
     // come.
     {"rig bindings loads the libclang beside it",
      {"bindings", "VERSION", "-o", ".build/tests/b.rig", "--library", "x", "--", "-DX"},
+     1,
+     "rig: error: rig bindings can't read headers yet\n"},
+    // An output ending in .RIG, as any case of .rig, and a library's name
+    // starting with '_' and holding digits pass their checks too.
+    {"rig bindings with an output ending in .RIG",
+     {"bindings", "VERSION", "-o", ".build/tests/b.RIG", "--library", "x"},
+     1,
+     "rig: error: rig bindings can't read headers yet\n"},
+    {"rig bindings with a library starting with _ and holding digits",
+     {"bindings", "VERSION", "-o", ".build/tests/b.rig", "--library", "_raylib5"},
      1,
      "rig: error: rig bindings can't read headers yet\n"},
 };

@@ -201,7 +201,10 @@ cp "$LLVM/bin/lld" bin/ld.lld
 # from beside rig, never linked (spec 10.10): the library itself, copied
 # through its links (-L) as the one name rig loads, $LIBCLANG; and clang's
 # own headers (stddef.h, stdarg.h...), which it gives libclang, beside it in
-# clang/include, made again each build so nothing of an older LLVM's stays.
+# clang/include. Both are made again each build so nothing of an older
+# LLVM's stays: an older libclang.so.MAJOR.MINOR is removed, so the one
+# there is always the one rig loads, which package_linux.sh packs.
+rm -f bin/libclang.so.*
 cp -L "$LLVM/lib/$LIBCLANG" "bin/$LIBCLANG"
 rm -rf bin/clang
 mkdir -p bin/clang

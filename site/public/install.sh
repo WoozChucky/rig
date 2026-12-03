@@ -369,9 +369,9 @@ install_rig() {
     # where writing into a running program's file fails with "Text file
     # busy"), keeping them together: rig finds ld.lld and its runtime,
     # rig_runtime.o, beside its own file, and the modules that ship with
-    # it in modules/ beside it, as rig bindings finds libclang and clang's
-    # headers, in clang/. The old modules/ and clang/ are removed first, so
-    # the new ones replace them whole: a file a module no longer has
+    # it in modules/ beside it, as rig bindings finds libclang beside it and
+    # clang's headers in clang/. The old modules/ and clang/ are removed
+    # first, so the new ones replace them whole: a file a module no longer has
     # mustn't stay behind, and mv can't move a folder over one that isn't
     # empty.
     mkdir "$work/unpacked" || die "couldn't make $work/unpacked"

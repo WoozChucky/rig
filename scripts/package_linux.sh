@@ -51,9 +51,14 @@ archive=dist/rig-linux-x64.tar.gz
 ./build.sh release
 bin/rig version
 # libclang's file, as build.sh names it beside rig: its SONAME,
-# libclang.so.MAJOR.MINOR, the only libclang.so.* there.
+# libclang.so.MAJOR.MINOR, the only libclang.so.* there, as build.sh
+# removes any other first. One more there, put by something else, stops
+# the script rather than pack the wrong one.
 libclang=
-for file in bin/libclang.so.*; do libclang=${file#bin/}; done
+for file in bin/libclang.so.*; do
+    [ -z "$libclang" ] || { echo "package_linux.sh: more than one libclang.so.* in bin/" >&2; exit 1; }
+    libclang=${file#bin/}
+done
 [ -f "bin/$libclang" ] || { echo "package_linux.sh: build.sh put no libclang.so.* in bin/" >&2; exit 1; }
 files="rig ld.lld rig_runtime.o $libclang clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-MBEDTLS.txt LICENSE-TF-PSA-CRYPTO.txt"
 

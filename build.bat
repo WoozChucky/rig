@@ -125,10 +125,11 @@ copy /y "%LLVM%\bin\lld-link.exe" bin\lld-link.exe >nul || exit /b 1
 rem rig bindings reads C headers with libclang, which it loads at run time
 rem from beside rig.exe, libclang.dll, never linked (spec 10.10), and gives
 rem it clang's own headers (stddef.h, stdarg.h...), the pinned release's
-rem lib\clang\MAJOR\include, beside it too as clang\include. xcopy /d
-rem copies only what's newer, so most builds copy none of them.
+rem lib\clang\MAJOR\include, beside it too as clang\include, made again
+rem each build so nothing of an older LLVM's stays.
 copy /y "%LLVM%\bin\libclang.dll" bin\libclang.dll >nul || exit /b 1
-xcopy /e /i /q /y /d "%LLVM%\lib\clang\%LLVM_MAJOR%\include" bin\clang\include >nul || exit /b 1
+if exist bin\clang rmdir /s /q bin\clang || exit /b 1
+xcopy /e /i /q /y "%LLVM%\lib\clang\%LLVM_MAJOR%\include" bin\clang\include >nul || exit /b 1
 
 rem Rig's runtime, beside rig.exe too, which rig links into every program
 rem with the two import libraries below (spec 10.6): runtime\windows.c, the

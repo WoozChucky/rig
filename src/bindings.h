@@ -49,14 +49,15 @@
 // after "bindings". Returns the exit status: 2 with the usage for a
 // malformed command line (bindings_parse_command); 1 with `rig: error: `
 // and the reason on stderr for any other failure, nothing written; 0 when
-// the bindings are written. In order, before anything is read: the output
+// the bindings are written. In order, before libclang is loaded: the output
 // must end in .rig, so the header is never written over; --library's name
 // must be an ASCII identifier (spec 2.5) that Rig doesn't keep for itself
 // (a keyword, one of Rig's own types, another predeclared name, size_of,
 // type_info, or one of Preload's public names, preload_public_names), and
-// not libc, the C library's; then the header must be readable and the
-// options file read; and only then is libclang loaded (clang_api_load),
-// the last of the checks before the header is parsed.
+// not libc, the C library's, main, nor one starting with __rig_; then the
+// header must be readable and the options file read; and only then is
+// libclang loaded (clang_api_load), the last of the checks before the
+// header is parsed.
 int command_bindings(Arena *a, Array<String> words, void (*print_usage)());
 
 // rig bindings' command line, parsed (bindings_parse_command).
@@ -125,5 +126,6 @@ String clang_resource_dir(Arena *a);
 // the first when the file isn't there or isn't a library (REASON the
 // system's, os_load_library's; build.sh on Linux), the second, naming the
 // first function of CLANG_FUNCTIONS it lacks, for a library that isn't
-// libclang, or not the pinned major version's.
+// libclang, or a release of it that lacks one of the functions (another
+// release's may).
 bool clang_api_load(Arena *a, String path, Clang_Api *api, String *error);

@@ -99,7 +99,9 @@ Array<String> preload_public_names(Arena *a) {
 // another thing by: a keyword, one of Rig's own types (types.cpp's names,
 // float included), another predeclared name, or one of Preload's, which
 // every program sees; nor libc, the C library's name, which Preload's own
-// foreign procedures use (spec 7.6).
+// foreign procedures use (spec 7.6); nor main, which the program declares
+// as its entry point (spec 7.4), nor one starting with __rig_, the prefix
+// of the procedures the compiler adds (spec 10.5).
 static String bindings_library_problem(Arena *a, String name, Array<String> preload_names) {
     const char *after = "it's the name of the library the bindings call, as in --library raylib";
     if (!bindings_is_identifier(name)) {
@@ -121,6 +123,13 @@ static String bindings_library_problem(Arena *a, String name, Array<String> prel
     }
     if (string_eq(name, str("libc"))) {
         return string_printf(a, "--library libc is the C library's name; %s", after);
+    }
+    if (string_eq(name, str("main"))) {
+        return string_printf(a, "--library main is where a Rig program starts; %s", after);
+    }
+    if (name.count >= 6 && string_eq(string_slice(name, 0, 6), str("__rig_"))) {
+        return string_printf(a, "--library " STR_FMT " starts with __rig_, as the compiler's own names do; %s",
+                             STR_ARG(name), after);
     }
     return {};
 }
