@@ -104,11 +104,17 @@ extern void (*cache_install_after_write)(String partial);
 // The checksum of the tree of files in `directory` (tree_hash's), read from
 // the disk: every regular file below it, at any depth, named by its path
 // from `directory` with '/' between the names; directories count for
-// nothing but what they hold. For cache_install's check, and for rig fetch
-// --verify. False with *why, in the arena, for anything in it that isn't a
-// file or a directory, which no tree from an archive has:
+// nothing but what they hold. For cache_install's check, for rig fetch
+// --verify, and for rig vendor's copies in a project's modules/ (package.h).
+// A file named `skip` at the top of `directory` is left out, as if it
+// weren't there (empty: none), so rig vendor's marker, .rig-vendor, which
+// it writes in its copies, isn't counted as the library's. False with
+// *why, in the arena, for anything in it that isn't a file or a directory,
+// which no tree from an archive has:
 //   'PATH' in the cache is a link                     (on Windows a junction too)
 //   'PATH' in the cache isn't a file or a directory    (a pipe, a device)
 //   cannot read 'PATH': MESSAGE
-// PATH as the host writes it, from `directory`.
-bool tree_hash_directory(Arena *a, String directory, String *checksum, String *why);
+// PATH as the host writes it, from `directory`, followed by `where`, the
+// words that say where it is, "in the cache" for a tree there; empty, as for
+// a copy in modules/, there's nothing between: `'PATH' is a link`.
+bool tree_hash_directory(Arena *a, String directory, String skip, String where, String *checksum, String *why);

@@ -3,10 +3,11 @@
 // project's rig.lock names, each checked against its checksum; rig get,
 // which adds a library to the lock, or moves it to another tag, fetching it
 // as rig fetch does; and (issue #255) rig remove, which takes one out,
-// reading the cache alone. This is the only code of rig that fetches
-// anything: a build never calls it, so it never opens a connection (load.h
-// finds a library in the cache alone), and the network code (net.h) is
-// reached only from here, through fetch_files.
+// reading the cache alone, and rig vendor, which copies the locked trees
+// from the cache into the project's modules/. This is the only code of rig
+// that fetches anything: a build never calls it, so it never opens a
+// connection (load.h finds a library in the cache alone), and the network
+// code (net.h) is reached only from here, through fetch_files.
 //
 // A library is fetched from its lock line's URL at its tag. This rig takes
 // file:// URLs, a directory holding one archive per tag, TAG.tar.gz, as a
@@ -567,3 +568,68 @@ int command_remove(Arena *a, Array<String> words, void (*print_usage)());
 // status is 1). Returns command_remove's exit status.
 int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, String *said,
                       String *error);
+
+// rig vendor (spec 10.1, 10.9; issue #255): copies the tree of every line
+// of the project's rig.lock from the cache into PROJECT/modules/NAME, where
+// a build finds a library before the cache (load.h), so a project can
+// commit its libraries and build with no cache at all. It never fetches
+// anything (it doesn't call net_permit, so net.h's gate stops any
+// connection), and never writes rig.lock. `words` are the words after
+// "vendor": none; any is 2, with the usage. The project is the nearest
+// rig.lock from the current directory up (project_find_in).
+//
+// Each copy holds a marker beside the library's files, .rig-vendor
+// (vendor_marker), which tells rig vendor's copies from the project's own
+// modules, and says which line a copy is of. An existing PROJECT/modules/
+// NAME is replaced only when it's a copy rig vendor made, its files
+// unchanged since (hashed, the marker left out, to the marker's checksum),
+// at another checksum than the line's; at the line's it's left as it is.
+// Anything else there is the project's own, which rig vendor never touches.
+//
+// Every line is checked first, in the lock's order; any refusal is `rig:
+// error: MESSAGE`, status 1, with nothing written:
+//   - the lock: with none, `there's no rig.lock in 'DIR' or above it; rig
+//     get makes one`, DIR the current directory, absolute; one that can't
+//     be read or isn't right, as a build says it. A lock with no dependency
+//     lines has nothing to copy: 0, saying nothing;
+//   - each line, as vendor_check says it: a PROJECT/modules/NAME rig vendor
+//     didn't make, `'PROJECT/modules/json' isn't a copy rig vendor made;
+//     move it away to vendor json`, or one edited since, `'PROJECT/modules/
+//     json' has changed since rig vendor wrote it; move it away to vendor
+//     json again`; and, for a line to copy, the cache directory, a tree the
+//     cache lacks, `'json' (v0.1.0) isn't in the cache; run rig fetch, then
+//     rig vendor`, or one that has changed there, as rig fetch --verify says
+//     it.
+// Then each line, in the lock's order, said on stdout as it's done: `json
+// v0.1.0 is vendored already`, `vendored json v0.1.0`, or, for a copy
+// replaced, `vendored json v0.2.0 (was v0.1.0)`, the old copy's tag from its
+// marker. A copy is written beside NAME and renamed into place, the old one
+// renamed aside first and removed after (vendor_install), so modules/NAME
+// is always a whole copy. A failure, `cannot write 'PATH': MESSAGE`, stops it
+// there, status 1, with the old copy put back and nothing of the new one
+// left, the lines done before it staying. Copies of lines the lock no
+// longer has are left: rig remove names them. Returns the exit status: 0,
+// 1 on a failure, 2 with the usage.
+int command_vendor(Arena *a, Array<String> words, void (*print_usage)());
+
+// command_vendor's work in `directory` (rig vendor's is "."), for its unit
+// test: the lines command_vendor prints on stdout, joined by "\n", in
+// *said, the lines done before a failure too, and why it failed, the
+// message command_vendor prints after `rig: error: `, in *error (empty
+// unless the status is 1). Returns command_vendor's exit status.
+int command_vendor_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, String *said,
+                      String *error);
+
+// The marker rig vendor writes in its copy of lock line `line`,
+// PROJECT/modules/NAME/.rig-vendor, in the arena: one line, `# made by rig
+// vendor; NAME URL TAG CHECKSUM` and "\n", the URL as the lock writes it.
+// It isn't a .rig file, so no build reads it. The gitea marker isn't kept:
+// a copy is known by its checksum.
+String vendor_marker(Arena *a, const Lock_Dependency *line);
+
+// Reads a marker's text into *line (its name, URL, tag and checksum, in
+// the arena; no via, no gitea). False for a text that isn't one: anything
+// but that one line, the four words each one space apart, the checksum a
+// lock's (sha256- and 64 lowercase hex digits), in UTF-8. Its line break
+// may be "\r\n", as git may check it out on Windows, or missing.
+bool vendor_marker_read(Arena *a, String text, Lock_Dependency *line);

@@ -1958,3 +1958,63 @@ TEST(command_remove_rules) {
     variable_restore(&a, rig_cache);
     arena_free(&a);
 }
+
+// vendor_marker_read of `text`: "NAME URL TAG CHECKSUM" when it's a marker,
+// or "not a marker".
+static const char *marker_read(Arena *a, const char *text) {
+    Lock_Dependency line = {};
+    if (!vendor_marker_read(a, str(text), &line)) return "not a marker";
+    return string_cstr(a, string_printf(a, STR_FMT " " STR_FMT " " STR_FMT " " STR_FMT, STR_ARG(line.name),
+                                        STR_ARG(line.url), STR_ARG(line.tag), STR_ARG(line.checksum)));
+}
+
+TEST(vendor_marker_round_trip) {
+    // The marker rig vendor writes in its copy, PROJECT/modules/json/
+    // .rig-vendor, is the copy's lock line in a comment's line, read back
+    // as the line it was: its URL as the lock writes it, escapes and all.
+    Arena a = arena_make();
+    Lock_Dependency line = {};
+    line.name = str("json");
+    line.url = str("file://m%20x/json");
+    line.tag = str("v0.1.0");
+    line.checksum = str(SUM_JSON);
+    String text = vendor_marker(&a, &line);
+    CHECK_STR(text, "# made by rig vendor; json file://m%20x/json v0.1.0 " SUM_JSON "\n");
+    CHECK_STR(marker_read(&a, string_cstr(&a, text)), "json file://m%20x/json v0.1.0 " SUM_JSON);
+    // An https:// line, its tag holding '/', and a marked one, whose marker
+    // the copy needn't keep: its checksum is what a copy is known by.
+    line.name = str("utf8");
+    line.url = str("https://codeberg.org/me/utf8");
+    line.tag = str("release/1.2");
+    line.gitea = true;
+    text = vendor_marker(&a, &line);
+    CHECK_STR(text, "# made by rig vendor; utf8 https://codeberg.org/me/utf8 release/1.2 " SUM_JSON "\n");
+    CHECK_STR(marker_read(&a, string_cstr(&a, text)), "utf8 https://codeberg.org/me/utf8 release/1.2 " SUM_JSON);
+    // Checked out by git with CRLF line breaks, or with none at the end,
+    // it's the same marker.
+    CHECK_STR(marker_read(&a, "# made by rig vendor; json file://m/json v0.1.0 " SUM_JSON "\r\n"),
+              "json file://m/json v0.1.0 " SUM_JSON);
+    CHECK_STR(marker_read(&a, "# made by rig vendor; json file://m/json v0.1.0 " SUM_JSON),
+              "json file://m/json v0.1.0 " SUM_JSON);
+    arena_free(&a);
+}
+
+TEST(vendor_marker_read_refuses) {
+    // Anything else is no marker: rig vendor then takes the directory for
+    // one it didn't make, and leaves it.
+    Arena a = arena_make();
+    CHECK_STR(marker_read(&a, ""), "not a marker");
+    CHECK_STR(marker_read(&a, "# made by rig vendor\n"), "not a marker");
+    CHECK_STR(marker_read(&a, "# made by rig vendor; json file://m/json v0.1.0\n"), "not a marker");
+    CHECK_STR(marker_read(&a, "# made by rig vendor; json file://m/json v0.1.0 " SUM_JSON " extra\n"),
+              "not a marker");
+    CHECK_STR(marker_read(&a, "# made by rig vendor; json  file://m/json v0.1.0 " SUM_JSON "\n"), "not a marker");
+    CHECK_STR(marker_read(&a, "# made by rig vendor;  json file://m/json v0.1.0 " SUM_JSON "\n"), "not a marker");
+    CHECK_STR(marker_read(&a, "# made by me; json file://m/json v0.1.0 " SUM_JSON "\n"), "not a marker");
+    CHECK_STR(marker_read(&a, "# made by rig vendor; json file://m/json v0.1.0 sha256-x\n"), "not a marker");
+    CHECK_STR(marker_read(&a, "# made by rig vendor; json file://m/json v0.1.0 " SUM_JSON "\nmore\n"),
+              "not a marker");
+    CHECK_STR(marker_read(&a, "# made by rig vendor; json file://m/json v0.1.0 " SUM_JSON "\n\n"), "not a marker");
+    CHECK_STR(marker_read(&a, "# made by rig vendor; j\xFF file://m/json v0.1.0 " SUM_JSON "\n"), "not a marker");
+    arena_free(&a);
+}

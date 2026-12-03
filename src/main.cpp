@@ -11,6 +11,7 @@ static void print_usage() {
             "       rig get [--gitea] URL@TAG [as NAME]\n"
             "       rig fetch [--verify]\n"
             "       rig remove NAME\n"
+            "       rig vendor\n"
             "       rig version [--verbose]\n");
 }
 
@@ -78,6 +79,11 @@ static void run_command(void *data) {
         // cache alone, and fetches nothing.
         Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
         status = command_remove(&a, words, print_usage);
+    } else if (args.count >= 2 && string_eq(args[1], str("vendor"))) {
+        // rig vendor: copies of the project's libraries, from the cache,
+        // into its modules directory (package.cpp). It fetches nothing.
+        Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
+        status = command_vendor(&a, words, print_usage);
     } else {
         print_usage();
     }

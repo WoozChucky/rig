@@ -1,7 +1,7 @@
 // package.cpp: the commands that fetch a project's libraries (see
 // package.h): where a file:// URL's archive is, and an https:// one's on
 // its host, fetching a library's files, rig fetch, and rig get, with how it
-// names a library and edits a lock.
+// names a library and edits a lock; rig remove; and rig vendor.
 
 #include "package.h"
 
@@ -386,6 +386,30 @@ static bool fetch_checked(Arena *a, String project_directory, const Lock_Depende
     return true;
 }
 
+// Whether the tree in the cache of lock line `dependency`, at `tree`, still
+// has its checksum, hashed from the disk (tree_hash_directory): rig fetch
+// --verify's check, and rig vendor's before it copies a tree into the
+// project, where it gets committed. False with *why, the whole message: a
+// tree that can't be hashed, `'json' (v0.1.0): REASON`, or whose files
+// changed, `'json' (v0.1.0) has changed in the cache, at TREE: its files'
+// checksum is sha256-X; delete it and run rig fetch`.
+static bool tree_verified(Arena *a, const Lock_Dependency *dependency, String tree, String *why) {
+    String shown = dependency_shown(a, dependency);
+    String checksum = {}, reason = {};
+    if (!tree_hash_directory(a, tree, {}, str("in the cache"), &checksum, &reason)) {
+        *why = string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(shown), STR_ARG(reason));
+        return false;
+    }
+    if (!string_eq(checksum, dependency->checksum)) {
+        *why = string_printf(a,
+                             STR_FMT " has changed in the cache, at " STR_FMT ": its files' checksum is " STR_FMT
+                                     "; delete it and run rig fetch",
+                             STR_ARG(shown), STR_ARG(tree), STR_ARG(checksum));
+        return false;
+    }
+    return true;
+}
+
 // rig fetch's work for one dependency line (command_fetch): verifies its
 // tree when the cache holds it (with --verify), else fetches, checks and
 // installs it, saying what it did or why it couldn't. False when it failed.
@@ -401,16 +425,8 @@ static bool fetch_dependency(Arena *a, String project_directory, String cache, c
     // --verify looks inside.
     if (os_file_kind(tree) == FILE_KIND_DIRECTORY) {
         if (!verify) return true;
-        String checksum = {};
-        if (!tree_hash_directory(a, tree, &checksum, &why)) {
-            package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(shown), STR_ARG(why)));
-            return false;
-        }
-        if (!string_eq(checksum, dependency->checksum)) {
-            package_error(string_printf(a,
-                                        STR_FMT " has changed in the cache, at " STR_FMT ": its files' checksum is "
-                                                STR_FMT "; delete it and run rig fetch",
-                                        STR_ARG(shown), STR_ARG(tree), STR_ARG(checksum)));
+        if (!tree_verified(a, dependency, tree, &why)) {
+            package_error(why);
             return false;
         }
         package_said("verified", dependency);
@@ -1978,4 +1994,329 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
     }
     *said = told;
     return 0;
+}
+
+// What starts the marker's one line: a comment's '#', so a person who
+// opens it reads what it is, then what made it.
+static const char *VENDOR_MARKER_START = "# made by rig vendor; ";
+
+String vendor_marker(Arena *a, const Lock_Dependency *line) {
+    return string_printf(a, "%s" STR_FMT " " STR_FMT " " STR_FMT " " STR_FMT "\n", VENDOR_MARKER_START,
+                         STR_ARG(line->name), STR_ARG(line->url), STR_ARG(line->tag), STR_ARG(line->checksum));
+}
+
+// Whether `s` is a checksum as a lock writes one: "sha256-" and 64
+// lowercase hex digits.
+static bool vendor_checksum(String s) {
+    if (s.count != 71 || !package_starts_with(s, "sha256-")) return false;
+    for (s64 i = 7; i < s.count; i++) {
+        u8 c = s.data[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+bool vendor_marker_read(Arena *a, String text, Lock_Dependency *line) {
+    String start = str(VENDOR_MARKER_START);
+    if (!package_starts_with(text, VENDOR_MARKER_START) || !utf8_valid(text)) return false;
+    String rest = string_slice(text, start.count, text.count - start.count);
+    // One line: its break, "\n", or "\r\n" as git may check it out on
+    // Windows, or none, and nothing after it.
+    if (rest.count && rest.data[rest.count - 1] == '\n') rest.count--;
+    if (rest.count && rest.data[rest.count - 1] == '\r') rest.count--;
+    // NAME URL TAG CHECKSUM: four words, each one space after the last.
+    String words[4] = {};
+    s64 count = 0, begin = 0;
+    for (s64 i = 0; i <= rest.count; i++) {
+        if (i < rest.count && rest.data[i] == '\r') return false;
+        if (i < rest.count && rest.data[i] == '\n') return false;
+        if (i < rest.count && rest.data[i] != ' ') continue;
+        if (i == begin || count == 4) return false;
+        words[count++] = string_slice(rest, begin, i - begin);
+        begin = i + 1;
+    }
+    if (count != 4 || !vendor_checksum(words[3])) return false;
+    *line = {};
+    line->name = string_copy(a, words[0]);
+    line->url = string_copy(a, words[1]);
+    line->tag = string_copy(a, words[2]);
+    line->checksum = string_copy(a, words[3]);
+    return true;
+}
+
+// What rig vendor does with one line of the lock (command_vendor_in),
+// decided before anything is written.
+enum Vendor_Action {
+    VENDOR_ALREADY,  // its copy is there, unchanged, at its checksum: left
+    VENDOR_NEW,      // there's nothing at PROJECT/modules/NAME: copied there
+    VENDOR_REPLACE,  // its copy is there, unchanged, at another checksum: replaced
+};
+
+struct Vendor_Line {
+    const Lock_Dependency *line;
+    Vendor_Action action;
+    String old_tag;  // VENDOR_REPLACE's: the tag the old copy's marker gives
+};
+
+// Decides what rig vendor does with lock line `line` (Vendor_Action), into
+// *plan, looking at PROJECT/modules/NAME, `modules`'s NAME, and, for a
+// line to copy, its tree in the cache, *cache, found once one is needed
+// (cache_directory), so a project whose copies are all there needs none.
+// False with *why, the whole message, for a line rig vendor refuses:
+//   - a NAME that is no directory holding a marker of the line's name, the
+//     project's own module or a file: `'PROJECT/modules/json' isn't a copy
+//     rig vendor made; move it away to vendor json`;
+//   - a copy whose files, the marker left out, no longer have the marker's
+//     checksum, edited since: `'PROJECT/modules/json' has changed since rig
+//     vendor wrote it; move it away to vendor json again`, or one that can't
+//     be hashed, `cannot check 'PROJECT/modules/json': REASON`
+//     (tree_hash_directory's, a link in it say);
+//   - the cache directory (cache_directory);
+//   - a tree the cache lacks: `'json' (v0.1.0) isn't in the cache; run rig
+//     fetch, then rig vendor` (it never fetches: only rig get and rig fetch
+//     reach the network);
+//   - a tree that isn't its checksum's any more, tree_verified's message, as
+//     rig fetch --verify says it: what's copied gets committed, so it's
+//     hashed from the disk, not trusted by its name as a build trusts it.
+static bool vendor_check(Arena *a, String modules, String *cache, const Lock_Dependency *line, Vendor_Line *plan,
+                         String *why) {
+    *plan = {line, VENDOR_NEW, {}};
+    String copy = path_join(a, modules, line->name);
+    File_Kind kind = os_file_kind(copy);
+    if (kind != FILE_KIND_NONE) {
+        String text = {};
+        Lock_Dependency marker = {};
+        bool made = kind == FILE_KIND_DIRECTORY &&
+                    os_read_file(a, path_join(a, copy, str(VENDOR_MARKER)), &text) &&
+                    vendor_marker_read(a, text, &marker) && string_eq(marker.name, line->name);
+        if (!made) {
+            *why = string_printf(a, "'" STR_FMT "' isn't a copy rig vendor made; move it away to vendor " STR_FMT,
+                                 STR_ARG(copy), STR_ARG(line->name));
+            return false;
+        }
+        String checksum = {}, reason = {};
+        if (!tree_hash_directory(a, copy, str(VENDOR_MARKER), {}, &checksum, &reason)) {
+            *why = string_printf(a, "cannot check '" STR_FMT "': " STR_FMT, STR_ARG(copy), STR_ARG(reason));
+            return false;
+        }
+        if (!string_eq(checksum, marker.checksum)) {
+            *why = string_printf(a,
+                                 "'" STR_FMT "' has changed since rig vendor wrote it; move it away to vendor " STR_FMT
+                                 " again",
+                                 STR_ARG(copy), STR_ARG(line->name));
+            return false;
+        }
+        if (string_eq(marker.checksum, line->checksum)) {
+            plan->action = VENDOR_ALREADY;
+            return true;
+        }
+        plan->action = VENDOR_REPLACE;
+        plan->old_tag = marker.tag;
+    }
+    if (!cache->count && !cache_directory(a, cache, why)) return false;
+    String tree = cache_tree_path(a, *cache, line->checksum);
+    if (os_file_kind(tree) != FILE_KIND_DIRECTORY) {
+        *why = string_printf(a, STR_FMT " isn't in the cache; run rig fetch, then rig vendor",
+                             STR_ARG(dependency_shown(a, line)));
+        return false;
+    }
+    return tree_verified(a, line, tree, why);
+}
+
+// `cannot write 'PATH': MESSAGE`, the system's MESSAGE for what just failed.
+static String vendor_cannot_write(Arena *a, String path) {
+    return string_printf(a, "cannot write '" STR_FMT "': " STR_FMT, STR_ARG(path), STR_ARG(os_error_message(a)));
+}
+
+// Copies the files below `from`, a tree in the cache, into `to`, which is
+// made, with the directories they need, byte for byte. Each file is read
+// in an arena of its own, freed once it's written, so a tree of many files
+// holds one's bytes at a time. False with *why, the path that failed and
+// the system's reason. The tree was hashed just before (vendor_check), so
+// it holds files and directories alone; anything else met is said as the
+// hash would have said it.
+static bool vendor_copy_files(Arena *a, String from, String to, String *why) {
+    if (!os_make_directory(to)) {
+        *why = vendor_cannot_write(a, to);
+        return false;
+    }
+    Array<String> names = {};
+    if (!os_list_directory(a, from, &names)) {
+        *why = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(from), STR_ARG(os_error_message(a)));
+        array_free(&names);
+        return false;
+    }
+    bool ok = true;
+    for (s64 i = 0; ok && i < names.count; i++) {
+        String source = path_join(a, from, names[i]);
+        String target = path_join(a, to, names[i]);
+        File_Kind kind = os_file_kind(source);
+        if (kind == FILE_KIND_DIRECTORY) {
+            ok = vendor_copy_files(a, source, target, why);
+        } else if (kind == FILE_KIND_FILE) {
+            Arena file = arena_make();
+            String data = {};
+            if (!os_read_file(&file, source, &data)) {
+                *why = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(source),
+                                     STR_ARG(os_error_message(a)));
+                ok = false;
+            } else if (!os_write_file(target, data)) {
+                *why = vendor_cannot_write(a, target);
+                ok = false;
+            }
+            arena_free(&file);
+        } else {
+            *why = string_printf(a, "'" STR_FMT "' in the cache isn't a file or a directory", STR_ARG(source));
+            ok = false;
+        }
+    }
+    array_free(&names);
+    return ok;
+}
+
+// Puts `plan`'s line's tree from `cache` in `modules`, as NAME, by these
+// steps, so PROJECT/modules/NAME is always a whole copy, the old or the
+// new, never part of one, and no build ever finds a half-written one:
+//   1. its files go into modules/.NAME.partial-PID/ (a name that's no
+//      module's, a '.' first, so never found by an #import), then its
+//      marker, and that directory is hashed back, the marker left out,
+//      which must give the line's checksum, as cache_install checks what it
+//      wrote;
+//   2. an old copy (VENDOR_REPLACE) is renamed to modules/.NAME.old-PID;
+//   3. the new one is renamed to modules/NAME;
+//   4. the old one is removed.
+// False with *why when a step failed: the partial directory is removed and
+// the old copy put back, as it was (cannot write 'PATH': MESSAGE, the path
+// that failed, or `what was written has the checksum sha256-X, not
+// sha256-Y`). True with *left set when it's done but the old copy couldn't
+// be removed: `cannot remove 'PATH': MESSAGE; delete it`, the copy in place.
+static bool vendor_install(Arena *a, String modules, String cache, const Vendor_Line *plan, String *why,
+                           String *left) {
+    const Lock_Dependency *line = plan->line;
+    unsigned long long pid = (unsigned long long)os_process_id();
+    String copy = path_join(a, modules, line->name);
+    String partial = path_join(a, modules, string_printf(a, "." STR_FMT ".partial-%llu", STR_ARG(line->name), pid));
+    String old = path_join(a, modules, string_printf(a, "." STR_FMT ".old-%llu", STR_ARG(line->name), pid));
+    if (!os_make_directories(modules)) {
+        *why = vendor_cannot_write(a, modules);
+        return false;
+    }
+    // One of this process's id can only be a killed rig's that had it.
+    os_remove_tree(partial);
+    bool ok = vendor_copy_files(a, cache_tree_path(a, cache, line->checksum), partial, why);
+    String marker = path_join(a, partial, str(VENDOR_MARKER));
+    if (ok && !os_write_file(marker, vendor_marker(a, line))) {
+        *why = vendor_cannot_write(a, marker);
+        ok = false;
+    }
+    String written = {};
+    if (ok) ok = tree_hash_directory(a, partial, str(VENDOR_MARKER), {}, &written, why);
+    if (ok && !string_eq(written, line->checksum)) {
+        *why = string_printf(a, "what was written has the checksum " STR_FMT ", not " STR_FMT, STR_ARG(written),
+                             STR_ARG(line->checksum));
+        ok = false;
+    }
+    bool replace = plan->action == VENDOR_REPLACE;
+    if (ok && replace) {
+        os_remove_tree(old);
+        if (!os_rename_directory(copy, old)) {
+            *why = vendor_cannot_write(a, copy);
+            ok = false;
+        }
+    }
+    if (ok && !os_rename_directory(partial, copy)) {
+        *why = vendor_cannot_write(a, copy);
+        if (replace) os_rename_directory(old, copy);
+        ok = false;
+    }
+    if (!ok) {
+        os_remove_tree(partial);
+        return false;
+    }
+    if (replace && !os_remove_tree(old)) {
+        *left = string_printf(a, "cannot remove '" STR_FMT "': " STR_FMT "; delete it", STR_ARG(old),
+                              STR_ARG(os_error_message(a)));
+    }
+    return true;
+}
+
+int command_vendor(Arena *a, Array<String> words, void (*print_usage)()) {
+    // No net_permit: rig vendor copies from the cache alone, and net.h's
+    // gate stops any connection it would open.
+    String said = {}, error = {};
+    int status = command_vendor_in(a, words, print_usage, str("."), &said, &error);
+    if (said.count) printf(STR_FMT "\n", STR_ARG(said));
+    if (error.count) package_error(error);
+    return status;
+}
+
+int command_vendor_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, String *said,
+                      String *error) {
+    *said = {};
+    *error = {};
+    if (words.count) {
+        print_usage();
+        return 2;
+    }
+    Project project = {};
+    String why = {};
+    if (!project_find_in(a, directory, &project, &why)) {
+        *error = why;
+        return 1;
+    }
+    if (!project.lock_path.count) {
+        *error = string_printf(a, "there's no rig.lock in '" STR_FMT "' or above it; rig get makes one",
+                               STR_ARG(project.directory));
+        return 1;
+    }
+
+    // Every line is checked before anything is written: one refused stops
+    // rig vendor with modules/ as it was.
+    String modules = path_join(a, project.directory, str("modules"));
+    String cache = {};
+    Array<Vendor_Line> plan = {};
+    for (s64 i = 0; i < project.dependencies.count; i++) {
+        Vendor_Line line = {};
+        if (!vendor_check(a, modules, &cache, &project.dependencies.data[i], &line, &why)) {
+            array_free(&plan);
+            *error = why;
+            return 1;
+        }
+        array_add(&plan, line);
+    }
+
+    // Then each line, in the lock's order, said as it's done. A failure
+    // stops it there, the copies made before it staying: each is whole and
+    // the lock's.
+    Array<u8> out = {};
+    int status = 0;
+    for (s64 i = 0; i < plan.count && !status; i++) {
+        const Lock_Dependency *line = plan[i].line;
+        String told = {};
+        if (plan[i].action == VENDOR_ALREADY) {
+            told = string_printf(a, STR_FMT " " STR_FMT " is vendored already", STR_ARG(line->name),
+                                 STR_ARG(line->tag));
+        } else {
+            String left = {};
+            if (!vendor_install(a, modules, cache, &plan[i], &why, &left)) {
+                *error = why;
+                status = 1;
+                break;
+            }
+            told = string_printf(a, "vendored " STR_FMT " " STR_FMT, STR_ARG(line->name), STR_ARG(line->tag));
+            if (plan[i].action == VENDOR_REPLACE) {
+                told = string_printf(a, STR_FMT " (was " STR_FMT ")", STR_ARG(told), STR_ARG(plan[i].old_tag));
+            }
+            if (left.count) {
+                *error = left;
+                status = 1;
+            }
+        }
+        if (out.count) array_add(&out, (u8)'\n');
+        package_append(&out, told);
+    }
+    *said = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    array_free(&plan);
+    return status;
 }

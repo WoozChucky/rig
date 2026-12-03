@@ -272,7 +272,7 @@ bool cache_install(Arena *a, String cache, String checksum, Array<Archive_File> 
     bool ok = cache_write_files(a, partial, files, why);
     if (ok && cache_install_after_write) cache_install_after_write(partial);
     String written = {};
-    if (ok) ok = tree_hash_directory(a, partial, &written, why);
+    if (ok) ok = tree_hash_directory(a, partial, {}, str("in the cache"), &written, why);
     if (ok && !string_eq(written, checksum)) {
         *why = string_printf(a, "what was written has the checksum " STR_FMT ", not " STR_FMT, STR_ARG(written),
                              STR_ARG(checksum));
@@ -304,9 +304,11 @@ static bool cache_hash_part(void *context, String part) {
 
 // Adds the regular files below `directory` to *lines, each named by
 // `prefix` (its path from the tree's top, '/' after each name, empty at the
-// top) and its name, with its bytes' SHA-256, read a part at a time.
-static bool cache_collect_files(Arena *a, String directory, String prefix, Array<Tree_Hash_Line> *lines,
-                                String *why) {
+// top) and its name, with its bytes' SHA-256, read a part at a time. A file
+// named `skip` at the top is left out (tree_hash_directory's), and `where`
+// goes after a path the refusals name (tree_hash_directory's too).
+static bool cache_collect_files(Arena *a, String directory, String prefix, String skip, String where,
+                                Array<Tree_Hash_Line> *lines, String *why) {
     Array<String> names = {};
     if (!os_list_directory(a, directory, &names)) {
         *why = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(directory),
@@ -315,7 +317,11 @@ static bool cache_collect_files(Arena *a, String directory, String prefix, Array
         return false;
     }
     bool ok = true;
+    // "in the cache" after a path, or nothing: "'PATH' in the cache is a
+    // link", or "'PATH' is a link".
+    String after = where.count ? string_printf(a, " " STR_FMT, STR_ARG(where)) : String{};
     for (s64 i = 0; ok && i < names.count; i++) {
+        if (!prefix.count && skip.count && string_eq(names[i], skip)) continue;
         String path = cache_tree_path(a, directory, names[i]);
         String relative = string_printf(a, STR_FMT STR_FMT, STR_ARG(prefix), STR_ARG(names[i]));
         Tree_Hash_Line line = {relative, {}};
@@ -333,14 +339,16 @@ static bool cache_collect_files(Arena *a, String directory, String prefix, Array
             }
             break;
         case FILE_KIND_DIRECTORY:
-            ok = cache_collect_files(a, path, string_printf(a, STR_FMT "/", STR_ARG(relative)), lines, why);
+            ok = cache_collect_files(a, path, string_printf(a, STR_FMT "/", STR_ARG(relative)), skip, where, lines,
+                                     why);
             break;
         case FILE_KIND_LINK:
-            *why = string_printf(a, "'" STR_FMT "' in the cache is a link", STR_ARG(path));
+            *why = string_printf(a, "'" STR_FMT "'" STR_FMT " is a link", STR_ARG(path), STR_ARG(after));
             ok = false;
             break;
         case FILE_KIND_OTHER:
-            *why = string_printf(a, "'" STR_FMT "' in the cache isn't a file or a directory", STR_ARG(path));
+            *why = string_printf(a, "'" STR_FMT "'" STR_FMT " isn't a file or a directory", STR_ARG(path),
+                                 STR_ARG(after));
             ok = false;
             break;
         case FILE_KIND_NONE:  // listed, then gone, or not to be looked at
@@ -359,11 +367,11 @@ static bool cache_collect_files(Arena *a, String directory, String prefix, Array
 // a tree is hashed back while the archive it came from, up to 1 GiB, is
 // still held, and holding the tree too would take that twice. The paths
 // are in an arena of the call's own, freed once they're hashed.
-bool tree_hash_directory(Arena *a, String directory, String *checksum, String *why) {
+bool tree_hash_directory(Arena *a, String directory, String skip, String where, String *checksum, String *why) {
     Arena scratch = arena_make();
     Array<Tree_Hash_Line> lines = {};
     String reason = {};
-    bool ok = cache_collect_files(&scratch, directory, str(""), &lines, &reason);
+    bool ok = cache_collect_files(&scratch, directory, str(""), skip, where, &lines, &reason);
     if (ok) {
         *checksum = string_copy(a, tree_hash_lines(&scratch, lines));
     } else {

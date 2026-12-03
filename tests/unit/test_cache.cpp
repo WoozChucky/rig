@@ -236,7 +236,7 @@ TEST(cache_install_writes_the_tree) {
     CHECK_STR(cache_file(&a, tree, "a/b.rig"), "y\n");
     CHECK_STR(cache_file(&a, tree, "a/empty.rig"), "");
     String checksum = {};
-    CHECK(tree_hash_directory(&a, tree, &checksum, &why));
+    CHECK(tree_hash_directory(&a, tree, {}, str("in the cache"), &checksum, &why));
     CHECK_STR(checksum, TREE_CHECKSUM);
     // Installed again, it's there already: true, nothing is written, and
     // nothing changes.
@@ -266,7 +266,7 @@ TEST(cache_install_writes_the_tree) {
     String deep_tree = cache_tree_path(&a, cache, str(deep_checksum));
     CHECK_STR(cache_file(&a, deep_tree, "module.rig"), "x :: 1;\n");
     CHECK_STR(cache_file(&a, deep_tree, "a/c/d.rig"), "d\n");
-    CHECK(tree_hash_directory(&a, deep_tree, &checksum, &why));
+    CHECK(tree_hash_directory(&a, deep_tree, {}, str("in the cache"), &checksum, &why));
     CHECK_STR(checksum, deep_checksum);
     array_free(&deep);
     array_free(&files);
@@ -631,7 +631,7 @@ TEST(cache_install_reaches_long_paths) {
     CHECK(file.count > 300);
     CHECK_STR(cache_file(&a, tree, string_cstr(&a, path)), "long :: 2;\n");
     String again = {};
-    CHECK(tree_hash_directory(&a, tree, &again, &why));
+    CHECK(tree_hash_directory(&a, tree, {}, str("in the cache"), &again, &why));
     CHECK_STR(again, string_cstr(&a, checksum));
     CHECK_EQ(os_file_kind(file), FILE_KIND_FILE);
     CHECK(os_remove_tree(cache));
@@ -665,7 +665,7 @@ TEST(cache_install_writes_the_longest_path_on_either_host) {
     String tree = cache_tree_path(&a, cache, checksum);
     CHECK_STR(cache_file(&a, tree, string_cstr(&a, path)), "longest :: 3;\n");
     String again = {};
-    CHECK(tree_hash_directory(&a, tree, &again, &why));
+    CHECK(tree_hash_directory(&a, tree, {}, str("in the cache"), &again, &why));
     CHECK_STR(again, string_cstr(&a, checksum));
     CHECK(os_remove_tree(cache));
     array_free(&files);
@@ -714,20 +714,20 @@ TEST(tree_hash_directory_refuses_links) {
     String link = string_printf(&a, STR_FMT "%ca%clink", STR_ARG(tree), SEPARATOR, SEPARATOR);
     CHECK(make_directory_link(&a, link, string_printf(&a, STR_FMT "%ca", STR_ARG(tree), SEPARATOR)));
     String checksum = {};
-    CHECK(!tree_hash_directory(&a, tree, &checksum, &why));
+    CHECK(!tree_hash_directory(&a, tree, {}, str("in the cache"), &checksum, &why));
     CHECK_STR(why, string_cstr(&a, string_printf(&a, "'" STR_FMT "' in the cache is a link", STR_ARG(link))));
     CHECK(os_remove_tree(link));
 #ifndef _WIN32
     // A pipe is refused too, being neither a file nor a directory.
     String pipe = string_printf(&a, STR_FMT "/a/p", STR_ARG(tree));
     CHECK(mkfifo(string_cstr(&a, pipe), 0644) == 0);
-    CHECK(!tree_hash_directory(&a, tree, &checksum, &why));
+    CHECK(!tree_hash_directory(&a, tree, {}, str("in the cache"), &checksum, &why));
     CHECK_STR(why, string_cstr(&a, string_printf(&a, "'" STR_FMT "' in the cache isn't a file or a directory",
                                                  STR_ARG(pipe))));
     CHECK(os_remove_tree(pipe));
 #endif
     // Removed, the tree is the files it was.
-    CHECK(tree_hash_directory(&a, tree, &checksum, &why));
+    CHECK(tree_hash_directory(&a, tree, {}, str("in the cache"), &checksum, &why));
     CHECK_STR(checksum, TREE_CHECKSUM);
     // A file that can't be read is named, with the system's reason: on
     // Windows one another program holds open sharing nothing, on Linux one
@@ -747,7 +747,7 @@ TEST(tree_hash_directory_refuses_links) {
 #endif
     if (refused) {
         why = {};
-        CHECK(!tree_hash_directory(&a, tree, &checksum, &why));
+        CHECK(!tree_hash_directory(&a, tree, {}, str("in the cache"), &checksum, &why));
         CHECK_STR(why, string_cstr(&a, string_printf(&a, "cannot read '" STR_FMT "': %s", STR_ARG(unreadable),
                                                      reason(&a, CANNOT_READ))));
     }
@@ -758,9 +758,46 @@ TEST(tree_hash_directory_refuses_links) {
 #endif
     // A directory that isn't there can't be read.
     String missing = string_printf(&a, STR_FMT "%cmissing", STR_ARG(cache), SEPARATOR);
-    CHECK(!tree_hash_directory(&a, missing, &checksum, &why));
+    CHECK(!tree_hash_directory(&a, missing, {}, str("in the cache"), &checksum, &why));
     CHECK(starts_with(why, string_cstr(&a, string_printf(&a, "cannot read '" STR_FMT "': ", STR_ARG(missing)))));
     CHECK(os_remove_tree(cache));
+    array_free(&files);
+    arena_free(&a);
+}
+
+TEST(tree_hash_directory_skips_a_top_file) {
+    // rig vendor's copy of a library in modules/ holds its marker,
+    // .rig-vendor, beside the library's files: hashed with it skipped, the
+    // copy has the library's checksum. Only the top's file of that name is
+    // skipped: one further down is the library's own.
+    Arena a = arena_make();
+    String tree = fresh_cache(&a, "skip");
+    Array<Archive_File> files = tree_files();
+    CHECK(os_make_directories(string_printf(&a, STR_FMT "%ca", STR_ARG(tree), SEPARATOR)));
+    for (s64 i = 0; i < files.count; i++) {
+        String path = string_printf(&a, STR_FMT "%c" STR_FMT, STR_ARG(tree), SEPARATOR, STR_ARG(files[i].path));
+        CHECK(os_write_file(path, files[i].data));
+    }
+    String marker = string_printf(&a, STR_FMT "%c.rig-vendor", STR_ARG(tree), SEPARATOR);
+    CHECK(os_write_file(marker, string_printf(&a, "# made by rig vendor; x file://m/x v1 %s\n", TREE_CHECKSUM)));
+    String checksum = {}, why = {};
+    CHECK(tree_hash_directory(&a, tree, str(".rig-vendor"), {}, &checksum, &why));
+    CHECK_STR(checksum, TREE_CHECKSUM);
+    CHECK(tree_hash_directory(&a, tree, {}, {}, &checksum, &why));
+    CHECK(!string_eq(checksum, str(TREE_CHECKSUM)));
+    String deeper = string_printf(&a, STR_FMT "%ca%c.rig-vendor", STR_ARG(tree), SEPARATOR, SEPARATOR);
+    CHECK(os_write_file(deeper, str("")));
+    CHECK(tree_hash_directory(&a, tree, str(".rig-vendor"), {}, &checksum, &why));
+    CHECK(!string_eq(checksum, str(TREE_CHECKSUM)));
+    CHECK(os_remove_tree(deeper));
+    // With no `where`, a refusal names the path alone: a copy in modules/
+    // isn't in the cache.
+    String link = string_printf(&a, STR_FMT "%ca%clink", STR_ARG(tree), SEPARATOR, SEPARATOR);
+    CHECK(make_directory_link(&a, link, string_printf(&a, STR_FMT "%ca", STR_ARG(tree), SEPARATOR)));
+    CHECK(!tree_hash_directory(&a, tree, str(".rig-vendor"), {}, &checksum, &why));
+    CHECK_STR(why, string_cstr(&a, string_printf(&a, "'" STR_FMT "' is a link", STR_ARG(link))));
+    CHECK(os_remove_tree(link));
+    CHECK(os_remove_tree(tree));
     array_free(&files);
     arena_free(&a);
 }
