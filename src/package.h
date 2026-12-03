@@ -316,3 +316,11 @@ Get_Change get_lock_line(const Lock_Dependency *old, String name, String url, St
 // no URL (--gitea alone among them), `as` with no name after it, or any
 // other word (--gitea after the URL, or twice, among them).
 int command_get(Arena *a, Array<String> words, void (*print_usage)());
+
+// command_get's work once the network is permitted, for its unit test: the
+// project found from `directory` (rig get's is "."), an https:// URL's
+// archive fetched with `get_once` (net_get_once, or a unit test's fake
+// transport), and what it did, the line command_get prints on stdout, in
+// *said (empty on a failure). Returns command_get's exit status.
+int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, Net_Get_Once get_once,
+                   String *said);

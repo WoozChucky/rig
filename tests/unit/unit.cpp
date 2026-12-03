@@ -2,7 +2,7 @@
 // the whole compiler (src/all.cpp), the harness, the --interpret mode
 // (interpret_mode.cpp), the archive writer the tests use
 // (tests/archive_writer.cpp), then every test file. A new test file is
-// added to the list at the end.
+// added to the list at the end, unless it must come earlier.
 //
 //   bin/unit-tests              every test
 //   bin/unit-tests lex          the tests whose names, or files' names, contain "lex"
@@ -351,6 +351,9 @@ int main(int argc, char **argv) {
 #include "test_harness.cpp"
 #include "test_base.cpp"
 #include "test_os.cpp"
+// After test_os.cpp, for its variable_save, and before every file whose
+// tests call net_permit (test_package.cpp): network_refused_unless_permitted
+// needs the gate still closed.
 #include "test_net.cpp"
 #include "test_diag.cpp"
 #include "test_tokens.cpp"

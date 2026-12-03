@@ -743,9 +743,11 @@ Get_Change get_lock_line(const Lock_Dependency *old, String name, String url, St
 // `url` (as the lock writes it), tag `tag`, marked a Gitea or Forgejo
 // server's when `gitea` (--gitea), named `name` when `named` (as NAME),
 // into the lock of `project`. Its files are added to *files, which the
-// caller frees. Returns the exit status, having said why it failed.
+// caller frees. Its archive is fetched with `get_once` (fetch_files), and
+// what it did is *said (command_get_in). Returns the exit status, having
+// said why it failed.
 static int get_library(Arena *a, const Project *project, String url, String tag, bool gitea, bool named,
-                       String name, Array<Archive_File> *files) {
+                       String name, Array<Archive_File> *files, Net_Get_Once get_once, String *said) {
     String shown_url = load_shown_name(a, url);
     // How the messages name the library until its files name it: by the
     // name `as NAME` gives it, else its URL's, and its tag, as rig fetch
@@ -763,7 +765,7 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     // The files, read and checked before anything is decided by them: an
     // https:// URL's host and shape are said first, before the network is
     // asked, and its failures alone, with no name (fetch_files).
-    if (!fetch_files(a, project->directory, url, tag, gitea, true, files, &source, &why, net_get_once)) {
+    if (!fetch_files(a, project->directory, url, tag, gitea, true, files, &source, &why, get_once)) {
         if (source.count) {
             package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(why)));
         } else if (https) {
@@ -865,7 +867,7 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     Lock_Dependency line = {};
     Get_Change change = get_lock_line(old, name, url, tag, checksum, gitea, &line);
     if (change == GET_ALREADY) {
-        printf(STR_FMT " " STR_FMT " is in rig.lock already\n", STR_ARG(name), STR_ARG(tag));
+        *said = string_printf(a, STR_FMT " " STR_FMT " is in rig.lock already", STR_ARG(name), STR_ARG(tag));
         return 0;
     }
 
@@ -899,15 +901,16 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
         return 1;
     }
     if (change == GET_DIRECT) {
-        printf(STR_FMT " " STR_FMT " is a direct dependency now\n", STR_ARG(name), STR_ARG(tag));
+        *said = string_printf(a, STR_FMT " " STR_FMT " is a direct dependency now", STR_ARG(name), STR_ARG(tag));
     } else if (change == GET_MARKED) {
-        printf(STR_FMT " " STR_FMT " is marked gitea now\n", STR_ARG(name), STR_ARG(tag));
+        *said = string_printf(a, STR_FMT " " STR_FMT " is marked gitea now", STR_ARG(name), STR_ARG(tag));
     } else if (change == GET_UNMARKED) {
-        printf(STR_FMT " " STR_FMT " is no longer marked gitea\n", STR_ARG(name), STR_ARG(tag));
+        *said = string_printf(a, STR_FMT " " STR_FMT " is no longer marked gitea", STR_ARG(name), STR_ARG(tag));
     } else if (change == GET_UPDATED) {
-        printf("updated " STR_FMT " " STR_FMT " (was " STR_FMT ")\n", STR_ARG(name), STR_ARG(tag), STR_ARG(old->tag));
+        *said = string_printf(a, "updated " STR_FMT " " STR_FMT " (was " STR_FMT ")", STR_ARG(name), STR_ARG(tag),
+                              STR_ARG(old->tag));
     } else {
-        package_said("added", &line);
+        *said = string_printf(a, "added " STR_FMT " " STR_FMT, STR_ARG(name), STR_ARG(tag));
     }
     return 0;
 }
@@ -916,10 +919,24 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)()) {
     // First thing: rig get is one of the two commands that may reach the
     // network (net.h's gate).
     net_permit();
+    String said = {};
+    int status = command_get_in(a, words, print_usage, str("."), net_get_once, &said);
+    if (said.count) printf(STR_FMT "\n", STR_ARG(said));
+    return status;
+}
+
+int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, Net_Get_Once get_once,
+                   String *said) {
+    *said = {};
     // --gitea comes only before the URL, so the words after it are rig
-    // get's without it.
+    // get's without it; a second one is a malformed command, as with a URL
+    // after it.
     bool gitea = words.count > 0 && string_eq(words[0], str("--gitea"));
     if (gitea) words = {words.data + 1, words.count - 1, words.count - 1};
+    if (gitea && words.count > 0 && string_eq(words[0], str("--gitea"))) {
+        print_usage();
+        return 2;
+    }
     // URL@TAG, then nothing or `as NAME`.
     if ((words.count != 1 && words.count != 3) || (words.count == 3 && !string_eq(words[1], str("as")))) {
         print_usage();
@@ -978,7 +995,7 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)()) {
 
     Project project = {};
     String why = {};
-    if (!project_find_in(a, str("."), &project, &why)) {
+    if (!project_find_in(a, directory, &project, &why)) {
         // An empty rig.lock, as `touch rig.lock` makes, is a new one: rig
         // get writes it as it would make it. Any other lock that isn't
         // right is said as a build says it.
@@ -992,7 +1009,7 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)()) {
         project.dependencies = {};
     }
     Array<Archive_File> files = {};
-    int status = get_library(a, &project, url, tag, gitea, named, name, &files);
+    int status = get_library(a, &project, url, tag, gitea, named, name, &files, get_once, said);
     array_free(&files);
     return status;
 }

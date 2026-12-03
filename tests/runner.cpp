@@ -3309,6 +3309,7 @@ static const Command_Case COMMAND_CASES[] = {
     {"rig get --gitea with no URL", {"get", "--gitea"}, 2, "usage: "},
     {"rig get with --gitea after the URL", {"get", "X@1", "--gitea"}, 2, "usage: "},
     {"rig get with --gitea twice", {"get", "--gitea", "--gitea", "X@1"}, 2, "usage: "},
+    {"rig get --gitea twice with no URL", {"get", "--gitea", "--gitea"}, 2, "usage: "},
     {"an output ending in .rig",
      {"build", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"},
      1,

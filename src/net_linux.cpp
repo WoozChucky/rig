@@ -312,7 +312,8 @@ static bool net_tls_get(Arena *a, Net_Connection *connection, const Url *url, u6
 }
 
 bool net_get_once(Arena *a, const Url *url, u64 limit, Http_Response *response, Net_Failure *failure) {
-    // The gate, which https_get, the only caller, has checked already.
+    // The gate, which https_get, its only caller in rig, has checked
+    // already (the unit tests call net_permit themselves).
     RIG_ASSERT(net_permitted);
     *response = {};
     *failure = {};

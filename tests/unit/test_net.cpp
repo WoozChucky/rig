@@ -516,8 +516,10 @@ TEST(http_parse_refusals) {
 
 // The fake transport https_get is given below: a table of the answers it
 // gives, by URL, and the URLs it was asked for, in order, one per line. An
-// answer with no status is a transport's failure, `body` its reason. A URL
-// it has no answer for fails the test.
+// answer with no status is a transport's failure, `body` its reason. An
+// answer with a status and no body gives fake_archive's bytes, which a C
+// string can't hold (a .tar.gz has zero bytes). A URL it has no answer for
+// fails the test.
 struct Fake_Answer {
     const char *url;
     s32 status;  // 0: the transport fails, of `kind`, `body` its reason
@@ -527,7 +529,8 @@ struct Fake_Answer {
 static const Fake_Answer *fake_answers;
 static s64 fake_answer_count;
 static String fake_asked;
-static u64 fake_limit;  // the limit the transport was last given
+static u64 fake_limit;       // the limit the transport was last given
+static String fake_archive;  // the body of an answer with none
 
 static bool fake_get_once(Arena *a, const Url *url, u64 limit, Http_Response *response, Net_Failure *failure) {
     fake_limit = limit;
@@ -544,7 +547,7 @@ static bool fake_get_once(Arena *a, const Url *url, u64 limit, Http_Response *re
         response->location = str(answer->location ? answer->location : "");
         response->content_encoding = str(answer->content_encoding ? answer->content_encoding : "");
         response->retry_after = str(answer->retry_after ? answer->retry_after : "");
-        response->body = str(answer->body ? answer->body : "");
+        response->body = answer->body ? str(answer->body) : fake_archive;
         return true;
     }
     test_fail(__FILE__, __LINE__, string_cstr(a, string_printf(a, "nothing answers " STR_FMT, STR_ARG(text))));
