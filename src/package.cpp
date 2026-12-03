@@ -1902,8 +1902,10 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
     if (!resolved && !reader.failed) {
         // A clash is NAME's line's to answer for, `utf8 can't go: `, only
         // when the lock with it resolves: it's the one NAME settled. One
-        // the lock has already, as a hand merge can leave it, or that can't
-        // be told, is said as rig get says it.
+        // the lock has already, as a hand merge can leave it, is said as rig
+        // get says it. When the lock with NAME's line can't be read (NAME's
+        // own tree not in the cache), which it is can't be told, so that's
+        // said: it says what to fetch first.
         array_add(&direct, *old);
         Remove_Reader again = {{cache, false, project.directory, nullptr, {}, {}}, project.dependencies, false};
         Array<Lock_Dependency> kept = {};
@@ -1912,7 +1914,11 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
                                     &again, &kept, &notes, &also);
         array_free(&again.trees.fetched);
         array_free(&again.trees.givers);
-        if (settled) why = string_printf(a, STR_FMT " can't go: " STR_FMT, STR_ARG(name), STR_ARG(why));
+        if (settled) {
+            why = string_printf(a, STR_FMT " can't go: " STR_FMT, STR_ARG(name), STR_ARG(why));
+        } else if (again.failed) {
+            why = also;
+        }
     }
     array_free(&direct);
     if (!resolved) {

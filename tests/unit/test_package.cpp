@@ -1713,6 +1713,19 @@ static void cached_tree(Arena *a, String cache, const char *checksum, const char
 #define REMOVE_JSON "json file://m/json v0.1.0 " SUM_JSON "\n"
 #define REMOVE_UTF8 "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_12 " via json\n"
 
+// More of command_remove_rules' trees: a utf8 v3.0.0 the cache lacks; a json
+// v0.2.0 whose utf8 v1.2.0's rig.lock isn't right; and a json v0.3.0 and a
+// v0.4.0 whose utf8 v1.2.0 the cache lacks, v0.4.0's line marked gitea;
+// and a json v0.5.0 whose utf8 v1.2.0 is at an https:// URL, unmarked.
+#define SUM_UTF8_30 RESOLVE_SUM("0f830000")
+#define SUM_JSON_BAD RESOLVE_SUM("15015bad")
+#define SUM_UTF8_BAD RESOLVE_SUM("0f812bad")
+#define SUM_JSON_FAR RESOLVE_SUM("15015fa0")
+#define SUM_JSON_GITEA RESOLVE_SUM("15015e1a")
+#define SUM_UTF8_FAR RESOLVE_SUM("0f812fa0")
+#define SUM_JSON_WEB RESOLVE_SUM("15015eb0")
+#define SUM_UTF8_WEB RESOLVE_SUM("0f812eb0")
+
 TEST(command_remove_rules) {
     // rig remove in a project of the test's own, under .build/tests, and a
     // cache of its own beside it (RIG_CACHE), never the user's. Its trees
@@ -1740,6 +1753,16 @@ TEST(command_remove_rules) {
     cached_tree(&a, cache, SUM_CHESS_10, "rig.lock 1\nmodule chess\nutf8 file://../utf8 v2.0.0 " SUM_UTF8_20 "\n");
     cached_tree(&a, cache, SUM_UTF8_20, nullptr);
     cached_tree(&a, cache, SUM_OTHER, nullptr);
+    cached_tree(&a, cache, SUM_JSON_BAD,
+                "rig.lock 1\nmodule json\nutf8 file://../utf8 v1.2.0 " SUM_UTF8_BAD "\n");
+    cached_tree(&a, cache, SUM_UTF8_BAD, "rig.lock 1\nbad line\n");
+    cached_tree(&a, cache, SUM_JSON_FAR,
+                "rig.lock 1\nmodule json\nutf8 file://../utf8 v1.2.0 " SUM_UTF8_FAR "\n");
+    cached_tree(&a, cache, SUM_JSON_GITEA,
+                "rig.lock 1\nmodule json\nutf8 https://code.example.org/me/utf8 gitea v1.2.0 " SUM_UTF8_FAR "\n");
+    cached_tree(&a, cache, SUM_JSON_WEB,
+                "rig.lock 1\nmodule json\nutf8 https://code.example.org/me/utf8 v1.2.0 " SUM_UTF8_WEB "\n");
+    cached_tree(&a, cache, SUM_UTF8_WEB, nullptr);
 
     // One name, no more and no fewer: 2, with the usage.
     CHECK(os_write_file(lock, str("rig.lock 1\n" REMOVE_BYTES REMOVE_JSON REMOVE_UTF8)));
@@ -1806,6 +1829,48 @@ TEST(command_remove_rules) {
               "choose one");
     CHECK_STR(file_text(&a, lock), merged);
 
+    // A direct utf8 v3.0.0 settling the clash, whose tree the cache lacks:
+    // whether it settled it can't be told without its lock, so that's said,
+    // not the clash as if the lock had it already.
+    const char *unread = "rig.lock 1\n" REMOVE_BYTES "chess file://m/chess v1.0.0 " SUM_CHESS_10 "\n" REMOVE_JSON
+                         "utf8 file://m/utf8 v3.0.0 " SUM_UTF8_30 "\n";
+    CHECK(os_write_file(lock, str(unread)));
+    CHECK_STR(remove_said(&a, project, "utf8"),
+              "status 1: 'utf8' (v3.0.0) isn't in the cache, and rig remove reads its rig.lock; run rig fetch "
+              "first");
+    CHECK_STR(file_text(&a, lock), unread);
+
+    // A library's lock that isn't right, reached once NAME's line is gone,
+    // is said alone: it's no clash for NAME's line to answer for.
+    const char *broken = "rig.lock 1\njson file://m/json v0.2.0 " SUM_JSON_BAD "\nutf8 file://m/utf8 v2.0.0 "
+                         SUM_UTF8_20 "\n";
+    CHECK(os_write_file(lock, str(broken)));
+    CHECK_STR(remove_said(&a, project, "utf8"),
+              string_cstr(&a, string_printf(&a,
+                                            "status 1: " STR_FMT ":2: expected a dependency, NAME URL TAG CHECKSUM, "
+                                            "as in 'json https://github.com/WoozChucky/rig-json v0.1.0 sha256-…'",
+                                            STR_ARG(path_join(&a, path_join(&a, cache, str(SUM_UTF8_BAD)),
+                                                              str("rig.lock"))))));
+    CHECK_STR(file_text(&a, lock), broken);
+
+    // A tree the cache lacks of a line only json's lock names, which rig
+    // fetch doesn't fetch, says the rig get that does, `--gitea ` before a
+    // marked line's URL.
+    const char *distant = "rig.lock 1\njson file://m/json v0.3.0 " SUM_JSON_FAR "\nutf8 file://m/utf8 v2.0.0 "
+                          SUM_UTF8_20 "\n";
+    CHECK(os_write_file(lock, str(distant)));
+    CHECK_STR(remove_said(&a, project, "utf8"),
+              "status 1: 'utf8' (v1.2.0), which json's rig.lock names, isn't in the cache, and rig fetch fetches "
+              "only rig.lock's lines; run rig get file://m/utf8@v1.2.0 first");
+    CHECK_STR(file_text(&a, lock), distant);
+    const char *distant_gitea = "rig.lock 1\njson file://m/json v0.4.0 " SUM_JSON_GITEA
+                                "\nutf8 file://m/utf8 v2.0.0 " SUM_UTF8_20 "\n";
+    CHECK(os_write_file(lock, str(distant_gitea)));
+    CHECK_STR(remove_said(&a, project, "utf8"),
+              "status 1: 'utf8' (v1.2.0), which json's rig.lock names, isn't in the cache, and rig fetch fetches "
+              "only rig.lock's lines; run rig get --gitea https://code.example.org/me/utf8@v1.2.0 first");
+    CHECK_STR(file_text(&a, lock), distant_gitea);
+
     // A direct utf8 that json needs at another tag stays, at json's tag,
     // via json, said as moved and no longer direct. Its copy rig vendor
     // made isn't said: its line stays.
@@ -1836,6 +1901,16 @@ TEST(command_remove_rules) {
               "changed utf8 v1.2.0: file://m/utf8 " SUM_UTF8_12 " (was file://m/utf8 " SUM_UTF8_N
               ") via json; it's no longer a direct dependency");
     CHECK_STR(file_text(&a, lock), json_aligned);
+    // Or with the gitea marker json's lock hasn't.
+    CHECK(os_write_file(lock, str("rig.lock 1\njson file://m/json v0.5.0 " SUM_JSON_WEB
+                                  "\nutf8 https://code.example.org/me/utf8 gitea v1.2.0 " SUM_UTF8_WEB "\n")));
+    CHECK_STR(remove_said(&a, project, "utf8"),
+              "changed utf8 v1.2.0: https://code.example.org/me/utf8 " SUM_UTF8_WEB
+              " (was https://code.example.org/me/utf8 gitea " SUM_UTF8_WEB
+              ") via json; it's no longer a direct dependency");
+    CHECK_STR(file_text(&a, lock), "rig.lock 1\n"
+                                   "json  file://m/json                     v0.5.0  " SUM_JSON_WEB "\n"
+                                   "utf8  https://code.example.org/me/utf8  v1.2.0  " SUM_UTF8_WEB "  via json\n");
 
     // With no direct line left, no library's lock is read, so no cache is
     // needed: a relative RIG_CACHE, which names none, is no matter. With
@@ -1857,9 +1932,10 @@ TEST(command_remove_rules) {
     // json removed takes utf8 and bytes with it, the rest of the lock kept
     // byte for byte, from a directory below the project's top too. The
     // copies rig vendor made of json and bytes, lines that went, are left,
-    // and said in their names' order; utf8's, with no marker, the
+    // and said in their names' order, not the lock's (json's line above
+    // bytes', as a hand edit leaves it); utf8's, with no marker, the
     // project's own, is neither.
-    CHECK(os_write_file(lock, str("# mine\nrig.lock 1\n" REMOVE_BYTES REMOVE_JSON REMOVE_UTF8)));
+    CHECK(os_write_file(lock, str("# mine\nrig.lock 1\n" REMOVE_JSON REMOVE_BYTES REMOVE_UTF8)));
     String vendored = path_join(&a, project, str("modules/json"));
     CHECK(os_make_directories(vendored));
     CHECK(os_write_file(path_join(&a, vendored, str(".rig-vendor")), str("# made by rig vendor\n")));

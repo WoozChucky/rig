@@ -228,9 +228,10 @@ String lock_write_dependencies(Arena *a, String text, Array<Lock_Dependency> lin
 
 // Whether the dependency lines `x` and `y` are the same words, in any
 // order: one line of each name, with the same URL, tag, checksum, marker and
-// via, its names in the same order. rig get and rig remove write nothing
-// when the lines rebuilt are the ones read (lock_resolve), however the lock
-// is aligned; a via in another order is written again, sorted.
+// via, its names in the same order. rig get writes nothing when the lines
+// rebuilt are the ones read (lock_resolve), however the lock is aligned; a
+// via in another order is written again, sorted. rig remove always changes
+// the lock, as NAME's line goes or loses being direct.
 bool lock_lines_equal(Array<Lock_Dependency> x, Array<Lock_Dependency> y);
 
 // What changed from the dependency lines `before` to `after`, a line of
@@ -536,7 +537,9 @@ int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String 
 //     can't go: chess wants utf8 v2.0.0 but json wants utf8 v1.2.0; run rig
 //     get URL@TAG to choose one`, the direct lines walked in name order, or
 //     lock_resolve's message alone for one the lock has with NAME's line
-//     too, as a hand merge can leave it;
+//     too, as a hand merge can leave it; when the lock with NAME's line
+//     can't be read (NAME's own tree not in the cache), that failure, which
+//     says what to fetch first;
 //   - the lock written as rig get writes it (lock_write_dependencies,
 //     through rig.lock.partial-PID and os_replace_file), its failure said as
 //     rig get says it.
