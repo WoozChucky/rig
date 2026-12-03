@@ -593,6 +593,30 @@ TEST(fetch_files_failures) {
               "limiting how often it's asked, so try again later");
     CHECK_STR(fetch_failed(&a, "https://github.com/o/r", "v1", true, answers, count),
               "cannot fetch https://github.com/o/r/archive/refs/tags/v1.tar.gz: github.com refused the connection");
+
+    // GitLab answers a project that isn't there, or isn't public, with a
+    // redirect to its sign-in page, not a 404: said as a 404 is, whatever
+    // the page answers (a 403 to rig's User-Agent, a 200 to a browser's),
+    // never as the host limiting how often it's asked.
+    static const Fake_Answer sign_in[] = {
+        {"https://gitlab.com/no-such/nope/-/archive/v1/nope-v1.tar.gz", 302, "https://gitlab.com/users/sign_in",
+         nullptr, nullptr, "", NET_ANSWER},
+        {"https://gitlab.com/users/sign_in", 403, nullptr, nullptr, nullptr, "", NET_ANSWER},
+    };
+    CHECK_STR(fetch_failed(&a, "https://gitlab.com/no-such/nope", "v1", true, sign_in, 2),
+              "https://gitlab.com/no-such/nope has no tag 'v1', or isn't a public repository (redirected to "
+              "https://gitlab.com/users/sign_in)");
+    CHECK_STR(fetch_failed(&a, "https://gitlab.com/no-such/nope", "v1", false, sign_in, 2),
+              ": https://gitlab.com/no-such/nope has no tag 'v1', or isn't a public repository (redirected to "
+              "https://gitlab.com/users/sign_in)");
+    static const Fake_Answer sign_in_page[] = {
+        {"https://gitlab.com/g/private/-/archive/v1/private-v1.tar.gz", 302, "/users/sign_in", nullptr, nullptr, "",
+         NET_ANSWER},
+        {"https://gitlab.com/users/sign_in", 200, nullptr, nullptr, nullptr, "<!DOCTYPE html>", NET_ANSWER},
+    };
+    CHECK_STR(fetch_failed(&a, "https://gitlab.com/g/private", "v1", true, sign_in_page, 2),
+              "https://gitlab.com/g/private has no tag 'v1', or isn't a public repository (redirected to "
+              "https://gitlab.com/users/sign_in)");
     arena_free(&a);
 }
 
@@ -667,12 +691,13 @@ static void get_no_usage() {}
 
 // command_get_in in the project `project`, for the words `first` and
 // `second` (none when null), its archives from the fake transport: what it
-// says it did, or "status N" when it fails.
+// says it did, or "status N: ERROR" when it fails, ERROR what rig get says
+// after `rig: error: `.
 static const char *get_said(Arena *a, String project, const char *first, const char *second) {
     String words[] = {str(first), second ? str(second) : String{}};
-    String said = {};
-    int status = command_get_in(a, {words, second ? 2 : 1, 2}, get_no_usage, project, fake_get_once, &said);
-    return string_cstr(a, status ? string_printf(a, "status %d", status) : said);
+    String said = {}, error = {};
+    int status = command_get_in(a, {words, second ? 2 : 1, 2}, get_no_usage, project, fake_get_once, &said, &error);
+    return string_cstr(a, status ? string_printf(a, "status %d: " STR_FMT, status, STR_ARG(error)) : said);
 }
 
 // The text of the file at `path`, as a C string for CHECK_STR.
@@ -764,7 +789,9 @@ TEST(command_get_https) {
     String other = string_printf(&a, "rig.lock 1\ny https://codeberg.org/me/rig-y v1 " STR_FMT "\n",
                                  STR_ARG(checksum));
     CHECK(os_write_file(lock, other));
-    CHECK_STR(get_said(&a, project, "--gitea", "https://git.example.org/me/rig-x@v1"), "status 1");
+    CHECK_STR(get_said(&a, project, "--gitea", "https://git.example.org/me/rig-x@v1"),
+              "status 1: 'x' (v1) has the files of 'y', which rig.lock has already, its checksum the same; a library "
+              "has one name in a project");
     CHECK_STR(file_text(&a, lock), string_cstr(&a, other));
 
     fake_archive = {};

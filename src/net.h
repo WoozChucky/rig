@@ -11,7 +11,7 @@
 //   - the gate (net_permit), which lets only rig get and rig fetch reach
 //     the network;
 //   - what the transports share: the reasons a failure gives
-//     (net_failure), the reading of an answer to the connection's close
+//     (net_failure), the reading of an answer to its end
 //     (http_read_answer), and where Linux looks for CA certificates
 //     (ca_bundle_candidates).
 // All of these are the same on both hosts, and none opens a connection
@@ -176,12 +176,13 @@ extern bool net_assert_permitted;
 // The bytes of Linux's GET of `url` (spec 10.9), in the arena: HTTP/1.1,
 // with Host (the port in it unless 443), User-Agent: rig/VERSION (the
 // build stamp's), Accept: */*, Accept-Encoding: identity, so the archive
-// comes as it is, and Connection: close, so the answer ends at the
-// connection's close.
+// comes as it is, and Connection: close, so the server closes the
+// connection after its answer (which http_read_answer doesn't wait for
+// when the answer's framing ends it first).
 String http_request_text(Arena *a, const Url *url);
 
-// Reads `raw`, the whole of an answer from `host`, read until the
-// connection closed, into *response (spec 10.9), its strings slices of raw
+// Reads `raw`, the whole of an answer from `host`, as http_read_answer
+// read it, into *response (spec 10.9), its strings slices of raw
 // or in the arena: the status line, HTTP/1.x and a status, 100 to 599; the
 // headers, whose names are in any case, a bare LF ending a line as a CRLF
 // does, and which with the status lines are at most HTTP_MAX_HEADER_BYTES;
@@ -251,12 +252,13 @@ enum Net_Fault {
     NET_CERTIFICATE_DATE,       // a TLS failure: github.com's certificate has expired or isn't valid yet
     NET_HANDSHAKE,              // a TLS failure: the handshake with github.com failed
     NET_HEADERS_TOO_LONG,       // github.com's answer isn't HTTP rig reads: its headers are longer than 64 KiB
+    NET_UNREADABLE,             // github.com's answer isn't HTTP rig reads: WinHTTP couldn't read it (Windows')
     NET_CUT_SHORT,              // the answer was cut short
 };
 
 // `fault` with `host`, as a transport's failure (spec 10.9), its reason in
 // the arena: the sentence beside its name above, its kind the first six's
-// NET_NO_CONNECTION, the next four's NET_TLS, and the last two's
+// NET_NO_CONNECTION, the next four's NET_TLS, and the last three's
 // NET_ANSWER.
 Net_Failure net_failure(Arena *a, Net_Fault fault, String host);
 
@@ -279,23 +281,38 @@ Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file);
 // control bytes escaped.
 Net_Failure ca_bundle_failure(Arena *a, String host, String ssl_cert_file);
 
+// Room for the next read in `bytes`, an answer, or a body, read so far
+// into an array on the heap, ARENA_ADOPT_ROOM bytes left at its start for
+// arena_adopt, when it's full: its room for them doubled, at least to
+// HTTP_MAX_HEADER_BYTES, but never past one byte more than `most`, which
+// is enough to see they're past it. Both transports read so.
+void net_make_room(Array<u8> *bytes, u64 most);
+
 // One read of a transport's connection, into the `room` bytes at `buffer`:
 // how many bytes it read, 0 at the answer's end, when the connection
 // closed, or -1 with *failure.
 typedef s64 (*Net_Read)(void *context, u8 *buffer, s64 room, Net_Failure *failure);
 
-// Reads the answer from `host` through `read` until the connection closes,
-// then parses it with http_parse_response into *response, its strings in
-// the arena; false with *failure, the reader's, or http_parse_response's
-// reason as NET_ANSWER. Linux's transport reads so, and as the answer is
-// read whole before it's parsed, the reading itself is bounded (spec 9.4):
-// the first time it holds more than HTTP_MAX_HEADER_BYTES, what it holds is
-// parsed, and a failure there but `the answer was cut short` (headers past
-// 64 KiB, a Content-Length past `limit`) is the answer's, and nothing more
-// is read; and it never holds more than `limit`, an eighth of it again for
-// a chunked body's framing, and HTTP_MAX_HEADER_BYTES, past which it's
-// http_too_big's. So a server whose headers or body never end can't fill
-// the memory.
+// Reads the answer from `host` through `read` to its end, then parses it
+// with http_parse_response into *response, its strings in the arena; false
+// with *failure, the reader's, or http_parse_response's reason as
+// NET_ANSWER. Linux's transport reads so. Its end is where its framing says
+// (RFC 9112 section 6.3), once its headers have come: at the headers, for
+// a 204 or a 304; after Content-Length's bytes; past a chunked body's last
+// chunk and the trailers' blank line; or, for a body with neither, the
+// connection's close. So a server that answers whole and keeps the
+// connection open isn't waited for, as WinHTTP doesn't wait for it either.
+// A chunked body that goes wrong (a size that isn't hex, data that doesn't
+// end at a line break) ends the reading there too, for http_parse_response
+// to say why. As the answer is read whole before it's parsed, the reading
+// is bounded (spec 9.4): until the headers have ended, what it holds is
+// parsed each time a line may have ended, and once past
+// HTTP_MAX_HEADER_BYTES, and a failure there but `the answer was cut
+// short` (headers past 64 KiB, two Content-Lengths, a Content-Length past
+// `limit`) is the answer's, and nothing more is read; and it never holds
+// more than `limit`, an eighth of it again for a chunked body's framing,
+// and HTTP_MAX_HEADER_BYTES, past which it's http_too_big's. So a server
+// whose headers or body never end can't fill the memory.
 bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *context, Http_Response *response,
                       Net_Failure *failure);
 
@@ -320,20 +337,32 @@ bool net_get_once(Arena *a, const Url *url, u64 limit, Http_Response *response, 
 // then its name (0x10), then its dates (0x20), and the handshake with none
 // of them, as when a server sends a TLS alert, or answers in plain HTTP
 // (the channel's flag, 0x80000000). ERROR_WINHTTP_TIMEOUT (12002) is the
-// connection's, as WinHTTP gives it while connecting; net_get_once says a
-// timeout while reading the answer itself. An error rig doesn't know is a
+// connection's, as WinHTTP gives it while connecting; a timeout once
+// connected is winhttp_request_failure's. An error rig doesn't know is a
 // lost connection, as is 12030, which WinHTTP gives for a connection reset
 // in the handshake too: a failure there that isn't TLS's own can't be told
 // from one that is.
 Net_Failure winhttp_failure(Arena *a, u32 error, u32 secure_flags, String host);
 
-// winhttp_failure, for an error WinHTTP gives once the request is sent,
-// as the answer comes: a timeout then is the answer's (NET_READ_TIMEOUT),
-// not the connection's; and while the body is read (`body`), an answer
-// WinHTTP can't read (12152, ERROR_WINHTTP_INVALID_SERVER_RESPONSE, as when
-// a chunked body stops before its last chunk) is cut short, as Linux's
-// http_parse_response says it. Pure.
-Net_Failure winhttp_answer_failure(Arena *a, u32 error, u32 secure_flags, bool body, String host);
+// How far a WinHTTP request had got when it failed
+// (winhttp_request_failure).
+enum Winhttp_Stage {
+    WINHTTP_CONNECTING,  // finding the host and connecting to it
+    WINHTTP_CONNECTED,   // connected (WinHTTP's status callback said so): the TLS handshake and the request
+    WINHTTP_ANSWERING,   // the request sent: the answer's status line and headers
+    WINHTTP_READING,     // the answer's body
+};
+
+// winhttp_failure, for an error WinHTTP gives at `stage` of a request. A
+// timeout once connected is the answer's, `stopped sending for 60
+// seconds`, as on Linux, not the connection's: a server that takes the
+// connection and never answers the TLS handshake gives one after WinHTTP's
+// receive timeout, NET_READ_SECONDS. An answer WinHTTP can't read (12152,
+// ERROR_WINHTTP_INVALID_SERVER_RESPONSE) is, before its body, one that
+// isn't HTTP rig reads (NET_UNREADABLE: a status line WinHTTP can't parse,
+// say), and in its body, cut short, as Linux's http_parse_response says a
+// chunked body that stops before its last chunk. Pure.
+Net_Failure winhttp_request_failure(Arena *a, u32 error, u32 secure_flags, Winhttp_Stage stage, String host);
 
 // Whether an answer of HTTP `status` whose body WinHTTP read to its end,
 // `got` bytes, was cut short, as Linux's http_parse_response says it is:

@@ -8,24 +8,31 @@
 
 #include "net.h"
 
+#include <windows.h>  // before winhttp.h, which uses its types
 #include <winhttp.h>
 
 #include "version.h"  // build_stamp, for User-Agent
 
 // What WinHTTP's status callback tells a request (net_get_once's context):
 // the flags of a secure failure, which say what was wrong with the
-// certificate, as GetLastError's 12175 doesn't.
+// certificate, as GetLastError's 12175 doesn't; and whether it connected to
+// the server, as WinHttpSendRequest, which connects, does the TLS handshake
+// and sends, doesn't say how far it got when it fails.
 struct Winhttp_Request {
     DWORD secure_flags;
+    bool connected;
 };
 
-// WinHTTP's status callback, asked only for secure failures: their flags
-// into the request's context. In WinHTTP's synchronous mode, which rig
-// uses, it's called on the thread that made the call that failed, before
-// that call returns.
+// WinHTTP's status callback, asked only for secure failures and the
+// connection's being made: the failure's flags, or that it connected, into
+// the request's context. In WinHTTP's synchronous mode, which rig uses,
+// it's called on the thread that made the call, before that call returns.
 static void CALLBACK winhttp_status(HINTERNET, DWORD_PTR context, DWORD status, void *information, DWORD length) {
-    if (status != WINHTTP_CALLBACK_STATUS_SECURE_FAILURE || !context || !information || length < sizeof(DWORD)) return;
-    ((Winhttp_Request *)context)->secure_flags |= *(DWORD *)information;
+    if (!context) return;
+    Winhttp_Request *request = (Winhttp_Request *)context;
+    if (status == WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER) request->connected = true;
+    if (status != WINHTTP_CALLBACK_STATUS_SECURE_FAILURE || !information || length < sizeof(DWORD)) return;
+    request->secure_flags |= *(DWORD *)information;
 }
 
 Net_Failure winhttp_failure(Arena *a, u32 error, u32 secure_flags, String host) {
@@ -54,9 +61,14 @@ Net_Failure winhttp_failure(Arena *a, u32 error, u32 secure_flags, String host) 
     return net_failure(a, fault, host);
 }
 
-Net_Failure winhttp_answer_failure(Arena *a, u32 error, u32 secure_flags, bool body, String host) {
-    if (error == ERROR_WINHTTP_TIMEOUT) return net_failure(a, NET_READ_TIMEOUT, host);
-    if (body && error == ERROR_WINHTTP_INVALID_SERVER_RESPONSE) return net_failure(a, NET_CUT_SHORT, host);
+Net_Failure winhttp_request_failure(Arena *a, u32 error, u32 secure_flags, Winhttp_Stage stage, String host) {
+    if (error == ERROR_WINHTTP_TIMEOUT && stage != WINHTTP_CONNECTING) return net_failure(a, NET_READ_TIMEOUT, host);
+    if (error == ERROR_WINHTTP_INVALID_SERVER_RESPONSE && stage == WINHTTP_ANSWERING) {
+        return net_failure(a, NET_UNREADABLE, host);
+    }
+    if (error == ERROR_WINHTTP_INVALID_SERVER_RESPONSE && stage == WINHTTP_READING) {
+        return net_failure(a, NET_CUT_SHORT, host);
+    }
     return winhttp_failure(a, error, secure_flags, host);
 }
 
@@ -132,17 +144,18 @@ static bool winhttp_request(Arena *a, HINTERNET connection, const Url *url, u64 
                WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &features, sizeof features) &&
                WinHttpSetOption(request, WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE, &header_bytes,
                                 sizeof header_bytes) &&
-               WinHttpSetStatusCallback(request, winhttp_status, WINHTTP_CALLBACK_FLAG_SECURE_FAILURE, 0) !=
-                   WINHTTP_INVALID_STATUS_CALLBACK;
+               WinHttpSetStatusCallback(request, winhttp_status,
+                                        WINHTTP_CALLBACK_FLAG_SECURE_FAILURE | WINHTTP_CALLBACK_FLAG_CONNECT_TO_SERVER,
+                                        0) != WINHTTP_INVALID_STATUS_CALLBACK;
     // The headers of spec 10.9's request that WinHTTP doesn't send itself:
     // it sends Host, and the session's User-Agent.
     const wchar_t *headers = L"Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n";
     bool ok = set &&
               WinHttpSendRequest(request, headers, (DWORD)-1, WINHTTP_NO_REQUEST_DATA, 0, 0, (DWORD_PTR)&context);
-    // While it connects and sends, a timeout is the connection's
-    // (winhttp_failure); once it's sent, while the answer comes, the
-    // answer's (winhttp_answer_failure).
-    bool answering = ok;
+    // How far it got, which says what a failure means
+    // (winhttp_request_failure): connecting, connected (the handshake and
+    // the request), then, once the request is sent, the answer.
+    Winhttp_Stage stage = ok ? WINHTTP_ANSWERING : context.connected ? WINHTTP_CONNECTED : WINHTTP_CONNECTING;
     ok = ok && WinHttpReceiveResponse(request, nullptr);
     DWORD status = 0, size = sizeof status;
     ok = ok && WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
@@ -163,19 +176,11 @@ static bool winhttp_request(Arena *a, HINTERNET connection, const Url *url, u64 
     // A limit too large to matter is held to HTTP_TOO_BIG, so one byte
     // more can't overflow.
     u64 most = limit < HTTP_TOO_BIG ? limit : HTTP_TOO_BIG;
-    bool reading = ok;  // whether a failure from here on is the body's
+    if (ok) stage = WINHTTP_READING;
     Array<u8> body = {};
     for (s64 i = 0; ok && i < ARENA_ADOPT_ROOM; i++) array_add(&body, (u8)0);
     while (ok && !too_big) {
-        if (body.count == body.capacity) {
-            // Its room for the body doubled, at least to 64 KiB, but never
-            // past one byte more than `limit`, which is enough to see it's
-            // past.
-            u64 room = (u64)(body.capacity - ARENA_ADOPT_ROOM) * 2;
-            if (room < 64 * 1024) room = 64 * 1024;
-            if (room > most) room = most + 1;
-            array_reserve(&body, ARENA_ADOPT_ROOM + (s64)room);
-        }
+        net_make_room(&body, most);
         // At most 1 GiB a read, which a DWORD holds.
         s64 room = body.capacity - body.count;
         DWORD got = 0;
@@ -214,8 +219,7 @@ static bool winhttp_request(Arena *a, HINTERNET connection, const Url *url, u64 
         return false;
     }
     if (!ok) {
-        *failure = answering ? winhttp_answer_failure(a, error, context.secure_flags, reading, url->host)
-                             : winhttp_failure(a, error, context.secure_flags, url->host);
+        *failure = winhttp_request_failure(a, error, context.secure_flags, stage, url->host);
         return false;
     }
     return true;

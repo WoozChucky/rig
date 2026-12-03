@@ -943,6 +943,68 @@ TEST(http_read_answer_pieces) {
     arena_free(&a);
 }
 
+TEST(http_read_answer_stops_at_its_end) {
+    // An answer whose framing says where it ends is read to there, and no
+    // further: a server that keeps the connection open after it (the fake
+    // reader then fails, as a read that waited 60 seconds does) has still
+    // answered. Only a body with neither Content-Length nor chunking runs to
+    // the close.
+    Arena a = arena_make();
+    Fake_Reader reader = {str("HTTP/1.1 404 Not Found\r\nContent-Length: 5\r\n\r\nhello"), 0, true, 7, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "404 [] hello");
+    reader = {str("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"), 0, true, 100, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "200 [] ");
+    // Chunked, a byte a read, in a chunk's size its extension, then the
+    // last chunk and a trailer, to the blank line after them.
+    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;x=y\r\nhel\r\n2\nlo\n0\r\nT: 1\r\n\r\n"), 0,
+              true, 1, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "200 [] hello");
+    // A chunk of more than 15 bytes, its size two hex digits, read in
+    // pieces that split it.
+    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1A\r\nabcdefghijklmnopqrstuvwxyz\r\n0\r\n\r\n"),
+              0, true, 5, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "200 [] abcdefghijklmnopqrstuvwxyz");
+    // A redirect, after a 1xx answer, and a 204 and a 304, which end at
+    // their headers whatever their Content-Length says.
+    reader = {str("HTTP/1.1 100 Continue\r\n\r\n"
+                  "HTTP/1.1 302 Found\r\nLocation: /x\r\nContent-Length: 0\r\n\r\n"),
+              0, true, 10, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "302 [/x] ");
+    reader = {str("HTTP/1.1 204 No Content\r\n\r\n"), 0, true, 100, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "204 [] ");
+    reader = {str("HTTP/1.1 304 Not Modified\r\nContent-Length: 99\r\n\r\n"), 0, true, 100, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "304 [] ");
+    // A chunked body that goes wrong is said at once, without waiting for
+    // the close: a size that isn't hex, and a chunk's data with more after
+    // it than its line break.
+    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"), 0, true, 100, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES),
+              "answer: h's answer isn't HTTP rig reads: its chunk size 'zz' isn't hex");
+    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhello\r\n"), 0, true, 100, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES),
+              "answer: h's answer isn't HTTP rig reads: a chunk doesn't end where its size says");
+    // Headers rig refuses are refused once they've ended, without waiting.
+    reader = {str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n"), 0, true, 100, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES),
+              "answer: h's answer isn't HTTP rig reads: it has two Content-Lengths, 5 and 6");
+    // Not yet at its end: a body short of its Content-Length, a chunked
+    // body before its last chunk or before the blank line after it, a 1xx
+    // answer alone, and a body with no framing, which only the close ends.
+    const char *unended[] = {
+        "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nT: 1\r\n",
+        "HTTP/1.1 100 Continue\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n\r\nhello",
+    };
+    for (const char *head : unended) {
+        reader = {str(head), 0, true, 3, 0};
+        CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "no connection: h stopped sending for 60 seconds");
+    }
+    arena_free(&a);
+}
+
 TEST(http_read_answer_bounds) {
     Arena a = arena_make();
     s64 piece = 1 << 20;
@@ -1020,6 +1082,8 @@ TEST(net_failure_reasons) {
               "TLS: a TLS failure: the handshake with github.com failed");
     CHECK_STR(failure_text(&a, net_failure(&a, NET_HEADERS_TOO_LONG, host)),
               "answer: github.com's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_UNREADABLE, host)),
+              "answer: github.com's answer isn't HTTP rig reads: WinHTTP couldn't read it");
     CHECK_STR(failure_text(&a, net_failure(&a, NET_CUT_SHORT, host)), "answer: the answer was cut short");
     arena_free(&a);
 }
@@ -1096,26 +1160,32 @@ TEST(winhttp_failure_reasons) {
     arena_free(&a);
 }
 
-// winhttp_answer_failure's answer for `error`, `body` saying whether the
-// body was being read.
-static const char *winhttp_answer_said(Arena *a, u32 error, bool body) {
-    return failure_text(a, winhttp_answer_failure(a, error, 0, body, str("h")));
+// winhttp_request_failure's answer for `error` at `stage`.
+static const char *winhttp_request_said(Arena *a, u32 error, Winhttp_Stage stage) {
+    return failure_text(a, winhttp_request_failure(a, error, 0, stage, str("h")));
 }
 
-// Once the request is sent, a timeout is the answer's, and an answer
-// WinHTTP can't read in the body (12152, as when a chunked body stops
-// before its last chunk) is cut short, as Linux says it; before the body,
-// 12152 is what it was. Any other error is winhttp_failure's.
-TEST(winhttp_answer_failure_reasons) {
+// A timeout while connecting is the connection's; once connected, in the
+// TLS handshake (a server that takes the connection and never answers
+// it), the request or the answer, it's the answer's, as Linux says it. An
+// answer WinHTTP can't read (12152) is one rig doesn't read before its body
+// (a status line WinHTTP can't parse, say), and cut short in it (a chunked
+// body that stops before its last chunk), as Linux says each. Any other
+// error is winhttp_failure's.
+TEST(winhttp_request_failure_reasons) {
     Arena a = arena_make();
-    CHECK_STR(winhttp_answer_said(&a, 12002, false), "no connection: h stopped sending for 60 seconds");
-    CHECK_STR(winhttp_answer_said(&a, 12002, true), "no connection: h stopped sending for 60 seconds");
-    CHECK_STR(winhttp_answer_said(&a, 12152, true), "answer: the answer was cut short");
-    CHECK_STR(winhttp_answer_said(&a, 12152, false), "no connection: the connection to h was lost");
-    CHECK_STR(winhttp_answer_said(&a, 12030, true), "no connection: the connection to h was lost");
-    CHECK_STR(winhttp_answer_said(&a, 12182, false),
+    CHECK_STR(winhttp_request_said(&a, 12002, WINHTTP_CONNECTING), "no connection: h didn't answer in 30 seconds");
+    CHECK_STR(winhttp_request_said(&a, 12002, WINHTTP_CONNECTED), "no connection: h stopped sending for 60 seconds");
+    CHECK_STR(winhttp_request_said(&a, 12002, WINHTTP_ANSWERING), "no connection: h stopped sending for 60 seconds");
+    CHECK_STR(winhttp_request_said(&a, 12002, WINHTTP_READING), "no connection: h stopped sending for 60 seconds");
+    CHECK_STR(winhttp_request_said(&a, 12152, WINHTTP_ANSWERING),
+              "answer: h's answer isn't HTTP rig reads: WinHTTP couldn't read it");
+    CHECK_STR(winhttp_request_said(&a, 12152, WINHTTP_READING), "answer: the answer was cut short");
+    CHECK_STR(winhttp_request_said(&a, 12030, WINHTTP_READING), "no connection: the connection to h was lost");
+    CHECK_STR(winhttp_request_said(&a, 12029, WINHTTP_CONNECTING), "no connection: h refused the connection");
+    CHECK_STR(winhttp_request_said(&a, 12182, WINHTTP_ANSWERING),
               "answer: h's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
-    CHECK_STR(failure_text(&a, winhttp_answer_failure(&a, 12175, 0x10, false, str("h"))),
+    CHECK_STR(failure_text(&a, winhttp_request_failure(&a, 12175, 0x10, WINHTTP_CONNECTED, str("h"))),
               "TLS: a TLS failure: h's certificate is for another name");
     arena_free(&a);
 }

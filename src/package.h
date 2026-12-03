@@ -125,8 +125,13 @@ bool host_archive_url(Arena *a, const Library_Source *library, bool from_get, St
 //   : 'git.example.org' isn't a host rig knows ...   (host_archive_url's, in a lock line's words)
 //   : cannot fetch https://github.com/o/rig-x/archive/refs/tags/v1.tar.gz: REASON   (https_get's reason)
 //   : https://github.com/o/rig-x has no tag 'v9', or isn't a public repository (HTTP 404 from URL)
-// the last for a 404 or a 410, URL being the one that answered, after any
-// redirects (for GitHub, codeload.github.com's). An https:// URL's
+//   : https://gitlab.com/o/x has no tag 'v9', or isn't a public repository (redirected to
+//     https://gitlab.com/users/sign_in)
+// the first of these two for a 404 or a 410, URL being the one that
+// answered, after any redirects (for GitHub, codeload.github.com's); the
+// second for a fetch redirected to GitLab's sign-in page, whatever that
+// answers, which is how gitlab.com answers for a project that isn't there
+// or isn't public. An https:// URL's
 // refusals and failures, when `from_get`, are the whole of a message, in
 // rig get's words: rig get may not know the library's name yet, so it says
 // them without one. `get_once` is the transport https_get is given: the
@@ -271,7 +276,9 @@ Get_Change get_lock_line(const Lock_Dependency *old, String name, const Library_
 //   - the library's files (fetch_files): for an https:// URL, its host and
 //     its shape (host_archive_url), the URL marked as get_marks_gitea says,
 //     then its archive fetched, each failure said alone, in rig get's
-//     words, `cannot fetch ARCHIVE_URL: REASON`; for a file:// URL, said as
+//     words, `cannot fetch ARCHIVE_URL: REASON`, or for a missing tag or
+//     repository `URL has no tag 'TAG', or isn't a public repository (HTTP
+//     404 from URL)` (fetch_files' forms); for a file:// URL, said as
 //     rig fetch says them, the library named by as NAME or its URL's last
 //     segment until its files name it; and for both, an archive rig doesn't
 //     take, `SOURCE: WHY`, SOURCE its path or its URL; then a module.rig at
@@ -327,7 +334,9 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)());
 // command_get's work once the network is permitted, for its unit test: the
 // project found from `directory` (rig get's is "."), an https:// URL's
 // archive fetched with `get_once` (net_get_once, or a unit test's fake
-// transport), and what it did, the line command_get prints on stdout, in
-// *said (empty on a failure). Returns command_get's exit status.
+// transport), what it did, the line command_get prints on stdout, in
+// *said (empty on a failure), and why it failed, the message command_get
+// prints after `rig: error: `, in *error (empty unless the status is 1).
+// Returns command_get's exit status.
 int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, Net_Get_Once get_once,
-                   String *said);
+                   String *said, String *error);

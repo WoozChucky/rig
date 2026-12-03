@@ -198,6 +198,8 @@ rm -f ~/.local/bin/rig
 
 From the release after 0.3.0 on, Rig needs nothing installed besides itself. `rig build` links a program with the linker and Rig's runtime beside `rig`, against the C runtime every system has, as section 10.6 of [the specification](/spec/implementation#106-linking) says: on Windows (10 or later) the Universal C Runtime, `ucrtbase.dll`, and `kernel32.dll`; on Linux glibc's shared libraries, `libc.so.6` and `libm.so.6`. Visual Studio and glibc's development files aren't needed, and aren't read when they are installed.
 
+Fetching libraries over HTTPS, `rig get` and `rig fetch` of an `https://` URL, checks the host's certificate against the authorities the system trusts, as section 10.9 of [the specification](/spec/implementation#109-libraries-riglock-the-cache-and-the-checksum) says. Windows has them. On Linux they're the CA certificates most systems have, which the `ca-certificates` package installs (`sudo apt install ca-certificates` on Debian and Ubuntu, `sudo dnf install ca-certificates` on Fedora), or those of the file `SSL_CERT_FILE` names; a minimal container image may have none. Building needs neither.
+
 0.3.0 and earlier releases link with the platform's development files, so each system needs them:
 
 - **Windows** needs Visual Studio, or its free [Build Tools](https://visualstudio.microsoft.com/downloads/), with the **Desktop development with C++** workload: it brings the C runtime, the Windows SDK and Microsoft's linker, `link.exe`. Rig links with the newest installation's `link.exe`, or with the `lld-link.exe` beside `rig.exe` when the installation has none, against the same libraries.

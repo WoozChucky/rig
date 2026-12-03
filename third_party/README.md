@@ -9,6 +9,6 @@ Rig's compiler links LLVM's libraries statically, and its release archives ship 
 | `mbedtls/LICENSE` | `LICENSE-MBEDTLS.txt`, in the Linux archive only | `LICENSE` of the mbedTLS 4.1.2 release |
 | `mbedtls/tf-psa-crypto/LICENSE` | `LICENSE-TF-PSA-CRYPTO.txt`, in the Linux archive only | `tf-psa-crypto/LICENSE` of the mbedTLS 4.1.2 release (TF-PSA-Crypto 1.1.2) |
 
-They are copied byte for byte. LLVM's release archives, which `scripts/get_llvm.sh` and `get_llvm.bat` download, don't include them. When the scripts' pinned version changes, copy the new release's two files here and change the tag above.
+LLVM's and lld's licences, the first two, are copied by hand, byte for byte: LLVM's release archives, which `scripts/get_llvm.sh` and `get_llvm.bat` download, don't include them. When those scripts' pinned version changes, copy the new release's two files here and change the tag above. mbedTLS's and TF-PSA-Crypto's, the last two, come with the rest of `mbedtls/`, below.
 
 `mbedtls/` is upstream's source of mbedTLS 4.1.2 LTS and of TF-PSA-Crypto 1.1.2, which its release carries in `tf-psa-crypto/`: the subset `build.sh` compiles, the `.c` and `.h` files of the directories `scripts/get_mbedtls.sh` lists, with the two licences, byte for byte and at their paths in the release, its default configs included. That script is the only way it changes: it downloads the pinned release, checks its SHA-256, and copies the subset in again, so never edit a file here. When its pinned version changes, run it and change the versions above.

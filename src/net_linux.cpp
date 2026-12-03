@@ -4,7 +4,8 @@
 // connects to the host itself. The CA certificates it trusts are the
 // system's, from the first of ca_bundle_candidates that holds any, or
 // SSL_CERT_FILE's. The answer is HTTP/1.1, which rig reads itself
-// (http_read_answer), to the connection's close.
+// (http_read_answer), to the end its framing gives, or to the connection's
+// close.
 //
 // The socket is non-blocking, and every wait on it goes through poll with
 // a time: NET_CONNECT_SECONDS to connect, NET_READ_SECONDS for each piece
@@ -198,10 +199,10 @@ static int net_tls_receive(void *context, unsigned char *buffer, size_t length) 
     }
 }
 
-// http_read_answer's reader: the answer's bytes, decrypted. Its end is the
-// server's close_notify, a clean close, or a TCP close without a
-// close_notify (MBEDTLS_ERR_SSL_CONN_EOF), which many servers send:
-// whether the answer was whole is its framing's to say. A session ticket
+// http_read_answer's reader: the answer's bytes, decrypted. The
+// connection's end is the server's close_notify, a clean close, or a TCP
+// close without a close_notify (MBEDTLS_ERR_SSL_CONN_EOF), which many
+// servers send: whether the answer was whole is its framing's to say. A session ticket
 // (TLS 1.3's, which mbedTLS 4.1 hands back once or twice a connection) is
 // read past. Any other error is a lost connection: the socket's own
 // failure when it was that.
@@ -254,7 +255,8 @@ static bool net_load_ca(Arena *a, String host, mbedtls_x509_crt *ca, Net_Failure
 }
 
 // The request over TLS on `connection`, connected: the CA certificates,
-// the handshake, the request, then the answer, to the close.
+// the handshake, the request, then the answer, to its end
+// (http_read_answer).
 static bool net_tls_get(Arena *a, Net_Connection *connection, const Url *url, u64 limit, Http_Response *response,
                         Net_Failure *failure) {
     mbedtls_x509_crt ca;

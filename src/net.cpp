@@ -383,28 +383,36 @@ enum Http_Chunks {
     HTTP_CHUNKS_UNENDED,  // a chunk's data isn't followed by a line break
 };
 
+// The size of a chunk from its size line `line` (RFC 9112 section 7.1):
+// hex digits, then nothing but blanks or an extension after a ';',
+// skipped. False when it isn't one. A size stops growing once it's past
+// HTTP_TOO_BIG / 16, more than any answer held, so `ffffffffffffffff`
+// can't overflow: it's past the data.
+static bool http_chunk_size(String line, u64 *size) {
+    *size = 0;
+    s64 digits = 0;
+    while (digits < line.count && net_is_hex(line.data[digits])) {
+        u8 c = line.data[digits];
+        u64 value = c <= '9' ? (u64)(c - '0') : (u64)((c | 0x20) - 'a' + 10);
+        if (*size <= HTTP_TOO_BIG / 16) *size = *size * 16 + value;
+        digits++;
+    }
+    String after = http_trim(string_slice(line, digits, line.count - digits));
+    return digits > 0 && (after.count == 0 || after.data[0] == ';');
+}
+
 // Reads the chunked body of `raw` at `at` (RFC 9112 section 7.1): each
-// chunk's size in hex, an extension after a ';' skipped, its data and a
-// line break, then the last chunk, of size 0, and the trailers, skipped,
-// up to a blank line. *total is the body's size; when `out` isn't null,
-// the data is copied into it too, so a first call can size the body and a
-// second fill it. A size stops growing once it's past the whole answer's
-// length, so `ffffffffffffffff` can't overflow: it's past the data.
+// chunk's size (http_chunk_size), its data and a line break, then the last
+// chunk, of size 0, and the trailers, skipped, up to a blank line. *total
+// is the body's size; when `out` isn't null, the data is copied into it
+// too, so a first call can size the body and a second fill it.
 static Http_Chunks http_chunks(String raw, s64 at, u64 limit, u8 *out, u64 *total, String *bad) {
     *total = 0;
     for (;;) {
         String line = {};
         if (http_read_line(raw, &at, raw.count, &line) != HTTP_LINE) return HTTP_CHUNKS_SHORT;
         u64 size = 0;
-        s64 digits = 0;
-        while (digits < line.count && net_is_hex(line.data[digits])) {
-            u8 c = line.data[digits];
-            u64 value = c <= '9' ? (u64)(c - '0') : (u64)((c | 0x20) - 'a' + 10);
-            if (size <= (u64)raw.count) size = size * 16 + value;
-            digits++;
-        }
-        String after = http_trim(string_slice(line, digits, line.count - digits));
-        if (digits == 0 || (after.count && after.data[0] != ';')) {
+        if (!http_chunk_size(line, &size)) {
             *bad = line;
             return HTTP_CHUNKS_NOT_HEX;
         }
@@ -433,19 +441,52 @@ static Http_Chunks http_chunks(String raw, s64 at, u64 limit, u8 *out, u64 *tota
 // Windows' transport says it.
 static const char http_cut_short[] = "the answer was cut short";
 
+// `HOST's answer isn't HTTP rig reads: WHY`, in the arena: the reason for
+// every answer rig refuses to read, http_parse_response's and the
+// transports'.
+static String http_unread(Arena *a, String host, String why) {
+    return string_printf(a, STR_FMT "'s answer isn't HTTP rig reads: " STR_FMT, STR_ARG(host), STR_ARG(why));
+}
+
+// Why headers past HTTP_MAX_HEADER_BYTES aren't read, in the arena: `its
+// headers are longer than 64 KiB`.
+static String http_headers_too_long(Arena *a) {
+    return string_printf(a, "its headers are longer than " STR_FMT,
+                         STR_ARG(archive_size_text(a, (u64)HTTP_MAX_HEADER_BYTES)));
+}
+
 String http_too_big(Arena *a, u64 limit) {
     return string_printf(a, "it's larger than " STR_FMT ", which rig doesn't fetch",
                          STR_ARG(archive_size_text(a, limit)));
 }
 
-bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Response *response, String *why) {
+// Where an answer's body ends, as its status and headers say (RFC 9112
+// section 6.3), for http_read_answer to stop reading there.
+enum Http_Body_End {
+    HTTP_END_HEADERS,  // no body: a 204 or a 304
+    HTTP_END_LENGTH,   // Content-Length's bytes after the headers
+    HTTP_END_CHUNKS,   // past the last chunk and the trailers' blank line
+    HTTP_END_CLOSE,    // neither: the bytes to the connection's close
+};
+struct Http_Framing {
+    bool known;          // the answer's headers have ended, so the rest is known
+    Http_Body_End end;   // where its body ends
+    s64 body;            // where its body starts, after its headers
+    u64 length;          // HTTP_END_LENGTH's Content-Length
+};
+
+// http_parse_response, telling *framing too, when it isn't null: known once
+// the answer's headers have ended and were read, whether its body has come
+// or not, so a parse that fails with `the answer was cut short` may know
+// it.
+static bool http_parse(Arena *a, String host, String raw, u64 limit, Http_Response *response, String *why,
+                       Http_Framing *framing) {
     *response = {};
+    if (framing) *framing = {};
     // The status line and headers end within HTTP_MAX_HEADER_BYTES.
     s64 head_end = raw.count < HTTP_MAX_HEADER_BYTES ? raw.count : HTTP_MAX_HEADER_BYTES;
     String fault = {};  // why the answer isn't HTTP rig reads
     String cut_short = str(http_cut_short);
-    String headers_too_long = string_printf(a, "its headers are longer than " STR_FMT,
-                                            STR_ARG(archive_size_text(a, (u64)HTTP_MAX_HEADER_BYTES)));
     s64 at = 0;
     String transfer_encoding = {};
     bool has_transfer_encoding = false;
@@ -461,7 +502,7 @@ bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Resp
             return false;
         }
         if (read == HTTP_LINE_ENDLESS) {
-            fault = headers_too_long;
+            fault = http_headers_too_long(a);
             break;
         }
         response->status = http_status(line);
@@ -541,31 +582,39 @@ bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Resp
             return false;
         }
         if (read == HTTP_LINE_ENDLESS) {
-            fault = headers_too_long;
+            fault = http_headers_too_long(a);
             break;
         }
         if (response->status >= 200) break;
     }
     if (fault.count) {
-        *why = string_printf(a, STR_FMT "'s answer isn't HTTP rig reads: " STR_FMT, STR_ARG(host), STR_ARG(fault));
+        *why = http_unread(a, host, fault);
         return false;
     }
     // A 204 or a 304 ends at its headers, whatever they say (RFC 9112
     // section 6.3): a 304's Content-Length is the length of what it didn't
     // send.
-    if (response->status == 204 || response->status == 304) return true;
+    bool bodiless = response->status == 204 || response->status == 304;
+    if (framing) {
+        framing->known = true;
+        framing->body = at;
+        framing->end = bodiless                ? HTTP_END_HEADERS
+                       : has_transfer_encoding ? HTTP_END_CHUNKS
+                       : has_length            ? HTTP_END_LENGTH
+                                               : HTTP_END_CLOSE;
+        framing->length = length;
+    }
+    if (bodiless) return true;
 
     // The body.
-    String too_big = http_too_big(a, limit);
     if (has_transfer_encoding) {
         // Only chunked, which wins over a Content-Length (RFC 9112
         // section 6.3): another coding would need its own reader, and
         // rig asks for none.
         if (!http_eq_folded(transfer_encoding, "chunked")) {
-            *why = string_printf(a,
-                                 STR_FMT "'s answer isn't HTTP rig reads: its Transfer-Encoding is '" STR_FMT
-                                         "', and rig reads only chunked",
-                                 STR_ARG(host), STR_ARG(http_shown(a, transfer_encoding)));
+            *why = http_unread(a, host,
+                               string_printf(a, "its Transfer-Encoding is '" STR_FMT "', and rig reads only chunked",
+                                             STR_ARG(http_shown(a, transfer_encoding))));
             return false;
         }
         u64 total = 0;
@@ -582,21 +631,18 @@ bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Resp
             return true;
         }
         if (chunks == HTTP_CHUNKS_SHORT) *why = cut_short;
-        if (chunks == HTTP_CHUNKS_BIG) *why = too_big;
+        if (chunks == HTTP_CHUNKS_BIG) *why = http_too_big(a, limit);
         if (chunks == HTTP_CHUNKS_NOT_HEX) {
-            *why = string_printf(a, STR_FMT "'s answer isn't HTTP rig reads: its chunk size '" STR_FMT "' isn't hex",
-                                 STR_ARG(host), STR_ARG(http_shown(a, bad)));
+            *why = http_unread(a, host,
+                               string_printf(a, "its chunk size '" STR_FMT "' isn't hex", STR_ARG(http_shown(a, bad))));
         }
-        if (chunks == HTTP_CHUNKS_UNENDED) {
-            *why = string_printf(a, STR_FMT "'s answer isn't HTTP rig reads: a chunk doesn't end where its size says",
-                                 STR_ARG(host));
-        }
+        if (chunks == HTTP_CHUNKS_UNENDED) *why = http_unread(a, host, str("a chunk doesn't end where its size says"));
         return false;
     }
     u64 left = (u64)(raw.count - at);
     if (has_length) {
         if (length > limit) {
-            *why = too_big;
+            *why = http_too_big(a, limit);
             return false;
         }
         if (left < length) {
@@ -609,11 +655,15 @@ bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Resp
     // Neither: the bytes to the close, where a cut is the archive's to
     // find, by its own CRC-32 and size.
     if (left > limit) {
-        *why = too_big;
+        *why = http_too_big(a, limit);
         return false;
     }
     response->body = string_slice(raw, at, (s64)left);
     return true;
+}
+
+bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Response *response, String *why) {
+    return http_parse(a, host, raw, limit, response, why, nullptr);
 }
 
 String http_status_reason(Arena *a, s32 status, String retry_after) {
@@ -744,10 +794,8 @@ Net_Failure net_failure(Arena *a, Net_Fault fault, String host) {
                                        STR_ARG(host))};
     case NET_HANDSHAKE:
         return {NET_TLS, string_printf(a, "a TLS failure: the handshake with " STR_FMT " failed", STR_ARG(host))};
-    case NET_HEADERS_TOO_LONG:
-        return {NET_ANSWER,
-                string_printf(a, STR_FMT "'s answer isn't HTTP rig reads: its headers are longer than " STR_FMT,
-                              STR_ARG(host), STR_ARG(archive_size_text(a, (u64)HTTP_MAX_HEADER_BYTES)))};
+    case NET_HEADERS_TOO_LONG: return {NET_ANSWER, http_unread(a, host, http_headers_too_long(a))};
+    case NET_UNREADABLE: return {NET_ANSWER, http_unread(a, host, str("WinHTTP couldn't read it"))};
     case NET_CUT_SHORT:
         return {NET_ANSWER, str(http_cut_short)};
     }
@@ -791,6 +839,65 @@ Net_Failure ca_bundle_failure(Arena *a, String host, String ssl_cert_file) {
                                    STR_ARG(host), STR_ARG(looked))};
 }
 
+void net_make_room(Array<u8> *bytes, u64 most) {
+    if (bytes->count < bytes->capacity) return;
+    u64 room = (u64)(bytes->capacity - ARENA_ADOPT_ROOM) * 2;
+    if (room < (u64)HTTP_MAX_HEADER_BYTES) room = HTTP_MAX_HEADER_BYTES;
+    if (room > most) room = most + 1;
+    array_reserve(bytes, ARENA_ADOPT_ROOM + (s64)room);
+}
+
+// What comes next in a chunked body (Http_Chunks_Seen).
+enum Http_Chunk_Part {
+    HTTP_PART_SIZE,      // a chunk's size line
+    HTTP_PART_DATA,      // a chunk's data
+    HTTP_PART_DATA_END,  // the line break after a chunk's data
+    HTTP_PART_TRAILER,   // a trailer, or the blank line that ends the body
+};
+
+// http_read_answer's progress through a chunked body as it comes
+// (http_chunks_ended), so each byte is looked at once, however many reads
+// bring it.
+struct Http_Chunks_Seen {
+    Http_Chunk_Part next;  // what comes at `at`
+    s64 at;                // where it starts
+    s64 looked;            // how far a line break has been looked for: `at` or past it
+    u64 size;              // HTTP_PART_DATA's: the chunk's size
+};
+
+// Whether the chunked body of `raw`, an answer read so far, has ended or
+// gone wrong, by the same rules as http_chunks: past the last chunk and the
+// trailers' blank line, or at a size line that isn't one, or a chunk's
+// data followed by more than a line break. http_read_answer then reads no
+// more, and http_parse_response says which. False while more is to come.
+static bool http_chunks_ended(String raw, Http_Chunks_Seen *seen) {
+    for (;;) {
+        if (seen->next == HTTP_PART_DATA) {
+            if (seen->size > (u64)(raw.count - seen->at)) return false;
+            seen->at = seen->looked = seen->at + (s64)seen->size;
+            seen->next = HTTP_PART_DATA_END;
+        }
+        // The next line, its line break looked for from where the last look
+        // stopped.
+        s64 i = seen->looked;
+        while (i < raw.count && raw.data[i] != '\n') i++;
+        seen->looked = i;
+        if (i == raw.count) return false;
+        String line = string_slice(raw, seen->at, i - seen->at);
+        if (line.count && line.data[line.count - 1] == '\r') line.count--;
+        seen->at = seen->looked = i + 1;
+        if (seen->next == HTTP_PART_DATA_END) {
+            if (line.count) return true;
+            seen->next = HTTP_PART_SIZE;
+        } else if (seen->next == HTTP_PART_TRAILER) {
+            if (!line.count) return true;
+        } else {
+            if (!http_chunk_size(line, &seen->size)) return true;
+            seen->next = seen->size ? HTTP_PART_DATA : HTTP_PART_TRAILER;
+        }
+    }
+}
+
 bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *context, Http_Response *response,
                       Net_Failure *failure) {
     *response = {};
@@ -810,23 +917,17 @@ bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *con
     // an array of its own (http_parse_response).
     Array<u8> raw = {};
     for (s64 i = 0; i < ARENA_ADOPT_ROOM; i++) array_add(&raw, (u8)0);
-    bool headers_looked_at = false;
+    Http_Framing framing = {};
+    Http_Chunks_Seen chunks = {};
     for (;;) {
-        if (raw.count == raw.capacity) {
-            // Its room for the answer doubled, at least to the headers' 64
-            // KiB, but never past one byte more than `most`, which is
-            // enough to see it's past.
-            u64 room = (u64)(raw.capacity - ARENA_ADOPT_ROOM) * 2;
-            if (room < (u64)HTTP_MAX_HEADER_BYTES) room = HTTP_MAX_HEADER_BYTES;
-            if (room > most) room = most + 1;
-            array_reserve(&raw, ARENA_ADOPT_ROOM + (s64)room);
-        }
+        net_make_room(&raw, most);
         s64 got = read(context, raw.data + raw.count, raw.capacity - raw.count, failure);
         if (got < 0) {
             array_free(&raw);
             return false;
         }
         if (got == 0) break;
+        bool line_break = memchr(raw.data + raw.count, '\n', (size_t)got) != nullptr;
         raw.count += got;
         u64 held = (u64)(raw.count - ARENA_ADOPT_ROOM);
         if (held > most) {
@@ -834,20 +935,32 @@ bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *con
             array_free(&raw);
             return false;
         }
-        if (!headers_looked_at && held > (u64)HTTP_MAX_HEADER_BYTES) {
-            // The headers must have ended by now: an answer refused on what
-            // it holds is refused, whatever more would come. Only `cut
-            // short` waits for the rest.
-            headers_looked_at = true;
+        String held_text = {raw.data + ARENA_ADOPT_ROOM, (s64)held};
+        if (!framing.known && (line_break || held > (u64)HTTP_MAX_HEADER_BYTES)) {
+            // Until the headers have ended, what it holds is parsed each
+            // time a line may have ended, and once it's past 64 KiB, where
+            // they must have: an answer refused on what it holds is refused
+            // then, whatever more would come. Only `cut short` waits for the
+            // rest.
             Http_Response so_far = {};
             String why = {};
-            String held_text = {raw.data + ARENA_ADOPT_ROOM, (s64)held};
-            if (!http_parse_response(a, host, held_text, limit, &so_far, &why) && !string_eq(why, str(http_cut_short))) {
+            if (!http_parse(a, host, held_text, limit, &so_far, &why, &framing) &&
+                !string_eq(why, str(http_cut_short))) {
                 *failure = {NET_ANSWER, why};
                 array_free(&raw);
                 return false;
             }
+            chunks = {HTTP_PART_SIZE, framing.body, framing.body, 0};
         }
+        // Once the headers say where the answer ends, it ends there, and
+        // nothing more is read: a server needn't close the connection after
+        // it, as one asked to (Connection: close) should. A body with
+        // neither Content-Length nor chunking runs to the close.
+        bool ended = framing.known && (framing.end == HTTP_END_HEADERS ||
+                                       (framing.end == HTTP_END_LENGTH &&
+                                        held - (u64)framing.body >= framing.length) ||
+                                       (framing.end == HTTP_END_CHUNKS && http_chunks_ended(held_text, &chunks)));
+        if (ended) break;
     }
     String answer = arena_adopt(a, &raw);
     String why = {};
