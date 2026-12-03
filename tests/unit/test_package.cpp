@@ -2046,6 +2046,25 @@ static String vendor_tree(Arena *a, String cache, const char *text, const char *
     return checksum;
 }
 
+// A tree like vendor_tree's with directories below its top: module.rig
+// holding `text`, src/parse.rig, and src/deep/.rig-vendor, the library's
+// own file, since only the top's is the marker's name. Returns the
+// checksum.
+static String vendor_nested_tree(Arena *a, String cache, const char *text) {
+    String staging = path_join(a, cache, str("staging"));
+    String src = path_join(a, staging, str("src"));
+    String deep = path_join(a, src, str("deep"));
+    CHECK(os_remove_tree(staging));
+    CHECK(os_make_directories(deep));
+    CHECK(os_write_file(path_join(a, staging, str("module.rig")), str(text)));
+    CHECK(os_write_file(path_join(a, src, str("parse.rig")), str("parse :: 1;\n")));
+    CHECK(os_write_file(path_join(a, deep, str(".rig-vendor")), str("# the library's own\n")));
+    String checksum = {}, why = {};
+    CHECK(tree_hash_directory(a, staging, {}, str("in the cache"), &checksum, &why));
+    CHECK(os_rename_directory(staging, cache_tree_path(a, cache, checksum)));
+    return checksum;
+}
+
 // command_vendor_in in the project `project`, with the word `word` when it
 // isn't null: what it says it did, then, when it fails, "status N: ERROR",
 // ERROR what rig vendor says after `rig: error: ` (empty for the usage's
@@ -2126,8 +2145,9 @@ TEST(command_vendor_rules) {
     // rig vendor in a project of the test's own, under .build/tests, and a
     // cache of its own beside it (RIG_CACHE), never the user's, its trees
     // made by hand, each hashed to its name: json v0.1.0 and v0.2.0, utf8,
-    // two whose top holds a file named as rig vendor's marker, and the one
-    // vendor_file_changed makes of a copy, whose checksum it then has.
+    // two whose top holds a file named as rig vendor's marker, one with
+    // directories below its top, and the one vendor_file_changed makes of a
+    // copy, whose checksum it then has.
     Arena a = arena_make();
     String root = string_printf(&a, ".build%ctests%ccommand_vendor_rules", SEPARATOR, SEPARATOR);
     CHECK(os_remove_tree(root));
@@ -2227,6 +2247,26 @@ TEST(command_vendor_rules) {
     CHECK_STR(names_in(&a, path_join(&a, modules, str("odd"))), ".RIG-VENDOR .rig-vendor module.rig");
     CHECK(os_remove_tree(path_join(&a, modules, str("odd"))));
 #endif
+
+    // A tree with directories below its top is copied at every level, byte
+    // for byte, a .rig-vendor below the top among its files, and hashed back
+    // to its line's checksum, so a second run finds it vendored already.
+    String nested = vendor_nested_tree(&a, cache, "nested :: 1;\n");
+    String nested_line = string_printf(&a, "nested file://m/nested v1.0.0 " STR_FMT "\n", STR_ARG(nested));
+    CHECK(os_write_file(lock, string_printf(&a, "rig.lock 1\n%s" STR_FMT "%s", json_line_1, STR_ARG(nested_line),
+                                            utf8_line)));
+    CHECK_STR(vendor_said(&a, project),
+              "json v0.1.0 is vendored already\nvendored nested v1.0.0\nutf8 v1.2.0 is vendored already");
+    String nested_copy = path_join(&a, modules, str("nested"));
+    String nested_src = path_join(&a, nested_copy, str("src"));
+    CHECK_STR(names_in(&a, nested_copy), ".rig-vendor module.rig src");
+    CHECK_STR(names_in(&a, nested_src), "deep parse.rig");
+    CHECK_STR(file_text(&a, path_join(&a, nested_src, str("parse.rig"))), "parse :: 1;\n");
+    CHECK_STR(file_text(&a, path_join(&a, path_join(&a, nested_src, str("deep")), str(".rig-vendor"))),
+              "# the library's own\n");
+    CHECK_STR(vendor_said(&a, project),
+              "json v0.1.0 is vendored already\nnested v1.0.0 is vendored already\nutf8 v1.2.0 is vendored already");
+    CHECK(os_remove_tree(nested_copy));
 
     // A tree the cache lacks is to be fetched first. A link at its name
     // (on Windows a junction), or a file, put there by hand, is said as a

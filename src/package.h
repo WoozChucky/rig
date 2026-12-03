@@ -380,7 +380,8 @@ enum Get_Change {
     GET_MARKED,    // the name's line at its tag, the marker added: `NAME TAG is marked gitea now`
     GET_UNMARKED,  // the name's line at its tag, the marker dropped: `NAME TAG is no longer marked gitea`
     GET_DIRECT,    // the name's line at its tag and marker, its via dropped: `NAME TAG is a direct dependency now`
-    GET_ALREADY,   // the name's line is the one asked for: nothing written, `NAME TAG is in rig.lock already`
+    GET_ALREADY,   // the name's line is the one asked for: `NAME TAG is in rig.lock already`, nothing
+                   // written unless the other lines, rebuilt, differ from the lock's (lock_lines_equal)
 };
 
 // The line rig get writes for `library`, named `name`, its files' checksum
