@@ -1,0 +1,7 @@
+#import "Basic";
+#import "greet";
+
+main :: () {
+    hello();
+    greet("library");
+}

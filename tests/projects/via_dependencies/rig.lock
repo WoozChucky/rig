@@ -1,0 +1,6 @@
+# rig.lock: written by rig get; commit it
+rig.lock 1
+bytes   file://../../../.build/tests/archives/bytes   v1.0.0  sha256-49af697d7ddd45a16edfb8fdbf03239deb4f76de9f05be1c96712439f02aaf45  via json
+json    file://../../../.build/tests/archives/json    v0.1.0  sha256-11aa08ac0df0889aca8a2dcbd2ee06341ef20136cabd5f0bc4c9dd97b3287dcb
+sneaky  file://../../../.build/tests/archives/sneaky  v1.0.0  sha256-3f466cd2412a727b9fce460f2aa8b0179d993d027ae0148574f2f9297981c950
+utf8    file://../../../.build/tests/archives/utf8    v1.2.0  sha256-3b4d4cf081d87ec14e98d864208ea3916e51c6ef875e432f8252ab5892718222  via json

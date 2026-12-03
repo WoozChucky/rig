@@ -1,0 +1,6 @@
+Breakpoint 0 hit
+uses_json!utf8::utf8_length [@CACHE@\sha256-3b4d4cf081d87ec14e98d864208ea3916e51c6ef875e432f8252ab5892718222\module.rig @ 5]
+uses_json!json::json_describe+
+[@CACHE@\sha256-11aa08ac0df0889aca8a2dcbd2ee06341ef20136cabd5f0bc4c9dd97b3287dcb\module.rig @ 6]
+uses_json!main+
+[@ROOT@\tests\projects\via_dependencies\tests\uses_json.rig @ 7]

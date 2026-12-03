@@ -187,7 +187,13 @@
 // and checked as they are. @PROJECT@ in their expectations is NAME's
 // absolute path. Each is reported as tests/projects/NAME/tests/P (or
 // errors/P), with "interpreted " or "rig check " before it
-// (project_tests). A project with a NAME/fetch.out is fetched before its
+// (project_tests). A NAME/tests/P.rig with a debugger script, P.gdb and
+// P.cdb, each with its .expect, is also run under the host's debugger once
+// it's built, as a tests/debug program is (below), reported as
+// tests/projects/NAME/tests/P under gdb (or cdb), and skipped as those are
+// without the debugger; @CACHE@ in its expectations stands for the
+// runner's cache, as @ROOT@ does for the repository's root, so a locked
+// library's frame names its file there (project_debug_tests). A project with a NAME/fetch.out is fetched before its
 // programs run: `RIG fetch` runs in NAME, and must exit 0, say nothing on
 // stderr, and print NAME/fetch.out, reported as tests/projects/NAME: rig
 // fetch (project_fetch_test). Its lock names the test archives by a
@@ -517,7 +523,9 @@
 // of nothing else, or of only '!' lines, which would pass whatever the
 // debugger printed, is an error, and so is a '!' with nothing after it but
 // blanks, which would forbid nothing), and @ROOT@ stands for the repository's
-// root, absolute, with the host's separators (C:\dev\rig, /home/me/rig). The
+// root, absolute, with the host's separators (C:\dev\rig, /home/me/rig), and
+// @CACHE@ for the runner's cache, with them too, where a locked library's
+// files are (a tests/projects program's script, above). The
 // first piece missing, or forbidden and there, fails the test, which prints it
 // and the whole output. Expectations name procedures, the file's name with
 // line numbers, and source text, never addresses or offsets, which change with
@@ -4812,12 +4820,69 @@ static String project_fetch_test(Arena *a, String rig, String project) {
     return expect_result(a, "rig fetch", &fetched, 0, expected, {});
 }
 
+// Defined with the debugger tests, below: a debugger script's expectations
+// read and checked, and a built program run under the host's debugger.
+static String read_debugger_expectations(Arena *a, String path, String *expected);
+static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
+                                 bool *skipped);
+
+// The project program `name` of `place` (a project's tests/), built by
+// run_test, run under the host's debugger with its script, NAME.gdb or
+// NAME.cdb, what it prints held to the script's .expect, as a tests/debug
+// program's is (run_under_debugger), when it has a script; *has_script
+// says whether it has. {} when it holds, otherwise why not; with *skipped
+// set when the debugger can't be started and isn't required.
+static String project_debug_test(Arena *a, const Program_Dir *place, String name, bool *has_script, bool *skipped) {
+    *skipped = false;
+    String script = string_printf(a, STR_FMT "/" STR_FMT ".%s", STR_ARG(place->dir), STR_ARG(name), DEBUGGER);
+    *has_script = os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".gdb", STR_ARG(place->dir), STR_ARG(name))) ||
+                  os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".cdb", STR_ARG(place->dir), STR_ARG(name)));
+    if (!*has_script) return {};
+    if (!os_file_exists(script)) {
+        return string_printf(a, "no " STR_FMT ": a debugger test needs a script for each host's debugger",
+                             STR_ARG(script));
+    }
+    String expected = {};
+    String why = read_debugger_expectations(a, string_printf(a, STR_FMT ".expect", STR_ARG(script)), &expected);
+    if (why.count) return why;
+    String program = string_printf(a, STR_FMT "/" STR_FMT "%s", STR_ARG(place->out), STR_ARG(name), EXE);
+    if (!os_file_exists(program)) return string_printf(a, "no " STR_FMT ": its build failed", STR_ARG(program));
+    String here = os_current_directory(a);
+    return run_under_debugger(a, path_absolute(a, here, script, HOST_IS_WINDOWS),
+                              path_absolute(a, here, program, HOST_IS_WINDOWS), expected, {}, skipped);
+}
+
+// Every program of `place`, a project's tests/, that has a debugger script
+// (project_debug_test), each reported as tests/projects/NAME/tests/P under
+// gdb (or cdb), or skipped, counted in *skipped, without the debugger.
+static void project_debug_tests(Arena *a, const Program_Dir *place, s64 *passed, s64 *failed, s64 *skipped) {
+    Array<String> names = {};
+    if (!os_list_directory(a, place->dir, &names)) return;  // run_directory said so
+    for (s64 i = 0; i < names.count; i++) {
+        if (!ends_with(names[i], ".rig")) continue;
+        String name = string_slice(names[i], 0, names[i].count - 4);
+        bool has_script = false, skip = false;
+        String why = project_debug_test(a, place, name, &has_script, &skip);
+        if (!has_script) continue;
+        String shown = string_printf(a, STR_FMT "/" STR_FMT " under %s", STR_ARG(place->dir), STR_ARG(name), DEBUGGER);
+        if (skip) {
+            printf("SKIP " STR_FMT ": " STR_FMT "\n", STR_ARG(shown), STR_ARG(why));
+            fflush(stdout);
+            (*skipped)++;
+            continue;
+        }
+        report(string_cstr(a, shown), why, passed, failed);
+    }
+    array_free(&names);
+}
+
 // Every project's programs, each reported as tests/projects/NAME/tests/P
-// (or errors/P), and as "interpreted " and "rig check " that. A project
-// with a fetch.out is fetched first (project_fetch_test), reported as
-// tests/projects/NAME: rig fetch; one without isn't, as its lock may name
-// a tree no archive holds on purpose (modules_before_lock).
-static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed) {
+// (or errors/P), and as "interpreted " and "rig check " that, and a
+// program with a debugger script under the debugger (project_debug_tests).
+// A project with a fetch.out is fetched first (project_fetch_test),
+// reported as tests/projects/NAME: rig fetch; one without isn't, as its
+// lock may name a tree no archive holds on purpose (modules_before_lock).
+static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/projects"), &names)) {
         report("tests/projects", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
@@ -4838,6 +4903,7 @@ static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, 
         if (os_file_exists(tests)) {
             Program_Dir place = program_dir(a, tests, out, project);
             run_directory(a, rig, "", &place, run_test, passed, failed);
+            project_debug_tests(a, &place, passed, failed, skipped);
             run_directory(a, unit_tests, "interpreted ", &place, interpreted_test, passed, failed);
             run_directory(a, rig, "rig check ", &place, check_run_test, passed, failed);
         }
@@ -5178,12 +5244,6 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
     if (!why.count) *program_made = executable;
     return why;
 }
-
-// Defined with the debugger tests, below: a debugger script's expectations
-// read and checked, and a built program run under the host's debugger.
-static String read_debugger_expectations(Arena *a, String path, String *expected);
-static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
-                                 bool *skipped);
 
 // Build `index`'s program, `program`, run under the host's debugger with
 // the case's script, `script` (debug.cdb or debug.gdb in `source`), what it
@@ -8323,18 +8383,24 @@ static const char *DEFAULT_CDB = "C:\\Program Files (x86)\\Windows Kits\\10\\Deb
 static const char SEPARATOR = '\\';
 #endif
 
-// The repository's root, absolute, with the host's separators: what @ROOT@
-// stands for. The runner runs there. Windows takes either slash, so a '/'
-// becomes the '\' its debuggers print; on Linux the directory is already
-// right, and a backslash there is a character of a name, kept as it is.
-static String repository_root(Arena *a) {
-    String root = string_copy(a, os_current_directory(a));
+// `path`, absolute, as the host's debugger prints it, in a copy: Windows
+// takes either slash, so a '/' becomes the '\' its debuggers print; on
+// Linux the path is already right, and a backslash there is a character
+// of a name, kept as it is.
+static String debugger_path(Arena *a, String path) {
+    String shown = string_copy(a, path);
 #ifdef _WIN32
-    for (s64 i = 0; i < root.count; i++) {
-        if (root.data[i] == '/') ((u8 *)root.data)[i] = (u8)SEPARATOR;
+    for (s64 i = 0; i < shown.count; i++) {
+        if (shown.data[i] == '/') ((u8 *)shown.data)[i] = (u8)SEPARATOR;
     }
 #endif
-    return root;
+    return shown;
+}
+
+// The repository's root, absolute, with the host's separators: what @ROOT@
+// stands for. The runner runs there.
+static String repository_root(Arena *a) {
+    return debugger_path(a, os_current_directory(a));
 }
 
 // Where `needle` first occurs in `haystack` from `from` on, or -1.
@@ -8449,7 +8515,9 @@ static bool debugger_required() {
 }
 
 // The debugger expectations in the file `path`, a script's SCRIPT.expect
-// or a library case's build's own, in *expected, with @ROOT@ put in place.
+// or a library case's build's own, in *expected, with @ROOT@ put in place,
+// and @CACHE@, the runner's cache (runner_cache), where a locked library's
+// files are, named by their absolute paths (a project program's).
 // {} when they're there and expect something, otherwise what's wrong with
 // them.
 static String read_debugger_expectations(Arena *a, String path, String *expected) {
@@ -8463,6 +8531,7 @@ static String read_debugger_expectations(Arena *a, String path, String *expected
                              STR_ARG(path), (long long)line);
     }
     *expected = replace_all(a, *expected, "@ROOT@", repository_root(a));
+    *expected = replace_all(a, *expected, "@CACHE@", debugger_path(a, runner_cache));
     return {};
 }
 
@@ -8650,7 +8719,7 @@ int main(int argc, char **argv) {
 #endif
     run_directory(&a, rig, "", &ERROR_PROGRAMS, error_test, &passed, &failed);
     build_directory_tests(&a, rig, &passed, &failed);
-    project_tests(&a, rig, unit_tests, &passed, &failed);
+    project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     lock_tests(&a, rig, &passed, &failed, &skipped);
     report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,

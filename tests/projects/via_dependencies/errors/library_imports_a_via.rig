@@ -1,0 +1,5 @@
+#import "sneaky";
+
+main :: () {
+    sneaky_length("x");
+}

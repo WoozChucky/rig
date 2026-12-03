@@ -1,0 +1,7 @@
+#import "json";
+
+#run { json_describe("while compiling"); }
+
+main :: () {
+    json_describe("ação");
+}

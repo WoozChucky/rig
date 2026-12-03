@@ -3391,15 +3391,16 @@ TEST(module_find_order) {
     String why = {};
     CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
     Array<String> looked = {};
-    CHECK_STR(module_find(&a, &project, &places, str("own"), &looked, &why), absolute_in(&a, dir, "p/module.rig"));
+    CHECK_STR(module_find(&a, &project, &places, str("own"), IMPORTER_PROGRAM, &looked, &why),
+              absolute_in(&a, dir, "p/module.rig"));
     looked.count = 0;
-    CHECK_STR(module_find(&a, &project, &places, str("util"), &looked, &why),
+    CHECK_STR(module_find(&a, &project, &places, str("util"), IMPORTER_PROGRAM, &looked, &why),
               absolute_in(&a, dir, "p/modules/util/module.rig"));
     looked.count = 0;
-    CHECK_STR(module_find(&a, &project, &places, str("Basic"), &looked, &why),
+    CHECK_STR(module_find(&a, &project, &places, str("Basic"), IMPORTER_PROGRAM, &looked, &why),
               module_file(&a, places.places[0], "Basic", "module.rig"));
     looked.count = 0;
-    CHECK_EQ(module_find(&a, &project, &places, str("Nope"), &looked, &why).count, 0);
+    CHECK_EQ(module_find(&a, &project, &places, str("Nope"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_EQ(looked.count, 3);
     if (looked.count == 3) {
         CHECK_STR(looked[0], absolute_in(&a, dir, "p/modules"));
@@ -3415,7 +3416,7 @@ TEST(module_find_order) {
     Project other = {};
     CHECK(project_find(&a, str(in_directory(&a, dir, "r/main.rig")), &other, &why));
     looked.count = 0;
-    CHECK_EQ(module_find(&a, &other, &places, str("gone"), &looked, &why).count, 0);
+    CHECK_EQ(module_find(&a, &other, &places, str("gone"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_EQ(looked.count, 4);
     if (looked.count == 4) {
         CHECK_STR(looked[0], absolute_in(&a, dir, "r/module.rig"));
@@ -3425,7 +3426,7 @@ TEST(module_find_order) {
     same.places[0] = places.places[0];
     same.places[1] = str(absolute_in(&a, dir, "r/modules"));
     looked.count = 0;
-    CHECK_EQ(module_find(&a, &other, &same, str("Nope"), &looked, &why).count, 0);
+    CHECK_EQ(module_find(&a, &other, &same, str("Nope"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_EQ(looked.count, 2);
     if (looked.count == 2) {
         CHECK_STR(looked[0], absolute_in(&a, dir, "r/modules"));
@@ -3440,7 +3441,7 @@ TEST(module_find_order) {
     }
     same.places[1] = upper;
     looked.count = 0;
-    CHECK_EQ(module_find(&a, &other, &same, str("Nope"), &looked, &why).count, 0);
+    CHECK_EQ(module_find(&a, &other, &same, str("Nope"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_EQ(looked.count, 2);
 #endif
     array_free(&looked);
@@ -3507,27 +3508,27 @@ TEST(module_find_through_lock) {
     CHECK_EQ(project.dependencies.count, 5);
     project.cache = str(absolute_in(&a, dir, "cache"));
     Array<String> looked = {};
-    CHECK_STR(module_find(&a, &project, &places, str("util"), &looked, &why),
+    CHECK_STR(module_find(&a, &project, &places, str("util"), IMPORTER_PROGRAM, &looked, &why),
               absolute_in(&a, dir, "p/modules/util/module.rig"));
     CHECK_STR(why, "");
-    CHECK_STR(module_find(&a, &project, &places, str("Basic"), &looked, &why),
+    CHECK_STR(module_find(&a, &project, &places, str("Basic"), IMPORTER_PROGRAM, &looked, &why),
               absolute_in(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig"));
     CHECK_STR(why, "");
-    CHECK_EQ(module_find(&a, &project, &places, str("gone"), &looked, &why).count, 0);
+    CHECK_EQ(module_find(&a, &project, &places, str("gone"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_STR(why, "'gone' (v1) isn't in the cache; run rig fetch");
     why = {};
-    CHECK_EQ(module_find(&a, &project, &places, str("bare"), &looked, &why).count, 0);
+    CHECK_EQ(module_find(&a, &project, &places, str("bare"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     String bare = string_printf(&a, "'bare' (v1) has no module.rig in the cache, at %s",
                                 absolute_in(&a, dir, "cache/" LOCK_SUM("dd")));
     CHECK_STR(why, string_cstr(&a, bare));
     why = {};
-    CHECK_EQ(module_find(&a, &project, &places, str("plain"), &looked, &why).count, 0);
+    CHECK_EQ(module_find(&a, &project, &places, str("plain"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     String plain = string_printf(&a, "'plain' (v1) isn't a directory in the cache, at %s; delete it and run rig fetch",
                                  absolute_in(&a, dir, "cache/" LOCK_SUM("ee")));
     CHECK_STR(why, string_cstr(&a, plain));
     why = {};
     looked.count = 0;
-    CHECK_EQ(module_find(&a, &project, &places, str("Nope"), &looked, &why).count, 0);
+    CHECK_EQ(module_find(&a, &project, &places, str("Nope"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_STR(why, "");
     CHECK_EQ(looked.count, 4);
     if (looked.count == 4) {
@@ -3542,14 +3543,14 @@ TEST(module_find_through_lock) {
     // in no place.
     project.cache = {};
     project.cache_failure = str("there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set");
-    CHECK_EQ(module_find(&a, &project, &places, str("Basic"), &looked, &why).count, 0);
+    CHECK_EQ(module_find(&a, &project, &places, str("Basic"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_STR(why, "'Basic' (v1) is in rig.lock, but there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't "
                    "set");
     why = {};
-    CHECK_STR(module_find(&a, &project, &places, str("util"), &looked, &why),
+    CHECK_STR(module_find(&a, &project, &places, str("util"), IMPORTER_PROGRAM, &looked, &why),
               absolute_in(&a, dir, "p/modules/util/module.rig"));
     CHECK_STR(why, "");
-    CHECK_EQ(module_find(&a, &project, &places, str("Nope"), &looked, &why).count, 0);
+    CHECK_EQ(module_find(&a, &project, &places, str("Nope"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_STR(why, "");
     array_free(&looked);
 
@@ -3587,6 +3588,202 @@ TEST(module_find_through_lock) {
     }
     CHECK(tree->lost_a_file);
     diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(module_find_for_a_library) {
+    // A library's #imports look at the lock's names alone, the project's
+    // modules/NAME first (its copy kept there), then the cache, and at
+    // rig's places for any other name (spec 2.14): never at the project's
+    // own module or the rest of its modules/. From json: util, which only
+    // the project's modules/ has, is nowhere, the lock and the places
+    // looked; app, the project's own module, is nowhere too; Basic is the
+    // places', not the project's modules/Basic; json is its copy in
+    // modules/; util2 the cache's.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "module_find_for_a_library");
+    Module_Places places = test_places(&a, dir);
+    write_module(&a, places.places[0], "Basic", "basic :: 1;\n");
+    MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/util", "p/modules/Basic", "p/modules/json", "cache",
+                     "cache/" LOCK_SUM("aa"), "cache/" LOCK_SUM("bb"));
+    write_source(&a, dir, "p/rig.lock",
+                 "rig.lock 1\n"
+                 "module app\n"
+                 "json   https://x/json   v1  " LOCK_SUM("aa") "\n"
+                 "util2  https://x/util2  v1  " LOCK_SUM("bb") "\n");
+    write_source(&a, dir, "p/module.rig", "app :: 1;\n");
+    write_source(&a, dir, "p/modules/util/module.rig", "util :: 1;\n");
+    write_source(&a, dir, "p/modules/Basic/module.rig", "not_rigs_basic :: 1;\n");
+    write_source(&a, dir, "p/modules/json/module.rig",
+                 "#import \"Basic\";\n#import \"util2\";\n#import \"util\";\n#import \"app\";\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("aa") "/module.rig", "not_this_json :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig", "util2 :: 1;\n");
+    Project project = {};
+    String why = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+    project.cache = str(absolute_in(&a, dir, "cache"));
+    const s64 json = 0;
+    Array<String> looked = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("util"), json, &looked, &why).count, 0);
+    CHECK_STR(why, "");
+    CHECK_EQ(looked.count, 3);
+    if (looked.count == 3) {
+        CHECK_STR(looked[0], absolute_in(&a, dir, "p/rig.lock"));
+        CHECK_STR(looked[1], string_cstr(&a, places.places[0]));
+        CHECK_STR(looked[2], string_cstr(&a, places.places[1]));
+    }
+    looked.count = 0;
+    CHECK_EQ(module_find(&a, &project, &places, str("app"), json, &looked, &why).count, 0);
+    CHECK_STR(why, "");
+    looked.count = 0;
+    CHECK_STR(module_find(&a, &project, &places, str("Basic"), json, &looked, &why),
+              module_file(&a, places.places[0], "Basic", "module.rig"));
+    CHECK_STR(module_find(&a, &project, &places, str("json"), json, &looked, &why),
+              absolute_in(&a, dir, "p/modules/json/module.rig"));
+    CHECK_STR(module_find(&a, &project, &places, str("util2"), json, &looked, &why),
+              absolute_in(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig"));
+    CHECK_STR(why, "");
+    // The program's side, for contrast, finds the project's own.
+    CHECK_STR(module_find(&a, &project, &places, str("Basic"), IMPORTER_PROGRAM, &looked, &why),
+              absolute_in(&a, dir, "p/modules/Basic/module.rig"));
+    CHECK_STR(module_find(&a, &project, &places, str("util"), IMPORTER_PROGRAM, &looked, &why),
+              absolute_in(&a, dir, "p/modules/util/module.rig"));
+    array_free(&looked);
+
+    // Loaded as rig loads it: the program's Basic is the project's, and
+    // json's, its copy in modules/, is the places', two scopes of one name;
+    // json's #import "util" and #import "app" find nothing, said in json's
+    // file.
+    Diagnostics d = {};
+    Load_Options options = no_preload_options();
+    options.modules = &places;
+    options.cache = str(absolute_in(&a, dir, "cache"));
+    Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                                  str("#import \"Basic\";\n#import \"json\";\nmain :: () {}\n"), &options);
+    String not_util =
+        string_printf(&a, "3:9: there's no module 'util' (looked in %s, " STR_FMT " and " STR_FMT ")\n"
+                          "4:9: there's no module 'app' (looked in %s, " STR_FMT " and " STR_FMT ")\n",
+                      absolute_in(&a, dir, "p/rig.lock"), STR_ARG(places.places[0]), STR_ARG(places.places[1]),
+                      absolute_in(&a, dir, "p/rig.lock"), STR_ARG(places.places[0]), STR_ARG(places.places[1]));
+    CHECK_STR(messages(&a, &d), string_cstr(&a, not_util));
+    if (d.messages.count) {
+        CHECK_STR(d.files[d.messages[0].pos.file].path, absolute_in(&a, dir, "p/modules/json/module.rig"));
+    }
+    s64 basics = 0;
+    for (s64 i = 0; i < tree->scopes.count; i++) basics += string_eq(tree->scopes[i].name, str("Basic"));
+    CHECK_EQ(basics, 2);
+    String project_basic = str(absolute_in(&a, dir, "p/modules/Basic/module.rig"));
+    String rigs_basic = str(module_file(&a, places.places[0], "Basic", "module.rig"));
+    bool has_project_basic = false, has_rigs_basic = false;
+    for (s64 i = 0; i < d.files.count; i++) {
+        has_project_basic = has_project_basic || string_eq(d.files[i].path, project_basic);
+        has_rigs_basic = has_rigs_basic || string_eq(d.files[i].path, rigs_basic);
+    }
+    CHECK(has_project_basic);
+    CHECK(has_rigs_basic);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(module_find_via_rules) {
+    // Who may import a lock's via line (spec 2.14): the libraries it's via,
+    // and those whose own via shares a name with its, never the program's
+    // side. The check comes before the tree is looked for, so the program's
+    // #import "utf8" is refused though modules/utf8 is there, and a line
+    // whose tree isn't in the cache says who may import it all the same.
+    // odd's via names no direct line, as a stale hand edit leaves it: the
+    // lock still reads, and the name grants nothing, to anyone.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "module_find_via_rules");
+    Module_Places places = test_places(&a, dir);
+    MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/utf8", "cache", "cache/" LOCK_SUM("11"),
+                     "cache/" LOCK_SUM("55"));
+    write_source(&a, dir, "p/rig.lock",
+                 "rig.lock 1\n"
+                 "bytes  https://x/bytes        v1.0.0  " LOCK_SUM("11") "  via json\n"
+                 "chess  https://x/chess        v1      " LOCK_SUM("22") "\n"
+                 "json   https://x/json         v0.1.0  " LOCK_SUM("33") "\n"
+                 "odd    https://x/odd          v1      " LOCK_SUM("44") "  via gone\n"
+                 "pair   https://x/pair         v1      " LOCK_SUM("55") "  via json,chess\n"
+                 "utf8   https://x/utf8         v1.2.0  " LOCK_SUM("66") "  via json\n"
+                 "tea    https://h/o/tea  gitea v1      " LOCK_SUM("77") "  via json\n"
+                 "trio   https://x/trio         v1      " LOCK_SUM("88") "  via json,chess,gone\n");
+    write_source(&a, dir, "p/modules/utf8/module.rig", "utf8_length :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("11") "/module.rig", "bytes :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("55") "/module.rig", "pair :: 1;\n");
+    Project project = {};
+    String why = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+    CHECK_STR(why, "");
+    CHECK_EQ(project.dependencies.count, 8);
+    project.cache = str(absolute_in(&a, dir, "cache"));
+    const s64 bytes = 0, chess = 1, json = 2, odd = 3, utf8 = 5;
+    Array<String> looked = {};
+
+    // From the program: refused, with the line's URL and tag to get it.
+    CHECK_EQ(module_find(&a, &project, &places, str("utf8"), IMPORTER_PROGRAM, &looked, &why).count, 0);
+    CHECK_STR(why, "'utf8' is json's dependency, not this program's; rig get https://x/utf8@v1.2.0 to use it directly");
+    // From json, which needs it: its copy in modules/, which a library
+    // tries first too.
+    why = {};
+    CHECK_STR(module_find(&a, &project, &places, str("utf8"), json, &looked, &why),
+              absolute_in(&a, dir, "p/modules/utf8/module.rig"));
+    CHECK_STR(why, "");
+    // From utf8, via json as bytes is: the dependencies json's modules
+    // reach.
+    CHECK_STR(module_find(&a, &project, &places, str("bytes"), utf8, &looked, &why),
+              absolute_in(&a, dir, "cache/" LOCK_SUM("11") "/module.rig"));
+    CHECK_STR(why, "");
+    // From chess, which doesn't need it.
+    CHECK_EQ(module_find(&a, &project, &places, str("utf8"), chess, &looked, &why).count, 0);
+    CHECK_STR(why, "'utf8' is json's dependency, not chess's");
+    // Two names, in via's order, unsorted as a hand edit leaves them; each
+    // of the two may import it, and so may utf8, which shares json.
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("pair"), IMPORTER_PROGRAM, &looked, &why).count, 0);
+    CHECK_STR(why, "'pair' is json's and chess's dependency, not this program's; rig get https://x/pair@v1 to use it "
+                   "directly");
+    why = {};
+    const s64 pair_importers[] = {json, chess, utf8};
+    for (s64 importer : pair_importers) {
+        CHECK_STR(module_find(&a, &project, &places, str("pair"), importer, &looked, &why),
+                  absolute_in(&a, dir, "cache/" LOCK_SUM("55") "/module.rig"));
+        CHECK_STR(why, "");
+    }
+    // Three names; a gitea line is got with --gitea.
+    CHECK_EQ(module_find(&a, &project, &places, str("trio"), IMPORTER_PROGRAM, &looked, &why).count, 0);
+    CHECK_STR(why, "'trio' is json's, chess's and gone's dependency, not this program's; rig get https://x/trio@v1 to "
+                   "use it directly");
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("tea"), IMPORTER_PROGRAM, &looked, &why).count, 0);
+    CHECK_STR(why, "'tea' is json's dependency, not this program's; rig get --gitea https://h/o/tea@v1 to use it "
+                   "directly");
+    // A direct line may be imported by anyone: json's tree isn't in the
+    // cache, which is what's said.
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("json"), chess, &looked, &why).count, 0);
+    CHECK_STR(why, "'json' (v0.1.0) isn't in the cache; run rig fetch");
+    // odd, via a name no line has: refused from the program and from every
+    // library, itself included, whose via shares that name.
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("odd"), IMPORTER_PROGRAM, &looked, &why).count, 0);
+    CHECK_STR(why, "'odd' is gone's dependency, not this program's; rig get https://x/odd@v1 to use it directly");
+    for (s64 importer = 0; importer < project.dependencies.count; importer++) {
+        why = {};
+        CHECK_EQ(module_find(&a, &project, &places, str("odd"), importer, &looked, &why).count, 0);
+        String refused = string_printf(&a, "'odd' is gone's dependency, not " STR_FMT "'s",
+                                       STR_ARG(project.dependencies[importer].name));
+        CHECK_STR(why, string_cstr(&a, refused));
+    }
+    // trio's gone grants nothing either: odd, via gone too, is refused.
+    why = {};
+    CHECK(!lock_import_allowed(&a, &project, odd, &project.dependencies[7], &why));
+    CHECK_STR(why, "'trio' is json's, chess's and gone's dependency, not odd's");
+    why = {};
+    CHECK(lock_import_allowed(&a, &project, bytes, &project.dependencies[7], &why));
+    CHECK(lock_import_allowed(&a, &project, IMPORTER_PROGRAM, &project.dependencies[json], &why));
+    CHECK_STR(why, "");
+    array_free(&looked);
     arena_free(&a);
 }
 
@@ -4049,12 +4246,15 @@ TEST(workspace_keeps_the_lock) {
     // cache, is given to a workspace whose main file is elsewhere, with no
     // cache of its own given: its #import "json" is the build program's
     // cache's, and its project is the one given, the cache and the lock's
-    // dependencies, their via lists too, with it.
+    // dependencies, their via lists too, with it. json is a direct line,
+    // which the program may import; utf8's via is there to be copied.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "workspace_keeps_the_lock");
     Module_Places places = test_places(&a, dir);
     MAKE_DIRECTORIES(&a, dir, "p", "w", "cache", "cache/" LOCK_SUM("0f"));
-    write_source(&a, dir, "p/rig.lock", "rig.lock 1\njson https://x/rig-json v0.1.0 " LOCK_SUM("0f") " via a,b\n");
+    write_source(&a, dir, "p/rig.lock",
+                 "rig.lock 1\njson https://x/rig-json v0.1.0 " LOCK_SUM("0f") "\nutf8 https://x/rig-utf8 v1.2.0 "
+                 LOCK_SUM("0e") " via a,b\n");
     write_source(&a, dir, "cache/" LOCK_SUM("0f") "/module.rig", "json :: 1;\n");
     Diagnostics d = {};
     Project build = {};
@@ -4080,10 +4280,12 @@ TEST(workspace_keeps_the_lock) {
     if (d.files.count == 2) CHECK_STR(d.files[1].path, absolute_in(&a, dir, "cache/" LOCK_SUM("0f") "/module.rig"));
     CHECK_STR(found.directory, absolute_in(&a, dir, "p"));
     CHECK_STR(found.cache, absolute_in(&a, dir, "cache"));
-    CHECK_EQ(found.dependencies.count, 1);
-    if (found.dependencies.count == 1) {
-        check_dependency(&a, found.dependencies.data[0], "json", "https://x/rig-json", "v0.1.0", LOCK_SUM("0f"),
-                         "a,b", 2);
+    CHECK_EQ(found.dependencies.count, 2);
+    if (found.dependencies.count == 2) {
+        check_dependency(&a, found.dependencies.data[0], "json", "https://x/rig-json", "v0.1.0", LOCK_SUM("0f"), "",
+                         2);
+        check_dependency(&a, found.dependencies.data[1], "utf8", "https://x/rig-utf8", "v1.2.0", LOCK_SUM("0e"),
+                         "a,b", 3);
     }
     diag_free(&d);
     arena_free(&a);

@@ -1,0 +1,3 @@
+@CACHE@/sha256-3f466cd2412a727b9fce460f2aa8b0179d993d027ae0148574f2f9297981c950/module.rig:2:9: error: 'utf8' is json's dependency, not sneaky's
+    #import "utf8";
+            ^
