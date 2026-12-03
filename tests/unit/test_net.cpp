@@ -266,6 +266,18 @@ TEST(http_parse_bodies) {
                           limit, &ok),
               "302 [https://codeload.github.com/o/r/tar.gz/refs/tags/v1] [] [] ");
     CHECK(ok);
+    // A list of one number repeated is that number (RFC 9110 section 8.6).
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 5, 5\r\n\r\nhello"), limit, &ok),
+              "200 [] [] [] hello");
+    CHECK(ok);
+    // A 304 or a 204 has no body, whatever its Content-Length says (RFC
+    // 9112 section 6.3).
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 304 Not Modified\r\nContent-Length: 1234\r\n\r\n"), limit, &ok),
+              "304 [] [] [] ");
+    CHECK(ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\nhello"), limit, &ok),
+              "204 [] [] [] ");
+    CHECK(ok);
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\n\r\n"),
                           limit, &ok),
               "429 [] [] [60] ");
@@ -367,6 +379,26 @@ TEST(http_parse_refusals) {
               "h's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
     CHECK(!ok);
     array_free(&big);
+    // A status line past 64 KiB with no end.
+    Array<u8> status = {};
+    for (const char *c = "HTTP/1.1 200 "; *c; c++) array_add(&status, (u8)*c);
+    for (s64 i = 0; i < 65536; i++) array_add(&status, (u8)'x');
+    CHECK_STR(http_parsed(&a, {status.data, status.count}, limit, &ok),
+              "h's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
+    CHECK(!ok);
+    array_free(&status);
+    // A 1xx answer's bytes count toward the 64 KiB: a 100 of 40000 and a
+    // 200 of 30000, each under it, are past it together.
+    Array<u8> continued = {};
+    for (const char *c = "HTTP/1.1 100 Continue\r\nX-Pad: "; *c; c++) array_add(&continued, (u8)*c);
+    while (continued.count < 40000) array_add(&continued, (u8)'x');
+    for (const char *c = "\r\n\r\nHTTP/1.1 200 OK\r\nX-Big: "; *c; c++) array_add(&continued, (u8)*c);
+    while (continued.count < 70000) array_add(&continued, (u8)'x');
+    for (const char *c = "\r\nContent-Length: 0\r\n\r\n"; *c; c++) array_add(&continued, (u8)*c);
+    CHECK_STR(http_parsed(&a, {continued.data, continued.count}, limit, &ok),
+              "h's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
+    CHECK(!ok);
+    array_free(&continued);
     // A header folded onto a second line, and a line with no ':'.
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nX-A: 1\r\n  more\r\n\r\n"), limit, &ok),
               "h's answer isn't HTTP rig reads: it folds a header onto a second line");
@@ -413,7 +445,7 @@ TEST(http_parse_refusals) {
               "the answer was cut short");
     CHECK(!ok);
     // A chunk past the data, however large its size, and no last chunk. A
-    // size that would wrap a u64 round to 5 (2^68 + 5) is past it too.
+    // size that would wrap a u64 round to 5 (2^64 + 5) is past it too.
     const char *chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
     CHECK_STR(http_parsed(&a, string_printf(&a, "%sffffffffffffffff\r\nhello\r\n0\r\n\r\n", chunked), limit, &ok),
               "the answer was cut short");
@@ -478,9 +510,10 @@ struct Fake_Answer {
 static const Fake_Answer *fake_answers;
 static s64 fake_answer_count;
 static String fake_asked;
+static u64 fake_limit;  // the limit the transport was last given
 
 static bool fake_get_once(Arena *a, const Url *url, u64 limit, Http_Response *response, Net_Failure *failure) {
-    (void)limit;
+    fake_limit = limit;
     String text = url_text(a, url);
     fake_asked = string_printf(a, STR_FMT STR_FMT "\n", STR_ARG(fake_asked), STR_ARG(text));
     for (s64 i = 0; i < fake_answer_count; i++) {
@@ -525,6 +558,7 @@ TEST(network_refused_unless_permitted) {
     const char *asked = nullptr;
     // The assertion that stops rig (on in every build) is off for this
     // test, so the refusal is seen instead.
+    CHECK(net_assert_permitted);
     net_assert_permitted = false;
     CHECK_STR(fake_fetched(&a, "https://h/x", answers, 1, 100, &asked),
               "failed rig opens network connections only for rig get and rig fetch (0 from )");
@@ -559,6 +593,22 @@ TEST(https_get_redirects) {
     };
     CHECK_STR(fake_fetched(&a, "https://github.com/old/r/archive/refs/tags/v1.tar.gz", renamed, 3, 100, &asked),
               "ok archive (200 from https://codeload.github.com/new/r/tar.gz/refs/tags/v1)");
+    // A relative Location after a redirect to another host is resolved
+    // against the URL that answered, codeload's, not the one first asked.
+    static const Fake_Answer moved_on[] = {
+        {"https://github.com/o/r/archive/refs/tags/v1.tar.gz", 302,
+         "https://codeload.github.com/o/r/tar.gz/refs/tags/v1", nullptr, nullptr, "", NET_ANSWER},
+        {"https://codeload.github.com/o/r/tar.gz/refs/tags/v1", 302, "../heads/v2", nullptr, nullptr, "",
+         NET_ANSWER},
+        {"https://codeload.github.com/o/r/tar.gz/refs/heads/v2", 200, nullptr, nullptr, nullptr, "archive",
+         NET_ANSWER},
+    };
+    CHECK_STR(fake_fetched(&a, "https://github.com/o/r/archive/refs/tags/v1.tar.gz", moved_on, 3, 100, &asked),
+              "ok archive (200 from https://codeload.github.com/o/r/tar.gz/refs/heads/v2)");
+    CHECK_STR(asked,
+              "https://github.com/o/r/archive/refs/tags/v1.tar.gz\n"
+              "https://codeload.github.com/o/r/tar.gz/refs/tags/v1\n"
+              "https://codeload.github.com/o/r/tar.gz/refs/heads/v2\n");
     // gitea.com's relative Location, on the same host, and one with a
     // query, which is kept.
     static const Fake_Answer relative[] = {
@@ -699,9 +749,11 @@ TEST(https_get_failures) {
               "failed h sent it encoded as 'b%1Br', which rig doesn't read (200 from https://h/esc)");
     CHECK_STR(fake_fetched(&a, "https://h/identity", answers, count, 100, &asked),
               "ok x (200 from https://h/identity)");
-    // A body past the limit, which the transport should have refused.
+    // A body past the limit, which the transport, given that limit, should
+    // have refused.
     CHECK_STR(fake_fetched(&a, "https://h/big", answers, count, 8, &asked),
               "failed it's larger than 8 bytes, which rig doesn't fetch (200 from https://h/big)");
+    CHECK_EQ(fake_limit, 8);
     // The transport's failure is the reason, with no status.
     CHECK_STR(fake_fetched(&a, "https://h/tls", answers, count, 100, &asked),
               "failed a TLS failure: the handshake with h failed (0 from https://h/tls)");
@@ -711,6 +763,9 @@ TEST(https_get_failures) {
     CHECK_STR(asked, "");
     // http_status_reason's Retry-After: it's a number of seconds only when
     // it's all digits, at most 9 of them.
+    CHECK_STR(http_status_reason(&a, 429, str("999999999")),
+              "HTTP 429 (too many requests); try again later in 999999999 seconds");
+    CHECK_STR(http_status_reason(&a, 429, str("9999999999")), "HTTP 429 (too many requests); try again later");
     CHECK_STR(http_status_reason(&a, 429, str("12345678901")), "HTTP 429 (too many requests); try again later");
     CHECK_STR(http_status_reason(&a, 429, str("6x")), "HTTP 429 (too many requests); try again later");
     arena_free(&a);

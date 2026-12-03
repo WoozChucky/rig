@@ -540,6 +540,10 @@ bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Resp
         *why = string_printf(a, STR_FMT "'s answer isn't HTTP rig reads: " STR_FMT, STR_ARG(host), STR_ARG(fault));
         return false;
     }
+    // A 204 or a 304 ends at its headers, whatever they say (RFC 9112
+    // section 6.3): a 304's Content-Length is the length of what it didn't
+    // send.
+    if (response->status == 204 || response->status == 304) return true;
 
     // The body.
     String too_big = string_printf(a, "it's larger than " STR_FMT ", which rig doesn't fetch",

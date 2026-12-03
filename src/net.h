@@ -70,9 +70,11 @@ String url_text(Arena *a, const Url *url);
 // reference has a scheme that isn't https, `a redirect to 'http://h/p',
 // which isn't https://` (never followed: a downgrade to plain HTTP would
 // let anyone on the way change the archive), or with url_parse's reason
-// when the URL it names isn't one rig fetches. Either shows the reference,
-// a server's bytes, as http_parse_response shows them: each control byte
-// and each byte outside ASCII escaped, at most 100 of them, then "...".
+// when the URL it names isn't one rig fetches. The first shows the
+// reference, and the second the URL it names (for "//host/p", https: put
+// in front; for a path, merged with the base), both from a server's
+// bytes, shown as http_parse_response shows them: each control byte and
+// each byte outside ASCII escaped, at most 100 of them, then "...".
 bool url_resolve(Arena *a, const Url *base, String reference, Url *out, String *why);
 
 // ---------------------------------------------------------------------------
