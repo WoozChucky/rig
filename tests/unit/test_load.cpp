@@ -3848,13 +3848,17 @@ TEST(module_find_via_rules) {
               absolute_in(&a, dir, "cache/" LOCK_SUM("33") "/module.rig"));
     CHECK_STR(why, "");
     // odd, via a name no line has: chess, whose lock names it, may import
-    // it; the program and every other library may not.
+    // it, and so may odd itself; the program and every other library may
+    // not.
     CHECK_EQ(module_find(&a, &project, &places, str("odd"), chess, &looked, &why).count, 0);
+    CHECK_STR(why, "'odd' (v1) isn't in the cache; run rig fetch");
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("odd"), odd, &looked, &why).count, 0);
     CHECK_STR(why, "'odd' (v1) isn't in the cache; run rig fetch");
     why = {};
     CHECK_EQ(module_find(&a, &project, &places, str("odd"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_STR(why, "'odd' is gone's dependency, not this program's; rig get https://x/odd@v1 to use it directly");
-    const s64 odd_refused[] = {bytes, json, odd, pair, utf8, tea, trio};
+    const s64 odd_refused[] = {bytes, json, pair, utf8, tea, trio};
     for (s64 importer : odd_refused) {
         why = {};
         CHECK_EQ(module_find(&a, &project, &places, str("odd"), importer, &looked, &why).count, 0);
@@ -3929,6 +3933,66 @@ TEST(module_find_via_rules) {
         CHECK_EQ(ast_scope_of(tree, 1), 0);
     }
     for (s64 i = 0; i < tree->scopes.count; i++) CHECK(!string_eq(tree->scopes[i].name, str("utf8")));
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(module_find_a_via_library_imports_itself) {
+    // A via library may import itself, its own project's own module, though
+    // its own lock never has a line of its name (spec 2.14): selfie's
+    // words.rig imports selfie, and loadself's #loads its module.rig back.
+    // loadself has no rig.lock at all. Both are via outer, whose lock names
+    // them; the program may import neither.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "module_find_a_via_library_imports_itself");
+    Module_Places places = test_places(&a, dir);
+    MAKE_DIRECTORIES(&a, dir, "p", "cache", "cache/" LOCK_SUM("11"), "cache/" LOCK_SUM("22"),
+                     "cache/" LOCK_SUM("33"));
+    write_source(&a, dir, "p/rig.lock",
+                 "rig.lock 1\n"
+                 "loadself  https://x/loadself  v1  " LOCK_SUM("33") "  via outer\n"
+                 "outer     https://x/outer     v1  " LOCK_SUM("11") "\n"
+                 "selfie    https://x/selfie    v1  " LOCK_SUM("22") "  via outer\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("11") "/module.rig", "#import \"selfie\";\n#import \"loadself\";\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("11") "/rig.lock",
+                 "rig.lock 1\nmodule outer\n"
+                 "loadself  https://x/loadself  v1  " LOCK_SUM("33") "\n"
+                 "selfie    https://x/selfie    v1  " LOCK_SUM("22") "\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("22") "/module.rig", "#load \"words.rig\";\nselfie :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("22") "/words.rig", "#import \"selfie\";\nselfie_word :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("22") "/rig.lock", "rig.lock 1\nmodule selfie\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("33") "/module.rig", "#load \"words.rig\";\nloadself :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("33") "/words.rig", "#load \"module.rig\";\nloadself_word :: 1;\n");
+    Project project = {};
+    String why = {};
+    CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
+    CHECK_STR(why, "");
+    CHECK_EQ(project.dependencies.count, 3);
+    project.cache = str(absolute_in(&a, dir, "cache"));
+    const s64 loadself = 0, selfie = 2;
+    Array<String> looked = {};
+    CHECK_STR(module_find(&a, &project, &places, str("selfie"), selfie, &looked, &why),
+              absolute_in(&a, dir, "cache/" LOCK_SUM("22") "/module.rig"));
+    CHECK_STR(why, "");
+    CHECK_STR(module_find(&a, &project, &places, str("loadself"), loadself, &looked, &why),
+              absolute_in(&a, dir, "cache/" LOCK_SUM("33") "/module.rig"));
+    CHECK_STR(why, "");
+    CHECK(lock_import_allowed(&a, &project, selfie, &project.dependencies[selfie], &why));
+    CHECK(!lock_import_allowed(&a, &project, selfie, &project.dependencies[loadself], &why));
+    CHECK_STR(why, "'loadself' is outer's dependency, not selfie's");
+    array_free(&looked);
+
+    // The whole build: selfie's #import of itself, and loadself's #load of
+    // its own module.rig, each its own scope's.
+    Load_Options options = no_preload_options();
+    options.modules = &places;
+    options.cache = project.cache;
+    Diagnostics d = {};
+    Ast_File *tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                                  str("#import \"outer\";\nmain :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK(!tree->lost_a_file);
+    CHECK_EQ(d.files.count, 6);
     diag_free(&d);
     arena_free(&a);
 }

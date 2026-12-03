@@ -591,6 +591,8 @@ String lock_via_owners(Arena *a, Array<String> via) {
 bool lock_import_allowed(Arena *a, const Project *project, s64 importer, const Lock_Dependency *dependency,
                          String *why) {
     if (!dependency->via.count) return true;
+    // A library may import itself, its own project's own module.
+    if (importer != IMPORTER_PROGRAM && &project->dependencies.data[importer] == dependency) return true;
     if (importer != IMPORTER_PROGRAM) {
         // The library's own lock, read once when the project keeps them.
         Library_Lock read = {};

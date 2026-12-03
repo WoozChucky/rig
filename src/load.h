@@ -79,11 +79,11 @@
 // (its copy first, then the cache) and at the places, so a library builds
 // the same in any project; which side a file is on is its scope's
 // (Loading.scope_library). A lock line with `via` may be imported only by
-// the libraries whose own locks have it as a direct line
-// (lock_import_allowed); to every other importer it's invisible, its
-// lookup going on as if the lock hadn't the line, and only when that finds
-// nothing is the line's refusal said. Preload is always rig's own, looked
-// for in the places alone. A module's name is
+// the libraries whose own locks have it as a direct line, and by the
+// library itself (lock_import_allowed); to every other importer it's
+// invisible, its lookup going on as if the lock hadn't the line, and only
+// when that finds nothing is the line's refusal said. Preload is always
+// rig's own, looked for in the places alone. A module's name is
 // letters, digits and '_', a letter first, so it's never a path; nor is it
 // program, the name messages give the program's own scope. It's matched as
 // written, on Windows too. The file found is named by its absolute path,
@@ -290,8 +290,8 @@ struct Lock_Dependency {
 
 // A locked library's own rig.lock, as lock_import_allowed reads it from the
 // library's files: whether it's read yet, the names of its direct lines,
-// the only lines it may import of the project's via lines (a view, never
-// grown), or why it can't be read.
+// the only lines it may import of the project's via lines but its own (a
+// view, never grown), or why it can't be read.
 struct Library_Lock {
     bool read;
     Array<String> names;
@@ -474,9 +474,11 @@ Vendored_Copy vendored_copy(Arena *a, String project_directory, const Lock_Depen
 // A direct line, with no via, may be imported by anyone. A via line is the
 // libraries' that need it, and only theirs: a library may import it when
 // its own rig.lock has a direct line of its name, one its own build lets it
-// import, so a library means in every project what its own lock says. Its
-// lock's via lines it may not import, as in its own project. The libraries
-// that may are among those the line's via names reach, as rig get puts
+// import, so a library means in every project what its own lock says, and
+// so may the library itself, its own project's own module, whose lock never
+// has a line of its own name. Its lock's via lines it may not import, as in
+// its own project. The libraries that may are among those the line's via
+// names reach, as rig get puts
 // every line of a library's own lock in the project's (package.h's
 // lock_resolve), so the line's via itself grants nothing: utf8, whose lock
 // names bytes, may import bytes (via json), while chess, under json too,
