@@ -8468,8 +8468,8 @@ static bool network_required() {
 // if either were moved, rig fetch would refuse it, naming both checksums,
 // and the fix is a new tag, with new checksums here and in
 // tests/projects/fetched_from_github/rig.lock, whose lines hold these same
-// two (network_get_rig_json holds these to what rig get computes,
-// network_fetch_rig_json that lock to the trees).
+// two (network_get_rig_json holds these, and that lock's lines, to what
+// rig get writes, network_fetch_rig_json that lock to the trees).
 static const char *RIG_JSON_V010 = "sha256-1d95a47f9e93c28a4432369cc827bc1c0414e8a82ab7422bfb074b7b625f527f";
 static const char *RIG_UTF8_V010 = "sha256-e9e4045f326565eee86eda63bbf2ed477da865aa414ae6fb09f1a1bf0983758f";
 
@@ -8495,8 +8495,9 @@ static String copy_fetched_file(Arena *a, String dir, const char *name) {
 // network_get_rig_json: rig get of rig-json at v0.1.0, in a project with
 // no lock (app, with fetched_from_github's main.rig and imports_utf8.rig),
 // adds json and, from json's own lock, utf8 via json, says so, and writes
-// a lock of the two lines fetched_from_github's holds, with RIG_JSON_V010
-// and RIG_UTF8_V010, leaving both trees, and nothing else, in the cache.
+// the lock fetched_from_github's holds below its comment, with
+// RIG_JSON_V010 and RIG_UTF8_V010, leaving both trees, and nothing else, in
+// the cache.
 // Then, offline: main.rig builds against them and prints main.out;
 // imports_utf8.rig is refused, as utf8 is only json's to import, though
 // its tree is in the cache and its line in the program's lock; and with
@@ -8523,6 +8524,25 @@ static String network_get_rig_json_test(Arena *a, String rig) {
                                 GET_HEADER, RIG_JSON_V010, RIG_UTF8_V010);
     why = expect_lock(a, app, "rig get of rig-json", string_cstr(a, lock));
     if (why.count) return why;
+    // fetched_from_github's lock, which network_fetch_rig_json fetches, is
+    // this one below its own comment: past its version line, every column
+    // the same, via json included, which rig fetch alone wouldn't check.
+    String committed = {};
+    why = read_fetched_file(a, "rig.lock", &committed);
+    if (why.count) return why;
+    String version = str("rig.lock 1\n");
+    s64 at = 0;
+    while (at + version.count <= committed.count && !string_eq(string_slice(committed, at, version.count), version)) {
+        at++;
+    }
+    if (at + version.count > committed.count) {
+        return str("tests/projects/fetched_from_github/rig.lock has no \"rig.lock 1\" line");
+    }
+    String lines = string_slice(committed, at + version.count, committed.count - at - version.count);
+    String held = string_printf(a, "%s" STR_FMT, GET_HEADER, STR_ARG(lines));
+    if (!string_eq(held, lock)) {
+        return first_difference(a, "tests/projects/fetched_from_github/rig.lock, under rig get's comment,", lock, held);
+    }
     why = expect_cache(a, c.cache, string_cstr(a, string_printf(a, "%s %s", RIG_JSON_V010, RIG_UTF8_V010)));
     if (why.count) return why;
     why = build_and_run_main(a, rig, app, main_out);
