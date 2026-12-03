@@ -479,7 +479,11 @@
 // tests/run/hello.rig by a copy of rig in .build/tests/no-runtime/bin with
 // Preload beside it but not the linker nor Rig's runtime: it names the
 // missing linker and says how to get it back, then that linking failed, exit
-// 1, and makes no program (no_runtime_test), the command line's mistakes, and
+// 1, and makes no program (no_runtime_test), a copy of rig in
+// .build/tests/no-libclang/bin with all of that beside it but libclang: rig
+// version, build and check work, and rig bindings names the libclang it
+// can't load, exit 1, then the same with a text file in libclang's place
+// (no_libclang_test), the command line's mistakes, and
 // rig version's output, by its shape (version_test: it names the commit rig
 // was built from).
 //
@@ -636,6 +640,7 @@
 #include <sys/resource.h>  // getrlimit and setrlimit, for c_stack_overflow_test
 #endif
 #include "archive_writer.cpp"  // the test archives (pack_test_archives)
+#include "../src/bindings.h"    // LIBCLANG_FILE, the libclang no_libclang_test leaves out
 
 // The host's suffixes of an executable and an object file, and its
 // debugger, whose name is a debugger script's suffix (NAME.cdb, NAME.gdb):
@@ -3297,14 +3302,168 @@ static String no_runtime_test(Arena *a, String rig) {
     return {};
 }
 
+// A copy of rig in .build/tests/no-libclang/bin, with everything an
+// installation has beside it but libclang and clang's headers: its linker,
+// its runtime's files and modules/. libclang is loaded by rig bindings
+// alone (spec 10.10), so without it rig version, rig build of
+// tests/run/hello.rig, whose program prints hello.out, and rig check of it
+// work as ever; rig bindings then says, status 1 and nothing on stdout,
+// which file it couldn't load, by its absolute path in the copy's
+// directory, with the system's reason, os_load_library's, asked here of
+// the same path (for a file that isn't there), and how to get it back, and
+// writes no output. With `broken`, a text file is where
+// libclang would be, and the reason is the system's for a file that isn't
+// a library; only rig bindings is run.
+static String no_libclang_test(Arena *a, String rig, bool broken) {
+    String dir = str(".build/tests/no-libclang");
+    String bin = string_printf(a, STR_FMT "/bin", STR_ARG(dir));
+    String copy = string_printf(a, STR_FMT "/rig%s", STR_ARG(bin), EXE);
+    os_make_directory(dir);
+    os_remove_tree(bin);
+    if (os_file_exists(bin)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(bin));
+    os_make_directory(bin);
+    if (!copy_program(a, rig, copy)) {
+        return string_printf(a, "couldn't copy rig to " STR_FMT ": " STR_FMT, STR_ARG(copy), STR_ARG(os_error_message(a)));
+    }
+    // What build.bat or build.sh puts beside rig, libclang (LIBCLANG_FILE)
+    // and clang/ aside.
+    String rig_dir = string_slice(rig, 0, rig.count - path_last_name(rig, HOST_IS_WINDOWS).count);
+#ifdef _WIN32
+    const char *beside[] = {"lld-link.exe", "rig_runtime.lib", "ucrtbase.lib", "kernel32.lib"};
+#else
+    const char *beside[] = {"ld.lld", "rig_runtime.o"};
+#endif
+    for (const char *name : beside) {
+        String from = string_printf(a, STR_FMT "%s", STR_ARG(rig_dir), name);
+        String to = string_printf(a, STR_FMT "/%s", STR_ARG(bin), name);
+        if (!copy_program(a, from, to)) {
+            return string_printf(a, "couldn't copy " STR_FMT ": " STR_FMT, STR_ARG(from), STR_ARG(os_error_message(a)));
+        }
+    }
+    String modules = {}, bin_modules = {};
+    module_places_of(a, rig, &modules, &bin_modules);
+    if (!copy_tree(a, modules, string_printf(a, STR_FMT "/modules", STR_ARG(bin)))) {
+        return string_printf(a, "couldn't copy " STR_FMT ": " STR_FMT, STR_ARG(modules), STR_ARG(os_error_message(a)));
+    }
+    // The copy's directory, as rig has it (os_executable_directory): its
+    // module places' without their last name, modules.
+    module_places_of(a, copy, &modules, &bin_modules);
+    String copy_dir = string_slice(bin_modules, 0, bin_modules.count - (s64)strlen("/modules"));
+    const char *script = HOST_IS_WINDOWS ? "build.bat" : "build.sh";
+    String library = path_join(a, copy_dir, str(LIBCLANG_FILE));
+    if (broken && !os_write_file(library, str("not a library\n"))) {
+        return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(library), STR_ARG(os_error_message(a)));
+    }
+    // The system's reason, as rig will say it.
+    void *handle = nullptr;
+    String reason = {};
+    if (os_load_library(a, library, &handle, &reason)) {
+        return string_printf(a, STR_FMT " loads, so it can't stand for a missing or broken libclang", STR_ARG(library));
+    }
+    String header = string_printf(a, STR_FMT "/h.h", STR_ARG(dir));
+    String output = string_printf(a, STR_FMT "/o.rig", STR_ARG(dir));
+    if (!os_write_file(header, str("int f(void);\n"))) {
+        return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(header), STR_ARG(os_error_message(a)));
+    }
+    remove(string_cstr(a, output));
+    if (os_file_exists(output)) return string_printf(a, "couldn't remove " STR_FMT, STR_ARG(output));
+
+    Process_Result r = {};
+    String why = {};
+    Array<String> argv = {};
+    if (!broken) {
+        // rig version, rig build and rig check, none of which loads libclang.
+        String program = string_printf(a, STR_FMT "/hello%s", STR_ARG(dir), EXE);
+        remove(string_cstr(a, program));
+        if (os_file_exists(program)) return string_printf(a, "couldn't remove " STR_FMT, STR_ARG(program));
+        if (!remove_nested_build(a, dir)) return str("couldn't remove the last run's .build/");
+        const char *commands[][2] = {{"version", nullptr}, {"build", "../../../tests/run/hello.rig"},
+                                     {"check", "../../../tests/run/hello.rig"}};
+        for (const auto &command : commands) {
+            argv.count = 0;
+            array_add(&argv, copy);
+            for (const char *word : command) {
+                if (word) array_add(&argv, str(word));
+            }
+            if (!run(a, argv, dir, &r, &why)) {
+                array_free(&argv);
+                return why;
+            }
+            if (r.exit_code != 0) {
+                array_free(&argv);
+                return with_stderr(a,
+                                   string_printf(a, "rig %s exited with " STR_FMT ", expected 0", command[0],
+                                                 STR_ARG(exit_code_text(a, r.exit_code))),
+                                   r.err);
+            }
+        }
+        argv.count = 0;
+        array_add(&argv, program);
+        bool started = run(a, argv, {}, &r, &why);
+        if (!started) {
+            array_free(&argv);
+            return why;
+        }
+        String expected_out = {};
+        if (!os_read_file(a, str("tests/run/hello.out"), &expected_out)) {
+            array_free(&argv);
+            return string_printf(a, "couldn't read tests/run/hello.out: " STR_FMT, STR_ARG(os_error_message(a)));
+        }
+        array_free(&argv);
+        if (r.exit_code != 0) {
+            return with_stderr(
+                a, string_printf(a, "hello exited with " STR_FMT ", expected 0", STR_ARG(exit_code_text(a, r.exit_code))),
+                r.err);
+        }
+        if (!string_eq(r.out, expected_out)) return first_difference(a, "hello's stdout", expected_out, r.out);
+    }
+
+    argv.count = 0;
+    array_add(&argv, copy);
+    array_add(&argv, str("bindings"));
+    array_add(&argv, str("h.h"));
+    array_add(&argv, str("-o"));
+    array_add(&argv, str("o.rig"));
+    array_add(&argv, str("--library"));
+    array_add(&argv, str("x"));
+    bool started = run(a, argv, dir, &r, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String expected = string_printf(a,
+                                    "rig: error: rig bindings needs libclang, and " STR_FMT " can't be loaded: " STR_FMT
+                                    "; rebuild Rig with %s, which puts it beside rig, or install Rig again\n",
+                                    STR_ARG(library), STR_ARG(reason), script);
+    if (r.exit_code != 1) {
+        return with_stderr(
+            a, string_printf(a, "rig bindings exited with " STR_FMT ", expected 1", STR_ARG(exit_code_text(a, r.exit_code))),
+            r.err);
+    }
+    if (r.out.count) return string_printf(a, "rig bindings wrote to stdout: \"" STR_FMT "\"", STR_ARG(r.out));
+    if (!string_eq(r.err, expected)) return first_difference(a, "stderr", expected, r.err);
+    if (os_file_exists(output)) return string_printf(a, "rig bindings wrote " STR_FMT, STR_ARG(output));
+    return {};
+}
+
 // rig's command line, right and wrong: each case's arguments after rig, and
 // what it must do.
 struct Command_Case {
     const char *what;
-    const char *args[7];  // up to the first nullptr
+    const char *args[9];  // up to the first nullptr
     s32 exit_code;
     const char *err_start;  // what stderr must start with, its @DIRECTORY@ replaced (directory_message)
 };
+
+// rig's usage, whole, every command's line, as spec 10.1 gives it: what a
+// malformed command line prints.
+#define WHOLE_USAGE                                                                                                   \
+    "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n" \
+    "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"                                                     \
+    "       rig get [--gitea] URL@TAG [as NAME]\n"                                                                     \
+    "       rig fetch [--verify]\n"                                                                                    \
+    "       rig remove NAME\n"                                                                                         \
+    "       rig vendor\n"                                                                                              \
+    "       rig bindings HEADER.h -o OUT.rig --library NAME [--options FILE] [-- CLANG_ARGS...]\n"                     \
+    "       rig version [--verbose]\n"
 
 static const Command_Case COMMAND_CASES[] = {
     {"no command",
@@ -3383,16 +3542,7 @@ static const Command_Case COMMAND_CASES[] = {
      1,
      "rig: error: --dynamic rayblib names no library of the program\n"},
     // The whole usage, every command's line, as spec 10.1 gives it.
-    {"rig fetch with a word after it",
-     {"fetch", "extra"},
-     2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"
-     "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
-     "       rig get [--gitea] URL@TAG [as NAME]\n"
-     "       rig fetch [--verify]\n"
-     "       rig remove NAME\n"
-     "       rig vendor\n"
-     "       rig version [--verbose]\n"},
+    {"rig fetch with a word after it", {"fetch", "extra"}, 2, WHOLE_USAGE},
     {"rig fetch --verify twice", {"fetch", "--verify", "--verify"}, 2, "usage: "},
     {"rig fetch with an unknown option", {"fetch", "--frob"}, 2, "usage: "},
     // rig remove takes one name, judged before any lock is read.
@@ -3415,6 +3565,65 @@ static const Command_Case COMMAND_CASES[] = {
      {"build", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"},
      1,
      "rig: error: the output '.build/tests/output.RIG' ends in .rig; is it the source file?\n"},
+    // rig bindings' command line is judged before libclang is loaded, so
+    // none of these needs it; its outputs are under .build/tests, and none
+    // is written.
+    {"rig bindings with no word", {"bindings"}, 2, WHOLE_USAGE},
+    {"rig bindings with no --library", {"bindings", "h.h", "-o", ".build/tests/b.rig"}, 2, WHOLE_USAGE},
+    {"rig bindings with --library twice",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "x", "--library", "y"},
+     2,
+     WHOLE_USAGE},
+    {"rig bindings with -o and no name", {"bindings", "h.h", "--library", "x", "-o"}, 2, WHOLE_USAGE},
+    {"rig bindings with two headers", {"bindings", "a.h", "b.h", "-o", ".build/tests/b.rig", "--library", "x"}, 2,
+     "usage: "},
+    {"rig bindings with an unknown option",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "x", "--frob"},
+     2,
+     "usage: "},
+    {"rig bindings with an output not ending in .rig",
+     {"bindings", "h.h", "-o", ".build/tests/b.h", "--library", "x"},
+     1,
+     "rig: error: the output '.build/tests/b.h' doesn't end in .rig\n"},
+    {"rig bindings with a library that isn't a name",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "my lib"},
+     1,
+     "rig: error: --library 'my lib' isn't a name; it's the name of the library the bindings call, as in --library "
+     "raylib\n"},
+    {"rig bindings with a library named as a keyword",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "context"},
+     1,
+     "rig: error: --library context is a Rig keyword; it's the name of the library the bindings call, as in "
+     "--library raylib\n"},
+    {"rig bindings with a library named as a built-in type",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "u8"},
+     1,
+     "rig: error: --library u8 is Rig's own type; it's the name of the library the bindings call, as in --library "
+     "raylib\n"},
+    {"rig bindings with the library libc",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "libc"},
+     1,
+     "rig: error: --library libc is the C library's name; it's the name of the library the bindings call, as in "
+     "--library raylib\n"},
+    {"rig bindings of a header that isn't there",
+     {"bindings", "nothing.h", "-o", ".build/tests/b.rig", "--library", "x"},
+     1,
+     "rig: error: cannot read 'nothing.h': "},
+    {"rig bindings of a header that is a directory",
+     {"bindings", "tests/run", "-o", ".build/tests/b.rig", "--library", "x"},
+     1,
+     "rig: error: cannot read 'tests/run': @DIRECTORY@\n"},
+    {"rig bindings with an options file that isn't there",
+     {"bindings", "VERSION", "-o", ".build/tests/b.rig", "--library", "x", "--options", "tests/missing.options"},
+     1,
+     "rig: error: cannot read 'tests/missing.options': "},
+    // With all of that right, bin/rig loads the libclang beside it, which
+    // build.bat and build.sh put there; reading the header is still to
+    // come.
+    {"rig bindings loads the libclang beside it",
+     {"bindings", "VERSION", "-o", ".build/tests/b.rig", "--library", "x", "--", "-DX"},
+     1,
+     "rig: error: rig bindings can't read headers yet\n"},
 };
 
 // One case of COMMAND_CASES or CHECK_CASES: runs rig with the case's
@@ -3439,7 +3648,7 @@ static String command_test(Arena *a, String rig, const Command_Case *c) {
     for (const char *stray : strays) remove(stray);
     Array<String> argv = {};
     array_add(&argv, rig);
-    for (s64 i = 0; i < 7 && c->args[i]; i++) array_add(&argv, str(c->args[i]));
+    for (s64 i = 0; i < 9 && c->args[i]; i++) array_add(&argv, str(c->args[i]));
     Process_Result result = {};
     String why = {};
     bool started = run(a, argv, {}, &result, &why);
@@ -9613,6 +9822,10 @@ int main(int argc, char **argv) {
            no_preload_test(&a, rig, unit_tests, "missing"), &passed, &failed);
     report("rig build without its linker and runtime beside it: the missing linker said, no program made",
            no_runtime_test(&a, rig), &passed, &failed);
+    report("rig without libclang beside it builds, and rig bindings says what's missing",
+           no_libclang_test(&a, rig, false), &passed, &failed);
+    report("rig with a broken libclang beside it: rig bindings says the system's reason",
+           no_libclang_test(&a, rig, true), &passed, &failed);
     for (const Command_Case &c : COMMAND_CASES) {
         report(string_cstr(&a, string_printf(&a, "rig: %s", c.what)), command_test(&a, rig, &c), &passed, &failed);
     }

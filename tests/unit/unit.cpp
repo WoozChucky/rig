@@ -380,3 +380,4 @@ int main(int argc, char **argv) {
 // After test_library.cpp: its tests of choosing libraries write the
 // library files that one makes.
 #include "test_driver.cpp"
+#include "test_bindings.cpp"

@@ -17,7 +17,11 @@ rem against its C and C++ runtime's and the Windows SDK's headers and
 rem libraries and links it with its link.exe (:find_msvc, below). Rig's
 rem runtime, which rig links into every program, is built here too (at the
 rem end), freestanding, with none of that, so the programs rig builds need
-rem nothing of Visual Studio's (spec 10.6).
+rem nothing of Visual Studio's (spec 10.6). Beside rig.exe in bin\ it also
+rem puts LLVM's linker and libclang, with clang's own headers in
+rem bin\clang\include, which rig bindings reads C headers with (spec
+rem 10.10): rig.exe is compiled against libclang's headers but never linked
+rem with it, and loads it only for rig bindings.
 rem
 rem Every build is stamped with Rig's version, from the VERSION file, and
 rem the commit it is built from, from git (:stamp, below; `rig version`
@@ -57,6 +61,16 @@ rem stops the build now, not after the minutes of building Rig. A
 rem deps\llvm-windows made before get_llvm.bat kept clang has LLVM but no
 rem compiler.
 if not exist "%LLVM%\bin\clang++.exe" goto no_clang
+rem libclang, which build.bat puts beside rig.exe (below), and its headers,
+rem which src\bindings.h includes, are looked for now too: a
+rem deps\llvm-windows made before get_llvm.bat kept them has neither.
+if not exist "%LLVM%\bin\libclang.dll" goto no_libclang
+if not exist "%LLVM%\include\clang-c\Index.h" goto no_libclang
+rem LLVM_MAJOR, 23: clang's resource directory, its headers', is
+rem lib\clang\23.
+set LLVM_MAJOR=
+for /f "delims=." %%m in ('"%LLVM%\bin\llvm-config.exe" --version') do set LLVM_MAJOR=%%m
+if not exist "%LLVM%\lib\clang\%LLVM_MAJOR%\include\stdarg.h" goto no_clang
 rem Which compiler made this build, first in its log: "clang version 23.1.5
 rem ...", the first line clang prints. A compiler that doesn't answer stops
 rem here, with what it said on stderr left in place (for /f takes only its
@@ -107,6 +121,14 @@ rem The end-to-end tests' runner: no LLVM, it only runs rig and its programs.
 
 rem Rig links programs with LLVM's lld-link, beside rig.exe (spec 10.6).
 copy /y "%LLVM%\bin\lld-link.exe" bin\lld-link.exe >nul || exit /b 1
+
+rem rig bindings reads C headers with libclang, which it loads at run time
+rem from beside rig.exe, libclang.dll, never linked (spec 10.10), and gives
+rem it clang's own headers (stddef.h, stdarg.h...), the pinned release's
+rem lib\clang\MAJOR\include, beside it too as clang\include. xcopy /d
+rem copies only what's newer, so most builds copy none of them.
+copy /y "%LLVM%\bin\libclang.dll" bin\libclang.dll >nul || exit /b 1
+xcopy /e /i /q /y /d "%LLVM%\lib\clang\%LLVM_MAJOR%\include" bin\clang\include >nul || exit /b 1
 
 rem Rig's runtime, beside rig.exe too, which rig links into every program
 rem with the two import libraries below (spec 10.6): runtime\windows.c, the
@@ -191,6 +213,10 @@ exit /b 1
 
 :no_clang
 echo build.bat: clang not found in %LLVM%; run scripts\get_llvm.bat again 1>&2
+exit /b 1
+
+:no_libclang
+echo build.bat: libclang not found in %LLVM%; run scripts\get_llvm.bat again 1>&2
 exit /b 1
 
 :bad_cxx

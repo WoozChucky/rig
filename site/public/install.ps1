@@ -11,9 +11,9 @@
 # PATH, and builds hello world with the installed rig.exe to check that it
 # builds and runs a program (a release up to 0.3.0 needs Visual Studio's C++
 # tools to link one). Running it again upgrades: the files are
-# replaced, and the modules folder replaced whole, so a file a module no
-# longer has doesn't stay behind (step 3). -Help lists the options. It asks
-# nothing, and needs no administrator.
+# replaced, and the modules and clang folders replaced whole, so a file a
+# module no longer has doesn't stay behind (step 3). -Help lists the
+# options. It asks nothing, and needs no administrator.
 #
 # RIG_INSTALL_BASE_URL, if set, replaces the releases' URL ($releaseBase
 # below), for tests: a release's files are then fetched from
@@ -271,13 +271,15 @@ More, and how to install by hand: https://woozchucky.github.io/rig/install
         # over the old ones, keeping them together: rig.exe finds
         # lld-link.exe, its runtime (rig_runtime.lib) and its import
         # libraries (ucrtbase.lib, kernel32.lib) beside it, and the modules
-        # that ship with it in modules\ beside it. The programs and the
-        # other files go first: a program that is running can't be
-        # overwritten, and when one is, the copy stops there and the old
-        # installation is still whole. Only then is the old modules\
-        # removed and the new one copied in, so it replaces it whole: a
-        # file a module no longer has mustn't stay behind, and Copy-Item
-        # copies a folder into the one there, keeping its other files. The
+        # that ship with it in modules\ beside it, as rig bindings finds
+        # libclang.dll beside it and clang's headers in clang\. The
+        # programs and the other files go first: a program that is running
+        # can't be overwritten, and when one is, the copy stops there and
+        # the old installation is still whole. Only then are the old
+        # modules\ and clang\ removed and the new ones copied in, so they
+        # replace them whole: a file a module no longer has mustn't stay
+        # behind, and Copy-Item copies a folder into the one there, keeping
+        # its other files. The
         # archive is unpacked with .NET's ZipFile rather than
         # Expand-Archive: in Windows PowerShell 5.1 that is a function of a
         # script module, which doesn't see the block's preferences, so it
@@ -298,12 +300,15 @@ More, and how to install by hand: https://woozchucky.github.io/rig/install
         # runtime files there.
         $hasRuntime = Test-Path -LiteralPath (Join-Path $unpacked 'rig_runtime.lib')
         New-Item -ItemType Directory -Force -Path $dir > $null
-        $modules = Join-Path $dir 'modules'
+        $wholeFolders = 'modules', 'clang'
         try {
-            Get-ChildItem -LiteralPath $unpacked | Where-Object { $_.Name -ne 'modules' } | Copy-Item -Destination $dir -Recurse -Force
-            if (Test-Path -LiteralPath $modules) { Remove-Item -LiteralPath $modules -Recurse -Force }
-            $newModules = Join-Path $unpacked 'modules'
-            if (Test-Path -LiteralPath $newModules) { Copy-Item -LiteralPath $newModules -Destination $dir -Recurse -Force }
+            Get-ChildItem -LiteralPath $unpacked | Where-Object { $wholeFolders -notcontains $_.Name } | Copy-Item -Destination $dir -Recurse -Force
+            foreach ($wholeFolder in $wholeFolders) {
+                $oldFolder = Join-Path $dir $wholeFolder
+                if (Test-Path -LiteralPath $oldFolder) { Remove-Item -LiteralPath $oldFolder -Recurse -Force }
+                $newFolder = Join-Path $unpacked $wholeFolder
+                if (Test-Path -LiteralPath $newFolder) { Copy-Item -LiteralPath $newFolder -Destination $dir -Recurse -Force }
+            }
         } catch {
             throw "couldn't replace the files in $dir ($($_.Exception.Message)). Windows can't overwrite a program that is running: if rig.exe is (a build, or VS Code's extension checking a file), wait for it or close VS Code, then run this again"
         }

@@ -12,13 +12,18 @@ rem                  Rig's runtime and the import libraries of ucrtbase.dll
 rem                  and kernel32.dll, which rig links every program with
 rem                  from its own folder (spec 10.6), in place of Visual
 rem                  Studio's libraries
+rem   libclang.dll   clang's C API, which rig bindings loads from rig's own
+rem                  folder (spec 10.10); no other command needs it
+rem   clang\include\ clang's own headers (stddef.h, stdarg.h...), which rig
+rem                  bindings gives libclang
 rem   modules\       the modules that ship with rig (Preload, Basic,
 rem                  Compiler), which rig finds in modules\ beside rig.exe
 rem                  (spec 2.14)
 rem   LICENSE, README.md
-rem   LICENSE-LLVM.txt, LICENSE-LLD.txt
+rem   LICENSE-LLVM.txt, LICENSE-LLD.txt, LICENSE-CLANG.txt
 rem                  the licences of LLVM, which rig.exe links statically,
-rem                  and of lld-link.exe (third_party\README.md)
+rem                  of lld-link.exe, and of libclang and clang's headers
+rem                  (third_party\README.md)
 rem
 rem Then it checks the archive as someone downloading it would use it: it
 rem unpacks it into a temporary folder and, with the rig.exe it holds, as
@@ -56,14 +61,16 @@ call "%ROOT%\build.bat" release || exit /b 1
 bin\rig.exe version || exit /b 1
 
 mkdir "%STAGE%\pack" "%STAGE%\check" || exit /b 1
-for %%f in (bin\rig.exe bin\lld-link.exe bin\rig_runtime.lib bin\ucrtbase.lib bin\kernel32.lib LICENSE README.md) do copy /y "%%f" "%STAGE%\pack\" >nul || goto failed
+for %%f in (bin\rig.exe bin\lld-link.exe bin\rig_runtime.lib bin\ucrtbase.lib bin\kernel32.lib bin\libclang.dll LICENSE README.md) do copy /y "%%f" "%STAGE%\pack\" >nul || goto failed
 xcopy /e /i /q /y modules "%STAGE%\pack\modules" >nul || goto failed
+xcopy /e /i /q /y bin\clang "%STAGE%\pack\clang" >nul || goto failed
 copy /y third_party\llvm\LICENSE.TXT "%STAGE%\pack\LICENSE-LLVM.txt" >nul || goto failed
 copy /y third_party\lld\LICENSE.TXT "%STAGE%\pack\LICENSE-LLD.txt" >nul || goto failed
+copy /y third_party\clang\LICENSE.TXT "%STAGE%\pack\LICENSE-CLANG.txt" >nul || goto failed
 
 if not exist dist mkdir dist
 if exist "%ARCHIVE%" del "%ARCHIVE%"
-"%TAR%" --format zip -cf "%ARCHIVE%" -C "%STAGE%\pack" rig.exe lld-link.exe rig_runtime.lib ucrtbase.lib kernel32.lib modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt || goto failed
+"%TAR%" --format zip -cf "%ARCHIVE%" -C "%STAGE%\pack" rig.exe lld-link.exe rig_runtime.lib ucrtbase.lib kernel32.lib libclang.dll clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt || goto failed
 
 "%TAR%" -xf "%ARCHIVE%" -C "%STAGE%\check" || goto failed
 pushd "%STAGE%\check"

@@ -35,6 +35,8 @@
 #     (0.3.0 and before), a bug to report for one with it, and the
 #     requirements' again for the release without it installed over the one
 #     with it, which leaves the newer rig_runtime.lib in the folder.
+#   - An upgrade replaces the archive's modules\ and clang\ whole: a file
+#     the old ones had and the new ones haven't doesn't stay behind.
 #   - Installing the latest release: rig.exe and lld-link.exe in
 #     %LOCALAPPDATA%\Programs\rig, hello world built and run (Visual
 #     Studio's C++ tools must be installed), the extension installed.
@@ -196,9 +198,14 @@ main :: () {
     Push-Location -LiteralPath $standIn
     try { & $repoRig build standin.rig -o rig.exe --quiet } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { Fail "$repoRig couldn't build the stand-in rig.exe" }
+    # Beside it, as in a release's archive, are modules\, with Basic's
+    # module.rig, and clang\, with a header standing for clang's own.
     $fakeRig = Join-Path $work 'fakerig'
     New-Item -ItemType Directory -Path $fakeRig > $null
     Copy-Item -LiteralPath (Join-Path $standIn 'rig.exe') -Destination $fakeRig
+    New-Item -ItemType Directory -Path (Join-Path $fakeRig 'modules\Basic'), (Join-Path $fakeRig 'clang\include') > $null
+    [IO.File]::WriteAllText((Join-Path $fakeRig 'modules\Basic\module.rig'), "// Basic, as a stand-in release ships it.`n")
+    [IO.File]::WriteAllText((Join-Path $fakeRig 'clang\include\stdarg.h'), "/* stdarg.h, as a stand-in release ships it. */`n")
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     foreach ($release in 'fake', 'fake-runtime') {
         if ($release -eq 'fake-runtime') { [IO.File]::WriteAllText((Join-Path $fakeRig 'rig_runtime.lib'), '') }
@@ -379,6 +386,31 @@ main :: () {
     if ($output -notmatch $requirements) { Fail "a failing build of an older release over a newer one doesn't get the requirements message" $output }
     if ($output -match $bug) { Fail 'a failing build of an older release over a newer one got the bug message' $output }
     Pass "an older release without Rig's runtime, over a newer one with it, gets the requirements message"
+
+    # The archive's modules\ and clang\ are installed beside rig.exe, and
+    # installing again replaces them whole: stale.rig and stale.h, added by
+    # hand, stand for files an older release had and the new one hasn't,
+    # which mustn't stay behind.
+    Reset-AppData
+    $installed = Join-Path $appData 'Programs\rig'
+    $env:RIG_INSTALL_BASE_URL = "http://localhost:$port/fake"
+    $output = Invoke-Child "& ([scriptblock]::Create((irm $url))) -Version 9.0.0 -NoModifyPath -NoVSCode"
+    if ($output -match 'THROWN') { Fail 'installing the stand-in release' $output }
+    foreach ($file in 'modules\Basic\module.rig', 'clang\include\stdarg.h') {
+        if (-not (Test-Path -LiteralPath (Join-Path $installed $file))) { Fail "the stand-in release's $file isn't installed" $output }
+    }
+    [IO.File]::WriteAllText((Join-Path $installed 'modules\Basic\stale.rig'), '')
+    [IO.File]::WriteAllText((Join-Path $installed 'clang\include\stale.h'), '')
+    $output = Invoke-Child "& ([scriptblock]::Create((irm $url))) -Version 9.0.0 -NoModifyPath -NoVSCode"
+    $env:RIG_INSTALL_BASE_URL = $null
+    if ($output -match 'THROWN') { Fail 'installing the stand-in release again, over its modules\ and clang\' $output }
+    foreach ($file in 'modules\Basic\module.rig', 'clang\include\stdarg.h') {
+        if (-not (Test-Path -LiteralPath (Join-Path $installed $file))) { Fail "installing again lost $file" $output }
+    }
+    foreach ($file in 'modules\Basic\stale.rig', 'clang\include\stale.h') {
+        if (Test-Path -LiteralPath (Join-Path $installed $file)) { Fail "installing again left $file, which the release hasn't got" $output }
+    }
+    Pass "installing again replaces modules\ and clang\ whole: a file the release hasn't got doesn't stay behind"
 
     # --- Installing ---------------------------------------------------------
 

@@ -13,9 +13,18 @@
 #     (.build/mbedtls); and
 #     lib/clang/MAJOR/include, its own headers (stddef.h, stdarg.h, the
 #     intrinsics...), which it finds from where it's installed
-#     (bin/../lib/clang/MAJOR). None of its other tools are kept.
+#     (bin/../lib/clang/MAJOR). None of its other tools are kept; and
+#   - libclang, clang's C API as a shared library, which rig bindings loads
+#     at run time (spec 10.10) and build.sh puts beside rig:
+#     lib/libclang.so.MAJOR.MINOR.PATCH, the file, with lib/libclang.so.
+#     MAJOR.MINOR (its SONAME, the name rig loads) and lib/libclang.so, the
+#     symlinks to it, and include/clang-c, its headers, which Rig's compiler
+#     is compiled against (only for the functions' types: it's never linked).
+#     lib/clang/MAJOR/include, kept for clang above, is also what libclang
+#     needs to read a header: build.sh copies it beside rig too.
 # Running it again extracts everything again over what's there, so a
-# deps/llvm-linux from before clang was kept gets it without being deleted.
+# deps/llvm-linux from before clang, or libclang, was kept gets it without
+# being deleted (the archive is downloaded again, since it isn't kept).
 #
 # The version is pinned on purpose (spec section 3): changing it is a
 # deliberate change to this file, its checksum and build.bat's twin script.
@@ -46,7 +55,8 @@ echo "extracting into $DEST"
 tar -xf "deps/$ARCHIVE" -C "$DEST" --strip-components=1 --wildcards \
     '*/include/llvm-c/*' '*/include/llvm/Config/*' '*/lib/libLLVM*.a' \
     '*/bin/llvm-config' '*/bin/lld' \
-    "*/bin/clang-$MAJOR" '*/bin/clang' '*/bin/clang++' "*/lib/clang/$MAJOR/include/*"
+    "*/bin/clang-$MAJOR" '*/bin/clang' '*/bin/clang++' "*/lib/clang/$MAJOR/include/*" \
+    '*/include/clang-c/*' '*/lib/libclang.so*'
 
 rm "deps/$ARCHIVE"
 echo "LLVM $VERSION is in $DEST"

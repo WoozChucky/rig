@@ -73,12 +73,12 @@ The steps the scripts take, one at a time, for those who would rather see each o
 
 | For | File |
 |---|---|
-| Windows x64 | [rig-windows-x64.zip](https://github.com/WoozChucky/rig/releases/latest/download/rig-windows-x64.zip): `rig.exe`, with LLVM's `lld-link.exe`, Rig's runtime (`rig_runtime.lib`, `ucrtbase.lib`, `kernel32.lib`) and the `modules` folder |
-| Linux x86-64 | [rig-linux-x64.tar.gz](https://github.com/WoozChucky/rig/releases/latest/download/rig-linux-x64.tar.gz): `rig`, with LLVM's `ld.lld`, Rig's runtime (`rig_runtime.o`) and the `modules` folder |
+| Windows x64 | [rig-windows-x64.zip](https://github.com/WoozChucky/rig/releases/latest/download/rig-windows-x64.zip): `rig.exe`, with LLVM's `lld-link.exe`, Rig's runtime (`rig_runtime.lib`, `ucrtbase.lib`, `kernel32.lib`), libclang (`libclang.dll`) with clang's headers (the `clang` folder) for `rig bindings`, and the `modules` folder |
+| Linux x86-64 | [rig-linux-x64.tar.gz](https://github.com/WoozChucky/rig/releases/latest/download/rig-linux-x64.tar.gz): `rig`, with LLVM's `ld.lld`, Rig's runtime (`rig_runtime.o`), libclang (`libclang.so.23.1`) with clang's headers (the `clang` folder) for `rig bindings`, and the `modules` folder |
 | VS Code 1.75 or later | [rig-vscode.vsix](https://github.com/WoozChucky/rig/releases/latest/download/rig-vscode.vsix): the extension |
 | | [SHA256SUMS](https://github.com/WoozChucky/rig/releases/latest/download/SHA256SUMS): the SHA-256 of each of the three |
 
-The links always get the latest release. The commands below download it, check it, and install it for your user alone, with no administrator rights. Each archive's files are at its top level: the linker, the runtime's files and the `modules` folder must stay in the same folder as `rig`, which runs the linker from there, links every program with the runtime's files from there, and finds there Preload, which every program imports, and the modules a program imports (`#import "Basic";`): without that folder rig compiles nothing.
+The links always get the latest release. The commands below download it, check it, and install it for your user alone, with no administrator rights. Each archive's files are at its top level: the linker, the runtime's files and the `modules` folder must stay in the same folder as `rig`, which runs the linker from there, links every program with the runtime's files from there, and finds there Preload, which every program imports, and the modules a program imports (`#import "Basic";`): without that folder rig compiles nothing. `rig bindings` loads libclang from there too, and gives it the headers in the `clang` folder; without them every other command still works.
 
 ### Windows
 
@@ -99,10 +99,11 @@ In PowerShell (Windows PowerShell, which comes with Windows, or PowerShell 7):
    if ((Get-FileHash -Algorithm SHA256 rig-windows-x64.zip).Hash -eq $sum) { 'rig-windows-x64.zip: OK' } else { throw 'rig-windows-x64.zip: FAILED, its checksum is not the one in SHA256SUMS' }
    ```
 
-3. Unpack it into `%LOCALAPPDATA%\Programs\rig`, overwriting the files already there, then delete the download. The first line removes the `modules` folder an older release put there, so that a file a module no longer has doesn't stay behind:
+3. Unpack it into `%LOCALAPPDATA%\Programs\rig`, overwriting the files already there, then delete the download. The first two lines remove the `modules` and `clang` folders an older release put there, so that a file a module no longer has doesn't stay behind:
 
    ```powershell
    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\rig\modules" -ErrorAction SilentlyContinue
+   Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\rig\clang" -ErrorAction SilentlyContinue
    Expand-Archive -Force rig-windows-x64.zip "$env:LOCALAPPDATA\Programs\rig"
    cd ~; Remove-Item -Recurse "$env:TEMP\rig-download"
    ```
@@ -158,14 +159,14 @@ In a terminal:
    sha256sum -c --ignore-missing SHA256SUMS
    ```
 
-3. Unpack it into `~/.local/share/rig`, overwriting the files already there, then delete the download. The `modules` folder an older release put there is removed first, so that a file a module no longer has doesn't stay behind:
+3. Unpack it into `~/.local/share/rig`, overwriting the files already there, then delete the download. The `modules` and `clang` folders an older release put there are removed first, so that a file a module no longer has doesn't stay behind:
 
    ```sh
-   mkdir -p ~/.local/share/rig && rm -rf ~/.local/share/rig/modules && tar xzf rig-linux-x64.tar.gz -C ~/.local/share/rig
+   mkdir -p ~/.local/share/rig && rm -rf ~/.local/share/rig/modules ~/.local/share/rig/clang && tar xzf rig-linux-x64.tar.gz -C ~/.local/share/rig
    cd ~ && rm -rf "$download"
    ```
 
-4. Link `rig` into `~/.local/bin`, the folder for your own programs on the `PATH` (`rig` finds `ld.lld`, `rig_runtime.o` and `modules` beside the file the link points to):
+4. Link `rig` into `~/.local/bin`, the folder for your own programs on the `PATH` (`rig` finds `ld.lld`, `rig_runtime.o`, `modules`, libclang and `clang` beside the file the link points to):
 
    ```sh
    mkdir -p ~/.local/bin && ln -sf ~/.local/share/rig/rig ~/.local/bin/rig
@@ -197,6 +198,8 @@ rm -f ~/.local/bin/rig
 ## Requirements
 
 From the release after 0.3.0 on, Rig needs nothing installed besides itself. `rig build` links a program with the linker and Rig's runtime beside `rig`, against the C runtime every system has, as section 10.6 of [the specification](/spec/implementation#106-linking) says: on Windows (10 or later) the Universal C Runtime, `ucrtbase.dll`, and `kernel32.dll`; on Linux glibc's shared libraries, `libc.so.6` and `libm.so.6`. Visual Studio and glibc's development files aren't needed, and aren't read when they are installed.
+
+`rig bindings`, which writes a C header's declarations as Rig, reads the header with the libclang beside `rig`, as section 10.10 of [the specification](/spec/implementation#1010-the-bindings-generator) says. On Windows it needs nothing more. On Linux libclang needs zlib's `libz.so.1`, which most systems have (`sudo apt install zlib1g` on Debian and Ubuntu, `sudo dnf install zlib` on Fedora); no other command needs it.
 
 Fetching libraries over HTTPS, `rig get` and `rig fetch` of an `https://` URL, checks the host's certificate against the authorities the system trusts, as section 10.9 of [the specification](/spec/implementation#109-libraries-riglock-the-cache-and-the-checksum) says. Windows has them. On Linux they're the CA certificates most systems have, which the `ca-certificates` package installs (`sudo apt install ca-certificates` on Debian and Ubuntu, `sudo dnf install ca-certificates` on Fedora), or those of the file `SSL_CERT_FILE` names; a minimal container image may have none. Building needs neither.
 

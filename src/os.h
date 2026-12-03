@@ -392,8 +392,9 @@ void *os_find_c_function(String name);
 // message that has one, "PATH is not a valid Win32 application"), in the
 // arena. For a #run calling a library's function, which loads the
 // library's dynamic file by its absolute path (interp.cpp's
-// interp_load_library), and for bin/unit-tests --interpret's
-// --c-library (interp_add_c_library).
+// interp_load_library), for bin/unit-tests --interpret's --c-library
+// (interp_add_c_library), and for rig bindings, which loads libclang from
+// beside rig (bindings.h's clang_api_load).
 bool os_load_library(Arena *a, String path, void **library, String *error);
 
 // The function, or other symbol, `name` that `library` (os_load_library's)

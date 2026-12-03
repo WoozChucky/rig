@@ -12,8 +12,9 @@
 # extension when `code` is on the PATH, and builds hello world with the
 # installed rig to check that it builds and runs a program (a release up to
 # 0.3.0 needs glibc's development files to link one). Running it again
-# upgrades: the files are replaced, and the modules folder replaced
-# whole, so a file a module no longer has doesn't stay behind (step 3).
+# upgrades: the files are replaced, and the modules and clang folders
+# replaced whole, so a file a module no longer has doesn't stay behind
+# (step 3).
 # `--help` lists the options. It asks nothing, and needs no root or sudo.
 #
 # RIG_INSTALL_BASE_URL, if set, replaces the releases' URL (release_base
@@ -368,9 +369,11 @@ install_rig() {
     # where writing into a running program's file fails with "Text file
     # busy"), keeping them together: rig finds ld.lld and its runtime,
     # rig_runtime.o, beside its own file, and the modules that ship with
-    # it in modules/ beside it. The old modules/ is removed first, so the
-    # new one replaces it whole: a file a module no longer has mustn't
-    # stay behind, and mv can't move a folder over one that isn't empty.
+    # it in modules/ beside it, as rig bindings finds libclang and clang's
+    # headers, in clang/. The old modules/ and clang/ are removed first, so
+    # the new ones replace them whole: a file a module no longer has
+    # mustn't stay behind, and mv can't move a folder over one that isn't
+    # empty.
     mkdir "$work/unpacked" || die "couldn't make $work/unpacked"
     tar -xzf "$work/$archive" -C "$work/unpacked" || die "couldn't unpack $archive"
     [ -x "$work/unpacked/rig" ] || die "$archive has no rig in it"
@@ -385,6 +388,7 @@ install_rig() {
     fi
     mkdir -p "$share_dir" || die "couldn't make $share_dir"
     rm -rf "$share_dir/modules" || die "couldn't remove the old $share_dir/modules"
+    rm -rf "$share_dir/clang" || die "couldn't remove the old $share_dir/clang"
     for file in "$work/unpacked"/*; do
         mv -f "$file" "$share_dir/" || die "couldn't install $file into $share_dir"
     done
