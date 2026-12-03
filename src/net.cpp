@@ -20,12 +20,17 @@ static bool net_starts_with_folded(String s, const char *prefix) {
     return true;
 }
 
-String url_shown(Arena *a, String text) {
+// `text` as a message shows it, in the arena: each control byte (and DEL)
+// as '%' and two upper-case hex digits; and when it's a server's
+// (`server`), each byte outside ASCII so too, and only its first 100 bytes,
+// with "..." after them when there are more.
+static String net_shown(Arena *a, String text, bool server) {
+    const char *hex = "0123456789ABCDEF";
     Array<u8> out = {};
-    for (s64 i = 0; i < text.count; i++) {
+    s64 shown = server && text.count > 100 ? 100 : text.count;
+    for (s64 i = 0; i < shown; i++) {
         u8 c = text.data[i];
-        if (c < 0x20 || c == 0x7f) {
-            const char *hex = "0123456789ABCDEF";
+        if (c < 0x20 || c == 0x7f || (server && c > 0x7f)) {
             array_add(&out, (u8)'%');
             array_add(&out, (u8)hex[c >> 4]);
             array_add(&out, (u8)hex[c & 15]);
@@ -33,9 +38,25 @@ String url_shown(Arena *a, String text) {
             array_add(&out, c);
         }
     }
-    String shown = string_copy(a, {out.data, out.count});
+    if (shown < text.count) {
+        for (s64 i = 0; i < 3; i++) array_add(&out, (u8)'.');
+    }
+    String result = string_copy(a, {out.data, out.count});
     array_free(&out);
-    return shown;
+    return result;
+}
+
+String url_shown(Arena *a, String text) {
+    return net_shown(a, text, false);
+}
+
+// `text`, some of a server's answer, as a message shows it, in the arena:
+// its first 100 bytes, with "..." after them when there are more, each
+// control byte and each byte outside ASCII as '%' and two upper-case hex
+// digits. A server's bytes are anyone's, so they can't move the cursor of
+// the terminal they're shown in, or be invalid UTF-8 in a message.
+static String http_shown(Arena *a, String text) {
+    return net_shown(a, text, true);
 }
 
 // Whether `c` is a hex digit, of either case: a '%' escape's.
@@ -51,9 +72,11 @@ static bool net_path_byte(u8 c) {
     return c != 0 && strchr("-._~!$&'()*+,;=:@/?%", c) != nullptr;
 }
 
-bool url_parse(Arena *a, String text, Url *url, String *why) {
+// url_parse, `server` saying whether `text` is a server's bytes, a
+// redirect's Location, which the reasons show as http_shown does.
+static bool net_parse(Arena *a, String text, bool server, Url *url, String *why) {
     *url = {};
-    String shown = url_shown(a, text);
+    String shown = net_shown(a, text, server);
     if (!net_starts_with_folded(text, "https://")) {
         *why = string_printf(a, "'" STR_FMT "' isn't an https:// URL; rig fetches only over HTTPS", STR_ARG(shown));
         return false;
@@ -141,6 +164,10 @@ bool url_parse(Arena *a, String text, Url *url, String *why) {
     return true;
 }
 
+bool url_parse(Arena *a, String text, Url *url, String *why) {
+    return net_parse(a, text, false, url, why);
+}
+
 String url_text(Arena *a, const Url *url) {
     if (url->port == 443) return string_printf(a, "https://" STR_FMT STR_FMT, STR_ARG(url->host), STR_ARG(url->path));
     return string_printf(a, "https://" STR_FMT ":%u" STR_FMT, STR_ARG(url->host), (unsigned)url->port,
@@ -197,11 +224,11 @@ static String net_remove_dot_segments(Arena *a, String path) {
     return result;
 }
 
-// url_parse of `text` into *out, then its path, up to its query, without
-// its dot segments: a reference with a host of its own, whose path RFC
-// 3986 section 5.2.2 takes them out of too.
+// url_parse of `text`, a server's, into *out, then its path, up to its
+// query, without its dot segments: a reference with a host of its own,
+// whose path RFC 3986 section 5.2.2 takes them out of too.
 static bool net_parse_reference(Arena *a, String text, Url *out, String *why) {
-    if (!url_parse(a, text, out, why)) return false;
+    if (!net_parse(a, text, true, out, why)) return false;
     s64 question = 0;
     while (question < out->path.count && out->path.data[question] != '?') question++;
     String path = net_remove_dot_segments(a, string_slice(out->path, 0, question));
@@ -223,7 +250,7 @@ bool url_resolve(Arena *a, const Url *base, String reference, Url *out, String *
     if (i > 0 && i < reference.count && reference.data[i] == ':') {
         if (!net_starts_with_folded(reference, "https:")) {
             *why = string_printf(a, "a redirect to '" STR_FMT "', which isn't https://",
-                                 STR_ARG(url_shown(a, reference)));
+                                 STR_ARG(http_shown(a, reference)));
             return false;
         }
         return net_parse_reference(a, reference, out, why);
@@ -265,7 +292,7 @@ bool url_resolve(Arena *a, const Url *base, String reference, Url *out, String *
     Url host_only = {base->host, base->port, {}};
     String text = string_printf(a, STR_FMT STR_FMT STR_FMT, STR_ARG(url_text(a, &host_only)), STR_ARG(path),
                                 STR_ARG(query));
-    return url_parse(a, text, out, why);
+    return net_parse(a, text, true, out, why);
 }
 
 // ---------------------------------------------------------------------------
@@ -283,33 +310,6 @@ String http_request_text(Arena *a, const Url *url) {
                          "Connection: close\r\n"
                          "\r\n",
                          STR_ARG(url->path), STR_ARG(host), STR_ARG(build_stamp().version));
-}
-
-// `text`, some of a server's answer, as a message shows it, in the arena:
-// its first 100 bytes, with "..." after them when there are more, each
-// control byte and each byte outside ASCII as '%' and two upper-case hex
-// digits. A server's bytes are anyone's, so they can't move the cursor of
-// the terminal they're shown in, or be invalid UTF-8 in a message.
-static String http_shown(Arena *a, String text) {
-    const char *hex = "0123456789ABCDEF";
-    Array<u8> out = {};
-    s64 shown = text.count < 100 ? text.count : 100;
-    for (s64 i = 0; i < shown; i++) {
-        u8 c = text.data[i];
-        if (c < 0x20 || c >= 0x7f) {
-            array_add(&out, (u8)'%');
-            array_add(&out, (u8)hex[c >> 4]);
-            array_add(&out, (u8)hex[c & 15]);
-        } else {
-            array_add(&out, c);
-        }
-    }
-    if (shown < text.count) {
-        for (s64 i = 0; i < 3; i++) array_add(&out, (u8)'.');
-    }
-    String result = string_copy(a, {out.data, out.count});
-    array_free(&out);
-    return result;
 }
 
 // Whether `s` is `lower`, ASCII letters in either case: a header's name, or
@@ -388,8 +388,8 @@ enum Http_Chunks {
 // line break, then the last chunk, of size 0, and the trailers, skipped,
 // up to a blank line. *total is the body's size; when `out` isn't null,
 // the data is copied into it too, so a first call can size the body and a
-// second fill it. A size is read no further than past the data that's
-// left, so `ffffffffffffffff` can't overflow: it's past the data.
+// second fill it. A size stops growing once it's past the whole answer's
+// length, so `ffffffffffffffff` can't overflow: it's past the data.
 static Http_Chunks http_chunks(String raw, s64 at, u64 limit, u8 *out, u64 *total, String *bad) {
     *total = 0;
     for (;;) {
@@ -657,6 +657,8 @@ Net_Result https_get(Arena *a, String url, u64 limit, Net_Get_Once get_once) {
         Net_Failure failure = {};
         result.last_url = url_text(a, &asked);
         if (!get_once(a, &asked, limit, &response, &failure)) {
+            // No status came from last_url, so an earlier one's isn't kept.
+            result.status = 0;
             result.why = failure.reason;
             return result;
         }

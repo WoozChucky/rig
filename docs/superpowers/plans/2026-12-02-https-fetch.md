@@ -269,6 +269,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Sett
 7. **Linux's transport** (`net_linux.cpp`):
    - **Connecting:** `getaddrinfo` with `AF_UNSPEC`. Each address in turn gets a non-blocking `connect`, then `poll` for 30 s.
    - **Reading:** every read waits at most 60 s (`poll`).
+   - **The read's cap:** `http_parse_response`'s 64 KiB check sees an answer already read, so it bounds no memory by itself (review of Task 3). The read stops on its own: the first time it holds more than `HTTP_MAX_HEADER_BYTES` bytes, `http_parse_response` on them decides the headers, and `its headers are longer than 64 KiB` stops it there; and it never holds more than `limit + limit / 8 + HTTP_MAX_HEADER_BYTES` bytes (room for the headers and the chunks' framing), past which it's `it's larger than 1 GiB, which rig doesn't fetch`.
    - **Sending:** `send(..., MSG_NOSIGNAL)`, so a closed peer can't kill rig with `SIGPIPE`. `EINTR` is retried.
    - Own BIO callbacks for mbedTLS; `MBEDTLS_NET_C`'s `net_sockets.c` is compiled but not called.
    - **TLS setup** (mbedTLS 4.1's API, Fact 7):
@@ -292,7 +293,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Sett
      - `WINHTTP_FLAG_SECURE | WINHTTP_FLAG_ESCAPE_DISABLE`, since the path is already escaped;
      - no `WINHTTP_OPTION_DECOMPRESSION`;
      - the headers of Decision 5 that WinHTTP doesn't add itself.
-   - **Reading the answer:** the status (`WINHTTP_QUERY_STATUS_CODE | FLAG_NUMBER`), then `Location`, `Content-Encoding` and `Retry-After`, then a `WinHttpReadData` loop capped at the limit.
+   - **Reading the answer:** `WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE` set to `HTTP_MAX_HEADER_BYTES` (64 KiB, its default, so spec 9.4's limit is both hosts'); the status (`WINHTTP_QUERY_STATUS_CODE | FLAG_NUMBER`), then `Location`, `Content-Encoding` and `Retry-After`, then a `WinHttpReadData` loop capped at the limit.
    - **Secure-failure flags** come from a `WINHTTP_CALLBACK_FLAG_SECURE_FAILURE` status callback, into a per-request context.
    - `winhttp.dll` is linked normally (`-lwinhttp`), not delay-loaded.
 9. **Errors.** `net_get_once` returns a `Net_Failure` (kind and reason), and the messages are made in `net.cpp`, so both hosts word them alike. The reasons, exactly:
@@ -321,7 +322,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Sett
      - `a redirect (HTTP 302) with no Location`;
      - `it's larger than 1 GiB, which rig doesn't fetch` (the size is `archive_size_text(limit)`);
      - `the answer was cut short`;
-     - `HOST's answer isn't HTTP rig reads: WHY`;
+     - `HOST's answer isn't HTTP rig reads: WHY` (on Windows, WinHTTP's `12182`, `ERROR_WINHTTP_HEADER_SIZE_OVERFLOW`, is `HOST's answer isn't HTTP rig reads: its headers are longer than 64 KiB`, as on Linux);
      - `HOST sent it encoded as 'br', which rig doesn't read`.
 10. **What the commands print** (package):
     - `rig fetch`'s failures: `rig: error: 'NAME' (TAG): cannot fetch ARCHIVE_URL: REASON`.
@@ -558,7 +559,7 @@ struct Net_Result {
     bool ok;
     String body;     // when ok
     s32 status;      // the last HTTP status, 0 when none came
-    String last_url; // the URL that answered last
+    String last_url; // the URL asked last (a redirect's target, answered or not)
     String why;      // when !ok: Decision 9's reason
 };
 // GET `url`, following Decision 5's redirects; `get_once` is net_get_once but in tests.
@@ -643,7 +644,7 @@ Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file);
 
 - [ ] **Step 1: Write the failing tests** (`test_net.cpp`):
   - `ca_bundle_candidates_order`: `""` gives Go's six files, then `/etc/ssl/certs`. `"/x.pem"` gives `/x.pem` alone.
-  - **Windows,** `winhttp_failure_reasons`: Fact 6's errors and flags each give Decision 9's sentence, exactly.
+  - **Windows,** `winhttp_failure_reasons`: Fact 6's errors and flags, and `12182`, each give Decision 9's sentence, exactly.
   - **Linux,** `tls_failure_reasons`: Fact 7's errors and flags each give Decision 9's sentence, exactly.
   - **The local-server tests** use a test helper, `test_server_start(const char *reply, s64 count, u16 *port)`. It's a thread (`CreateThread` with Winsock, or `pthread` with BSD sockets) that listens on `127.0.0.1:0`, accepts one connection, reads up to 4 KiB, writes `reply`, and closes. Each test calls `net_permit()`.
     - `net_connection_refused`: a port bound, then closed, then asked → `NET_NO_CONNECTION`, `127.0.0.1 refused the connection`.

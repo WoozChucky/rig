@@ -235,9 +235,13 @@ TEST(http_parse_bodies) {
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\nTransfer-Encoding: chunked\n\n2\nhi\n0\n\n"), limit, &ok),
               "200 [] [] [] hi");
     CHECK(ok);
-    // A 1xx answer is skipped: the one after it is the answer.
+    // A 1xx answer is skipped: the one after it is the answer, and none of
+    // the 1xx's headers are its, a Content-Length that would be a second
+    // one among them.
     CHECK_STR(http_parsed(&a,
-                          str("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n"
+                          str("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </x>\r\n"
+                              "Content-Length: 0\r\nLocation: /x\r\nTransfer-Encoding: chunked\r\n"
+                              "Content-Encoding: br\r\nRetry-After: 1\r\n\r\n"
                               "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"),
                           limit, &ok),
               "200 [] [] [] hi");
@@ -270,10 +274,34 @@ TEST(http_parse_bodies) {
                           &ok),
               "200 [] [br] [] x");
     CHECK(ok);
-    // A body of exactly the limit is taken.
+    // Of two Location, Content-Encoding or Retry-After headers, the first.
+    CHECK_STR(http_parsed(&a,
+                          str("HTTP/1.1 302 Found\r\nLocation: /a\r\nLocation: /b\r\nContent-Encoding: x\r\n"
+                              "Content-Encoding: y\r\nRetry-After: 1\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n"),
+                          limit, &ok),
+              "302 [/a] [x] [1] ");
+    CHECK(ok);
+    // A body of exactly the limit is taken, however it's framed.
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n12345678"), 8, &ok),
               "200 [] [] [] 12345678");
     CHECK(ok);
+    CHECK_STR(http_parsed(&a,
+                          str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                              "5\r\n12345\r\n3\r\n678\r\n0\r\n\r\n"),
+                          8, &ok),
+              "200 [] [] [] 12345678");
+    CHECK(ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\n\r\n12345678"), 8, &ok), "200 [] [] [] 12345678");
+    CHECK(ok);
+    // A header block of exactly 64 KiB, its blank line's LF its last byte.
+    Array<u8> block = {};
+    for (const char *c = "HTTP/1.1 200 OK\r\nX-Big: "; *c; c++) array_add(&block, (u8)*c);
+    while (block.count < HTTP_MAX_HEADER_BYTES - 4) array_add(&block, (u8)'x');
+    for (const char *c = "\r\n\r\n"; *c; c++) array_add(&block, (u8)*c);
+    CHECK_EQ(block.count, HTTP_MAX_HEADER_BYTES);
+    CHECK_STR(http_parsed(&a, {block.data, block.count}, limit, &ok), "200 [] [] [] ");
+    CHECK(ok);
+    array_free(&block);
     arena_free(&a);
 }
 
@@ -295,10 +323,16 @@ TEST(http_parse_refusals) {
     CHECK_STR(http_parsed(&a, str("\x1b[2J\xff\r\n\r\n"), limit, &ok),
               "h's answer isn't HTTP rig reads: its status line is '%1B[2J%FF'");
     CHECK(!ok);
-    // A status outside 100 to 599, and a status line's first 100 bytes
-    // alone, then "...".
+    // A status outside 100 to 599, one with no space after it, and a status
+    // line's first 100 bytes alone, then "...".
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 600 X\r\n\r\n"), limit, &ok),
               "h's answer isn't HTTP rig reads: its status line is 'HTTP/1.1 600 X'");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 099 X\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its status line is 'HTTP/1.1 099 X'");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200OK\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its status line is 'HTTP/1.1 200OK'");
     CHECK(!ok);
     String long_line = string_printf(&a, "ICY %0150d\r\n\r\n", 7);
     String shown = string_printf(&a, "h's answer isn't HTTP rig reads: its status line is 'ICY %096d...'", 0);
@@ -309,7 +343,17 @@ TEST(http_parse_refusals) {
     CHECK(!ok);
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"), limit, &ok), "the answer was cut short");
     CHECK(!ok);
-    // Headers past 64 KiB, ended or not.
+    // A header block one byte past 64 KiB, its blank line's LF that byte.
+    Array<u8> block = {};
+    for (const char *c = "HTTP/1.1 200 OK\r\nX-Big: "; *c; c++) array_add(&block, (u8)*c);
+    while (block.count < HTTP_MAX_HEADER_BYTES - 3) array_add(&block, (u8)'x');
+    for (const char *c = "\r\n\r\n"; *c; c++) array_add(&block, (u8)*c);
+    CHECK_EQ(block.count, HTTP_MAX_HEADER_BYTES + 1);
+    CHECK_STR(http_parsed(&a, {block.data, block.count}, limit, &ok),
+              "h's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
+    CHECK(!ok);
+    array_free(&block);
+    // Headers far past 64 KiB, ended or not.
     Array<u8> big = {};
     const char *start = "HTTP/1.1 200 OK\r\nX-Big: ";
     for (const char *c = start; *c; c++) array_add(&big, (u8)*c);
@@ -333,9 +377,22 @@ TEST(http_parse_refusals) {
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nX-A : 1\r\n\r\n"), limit, &ok),
               "h's answer isn't HTTP rig reads: its header line 'X-A : 1' has no ':' after a name");
     CHECK(!ok);
-    // A transfer coding but chunked.
+    // A server's bytes are shown escaped in every message that holds them,
+    // DEL among the control bytes.
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nX\x7f\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its header line 'X%7F' has no ':' after a name");
+    CHECK(!ok);
+    // A transfer coding but chunked, written on one line or two, which are
+    // one list.
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n"), limit, &ok),
               "h's answer isn't HTTP rig reads: its Transfer-Encoding is 'gzip, chunked', and rig reads only chunked");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n"),
+                          limit, &ok),
+              "h's answer isn't HTTP rig reads: its Transfer-Encoding is 'gzip, chunked', and rig reads only chunked");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\x1b\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its Transfer-Encoding is 'chunked%1B', and rig reads only chunked");
     CHECK(!ok);
     // Content-Length: two of them that differ, and one that isn't a number.
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!"), limit,
@@ -348,13 +405,20 @@ TEST(http_parse_refusals) {
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n"), limit, &ok),
               "h's answer isn't HTTP rig reads: its Content-Length '-1' isn't a number");
     CHECK(!ok);
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 5\xff\r\n\r\n"), limit, &ok),
+              "h's answer isn't HTTP rig reads: its Content-Length '5%FF' isn't a number");
+    CHECK(!ok);
     // Fewer bytes than Content-Length says.
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nfour"), limit, &ok),
               "the answer was cut short");
     CHECK(!ok);
-    // A chunk past the data, however large its size, and no last chunk.
+    // A chunk past the data, however large its size, and no last chunk. A
+    // size that would wrap a u64 round to 5 (2^68 + 5) is past it too.
     const char *chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
     CHECK_STR(http_parsed(&a, string_printf(&a, "%sffffffffffffffff\r\nhello\r\n0\r\n\r\n", chunked), limit, &ok),
+              "the answer was cut short");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, string_printf(&a, "%s10000000000000005\r\nhello\r\n0\r\n\r\n", chunked), limit, &ok),
               "the answer was cut short");
     CHECK(!ok);
     CHECK_STR(http_parsed(&a, string_printf(&a, "%sfffffffffffffffffffffffff\r\nhello", chunked), limit, &ok),
@@ -370,6 +434,9 @@ TEST(http_parse_refusals) {
     // A chunk size that isn't hex, and a chunk longer than its size.
     CHECK_STR(http_parsed(&a, string_printf(&a, "%szz\r\n", chunked), limit, &ok),
               "h's answer isn't HTTP rig reads: its chunk size 'zz' isn't hex");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, string_printf(&a, "%s5\x1b\r\nhello\r\n0\r\n\r\n", chunked), limit, &ok),
+              "h's answer isn't HTTP rig reads: its chunk size '5%1B' isn't hex");
     CHECK(!ok);
     CHECK_STR(http_parsed(&a, string_printf(&a, "%s5\r\nhello!!\r\n0\r\n\r\n", chunked), limit, &ok),
               "h's answer isn't HTTP rig reads: a chunk doesn't end where its size says");
@@ -389,6 +456,10 @@ TEST(http_parse_refusals) {
               "it's larger than 8 bytes, which rig doesn't fetch");
     CHECK(!ok);
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999\r\n\r\n"), limit, &ok),
+              "it's larger than 1 GiB, which rig doesn't fetch");
+    CHECK(!ok);
+    // A Content-Length that would wrap a u64 round to 5 (2^64 + 5).
+    CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551621\r\n\r\nhello"), limit, &ok),
               "it's larger than 1 GiB, which rig doesn't fetch");
     CHECK(!ok);
     arena_free(&a);
@@ -452,8 +523,8 @@ TEST(network_refused_unless_permitted) {
     Arena a = arena_make();
     static const Fake_Answer answers[] = {{"https://h/x", 200, nullptr, nullptr, nullptr, "body", NET_ANSWER}};
     const char *asked = nullptr;
-    // The debug check is off for this test, so the refusal is seen instead
-    // of the assertion that stops rig.
+    // The assertion that stops rig (on in every build) is off for this
+    // test, so the refusal is seen instead.
     net_assert_permitted = false;
     CHECK_STR(fake_fetched(&a, "https://h/x", answers, 1, 100, &asked),
               "failed rig opens network connections only for rig get and rig fetch (0 from )");
@@ -537,6 +608,33 @@ TEST(https_get_redirects) {
     static const Fake_Answer nowhere[] = {{"https://h/a", 302, nullptr, nullptr, nullptr, "", NET_ANSWER}};
     CHECK_STR(fake_fetched(&a, "https://h/a", nowhere, 1, 100, &asked),
               "failed a redirect (HTTP 302) with no Location (302 from https://h/a)");
+    // A Location is a server's bytes, shown as http_parse_response shows
+    // them: a byte outside ASCII escaped, and only the first 100 bytes, in
+    // the redirect's refusal and in url_parse's.
+    String location = str("ftp://x/");
+    String shown_location = location;
+    for (s64 i = 0; i < 200; i++) location = string_printf(&a, STR_FMT "\xff", STR_ARG(location));
+    for (s64 i = 0; i < 92; i++) shown_location = string_printf(&a, STR_FMT "%%FF", STR_ARG(shown_location));
+    Fake_Answer elsewhere[] = {
+        {"https://h/a", 302, string_cstr(&a, location), nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/b", 302, "https://h\xC3\xA9.org/x", nullptr, nullptr, "", NET_ANSWER},
+    };
+    CHECK_STR(fake_fetched(&a, "https://h/a", elsewhere, 2, 100, &asked),
+              string_cstr(&a, string_printf(&a,
+                                            "failed a redirect to '" STR_FMT "...', which isn't https:// (302 from "
+                                            "https://h/a)",
+                                            STR_ARG(shown_location))));
+    CHECK_STR(fake_fetched(&a, "https://h/b", elsewhere, 2, 100, &asked),
+              "failed 'https://h%C3%A9.org/x' has a host that isn't ASCII letters, digits, '-' and '.' (302 from "
+              "https://h/b)");
+    // A transport's failure after a redirect: the URL asked last, which
+    // failed, and no status, since it gave none.
+    static const Fake_Answer lost[] = {
+        {"https://h/a", 302, "https://h/b", nullptr, nullptr, "", NET_ANSWER},
+        {"https://h/b", 0, nullptr, nullptr, nullptr, "h refused the connection", NET_NO_CONNECTION},
+    };
+    CHECK_STR(fake_fetched(&a, "https://h/a", lost, 2, 100, &asked),
+              "failed h refused the connection (0 from https://h/b)");
     arena_free(&a);
 }
 
@@ -563,6 +661,7 @@ TEST(https_get_failures) {
         {"https://h/410", 410, nullptr, nullptr, nullptr, "", NET_ANSWER},
         {"https://h/304", 304, nullptr, nullptr, nullptr, "", NET_ANSWER},
         {"https://h/br", 200, nullptr, "br", nullptr, "x", NET_ANSWER},
+        {"https://h/esc", 200, nullptr, "b\x1br", nullptr, "x", NET_ANSWER},
         {"https://h/identity", 200, nullptr, "Identity", nullptr, "x", NET_ANSWER},
         {"https://h/big", 200, nullptr, nullptr, nullptr, "123456789", NET_ANSWER},
         {"https://h/tls", 0, nullptr, nullptr, nullptr, "a TLS failure: the handshake with h failed", NET_TLS},
@@ -596,6 +695,8 @@ TEST(https_get_failures) {
     // An encoded body is refused; identity, in any case, is no encoding.
     CHECK_STR(fake_fetched(&a, "https://h/br", answers, count, 100, &asked),
               "failed h sent it encoded as 'br', which rig doesn't read (200 from https://h/br)");
+    CHECK_STR(fake_fetched(&a, "https://h/esc", answers, count, 100, &asked),
+              "failed h sent it encoded as 'b%1Br', which rig doesn't read (200 from https://h/esc)");
     CHECK_STR(fake_fetched(&a, "https://h/identity", answers, count, 100, &asked),
               "ok x (200 from https://h/identity)");
     // A body past the limit, which the transport should have refused.
@@ -608,8 +709,8 @@ TEST(https_get_failures) {
     CHECK_STR(fake_fetched(&a, "http://h/x", answers, count, 100, &asked),
               "failed 'http://h/x' isn't an https:// URL; rig fetches only over HTTPS (0 from )");
     CHECK_STR(asked, "");
-    // http_status_reason's control characters: a Retry-After isn't a number
-    // unless it's all digits, and one too long to be sensible is left out.
+    // http_status_reason's Retry-After: it's a number of seconds only when
+    // it's all digits, at most 9 of them.
     CHECK_STR(http_status_reason(&a, 429, str("12345678901")), "HTTP 429 (too many requests); try again later");
     CHECK_STR(http_status_reason(&a, 429, str("6x")), "HTTP 429 (too many requests); try again later");
     arena_free(&a);

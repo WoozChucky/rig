@@ -19,8 +19,9 @@
 
 // `text`, a URL, as a message shows it, in the arena: each control byte
 // (and DEL) as '%' and two upper-case hex digits, as a URL escapes it, so
-// the message stays one line, and a URL from a lock line or a server's
-// Location can't move the cursor of the terminal it's shown in.
+// the message stays one line, and a URL from a lock line can't move the
+// cursor of the terminal it's shown in. (A server's Location is shown as
+// the rest of a server's bytes are: see url_resolve.)
 String url_shown(Arena *a, String text);
 
 // An https:// URL, as rig asks a server for it. Nothing else has a field:
@@ -69,7 +70,9 @@ String url_text(Arena *a, const Url *url);
 // reference has a scheme that isn't https, `a redirect to 'http://h/p',
 // which isn't https://` (never followed: a downgrade to plain HTTP would
 // let anyone on the way change the archive), or with url_parse's reason
-// when the URL it names isn't one rig fetches.
+// when the URL it names isn't one rig fetches. Either shows the reference,
+// a server's bytes, as http_parse_response shows them: each control byte
+// and each byte outside ASCII escaped, at most 100 of them, then "...".
 bool url_resolve(Arena *a, const Url *base, String reference, Url *out, String *why);
 
 // ---------------------------------------------------------------------------
@@ -81,8 +84,12 @@ bool url_resolve(Arena *a, const Url *base, String reference, Url *out, String *
 const s64 NET_MAX_REDIRECTS = 5;
 
 // The most bytes an answer's headers take, the status lines of any 1xx
-// answers before it included (spec 9.4): a server whose headers never end
-// is refused there instead of filling memory.
+// answers before it included (spec 9.4): http_parse_response refuses a
+// header block past it. That check sees an answer already read, so it
+// bounds no memory by itself: what keeps a server whose headers never end
+// from filling memory is the transport, Linux's stopping its read once
+// what it holds shows headers past this and never reading more than a
+// fixed cap, Windows' given this as WinHTTP's own limit.
 const s64 HTTP_MAX_HEADER_BYTES = 64 * 1024;
 
 // One answer to a GET, as https_get reads it from a transport: its status,
@@ -117,8 +124,8 @@ typedef bool (*Net_Get_Once)(Arena *a, const Url *url, u64 limit, Http_Response 
 struct Net_Result {
     bool ok;
     String body;      // when ok: the 200 answer's body
-    s32 status;       // the last HTTP status, 0 when none came
-    String last_url;  // the URL that answered last, or was asked last when none answered; empty when none was
+    s32 status;       // last_url's HTTP status, 0 when none came (its transport failed, or none was asked)
+    String last_url;  // the URL asked last, after a redirect its target, answered or not; empty when none was
     String why;       // when !ok: the reason, one of spec 10.9's sentences
 };
 
@@ -138,7 +145,8 @@ struct Net_Result {
 //   HOST sent it encoded as 'br', which rig doesn't read
 //   it's larger than 1 GiB, which rig doesn't fetch      (`limit` in archive_size_text's words)
 //   HTTP 404 (not found), and the others of http_status_reason
-// A 404 is the failure the package turns into a missing tag, by `status`.
+// A 404 or a 410 is the failure the package turns into a missing tag, by
+// `status`.
 Net_Result https_get(Arena *a, String url, u64 limit, Net_Get_Once get_once);
 
 // The gate (spec 10.9): rig get and rig fetch call this first thing, and
