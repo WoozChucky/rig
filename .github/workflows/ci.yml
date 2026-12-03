@@ -47,9 +47,13 @@ jobs:
       - name: gdb
         run: sudo apt-get update && sudo apt-get install -y gdb && gdb --version | head -1
 
+      # The network cases (lock_tests' network_*) fetch from github.com,
+      # and are required, as gdb is, so a fetch that fails fails the run
+      # rather than skipping them.
       - name: End-to-end tests
         env:
           RIG_DEBUGGER_TESTS: required
+          RIG_NETWORK_TESTS: required
         run: bin/run-tests
 
       # The same build's tests on a system with glibc's shared libraries
@@ -58,7 +62,8 @@ jobs:
       # shows that rig needs nothing installed besides itself (spec 10.6).
       # Run as the runner's user, so what the tests write in the checkout
       # stays the runner's. The image has no gdb, so the debugger tests
-      # skip there; they ran above.
+      # skip there, and no CA certificates, so the network cases do too
+      # (RIG_NETWORK_TESTS isn't passed in); both ran above.
       - name: End-to-end tests without libc6-dev
         run: >-
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/rig" -w /rig debian:stable-slim
@@ -76,6 +81,7 @@ jobs:
       - name: End-to-end tests (release)
         env:
           RIG_DEBUGGER_TESTS: required
+          RIG_NETWORK_TESTS: required
         run: bin/run-tests
 
       # The VS Code extension's checks (editors/vscode/test/check.js): not

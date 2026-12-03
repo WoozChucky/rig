@@ -272,14 +272,33 @@ bool fetch_files(Arena *a, String project_directory, String url, String tag, boo
     // it, is said before anything is asked of the network.
     if (package_starts_with(url, "https://")) {
         String archive_url = {}, reason = {};
-        if (!host_archive_url(a, url, tag, gitea, from_get, &archive_url, &reason)) {
-            *why = from_get ? reason : string_printf(a, ": " STR_FMT, STR_ARG(reason));
-            return false;
+        if (host_archive_url(a, url, tag, gitea, from_get, &archive_url, &reason)) {
+            // The archive, whole, in the arena: at most what archive_files
+            // unpacks, as a file:// one is read whole too.
+            Net_Result got = https_get(a, archive_url, ARCHIVE_MAX_BYTES, net_get_once);
+            if (got.ok) {
+                *source = archive_url;
+                return archive_files(a, got.body, files, why);
+            }
+            // A host answers 404 for a tag it hasn't, and for a repository
+            // that isn't there or isn't public, which it doesn't tell apart;
+            // 410 for one that's gone. Either is said as the tag, with the
+            // URL that answered, which for GitHub is another host's
+            // (codeload.github.com). Anything else is the archive's URL and
+            // why it couldn't be had.
+            if (got.status == 404 || got.status == 410) {
+                reason = string_printf(a,
+                                       STR_FMT " has no tag '" STR_FMT "', or isn't a public repository (HTTP %d from "
+                                               STR_FMT ")",
+                                       STR_ARG(url_shown(a, url)), STR_ARG(load_shown_name(a, tag)), got.status,
+                                       STR_ARG(url_shown(a, got.last_url)));
+            } else {
+                reason = string_printf(a, "cannot fetch " STR_FMT ": " STR_FMT, STR_ARG(archive_url), STR_ARG(got.why));
+            }
         }
-        // Fetching the archive comes with the rest of #254's network code;
-        // until then these are read, checked and kept, never fetched.
-        *why = string_printf(a, " is at " STR_FMT "; rig can't fetch https:// URLs yet, only file:// ones",
-                             STR_ARG(url_shown(a, url)));
+        // rig get says these alone, as it may not know the library's name
+        // yet, and rig fetch after the name and tag.
+        *why = from_get ? reason : string_printf(a, ": " STR_FMT, STR_ARG(reason));
         return false;
     }
     String archive = {}, reason = {};
@@ -736,39 +755,32 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
                                    STR_ARG(load_shown_name(a, tag)));
     String why = {}, source = {}, checksum = {};
 
-    // An https:// URL's host and shape first, as its archive's URL is
-    // where its files would come from, the URL marked as its line will be.
+    // An https:// URL is fetched marked as its line will be: by --gitea, or
+    // by the lock's line of it.
     bool https = package_starts_with(url, "https://");
-    if (https) {
-        gitea = get_marks_gitea(a, project, url, gitea);
-        String archive_url = {};
-        if (!host_archive_url(a, url, tag, gitea, true, &archive_url, &why)) {
-            package_error(why);
-            return 1;
-        }
-    }
+    if (https) gitea = get_marks_gitea(a, project, url, gitea);
 
-    // The files, read and checked before anything is decided by them, of a
-    // URL this rig can fetch; an https:// one is refused below, once its
-    // name and the lock have had their say.
-    if (!https) {
-        if (!fetch_files(a, project->directory, url, tag, false, true, files, &source, &why)) {
-            if (source.count) {
-                package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(why)));
-            } else {
-                package_error(string_printf(a, STR_FMT STR_FMT, STR_ARG(library), STR_ARG(why)));
-            }
-            return 1;
+    // The files, read and checked before anything is decided by them: an
+    // https:// URL's host and shape are said first, before the network is
+    // asked, and its failures alone, with no name (fetch_files).
+    if (!fetch_files(a, project->directory, url, tag, gitea, true, files, &source, &why)) {
+        if (source.count) {
+            package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(why)));
+        } else if (https) {
+            package_error(why);
+        } else {
+            package_error(string_printf(a, STR_FMT STR_FMT, STR_ARG(library), STR_ARG(why)));
         }
-        bool module = false;
-        for (s64 i = 0; i < files->count; i++) module = module || string_eq((*files)[i].path, str("module.rig"));
-        if (!module) {
-            package_error(string_printf(a, STR_FMT ": it has no module.rig in its top directory, so it's no Rig module",
-                                        STR_ARG(source)));
-            return 1;
-        }
-        checksum = tree_hash(a, *files);
+        return 1;
     }
+    bool module = false;
+    for (s64 i = 0; i < files->count; i++) module = module || string_eq((*files)[i].path, str("module.rig"));
+    if (!module) {
+        package_error(string_printf(a, STR_FMT ": it has no module.rig in its top directory, so it's no Rig module",
+                                    STR_ARG(source)));
+        return 1;
+    }
+    checksum = tree_hash(a, *files);
 
     // The name: one #import can reach, so one the lock can hold
     // (project_read_lock's rules for a dependency's name).
@@ -811,9 +823,10 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
                                         STR_ARG(shown_url), STR_ARG(other->name)));
             return 1;
         }
-        // Another directory holding the same files is the same library
-        // too: one tree in the cache, which two names would load twice.
-        if (other != old && !https && string_eq(other->checksum, checksum)) {
+        // Another directory or repository holding the same files is the
+        // same library too: one tree in the cache, which two names would
+        // load twice.
+        if (other != old && string_eq(other->checksum, checksum)) {
             package_error(string_printf(a,
                                         STR_FMT " has the files of '" STR_FMT "', which rig.lock has already, its "
                                                 "checksum the same; a library has one name in a project",
@@ -827,13 +840,6 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     if (old) {
         url = old->url;
         shown_url = load_shown_name(a, url);
-    }
-    if (https) {
-        // Its host is one rig takes (above), so this is fetch_files' "can't
-        // fetch https:// URLs yet", the rest of a message after the name.
-        fetch_files(a, project->directory, url, tag, gitea, true, files, &source, &why);
-        package_error(string_printf(a, STR_FMT STR_FMT, STR_ARG(library), STR_ARG(why)));
-        return 1;
     }
     // The same tag with other files: the tag has moved since it was locked.
     if (old && string_eq(old->tag, tag) && !string_eq(old->checksum, checksum)) {

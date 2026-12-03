@@ -268,11 +268,11 @@
 // fetch_checksum_mismatch: greetings-tampered under v0.1.0's checksum is
 // refused, nothing stored. fetch_refuses_bad_archives: a line for each bad
 // archive, each refused in the lock's order, nothing stored.
-// fetch_missing_archive: a tag with no archive. fetch_https_not_yet: an
-// https:// line is refused, the line after it fetched. fetch_unknown_host:
-// a line of a host rig doesn't know without the gitea marker, and one of a
-// host it knows with it, are refused in a lock line's words, and a marked
-// line of another host as fetch_https_not_yet's. fetch_without_a_lock:
+// fetch_missing_archive: a tag with no archive. fetch_unknown_host: a line
+// of a host rig doesn't know without the gitea marker, and one of a host it
+// knows with it, are refused in a lock line's words, and a marked line of
+// another host is fetched, from 127.0.0.1:1, which refuses the connection.
+// fetch_without_a_lock:
 // no rig.lock in the directory or above it (the repository's root has none,
 // and the case isn't run when a directory above it has one, as a get case
 // with no lock isn't, expect_no_lock_above). fetch_verify: rig fetch
@@ -305,7 +305,12 @@
 // doesn't know says to use --gitea, but not when the lock's line of it is
 // marked already, and a marked line of a host rig knows isn't taken for
 // --gitea. get_gitea_on_a_known_host: --gitea with a host rig knows,
-// or with a file:// URL, is refused. get_keeps_a_hand_written_lock: a CRLF
+// or with a file:// URL, is refused. get_no_connection: rig get --gitea of
+// a repository on 127.0.0.1:1, typed in its lock form and not, says the
+// archive's URL and the refused connection, and writes nothing.
+// build_and_check_stay_offline: a lock naming a github.com library the
+// cache doesn't hold, which rig build and rig check say isn't in the cache,
+// fetching nothing. get_keeps_a_hand_written_lock: a CRLF
 // lock with comments, its lines out of order, comes out sorted and aligned,
 // the rest as it was. get_from_a_subdirectory: rig get in app/sub writes
 // app/rig.lock, a relative file:// URL being app's, as typed, and the
@@ -322,7 +327,23 @@
 // as a new one. get_through_a_linked_lock (Linux): a rig.lock that is a
 // link stays one, the file it reaches written, its mode kept. The cases
 // that run rig with no lock aren't run when a directory above them has one
-// (expect_no_lock_above).
+// (expect_no_lock_above). Every case so far stays on the machine: the
+// https:// URLs they fetch are refused before a connection, or are
+// 127.0.0.1's.
+//
+// Then the network cases, lock cases too, which fetch over HTTPS from
+// github.com, each rig given NETWORK_TIMEOUT. They run only when
+// RIG_NETWORK_TESTS is "required", as on CI's Linux runs and the release's,
+// and are otherwise each said as SKIP and counted, as a debugger test is
+// without a debugger, so a run on a machine with no network passes.
+// network_fetch_github: rig fetch of tests/projects/fetched_from_github's
+// lock, rig's own repository at v0.2.0, fills the cache with its tree,
+// whose VERSION says 0.2.0, and a second rig fetch does nothing.
+// network_missing_tag: a tag the repository hasn't, said with the URL that
+// answered 404 (codeload's). network_get_needs_a_module: rig get of that
+// repository, which has no module.rig at its top, is refused, with nothing
+// written. network_untrusted_ca (Linux): with SSL_CERT_FILE naming
+// tests/net/untrusted-ca.pem, github.com's certificate isn't trusted.
 //
 // Then a few fixed cases: tests/build/optimised_c's copies of tests/run's
 // programs, the same byte for byte (optimised_copies_test), rig build
@@ -553,6 +574,12 @@ static const s32 TIMEOUT = 60;
 // bin/unit-tests the slower, loop_aggregates, takes about 7 seconds (under 3
 // at -O2).
 static const s32 INTERPRETED_TIMEOUT = 300;
+
+// Seconds rig may take in a network case (lock_tests): a fetch from
+// github.com takes a second or two, but a slow link or a slow host may
+// stretch it, and rig's own limits (30 seconds to connect, 60 without data,
+// spec 9.4) should be what stops one, not the runner.
+static const s32 NETWORK_TIMEOUT = 120;
 
 // s with every "\r\n" made "\n".
 static String without_carriage_returns(Arena *a, String s) {
@@ -4704,6 +4731,19 @@ static bool run_rig_in(Arena *a, String rig, String dir, Process_Result *result,
     return started;
 }
 
+// run_rig_in for a network case: `RIG WORDS...` in `dir`, within
+// NETWORK_TIMEOUT seconds.
+static bool run_rig_online(Arena *a, String rig, String dir, Process_Result *result, String *why, const char *w1,
+                           const char *w2 = nullptr) {
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str(w1));
+    if (w2) array_add(&argv, str(w2));
+    bool started = run_within(a, argv, dir, NETWORK_TIMEOUT, result, why);
+    array_free(&argv);
+    return started;
+}
+
 // {} when `r` exited with `exit_code`, printed `out` and wrote `err` to
 // stderr, exactly; otherwise how it didn't, `what` naming the command.
 static String expect_result(Arena *a, const char *what, const Process_Result *r, s32 exit_code, String out,
@@ -5918,25 +5958,6 @@ static String fetch_missing_archive_test(Arena *a, String rig) {
     return expect_result(a, "rig fetch", &r, 1, {}, err);
 }
 
-// fetch_https_not_yet: an https:// line is refused, for now, and the lines
-// after it are fetched all the same.
-static String fetch_https_not_yet_test(Arena *a, String rig) {
-    Lock_Case c = lock_case_start(a, "https");
-    String why = write_case_lock(a, &c,
-                                 string_printf(a,
-                                               "json https://github.com/WoozChucky/rig-json v0.1.0 %s\n"
-                                               "greet " STR_FMT " v0.1.0 %s\n",
-                                               NO_TREE, STR_ARG(archives_url(a, "greetings")), GREETINGS_V010));
-    if (why.count) return why;
-    Process_Result r = {};
-    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
-    why = expect_result(a, "rig fetch", &r, 1, str("fetched greet v0.1.0\n"),
-                        str("rig: error: 'json' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch "
-                            "https:// URLs yet, only file:// ones\n"));
-    if (why.count) return why;
-    return expect_cache(a, c.cache, GREETINGS_V010);
-}
-
 // fetch_without_a_lock: with no rig.lock in the directory or above it,
 // rig fetch says so. No rig.lock may be in its directory or above it,
 // which expect_no_lock_above checks before rig runs.
@@ -6579,16 +6600,6 @@ static String get_refusals_test(Arena *a, String rig) {
          str("'https://github.com/o' isn't a repository on github.com; write https://github.com/OWNER/REPO")},
         {"https-gitlab-shape", nullptr, str("https://gitlab.com/o@v1"), "x",
          str("'https://gitlab.com/o' isn't a repository on gitlab.com; write https://gitlab.com/GROUP/PROJECT")},
-        {"https", nullptr, str("https://github.com/WoozChucky/rig-json@v0.1.0"), nullptr,
-         str("'json' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch https:// URLs yet, only "
-             "file:// ones")},
-        {"https-as", nullptr, str("https://github.com/WoozChucky/rig-json@v0.1.0"), "j",
-         str("'j' (v0.1.0) is at https://github.com/WoozChucky/rig-json; rig can't fetch https:// URLs yet, only "
-             "file:// ones")},
-        // The URL in its lock form, which names the library and is the
-        // one said.
-        {"https-lock-form", nullptr, str("https://GitHub.com/o/rig-x.git/@v1"), nullptr,
-         str("'x' (v1) is at https://github.com/o/rig-x; rig can't fetch https:// URLs yet, only file:// ones")},
         // The tag's files aren't those the lock pinned it to: it has moved.
         {"moved-tag", moved, at_v010, nullptr,
          string_printf(a, "'greet' (v0.1.0) from " STR_FMT " has the checksum %s, but rig.lock says %s; nothing was "
@@ -6616,11 +6627,14 @@ static String get_refusals_test(Arena *a, String rig) {
 // get_unknown_host: rig get of an https:// URL on a host rig doesn't know
 // says to mark it with --gitea, with no lock written; with a lock whose
 // line of that repository is marked already, it's the line's update, the
-// marker kept, which this rig then refuses as it refuses every https://
-// fetch for now, the lock as it was. Another repository's marked line
+// marker kept, so its archive is fetched, from 127.0.0.1:1, which refuses
+// the connection, the lock as it was. Another repository's marked line
 // marks nothing else, and a marked line of a host rig knows, which only a
 // hand edit writes, isn't taken: rig get never says to leave out a
-// --gitea the user didn't give.
+// --gitea the user didn't give. Neither of those two reaches the network:
+// the path rig get is given has a segment too many, so it's refused as no
+// repository on its host, which rig says after a marker's refusal, had the
+// marker been taken.
 static String get_unknown_host_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "get-unknown-host");
     String above = expect_no_lock_above(a, c.dir);
@@ -6633,25 +6647,25 @@ static String get_unknown_host_test(Arena *a, String rig) {
     // The lock's line, written by hand with ".git", is the repository rig
     // get is given without it.
     const char *marked =
-        string_cstr(a, string_printf(a, "rig.lock 1\nx https://git.example.org/me/rig-x.git gitea v1 %s\n", NO_TREE));
-    why = expect_get_refused(a, rig, &c, "marked", marked, str("https://git.example.org/me/rig-x@v2"), nullptr,
-                             str("'x' (v2) is at https://git.example.org/me/rig-x.git; rig can't fetch https:// "
-                                 "URLs yet, only file:// ones"));
+        string_cstr(a, string_printf(a, "rig.lock 1\nx https://127.0.0.1:1/me/rig-x.git gitea v1 %s\n", NO_TREE));
+    why = expect_get_refused(a, rig, &c, "marked", marked, str("https://127.0.0.1:1/me/rig-x@v2"), nullptr,
+                             str("cannot fetch https://127.0.0.1:1/me/rig-x/archive/v2.tar.gz: 127.0.0.1 refused the "
+                                 "connection"));
     if (why.count) return why;
     const char *other =
         string_cstr(a, string_printf(a, "rig.lock 1\ny https://git.example.org/me/rig-y gitea v1 %s\n", NO_TREE));
     why = expect_get_refused(a, rig, &c, "other-marked", other, str("https://git.example.org/me/rig-x@v1"), nullptr,
                              err);
     if (why.count) return why;
-    why = expect_get_refused(a, rig, &c, "other-marked-known", other, str("https://github.com/o/rig-z@v1"), nullptr,
-                             str("'z' (v1) is at https://github.com/o/rig-z; rig can't fetch https:// URLs yet, only "
-                                 "file:// ones"));
+    why = expect_get_refused(a, rig, &c, "other-marked-known", other, str("https://github.com/o/rig-z/x@v1"), nullptr,
+                             str("'https://github.com/o/rig-z/x' isn't a repository on github.com; write "
+                                 "https://github.com/OWNER/REPO"));
     if (why.count) return why;
     const char *known =
-        string_cstr(a, string_printf(a, "rig.lock 1\ny https://codeberg.org/o/rig-y gitea v1 %s\n", NO_TREE));
-    return expect_get_refused(a, rig, &c, "known-marked", known, str("https://codeberg.org/o/rig-y@v1"), nullptr,
-                              str("'y' (v1) is at https://codeberg.org/o/rig-y; rig can't fetch https:// URLs yet, "
-                                  "only file:// ones"));
+        string_cstr(a, string_printf(a, "rig.lock 1\ny https://codeberg.org/o/rig-y/z gitea v1 %s\n", NO_TREE));
+    return expect_get_refused(a, rig, &c, "known-marked", known, str("https://codeberg.org/o/rig-y/z@v1"), nullptr,
+                              str("'https://codeberg.org/o/rig-y/z' isn't a repository on codeberg.org; write "
+                                  "https://codeberg.org/OWNER/REPO"));
 }
 
 // get_gitea_on_a_known_host: --gitea with a host rig knows, or with a
@@ -6690,15 +6704,15 @@ static String get_gitea_on_a_known_host_test(Arena *a, String rig) {
 // fetch_unknown_host: rig fetch of a lock whose lines name a host rig
 // doesn't know without the gitea marker, and a host it knows with one, says
 // each in a lock line's words, after its name and tag; a marked line of a
-// host it doesn't know is taken, and refused only as every https:// fetch is
-// for now. Nothing is stored.
+// host it doesn't know is taken, and its archive fetched, from
+// 127.0.0.1:1, which refuses the connection. Nothing is stored.
 static String fetch_unknown_host_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "fetch-unknown-host");
     String why = write_case_lock(a, &c,
                                  string_printf(a,
                                                "x https://git.example.org/me/rig-x v1 %s\n"
                                                "y https://codeberg.org/o/rig-y gitea v1 sha256-%064x\n"
-                                               "z https://git.example.org/me/rig-z gitea v1 sha256-%064x\n",
+                                               "z https://127.0.0.1:1/me/rig-z gitea v1 sha256-%064x\n",
                                                NO_TREE, 1u, 2u));
     if (why.count) return why;
     Process_Result r = {};
@@ -6709,8 +6723,59 @@ static String fetch_unknown_host_test(Arena *a, String rig) {
                             "its URL, as rig get --gitea writes it\n"
                             "rig: error: 'y' (v1): 'codeberg.org' is a host rig knows, so its line in rig.lock takes "
                             "no gitea\n"
-                            "rig: error: 'z' (v1) is at https://git.example.org/me/rig-z; rig can't fetch https:// "
-                            "URLs yet, only file:// ones\n"));
+                            "rig: error: 'z' (v1): cannot fetch https://127.0.0.1:1/me/rig-z/archive/v1.tar.gz: "
+                            "127.0.0.1 refused the connection\n"));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// get_no_connection: rig get --gitea of a repository on 127.0.0.1:1,
+// where nothing listens, fetches its archive's URL, which the refused
+// connection is said after, with no name, as rig get doesn't know it yet;
+// the URL typed with ".git/" is the same repository, its lock form's
+// archive fetched. Nothing is written, neither the lock nor a tree.
+static String get_no_connection_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-no-connection");
+    String above = expect_no_lock_above(a, c.dir);
+    if (above.count) return above;
+    const char *words[] = {"https://127.0.0.1:1/me/rig-x@v1", "https://127.0.0.1:1/me/rig-x.git/@v1"};
+    for (const char *word : words) {
+        Process_Result r = {};
+        String why = {};
+        if (!run_rig_in(a, rig, c.dir, &r, &why, "get", "--gitea", word)) return why;
+        why = expect_result(a, word, &r, 1, {},
+                            str("rig: error: cannot fetch https://127.0.0.1:1/me/rig-x/archive/v1.tar.gz: 127.0.0.1 "
+                                "refused the connection\n"));
+        if (why.count) return why;
+        why = expect_lock(a, c.dir, word, nullptr);
+        if (why.count) return why;
+    }
+    return expect_cache(a, c.cache, "");
+}
+
+// build_and_check_stay_offline: a lock naming a library on github.com and
+// an empty cache. rig build and rig check each say the library isn't in the
+// cache, at its #import, and fetch nothing: the cache is still empty, and a
+// build that reached the network would have stopped at rig's gate (net.h)
+// instead.
+static String build_and_check_stay_offline_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "offline");
+    String why = write_case_lock(
+        a, &c, string_printf(a, "json https://github.com/WoozChucky/rig-json v0.1.0 %s\n", NO_TREE));
+    if (why.count) return why;
+    if (!write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(c.dir)),
+                         str("#import \"json\";\n\nmain :: () {}\n"))) {
+        return string_printf(a, "can't write main.rig: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String err = str("main.rig:1:9: error: 'json' (v0.1.0) isn't in the cache; run rig fetch\n"
+                     "    #import \"json\";\n"
+                     "            ^\n");
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "build", "main.rig", "-o", "main")) return why;
+    why = expect_result(a, "rig build", &r, 1, {}, err);
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "check", "main.rig")) return why;
+    why = expect_result(a, "rig check", &r, 1, {}, err);
     if (why.count) return why;
     return expect_cache(a, c.cache, "");
 }
@@ -7106,9 +7171,133 @@ static String get_without_a_cache_directory_test(Arena *a, String rig) {
     return expect_cache(a, c.cache, "");
 }
 
+// --- The network cases -------------------------------------------------------
+//
+// See the header: lock cases that fetch from github.com, run only when
+// RIG_NETWORK_TESTS is "required".
+
+// Whether RIG_NETWORK_TESTS says the network cases run.
+static bool network_required() {
+    const char *value = getenv("RIG_NETWORK_TESTS");
+    return value && strcmp(value, "required") == 0;
+}
+
+// The checksum of rig's own repository's v0.2.0 tree, the public tag the
+// network cases fetch (tests/projects/fetched_from_github's lock line),
+// until rig-json has a tag of its own (#256).
+static const char *RIG_V020 = "sha256-7a9c4ddd4f0108b3dc687154b4cc86edcaae6c3bb7fee3c7dd0a7e3ed1b0b663";
+
+// The lock of tests/projects/fetched_from_github, written into the case
+// `c`. {} when it is, otherwise why not.
+static String write_github_lock(Arena *a, const Lock_Case *c) {
+    String lock = {};
+    if (!os_read_file(a, str("tests/projects/fetched_from_github/rig.lock"), &lock) ||
+        !write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(c->dir)), lock)) {
+        return string_printf(a, "can't copy tests/projects/fetched_from_github/rig.lock: " STR_FMT,
+                             STR_ARG(os_error_message(a)));
+    }
+    return {};
+}
+
+// network_fetch_github: rig fetch of rig's repository at v0.2.0, from
+// github.com through its redirect to codeload.github.com, fills the cache
+// with its tree, whose VERSION file says 0.2.0, and nothing else; a second
+// rig fetch has nothing to do.
+static String network_fetch_github_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "network-fetch-github");
+    String why = write_github_lock(a, &c);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_online(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 0, str("fetched rig_source v0.2.0\n"), {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, RIG_V020);
+    if (why.count) return why;
+    String version = {};
+    String version_path = string_printf(a, STR_FMT "/%s/VERSION", STR_ARG(c.cache), RIG_V020);
+    if (!os_read_file(a, version_path, &version)) {
+        return string_printf(a, "can't read " STR_FMT ": " STR_FMT, STR_ARG(version_path),
+                             STR_ARG(os_error_message(a)));
+    }
+    if (!string_eq(version, str("0.2.0\n"))) {
+        return string_printf(a, STR_FMT " holds \"" STR_FMT "\", expected \"0.2.0\\n\"", STR_ARG(version_path),
+                             STR_ARG(version));
+    }
+    if (!run_rig_online(a, rig, c.dir, &r, &why, "fetch")) return why;
+    return expect_result(a, "a second rig fetch", &r, 0, {}, {});
+}
+
+// network_missing_tag: a tag the repository hasn't is said with the
+// repository's URL and the one that answered 404, codeload.github.com's,
+// as GitHub's archive URL redirects there whether the tag is there or not.
+// Nothing is stored.
+static String network_missing_tag_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "network-missing-tag");
+    String why = write_case_lock(a, &c, string_printf(a, "rig_source https://github.com/WoozChucky/rig v9.9.9 %s\n",
+                                                      RIG_V020));
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_online(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 1, {},
+                        str("rig: error: 'rig_source' (v9.9.9): https://github.com/WoozChucky/rig has no tag "
+                            "'v9.9.9', or isn't a public repository (HTTP 404 from "
+                            "https://codeload.github.com/WoozChucky/rig/tar.gz/refs/tags/v9.9.9)\n"));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// network_get_needs_a_module: rig get of rig's own repository at v0.2.0,
+// which has no module.rig at its top, fetches and reads it, and refuses it
+// as rig get refuses any such tree, naming the archive by its URL. No lock
+// is written, and nothing is stored.
+static String network_get_needs_a_module_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "network-get-needs-a-module");
+    String above = expect_no_lock_above(a, c.dir);
+    if (above.count) return above;
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_online(a, rig, c.dir, &r, &why, "get", "https://github.com/WoozChucky/rig@v0.2.0")) return why;
+    why = expect_result(a, "rig get", &r, 1, {},
+                        str("rig: error: https://github.com/WoozChucky/rig/archive/refs/tags/v0.2.0.tar.gz: it has no "
+                            "module.rig in its top directory, so it's no Rig module\n"));
+    if (why.count) return why;
+    why = expect_lock(a, c.dir, "rig get", nullptr);
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+#ifndef _WIN32
+// network_untrusted_ca: on Linux, with SSL_CERT_FILE naming
+// tests/net/untrusted-ca.pem, a certificate that signed none of
+// github.com's, rig fetch trusts no authority github.com's certificate
+// is signed by, and says so. (Windows checks against its certificate
+// store, which a test can't swap for one process: its TLS failures are
+// unit-tested, winhttp_failure_reasons.) SSL_CERT_FILE is put back after.
+static String network_untrusted_ca_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "network-untrusted-ca");
+    String why = write_github_lock(a, &c);
+    if (why.count) return why;
+    Saved_Variable saved = {"SSL_CERT_FILE", false, {}};
+    saved.set = os_environment(a, str(saved.name), &saved.value);
+    String pem = path_absolute(a, os_current_directory(a), str("tests/net/untrusted-ca.pem"), HOST_IS_WINDOWS);
+    variable_set(a, saved.name, string_cstr(a, pem));
+    Process_Result r = {};
+    bool started = run_rig_online(a, rig, c.dir, &r, &why, "fetch");
+    variable_set(a, saved.name, saved.set ? string_cstr(a, saved.value) : nullptr);
+    if (!started) return why;
+    why = expect_result(a, "rig fetch", &r, 1, {},
+                        str("rig: error: 'rig_source' (v0.2.0): cannot fetch "
+                            "https://github.com/WoozChucky/rig/archive/refs/tags/v0.2.0.tar.gz: a TLS failure: "
+                            "github.com's certificate isn't signed by an authority this system trusts\n"));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+#endif
+
 // Every lock case, each with its own cache: RIG_CACHE is the runner's
-// again after each.
-static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+// again after each. Then the network cases, each SKIP and counted in
+// *skipped unless RIG_NETWORK_TESTS is "required".
+static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skipped) {
     struct Case {
         const char *name;
         String (*test)(Arena *, String);
@@ -7120,7 +7309,6 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
         {"fetch_checksum_mismatch", fetch_checksum_mismatch_test},
         {"fetch_refuses_bad_archives", fetch_refuses_bad_archives_test},
         {"fetch_missing_archive", fetch_missing_archive_test},
-        {"fetch_https_not_yet", fetch_https_not_yet_test},
         {"fetch_unknown_host", fetch_unknown_host_test},
         {"fetch_without_a_lock", fetch_without_a_lock_test},
         {"fetch_verify", fetch_verify_test},
@@ -7139,6 +7327,8 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
         {"get_refusals", get_refusals_test},
         {"get_unknown_host", get_unknown_host_test},
         {"get_gitea_on_a_known_host", get_gitea_on_a_known_host_test},
+        {"get_no_connection", get_no_connection_test},
+        {"build_and_check_stay_offline", build_and_check_stay_offline_test},
         {"get_keeps_a_hand_written_lock", get_keeps_a_hand_written_lock_test},
         {"get_from_a_subdirectory", get_from_a_subdirectory_test},
         {"get_from_a_directory_with_a_space", get_from_a_directory_with_a_space_test},
@@ -7150,8 +7340,28 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
         {"get_through_a_linked_lock", get_through_a_linked_lock_test},
 #endif
     };
+    const Case network_cases[] = {
+        {"network_fetch_github", network_fetch_github_test},
+        {"network_missing_tag", network_missing_tag_test},
+        {"network_get_needs_a_module", network_get_needs_a_module_test},
+#ifndef _WIN32
+        {"network_untrusted_ca", network_untrusted_ca_test},
+#endif
+    };
     os_make_directories(str(".build/tests/lock"));
     for (const Case &c : cases) {
+        String why = c.test(a, rig);
+        set_rig_cache(a, runner_cache);
+        report(c.name, why, passed, failed);
+    }
+    bool network = network_required();
+    for (const Case &c : network_cases) {
+        if (!network) {
+            printf("SKIP network %s: RIG_NETWORK_TESTS isn't required\n", c.name);
+            fflush(stdout);
+            (*skipped)++;
+            continue;
+        }
         String why = c.test(a, rig);
         set_rig_cache(a, runner_cache);
         report(c.name, why, passed, failed);
@@ -7931,7 +8141,7 @@ int main(int argc, char **argv) {
     build_directory_tests(&a, rig, &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
-    lock_tests(&a, rig, &passed, &failed);
+    lock_tests(&a, rig, &passed, &failed, &skipped);
     report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,
            &failed);
     report("rig build sub/build.rig from its parent", build_program_elsewhere_test(&a, rig), &passed, &failed);
