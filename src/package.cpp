@@ -2021,9 +2021,12 @@ bool vendor_marker_read(Arena *a, String text, Lock_Dependency *line) {
     if (!package_starts_with(text, VENDOR_MARKER_START) || !utf8_valid(text)) return false;
     String rest = string_slice(text, start.count, text.count - start.count);
     // One line: its break, "\n", or "\r\n" as git may check it out on
-    // Windows, or none, and nothing after it.
-    if (rest.count && rest.data[rest.count - 1] == '\n') rest.count--;
-    if (rest.count && rest.data[rest.count - 1] == '\r') rest.count--;
+    // Windows, or none, and nothing after it. A "\r" with no "\n" after it
+    // is no break.
+    if (rest.count && rest.data[rest.count - 1] == '\n') {
+        rest.count--;
+        if (rest.count && rest.data[rest.count - 1] == '\r') rest.count--;
+    }
     // NAME URL TAG CHECKSUM: four words, each one space after the last.
     String words[4] = {};
     s64 count = 0, begin = 0;
@@ -2077,7 +2080,13 @@ struct Vendor_Line {
 //     reach the network);
 //   - a tree that isn't its checksum's any more, tree_verified's message, as
 //     rig fetch --verify says it: what's copied gets committed, so it's
-//     hashed from the disk, not trusted by its name as a build trusts it.
+//     hashed from the disk, not trusted by its name as a build trusts it;
+//   - a tree holding a .rig-vendor of its own at its top, as a vendored
+//     copy published as a library would: `'json' (v0.1.0) has a .rig-vendor
+//     at its top, the name of rig vendor's marker; it can't be vendored`.
+//     The marker would take its place in the copy, which then never hashes
+//     back to the line's checksum. On Windows the name is found in any
+//     case, as the marker's write would land on a .RIG-VENDOR too.
 static bool vendor_check(Arena *a, String modules, String *cache, const Lock_Dependency *line, Vendor_Line *plan,
                          String *why) {
     *plan = {line, VENDOR_NEW, {}};
@@ -2120,7 +2129,15 @@ static bool vendor_check(Arena *a, String modules, String *cache, const Lock_Dep
                              STR_ARG(dependency_shown(a, line)));
         return false;
     }
-    return tree_verified(a, line, tree, why);
+    if (!tree_verified(a, line, tree, why)) return false;
+    if (os_file_kind(path_join(a, tree, str(VENDOR_MARKER))) != FILE_KIND_NONE) {
+        *why = string_printf(a,
+                             STR_FMT " has a .rig-vendor at its top, the name of rig vendor's marker; it can't be "
+                                     "vendored",
+                             STR_ARG(dependency_shown(a, line)));
+        return false;
+    }
+    return true;
 }
 
 // `cannot write 'PATH': MESSAGE`, the system's MESSAGE for what just failed.
@@ -2133,8 +2150,9 @@ static String vendor_cannot_write(Arena *a, String path) {
 // in an arena of its own, freed once it's written, so a tree of many files
 // holds one's bytes at a time. False with *why, the path that failed and
 // the system's reason. The tree was hashed just before (vendor_check), so
-// it holds files and directories alone; anything else met is said as the
-// hash would have said it.
+// it holds files and directories alone; anything else met, the cache
+// having changed since, a link or an entry gone say, is refused as `'PATH'
+// in the cache isn't a file or a directory`.
 static bool vendor_copy_files(Arena *a, String from, String to, String *why) {
     if (!os_make_directory(to)) {
         *why = vendor_cannot_write(a, to);
@@ -2174,6 +2192,8 @@ static bool vendor_copy_files(Arena *a, String from, String to, String *why) {
     return ok;
 }
 
+void (*vendor_install_before_rename)(String partial, String copy) = nullptr;
+
 // Puts `plan`'s line's tree from `cache` in `modules`, as NAME, by these
 // steps, so PROJECT/modules/NAME is always a whole copy, the old or the
 // new, never part of one, and no build ever finds a half-written one:
@@ -2188,8 +2208,12 @@ static bool vendor_copy_files(Arena *a, String from, String to, String *why) {
 // False with *why when a step failed: the partial directory is removed and
 // the old copy put back, as it was (cannot write 'PATH': MESSAGE, the path
 // that failed, or `what was written has the checksum sha256-X, not
-// sha256-Y`). True with *left set when it's done but the old copy couldn't
-// be removed: `cannot remove 'PATH': MESSAGE; delete it`, the copy in place.
+// sha256-Y`). When step 3 failed and the old copy can't be renamed back
+// either, it's left where it is, which *why then says, after the reason:
+// `; the old copy is at 'PROJECT/modules/.json.old-PID': move it back to
+// modules/json`. True with *left set when it's done but the old copy
+// couldn't be removed: `cannot remove 'PATH': MESSAGE; delete it`, the copy
+// in place.
 static bool vendor_install(Arena *a, String modules, String cache, const Vendor_Line *plan, String *why,
                            String *left) {
     const Lock_Dependency *line = plan->line;
@@ -2224,9 +2248,13 @@ static bool vendor_install(Arena *a, String modules, String cache, const Vendor_
             ok = false;
         }
     }
+    if (ok && vendor_install_before_rename) vendor_install_before_rename(partial, copy);
     if (ok && !os_rename_directory(partial, copy)) {
         *why = vendor_cannot_write(a, copy);
-        if (replace) os_rename_directory(old, copy);
+        if (replace && !os_rename_directory(old, copy)) {
+            *why = string_printf(a, STR_FMT "; the old copy is at '" STR_FMT "': move it back to modules/" STR_FMT,
+                                 STR_ARG(*why), STR_ARG(old), STR_ARG(line->name));
+        }
         ok = false;
     }
     if (!ok) {
@@ -2287,7 +2315,11 @@ int command_vendor_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
 
     // Then each line, in the lock's order, said as it's done. A failure
     // stops it there, the copies made before it staying: each is whole and
-    // the lock's.
+    // the lock's. It's said after the library's name and tag, as rig fetch
+    // says a tree it can't install, since a checksum or a path in the
+    // cache doesn't name the library. A copy made whose old copy can't be
+    // removed stops it there too, with status 1, its line said: the lines
+    // after it are left undone, for the user to delete the old copy first.
     Array<u8> out = {};
     int status = 0;
     for (s64 i = 0; i < plan.count && !status; i++) {
@@ -2299,7 +2331,7 @@ int command_vendor_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
         } else {
             String left = {};
             if (!vendor_install(a, modules, cache, &plan[i], &why, &left)) {
-                *error = why;
+                *error = string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(dependency_shown(a, line)), STR_ARG(why));
                 status = 1;
                 break;
             }

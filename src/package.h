@@ -596,20 +596,28 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
 //     didn't make, `'PROJECT/modules/json' isn't a copy rig vendor made;
 //     move it away to vendor json`, or one edited since, `'PROJECT/modules/
 //     json' has changed since rig vendor wrote it; move it away to vendor
-//     json again`; and, for a line to copy, the cache directory, a tree the
-//     cache lacks, `'json' (v0.1.0) isn't in the cache; run rig fetch, then
-//     rig vendor`, or one that has changed there, as rig fetch --verify says
-//     it.
+//     json again`, or one whose files can't be hashed, `cannot check
+//     'PROJECT/modules/json': REASON`, a link in it say; and, for a line to
+//     copy, the cache directory, a tree the cache lacks, `'json' (v0.1.0)
+//     isn't in the cache; run rig fetch, then rig vendor`, one that has
+//     changed there, as rig fetch --verify says it, or one holding a
+//     .rig-vendor of its own at its top, `'json' (v0.1.0) has a .rig-vendor
+//     at its top, the name of rig vendor's marker; it can't be vendored`.
 // Then each line, in the lock's order, said on stdout as it's done: `json
 // v0.1.0 is vendored already`, `vendored json v0.1.0`, or, for a copy
 // replaced, `vendored json v0.2.0 (was v0.1.0)`, the old copy's tag from its
 // marker. A copy is written beside NAME and renamed into place, the old one
 // renamed aside first and removed after (vendor_install), so modules/NAME
-// is always a whole copy. A failure, `cannot write 'PATH': MESSAGE`, stops it
-// there, status 1, with the old copy put back and nothing of the new one
-// left, the lines done before it staying. Copies of lines the lock no
-// longer has are left: rig remove names them. Returns the exit status: 0,
-// 1 on a failure, 2 with the usage.
+// is always a whole copy. A failure, `'json' (v0.1.0): cannot write 'PATH':
+// MESSAGE` say, stops it there, status 1, with the old copy put back and
+// nothing of the new one left, the lines done before it staying; an old
+// copy that can't be put back is named, `...; the old copy is at
+// 'PROJECT/modules/.json.old-PID': move it back to modules/json`. A copy
+// made whose old copy can't be removed is said, then `cannot remove
+// 'PROJECT/modules/.json.old-PID': MESSAGE; delete it`, and stops it there
+// too, status 1, the new copy in place. Copies of lines the lock no longer
+// has are left: rig remove names them. Returns the exit status: 0, 1 on a
+// failure, 2 with the usage.
 int command_vendor(Arena *a, Array<String> words, void (*print_usage)());
 
 // command_vendor's work in `directory` (rig vendor's is "."), for its unit
@@ -619,6 +627,14 @@ int command_vendor(Arena *a, Array<String> words, void (*print_usage)());
 // unless the status is 1). Returns command_vendor's exit status.
 int command_vendor_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, String *said,
                       String *error);
+
+// A test's hook into rig vendor's writing of a copy: when it isn't null,
+// it's called with the copy's temporary directory, PROJECT/modules/
+// .NAME.partial-PID, written and hashed back, and PROJECT/modules/NAME,
+// once an old copy there is renamed aside, before the new one is renamed
+// into place, so a test can make that rename, or what follows it, fail, as
+// a file system might. Null in rig.
+extern void (*vendor_install_before_rename)(String partial, String copy);
 
 // The marker rig vendor writes in its copy of lock line `line`,
 // PROJECT/modules/NAME/.rig-vendor, in the arena: one line, `# made by rig

@@ -8210,7 +8210,7 @@ static String vendor_refusals_test(Arena *a, String rig) {
 // fails, having said the two lines it had nothing to do for, and leaves the
 // old copy as it was, with no temporary directory beside it. Once it can,
 // rig vendor replaces it. As root, whom a mode doesn't stop, the Linux side
-// isn't checked.
+// can't be made to fail, so only the replacing is checked there.
 static String vendor_cannot_write_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "vendor-cannot-write");
     String app = {};
@@ -8219,7 +8219,9 @@ static String vendor_cannot_write_test(Arena *a, String rig) {
     Process_Result r = {};
     if (!rig_get(a, rig, app, &r, &why, "utf8", "v2.0.0")) return why;
     if (r.exit_code != 0) return with_stderr(a, str("rig get of utf8 v2.0.0 failed"), r.err);
+    // The failure is said after the library's name and tag.
 #ifdef _WIN32
+    bool failing = true;
     String old_file = path_absolute(a, app_modules(a, app, "utf8"), str("module.rig"), true);
     // Without FILE_SHARE_DELETE, which renaming its directory needs.
     HANDLE held = CreateFileW(to_wide(a, old_file), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
@@ -8230,33 +8232,39 @@ static String vendor_cannot_write_test(Arena *a, String rig) {
     bool started = run_rig_in(a, rig, app, &r, &why, "vendor");
     CloseHandle(held);
     if (!started) return why;
-    String prefix = string_printf(a, "rig: error: cannot write '" STR_FMT "': ", STR_ARG(app_modules(a, app, "utf8")));
+    String prefix = string_printf(a, "rig: error: 'utf8' (v2.0.0): cannot write '" STR_FMT "': ",
+                                  STR_ARG(app_modules(a, app, "utf8")));
 #else
-    if (geteuid() == 0) return {};
+    bool failing = geteuid() != 0;
     String modules = app_modules(a, app);
-    if (chmod(string_cstr(a, modules), 0555) != 0) {
-        return string_printf(a, "can't make " STR_FMT " read-only: " STR_FMT, STR_ARG(modules),
-                             STR_ARG(os_error_message(a)));
+    String prefix =
+        string_printf(a, "rig: error: 'utf8' (v2.0.0): cannot write '" STR_FMT "/.utf8.partial-", STR_ARG(modules));
+    if (failing) {
+        if (chmod(string_cstr(a, modules), 0555) != 0) {
+            return string_printf(a, "can't make " STR_FMT " read-only: " STR_FMT, STR_ARG(modules),
+                                 STR_ARG(os_error_message(a)));
+        }
+        bool started = run_rig_in(a, rig, app, &r, &why, "vendor");
+        chmod(string_cstr(a, modules), 0755);
+        if (!started) return why;
     }
-    bool started = run_rig_in(a, rig, app, &r, &why, "vendor");
-    chmod(string_cstr(a, modules), 0755);
-    if (!started) return why;
-    String prefix = string_printf(a, "rig: error: cannot write '" STR_FMT "/.utf8.partial-", STR_ARG(modules));
 #endif
-    // The system's reason, and on Linux the process's id, are the
-    // system's: the rest of the message is checked.
-    String err = string_printf(a, STR_FMT "REST\n", STR_ARG(prefix));
-    if (starts_with(r.err, string_cstr(a, prefix)) && ends_with(r.err, "\n")) {
-        String rest = string_slice(r.err, prefix.count, r.err.count - prefix.count - 1);
-        if (rest.count && !memchr(rest.data, '\n', (size_t)rest.count)) err = r.err;
+    if (failing) {
+        // The system's reason, and on Linux the process's id, are the
+        // system's: the rest of the message is checked.
+        String err = string_printf(a, STR_FMT "REST\n", STR_ARG(prefix));
+        if (starts_with(r.err, string_cstr(a, prefix)) && ends_with(r.err, "\n")) {
+            String rest = string_slice(r.err, prefix.count, r.err.count - prefix.count - 1);
+            if (rest.count && !memchr(rest.data, '\n', (size_t)rest.count)) err = r.err;
+        }
+        why = expect_result(a, "rig vendor", &r, 1,
+                            str("bytes v1.0.0 is vendored already\njson v0.1.0 is vendored already\n"), err);
+        if (why.count) return why;
+        why = expect_modules(a, app, "bytes json utf8");
+        if (why.count) return why;
+        why = expect_vendored(a, app, "utf8", "utf8", "v1.2.0", UTF8_V120);
+        if (why.count) return why;
     }
-    why = expect_result(a, "rig vendor", &r, 1,
-                        str("bytes v1.0.0 is vendored already\njson v0.1.0 is vendored already\n"), err);
-    if (why.count) return why;
-    why = expect_modules(a, app, "bytes json utf8");
-    if (why.count) return why;
-    why = expect_vendored(a, app, "utf8", "utf8", "v1.2.0", UTF8_V120);
-    if (why.count) return why;
     if (!run_rig_in(a, rig, app, &r, &why, "vendor")) return why;
     why = expect_result(a, "rig vendor once it can write", &r, 0,
                         str("bytes v1.0.0 is vendored already\njson v0.1.0 is vendored already\nvendored utf8 v2.0.0 "
