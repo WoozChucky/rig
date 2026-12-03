@@ -577,8 +577,11 @@ static const s32 INTERPRETED_TIMEOUT = 300;
 
 // Seconds rig may take in a network case (lock_tests): a fetch from
 // github.com takes a second or two, but a slow link or a slow host may
-// stretch it, and rig's own limits (30 seconds to connect, 60 without data,
-// spec 9.4) should be what stops one, not the runner.
+// stretch it. rig's own limits (30 seconds to connect, 60 without data,
+// spec 9.4) stop one request that stalls; this is a backstop past them, as
+// each redirect's request has limits of its own (github.com's answer and
+// then codeload.github.com's could stall for more than this together), and
+// an answer that keeps trickling in has no limit of time.
 static const s32 NETWORK_TIMEOUT = 120;
 
 // s with every "\r\n" made "\n".

@@ -5,7 +5,9 @@
 // and names a library (library_name); and (issue #254) an https:// URL's
 // lock form (repo_url_normal), its tag's archive on its host
 // (host_archive_url), and the line rig get writes for it, its gitea marker
-// (get_marks_gitea, get_lock_line). The commands themselves are tested end
+// (get_marks_gitea, get_lock_line), and what fetch_files says when its
+// archive can't be had, through test_net.cpp's fake transport. The
+// commands themselves are tested end
 // to end, by bin/run-tests's lock cases (tests/runner.cpp).
 
 #include "test.h"
@@ -519,6 +521,73 @@ TEST(repo_url_normal_rules) {
     CHECK_STR(why, "'https://github.com/o/r#%1B[2J' has a query or a fragment; a repository's URL has neither");
     CHECK(!host_archive_url(&a, str("https://github.com/\x1b[2J"), str("v1"), false, false, &normal, &why));
     CHECK_STR(why, "'https://github.com/%1B[2J' isn't a repository on github.com; write https://github.com/OWNER/REPO");
+    arena_free(&a);
+}
+
+// fetch_files' failure for the https:// URL `url` at `tag`, its archive
+// asked of test_net.cpp's fake transport, which gives `answers`: *why, as
+// a C string, in rig get's words when `from_get`, else rig fetch's. A
+// fetch that doesn't fail, or that names a source, fails the test.
+static const char *fetch_failed(Arena *a, const char *url, const char *tag, bool from_get, const Fake_Answer *answers,
+                                s64 count) {
+    fake_answers = answers;
+    fake_answer_count = count;
+    fake_asked = {};
+    Array<Archive_File> files = {};
+    String source = {}, why = {};
+    CHECK(!fetch_files(a, str("/p"), str(url), str(tag), false, from_get, &files, &source, &why, fake_get_once));
+    CHECK_EQ(source.count, 0);
+    array_free(&files);
+    return string_cstr(a, why);
+}
+
+TEST(fetch_files_failures) {
+    net_permit();
+    Arena a = arena_make();
+    static const Fake_Answer answers[] = {
+        {"https://github.com/o/rig-x/archive/refs/tags/v9.tar.gz", 302,
+         "https://codeload.github.com/o/rig-x/tar.gz/refs/tags/v9", nullptr, nullptr, "", NET_ANSWER},
+        {"https://codeload.github.com/o/rig-x/tar.gz/refs/tags/v9", 404, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://codeberg.org/o/gone/archive/v1.tar.gz", 301, "https://codeberg.org/o/moved/archive/v1.tar.gz",
+         nullptr, nullptr, "", NET_ANSWER},
+        {"https://codeberg.org/o/moved/archive/v1.tar.gz", 410, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://gitlab.com/a/b/-/archive/v1/b-v1.tar.gz", 503, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://gitea.com/o/r/archive/v1.tar.gz", 403, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://github.com/o/r/archive/refs/tags/v1.tar.gz", 0, nullptr, nullptr, nullptr,
+         "github.com refused the connection", NET_NO_CONNECTION},
+    };
+    s64 count = sizeof answers / sizeof answers[0];
+    // A 404 is said as the tag, with the URL that answered after the
+    // redirect, not the archive's; rig get says it alone, rig fetch after
+    // the name and tag.
+    CHECK_STR(fetch_failed(&a, "https://github.com/o/rig-x", "v9", true, answers, count),
+              "https://github.com/o/rig-x has no tag 'v9', or isn't a public repository (HTTP 404 from "
+              "https://codeload.github.com/o/rig-x/tar.gz/refs/tags/v9)");
+    CHECK_STR(fake_asked, "https://github.com/o/rig-x/archive/refs/tags/v9.tar.gz\n"
+                          "https://codeload.github.com/o/rig-x/tar.gz/refs/tags/v9\n");
+    CHECK_STR(fetch_failed(&a, "https://github.com/o/rig-x", "v9", false, answers, count),
+              ": https://github.com/o/rig-x has no tag 'v9', or isn't a public repository (HTTP 404 from "
+              "https://codeload.github.com/o/rig-x/tar.gz/refs/tags/v9)");
+    // So is a 410, a repository that's gone.
+    CHECK_STR(fetch_failed(&a, "https://codeberg.org/o/gone", "v1", true, answers, count),
+              "https://codeberg.org/o/gone has no tag 'v1', or isn't a public repository (HTTP 410 from "
+              "https://codeberg.org/o/moved/archive/v1.tar.gz)");
+    CHECK_STR(fetch_failed(&a, "https://codeberg.org/o/gone", "v1", false, answers, count),
+              ": https://codeberg.org/o/gone has no tag 'v1', or isn't a public repository (HTTP 410 from "
+              "https://codeberg.org/o/moved/archive/v1.tar.gz)");
+    // Any other status, and the transport's failure, is the archive's URL
+    // and https_get's reason.
+    CHECK_STR(fetch_failed(&a, "https://gitlab.com/a/b", "v1", true, answers, count),
+              "cannot fetch https://gitlab.com/a/b/-/archive/v1/b-v1.tar.gz: HTTP 503 (service unavailable); the "
+              "host failed, so try again later");
+    CHECK_STR(fetch_failed(&a, "https://gitlab.com/a/b", "v1", false, answers, count),
+              ": cannot fetch https://gitlab.com/a/b/-/archive/v1/b-v1.tar.gz: HTTP 503 (service unavailable); the "
+              "host failed, so try again later");
+    CHECK_STR(fetch_failed(&a, "https://gitea.com/o/r", "v1", false, answers, count),
+              ": cannot fetch https://gitea.com/o/r/archive/v1.tar.gz: HTTP 403 (forbidden); the host may be "
+              "limiting how often it's asked, so try again later");
+    CHECK_STR(fetch_failed(&a, "https://github.com/o/r", "v1", true, answers, count),
+              "cannot fetch https://github.com/o/r/archive/refs/tags/v1.tar.gz: github.com refused the connection");
     arena_free(&a);
 }
 

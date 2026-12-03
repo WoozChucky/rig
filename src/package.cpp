@@ -265,7 +265,7 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool fr
 }
 
 bool fetch_files(Arena *a, String project_directory, String url, String tag, bool gitea, bool from_get,
-                 Array<Archive_File> *files, String *source, String *why) {
+                 Array<Archive_File> *files, String *source, String *why, Net_Get_Once get_once) {
     *source = {};
     // An https:// URL's archive is on its host, at the host's own URL; a
     // host that isn't one rig knows, or a URL that names no repository on
@@ -275,7 +275,7 @@ bool fetch_files(Arena *a, String project_directory, String url, String tag, boo
         if (host_archive_url(a, url, tag, gitea, from_get, &archive_url, &reason)) {
             // The archive, whole, in the arena: at most what archive_files
             // unpacks, as a file:// one is read whole too.
-            Net_Result got = https_get(a, archive_url, ARCHIVE_MAX_BYTES, net_get_once);
+            Net_Result got = https_get(a, archive_url, ARCHIVE_MAX_BYTES, get_once);
             if (got.ok) {
                 *source = archive_url;
                 return archive_files(a, got.body, files, why);
@@ -368,7 +368,7 @@ static bool fetch_dependency(Arena *a, String project_directory, String cache, c
     Array<Archive_File> files = {};
     String source = {};
     bool ok = fetch_files(a, project_directory, dependency->url, dependency->tag, dependency->gitea, false, &files,
-                          &source, &why);
+                          &source, &why, net_get_once);
     if (!ok) {
         if (source.count) {
             package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(why)));
@@ -763,7 +763,7 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     // The files, read and checked before anything is decided by them: an
     // https:// URL's host and shape are said first, before the network is
     // asked, and its failures alone, with no name (fetch_files).
-    if (!fetch_files(a, project->directory, url, tag, gitea, true, files, &source, &why)) {
+    if (!fetch_files(a, project->directory, url, tag, gitea, true, files, &source, &why, net_get_once)) {
         if (source.count) {
             package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(why)));
         } else if (https) {

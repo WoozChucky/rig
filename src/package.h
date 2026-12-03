@@ -19,6 +19,7 @@
 #include "archive.h"  // Archive_File
 #include "base.h"
 #include "load.h"  // Lock_Dependency, Project
+#include "net.h"  // Net_Get_Once
 
 // The archive the file:// URL `url` names for `tag`, in the arena: the
 // directory after file://, then TAG.tar.gz in it, so a tag holding '/'
@@ -121,9 +122,10 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool fr
 // redirects (for GitHub, codeload.github.com's). An https:// URL's
 // refusals and failures, when `from_get`, are the whole of a message, in
 // rig get's words: rig get may not know the library's name yet, so it says
-// them without one.
+// them without one. `get_once` is the transport https_get is given: the
+// host's (net_get_once), or a unit test's fake one.
 bool fetch_files(Arena *a, String project_directory, String url, String tag, bool gitea, bool from_get,
-                 Array<Archive_File> *files, String *source, String *why);
+                 Array<Archive_File> *files, String *source, String *why, Net_Get_Once get_once);
 
 // rig fetch [--verify] (spec 10.1, 10.9): `words`, the words after "fetch",
 // are nothing or --verify. Its project is the nearest rig.lock from the
