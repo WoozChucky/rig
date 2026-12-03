@@ -29,7 +29,7 @@
 
 - **Base:** `main` at `f016943e` (#255 merged as PR #279). Every line number below was checked there.
   - Branch `issue/256-rig-json`, worktree `C:\dev\rig-wt\256` (WSL: `~/rig-wt/256`).
-  - This plan is the first commit, as `docs/superpowers/plans/2026-12-03-rig-json.md`.
+  - This plan is the first commit, as `docs/superpowers/plans/2026-12-03-rig-json-fetch.md`.
 - **The checksums are pinned** (Fact 2) in two places, which the tests hold to each other:
   - `RIG_JSON_V010 = "sha256-1d95a47f9e93c28a4432369cc827bc1c0414e8a82ab7422bfb074b7b625f527f"` and `RIG_UTF8_V010 = "sha256-e9e4045f326565eee86eda63bbf2ed477da865aa414ae6fb09f1a1bf0983758f"` in `tests/runner.cpp`;
   - the two lines of `tests/projects/fetched_from_github/rig.lock`.
@@ -111,7 +111,7 @@
      - `json_count` (`:121`), `json_text` (`:48`), `json_set` (`:69`), `json_append` (`:83`), `json_free` (`:137`).
    - **Ownership:** the caller frees an error's message with `free(error.message.data)`, and `json_write`'s text with `free(text.data)`.
 4. **The probe programs, built against the real tags from the cache the live get filled:**
-   - **`main.rig`** (Task 1, below) prints `main.out` (below) on both hosts, byte for byte (md5 `e9406d62d37c08d4a25d2619955cf247`; the runner strips Windows' CRs, `runner.cpp:664`).
+   - **`main.rig`** (Task 1, below) prints `main.out` (below) on both hosts, byte for byte (md5 `e9406d62d37c08d4a25d2619955cf247`; the runner strips Windows' CRs from every program's output, `normalise_newlines` `runner.cpp:676`, called by `run_within` `:866-867`).
    - **`imports_utf8.rig`** (`#import "utf8";\n\nmain :: () {}\n`): `rig build imports_utf8.rig -o imports_utf8` exits 1, with nothing on stdout, and on both hosts this on stderr:
      ```
      imports_utf8.rig:1:9: error: 'utf8' is json's dependency, not this program's; rig get https://github.com/WoozChucky/rig-utf8@v0.1.0 to use it directly
@@ -167,7 +167,7 @@
    - `network_missing_tag` and `network_untrusted_ca` (Linux) are pointed at rig-json;
    - `network_get_needs_a_module` goes.
 
-   Afterwards nothing in the tests names `https://github.com/WoozChucky/rig` or `v0.2.0`, and `RIG_V020` goes.
+   Afterwards nothing in the tests names `https://github.com/WoozChucky/rig` or its `v0.2.0` (the local test archives' `greetings v0.2.0` and the unit tests' `json v0.2.0` stay), and `RIG_V020` goes.
 2. **Where things live:** `tests/projects/fetched_from_github/` keeps its name. It holds:
    - **`rig.lock`:** a comment saying what fetches it and that `RIG_JSON_V010` and `RIG_UTF8_V010` in `tests/runner.cpp` are the same checksums, then `rig.lock 1` and Fact 2's two lines, `via json` included;
    - **`main.rig`** and **`main.out`:** below;
@@ -178,11 +178,11 @@
    3. the cache holds exactly `RIG_JSON_V010 RIG_UTF8_V010`;
    4. `build_and_run_main` prints `main.out`;
    5. `rig build imports_utf8.rig -o imports_utf8` exits 1 with Fact 4's refusal and nothing on stdout;
-   6. utf8's tree is removed from the case's cache (`os_remove_tree`), and `rig build main.rig -o main` exits 1 with Fact 4's `… isn't in the cache; run rig fetch`, at `path_absolute(c.cache, RIG_JSON_V010 "/module.rig")`. That shows the build in step 4 read both trees from the cache the get filled.
+   6. utf8's tree is removed from the case's cache (`os_remove_tree`), and `rig build main.rig -o main` exits 1, with nothing on stdout, and Fact 4's three lines on stderr (`… isn't in the cache; run rig fetch`, the `#import` line and the caret), at `path_absolute(a, c.cache, string_printf(a, "%s/module.rig", RIG_JSON_V010), HOST_IS_WINDOWS)` (the constants are `const char *`, so `RIG_JSON_V010 "/module.rig"` wouldn't compile). That shows the build in step 4 read both trees from the cache the get filled.
 
    Steps 4 to 6 run offline, with `run_rig_in`. A build opening no connection is #254's gate (`net_permit`, `RIG_ASSERT`) and `build_and_check_stay_offline`.
 4. **`network_fetch_rig_json`**, the committed-lock path, a fresh clone running `rig fetch` then `rig build`:
-   1. with the copied `rig.lock` and an empty cache, `rig fetch` prints `fetched json v0.1.0\nfetched utf8 v0.1.0\n` and exits 0;
+   1. with the copied `rig.lock` and `main.rig` (`copy_fetched_file`) and an empty cache, `rig fetch` prints `fetched json v0.1.0\nfetched utf8 v0.1.0\n` and exits 0;
    2. the cache holds exactly the two trees;
    3. `build_and_run_main` prints `main.out`;
    4. a second `rig fetch` prints nothing and exits 0.
@@ -211,7 +211,7 @@
 
 **Files:**
 - Modify:
-  - `tests/runner.cpp` (header `:408-420`, the network section `:8449-8572`, `network_cases` `:8644-8650`);
+  - `tests/runner.cpp` (header `:408-420`, the network section `:8449-8570`, `network_cases` `:8644-8650`);
   - `tests/projects/fetched_from_github/rig.lock`;
   - `CONTRIBUTING.md:106`.
 - Create: `tests/projects/fetched_from_github/main.rig`, `main.out` and `imports_utf8.rig`.
@@ -305,7 +305,7 @@
 - [ ] **Step 3: Run both hosts' full commands** (Global Constraints). Expected:
   - every case passes, with 3 network cases on Windows and 4 on Linux;
   - `.build/tests/cache` holds neither checksum;
-  - `git grep -n "WoozChucky/rig \|v0.2.0\|rig_source\|RIG_V020" -- tests CONTRIBUTING.md .github` prints nothing.
+  - `git grep -nE "WoozChucky/rig[ @]|WoozChucky/rig/(archive|tar\.gz)|own repository[^.]*v0\.2\.0|rig_source|RIG_V020|network_fetch_github|network_get_needs_a_module" -- tests CONTRIBUTING.md .github` prints nothing. (A bare `v0.2.0` would match the local archives' `greetings v0.2.0` cases and the unit tests' `json v0.2.0`, which stay; at `f016943e` this pattern matches only what this task removes.)
 - [ ] **Step 4: Run without the variable,** on both hosts: `Remove-Item Env:RIG_NETWORK_TESTS; .\bin\run-tests.exe`, and `bin/run-tests` in WSL. Expected: no failure, with `SKIP network …` lines for 3 cases on Windows and 4 on Linux.
 - [ ] **Step 5: CONTRIBUTING.md:106.** Replace the network cases' sentence:
   - **The cases:**
