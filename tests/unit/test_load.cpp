@@ -3631,6 +3631,8 @@ TEST(module_find_for_a_library) {
     write_source(&a, dir, "p/modules/json/module.rig",
                  "#import \"Basic\";\n#import \"util2\";\n#import \"util\";\n#import \"app\";\n"
                  "#load \"../util/module.rig\";\n#load \"../utf8/module.rig\";\n");
+    write_source(&a, dir, "p/modules/json/rig.lock",
+                 "rig.lock 1\nmodule json\nutf8 https://x/utf8 v1 " LOCK_SUM("cc") "\n");
     write_source(&a, dir, "cache/" LOCK_SUM("aa") "/module.rig", "not_this_json :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig", "util2 :: 1;\n");
     Project project = {};
@@ -3727,23 +3729,27 @@ TEST(module_find_for_a_library) {
 }
 
 TEST(module_find_via_rules) {
-    // Who may import a lock's via line (spec 2.14): the libraries it's via,
-    // and those whose own via shares a name with its, never the program's
-    // side. The check comes before the tree is looked for, so the program's
-    // #import "utf8" is refused though modules/utf8, rig vendor's copy, is
-    // there (its marker says so), and a line
-    // whose tree isn't in the cache says who may import it all the same.
-    // odd's via names no direct line, as a stale hand edit leaves it: the
-    // lock still reads, and the name grants nothing, to anyone. deep's via
-    // names utf8, a via line, which grants nothing either: not even utf8
-    // may import it.
+    // Who may import a lock's via line (spec 2.14): the libraries whose own
+    // rig.lock has it as a direct line, never the program's side; the
+    // line's via itself grants nothing. json's own lock has pair, tea and
+    // utf8, and bytes via utf8, which json may not import, as in its own
+    // project; utf8's has bytes; chess's, in its copy in modules/, has odd,
+    // pair and trio; bytes has none; bad's isn't one rig reads. The check
+    // comes before the tree is looked for, so the program's #import "utf8"
+    // is refused though modules/utf8, rig vendor's copy, is there (its
+    // marker says so), and a line whose tree isn't in the cache says who may
+    // import it all the same. odd's via names no line, as a stale hand edit
+    // leaves it: the lock still reads, and chess, whose lock names odd, may
+    // import it.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "module_find_via_rules");
     Module_Places places = test_places(&a, dir);
     MAKE_DIRECTORIES(&a, dir, "p", "p/modules", "p/modules/utf8", "p/modules/chess", "p/other", "p/other/utf8",
-                     "cache", "cache/" LOCK_SUM("11"), "cache/" LOCK_SUM("55"));
+                     "cache", "cache/" LOCK_SUM("11"), "cache/" LOCK_SUM("33"), "cache/" LOCK_SUM("55"),
+                     "cache/" LOCK_SUM("aa"));
     write_source(&a, dir, "p/rig.lock",
                  "rig.lock 1\n"
+                 "bad    https://x/bad          v1      " LOCK_SUM("aa") "\n"
                  "bytes  https://x/bytes        v1.0.0  " LOCK_SUM("11") "  via json\n"
                  "chess  https://x/chess        v1      " LOCK_SUM("22") "\n"
                  "json   https://x/json         v0.1.0  " LOCK_SUM("33") "\n"
@@ -3751,54 +3757,76 @@ TEST(module_find_via_rules) {
                  "pair   https://x/pair         v1      " LOCK_SUM("55") "  via json,chess\n"
                  "utf8   https://x/utf8         v1.2.0  " LOCK_SUM("66") "  via json\n"
                  "tea    https://h/o/tea  gitea v1      " LOCK_SUM("77") "  via json\n"
-                 "trio   https://x/trio         v1      " LOCK_SUM("88") "  via json,chess,gone\n"
-                 "deep   https://x/deep         v1      " LOCK_SUM("99") "  via utf8\n");
+                 "trio   https://x/trio         v1      " LOCK_SUM("88") "  via json,chess,gone\n");
     write_source(&a, dir, "p/modules/utf8/module.rig", "utf8_length :: 1;\n");
     write_source(&a, dir, "p/modules/utf8/.rig-vendor",
                  "# made by rig vendor; utf8 https://x/utf8 v1.2.0 " LOCK_SUM("66") "\n");
+    write_source(&a, dir, "p/modules/utf8/rig.lock",
+                 "rig.lock 1\nmodule utf8\nbytes https://x/bytes v1.0.0 " LOCK_SUM("11") "\n");
     write_source(&a, dir, "p/modules/chess/module.rig", "#load \"../utf8/module.rig\";\n");
+    write_source(&a, dir, "p/modules/chess/rig.lock",
+                 "rig.lock 1\nmodule chess\n"
+                 "odd   https://x/odd   v1  " LOCK_SUM("44") "\n"
+                 "pair  https://x/pair  v1  " LOCK_SUM("55") "\n"
+                 "trio  https://x/trio  v1  " LOCK_SUM("88") "\n");
     write_source(&a, dir, "p/other/utf8/module.rig", "other_utf8 :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("11") "/module.rig", "bytes :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("33") "/module.rig", "json :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("33") "/rig.lock",
+                 "rig.lock 1\nmodule json\n"
+                 "bytes  https://x/bytes        v1.0.0  " LOCK_SUM("11") "  via utf8\n"
+                 "pair   https://x/pair         v1      " LOCK_SUM("55") "\n"
+                 "tea    https://h/o/tea  gitea v1      " LOCK_SUM("77") "\n"
+                 "utf8   https://x/utf8         v1.2.0  " LOCK_SUM("66") "\n");
     write_source(&a, dir, "cache/" LOCK_SUM("55") "/module.rig", "pair :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("aa") "/rig.lock", "rig.lock 2\n");
     Project project = {};
     String why = {};
     CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
     CHECK_STR(why, "");
     CHECK_EQ(project.dependencies.count, 9);
     project.cache = str(absolute_in(&a, dir, "cache"));
-    const s64 bytes = 0, chess = 1, json = 2, odd = 3, utf8 = 5, trio = 7, deep = 8;
+    const s64 bad = 0, bytes = 1, chess = 2, json = 3, odd = 4, pair = 5, utf8 = 6, tea = 7, trio = 8;
     Array<String> looked = {};
 
     // From the program: refused, with the line's URL and tag to get it.
     CHECK_EQ(module_find(&a, &project, &places, str("utf8"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_STR(why, "'utf8' is json's dependency, not this program's; rig get https://x/utf8@v1.2.0 to use it directly");
-    // From json, which needs it: its copy in modules/, which a library
+    // From json, whose lock names it: its copy in modules/, which a library
     // tries first too.
     why = {};
     CHECK_STR(module_find(&a, &project, &places, str("utf8"), json, &looked, &why),
               absolute_in(&a, dir, "p/modules/utf8/module.rig"));
     CHECK_STR(why, "");
-    // From utf8, via json as bytes is: the libraries json's lock reaches.
+    // From utf8, whose lock names bytes; json's has bytes only via utf8, so
+    // json may not, as in its own project.
     CHECK_STR(module_find(&a, &project, &places, str("bytes"), utf8, &looked, &why),
               absolute_in(&a, dir, "cache/" LOCK_SUM("11") "/module.rig"));
     CHECK_STR(why, "");
-    // From chess, which doesn't need it.
+    CHECK_EQ(module_find(&a, &project, &places, str("bytes"), json, &looked, &why).count, 0);
+    CHECK_STR(why, "'bytes' is json's dependency, not json's");
+    // From chess, whose lock doesn't name utf8.
+    why = {};
     CHECK_EQ(module_find(&a, &project, &places, str("utf8"), chess, &looked, &why).count, 0);
     CHECK_STR(why, "'utf8' is json's dependency, not chess's");
-    // Two names, in via's order, unsorted as a hand edit leaves them; each
-    // of the two may import it, and so may utf8, which shares json.
+    // Two names, in via's order, unsorted as a hand edit leaves them; json
+    // and chess may import it, each lock naming it, but utf8, under json
+    // too, may not, as its lock doesn't.
     why = {};
     CHECK_EQ(module_find(&a, &project, &places, str("pair"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_STR(why, "'pair' is json's and chess's dependency, not this program's; rig get https://x/pair@v1 to use it "
                    "directly");
     why = {};
-    const s64 pair_importers[] = {json, chess, utf8};
+    const s64 pair_importers[] = {json, chess};
     for (s64 importer : pair_importers) {
         CHECK_STR(module_find(&a, &project, &places, str("pair"), importer, &looked, &why),
                   absolute_in(&a, dir, "cache/" LOCK_SUM("55") "/module.rig"));
         CHECK_STR(why, "");
     }
+    CHECK_EQ(module_find(&a, &project, &places, str("pair"), utf8, &looked, &why).count, 0);
+    CHECK_STR(why, "'pair' is json's and chess's dependency, not utf8's");
     // Three names; a gitea line is got with --gitea.
+    why = {};
     CHECK_EQ(module_find(&a, &project, &places, str("trio"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_STR(why, "'trio' is json's, chess's and gone's dependency, not this program's; rig get https://x/trio@v1 to "
                    "use it directly");
@@ -3806,44 +3834,48 @@ TEST(module_find_via_rules) {
     CHECK_EQ(module_find(&a, &project, &places, str("tea"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_STR(why, "'tea' is json's dependency, not this program's; rig get --gitea https://h/o/tea@v1 to use it "
                    "directly");
-    // A direct line may be imported by anyone: json's tree isn't in the
-    // cache, which is what's said.
+    // trio's via names json, but json's lock doesn't: refused. chess's
+    // does: its tree isn't in the cache, which is what's said.
     why = {};
-    CHECK_EQ(module_find(&a, &project, &places, str("json"), chess, &looked, &why).count, 0);
-    CHECK_STR(why, "'json' (v0.1.0) isn't in the cache; run rig fetch");
-    // odd, via a name no line has: refused from the program and from every
-    // library, itself included, whose via shares that name.
+    CHECK_EQ(module_find(&a, &project, &places, str("trio"), json, &looked, &why).count, 0);
+    CHECK_STR(why, "'trio' is json's, chess's and gone's dependency, not json's");
+    why = {};
+    CHECK_EQ(module_find(&a, &project, &places, str("trio"), chess, &looked, &why).count, 0);
+    CHECK_STR(why, "'trio' (v1) isn't in the cache; run rig fetch");
+    // A direct line may be imported by anyone.
+    why = {};
+    CHECK_STR(module_find(&a, &project, &places, str("json"), chess, &looked, &why),
+              absolute_in(&a, dir, "cache/" LOCK_SUM("33") "/module.rig"));
+    CHECK_STR(why, "");
+    // odd, via a name no line has: chess, whose lock names it, may import
+    // it; the program and every other library may not.
+    CHECK_EQ(module_find(&a, &project, &places, str("odd"), chess, &looked, &why).count, 0);
+    CHECK_STR(why, "'odd' (v1) isn't in the cache; run rig fetch");
     why = {};
     CHECK_EQ(module_find(&a, &project, &places, str("odd"), IMPORTER_PROGRAM, &looked, &why).count, 0);
     CHECK_STR(why, "'odd' is gone's dependency, not this program's; rig get https://x/odd@v1 to use it directly");
-    for (s64 importer = 0; importer < project.dependencies.count; importer++) {
+    const s64 odd_refused[] = {bytes, json, odd, pair, utf8, tea, trio};
+    for (s64 importer : odd_refused) {
         why = {};
         CHECK_EQ(module_find(&a, &project, &places, str("odd"), importer, &looked, &why).count, 0);
         String refused = string_printf(&a, "'odd' is gone's dependency, not " STR_FMT "'s",
                                        STR_ARG(project.dependencies[importer].name));
         CHECK_STR(why, string_cstr(&a, refused));
     }
-    // trio's gone grants nothing either: odd, via gone too, is refused.
+    // bad's lock isn't one rig reads: it grants nothing, and says so.
     why = {};
-    CHECK(!lock_import_allowed(&a, &project, odd, &project.dependencies[trio], &why));
-    CHECK_STR(why, "'trio' is json's, chess's and gone's dependency, not odd's");
+    CHECK_EQ(module_find(&a, &project, &places, str("pair"), bad, &looked, &why).count, 0);
+    String unread = string_printf(&a, "%s:1: rig.lock format 2 isn't one this rig reads; it reads 1",
+                                  absolute_in(&a, dir, "cache/" LOCK_SUM("aa") "/rig.lock"));
+    CHECK_STR(why, string_cstr(&a, unread));
+    // lock_import_allowed itself.
     why = {};
-    CHECK(lock_import_allowed(&a, &project, bytes, &project.dependencies[trio], &why));
+    CHECK(!lock_import_allowed(&a, &project, json, &project.dependencies[trio], &why));
+    CHECK_STR(why, "'trio' is json's, chess's and gone's dependency, not json's");
+    why = {};
+    CHECK(lock_import_allowed(&a, &project, chess, &project.dependencies[trio], &why));
     CHECK(lock_import_allowed(&a, &project, IMPORTER_PROGRAM, &project.dependencies[json], &why));
     CHECK_STR(why, "");
-    // deep, via utf8, a via line: refused from the program, from utf8,
-    // whose name its via has, from deep, whose own via shares utf8, and
-    // from json, which utf8 is via.
-    CHECK_EQ(module_find(&a, &project, &places, str("deep"), IMPORTER_PROGRAM, &looked, &why).count, 0);
-    CHECK_STR(why, "'deep' is utf8's dependency, not this program's; rig get https://x/deep@v1 to use it directly");
-    const s64 deep_importers[] = {utf8, deep, json};
-    for (s64 importer : deep_importers) {
-        why = {};
-        CHECK_EQ(module_find(&a, &project, &places, str("deep"), importer, &looked, &why).count, 0);
-        String refused = string_printf(&a, "'deep' is utf8's dependency, not " STR_FMT "'s",
-                                       STR_ARG(project.dependencies[importer].name));
-        CHECK_STR(why, string_cstr(&a, refused));
-    }
     array_free(&looked);
 
     // A #load of a via library's module.rig is refused as its #import
@@ -3871,9 +3903,9 @@ TEST(module_find_via_rules) {
     CHECK_EQ(d.files.count, 1);
     diag_free(&d);
 #endif
-    // From a library, chess's copy in modules/, which doesn't need utf8:
-    // its #load of utf8's copy says so in chess's words, at the #load's
-    // string in chess's file, and utf8's file joins no scope.
+    // From a library, chess's copy in modules/, whose lock doesn't name
+    // utf8: its #load of utf8's copy says so in chess's words, at the
+    // #load's string in chess's file, and utf8's file joins no scope.
     d = {};
     tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")), str("#import \"chess\";\nmain :: () {}\n"),
                         &options);
@@ -3906,12 +3938,13 @@ TEST(module_find_invisible_via_lines) {
     // (spec 2.14): their #import looks on as if the lock hadn't the line,
     // and is refused only when that finds nothing. lib's own lock has a
     // library it calls Basic, a line via lib: lib finds it, while the
-    // program and other, another library, find rig's Basic. json's utf8 is
-    // json's: the program finds its own modules/utf8, which holds no
-    // marker, while json finds its utf8 in the cache. zip, via lib too, is
-    // nowhere else, so the program and other are refused; its copy in
-    // modules/, rig vendor's by its marker, is the line's library, not the
-    // program's own.
+    // program and other, another library, find rig's Basic; and so does
+    // zip, lib's own dependency, via lib as Basic is, whose own lock names
+    // no Basic. json's utf8 is json's: the program finds its own
+    // modules/utf8, which holds no marker, while json finds its utf8 in the
+    // cache. zip is nowhere else, so the program and other are refused; its
+    // copy in modules/, rig vendor's by its marker, is the line's library,
+    // not the program's own.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "module_find_invisible_via_lines");
     Module_Places places = test_places(&a, dir);
@@ -3928,16 +3961,22 @@ TEST(module_find_invisible_via_lines) {
                  "utf8   https://x/utf8     v1  " LOCK_SUM("ee") "  via json\n"
                  "zip    https://x/zip      v1  " LOCK_SUM("ff") "  via lib\n");
     write_source(&a, dir, "p/modules/utf8/module.rig", "programs_utf8 :: 1;\n");
-    write_source(&a, dir, "p/modules/zip/module.rig", "zip :: 1;\n");
+    write_source(&a, dir, "p/modules/zip/module.rig", "#import \"Basic\";\nzip :: 1;\n");
     write_source(&a, dir, "p/modules/zip/.rig-vendor",
                  "# made by rig vendor; zip https://x/zip v1 " LOCK_SUM("ff") "\n");
     write_source(&a, dir, "p/modules/helper/module.rig", "helper :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("aa") "/module.rig", "#import \"Basic\";\n#import \"zip\";\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("aa") "/rig.lock",
+                 "rig.lock 1\nmodule lib\n"
+                 "Basic  https://x/mybasic  v1  " LOCK_SUM("bb") "\n"
+                 "zip    https://x/zip      v1  " LOCK_SUM("ff") "\n");
     write_source(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig", "libs_basic :: 1;\n");
     write_source(&a, dir, "cache/" LOCK_SUM("cc") "/module.rig", "#import \"Basic\";\n");
     write_source(&a, dir, "cache/" LOCK_SUM("dd") "/module.rig", "#import \"utf8\";\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("dd") "/rig.lock",
+                 "rig.lock 1\nmodule json\nutf8 https://x/utf8 v1 " LOCK_SUM("ee") "\n");
     write_source(&a, dir, "cache/" LOCK_SUM("ee") "/module.rig", "jsons_utf8 :: 1;\n");
-    write_source(&a, dir, "cache/" LOCK_SUM("ff") "/module.rig", "zip :: 1;\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("ff") "/module.rig", "#import \"Basic\";\nzip :: 1;\n");
     Project project = {};
     String why = {};
     CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));
@@ -3949,14 +3988,19 @@ TEST(module_find_invisible_via_lines) {
     Array<String> looked = {};
     s64 side = 0;
 
-    // Basic: rig's for the program and for other, each on the program's
-    // side; lib's own, its line's, for lib.
+    // Basic: rig's for the program, for other and for zip, each on the
+    // program's side; lib's own, its line's, for lib.
     CHECK_STR(module_find(&a, &project, &places, str("Basic"), IMPORTER_PROGRAM, &looked, &why, &side),
               string_cstr(&a, rigs_basic));
     CHECK_STR(why, "");
     CHECK_EQ(side, IMPORTER_PROGRAM);
     side = 0;
     CHECK_STR(module_find(&a, &project, &places, str("Basic"), other, &looked, &why, &side),
+              string_cstr(&a, rigs_basic));
+    CHECK_STR(why, "");
+    CHECK_EQ(side, IMPORTER_PROGRAM);
+    side = 0;
+    CHECK_STR(module_find(&a, &project, &places, str("Basic"), zip, &looked, &why, &side),
               string_cstr(&a, rigs_basic));
     CHECK_STR(why, "");
     CHECK_EQ(side, IMPORTER_PROGRAM);
@@ -4091,6 +4135,8 @@ TEST(module_find_stale_vendored_copy) {
     write_source(&a, dir, "p/modules/odd/.rig-vendor",
                  "# made by rig vendor; odd https://mirror/odd v1 " LOCK_SUM("ee") "\r\n");
     write_source(&a, dir, "cache/" LOCK_SUM("bb") "/module.rig", "#import \"greet\";\n");
+    write_source(&a, dir, "cache/" LOCK_SUM("bb") "/rig.lock",
+                 "rig.lock 1\nmodule json\nutf8 https://x/utf8 v2 " LOCK_SUM("cc") "\n");
     Project project = {};
     String why = {};
     CHECK(project_find(&a, str(in_directory(&a, dir, "p/main.rig")), &project, &why));

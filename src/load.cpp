@@ -535,11 +535,48 @@ const Lock_Dependency *lock_line_named(Array<Lock_Dependency> lines, String name
     return nullptr;
 }
 
-// Whether `name` names a direct line of `project`'s lock, one with no via:
-// the only names a via list grants anything by (lock_import_allowed).
-static bool names_a_direct_line(const Project *project, String name) {
-    const Lock_Dependency *line = lock_line_named(project->dependencies, name);
-    return line && line->via.count == 0;
+// The directory of lock line `line`'s files as module_find takes them: its
+// copy in the project's modules/ when that's the line's and current (a
+// direct line's with or without rig vendor's marker, a via line's with it;
+// lock_copy_usable), else its tree in the cache; {} when there's no cache.
+static String library_directory(Arena *a, const Project *project, const Lock_Dependency *line) {
+    String modules = path_join(a, project->directory, str("modules"));
+    if (module_in_place(a, modules, line->name).count) {
+        String stale = {};
+        Vendored_Copy copy = vendored_copy(a, project->directory, line, &stale);
+        if (copy == VENDORED_CURRENT || (copy == VENDORED_NONE && !line->via.count)) {
+            return path_join(a, modules, line->name);
+        }
+    }
+    if (!project->cache.count) return {};
+    return cache_tree_path(a, project->cache, line->checksum);
+}
+
+// The own rig.lock of the library of `project`'s line `index`, read from
+// its files (library_directory), into the arena (lock_import_allowed).
+static Library_Lock library_lock_read(Arena *a, const Project *project, s64 index) {
+    Library_Lock own = {};
+    own.read = true;
+    String directory = library_directory(a, project, &project->dependencies.data[index]);
+    if (!directory.count) return own;
+    String path = path_join(a, directory, str("rig.lock"));
+    if (os_file_kind(path) == FILE_KIND_NONE) return own;
+    String text = {};
+    if (!os_read_file(a, path, &text)) {
+        own.failure = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(path),
+                                    STR_ARG(os_error_message(a)));
+        return own;
+    }
+    Project library = {};
+    if (!project_read_lock(a, path, text, &library, &own.failure)) return own;
+    s64 count = 0;
+    for (s64 i = 0; i < library.dependencies.count; i++) count += library.dependencies.data[i].via.count == 0;
+    if (count) own.names = {arena_new_array<String>(a, count), 0, count};
+    for (s64 i = 0; i < library.dependencies.count; i++) {
+        const Lock_Dependency *line = &library.dependencies.data[i];
+        if (!line->via.count) own.names.data[own.names.count++] = line->name;
+    }
+    return own;
 }
 
 String lock_via_owners(Arena *a, Array<String> via) {
@@ -555,14 +592,22 @@ bool lock_import_allowed(Arena *a, const Project *project, s64 importer, const L
                          String *why) {
     if (!dependency->via.count) return true;
     if (importer != IMPORTER_PROGRAM) {
-        const Lock_Dependency *library = &project->dependencies.data[importer];
-        for (s64 i = 0; i < dependency->via.count; i++) {
-            String need = dependency->via.data[i];
-            if (!names_a_direct_line(project, need)) continue;
-            if (string_eq(library->name, need)) return true;
-            for (s64 k = 0; k < library->via.count; k++) {
-                if (string_eq(library->via.data[k], need)) return true;
-            }
+        // The library's own lock, read once when the project keeps them.
+        Library_Lock read = {};
+        const Library_Lock *own = &read;
+        if (project->library_locks) {
+            Library_Lock *kept = &project->library_locks[importer];
+            if (!kept->read) *kept = library_lock_read(a, project, importer);
+            own = kept;
+        } else {
+            read = library_lock_read(a, project, importer);
+        }
+        if (own->failure.count) {
+            *why = own->failure;
+            return false;
+        }
+        for (s64 i = 0; i < own->names.count; i++) {
+            if (string_eq(own->names.data[i], dependency->name)) return true;
         }
     }
     String owners = lock_via_owners(a, dependency->via);
@@ -1502,6 +1547,12 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
     // workspace, which then uses this one.
     if (project_read) project_find_cache(a, &l.arena, &l.project, options->cache);
     if (options->project_found) *options->project_found = l.project;
+    // Each library's own lock, read once, in the loading arena, which every
+    // ask of this loading's is in (lock_import_allowed); the copy given to
+    // the caller above has none, as the arena is freed.
+    if (l.project.dependencies.count) {
+        l.project.library_locks = arena_new_array<Library_Lock>(&l.arena, l.project.dependencies.count);
+    }
     // The project's own module's module.rig, known by its key, as for any
     // file, so a #load of it, however spelled, is an #import of the module.
     // Not Preload, which is always rig's own (module_find).

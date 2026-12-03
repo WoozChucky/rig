@@ -1109,7 +1109,7 @@ TEST(get_marks_gitea) {
         get_old_line("y", "https://git.example.org/me/rig-y", "v1", false),
         get_old_line("z", "https://codeberg.org/o/rig-z", "v1", true),
     };
-    Project project = {str("/p"), str("/p/rig.lock"), {}, {lines, 3, 3}, {}, {}};
+    Project project = {str("/p"), str("/p/rig.lock"), {}, {lines, 3, 3}, {}, {}, nullptr};
     // --gitea marks it.
     CHECK(marks_gitea(&a, &project, "https://git.example.org/me/rig-new", true));
     CHECK(marks_gitea(&a, &project, "https://git.example.org/me/rig-y", true));

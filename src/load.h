@@ -79,7 +79,7 @@
 // (its copy first, then the cache) and at the places, so a library builds
 // the same in any project; which side a file is on is its scope's
 // (Loading.scope_library). A lock line with `via` may be imported only by
-// the libraries it's via, and by those their locks reach
+// the libraries whose own locks have it as a direct line
 // (lock_import_allowed); to every other importer it's invisible, its
 // lookup going on as if the lock hadn't the line, and only when that finds
 // nothing is the line's refusal said. Preload is always rig's own, looked
@@ -104,7 +104,9 @@
 //   'utf8' is json's dependency, not this program's; rig get URL@TAG to use it directly
 //   'utf8' is json's dependency, not sneaky's                (a library's #import, in its file)
 // (those two only when nothing else of the name is found, and also at a
-// #load of a via library's module.rig the holder may not import, below)
+// #load of a via library's module.rig the holder may not import, below;
+// the second is the library's own lock's `cannot read 'PATH': MESSAGE` or
+// `LOCK:LINE: MESSAGE` when that lock can't be read: lock_import_allowed)
 //   modules/greet is rig vendor's copy of greet v0.1.0; run rig vendor to copy v0.2.0
 //   modules/greet's .rig-vendor isn't rig vendor's marker of greet; move modules/greet away, then run rig vendor
 // (a copy rig vendor made of a line's other tree, or whose marker isn't the
@@ -276,13 +278,24 @@ String module_lookup(Arena *a, const Module_Places *places, String name);
 // hash `checksum` (archive.h), so its tree is CACHE/checksum (cache.h).
 struct Lock_Dependency {
     String name, url, tag, checksum;  // checksum: "sha256-" and 64 lowercase hex digits
-    // The direct dependencies that need it, when it's no direct one: only
-    // they, and the libraries whose own via shares one of these names, may
-    // import it (lock_import_allowed). Empty for a direct one.
+    // The direct dependencies whose libraries need it, at any depth, when
+    // it's no direct one: the libraries that may import it, those whose own
+    // locks have it as a direct line (lock_import_allowed), are among the
+    // ones they reach. Empty for a direct one.
     Array<String> via;
     s64 line;                         // its line in the lock, from 1, for messages
     bool gitea;                       // the line has `gitea` after its URL: a Gitea or Forgejo server's,
                                       // which rig get --gitea writes (#254, package.h's host_archive_url)
+};
+
+// A locked library's own rig.lock, as lock_import_allowed reads it from the
+// library's files: whether it's read yet, the names of its direct lines,
+// the only lines it may import of the project's via lines (a view, never
+// grown), or why it can't be read.
+struct Library_Lock {
+    bool read;
+    Array<String> names;
+    String failure;
 };
 
 // A program's project (spec 10.1): the directory of the nearest rig.lock
@@ -301,6 +314,11 @@ struct Project {
     // empty when the lock has no dependencies, and nothing looks there.
     String cache;
     String cache_failure;
+    // Each library's own lock, by its index in dependencies, read once,
+    // when lock_import_allowed first needs it, into the arena of that ask;
+    // or null, when each ask reads it again. load_program sets it on its
+    // own copy of the project, whose asks are all in its loading arena.
+    Library_Lock *library_locks;
 };
 
 // Finds the project of the main file at `path` (from the directory rig
@@ -455,18 +473,25 @@ Vendored_Copy vendored_copy(Arena *a, String project_directory, const Lock_Depen
 //
 // A direct line, with no via, may be imported by anyone. A via line is the
 // libraries' that need it, and only theirs: a library may import it when
-// it's named in the line's via, or when its own via shares a name with the
-// line's, as utf8 (via json) may import bytes (via json), the libraries
-// json's lock reaches. The program's side never may, which keeps a
-// program from leaning on a library it didn't choose and that a later
-// rig get or rig remove may take away. A via name counts only when it
-// names a direct line of the lock: one a hand edit left naming a line
-// that's gone, or a via line, is no error, the lock still reading, but it
-// grants nothing, and the next rig get or rig remove writes it again. A
-// line the importer may not import is invisible to it (module_find), so
-// the message is said only when nothing else of the name is found. The
-// messages, naming every via name in the line's order ("json's", "json's
-// and chess's", "a's, b's and c's"):
+// its own rig.lock has a direct line of its name, one its own build lets it
+// import, so a library means in every project what its own lock says. Its
+// lock's via lines it may not import, as in its own project. The libraries
+// that may are among those the line's via names reach, as rig get puts
+// every line of a library's own lock in the project's (package.h's
+// lock_resolve), so the line's via itself grants nothing: utf8, whose lock
+// names bytes, may import bytes (via json), while chess, under json too,
+// whose lock doesn't, may not. The library's lock is read from its files
+// as module_find takes them, its copy in PROJECT/modules/NAME or its tree
+// in the cache (Project.library_locks keeps it): none there, or no lock in
+// them, grants nothing; one that can't be read, or isn't right, grants
+// nothing either, and is *why, `cannot read 'PATH': MESSAGE` or
+// project_read_lock's `LOCK:LINE: MESSAGE`. The program's side never may,
+// which keeps a program from leaning on a library it didn't choose and
+// that a later rig get or rig remove may take away. A line the importer
+// may not import is invisible to it (module_find), so the message is said
+// only when nothing else of the name is found. The messages, naming every
+// via name in the line's order ("json's", "json's and chess's", "a's, b's
+// and c's"):
 //   'utf8' is json's dependency, not this program's; rig get URL@TAG to use it directly
 //   'utf8' is json's dependency, not sneaky's
 // URL and TAG the line's, as the lock has them, `--gitea ` before the URL
@@ -505,7 +530,8 @@ bool lock_names_differ_in_case_alone(String x, String y);
 // A via line of NAME that the importer may not import is invisible to it:
 // the lookup goes on as it would with no line of NAME, so the program's
 // own modules/NAME, or rig's NAME, is found, and a library's dependency
-// named Basic takes rig's Basic from no one but the libraries it's via.
+// named Basic takes rig's Basic from no one but the libraries whose own
+// locks name it.
 // Only when that finds nothing is lock_import_allowed's message *why. A
 // copy of that line in the project's modules/, one holding rig vendor's
 // marker (VENDOR_MARKER), is the line's library, so it's passed over, not
