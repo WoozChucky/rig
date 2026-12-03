@@ -1,0 +1,20 @@
+name: rig-json
+minor: 1.0
+word: ação 😀 (11 bytes)
+missing: true
+members: 5
+{"name":"rig-json","version":[0,1,0],"word":"ação 😀","sum":0.30000000000000004,"none":null}
+{
+  "name": "rig-json",
+  "version": [
+    0,
+    1,
+    0,
+    true
+  ],
+  "word": "ação 😀",
+  "sum": 0.30000000000000004,
+  "none": null,
+  "stars": 6
+}
+2:17: expected a value, found ']'

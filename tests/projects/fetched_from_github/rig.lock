@@ -1,5 +1,7 @@
-# The tag the runner's network cases fetch over HTTPS (network_fetch_github
-# in tests/runner.cpp): rig's own repository at v0.2.0, until rig-json has a
-# tag of its own.
+# The lock rig get writes for rig-json v0.1.0, which the runner's network
+# cases fetch over HTTPS (network_get_rig_json, network_fetch_rig_json in
+# tests/runner.cpp): RIG_JSON_V010 and RIG_UTF8_V010 there are these same
+# checksums. A tag never moves: a new one means new checksums in both places.
 rig.lock 1
-rig_source https://github.com/WoozChucky/rig v0.2.0 sha256-7a9c4ddd4f0108b3dc687154b4cc86edcaae6c3bb7fee3c7dd0a7e3ed1b0b663
+json  https://github.com/WoozChucky/rig-json  v0.1.0  sha256-1d95a47f9e93c28a4432369cc827bc1c0414e8a82ab7422bfb074b7b625f527f
+utf8  https://github.com/WoozChucky/rig-utf8  v0.1.0  sha256-e9e4045f326565eee86eda63bbf2ed477da865aa414ae6fb09f1a1bf0983758f  via json

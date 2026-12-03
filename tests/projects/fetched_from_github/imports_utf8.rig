@@ -1,0 +1,4 @@
+// Refused (network_get_rig_json): utf8 is json's dependency, not this program's.
+#import "utf8";
+
+main :: () {}
