@@ -11,7 +11,9 @@
 // how a lock is rebuilt from its libraries' own locks (lock_resolve, with a
 // fake reader of those locks), the URLs of their lines
 // (library_lock_url), the lock written with its dependency lines replaced
-// (lock_write_dependencies), and what rig get says changed (lock_changes).
+// (lock_write_dependencies), what rig get says changed (lock_changes), and
+// its refusal of an https:// library whose lock has a relative file:// line
+// (command_get_in).
 // The commands themselves are tested end to end, by bin/run-tests's lock
 // cases (tests/runner.cpp).
 
@@ -1012,6 +1014,43 @@ TEST(command_get_https) {
               "status 1: 'x' (v1) has the files of 'y', which rig.lock has already, its checksum the same; a library "
               "has one name in a project");
     CHECK_STR(file_text(&a, lock), string_cstr(&a, other));
+
+    fake_archive = {};
+    variable_restore(&a, rig_cache);
+    arena_free(&a);
+}
+
+TEST(command_get_https_with_a_relative_dependency) {
+    // rig get of an https:// library whose own lock has a relative file://
+    // line: beside a library on a host is nowhere anyone can reach, so it's
+    // refused, after the lock's place, the archive's URL, and its line;
+    // nothing is written, neither the lock nor the cache.
+    net_permit();
+    Arena a = arena_make();
+    String root = string_printf(&a, ".build%ctests%ccommand_get_https_relative", SEPARATOR, SEPARATOR);
+    CHECK(os_remove_tree(root));
+    String project = path_join(&a, root, str("p"));
+    CHECK(os_make_directories(project));
+    String lock = path_join(&a, project, str("rig.lock"));
+    String cache = path_join(&a, os_current_directory(&a), path_join(&a, root, str("cache")));
+    Saved_Variable rig_cache = variable_save(&a, "RIG_CACHE");
+    variable_set(&a, "RIG_CACHE", string_cstr(&a, cache));
+    static const Fake_Answer answers[] = {
+        {"https://codeberg.org/me/rig-x/archive/v1.tar.gz", 200, nullptr, nullptr, nullptr, nullptr, NET_ANSWER},
+    };
+    fake_answers = answers;
+    fake_answer_count = sizeof answers / sizeof answers[0];
+    const char *library_lock = "rig.lock 1\nmodule x\nutf8  file://../utf8  v1.2.0  " LOCK_SUM_1 "\n";
+    Tar_Entry module[] = {entry("rig-x-v1/", '5'), entry("rig-x-v1/module.rig", '0', "x :: 1;\n"),
+                          entry("rig-x-v1/rig.lock", '0', library_lock)};
+    fake_archive = served_archive(&a, module, 3);
+
+    CHECK(os_write_file(lock, str("rig.lock 1\n")));
+    CHECK_STR(get_said(&a, project, "https://codeberg.org/me/rig-x@v1", nullptr),
+              "status 1: https://codeberg.org/me/rig-x/archive/v1.tar.gz's rig.lock:3: 'file://../utf8' is a "
+              "relative file:// URL, which only a library from a file:// directory can use");
+    CHECK_STR(file_text(&a, lock), "rig.lock 1\n");
+    CHECK(os_file_kind(cache) == FILE_KIND_NONE);
 
     fake_archive = {};
     variable_restore(&a, rig_cache);

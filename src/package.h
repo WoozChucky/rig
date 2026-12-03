@@ -350,8 +350,9 @@ String file_url_written(Arena *a, String url);
 // at the top of its tree, when it has one, else the last segment of its
 // URL, a '/' after it ignored, without a "rig-" in front (file://m/rig-json
 // is json) unless that would leave nothing. The library's lock is read as a
-// project's (project_read_lock), its dependency lines checked too but not
-// followed (#255 follows them); one that isn't right is false with *why,
+// project's (project_read_lock), its dependency lines checked too, which
+// rig get then follows once the library is named (lock_resolve, through
+// package.cpp's read_library_lock); one that isn't right is false with *why,
 // `SOURCE's rig.lock:LINE: MESSAGE`, `source` being what messages name the
 // archive by (fetch_files' *source). A name from the URL that isn't a
 // module's is false with *why
@@ -390,7 +391,10 @@ Get_Change get_lock_line(const Lock_Dependency *old, String name, const Library_
 
 // rig get [--gitea] URL@TAG [as NAME] (spec 10.1, 10.9): adds the library
 // at URL, tag TAG, to the project's rig.lock, or moves the line of its name
-// to TAG, fetching it as rig fetch does and putting its tree in the cache.
+// to TAG, fetching it as rig fetch does and putting its tree in the cache;
+// and follows its own rig.lock (issue #255): the lines it reaches, at any
+// depth, join the lock via the direct dependencies that need them, their
+// trees fetched and stored too (lock_resolve).
 // `words` are the words after "get". --gitea, only before the URL, says
 // the URL's host is a Gitea or Forgejo server, which its line then marks
 // (host_archive_url). The word splits at its last '@'; with none, or
@@ -445,23 +449,41 @@ Get_Change get_lock_line(const Lock_Dependency *old, String name, const Library_
 //     there to catch, so it's said as rig fetch says it, `'greet' (v0.1.0)
 //     from URL has the checksum sha256-X, but rig.lock says sha256-Y;
 //     nothing was stored`, and the line must be removed by hand to take the
-//     new files.
-// Then the cache directory is found (cache_directory), the tree installed
-// (cache_install), and only then the lock written (lock_set_dependency),
-// so it never names a tree that couldn't be stored: to
-// rig.lock.partial-PID beside it, then renamed over it (os_replace_file),
-// so a reader sees the old lock or the new one, never half of one. A lock
-// that is a link is written beside the file it reaches, and renamed over
-// that file (os_real_path), so the link stays a link. When the name's line
-// is the one asked for already, its tag and its marker (and has no via),
-// nothing is written, even in a lock that isn't aligned; with a via, the
-// lock is written, the line without it. An empty rig.lock, as `touch
-// rig.lock` makes, is taken for a new one.
+//     new files;
+//   - the cache directory (cache_directory);
+//   - the lock rebuilt (lock_resolve): its direct lines, those without via,
+//     the name's replaced by the line asked for (with no via: a library
+//     asked for is a direct dependency), and each library's own lock, read
+//     from the files fetched for it, else from the cache, else fetched and
+//     checked as rig fetch does, said as it says it, but for a checksum
+//     that isn't the one the library's lock gave, `'utf8' (v1.2.0) from URL
+//     has the checksum sha256-X, but json's rig.lock says sha256-Y; nothing
+//     was stored`; a lock that isn't right, `PLACE:LINE: MESSAGE`, PLACE
+//     `SOURCE's rig.lock` for fetched files and the lock's path in the
+//     cache; a line's URL the project's lock can't have (library_lock_url);
+//     and lock_resolve's clashes, as `json wants utf8 v1.2.0 but chess wants
+//     utf8 v2.0.0; run rig get URL@TAG to choose one`.
+// Then each tree fetched, the library's and those of the lines its lock
+// reaches, is installed (cache_install), in their names' order, and only
+// then the lock written (lock_write_dependencies), so it never names a tree
+// that couldn't be stored (one that fails stops it there, those installed
+// already staying, checked and harmless): to rig.lock.partial-PID beside
+// it, then renamed over it (os_replace_file), so a reader sees the old lock
+// or the new one, never half of one. A lock that is a link is written
+// beside the file it reaches, and renamed over that file (os_real_path), so
+// the link stays a link. When the lines rebuilt are the lock's already
+// (lock_lines_equal), nothing is written, even in a lock that isn't
+// aligned; a line asked for that has a via is written without it. An empty
+// rig.lock, as `touch rig.lock` makes, is taken for a new one.
 //
-// What it did, on stdout, get_lock_line's Get_Change: `added NAME TAG`,
-// `updated NAME TAG (was OLD)`, `NAME TAG is marked gitea now`, `NAME TAG
-// is no longer marked gitea`, `NAME TAG is a direct dependency now` (its
-// via dropped), or `NAME TAG is in rig.lock already` (nothing written).
+// What it did, on stdout, a line each: first get_lock_line's Get_Change,
+// `added NAME TAG`, `updated NAME TAG (was OLD)`, `NAME TAG is marked gitea
+// now`, `NAME TAG is no longer marked gitea`, `NAME TAG is a direct
+// dependency now` (its via dropped), or `NAME TAG is in rig.lock already`,
+// with `; it's a direct dependency now` after the second to fourth when the
+// line had a via; then lock_changes' lines for the others, `added utf8
+// v1.2.0 via json` say; then lock_resolve's notes, `kept utf8 v2.0.0, which
+// json wants at v1.2.0`.
 // Returns the exit status: 0, 1 on a failure, and 2, with the usage, for
 // no URL (--gitea alone among them), `as` with no name after it, or any
 // other word (--gitea after the URL, or twice, among them).
@@ -470,9 +492,10 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)());
 // command_get's work once the network is permitted, for its unit test: the
 // project found from `directory` (rig get's is "."), an https:// URL's
 // archive fetched with `get_once` (net_get_once, or a unit test's fake
-// transport), what it did, the line command_get prints on stdout, in
-// *said (empty on a failure), and why it failed, the message command_get
-// prints after `rig: error: `, in *error (empty unless the status is 1).
+// transport), what it did, the lines command_get prints on stdout, joined
+// by "\n", in *said (empty on a failure), and why it failed, the message
+// command_get prints after `rig: error: `, in *error (empty unless the
+// status is 1).
 // Returns command_get's exit status.
 int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, Net_Get_Once get_once,
                    String *said, String *error);

@@ -1,0 +1,9 @@
+#import "Basic";
+#import "utf8";
+
+// Says how many characters `text` has, and which utf8 counted them.
+json_describe :: (text: string) {
+    print_int(utf8_length(text));
+    print_string(" characters, by utf8 ");
+    print_line(utf8_version());
+}

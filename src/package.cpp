@@ -343,17 +343,56 @@ static void package_said(const char *verb, const Lock_Dependency *dependency) {
     fflush(stdout);
 }
 
+// How rig fetch's messages, and rig get's of the lines it fetches, name the
+// library of lock line `dependency`: by its name and tag, as the lock and
+// a build's messages name it, `'json' (v0.1.0)`. Both are a lock's checked
+// words, so they need no showing.
+static String dependency_shown(Arena *a, const Lock_Dependency *dependency) {
+    return string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(dependency->name), STR_ARG(dependency->tag));
+}
+
+// Fetches the files of lock line `dependency` (fetch_files, with
+// `get_once`) and checks them against its checksum, into *files, on the
+// heap, which the caller frees, and *source: rig fetch's work for a line
+// the cache lacks, and rig get's for a library whose own lock it must read
+// (read_library_lock). False with *why, the whole message, said as rig
+// fetch says it: a failure to fetch after the archive's path or URL, or
+// after the library's name and tag when there's none yet; and files whose
+// checksum isn't the line's, which `lock` names the lock of (`rig.lock`,
+// the project's, or `json's rig.lock`), so nothing is stored under a name
+// its files don't have.
+static bool fetch_checked(Arena *a, String project_directory, const Lock_Dependency *dependency, String lock,
+                          Net_Get_Once get_once, Array<Archive_File> *files, String *source, String *why) {
+    String reason = {};
+    Library_Source library = {dependency->url, dependency->tag, dependency->gitea};
+    Fetch_Command fetch = {false, {}};
+    if (!fetch_files(a, project_directory, &library, &fetch, files, source, &reason, get_once)) {
+        if (source->count) {
+            *why = string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(*source), STR_ARG(reason));
+        } else {
+            *why = string_printf(a, STR_FMT STR_FMT, STR_ARG(dependency_shown(a, dependency)), STR_ARG(reason));
+        }
+        return false;
+    }
+    String checksum = tree_hash(a, *files);
+    if (!string_eq(checksum, dependency->checksum)) {
+        *why = string_printf(a,
+                             STR_FMT " from " STR_FMT " has the checksum " STR_FMT ", but " STR_FMT " says " STR_FMT
+                             "; nothing was stored",
+                             STR_ARG(dependency_shown(a, dependency)), STR_ARG(load_shown_name(a, dependency->url)),
+                             STR_ARG(checksum), STR_ARG(lock), STR_ARG(dependency->checksum));
+        return false;
+    }
+    return true;
+}
+
 // rig fetch's work for one dependency line (command_fetch): verifies its
 // tree when the cache holds it (with --verify), else fetches, checks and
 // installs it, saying what it did or why it couldn't. False when it failed.
 // Everything is in `a`, which the caller frees once the line is done.
 static bool fetch_dependency(Arena *a, String project_directory, String cache, const Lock_Dependency *dependency,
                              bool verify) {
-    // How the messages name the library: by its name and tag, as the lock
-    // and a build's message name it. Both are a lock's checked words, so
-    // they need no showing.
-    String shown = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(dependency->name),
-                                 STR_ARG(dependency->tag));
+    String shown = dependency_shown(a, dependency);
     String tree = cache_tree_path(a, cache, dependency->checksum);
     String why = {};
 
@@ -378,32 +417,12 @@ static bool fetch_dependency(Arena *a, String project_directory, String cache, c
         return true;
     }
 
+    // The files are checked against the lock before anything is written:
+    // a tree whose checksum isn't the lock's never reaches the cache.
     Array<Archive_File> files = {};
     String source = {};
-    Library_Source library = {dependency->url, dependency->tag, dependency->gitea};
-    Fetch_Command fetch = {false, {}};
-    bool ok = fetch_files(a, project_directory, &library, &fetch, &files, &source, &why, net_get_once);
-    if (!ok) {
-        if (source.count) {
-            package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(why)));
-        } else {
-            package_error(string_printf(a, STR_FMT STR_FMT, STR_ARG(shown), STR_ARG(why)));
-        }
-    }
-    // The files are checked against the lock before anything is written:
-    // a tree whose checksum isn't the lock's never reaches the cache, so
-    // nothing is stored under a name its files don't have.
-    if (ok) {
-        String checksum = tree_hash(a, files);
-        if (!string_eq(checksum, dependency->checksum)) {
-            package_error(string_printf(a,
-                                        STR_FMT " from " STR_FMT " has the checksum " STR_FMT
-                                                ", but rig.lock says " STR_FMT "; nothing was stored",
-                                        STR_ARG(shown), STR_ARG(load_shown_name(a, dependency->url)),
-                                        STR_ARG(checksum), STR_ARG(dependency->checksum)));
-            ok = false;
-        }
-    }
+    bool ok = fetch_checked(a, project_directory, dependency, str("rig.lock"), net_get_once, &files, &source, &why);
+    if (!ok) package_error(why);
     if (ok && !cache_install(a, cache, dependency->checksum, files, &why)) {
         package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(shown), STR_ARG(why)));
         ok = false;
@@ -1235,6 +1254,139 @@ bool lock_resolve(Arena *a, String project_directory, String own_module, Array<L
     return ok;
 }
 
+// A library's tree rig get fetched (Lock_Trees): the target's, or one whose
+// own lock it read and the cache lacked. Installed once the lock resolves.
+struct Fetched_Tree {
+    String name, tag;           // its lock line's, for the order it's installed in and its messages
+    String checksum;            // its files', checked against its line's
+    String source;              // fetch_files' *source: the archive's path or URL
+    Array<Archive_File> files;  // in the arena
+};
+
+// The lock that gave a line its checksum, for the message of a fetched
+// tree whose files have another (read_library_lock): `library`'s own, or,
+// when it's empty, the project's, which gives the direct lines theirs.
+struct Lock_Giver {
+    String checksum;
+    String library;
+};
+
+// rig get's and rig remove's Lock_Reader context (issue #255): where a
+// library's own lock is read from, and the trees rig get fetched to read
+// theirs, which get_library installs once the lock resolves, so a clash,
+// or a dependency that can't be fetched, stores nothing.
+struct Lock_Trees {
+    String cache;              // the cache's directory (cache_directory)
+    bool fetch;                // rig get: a tree the cache lacks is fetched; rig remove: it's refused
+    String project_directory;  // which relative file:// URLs are the project's from
+    Net_Get_Once get_once;     // how an https:// archive is fetched (fetch_files)
+    Array<Fetched_Tree> fetched;  // on the heap, the files in the arena
+    Array<Lock_Giver> givers;     // on the heap: the direct lines' checksums, then each a library's lock gave
+                                  // first
+};
+
+// Reads the rig.lock of the library of lock line `library`, from the first
+// of these places that has its tree (Lock_Reader; spec 10.9):
+//   - the trees rig get fetched (the target's, and those fetched below),
+//     whose lock is named `SOURCE's rig.lock` in messages, as library_name
+//     names it;
+//   - the cache, CACHE/sha256-X/rig.lock, trusted by its directory's name,
+//     as a build trusts it;
+//   - in rig get, fetched and checked (fetch_checked), said as rig fetch
+//     says it, the lock named in a checksum's mismatch being the one that
+//     gave the line (`json's rig.lock`), or the project's (`rig.lock`); in
+//     rig remove, `'chess' (v1.1.0) isn't in the cache, and rig remove
+//     reads its rig.lock; run rig fetch first`.
+// A tree with no rig.lock has no dependencies. One that isn't right is said
+// as project_read_lock says it, after its place; its module line and its
+// lines' via are ignored, as the project's lock settles who needs what.
+// Each line's URL is made the project's (library_lock_url), a refusal said
+// at the line, `PLACE:LINE: REASON`.
+static bool read_library_lock(void *context, Arena *a, const Lock_Dependency *library, Array<Lock_Dependency> *lines,
+                              String *why) {
+    Lock_Trees *trees = (Lock_Trees *)context;
+    *lines = {};
+    const Fetched_Tree *tree = nullptr;
+    for (s64 i = 0; i < trees->fetched.count && !tree; i++) {
+        if (string_eq(trees->fetched[i].checksum, library->checksum)) tree = &trees->fetched.data[i];
+    }
+    String lock = {}, text = {};
+    bool has_lock = false;
+    String directory = cache_tree_path(a, trees->cache, library->checksum);
+    if (!tree && os_file_kind(directory) == FILE_KIND_DIRECTORY) {
+        lock = path_join(a, directory, str("rig.lock"));
+        has_lock = os_file_kind(lock) != FILE_KIND_NONE;
+        if (has_lock && !os_read_file(a, lock, &text)) {
+            *why = string_printf(a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(lock),
+                                 STR_ARG(os_error_message(a)));
+            return false;
+        }
+    } else {
+        if (!tree && !trees->fetch) {
+            *why = string_printf(a,
+                                 STR_FMT " isn't in the cache, and rig remove reads its rig.lock; run rig fetch "
+                                         "first",
+                                 STR_ARG(dependency_shown(a, library)));
+            return false;
+        }
+        if (!tree) {
+            // The lock that gave the line its checksum: a library's, or,
+            // for a direct line, the project's.
+            String giver = str("rig.lock");
+            for (s64 i = 0; i < trees->givers.count; i++) {
+                const Lock_Giver *g = &trees->givers.data[i];
+                if (!string_eq(g->checksum, library->checksum)) continue;
+                if (g->library.count) giver = string_printf(a, STR_FMT "'s rig.lock", STR_ARG(g->library));
+                break;
+            }
+            Array<Archive_File> files = {};
+            String source = {};
+            bool ok = fetch_checked(a, trees->project_directory, library, giver, trees->get_once, &files, &source, why);
+            Array<Archive_File> kept = package_in_arena(a, files);
+            array_free(&files);
+            if (!ok) return false;
+            array_add(&trees->fetched, Fetched_Tree{library->name, library->tag, library->checksum, source, kept});
+            tree = &trees->fetched.data[trees->fetched.count - 1];
+        }
+        lock = string_printf(a, STR_FMT "'s rig.lock", STR_ARG(tree->source));
+        for (s64 i = 0; i < tree->files.count && !has_lock; i++) {
+            if (!string_eq(tree->files.data[i].path, str("rig.lock"))) continue;
+            text = tree->files.data[i].data;
+            has_lock = true;
+        }
+    }
+    if (!has_lock) return true;
+
+    Project own = {};
+    if (!project_read_lock(a, lock, text, &own, why)) return false;
+    Array<Lock_Dependency> read = {};
+    for (s64 i = 0; i < own.dependencies.count; i++) {
+        Lock_Dependency line = own.dependencies[i];
+        String reason = {};
+        if (!library_lock_url(a, library->url, line.url, &line.url, &reason)) {
+            array_free(&read);
+            *why = string_printf(a, STR_FMT ":%lld: " STR_FMT, STR_ARG(lock), (long long)line.line, STR_ARG(reason));
+            return false;
+        }
+        line.via = {};
+        array_add(&read, line);
+        bool given = false;
+        for (s64 k = 0; k < trees->givers.count && !given; k++) {
+            given = string_eq(trees->givers[k].checksum, line.checksum);
+        }
+        if (!given) array_add(&trees->givers, Lock_Giver{line.checksum, library->name});
+    }
+    *lines = package_in_arena(a, read);
+    array_free(&read);
+    return true;
+}
+
+// Orders Fetched_Trees by their names' bytes, for qsort: the order
+// get_library installs them in.
+static int compare_fetched_trees(const void *x, const void *y) {
+    return package_compare(((const Fetched_Tree *)x)->name, ((const Fetched_Tree *)y)->name);
+}
+
 bool get_marks_gitea(Arena *a, const Project *project, const Library_Source *library) {
     // A marked line of a host rig knows, which only a hand edit writes, is
     // the line's mistake, not the user's, so its marker isn't taken (rig
@@ -1271,10 +1423,11 @@ static void get_error(String *error, String message) {
 // rig get's work once its words are read (command_get): `asked`, its URL
 // as the lock writes it, marked a Gitea or Forgejo server's when its gitea
 // is set (--gitea), named `name` when `named` (as NAME), into the lock of
-// `project`. Its files are added to *files, which the caller frees. Its
-// archive is fetched with `get_once` (fetch_files), and what it did is
-// *said, or why it failed *error (command_get_in). Returns the exit
-// status.
+// `project`, with the lines its own lock reaches (lock_resolve). Its files
+// are added to *files, which the caller frees. Its archive, and those of
+// the libraries whose locks it must read and the cache lacks, are fetched
+// with `get_once` (fetch_files), and what it did is *said, or why it
+// failed *error (command_get_in). Returns the exit status.
 static int get_library(Arena *a, const Project *project, const Library_Source *asked, bool named, String name,
                        Array<Archive_File> *files, Net_Get_Once get_once, String *said, String *error) {
     Library_Source library = *asked;
@@ -1385,22 +1538,97 @@ static int get_library(Arena *a, const Project *project, const Library_Source *a
         return 1;
     }
 
-    // The tree first, so the lock never names one that couldn't be stored.
     String cache = {};
     if (!cache_directory(a, &cache, &why)) {
         get_error(error, why);
         return 1;
     }
-    if (!cache_install(a, cache, checksum, *files, &why)) {
-        get_error(error, string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(shown), STR_ARG(why)));
-        return 1;
-    }
-    // The line asked for is the lock's already: nothing to write, even in a
-    // lock whose lines aren't aligned.
+
+    // The lock rebuilt (lock_resolve): its direct lines, the ones without
+    // via, the name's replaced by the line asked for, and every line their
+    // libraries' own locks reach. Their locks are read from the trees
+    // fetched, the target's first, then the cache's, and the trees the
+    // cache lacks are fetched; a clash, or a tree that can't be fetched or
+    // checked, stops it here, with nothing stored.
     Lock_Dependency line = {};
     Get_Change change = get_lock_line(old, name, &library, checksum, &line);
+    Lock_Trees trees = {cache, true, project->directory, get_once, {}, {}};
+    array_add(&trees.fetched, Fetched_Tree{name, tag, checksum, source, *files});
+    Array<Lock_Dependency> direct = {};
+    for (s64 i = 0; i < project->dependencies.count; i++) {
+        const Lock_Dependency *other = &project->dependencies.data[i];
+        if (other->via.count || string_eq(other->name, name)) continue;
+        array_add(&direct, *other);
+        array_add(&trees.givers, Lock_Giver{other->checksum, {}});
+    }
+    array_add(&direct, line);
+    Array<Lock_Dependency> lines = {};
+    Array<String> notes = {};
+    bool resolved = lock_resolve(a, project->directory, project->own_module, direct, name, read_library_lock, &trees,
+                                 &lines, &notes, &why);
+    array_free(&direct);
+    array_free(&trees.givers);
+    if (!resolved) {
+        array_free(&trees.fetched);
+        get_error(error, why);
+        return 1;
+    }
+
+    // The trees first, in their names' order, so the lock never names one
+    // that couldn't be stored. One that fails stops it before the lock is
+    // written; those installed already stay, checked and harmless.
+    package_sort(trees.fetched, compare_fetched_trees);
+    for (s64 i = 0; i < trees.fetched.count; i++) {
+        const Fetched_Tree *tree = &trees.fetched.data[i];
+        if (!cache_install(a, cache, tree->checksum, tree->files, &why)) {
+            get_error(error, string_printf(a, "'" STR_FMT "' (" STR_FMT "): " STR_FMT, STR_ARG(tree->name),
+                                           STR_ARG(tree->tag), STR_ARG(why)));
+            array_free(&trees.fetched);
+            return 1;
+        }
+    }
+    array_free(&trees.fetched);
+
+    // What changed: the line asked for, said first, then each other line,
+    // then the clashes a direct line settled that concern it.
+    Array<u8> out = {};
     if (change == GET_ALREADY) {
-        *said = string_printf(a, STR_FMT " " STR_FMT " is in rig.lock already", STR_ARG(name), STR_ARG(tag));
+        package_append(&out, string_printf(a, STR_FMT " " STR_FMT " is in rig.lock already", STR_ARG(name),
+                                           STR_ARG(tag)));
+    } else if (change == GET_DIRECT) {
+        package_append(&out, string_printf(a, STR_FMT " " STR_FMT " is a direct dependency now", STR_ARG(name),
+                                           STR_ARG(tag)));
+    } else if (change == GET_MARKED) {
+        package_append(&out, string_printf(a, STR_FMT " " STR_FMT " is marked gitea now", STR_ARG(name),
+                                           STR_ARG(tag)));
+    } else if (change == GET_UNMARKED) {
+        package_append(&out, string_printf(a, STR_FMT " " STR_FMT " is no longer marked gitea", STR_ARG(name),
+                                           STR_ARG(tag)));
+    } else if (change == GET_UPDATED) {
+        package_append(&out, string_printf(a, "updated " STR_FMT " " STR_FMT " (was " STR_FMT ")", STR_ARG(name),
+                                           STR_ARG(tag), STR_ARG(old->tag)));
+    } else {
+        package_append(&out, string_printf(a, "added " STR_FMT " " STR_FMT, STR_ARG(name), STR_ARG(tag)));
+    }
+    // A line that was via another library, marked or moved to another tag,
+    // is a direct one now too, which GET_DIRECT's own text says.
+    if (old && old->via.count && change != GET_DIRECT) package_append(&out, str("; it's a direct dependency now"));
+    Array<String> changes = lock_changes(a, project->dependencies, lines, name);
+    for (s64 i = 0; i < changes.count; i++) {
+        array_add(&out, (u8)'\n');
+        package_append(&out, changes[i]);
+    }
+    for (s64 i = 0; i < notes.count; i++) {
+        array_add(&out, (u8)'\n');
+        package_append(&out, notes[i]);
+    }
+    String told = string_copy(a, {out.data, out.count});
+    array_free(&out);
+
+    // The lines rebuilt are the lock's already: nothing to write, even in a
+    // lock whose lines aren't aligned.
+    if (lock_lines_equal(project->dependencies, lines)) {
+        *said = told;
         return 0;
     }
 
@@ -1420,7 +1648,7 @@ static int get_library(Arena *a, const Project *project, const Library_Source *a
     }
     String target = project->lock_path.count ? os_real_path(a, lock) : lock;
     String partial = string_printf(a, STR_FMT ".partial-%llu", STR_ARG(target), (unsigned long long)os_process_id());
-    if (!os_write_file(partial, lock_set_dependency(a, text, &line)) || !os_replace_file(partial, target)) {
+    if (!os_write_file(partial, lock_write_dependencies(a, text, lines)) || !os_replace_file(partial, target)) {
         // A link's target is named, as it's beside the target that the
         // writing failed.
         String reason = os_error_message(a);
@@ -1433,18 +1661,7 @@ static int get_library(Arena *a, const Project *project, const Library_Source *a
         os_remove_tree(partial);
         return 1;
     }
-    if (change == GET_DIRECT) {
-        *said = string_printf(a, STR_FMT " " STR_FMT " is a direct dependency now", STR_ARG(name), STR_ARG(tag));
-    } else if (change == GET_MARKED) {
-        *said = string_printf(a, STR_FMT " " STR_FMT " is marked gitea now", STR_ARG(name), STR_ARG(tag));
-    } else if (change == GET_UNMARKED) {
-        *said = string_printf(a, STR_FMT " " STR_FMT " is no longer marked gitea", STR_ARG(name), STR_ARG(tag));
-    } else if (change == GET_UPDATED) {
-        *said = string_printf(a, "updated " STR_FMT " " STR_FMT " (was " STR_FMT ")", STR_ARG(name), STR_ARG(tag),
-                              STR_ARG(old->tag));
-    } else {
-        *said = string_printf(a, "added " STR_FMT " " STR_FMT, STR_ARG(name), STR_ARG(tag));
-    }
+    *said = told;
     return 0;
 }
 

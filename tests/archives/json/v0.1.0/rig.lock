@@ -1,0 +1,4 @@
+rig.lock 1
+module json
+bytes  file://../bytes  v1.0.0  sha256-49af697d7ddd45a16edfb8fdbf03239deb4f76de9f05be1c96712439f02aaf45  via utf8
+utf8   file://../utf8   v1.2.0  sha256-3b4d4cf081d87ec14e98d864208ea3916e51c6ef875e432f8252ab5892718222

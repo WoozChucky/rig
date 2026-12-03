@@ -1,0 +1,5 @@
+// bytes: the test library utf8 v1.2.0 needs, two levels below a program
+// that gets json (tests/archives).
+byte_count :: (text: string) -> int {
+    return text.count;
+}
