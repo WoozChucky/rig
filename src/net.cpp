@@ -429,7 +429,8 @@ static Http_Chunks http_chunks(String raw, s64 at, u64 limit, u8 *out, u64 *tota
 }
 
 // The reason an answer gives that ends before its framing says it does:
-// http_read_answer tells it from the others.
+// http_read_answer tells it from the others, and it's NET_CUT_SHORT's, as
+// Windows' transport says it.
 static const char http_cut_short[] = "the answer was cut short";
 
 String http_too_big(Arena *a, u64 limit) {
@@ -747,6 +748,8 @@ Net_Failure net_failure(Arena *a, Net_Fault fault, String host) {
         return {NET_ANSWER,
                 string_printf(a, STR_FMT "'s answer isn't HTTP rig reads: its headers are longer than " STR_FMT,
                               STR_ARG(host), STR_ARG(archive_size_text(a, (u64)HTTP_MAX_HEADER_BYTES)))};
+    case NET_CUT_SHORT:
+        return {NET_ANSWER, str(http_cut_short)};
     }
     RIG_ASSERT(false);
     return {};

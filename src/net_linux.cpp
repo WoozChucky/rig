@@ -45,19 +45,20 @@ Net_Failure tls_failure(Arena *a, int error, u32 verify_flags, String host) {
     return net_failure(a, fault, host);
 }
 
-// What a socket's error, errno's `error`, means for the fetch: a refusal,
-// no route, a timeout (`connecting`: the connection's own, after
-// NET_CONNECT_SECONDS; else TCP's, which gave up on a connection that was
-// up), or, for anything else, a connection lost.
-static Net_Fault net_errno_fault(int error, bool connecting) {
+Net_Fault errno_fault(int error, bool connecting) {
     switch (error) {
     case ECONNREFUSED: return NET_REFUSED;
     case ENETUNREACH:
     case EHOSTUNREACH:
-    case ENETDOWN: return NET_NO_ROUTE;
+    case ENETDOWN:
+    case EAFNOSUPPORT: return NET_NO_ROUTE;
     case ETIMEDOUT: return connecting ? NET_CONNECT_TIMEOUT : NET_LOST;
     }
     return NET_LOST;
+}
+
+Net_Fault connect_fault(Net_Fault kept, Net_Fault next) {
+    return next == NET_NO_ROUTE && kept != NET_NAME_NOT_FOUND ? kept : next;
 }
 
 // Waits until `fd` is ready for `events`, at most `milliseconds` in all,
@@ -80,18 +81,19 @@ static int net_poll(int fd, short events, s64 milliseconds) {
 }
 
 // Connects to `url`'s host and port, into *fd, a non-blocking socket:
-// each of the host's addresses in turn (IPv6 and IPv4, as the system's
-// resolver orders them), each given NET_CONNECT_SECONDS; false with
-// *failure, the last address's, when none connects. The resolver takes
-// as long as the system's does (glibc's, about 5 seconds a try): it has no
-// time of rig's. Any of its errors is a name not found: EAI_NONAME, no
-// such name, and EAI_AGAIN, no answer from the name server, are the ones
-// a user sees.
+// each of the host's addresses in turn (IPv6 and IPv4, those of the
+// families the machine has an address of, as the system's resolver orders
+// them), each given NET_CONNECT_SECONDS; false with *failure when none
+// connects: the last address's, but that no route to an address never
+// hides an earlier one's (connect_fault). The resolver takes as long as
+// the system's does (glibc's, about 5 seconds a try): it has no time of
+// rig's. Any of its errors is a name not found: EAI_NONAME, no such name,
+// and EAI_AGAIN, no answer from the name server, are the ones a user sees.
 static bool net_connect(Arena *a, const Url *url, int *fd, Net_Failure *failure) {
     addrinfo hints = {};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    hints.ai_flags = AI_NUMERICSERV;
+    hints.ai_flags = AI_NUMERICSERV | AI_ADDRCONFIG;
     char port[8];
     snprintf(port, sizeof port, "%u", (unsigned)url->port);
     addrinfo *addresses = nullptr;
@@ -103,7 +105,7 @@ static bool net_connect(Arena *a, const Url *url, int *fd, Net_Failure *failure)
     for (addrinfo *address = addresses; address; address = address->ai_next) {
         int s = socket(address->ai_family, address->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, address->ai_protocol);
         if (s < 0) {
-            fault = net_errno_fault(errno, true);
+            fault = connect_fault(fault, errno_fault(errno, true));
             continue;
         }
         // A non-blocking connect is under way (EINPROGRESS, or EINTR when
@@ -128,7 +130,7 @@ static bool net_connect(Arena *a, const Url *url, int *fd, Net_Failure *failure)
             return true;
         }
         close(s);
-        fault = net_errno_fault(error, true);
+        fault = connect_fault(fault, errno_fault(error, true));
     }
     freeaddrinfo(addresses);
     *failure = net_failure(a, fault, url->host);
@@ -168,9 +170,9 @@ static int net_tls_send(void *context, const unsigned char *buffer, size_t lengt
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             int ready = net_poll(connection->fd, POLLOUT, NET_READ_SECONDS * 1000);
             if (ready > 0) continue;
-            net_connection_failed(connection, ready == 0 ? NET_READ_TIMEOUT : net_errno_fault(errno, false));
+            net_connection_failed(connection, ready == 0 ? NET_READ_TIMEOUT : errno_fault(errno, false));
         } else {
-            net_connection_failed(connection, net_errno_fault(errno, false));
+            net_connection_failed(connection, errno_fault(errno, false));
         }
         return MBEDTLS_ERR_NET_SEND_FAILED;
     }
@@ -188,9 +190,9 @@ static int net_tls_receive(void *context, unsigned char *buffer, size_t length) 
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             int ready = net_poll(connection->fd, POLLIN, NET_READ_SECONDS * 1000);
             if (ready > 0) continue;
-            net_connection_failed(connection, ready == 0 ? NET_READ_TIMEOUT : net_errno_fault(errno, false));
+            net_connection_failed(connection, ready == 0 ? NET_READ_TIMEOUT : errno_fault(errno, false));
         } else {
-            net_connection_failed(connection, net_errno_fault(errno, false));
+            net_connection_failed(connection, errno_fault(errno, false));
         }
         return MBEDTLS_ERR_NET_RECV_FAILED;
     }

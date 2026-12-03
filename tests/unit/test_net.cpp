@@ -8,8 +8,10 @@
 // Then, by host, that the library under each host's HTTPS is in the build:
 // mbedTLS, which build.sh compiles into rig on Linux, and WinHTTP, which
 // build.bat links on Windows. Last, the transports themselves: how each
-// says its host's errors, and what each makes of a server on 127.0.0.1
-// that refuses, or answers with no TLS; no test reaches past this machine.
+// says its host's errors (Windows, a body cut short too; Linux, which of a
+// host's addresses' failures it reports), and what each makes of a server
+// on 127.0.0.1 that refuses, or answers with no TLS; no test reaches past
+// this machine.
 
 #include "test.h"
 
@@ -21,6 +23,7 @@
 #include <winhttp.h>   // WinHttpCheckPlatform
 #else
 #include <arpa/inet.h>   // htonl, htons, for the test server's address
+#include <errno.h>       // the socket errors, for errno_fault
 #include <netinet/in.h>  // sockaddr_in
 #include <poll.h>
 #include <pthread.h>
@@ -990,6 +993,7 @@ TEST(net_failure_reasons) {
               "TLS: a TLS failure: the handshake with github.com failed");
     CHECK_STR(failure_text(&a, net_failure(&a, NET_HEADERS_TOO_LONG, host)),
               "answer: github.com's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_CUT_SHORT, host)), "answer: the answer was cut short");
     arena_free(&a);
 }
 
@@ -1046,6 +1050,9 @@ TEST(winhttp_failure_reasons) {
     CHECK_STR(winhttp_said(&a, 12175, 0x8 | 0x20), "TLS: a TLS failure: h's certificate isn't signed by an "
                                                    "authority this system trusts");
     CHECK_STR(winhttp_said(&a, 12175, 0x10 | 0x20), "TLS: a TLS failure: h's certificate is for another name");
+    // A self-signed certificate served for another name.
+    CHECK_STR(winhttp_said(&a, 12175, 0x8 | 0x10), "TLS: a TLS failure: h's certificate isn't signed by an "
+                                                   "authority this system trusts");
     CHECK_STR(winhttp_said(&a, 12175, 0), "TLS: a TLS failure: the handshake with h failed");
     CHECK_STR(winhttp_said(&a, 12175, 0x80000000), "TLS: a TLS failure: the handshake with h failed");
     // The certificate's own errors, should WinHTTP give one of them.
@@ -1060,6 +1067,45 @@ TEST(winhttp_failure_reasons) {
     // (ERROR_WINHTTP_INTERNAL_ERROR).
     CHECK_STR(winhttp_said(&a, 12004, 0), "no connection: the connection to h was lost");
     arena_free(&a);
+}
+
+// winhttp_answer_failure's answer for `error`, `body` saying whether the
+// body was being read.
+static const char *winhttp_answer_said(Arena *a, u32 error, bool body) {
+    return failure_text(a, winhttp_answer_failure(a, error, 0, body, str("h")));
+}
+
+// Once the request is sent, a timeout is the answer's, and an answer
+// WinHTTP can't read in the body (12152, as when a chunked body stops
+// before its last chunk) is cut short, as Linux says it; before the body,
+// 12152 is what it was. Any other error is winhttp_failure's.
+TEST(winhttp_answer_failure_reasons) {
+    Arena a = arena_make();
+    CHECK_STR(winhttp_answer_said(&a, 12002, false), "no connection: h stopped sending for 60 seconds");
+    CHECK_STR(winhttp_answer_said(&a, 12002, true), "no connection: h stopped sending for 60 seconds");
+    CHECK_STR(winhttp_answer_said(&a, 12152, true), "answer: the answer was cut short");
+    CHECK_STR(winhttp_answer_said(&a, 12152, false), "no connection: the connection to h was lost");
+    CHECK_STR(winhttp_answer_said(&a, 12030, true), "no connection: the connection to h was lost");
+    CHECK_STR(winhttp_answer_said(&a, 12182, false),
+              "answer: h's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
+    CHECK_STR(failure_text(&a, winhttp_answer_failure(&a, 12175, 0x10, false, str("h"))),
+              "TLS: a TLS failure: h's certificate is for another name");
+    arena_free(&a);
+}
+
+// A body WinHTTP read to its end is cut short when it's shorter than its
+// Content-Length, as WinHTTP reads `Content-Length: 10` then `four` and a
+// clean close: but with a Transfer-Encoding, which wins, and in a 204 or a
+// 304, which has none.
+TEST(winhttp_cut_short_bodies) {
+    CHECK(winhttp_cut_short(200, false, true, 10, 4));
+    CHECK(winhttp_cut_short(302, false, true, 10, 0));
+    CHECK(!winhttp_cut_short(200, false, true, 10, 10));
+    CHECK(!winhttp_cut_short(200, false, true, 0, 0));
+    CHECK(!winhttp_cut_short(200, false, false, 0, 4));
+    CHECK(!winhttp_cut_short(200, true, true, 10, 4));
+    CHECK(!winhttp_cut_short(204, false, true, 10, 0));
+    CHECK(!winhttp_cut_short(304, false, true, 10, 0));
 }
 #else
 // mbedTLS's errors, Fact 7 of the plan's probe, and the verification's
@@ -1085,6 +1131,9 @@ TEST(tls_failure_reasons) {
               "TLS: a TLS failure: h's certificate isn't signed by an authority this system trusts");
     CHECK_STR(tls_said(&a, verify, MBEDTLS_X509_BADCERT_CN_MISMATCH | MBEDTLS_X509_BADCERT_EXPIRED),
               "TLS: a TLS failure: h's certificate is for another name");
+    // A self-signed certificate served for another name.
+    CHECK_STR(tls_said(&a, verify, MBEDTLS_X509_BADCERT_NOT_TRUSTED | MBEDTLS_X509_BADCERT_CN_MISMATCH),
+              "TLS: a TLS failure: h's certificate isn't signed by an authority this system trusts");
     CHECK_STR(tls_said(&a, verify, 0), "TLS: a TLS failure: the handshake with h failed");
     // Any other error: a fatal alert, a server that isn't TLS, a missing
     // hostname (which net_get_once always sets), or the crypto's own.
@@ -1094,6 +1143,42 @@ TEST(tls_failure_reasons) {
               "TLS: a TLS failure: the handshake with h failed");
     CHECK_STR(tls_said(&a, -0x3e00, 0), "TLS: a TLS failure: the handshake with h failed");
     arena_free(&a);
+}
+
+// errno_fault's answer for `error`, with net_failure's words.
+static const char *errno_said(Arena *a, int error, bool connecting) {
+    return failure_text(a, net_failure(a, errno_fault(error, connecting), str("h")));
+}
+
+// A socket's errors, as Linux says them, in the words Windows says its own
+// in (winhttp_failure_reasons).
+TEST(errno_failure_reasons) {
+    Arena a = arena_make();
+    CHECK_STR(errno_said(&a, ECONNREFUSED, true), "no connection: h refused the connection");
+    CHECK_STR(errno_said(&a, ENETUNREACH, true), "no connection: there's no network route to h");
+    CHECK_STR(errno_said(&a, EHOSTUNREACH, true), "no connection: there's no network route to h");
+    CHECK_STR(errno_said(&a, ENETDOWN, false), "no connection: there's no network route to h");
+    CHECK_STR(errno_said(&a, EAFNOSUPPORT, true), "no connection: there's no network route to h");
+    // A timeout while connecting is the connection's; once connected,
+    // TCP's own, which gave up on a connection that was up.
+    CHECK_STR(errno_said(&a, ETIMEDOUT, true), "no connection: h didn't answer in 30 seconds");
+    CHECK_STR(errno_said(&a, ETIMEDOUT, false), "no connection: the connection to h was lost");
+    CHECK_STR(errno_said(&a, ECONNRESET, false), "no connection: the connection to h was lost");
+    CHECK_STR(errno_said(&a, EPIPE, false), "no connection: the connection to h was lost");
+    arena_free(&a);
+}
+
+// No route to a host's later address never hides an earlier address's
+// failure, but takes the place of none, and of another no route; any
+// other failure takes the place of the one before.
+TEST(connect_fault_kept) {
+    CHECK_EQ(connect_fault(NET_NAME_NOT_FOUND, NET_NO_ROUTE), NET_NO_ROUTE);
+    CHECK_EQ(connect_fault(NET_REFUSED, NET_NO_ROUTE), NET_REFUSED);
+    CHECK_EQ(connect_fault(NET_CONNECT_TIMEOUT, NET_NO_ROUTE), NET_CONNECT_TIMEOUT);
+    CHECK_EQ(connect_fault(NET_NO_ROUTE, NET_NO_ROUTE), NET_NO_ROUTE);
+    CHECK_EQ(connect_fault(NET_NO_ROUTE, NET_REFUSED), NET_REFUSED);
+    CHECK_EQ(connect_fault(NET_REFUSED, NET_CONNECT_TIMEOUT), NET_CONNECT_TIMEOUT);
+    CHECK_EQ(connect_fault(NET_NAME_NOT_FOUND, NET_REFUSED), NET_REFUSED);
 }
 #endif
 

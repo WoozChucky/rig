@@ -52,10 +52,39 @@ Net_Failure winhttp_failure(Arena *a, u32 error, u32 secure_flags, String host) 
     return net_failure(a, fault, host);
 }
 
+Net_Failure winhttp_answer_failure(Arena *a, u32 error, u32 secure_flags, bool body, String host) {
+    if (error == ERROR_WINHTTP_TIMEOUT) return net_failure(a, NET_READ_TIMEOUT, host);
+    if (body && error == ERROR_WINHTTP_INVALID_SERVER_RESPONSE) return net_failure(a, NET_CUT_SHORT, host);
+    return winhttp_failure(a, error, secure_flags, host);
+}
+
+bool winhttp_cut_short(s32 status, bool has_transfer_encoding, bool has_length, u64 length, u64 got) {
+    if (status == 204 || status == 304 || has_transfer_encoding) return false;
+    return has_length && got < length;
+}
+
 // The value of the answer's header `query` (WINHTTP_QUERY_LOCATION, say),
-// as UTF-8 in the arena; empty when the answer has none.
+// as the server sent its bytes, in the arena; empty when the answer has
+// none. WinHTTP gives a header's value as UTF-16, each byte widened
+// through the system's code page, so a byte outside ASCII would come back
+// as another on each machine, and not as on Linux. So the bytes as they
+// came (WINHTTP_QUERY_FLAG_WIRE_ENCODING, documented since Windows 10's
+// version 2004); else, should an older WinHTTP refuse that, the UTF-16
+// value narrowed back through the code page that widened it.
 static String winhttp_header(Arena *a, HINTERNET request, DWORD query) {
     DWORD size = 0;
+    WinHttpQueryHeaders(request, query | WINHTTP_QUERY_FLAG_WIRE_ENCODING, WINHTTP_HEADER_NAME_BY_INDEX,
+                        WINHTTP_NO_OUTPUT_BUFFER, &size, WINHTTP_NO_HEADER_INDEX);
+    DWORD error = GetLastError();
+    if (error == ERROR_WINHTTP_HEADER_NOT_FOUND) return {};
+    if (error == ERROR_INSUFFICIENT_BUFFER && size > 0) {
+        u8 *bytes = arena_new_array<u8>(a, (s64)size + 1);
+        if (WinHttpQueryHeaders(request, query | WINHTTP_QUERY_FLAG_WIRE_ENCODING, WINHTTP_HEADER_NAME_BY_INDEX,
+                                bytes, &size, WINHTTP_NO_HEADER_INDEX)) {
+            return {bytes, (s64)size};
+        }
+    }
+    size = 0;
     WinHttpQueryHeaders(request, query, WINHTTP_HEADER_NAME_BY_INDEX, WINHTTP_NO_OUTPUT_BUFFER, &size,
                         WINHTTP_NO_HEADER_INDEX);
     if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || size == 0) return {};
@@ -63,7 +92,12 @@ static String winhttp_header(Arena *a, HINTERNET request, DWORD query) {
     if (!WinHttpQueryHeaders(request, query, WINHTTP_HEADER_NAME_BY_INDEX, value, &size, WINHTTP_NO_HEADER_INDEX)) {
         return {};
     }
-    return from_wide(a, value, (int)(size / sizeof(wchar_t)));
+    int count = (int)(size / sizeof(wchar_t));
+    int length = count ? WideCharToMultiByte(CP_ACP, 0, value, count, nullptr, 0, nullptr, nullptr) : 0;
+    if (length <= 0) return {};
+    u8 *bytes = arena_new_array<u8>(a, length);
+    WideCharToMultiByte(CP_ACP, 0, value, count, (char *)bytes, length, nullptr, nullptr);
+    return {bytes, (s64)length};
 }
 
 // The request, sent and answered, on `connection`: true with *response,
@@ -100,7 +134,7 @@ static bool winhttp_request(Arena *a, HINTERNET connection, const Url *url, u64 
               WinHttpSendRequest(request, headers, (DWORD)-1, WINHTTP_NO_REQUEST_DATA, 0, 0, (DWORD_PTR)&context);
     // While it connects and sends, a timeout is the connection's
     // (winhttp_failure); once it's sent, while the answer comes, the
-    // answer's.
+    // answer's (winhttp_answer_failure).
     bool answering = ok;
     ok = ok && WinHttpReceiveResponse(request, nullptr);
     DWORD status = 0, size = sizeof status;
@@ -112,6 +146,7 @@ static bool winhttp_request(Arena *a, HINTERNET connection, const Url *url, u64 
     // A limit too large to matter is held to HTTP_TOO_BIG, so one byte
     // more can't overflow.
     u64 most = limit < HTTP_TOO_BIG ? limit : HTTP_TOO_BIG;
+    bool reading = ok;  // whether a failure from here on is the body's
     Array<u8> body = {};
     for (s64 i = 0; ok && i < ARENA_ADOPT_ROOM; i++) array_add(&body, (u8)0);
     bool too_big = false;
@@ -137,7 +172,20 @@ static bool winhttp_request(Arena *a, HINTERNET connection, const Url *url, u64 
         }
     }
     DWORD error = ok ? 0 : GetLastError();
+    // A body that ended before its Content-Length, which WinHTTP reads as
+    // its end with no error, is cut short, as on Linux.
+    bool cut_short = false;
     if (ok && !too_big) {
+        u64 length = 0;
+        DWORD length_size = sizeof length;
+        bool has_length = WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+                                              WINHTTP_HEADER_NAME_BY_INDEX, &length, &length_size,
+                                              WINHTTP_NO_HEADER_INDEX);
+        bool has_transfer_encoding = winhttp_header(a, request, WINHTTP_QUERY_TRANSFER_ENCODING).data != nullptr;
+        cut_short = winhttp_cut_short((s32)status, has_transfer_encoding, has_length, length,
+                                      (u64)(body.count - ARENA_ADOPT_ROOM));
+    }
+    if (ok && !too_big && !cut_short) {
         response->status = (s32)status;
         response->location = winhttp_header(a, request, WINHTTP_QUERY_LOCATION);
         response->content_encoding = winhttp_header(a, request, WINHTTP_QUERY_CONTENT_ENCODING);
@@ -151,10 +199,13 @@ static bool winhttp_request(Arena *a, HINTERNET connection, const Url *url, u64 
         *failure = {NET_ANSWER, http_too_big(a, limit)};
         return false;
     }
+    if (cut_short) {
+        *failure = net_failure(a, NET_CUT_SHORT, url->host);
+        return false;
+    }
     if (!ok) {
-        *failure = answering && error == ERROR_WINHTTP_TIMEOUT ? net_failure(a, NET_READ_TIMEOUT, url->host)
-                                                               : winhttp_failure(a, error, context.secure_flags,
-                                                                                 url->host);
+        *failure = answering ? winhttp_answer_failure(a, error, context.secure_flags, reading, url->host)
+                             : winhttp_failure(a, error, context.secure_flags, url->host);
         return false;
     }
     return true;

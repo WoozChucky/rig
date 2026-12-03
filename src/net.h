@@ -249,11 +249,13 @@ enum Net_Fault {
     NET_CERTIFICATE_DATE,       // a TLS failure: github.com's certificate has expired or isn't valid yet
     NET_HANDSHAKE,              // a TLS failure: the handshake with github.com failed
     NET_HEADERS_TOO_LONG,       // github.com's answer isn't HTTP rig reads: its headers are longer than 64 KiB
+    NET_CUT_SHORT,              // the answer was cut short
 };
 
 // `fault` with `host`, as a transport's failure (spec 10.9), its reason in
 // the arena: the sentence beside its name above, its kind the first six's
-// NET_NO_CONNECTION, the next four's NET_TLS, and the last's NET_ANSWER.
+// NET_NO_CONNECTION, the next four's NET_TLS, and the last two's
+// NET_ANSWER.
 Net_Failure net_failure(Arena *a, Net_Fault fault, String host);
 
 // Where Linux's transport looks for the CA certificates it trusts, in the
@@ -322,6 +324,24 @@ bool net_get_once(Arena *a, const Url *url, u64 limit, Http_Response *response, 
 // in the handshake too: a failure there that isn't TLS's own can't be told
 // from one that is.
 Net_Failure winhttp_failure(Arena *a, u32 error, u32 secure_flags, String host);
+
+// winhttp_failure, for an error WinHTTP gives once the request is sent,
+// as the answer comes: a timeout then is the answer's (NET_READ_TIMEOUT),
+// not the connection's; and while the body is read (`body`), an answer
+// WinHTTP can't read (12152, ERROR_WINHTTP_INVALID_SERVER_RESPONSE, as when
+// a chunked body stops before its last chunk) is cut short, as Linux's
+// http_parse_response says it. Pure.
+Net_Failure winhttp_answer_failure(Arena *a, u32 error, u32 secure_flags, bool body, String host);
+
+// Whether an answer of HTTP `status` whose body WinHTTP read to its end,
+// `got` bytes, was cut short, as Linux's http_parse_response says it is:
+// one with a Content-Length (`has_length`, `length`) and fewer bytes than
+// that, which WinHTTP gives with no error when the server closes early.
+// Not one with a Transfer-Encoding (`has_transfer_encoding`), which wins
+// over its Content-Length, and whose chunks WinHTTP reads and checks
+// itself; nor a 204 or a 304, which has no body whatever its
+// Content-Length says. Pure.
+bool winhttp_cut_short(s32 status, bool has_transfer_encoding, bool has_length, u64 length, u64 got);
 #else
 // An mbedTLS `error` (mbedtls_ssl_handshake's) as net_get_once's failure,
 // `verify_flags` the certificate's verification's (mbedtls_ssl_get_verify_
@@ -331,4 +351,20 @@ Net_Failure winhttp_failure(Arena *a, u32 error, u32 secure_flags, String host);
 // not valid yet); any other error, or a verification with none of those
 // flags, is the handshake's.
 Net_Failure tls_failure(Arena *a, int error, u32 verify_flags, String host);
+
+// What a socket's error, errno's `error`, means for a fetch: a refusal, no
+// route (an address family the system can't use among them), a timeout
+// (`connecting`: the connection's own, after NET_CONNECT_SECONDS; else
+// TCP's, which gave up on a connection that was up), or, for anything
+// else, a connection lost. Pure.
+Net_Fault errno_fault(int error, bool connecting);
+
+// The failure net_connect reports when none of a host's addresses
+// connects, given `kept`, the failure so far (NET_NAME_NOT_FOUND before the
+// first address), and `next`, the next address's: the next, but that no
+// route to an address never hides an earlier one's failure. So on a
+// machine with IPv4 alone, a host's IPv6 address, tried after its IPv4
+// one, can't say there's no route to a host that refused the connection
+// or didn't answer. Pure.
+Net_Fault connect_fault(Net_Fault kept, Net_Fault next);
 #endif
