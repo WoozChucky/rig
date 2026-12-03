@@ -1194,6 +1194,17 @@ TEST(library_lock_url_rules) {
     CHECK_STR(lock_url(&a, "file://C:/json", "file://..", &found),
               "'file://..' names file://C:/json's root, not a library's directory");
     CHECK(!found);
+    // A drive with no separator after it is relative to a directory the
+    // text doesn't say: joined after its "C:", which ".." can't pass, and
+    // which alone names no library's directory.
+    CHECK_STR(lock_url(&a, "file://C:m/json", "file://../utf8", &found), "file://C:m/utf8");
+    CHECK(found);
+    CHECK_STR(lock_url(&a, "file://C:m", "file://../../x", &found),
+              "'file://../../x' reaches above the C: that file://C:m starts with");
+    CHECK(!found);
+    CHECK_STR(lock_url(&a, "file://C:json", "file://..", &found),
+              "'file://..' names the C: that file://C:json starts with, not a library's directory");
+    CHECK(!found);
 #else
     CHECK_STR(lock_url(&a, "file:///srv/m/json", "file://../utf8", &found), "file:///srv/m/utf8");
     CHECK(found);
@@ -1325,6 +1336,10 @@ static const Fake_Library_Lock fake_library_locks[] = {
     {"moved", "v1", "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_MOVED "\n", nullptr},
     {"elsewhere", "v1", "utf8 file://n/utf8 v1.2.0 " SUM_UTF8_N "\n", nullptr},
     {"rogue", "v1", "app file://m/app v1 " SUM_OTHER "\n", nullptr},
+    // json's utf8 v1.2.0 under another name: its URL (v1), or its files
+    // at another URL (v2).
+    {"wide", "v1", "unicode file://m/utf8 v1.2.0 " SUM_UTF8_12 "\n", nullptr},
+    {"wide", "v2", "unicode file://u/x v9 " SUM_UTF8_12 "\n", nullptr},
     // Two locks with a Gitea server's library at two tags.
     {"forge_a", "v1", "x https://git.example.org/o/x gitea v1 " SUM_X_1 "\n", nullptr},
     {"forge_b", "v1", "x https://git.example.org/o/x gitea v2 " SUM_X_2 "\n", nullptr},
@@ -1487,13 +1502,25 @@ TEST(lock_resolve_refusals) {
     CHECK_STR(resolved(&a, DIRECT_JSON "utf8 file://n/utf8 v1 " SUM_UTF8_N "\n", ""),
               "error: json wants utf8 from file://m/utf8, but this project's utf8 is file://n/utf8; to have both, rig "
               "remove utf8, then rig get file://n/utf8@v1 as NAME");
-    // One library under two names: its URL another line's, or its files.
+    // Its command has --gitea when the direct line is marked.
+    CHECK_STR(resolved(&a, DIRECT_JSON "utf8 https://git.example.org/o/utf8 gitea v1 " SUM_UTF8_N "\n", ""),
+              "error: json wants utf8 from file://m/utf8, but this project's utf8 is https://git.example.org/o/utf8; "
+              "to have both, rig remove utf8, then rig get --gitea https://git.example.org/o/utf8@v1 as NAME");
+    // One library under two names: its URL another line's, or its files,
+    // the other a direct line, or a line another direct line's closure
+    // added (json's utf8, walked before wide).
     CHECK_STR(resolved(&a, DIRECT_JSON "unicode file://m/utf8 v2.0.0 " SUM_UTF8_20 "\n", ""),
               "error: json wants file://m/utf8 v1.2.0 as 'utf8', which rig.lock has as 'unicode'; a library has one "
               "name in a project");
     CHECK_STR(resolved(&a, DIRECT_JSON "unicode file://u/x v9 " SUM_UTF8_12 "\n", ""),
               "error: json wants file://m/utf8 v1.2.0 as 'utf8', which rig.lock has as 'unicode'; a library has one "
               "name in a project");
+    CHECK_STR(resolved(&a, DIRECT_JSON "wide file://m/wide v1 " SUM_OTHER "\n", ""),
+              "error: wide wants file://m/utf8 v1.2.0 as 'unicode', which rig.lock has as 'utf8'; a library has one "
+              "name in a project");
+    CHECK_STR(resolved(&a, DIRECT_JSON "wide file://m/wide v2 " SUM_OTHER "\n", ""),
+              "error: wide wants file://u/x v9 as 'unicode', which rig.lock has as 'utf8'; a library has one name in "
+              "a project");
     // The project's own module's name.
     CHECK_STR(resolved(&a, "rogue file://m/rogue v1 " SUM_JSON "\n", "", "app"),
               "error: rogue wants a library named 'app', which is this project's own module");

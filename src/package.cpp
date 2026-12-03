@@ -934,10 +934,14 @@ static bool same_library(Arena *a, String project_directory, String x, String y)
 
 // How many of the first bytes of `path`, a file:// URL's directory decoded
 // (file_url_path), are its root, by the host's rules and its text alone: on
-// Linux a '/'; on Windows a drive with the separator after it, "C:/", a
-// drive alone, "C:", or a separator, the current drive's root. 0 for a
-// relative path. file_url_path refuses a Windows path that starts with
-// two separators, a share's or a device's, so there's no other root.
+// Linux a '/'; on Windows a drive with the separator after it, "C:/", or a
+// separator, the current drive's root. 0 for a relative path. A drive
+// alone, "C:" in "C:m", is no root: the path is relative to a directory
+// its text doesn't say (path_absolute takes the project's on the
+// project's drive, the drive's root on another), so it counts as one,
+// kept as it is, which no ".." can pass. file_url_path refuses a Windows
+// path that starts with two separators, a share's or a device's, so
+// there's no other root.
 static s64 file_path_root(String path) {
     if (HOST_IS_WINDOWS && starts_with_drive(path)) return path.count > 2 && is_separator(path.data[2], true) ? 3 : 2;
     return path.count > 0 && is_separator(path.data[0], HOST_IS_WINDOWS) ? 1 : 0;
@@ -993,18 +997,25 @@ bool library_lock_url(Arena *a, String library_url, String line_url, String *url
             }
         }
     }
+    // What a ".." can't pass, as the messages name it: the base's root, or
+    // the drive a drive-relative base starts with (file_path_root's 2).
+    String library_shown = load_shown_name(a, library_url);
+    String start = root == 2 ? string_printf(a, "the " STR_FMT " that " STR_FMT " starts with",
+                                             STR_ARG(string_slice(base, 0, 2)), STR_ARG(library_shown))
+                             : string_printf(a, STR_FMT "'s root", STR_ARG(library_shown));
     if (above) {
         array_free(&segments);
-        *why = string_printf(a, "'" STR_FMT "' reaches above " STR_FMT "'s root", STR_ARG(shown),
-                             STR_ARG(load_shown_name(a, library_url)));
+        *why = string_printf(a, "'" STR_FMT "' reaches above " STR_FMT, STR_ARG(shown), STR_ARG(start));
         return false;
     }
     // Nothing left of an absolute path is its root, '/' or a drive, which
-    // is no library's directory (file_url_archive refuses '/' too).
+    // is no library's directory (file_url_archive refuses '/' too); nor is
+    // a drive alone, which a tag's "/TAG.tar.gz" after it would put at the
+    // drive's root.
     if (root && !segments.count) {
         array_free(&segments);
-        *why = string_printf(a, "'" STR_FMT "' names " STR_FMT "'s root, not a library's directory", STR_ARG(shown),
-                             STR_ARG(load_shown_name(a, library_url)));
+        *why = string_printf(a, "'" STR_FMT "' names " STR_FMT ", not a library's directory", STR_ARG(shown),
+                             STR_ARG(start));
         return false;
     }
     // Written back from the root, '/' between the segments: nothing left of
