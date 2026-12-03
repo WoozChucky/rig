@@ -1,0 +1,41 @@
+// A program built against rig-json v0.1.0, fetched by rig get from
+// github.com (network_get_rig_json, network_fetch_rig_json in
+// tests/runner.cpp): it parses a text, looks into it, changes it and
+// writes it back, then shows where a bad text's error is.
+#import "Basic";
+#import "json";
+
+main :: () {
+    text := "{\"name\": \"rig-json\", \"version\": [0, 1, 0], \"word\": \"a\\u00e7\\u00e3o \\ud83d\\ude00\", \"sum\": 0.30000000000000004, \"none\": null}";
+    value, error := json_parse(text);
+    if error.message.count > 0 {
+        print("{}:{}: {}\n", error.line, error.column, error.message);
+        free(error.message.data);
+        return;
+    }
+    defer json_free(*value);
+
+    name := json_get(value, "name");
+    if name.* == { case .text; print("name: {}\n", it); case; print("name isn't a text\n"); }
+    minor := json_at(json_get(value, "version").*, 1);
+    if minor.* == { case .number; print("minor: {}\n", it); case; print("minor isn't a number\n"); }
+    word := json_get(value, "word");
+    if word.* == { case .text; print("word: {} ({} bytes)\n", it, it.count); case; }
+    print("missing: {}\n", json_get(value, "missing") == null);
+    print("members: {}\n", json_count(value));
+
+    compact := json_write(value);
+    print("{}\n", compact);
+    free(compact.data);
+
+    json_set(*value, "stars", .{number = 6});
+    json_append(json_get(value, "version"), .{boolean = true});
+    pretty := json_write(value, true);
+    print("{}\n", pretty);
+    free(pretty.data);
+
+    bad, bad_error := json_parse("{\n  \"list\": [1, 2,]\n}");
+    print("{}:{}: {}\n", bad_error.line, bad_error.column, bad_error.message);
+    free(bad_error.message.data);
+    json_free(*bad);
+}

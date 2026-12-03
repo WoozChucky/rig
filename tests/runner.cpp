@@ -409,15 +409,21 @@
 // github.com, each rig given NETWORK_TIMEOUT. They run only when
 // RIG_NETWORK_TESTS is "required", as on CI's Linux runs and the release's,
 // and are otherwise each said as SKIP and counted, as a debugger test is
-// without a debugger, so a run on a machine with no network passes.
-// network_fetch_github: rig fetch of tests/projects/fetched_from_github's
-// lock, rig's own repository at v0.2.0, fills the cache with its tree,
-// whose VERSION says 0.2.0, and a second rig fetch does nothing.
-// network_missing_tag: a tag the repository hasn't, said with the URL that
-// answered 404 (codeload's). network_get_needs_a_module: rig get of that
-// repository, which has no module.rig at its top, is refused, with nothing
-// written. network_untrusted_ca (Linux): with SSL_CERT_FILE naming
-// tests/net/untrusted-ca.pem, github.com's certificate isn't trusted.
+// without a debugger, so a run on a machine with no network passes. They
+// reach only rig-json and rig-utf8, the libraries in repositories of their
+// own, at v0.1.0, whose checksums RIG_JSON_V010 and RIG_UTF8_V010 pin, as
+// tests/projects/fetched_from_github/rig.lock does.
+// network_get_rig_json: rig get of rig-json in a project with no lock adds
+// json and utf8 via json, writing that lock's lines; then, offline, that
+// directory's main.rig builds from the cache and prints its main.out,
+// imports_utf8.rig is refused, as utf8 is json's, and, with utf8's tree
+// taken from the cache, main.rig is refused too. network_fetch_rig_json:
+// rig fetch of that lock fills an empty cache with both trees, main.rig
+// builds and runs the same, and a second rig fetch does nothing.
+// network_missing_tag: a tag rig-json hasn't, said with the URL that
+// answered 404 (codeload's). network_untrusted_ca (Linux): with
+// SSL_CERT_FILE naming tests/net/untrusted-ca.pem, github.com's
+// certificate isn't trusted, for either line of that lock.
 //
 // Then a few fixed cases: tests/build/optimised_c's copies of tests/run's
 // programs, the same byte for byte (optimised_copies_test), rig build
@@ -8457,86 +8463,138 @@ static bool network_required() {
     return value && strcmp(value, "required") == 0;
 }
 
-// The checksum of rig's own repository's v0.2.0 tree, the public tag the
-// network cases fetch (tests/projects/fetched_from_github's lock line),
-// until rig-json has a tag of its own (#256).
-static const char *RIG_V020 = "sha256-7a9c4ddd4f0108b3dc687154b4cc86edcaae6c3bb7fee3c7dd0a7e3ed1b0b663";
+// The checksums of rig-json's and rig-utf8's v0.1.0 trees, the public tags
+// the network cases fetch, json's lock naming utf8's. A tag never moves:
+// if either were moved, rig fetch would refuse it, naming both checksums,
+// and the fix is a new tag, with new checksums here and in
+// tests/projects/fetched_from_github/rig.lock, whose lines hold these same
+// two (network_get_rig_json holds these to what rig get computes,
+// network_fetch_rig_json that lock to the trees).
+static const char *RIG_JSON_V010 = "sha256-1d95a47f9e93c28a4432369cc827bc1c0414e8a82ab7422bfb074b7b625f527f";
+static const char *RIG_UTF8_V010 = "sha256-e9e4045f326565eee86eda63bbf2ed477da865aa414ae6fb09f1a1bf0983758f";
 
-// The lock of tests/projects/fetched_from_github, written into the case
-// `c`. {} when it is, otherwise why not.
-static String write_github_lock(Arena *a, const Lock_Case *c) {
-    String lock = {};
-    if (!os_read_file(a, str("tests/projects/fetched_from_github/rig.lock"), &lock) ||
-        !write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(c->dir)), lock)) {
-        return string_printf(a, "can't copy tests/projects/fetched_from_github/rig.lock: " STR_FMT,
-                             STR_ARG(os_error_message(a)));
-    }
-    return {};
+// tests/projects/fetched_from_github/NAME's text, in *text. {} when it's
+// read, otherwise why not.
+static String read_fetched_file(Arena *a, const char *name, String *text) {
+    String path = string_printf(a, "tests/projects/fetched_from_github/%s", name);
+    if (os_read_file(a, path, text)) return {};
+    return string_printf(a, "can't read " STR_FMT ": " STR_FMT, STR_ARG(path), STR_ARG(os_error_message(a)));
 }
 
-// network_fetch_github: rig fetch of rig's repository at v0.2.0, from
-// github.com through its redirect to codeload.github.com, fills the cache
-// with its tree, whose VERSION file says 0.2.0, and nothing else; a second
-// rig fetch has nothing to do.
-static String network_fetch_github_test(Arena *a, String rig) {
-    Lock_Case c = lock_case_start(a, "network-fetch-github");
-    String why = write_github_lock(a, &c);
+// Copies tests/projects/fetched_from_github/NAME into `dir`, making it
+// first. {} when it did, otherwise why not.
+static String copy_fetched_file(Arena *a, String dir, const char *name) {
+    String text = {};
+    String why = read_fetched_file(a, name, &text);
+    if (why.count) return why;
+    if (write_test_file(string_printf(a, STR_FMT "/%s", STR_ARG(dir), name), text)) return {};
+    return string_printf(a, "can't copy tests/projects/fetched_from_github/%s into " STR_FMT ": " STR_FMT, name,
+                         STR_ARG(dir), STR_ARG(os_error_message(a)));
+}
+
+// network_get_rig_json: rig get of rig-json at v0.1.0, in a project with
+// no lock (app, with fetched_from_github's main.rig and imports_utf8.rig),
+// adds json and, from json's own lock, utf8 via json, says so, and writes
+// a lock of the two lines fetched_from_github's holds, with RIG_JSON_V010
+// and RIG_UTF8_V010, leaving both trees, and nothing else, in the cache.
+// Then, offline: main.rig builds against them and prints main.out;
+// imports_utf8.rig is refused, as utf8 is only json's to import, though
+// its tree is in the cache and its line in the program's lock; and with
+// utf8's tree taken from the cache, main.rig's build is refused at json's
+// #import "utf8", so the build before it read utf8 from that cache, not a
+// copy elsewhere (a vendored one, or one beside rig).
+static String network_get_rig_json_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "network-get-rig-json");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    String main_out = {};
+    why = read_fetched_file(a, "main.out", &main_out);
+    if (!why.count) why = copy_fetched_file(a, app, "main.rig");
+    if (!why.count) why = copy_fetched_file(a, app, "imports_utf8.rig");
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_online(a, rig, app, &r, &why, "get", "https://github.com/WoozChucky/rig-json@v0.1.0")) return why;
+    why = expect_result(a, "rig get", &r, 0, str("added json v0.1.0\nadded utf8 v0.1.0 via json\n"), {});
+    if (why.count) return why;
+    String lock = string_printf(a,
+                                "%sjson  https://github.com/WoozChucky/rig-json  v0.1.0  %s\n"
+                                "utf8  https://github.com/WoozChucky/rig-utf8  v0.1.0  %s  via json\n",
+                                GET_HEADER, RIG_JSON_V010, RIG_UTF8_V010);
+    why = expect_lock(a, app, "rig get of rig-json", string_cstr(a, lock));
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, string_cstr(a, string_printf(a, "%s %s", RIG_JSON_V010, RIG_UTF8_V010)));
+    if (why.count) return why;
+    why = build_and_run_main(a, rig, app, main_out);
+    if (why.count) return why;
+    // imports_utf8.rig's first line is a comment, so its #import is on the
+    // second.
+    if (!run_rig_in(a, rig, app, &r, &why, "build", "imports_utf8.rig", "-o", "imports_utf8")) return why;
+    why = expect_result(a, "rig build imports_utf8.rig", &r, 1, {},
+                        str("imports_utf8.rig:2:9: error: 'utf8' is json's dependency, not this program's; rig get "
+                            "https://github.com/WoozChucky/rig-utf8@v0.1.0 to use it directly\n"
+                            "    #import \"utf8\";\n"
+                            "            ^\n"));
+    if (why.count) return why;
+    String utf8_tree = string_printf(a, STR_FMT "/%s", STR_ARG(c.cache), RIG_UTF8_V010);
+    if (!os_remove_tree(utf8_tree)) {
+        return string_printf(a, "can't remove " STR_FMT ": " STR_FMT, STR_ARG(utf8_tree),
+                             STR_ARG(os_error_message(a)));
+    }
+    // json's module.rig imports utf8 on its line 17, at v0.1.0, which never
+    // moves.
+    String json_module =
+        path_absolute(a, c.cache, string_printf(a, "%s/module.rig", RIG_JSON_V010), HOST_IS_WINDOWS);
+    if (!run_rig_in(a, rig, app, &r, &why, "build", "main.rig", "-o", "main")) return why;
+    return expect_result(a, "rig build main.rig without utf8's tree", &r, 1, {},
+                         string_printf(a,
+                                       STR_FMT ":17:9: error: 'utf8' (v0.1.0) isn't in the cache; run rig fetch\n"
+                                               "    #import \"utf8\";\n"
+                                               "            ^\n",
+                                       STR_ARG(json_module)));
+}
+
+// network_fetch_rig_json: rig fetch of tests/projects/fetched_from_github's
+// lock, as a fresh clone of a project that committed it runs, with an
+// empty cache: it fetches rig-json and rig-utf8 at v0.1.0 from github.com,
+// through its redirect to codeload.github.com, in the lock's order, and
+// leaves their trees and nothing else, which it refuses unless they're the
+// lock's checksums; main.rig then builds against them and prints main.out;
+// and a second rig fetch has nothing to do.
+static String network_fetch_rig_json_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "network-fetch-rig-json");
+    String main_out = {};
+    String why = read_fetched_file(a, "main.out", &main_out);
+    if (!why.count) why = copy_fetched_file(a, c.dir, "rig.lock");
+    if (!why.count) why = copy_fetched_file(a, c.dir, "main.rig");
     if (why.count) return why;
     Process_Result r = {};
     if (!run_rig_online(a, rig, c.dir, &r, &why, "fetch")) return why;
-    why = expect_result(a, "rig fetch", &r, 0, str("fetched rig_source v0.2.0\n"), {});
+    why = expect_result(a, "rig fetch", &r, 0, str("fetched json v0.1.0\nfetched utf8 v0.1.0\n"), {});
     if (why.count) return why;
-    why = expect_cache(a, c.cache, RIG_V020);
+    why = expect_cache(a, c.cache, string_cstr(a, string_printf(a, "%s %s", RIG_JSON_V010, RIG_UTF8_V010)));
     if (why.count) return why;
-    String version = {};
-    String version_path = string_printf(a, STR_FMT "/%s/VERSION", STR_ARG(c.cache), RIG_V020);
-    if (!os_read_file(a, version_path, &version)) {
-        return string_printf(a, "can't read " STR_FMT ": " STR_FMT, STR_ARG(version_path),
-                             STR_ARG(os_error_message(a)));
-    }
-    if (!string_eq(version, str("0.2.0\n"))) {
-        return string_printf(a, STR_FMT " holds \"" STR_FMT "\", expected \"0.2.0\\n\"", STR_ARG(version_path),
-                             STR_ARG(version));
-    }
+    why = build_and_run_main(a, rig, c.dir, main_out);
+    if (why.count) return why;
     if (!run_rig_online(a, rig, c.dir, &r, &why, "fetch")) return why;
     return expect_result(a, "a second rig fetch", &r, 0, {}, {});
 }
 
-// network_missing_tag: a tag the repository hasn't is said with the
-// repository's URL and the one that answered 404, codeload.github.com's,
-// as GitHub's archive URL redirects there whether the tag is there or not.
-// Nothing is stored.
+// network_missing_tag: a tag rig-json hasn't is said with the repository's
+// URL and the one that answered 404, codeload.github.com's, as GitHub's
+// archive URL redirects there whether the tag is there or not. Nothing is
+// stored.
 static String network_missing_tag_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "network-missing-tag");
-    String why = write_case_lock(a, &c, string_printf(a, "rig_source https://github.com/WoozChucky/rig v9.9.9 %s\n",
-                                                      RIG_V020));
+    String why = write_case_lock(a, &c, string_printf(a, "json https://github.com/WoozChucky/rig-json v9.9.9 %s\n",
+                                                      RIG_JSON_V010));
     if (why.count) return why;
     Process_Result r = {};
     if (!run_rig_online(a, rig, c.dir, &r, &why, "fetch")) return why;
     why = expect_result(a, "rig fetch", &r, 1, {},
-                        str("rig: error: 'rig_source' (v9.9.9): https://github.com/WoozChucky/rig has no tag "
+                        str("rig: error: 'json' (v9.9.9): https://github.com/WoozChucky/rig-json has no tag "
                             "'v9.9.9', or isn't a public repository (HTTP 404 from "
-                            "https://codeload.github.com/WoozChucky/rig/tar.gz/refs/tags/v9.9.9)\n"));
-    if (why.count) return why;
-    return expect_cache(a, c.cache, "");
-}
-
-// network_get_needs_a_module: rig get of rig's own repository at v0.2.0,
-// which has no module.rig at its top, fetches and reads it, and refuses it
-// as rig get refuses any such tree, naming the archive by its URL. No lock
-// is written, and nothing is stored.
-static String network_get_needs_a_module_test(Arena *a, String rig) {
-    Lock_Case c = lock_case_start(a, "network-get-needs-a-module");
-    String above = expect_no_lock_above(a, c.dir);
-    if (above.count) return above;
-    Process_Result r = {};
-    String why = {};
-    if (!run_rig_online(a, rig, c.dir, &r, &why, "get", "https://github.com/WoozChucky/rig@v0.2.0")) return why;
-    why = expect_result(a, "rig get", &r, 1, {},
-                        str("rig: error: https://github.com/WoozChucky/rig/archive/refs/tags/v0.2.0.tar.gz: it has no "
-                            "module.rig in its top directory, so it's no Rig module\n"));
-    if (why.count) return why;
-    why = expect_lock(a, c.dir, "rig get", nullptr);
+                            "https://codeload.github.com/WoozChucky/rig-json/tar.gz/refs/tags/v9.9.9)\n"));
     if (why.count) return why;
     return expect_cache(a, c.cache, "");
 }
@@ -8544,13 +8602,14 @@ static String network_get_needs_a_module_test(Arena *a, String rig) {
 #ifndef _WIN32
 // network_untrusted_ca: on Linux, with SSL_CERT_FILE naming
 // tests/net/untrusted-ca.pem, a certificate that signed none of
-// github.com's, rig fetch trusts no authority github.com's certificate
-// is signed by, and says so. (Windows checks against its certificate
+// github.com's, rig fetch of tests/projects/fetched_from_github's lock
+// trusts no authority github.com's certificate is signed by, and says so
+// for each of its two lines. (Windows checks against its certificate
 // store, which a test can't swap for one process: its TLS failures are
 // unit-tested, winhttp_failure_reasons.) SSL_CERT_FILE is put back after.
 static String network_untrusted_ca_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "network-untrusted-ca");
-    String why = write_github_lock(a, &c);
+    String why = copy_fetched_file(a, c.dir, "rig.lock");
     if (why.count) return why;
     Saved_Variable saved = {"SSL_CERT_FILE", false, {}};
     saved.set = os_environment(a, str(saved.name), &saved.value);
@@ -8561,8 +8620,11 @@ static String network_untrusted_ca_test(Arena *a, String rig) {
     variable_set(a, saved.name, saved.set ? string_cstr(a, saved.value) : nullptr);
     if (!started) return why;
     why = expect_result(a, "rig fetch", &r, 1, {},
-                        str("rig: error: 'rig_source' (v0.2.0): cannot fetch "
-                            "https://github.com/WoozChucky/rig/archive/refs/tags/v0.2.0.tar.gz: a TLS failure: "
+                        str("rig: error: 'json' (v0.1.0): cannot fetch "
+                            "https://github.com/WoozChucky/rig-json/archive/refs/tags/v0.1.0.tar.gz: a TLS failure: "
+                            "github.com's certificate isn't signed by an authority this system trusts\n"
+                            "rig: error: 'utf8' (v0.1.0): cannot fetch "
+                            "https://github.com/WoozChucky/rig-utf8/archive/refs/tags/v0.1.0.tar.gz: a TLS failure: "
                             "github.com's certificate isn't signed by an authority this system trusts\n"));
     if (why.count) return why;
     return expect_cache(a, c.cache, "");
@@ -8642,9 +8704,9 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skip
         {"get_refuses_names_in_another_case", get_refuses_names_in_another_case_test},
     };
     const Case network_cases[] = {
-        {"network_fetch_github", network_fetch_github_test},
+        {"network_get_rig_json", network_get_rig_json_test},
+        {"network_fetch_rig_json", network_fetch_rig_json_test},
         {"network_missing_tag", network_missing_tag_test},
-        {"network_get_needs_a_module", network_get_needs_a_module_test},
 #ifndef _WIN32
         {"network_untrusted_ca", network_untrusted_ca_test},
 #endif
