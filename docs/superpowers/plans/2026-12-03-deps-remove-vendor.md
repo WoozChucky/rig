@@ -21,8 +21,8 @@
 ## Global Constraints
 
 - **Base.** `main` at `cb463b7d` (#254 merged as PR #278, #257 as #276, #253 as #269). Every line number below is checked there.
-  - Branch `issue/255-via-remove-vendor`, worktree `C:\dev\rig-wt\255`.
-  - This plan is the first commit, as `docs/superpowers/plans/2026-12-03-via-remove-vendor.md`.
+  - Branch `issue/255-deps-remove-vendor`, worktree `C:\dev\rig-wt\255`.
+  - This plan is the first commit, as `docs/superpowers/plans/2026-12-03-deps-remove-vendor.md`.
 - **Repository rules:**
   - `docs/rig-spec.md` is the source of truth. Each task changes it in the same commit as the behaviour it describes.
   - User-visible changes also go in `site/features.md` and `CONTRIBUTING.md` (usage, "Using rig", and the runner's rules).
@@ -51,7 +51,7 @@
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c C:\dev\rig-wt\255\build.bat
     .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; .\bin\run-tests.exe
     ```
-  - **Linux** (WSL, `~/rig-wt/255`; never `/mnt/c`). If it's missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/255 issue/255-via-remove-vendor`. From Git Bash:
+  - **Linux** (WSL, `~/rig-wt/255`; never `/mnt/c`). If it's missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/255 issue/255-deps-remove-vendor`. From Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
     set -e
@@ -77,13 +77,13 @@
 
 1. **The lock already reads and writes `via`.**
    - `Lock_Dependency` (`load.h:250-258`) has `Array<String> via`, commented "(#255 uses it)".
-   - `read_dependency` (`load.cpp:202-325`) reads `via LIST`. It checks each name is a module's and none is empty (`:272-292`), and nothing more.
+   - `read_dependency` (`load.cpp:202-325`) reads `via LIST`. It checks each name is a module's and none is empty (`:263-288`), and nothing more.
    - `lock_set_dependency` (`package.cpp:501-641`) writes `via` as the last column (`:621-627`), after the checksum and after any `gitea` marker column (`:619`). The EBNF in 10.9 (`rig-spec.md:6074-6075`) has `[ blank "gitea" ]` after the URL and `[ blank "via" ... ]` last.
    - So the lock's grammar needs no change: an old lock without `via` reads as it does today.
    - The spec still says `via` "is read and kept for a later rig: this one finds a library by its name alone" (`rig-spec.md:6096`).
 2. **`rig get` today** (`get_library`, `package.cpp:767-938`):
    1. it fetches the files (`fetch_files`, `:789`);
-   2. it names the library (`library_name`, `:677`, which reads the library's lock but "not followed (#255 follows them)", `package.h:229`);
+   2. it names the library (`library_name`, `:677`, which reads the library's lock but "not followed (#255 follows them)", `package.h:228`);
    3. it checks the name and the URL against the lock (`same_library`, `:708`);
    4. it installs the tree (`:883`), then writes the lock through `rig.lock.partial-PID` and `os_replace_file` (`:903-924`).
    - `get_lock_line` (`:742`) gives `GET_DIRECT` when a line with `via` is asked for at its tag (spec `:5781`).
@@ -97,14 +97,16 @@
      4. rig's two places.
    - It has three callers: `module_loaded` (`:712`), `load_target` (`:744`, which `follow_load` `:790` and `note_not_taken` `:981` call), and `add_preload` (`:883`). `tests/unit/test_load.cpp` calls it 16 times, mostly in `module_find_order` (`:3375`) and `module_find_through_lock` (`:3477`).
    - A load knows its holder file, whose scope is `tree->file_scope[holder]`. `new_scope(l, name)` (`:680`) makes a scope, and `Loading` (`:602-657`) is the loader's own state.
-   - Every module, fetched or not, gets the program's whole lookup. So a library's `#import "Basic"` finds a project's `modules/Basic` (`tests/projects/shadow_basic`).
+   - Every module, fetched or not, gets the program's whole lookup. So a library's `#import "Basic"` finds a project's `modules/Basic`, as the program's does (`tests/projects/shadow_basic` tests the program's).
    - Two scopes can share a name. Symbols get `$2` (`lower.cpp:1028-1061`), and scopes are kept by index.
-5. **The test archives** (runner header `:43-60`, `pack_test_archives` `:5628`, `pack_library` `:5439`):
+5. **The test archives** (runner header `:43-61`, `pack_test_archives` `:5628`, `pack_library` `:5439`):
    - Each `tests/archives/LIB/TAG/` is packed into `.build/tests/archives/LIB/TAG.tar.gz`, with a top directory `LIB-TAG/`.
    - `pack_library`'s `changed_file`/`change`/`to` make the tampered copies.
-   - The checksums are pinned as constants (`:5363-5372`).
+   - The checksums are pinned as constants (`:5361-5369`, `GREETINGS_V010` to `NO_TREE`, the checksum no archive has: `sha256-` and `0f` 32 times).
+   - `ARCHIVES_URL` and `archives_url` (`:5761`) give the archives' directory as a lock writes it (spaces as `%20`, `%` as `%25`); `archives_get_url` (`:6256`) gives it as typed, unescaped, for `rig get`'s word.
    - Projects name the archives by `file://../../../.build/tests/archives/LIB` (`tests/projects/locked/rig.lock`).
    - Projects run in name order. Only the first project that names a library fetches it (`fetch.out`, header `:184-196`).
+   - Two of #253's lock cases run `rig get` in a lock with another direct line whose tree no archive holds and the cache lacks, at `NO_TREE`: `get_updates` (`:6441`, `longer_name` at `greetings/longer`) and `get_keeps_a_hand_written_lock` (`:6852`, `abc` at `file:///nowhere/rig-abc`). `get_keeps_a_hand_written_lock`'s `shout` line is also not in its cache, though its archive is there.
 6. **The new test libraries,** byte for byte as Task 2 gives them, were packed with `tar czf` and got with this `main`'s `bin/rig.exe` from a scratch project. Its tree hashes agree with the `sha256sum` recipe of 10.9 (with `sha256sum -t` in Git Bash, whose default prints `*`):
    - `bytes/v1.0.0`: `sha256-49af697d7ddd45a16edfb8fdbf03239deb4f76de9f05be1c96712439f02aaf45`;
    - `utf8/v1.2.0`: `sha256-3b4d4cf081d87ec14e98d864208ea3916e51c6ef875e432f8252ab5892718222`;
@@ -125,7 +127,7 @@
 9. **Spec places.**
    - 2.14 "Finding a module": `:340-349`.
    - 9.3: `:5332`.
-   - 10.1: the usage `:5652`, `rig get` `:5779-5781`, `rig fetch` `:5783`, the exit statuses `:5818-5820`.
+   - 10.1: the usage `:5652`, `rig get` `:5770-5781` (its examples `:5772-5779`, the `via` sentence `:5781`), `rig fetch` `:5783`, the exit statuses `:5818-5820`.
    - 10.9: `via` `:6096`, **Fetching** `:6186`, **Getting a library** `:6190`, **Editing the lock** `:6194`.
    - Docs: `site/features.md:16` (Libraries), `README.md:94`.
 
@@ -137,13 +139,14 @@ The issue's Decisions are binding. These are the rest. **(Q n)** marks a decisio
    - For each direct line D, its **closure** is read breadth-first from D's own lock, then from the locks of the lines it adds, at any depth (the issue's "a dependency's dependency's dependencies"). The nearer lock wins: a name already in D's closure is skipped. So D's own lock settles its own clashes, as a direct line settles the program's.
    - A line in D's closure joins the program's lock with D in its `via`. `via` names direct dependencies only. Its names are sorted by bytes and written joined by `,`.
    - A closure line named D, or named as any line on the way to it (a cycle), is skipped.
+   - A closure line named as a direct line is settled by that line (Decision 2) and isn't followed: its own lock isn't read (nor, in `rig get`, its tree fetched), since the direct line's own closure stands for it. So json's closure, with `utf8` v2.0.0 direct, never reads utf8 v1.2.0's lock.
    - The direct lines are walked in name order, but `rig get`'s own target comes last, so a clash names the library being got second, as the issue's message does.
    - **Why rebuild:** patching (add `X` to `via`, drop it on remove) loses one fact. If `utf8` is direct and `json` also needs it, its line has no `via`, so `rig remove utf8` would delete a line `json` still needs. Rebuilding also repairs a hand-merged `via`.
 2. **One version of each** (the issue's rule, made exact). A closure line L of direct D meets the line R already named `L.name`:
    - **R is direct and the same library** (`same_library`, any tag): R settles it, so nothing changes.
      - When `rig get`'s target is D or R, and the tags differ, `rig get` prints the note `kept utf8 v2.0.0, which json wants at v1.2.0`.
    - **R is direct and another library:** `json wants utf8 from file://A/utf8, but this project's utf8 is file://B/utf8; to have both, rig remove utf8, then rig get file://B/utf8@v1 as NAME`.
-   - **R came from an earlier D':**
+   - **R came from an earlier D':** each message names D' first, with R's values, then D, with L's. So `rig get`'s target, walked last, is named second, and in `rig remove` the direct line first in name order is named first.
      - The same library, tag and checksum: D joins R's `via`.
      - The same library at another tag: `json wants utf8 v1.2.0 but chess wants utf8 v2.0.0; run rig get URL@TAG to choose one`. URL is R's, written as the lock writes it, with `--gitea ` before it when the line has the marker. D' is R's first `via` name.
      - The same library and tag with another checksum: `json and chess want utf8 v1.2.0 with different checksums, sha256-A and sha256-B; its tag has moved since one of them locked it`.
@@ -158,7 +161,7 @@ The issue's Decisions are binding. These are the rest. **(Q n)** marks a decisio
      - `file://../utf8` in the lock of `file://ARCH/json` is `file://ARCH/utf8`.
      - In the lock of `file://../../archives/json`, a project-relative URL, it's `file://../../archives/utf8`.
      - A mirror then works as the library's own checkout does: its dependencies sit beside it.
-   - A relative `file://` URL in the lock of an `https://` library is `'json' (v0.1.0)'s rig.lock:3: 'file://../utf8' is a relative file:// URL, which only a library from a file:// directory can use`.
+   - A relative `file://` URL in the lock of an `https://` library is `'file://../utf8' is a relative file:// URL, which only a library from a file:// directory can use`, after the lock's place as Decision 4 gives every library lock message: `SOURCE's rig.lock:3: ` for fetched files (SOURCE `fetch_files`' `*source`, here the archive's URL), or `CACHE/sha256-X/rig.lock:3: ` for a cached tree.
    - The name a closure line joins under is the one the library's lock gives it, because that's the name the library's `#import` uses. Its `gitea` marker is kept.
 4. **Reading a library's own lock** (the reader `lock_resolve` calls):
    - **Rig get's target:** from its fetched files (`rig.lock` at their top).
@@ -290,8 +293,10 @@ bool library_lock_url(Arena *a, String library_url, String line_url, String *url
 bool lock_resolve(Arena *a, String project_directory, String own_module, Array<Lock_Dependency> direct, String last,
                   Lock_Reader read, void *context, Array<Lock_Dependency> *lines, Array<String> *notes, String *why);
 // Lock text `text` with its dependency lines replaced by `lines` (any order): sorted into the old lines' places, one
-// more place after the last for each extra line, the places left over dropped; aligned, everything else byte for
-// byte (#253 Decision 14). lock_set_dependency becomes: text's lines with `dependency`'s set, then this.
+// more place after the last for each extra line (after the module line, else the format line, when there's none),
+// the places left over dropped; aligned, everything else byte for byte (#253 Decision 14). A text with no format
+// line (none, or `touch rig.lock`'s) is a new lock, the header lock_set_dependency writes today, then the lines.
+// lock_set_dependency becomes: text's lines with `dependency`'s set, then this.
 String lock_write_dependencies(Arena *a, String text, Array<Lock_Dependency> lines);
 // Decision 6's lines for the change from `before` to `after`, in name order, but `skip`'s (the target, said on
 // its own, by the caller).
@@ -345,7 +350,7 @@ bool lock_lines_equal(Array<Lock_Dependency> x, Array<Lock_Dependency> y);
 - 9.3: the clash messages.
 
 **Files:**
-- Modify: `src/package.h`, `src/package.cpp` (`get_library`, `library_name`'s comment), `tests/runner.cpp` (the archive constants, the new cases, the header), `CONTRIBUTING.md` (the lock cases), `docs/rig-spec.md`.
+- Modify: `src/package.h`, `src/package.cpp` (`get_library`, `library_name`'s comment), `tests/runner.cpp` (the archive constants, the new cases, the header, and #253's `get_updates` and `get_keeps_a_hand_written_lock`, Step 4), `CONTRIBUTING.md` (the lock cases), `docs/rig-spec.md`.
 - Create:
   - `tests/archives/bytes/v1.0.0/`, `utf8/v1.2.0/`, `utf8/v2.0.0/`, `json/v0.1.0/`, `chess/v1.0.0/`, `chess/v1.1.0/`, `sneaky/v1.0.0/`, below;
   - the runner-made archive `json-badsum/v0.1.0.tar.gz`: json v0.1.0 with its lock's utf8 checksum changed to `NO_TREE`, through `pack_library`'s `changed_file`.
@@ -446,7 +451,7 @@ static bool read_library_lock(void *context, Arena *a, const Lock_Dependency *li
 ```
   `command_get_in`'s `*said` may now hold several lines, joined by `\n`.
 
-- [ ] **Step 1: Write the failing lock cases** in `runner.cpp`. Each starts with a fresh `.build/tests/lock/CASE` and its own cache. `ARCH` is `archives_get_url`'s.
+- [ ] **Step 1: Write the failing lock cases** in `runner.cpp`. Each starts with a fresh `.build/tests/lock/CASE` and its own cache. `ARCH` is the archives' directory: `archives_get_url`'s in a word given to `rig get`, and `archives_url`'s (escaped, Fact 5) in a lock line and in a message that names a lock line's URL.
   - `get_follows_dependencies`: `rig get file://ARCH/json@v0.1.0` in an empty `app` prints `added json v0.1.0\nadded bytes v1.0.0 via json\nadded utf8 v1.2.0 via json\n`.
     - The lock is exactly the header and `bytes  file://ARCH/bytes  v1.0.0  sha256-49af…  via json`, `json   file://ARCH/json   v0.1.0  sha256-11aa…`, `utf8   file://ARCH/utf8   v1.2.0  sha256-3b4d…  via json`, aligned.
     - The cache holds those three trees.
@@ -457,8 +462,8 @@ static bool read_library_lock(void *context, Arena *a, const Lock_Dependency *li
     1. `rig get file://ARCH/utf8@v2.0.0` prints `updated utf8 v2.0.0 (was v1.2.0); it's a direct dependency now\nkept utf8 v2.0.0, which json wants at v1.2.0\n`;
     2. `rig get file://ARCH/chess@v1.0.0` then prints `added chess v1.0.0`;
     3. the build prints `4 characters, by utf8 2.0.0`.
-  - `get_direct_of_a_via`: `rig get file://ARCH/utf8@v1.2.0` after json prints `utf8 v1.2.0 is a direct dependency now`. Its line has no `via`. A second time prints `utf8 v1.2.0 is in rig.lock already`, and the lock is byte-identical.
-  - `get_fetches_what_the_cache_lacks`: a committed lock with json's three lines and an empty cache. `rig get …/chess@v1.1.0` fetches all four trees and prints Task 1's via lines.
+  - `get_direct_of_a_via`: `rig get file://ARCH/utf8@v1.2.0` after json prints `utf8 v1.2.0 is a direct dependency now\nbytes v1.0.0 is via json,utf8 now\n`. utf8's line has no `via`, and bytes' is `via json,utf8`: utf8, direct now, needs it through its own lock (Decision 1), which is what lets utf8 import it (Decision 7). A second time prints `utf8 v1.2.0 is in rig.lock already`, and the lock is byte-identical.
+  - `get_fetches_what_the_cache_lacks`: a committed lock with json's three lines and an empty cache. `rig get …/chess@v1.1.0` fetches all four trees, installs them, and prints `get_adds_to_via`'s lines: `added chess v1.1.0\nbytes v1.0.0 is via chess,json now\nutf8 v1.2.0 is via chess,json now\n`.
   - `get_dependency_checksum`: `rig get file://ARCH/json-badsum@v0.1.0 as json` gives `rig: error: 'utf8' (v1.2.0) from file://ARCH/utf8 has the checksum sha256-3b4d…, but json's rig.lock says sha256-0f0f…; nothing was stored`, exit 1, nothing written.
   - `fetch_with_via_lines`: a lock with the three json lines and an empty cache. `rig fetch` prints `fetched bytes v1.0.0\nfetched json v0.1.0\nfetched utf8 v1.2.0\n`.
   - **Unit:** `command_get_https_with_a_relative_dependency` (fake transport serving an archive whose lock has `utf8 file://../utf8 …`) gives Decision 3's refusal, with no lock written.
@@ -471,7 +476,10 @@ static bool read_library_lock(void *context, Arena *a, const Lock_Dependency *li
   5. Say the target's `Get_Change` text, then `lock_changes`, then the notes.
 
   `get_lock_line` keeps its job of naming the target's change.
-- [ ] **Step 4: Write the spec, then run the tests** with both hosts' full commands. Expected: all pass, #253's `get_*` cases unchanged (their libraries have no dependency lines).
+- [ ] **Step 4: Write the spec, then run the tests** with both hosts' full commands. Expected: all pass, #253's `get_*` cases unchanged but two.
+  - `rig get` now reads every direct line's own lock (Settled 1), fetching what the cache lacks. `get_updates` and `get_keeps_a_hand_written_lock` (Fact 5) have a direct line at `NO_TREE` that no archive holds, so `rig get` would refuse: each case first makes an empty `CACHE/NO_TREE` directory in its own cache, a tree with no `rig.lock`, trusted by its name (Decision 4), and its `expect_cache` lists it.
+  - `get_keeps_a_hand_written_lock`'s `shout` line is then fetched from its archive and installed (Decision 5); the case doesn't check its cache, and its output and lock are unchanged.
+  - Any other case whose output changes says why in its comment.
 - [ ] **Step 5: Commit.** `git commit -m "Follow a library's own rig.lock in rig get, marking lines via"`, then push.
 
 ### Task 3: Who may import a `via` library, and what a library's imports see
@@ -521,10 +529,10 @@ bool lock_import_allowed(Arena *a, const Project *project, s64 importer, const L
 ```
 
 - [ ] **Step 1: Write the failing unit tests** (`test_load.cpp`):
-  - `module_find_for_a_library`: a project with `modules/util`, `modules/json` (vendored), own module `app`, and lock lines `json` and `util2`, cached. From importer `json`'s index:
+  - `module_find_for_a_library`: a project with `modules/util`, `modules/Basic`, `modules/json` (vendored), own module `app`, and lock lines `json` and `util2`, cached; the places (`test_places`) with a `Basic`. From importer `json`'s index:
     - `util` → `{}`, its `looked` being `PROJECT/rig.lock`, place 1 and place 2;
     - `app` → `{}`;
-    - `Basic` → place 2's (rig's), not a project `modules/Basic`;
+    - `Basic` → the places' (rig's), not the project's `modules/Basic`;
     - `json` → `PROJECT/modules/json/module.rig`;
     - `util2` → the cache's.
   - `module_find_via_rules`: lines `json`, `chess`, `utf8 via json`, `bytes via json`, `odd via gone`:
@@ -532,7 +540,7 @@ bool lock_import_allowed(Arena *a, const Project *project, s64 importer, const L
     - from json: `utf8` found;
     - from utf8: `bytes` found;
     - from chess: `utf8` → `'utf8' is json's dependency, not chess's`;
-    - a `via json,chess` line names both (`chess's and json's`, in `via`'s order);
+    - a `via json,chess` line, as a hand edit leaves it unsorted, names both in `via`'s order (`json's and chess's`);
     - a `gitea` line's message has `rig get --gitea`;
     - `odd`, whose `via` names no lock line (a stale hand edit), is refused from the program and from every library, `'odd' is gone's dependency, not this program's; …`, and the lock still reads (Review Focus 1).
   - The existing `module_find_*` tests pass unchanged with `IMPORTER_PROGRAM`.
@@ -546,7 +554,7 @@ bool lock_import_allowed(Arena *a, const Project *project, s64 importer, const L
   - **`via_dependencies`:**
     - `uses_json.rig` is `#import "json";\n\n#run { json_describe("while compiling"); }\n\nmain :: () {\n    json_describe("ação");\n}\n`. Its `.build.out` is `15 characters, by utf8 1.2.0` and its `.out` `4 characters, by utf8 1.2.0`. It's interpreted and checked too.
     - **The debugger scripts:**
-      - gdb: `break utf8_length`, `run`, `bt`. The expectation holds `utf8_length`, `@CACHE@/sha256-3b4d…8222/module.rig:7`, `json_describe` and `@CACHE@/sha256-11aa…dcbd/module.rig:6`.
+      - gdb: `break utf8_length`, `run`, `bt`. The expectation holds `utf8_length`, `@CACHE@/sha256-3b4d…8222/module.rig:6` (its body's first line, `n := 0;`, where a breakpoint on a procedure stops, as in `tests/debug/aggregates.gdb.expect`), `json_describe` and `@CACHE@/sha256-11aa…dcbd/module.rig:6`.
       - cdb: `bp uses_json!utf8::utf8_length`, `g`, `k`. The expectation holds `utf8::utf8_length` and the same file and line.
     - **The errors:**
       - `imports_utf8.err`: `tests/projects/via_dependencies/errors/imports_utf8.rig:1:9: error: 'utf8' is json's dependency, not this program's; rig get file://../../../.build/tests/archives/utf8@v1.2.0 to use it directly`, then the line and the caret. `imports_bytes.err` is the same for bytes.
@@ -591,12 +599,12 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
   ```
 
 - [ ] **Step 1: Write the failing tests.**
-  - **Unit:** `command_remove_rules` builds a scratch project with a cache under `.build/tests/unit-remove` (made trees with locks, no archives). It checks each refusal message exactly: no lock, unknown name, a `via` line, a missing tree, a clash, and words that give 2.
+  - **Unit:** `command_remove_rules` builds a scratch project and a cache under `.build/tests/command_remove_rules` (made trees with locks, no archives), `RIG_CACHE` naming that cache while it runs and put back after, as `command_get_https` (`test_package.cpp:736`) does. It checks each refusal message exactly: no lock, unknown name, a `via` line, a missing tree, a clash, and words that give 2.
   - **Lock cases:**
     - `remove_direct_and_its_dependencies`: after `get json`, `rig remove json` prints `removed json v0.1.0\nremoved bytes v1.0.0, which nothing needs now\nremoved utf8 v1.2.0, which nothing needs now\n`. The lock is its header lines alone, byte for byte, and the cache still holds all three trees.
     - `remove_keeps_what_another_needs`: json and chess v1.1.0, then `rig remove json` → `removed json v0.1.0\nbytes v1.0.0 is via chess now\nutf8 v1.2.0 is via chess now\n`.
-    - `remove_a_direct_one_another_needs`: `get utf8@v1.2.0`, `get json`, then `rig remove utf8` → `utf8 v1.2.0 is no longer a direct dependency; it stays via json`, the line now `via json`.
-    - `remove_writes_nothing_on_refusal`: `rig remove utf8` (a `via` line); `rig remove nope`; an empty cache with chess direct; and utf8 v2.0.0 direct, settling json against chess v1.0.0, then `rig remove utf8` → `rig: error: utf8 can't go: json wants utf8 v1.2.0 but chess wants utf8 v2.0.0; …`. Each exits 1, the lock byte-identical, no `rig.lock.partial-*`.
+    - `remove_a_direct_one_another_needs`: `get utf8@v1.2.0`, `get json`, then `rig remove utf8` → `utf8 v1.2.0 is no longer a direct dependency; it stays via json\nbytes v1.0.0 is via json now\n`, utf8's line now `via json`, and bytes' `via json` (it was `via json,utf8`, `get_direct_of_a_via`).
+    - `remove_writes_nothing_on_refusal`: `rig remove utf8` (a `via` line); `rig remove nope`; an empty cache with chess direct; and utf8 v2.0.0 direct, settling json against chess v1.0.0, then `rig remove utf8` → `rig: error: utf8 can't go: chess wants utf8 v2.0.0 but json wants utf8 v1.2.0; run rig get file://ARCH/utf8@TAG to choose one` (chess, first in name order, is walked first: Decision 2). Each exits 1, the lock byte-identical, no `rig.lock.partial-*`.
   - **`COMMAND_CASES`:** `rig remove` and `rig remove a b` exit 2 with the usage.
 - [ ] **Step 2: Run them to see them fail.** Expected: `remove` isn't a command, so the usage and exit 2.
 - [ ] **Step 3: Implement** Decision 10. `command_remove` doesn't call `net_permit`.
@@ -612,8 +620,8 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
 - 9.3: the messages.
 
 **Files:**
-- Modify: `src/package.h`, `src/package.cpp`, `src/main.cpp`, `tests/runner.cpp`, `CONTRIBUTING.md`, `docs/rig-spec.md`, `site/features.md:16`, `README.md:94`.
-- Test: `tests/unit/test_package.cpp`.
+- Modify: `src/package.h`, `src/package.cpp`, `src/main.cpp`, `src/cache.h` and `src/cache.cpp` (`tree_hash_directory`'s `skip`, and its call in `cache_install`, `cache.cpp:275`, which passes `{}`), `tests/runner.cpp`, `CONTRIBUTING.md`, `docs/rig-spec.md`, `site/features.md:16`, `README.md:94`.
+- Test: `tests/unit/test_package.cpp`; `tests/unit/test_cache.cpp` (its `tree_hash_directory` calls pass `{}`, and one test of `skip`). `fetch_dependency`'s `--verify` call (`package.cpp:366`) passes `{}` too.
 
 **Interfaces:**
 - Consumes: #253's `cache_tree_path`, `tree_hash_directory`, `os_make_directories`, `os_rename_directory` and `os_remove_tree`.
@@ -627,6 +635,8 @@ int command_vendor_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
 String vendor_marker(Arena *a, const Lock_Dependency *line);
 bool vendor_marker_read(Arena *a, String text, Lock_Dependency *line);
 // cache.h: tree_hash_directory gains `String skip` (a top-level file name left out; empty: none), for the marker.
+// Its refusals say "'PATH' in the cache is a link" (cache.cpp's cache_collect_files): hashing a copy in modules/,
+// they must not say "in the cache" there (a `where` word, or the caller's rewording).
 ```
 
 - [ ] **Step 1: Write the failing tests.**
@@ -648,7 +658,7 @@ bool vendor_marker_read(Arena *a, String text, Lock_Dependency *line);
       - a tree edited in the cache: the `--verify` message;
       - no lock.
     - `vendor_cannot_write` (Review Focus 5), with the old copy intact.
-    - `remove_leaves_a_vendored_copy`: `rig remove json` after `rig vendor` prints Decision 10's note, and `modules/json` is still there.
+    - `remove_leaves_a_vendored_copy`: `rig remove json` after `rig vendor` prints Decision 10's note for each line that went, `modules/bytes`, `modules/json` and `modules/utf8`, and all three are still there.
   - **`COMMAND_CASES`:** `rig vendor x` exits 2.
 - [ ] **Step 2: Run them to see them fail.** Expected: the usage and exit 2.
 - [ ] **Step 3: Implement** Decision 11. The usage gains `rig vendor` after `rig remove NAME`.
