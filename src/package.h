@@ -4,19 +4,22 @@
 // rig get, which adds a library to the lock, or moves it to another tag,
 // fetching it as rig fetch does. This is the only code of rig that fetches
 // anything: a build never calls it, so it never opens a connection (load.h
-// finds a library in the cache alone), and #254's network code goes here,
-// behind fetch_files.
+// finds a library in the cache alone), and the network code (net.h) is
+// reached only from here, through fetch_files.
 //
 // A library is fetched from its lock line's URL at its tag. This rig takes
 // file:// URLs, a directory holding one archive per tag, TAG.tar.gz, as a
-// mirror or a test keeps them (file_url_archive); an https:// line is read
-// and kept, but fetching one is refused until #254.
+// mirror or a test keeps them (file_url_archive), and https:// URLs of a
+// repository on a host it knows, or on a Gitea or Forgejo server the line
+// marks, whose archive of a tag is at a URL of the host's own
+// (host_archive_url), fetched over HTTPS by net.h's https_get.
 
 #pragma once
 
 #include "archive.h"  // Archive_File
 #include "base.h"
-#include "load.h"  // Lock_Dependency
+#include "load.h"  // Lock_Dependency, Project
+#include "net.h"  // Net_Get_Once
 
 // The archive the file:// URL `url` names for `tag`, in the arena: the
 // directory after file://, then TAG.tar.gz in it, so a tag holding '/'
@@ -41,25 +44,112 @@
 // lock must not reach a server, nor a device.
 bool file_url_archive(Arena *a, String project_directory, String url, String tag, String *archive, String *why);
 
-// The files of the library at `url`, tag `tag`, appended to *files: its
-// archive read and unpacked, every entry checked (archive_files), its top
-// directory removed. Nothing is written: the caller checks the files'
-// checksum (tree_hash) and installs them (cache_install). *source is what
-// messages name the archive by: for a file:// URL its path
-// (file_url_archive). The files' bytes are in the arena, which the caller
-// frees once the tree is installed (an archive may unpack to 1 GiB); *files
-// itself grows on the heap, for the caller's array_free.
+// The lock's form of the repository URL `url`, an https:// one, into
+// *normal, in the arena (spec 10.9): url_parse's (net.h), its host in lower
+// case and no :443, its path escaped, then without the '/'s after it and
+// a ".git" after it, until neither is left, so https://GitHub.com/o/r.git/
+// and https://github.com/o/r/.git are https://github.com/o/r. rig
+// get writes a URL so into the lock, and two lines' URLs are one
+// repository when their forms are one. False with *why: url_parse's
+// reason, or for a query or a fragment, which name no repository, the URL
+// shown as url_parse shows it (url_shown),
+//   'https://h/o/r?x=1' has a query or a fragment; a repository's URL has neither
+bool repo_url_normal(Arena *a, String url, String *normal, String *why);
+
+// A library where rig get and rig fetch fetch it from (spec 10.9): the
+// repository or directory at `url`, at the tag `tag`, and whether its line
+// has the gitea marker, a Gitea or Forgejo server's (`gitea`,
+// Lock_Dependency.gitea, rig get --gitea). rig fetch has one from each
+// lock line, rig get from its words.
+struct Library_Source {
+    String url, tag;
+    bool gitea;
+};
+
+// The command a library is fetched for, which chooses the words of
+// fetch_files' and host_archive_url's messages: rig fetch's, for a lock
+// line, or rig get's, which name no library (rig get may not know its name
+// yet), and whose suggested command keeps the name `as NAME` gave, when
+// it's a module's name and not Preload.
+struct Fetch_Command {
+    bool get;        // rig get; else rig fetch
+    String as_name;  // rig get's `as NAME`; empty when it had none
+};
+
+// The archive URL of `library`, a repository's at an https:// URL, into
+// *archive_url, in the arena (spec 10.9), the URL taken in its lock form
+// (repo_url_normal) and its path's segments, between its '/'s, read:
+//   github.com    OWNER/REPO             https://github.com/OWNER/REPO/archive/refs/tags/TAG.tar.gz
+//   gitlab.com    GROUP/.../PROJECT      https://gitlab.com/GROUP/.../PROJECT/-/archive/TAG/PROJECT-TAG'.tar.gz
+//   codeberg.org, gitea.com, and a host whose line has the gitea marker
+//   (Library_Source.gitea), a Gitea or Forgejo server's:
+//                 OWNER/REPO             https://HOST[:PORT]/OWNER/REPO/archive/TAG.tar.gz
+// The host is known by its name alone, in lower case: www.github.com is
+// another. GitLab's groups nest, so its PROJECT is the last segment, and
+// none is `-`, which starts GitLab's own routes, nor empty, `.` or `..`,
+// which a server would take out; TAG' is the tag with each
+// '/' as '-', as the file's name is the host's to ignore. In a path the
+// tag keeps its '/'s, and every byte outside RFC 3986's path characters
+// (pchar) is '%' and two upper-case hex digits: `#` %23, `%` %25, a
+// letter outside ASCII its UTF-8 bytes so.
+//
+// False with *why, the whole of a message. A host rig doesn't know, with
+// no marker, and a host it knows, with one, are said in rig get's words
+// when `command` is rig get, naming --gitea, the command it suggests with
+// ` as NAME` after it when rig get had one that is a module's name and not
+// Preload, else in a lock line's, which rig fetch says after the
+// library's name and tag:
+//   'git.example.org' isn't a host rig knows (github.com, gitlab.com, codeberg.org, gitea.com); for a Gitea or
+//     Forgejo server, write rig get --gitea https://git.example.org/me/rig-x@v1
+//   'git.example.org' isn't a host rig knows (github.com, gitlab.com, codeberg.org, gitea.com); a Gitea or
+//     Forgejo server's line in rig.lock has gitea after its URL, as rig get --gitea writes it
+//   'codeberg.org' is a host rig knows; leave out --gitea
+//   'codeberg.org' is a host rig knows, so its line in rig.lock takes no gitea
+// and alike from both, the URL as given (url_shown) and the host with its
+// port:
+//   'https://github.com/me' isn't a repository on github.com; write https://github.com/OWNER/REPO
+//   (https://gitlab.com/GROUP/PROJECT for GitLab, https://HOST/OWNER/REPO for the others)
+// or repo_url_normal's reason. A tag is a lock line's (lock_tag_is_valid),
+// which the caller checked.
+bool host_archive_url(Arena *a, const Library_Source *library, const Fetch_Command *command, String *archive_url,
+                      String *why);
+
+// The files of `library`, appended to *files: its archive read and
+// unpacked, every entry checked (archive_files), its top directory
+// removed. Nothing is written: the caller checks the files' checksum
+// (tree_hash) and installs them (cache_install). *source is what messages
+// name the archive by: for a file:// URL its path (file_url_archive), for
+// an https:// one its archive's URL (host_archive_url). An https:// URL's
+// archive is fetched (https_get, net.h, which only rig get and rig fetch
+// may reach), whole, into the arena, as a file:// one is read. The files'
+// bytes are in the arena, which the caller frees once the tree is
+// installed (an archive may unpack to 1 GiB); *files itself grows on the
+// heap, for the caller's array_free. `command` is the one that asks, for
+// an https:// URL's messages (host_archive_url).
 //
 // False with *why. When the archive was read but isn't one rig takes,
 // *source is set, and *why is archive_files' reason, which a message says
 // as `SOURCE: WHY`. Otherwise *source is empty, and *why is the rest of a
 // message that starts with the library's name and tag, `'greet' (v9)`,
-// starting with its own ": " or " ":
+// starting with its own ": ":
 //   : cannot read 'PATH': MESSAGE                (the archive isn't there)
 //   : 'file://x%2' has a bad escape              (file_url_archive's)
-//    is at https://x; rig can't fetch https:// URLs yet, only file:// ones
-bool fetch_files(Arena *a, String project_directory, String url, String tag, Array<Archive_File> *files,
-                 String *source, String *why);
+//   : 'h' isn't a host rig knows ...             (host_archive_url's, in a lock line's words)
+//   : cannot fetch ARCHIVE_URL: REASON           (https_get's reason)
+//   : https://github.com/o/rig-x has no tag 'v9', or isn't a public repository (HTTP 404 from URL)
+//   : https://gitlab.com/o/x has no tag 'v9', or isn't a public repository (redirected to
+//     https://gitlab.com/users/sign_in)
+// the first of the last two for a 404 or a 410, URL being the one that
+// answered, after any redirects (for GitHub, codeload.github.com's); the
+// second for a fetch redirected to GitLab's sign-in page, whatever that
+// answers, which is how gitlab.com answers for a project that isn't there
+// or isn't public. An https:// URL's refusals and failures, when rig get
+// asks, are the whole of a message, in rig get's words: rig get may not
+// know the library's name yet, so it says them without one. `get_once` is
+// the transport https_get is given: the host's (net_get_once), or a unit
+// test's fake one.
+bool fetch_files(Arena *a, String project_directory, const Library_Source *library, const Fetch_Command *command,
+                 Array<Archive_File> *files, String *source, String *why, Net_Get_Once get_once);
 
 // rig fetch [--verify] (spec 10.1, 10.9): `words`, the words after "fetch",
 // are nothing or --verify. Its project is the nearest rig.lock from the
@@ -100,22 +190,23 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
 //     its own, below any comment above that line, or after the last line;
 //     a lock whose lines were out of order, after a hand edit or a merge,
 //     comes out sorted;
-//   - in aligned columns: name, URL, tag, checksum, then `via LIST` (`via`,
-//     a space, the names joined by ',') when the line has one, each column
-//     but a line's last padded with spaces to the longest entry of the
-//     column in the lock (in UTF-8 characters, not bytes), then two
-//     spaces, so no line ends in a space, and a lock of one line has its
-//     words two spaces apart. A longer name or URL so realigns every
-//     line, which the maintainer chose over smaller diffs, for a lock that
-//     reads as a table;
+//   - in aligned columns: name, URL, the gitea marker (a column only when
+//     some line has it, spaces on the lines without), tag, checksum, then
+//     `via LIST` (`via`, a space, the names joined by ',') when the line
+//     has one, each column but a line's last padded with spaces to the
+//     longest entry of the column in the lock (in UTF-8 characters, not
+//     bytes), then two spaces, so no line ends in a space, and a lock of
+//     one line has its words two spaces apart. A longer name or URL so
+//     realigns every line, which the maintainer chose over smaller diffs,
+//     for a lock that reads as a table;
 //   - each ending in the file's line break: "\r\n" when its first line
 //     break is, else "\n".
-// The line set is `dependency`'s words, its via joined by ','; the line it
-// replaces loses its own via (a library rig get was asked for is a direct
-// dependency), and every other line keeps its words, its via included. A
-// text with no format line, the empty one when there's no lock yet, is a
-// new lock: "# rig.lock: written by rig get; commit it", "rig.lock 1", then
-// the line.
+// The line set is `dependency`'s words, its marker and its via joined by
+// ','; the line it replaces loses its own via (a library rig get was asked
+// for is a direct dependency) and its own marker, and every other line
+// keeps its words, its marker and its via included. A text with no format
+// line, the empty one when there's no lock yet, is a new lock:
+// "# rig.lock: written by rig get; commit it", "rig.lock 1", then the line.
 String lock_set_dependency(Arena *a, String text, const Lock_Dependency *dependency);
 
 // `url` as a lock line keeps it, in the arena (spec 10.9): a file:// URL as
@@ -142,33 +233,72 @@ String file_url_written(Arena *a, String url);
 // (a lock's module line is a module's name already).
 bool library_name(Arena *a, String url, String source, Array<Archive_File> files, String *name, String *why);
 
-// rig get URL@TAG [as NAME] (spec 10.1, 10.9): adds the library at URL, tag
-// TAG, to the project's rig.lock, or moves the line of its name to TAG,
-// fetching it as rig fetch does and putting its tree in the cache. `words`
-// are the words after "get". The word splits at its last '@'; with none,
-// or nothing after it, it's `'WORD' names no tag; write URL@TAG, as in rig
-// get file://archives/rig-json@v0.1.0`. The URL is written into the lock as
-// file_url_written writes it, and a relative file:// one is the project's,
-// as the lock's are, not the current directory's. The project is the
-// nearest rig.lock from the current directory up (project_find_in); with
-// none, rig.lock is made in the current directory.
+// Whether rig get marks the line of `library`, at an https:// URL, in
+// `project`'s lock as a Gitea or Forgejo server's (spec 10.9): when its
+// gitea is set (--gitea), or when its host is one rig doesn't know and a
+// line of the lock is the same repository (repo_url_normal) marked
+// already, so a line rig get --gitea wrote is updated without it. A marked line of a
+// host rig knows, which only a hand edit writes, gives no marker: rig get
+// writes that line without it.
+bool get_marks_gitea(Arena *a, const Project *project, const Library_Source *library);
+
+// What rig get does to the lock (get_lock_line), and what it says of it on
+// stdout.
+enum Get_Change {
+    GET_ADDED,     // a new line: `added NAME TAG`
+    GET_UPDATED,   // the name's line, at another tag: `updated NAME TAG (was OLD)`
+    GET_MARKED,    // the name's line at its tag, the marker added: `NAME TAG is marked gitea now`
+    GET_UNMARKED,  // the name's line at its tag, the marker dropped: `NAME TAG is no longer marked gitea`
+    GET_DIRECT,    // the name's line at its tag and marker, its via dropped: `NAME TAG is a direct dependency now`
+    GET_ALREADY,   // the name's line is the one asked for: nothing written, `NAME TAG is in rig.lock already`
+};
+
+// The line rig get writes for `library`, named `name`, its files' checksum
+// `checksum`, marked when its gitea is set (get_marks_gitea), into *line,
+// with no via, where the lock's line of the name is `old` (nullptr when
+// there's none). Returns what writing it changes: a line at its tag
+// with another marker is GET_MARKED or GET_UNMARKED, its via, if it had
+// one, dropped too.
+Get_Change get_lock_line(const Lock_Dependency *old, String name, const Library_Source *library, String checksum,
+                         Lock_Dependency *line);
+
+// rig get [--gitea] URL@TAG [as NAME] (spec 10.1, 10.9): adds the library
+// at URL, tag TAG, to the project's rig.lock, or moves the line of its name
+// to TAG, fetching it as rig fetch does and putting its tree in the cache.
+// `words` are the words after "get". --gitea, only before the URL, says
+// the URL's host is a Gitea or Forgejo server, which its line then marks
+// (host_archive_url). The word splits at its last '@'; with none, or
+// nothing after it, it's `'WORD' names no tag; write URL@TAG, as in rig get
+// file://archives/rig-json@v0.1.0`. The URL is written into the lock as
+// file_url_written writes a file:// one, and repo_url_normal an https://
+// one, and a relative file:// one is the project's, as the lock's are, not
+// the current directory's. The project is the nearest rig.lock from the
+// current directory up (project_find_in); with none, rig.lock is made in
+// the current directory.
 //
 // In order, each failure `rig: error: MESSAGE` with status 1 and nothing
 // written, neither the lock nor the cache:
 //   - the URL and the tag, each UTF-8, `the URL isn't UTF-8` or `the tag
-//     isn't UTF-8`, and by a lock line's rules (load.h);
+//     isn't UTF-8`, and by a lock line's rules (load.h); --gitea with a
+//     file:// URL, `--gitea marks a Gitea or Forgejo server's https:// URL,
+//     not a file:// one`; an https:// URL's form (repo_url_normal);
 //   - the project's lock, as rig fetch reads it;
-//   - for a file:// URL, the library's files (fetch_files), said as rig
-//     fetch says them, the library named by as NAME or its URL's last
-//     segment until its files name it; then a module.rig at their top,
-//     `SOURCE: it has no module.rig in its top directory, so it's no Rig
-//     module`;
-//   - the name: as NAME's, else library_name's (for an https:// URL, whose
-//     files can't be had, the URL's last segment without rig-), which must
-//     be a module's, `'x-y' isn't a module's name; choose another with as
-//     NAME`, not `'Preload' is always rig's; choose another name with as
-//     NAME`, nor the project's own module, `'shapes' is this project's own
-//     module; choose another name with as NAME`;
+//   - the library's files (fetch_files): for an https:// URL, its host and
+//     its shape (host_archive_url), the URL marked as get_marks_gitea says,
+//     then its archive fetched, each failure said alone, in rig get's
+//     words, `cannot fetch ARCHIVE_URL: REASON`, or for a missing tag or
+//     repository `URL has no tag 'TAG', or isn't a public repository (HTTP
+//     404 from URL)` (fetch_files' forms); for a file:// URL, said as
+//     rig fetch says them, the library named by as NAME or its URL's last
+//     segment until its files name it; and for both, an archive rig doesn't
+//     take, `SOURCE: WHY`, SOURCE its path or its URL; then a module.rig at
+//     their top, `SOURCE: it has no module.rig in its top directory, so
+//     it's no Rig module`;
+//   - the name: as NAME's, else library_name's, which must be a module's,
+//     `'x-y' isn't a module's name; choose another with as NAME`, not
+//     `'Preload' is always rig's; choose another name with as NAME`, nor the
+//     project's own module, `'shapes' is this project's own module; choose
+//     another name with as NAME`;
 //   - the lock's lines: another library under the name, `'greet' is
 //     already URL; choose another name with as NAME`, or the library under
 //     another name, `URL is already in rig.lock as 'greet'; a library has
@@ -176,13 +306,14 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 //     copies of its types that don't match). Two file:// URLs are one
 //     library when they name one directory, however it's spelled (a '/'
 //     after it, file:/// before a drive, relative or absolute, and on
-//     Windows the case of its letters); the name's line then keeps the
-//     lock's spelling. Another directory holding the same files, their
-//     checksum another line's, is the same library under another name too,
-//     `'g2' (v1) has the files of 'greet', which rig.lock has already, its
-//     checksum the same; a library has one name in a project`;
-//   - an https:// URL, which this rig can't fetch yet (#254), as rig fetch
-//     says it;
+//     Windows the case of its letters), and two https:// URLs when their
+//     lock forms are one (repo_url_normal: a line written by hand may have
+//     .git or upper-case letters in its host); the name's line then keeps
+//     the lock's spelling. Another directory or repository holding the same
+//     files, their checksum another line's, is the same library under
+//     another name too, `'g2' (v1) has the files of 'greet', which rig.lock
+//     has already, its checksum the same; a library has one name in a
+//     project`;
 //   - the name's line at the same URL and tag with another checksum: the
 //     tag has moved since it was locked, which is what the checksum is
 //     there to catch, so it's said as rig fetch says it, `'greet' (v0.1.0)
@@ -196,14 +327,26 @@ bool library_name(Arena *a, String url, String source, Array<Archive_File> files
 // so a reader sees the old lock or the new one, never half of one. A lock
 // that is a link is written beside the file it reaches, and renamed over
 // that file (os_real_path), so the link stays a link. When the name's line
-// is the one asked for already (and has no via), nothing is written, even
-// in a lock that isn't aligned; with a via, the lock is written, the line
-// without it. An empty rig.lock, as `touch rig.lock` makes, is taken for a
-// new one.
+// is the one asked for already, its tag and its marker (and has no via),
+// nothing is written, even in a lock that isn't aligned; with a via, the
+// lock is written, the line without it. An empty rig.lock, as `touch
+// rig.lock` makes, is taken for a new one.
 //
-// What it did, on stdout: `added NAME TAG`, `updated NAME TAG (was OLD)`,
-// `NAME TAG is a direct dependency now` (its via dropped), or `NAME TAG is
-// in rig.lock already` (nothing written). Returns the exit status: 0, 1 on a
-// failure, and 2, with the usage, for no word, `as` with no name after it,
-// or any other word.
+// What it did, on stdout, get_lock_line's Get_Change: `added NAME TAG`,
+// `updated NAME TAG (was OLD)`, `NAME TAG is marked gitea now`, `NAME TAG
+// is no longer marked gitea`, `NAME TAG is a direct dependency now` (its
+// via dropped), or `NAME TAG is in rig.lock already` (nothing written).
+// Returns the exit status: 0, 1 on a failure, and 2, with the usage, for
+// no URL (--gitea alone among them), `as` with no name after it, or any
+// other word (--gitea after the URL, or twice, among them).
 int command_get(Arena *a, Array<String> words, void (*print_usage)());
+
+// command_get's work once the network is permitted, for its unit test: the
+// project found from `directory` (rig get's is "."), an https:// URL's
+// archive fetched with `get_once` (net_get_once, or a unit test's fake
+// transport), what it did, the line command_get prints on stdout, in
+// *said (empty on a failure), and why it failed, the message command_get
+// prints after `rig: error: `, in *error (empty unless the status is 1).
+// Returns command_get's exit status.
+int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, Net_Get_Once get_once,
+                   String *said, String *error);

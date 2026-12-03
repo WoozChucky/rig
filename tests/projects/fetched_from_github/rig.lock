@@ -1,0 +1,5 @@
+# The tag the runner's network cases fetch over HTTPS (network_fetch_github
+# in tests/runner.cpp): rig's own repository at v0.2.0, until rig-json has a
+# tag of its own.
+rig.lock 1
+rig_source https://github.com/WoozChucky/rig v0.2.0 sha256-7a9c4ddd4f0108b3dc687154b4cc86edcaae6c3bb7fee3c7dd0a7e3ed1b0b663

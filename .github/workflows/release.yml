@@ -156,6 +156,7 @@ jobs:
       - name: End-to-end tests
         env:
           RIG_DEBUGGER_TESTS: required
+          RIG_NETWORK_TESTS: required
         run: bin/run-tests
 
       - name: Pack rig-vscode.vsix
@@ -232,7 +233,11 @@ jobs:
       - name: Unit tests
         run: bin\unit-tests.exe --self-test && bin\unit-tests.exe
 
+      # The network cases are required: this is the one run on GitHub of
+      # WinHTTP's fetches from github.com.
       - name: End-to-end tests
+        env:
+          RIG_NETWORK_TESTS: required
         run: bin\run-tests.exe
 
       - name: rig version

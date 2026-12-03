@@ -91,6 +91,7 @@ total 20, dearest: cheese
 - **Code run while compiling:** `#run` runs Rig code in the compiler, and a `build.rig` written in Rig takes the place of a build script.
 - **Checked by default:** bounds, null pointers, division by zero and checked casts stop the program with its file, line and column. Integers wrap and variables start zeroed: no undefined behaviour.
 - **Programs and modules:** several files with `#load`, modules with `#import` and scopes of their own, a project's own `modules/`, conditional compilation with `#if`.
+- **Libraries:** `rig get https://github.com/OWNER/REPO@TAG` locks a library in `rig.lock` by its files' checksum, `rig fetch` fills the cache over HTTPS, and builds stay offline.
 - **Memory under control:** allocators, an implicit context, temporary storage, resizable arrays, and a memory debugger in Basic.
 - **Debug information in every build:** a PDB or DWARF, for gdb, cdb, Visual Studio and VS Code.
 
@@ -178,5 +179,5 @@ and the rules every change follows.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The compiler links LLVM, and its release archives ship LLVM's linker, so they also
-carry LLVM's and lld's licences ([third_party](third_party/README.md)).
+MIT, see [LICENSE](LICENSE). The compiler links LLVM (and, on Linux, mbedTLS), and its release archives ship
+LLVM's linker, so they also carry their licences ([third_party](third_party/README.md)).

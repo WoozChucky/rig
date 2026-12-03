@@ -16,6 +16,10 @@
 #   LICENSE-LLVM.txt, LICENSE-LLD.txt
 #              the licences of LLVM, which rig links statically, and of
 #              ld.lld (third_party/README.md)
+#   LICENSE-MBEDTLS.txt, LICENSE-TF-PSA-CRYPTO.txt
+#              the licences of mbedTLS and TF-PSA-Crypto, rig's TLS on
+#              Linux, which build.sh compiles into it (third_party/README.md);
+#              Windows' archive has neither, since its rig uses WinHTTP
 #
 # Then it checks the archive as someone downloading it would use it: it
 # unpacks it into a temporary directory and, with the rig it holds,
@@ -34,7 +38,7 @@ set -e
 cd "$(dirname "$0")/.."
 root=$(pwd)
 archive=dist/rig-linux-x64.tar.gz
-files="rig ld.lld rig_runtime.o modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt"
+files="rig ld.lld rig_runtime.o modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-MBEDTLS.txt LICENSE-TF-PSA-CRYPTO.txt"
 
 ./build.sh release
 bin/rig version
@@ -49,6 +53,8 @@ cp bin/rig bin/ld.lld bin/rig_runtime.o LICENSE README.md "$stage/pack/"
 cp -R modules "$stage/pack/"
 cp third_party/llvm/LICENSE.TXT "$stage/pack/LICENSE-LLVM.txt"
 cp third_party/lld/LICENSE.TXT "$stage/pack/LICENSE-LLD.txt"
+cp third_party/mbedtls/LICENSE "$stage/pack/LICENSE-MBEDTLS.txt"
+cp third_party/mbedtls/tf-psa-crypto/LICENSE "$stage/pack/LICENSE-TF-PSA-CRYPTO.txt"
 
 mkdir -p dist
 rm -f "$archive"

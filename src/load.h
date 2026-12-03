@@ -252,6 +252,8 @@ struct Lock_Dependency {
     Array<String> via;                // the libraries that need it, when it's no direct dependency
                                       // (#255 uses it); empty for a direct one
     s64 line;                         // its line in the lock, from 1, for messages
+    bool gitea;                       // the line has `gitea` after its URL: a Gitea or Forgejo server's,
+                                      // which rig get --gitea writes (#254, package.h's host_archive_url)
 };
 
 // A program's project (spec 10.1): the directory of the nearest rig.lock
@@ -305,28 +307,33 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why);
 // as the lexer skips one: blank lines, and lines whose first word starts
 // with '#', are skipped; the first other line is `rig.lock 1`, the format;
 // when the next such line's first word is `module`, and it hasn't a
-// dependency's four words, or six with via, its second starting with
-// https:// or file:// as a URL does (a library may be named module;
-// `module shapes # mine` is a module line still, and wrong), its second is
-// the project's own module's name, which must be a module's (letters,
-// digits and '_', a letter first, not program), and not Preload: Preload
-// is always rig's (module_find), so a project's own module named so would
-// be no module. A project's own Basic or Compiler takes the place of rig's,
-// and is no mistake.
+// dependency's four words, or six with via (each one more with the gitea
+// marker, below), its second starting with https:// or file:// as a URL
+// does (a library may be named module; `module shapes # mine` is a module
+// line still, and wrong), its second is the project's own module's name,
+// which must be a module's (letters, digits and '_', a letter first, not
+// program), and not Preload: Preload is always rig's (module_find), so a
+// project's own module named so would be no module. A project's own Basic
+// or Compiler takes the place of rig's, and is no mistake.
 //
 // Every line after those is a dependency's (Lock_Dependency), in any order
 // (rig get writes them sorted by name, but a hand edit or a merge may not
 // have): NAME URL TAG CHECKSUM, then optionally `via` and the names of the
-// libraries that need it, joined by commas with no space. NAME is a
-// module's name, the one #import gives, and neither Preload, which is
-// always rig's, nor the project's own module's, which would make it
-// unreachable; a lock's own Basic takes rig's place, as a project's
-// modules/Basic does. URL starts with https:// or file://, and is kept as
-// written, judged when it's fetched (package.h), never by a build. TAG is
-// a tag's name (lock_tag_is_valid). CHECKSUM is "sha256-" and 64
-// lowercase hex digits, as the tree hash writes it (archive.h). Each `via`
-// name is a module's. A name is in the lock once, and so is a library: no
-// two lines have one URL, written alike, at one tag, or one checksum.
+// libraries that need it, joined by commas with no space. A line may have
+// `gitea` after its URL, the marker of a Gitea or Forgejo server's
+// (Lock_Dependency.gitea): it has it when it has five words or more, its
+// third is gitea and its fifth a checksum; otherwise its third word is its
+// tag, so a tag named gitea still reads. Which hosts are Gitea's is the
+// fetching's to judge (package.h), never a build's. NAME is a module's
+// name, the one #import gives, and neither Preload, which is always rig's,
+// nor the project's own module's, which would make it unreachable; a
+// lock's own Basic takes rig's place, as a project's modules/Basic does.
+// URL starts with https:// or file://, and is kept as written, judged when
+// it's fetched (package.h), never by a build. TAG is a tag's name
+// (lock_tag_is_valid). CHECKSUM is "sha256-" and 64 lowercase hex digits,
+// as the tree hash writes it (archive.h). Each `via` name is a module's. A
+// name is in the lock once, and so is a library: no two lines have one
+// URL, written alike, at one tag, or one checksum.
 //
 // The messages, LINE the line's number from 1:
 //   LOCK:1: expected 'rig.lock 1', the lock file's format   (at 1 when it has no other line)
@@ -341,6 +348,7 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why);
 //   LOCK:LINE: 'Preload' is always rig's, so no dependency can be named so
 //   LOCK:LINE: 'shapes' is the project's own module, so no dependency can be named so
 //   LOCK:LINE: 'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs
+//   LOCK:LINE: 'gitea' marks a Gitea or Forgejo server's https:// URL, not a file:// one
 //   LOCK:LINE: the line's URL isn't UTF-8                   (or tag; neither shown, as it can't be)
 //   LOCK:LINE: 'a..b' isn't a tag's name
 //   LOCK:LINE: 'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits

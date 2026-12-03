@@ -88,8 +88,11 @@ for %%l in (%LIBNAMES%) do call set LLVM_LIBS=%%LLVM_LIBS%% -l%%~nl
 rem The Windows libraries LLVM uses. llvm-config --system-libs also names
 rem zlib, zstd and libxml2, which the release was built with but doesn't
 rem ship: the parts of LLVM Rig links don't need libxml2, and
-rem src\llvm_compression_stubs.cpp stands in for zlib and zstd.
-set SYSTEM_LIBS=-lpsapi -lshell32 -lole32 -luuid -ladvapi32 -lws2_32 -lntdll
+rem src\llvm_compression_stubs.cpp stands in for zlib and zstd. Then
+rem WinHTTP, Windows' own HTTP client, rig's HTTPS for rig get and rig
+rem fetch (spec 10.9): Windows compiles none of the mbedTLS that build.sh
+rem builds into rig on Linux.
+set SYSTEM_LIBS=-lpsapi -lshell32 -lole32 -luuid -ladvapi32 -lws2_32 -lntdll -lwinhttp
 
 rem LLVM's release libraries are built against the static C runtime (/MT),
 rem so Rig's compiler is too: mixing the two fails to link (LNK2038).

@@ -3163,6 +3163,65 @@ TEST(lock_dependency_lines) {
     arena_free(&a);
 }
 
+TEST(lock_gitea_marker) {
+    // Issue #254: `gitea` after a line's URL marks a Gitea or Forgejo
+    // server's (spec 10.9). A line has it when its third word is gitea and
+    // its fifth a checksum; otherwise its third word is its tag, so a tag
+    // named gitea still reads.
+    Arena a = arena_make();
+    Project project = {};
+    String why = {};
+    CHECK(project_read_lock(&a, str("LOCK"),
+                            str("rig.lock 1\n"
+                                "x https://h/o/r gitea v1 " LOCK_SUM("0f") "\n"
+                                "y https://h/o/y gitea " LOCK_SUM("a5") "\n"
+                                "z https://h/o/z gitea v1 " LOCK_SUM("5a") " via x\n"
+                                "w https://h/o/w v1 " LOCK_SUM("f0") "\n"),
+                            &project, &why));
+    CHECK_STR(why, "");
+    CHECK_EQ(project.dependencies.count, 4);
+    if (project.dependencies.count == 4) {
+        check_dependency(&a, project.dependencies.data[0], "x", "https://h/o/r", "v1", LOCK_SUM("0f"), "", 2);
+        CHECK(project.dependencies.data[0].gitea);
+        check_dependency(&a, project.dependencies.data[1], "y", "https://h/o/y", "gitea", LOCK_SUM("a5"), "", 3);
+        CHECK(!project.dependencies.data[1].gitea);
+        check_dependency(&a, project.dependencies.data[2], "z", "https://h/o/z", "v1", LOCK_SUM("5a"), "x", 4);
+        CHECK(project.dependencies.data[2].gitea);
+        CHECK(!project.dependencies.data[3].gitea);
+    }
+    // A library named module, with the marker, is a dependency's line
+    // right after the format line too.
+    project = {};
+    CHECK(project_read_lock(&a, str("LOCK"), str("rig.lock 1\nmodule https://h/o/m gitea v1 " LOCK_SUM("0f") "\n"),
+                            &project, &why));
+    CHECK_STR(why, "");
+    CHECK_EQ(project.own_module.count, 0);
+    CHECK_EQ(project.dependencies.count, 1);
+
+    // The marker is a Gitea server's, never a directory's.
+    const Lock_Case cases[] = {
+        {"rig.lock 1\nx file://m gitea v1 " LOCK_SUM("0f") "\n",
+         "LOCK:2: 'gitea' marks a Gitea or Forgejo server's https:// URL, not a file:// one"},
+        // A tag named gitea, then a word that isn't via: too many words.
+        {"rig.lock 1\nx https://h/o/r gitea " LOCK_SUM("0f") " extra\n",
+         "LOCK:2: expected a dependency, NAME URL TAG CHECKSUM, as in 'json https://github.com/WoozChucky/rig-json "
+         "v0.1.0 sha256-\xE2\x80\xA6'"},
+        // The marker and via with no list, or a word too many.
+        {"rig.lock 1\nx https://h/o/r gitea v1 " LOCK_SUM("0f") " via\n",
+         "LOCK:2: expected a dependency, NAME URL TAG CHECKSUM, as in 'json https://github.com/WoozChucky/rig-json "
+         "v0.1.0 sha256-\xE2\x80\xA6'"},
+        {"rig.lock 1\nx https://h/o/r gitea v1 " LOCK_SUM("0f") " via y z\n",
+         "LOCK:2: expected a dependency, NAME URL TAG CHECKSUM, as in 'json https://github.com/WoozChucky/rig-json "
+         "v0.1.0 sha256-\xE2\x80\xA6'"},
+    };
+    for (const Lock_Case &c : cases) {
+        project = {};
+        CHECK(!project_read_lock(&a, str("LOCK"), str(c.text), &project, &why));
+        CHECK_STR(why, c.why);
+    }
+    arena_free(&a);
+}
+
 TEST(lock_tags) {
     // A tag follows git's rules for a ref's name (spec 10.9), and may hold
     // '/'.

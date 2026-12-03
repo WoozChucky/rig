@@ -8,7 +8,7 @@ static void print_usage() {
             "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... "
             "[--dynamic NAME]...\n"
             "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
-            "       rig get URL@TAG [as NAME]\n"
+            "       rig get [--gitea] URL@TAG [as NAME]\n"
             "       rig fetch [--verify]\n"
             "       rig version [--verbose]\n");
 }

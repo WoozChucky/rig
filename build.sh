@@ -5,7 +5,9 @@
 #   ./build.sh release    an optimised build (-O2)
 #
 # Unity build: each program is one translation unit (src/rig.cpp includes
-# every source file), so this script is the whole build system. LLVM comes
+# every source file), so this script is the whole build system; rig and the
+# unit tests also link mbedTLS's C objects, which it compiles too, and only
+# when they've changed (below). LLVM comes
 # from scripts/get_llvm.sh, in deps/llvm-linux unless RIG_LLVM_DIR says
 # otherwise, and is linked statically. The compiler that builds Rig comes
 # from there too: the pinned release's clang++, so every build, here or on
@@ -13,7 +15,10 @@
 # another compiler to try one (CXX=clang++-22 ./build.sh). Rig's runtime,
 # which rig links into every program, is built here too (at the end), with
 # the pinned clang whatever CXX says, freestanding, so the programs rig
-# builds need nothing of glibc's development files (spec 10.6).
+# builds need nothing of glibc's development files (spec 10.6). mbedTLS,
+# rig's TLS on Linux, from third_party/mbedtls, is compiled with that clang
+# too, but before rig, which links it, and as ordinary C against glibc's
+# headers (below).
 #
 # Every build is stamped with Rig's version, from the VERSION file, and the
 # commit it is built from, from git (below; `rig version` shows them).
@@ -41,9 +46,9 @@ if [ -z "$CXX" ]; then
         exit 1
     fi
 fi
-# Rig's runtime is compiled by the pinned clang whatever CXX says (at the
-# end), so that clang is looked for now, with CXX set too, not after the
-# minutes of building Rig.
+# mbedTLS (before rig) and Rig's runtime (at the end) are compiled by the
+# pinned clang whatever CXX says, so that clang is looked for now, with CXX
+# set too, before anything is compiled.
 RUNTIME_CC="$LLVM/bin/clang"
 if [ ! -x "$RUNTIME_CC" ]; then
     echo "build.sh: clang not found in $LLVM; run scripts/get_llvm.sh again" >&2
@@ -101,7 +106,12 @@ fi
 STAMP="-DRIG_VERSION=\"$VERSION_NUMBER\" -DRIG_COMMIT=\"$COMMIT\" -DRIG_COMMIT_DIRTY=$DIRTY"
 STAMP="$STAMP -DRIG_COMMIT_DATE=\"$COMMIT_DATE\" -DRIG_BUILD=\"$BUILD\""
 
-FLAGS="-std=c++23 -fno-exceptions -fno-rtti -g $OPT -Wall -Wextra -I$LLVM/include $STAMP"
+# mbedTLS's public headers (third_party/mbedtls, below) are on the path as
+# system headers, so the compiler's warnings are about Rig's code, not
+# theirs.
+MBEDTLS=third_party/mbedtls
+MBEDTLS_PUBLIC="-isystem $MBEDTLS/include -isystem $MBEDTLS/tf-psa-crypto/include -isystem $MBEDTLS/tf-psa-crypto/drivers/builtin/include"
+FLAGS="-std=c++23 -fno-exceptions -fno-rtti -g $OPT -Wall -Wextra -I$LLVM/include $MBEDTLS_PUBLIC $STAMP"
 # The LLVM components Rig uses: the IR (core), the optimiser's pipelines
 # (passes), run when a build asks to be optimised, and the x86 target that
 # turns it into object files.
@@ -112,10 +122,57 @@ LLVM_LIBS="$("$LLVM/bin/llvm-config" --link-static --libfiles core passes target
 # src/llvm_compression_stubs.cpp stands in for zlib and zstd.
 SYSTEM_LIBS="-lpthread -lrt -ldl -lm"
 
+# mbedTLS, rig's TLS on Linux, for rig get and rig fetch (spec 10.9): the
+# release scripts/get_mbedtls.sh copies into third_party/mbedtls, with its
+# default configs, unmodified. Its 110 .c files, those of the directories
+# below, which are what the release's own Makefiles compile, are compiled
+# as C by the pinned clang whatever CXX says, with those Makefiles' include
+# directories, into .build/mbedtls; rig and the unit tests link the objects
+# as they are, since the pinned LLVM keeps no llvm-ar to archive them.
+# Each object is named from its source's path (library/ssl_tls.c becomes
+# library_ssl_tls.o), so two sources of one name can't overwrite each
+# other. They're the same for both kinds of build, at -O2 without -g, like
+# the runtime: no one steps through mbedTLS. Most builds don't compile them:
+# they're compiled again only when .build/mbedtls/stamp is missing, or a
+# file of third_party/mbedtls or this script, which holds their flags, is
+# newer than it, or the clang that compiled them isn't this one: the stamp
+# holds the first line of its --version, so another clang release (a new
+# LLVM, or a RIG_LLVM_DIR holding another one) compiles them again too; the
+# same release in another directory doesn't. Then all of them are, in parallel,
+# so a file a new release removed leaves no object behind. A warning of
+# theirs is shown but fails nothing; the pinned clang gives none for 4.1.2.
+# The directories are scripts/get_mbedtls.sh's COMPILED too, the ones it
+# copies: a change to one list is a change to both.
+MBEDTLS_DIRECTORIES="library tf-psa-crypto/core tf-psa-crypto/drivers/builtin/src tf-psa-crypto/extras
+tf-psa-crypto/platform tf-psa-crypto/utilities"
+MBEDTLS_FLAGS="-std=c99 -O2 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -I$MBEDTLS/include -I$MBEDTLS/library
+-I$MBEDTLS/tf-psa-crypto/include -I$MBEDTLS/tf-psa-crypto/drivers/builtin/include -I$MBEDTLS/tf-psa-crypto/core
+-I$MBEDTLS/tf-psa-crypto/drivers/builtin/src -I$MBEDTLS/tf-psa-crypto/dispatch -I$MBEDTLS/tf-psa-crypto/extras
+-I$MBEDTLS/tf-psa-crypto/platform -I$MBEDTLS/tf-psa-crypto/utilities"
+MBEDTLS_COMPILER="$("$RUNTIME_CC" --version | head -n 1)"
+if [ ! -f .build/mbedtls/stamp ] || [ -n "$(find "$MBEDTLS" build.sh -newer .build/mbedtls/stamp | head -n 1)" ] ||
+    [ "$(cat .build/mbedtls/stamp)" != "$MBEDTLS_COMPILER" ]; then
+    echo "build.sh: compiling mbedTLS"
+    rm -rf .build/mbedtls
+    mkdir -p .build/mbedtls
+    export RUNTIME_CC MBEDTLS MBEDTLS_FLAGS
+    # xargs runs the compiles in batches of 8 sources, as many batches at
+    # once as there are processors; it fails when any batch did.
+    for directory in $MBEDTLS_DIRECTORIES; do
+        find "$MBEDTLS/$directory" -maxdepth 1 -type f -name '*.c'
+    done | xargs -n 8 -P "$(nproc)" sh -c '
+        for source; do
+            object=.build/mbedtls/$(printf %s "${source#"$MBEDTLS"/}" | tr / _)
+            "$RUNTIME_CC" $MBEDTLS_FLAGS -c "$source" -o "${object%.c}.o" || exit 1
+        done' sh
+    printf '%s\n' "$MBEDTLS_COMPILER" > .build/mbedtls/stamp
+fi
+MBEDTLS_OBJECTS=".build/mbedtls/*.o"
+
 mkdir -p bin
-$CXX $FLAGS src/rig.cpp $LLVM_LIBS $SYSTEM_LIBS -o bin/rig
+$CXX $FLAGS src/rig.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS -o bin/rig
 # The unit tests: the whole compiler again, with the tests and their own main.
-$CXX $FLAGS tests/unit/unit.cpp $LLVM_LIBS $SYSTEM_LIBS -o bin/unit-tests
+$CXX $FLAGS tests/unit/unit.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS -o bin/unit-tests
 # The end-to-end tests' runner: no LLVM, it only runs rig and its programs.
 $CXX $FLAGS tests/runner.cpp -o bin/run-tests
 

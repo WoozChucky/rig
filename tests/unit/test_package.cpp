@@ -2,8 +2,14 @@
 // file:// URL's archive is (file_url_archive), on the host the tests run
 // on, as rig fetch finds it there; how rig get edits a lock
 // (lock_set_dependency), writes a file:// URL into one (file_url_written),
-// and names a library (library_name). The commands themselves are tested
-// end to end, by bin/run-tests's lock cases (tests/runner.cpp).
+// and names a library (library_name); and (issue #254) an https:// URL's
+// lock form (repo_url_normal), its tag's archive on its host
+// (host_archive_url), and the line rig get writes for it, its gitea marker
+// (get_marks_gitea, get_lock_line), what fetch_files makes of its archive,
+// or says when it can't be had, and what rig get writes and says for it
+// (command_get_in), through test_net.cpp's fake transport. The commands
+// themselves are tested end to end, by bin/run-tests's lock cases
+// (tests/runner.cpp).
 
 #include "test.h"
 
@@ -152,10 +158,11 @@ TEST(file_url_archive_rules) {
 #define LOCK_SUM_3 "sha256-3333333333333333333333333333333333333333333333333333333333333333"
 
 // lock_set_dependency's answer for lock `text` and the direct dependency
-// NAME URL TAG CHECKSUM, as a C string for CHECK_STR.
+// NAME URL TAG CHECKSUM, with the gitea marker when `gitea`, as a C string
+// for CHECK_STR.
 static const char *lock_set(Arena *a, const char *text, const char *name, const char *url, const char *tag,
-                            const char *checksum) {
-    Lock_Dependency dependency = {str(name), str(url), str(tag), str(checksum), {}, 0};
+                            const char *checksum, bool gitea = false) {
+    Lock_Dependency dependency = {str(name), str(url), str(tag), str(checksum), {}, 0, gitea};
     return string_cstr(a, lock_set_dependency(a, str(text), &dependency));
 }
 
@@ -263,7 +270,7 @@ TEST(lock_set_dependency_sorts_and_aligns) {
               "b  file://m/abcd  v1  " LOCK_SUM_1 "\n");
     // The line set has its via, the names joined by ',', aligned with the
     // others' columns.
-    Lock_Dependency needed = {str("a"), str("file://a"), str("v1"), str(LOCK_SUM_2), {}, 0};
+    Lock_Dependency needed = {str("a"), str("file://a"), str("v1"), str(LOCK_SUM_2), {}, 0, false};
     array_add(&needed.via, str("b"));
     array_add(&needed.via, str("cc"));
     CHECK_STR(lock_set_dependency(&a, str("rig.lock 1\nbb file://bb v10 " LOCK_SUM_1 "\n"), &needed),
@@ -315,6 +322,581 @@ TEST(lock_set_dependency_keeps_the_rest) {
               "c  file://c  v1  " LOCK_SUM_2 "\n"
               "# end");
     arena_free(&a);
+}
+
+TEST(lock_set_dependency_gitea_column) {
+    Arena a = arena_make();
+    // A line with the gitea marker gives the lock a column for it, after
+    // the URLs, which the lines without it fill with spaces, so the tags
+    // stay aligned; no line ends in a space. The spaces are written apart
+    // here: a column's padding, then the two between columns.
+    const char *marked = "rig.lock 1\n"
+                         "a  https://h/a" "    " "  " "     " "  " "v1  " LOCK_SUM_1 "\n"
+                         "b  https://h/bb" "   " "  " "     " "  " "v2  " LOCK_SUM_2 "\n"
+                         "c  https://x.org/c" "" "  " "gitea" "  " "v3  " LOCK_SUM_3 "\n";
+    CHECK_STR(lock_set(&a,
+                       "rig.lock 1\n"
+                       "a https://h/a v1 " LOCK_SUM_1 "\n"
+                       "b https://h/bb v2 " LOCK_SUM_2 "\n",
+                       "c", "https://x.org/c", "v3", LOCK_SUM_3, true),
+              marked);
+    // The same line without the marker: no line has one, so the column
+    // goes.
+    CHECK_STR(lock_set(&a, marked, "c", "https://x.org/c", "v3", LOCK_SUM_3),
+              "rig.lock 1\n"
+              "a  https://h/a" "    " "  " "v1  " LOCK_SUM_1 "\n"
+              "b  https://h/bb" "   " "  " "v2  " LOCK_SUM_2 "\n"
+              "c  https://x.org/c" "" "  " "v3  " LOCK_SUM_3 "\n");
+    // A line read with the marker keeps it, and its via; a tag named gitea
+    // is a tag (its fifth word isn't a checksum), and lines up with the
+    // others.
+    CHECK_STR(lock_set(&a,
+                       "rig.lock 1\n"
+                       "e https://z/e gitea " LOCK_SUM_3 "\n"
+                       "d https://y/d gitea v1 " LOCK_SUM_1 " via e\n",
+                       "a", "file://a", "v1", LOCK_SUM_2),
+              "rig.lock 1\n"
+              "a  file://a" "   " "  " "     " "  " "v1" "   " "  " LOCK_SUM_2 "\n"
+              "d  https://y/d" "" "  " "gitea" "  " "v1" "   " "  " LOCK_SUM_1 "  via e\n"
+              "e  https://z/e" "" "  " "     " "  " "gitea" "" "  " LOCK_SUM_3 "\n");
+    arena_free(&a);
+}
+
+// host_archive_url's answer for `repo_url` at `tag`: the archive's URL, or
+// why there's none, as a C string, and whether there's one.
+static const char *archive_url(Arena *a, const char *repo_url, const char *tag, bool gitea, bool from_get,
+                               bool *found) {
+    String url = {}, why = {};
+    Library_Source library = {str(repo_url), str(tag), gitea};
+    Fetch_Command command = {from_get, {}};
+    *found = host_archive_url(a, &library, &command, &url, &why);
+    return string_cstr(a, *found ? url : why);
+}
+
+TEST(host_archive_url_rules) {
+    Arena a = arena_make();
+    bool found = false;
+    // Each host's archive of a tag.
+    CHECK_STR(archive_url(&a, "https://github.com/WoozChucky/rig-json", "v0.1.0", false, true, &found),
+              "https://github.com/WoozChucky/rig-json/archive/refs/tags/v0.1.0.tar.gz");
+    CHECK(found);
+    // GitLab's groups nest: the project is the last segment, which names
+    // the file.
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/b/c", "v1", false, true, &found),
+              "https://gitlab.com/a/b/c/-/archive/v1/c-v1.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/b", "v1", false, false, &found),
+              "https://gitlab.com/a/b/-/archive/v1/b-v1.tar.gz");
+    CHECK(found);
+    // A tag's '/' stays in a path, and is '-' in GitLab's file name.
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/b/c", "release/1.0", false, true, &found),
+              "https://gitlab.com/a/b/c/-/archive/release/1.0/c-release-1.0.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://github.com/o/r", "release/1.0", false, true, &found),
+              "https://github.com/o/r/archive/refs/tags/release/1.0.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://codeberg.org/dnkl/tllist", "1.1.0", false, true, &found),
+              "https://codeberg.org/dnkl/tllist/archive/1.1.0.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://gitea.com/gitea/act_runner", "v0.2.11", false, false, &found),
+              "https://gitea.com/gitea/act_runner/archive/v0.2.11.tar.gz");
+    CHECK(found);
+    // A Gitea or Forgejo server of the user's, port and all.
+    CHECK_STR(archive_url(&a, "https://git.example.org:3000/me/x", "v1", true, true, &found),
+              "https://git.example.org:3000/me/x/archive/v1.tar.gz");
+    CHECK(found);
+    // The repository's URL is taken in its lock's form: the host in lower
+    // case, no ".git" or '/' after it, no :443.
+    CHECK_STR(archive_url(&a, "https://GitHub.com:443/o/r.git/", "v1", false, false, &found),
+              "https://github.com/o/r/archive/refs/tags/v1.tar.gz");
+    CHECK(found);
+    // A byte of the tag outside a path's characters is escaped.
+    CHECK_STR(archive_url(&a, "https://github.com/o/r", "v1#2", false, true, &found),
+              "https://github.com/o/r/archive/refs/tags/v1%232.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://codeberg.org/o/r", "v1%\xC3\xA9+@", false, true, &found),
+              "https://codeberg.org/o/r/archive/v1%25%C3%A9+@.tar.gz");
+    CHECK(found);
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/b", "x#y/z", false, true, &found),
+              "https://gitlab.com/a/b/-/archive/x%23y/z/b-x%23y-z.tar.gz");
+    CHECK(found);
+
+    // An unknown host, in rig get's words and in a lock line's.
+    const char *hosts = "(github.com, gitlab.com, codeberg.org, gitea.com)";
+    CHECK_STR(archive_url(&a, "https://git.example.org/me/rig-x", "v1", false, true, &found),
+              string_cstr(&a, string_printf(&a,
+                                            "'git.example.org' isn't a host rig knows %s; for a Gitea or Forgejo "
+                                            "server, write rig get --gitea https://git.example.org/me/rig-x@v1",
+                                            hosts)));
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://git.example.org/me/rig-x", "v1", false, false, &found),
+              string_cstr(&a, string_printf(&a,
+                                            "'git.example.org' isn't a host rig knows %s; a Gitea or Forgejo "
+                                            "server's line in rig.lock has gitea after its URL, as rig get --gitea "
+                                            "writes it",
+                                            hosts)));
+    CHECK(!found);
+    // rig get's suggested command keeps the name its `as NAME` gave.
+    Library_Source unknown = {str("https://git.example.org/me/rig-x"), str("v1"), false};
+    Fetch_Command get_as = {true, str("foo")};
+    String suggested = {}, why = {};
+    CHECK(!host_archive_url(&a, &unknown, &get_as, &suggested, &why));
+    CHECK_STR(why, string_cstr(&a, string_printf(&a,
+                                                 "'git.example.org' isn't a host rig knows %s; for a Gitea or "
+                                                 "Forgejo server, write rig get --gitea "
+                                                 "https://git.example.org/me/rig-x@v1 as foo",
+                                                 hosts)));
+    // But not a name rig get would then refuse: one that isn't a module's,
+    // or Preload.
+    const char *refused_names[] = {"a b", "x-y", "program", "Preload"};
+    for (const char *name : refused_names) {
+        get_as = {true, str(name)};
+        CHECK(!host_archive_url(&a, &unknown, &get_as, &suggested, &why));
+        CHECK_STR(why, string_cstr(&a, string_printf(&a,
+                                                     "'git.example.org' isn't a host rig knows %s; for a Gitea or "
+                                                     "Forgejo server, write rig get --gitea "
+                                                     "https://git.example.org/me/rig-x@v1",
+                                                     hosts)));
+    }
+    // www.github.com is another host.
+    CHECK_STR(archive_url(&a, "https://www.github.com/o/r", "v1", false, false, &found),
+              string_cstr(&a, string_printf(&a,
+                                            "'www.github.com' isn't a host rig knows %s; a Gitea or Forgejo "
+                                            "server's line in rig.lock has gitea after its URL, as rig get --gitea "
+                                            "writes it",
+                                            hosts)));
+    CHECK(!found);
+    // The repository's shape.
+    CHECK_STR(archive_url(&a, "https://github.com/me", "v1", false, true, &found),
+              "'https://github.com/me' isn't a repository on github.com; write https://github.com/OWNER/REPO");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://github.com/a/b/c", "v1", false, false, &found),
+              "'https://github.com/a/b/c' isn't a repository on github.com; write https://github.com/OWNER/REPO");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://github.com/a//b", "v1", false, false, &found),
+              "'https://github.com/a//b' isn't a repository on github.com; write https://github.com/OWNER/REPO");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a", "v1", false, true, &found),
+              "'https://gitlab.com/a' isn't a repository on gitlab.com; write https://gitlab.com/GROUP/PROJECT");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/-/b", "v1", false, true, &found),
+              "'https://gitlab.com/a/-/b' isn't a repository on gitlab.com; write https://gitlab.com/GROUP/PROJECT");
+    CHECK(!found);
+    // A "." or ".." segment, which a server would take out, so that one
+    // repository would have two URLs in a lock.
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/../b/c", "v1", false, true, &found),
+              "'https://gitlab.com/a/../b/c' isn't a repository on gitlab.com; write "
+              "https://gitlab.com/GROUP/PROJECT");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://github.com/../r", "v1", false, false, &found),
+              "'https://github.com/../r' isn't a repository on github.com; write https://github.com/OWNER/REPO");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://gitlab.com/a/./b", "v1", false, true, &found),
+              "'https://gitlab.com/a/./b' isn't a repository on gitlab.com; write https://gitlab.com/GROUP/PROJECT");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://codeberg.org/a/b/c", "v1", false, true, &found),
+              "'https://codeberg.org/a/b/c' isn't a repository on codeberg.org; write "
+              "https://codeberg.org/OWNER/REPO");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://git.example.org:3000/x", "v1", true, true, &found),
+              "'https://git.example.org:3000/x' isn't a repository on git.example.org:3000; write "
+              "https://git.example.org:3000/OWNER/REPO");
+    CHECK(!found);
+    // The gitea marker on a host rig knows, in both words.
+    CHECK_STR(archive_url(&a, "https://codeberg.org/o/r", "v1", true, true, &found),
+              "'codeberg.org' is a host rig knows; leave out --gitea");
+    CHECK(!found);
+    CHECK_STR(archive_url(&a, "https://codeberg.org/o/r", "v1", true, false, &found),
+              "'codeberg.org' is a host rig knows, so its line in rig.lock takes no gitea");
+    CHECK(!found);
+    // A URL that isn't one rig fetches from is url_parse's reason.
+    CHECK_STR(archive_url(&a, "https://me@github.com/o/r", "v1", false, true, &found),
+              "'https://me@github.com/o/r' holds a user name; rig fetches only public repositories");
+    CHECK(!found);
+    arena_free(&a);
+}
+
+TEST(repo_url_normal_rules) {
+    Arena a = arena_make();
+    String normal = {}, why = {};
+    // The host in lower case, no :443, no '/' or ".git" after it.
+    CHECK(repo_url_normal(&a, str("https://GitHub.com/o/r.git/"), &normal, &why));
+    CHECK_STR(normal, "https://github.com/o/r");
+    CHECK(repo_url_normal(&a, str("https://h:443/o/r//"), &normal, &why));
+    CHECK_STR(normal, "https://h/o/r");
+    // Until none is left, so the form is its own form.
+    CHECK(repo_url_normal(&a, str("https://github.com/o/r/.git"), &normal, &why));
+    CHECK_STR(normal, "https://github.com/o/r");
+    CHECK(repo_url_normal(&a, str("https://h/o/r.git.git/"), &normal, &why));
+    CHECK_STR(normal, "https://h/o/r");
+    CHECK(repo_url_normal(&a, str("https://h:3000/o/R"), &normal, &why));
+    CHECK_STR(normal, "https://h:3000/o/R");
+    // A repository's URL has no query or fragment, nor a user.
+    CHECK(!repo_url_normal(&a, str("https://h/o/r?x=1"), &normal, &why));
+    CHECK_STR(why, "'https://h/o/r?x=1' has a query or a fragment; a repository's URL has neither");
+    CHECK(!repo_url_normal(&a, str("https://h/o/r#readme"), &normal, &why));
+    CHECK_STR(why, "'https://h/o/r#readme' has a query or a fragment; a repository's URL has neither");
+    CHECK(!repo_url_normal(&a, str("https://me@h/o/r"), &normal, &why));
+    CHECK_STR(why, "'https://me@h/o/r' holds a user name; rig fetches only public repositories");
+    // A control byte is shown escaped, as url_parse shows one, so the
+    // message stays one line and can't move the terminal's cursor.
+    CHECK(!repo_url_normal(&a, str("https://h/o/r?\x1b]0;t\x07"), &normal, &why));
+    CHECK_STR(why, "'https://h/o/r?%1B]0;t%07' has a query or a fragment; a repository's URL has neither");
+    Library_Source fragment = {str("https://github.com/o/r#\x1b[2J"), str("v1"), false};
+    Fetch_Command get = {true, {}}, fetch = {false, {}};
+    CHECK(!host_archive_url(&a, &fragment, &get, &normal, &why));
+    CHECK_STR(why, "'https://github.com/o/r#%1B[2J' has a query or a fragment; a repository's URL has neither");
+    Library_Source owner = {str("https://github.com/\x1b[2J"), str("v1"), false};
+    CHECK(!host_archive_url(&a, &owner, &fetch, &normal, &why));
+    CHECK_STR(why, "'https://github.com/%1B[2J' isn't a repository on github.com; write https://github.com/OWNER/REPO");
+    arena_free(&a);
+}
+
+// fetch_files' failure for the https:// URL `url` at `tag`, its archive
+// asked of test_net.cpp's fake transport, which gives `answers`: *why, as
+// a C string, in rig get's words when `from_get`, else rig fetch's. A
+// fetch that doesn't fail, or that names a source, fails the test.
+static const char *fetch_failed(Arena *a, const char *url, const char *tag, bool from_get, const Fake_Answer *answers,
+                                s64 count) {
+    fake_answers = answers;
+    fake_answer_count = count;
+    fake_asked = {};
+    Array<Archive_File> files = {};
+    String source = {}, why = {};
+    Library_Source library = {str(url), str(tag), false};
+    Fetch_Command command = {from_get, {}};
+    CHECK(!fetch_files(a, str("/p"), &library, &command, &files, &source, &why, fake_get_once));
+    CHECK_EQ(source.count, 0);
+    array_free(&files);
+    return string_cstr(a, why);
+}
+
+TEST(fetch_files_failures) {
+    net_permit();
+    Arena a = arena_make();
+    static const Fake_Answer answers[] = {
+        {"https://github.com/o/rig-x/archive/refs/tags/v9.tar.gz", 302,
+         "https://codeload.github.com/o/rig-x/tar.gz/refs/tags/v9", nullptr, nullptr, "", NET_ANSWER},
+        {"https://codeload.github.com/o/rig-x/tar.gz/refs/tags/v9", 404, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://codeberg.org/o/gone/archive/v1.tar.gz", 301, "https://codeberg.org/o/moved/archive/v1.tar.gz",
+         nullptr, nullptr, "", NET_ANSWER},
+        {"https://codeberg.org/o/moved/archive/v1.tar.gz", 410, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://gitlab.com/a/b/-/archive/v1/b-v1.tar.gz", 503, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://gitea.com/o/r/archive/v1.tar.gz", 403, nullptr, nullptr, nullptr, "", NET_ANSWER},
+        {"https://github.com/o/r/archive/refs/tags/v1.tar.gz", 0, nullptr, nullptr, nullptr,
+         "github.com refused the connection", NET_NO_CONNECTION},
+    };
+    s64 count = sizeof answers / sizeof answers[0];
+    // A 404 is said as the tag, with the URL that answered after the
+    // redirect, not the archive's; rig get says it alone, rig fetch after
+    // the name and tag.
+    CHECK_STR(fetch_failed(&a, "https://github.com/o/rig-x", "v9", true, answers, count),
+              "https://github.com/o/rig-x has no tag 'v9', or isn't a public repository (HTTP 404 from "
+              "https://codeload.github.com/o/rig-x/tar.gz/refs/tags/v9)");
+    CHECK_STR(fake_asked, "https://github.com/o/rig-x/archive/refs/tags/v9.tar.gz\n"
+                          "https://codeload.github.com/o/rig-x/tar.gz/refs/tags/v9\n");
+    CHECK_STR(fetch_failed(&a, "https://github.com/o/rig-x", "v9", false, answers, count),
+              ": https://github.com/o/rig-x has no tag 'v9', or isn't a public repository (HTTP 404 from "
+              "https://codeload.github.com/o/rig-x/tar.gz/refs/tags/v9)");
+    // So is a 410, a repository that's gone.
+    CHECK_STR(fetch_failed(&a, "https://codeberg.org/o/gone", "v1", true, answers, count),
+              "https://codeberg.org/o/gone has no tag 'v1', or isn't a public repository (HTTP 410 from "
+              "https://codeberg.org/o/moved/archive/v1.tar.gz)");
+    CHECK_STR(fetch_failed(&a, "https://codeberg.org/o/gone", "v1", false, answers, count),
+              ": https://codeberg.org/o/gone has no tag 'v1', or isn't a public repository (HTTP 410 from "
+              "https://codeberg.org/o/moved/archive/v1.tar.gz)");
+    // Any other status, and the transport's failure, is the archive's URL
+    // and https_get's reason.
+    CHECK_STR(fetch_failed(&a, "https://gitlab.com/a/b", "v1", true, answers, count),
+              "cannot fetch https://gitlab.com/a/b/-/archive/v1/b-v1.tar.gz: HTTP 503 (service unavailable); the "
+              "host failed, so try again later");
+    CHECK_STR(fetch_failed(&a, "https://gitlab.com/a/b", "v1", false, answers, count),
+              ": cannot fetch https://gitlab.com/a/b/-/archive/v1/b-v1.tar.gz: HTTP 503 (service unavailable); the "
+              "host failed, so try again later");
+    CHECK_STR(fetch_failed(&a, "https://gitea.com/o/r", "v1", false, answers, count),
+              ": cannot fetch https://gitea.com/o/r/archive/v1.tar.gz: HTTP 403 (forbidden); the host may be "
+              "limiting how often it's asked, so try again later");
+    CHECK_STR(fetch_failed(&a, "https://github.com/o/r", "v1", true, answers, count),
+              "cannot fetch https://github.com/o/r/archive/refs/tags/v1.tar.gz: github.com refused the connection");
+
+    // GitLab answers a project that isn't there, or isn't public, with a
+    // redirect to its sign-in page, not a 404: said as a 404 is, whatever
+    // the page answers (a 403 to rig's User-Agent, a 200 to a browser's),
+    // never as the host limiting how often it's asked.
+    static const Fake_Answer sign_in[] = {
+        {"https://gitlab.com/no-such/nope/-/archive/v1/nope-v1.tar.gz", 302, "https://gitlab.com/users/sign_in",
+         nullptr, nullptr, "", NET_ANSWER},
+        {"https://gitlab.com/users/sign_in", 403, nullptr, nullptr, nullptr, "", NET_ANSWER},
+    };
+    CHECK_STR(fetch_failed(&a, "https://gitlab.com/no-such/nope", "v1", true, sign_in, 2),
+              "https://gitlab.com/no-such/nope has no tag 'v1', or isn't a public repository (redirected to "
+              "https://gitlab.com/users/sign_in)");
+    CHECK_STR(fetch_failed(&a, "https://gitlab.com/no-such/nope", "v1", false, sign_in, 2),
+              ": https://gitlab.com/no-such/nope has no tag 'v1', or isn't a public repository (redirected to "
+              "https://gitlab.com/users/sign_in)");
+    static const Fake_Answer sign_in_page[] = {
+        {"https://gitlab.com/g/private/-/archive/v1/private-v1.tar.gz", 302, "/users/sign_in", nullptr, nullptr, "",
+         NET_ANSWER},
+        {"https://gitlab.com/users/sign_in", 200, nullptr, nullptr, nullptr, "<!DOCTYPE html>", NET_ANSWER},
+    };
+    CHECK_STR(fetch_failed(&a, "https://gitlab.com/g/private", "v1", true, sign_in_page, 2),
+              "https://gitlab.com/g/private has no tag 'v1', or isn't a public repository (redirected to "
+              "https://gitlab.com/users/sign_in)");
+    arena_free(&a);
+}
+
+// The .tar.gz of `count` entries (tests/archive_writer.cpp), with no
+// global header, as the fake transport serves it (fake_archive).
+static String served_archive(Arena *a, const Tar_Entry *entries, s64 count) {
+    Array<Tar_Entry> list = {};
+    for (s64 i = 0; i < count; i++) array_add(&list, entries[i]);
+    String archive = tar_gz(a, list, String{});
+    array_free(&list);
+    return archive;
+}
+
+TEST(fetch_files_archives) {
+    net_permit();
+    Arena a = arena_make();
+    static const Fake_Answer answers[] = {
+        {"https://git.example.org/me/rig-x/archive/v1.tar.gz", 200, nullptr, nullptr, nullptr, nullptr, NET_ANSWER},
+        {"https://github.com/o/rig-l/archive/refs/tags/v1.tar.gz", 200, nullptr, nullptr, nullptr, nullptr,
+         NET_ANSWER},
+        {"https://codeberg.org/o/r/archive/v2.tar.gz", 200, nullptr, nullptr, nullptr, "not an archive", NET_ANSWER},
+    };
+    fake_answers = answers;
+    fake_answer_count = sizeof answers / sizeof answers[0];
+    Array<Archive_File> files = {};
+    String source = {}, why = {};
+
+    // A 200's body is the archive, of at most ARCHIVE_MAX_BYTES, as much as
+    // archive_files unpacks; its files are archive_files', and its source
+    // is the archive's URL. A host rig doesn't know, marked gitea, is asked
+    // for its Gitea archive.
+    Tar_Entry module[] = {entry("rig-x-v1/", '5'), entry("rig-x-v1/module.rig", '0', "x :: 1;\n")};
+    fake_archive = served_archive(&a, module, 2);
+    fake_asked = {};
+    Library_Source marked = {str("https://git.example.org/me/rig-x"), str("v1"), true};
+    Fetch_Command get = {true, {}}, fetch = {false, {}};
+    CHECK(fetch_files(&a, str("/p"), &marked, &get, &files, &source, &why, fake_get_once));
+    CHECK_STR(fake_asked, "https://git.example.org/me/rig-x/archive/v1.tar.gz\n");
+    CHECK_EQ(fake_limit, ARCHIVE_MAX_BYTES);
+    CHECK_STR(source, "https://git.example.org/me/rig-x/archive/v1.tar.gz");
+    CHECK_EQ(files.count, 1);
+    if (files.count == 1) {
+        CHECK_STR(files[0].path, "module.rig");
+        CHECK_STR(files[0].data, "x :: 1;\n");
+    }
+    array_free(&files);
+
+    // An archive rig refuses is named by its URL, archive_files' reason
+    // after it, in rig get's words and rig fetch's alike.
+    Tar_Entry link[] = {entry("rig-l-1/", '5'), entry("rig-l-1/l.rig", '2', "", "x.rig")};
+    fake_archive = served_archive(&a, link, 2);
+    Library_Source linked = {str("https://github.com/o/rig-l"), str("v1"), false};
+    for (int from_get = 0; from_get < 2; from_get++) {
+        source = {};
+        CHECK(!fetch_files(&a, str("/p"), &linked, from_get ? &get : &fetch, &files, &source, &why, fake_get_once));
+        CHECK_STR(source, "https://github.com/o/rig-l/archive/refs/tags/v1.tar.gz");
+        CHECK_STR(why, "'rig-l-1/l.rig' is a symbolic link; rig unpacks only files and directories");
+        array_free(&files);
+    }
+    // A body that isn't gzip at all.
+    source = {};
+    Library_Source plain = {str("https://codeberg.org/o/r"), str("v2"), false};
+    CHECK(!fetch_files(&a, str("/p"), &plain, &fetch, &files, &source, &why, fake_get_once));
+    CHECK_STR(source, "https://codeberg.org/o/r/archive/v2.tar.gz");
+    CHECK_STR(why, "it isn't gzip-compressed");
+    CHECK_EQ(fake_limit, ARCHIVE_MAX_BYTES);
+    array_free(&files);
+    fake_archive = {};
+    arena_free(&a);
+}
+
+static void get_no_usage() {}
+
+// command_get_in in the project `project`, for the words `first` and
+// `second` (none when null), its archives from the fake transport: what it
+// says it did, or "status N: ERROR" when it fails, ERROR what rig get says
+// after `rig: error: `.
+static const char *get_said(Arena *a, String project, const char *first, const char *second) {
+    String words[] = {str(first), second ? str(second) : String{}};
+    String said = {}, error = {};
+    int status = command_get_in(a, {words, second ? 2 : 1, 2}, get_no_usage, project, fake_get_once, &said, &error);
+    return string_cstr(a, status ? string_printf(a, "status %d: " STR_FMT, status, STR_ARG(error)) : said);
+}
+
+// The text of the file at `path`, as a C string for CHECK_STR.
+static const char *file_text(Arena *a, String path) {
+    String text = {};
+    CHECK(os_read_file(a, path, &text));
+    return string_cstr(a, text);
+}
+
+TEST(command_get_https) {
+    // rig get of an https:// URL, its archive from the fake transport: the
+    // line it writes, its URL in its lock form and its gitea marker, and
+    // what it says. A project of the test's own, under .build/tests, and a
+    // cache of its own beside it (RIG_CACHE), never the user's.
+    net_permit();
+    Arena a = arena_make();
+    String root = string_printf(&a, ".build%ctests%ccommand_get_https", SEPARATOR, SEPARATOR);
+    CHECK(os_remove_tree(root));
+    String project = path_join(&a, root, str("p"));
+    CHECK(os_make_directories(project));
+    String lock = path_join(&a, project, str("rig.lock"));
+    Saved_Variable rig_cache = variable_save(&a, "RIG_CACHE");
+    variable_set(&a, "RIG_CACHE", string_cstr(&a, path_join(&a, os_current_directory(&a), path_join(&a, root,
+                                                                                                    str("cache")))));
+    static const Fake_Answer answers[] = {
+        {"https://git.example.org/me/rig-x/archive/v1.tar.gz", 200, nullptr, nullptr, nullptr, nullptr, NET_ANSWER},
+        {"https://git.example.org/me/rig-x/archive/v2.tar.gz", 200, nullptr, nullptr, nullptr, nullptr, NET_ANSWER},
+        {"https://codeberg.org/me/rig-x/archive/v1.tar.gz", 200, nullptr, nullptr, nullptr, nullptr, NET_ANSWER},
+    };
+    fake_answers = answers;
+    fake_answer_count = sizeof answers / sizeof answers[0];
+    Tar_Entry module[] = {entry("rig-x-v1/", '5'), entry("rig-x-v1/module.rig", '0', "x :: 1;\n")};
+    fake_archive = served_archive(&a, module, 2);
+    Array<Archive_File> files = {};
+    array_add(&files, Archive_File{str("module.rig"), str("x :: 1;\n")});
+    String checksum = tree_hash(&a, files);
+    array_free(&files);
+
+    // --gitea, in a new lock: the line has the URL's lock form, however it
+    // was typed, and the marker.
+    CHECK(os_write_file(lock, str("")));
+    fake_asked = {};
+    CHECK_STR(get_said(&a, project, "--gitea", "https://Git.Example.org/me/rig-x.git/@v1"), "added x v1");
+    CHECK_STR(fake_asked, "https://git.example.org/me/rig-x/archive/v1.tar.gz\n");
+    CHECK_STR(file_text(&a, lock),
+              string_cstr(&a, string_printf(&a,
+                                            "# rig.lock: written by rig get; commit it\n"
+                                            "rig.lock 1\n"
+                                            "x  https://git.example.org/me/rig-x  gitea  v1  " STR_FMT "\n",
+                                            STR_ARG(checksum))));
+    // Without --gitea, the lock's line keeps its marker: the line it is.
+    CHECK_STR(get_said(&a, project, "https://git.example.org/me/rig-x@v1", nullptr), "x v1 is in rig.lock already");
+
+    // --gitea on the line without the marker, at its tag, adds it.
+    String unmarked = string_printf(&a, "rig.lock 1\nx https://git.example.org/me/rig-x v1 " STR_FMT "\n",
+                                    STR_ARG(checksum));
+    CHECK(os_write_file(lock, unmarked));
+    CHECK_STR(get_said(&a, project, "--gitea", "https://git.example.org/me/rig-x@v1"), "x v1 is marked gitea now");
+    CHECK_STR(file_text(&a, lock),
+              string_cstr(&a, string_printf(&a, "rig.lock 1\nx  https://git.example.org/me/rig-x  gitea  v1  " STR_FMT
+                                                "\n",
+                                            STR_ARG(checksum))));
+
+    // A host rig knows, its line marked by hand: the marker is dropped.
+    String marked = string_printf(&a, "rig.lock 1\nx https://codeberg.org/me/rig-x gitea v1 " STR_FMT "\n",
+                                  STR_ARG(checksum));
+    CHECK(os_write_file(lock, marked));
+    CHECK_STR(get_said(&a, project, "https://codeberg.org/me/rig-x@v1", nullptr), "x v1 is no longer marked gitea");
+    CHECK_STR(file_text(&a, lock),
+              string_cstr(&a, string_printf(&a, "rig.lock 1\nx  https://codeberg.org/me/rig-x  v1  " STR_FMT "\n",
+                                            STR_ARG(checksum))));
+
+    // A line spelling the repository another way is the same library: at
+    // its tag, the line it is; at another, its URL as the lock spells it.
+    String spelled = string_printf(&a, "rig.lock 1\nx https://Git.Example.org/me/rig-x.git gitea v1 " STR_FMT "\n",
+                                   STR_ARG(checksum));
+    CHECK(os_write_file(lock, spelled));
+    CHECK_STR(get_said(&a, project, "https://git.example.org/me/rig-x@v1", nullptr), "x v1 is in rig.lock already");
+    CHECK_STR(file_text(&a, lock), string_cstr(&a, spelled));
+    CHECK_STR(get_said(&a, project, "https://git.example.org/me/rig-x@v2", nullptr), "updated x v2 (was v1)");
+    CHECK_STR(file_text(&a, lock),
+              string_cstr(&a, string_printf(&a, "rig.lock 1\nx  https://Git.Example.org/me/rig-x.git  gitea  v2  " STR_FMT
+                                                "\n",
+                                            STR_ARG(checksum))));
+
+    // Another repository serving the files a line of the lock has is
+    // refused, the lock left as it was: one tree, which two names would
+    // load twice.
+    String other = string_printf(&a, "rig.lock 1\ny https://codeberg.org/me/rig-y v1 " STR_FMT "\n",
+                                 STR_ARG(checksum));
+    CHECK(os_write_file(lock, other));
+    CHECK_STR(get_said(&a, project, "--gitea", "https://git.example.org/me/rig-x@v1"),
+              "status 1: 'x' (v1) has the files of 'y', which rig.lock has already, its checksum the same; a library "
+              "has one name in a project");
+    CHECK_STR(file_text(&a, lock), string_cstr(&a, other));
+
+    fake_archive = {};
+    variable_restore(&a, rig_cache);
+    arena_free(&a);
+}
+
+// A lock line of the library `name` at `url`, tag `tag`, marked when
+// `gitea`, for get_marks_gitea and get_lock_line.
+static Lock_Dependency get_old_line(const char *name, const char *url, const char *tag, bool gitea) {
+    return {str(name), str(url), str(tag), str(LOCK_SUM_1), {}, 0, gitea};
+}
+
+// get_marks_gitea's answer for `url` in `project`, --gitea given when
+// `gitea`.
+static bool marks_gitea(Arena *a, const Project *project, const char *url, bool gitea) {
+    Library_Source library = {str(url), str("v1"), gitea};
+    return get_marks_gitea(a, project, &library);
+}
+
+TEST(get_marks_gitea) {
+    Arena a = arena_make();
+    Lock_Dependency lines[] = {
+        get_old_line("x", "https://git.example.org/me/rig-x", "v1", true),
+        get_old_line("y", "https://git.example.org/me/rig-y", "v1", false),
+        get_old_line("z", "https://codeberg.org/o/rig-z", "v1", true),
+    };
+    Project project = {str("/p"), str("/p/rig.lock"), {}, {lines, 3, 3}, {}, {}};
+    // --gitea marks it.
+    CHECK(marks_gitea(&a, &project, "https://git.example.org/me/rig-new", true));
+    CHECK(marks_gitea(&a, &project, "https://git.example.org/me/rig-y", true));
+    // A line rig get --gitea wrote keeps its marker without it, however its
+    // URL is spelled.
+    CHECK(marks_gitea(&a, &project, "https://git.example.org/me/rig-x", false));
+    CHECK(marks_gitea(&a, &project, "https://Git.Example.org/me/rig-x.git/", false));
+    // An unmarked line, another repository, and a known host's marked line
+    // (a hand edit) give none.
+    CHECK(!marks_gitea(&a, &project, "https://git.example.org/me/rig-y", false));
+    CHECK(!marks_gitea(&a, &project, "https://git.example.org/me/rig-new", false));
+    CHECK(!marks_gitea(&a, &project, "https://codeberg.org/o/rig-z", false));
+    arena_free(&a);
+}
+
+TEST(get_lock_line) {
+    Lock_Dependency line = {};
+    // The library at its tag and the next, marked and not.
+    String url = str("https://git.example.org/me/rig-x");
+    Library_Source marked_v1 = {url, str("v1"), true}, unmarked_v1 = {url, str("v1"), false};
+    Library_Source marked_v2 = {url, str("v2"), true};
+    // No line of the name: a new one, with the marker asked for.
+    CHECK_EQ(get_lock_line(nullptr, str("x"), &marked_v1, str(LOCK_SUM_2), &line), GET_ADDED);
+    CHECK_STR(line.name, "x");
+    CHECK_STR(line.url, "https://git.example.org/me/rig-x");
+    CHECK_STR(line.tag, "v1");
+    CHECK_STR(line.checksum, LOCK_SUM_2);
+    CHECK(line.gitea);
+    CHECK_EQ(line.via.count, 0);
+    // The same tag and marker: the line it is.
+    Lock_Dependency marked = get_old_line("x", "https://git.example.org/me/rig-x", "v1", true);
+    Lock_Dependency unmarked = get_old_line("x", "https://git.example.org/me/rig-x", "v1", false);
+    CHECK_EQ(get_lock_line(&marked, str("x"), &marked_v1, str(LOCK_SUM_1), &line), GET_ALREADY);
+    CHECK_EQ(get_lock_line(&unmarked, str("x"), &unmarked_v1, str(LOCK_SUM_1), &line), GET_ALREADY);
+    // Another tag, the marker kept.
+    CHECK_EQ(get_lock_line(&marked, str("x"), &marked_v2, str(LOCK_SUM_2), &line), GET_UPDATED);
+    CHECK_STR(line.tag, "v2");
+    CHECK(line.gitea);
+    // The same tag with another marker is a change of its own: --gitea adds
+    // it, and a known host's hand-written one is dropped.
+    CHECK_EQ(get_lock_line(&unmarked, str("x"), &marked_v1, str(LOCK_SUM_1), &line), GET_MARKED);
+    CHECK(line.gitea);
+    CHECK_EQ(get_lock_line(&marked, str("x"), &unmarked_v1, str(LOCK_SUM_1), &line), GET_UNMARKED);
+    CHECK(!line.gitea);
+    // A line with a via, asked for at its tag, is a direct dependency now.
+    String via_names[] = {str("a")};
+    Lock_Dependency needed = marked;
+    needed.via = {via_names, 1, 1};
+    CHECK_EQ(get_lock_line(&needed, str("x"), &marked_v1, str(LOCK_SUM_1), &line), GET_DIRECT);
+    CHECK_EQ(line.via.count, 0);
+    CHECK(line.gitea);
 }
 
 TEST(file_url_written) {
