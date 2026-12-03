@@ -149,7 +149,9 @@
      | `wrong.host.badssl.com` | `12175`, flags `0x10` (`CERT_CN_INVALID`) | |
      | `self-signed.badssl.com`, `untrusted-root.badssl.com` | `12175`, flags `0x8` (`INVALID_CA`) | |
 
-   - **A local server** that answers plain HTTP, sends a TLS fatal alert, or closes at once gives `12030` (`ERROR_WINHTTP_CONNECTION_ERROR`) with no secure-failure flags. So on Windows only a certificate problem can be told apart as a TLS failure.
+   - **A local server** that answers plain HTTP or sends a TLS fatal alert, then reads until the client closes, gives `12175` with the channel's flag `0x80000000` (`WINHTTP_CALLBACK_STATUS_FLAG_SECURITY_CHANNEL_ERROR`), after WinHTTP has tried a second connection: `a TLS failure: the handshake with HOST failed`, as on Linux. (Task 4's tests found this; the first probe's server closed with the client's bytes unread, which sends a reset.) Only a connection reset in the handshake gives `12030` (`ERROR_WINHTTP_CONNECTION_ERROR`) with no secure-failure flags, which is `the connection to HOST was lost`.
+   - **An answer cut short** (checked over plain HTTP, Task 4's review): `Content-Length: 10`, then `four` and a clean close, is read as 4 bytes and the end, with no error, so `net_get_once` compares the body with `WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64` itself; a chunked body with no last chunk fails `WinHttpReadData` with `12152` (`ERROR_WINHTTP_INVALID_SERVER_RESPONSE`). Both are `the answer was cut short`, as on Linux.
+   - **Header values:** `WinHttpQueryHeaders` widens each byte through the system's code page (`Location: /caf\xc3\xa9` comes back as U+00C3 U+00A9 under cp1252); with `WINHTTP_QUERY_FLAG_WIRE_ENCODING` it gives the bytes as they came, which `net_get_once` asks for first.
 7. **mbedTLS 4.1.2 LTS** (probed in WSL `~/rig-scratch/p254-41`; the checksum, the counts, the layout, the error codes and the warning-free compile of the 110 files with the pinned clang re-checked at `~/rig-scratch/p254-check`):
    - **The release:**
      - `mbedtls-4.1.2.tar.bz2`, released 2026-11-16, 6.5 MB, SHA-256 `392215e5e4846df04e2f4c4516079303bd73edde837d8f3e68fb4d4d7ddf0126` (it matches the release's `mbedtls-4.1.2-sha256sum.txt`);
@@ -303,7 +305,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Sett
      - `HOST didn't answer in 30 seconds` (`12002` while connecting; the connect poll);
      - `HOST stopped sending for 60 seconds`;
      - `the connection to HOST was lost` (`12030`; `ECONNRESET`, `EPIPE`);
-     - `there's no network route to HOST` (`ENETUNREACH`, `EHOSTUNREACH`).
+     - `there's no network route to HOST` (`ENETUNREACH`, `EHOSTUNREACH`, `ENETDOWN`, `EAFNOSUPPORT`). Of a host's addresses, none of which connects, the last one's failure is said, but no route to an address never hides an earlier one's, and `getaddrinfo` is asked with `AI_ADDRCONFIG`, so a machine with IPv4 alone isn't given IPv6 addresses.
    - **A TLS failure:**
      - `a TLS failure: HOST's certificate isn't signed by an authority this system trusts` (flags `0x8`; `BADCERT_NOT_TRUSTED`);
      - `a TLS failure: HOST's certificate is for another name` (`0x10`; `CN_MISMATCH`);
@@ -321,7 +323,7 @@ The issue's Decisions are binding. These are the rest. A decision marked **(Sett
      - `a redirect to 'URL', which isn't https://`;
      - `a redirect (HTTP 302) with no Location`;
      - `it's larger than 1 GiB, which rig doesn't fetch` (the size is `archive_size_text(limit)`);
-     - `the answer was cut short`;
+     - `the answer was cut short` (on Windows, a body shorter than its `Content-Length`, or `12152` while the body is read: Fact 6);
      - `HOST's answer isn't HTTP rig reads: WHY` (on Windows, WinHTTP's `12182`, `ERROR_WINHTTP_HEADER_SIZE_OVERFLOW`, is `HOST's answer isn't HTTP rig reads: its headers are longer than 64 KiB`, as on Linux);
      - `HOST sent it encoded as 'br', which rig doesn't read`.
 10. **What the commands print** (package):
@@ -650,7 +652,7 @@ Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file);
     - `net_connection_refused`: a port bound, then closed, then asked → `NET_NO_CONNECTION`, `127.0.0.1 refused the connection`.
     - `net_tls_alert`: the reply is the fatal alert `15 03 03 00 02 02 28`.
       - On Linux, with `SSL_CERT_FILE` set to `tests/net/untrusted-ca.pem` for the test (restored after): `NET_TLS`, `a TLS failure: the handshake with 127.0.0.1 failed`.
-      - On Windows: `NET_NO_CONNECTION`, `the connection to 127.0.0.1 was lost` (Fact 6, WinHTTP's `12030`).
+      - On Windows: `NET_TLS`, `a TLS failure: the handshake with 127.0.0.1 failed` too (Fact 6: WinHTTP's `12175` with the channel's flag). The test server reads until the client closes, so it sends no reset, which would be `12030`.
     - `net_plain_http_answer`: the reply is `HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nplain`, with the same expectations as `net_tls_alert`. A TLS client never takes plain HTTP.
     - **Linux,** `net_missing_ca_file`: `SSL_CERT_FILE=/nonexistent.pem` against the alert server → `a TLS failure: SSL_CERT_FILE names '/nonexistent.pem', which holds no certificate rig can read`. The TCP connect comes first, so the server is needed.
 - [ ] **Step 2: Run them to see them fail.** Run `bin\unit-tests.exe net_` and `bin/unit-tests tls_`. Expected: compile errors, since `net_get_once` is undeclared.
@@ -716,7 +718,7 @@ Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file);
 
 ## Limitations found
 
-1. **On Windows a TLS failure other than a certificate's** (a fatal alert, plain HTTP on 443) comes back from WinHTTP as `12030`, so it's reported as `the connection to HOST was lost`, not as a TLS failure (Fact 6).
+1. **On Windows a connection reset in the handshake** comes back from WinHTTP as `12030`, which it gives for any lost connection, so it's reported as `the connection to HOST was lost`, not as a TLS failure (Fact 6). A fatal alert or plain HTTP from a server that then waits for the client is `12175` with the channel's flag, the handshake's failure, as on Linux.
 2. **DNS has no timeout of rig's on Linux.** `getaddrinfo` waits as long as the system resolver does (about 5 s per try with glibc's defaults).
 3. **Slash tags** (`release/1.0`) follow each host's documented routes, and are tested only against the URL shapes. No public repository with such a tag was found to probe.
 4. **A `#run` in the user's own program** can still open sockets through `#foreign`. That's the program's doing, not rig's, and the anti-goal is about rig's own build.
