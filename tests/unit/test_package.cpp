@@ -367,7 +367,8 @@ TEST(lock_set_dependency_gitea_column) {
 static const char *archive_url(Arena *a, const char *repo_url, const char *tag, bool gitea, bool from_get,
                                bool *found) {
     String url = {}, why = {};
-    *found = host_archive_url(a, str(repo_url), str(tag), gitea, from_get, &url, &why);
+    Library_Source library = {str(repo_url), str(tag), gitea};
+    *found = host_archive_url(a, &library, from_get, &url, &why);
     return string_cstr(a, *found ? url : why);
 }
 
@@ -518,9 +519,11 @@ TEST(repo_url_normal_rules) {
     // message stays one line and can't move the terminal's cursor.
     CHECK(!repo_url_normal(&a, str("https://h/o/r?\x1b]0;t\x07"), &normal, &why));
     CHECK_STR(why, "'https://h/o/r?%1B]0;t%07' has a query or a fragment; a repository's URL has neither");
-    CHECK(!host_archive_url(&a, str("https://github.com/o/r#\x1b[2J"), str("v1"), false, true, &normal, &why));
+    Library_Source fragment = {str("https://github.com/o/r#\x1b[2J"), str("v1"), false};
+    CHECK(!host_archive_url(&a, &fragment, true, &normal, &why));
     CHECK_STR(why, "'https://github.com/o/r#%1B[2J' has a query or a fragment; a repository's URL has neither");
-    CHECK(!host_archive_url(&a, str("https://github.com/\x1b[2J"), str("v1"), false, false, &normal, &why));
+    Library_Source owner = {str("https://github.com/\x1b[2J"), str("v1"), false};
+    CHECK(!host_archive_url(&a, &owner, false, &normal, &why));
     CHECK_STR(why, "'https://github.com/%1B[2J' isn't a repository on github.com; write https://github.com/OWNER/REPO");
     arena_free(&a);
 }
@@ -536,7 +539,8 @@ static const char *fetch_failed(Arena *a, const char *url, const char *tag, bool
     fake_asked = {};
     Array<Archive_File> files = {};
     String source = {}, why = {};
-    CHECK(!fetch_files(a, str("/p"), str(url), str(tag), false, from_get, &files, &source, &why, fake_get_once));
+    Library_Source library = {str(url), str(tag), false};
+    CHECK(!fetch_files(a, str("/p"), &library, from_get, &files, &source, &why, fake_get_once));
     CHECK_EQ(source.count, 0);
     array_free(&files);
     return string_cstr(a, why);
@@ -623,8 +627,8 @@ TEST(fetch_files_archives) {
     Tar_Entry module[] = {entry("rig-x-v1/", '5'), entry("rig-x-v1/module.rig", '0', "x :: 1;\n")};
     fake_archive = served_archive(&a, module, 2);
     fake_asked = {};
-    CHECK(fetch_files(&a, str("/p"), str("https://git.example.org/me/rig-x"), str("v1"), true, true, &files, &source,
-                      &why, fake_get_once));
+    Library_Source marked = {str("https://git.example.org/me/rig-x"), str("v1"), true};
+    CHECK(fetch_files(&a, str("/p"), &marked, true, &files, &source, &why, fake_get_once));
     CHECK_STR(fake_asked, "https://git.example.org/me/rig-x/archive/v1.tar.gz\n");
     CHECK_EQ(fake_limit, ARCHIVE_MAX_BYTES);
     CHECK_STR(source, "https://git.example.org/me/rig-x/archive/v1.tar.gz");
@@ -639,18 +643,18 @@ TEST(fetch_files_archives) {
     // after it, in rig get's words and rig fetch's alike.
     Tar_Entry link[] = {entry("rig-l-1/", '5'), entry("rig-l-1/l.rig", '2', "", "x.rig")};
     fake_archive = served_archive(&a, link, 2);
+    Library_Source linked = {str("https://github.com/o/rig-l"), str("v1"), false};
     for (int from_get = 0; from_get < 2; from_get++) {
         source = {};
-        CHECK(!fetch_files(&a, str("/p"), str("https://github.com/o/rig-l"), str("v1"), false, from_get, &files,
-                           &source, &why, fake_get_once));
+        CHECK(!fetch_files(&a, str("/p"), &linked, from_get, &files, &source, &why, fake_get_once));
         CHECK_STR(source, "https://github.com/o/rig-l/archive/refs/tags/v1.tar.gz");
         CHECK_STR(why, "'rig-l-1/l.rig' is a symbolic link; rig unpacks only files and directories");
         array_free(&files);
     }
     // A body that isn't gzip at all.
     source = {};
-    CHECK(!fetch_files(&a, str("/p"), str("https://codeberg.org/o/r"), str("v2"), false, false, &files, &source, &why,
-                       fake_get_once));
+    Library_Source plain = {str("https://codeberg.org/o/r"), str("v2"), false};
+    CHECK(!fetch_files(&a, str("/p"), &plain, false, &files, &source, &why, fake_get_once));
     CHECK_STR(source, "https://codeberg.org/o/r/archive/v2.tar.gz");
     CHECK_STR(why, "it isn't gzip-compressed");
     CHECK_EQ(fake_limit, ARCHIVE_MAX_BYTES);
@@ -774,6 +778,13 @@ static Lock_Dependency get_old_line(const char *name, const char *url, const cha
     return {str(name), str(url), str(tag), str(LOCK_SUM_1), {}, 0, gitea};
 }
 
+// get_marks_gitea's answer for `url` in `project`, --gitea given when
+// `gitea`.
+static bool marks_gitea(Arena *a, const Project *project, const char *url, bool gitea) {
+    Library_Source library = {str(url), str("v1"), gitea};
+    return get_marks_gitea(a, project, &library);
+}
+
 TEST(get_marks_gitea) {
     Arena a = arena_make();
     Lock_Dependency lines[] = {
@@ -783,25 +794,28 @@ TEST(get_marks_gitea) {
     };
     Project project = {str("/p"), str("/p/rig.lock"), {}, {lines, 3, 3}, {}, {}};
     // --gitea marks it.
-    CHECK(get_marks_gitea(&a, &project, str("https://git.example.org/me/rig-new"), true));
-    CHECK(get_marks_gitea(&a, &project, str("https://git.example.org/me/rig-y"), true));
+    CHECK(marks_gitea(&a, &project, "https://git.example.org/me/rig-new", true));
+    CHECK(marks_gitea(&a, &project, "https://git.example.org/me/rig-y", true));
     // A line rig get --gitea wrote keeps its marker without it, however its
     // URL is spelled.
-    CHECK(get_marks_gitea(&a, &project, str("https://git.example.org/me/rig-x"), false));
-    CHECK(get_marks_gitea(&a, &project, str("https://Git.Example.org/me/rig-x.git/"), false));
+    CHECK(marks_gitea(&a, &project, "https://git.example.org/me/rig-x", false));
+    CHECK(marks_gitea(&a, &project, "https://Git.Example.org/me/rig-x.git/", false));
     // An unmarked line, another repository, and a known host's marked line
     // (a hand edit) give none.
-    CHECK(!get_marks_gitea(&a, &project, str("https://git.example.org/me/rig-y"), false));
-    CHECK(!get_marks_gitea(&a, &project, str("https://git.example.org/me/rig-new"), false));
-    CHECK(!get_marks_gitea(&a, &project, str("https://codeberg.org/o/rig-z"), false));
+    CHECK(!marks_gitea(&a, &project, "https://git.example.org/me/rig-y", false));
+    CHECK(!marks_gitea(&a, &project, "https://git.example.org/me/rig-new", false));
+    CHECK(!marks_gitea(&a, &project, "https://codeberg.org/o/rig-z", false));
     arena_free(&a);
 }
 
 TEST(get_lock_line) {
     Lock_Dependency line = {};
+    // The library at its tag and the next, marked and not.
     String url = str("https://git.example.org/me/rig-x");
+    Library_Source marked_v1 = {url, str("v1"), true}, unmarked_v1 = {url, str("v1"), false};
+    Library_Source marked_v2 = {url, str("v2"), true};
     // No line of the name: a new one, with the marker asked for.
-    CHECK_EQ(get_lock_line(nullptr, str("x"), url, str("v1"), str(LOCK_SUM_2), true, &line), GET_ADDED);
+    CHECK_EQ(get_lock_line(nullptr, str("x"), &marked_v1, str(LOCK_SUM_2), &line), GET_ADDED);
     CHECK_STR(line.name, "x");
     CHECK_STR(line.url, "https://git.example.org/me/rig-x");
     CHECK_STR(line.tag, "v1");
@@ -811,23 +825,23 @@ TEST(get_lock_line) {
     // The same tag and marker: the line it is.
     Lock_Dependency marked = get_old_line("x", "https://git.example.org/me/rig-x", "v1", true);
     Lock_Dependency unmarked = get_old_line("x", "https://git.example.org/me/rig-x", "v1", false);
-    CHECK_EQ(get_lock_line(&marked, str("x"), url, str("v1"), str(LOCK_SUM_1), true, &line), GET_ALREADY);
-    CHECK_EQ(get_lock_line(&unmarked, str("x"), url, str("v1"), str(LOCK_SUM_1), false, &line), GET_ALREADY);
+    CHECK_EQ(get_lock_line(&marked, str("x"), &marked_v1, str(LOCK_SUM_1), &line), GET_ALREADY);
+    CHECK_EQ(get_lock_line(&unmarked, str("x"), &unmarked_v1, str(LOCK_SUM_1), &line), GET_ALREADY);
     // Another tag, the marker kept.
-    CHECK_EQ(get_lock_line(&marked, str("x"), url, str("v2"), str(LOCK_SUM_2), true, &line), GET_UPDATED);
+    CHECK_EQ(get_lock_line(&marked, str("x"), &marked_v2, str(LOCK_SUM_2), &line), GET_UPDATED);
     CHECK_STR(line.tag, "v2");
     CHECK(line.gitea);
     // The same tag with another marker is a change of its own: --gitea adds
     // it, and a known host's hand-written one is dropped.
-    CHECK_EQ(get_lock_line(&unmarked, str("x"), url, str("v1"), str(LOCK_SUM_1), true, &line), GET_MARKED);
+    CHECK_EQ(get_lock_line(&unmarked, str("x"), &marked_v1, str(LOCK_SUM_1), &line), GET_MARKED);
     CHECK(line.gitea);
-    CHECK_EQ(get_lock_line(&marked, str("x"), url, str("v1"), str(LOCK_SUM_1), false, &line), GET_UNMARKED);
+    CHECK_EQ(get_lock_line(&marked, str("x"), &unmarked_v1, str(LOCK_SUM_1), &line), GET_UNMARKED);
     CHECK(!line.gitea);
     // A line with a via, asked for at its tag, is a direct dependency now.
     String via_names[] = {str("a")};
     Lock_Dependency needed = marked;
     needed.via = {via_names, 1, 1};
-    CHECK_EQ(get_lock_line(&needed, str("x"), url, str("v1"), str(LOCK_SUM_1), true, &line), GET_DIRECT);
+    CHECK_EQ(get_lock_line(&needed, str("x"), &marked_v1, str(LOCK_SUM_1), &line), GET_DIRECT);
     CHECK_EQ(line.via.count, 0);
     CHECK(line.gitea);
 }

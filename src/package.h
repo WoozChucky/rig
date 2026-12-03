@@ -56,15 +56,23 @@ bool file_url_archive(Arena *a, String project_directory, String url, String tag
 //   'https://h/o/r?x=1' has a query or a fragment; a repository's URL has neither
 bool repo_url_normal(Arena *a, String url, String *normal, String *why);
 
-// The archive URL of the repository at the https:// URL `repo_url`, at
-// tag `tag`, into *archive_url, in the arena (spec 10.9), the URL taken in
-// its lock form (repo_url_normal) and its path's segments, between its
-// '/'s, read:
+// A library where rig get and rig fetch fetch it from (spec 10.9): the
+// repository or directory at `url`, at the tag `tag`, and whether its line
+// has the gitea marker, a Gitea or Forgejo server's (`gitea`,
+// Lock_Dependency.gitea, rig get --gitea). rig fetch has one from each
+// lock line, rig get from its words.
+struct Library_Source {
+    String url, tag;
+    bool gitea;
+};
+
+// The archive URL of `library`, a repository's at an https:// URL, into
+// *archive_url, in the arena (spec 10.9), the URL taken in its lock form
+// (repo_url_normal) and its path's segments, between its '/'s, read:
 //   github.com    OWNER/REPO             https://github.com/OWNER/REPO/archive/refs/tags/TAG.tar.gz
 //   gitlab.com    GROUP/.../PROJECT      https://gitlab.com/GROUP/.../PROJECT/-/archive/TAG/PROJECT-TAG'.tar.gz
 //   codeberg.org, gitea.com, and a host whose line has the gitea marker
-//   (`gitea`, Lock_Dependency.gitea, rig get --gitea), a Gitea or Forgejo
-//   server's:
+//   (Library_Source.gitea), a Gitea or Forgejo server's:
 //                 OWNER/REPO             https://HOST[:PORT]/OWNER/REPO/archive/TAG.tar.gz
 // The host is known by its name alone, in lower case: www.github.com is
 // another. GitLab's groups nest, so its PROJECT is the last segment, and
@@ -91,10 +99,9 @@ bool repo_url_normal(Arena *a, String url, String *normal, String *why);
 //   (https://gitlab.com/GROUP/PROJECT for GitLab, https://HOST/OWNER/REPO for the others)
 // or repo_url_normal's reason. A tag is a lock line's (lock_tag_is_valid),
 // which the caller checked.
-bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool from_get, String *archive_url,
-                      String *why);
+bool host_archive_url(Arena *a, const Library_Source *library, bool from_get, String *archive_url, String *why);
 
-// The files of the library at `url`, tag `tag`, appended to *files: its
+// The files of `library`, appended to *files: its
 // archive read and unpacked, every entry checked (archive_files), its top
 // directory removed. Nothing is written: the caller checks the files'
 // checksum (tree_hash) and installs them (cache_install). *source is what
@@ -104,9 +111,9 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool fr
 // net.h: only rig get and rig fetch may call this), whole, into the arena,
 // as a file:// one is read. The files' bytes are in the arena, which the
 // caller frees once the tree is installed (an archive may unpack to 1 GiB);
-// *files itself grows on the heap, for the caller's array_free. `gitea` is
-// the line's marker, and `from_get` says whether rig get asks, for an
-// https:// URL's archive (host_archive_url).
+// *files itself grows on the heap, for the caller's array_free. `from_get`
+// says whether rig get asks, for an https:// URL's archive
+// (host_archive_url).
 //
 // False with *why. When the archive was read but isn't one rig takes,
 // *source is set, and *why is archive_files' reason, which a message says
@@ -124,7 +131,7 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool fr
 // rig get's words: rig get may not know the library's name yet, so it says
 // them without one. `get_once` is the transport https_get is given: the
 // host's (net_get_once), or a unit test's fake one.
-bool fetch_files(Arena *a, String project_directory, String url, String tag, bool gitea, bool from_get,
+bool fetch_files(Arena *a, String project_directory, const Library_Source *library, bool from_get,
                  Array<Archive_File> *files, String *source, String *why, Net_Get_Once get_once);
 
 // rig fetch [--verify] (spec 10.1, 10.9): `words`, the words after "fetch",
@@ -211,14 +218,14 @@ String file_url_written(Arena *a, String url);
 // (a lock's module line is a module's name already).
 bool library_name(Arena *a, String url, String source, Array<Archive_File> files, String *name, String *why);
 
-// Whether rig get marks the line of the library at the https:// URL `url`
-// in `project`'s lock as a Gitea or Forgejo server's (spec 10.9): when
-// `gitea` (--gitea), or when its host is one rig doesn't know and a line
-// of the lock is the same repository (repo_url_normal) marked already, so
-// a line rig get --gitea wrote is updated without it. A marked line of a
+// Whether rig get marks the line of `library`, at an https:// URL, in
+// `project`'s lock as a Gitea or Forgejo server's (spec 10.9): when its
+// gitea is set (--gitea), or when its host is one rig doesn't know and a
+// line of the lock is the same repository (repo_url_normal) marked
+// already, so a line rig get --gitea wrote is updated without it. A marked line of a
 // host rig knows, which only a hand edit writes, gives no marker: rig get
 // writes that line without it.
-bool get_marks_gitea(Arena *a, const Project *project, String url, bool gitea);
+bool get_marks_gitea(Arena *a, const Project *project, const Library_Source *library);
 
 // What rig get does to the lock (get_lock_line), and what it says of it on
 // stdout.
@@ -231,13 +238,13 @@ enum Get_Change {
     GET_ALREADY,   // the name's line is the one asked for: nothing written, `NAME TAG is in rig.lock already`
 };
 
-// The line rig get writes for the library `name` at `url`, tag `tag`, its
-// files' checksum `checksum`, marked when `gitea` (get_marks_gitea), into
-// *line, with no via, where the lock's line of the name is `old` (nullptr
-// when there's none). Returns what writing it changes: a line at its tag
+// The line rig get writes for `library`, named `name`, its files' checksum
+// `checksum`, marked when its gitea is set (get_marks_gitea), into *line,
+// with no via, where the lock's line of the name is `old` (nullptr when
+// there's none). Returns what writing it changes: a line at its tag
 // with another marker is GET_MARKED or GET_UNMARKED, its via, if it had
 // one, dropped too.
-Get_Change get_lock_line(const Lock_Dependency *old, String name, String url, String tag, String checksum, bool gitea,
+Get_Change get_lock_line(const Lock_Dependency *old, String name, const Library_Source *library, String checksum,
                          Lock_Dependency *line);
 
 // rig get [--gitea] URL@TAG [as NAME] (spec 10.1, 10.9): adds the library

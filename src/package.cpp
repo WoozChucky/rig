@@ -177,11 +177,10 @@ static void package_append_url_tag(Array<u8> *out, String tag, u8 slash) {
     }
 }
 
-bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool from_get, String *archive_url,
-                      String *why) {
+bool host_archive_url(Arena *a, const Library_Source *library, bool from_get, String *archive_url, String *why) {
     String normal = {};
     Url url = {};
-    if (!repo_url_normal(a, repo_url, &normal, why) || !url_parse(a, normal, &url, why)) return false;
+    if (!repo_url_normal(a, library->url, &normal, why) || !url_parse(a, normal, &url, why)) return false;
     // The host is told by its name; it's shown with its port where a URL is
     // written for the user.
     String authority =
@@ -190,18 +189,18 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool fr
     const char *known = "(github.com, gitlab.com, codeberg.org, gitea.com)";
     // A known host's line is never marked, so a lock has one spelling of
     // it, and the marker always means a host rig doesn't know.
-    if (host != REPO_HOST_UNKNOWN && gitea) {
+    if (host != REPO_HOST_UNKNOWN && library->gitea) {
         *why = string_printf(a, from_get ? "'" STR_FMT "' is a host rig knows; leave out --gitea"
                                          : "'" STR_FMT "' is a host rig knows, so its line in rig.lock takes no gitea",
                              STR_ARG(url.host));
         return false;
     }
-    if (host == REPO_HOST_UNKNOWN && !gitea) {
+    if (host == REPO_HOST_UNKNOWN && !library->gitea) {
         if (from_get) {
             *why = string_printf(a,
                                  "'" STR_FMT "' isn't a host rig knows %s; for a Gitea or Forgejo server, write rig "
                                  "get --gitea " STR_FMT "@" STR_FMT,
-                                 STR_ARG(url.host), known, STR_ARG(normal), STR_ARG(load_shown_name(a, tag)));
+                                 STR_ARG(url.host), known, STR_ARG(normal), STR_ARG(load_shown_name(a, library->tag)));
         } else {
             *why = string_printf(a,
                                  "'" STR_FMT "' isn't a host rig knows %s; a Gitea or Forgejo server's line in "
@@ -235,7 +234,7 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool fr
     shaped = shaped && (host == REPO_HOST_GITLAB ? segments >= 2 : segments == 2);
     if (!shaped) {
         *why = string_printf(a, "'" STR_FMT "' isn't a repository on " STR_FMT "; write https://" STR_FMT "/%s",
-                             STR_ARG(url_shown(a, repo_url)), STR_ARG(authority), STR_ARG(authority),
+                             STR_ARG(url_shown(a, library->url)), STR_ARG(authority), STR_ARG(authority),
                              host == REPO_HOST_GITLAB ? "GROUP/PROJECT" : "OWNER/REPO");
         return false;
     }
@@ -244,19 +243,19 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool fr
     package_append(&out, normal);
     if (host == REPO_HOST_GITHUB) {
         package_append(&out, str("/archive/refs/tags/"));
-        package_append_url_tag(&out, tag, '/');
+        package_append_url_tag(&out, library->tag, '/');
     } else if (host == REPO_HOST_GITLAB) {
         // GitLab serves the archive under any file name: the one its own
         // pages link to is PROJECT-TAG, with a '-' for each '/' of the tag.
         package_append(&out, str("/-/archive/"));
-        package_append_url_tag(&out, tag, '/');
+        package_append_url_tag(&out, library->tag, '/');
         array_add(&out, (u8)'/');
         package_append(&out, project);
         array_add(&out, (u8)'-');
-        package_append_url_tag(&out, tag, '-');
+        package_append_url_tag(&out, library->tag, '-');
     } else {
         package_append(&out, str("/archive/"));
-        package_append_url_tag(&out, tag, '/');
+        package_append_url_tag(&out, library->tag, '/');
     }
     package_append(&out, str(".tar.gz"));
     *archive_url = string_copy(a, {out.data, out.count});
@@ -264,15 +263,16 @@ bool host_archive_url(Arena *a, String repo_url, String tag, bool gitea, bool fr
     return true;
 }
 
-bool fetch_files(Arena *a, String project_directory, String url, String tag, bool gitea, bool from_get,
+bool fetch_files(Arena *a, String project_directory, const Library_Source *library, bool from_get,
                  Array<Archive_File> *files, String *source, String *why, Net_Get_Once get_once) {
     *source = {};
+    String url = library->url, tag = library->tag;
     // An https:// URL's archive is on its host, at the host's own URL; a
     // host that isn't one rig knows, or a URL that names no repository on
     // it, is said before anything is asked of the network.
     if (package_starts_with(url, "https://")) {
         String archive_url = {}, reason = {};
-        if (host_archive_url(a, url, tag, gitea, from_get, &archive_url, &reason)) {
+        if (host_archive_url(a, library, from_get, &archive_url, &reason)) {
             // The archive, whole, in the arena: at most what archive_files
             // unpacks, as a file:// one is read whole too.
             Net_Result got = https_get(a, archive_url, ARCHIVE_MAX_BYTES, get_once);
@@ -367,8 +367,8 @@ static bool fetch_dependency(Arena *a, String project_directory, String cache, c
 
     Array<Archive_File> files = {};
     String source = {};
-    bool ok = fetch_files(a, project_directory, dependency->url, dependency->tag, dependency->gitea, false, &files,
-                          &source, &why, net_get_once);
+    Library_Source library = {dependency->url, dependency->tag, dependency->gitea};
+    bool ok = fetch_files(a, project_directory, &library, false, &files, &source, &why, net_get_once);
     if (!ok) {
         if (source.count) {
             package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(why)));
@@ -713,65 +713,68 @@ static bool same_library(Arena *a, String project_directory, String x, String y)
     return true;
 }
 
-bool get_marks_gitea(Arena *a, const Project *project, String url, bool gitea) {
+bool get_marks_gitea(Arena *a, const Project *project, const Library_Source *library) {
     // A marked line of a host rig knows, which only a hand edit writes, is
     // the line's mistake, not the user's, so its marker isn't taken (rig
     // get would say to leave out a --gitea never given).
     Url parsed = {};
     String why = {};
-    bool unknown = url_parse(a, url, &parsed, &why) && repo_host(parsed.host) == REPO_HOST_UNKNOWN;
+    bool unknown = url_parse(a, library->url, &parsed, &why) && repo_host(parsed.host) == REPO_HOST_UNKNOWN;
+    bool gitea = library->gitea;
     for (s64 i = 0; i < project->dependencies.count; i++) {
         const Lock_Dependency *line = &project->dependencies.data[i];
-        gitea = gitea || (unknown && line->gitea && same_library(a, project->directory, line->url, url));
+        gitea = gitea || (unknown && line->gitea && same_library(a, project->directory, line->url, library->url));
     }
     return gitea;
 }
 
-Get_Change get_lock_line(const Lock_Dependency *old, String name, String url, String tag, String checksum, bool gitea,
+Get_Change get_lock_line(const Lock_Dependency *old, String name, const Library_Source *library, String checksum,
                          Lock_Dependency *line) {
-    *line = {name, url, tag, checksum, {}, 0, gitea};
+    *line = {name, library->url, library->tag, checksum, {}, 0, library->gitea};
     if (!old) return GET_ADDED;
-    if (!string_eq(old->tag, tag)) return GET_UPDATED;
+    if (!string_eq(old->tag, library->tag)) return GET_UPDATED;
     // At its tag, a line whose marker isn't the one asked for is another
     // line: --gitea adds the marker rig fetch asks for, and a known host's
     // is dropped. Its via, if it had one, goes too.
-    if (old->gitea != gitea) return gitea ? GET_MARKED : GET_UNMARKED;
+    if (old->gitea != library->gitea) return library->gitea ? GET_MARKED : GET_UNMARKED;
     return old->via.count ? GET_DIRECT : GET_ALREADY;
 }
 
-// rig get's work once its words are read (command_get): the library at
-// `url` (as the lock writes it), tag `tag`, marked a Gitea or Forgejo
-// server's when `gitea` (--gitea), named `name` when `named` (as NAME),
-// into the lock of `project`. Its files are added to *files, which the
-// caller frees. Its archive is fetched with `get_once` (fetch_files), and
-// what it did is *said (command_get_in). Returns the exit status, having
-// said why it failed.
-static int get_library(Arena *a, const Project *project, String url, String tag, bool gitea, bool named,
-                       String name, Array<Archive_File> *files, Net_Get_Once get_once, String *said) {
-    String shown_url = load_shown_name(a, url);
+// rig get's work once its words are read (command_get): `asked`, its URL
+// as the lock writes it, marked a Gitea or Forgejo server's when its gitea
+// is set (--gitea), named `name` when `named` (as NAME), into the lock of
+// `project`. Its files are added to *files, which the caller frees. Its
+// archive is fetched with `get_once` (fetch_files), and what it did is
+// *said (command_get_in). Returns the exit status, having said why it
+// failed.
+static int get_library(Arena *a, const Project *project, const Library_Source *asked, bool named, String name,
+                       Array<Archive_File> *files, Net_Get_Once get_once, String *said) {
+    Library_Source library = *asked;
+    String tag = library.tag;
+    String shown_url = load_shown_name(a, library.url);
     // How the messages name the library until its files name it: by the
     // name `as NAME` gives it, else its URL's, and its tag, as rig fetch
     // does.
-    if (!named) name = url_library_name(url);
-    String library = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(load_shown_name(a, name)),
+    if (!named) name = url_library_name(library.url);
+    String shown = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(load_shown_name(a, name)),
                                    STR_ARG(load_shown_name(a, tag)));
     String why = {}, source = {}, checksum = {};
 
     // An https:// URL is fetched marked as its line will be: by --gitea, or
     // by the lock's line of it.
-    bool https = package_starts_with(url, "https://");
-    if (https) gitea = get_marks_gitea(a, project, url, gitea);
+    bool https = package_starts_with(library.url, "https://");
+    if (https) library.gitea = get_marks_gitea(a, project, &library);
 
     // The files, read and checked before anything is decided by them: an
     // https:// URL's host and shape are said first, before the network is
     // asked, and its failures alone, with no name (fetch_files).
-    if (!fetch_files(a, project->directory, url, tag, gitea, true, files, &source, &why, get_once)) {
+    if (!fetch_files(a, project->directory, &library, true, files, &source, &why, get_once)) {
         if (source.count) {
             package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(why)));
         } else if (https) {
             package_error(why);
         } else {
-            package_error(string_printf(a, STR_FMT STR_FMT, STR_ARG(library), STR_ARG(why)));
+            package_error(string_printf(a, STR_FMT STR_FMT, STR_ARG(shown), STR_ARG(why)));
         }
         return 1;
     }
@@ -791,7 +794,7 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
                                     STR_ARG(load_shown_name(a, name))));
         return 1;
     }
-    if (!named && !library_name(a, url, source, *files, &name, &why)) {
+    if (!named && !library_name(a, library.url, source, *files, &name, &why)) {
         package_error(why);
         return 1;
     }
@@ -804,7 +807,7 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
                                     STR_ARG(name)));
         return 1;
     }
-    library = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(name), STR_ARG(tag));
+    shown = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(name), STR_ARG(tag));
 
     // The lock's lines: the name's, which this one replaces when it's the
     // same library, and the library under any other name.
@@ -812,14 +815,14 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     for (s64 i = 0; i < project->dependencies.count; i++) {
         if (string_eq(project->dependencies.data[i].name, name)) old = &project->dependencies.data[i];
     }
-    if (old && !same_library(a, project->directory, old->url, url)) {
+    if (old && !same_library(a, project->directory, old->url, library.url)) {
         package_error(string_printf(a, "'" STR_FMT "' is already " STR_FMT "; choose another name with as NAME",
                                     STR_ARG(name), STR_ARG(load_shown_name(a, old->url))));
         return 1;
     }
     for (s64 i = 0; i < project->dependencies.count; i++) {
         const Lock_Dependency *other = &project->dependencies.data[i];
-        if (other != old && same_library(a, project->directory, other->url, url)) {
+        if (other != old && same_library(a, project->directory, other->url, library.url)) {
             package_error(string_printf(a, STR_FMT " is already in rig.lock as '" STR_FMT
                                            "'; a library has one name in a project",
                                         STR_ARG(shown_url), STR_ARG(other->name)));
@@ -832,7 +835,7 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
             package_error(string_printf(a,
                                         STR_FMT " has the files of '" STR_FMT "', which rig.lock has already, its "
                                                 "checksum the same; a library has one name in a project",
-                                        STR_ARG(library), STR_ARG(other->name)));
+                                        STR_ARG(shown), STR_ARG(other->name)));
             return 1;
         }
     }
@@ -840,15 +843,15 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
     // another tag changes the tag and the checksum alone, and asking for
     // the tag it has is the line it is, however the URL was typed.
     if (old) {
-        url = old->url;
-        shown_url = load_shown_name(a, url);
+        library.url = old->url;
+        shown_url = load_shown_name(a, library.url);
     }
     // The same tag with other files: the tag has moved since it was locked.
     if (old && string_eq(old->tag, tag) && !string_eq(old->checksum, checksum)) {
         package_error(string_printf(a,
                                     STR_FMT " from " STR_FMT " has the checksum " STR_FMT ", but rig.lock says " STR_FMT
                                             "; nothing was stored",
-                                    STR_ARG(library), STR_ARG(shown_url), STR_ARG(checksum), STR_ARG(old->checksum)));
+                                    STR_ARG(shown), STR_ARG(shown_url), STR_ARG(checksum), STR_ARG(old->checksum)));
         return 1;
     }
 
@@ -859,13 +862,13 @@ static int get_library(Arena *a, const Project *project, String url, String tag,
         return 1;
     }
     if (!cache_install(a, cache, checksum, *files, &why)) {
-        package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(library), STR_ARG(why)));
+        package_error(string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(shown), STR_ARG(why)));
         return 1;
     }
     // The line asked for is the lock's already: nothing to write, even in a
     // lock whose lines aren't aligned.
     Lock_Dependency line = {};
-    Get_Change change = get_lock_line(old, name, url, tag, checksum, gitea, &line);
+    Get_Change change = get_lock_line(old, name, &library, checksum, &line);
     if (change == GET_ALREADY) {
         *said = string_printf(a, STR_FMT " " STR_FMT " is in rig.lock already", STR_ARG(name), STR_ARG(tag));
         return 0;
@@ -1008,8 +1011,9 @@ int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String 
         project.own_module = {};
         project.dependencies = {};
     }
+    Library_Source library = {url, tag, gitea};
     Array<Archive_File> files = {};
-    int status = get_library(a, &project, url, tag, gitea, named, name, &files, get_once, said);
+    int status = get_library(a, &project, &library, named, name, &files, get_once, said);
     array_free(&files);
     return status;
 }
