@@ -56,7 +56,10 @@
 // name, my-lib, isn't a module's, for rig get to refuse;
 // json-badsum/v0.1.0.tar.gz, json v0.1.0 whose own lock has utf8's line at
 // a checksum no archive has (NO_TREE), for rig get to refuse once it
-// fetches utf8; and in bad/,
+// fetches utf8; json-unreachable/v0.1.0.tar.gz, json v0.1.0 whose own lock
+// has utf8's line at v9.9.9, a tag utf8 has no archive of;
+// bytes-badlock/v1.0.0.tar.gz, bytes v1.0.0 whose own lock has a third
+// line named x-y, which isn't a module's name; and in bad/,
 // TAG.tar.gz for each of the tar reader's refusals of an entry
 // (src/archive.h) and a few of a whole archive's (a header's checksum, data
 // cut short, no tar, a base-256 size, no gzip, a wrong CRC-32), each with the
@@ -329,29 +332,37 @@
 // beside it, the tree kept. get_an_empty_lock: an empty rig.lock is written
 // as a new one. get_through_a_linked_lock (Linux): a rig.lock that is a
 // link stays one, the file it reaches written, its mode kept.
-// Then the cases of libraries' own locks (issue #255), each getting json
-// first in an app with no lock, which adds json and, via it, utf8 and
-// bytes, the lines its lock reaches: get_follows_dependencies, the lock,
-// the cache, and a program calling through json into utf8 and bytes;
-// get_adds_to_via, chess v1.1.0, which needs that utf8, joins their via,
-// bytes' through utf8's own lock; get_conflict, chess v1.0.0, which needs
-// utf8 v2.0.0, is a clash, nothing written, neither the lock nor a tree;
-// get_settles_by_direct, a direct utf8 v2.0.0 settles it, said as kept,
-// chess v1.0.0 then added and the program built with utf8 2.0.0;
-// get_direct_of_a_via, utf8 at json's tag made direct, bytes then via json
-// and utf8, and again nothing written; get_fetches_what_the_cache_lacks,
-// a lock of json's lines and an empty cache, whose trees rig get of chess
-// fetches to read their locks, and installs; get_dependency_checksum,
-// json-badsum, whose lock gives utf8 a checksum its archive hasn't,
-// refused naming that lock, nothing written; and fetch_with_via_lines, rig
-// fetch of json's lines, via ones as direct ones. Existing get cases whose
-// lock has a direct line no archive holds, at NO_TREE, first make
-// CACHE/NO_TREE, an empty tree with no lock, since rig get now reads every
-// direct line's own lock (get_updates, get_keeps_a_hand_written_lock).
-// The cases that run rig with no lock aren't run when a directory above
-// them has one (expect_no_lock_above). Every case so far stays on the machine: the
-// https:// URLs they fetch are refused before a connection, or are
-// 127.0.0.1's.
+// Then the cases of libraries' own locks (issue #255), the first five
+// getting json first in an app with no lock (get_json), which adds json
+// and, via it, utf8 and bytes, the lines its lock reaches:
+// get_follows_dependencies, the lock, the cache, and a program calling
+// through json into utf8 and bytes; get_adds_to_via, chess v1.1.0, which
+// needs that utf8, joins their via, bytes' through utf8's own lock;
+// get_conflict, chess v1.0.0, which needs utf8 v2.0.0, is a clash, nothing
+// written, neither the lock nor a tree; get_settles_by_direct, a direct
+// utf8 v2.0.0 settles it, said as kept, chess v1.0.0 then added and the
+// program built with utf8 2.0.0; get_direct_of_a_via, utf8 at json's tag
+// made direct, bytes then via json and utf8, and again nothing written.
+// Then get_fetches_what_the_cache_lacks, a lock of json's lines and an
+// empty cache, whose trees rig get of chess fetches to read their locks,
+// and installs; get_dependency_checksum, json-badsum got as json, whose
+// lock gives utf8 a checksum its archive hasn't, refused naming that lock,
+// nothing written; get_dependency_unreachable, json-unreachable got as
+// json, whose lock names a tag utf8 has no archive of, refused as rig fetch
+// says it, nothing written; get_direct_line_checksum, a lock whose json
+// line has a checksum json's archive hasn't, refused naming rig.lock;
+// get_reads_a_cached_lock_that_isnt_right, a cached tree's hand-made lock,
+// refused at its path in the cache, and get_fetches_a_lock_that_isnt_right,
+// bytes-badlock's, refused at its archive's; get_drops_what_nothing_needs,
+// chess v1.1.0 then v1.0.0, which moves utf8 and removes bytes; and
+// fetch_with_via_lines, rig fetch of json's lines, via ones as direct
+// ones. Existing get cases whose lock has a direct line no archive holds,
+// at NO_TREE, first make CACHE/NO_TREE, an empty tree with no lock, since
+// rig get now reads every direct line's own lock (get_updates,
+// get_keeps_a_hand_written_lock). The cases that run rig with no lock
+// aren't run when a directory above them has one (expect_no_lock_above).
+// Every case so far stays on the machine: the https:// URLs they fetch are
+// refused before a connection, or are 127.0.0.1's.
 //
 // Then the network cases, lock cases too, which fetch over HTTPS from
 // github.com, each rig given NETWORK_TIMEOUT. They run only when
@@ -5402,6 +5413,8 @@ static const char *UTF8_V200 = "sha256-abadc1ee8565c170713a46587b2487fadf63972f4
 static const char *JSON_V010 = "sha256-11aa08ac0df0889aca8a2dcbd2ee06341ef20136cabd5f0bc4c9dd97b3287dcb";
 static const char *CHESS_V100 = "sha256-2172569817450f9e2db534a1e1f018be41540a472664e5ee4c6133b34de9a7bc";
 static const char *CHESS_V110 = "sha256-c5b444b0e896724488ce4b707057f55c2ab9574fe1368da579405faee3b25494";
+// bytes v1.0.0 with a lock line named x-y, as bytes-badlock packs it.
+static const char *BYTES_BADLOCK = "sha256-b32bb576cb01eefc103fb5b2f184e68e9da55bb2f1941ca36b157e3ebe1ed7ac";
 
 // `path` as a file:// URL's directory writes it (spec 10.9): '/' for each
 // separator, a space as %20 and a '%' as %25, so a checkout under a path
@@ -5658,9 +5671,11 @@ static String pack_bad_archives(Arena *a) {
 // into .build/tests/archives/LIB/TAG.tar.gz, greetings v0.1.0 again with
 // "Howdy, " for "Hello, " as greetings-tampered/v0.1.0.tar.gz, rig-shout
 // v1.0.0 again as rig-my-lib/v1.0.0.tar.gz, json v0.1.0 again with its
-// lock's utf8 line at NO_TREE as json-badsum/v0.1.0.tar.gz, the bad ones,
-// and bad/no_module.tar.gz, a tree with no module.rig. {} when they're all
-// written, otherwise why not.
+// lock's utf8 line at NO_TREE as json-badsum/v0.1.0.tar.gz, and with it at
+// v9.9.9 as json-unreachable/v0.1.0.tar.gz, bytes v1.0.0 again
+// with a third lock line named x-y as bytes-badlock/v1.0.0.tar.gz, the bad
+// ones, and bad/no_module.tar.gz, a tree with no module.rig. {} when
+// they're all written, otherwise why not.
 static String pack_test_archives(Arena *a) {
     os_remove_tree(str(".build/tests/archives"));
     os_make_directory(str(".build/tests/archives"));
@@ -5694,6 +5709,18 @@ static String pack_test_archives(Arena *a) {
     if (!why.count) {
         why = pack_library(a, str("tests/archives/json/v0.1.0"), str("json-badsum-v0.1.0"),
                            str(".build/tests/archives/json-badsum/v0.1.0.tar.gz"), "rig.lock", UTF8_V120, NO_TREE);
+    }
+    if (!why.count) {
+        why = pack_library(a, str("tests/archives/json/v0.1.0"), str("json-unreachable-v0.1.0"),
+                           str(".build/tests/archives/json-unreachable/v0.1.0.tar.gz"), "rig.lock", "v1.2.0",
+                           "v9.9.9");
+    }
+    if (!why.count) {
+        const char *bad = string_cstr(a, string_printf(a, "module bytes\nx-y  file://../bytes  v1.0.0  %s\n",
+                                                       BYTES_V100));
+        why = pack_library(a, str("tests/archives/bytes/v1.0.0"), str("bytes-badlock-v1.0.0"),
+                           str(".build/tests/archives/bytes-badlock/v1.0.0.tar.gz"), "rig.lock", "module bytes\n",
+                           bad);
     }
     if (!why.count) why = pack_bad_archives(a);
     if (!why.count) {
@@ -7489,6 +7516,143 @@ static String get_dependency_checksum_test(Arena *a, String rig) {
     return expect_cache(a, c.cache, "");
 }
 
+// get_dependency_unreachable: json-unreachable, json whose own lock has
+// utf8's line at v9.9.9, a tag utf8 has no archive of, is refused once
+// utf8's archive can't be read, as rig fetch says it, and nothing is
+// written: no lock, and no tree (neither json's nor bytes', fetched before
+// utf8).
+static String get_dependency_unreachable_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-dependency-unreachable");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "json-unreachable", "v0.1.0", "json")) return why;
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    why = expect_result(a, "rig get of json-unreachable", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: 'utf8' (v9.9.9): cannot read '" STR_FMT "%cutf8%cv9.9.9.tar.gz': "
+                                      STR_FMT "\n",
+                                      STR_ARG(ARCHIVES), separator, separator, STR_ARG(no_such_file_message(a))));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of json-unreachable", nullptr);
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// get_direct_line_checksum: a lock whose json line has a checksum json's
+// archive hasn't, and an empty cache: rig get of chess fetches json's tree
+// to read its lock, and refuses it, naming the project's lock, which gave
+// the checksum; the lock is left as it was, and no tree is stored.
+static String get_direct_line_checksum_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-direct-line-checksum");
+    String line = string_printf(a, "json " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "json")), NO_TREE);
+    String lock = string_printf(a, "rig.lock 1\n" STR_FMT, STR_ARG(line));
+    String why = write_case_lock(a, &c, line);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, c.dir, &r, &why, "chess", "v1.1.0")) return why;
+    why = expect_result(a, "rig get of chess", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: 'json' (v0.1.0) from " STR_FMT " has the checksum %s, but rig.lock "
+                                      "says %s; nothing was stored\n",
+                                      STR_ARG(archives_url(a, "json")), JSON_V010, NO_TREE));
+    if (why.count) return why;
+    why = expect_lock(a, c.dir, "rig get of chess", string_cstr(a, lock));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// get_reads_a_cached_lock_that_isnt_right: a lock whose json line's tree
+// is in the cache, its rig.lock made by hand with a line named x-y: rig get
+// of chess reads that lock, trusting the tree by its name, and refuses it,
+// naming the file at its line; the lock is left as it was, and chess's
+// tree isn't stored.
+static String get_reads_a_cached_lock_that_isnt_right_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-cached-lock");
+    String line = string_printf(a, "json " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "json")), JSON_V010);
+    String lock = string_printf(a, "rig.lock 1\n" STR_FMT, STR_ARG(line));
+    String why = write_case_lock(a, &c, line);
+    if (why.count) return why;
+    String own = string_printf(a, "rig.lock 1\nmodule json\nx-y  file://../utf8  v1.2.0  %s\n", UTF8_V120);
+    if (!write_test_file(string_printf(a, STR_FMT "/%s/rig.lock", STR_ARG(c.cache), JSON_V010), own)) {
+        return string_printf(a, "can't write the cached tree's rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    if (!rig_get(a, rig, c.dir, &r, &why, "chess", "v1.1.0")) return why;
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    why = expect_result(a, "rig get of chess", &r, 1, {},
+                        string_printf(a, "rig: error: " STR_FMT "%c%s%crig.lock:3: 'x-y' isn't a module's name\n",
+                                      STR_ARG(c.cache), separator, JSON_V010, separator));
+    if (why.count) return why;
+    why = expect_lock(a, c.dir, "rig get of chess", string_cstr(a, lock));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, JSON_V010);
+}
+
+// get_fetches_a_lock_that_isnt_right: a lock whose bytes line is
+// bytes-badlock's, whose own lock has a line named x-y, and an empty cache:
+// rig get of greetings fetches bytes' tree to read its lock, and refuses
+// it, naming bytes' archive, not greetings', at the line; the lock is left
+// as it was, and no tree is stored.
+static String get_fetches_a_lock_that_isnt_right_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-fetched-lock");
+    String line = string_printf(a, "bytes " STR_FMT " v1.0.0 %s\n", STR_ARG(archives_url(a, "bytes-badlock")),
+                                BYTES_BADLOCK);
+    String lock = string_printf(a, "rig.lock 1\n" STR_FMT, STR_ARG(line));
+    String why = write_case_lock(a, &c, line);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, c.dir, &r, &why, "greetings", "v0.1.0")) return why;
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    why = expect_result(a, "rig get of greetings", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: " STR_FMT "%cbytes-badlock%cv1.0.0.tar.gz's rig.lock:3: 'x-y' isn't "
+                                      "a module's name\n",
+                                      STR_ARG(ARCHIVES), separator, separator));
+    if (why.count) return why;
+    why = expect_lock(a, c.dir, "rig get of greetings", string_cstr(a, lock));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// get_drops_what_nothing_needs: rig get of chess v1.1.0, in an app with no
+// lock, adds utf8 v1.2.0 and bytes via chess; then rig get of chess v1.0.0,
+// whose lock needs utf8 v2.0.0, which needs nothing, moves utf8 to v2.0.0
+// and removes bytes, each said. Both tags' trees stay in the cache.
+static String get_drops_what_nothing_needs_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-drops");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
+    why = expect_result(a, "rig get of chess v1.1.0", &r, 0,
+                        str("added chess v1.1.0\nadded bytes v1.0.0 via chess\nadded utf8 v1.2.0 via chess\n"), {});
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.0.0")) return why;
+    why = expect_result(a, "rig get of chess v1.0.0", &r, 0,
+                        str("updated chess v1.0.0 (was v1.1.0)\nremoved bytes v1.0.0, which nothing needs now\n"
+                            "updated utf8 v2.0.0 (was v1.2.0) via chess\n"),
+                        {});
+    if (why.count) return why;
+    const Expected_Line lines[] = {
+        {"chess", "chess", "v1.0.0", CHESS_V100, nullptr},
+        {"utf8", "utf8", "v2.0.0", UTF8_V200, "chess"},
+    };
+    why = expect_lock(a, app, "rig get of chess v1.0.0", string_cstr(a, expected_lock(a, lines, 2)));
+    if (why.count) return why;
+    return expect_cache(a, c.cache,
+                        string_cstr(a, string_printf(a, "%s %s %s %s %s", CHESS_V100, UTF8_V120, BYTES_V100,
+                                                     UTF8_V200, CHESS_V110)));
+}
+
 // fetch_with_via_lines: rig fetch of a lock with via lines, and an empty
 // cache, fetches every line in the lock's order, via ones as direct ones.
 static String fetch_with_via_lines_test(Arena *a, String rig) {
@@ -7680,6 +7844,11 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skip
         {"get_direct_of_a_via", get_direct_of_a_via_test},
         {"get_fetches_what_the_cache_lacks", get_fetches_what_the_cache_lacks_test},
         {"get_dependency_checksum", get_dependency_checksum_test},
+        {"get_dependency_unreachable", get_dependency_unreachable_test},
+        {"get_direct_line_checksum", get_direct_line_checksum_test},
+        {"get_reads_a_cached_lock_that_isnt_right", get_reads_a_cached_lock_that_isnt_right_test},
+        {"get_fetches_a_lock_that_isnt_right", get_fetches_a_lock_that_isnt_right_test},
+        {"get_drops_what_nothing_needs", get_drops_what_nothing_needs_test},
         {"fetch_with_via_lines", fetch_with_via_lines_test},
     };
     const Case network_cases[] = {

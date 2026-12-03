@@ -1260,7 +1260,7 @@ struct Fetched_Tree {
     String name, tag;           // its lock line's, for the order it's installed in and its messages
     String checksum;            // its files', checked against its line's
     String source;              // fetch_files' *source: the archive's path or URL
-    Array<Archive_File> files;  // in the arena
+    Array<Archive_File> files;  // the target's: get_library's *files, its caller's to free; the others' in the arena
 };
 
 // The lock that gave a line its checksum, for the message of a fetched
@@ -1280,7 +1280,7 @@ struct Lock_Trees {
     bool fetch;                // rig get: a tree the cache lacks is fetched; rig remove: it's refused
     String project_directory;  // which relative file:// URLs are the project's from
     Net_Get_Once get_once;     // how an https:// archive is fetched (fetch_files)
-    Array<Fetched_Tree> fetched;  // on the heap, the files in the arena
+    Array<Fetched_Tree> fetched;  // on the heap; the target's files get_library's caller's, the others' in the arena
     Array<Lock_Giver> givers;     // on the heap: the direct lines' checksums, then each a library's lock gave
                                   // first
 };

@@ -991,6 +991,26 @@ TEST(command_get_https) {
               string_cstr(&a, string_printf(&a, "rig.lock 1\nx  https://codeberg.org/me/rig-x  v1  " STR_FMT "\n",
                                             STR_ARG(checksum))));
 
+    // A line via another library, asked for at its tag with the marker
+    // changed, is a direct one too, written without its via.
+    CHECK(os_write_file(lock, string_printf(&a, "rig.lock 1\nx https://git.example.org/me/rig-x v1 " STR_FMT
+                                                " via y\n",
+                                            STR_ARG(checksum))));
+    CHECK_STR(get_said(&a, project, "--gitea", "https://git.example.org/me/rig-x@v1"),
+              "x v1 is marked gitea now; it's a direct dependency now");
+    CHECK_STR(file_text(&a, lock),
+              string_cstr(&a, string_printf(&a, "rig.lock 1\nx  https://git.example.org/me/rig-x  gitea  v1  " STR_FMT
+                                                "\n",
+                                            STR_ARG(checksum))));
+    CHECK(os_write_file(lock, string_printf(&a, "rig.lock 1\nx https://codeberg.org/me/rig-x gitea v1 " STR_FMT
+                                                " via y\n",
+                                            STR_ARG(checksum))));
+    CHECK_STR(get_said(&a, project, "https://codeberg.org/me/rig-x@v1", nullptr),
+              "x v1 is no longer marked gitea; it's a direct dependency now");
+    CHECK_STR(file_text(&a, lock),
+              string_cstr(&a, string_printf(&a, "rig.lock 1\nx  https://codeberg.org/me/rig-x  v1  " STR_FMT "\n",
+                                            STR_ARG(checksum))));
+
     // A line spelling the repository another way is the same library: at
     // its tag, the line it is; at another, its URL as the lock spells it.
     String spelled = string_printf(&a, "rig.lock 1\nx https://Git.Example.org/me/rig-x.git gitea v1 " STR_FMT "\n",
