@@ -17,7 +17,8 @@
 // (command_remove_in), in a project and a cache of the test's own; and rig
 // vendor's marker (vendor_marker, vendor_marker_read), and what rig vendor
 // refuses, writes and says (command_vendor_in), when its writing fails too,
-// through its hook (vendor_install_before_rename). Uses test_os.cpp's
+// through its hooks (vendor_install_after_write,
+// vendor_install_before_rename). Uses test_os.cpp's
 // make_directory_link and reason. The commands themselves are tested end
 // to end, by bin/run-tests's lock cases (tests/runner.cpp).
 
@@ -2073,15 +2074,33 @@ static const char *names_in(Arena *a, String directory) {
     return string_cstr(a, listed);
 }
 
-// What command_vendor_rules' hooks into rig vendor's writing do: remove
-// the new copy's temporary directory, so it can't be renamed into place;
-// put a file where it goes, so neither it nor the old copy can be; or keep
-// the old copy, renamed aside, from being removed after (on Linux a mode,
-// on Windows a file in it held open without FILE_SHARE_DELETE).
+// What command_vendor_rules' hooks into rig vendor's writing do: change
+// module.rig in the new copy's temporary directory when it's
+// vendor_changed, so it no longer hashes to its line's checksum; put a
+// directory where its marker goes, so the marker can't be written; remove
+// that temporary directory, so it can't be renamed into place; put a file
+// where it goes, so neither it nor the old copy can be; or keep the old
+// copy, renamed aside, from being removed after (on Linux a mode, on
+// Windows a file in it held open without FILE_SHARE_DELETE).
+static String vendor_changed;
 static String vendor_old;
 #ifdef _WIN32
 static HANDLE vendor_held = INVALID_HANDLE_VALUE;
 #endif
+
+static void vendor_file_changed(String partial) {
+    Arena scratch = arena_make(1024);
+    if (string_eq(partial, vendor_changed)) {
+        os_write_file(path_join(&scratch, partial, str("module.rig")), str("changed :: 1;\n"));
+    }
+    arena_free(&scratch);
+}
+
+static void vendor_marker_in_the_way(String partial) {
+    Arena scratch = arena_make(1024);
+    os_make_directory(path_join(&scratch, partial, str(".rig-vendor")));
+    arena_free(&scratch);
+}
 
 static void vendor_partial_gone(String partial, [[maybe_unused]] String copy) {
     os_remove_tree(partial);
@@ -2107,7 +2126,8 @@ TEST(command_vendor_rules) {
     // rig vendor in a project of the test's own, under .build/tests, and a
     // cache of its own beside it (RIG_CACHE), never the user's, its trees
     // made by hand, each hashed to its name: json v0.1.0 and v0.2.0, utf8,
-    // and two whose top holds a file named as rig vendor's marker.
+    // two whose top holds a file named as rig vendor's marker, and the one
+    // vendor_file_changed makes of a copy, whose checksum it then has.
     Arena a = arena_make();
     String root = string_printf(&a, ".build%ctests%ccommand_vendor_rules", SEPARATOR, SEPARATOR);
     CHECK(os_remove_tree(root));
@@ -2123,6 +2143,7 @@ TEST(command_vendor_rules) {
     String utf8 = vendor_tree(&a, cache, "utf8 :: 1;\n");
     String marked = vendor_tree(&a, cache, "odd :: 1;\n", ".rig-vendor");
     String upper = vendor_tree(&a, cache, "odd :: 2;\n", ".RIG-VENDOR");
+    String changed = vendor_tree(&a, cache, "changed :: 1;\n");
     String modules = path_join(&a, path_absolute(&a, os_current_directory(&a), project, HOST_IS_WINDOWS),
                                str("modules"));
     String json = path_join(&a, modules, str("json"));
@@ -2207,9 +2228,56 @@ TEST(command_vendor_rules) {
     CHECK(os_remove_tree(path_join(&a, modules, str("odd"))));
 #endif
 
-    // json moved to v0.2.0, its copy to be replaced. When the new copy
-    // can't be renamed into place, the old one is put back, byte for byte,
-    // and nothing else is left.
+    // A tree the cache lacks is to be fetched first. A link at its name
+    // (on Windows a junction), or a file, put there by hand, is said as a
+    // build says it, since rig fetch would only refuse it. Nothing is
+    // written.
+    String missing = str("sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    String missing_tree = cache_tree_path(&a, cache, missing);
+    String missing_line = string_printf(&a, "linked file://m/linked v1.0.0 " STR_FMT "\n", STR_ARG(missing));
+    CHECK(os_write_file(lock, string_printf(&a, "rig.lock 1\n%s" STR_FMT "%s", json_line_1, STR_ARG(missing_line),
+                                            utf8_line)));
+    CHECK_STR(vendor_said(&a, project),
+              "status 1: 'linked' (v1.0.0) isn't in the cache; run rig fetch, then rig vendor");
+    CHECK(make_directory_link(&a, missing_tree, root));
+    CHECK_STR(vendor_said(&a, project),
+              string_cstr(&a, string_printf(&a,
+                                            "status 1: 'linked' (v1.0.0) is a link in the cache, at " STR_FMT
+                                            "; delete it and run rig fetch",
+                                            STR_ARG(missing_tree))));
+    CHECK(os_remove_tree(missing_tree));
+    CHECK(os_write_file(missing_tree, str("a file\n")));
+    CHECK_STR(vendor_said(&a, project),
+              string_cstr(&a, string_printf(&a,
+                                            "status 1: 'linked' (v1.0.0) isn't a directory in the cache, at " STR_FMT
+                                            "; delete it and run rig fetch",
+                                            STR_ARG(missing_tree))));
+    CHECK(os_remove_tree(missing_tree));
+    CHECK_STR(names_in(&a, modules), "json utf8");
+
+    // A failure after a copy made in the same run leaves that copy: json's
+    // made, then utf8's, changed once written, refused as it's hashed back,
+    // with nothing of it left.
+    CHECK(os_write_file(lock, lock_1));
+    CHECK(os_remove_tree(modules));
+    unsigned long long pid = (unsigned long long)os_process_id();
+    vendor_changed = path_join(&a, modules, string_printf(&a, ".utf8.partial-%llu", pid));
+    vendor_install_after_write = vendor_file_changed;
+    CHECK_STR(vendor_said(&a, project),
+              string_cstr(&a, string_printf(&a,
+                                            "vendored json v0.1.0\nstatus 1: 'utf8' (v1.2.0): what was written has "
+                                            "the checksum " STR_FMT ", not " STR_FMT,
+                                            STR_ARG(changed), STR_ARG(utf8))));
+    vendor_install_after_write = nullptr;
+    CHECK_STR(names_in(&a, modules), "json");
+    CHECK_STR(names_in(&a, json), ".rig-vendor module.rig");
+    CHECK_STR(file_text(&a, path_join(&a, json, str("module.rig"))), "json :: 1;\n");
+    CHECK_STR(vendor_said(&a, project), "json v0.1.0 is vendored already\nvendored utf8 v1.2.0");
+
+    // json moved to v0.2.0, its copy to be replaced. When the new copy's
+    // files are changed once written, or its marker can't be written, or
+    // it can't be renamed into place, the old one is left or put back, byte
+    // for byte, and nothing else is left.
 #ifdef _WIN32
     const u32 GONE = ERROR_FILE_NOT_FOUND, THERE = ERROR_ALREADY_EXISTS;
 #else
@@ -2218,6 +2286,30 @@ TEST(command_vendor_rules) {
     String old_marker = {};
     CHECK(os_read_file(&a, path_join(&a, json, str(".rig-vendor")), &old_marker));
     CHECK(os_write_file(lock, string_printf(&a, "rig.lock 1\n%s%s", json_line_2, utf8_line)));
+    vendor_changed = path_join(&a, modules, string_printf(&a, ".json.partial-%llu", pid));
+    vendor_install_after_write = vendor_file_changed;
+    CHECK_STR(vendor_said(&a, project),
+              string_cstr(&a, string_printf(&a,
+                                            "status 1: 'json' (v0.2.0): what was written has the checksum " STR_FMT
+                                            ", not " STR_FMT,
+                                            STR_ARG(changed), STR_ARG(json_2))));
+    CHECK_STR(names_in(&a, modules), "json utf8");
+    CHECK_STR(names_in(&a, json), ".rig-vendor module.rig");
+    CHECK_STR(file_text(&a, path_join(&a, json, str("module.rig"))), "json :: 1;\n");
+    CHECK_STR(file_text(&a, path_join(&a, json, str(".rig-vendor"))), string_cstr(&a, old_marker));
+#ifdef _WIN32
+    const u32 DIRECTORY = ERROR_ACCESS_DENIED;
+#else
+    const u32 DIRECTORY = EISDIR;
+#endif
+    vendor_install_after_write = vendor_marker_in_the_way;
+    CHECK_STR(vendor_said(&a, project),
+              string_cstr(&a, string_printf(&a, "status 1: 'json' (v0.2.0): cannot write '" STR_FMT "': %s",
+                                            STR_ARG(path_join(&a, vendor_changed, str(".rig-vendor"))),
+                                            reason(&a, DIRECTORY))));
+    vendor_install_after_write = nullptr;
+    CHECK_STR(names_in(&a, modules), "json utf8");
+    CHECK_STR(file_text(&a, path_join(&a, json, str("module.rig"))), "json :: 1;\n");
     vendor_install_before_rename = vendor_partial_gone;
     CHECK_STR(vendor_said(&a, project),
               string_cstr(&a, string_printf(&a, "status 1: 'json' (v0.2.0): cannot write '" STR_FMT "': %s",

@@ -2066,9 +2066,9 @@ struct Vendor_Line {
 // line to copy, its tree in the cache, *cache, found once one is needed
 // (cache_directory), so a project whose copies are all there needs none.
 // False with *why, the whole message, for a line rig vendor refuses:
-//   - a NAME that is no directory holding a marker of the line's name, the
-//     project's own module or a file: `'PROJECT/modules/json' isn't a copy
-//     rig vendor made; move it away to vendor json`;
+//   - a NAME that is no directory holding a marker of the line's name, a
+//     module of the project's own or a file: `'PROJECT/modules/json' isn't a
+//     copy rig vendor made; move it away to vendor json`;
 //   - a copy whose files, the marker left out, no longer have the marker's
 //     checksum, edited since: `'PROJECT/modules/json' has changed since rig
 //     vendor wrote it; move it away to vendor json again`, or one that can't
@@ -2077,7 +2077,10 @@ struct Vendor_Line {
 //   - the cache directory (cache_directory);
 //   - a tree the cache lacks: `'json' (v0.1.0) isn't in the cache; run rig
 //     fetch, then rig vendor` (it never fetches: only rig get and rig fetch
-//     reach the network);
+//     reach the network); a link at the tree's name, or a file, as a build
+//     says it: `'json' (v0.1.0) is a link in the cache, at CACHE/sha256-HEX;
+//     delete it and run rig fetch`, or `... isn't a directory in the cache,
+//     at CACHE/sha256-HEX; ...`;
 //   - a tree that isn't its checksum's any more, tree_verified's message, as
 //     rig fetch --verify says it: what's copied gets committed, so it's
 //     hashed from the disk, not trusted by its name as a build trusts it;
@@ -2124,9 +2127,22 @@ static bool vendor_check(Arena *a, String modules, String *cache, const Lock_Dep
     }
     if (!cache->count && !cache_directory(a, cache, why)) return false;
     String tree = cache_tree_path(a, *cache, line->checksum);
-    if (os_file_kind(tree) != FILE_KIND_DIRECTORY) {
+    File_Kind tree_kind = os_file_kind(tree);
+    if (tree_kind == FILE_KIND_NONE) {
         *why = string_printf(a, STR_FMT " isn't in the cache; run rig fetch, then rig vendor",
                              STR_ARG(dependency_shown(a, line)));
+        return false;
+    }
+    // Anything else there that isn't a directory, a link or a file put by
+    // hand, is said as a build says it: rig fetch would only refuse it.
+    if (tree_kind == FILE_KIND_LINK) {
+        *why = string_printf(a, STR_FMT " is a link in the cache, at " STR_FMT "; delete it and run rig fetch",
+                             STR_ARG(dependency_shown(a, line)), STR_ARG(tree));
+        return false;
+    }
+    if (tree_kind != FILE_KIND_DIRECTORY) {
+        *why = string_printf(a, STR_FMT " isn't a directory in the cache, at " STR_FMT "; delete it and run rig fetch",
+                             STR_ARG(dependency_shown(a, line)), STR_ARG(tree));
         return false;
     }
     if (!tree_verified(a, line, tree, why)) return false;
@@ -2192,6 +2208,7 @@ static bool vendor_copy_files(Arena *a, String from, String to, String *why) {
     return ok;
 }
 
+void (*vendor_install_after_write)(String partial) = nullptr;
 void (*vendor_install_before_rename)(String partial, String copy) = nullptr;
 
 // Puts `plan`'s line's tree from `cache` in `modules`, as NAME, by these
@@ -2228,6 +2245,7 @@ static bool vendor_install(Arena *a, String modules, String cache, const Vendor_
     // One of this process's id can only be a killed rig's that had it.
     os_remove_tree(partial);
     bool ok = vendor_copy_files(a, cache_tree_path(a, cache, line->checksum), partial, why);
+    if (ok && vendor_install_after_write) vendor_install_after_write(partial);
     String marker = path_join(a, partial, str(VENDOR_MARKER));
     if (ok && !os_write_file(marker, vendor_marker(a, line))) {
         *why = vendor_cannot_write(a, marker);

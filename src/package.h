@@ -599,8 +599,8 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
 //     json again`, or one whose files can't be hashed, `cannot check
 //     'PROJECT/modules/json': REASON`, a link in it say; and, for a line to
 //     copy, the cache directory, a tree the cache lacks, `'json' (v0.1.0)
-//     isn't in the cache; run rig fetch, then rig vendor`, one that has
-//     changed there, as rig fetch --verify says it, or one holding a
+//     isn't in the cache; run rig fetch, then rig vendor`, a link or a file
+//     at its name, as a build says it, one that has changed there, as rig fetch --verify says it, or one holding a
 //     .rig-vendor of its own at its top, `'json' (v0.1.0) has a .rig-vendor
 //     at its top, the name of rig vendor's marker; it can't be vendored`.
 // Then each line, in the lock's order, said on stdout as it's done: `json
@@ -627,6 +627,14 @@ int command_vendor(Arena *a, Array<String> words, void (*print_usage)());
 // unless the status is 1). Returns command_vendor's exit status.
 int command_vendor_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, String *said,
                       String *error);
+
+// A test's hook into rig vendor's writing of a copy: when it isn't null,
+// it's called with the copy's temporary directory, PROJECT/modules/
+// .NAME.partial-PID, once the library's files are written there, before
+// the marker is written and they're hashed back, so a test can change
+// them, as a file system might (cache_install_after_write's for a tree in
+// the cache), or put something in the marker's way. Null in rig.
+extern void (*vendor_install_after_write)(String partial);
 
 // A test's hook into rig vendor's writing of a copy: when it isn't null,
 // it's called with the copy's temporary directory, PROJECT/modules/

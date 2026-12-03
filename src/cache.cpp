@@ -304,9 +304,11 @@ static bool cache_hash_part(void *context, String part) {
 
 // Adds the regular files below `directory` to *lines, each named by
 // `prefix` (its path from the tree's top, '/' after each name, empty at the
-// top) and its name, with its bytes' SHA-256, read a part at a time. A file
-// named `skip` at the top is left out (tree_hash_directory's), and `where`
-// goes after a path the refusals name (tree_hash_directory's too).
+// top) and its name, with its bytes' SHA-256, read a part at a time. An
+// entry named `skip` at the top, of any kind, is left out
+// (tree_hash_directory's), and `where` goes after the path of a link or of
+// anything that isn't a file or a directory, never in `cannot read 'PATH'`
+// (tree_hash_directory's too).
 static bool cache_collect_files(Arena *a, String directory, String prefix, String skip, String where,
                                 Array<Tree_Hash_Line> *lines, String *why) {
     Array<String> names = {};

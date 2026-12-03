@@ -386,6 +386,8 @@
 // vendor_cannot_write, a copy that can't be replaced (on Linux a read-only
 // modules/, on Windows a file of the old copy held open), left as it was
 // with no .partial-* or .old-* beside it, then replaced once it can be;
+// vendor_without_a_cache_directory, no cache variable set, each copy there
+// already left, then a line to copy refused as no cache directory;
 // and remove_leaves_a_vendored_copy, rig remove json naming the three
 // copies rig vendor made, which it leaves. Existing get cases whose lock has a direct line no archive holds,
 // at NO_TREE, first make CACHE/NO_TREE, an empty tree with no lock, since
@@ -8276,6 +8278,42 @@ static String vendor_cannot_write_test(Arena *a, String rig) {
     return expect_vendored(a, app, "utf8", "utf8", "v2.0.0", UTF8_V200);
 }
 
+// vendor_without_a_cache_directory: with RIG_CACHE and the host's variables
+// unset (cache_variables_unset), and put back after, rig vendor in a project
+// whose copies are all there needs no cache, as a fresh clone that commits
+// modules/ has none: 0, each said vendored already. Once rig get adds chess,
+// a line to copy, it's cache_directory's reason, exit 1, with modules/ as
+// it was.
+static String vendor_without_a_cache_directory_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "vendor-no-cache");
+    String app = {};
+    String why = vendor_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Saved_Variable saved[3] = {};
+    cache_variables_unset(a, saved);
+    Process_Result r = {};
+    bool started = run_rig_in(a, rig, app, &r, &why, "vendor");
+    cache_variables_restore(a, saved);
+    if (!started) return why;
+    why = expect_result(a, "rig vendor with no cache directory", &r, 0,
+                        str("bytes v1.0.0 is vendored already\njson v0.1.0 is vendored already\nutf8 v1.2.0 is "
+                            "vendored already\n"),
+                        {});
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of chess v1.1.0 failed"), r.err);
+    cache_variables_unset(a, saved);
+    started = run_rig_in(a, rig, app, &r, &why, "vendor");
+    cache_variables_restore(a, saved);
+    if (!started) return why;
+    why = expect_result(a, "rig vendor of chess with no cache directory", &r, 1, {},
+                        string_printf(a, "rig: error: %s\n", NO_CACHE_DIRECTORY));
+    if (why.count) return why;
+    why = expect_modules(a, app, "bytes json utf8");
+    if (why.count) return why;
+    return expect_vendored(a, app, "utf8", "utf8", "v1.2.0", UTF8_V120);
+}
+
 // remove_leaves_a_vendored_copy: rig remove json after rig vendor takes the
 // three lines out of the lock, and names each copy rig vendor made of them,
 // which it leaves: a module of the project's own now.
@@ -8494,6 +8532,7 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skip
         {"vendor_again", vendor_again_test},
         {"vendor_refusals", vendor_refusals_test},
         {"vendor_cannot_write", vendor_cannot_write_test},
+        {"vendor_without_a_cache_directory", vendor_without_a_cache_directory_test},
         {"remove_leaves_a_vendored_copy", remove_leaves_a_vendored_copy_test},
     };
     const Case network_cases[] = {
