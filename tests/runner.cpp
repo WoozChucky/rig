@@ -410,9 +410,11 @@
 // RIG_NETWORK_TESTS is "required", as on CI's Linux runs and the release's,
 // and are otherwise each said as SKIP and counted, as a debugger test is
 // without a debugger, so a run on a machine with no network passes. They
-// reach only rig-json and rig-utf8, the libraries in repositories of their
-// own, at v0.1.0, whose checksums RIG_JSON_V010 and RIG_UTF8_V010 pin, as
-// tests/projects/fetched_from_github/rig.lock does.
+// reach only the repositories of rig-json and rig-utf8, the libraries in
+// repositories of their own (github.com, and codeload.github.com through
+// its redirect): v0.1.0 of each, whose checksums RIG_JSON_V010 and
+// RIG_UTF8_V010 pin, as tests/projects/fetched_from_github/rig.lock does,
+// and a tag rig-json hasn't.
 // network_get_rig_json: rig get of rig-json in a project with no lock adds
 // json and utf8 via json, writing that lock's lines; then, offline, that
 // directory's main.rig builds from the cache and prints its main.out,

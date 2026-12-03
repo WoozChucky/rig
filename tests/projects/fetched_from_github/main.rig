@@ -1,5 +1,5 @@
-// A program built against rig-json v0.1.0, fetched by rig get from
-// github.com (network_get_rig_json, network_fetch_rig_json in
+// A program built against rig-json v0.1.0, fetched from github.com by
+// rig get or rig fetch (network_get_rig_json, network_fetch_rig_json in
 // tests/runner.cpp): it parses a text, looks into it, changes it and
 // writes it back, then shows where a bad text's error is.
 #import "Basic";
