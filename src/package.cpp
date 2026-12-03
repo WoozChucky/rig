@@ -458,28 +458,119 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)()) {
     return status;
 }
 
-// One line of a lock that lock_set_dependency writes again: kept as it is,
-// or a dependency line's place, which the sorted lines take in turn.
+// One line of a lock that lock_write_dependencies writes again: kept as it
+// is, or a dependency line's place, which the sorted lines take in turn.
 struct Lock_Line {
     String text;      // without its line break
     String ending;    // "\n", "\r\n", or empty for a last line with none
     bool dependency;  // a dependency line's place
+    bool dropped;     // a dependency line's place left over, when there are fewer lines now: not written
 };
 
-// A dependency line's words, as lock_set_dependency writes them.
+// A dependency line's words, as lock_write_dependencies writes them.
 struct Lock_Words {
     String name, url, tag, checksum;
     String via;  // the names after via, joined by ','; empty for a line without one
     bool gitea;  // the gitea marker after the URL
 };
 
-// Orders dependency lines by their names' bytes, as rig get writes them.
-static int compare_lock_words(const void *x, const void *y) {
-    String a = ((const Lock_Words *)x)->name, b = ((const Lock_Words *)y)->name;
+// Orders two strings by their bytes, as rig get orders a lock's names and
+// a via's: an upper-case letter before every lower-case one, and a name
+// before a longer one it starts.
+static int package_compare(String a, String b) {
     s64 n = a.count < b.count ? a.count : b.count;
     int c = n ? memcmp(a.data, b.data, (size_t)n) : 0;
     if (c) return c;
     return a.count < b.count ? -1 : a.count > b.count ? 1 : 0;
+}
+
+// Orders dependency lines by their names' bytes, as rig get writes them.
+static int compare_lock_words(const void *x, const void *y) {
+    return package_compare(((const Lock_Words *)x)->name, ((const Lock_Words *)y)->name);
+}
+
+// Orders lock lines by their names' bytes, for qsort.
+static int compare_lock_dependencies(const void *x, const void *y) {
+    return package_compare(((const Lock_Dependency *)x)->name, ((const Lock_Dependency *)y)->name);
+}
+
+// `items`, an array on the heap, copied into the arena as a view that's
+// never grown or freed, as Project.dependencies is; {} for none. The heap's
+// copy is the caller's to free.
+template<typename T>
+static Array<T> package_in_arena(Arena *a, Array<T> items) {
+    if (!items.count) return {};
+    T *copied = arena_new_array<T>(a, items.count);
+    memcpy(copied, items.data, (size_t)items.count * sizeof(T));
+    return {copied, items.count, items.count};
+}
+
+// The lock text `text` read for writing again (lock_write_dependencies):
+// its lines, the dependency lines' places marked, and those lines' words.
+struct Lock_Text {
+    String bom;                // a UTF-8 byte-order mark first, or empty
+    Array<Lock_Line> lines;    // on the heap
+    Array<Lock_Words> words;   // the dependency lines', in the lock's order, on the heap
+    s64 format_at, module_at;  // the format line's index in lines, and the module line's; -1 for none
+    s64 last_dependency_at;    // the last dependency line's index; -1 for none
+};
+
+// Reads `text` into *read, which the caller frees (lock_text_free), its
+// strings views of `text`.
+static void lock_text_read(String text, Lock_Text *read) {
+    *read = {{}, {}, {}, -1, -1, -1};
+    if (text.count >= 3 && memcmp(text.data, "\xEF\xBB\xBF", 3) == 0) {
+        read->bom = string_slice(text, 0, 3);
+        text = string_slice(text, 3, text.count - 3);
+    }
+    // The lines, read as project_read_lock reads them: the first that
+    // isn't blank or a comment is the format line, a module line may come
+    // right after it, and every other line of a dependency's words is a
+    // dependency's. Any other line, which a lock project_read_lock accepts
+    // hasn't, is kept as it is too, never written as a dependency's.
+    bool after_format = false;
+    for (s64 start = 0; start < text.count;) {
+        s64 end = start;
+        while (end < text.count && text.data[end] != '\n') end++;
+        Lock_Line line = {string_slice(text, start, end - start), {}, false, false};
+        if (end < text.count) {
+            bool crlf = line.text.count > 0 && line.text.data[line.text.count - 1] == '\r';
+            if (crlf) line.text.count--;
+            line.ending = str(crlf ? "\r\n" : "\n");
+        }
+        start = end + 1;
+        // The words as project_read_lock reads them (load.cpp), the gitea
+        // marker taken out (lock_gitea_marker).
+        String words[LOCK_MAX_WORDS] = {};
+        s64 n = lock_words(line.text, words, LOCK_MAX_WORDS);
+        bool skipped = n == 0 || words[0].data[0] == '#';
+        bool gitea = lock_gitea_marker(words, &n);
+        bool dependency_shape = n == 4 || (n == 6 && string_eq(words[4], str("via")));
+        if (skipped) {
+            // a blank line or a comment
+        } else if (read->format_at < 0) {
+            read->format_at = read->lines.count;
+            after_format = true;
+        } else {
+            bool first = after_format;
+            after_format = false;
+            bool module_line = string_eq(words[0], str("module")) && !(dependency_shape && lock_url_scheme(words[1]));
+            if (module_line) {
+                if (first) read->module_at = read->lines.count;
+            } else if (dependency_shape) {
+                line.dependency = true;
+                read->last_dependency_at = read->lines.count;
+                array_add(&read->words,
+                          Lock_Words{words[0], words[1], words[2], words[3], n == 6 ? words[5] : String{}, gitea});
+            }
+        }
+        array_add(&read->lines, line);
+    }
+}
+
+static void lock_text_free(Lock_Text *read) {
+    array_free(&read->lines);
+    array_free(&read->words);
 }
 
 // The places `s` takes in a column: its UTF-8 characters, not its bytes,
@@ -498,92 +589,44 @@ static void lock_column(Array<u8> *out, String s, s64 width) {
     for (s64 i = lock_width(s); i < width + 2; i++) array_add(out, (u8)' ');
 }
 
-String lock_set_dependency(Arena *a, String text, const Lock_Dependency *dependency) {
-    // The line asked for, its via names joined.
-    Array<u8> joined = {};
-    for (s64 i = 0; i < dependency->via.count; i++) {
-        if (i) array_add(&joined, (u8)',');
-        package_append(&joined, dependency->via.data[i]);
-    }
-    Lock_Words asked = {dependency->name, dependency->url, dependency->tag, dependency->checksum,
-                        string_copy(a, {joined.data, joined.count}), dependency->gitea};
-    array_free(&joined);
-
-    String bom = {};
-    if (text.count >= 3 && memcmp(text.data, "\xEF\xBB\xBF", 3) == 0) {
-        bom = string_slice(text, 0, 3);
-        text = string_slice(text, 3, text.count - 3);
-    }
-    // The lines, read as project_read_lock reads them: the first that
-    // isn't blank or a comment is the format line, a module line may come
-    // right after it, and every other line of a dependency's words is a
-    // dependency's. Any other line, which a lock project_read_lock accepts
-    // hasn't, is kept as it is too, never written as a dependency's.
-    Array<Lock_Line> lines = {};
-    Array<Lock_Words> entries = {};
-    s64 format_at = -1, module_at = -1, last_dependency_at = -1;
-    bool after_format = false, replaced = false;
-    for (s64 start = 0; start < text.count;) {
-        s64 end = start;
-        while (end < text.count && text.data[end] != '\n') end++;
-        Lock_Line line = {string_slice(text, start, end - start), {}, false};
-        if (end < text.count) {
-            bool crlf = line.text.count > 0 && line.text.data[line.text.count - 1] == '\r';
-            if (crlf) line.text.count--;
-            line.ending = str(crlf ? "\r\n" : "\n");
-        }
-        start = end + 1;
-        // The words as project_read_lock reads them (load.cpp), the gitea
-        // marker taken out (lock_gitea_marker).
-        String words[LOCK_MAX_WORDS] = {};
-        s64 n = lock_words(line.text, words, LOCK_MAX_WORDS);
-        bool skipped = n == 0 || words[0].data[0] == '#';
-        bool gitea = lock_gitea_marker(words, &n);
-        bool dependency_shape = n == 4 || (n == 6 && string_eq(words[4], str("via")));
-        if (skipped) {
-            // a blank line or a comment
-        } else if (format_at < 0) {
-            format_at = lines.count;
-            after_format = true;
-        } else {
-            bool first = after_format;
-            after_format = false;
-            bool module_line = string_eq(words[0], str("module")) && !(dependency_shape && lock_url_scheme(words[1]));
-            if (module_line) {
-                if (first) module_at = lines.count;
-            } else if (dependency_shape) {
-                line.dependency = true;
-                last_dependency_at = lines.count;
-                Lock_Words entry = {words[0], words[1], words[2], words[3], n == 6 ? words[5] : String{}, gitea};
-                if (string_eq(entry.name, asked.name)) {
-                    entry = asked;
-                    replaced = true;
-                }
-                array_add(&entries, entry);
-            }
-        }
-        array_add(&lines, line);
-    }
+// lock_write_dependencies' work, the lines given as their words, `entries`,
+// which it sorts in place.
+static String lock_write_words(Arena *a, String text, Array<Lock_Words> entries) {
+    Lock_Text read = {};
+    lock_text_read(text, &read);
 
     // No format line: a new lock, after whatever the text holds (nothing,
-    // when there's no lock yet), which then has one to put the line after.
-    if (format_at < 0) {
-        array_free(&lines);
-        array_free(&entries);
+    // when there's no lock yet), which then has one to put the lines after.
+    if (read.format_at < 0) {
+        lock_text_free(&read);
         bool broken = text.count == 0 || text.data[text.count - 1] == '\n';
-        String header = string_printf(a, STR_FMT STR_FMT "%s# rig.lock: written by rig get; commit it\nrig.lock 1\n",
-                                      STR_ARG(bom), STR_ARG(text), broken ? "" : "\n");
-        return lock_set_dependency(a, header, dependency);
+        String header = string_printf(a, STR_FMT "%s# rig.lock: written by rig get; commit it\nrig.lock 1\n",
+                                      STR_ARG(text), broken ? "" : "\n");
+        return lock_write_words(a, header, entries);
     }
 
-    // A new line's place: right after the last dependency line, else after
-    // the module line, else after the format line.
-    if (!replaced) {
-        s64 at = (last_dependency_at >= 0 ? last_dependency_at : module_at >= 0 ? module_at : format_at) + 1;
-        array_add(&lines, Lock_Line{});
-        memmove(lines.data + at + 1, lines.data + at, (size_t)(lines.count - 1 - at) * sizeof(Lock_Line));
-        lines.data[at] = {{}, {}, true};
-        array_add(&entries, asked);
+    // The places: the old lines', the last ones dropped when there are
+    // fewer lines now, so a comment between two lines that stay stays
+    // between them; and a new one for each line more, right after the last
+    // dependency line, else after the module line, else after the format
+    // line. In a sorted lock a single new line so goes right before the
+    // first line whose name sorts after its own, below any comment above
+    // that line, or after the last line.
+    Array<Lock_Line> lines = read.lines;
+    s64 places = read.words.count;
+    for (s64 i = lines.count - 1; i >= 0 && places > entries.count; i--) {
+        if (!lines[i].dependency) continue;
+        lines[i].dropped = true;
+        places--;
+    }
+    if (places < entries.count) {
+        s64 at = 1 + (read.last_dependency_at >= 0 ? read.last_dependency_at
+                      : read.module_at >= 0        ? read.module_at
+                                                   : read.format_at);
+        s64 more = entries.count - places;
+        for (s64 i = 0; i < more; i++) array_add(&lines, Lock_Line{});
+        memmove(lines.data + at + more, lines.data + at, (size_t)(lines.count - more - at) * sizeof(Lock_Line));
+        for (s64 i = 0; i < more; i++) lines.data[at + i] = {{}, {}, true, false};
     }
     qsort(entries.data, (size_t)entries.count, sizeof(Lock_Words), compare_lock_words);
 
@@ -609,9 +652,10 @@ String lock_set_dependency(Arena *a, String text, const Lock_Dependency *depende
     }
 
     Array<u8> out = {};
-    package_append(&out, bom);
+    package_append(&out, read.bom);
     s64 next = 0;
     for (s64 i = 0; i < lines.count; i++) {
+        if (lines[i].dropped) continue;
         if (lines[i].dependency) {
             Lock_Words entry = entries[next++];
             lock_column(&out, entry.name, name_width);
@@ -629,14 +673,152 @@ String lock_set_dependency(Arena *a, String text, const Lock_Dependency *depende
         } else {
             // A last line without a line break gets one when a line now
             // follows it.
+            bool followed = false;
+            for (s64 j = i + 1; j < lines.count; j++) followed = followed || !lines[j].dropped;
             package_append(&out, lines[i].text);
-            package_append(&out, lines[i].ending.count || i + 1 == lines.count ? lines[i].ending : line_break);
+            package_append(&out, lines[i].ending.count || !followed ? lines[i].ending : line_break);
         }
     }
     String result = string_copy(a, {out.data, out.count});
     array_free(&out);
-    array_free(&lines);
+    read.lines = lines;  // grown here, so freed as it is now
+    lock_text_free(&read);
+    return result;
+}
+
+// A lock line's words as lock_write_words takes them, its via names joined
+// by ',', in the arena.
+static Lock_Words lock_words_of(Arena *a, const Lock_Dependency *line) {
+    Array<u8> joined = {};
+    for (s64 i = 0; i < line->via.count; i++) {
+        if (i) array_add(&joined, (u8)',');
+        package_append(&joined, line->via.data[i]);
+    }
+    Lock_Words words = {line->name, line->url, line->tag, line->checksum, string_copy(a, {joined.data, joined.count}),
+                        line->gitea};
+    array_free(&joined);
+    return words;
+}
+
+String lock_write_dependencies(Arena *a, String text, Array<Lock_Dependency> lines) {
+    Array<Lock_Words> entries = {};
+    for (s64 i = 0; i < lines.count; i++) array_add(&entries, lock_words_of(a, &lines.data[i]));
+    String result = lock_write_words(a, text, entries);
     array_free(&entries);
+    return result;
+}
+
+String lock_set_dependency(Arena *a, String text, const Lock_Dependency *dependency) {
+    // The text's lines as their words, which every line but the one set
+    // keeps as it is, its marker and its via included; the line of the
+    // name is replaced by the one asked for, its own via and marker gone,
+    // or the one asked for added.
+    Lock_Text read = {};
+    lock_text_read(text, &read);
+    Array<Lock_Words> entries = {};
+    Lock_Words asked = lock_words_of(a, dependency);
+    bool replaced = false;
+    for (s64 i = 0; i < read.words.count; i++) {
+        bool named = string_eq(read.words[i].name, asked.name);
+        array_add(&entries, named ? asked : read.words[i]);
+        replaced = replaced || named;
+    }
+    if (!replaced) array_add(&entries, asked);
+    lock_text_free(&read);
+    String result = lock_write_words(a, text, entries);
+    array_free(&entries);
+    return result;
+}
+
+bool lock_lines_equal(Array<Lock_Dependency> x, Array<Lock_Dependency> y) {
+    if (x.count != y.count) return false;
+    for (s64 i = 0; i < x.count; i++) {
+        const Lock_Dependency *p = &x.data[i], *q = nullptr;
+        for (s64 j = 0; j < y.count && !q; j++) {
+            if (string_eq(y.data[j].name, p->name)) q = &y.data[j];
+        }
+        if (!q || !string_eq(p->url, q->url) || !string_eq(p->tag, q->tag) || !string_eq(p->checksum, q->checksum) ||
+            p->gitea != q->gitea || p->via.count != q->via.count) {
+            return false;
+        }
+        for (s64 k = 0; k < p->via.count; k++) {
+            if (!string_eq(p->via.data[k], q->via.data[k])) return false;
+        }
+    }
+    return true;
+}
+
+// The line of `lines` named `name`, or null.
+static const Lock_Dependency *lock_line_named(Array<Lock_Dependency> lines, String name) {
+    for (s64 i = 0; i < lines.count; i++) {
+        if (string_eq(lines.data[i].name, name)) return &lines.data[i];
+    }
+    return nullptr;
+}
+
+// Whether the via lists `x` and `y` hold the same names, in any order.
+static bool via_same_names(Array<String> x, Array<String> y) {
+    if (x.count != y.count) return false;
+    for (s64 i = 0; i < x.count; i++) {
+        bool found = false;
+        for (s64 j = 0; j < y.count && !found; j++) found = string_eq(x.data[i], y.data[j]);
+        if (!found) return false;
+    }
+    return true;
+}
+
+// `via`'s names joined by ',', as the lock writes them, in the arena.
+static String via_text(Arena *a, Array<String> via) {
+    String text = str("");
+    for (s64 i = 0; i < via.count; i++) {
+        text = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(text), i ? "," : "", STR_ARG(via.data[i]));
+    }
+    return text;
+}
+
+Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_Dependency> after, String skip) {
+    // Every name of either, once, in byte order.
+    Array<String> names = {};
+    for (s64 i = 0; i < before.count; i++) array_add(&names, before.data[i].name);
+    for (s64 i = 0; i < after.count; i++) {
+        if (!lock_line_named(before, after.data[i].name)) array_add(&names, after.data[i].name);
+    }
+    // compare_strings (os_*.cpp's) orders them by their bytes, as
+    // package_compare does.
+    qsort(names.data, (size_t)names.count, sizeof(String), compare_strings);
+
+    Array<String> said = {};
+    for (s64 i = 0; i < names.count; i++) {
+        String name = names[i];
+        if (string_eq(name, skip)) continue;
+        const Lock_Dependency *old = lock_line_named(before, name), *now = lock_line_named(after, name);
+        String via = now ? via_text(a, now->via) : String{};
+        String after_via = via.count ? string_printf(a, " via " STR_FMT, STR_ARG(via)) : str("");
+        if (!old) {
+            array_add(&said, string_printf(a, "added " STR_FMT " " STR_FMT STR_FMT, STR_ARG(name), STR_ARG(now->tag),
+                                           STR_ARG(after_via)));
+        } else if (!now) {
+            array_add(&said, string_printf(a, "removed " STR_FMT " " STR_FMT ", which nothing needs now", STR_ARG(name),
+                                           STR_ARG(old->tag)));
+        } else if (!string_eq(old->tag, now->tag)) {
+            array_add(&said, string_printf(a, "updated " STR_FMT " " STR_FMT " (was " STR_FMT ")" STR_FMT,
+                                           STR_ARG(name), STR_ARG(now->tag), STR_ARG(old->tag), STR_ARG(after_via)));
+        } else if (!old->via.count && now->via.count) {
+            array_add(&said, string_printf(a,
+                                           STR_FMT " " STR_FMT " is no longer a direct dependency; it stays via "
+                                                   STR_FMT,
+                                           STR_ARG(name), STR_ARG(now->tag), STR_ARG(via)));
+        } else if (old->via.count && !now->via.count) {
+            array_add(&said, string_printf(a, STR_FMT " " STR_FMT " is a direct dependency now", STR_ARG(name),
+                                           STR_ARG(now->tag)));
+        } else if (!via_same_names(old->via, now->via)) {
+            array_add(&said, string_printf(a, STR_FMT " " STR_FMT " is via " STR_FMT " now", STR_ARG(name),
+                                           STR_ARG(now->tag), STR_ARG(via)));
+        }
+    }
+    Array<String> result = package_in_arena(a, said);
+    array_free(&said);
+    array_free(&names);
     return result;
 }
 
@@ -722,6 +904,290 @@ static bool same_library(Arena *a, String project_directory, String x, String y)
         if (p != q) return false;
     }
     return true;
+}
+
+// How many of the first bytes of `path`, a file:// URL's directory decoded
+// (file_url_path), are its root, by the host's rules and its text alone: on
+// Linux a '/'; on Windows a drive with the separator after it, "C:/", a
+// drive alone, "C:", or a separator, the current drive's root. 0 for a
+// relative path. file_url_path refuses a Windows path that starts with
+// two separators, a share's or a device's, so there's no other root.
+static s64 file_path_root(String path) {
+    if (HOST_IS_WINDOWS && starts_with_drive(path)) return path.count > 2 && is_separator(path.data[2], true) ? 3 : 2;
+    return path.count > 0 && is_separator(path.data[0], HOST_IS_WINDOWS) ? 1 : 0;
+}
+
+bool library_lock_url(Arena *a, String library_url, String line_url, String *url, String *why) {
+    if (package_starts_with(line_url, "https://")) return repo_url_normal(a, line_url, url, why);
+    if (!package_starts_with(line_url, "file://")) {
+        *url = line_url;
+        return true;
+    }
+    String line_path = {};
+    if (!file_url_path(a, line_url, &line_path, why)) return false;
+    if (file_path_root(line_path)) {
+        *url = line_url;
+        return true;
+    }
+    // A relative directory is beside the library's own, which an https://
+    // library hasn't: on its host it would name nothing anyone can reach.
+    String shown = load_shown_name(a, line_url);
+    if (!package_starts_with(library_url, "file://")) {
+        *why = string_printf(a,
+                             "'" STR_FMT "' is a relative file:// URL, which only a library from a file:// directory "
+                             "can use",
+                             STR_ARG(shown));
+        return false;
+    }
+    String base = {};
+    if (!file_url_path(a, library_url, &base, why)) return false;
+
+    // The two joined, segment by segment: "." and empty ones dropped, and
+    // each ".." taking away the segment before it, or kept when there's
+    // none to take and the base is relative, so it still means the
+    // project's lock's own "..".
+    s64 root = file_path_root(base);
+    Array<String> segments = {};
+    String parts[] = {string_slice(base, root, base.count - root), line_path};
+    bool above = false;
+    for (String part : parts) {
+        for (s64 start = 0; start <= part.count && !above;) {
+            s64 end = start;
+            while (end < part.count && !is_separator(part.data[end], HOST_IS_WINDOWS)) end++;
+            String segment = string_slice(part, start, end - start);
+            start = end + 1;
+            if (segment.count == 0 || string_eq(segment, str("."))) continue;
+            bool back = string_eq(segment, str(".."));
+            if (back && segments.count && !string_eq(segments[segments.count - 1], str(".."))) {
+                segments.count--;
+            } else if (back && root) {
+                above = true;
+            } else {
+                array_add(&segments, segment);
+            }
+        }
+    }
+    if (above) {
+        array_free(&segments);
+        *why = string_printf(a, "'" STR_FMT "' reaches above " STR_FMT "'s root", STR_ARG(shown),
+                             STR_ARG(load_shown_name(a, library_url)));
+        return false;
+    }
+    // Written back from the root, '/' between the segments: nothing left of
+    // a relative path is the project's own directory, ".".
+    Array<u8> joined = {};
+    package_append(&joined, str("file://"));
+    package_append(&joined, string_slice(base, 0, root));
+    for (s64 i = 0; i < segments.count; i++) {
+        if (i) array_add(&joined, (u8)'/');
+        package_append(&joined, segments[i]);
+    }
+    if (!root && !segments.count) array_add(&joined, (u8)'.');
+    *url = file_url_written(a, {joined.data, joined.count});
+    array_free(&joined);
+    array_free(&segments);
+    return true;
+}
+
+// A line of the lock lock_resolve rebuilds, while it's rebuilt.
+struct Resolved_Line {
+    Lock_Dependency line;  // its words, its via unused until the end
+    bool direct;           // one of the direct lines given
+    Array<String> via;     // the direct lines that need it, in the order they were walked, on the heap
+};
+
+// Orders Resolved_Lines by their names' bytes, for qsort.
+static int compare_resolved_lines(const void *x, const void *y) {
+    return package_compare(((const Resolved_Line *)x)->line.name, ((const Resolved_Line *)y)->line.name);
+}
+
+// The line of `lines` named `name`, or null.
+static Resolved_Line *resolved_named(Array<Resolved_Line> lines, String name) {
+    for (s64 i = 0; i < lines.count; i++) {
+        if (string_eq(lines.data[i].line.name, name)) return &lines.data[i];
+    }
+    return nullptr;
+}
+
+// The command a clash's message tells the user to type for the line `line`:
+// rig get, --gitea when it's marked, then its URL as the lock writes it.
+static String resolve_get_command(Arena *a, const Lock_Dependency *line) {
+    return string_printf(a, "rig get %s" STR_FMT, line->gitea ? "--gitea " : "",
+                         STR_ARG(load_shown_name(a, line->url)));
+}
+
+// Why `line`, in the closure of the direct line `direct`, can't join the
+// lines `lines` (lock_resolve's clashes), into *why; true when it can,
+// *settled then saying whether a direct line settles it (it joins nothing),
+// and *joined the line of its name it joins, or null for a new one.
+static bool resolve_meet(Arena *a, String project_directory, String own_module, Array<Resolved_Line> lines,
+                         const Lock_Dependency *direct, const Lock_Dependency *line, String last, Array<String> *notes,
+                         bool *settled, Resolved_Line **joined, String *why) {
+    *settled = false;
+    *joined = nullptr;
+    String d = direct->name, name = line->name;
+    String url = load_shown_name(a, line->url);
+    if (string_eq(name, own_module)) {
+        *why = string_printf(a, STR_FMT " wants a library named '" STR_FMT "', which is this project's own module",
+                             STR_ARG(d), STR_ARG(name));
+        return false;
+    }
+    Resolved_Line *other = resolved_named(lines, name);
+    if (other && other->direct) {
+        // The project's own line of the name settles it, at any tag, as the
+        // user chose it; only another library under the name is a clash.
+        const Lock_Dependency *r = &other->line;
+        if (!same_library(a, project_directory, r->url, line->url)) {
+            *why = string_printf(a,
+                                 STR_FMT " wants " STR_FMT " from " STR_FMT ", but this project's " STR_FMT
+                                 " is " STR_FMT "; to have both, rig remove " STR_FMT ", then " STR_FMT "@" STR_FMT
+                                 " as NAME",
+                                 STR_ARG(d), STR_ARG(name), STR_ARG(url), STR_ARG(name),
+                                 STR_ARG(load_shown_name(a, r->url)), STR_ARG(name),
+                                 STR_ARG(resolve_get_command(a, r)), STR_ARG(r->tag));
+            return false;
+        }
+        bool told = last.count && (string_eq(last, d) || string_eq(last, name));
+        if (told && !string_eq(r->tag, line->tag)) {
+            array_add(notes, string_printf(a, "kept " STR_FMT " " STR_FMT ", which " STR_FMT " wants at " STR_FMT,
+                                           STR_ARG(name), STR_ARG(r->tag), STR_ARG(d), STR_ARG(line->tag)));
+        }
+        *settled = true;
+        return true;
+    }
+    if (other) {
+        // An earlier direct line's: the same library, tag and files, or a
+        // clash, said with the earlier one's words first.
+        const Lock_Dependency *r = &other->line;
+        String earlier = other->via[0];
+        if (!same_library(a, project_directory, r->url, line->url)) {
+            *why = string_printf(a,
+                                 STR_FMT " wants " STR_FMT " from " STR_FMT " but " STR_FMT " wants it from " STR_FMT
+                                 "; two libraries can't share a name in a project",
+                                 STR_ARG(earlier), STR_ARG(name), STR_ARG(load_shown_name(a, r->url)), STR_ARG(d),
+                                 STR_ARG(url));
+            return false;
+        }
+        if (!string_eq(r->tag, line->tag)) {
+            *why = string_printf(a,
+                                 STR_FMT " wants " STR_FMT " " STR_FMT " but " STR_FMT " wants " STR_FMT " " STR_FMT
+                                 "; run " STR_FMT "@TAG to choose one",
+                                 STR_ARG(earlier), STR_ARG(name), STR_ARG(r->tag), STR_ARG(d), STR_ARG(name),
+                                 STR_ARG(line->tag), STR_ARG(resolve_get_command(a, r)));
+            return false;
+        }
+        if (!string_eq(r->checksum, line->checksum)) {
+            *why = string_printf(a,
+                                 STR_FMT " and " STR_FMT " want " STR_FMT " " STR_FMT
+                                 " with different checksums, " STR_FMT " and " STR_FMT
+                                 "; its tag has moved since one of them locked it",
+                                 STR_ARG(earlier), STR_ARG(d), STR_ARG(name), STR_ARG(r->tag), STR_ARG(r->checksum),
+                                 STR_ARG(line->checksum));
+            return false;
+        }
+        *joined = other;
+        return true;
+    }
+    // A new line: unless another name has the library already, its URL or
+    // its files (#253: a library has one name in a project).
+    for (s64 i = 0; i < lines.count; i++) {
+        const Lock_Dependency *r = &lines.data[i].line;
+        if (same_library(a, project_directory, r->url, line->url) || string_eq(r->checksum, line->checksum)) {
+            *why = string_printf(a,
+                                 STR_FMT " wants " STR_FMT " " STR_FMT " as '" STR_FMT "', which rig.lock has as '"
+                                         STR_FMT "'; a library has one name in a project",
+                                 STR_ARG(d), STR_ARG(url), STR_ARG(line->tag), STR_ARG(name), STR_ARG(r->name));
+            return false;
+        }
+    }
+    return true;
+}
+
+bool lock_resolve(Arena *a, String project_directory, String own_module, Array<Lock_Dependency> direct, String last,
+                  Lock_Reader read, void *context, Array<Lock_Dependency> *lines, Array<String> *notes, String *why) {
+    *lines = {};
+    *notes = {};
+    // The direct lines first, as given but their via, in the order they're
+    // walked: by name, `last` after the others.
+    Array<Resolved_Line> resolved = {};
+    for (s64 i = 0; i < direct.count; i++) {
+        Lock_Dependency line = direct.data[i];
+        line.via = {};
+        array_add(&resolved, Resolved_Line{line, true, {}});
+    }
+    qsort(resolved.data, (size_t)resolved.count, sizeof(Resolved_Line), compare_resolved_lines);
+    for (s64 i = 0; i + 1 < resolved.count; i++) {
+        if (!string_eq(resolved[i].line.name, last)) continue;
+        Resolved_Line target = resolved[i];
+        memmove(resolved.data + i, resolved.data + i + 1, (size_t)(resolved.count - 1 - i) * sizeof(Resolved_Line));
+        resolved[resolved.count - 1] = target;
+        break;
+    }
+
+    // Each direct line's closure, breadth first: `queue` the lines met, the
+    // lines of each lock read after them, and `met` their names, D's own
+    // first, so a line of a name met already under D is skipped (a cycle,
+    // or a farther lock's line of a name a nearer one has).
+    Array<String> notes_found = {};
+    Array<Lock_Dependency> queue = {};
+    Array<String> met = {};
+    bool ok = true;
+    s64 directs = resolved.count;
+    for (s64 d = 0; d < directs && ok; d++) {
+        Lock_Dependency walked = resolved[d].line;
+        queue.count = 0;
+        met.count = 0;
+        array_add(&met, walked.name);
+        Array<Lock_Dependency> read_lines = {};
+        ok = read(context, a, &walked, &read_lines, why);
+        for (s64 i = 0; ok && i < read_lines.count; i++) array_add(&queue, read_lines.data[i]);
+        for (s64 q = 0; ok && q < queue.count; q++) {
+            Lock_Dependency line = queue[q];
+            bool seen = false;
+            for (s64 i = 0; i < met.count && !seen; i++) seen = string_eq(met[i], line.name);
+            if (seen) continue;
+            array_add(&met, line.name);
+            bool settled = false;
+            Resolved_Line *joined = nullptr;
+            ok = resolve_meet(a, project_directory, own_module, resolved, &walked, &line, last, &notes_found, &settled,
+                              &joined, why);
+            if (!ok || settled) continue;
+            if (joined) {
+                array_add(&joined->via, walked.name);
+            } else {
+                line.via = {};
+                line.line = 0;
+                Resolved_Line added = {line, false, {}};
+                array_add(&added.via, walked.name);
+                array_add(&resolved, added);
+            }
+            // Followed: the lines its own lock reaches are D's too.
+            ok = read(context, a, &line, &read_lines, why);
+            for (s64 i = 0; ok && i < read_lines.count; i++) array_add(&queue, read_lines.data[i]);
+        }
+    }
+
+    // The lines, sorted by name, each via's names sorted by bytes, into the
+    // arena.
+    Array<Lock_Dependency> result = {};
+    if (ok) {
+        for (s64 i = 0; i < resolved.count; i++) {
+            Lock_Dependency line = resolved[i].line;
+            line.via = package_in_arena(a, resolved[i].via);
+            qsort(line.via.data, (size_t)line.via.count, sizeof(String), compare_strings);
+            array_add(&result, line);
+        }
+        qsort(result.data, (size_t)result.count, sizeof(Lock_Dependency), compare_lock_dependencies);
+        *lines = package_in_arena(a, result);
+        *notes = package_in_arena(a, notes_found);
+    }
+    for (s64 i = 0; i < resolved.count; i++) array_free(&resolved[i].via);
+    array_free(&resolved);
+    array_free(&result);
+    array_free(&notes_found);
+    array_free(&queue);
+    array_free(&met);
+    return ok;
 }
 
 bool get_marks_gitea(Arena *a, const Project *project, const Library_Source *library) {

@@ -207,7 +207,126 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
 // keeps its words, its marker and its via included. A text with no format
 // line, the empty one when there's no lock yet, is a new lock:
 // "# rig.lock: written by rig get; commit it", "rig.lock 1", then the line.
+// It's text's dependency lines with `dependency`'s set, written by
+// lock_write_dependencies.
 String lock_set_dependency(Arena *a, String text, const Lock_Dependency *dependency);
+
+// The lock text `text`, one project_read_lock accepts, with its dependency
+// lines replaced by `lines` (in any order), in the arena (issue #255): the
+// lines sorted by their names' bytes into the places the old ones had, one
+// more place right after the last of those for each line more (else after
+// the module line, else after the format line, when there's none), and the
+// places left over, the last ones, dropped, so a comment between two lines
+// stays where it was. Everything else is kept byte for byte, and the lines
+// are written as lock_set_dependency writes them: aligned, their via the
+// names joined by ',' in the order given, ending in the file's line break.
+// A text with no format line (none, or `touch rig.lock`'s) is a new lock,
+// "# rig.lock: written by rig get; commit it" and "rig.lock 1" after it,
+// then the lines; with none, the header alone.
+String lock_write_dependencies(Arena *a, String text, Array<Lock_Dependency> lines);
+
+// Whether the dependency lines `x` and `y` are the same words, in any
+// order: one line of each name, with the same URL, tag, checksum, marker and
+// via, its names in the same order. rig get and rig remove write nothing
+// when the lines rebuilt are the ones read (lock_resolve), however the lock
+// is aligned; a via in another order is written again, sorted.
+bool lock_lines_equal(Array<Lock_Dependency> x, Array<Lock_Dependency> y);
+
+// What changed from the dependency lines `before` to `after`, a line of
+// text for each name whose line did, in the names' byte order, but
+// `skip`'s (rig get's target, or the line rig remove takes out, which the
+// command says on its own), in the arena:
+//   added utf8 v1.2.0 via json                       (or `added utf8 v1.2.0`, a direct one)
+//   removed utf8 v1.2.0, which nothing needs now
+//   updated utf8 v1.3.0 (was v1.2.0) via json        (no via for a direct one)
+//   utf8 v1.2.0 is via chess,json now                (its via changed alone)
+//   utf8 v1.2.0 is no longer a direct dependency; it stays via json
+//   utf8 v1.2.0 is a direct dependency now
+// the via names as `after` has them. A via whose names are the same in
+// another order is no change, nor are a line's URL, checksum or marker
+// alone, which rig get says of its target itself.
+Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_Dependency> after, String skip);
+
+// The URL in a project's lock of the line URL `line_url` of the rig.lock of
+// the library at `library_url` (spec 10.9), into *url, in the arena:
+//   - an https:// one is taken in its lock form (repo_url_normal);
+//   - an absolute file:// one stays as it is: on Linux one whose directory
+//     starts with '/', on Windows one with a drive or a separator first;
+//   - a relative file:// one is beside the library: the directory of
+//     `library_url`, a file:// one, and its own, each decoded
+//     (file_url_archive's rules), joined with '/', "." dropped and each
+//     ".." taking away the segment before it, then written back as
+//     file_url_written writes one. By the text alone: nothing is looked at
+//     on the disk. A ".." a relative library's directory can't take away
+//     is kept, as the project's lock means it (file://../../a/json's
+//     file://../utf8 is file://../../a/utf8), and nothing left is the
+//     project's own directory, file://.; so a mirror, or a checkout,
+//     keeps a library's dependencies beside it.
+// Any other is returned as it is (project_read_lock takes none). False with
+// *why, without the lock's path and line, which the caller adds:
+// repo_url_normal's or file_url_archive's reason, or
+//   'file://../utf8' is a relative file:// URL, which only a library from a file:// directory can use
+//   'file://../../../x' reaches above file:///m/json's root
+// the first in an https:// library's lock, whose relative directory would
+// name nothing on its host; the second for a ".." past an absolute
+// library directory's root, its drive or '/'.
+bool library_lock_url(Arena *a, String library_url, String line_url, String *url, String *why);
+
+// Reads the dependency lines of the rig.lock of `library`, a line of a
+// project's lock or of a library's (spec 10.9), into *lines, in the arena,
+// their URLs made the project's (library_lock_url); none for a library
+// that has no lock. False with *why, the whole of a message. rig get's
+// reads the cache, or the files it fetched; a unit test's reads a table.
+// `context` is the reader's own.
+typedef bool (*Lock_Reader)(void *context, Arena *a, const Lock_Dependency *library, Array<Lock_Dependency> *lines,
+                            String *why);
+
+// The dependency lines of a project's lock rebuilt (issue #255, spec
+// 10.9) from `direct`, its direct lines, the ones the user chose (any via
+// they have ignored), and each library's own rig.lock, read with `read`
+// (given `context`): into *lines, in the arena, sorted by name, the direct
+// lines with no via, and each line their libraries need, at any depth,
+// via the direct lines it's under, their names sorted by bytes. So a via
+// line never goes stale: rig get and rig remove both rebuild them, and a
+// hand-merged via is repaired.
+//
+// The direct lines are walked in name order, but `last` (rig get's
+// target; empty for rig remove), which is walked last, so a clash names it
+// second. For each direct line D, its own lock's lines, then the lines of
+// the locks of those it adds, breadth first, at any depth, each line L:
+//   - named as D, or as a line already met under D (a cycle, or a nearer
+//     lock's line of the name: the nearer wins), is skipped;
+//   - named as a direct line R that is the same library (same_library, any
+//     tag) is settled by it, and isn't followed: its lock isn't read, as
+//     R's own stands for it. When the tags differ and `last` is D or R,
+//     *notes gets `kept utf8 v2.0.0, which json wants at v1.2.0`;
+//   - named as a line R an earlier D' added is D's too, R's via gaining D,
+//     when it's the same library at the same tag and checksum, and is
+//     followed, so the lines its lock reaches gain D too;
+//   - named as no line, and the same library as none of another name,
+//     joins as a line via D, its words and marker L's, and is followed.
+// Anything else is a clash (one version of each library), false with
+// *why, D' being R's first via name, and nothing in *lines:
+//   json wants utf8 v1.2.0 but chess wants utf8 v2.0.0; run rig get URL@TAG to choose one
+//   json and chess want utf8 v1.2.0 with different checksums, sha256-A and sha256-B; its tag has moved since one
+//     of them locked it
+//   json wants utf8 from file://A/utf8 but chess wants it from file://B/utf8; two libraries can't share a name in
+//     a project
+//   json wants utf8 from file://A/utf8, but this project's utf8 is file://B/utf8; to have both, rig remove utf8,
+//     then rig get file://B/utf8@v1 as NAME
+//   json wants file://A/utf8 v1.2.0 as 'utf8', which rig.lock has as 'unicode'; a library has one name in a
+//     project
+//   json wants a library named 'chess', which is this project's own module
+// the first three D' with R's words, then D with L's; the fourth R's
+// direct line, its URL and tag the command to type; the fifth for a
+// library another line has under another name (same_library, or the same
+// checksum); the sixth for `own_module`, the project's own module's name.
+// URL is R's as the lock writes it, with --gitea before it when R has the
+// marker. Or the reader's *why, as it says it. `project_directory` is the
+// project's, which relative file:// URLs are resolved from to compare them
+// (same_library).
+bool lock_resolve(Arena *a, String project_directory, String own_module, Array<Lock_Dependency> direct, String last,
+                  Lock_Reader read, void *context, Array<Lock_Dependency> *lines, Array<String> *notes, String *why);
 
 // `url` as a lock line keeps it, in the arena (spec 10.9): a file:// URL as
 // rig get is given it, its directory as the user wrote it, its bytes as

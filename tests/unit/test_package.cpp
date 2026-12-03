@@ -7,9 +7,13 @@
 // (host_archive_url), and the line rig get writes for it, its gitea marker
 // (get_marks_gitea, get_lock_line), what fetch_files makes of its archive,
 // or says when it can't be had, and what rig get writes and says for it
-// (command_get_in), through test_net.cpp's fake transport. The commands
-// themselves are tested end to end, by bin/run-tests's lock cases
-// (tests/runner.cpp).
+// (command_get_in), through test_net.cpp's fake transport; and (issue #255)
+// how a lock is rebuilt from its libraries' own locks (lock_resolve, with a
+// fake reader of those locks), the URLs of their lines
+// (library_lock_url), the lock written with its dependency lines replaced
+// (lock_write_dependencies), and what rig get says changed (lock_changes).
+// The commands themselves are tested end to end, by bin/run-tests's lock
+// cases (tests/runner.cpp).
 
 #include "test.h"
 
@@ -152,10 +156,18 @@ TEST(file_url_archive_rules) {
 }
 
 // Checksums for the lock lines below: any 64 lowercase hex digits will do,
-// as lock_set_dependency hashes nothing.
+// as writing a lock hashes nothing; but each line of a lock has its own, as
+// project_read_lock wants.
 #define LOCK_SUM_1 "sha256-1111111111111111111111111111111111111111111111111111111111111111"
 #define LOCK_SUM_2 "sha256-2222222222222222222222222222222222222222222222222222222222222222"
 #define LOCK_SUM_3 "sha256-3333333333333333333333333333333333333333333333333333333333333333"
+#define LOCK_SUM_4 "sha256-4444444444444444444444444444444444444444444444444444444444444444"
+#define LOCK_SUM_5 "sha256-5555555555555555555555555555555555555555555555555555555555555555"
+#define LOCK_SUM_6 "sha256-6666666666666666666666666666666666666666666666666666666666666666"
+#define LOCK_SUM_7 "sha256-7777777777777777777777777777777777777777777777777777777777777777"
+#define LOCK_SUM_8 "sha256-8888888888888888888888888888888888888888888888888888888888888888"
+#define LOCK_SUM_9 "sha256-9999999999999999999999999999999999999999999999999999999999999999"
+#define LOCK_SUM_10 "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 // lock_set_dependency's answer for lock `text` and the direct dependency
 // NAME URL TAG CHECKSUM, with the gitea marker when `gitea`, as a C string
@@ -359,6 +371,166 @@ TEST(lock_set_dependency_gitea_column) {
               "a  file://a" "   " "  " "     " "  " "v1" "   " "  " LOCK_SUM_2 "\n"
               "d  https://y/d" "" "  " "gitea" "  " "v1" "   " "  " LOCK_SUM_1 "  via e\n"
               "e  https://z/e" "" "  " "     " "  " "gitea" "" "  " LOCK_SUM_3 "\n");
+    arena_free(&a);
+}
+
+// The dependency lines of the lock whose lines after its format line are
+// `body`, read as a build reads them (project_read_lock), in the arena: a
+// test's way to write lock lines.
+static Array<Lock_Dependency> lock_lines(Arena *a, const char *body) {
+    Project project = {};
+    String why = {};
+    String text = string_printf(a, "rig.lock 1\n%s", body);
+    CHECK(project_read_lock(a, str("TEST"), text, &project, &why));
+    CHECK_STR(why, "");
+    return project.dependencies;
+}
+
+// lock_write_dependencies' answer for lock `text` and the lines `body`
+// (lock_lines'), as a C string for CHECK_STR.
+static const char *lock_written(Arena *a, const char *text, const char *body) {
+    return string_cstr(a, lock_write_dependencies(a, str(text), lock_lines(a, body)));
+}
+
+TEST(lock_write_dependencies_places) {
+    Arena a = arena_make();
+    const char *three = "# mine\n"
+                        "rig.lock 1\n"
+                        "module app\n"
+                        "a  file://a  v1  " LOCK_SUM_1 "\n"
+                        "# about b\n"
+                        "b  file://b  v1  " LOCK_SUM_2 "\n"
+                        "c  file://c  v1  " LOCK_SUM_3 "\n"
+                        "# the end\n";
+    // Three lines become two: the two take the first two places, sorted,
+    // and the third place goes; the comment between them stays.
+    CHECK_STR(lock_written(&a, three,
+                           "c file://c v1 " LOCK_SUM_3 "\n"
+                           "a file://a v1 " LOCK_SUM_1 "\n"),
+              "# mine\n"
+              "rig.lock 1\n"
+              "module app\n"
+              "a  file://a  v1  " LOCK_SUM_1 "\n"
+              "# about b\n"
+              "c  file://c  v1  " LOCK_SUM_3 "\n"
+              "# the end\n");
+    // None: every place goes, and the rest stays byte for byte.
+    CHECK_STR(lock_written(&a, three, ""), "# mine\nrig.lock 1\nmodule app\n# about b\n# the end\n");
+    // Two become four: the new ones go right after the last place, before
+    // what follows it (a last line with no line break, which keeps none),
+    // and all four are sorted into the places, aligned, the via and the
+    // gitea marker in their columns. The spaces are written apart: a
+    // column's padding, then the two between columns.
+    const char *four = "d file://d v1 " LOCK_SUM_2 " via b\n"
+                       "c https://h/c gitea v2 " LOCK_SUM_3 "\n"
+                       "a file://a v1 " LOCK_SUM_4 "\n"
+                       "b file://b v1 " LOCK_SUM_1 "\n";
+    const char *written = lock_written(&a,
+                                       "rig.lock 1\n"
+                                       "b file://b v1 " LOCK_SUM_1 "\n"
+                                       "# about d\n"
+                                       "d file://d v1 " LOCK_SUM_2 "\n"
+                                       "# the end",
+                                       four);
+    CHECK_STR(written,
+              "rig.lock 1\n"
+              "a  file://a" "   " "  " "     " "  " "v1  " LOCK_SUM_4 "\n"
+              "# about d\n"
+              "b  file://b" "   " "  " "     " "  " "v1  " LOCK_SUM_1 "\n"
+              "c  https://h/c" "" "  " "gitea" "  " "v2  " LOCK_SUM_3 "\n"
+              "d  file://d" "   " "  " "     " "  " "v1  " LOCK_SUM_2 "  via b\n"
+              "# the end");
+    // Read back, it's the lines it was given.
+    Project project = {};
+    String why = {};
+    CHECK(project_read_lock(&a, str("TEST"), str(written), &project, &why));
+    CHECK(lock_lines_equal(project.dependencies, lock_lines(&a, four)));
+    // A CRLF lock keeps its line breaks.
+    CHECK_STR(lock_written(&a, "rig.lock 1\r\nb file://b v1 " LOCK_SUM_1 "\r\n",
+                           "a file://a v1 " LOCK_SUM_2 "\nb file://b v1 " LOCK_SUM_1 "\n"),
+              "rig.lock 1\r\n"
+              "a  file://a  v1  " LOCK_SUM_2 "\r\n"
+              "b  file://b  v1  " LOCK_SUM_1 "\r\n");
+    // No format line: a new lock, its header after whatever the text has,
+    // then the lines; with none, the header alone.
+    CHECK_STR(lock_written(&a, "", "b file://b v1 " LOCK_SUM_1 " via a\na file://a v1 " LOCK_SUM_2 "\n"),
+              "# rig.lock: written by rig get; commit it\n"
+              "rig.lock 1\n"
+              "a  file://a  v1  " LOCK_SUM_2 "\n"
+              "b  file://b  v1  " LOCK_SUM_1 "  via a\n");
+    CHECK_STR(lock_written(&a, "# mine", ""), "# mine\n# rig.lock: written by rig get; commit it\nrig.lock 1\n");
+    arena_free(&a);
+}
+
+// The lines `before` and `after` (lock_lines'), and lock_changes' lines for
+// them, but `skip`'s, each ending in "\n", as a C string for CHECK_STR.
+static const char *lock_changed(Arena *a, const char *before, const char *after, const char *skip) {
+    Array<String> said = lock_changes(a, lock_lines(a, before), lock_lines(a, after), str(skip));
+    String all = str("");
+    for (s64 i = 0; i < said.count; i++) all = string_printf(a, STR_FMT STR_FMT "\n", STR_ARG(all), STR_ARG(said[i]));
+    return string_cstr(a, all);
+}
+
+TEST(lock_changes_lines) {
+    Arena a = arena_make();
+    // Each change, in name order: a line added (with a via and without), one
+    // removed, one at another tag (with a via and without), a direct line
+    // that stays via another, a via line that is direct now, a via that
+    // changed alone, and lines that didn't change, which say nothing, a via
+    // in another order among them.
+    const char *before = "app file://app v1 " LOCK_SUM_1 "\n"
+                         "bytes file://bytes v1.0.0 " LOCK_SUM_2 " via json\n"
+                         "chess file://chess v1.0.0 " LOCK_SUM_3 "\n"
+                         "old file://old v1 " LOCK_SUM_4 " via json\n"
+                         "same file://same v1 " LOCK_SUM_5 " via b,a\n"
+                         "utf8 file://utf8 v1.2.0 " LOCK_SUM_6 " via json\n"
+                         "xml file://xml v1 " LOCK_SUM_7 "\n"
+                         "yaml file://yaml v1 " LOCK_SUM_8 " via chess\n";
+    const char *after = "app file://app v2 " LOCK_SUM_1 "\n"
+                        "bytes file://bytes v1.0.0 " LOCK_SUM_2 " via chess,json\n"
+                        "chess file://chess v1.0.0 " LOCK_SUM_3 " via json\n"
+                        "json file://json v0.1.0 " LOCK_SUM_9 "\n"
+                        "new file://new v3 " LOCK_SUM_10 " via json\n"
+                        "same file://same v1 " LOCK_SUM_5 " via a,b\n"
+                        "utf8 file://utf8 v1.3.0 " LOCK_SUM_6 " via json\n"
+                        "xml file://xml v1 " LOCK_SUM_7 "\n"
+                        "yaml file://yaml v1 " LOCK_SUM_8 "\n";
+    CHECK_STR(lock_changed(&a, before, after, "json"),
+              "updated app v2 (was v1)\n"
+              "bytes v1.0.0 is via chess,json now\n"
+              "chess v1.0.0 is no longer a direct dependency; it stays via json\n"
+              "added new v3 via json\n"
+              "removed old v1, which nothing needs now\n"
+              "updated utf8 v1.3.0 (was v1.2.0) via json\n"
+              "yaml v1 is a direct dependency now\n");
+    // Not skipped, json's line is said too: added, and with no via.
+    CHECK_STR(lock_changed(&a, "", "json file://json v0.1.0 " LOCK_SUM_9 "\n", ""), "added json v0.1.0\n");
+    // Nothing changed, nothing said.
+    CHECK_STR(lock_changed(&a, before, before, ""), "");
+    arena_free(&a);
+}
+
+TEST(lock_lines_equal_words) {
+    Arena a = arena_make();
+    const char *lines = "a file://a v1 " LOCK_SUM_1 " via b,c\n"
+                        "b https://h/b gitea v1 " LOCK_SUM_2 "\n";
+    // In any order, the same words.
+    CHECK(lock_lines_equal(lock_lines(&a, lines), lock_lines(&a, "b https://h/b gitea v1 " LOCK_SUM_2 "\n"
+                                                                 "a file://a v1 " LOCK_SUM_1 " via b,c\n")));
+    // Any word changed is another line: the URL, the tag, the checksum, the
+    // marker, the via, and its order; and a line more or less.
+    const char *others[] = {
+        "a file://A v1 " LOCK_SUM_1 " via b,c\nb https://h/b gitea v1 " LOCK_SUM_2 "\n",
+        "a file://a v2 " LOCK_SUM_1 " via b,c\nb https://h/b gitea v1 " LOCK_SUM_2 "\n",
+        "a file://a v1 " LOCK_SUM_3 " via b,c\nb https://h/b gitea v1 " LOCK_SUM_2 "\n",
+        "a file://a v1 " LOCK_SUM_1 " via b,c\nb https://h/b v1 " LOCK_SUM_2 "\n",
+        "a file://a v1 " LOCK_SUM_1 " via b\nb https://h/b gitea v1 " LOCK_SUM_2 "\n",
+        "a file://a v1 " LOCK_SUM_1 " via c,b\nb https://h/b gitea v1 " LOCK_SUM_2 "\n",
+        "a file://a v1 " LOCK_SUM_1 "\nb https://h/b gitea v1 " LOCK_SUM_2 "\n",
+        "a file://a v1 " LOCK_SUM_1 " via b,c\n",
+        "a file://a v1 " LOCK_SUM_1 " via b,c\nc https://h/b gitea v1 " LOCK_SUM_2 "\n",
+    };
+    for (const char *other : others) CHECK(!lock_lines_equal(lock_lines(&a, lines), lock_lines(&a, other)));
     arena_free(&a);
 }
 
@@ -965,5 +1137,374 @@ TEST(library_name_rules) {
     CHECK_STR(named(&a, "file://x/greetings", "ARCHIVE", "rig.lock 2\n", &found),
               "ARCHIVE's rig.lock:1: rig.lock format 2 isn't one this rig reads; it reads 1");
     CHECK(!found);
+    arena_free(&a);
+}
+
+// library_lock_url's answer for the line URL `line` in the lock of the
+// library at `library`: the project's URL, or why there's none, as a C
+// string for CHECK_STR, and whether there's one.
+static const char *lock_url(Arena *a, const char *library, const char *line, bool *found) {
+    String url = {}, why = {};
+    *found = library_lock_url(a, str(library), str(line), &url, &why);
+    return string_cstr(a, *found ? url : why);
+}
+
+TEST(library_lock_url_rules) {
+    Arena a = arena_make();
+    bool found = false;
+    // A relative file:// URL is beside the library: its directory joined to
+    // the library's, "." and ".." folded.
+#ifdef _WIN32
+    CHECK_STR(lock_url(&a, "file://C:/m/json", "file://../utf8", &found), "file://C:/m/utf8");
+    CHECK(found);
+    // A drive written after file:///, and '\', which separates on Windows.
+    CHECK_STR(lock_url(&a, "file:///C:/m/json", "file://../utf8", &found), "file://C:/m/utf8");
+    CHECK(found);
+    CHECK_STR(lock_url(&a, "file://C:\\m\\json", "file://..\\utf8", &found), "file://C:/m/utf8");
+    CHECK(found);
+    // ".." can't take a drive's root away.
+    CHECK_STR(lock_url(&a, "file://C:/m", "file://../../x", &found),
+              "'file://../../x' reaches above file://C:/m's root");
+    CHECK(!found);
+    // Another drive is absolute, and stays as it is.
+    CHECK_STR(lock_url(&a, "file://C:/m/json", "file://D:/u", &found), "file://D:/u");
+    CHECK(found);
+#else
+    CHECK_STR(lock_url(&a, "file:///srv/m/json", "file://../utf8", &found), "file:///srv/m/utf8");
+    CHECK(found);
+#endif
+    // A project-relative library's: a ".." the base can't take away is
+    // kept, as the project's lock means it.
+    CHECK_STR(lock_url(&a, "file://../../a/json", "file://../utf8", &found), "file://../../a/utf8");
+    CHECK(found);
+    CHECK_STR(lock_url(&a, "file://json", "file://../../u", &found), "file://../u");
+    CHECK(found);
+    // Nothing left is the project's own directory.
+    CHECK_STR(lock_url(&a, "file://a/json", "file://../..", &found), "file://.");
+    CHECK(found);
+    // A directory inside the library's, and "." and a '/' at the end.
+    CHECK_STR(lock_url(&a, "file://m/json", "file://u", &found), "file://m/json/u");
+    CHECK(found);
+    CHECK_STR(lock_url(&a, "file://a/./json", "file://./../u/./v/", &found), "file://a/u/v");
+    CHECK(found);
+    // Escapes are decoded to join, then written again: a space %20, a '%'
+    // %25.
+    CHECK_STR(lock_url(&a, "file://m%20x/json", "file://../u%25/v", &found), "file://m%20x/u%25/v");
+    CHECK(found);
+    // An absolute file:// URL stays as it is, in any library's lock.
+    CHECK_STR(lock_url(&a, "file://m/json", "file:///x/u", &found), "file:///x/u");
+    CHECK(found);
+    CHECK_STR(lock_url(&a, "https://github.com/o/json", "file:///x/u", &found), "file:///x/u");
+    CHECK(found);
+    // An https:// URL is taken in its lock form.
+    CHECK_STR(lock_url(&a, "file://m/json", "https://GitHub.com/o/u.git", &found), "https://github.com/o/u");
+    CHECK(found);
+    CHECK_STR(lock_url(&a, "file://m/json", "https://h/o/r?x=1", &found),
+              "'https://h/o/r?x=1' has a query or a fragment; a repository's URL has neither");
+    CHECK(!found);
+    // A relative one means nothing in an https:// library's lock.
+    CHECK_STR(lock_url(&a, "https://github.com/o/json", "file://../utf8", &found),
+              "'file://../utf8' is a relative file:// URL, which only a library from a file:// directory can use");
+    CHECK(!found);
+    // Past the root of an absolute library's directory.
+    CHECK_STR(lock_url(&a, "file:///m/json", "file://../../../u", &found),
+              "'file://../../../u' reaches above file:///m/json's root");
+    CHECK(!found);
+    // A URL file_url_archive refuses is refused so.
+    CHECK_STR(lock_url(&a, "file://m/json", "file://x%2", &found), "'file://x%2' has a bad escape");
+    CHECK(!found);
+    arena_free(&a);
+}
+
+// Checksums of lock_resolve's test libraries: "sha256-" and `x`, eight hex
+// digits, eight times.
+#define RESOLVE_SUM(x) "sha256-" x x x x x x x x
+#define SUM_BYTES_1 RESOLVE_SUM("b1b1b1b1")
+#define SUM_BYTES_2 RESOLVE_SUM("b2b2b2b2")
+#define SUM_UTF8_12 RESOLVE_SUM("0f812000")
+#define SUM_UTF8_20 RESOLVE_SUM("0f820000")
+#define SUM_UTF8_MOVED RESOLVE_SUM("0f8e0000")
+#define SUM_UTF8_N RESOLVE_SUM("0f8f0000")
+#define SUM_JSON RESOLVE_SUM("15015000")
+#define SUM_CHESS_10 RESOLVE_SUM("c4e55100")
+#define SUM_CHESS_11 RESOLVE_SUM("c4e55110")
+#define SUM_OTHER RESOLVE_SUM("07e40000")
+#define SUM_X_1 RESOLVE_SUM("a1a1a1a1")
+#define SUM_X_2 RESOLVE_SUM("a2a2a2a2")
+
+// A library's own rig.lock, as lock_resolve's tests' reader has it: the
+// library's name and tag, then its dependency lines (lock_lines' body), or
+// why it can't be read.
+struct Fake_Library_Lock {
+    const char *name, *tag;
+    const char *lines;
+    const char *why;  // when not null, the reader fails with it
+};
+
+// The test libraries, at file://m/NAME but where a line says otherwise. A
+// library that isn't here has no lock.
+static const Fake_Library_Lock fake_library_locks[] = {
+    // json needs utf8, which needs bytes; chess needs utf8 v2.0.0, and at
+    // v1.1.0 utf8 v1.2.0, without naming bytes (the depth rule).
+    {"json", "v0.1.0",
+     "bytes file://m/bytes v1.0.0 " SUM_BYTES_1 " via utf8\n"
+     "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_12 "\n",
+     nullptr},
+    {"utf8", "v1.2.0", "bytes file://m/bytes v1.0.0 " SUM_BYTES_1 "\n", nullptr},
+    {"chess", "v1.0.0", "utf8 file://m/utf8 v2.0.0 " SUM_UTF8_20 "\n", nullptr},
+    {"chess", "v1.1.0", "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_12 "\n", nullptr},
+    // near's own lock says bytes v2.0.0, utf8's v1.0.0: the nearer wins.
+    {"near", "v1",
+     "bytes file://m/bytes v2.0.0 " SUM_BYTES_2 "\n"
+     "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_12 "\n",
+     nullptr},
+    // Cycles: yin and yang need each other, and ring1, ring2 and ring3 go
+    // round.
+    {"yin", "v1", "yang file://m/yang v1 " RESOLVE_SUM("7a000000") "\n", nullptr},
+    {"yang", "v1", "yin file://m/yin v1 " RESOLVE_SUM("71000000") "\n", nullptr},
+    {"ring1", "v1", "ring2 file://m/ring2 v1 " RESOLVE_SUM("20000002") "\n", nullptr},
+    {"ring2", "v1", "ring3 file://m/ring3 v1 " RESOLVE_SUM("20000003") "\n", nullptr},
+    {"ring3", "v1", "ring1 file://m/ring1 v1 " RESOLVE_SUM("20000001") "\n", nullptr},
+    // Clashes with json's utf8: its tag at other files, another library
+    // named utf8, and the project's own module's name.
+    {"moved", "v1", "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_MOVED "\n", nullptr},
+    {"elsewhere", "v1", "utf8 file://n/utf8 v1.2.0 " SUM_UTF8_N "\n", nullptr},
+    {"rogue", "v1", "app file://m/app v1 " SUM_OTHER "\n", nullptr},
+    // Two locks with a Gitea server's library at two tags.
+    {"forge_a", "v1", "x https://git.example.org/o/x gitea v1 " SUM_X_1 "\n", nullptr},
+    {"forge_b", "v1", "x https://git.example.org/o/x gitea v2 " SUM_X_2 "\n", nullptr},
+    // A lock that can't be read, and one that needs its library.
+    {"broken", "v1", nullptr, "B's rig.lock:2: 'x-y' isn't a module's name"},
+    {"wraps", "v1", "broken file://m/broken v1 " SUM_OTHER "\n", nullptr},
+};
+
+// The reader's context: the locks it read, `NAME TAG` each, in order.
+struct Fake_Lock_Reader {
+    String asked;
+};
+
+// lock_resolve's tests' Lock_Reader: the library's lines from
+// fake_library_locks, by its name and tag.
+static bool fake_read_library_lock(void *context, Arena *a, const Lock_Dependency *library,
+                                   Array<Lock_Dependency> *lines, String *why) {
+    Fake_Lock_Reader *reader = (Fake_Lock_Reader *)context;
+    reader->asked = string_printf(a, STR_FMT STR_FMT " " STR_FMT "\n", STR_ARG(reader->asked), STR_ARG(library->name),
+                                  STR_ARG(library->tag));
+    *lines = {};
+    for (const Fake_Library_Lock &lock : fake_library_locks) {
+        if (!string_eq(library->name, str(lock.name)) || !string_eq(library->tag, str(lock.tag))) continue;
+        if (lock.why) {
+            *why = str(lock.why);
+            return false;
+        }
+        *lines = lock_lines(a, lock.lines);
+    }
+    return true;
+}
+
+// lock_resolve's answer for the project whose direct lines are `direct`
+// (lock_lines' body), rig get's target `last`, its own module `own_module`:
+// its lines, `NAME TAG`, then ` gitea` when marked and ` via LIST` when it
+// has one, each ending in "\n", then its notes, `note: NOTE` each; or
+// `error: WHY`. *asked, when given, gets the locks it read (Fake_Lock_Reader).
+static const char *resolved(Arena *a, const char *direct, const char *last, const char *own_module = "",
+                            String *asked = nullptr) {
+    Fake_Lock_Reader reader = {str("")};
+    Array<Lock_Dependency> lines = {};
+    Array<String> notes = {};
+    String why = {};
+    String project = str(HOST_IS_WINDOWS ? "C:\\p" : "/p");
+    bool ok = lock_resolve(a, project, str(own_module), lock_lines(a, direct), str(last), fake_read_library_lock,
+                           &reader, &lines, &notes, &why);
+    if (asked) *asked = reader.asked;
+    if (!ok) {
+        CHECK_EQ(lines.count, 0);
+        return string_cstr(a, string_printf(a, "error: " STR_FMT, STR_ARG(why)));
+    }
+    String all = str("");
+    for (s64 i = 0; i < lines.count; i++) {
+        Lock_Dependency line = lines[i];
+        all = string_printf(a, STR_FMT STR_FMT " " STR_FMT "%s", STR_ARG(all), STR_ARG(line.name), STR_ARG(line.tag),
+                            line.gitea ? " gitea" : "");
+        for (s64 j = 0; j < line.via.count; j++) {
+            all = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(all), j ? "," : " via ", STR_ARG(line.via[j]));
+        }
+        all = string_printf(a, STR_FMT "\n", STR_ARG(all));
+    }
+    for (s64 i = 0; i < notes.count; i++) {
+        all = string_printf(a, STR_FMT "note: " STR_FMT "\n", STR_ARG(all), STR_ARG(notes[i]));
+    }
+    return string_cstr(a, all);
+}
+
+// The direct lines of lock_resolve's tests.
+#define DIRECT_JSON "json file://m/json v0.1.0 " SUM_JSON "\n"
+#define DIRECT_CHESS_10 "chess file://m/chess v1.0.0 " SUM_CHESS_10 "\n"
+#define DIRECT_CHESS_11 "chess file://m/chess v1.1.0 " SUM_CHESS_11 "\n"
+
+TEST(lock_resolve_merges) {
+    Arena a = arena_make();
+    String asked = {};
+    // json's own lock's lines join the project's, each via json, with their
+    // words; json's, a direct line's, has no via. Each lock is read once:
+    // json's, then those of the lines it adds.
+    CHECK_STR(resolved(&a, DIRECT_JSON, "", "", &asked),
+              "bytes v1.0.0 via json\n"
+              "json v0.1.0\n"
+              "utf8 v1.2.0 via json\n");
+    CHECK_STR(asked, "json v0.1.0\nbytes v1.0.0\nutf8 v1.2.0\n");
+    Array<Lock_Dependency> lines = {};
+    Array<String> notes = {};
+    String why = {};
+    Fake_Lock_Reader reader = {str("")};
+    CHECK(lock_resolve(&a, str("/p"), {}, lock_lines(&a, DIRECT_JSON), {}, fake_read_library_lock, &reader, &lines,
+                       &notes, &why));
+    CHECK_EQ(lines.count, 3);
+    if (lines.count == 3) {
+        CHECK_STR(lines[0].url, "file://m/bytes");
+        CHECK_STR(lines[0].checksum, SUM_BYTES_1);
+        CHECK_STR(lines[1].url, "file://m/json");
+        CHECK_STR(lines[1].checksum, SUM_JSON);
+        CHECK_STR(lines[2].url, "file://m/utf8");
+        CHECK_STR(lines[2].checksum, SUM_UTF8_12);
+    }
+    CHECK_EQ(notes.count, 0);
+    // chess v1.1.0 wants utf8 at the tag json does: each line it needs is
+    // via both, sorted.
+    CHECK_STR(resolved(&a, DIRECT_JSON DIRECT_CHESS_11, ""),
+              "bytes v1.0.0 via chess,json\n"
+              "chess v1.1.0\n"
+              "json v0.1.0\n"
+              "utf8 v1.2.0 via chess,json\n");
+    // Its own lock names utf8 alone, whose own lock names bytes: a line at
+    // any depth is via the direct line it's under.
+    CHECK_STR(resolved(&a, DIRECT_CHESS_11, ""),
+              "bytes v1.0.0 via chess\n"
+              "chess v1.1.0\n"
+              "utf8 v1.2.0 via chess\n");
+    // A line keeps its gitea marker.
+    CHECK_STR(resolved(&a, "forge_a file://m/forge_a v1 " SUM_OTHER "\n", ""), "forge_a v1\nx v1 gitea via forge_a\n");
+    // No direct line, no line.
+    CHECK_STR(resolved(&a, "", ""), "");
+    arena_free(&a);
+}
+
+TEST(lock_resolve_refusals) {
+    Arena a = arena_make();
+    // Two tags of one library: the line walked first is named first, so
+    // rig get's target, walked last, second, and otherwise the first in
+    // name order first.
+    CHECK_STR(resolved(&a, DIRECT_JSON DIRECT_CHESS_10, "chess"),
+              "error: json wants utf8 v1.2.0 but chess wants utf8 v2.0.0; run rig get file://m/utf8@TAG to choose "
+              "one");
+    CHECK_STR(resolved(&a, DIRECT_JSON DIRECT_CHESS_10, ""),
+              "error: chess wants utf8 v2.0.0 but json wants utf8 v1.2.0; run rig get file://m/utf8@TAG to choose "
+              "one");
+    // A marked line's command has --gitea.
+    CHECK_STR(resolved(&a,
+                       "forge_a file://m/forge_a v1 " SUM_CHESS_10 "\n"
+                       "forge_b file://m/forge_b v1 " SUM_CHESS_11 "\n",
+                       ""),
+              "error: forge_a wants x v1 but forge_b wants x v2; run rig get --gitea https://git.example.org/o/x@TAG "
+              "to choose one");
+    // One tag with two checksums.
+    CHECK_STR(resolved(&a, DIRECT_JSON "moved file://m/moved v1 " SUM_OTHER "\n", ""),
+              "error: json and moved want utf8 v1.2.0 with different checksums, " SUM_UTF8_12 " and " SUM_UTF8_MOVED
+              "; its tag has moved since one of them locked it");
+    // Two libraries under one name.
+    CHECK_STR(resolved(&a, DIRECT_JSON "elsewhere file://m/elsewhere v1 " SUM_OTHER "\n", ""),
+              "error: elsewhere wants utf8 from file://n/utf8 but json wants it from file://m/utf8; two libraries "
+              "can't share a name in a project");
+    // A direct line of the name that's another library.
+    CHECK_STR(resolved(&a, DIRECT_JSON "utf8 file://n/utf8 v1 " SUM_UTF8_N "\n", ""),
+              "error: json wants utf8 from file://m/utf8, but this project's utf8 is file://n/utf8; to have both, rig "
+              "remove utf8, then rig get file://n/utf8@v1 as NAME");
+    // One library under two names: its URL another line's, or its files.
+    CHECK_STR(resolved(&a, DIRECT_JSON "unicode file://m/utf8 v2.0.0 " SUM_UTF8_20 "\n", ""),
+              "error: json wants file://m/utf8 v1.2.0 as 'utf8', which rig.lock has as 'unicode'; a library has one "
+              "name in a project");
+    CHECK_STR(resolved(&a, DIRECT_JSON "unicode file://u/x v9 " SUM_UTF8_12 "\n", ""),
+              "error: json wants file://m/utf8 v1.2.0 as 'utf8', which rig.lock has as 'unicode'; a library has one "
+              "name in a project");
+    // The project's own module's name.
+    CHECK_STR(resolved(&a, "rogue file://m/rogue v1 " SUM_JSON "\n", "", "app"),
+              "error: rogue wants a library named 'app', which is this project's own module");
+    // The reader's failure, as it says it, a direct line's lock or one
+    // further down.
+    CHECK_STR(resolved(&a, "broken file://m/broken v1 " SUM_JSON "\n", ""),
+              "error: B's rig.lock:2: 'x-y' isn't a module's name");
+    CHECK_STR(resolved(&a, "wraps file://m/wraps v1 " SUM_JSON "\n", ""),
+              "error: B's rig.lock:2: 'x-y' isn't a module's name");
+    arena_free(&a);
+}
+
+TEST(lock_resolve_settles) {
+    Arena a = arena_make();
+    String asked = {};
+    // A direct utf8 settles json's: it stays direct, with no via, and json's
+    // utf8 v1.2.0 isn't followed, its lock never read.
+    const char *direct = DIRECT_JSON "utf8 file://m/utf8 v2.0.0 " SUM_UTF8_20 "\n";
+    const char *lines = "bytes v1.0.0 via json\n"
+                        "json v0.1.0\n"
+                        "utf8 v2.0.0\n";
+    CHECK_STR(resolved(&a, direct, "", "", &asked), lines);
+    CHECK_STR(asked, "json v0.1.0\nbytes v1.0.0\nutf8 v2.0.0\n");
+    // When rig get's target is either line, it's told what it kept.
+    const char *noted = "bytes v1.0.0 via json\n"
+                        "json v0.1.0\n"
+                        "utf8 v2.0.0\n"
+                        "note: kept utf8 v2.0.0, which json wants at v1.2.0\n";
+    CHECK_STR(resolved(&a, direct, "json"), noted);
+    CHECK_STR(resolved(&a, direct, "utf8"), noted);
+    // At the tag json wants, there's nothing to tell; utf8, direct, needs
+    // bytes too.
+    CHECK_STR(resolved(&a, DIRECT_JSON "utf8 file://m/utf8 v1.2.0 " SUM_UTF8_12 "\n", "utf8"),
+              "bytes v1.0.0 via json,utf8\n"
+              "json v0.1.0\n"
+              "utf8 v1.2.0\n");
+    // A direct utf8 v2.0.0 settles json's and chess v1.0.0's alike.
+    CHECK_STR(resolved(&a, DIRECT_JSON DIRECT_CHESS_10 "utf8 file://m/utf8 v2.0.0 " SUM_UTF8_20 "\n", "chess"),
+              "bytes v1.0.0 via json\n"
+              "chess v1.0.0\n"
+              "json v0.1.0\n"
+              "utf8 v2.0.0\n");
+    arena_free(&a);
+}
+
+TEST(lock_resolve_cycles_and_diamonds) {
+    Arena a = arena_make();
+    // A cycle ends where it comes back: a line named as the direct line, or
+    // as any line on the way to it, is skipped.
+    CHECK_STR(resolved(&a, "yin file://m/yin v1 " RESOLVE_SUM("71000000") "\n", ""), "yang v1 via yin\nyin v1\n");
+    CHECK_STR(resolved(&a, "ring1 file://m/ring1 v1 " RESOLVE_SUM("20000001") "\n", ""),
+              "ring1 v1\nring2 v1 via ring1\nring3 v1 via ring1\n");
+    // The nearer lock wins: near's own bytes, not the one utf8's lock has.
+    CHECK_STR(resolved(&a, "near file://m/near v1 " SUM_OTHER "\n", ""),
+              "bytes v2.0.0 via near\nnear v1\nutf8 v1.2.0 via near\n");
+    // Two direct lines needing one line at one tag: via both, sorted
+    // whichever is walked first.
+    CHECK_STR(resolved(&a, DIRECT_JSON DIRECT_CHESS_11, "chess"),
+              "bytes v1.0.0 via chess,json\nchess v1.1.0\njson v0.1.0\nutf8 v1.2.0 via chess,json\n");
+    CHECK_STR(resolved(&a, DIRECT_JSON DIRECT_CHESS_11, "json"),
+              "bytes v1.0.0 via chess,json\nchess v1.1.0\njson v0.1.0\nutf8 v1.2.0 via chess,json\n");
+    // A cycle through two direct lines: each needs the other, which is
+    // direct, so neither is via.
+    CHECK_STR(resolved(&a,
+                       "yang file://m/yang v1 " RESOLVE_SUM("7a000000") "\n"
+                       "yin file://m/yin v1 " RESOLVE_SUM("71000000") "\n",
+                       ""),
+              "yang v1\nyin v1\n");
+    arena_free(&a);
+}
+
+TEST(lock_resolve_repairs_via) {
+    Arena a = arena_make();
+    // The direct lines' via, as a hand edit or a merge leaves them, is
+    // ignored: each is direct, and the other lines' via is computed again.
+    CHECK_STR(resolved(&a,
+                       "json file://m/json v0.1.0 " SUM_JSON " via gone\n"
+                       "chess file://m/chess v1.1.0 " SUM_CHESS_11 " via json,zed\n",
+                       ""),
+              "bytes v1.0.0 via chess,json\nchess v1.1.0\njson v0.1.0\nutf8 v1.2.0 via chess,json\n");
     arena_free(&a);
 }
