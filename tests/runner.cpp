@@ -480,10 +480,12 @@
 // Preload beside it but not the linker nor Rig's runtime: it names the
 // missing linker and says how to get it back, then that linking failed, exit
 // 1, and makes no program (no_runtime_test), a copy of rig in
-// .build/tests/no-libclang/bin with all of that beside it but libclang: rig
-// version, build and check work, and rig bindings names the libclang it
-// can't load, exit 1, then the same with a text file in libclang's place
-// (no_libclang_test), the command line's mistakes, and
+// .build/tests/no-libclang/bin with all of that beside it but libclang, and
+// none on PATH: rig version, build and check work, and rig bindings names
+// the libclang it can't load, exit 1, while each mistake of its command
+// line and files is said as ever, before libclang is loaded, then the same
+// with a text file in libclang's place (no_libclang_test), the command
+// line's mistakes, and
 // rig version's output, by its shape (version_test: it names the commit rig
 // was built from).
 //
@@ -916,6 +918,30 @@ static bool run_with_input(Arena *a, Array<String> argv, String directory, Strin
         return false;
     }
     return true;
+}
+
+// An environment variable as it was before a case unset it, to be put
+// back after it.
+struct Saved_Variable {
+    const char *name;
+    bool set;
+    String value;
+};
+
+// Sets environment variable `name` to `value` for every program the runner
+// starts from now (on Windows in UTF-16), or unsets it when `value` is
+// null.
+static void variable_set(Arena *a, const char *name, const char *value) {
+#ifdef _WIN32
+    SetEnvironmentVariableW(to_wide(a, str(name)), value ? to_wide(a, str(value)) : nullptr);
+#else
+    (void)a;
+    if (value) {
+        setenv(name, value, 1);
+    } else {
+        unsetenv(name);
+    }
+#endif
 }
 
 // rig build DIR/NAME.rig -o PROGRAM (OUT/NAME[.exe] for a Program_Dir's
@@ -3311,10 +3337,15 @@ static String no_runtime_test(Arena *a, String rig) {
 // which file it couldn't load, by its absolute path in the copy's
 // directory, with the system's reason, os_load_library's, asked here of
 // the same path (for a file that isn't there), and how to get it back, and
-// writes no output. With `broken`, a text file is where
-// libclang would be, and the reason is the system's for a file that isn't
-// a library; only rig bindings is run.
-static String no_libclang_test(Arena *a, String rig, bool broken) {
+// writes no output. Each mistake of rig bindings' command line and files is
+// still said, its own message and status, and not libclang's, since they
+// are judged before libclang is loaded: no words, the usage, status 2; then
+// an output not ending in .rig, a library named as Preload's (read from
+// beside the copy), a header that isn't there and an options file that
+// isn't, status 1. With `broken`, a text file is where libclang would be,
+// and the reason is the system's for a file that isn't a library; only rig
+// bindings is run, with a right command line. no_libclang_test runs it.
+static String no_libclang_case(Arena *a, String rig, bool broken) {
     String dir = str(".build/tests/no-libclang");
     String bin = string_printf(a, STR_FMT "/bin", STR_ARG(dir));
     String copy = string_printf(a, STR_FMT "/rig%s", STR_ARG(bin), EXE);
@@ -3441,7 +3472,72 @@ static String no_libclang_test(Arena *a, String rig, bool broken) {
     if (r.out.count) return string_printf(a, "rig bindings wrote to stdout: \"" STR_FMT "\"", STR_ARG(r.out));
     if (!string_eq(r.err, expected)) return first_difference(a, "stderr", expected, r.err);
     if (os_file_exists(output)) return string_printf(a, "rig bindings wrote " STR_FMT, STR_ARG(output));
+    if (broken) return {};
+
+    // The mistakes said before libclang is loaded, each with its own
+    // message, the start of stderr, as COMMAND_CASES' are.
+    struct Before_Libclang {
+        const char *args[8];  // after "bindings", up to the first nullptr
+        s32 exit_code;
+        const char *err_start;
+    };
+    const Before_Libclang mistakes[] = {
+        {{nullptr}, 2, "usage: "},
+        {{"h.h", "-o", "o.h", "--library", "x"}, 1, "rig: error: the output 'o.h' doesn't end in .rig\n"},
+        {{"h.h", "-o", "o.rig", "--library", "Any"}, 1, "rig: error: --library Any is declared by Preload; "},
+        {{"nothing.h", "-o", "o.rig", "--library", "x"}, 1, "rig: error: cannot read 'nothing.h': "},
+        {{"h.h", "-o", "o.rig", "--library", "x", "--options", "missing.options"},
+         1,
+         "rig: error: cannot read 'missing.options': "},
+    };
+    for (const Before_Libclang &m : mistakes) {
+        argv.count = 0;
+        array_add(&argv, copy);
+        array_add(&argv, str("bindings"));
+        String line = str("rig bindings");  // the command, as the failure names it
+        for (const char *word : m.args) {
+            if (!word) break;
+            array_add(&argv, str(word));
+            line = string_printf(a, STR_FMT " %s", STR_ARG(line), word);
+        }
+        started = run(a, argv, dir, &r, &why);
+        array_free(&argv);
+        if (!started) return why;
+        if (r.exit_code != m.exit_code) {
+            return with_stderr(a,
+                               string_printf(a, STR_FMT " exited with " STR_FMT ", expected %d", STR_ARG(line),
+                                             STR_ARG(exit_code_text(a, r.exit_code)), m.exit_code),
+                               r.err);
+        }
+        if (r.out.count) {
+            return string_printf(a, STR_FMT " wrote to stdout: \"" STR_FMT "\"", STR_ARG(line), STR_ARG(r.out));
+        }
+        if (!starts_with(r.err, m.err_start)) {
+            return string_printf(a, STR_FMT ": stderr doesn't start with \"%s\": \"" STR_FMT "\"", STR_ARG(line),
+                                 m.err_start, STR_ARG(r.err));
+        }
+    }
     return {};
+}
+
+// no_libclang_case with no libclang but the copy's to be found: the
+// system's own directory alone on PATH on Windows, whose loader looks for
+// a DLL that rig imports on PATH too (a libclang.dll of an LLVM installed
+// there would let a rig that imports libclang start), and no
+// LD_LIBRARY_PATH on Linux. The variable is put back after.
+static String no_libclang_test(Arena *a, String rig, bool broken) {
+#ifdef _WIN32
+    Saved_Variable saved = {"PATH", false, {}};
+    const char *value = string_cstr(a, os_system_directory(a));
+#else
+    Saved_Variable saved = {"LD_LIBRARY_PATH", false, {}};
+    const char *value = nullptr;
+#endif
+    saved.set = os_environment(a, str(saved.name), &saved.value);
+    variable_set(a, saved.name, value);
+    String why = no_libclang_case(a, rig, broken);
+    variable_set(a, saved.name, saved.set ? string_cstr(a, saved.value) : nullptr);
+    return why;
 }
 
 // rig's command line, right and wrong: each case's arguments after rig, and
@@ -3600,6 +3696,36 @@ static const Command_Case COMMAND_CASES[] = {
      1,
      "rig: error: --library u8 is Rig's own type; it's the name of the library the bindings call, as in --library "
      "raylib\n"},
+    {"rig bindings with a library named as a predeclared constant",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "OS"},
+     1,
+     "rig: error: --library OS is predeclared in Rig; it's the name of the library the bindings call, as in "
+     "--library raylib\n"},
+    {"rig bindings with a library named as a resizable array's procedure",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "array_add"},
+     1,
+     "rig: error: --library array_add is predeclared in Rig; it's the name of the library the bindings call, as in "
+     "--library raylib\n"},
+    {"rig bindings with a library named size_of",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "size_of"},
+     1,
+     "rig: error: --library size_of is predeclared in Rig; it's the name of the library the bindings call, as in "
+     "--library raylib\n"},
+    {"rig bindings with a library named type_info",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "type_info"},
+     1,
+     "rig: error: --library type_info is predeclared in Rig; it's the name of the library the bindings call, as in "
+     "--library raylib\n"},
+    {"rig bindings with a library named as Preload's struct",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "Any"},
+     1,
+     "rig: error: --library Any is declared by Preload; it's the name of the library the bindings call, as in "
+     "--library raylib\n"},
+    {"rig bindings with a library named as Preload's helper",
+     {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "__malloc"},
+     1,
+     "rig: error: --library __malloc is declared by Preload; it's the name of the library the bindings call, as in "
+     "--library raylib\n"},
     {"rig bindings with the library libc",
      {"bindings", "h.h", "-o", ".build/tests/b.rig", "--library", "libc"},
      1,
@@ -3617,6 +3743,20 @@ static const Command_Case COMMAND_CASES[] = {
      {"bindings", "VERSION", "-o", ".build/tests/b.rig", "--library", "x", "--options", "tests/missing.options"},
      1,
      "rig: error: cannot read 'tests/missing.options': "},
+    // Two mistakes: the first in the order the spec gives is said alone,
+    // the output's name, the library's, the header, then the options file.
+    {"rig bindings with a bad output and a bad library: the output said",
+     {"bindings", "h.h", "-o", ".build/tests/b.h", "--library", "my lib"},
+     1,
+     "rig: error: the output '.build/tests/b.h' doesn't end in .rig\n"},
+    {"rig bindings with a bad library and a missing header: the library said",
+     {"bindings", "nothing.h", "-o", ".build/tests/b.rig", "--library", "my lib"},
+     1,
+     "rig: error: --library 'my lib' isn't a name; "},
+    {"rig bindings with a missing header and options file: the header said",
+     {"bindings", "nothing.h", "-o", ".build/tests/b.rig", "--library", "x", "--options", "tests/missing.options"},
+     1,
+     "rig: error: cannot read 'nothing.h': "},
     // With all of that right, bin/rig loads the libclang beside it, which
     // build.bat and build.sh put there; reading the header is still to
     // come.
@@ -6060,30 +6200,6 @@ static String pack_test_archives(Arena *a) {
         }
     }
     return why;
-}
-
-// An environment variable as it was before a case unset it, to be put
-// back after it.
-struct Saved_Variable {
-    const char *name;
-    bool set;
-    String value;
-};
-
-// Sets environment variable `name` to `value` for every program the runner
-// starts from now (on Windows in UTF-16), or unsets it when `value` is
-// null.
-static void variable_set(Arena *a, const char *name, const char *value) {
-#ifdef _WIN32
-    SetEnvironmentVariableW(to_wide(a, str(name)), value ? to_wide(a, str(value)) : nullptr);
-#else
-    (void)a;
-    if (value) {
-        setenv(name, value, 1);
-    } else {
-        unsetenv(name);
-    }
-#endif
 }
 
 // Sets RIG_CACHE to `cache`, absolute, for every program the runner starts

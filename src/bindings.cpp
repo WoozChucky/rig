@@ -2,7 +2,8 @@
 // and the command, which checks what it was given, then loads libclang.
 
 #include "bindings.h"
-#include "load.h"  // load_shown_name
+#include "diag.h"
+#include "load.h"  // load_shown_name, load_program
 #include "os.h"
 #include "types.h"  // type_from_name
 
@@ -68,16 +69,38 @@ static bool bindings_is_keyword(String name) {
     return false;
 }
 
+// Whether `name` is predeclared (spec 2.5) beside Rig's own types: OS,
+// Operating_System and the resizable arrays' procedures, which no
+// top-level declaration may take (checker.cpp's predeclared_meaning, which
+// the unity build has before this file), and size_of and type_info, which a
+// call of either parses as Rig's own (parser.cpp), whatever is declared so.
+static bool bindings_is_predeclared(String name) {
+    return predeclared_meaning(name) || string_eq(name, str("size_of")) || string_eq(name, str("type_info"));
+}
+
+Array<String> preload_public_names(Arena *a) {
+    Diagnostics d = {};
+    Project none = {};
+    Load_Options options = {};
+    options.project = &none;
+    Ast_File *tree = load_program(a, &d, str("bindings.rig"), str(""), &options);
+    Array<String> names = {};
+    if (!tree->load_failure.count && tree->preload_scope >= 0) names = ast_public_names(tree, tree->preload_scope, a);
+    diag_free(&d);
+    return names;
+}
+
 // Why --library's `name` can't name the library the bindings call, or {}
-// when it can, in the arena. The name is declared in the bindings, as
-// `NAME :: #system_library "NAME";` would be by whoever loads them (spec
-// 7.6), and every `#foreign NAME` names it: so it must be an identifier,
-// and one Rig doesn't keep for itself, a keyword or one of its own types
-// (types.cpp's names, float included), and not libc, the C library's name,
-// which Preload's own foreign procedures use (spec 7.6). A name declared
-// otherwise by Rig (a predeclared one, or one of Preload's) is said by the
-// check of the bindings as Rig, since Rig says it there.
-static String bindings_library_problem(Arena *a, String name) {
+// when it can, in the arena; `preload_names` are Preload's public names
+// (preload_public_names). The program that loads the bindings declares the
+// name, as `NAME :: #library "lib/raylib";` (spec 7.6), and every `#foreign
+// NAME` of the bindings names it: so it must be an identifier, and one Rig
+// doesn't keep for itself, which a program can't declare or would mean
+// another thing by: a keyword, one of Rig's own types (types.cpp's names,
+// float included), another predeclared name, or one of Preload's, which
+// every program sees; nor libc, the C library's name, which Preload's own
+// foreign procedures use (spec 7.6).
+static String bindings_library_problem(Arena *a, String name, Array<String> preload_names) {
     const char *after = "it's the name of the library the bindings call, as in --library raylib";
     if (!bindings_is_identifier(name)) {
         return string_printf(a, "--library '" STR_FMT "' isn't a name; %s", STR_ARG(load_shown_name(a, name)), after);
@@ -87,6 +110,14 @@ static String bindings_library_problem(Arena *a, String name) {
     }
     if (type_from_name(name)) {
         return string_printf(a, "--library " STR_FMT " is Rig's own type; %s", STR_ARG(name), after);
+    }
+    if (bindings_is_predeclared(name)) {
+        return string_printf(a, "--library " STR_FMT " is predeclared in Rig; %s", STR_ARG(name), after);
+    }
+    for (s64 i = 0; i < preload_names.count; i++) {
+        if (string_eq(name, preload_names[i])) {
+            return string_printf(a, "--library " STR_FMT " is declared by Preload; %s", STR_ARG(name), after);
+        }
     }
     if (string_eq(name, str("libc"))) {
         return string_printf(a, "--library libc is the C library's name; %s", after);
@@ -106,7 +137,7 @@ int command_bindings(Arena *a, Array<String> words, void (*print_usage)()) {
         fprintf(stderr, "rig: error: the output '" STR_FMT "' doesn't end in .rig\n", STR_ARG(command.output));
         return 1;
     }
-    String problem = bindings_library_problem(a, command.library);
+    String problem = bindings_library_problem(a, command.library, preload_public_names(a));
     if (problem.count) {
         fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(problem));
         return 1;

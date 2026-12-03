@@ -51,10 +51,12 @@
 // and the reason on stderr for any other failure, nothing written; 0 when
 // the bindings are written. In order, before anything is read: the output
 // must end in .rig, so the header is never written over; --library's name
-// must be an ASCII identifier (spec 2.5), not a Rig keyword nor one of
-// Rig's own types, and not libc, the C library's; then the header must be
-// readable and the options file read; and only then is libclang loaded
-// (clang_api_load), the last of the checks before the header is parsed.
+// must be an ASCII identifier (spec 2.5) that Rig doesn't keep for itself
+// (a keyword, one of Rig's own types, another predeclared name, size_of,
+// type_info, or one of Preload's public names, preload_public_names), and
+// not libc, the C library's; then the header must be readable and the
+// options file read; and only then is libclang loaded (clang_api_load),
+// the last of the checks before the header is parsed.
 int command_bindings(Arena *a, Array<String> words, void (*print_usage)());
 
 // rig bindings' command line, parsed (bindings_parse_command).
@@ -74,6 +76,13 @@ struct Bindings_Command {
 // *command's strings are the words' own; clang_args is an array of the
 // arena's, never grown or freed.
 bool bindings_parse_command(Arena *a, Array<String> words, Bindings_Command *command);
+
+// Preload's public top-level names (ast_public_names), sorted, as the
+// loader finds Preload from this rig (module_places): what every program
+// sees, so neither --library's name nor a binding's may be one of them. The
+// loader reads Preload behind an empty main file of no project. Empty when
+// there's no Preload to read. The list and its names are in the arena.
+Array<String> preload_public_names(Arena *a);
 
 // libclang's functions, loaded at run time (never linked): CLANG_FUNCTIONS(X)
 // lists every one rig bindings calls, X(name) each, and the table holds a

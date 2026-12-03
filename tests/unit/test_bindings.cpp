@@ -1,8 +1,9 @@
 // test_bindings.cpp: rig bindings (spec 10.10, bindings.h): its command
-// line, parsed alone, and libclang, loaded at run time from beside the
-// running program (bin/, where build.bat and build.sh copy it) or refused
-// with the system's reason when it can't be. The files the tests write are
-// under .build/tests/bindings_unit/.
+// line, parsed alone, Preload's names, which --library's may not be, and
+// libclang, loaded at run time from beside the running program (bin/,
+// where build.bat and build.sh copy it) or refused with the system's
+// reason when it can't be. The files the tests write are under
+// .build/tests/bindings_unit/.
 
 #include "test.h"
 
@@ -171,5 +172,39 @@ TEST(clang_api_missing) {
     expected = string_printf(&a, STR_FMT " isn't the libclang %d rig bindings needs: it has no clang_getClangVersion",
                              STR_ARG(other), LLVM_VERSION_MAJOR);
     CHECK_STR(error, string_cstr(&a, expected));
+
+    // A library with the table's first function alone, as test_interp.cpp
+    // builds its libraries: the second, clang_getCString, is the one named,
+    // so every function of the table is looked for, each by its own name.
+    String partial = path_join(&a, dir, str("first-only"));
+    os_remove_tree(partial);
+    CHECK(os_make_directories(path_join(&a, partial, str("lib"))));
+    CHECK(interp_test_build_library(&a, partial, "RIG_TEST_EXPORT int clang_getClangVersion(void) { return 0; }\n"));
+    String first_only = interp_test_library_file(&a, partial, true);
+    api = {};
+    error = {};
+    CHECK(!clang_api_load(&a, first_only, &api, &error));
+    expected = string_printf(&a, STR_FMT " isn't the libclang %d rig bindings needs: it has no clang_getCString",
+                             STR_ARG(first_only), LLVM_VERSION_MAJOR);
+    CHECK_STR(error, string_cstr(&a, expected));
+    CHECK(!api.clang_getClangVersion);  // the table is emptied, not left half filled
+    arena_free(&a);
+}
+
+// Preload's public names, read from beside bin/unit-tests as rig reads
+// them: its structs, constants, globals and procedures, its __ helpers
+// among them, each once.
+TEST(preload_public_names_read) {
+    Arena a = arena_make();
+    Array<String> names = preload_public_names(&a);
+    const char *expected[] = {"Allocator", "Any", "Context", "HEAP_ALLOCATOR", "Resizable_Array", "Type_Info",
+                              "__malloc", "default_context"};
+    for (const char *name : expected) {
+        bool found = false;
+        for (s64 i = 0; i < names.count; i++) found = found || string_eq(names[i], str(name));
+        if (!found) fprintf(stderr, "  no %s among Preload's names\n", name);
+        CHECK(found);
+    }
+    for (s64 i = 1; i < names.count; i++) CHECK(!string_eq(names[i - 1], names[i]));
     arena_free(&a);
 }
