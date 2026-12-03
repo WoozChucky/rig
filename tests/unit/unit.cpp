@@ -381,3 +381,5 @@ int main(int argc, char **argv) {
 // library files that one makes.
 #include "test_driver.cpp"
 #include "test_bindings.cpp"
+// After test_bindings.cpp: its bindings_test_directory, for the headers.
+#include "test_bindings_clang.cpp"

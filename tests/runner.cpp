@@ -3779,22 +3779,26 @@ static const Command_Case COMMAND_CASES[] = {
      1,
      "rig: error: cannot read 'nothing.h': "},
     // With all of that right, bin/rig loads the libclang beside it, which
-    // build.bat and build.sh put there; reading the header is still to
-    // come.
+    // build.bat and build.sh put there, and clang reads the header, here a
+    // file that isn't C (the repository's VERSION, a number): clang's error
+    // as clang prints it, then rig's, status 1.
     {"rig bindings loads the libclang beside it",
      {"bindings", "VERSION", "-o", ".build/tests/b.rig", "--library", "x", "--", "-DX"},
      1,
-     "rig: error: rig bindings can't read headers yet\n"},
+     "VERSION:1:1: error: expected identifier or '('\n"
+     "rig: error: clang couldn't read VERSION (above); no bindings were written\n"},
     // An output ending in .RIG, as any case of .rig, and a library's name
     // starting with '_' and holding digits pass their checks too.
     {"rig bindings with an output ending in .RIG",
      {"bindings", "VERSION", "-o", ".build/tests/b.RIG", "--library", "x"},
      1,
-     "rig: error: rig bindings can't read headers yet\n"},
+     "VERSION:1:1: error: expected identifier or '('\n"
+     "rig: error: clang couldn't read VERSION (above); no bindings were written\n"},
     {"rig bindings with a library starting with _ and holding digits",
      {"bindings", "VERSION", "-o", ".build/tests/b.rig", "--library", "_raylib5"},
      1,
-     "rig: error: rig bindings can't read headers yet\n"},
+     "VERSION:1:1: error: expected identifier or '('\n"
+     "rig: error: clang couldn't read VERSION (above); no bindings were written\n"},
 };
 
 // One case of COMMAND_CASES or CHECK_CASES: runs rig with the case's

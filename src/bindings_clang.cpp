@@ -1,6 +1,7 @@
 // bindings_clang.cpp: libclang, clang's C API, which rig bindings reads C
-// headers with (spec 10.10): where it is, beside rig, and its table of
-// functions, loaded at run time (bindings.h).
+// headers with (spec 10.10): where it is, beside rig, its table of
+// functions, loaded at run time, and the reading of a header into the C
+// model (bindings.h), the one place rig bindings calls it.
 
 #include "bindings.h"
 #include "os.h"
@@ -39,5 +40,1177 @@ bool clang_api_load(Arena *a, String path, Clang_Api *api, String *error) {
     }
     CLANG_FUNCTIONS(CLANG_LOAD)
 #undef CLANG_LOAD
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Reading a header into the C model (bindings_read_header)
+//
+// Three passes over libclang's cursors, the header's translation unit kept
+// open through all three:
+// 1. The declarations: the translation unit's children, in source order,
+//    each declaration and macro of a bound file (spec 10.10) made a
+//    Bind_Decl, the records and enums declared inside a record after it,
+//    nothing of their contents read yet.
+// 2. The macros: each object-like macro that isn't empty is declared in a
+//    second translation unit, `static const __typeof__(M) __rig_macro_M =
+//    M;`, which includes the header, and clang evaluates what compiles
+//    (spec 10.10). Its errors only say which macros aren't constants.
+// 3. The contents: each declaration's fields, members and types. Types are
+//    read as they're met: a struct, union, enum or typedef the first pass
+//    didn't make, a system header's, gets its Bind_Decl then, at the end of
+//    the list, and is read in turn by this pass, a system header's record
+//    only once something needs it whole, not only through a pointer.
+
+// What the reader keeps of each Bind_Decl beside it, at the same index.
+struct Clang_Decl {
+    CXCursor cursor;  // its first declaration (clang's canonical cursor); a macro's definition
+    bool filled;      // its contents are read (or it has none to read)
+    bool needed;      // a system header's record: needed whole, not only pointed at
+};
+
+// The reader's state, for one header.
+struct Clang_Reader {
+    Arena *a;
+    const Clang_Api *api;
+    CXTranslationUnit tu;     // the header's
+    Bindings *out;
+    Array<Clang_Decl> state;  // one per out->decls
+    // A declaration's index by the address of clang's Decl behind its
+    // canonical cursor (data[0]), which every redeclaration shares: exact
+    // within the header's translation unit, unnamed records included.
+    Table<s32> by_decl;
+    // A declaration's index by its USR, clang's name for a declaration that
+    // is the same in every translation unit that includes its file: the
+    // macro pass's literals name their types (records, typedefs) through it.
+    Table<s32> by_usr;
+    Table<s32> macros;        // a macro's index by its name
+    Array<s32> candidates;    // the macros the macro pass evaluates, the k-th declared on line k + 1
+};
+
+// A CXString's text, copied into the arena; the CXString is disposed of.
+static String clang_text(Clang_Reader *r, CXString s) {
+    const char *text = r->api->clang_getCString(s);
+    String out = string_copy(r->a, str(text ? text : ""));
+    r->api->clang_disposeString(s);
+    return out;
+}
+
+// Whether a CXString's text is `text`; the CXString is disposed of. For
+// the tests made of every type, which shouldn't copy what they only look at.
+static bool clang_text_is(Clang_Reader *r, CXString s, const char *text) {
+    const char *spelled = r->api->clang_getCString(s);
+    bool same = spelled && strcmp(spelled, text) == 0;
+    r->api->clang_disposeString(s);
+    return same;
+}
+
+static String clang_spelling(Clang_Reader *r, CXCursor c) {
+    return clang_text(r, r->api->clang_getCursorSpelling(c));
+}
+
+static CXType clang_canonical(Clang_Reader *r, CXType t) {
+    return r->api->clang_getCanonicalType(t);
+}
+
+// A cursor's children, in order, in a new array the caller frees.
+static CXChildVisitResult clang_child_add(CXCursor c, CXCursor parent, CXClientData data) {
+    (void)parent;
+    array_add((Array<CXCursor> *)data, c);
+    return CXChildVisit_Continue;
+}
+static Array<CXCursor> clang_children(Clang_Reader *r, CXCursor c) {
+    Array<CXCursor> children = {};
+    r->api->clang_visitChildren(c, clang_child_add, &children);
+    return children;
+}
+
+// A record's fields, as clang_Type_visitFields gives them: every
+// FieldDecl, in order, the unnamed one clang makes for each anonymous member
+// among them (which a cursor's children leave out), in a new array the
+// caller frees.
+static CXVisitorResult clang_field_add(CXCursor c, CXClientData data) {
+    array_add((Array<CXCursor> *)data, c);
+    return CXVisit_Continue;
+}
+static Array<CXCursor> clang_fields(Clang_Reader *r, CXType record) {
+    Array<CXCursor> fields = {};
+    r->api->clang_Type_visitFields(record, clang_field_add, &fields);
+    return fields;
+}
+
+// The file a cursor is in, and its line there, where its text is expanded
+// (a declaration a macro writes is where the macro is used). Null for
+// clang's own declarations, which no file holds (__builtin_va_list), and
+// for the command line's macros.
+static CXFile clang_file(Clang_Reader *r, CXCursor c, u32 *line) {
+    CXFile file = nullptr;
+    unsigned at_line = 0, column = 0, offset = 0;
+    r->api->clang_getExpansionLocation(r->api->clang_getCursorLocation(c), &file, &at_line, &column, &offset);
+    if (line) *line = at_line;
+    return file;
+}
+
+// Whether the declaration at `c` is bound (spec 10.10): in a file, and not
+// in a system header. clang's own aren't.
+static bool clang_bound(Clang_Reader *r, CXCursor c) {
+    return clang_file(r, c, nullptr) && !r->api->clang_Location_isInSystemHeader(r->api->clang_getCursorLocation(c));
+}
+
+// A new Bind_Decl of `kind` named `c_name`, made from `c`, its first
+// declaration, at the end of the list: where it is, and whether a system
+// header declares it. Returns its index.
+static s32 clang_decl_new(Clang_Reader *r, Decl_Kind kind, CXCursor c, String c_name) {
+    Bind_Decl d = {};
+    d.kind = kind;
+    d.c_name = c_name;
+    d.parent = -1;
+    d.from_system = !clang_bound(r, c);
+    u32 line = 0;
+    CXFile file = clang_file(r, c, &line);
+    if (file) d.file = clang_text(r, r->api->clang_getFileName(file));
+    d.line = (s32)line;
+    array_add(&r->out->decls, d);
+    Clang_Decl state = {};
+    state.cursor = c;
+    array_add(&r->state, state);
+    return (s32)(r->out->decls.count - 1);
+}
+
+// The index of the declaration whose first declaration is `first` (a
+// canonical cursor), if it has a Bind_Decl yet.
+static s32 *clang_known(Clang_Reader *r, CXCursor first) {
+    return table_get(&r->by_decl, pointer_key(&first.data[0]));
+}
+
+// Records the index of a new declaration under its canonical cursor and,
+// for the macro pass, its USR.
+static void clang_remember(Clang_Reader *r, CXCursor first, s32 index) {
+    table_put(&r->by_decl, string_copy(r->a, pointer_key(&first.data[0])), index);
+    String usr = clang_text(r, r->api->clang_getCursorUSR(first));
+    if (usr.count && !table_get(&r->by_usr, usr)) table_put(&r->by_usr, usr, index);
+}
+
+// A struct's, union's or enum's tag, or empty when it has none: `struct {
+// ... }`, alone or named by a typedef. clang spells a record without a tag
+// by its typedef's name, or as "struct (unnamed at FILE:LINE:COL)", so a
+// tag is told by the record's type's spelling, which C writes with the
+// keyword before a tag ("struct Vector2") and without it before a typedef's
+// name ("Vector2").
+static String clang_tag(Clang_Reader *r, CXCursor c) {
+    if (r->api->clang_Cursor_isAnonymous(c)) return {};
+    String name = clang_spelling(r, c);
+    CXCursorKind kind = r->api->clang_getCursorKind(c);
+    const char *keyword = kind == CXCursor_StructDecl ? "struct" : kind == CXCursor_UnionDecl ? "union" : "enum";
+    String tagged = string_printf(r->a, "%s " STR_FMT, keyword, STR_ARG(name));
+    String type = clang_text(r, r->api->clang_getTypeSpelling(r->api->clang_getCursorType(c)));
+    return string_eq(type, tagged) ? name : String{};
+}
+
+// The Bind_Decl of the struct, union or enum any of whose declarations is
+// `c`, made the first time one is met. A record starts incomplete (size and
+// alignment -2), the third pass reading its definition, if it has one.
+static s32 clang_tag_decl(Clang_Reader *r, CXCursor c) {
+    CXCursor first = r->api->clang_getCanonicalCursor(c);
+    if (s32 *known = clang_known(r, first)) return *known;
+    CXCursorKind kind = r->api->clang_getCursorKind(first);
+    Decl_Kind decl_kind = kind == CXCursor_StructDecl  ? DECL_STRUCT
+                          : kind == CXCursor_UnionDecl ? DECL_UNION
+                                                       : DECL_ENUM;
+    s32 i = clang_decl_new(r, decl_kind, first, clang_tag(r, first));
+    clang_remember(r, first, i);
+    Bind_Decl *d = &r->out->decls[i];
+    d->is_tag = true;
+    if (decl_kind != DECL_ENUM) {
+        d->anonymous_member = r->api->clang_Cursor_isAnonymousRecordDecl(first);
+        d->size = d->align = -2;
+    }
+    return i;
+}
+
+// The Bind_Decl of the typedef, function or variable any of whose
+// declarations is `c`, of `kind`, made the first time one is met (*made
+// says so).
+static s32 clang_plain_decl(Clang_Reader *r, CXCursor c, Decl_Kind kind, bool *made) {
+    CXCursor first = r->api->clang_getCanonicalCursor(c);
+    *made = false;
+    if (s32 *known = clang_known(r, first)) return *known;
+    s32 i = clang_decl_new(r, kind, first, clang_spelling(r, first));
+    clang_remember(r, first, i);
+    *made = true;
+    return i;
+}
+
+static C_Type *clang_new_type(Clang_Reader *r, C_Kind kind) {
+    C_Type *t = arena_new<C_Type>(r->a);
+    t->kind = kind;
+    return t;
+}
+
+static C_Type *clang_named(Clang_Reader *r, s32 decl) {
+    C_Type *t = clang_new_type(r, C_NAMED);
+    t->decl = decl;
+    return t;
+}
+
+// A function's C_FUNCTION, or a pointer to one's, or null for any other
+// type.
+static C_Type *clang_function_of(C_Type *t) {
+    if (t && t->kind == C_POINTER) t = t->element;
+    return t && t->kind == C_FUNCTION ? t : nullptr;
+}
+
+// Whether `t` is C's va_list (spec 10.10), which is a different type on
+// each system: a char * on Windows; on Linux an array of one struct
+// __va_list_tag, which a parameter has decayed to a pointer to it. So it's
+// told by its sugar: a typedef named va_list, __builtin_va_list or
+// __gnuc_va_list on the way from `t` to its type, or by the record
+// __va_list_tag, the type itself, the target of the pointer it is, or the
+// element of its array.
+static bool clang_is_va_list(Clang_Reader *r, CXType t) {
+    const Clang_Api *api = r->api;
+    for (;;) {
+        if (t.kind == CXType_Elaborated) {
+            t = api->clang_Type_getNamedType(t);
+            continue;
+        }
+        if (t.kind != CXType_Typedef) break;
+        CXCursor d = api->clang_getTypeDeclaration(t);
+        if (clang_text_is(r, api->clang_getCursorSpelling(d), "va_list") ||
+            clang_text_is(r, api->clang_getCursorSpelling(d), "__builtin_va_list") ||
+            clang_text_is(r, api->clang_getCursorSpelling(d), "__gnuc_va_list")) {
+            return true;
+        }
+        t = api->clang_getTypedefDeclUnderlyingType(d);
+    }
+    CXType c = clang_canonical(r, t);
+    if (c.kind == CXType_Pointer) c = clang_canonical(r, api->clang_getPointeeType(c));
+    else if (c.kind == CXType_ConstantArray) c = clang_canonical(r, api->clang_getArrayElementType(c));
+    return c.kind == CXType_Record &&
+           clang_text_is(r, api->clang_getCursorSpelling(api->clang_getTypeDeclaration(c)), "__va_list_tag");
+}
+
+// Whether a canonical type is one of the integer types a C_INT is, or
+// _Bool: the types whose values clang evaluates to an integer of at most
+// 64 bits, an enum's included.
+static bool clang_is_integer(CXTypeKind kind) {
+    switch (kind) {
+    case CXType_Bool:
+    case CXType_Char_U:
+    case CXType_UChar:
+    case CXType_UShort:
+    case CXType_UInt:
+    case CXType_ULong:
+    case CXType_ULongLong:
+    case CXType_Char_S:
+    case CXType_SChar:
+    case CXType_Short:
+    case CXType_Int:
+    case CXType_Long:
+    case CXType_LongLong:
+    case CXType_Enum:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Whether an integer type of clang_is_integer is signed. Plain char is,
+// on both systems.
+static bool clang_is_signed(CXTypeKind kind) {
+    return kind == CXType_Char_S || kind == CXType_SChar || kind == CXType_Short || kind == CXType_Int ||
+           kind == CXType_Long || kind == CXType_LongLong;
+}
+
+// Whether an integer value fits in an integer type of `size` bytes, signed
+// or not: a literal's field gets it as Rig's constant, which must fit,
+// where C would have wrapped it (-1 in an unsigned char is 255).
+static bool clang_fits(C_Value v, s64 size, bool is_signed) {
+    if (v.kind != VALUE_INT && v.kind != VALUE_UNSIGNED) return false;
+    s64 bits = size * 8;
+    u64 max = bits >= 64 ? (is_signed ? (u64)INT64_MAX : UINT64_MAX) : (1ull << (is_signed ? bits - 1 : bits)) - 1;
+    if (v.kind == VALUE_UNSIGNED) return v.u <= max;
+    if (v.i >= 0) return (u64)v.i <= max;
+    return is_signed && (bits >= 64 || v.i >= -(s64)(1ull << (bits - 1)));
+}
+
+// A system header's record that something needs whole, `t` it or an array
+// of it, through any typedefs: the third pass reads its fields. A record
+// that is only pointed at is bound as struct {} (spec 10.10), so what it
+// holds needn't be bound at all.
+static void clang_need(Clang_Reader *r, CXType t);
+
+static C_Type *clang_function_type(Clang_Reader *r, CXType t);
+
+// `t` as a C_Type (spec 10.10): numbers by their canonical type; void;
+// pointers, arrays and functions, of what they're made of; a struct, union
+// or enum as C_NAMED of its Bind_Decl. A typedef is C_NAMED of its own
+// Bind_Decl when it's bound; a system header's is seen through, the
+// number it names becoming that number (size_t a u64), but for one that
+// names a struct, union or enum (FILE), whose name the bindings use too
+// (spec 10.10). `pointed`: `t` is a pointer's target, so a system header's
+// record it reaches needn't be read whole.
+static C_Type *clang_type(Clang_Reader *r, CXType t, bool pointed) {
+    const Clang_Api *api = r->api;
+    if (clang_is_va_list(r, t)) return clang_new_type(r, C_VA_LIST);
+    while (t.kind == CXType_Elaborated) t = api->clang_Type_getNamedType(t);
+    if (t.kind == CXType_Typedef) {
+        CXCursor d = api->clang_getTypeDeclaration(t);
+        bool made = false;
+        if (clang_bound(r, d)) {
+            s32 i = clang_plain_decl(r, d, DECL_TYPEDEF, &made);
+            if (!pointed) clang_need(r, t);
+            return clang_named(r, i);
+        }
+        CXType under = api->clang_getTypedefDeclUnderlyingType(d);
+        CXTypeKind kind = clang_canonical(r, under).kind;
+        if (kind != CXType_Record && kind != CXType_Enum) return clang_type(r, under, pointed);
+        // A system typedef of a record or an enum: read here and now, since
+        // it's what it names and nothing more; the record's need is its
+        // uses' own.
+        s32 i = clang_plain_decl(r, d, DECL_TYPEDEF, &made);
+        if (made) {
+            r->state[i].filled = true;
+            C_Type *named = clang_type(r, under, pointed);
+            r->out->decls[i].type = named;
+        } else if (!pointed) {
+            clang_need(r, under);
+        }
+        return clang_named(r, i);
+    }
+    // Any other sugar (__typeof__) is seen through to the canonical type.
+    CXType canonical = clang_canonical(r, t);
+    if (t.kind != canonical.kind) t = canonical;
+    C_Type *out = nullptr;
+    switch (t.kind) {
+    case CXType_Void:
+        return clang_new_type(r, C_VOID);
+    case CXType_Bool:
+        out = clang_new_type(r, C_BOOL);
+        out->size = (s32)api->clang_Type_getSizeOf(t);
+        return out;
+    case CXType_Char_S:
+    case CXType_Char_U:
+    case CXType_SChar:
+    case CXType_UChar:
+    case CXType_Short:
+    case CXType_UShort:
+    case CXType_Int:
+    case CXType_UInt:
+    case CXType_Long:
+    case CXType_ULong:
+    case CXType_LongLong:
+    case CXType_ULongLong:
+        out = clang_new_type(r, C_INT);
+        out->size = (s32)api->clang_Type_getSizeOf(t);
+        out->is_signed = clang_is_signed(t.kind);
+        out->is_char = t.kind == CXType_Char_S || t.kind == CXType_Char_U;
+        return out;
+    case CXType_Float:
+    case CXType_Double:
+        out = clang_new_type(r, C_FLOAT);
+        out->size = (s32)api->clang_Type_getSizeOf(t);
+        return out;
+    case CXType_Pointer: {
+        out = clang_new_type(r, C_POINTER);
+        C_Type *element = clang_type(r, api->clang_getPointeeType(t), true);
+        out->element = element;
+        return out;
+    }
+    case CXType_ConstantArray:
+    case CXType_IncompleteArray: {
+        out = clang_new_type(r, C_ARRAY);
+        out->count = t.kind == CXType_ConstantArray ? api->clang_getArraySize(t) : 0;
+        C_Type *element = clang_type(r, api->clang_getArrayElementType(t), false);
+        out->element = element;
+        return out;
+    }
+    case CXType_Record: {
+        s32 i = clang_tag_decl(r, api->clang_getTypeDeclaration(t));
+        if (!pointed) r->state[i].needed = true;
+        return clang_named(r, i);
+    }
+    case CXType_Enum:
+        return clang_named(r, clang_tag_decl(r, api->clang_getTypeDeclaration(t)));
+    case CXType_FunctionProto:
+    case CXType_FunctionNoProto:
+        // A function pointer of another convention than C's (vectorcall,
+        // ms_abi on Linux) is a type Rig hasn't got: #c_call is C's.
+        if (api->clang_getFunctionTypeCallingConv(t) == CXCallingConv_C) return clang_function_type(r, t);
+        break;
+    default:
+        break;
+    }
+    out = clang_new_type(r, C_UNSUPPORTED);
+    out->spelling = clang_text(r, api->clang_getTypeSpelling(api->clang_getUnqualifiedType(canonical)));
+    return out;
+}
+
+static void clang_need(Clang_Reader *r, CXType t) {
+    CXType c = clang_canonical(r, t);
+    while (c.kind == CXType_ConstantArray || c.kind == CXType_IncompleteArray) {
+        c = clang_canonical(r, r->api->clang_getArrayElementType(c));
+    }
+    if (c.kind != CXType_Record) return;
+    s32 i = clang_tag_decl(r, r->api->clang_getTypeDeclaration(c));
+    r->state[i].needed = true;
+}
+
+// A parameter's type as C passes it: an array as a pointer to its element
+// (int a[4] is an int *, int m[2][3] an int (*)[3]), a function as a pointer
+// to it. libclang gives a parameter's type as written, before C decays it,
+// sugar and all, so va_list is still va_list on Linux, where it's an
+// array.
+static C_Type *clang_param_type(Clang_Reader *r, CXType t) {
+    const Clang_Api *api = r->api;
+    if (clang_is_va_list(r, t)) return clang_new_type(r, C_VA_LIST);
+    CXType c = clang_canonical(r, t);
+    switch (c.kind) {
+    case CXType_ConstantArray:
+    case CXType_IncompleteArray:
+    case CXType_VariableArray:
+    case CXType_DependentSizedArray: {
+        // The element as written when `t` is the array itself, else the
+        // canonical one: a typedef of an array decays too.
+        CXType array = t.kind == c.kind ? t : c;
+        C_Type *p = clang_new_type(r, C_POINTER);
+        C_Type *element = clang_type(r, api->clang_getArrayElementType(array), false);
+        p->element = element;
+        return p;
+    }
+    case CXType_FunctionProto:
+    case CXType_FunctionNoProto: {
+        C_Type *p = clang_new_type(r, C_POINTER);
+        C_Type *element = clang_type(r, t, true);
+        p->element = element;
+        return p;
+    }
+    default:
+        return clang_type(r, t, false);
+    }
+}
+
+// A function's type as C_FUNCTION: its parameters' types (clang_param_type),
+// unnamed (its declarations name them), its result, and whether it takes
+// C's '...' after them. A function declared without a prototype, int f(),
+// takes nothing (spec 10.10), where libclang would call it variadic.
+static C_Type *clang_function_type(Clang_Reader *r, CXType t) {
+    const Clang_Api *api = r->api;
+    C_Type *f = clang_new_type(r, C_FUNCTION);
+    int count = api->clang_getNumArgTypes(t);  // -1 without a prototype
+    for (int i = 0; i < count; i++) {
+        C_Param p = {};
+        p.type = clang_param_type(r, api->clang_getArgType(t, (unsigned)i));
+        array_add(&f->params, p);
+    }
+    C_Type *result = clang_type(r, api->clang_getResultType(t), false);
+    f->result = result;
+    f->variadic = clang_canonical(r, t).kind == CXType_FunctionProto && api->clang_isFunctionTypeVariadic(t);
+    return f;
+}
+
+// A function pointer's parameter names, from the declarator that writes
+// them, `t` its type (or the function's own): a typedef's, a field's or a
+// parameter's ParmDecl children, as `int (*cb)(int level, char *text)` has
+// them. They're given to the C_FUNCTION only when there's one per
+// parameter: a declarator whose function returns another function pointer
+// has that one's ParmDecls among its children too, and they can't be told
+// apart.
+static void clang_param_names(Clang_Reader *r, CXCursor declarator, C_Type *t) {
+    C_Type *f = clang_function_of(t);
+    if (!f) return;
+    Array<CXCursor> children = clang_children(r, declarator);
+    Array<String> names = {};
+    for (s64 i = 0; i < children.count; i++) {
+        if (r->api->clang_getCursorKind(children[i]) == CXCursor_ParmDecl) {
+            array_add(&names, clang_spelling(r, children[i]));
+        }
+    }
+    if (names.count == f->params.count) {
+        for (s64 i = 0; i < names.count; i++) f->params[i].name = names[i];
+    }
+    array_free(&names);
+    array_free(&children);
+}
+
+// A macro's Bind_Decl (the first pass): a function-like or empty macro is
+// skipped with its reason, any other is a candidate for the macro pass,
+// not a constant until that pass gives it a value. A macro defined twice is
+// the first's Bind_Decl, the macro pass reading its last definition, which
+// the header leaves in force.
+static void clang_macro_decl(Clang_Reader *r, CXCursor c) {
+    String name = clang_spelling(r, c);
+    if (table_get(&r->macros, name)) return;
+    s32 i = clang_decl_new(r, DECL_MACRO, c, name);
+    table_put(&r->macros, name, i);
+    r->state[i].filled = true;
+    if (r->api->clang_Cursor_isMacroFunctionLike(c)) {
+        r->out->decls[i].skip_reason = str("a function-like macro");
+        return;
+    }
+    // The definition's tokens are its name and then its body.
+    CXToken *tokens = nullptr;
+    unsigned count = 0;
+    r->api->clang_tokenize(r->tu, r->api->clang_getCursorExtent(c), &tokens, &count);
+    r->api->clang_disposeTokens(r->tu, tokens, count);
+    if (count <= 1) {
+        r->out->decls[i].skip_reason = str("an empty macro");
+        return;
+    }
+    r->out->decls[i].skip_reason = str("a macro that isn't a constant");
+    array_add(&r->candidates, i);
+}
+
+// The first pass at a cursor of the translation unit, or a record's own
+// record or enum: its Bind_Decl, and those of the records and enums
+// declared inside it (C puts their names in the file's scope), after it, in
+// order. A function's static or inline is taken from every declaration of
+// it.
+static void clang_declare(Clang_Reader *r, CXCursor c) {
+    const Clang_Api *api = r->api;
+    bool made = false;
+    switch (api->clang_getCursorKind(c)) {
+    case CXCursor_StructDecl:
+    case CXCursor_UnionDecl: {
+        clang_tag_decl(r, c);
+        Array<CXCursor> children = clang_children(r, c);
+        for (s64 i = 0; i < children.count; i++) {
+            CXCursorKind kind = api->clang_getCursorKind(children[i]);
+            if (kind == CXCursor_StructDecl || kind == CXCursor_UnionDecl || kind == CXCursor_EnumDecl) {
+                clang_declare(r, children[i]);
+            }
+        }
+        array_free(&children);
+        break;
+    }
+    case CXCursor_EnumDecl:
+        clang_tag_decl(r, c);
+        break;
+    case CXCursor_TypedefDecl:
+        clang_plain_decl(r, c, DECL_TYPEDEF, &made);
+        break;
+    case CXCursor_FunctionDecl: {
+        s32 i = clang_plain_decl(r, c, DECL_FUNCTION, &made);
+        if (api->clang_Cursor_getStorageClass(c) == CX_SC_Static || api->clang_Cursor_isFunctionInlined(c)) {
+            r->out->decls[i].is_static_or_inline = true;
+        }
+        break;
+    }
+    case CXCursor_VarDecl:
+        clang_plain_decl(r, c, DECL_VARIABLE, &made);
+        break;
+    case CXCursor_MacroDefinition:
+        clang_macro_decl(r, c);
+        break;
+    default:
+        break;
+    }
+}
+
+// The translation unit's order, the header's text with each #include'd
+// file in its place, is the order the first pass makes the Bind_Decls in
+// (spec 10.10 has the declarations so, macros among them). libclang
+// gives the declarations in it, but every macro before them, so the two
+// lists are merged by each cursor's place: the offsets of the #include
+// directives that lead from the header to the cursor's file, then the
+// cursor's own offset in that file, compared one after the other.
+
+// The #include offsets leading to each file the translation unit includes
+// (clang_getInclusions), by the file's CXFile.
+struct Clang_Includes {
+    Clang_Reader *r;
+    Table<s32> by_file;        // a CXFile's address: its index in paths
+    Array<Array<u32>> paths;   // from the header's own #include inwards
+};
+
+static void clang_include_add(CXFile file, CXSourceLocation *stack, unsigned depth, CXClientData data) {
+    Clang_Includes *in = (Clang_Includes *)data;
+    String key = pointer_key((const void *const *)&file);
+    if (table_get(&in->by_file, key)) return;  // included again: where it was first
+    // stack[0] is the #include of `file`, stack[depth - 1] the header's.
+    Array<u32> path = {};
+    for (unsigned k = depth; k > 0; k--) {
+        CXFile in_file = nullptr;
+        unsigned line = 0, column = 0, offset = 0;
+        in->r->api->clang_getExpansionLocation(stack[k - 1], &in_file, &line, &column, &offset);
+        array_add(&path, (u32)offset);
+    }
+    table_put(&in->by_file, string_copy(in->r->a, key), (s32)in->paths.count);
+    array_add(&in->paths, path);
+}
+
+// A cursor's place, in a new array the caller frees.
+static Array<u32> clang_place(Clang_Includes *in, CXCursor c) {
+    CXFile file = nullptr;
+    unsigned line = 0, column = 0, offset = 0;
+    in->r->api->clang_getExpansionLocation(in->r->api->clang_getCursorLocation(c), &file, &line, &column, &offset);
+    Array<u32> place = {};
+    if (s32 *path = table_get(&in->by_file, pointer_key((const void *const *)&file))) {
+        for (s64 i = 0; i < in->paths[*path].count; i++) array_add(&place, in->paths[*path][i]);
+    }
+    array_add(&place, (u32)offset);
+    return place;
+}
+
+static bool clang_place_before(Array<u32> a, Array<u32> b) {
+    for (s64 i = 0; i < a.count && i < b.count; i++) {
+        if (a[i] != b[i]) return a[i] < b[i];
+    }
+    return a.count < b.count;
+}
+
+// The bound cursors of the translation unit's top level, the declarations
+// and the macros, merged in its order (each list is in it already), into a
+// new array the caller frees.
+static Array<CXCursor> clang_top_level(Clang_Reader *r) {
+    const Clang_Api *api = r->api;
+    Array<CXCursor> all = clang_children(r, api->clang_getTranslationUnitCursor(r->tu));
+    Array<CXCursor> lists[2] = {};  // the declarations, the macros
+    for (s64 i = 0; i < all.count; i++) {
+        if (!clang_bound(r, all[i])) continue;
+        array_add(&lists[api->clang_getCursorKind(all[i]) == CXCursor_MacroDefinition], all[i]);
+    }
+    Clang_Includes in = {};
+    in.r = r;
+    api->clang_getInclusions(r->tu, clang_include_add, &in);
+    Array<CXCursor> merged = {};
+    s64 next[2] = {0, 0};
+    Array<u32> heads[2] = {};
+    for (s32 k = 0; k < 2; k++) {
+        if (lists[k].count) heads[k] = clang_place(&in, lists[k][0]);
+    }
+    while (next[0] < lists[0].count || next[1] < lists[1].count) {
+        // The macro first only when it's before the declaration.
+        s32 k = next[0] >= lists[0].count || (next[1] < lists[1].count && clang_place_before(heads[1], heads[0]));
+        array_add(&merged, lists[k][next[k]]);
+        next[k]++;
+        array_free(&heads[k]);
+        if (next[k] < lists[k].count) heads[k] = clang_place(&in, lists[k][next[k]]);
+    }
+    for (s64 i = 0; i < in.paths.count; i++) array_free(&in.paths[i]);
+    array_free(&in.paths);
+    table_free(&in.by_file);
+    array_free(&lists[0]);
+    array_free(&lists[1]);
+    array_free(&all);
+    return merged;
+}
+
+// The third pass for a struct or union: its size, alignment and fields
+// from its definition. One without a definition stays incomplete. An
+// anonymous member is a field with no name whose type is its record; a
+// record with no tag and no typedef that a named field has as its type
+// (`struct { int x; } pos;`) gets that field and its record as its parent.
+static void clang_fill_record(Clang_Reader *r, s32 i) {
+    const Clang_Api *api = r->api;
+    CXCursor definition = api->clang_getCursorDefinition(r->state[i].cursor);
+    if (api->clang_Cursor_isNull(definition)) return;
+    CXType type = api->clang_getCursorType(definition);
+    r->out->decls[i].size = api->clang_Type_getSizeOf(type);
+    r->out->decls[i].align = api->clang_Type_getAlignOf(type);
+    Array<CXCursor> fields = clang_fields(r, type);
+    for (s64 k = 0; k < fields.count; k++) {
+        CXCursor f = fields[k];
+        CXType field_type = api->clang_getCursorType(f);
+        // The record the field holds, itself or as an array's elements.
+        CXType held = clang_canonical(r, field_type);
+        while (held.kind == CXType_ConstantArray || held.kind == CXType_IncompleteArray) {
+            held = clang_canonical(r, api->clang_getArrayElementType(held));
+        }
+        CXCursor record = api->clang_getTypeDeclaration(held);
+        bool is_record = held.kind == CXType_Record;
+        bool anonymous_member = is_record && api->clang_Cursor_isAnonymousRecordDecl(record);
+        C_Field field = {};
+        field.name = anonymous_member ? String{} : clang_spelling(r, f);
+        field.type = clang_type(r, field_type, false);
+        field.offset_bits = api->clang_Cursor_getOffsetOfField(f);
+        field.bit_width = api->clang_Cursor_isBitField(f) ? api->clang_getFieldDeclBitWidth(f) : -1;
+        clang_param_names(r, f, field.type);
+        if (is_record && !anonymous_member && api->clang_Cursor_isAnonymous(record)) {
+            s32 held_decl = clang_tag_decl(r, record);
+            if (r->out->decls[held_decl].parent < 0) {
+                r->out->decls[held_decl].parent = i;
+                r->out->decls[held_decl].parent_field = field.name;
+            }
+        }
+        array_add(&r->out->decls[i].fields, field);
+    }
+    array_free(&fields);
+}
+
+// The third pass for an enum: its integer type and its members, from its
+// definition (or the declaration, for one declared with a fixed type and
+// never defined).
+static void clang_fill_enum(Clang_Reader *r, s32 i) {
+    const Clang_Api *api = r->api;
+    CXCursor c = api->clang_getCursorDefinition(r->state[i].cursor);
+    if (api->clang_Cursor_isNull(c)) c = r->state[i].cursor;
+    C_Type *integer = clang_type(r, clang_canonical(r, api->clang_getEnumDeclIntegerType(c)), false);
+    r->out->decls[i].integer = integer;
+    Array<CXCursor> children = clang_children(r, c);
+    for (s64 k = 0; k < children.count; k++) {
+        if (api->clang_getCursorKind(children[k]) != CXCursor_EnumConstantDecl) continue;
+        C_Enum_Member m = {};
+        m.name = clang_spelling(r, children[k]);
+        m.value = api->clang_getEnumConstantDeclValue(children[k]);
+        m.unsigned_value = api->clang_getEnumConstantDeclUnsignedValue(children[k]);
+        array_add(&r->out->decls[i].members, m);
+    }
+    array_free(&children);
+}
+
+// The third pass for a bound typedef: what it names, as a pointer's target
+// is (a typedef is a name, which needs no system header's record whole: its
+// uses do, clang_type), and, for a function or a pointer to one, its
+// parameters' names, "" for each when it doesn't name them all.
+static void clang_fill_typedef(Clang_Reader *r, s32 i) {
+    CXCursor c = r->state[i].cursor;
+    C_Type *type = clang_type(r, r->api->clang_getTypedefDeclUnderlyingType(c), true);
+    r->out->decls[i].type = type;
+    clang_param_names(r, c, type);
+    if (C_Type *f = clang_function_of(type)) {
+        for (s64 k = 0; k < f->params.count; k++) array_add(&r->out->decls[i].param_names, f->params[k].name);
+    }
+}
+
+// The third pass for a function: its type, its parameters' names (and
+// those of the function pointers they are), from its definition when the
+// header has one, else its first declaration, and whether it's of C's
+// calling convention, the platform's.
+static void clang_fill_function(Clang_Reader *r, s32 i) {
+    const Clang_Api *api = r->api;
+    CXCursor c = api->clang_getCursorDefinition(r->state[i].cursor);
+    if (api->clang_Cursor_isNull(c)) c = r->state[i].cursor;
+    CXType type = api->clang_getCursorType(c);
+    C_Type *f = clang_function_type(r, type);
+    r->out->decls[i].type = f;
+    r->out->decls[i].c_calling_convention = api->clang_getFunctionTypeCallingConv(type) == CXCallingConv_C;
+    int named = api->clang_Cursor_getNumArguments(c);
+    for (s64 k = 0; k < f->params.count; k++) {
+        String name = {};
+        if (k < named) {
+            CXCursor parameter = api->clang_Cursor_getArgument(c, (unsigned)k);
+            name = clang_spelling(r, parameter);
+            clang_param_names(r, parameter, f->params[k].type);
+        }
+        f->params[k].name = name;
+        array_add(&r->out->decls[i].param_names, name);
+    }
+}
+
+static void clang_fill(Clang_Reader *r, s32 i) {
+    switch (r->out->decls[i].kind) {
+    case DECL_STRUCT:
+    case DECL_UNION:
+        clang_fill_record(r, i);
+        break;
+    case DECL_ENUM:
+        clang_fill_enum(r, i);
+        break;
+    case DECL_TYPEDEF:
+        clang_fill_typedef(r, i);
+        break;
+    case DECL_FUNCTION:
+        clang_fill_function(r, i);
+        break;
+    case DECL_VARIABLE: {
+        C_Type *type = clang_type(r, r->api->clang_getCursorType(r->state[i].cursor), false);
+        r->out->decls[i].type = type;
+        break;
+    }
+    case DECL_MACRO:
+        break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The macro pass
+
+// The last of a cursor's children that is an expression, in *out: a
+// variable's initializer (its __typeof__'s expression comes before it).
+static bool clang_last_expression(Clang_Reader *r, CXCursor c, CXCursor *out) {
+    Array<CXCursor> children = clang_children(r, c);
+    bool found = false;
+    for (s64 i = 0; i < children.count; i++) {
+        if (r->api->clang_isExpression(r->api->clang_getCursorKind(children[i]))) {
+            *out = children[i];
+            found = true;
+        }
+    }
+    array_free(&children);
+    return found;
+}
+
+// The cursor's only child that is an expression, in *out; false when it
+// has none or several.
+static bool clang_only_expression(Clang_Reader *r, CXCursor c, CXCursor *out) {
+    Array<CXCursor> children = clang_children(r, c);
+    s64 count = 0;
+    for (s64 i = 0; i < children.count; i++) {
+        if (r->api->clang_isExpression(r->api->clang_getCursorKind(children[i]))) {
+            *out = children[i];
+            count++;
+        }
+    }
+    array_free(&children);
+    return count == 1;
+}
+
+// Whether a cursor has a child of `kind`.
+static bool clang_has_child(Clang_Reader *r, CXCursor c, CXCursorKind kind) {
+    Array<CXCursor> children = clang_children(r, c);
+    bool found = false;
+    for (s64 i = 0; i < children.count; i++) found = found || r->api->clang_getCursorKind(children[i]) == kind;
+    array_free(&children);
+    return found;
+}
+
+// The number clang evaluates the variable or expression at `c` to, into
+// *v, by its type: an integer type's (_Bool and enums among them) as signed
+// or unsigned, as clang says it is; a float's or a double's as a double,
+// with which it was. False for any other type, a pointer's or long double's
+// among them, and when clang can't evaluate it.
+static bool clang_number(Clang_Reader *r, CXCursor c, C_Value *v) {
+    const Clang_Api *api = r->api;
+    CXTypeKind kind = clang_canonical(r, api->clang_getCursorType(c)).kind;
+    bool integer = clang_is_integer(kind), floating = kind == CXType_Float || kind == CXType_Double;
+    if (!integer && !floating) return false;
+    CXEvalResult result = api->clang_Cursor_Evaluate(c);
+    if (!result) return false;
+    CXEvalResultKind evaluated = api->clang_EvalResult_getKind(result);
+    bool ok = (integer && evaluated == CXEval_Int) || (floating && evaluated == CXEval_Float);
+    if (ok && integer && api->clang_EvalResult_isUnsignedInt(result)) {
+        v->kind = VALUE_UNSIGNED;
+        v->u = api->clang_EvalResult_getAsUnsigned(result);
+    } else if (ok && integer) {
+        v->kind = VALUE_INT;
+        v->i = api->clang_EvalResult_getAsLongLong(result);
+    } else if (ok) {
+        v->kind = kind == CXType_Float ? VALUE_FLOAT32 : VALUE_FLOAT64;
+        v->f = api->clang_EvalResult_getAsDouble(result);
+    }
+    api->clang_EvalResult_dispose(result);
+    return ok;
+}
+
+// The Bind_Decl a type of the macro pass's translation unit names, through
+// any `struct`: a typedef or a record of the header's own, found by its
+// USR; -1 for any other (a system header's, or one with no declaration).
+static s32 clang_usr_decl(Clang_Reader *r, CXType t) {
+    while (t.kind == CXType_Elaborated) t = r->api->clang_Type_getNamedType(t);
+    if (t.kind != CXType_Typedef && t.kind != CXType_Record) return -1;
+    String usr = clang_text(r, r->api->clang_getCursorUSR(r->api->clang_getTypeDeclaration(t)));
+    s32 *i = table_get(&r->by_usr, usr);
+    return i ? *i : -1;
+}
+
+// A compound literal's initializer list, `list`, of type `type` (as
+// written: a typedef's name, a field's type), into *out as a VALUE_LITERAL
+// (spec 10.10). True only when it's what Rig's constant T.{V1, V2, ...}
+// can hold: a struct of the header's (not a union, nor a system header's),
+// or an array; each initializer, in order, a number clang evaluates for an
+// integer's or a float's field or element (an integer's an integer that
+// fits it), or a {...} of its own for a struct's or an array's, with no
+// designator (.x = 1, which libclang shows as a reference to the field) and
+// no brace left out, which would give a value to the wrong field. A field
+// that is a pointer, a _Bool or an enum takes none: Rig writes those
+// otherwise than as C's numbers.
+static bool clang_literal(Clang_Reader *r, CXCursor list, CXType type, C_Value *out) {
+    const Clang_Api *api = r->api;
+    *out = {};
+    out->kind = VALUE_LITERAL;
+    out->type_decl = -1;
+    CXType c = clang_canonical(r, type);
+    // The type each initializer is for: a struct's fields' types, but an
+    // unnamed bit-field's, which takes none; an array's element type, `count`
+    // of them.
+    Array<CXType> slots = {};
+    CXType element = {};
+    s64 count = 0;
+    if (c.kind == CXType_Record) {
+        if (api->clang_getCursorKind(api->clang_getTypeDeclaration(c)) != CXCursor_StructDecl) return false;
+        out->type_decl = clang_usr_decl(r, type);
+        if (out->type_decl < 0) return false;
+        Array<CXCursor> fields = clang_fields(r, c);
+        for (s64 i = 0; i < fields.count; i++) {
+            bool unnamed = clang_text_is(r, api->clang_getCursorSpelling(fields[i]), "");
+            if (api->clang_Cursor_isBitField(fields[i]) && unnamed) continue;
+            array_add(&slots, api->clang_getCursorType(fields[i]));
+        }
+        array_free(&fields);
+        count = slots.count;
+    } else if (c.kind == CXType_ConstantArray) {
+        element = api->clang_getArrayElementType(type.kind == CXType_ConstantArray ? type : c);
+        count = api->clang_getArraySize(c);
+    } else {
+        return false;
+    }
+    Array<CXCursor> children = clang_children(r, list);
+    bool ok = true;
+    s64 k = 0;
+    for (s64 i = 0; ok && i < children.count; i++) {
+        CXCursor e = children[i];
+        CXCursorKind kind = api->clang_getCursorKind(e);
+        if (!api->clang_isExpression(kind)) continue;
+        if (k >= count || clang_has_child(r, e, CXCursor_MemberRef)) {
+            ok = false;
+            break;
+        }
+        CXType slot = c.kind == CXType_Record ? slots[k] : element;
+        CXType slot_type = clang_canonical(r, slot);
+        C_Value v = {};
+        if (slot_type.kind == CXType_Record || slot_type.kind == CXType_ConstantArray) {
+            ok = kind == CXCursor_InitListExpr && clang_literal(r, e, slot, &v);
+        } else if (slot_type.kind == CXType_Float || slot_type.kind == CXType_Double) {
+            ok = kind != CXCursor_InitListExpr && clang_number(r, e, &v);
+        } else if (clang_is_integer(slot_type.kind) && slot_type.kind != CXType_Bool && slot_type.kind != CXType_Enum) {
+            ok = kind != CXCursor_InitListExpr && clang_number(r, e, &v) &&
+                 clang_fits(v, api->clang_Type_getSizeOf(slot_type), clang_is_signed(slot_type.kind));
+        } else {
+            ok = false;  // a pointer's, a bool's or an enum's, which Rig's constants don't write as C's numbers
+        }
+        if (ok) array_add(&out->elements, v);
+        k++;
+    }
+    array_free(&children);
+    array_free(&slots);
+    return ok;
+}
+
+// The compound literal a macro pass's variable is initialized with,
+// (Color){ 1, 2, 3, 4 }, in *literal: its initializer, or what's inside
+// its parentheses and implicit conversions.
+static bool clang_compound_literal(Clang_Reader *r, CXCursor var, CXCursor *literal) {
+    CXCursor e = {};
+    if (!clang_last_expression(r, var, &e)) return false;
+    for (;;) {
+        CXCursorKind kind = r->api->clang_getCursorKind(e);
+        if (kind == CXCursor_CompoundLiteralExpr) {
+            *literal = e;
+            return true;
+        }
+        if (kind != CXCursor_ParenExpr && kind != CXCursor_UnexposedExpr) return false;
+        if (!clang_only_expression(r, e, &e)) return false;
+    }
+}
+
+// The value of macro `i` from its variable in the macro pass, `var`, by
+// the variable's type, which is the macro's (spec 10.10): a number; a
+// string, its bytes as they are; a compound literal of a struct; else its
+// reason, the macro not a constant.
+static void clang_macro_value(Clang_Reader *r, s32 i, CXCursor var) {
+    const Clang_Api *api = r->api;
+    CXType type = api->clang_getCursorType(var);
+    CXType c = clang_canonical(r, type);
+    C_Value v = {};
+    v.type_decl = -1;
+    String reason = str("a macro that isn't a constant");
+    CXCursor literal = {}, list = {};
+    switch (c.kind) {
+    case CXType_ConstantArray: {
+        // A string literal's array: its bytes but the terminating zero,
+        // which are all its array holds unless one of them is a zero too
+        // (getAsStr's text ends at the first). A wide string's are not
+        // bytes. (An array's compound literal, (int[]){ 1, 2 }, never gets
+        // here: C initializes no array with one, an error on its line.)
+        CXEvalResult result = api->clang_Cursor_Evaluate(var);
+        if (result && api->clang_EvalResult_getKind(result) == CXEval_StrLiteral) {
+            const char *text = api->clang_EvalResult_getAsStr(result);
+            s64 length = (s64)strlen(text);
+            CXType element = clang_canonical(r, api->clang_getArrayElementType(c));
+            if (api->clang_Type_getSizeOf(element) == 1 && length + 1 == api->clang_getArraySize(c)) {
+                v.kind = VALUE_STRING;
+                v.s = string_copy(r->a, str(text));
+                reason = {};
+            } else {
+                reason = str("a string Rig's literals can't write");
+            }
+        }
+        if (result) api->clang_EvalResult_dispose(result);
+        break;
+    }
+    case CXType_Record:
+        if (clang_compound_literal(r, var, &literal)) {
+            reason = str("a compound literal Rig's constants can't hold");
+            if (clang_only_expression(r, literal, &list) &&
+                api->clang_getCursorKind(list) == CXCursor_InitListExpr &&
+                clang_literal(r, list, api->clang_getCursorType(literal), &v)) {
+                reason = {};
+            }
+        }
+        break;
+    case CXType_Int128:
+    case CXType_UInt128:
+    case CXType_LongDouble:
+    case CXType_Float128:
+    case CXType_Half:
+    case CXType_Float16:
+    case CXType_BFloat16:
+    case CXType_Ibm128:
+    case CXType_Complex:
+        reason = string_printf(r->a, "'" STR_FMT "', which Rig has no type for",
+                               STR_ARG(clang_text(r, api->clang_getTypeSpelling(api->clang_getUnqualifiedType(c)))));
+        break;
+    default:
+        if (clang_number(r, var, &v)) reason = {};
+        break;
+    }
+    r->out->decls[i].skip_reason = reason;
+    if (!reason.count) r->out->decls[i].value = v;
+}
+
+// The macro pass (spec 10.10): each candidate macro M declared, in a
+// translation unit of its own that includes the header (-include, by its
+// absolute path, so nothing is searched for it), as `static const
+// __typeof__(M) __rig_macro_M = M;`, on a line of its own, and evaluated by
+// clang. A macro that isn't an expression (a type's name, a function's, a
+// statement) makes an error on its line, and keeps its reason; the others
+// still compile, with no limit on the errors before clang stops
+// (-ferror-limit=0). `args` are the header's own, so the macros mean what
+// they meant there.
+static void clang_macro_pass(Clang_Reader *r, CXIndex index, String header, Array<const char *> args) {
+    const Clang_Api *api = r->api;
+    if (!r->candidates.count) return;
+    Array<u8> text = {};
+    for (s64 k = 0; k < r->candidates.count; k++) {
+        String name = r->out->decls[r->candidates[k]].c_name;
+        String line = string_printf(r->a, "static const __typeof__(" STR_FMT ") __rig_macro_" STR_FMT " = " STR_FMT
+                                    ";\n", STR_ARG(name), STR_ARG(name), STR_ARG(name));
+        for (s64 b = 0; b < line.count; b++) array_add(&text, line.data[b]);
+    }
+    Array<const char *> pass_args = {};
+    for (s64 k = 0; k < args.count; k++) array_add(&pass_args, args[k]);
+    array_add(&pass_args, "-ferror-limit=0");
+    array_add(&pass_args, "-include");
+    array_add(&pass_args, string_cstr(r->a, path_absolute(r->a, os_current_directory(r->a), header, HOST_IS_WINDOWS)));
+    const char *name = "__rig_bindings_macros.c";
+    CXUnsavedFile file = {name, (const char *)text.data, (unsigned long)text.count};
+    CXTranslationUnit tu = nullptr;
+    CXErrorCode code = api->clang_parseTranslationUnit2(index, name, pass_args.data, (int)pass_args.count, &file, 1,
+                                                        CXTranslationUnit_SkipFunctionBodies, &tu);
+    array_free(&pass_args);
+    if (code != CXError_Success) {
+        // Every candidate keeps its reason: none can be evaluated.
+        array_free(&text);
+        return;
+    }
+    // The lines of the unsaved file with an error on them, where a macro
+    // expands (a macro naming a type makes `= int;`, the error at the int,
+    // which the macro's own line holds).
+    Array<bool> failed = {};
+    for (s64 k = 0; k < r->candidates.count; k++) array_add(&failed, false);
+    unsigned diagnostics = api->clang_getNumDiagnostics(tu);
+    for (unsigned k = 0; k < diagnostics; k++) {
+        CXDiagnostic d = api->clang_getDiagnostic(tu, k);
+        CXSourceLocation at = api->clang_getDiagnosticLocation(d);
+        if (api->clang_getDiagnosticSeverity(d) >= CXDiagnostic_Error && api->clang_Location_isFromMainFile(at)) {
+            CXFile in = nullptr;
+            unsigned line = 0, column = 0, offset = 0;
+            api->clang_getExpansionLocation(at, &in, &line, &column, &offset);
+            if (line >= 1 && line <= (unsigned)failed.count) failed[line - 1] = true;
+        }
+        api->clang_disposeDiagnostic(d);
+    }
+    Array<CXCursor> children = clang_children(r, api->clang_getTranslationUnitCursor(tu));
+    String prefix = str("__rig_macro_");
+    for (s64 k = 0; k < children.count; k++) {
+        CXCursor c = children[k];
+        if (api->clang_getCursorKind(c) != CXCursor_VarDecl) continue;
+        if (!api->clang_Location_isFromMainFile(api->clang_getCursorLocation(c))) continue;
+        u32 line = 0;
+        clang_file(r, c, &line);
+        String var = clang_spelling(r, c);
+        if (var.count <= prefix.count || !string_eq(string_slice(var, 0, prefix.count), prefix)) continue;
+        s32 *i = table_get(&r->macros, string_slice(var, prefix.count, var.count - prefix.count));
+        if (!i || line < 1 || line > (u32)failed.count || failed[line - 1]) continue;
+        clang_macro_value(r, *i, c);
+    }
+    array_free(&children);
+    array_free(&failed);
+    array_free(&text);
+    api->clang_disposeTranslationUnit(tu);
+}
+
+bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<String> args, String resource_dir,
+                          Bindings *out, String *clang_errors, String *error) {
+    *out = {};
+    *clang_errors = {};
+    *error = {};
+    out->header_name = string_copy(a, path_last_name(header, HOST_IS_WINDOWS));
+    // Spec 10.10: C, clang's own headers from beside rig, then the user's.
+    Array<const char *> clang_args = {};
+    array_add(&clang_args, "-x");
+    array_add(&clang_args, "c");
+    array_add(&clang_args, "-resource-dir");
+    array_add(&clang_args, string_cstr(a, resource_dir));
+    for (s64 i = 0; i < args.count; i++) array_add(&clang_args, string_cstr(a, args[i]));
+    CXIndex index = api->clang_createIndex(0, 0);
+    CXTranslationUnit tu = nullptr;
+    CXErrorCode code = api->clang_parseTranslationUnit2(
+        index, string_cstr(a, header), clang_args.data, (int)clang_args.count, nullptr, 0,
+        CXTranslationUnit_DetailedPreprocessingRecord | CXTranslationUnit_SkipFunctionBodies, &tu);
+    if (code != CXError_Success) {
+        // No translation unit, so no diagnostics to say why: a crash, or a
+        // command line clang refused.
+        *error = code == CXError_Crashed ? string_printf(a, "clang crashed reading " STR_FMT, STR_ARG(header))
+                                         : string_printf(a, "clang couldn't read " STR_FMT, STR_ARG(header));
+        array_free(&clang_args);
+        api->clang_disposeIndex(index);
+        return false;
+    }
+    // Spec 10.10: clang's errors, as it prints them; its warnings aren't.
+    unsigned diagnostics = api->clang_getNumDiagnostics(tu);
+    for (unsigned i = 0; i < diagnostics; i++) {
+        CXDiagnostic d = api->clang_getDiagnostic(tu, i);
+        if (api->clang_getDiagnosticSeverity(d) >= CXDiagnostic_Error) {
+            CXString line = api->clang_formatDiagnostic(d, api->clang_defaultDiagnosticDisplayOptions());
+            *clang_errors = string_printf(a, STR_FMT "%s\n", STR_ARG(*clang_errors), api->clang_getCString(line));
+            api->clang_disposeString(line);
+        }
+        api->clang_disposeDiagnostic(d);
+    }
+    if (clang_errors->count) {
+        *error = string_printf(a, "clang couldn't read " STR_FMT " (above); no bindings were written", STR_ARG(header));
+        array_free(&clang_args);
+        api->clang_disposeTranslationUnit(tu);
+        api->clang_disposeIndex(index);
+        return false;
+    }
+
+    Clang_Reader r = {};
+    r.a = a;
+    r.api = api;
+    r.tu = tu;
+    r.out = out;
+    // The first pass: the bound declarations and macros, in source order.
+    Array<CXCursor> top = clang_top_level(&r);
+    for (s64 i = 0; i < top.count; i++) clang_declare(&r, top[i]);
+    array_free(&top);
+    // The second: the macros' values. Before the third, so the literals'
+    // types are the header's own, which the first pass made.
+    clang_macro_pass(&r, index, header, clang_args);
+    // The third: every declaration's contents, those of the declarations
+    // it makes on the way included, until every one is read: a system
+    // header's record is read once something needs it whole, which may come
+    // after the sweep passed it.
+    for (bool more = true; more;) {
+        more = false;
+        for (s32 i = 0; i < (s32)out->decls.count; i++) {
+            Bind_Decl *d = &out->decls[i];
+            bool record = d->kind == DECL_STRUCT || d->kind == DECL_UNION;
+            if (r.state[i].filled || (record && d->from_system && !r.state[i].needed)) continue;
+            r.state[i].filled = true;
+            clang_fill(&r, i);
+            more = true;
+        }
+    }
+    array_free(&r.state);
+    array_free(&r.candidates);
+    table_free(&r.by_decl);
+    table_free(&r.by_usr);
+    table_free(&r.macros);
+    array_free(&clang_args);
+    api->clang_disposeTranslationUnit(tu);
+    api->clang_disposeIndex(index);
     return true;
 }

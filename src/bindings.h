@@ -5,7 +5,9 @@
 // it, and only command_bindings loads it (bindings_clang.cpp).
 //
 // bindings.cpp holds the command; bindings_clang.cpp, libclang's table of
-// functions and its loading.
+// functions and its loading, and the reading of a header into the C model
+// below (bindings_read_header): the header's declarations as plain structs,
+// which the rest of the command reads without libclang.
 
 #pragma once
 
@@ -94,7 +96,29 @@ Array<String> preload_public_names(Arena *a);
 // is said to lack it.
 #define CLANG_FUNCTIONS(X)                                                                            \
     X(clang_getClangVersion) X(clang_getCString) X(clang_disposeString) X(clang_createIndex)          \
-    X(clang_disposeIndex) X(clang_parseTranslationUnit2) X(clang_disposeTranslationUnit)
+    X(clang_disposeIndex) X(clang_parseTranslationUnit2) X(clang_disposeTranslationUnit)              \
+    X(clang_getTranslationUnitCursor) X(clang_visitChildren) X(clang_getCursorKind)                   \
+    X(clang_getCursorSpelling) X(clang_getCursorType) X(clang_getCursorLocation)                      \
+    X(clang_getCursorExtent) X(clang_getCursorUSR) X(clang_getCanonicalCursor)                        \
+    X(clang_getCursorDefinition) X(clang_Cursor_isNull) X(clang_isExpression)                         \
+    X(clang_getExpansionLocation) X(clang_getFileName) X(clang_Location_isInSystemHeader)             \
+    X(clang_Location_isFromMainFile) X(clang_getNumDiagnostics) X(clang_getDiagnostic)                \
+    X(clang_disposeDiagnostic) X(clang_getDiagnosticSeverity) X(clang_getDiagnosticLocation)          \
+    X(clang_formatDiagnostic) X(clang_defaultDiagnosticDisplayOptions) X(clang_getCanonicalType)      \
+    X(clang_getTypeSpelling) X(clang_getTypeDeclaration) X(clang_getTypedefDeclUnderlyingType)        \
+    X(clang_Type_getNamedType) X(clang_getPointeeType) X(clang_getArrayElementType)                   \
+    X(clang_getArraySize) X(clang_Type_getSizeOf) X(clang_Type_getAlignOf) X(clang_getNumArgTypes)    \
+    X(clang_getArgType) X(clang_getResultType) X(clang_isFunctionTypeVariadic)                        \
+    X(clang_getFunctionTypeCallingConv) X(clang_Type_visitFields) X(clang_Cursor_getOffsetOfField)    \
+    X(clang_Cursor_isBitField) X(clang_getFieldDeclBitWidth) X(clang_Cursor_isAnonymous)              \
+    X(clang_Cursor_isAnonymousRecordDecl) X(clang_getEnumDeclIntegerType)                             \
+    X(clang_getEnumConstantDeclValue) X(clang_getEnumConstantDeclUnsignedValue)                       \
+    X(clang_Cursor_getNumArguments) X(clang_Cursor_getArgument) X(clang_Cursor_getStorageClass)       \
+    X(clang_Cursor_isFunctionInlined) X(clang_Cursor_isMacroFunctionLike) X(clang_tokenize)           \
+    X(clang_disposeTokens) X(clang_Cursor_Evaluate) X(clang_EvalResult_getKind)                       \
+    X(clang_EvalResult_isUnsignedInt) X(clang_EvalResult_getAsUnsigned)                               \
+    X(clang_EvalResult_getAsLongLong) X(clang_EvalResult_getAsDouble) X(clang_EvalResult_getAsStr)    \
+    X(clang_EvalResult_dispose) X(clang_getUnqualifiedType) X(clang_getInclusions)
 
 struct Clang_Api {
 // ::f, the declaration's, whose type the field takes; the field takes its
@@ -129,3 +153,141 @@ String clang_resource_dir(Arena *a);
 // libclang, or a release of it that lacks one of the functions (another
 // release's may).
 bool clang_api_load(Arena *a, String path, Clang_Api *api, String *error);
+
+// ---------------------------------------------------------------------------
+// The C model: the header's declarations as rig bindings sees them, before
+// any Rig name is chosen. bindings_read_header makes it from libclang's
+// cursors; the rest of rig bindings reads it without libclang. Its structs,
+// C_Types and strings are in the arena the reader is given; its Arrays are
+// on the heap, as the AST's are, and live as long as the command.
+
+// What a C type is, by its canonical type (typedefs and qualifiers seen
+// through, const and volatile dropped), but for a typedef rig bindings
+// binds, which stays C_NAMED, and va_list, which is C_VA_LIST whatever it is
+// on the host (spec 10.10: told by the type as written).
+enum C_Kind {
+    C_VOID,         // void, as a pointer's target or a function's result
+    C_BOOL,         // _Bool
+    C_INT,          // every integer type, char among them
+    C_FLOAT,        // float, double
+    C_POINTER,      // T *
+    C_ARRAY,        // T[N], and T[] (a flexible array member)
+    C_FUNCTION,     // a function's type: a function pointer's target
+    C_NAMED,        // a struct, union or enum, or a typedef that is bound
+    C_VA_LIST,      // C's va_list, which Rig can't pass
+    C_UNSUPPORTED,  // a type Rig has none for: long double, __int128, _Complex...
+};
+struct C_Param;
+struct C_Type {
+    C_Kind kind;
+    s32 size;               // C_INT, C_FLOAT: bytes
+    bool is_signed;         // C_INT
+    bool is_char;           // C_INT: plain char, neither signed char nor unsigned char (spec 10.10)
+    C_Type *element;        // C_POINTER: its target (C_VOID for void *); C_ARRAY: its element
+    s64 count;              // C_ARRAY: its length; 0 for a flexible array member
+    Array<C_Param> params;  // C_FUNCTION: its parameters, in order
+    C_Type *result;         // C_FUNCTION: C_VOID for none
+    bool variadic;          // C_FUNCTION: it takes C's '...' after them
+    s32 decl;               // C_NAMED: index into Bindings.decls
+    String spelling;        // C_UNSUPPORTED: C's spelling, for the skip's reason ("long double")
+};
+// A parameter of a C_FUNCTION. Its name is C's, empty when C gives none: a
+// function's are its declaration's; a function pointer's those its
+// declarator writes (int (*cb)(int level)), when it writes one for each.
+struct C_Param {
+    String name;
+    C_Type *type;
+};
+
+// A field of a struct or union, in C's order, which is their order in
+// memory.
+struct C_Field {
+    String name;        // empty for an anonymous member, and for an unnamed bit-field (int : 3)
+    C_Type *type;       // an anonymous member's: C_NAMED of its record
+    s64 offset_bits;    // clang's, in bits from the record's start
+    s32 bit_width;      // -1 unless a bit-field
+};
+
+// A member of an enum, its value read both ways: `value` as a signed
+// integer of 64 bits, `unsigned_value` as an unsigned one, of which the
+// enum's integer type's signedness says which is C's.
+struct C_Enum_Member {
+    String name;
+    s64 value;
+    u64 unsigned_value;
+};
+
+// A macro's value (spec 10.10), as clang evaluates it. A float is held as
+// a double, a float's exactly; VALUE_FLOAT32 says it was a float, whose
+// shortest text is shorter.
+enum C_Value_Kind {
+    VALUE_INT,       // i: an integer of a signed type
+    VALUE_UNSIGNED,  // u: an integer of an unsigned type (0xFFFFFFFFFFFFFFFFull)
+    VALUE_FLOAT32,   // f: a float
+    VALUE_FLOAT64,   // f: a double
+    VALUE_STRING,    // s: a string literal's bytes, without its terminating zero
+    VALUE_LITERAL,   // a compound literal of a struct, (Color){ 200, 200, 200, 255 }
+};
+struct C_Value {
+    C_Value_Kind kind;
+    s64 i;
+    u64 u;
+    f64 f;
+    String s;
+    s32 type_decl;             // VALUE_LITERAL: the type it's written with, as C_NAMED's decl
+                               // (Pair_t's typedef, or a struct's tag); -1 for an array's {...}
+    Array<C_Value> elements;   // VALUE_LITERAL: its initializers, in order; a struct or an
+                               // array field's {...} a VALUE_LITERAL of its own
+};
+
+enum Decl_Kind { DECL_STRUCT, DECL_UNION, DECL_ENUM, DECL_TYPEDEF, DECL_FUNCTION, DECL_VARIABLE, DECL_MACRO };
+
+// One declaration of the header, or of a system header when a bound one
+// needs it (spec 10.10). A C declaration declared more than once is one
+// Bind_Decl, where it is first declared, with its definition's contents.
+struct Bind_Decl {
+    Decl_Kind kind;
+    String c_name;         // a tag's for a tagged record or enum; empty for one without a tag (struct {
+                           // ... } and typedef enum { ... } Name, which a typedef names) until named
+    bool is_tag;           // a struct, union or enum: its name is in C's tag namespace
+    bool from_system;      // declared in a system header: bound only when needed (spec 10.10)
+    bool anonymous_member; // a record that is a struct's or union's anonymous member
+    s32 parent;            // a record named only by a field, `struct { int x; } pos;`: its record; else -1
+    String parent_field;   //   and that field's name (spec 10.10 names its record after both)
+    s64 size, align;       // records: clang's, bytes; -2 when incomplete, and for a system
+                           // header's record that is only pointed at (bound as struct {})
+    Array<C_Field> fields;          // records
+    C_Type *integer;                // DECL_ENUM: clang's integer type, a C_INT
+    Array<C_Enum_Member> members;   // DECL_ENUM, in order
+    C_Type *type;                   // DECL_TYPEDEF: what it names; DECL_FUNCTION: its C_FUNCTION;
+                                    // DECL_VARIABLE: its type
+    Array<String> param_names;      // DECL_FUNCTION, and DECL_TYPEDEF of a function or a pointer to
+                                    // one: its parameters' names, C's, "" when unnamed
+    bool is_static_or_inline;       // DECL_FUNCTION: static or inline in any of its declarations
+    bool c_calling_convention;      // DECL_FUNCTION: the platform's C convention
+    C_Value value;                  // DECL_MACRO, when it is a constant
+    String skip_reason;             // why it isn't bound, empty when it is: the reader's for a macro
+                                    // it has no value for (spec 10.10), the rest's later
+    String file;                    // where declared, as clang names the file, for messages
+    s32 line;
+};
+
+struct Bindings {
+    Array<Bind_Decl> decls;     // in source order (macros among them), then system types as first needed
+    String header_name;         // the header's file name, no directory
+};
+
+// Parses `header` with libclang (spec 10.10: -x c, -resource-dir
+// `resource_dir`, then `args`, the user's, verbatim) into *out, then
+// evaluates its object-like macros in a second translation unit
+// (spec 10.10). Every declaration and macro of a file that isn't a system
+// header is read, a system header's types only when one of those needs them
+// (spec 10.10). False when clang failed: on a diagnostic of severity error
+// or fatal, every one of those is in *clang_errors, formatted as clang
+// prints them, each ending in \n, and *error says `clang couldn't read
+// HEADER (above); no bindings were written`; on a crashed parse,
+// *clang_errors is empty and *error says `clang crashed reading HEADER`.
+// HEADER is `header` as given. The macro pass's errors are never given:
+// they only make their macros not constants.
+bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<String> args,
+                          String resource_dir, Bindings *out, String *clang_errors, String *error);

@@ -1,5 +1,6 @@
 // bindings.cpp: rig bindings (spec 10.10, bindings.h): its command line,
-// and the command, which checks what it was given, then loads libclang.
+// and the command, which checks what it was given, then loads libclang and
+// reads the header with it into the C model (bindings_clang.cpp).
 
 #include "bindings.h"
 #include "diag.h"
@@ -173,6 +174,15 @@ int command_bindings(Arena *a, Array<String> words, void (*print_usage)()) {
         fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
         return 1;
     }
-    fprintf(stderr, "rig: error: rig bindings can't read headers yet\n");
+    // clang's own errors, as it prints them, then what they mean.
+    Bindings bindings = {};
+    String clang_errors = {};
+    if (!bindings_read_header(a, &api, command.header, command.clang_args, clang_resource_dir(a), &bindings,
+                              &clang_errors, &error)) {
+        fprintf(stderr, STR_FMT "rig: error: " STR_FMT "\n", STR_ARG(clang_errors), STR_ARG(error));
+        return 1;
+    }
+    fprintf(stderr, "rig: error: rig bindings read %lld declarations from " STR_FMT " but can't write them yet\n",
+            (long long)bindings.decls.count, STR_ARG(bindings.header_name));
     return 1;
 }

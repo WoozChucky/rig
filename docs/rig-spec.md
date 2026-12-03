@@ -6358,6 +6358,26 @@ rig: error: rig bindings needs libclang, and C:\Users\ana\AppData\Local\Programs
 
 `build.sh` on Linux, where the reason is the dynamic loader's (`cannot open shared object file: No such file or directory`). A file that loads but lacks a function `rig bindings` calls, as another release's libclang may, isn't the one it needs, and the first function it lacks is named: `rig: error: /home/ana/.local/share/rig/libclang.so.23.1 isn't the libclang 23 rig bindings needs: it has no clang_getClangVersion`. On Linux, libclang needs zlib's `libz.so.1`, which most systems have; nothing else of Rig does.
 
+**Reading the header.** clang reads the header as C, `-x c`, with its own headers beside `rig` as its resource directory, `-resource-dir`, then the words after `--`, as they are: nothing else, so the C standard is clang's default and the target the system `rig bindings` runs on, whose bindings it writes. A diagnostic of clang's of severity error or fatal is printed as clang prints it, each one, and then `rig: error: clang couldn't read raylib.h (above); no bindings were written`, status 1, the header named as given; its warnings aren't printed. A word after `--` that clang doesn't know is such an error (`error: unknown argument: '-frobnicate'`). A clang that crashes reading it is `rig: error: clang crashed reading raylib.h`.
+
+```text
+raylib.h:87:10: fatal error: 'stdarg.h' file not found
+rig: error: clang couldn't read raylib.h (above); no bindings were written
+```
+
+**What is bound.** Every declaration and every object-like macro of the header, and of each header it includes that isn't a system header: one found through `-I`, or by a path relative to the file that includes it, is the header's own; one found in the system's directories, in clang's own or through `-isystem` is a system header. A system header's struct, union, enum or typedef is bound only when one of those needs it: a typedef of a number is that number (`size_t` is `u64`, `int32_t` `s32`), and a struct, union or enum is bound whole, or as `struct {}` when it is only pointed at (`FILE`, which a program only passes as a `*FILE`), after the header's own declarations. A declaration declared more than once (`struct Handle;` before `struct Handle { ... }`) is bound once, where it is first declared, with what its definition holds. The declarations and macros are in the header's order, an included header's at its `#include`.
+
+**System headers.** A header that includes the C library's headers, `<stdio.h>` or `<time.h>`, needs them where `rig bindings` runs: on Windows those of the Windows SDK and its Universal C Runtime, which Visual Studio's C++ workload installs; on Linux those of `libc6-dev` (or the distribution's package of the C library's headers). clang finds them as it does when it compiles. A header that includes only clang's own, `<stddef.h>`, `<stdarg.h>`, `<stdbool.h>` and the like, as `raylib.h` does, needs none, and `-- -nostdlibinc` makes sure no system header is read. Building a program with the bindings never needs any: they are Rig.
+
+**Macros.** clang evaluates each object-like macro, as C would, in a translation unit of its own that includes the header after it is read: each macro `M` is declared there as `static const __typeof__(M) __rig_macro_M = M;`, and what compiles, clang evaluates. A macro is a constant when its value is one of these:
+
+- an integer, signed or unsigned as its C type is: `#define BIGV 0xFFFFFFFFFFFFFFFFull` is 18446744073709551615, `#define EXPR (ANSWER * 2)` 84, and a macro naming another macro or an enum's member is that one's value;
+- a float, as a `float` or a `double`, as its C type is: `#define PI 3.14159265358979323846f` is the `float` closest to it;
+- a string literal, its bytes as they are;
+- a compound literal of a struct the header declares, `(Color){ 200, 200, 200, 255 }`, whether written so or through another macro (`CLITERAL(Color){ ... }`), whose initializers are, in their fields' order, numbers for fields of integer and float types, each the value C gives its field, or `{ ... }` of their own for fields that are structs or arrays.
+
+Any other object-like macro is skipped, and why: one whose body is empty, `an empty macro`; a function-like one, `a function-like macro`; one that isn't an expression of those types, which C refuses there or clang can't evaluate (a type's name, a function's, a pointer), `a macro that isn't a constant`; a string with a zero byte before its end, or a wide one, `a string Rig's literals can't write`; a compound literal with a designator (`.x = 1`), with a brace left out, with an initializer for a field that is a pointer, a `_Bool` or an enum, or of a union or a system header's struct, `a compound literal Rig's constants can't hold`; a value of a type Rig has none for, `'long double', which Rig has no type for`. A macro defined more than once is where it is first defined, with the value it has at the header's end.
+
 ## Appendix A: Grammar
 
 This appendix is the complete syntax of Rig, taken from the parser. It uses Extended Backus-Naur Form:
