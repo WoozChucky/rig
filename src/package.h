@@ -525,11 +525,18 @@ int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String 
 //     whose lock must be read;
 //   - the lock rebuilt from the other direct lines: a tree the cache lacks,
 //     `'chess' (v1.1.0) isn't in the cache, and rig remove reads its
-//     rig.lock; run rig fetch first`, or a library lock that can't be read or
-//     isn't right, as rig get says them; and a clash NAME's line settled,
-//     `utf8 can't go: ` and lock_resolve's message, as in `utf8 can't go:
-//     chess wants utf8 v2.0.0 but json wants utf8 v1.2.0; run rig get URL@TAG
-//     to choose one`, the direct lines walked in name order;
+//     rig.lock; run rig fetch first`, or, for a line no line of the lock
+//     has the checksum of, which rig fetch can't fetch, as when NAME's line
+//     kept json's utf8 v1.2.0 out, `'utf8' (v1.2.0), which json's rig.lock
+//     names, isn't in the cache, and rig fetch fetches only rig.lock's
+//     lines; run rig get URL@v1.2.0 first` (with `--gitea ` before a marked
+//     line's URL); or a library lock that can't be read or isn't right, as
+//     rig get says them; and a clash NAME's line settled (the lock with it
+//     resolves), `utf8 can't go: ` and lock_resolve's message, as in `utf8
+//     can't go: chess wants utf8 v2.0.0 but json wants utf8 v1.2.0; run rig
+//     get URL@TAG to choose one`, the direct lines walked in name order, or
+//     lock_resolve's message alone for one the lock has with NAME's line
+//     too, as a hand merge can leave it;
 //   - the lock written as rig get writes it (lock_write_dependencies,
 //     through rig.lock.partial-PID and os_replace_file), its failure said as
 //     rig get says it.

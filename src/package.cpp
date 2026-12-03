@@ -1296,7 +1296,8 @@ struct Lock_Trees {
 //     says it, the lock named in a checksum's mismatch being the one that
 //     gave the line (`json's rig.lock`), or the project's (`rig.lock`); in
 //     rig remove, `'chess' (v1.1.0) isn't in the cache, and rig remove
-//     reads its rig.lock; run rig fetch first`.
+//     reads its rig.lock; run rig fetch first` (remove_read_library_lock
+//     says a tree rig fetch can't fetch before this is reached).
 // A tree with no rig.lock has no dependencies. One that isn't right is said
 // as project_read_lock says it, after its place; its module line and its
 // lines' via are ignored, as the project's lock settles who needs what.
@@ -1783,19 +1784,46 @@ int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String 
 static const char *VENDOR_MARKER = ".rig-vendor";
 
 // rig remove's Lock_Reader context (command_remove_in): read_library_lock's,
-// with no fetching, and whether it failed, so a lock that can't be read is
-// told from lock_resolve's clashes, which rig remove says after `NAME can't
-// go: `.
+// with no fetching, the project's lock's lines, which rig fetch fetches, and
+// whether it failed, so a lock that can't be read is told from
+// lock_resolve's clashes.
 struct Remove_Reader {
     Lock_Trees trees;
+    Array<Lock_Dependency> locked;
     bool failed;
 };
 
 // rig remove's Lock_Reader: read_library_lock, from the cache alone,
-// noting a failure in the context's Remove_Reader.
+// noting a failure in the context's Remove_Reader. A tree the cache lacks
+// of a line no line of the project's lock has the checksum of is one rig
+// fetch can't fetch: only a library's lock names it, as json's names its
+// utf8 v1.2.0 once the direct utf8 v2.0.0 that settled it is gone. So it's
+// said with the rig get that can, `'utf8' (v1.2.0), which json's rig.lock
+// names, isn't in the cache, and rig fetch fetches only rig.lock's lines;
+// run rig get URL@v1.2.0 first`.
 static bool remove_read_library_lock(void *context, Arena *a, const Lock_Dependency *library,
                                      Array<Lock_Dependency> *lines, String *why) {
     Remove_Reader *reader = (Remove_Reader *)context;
+    bool locked = false;
+    for (s64 i = 0; i < reader->locked.count && !locked; i++) {
+        locked = string_eq(reader->locked[i].checksum, library->checksum);
+    }
+    if (!locked && os_file_kind(cache_tree_path(a, reader->trees.cache, library->checksum)) != FILE_KIND_DIRECTORY) {
+        // A line the project's lock hasn't came from a library's lock, which
+        // read_library_lock noted as its giver.
+        String giver = {};
+        for (s64 i = 0; i < reader->trees.givers.count && !giver.count; i++) {
+            if (string_eq(reader->trees.givers[i].checksum, library->checksum)) giver = reader->trees.givers[i].library;
+        }
+        *lines = {};
+        *why = string_printf(a,
+                             STR_FMT ", which " STR_FMT "'s rig.lock names, isn't in the cache, and rig fetch fetches "
+                                     "only rig.lock's lines; run rig get %s" STR_FMT "@" STR_FMT " first",
+                             STR_ARG(dependency_shown(a, library)), STR_ARG(giver), library->gitea ? "--gitea " : "",
+                             STR_ARG(library->url), STR_ARG(library->tag));
+        reader->failed = true;
+        return false;
+    }
     bool ok = read_library_lock(&reader->trees, a, library, lines, why);
     if (!ok) reader->failed = true;
     return ok;
@@ -1848,11 +1876,11 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
     }
 
     // The lock rebuilt (lock_resolve) from the direct lines left, each
-    // library's own lock read from the cache: a tree it lacks, or a clash
-    // the line taken out settled, stops it here, with nothing written. With
-    // no direct line left, no lock is read, and no cache is needed, as rig
-    // fetch needs none for a lock with nothing to fetch. No line is rig
-    // get's target, so there are no notes.
+    // library's own lock read from the cache: a tree it lacks, or a clash,
+    // stops it here, with nothing written. With no direct line left, no
+    // lock is read, and no cache is needed, as rig fetch needs none for a
+    // lock with nothing to fetch. No line is rig get's target, so there are
+    // no notes.
     Array<Lock_Dependency> direct = {};
     for (s64 i = 0; i < project.dependencies.count; i++) {
         const Lock_Dependency *line = &project.dependencies.data[i];
@@ -1864,16 +1892,31 @@ int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), Stri
         *error = why;
         return 1;
     }
-    Remove_Reader reader = {{cache, false, project.directory, nullptr, {}, {}}, false};
+    Remove_Reader reader = {{cache, false, project.directory, nullptr, {}, {}}, project.dependencies, false};
     Array<Lock_Dependency> lines = {};
     Array<String> notes = {};
     bool resolved = lock_resolve(a, project.directory, project.own_module, direct, {}, remove_read_library_lock,
                                  &reader, &lines, &notes, &why);
-    array_free(&direct);
     array_free(&reader.trees.fetched);
     array_free(&reader.trees.givers);
+    if (!resolved && !reader.failed) {
+        // A clash is NAME's line's to answer for, `utf8 can't go: `, only
+        // when the lock with it resolves: it's the one NAME settled. One
+        // the lock has already, as a hand merge can leave it, or that can't
+        // be told, is said as rig get says it.
+        array_add(&direct, *old);
+        Remove_Reader again = {{cache, false, project.directory, nullptr, {}, {}}, project.dependencies, false};
+        Array<Lock_Dependency> kept = {};
+        String also = {};
+        bool settled = lock_resolve(a, project.directory, project.own_module, direct, {}, remove_read_library_lock,
+                                    &again, &kept, &notes, &also);
+        array_free(&again.trees.fetched);
+        array_free(&again.trees.givers);
+        if (settled) why = string_printf(a, STR_FMT " can't go: " STR_FMT, STR_ARG(name), STR_ARG(why));
+    }
+    array_free(&direct);
     if (!resolved) {
-        *error = reader.failed ? why : string_printf(a, STR_FMT " can't go: " STR_FMT, STR_ARG(name), STR_ARG(why));
+        *error = why;
         return 1;
     }
 

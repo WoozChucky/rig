@@ -367,7 +367,11 @@
 // lock's header left and the cache untouched; remove_keeps_what_another_needs,
 // json removed beside chess v1.1.0, utf8 and bytes staying via chess;
 // remove_a_direct_one_another_needs, a direct utf8 that json needs too
-// removed, staying via json; and remove_writes_nothing_on_refusal, a via
+// removed, staying via json; remove_a_direct_one_that_settled_a_tag, a
+// direct utf8 v2.0.0 that kept json's v1.2.0 out of the lock and the cache,
+// whose removal is refused, naming the rig get that fetches v1.2.0, which
+// rig fetch can't, and goes once that's run; and
+// remove_writes_nothing_on_refusal, a via
 // line, a name the lock hasn't, a direct line whose tree an empty cache
 // lacks, and a direct utf8 settling a clash, each refused with the lock as
 // it was. Existing get cases whose lock has a direct line no archive holds,
@@ -7829,6 +7833,55 @@ static String expect_remove_refused(Arena *a, String rig, String dir, const char
     return expect_lock(a, dir, string_cstr(a, what), string_cstr(a, lock));
 }
 
+// remove_a_direct_one_that_settled_a_tag: utf8 v2.0.0 got directly, then
+// json, which wants v1.2.0, kept at v2.0.0, so v1.2.0's tree is never
+// fetched. rig remove utf8 would have json's v1.2.0 join, whose tree the
+// case's cache lacks, and no line of the lock names, so rig fetch can't
+// fetch it: it's refused, naming json's lock and the rig get that can. Once
+// that rig get has run, rig remove utf8 keeps utf8 via json.
+static String remove_a_direct_one_that_settled_a_tag_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "remove-settled-tag");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v2.0.0")) return why;
+    why = expect_result(a, "rig get of utf8", &r, 0, str("added utf8 v2.0.0\n"), {});
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "json", "v0.1.0")) return why;
+    why = expect_result(a, "rig get of json", &r, 0,
+                        str("added json v0.1.0\nadded bytes v1.0.0 via json\nkept utf8 v2.0.0, which json wants at "
+                            "v1.2.0\n"),
+                        {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, string_cstr(a, string_printf(a, "%s %s %s", JSON_V010, BYTES_V100, UTF8_V200)));
+    if (why.count) return why;
+    const Expected_Line settled[] = {
+        {"bytes", "bytes", "v1.0.0", BYTES_V100, "json"},
+        {"json", "json", "v0.1.0", JSON_V010, nullptr},
+        {"utf8", "utf8", "v2.0.0", UTF8_V200, nullptr},
+    };
+    why = expect_remove_refused(a, rig, app, "utf8", expected_lock(a, settled, 3),
+                                string_printf(a,
+                                              "'utf8' (v1.2.0), which json's rig.lock names, isn't in the cache, and "
+                                              "rig fetch fetches only rig.lock's lines; run rig get " STR_FMT
+                                              "@v1.2.0 first",
+                                              STR_ARG(archives_url(a, "utf8"))));
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v1.2.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of utf8 v1.2.0 failed"), r.err);
+    if (!run_rig_in(a, rig, app, &r, &why, "remove", "utf8")) return why;
+    why = expect_result(a, "rig remove utf8", &r, 0,
+                        str("utf8 v1.2.0 is no longer a direct dependency; it stays via json\nbytes v1.0.0 is via json "
+                            "now\n"),
+                        {});
+    if (why.count) return why;
+    return expect_lock(a, app, "rig remove utf8", string_cstr(a, expected_lock(a, JSON_LINES, 3)));
+}
+
 // remove_writes_nothing_on_refusal: each refusal of rig remove exits 1 and
 // writes nothing: a via line, which goes only once nothing needs it; a name
 // the lock hasn't; a direct line whose tree an empty cache lacks, whose own
@@ -8065,6 +8118,7 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skip
         {"remove_direct_and_its_dependencies", remove_direct_and_its_dependencies_test},
         {"remove_keeps_what_another_needs", remove_keeps_what_another_needs_test},
         {"remove_a_direct_one_another_needs", remove_a_direct_one_another_needs_test},
+        {"remove_a_direct_one_that_settled_a_tag", remove_a_direct_one_that_settled_a_tag_test},
         {"remove_writes_nothing_on_refusal", remove_writes_nothing_on_refusal_test},
     };
     const Case network_cases[] = {
