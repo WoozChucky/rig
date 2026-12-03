@@ -1,0 +1,10 @@
+// The project's own Basic, in its modules/: the program's #import "Basic"
+// finds it (spec 2.14), while greet, a library the lock names, finds rig's
+// Basic, as it would in any project. Two modules named Basic, each seen by
+// its own importers alone. Its print_line has the name of rig's, which
+// greet calls, so the two are one name in two modules, linked side by side.
+puts :: (s: *u8) -> s32 #foreign libc;
+
+print_line :: (s: string) {
+    puts("the project's own print_line");
+}

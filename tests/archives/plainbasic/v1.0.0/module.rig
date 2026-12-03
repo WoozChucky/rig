@@ -1,0 +1,5 @@
+// plainbasic: a library that calls itself Basic, which fancy's own lock
+// names so (tests/archives). In a project that gets fancy it's a line
+// `via fancy`: fancy's Basic, while the program and every other library
+// keep rig's.
+basic_word :: () -> string { return "fancy, by its own Basic"; }

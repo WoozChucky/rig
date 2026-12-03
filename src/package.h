@@ -1,11 +1,16 @@
-// package.h: the commands that fetch a project's libraries (issue #253,
-// spec 10.1 and 10.9): rig fetch, which fills the cache (cache.h) with the
-// trees a project's rig.lock names, each checked against its checksum, and
-// rig get, which adds a library to the lock, or moves it to another tag,
-// fetching it as rig fetch does. This is the only code of rig that fetches
-// anything: a build never calls it, so it never opens a connection (load.h
-// finds a library in the cache alone), and the network code (net.h) is
-// reached only from here, through fetch_files.
+// package.h: the commands of a project's libraries (issue #253, spec 10.1
+// and 10.9): rig fetch, which fills the cache (cache.h) with the trees a
+// project's rig.lock names, each checked against its checksum; rig get,
+// which adds a library to the lock, or moves it to another tag, fetching it
+// as rig fetch does; and (issue #255) the lock rebuilt from the libraries'
+// own locks, every line they reach marked via the direct lines that need
+// it (lock_resolve, library_lock_url), with what changed in it
+// (lock_changes); rig remove, which takes a library out, reading the cache
+// alone; and rig vendor, which copies the locked trees from the cache into
+// the project's modules/. This is the only code of rig
+// that fetches anything: a build never calls it, so it never opens a
+// connection (load.h finds a library in the cache alone), and the network
+// code (net.h) is reached only from here, through fetch_files.
 //
 // A library is fetched from its lock line's URL at its tag. This rig takes
 // file:// URLs, a directory holding one archive per tag, TAG.tar.gz, as a
@@ -207,7 +212,134 @@ int command_fetch(Arena *a, Array<String> words, void (*print_usage)());
 // keeps its words, its marker and its via included. A text with no format
 // line, the empty one when there's no lock yet, is a new lock:
 // "# rig.lock: written by rig get; commit it", "rig.lock 1", then the line.
+// It's text's dependency lines with `dependency`'s set, written by
+// lock_write_dependencies.
 String lock_set_dependency(Arena *a, String text, const Lock_Dependency *dependency);
+
+// The lock text `text`, one project_read_lock accepts, with its dependency
+// lines replaced by `lines` (in any order), in the arena (issue #255): the
+// lines sorted by their names' bytes into the places the old ones had, one
+// more place right after the last of those for each line more (else after
+// the module line, else after the format line, when there's none), and the
+// places left over, the last ones, dropped, so a comment between two lines
+// stays where it was. Everything else is kept byte for byte, and the lines
+// are written as lock_set_dependency writes them: aligned, their via the
+// names joined by ',' in the order given, ending in the file's line break.
+// A text with no format line (none, or `touch rig.lock`'s) is a new lock,
+// "# rig.lock: written by rig get; commit it" and "rig.lock 1" after it,
+// then the lines; with none, the header alone.
+String lock_write_dependencies(Arena *a, String text, Array<Lock_Dependency> lines);
+
+// Whether the dependency lines `x` and `y` are the same words, in any
+// order: one line of each name, with the same URL, tag, checksum, marker and
+// via, its names in the same order. rig get writes nothing when the lines
+// rebuilt are the ones read (lock_resolve), however the lock is aligned; a
+// via in another order is written again, sorted. rig remove always changes
+// the lock, as NAME's line goes or loses being direct.
+bool lock_lines_equal(Array<Lock_Dependency> x, Array<Lock_Dependency> y);
+
+// What changed from the dependency lines `before` to `after`, a line of
+// text for each name whose line did, in the names' byte order, but
+// `skip`'s (rig get's target, or the line rig remove takes out, which the
+// command says on its own), in the arena:
+//   added utf8 v1.2.0 via json                       (or `added utf8 v1.2.0`, a direct one)
+//   removed utf8 v1.2.0, which nothing needs now
+//   updated utf8 v1.3.0 (was v1.2.0) via json        (no via for a direct one)
+//   changed utf8 v1.2.0: file://B/utf8 sha256-B (was file://A/utf8 sha256-A) via json
+//   utf8 v1.2.0 is via chess,json now                (its via changed alone)
+//   utf8 v1.2.0 is no longer a direct dependency; it stays via json
+//   utf8 v1.2.0 is a direct dependency now
+// the via names as `after` has them. `changed` is for a line at the same
+// tag with another URL, marker or checksum (a mirror, or a tag that moved
+// since), its words as the lock writes them, " gitea" after a marked
+// line's URL, said instead of any change of its via; and `updated`, for a
+// line at another tag, instead of any other change. A via whose names are
+// the same in another order is no change.
+Array<String> lock_changes(Arena *a, Array<Lock_Dependency> before, Array<Lock_Dependency> after, String skip);
+
+// The URL in a project's lock of the line URL `line_url` of the rig.lock of
+// the library at `library_url` (spec 10.9), into *url, in the arena:
+//   - an https:// one is taken in its lock form (repo_url_normal);
+//   - an absolute file:// one stays as it is: on Linux one whose directory
+//     starts with '/', on Windows one with a drive or a separator first;
+//   - a relative file:// one is beside the library: the directory of
+//     `library_url`, a file:// one, and its own, each decoded
+//     (file_url_archive's rules), joined with '/', "." dropped and each
+//     ".." taking away the segment before it, then written back as
+//     file_url_written writes one. By the text alone: nothing is looked at
+//     on the disk. A ".." a relative library's directory can't take away
+//     is kept, as the project's lock means it (file://../../a/json's
+//     file://../utf8 is file://../../a/utf8), and nothing left is the
+//     project's own directory, file://.; so a mirror, or a checkout,
+//     keeps a library's dependencies beside it.
+// Any other is returned as it is (project_read_lock takes none). False with
+// *why, without the lock's path and line, which the caller adds:
+// repo_url_normal's or file_url_archive's reason, or
+//   'file://../utf8' is a relative file:// URL, which only a library from a file:// directory can use
+//   'file://../../../x' reaches above file:///m/json's root
+//   'file://..' names file:///json's root, not a library's directory
+// the first in an https:// library's lock, whose relative directory would
+// name nothing on its host; the second for a ".." past an absolute
+// library directory's root, its drive or '/'; the third for a join that
+// ends at that root, which file_url_archive would refuse too, or name a
+// drive's whole disk.
+bool library_lock_url(Arena *a, String library_url, String line_url, String *url, String *why);
+
+// Reads the dependency lines of the rig.lock of `library`, a line of a
+// project's lock or of a library's (spec 10.9), into *lines, in the arena,
+// their URLs made the project's (library_lock_url); none for a library
+// that has no lock. False with *why, the whole of a message. rig get's
+// reads the cache, or the files it fetched; a unit test's reads a table.
+// `context` is the reader's own.
+typedef bool (*Lock_Reader)(void *context, Arena *a, const Lock_Dependency *library, Array<Lock_Dependency> *lines,
+                            String *why);
+
+// The dependency lines of a project's lock rebuilt (issue #255, spec
+// 10.9) from `direct`, its direct lines, the ones the user chose (any via
+// they have ignored), and each library's own rig.lock, read with `read`
+// (given `context`): into *lines, in the arena, sorted by name, the direct
+// lines with no via, and each line their libraries need, at any depth,
+// via the direct lines it's under, their names sorted by bytes. So a via
+// line never goes stale: rig get and rig remove both rebuild them, and a
+// hand-merged via is repaired.
+//
+// The direct lines are walked in name order, but `last` (rig get's
+// target; empty for rig remove), which is walked last, so a clash names it
+// second. For each direct line D, its own lock's lines, then the lines of
+// the locks of those it adds, breadth first, at any depth, each line L:
+//   - named as D, or as a line already met under D (a cycle, or a nearer
+//     lock's line of the name: the nearer wins), is skipped;
+//   - named as a direct line R that is the same library (same_library, any
+//     tag) is settled by it, and isn't followed: its lock isn't read, as
+//     R's own stands for it. When the tags differ and `last` is D or R,
+//     *notes gets `kept utf8 v2.0.0, which json wants at v1.2.0`;
+//   - named as a line R an earlier D' added is D's too, R's via gaining D,
+//     when it's the same library at the same tag and checksum, and is
+//     followed, so the lines its lock reaches gain D too;
+//   - named as no line, and the same library as none of another name,
+//     joins as a line via D, its words and marker L's, and is followed.
+// Anything else is a clash (one version of each library), false with
+// *why, D' being R's first via name, and nothing in *lines:
+//   json wants utf8 v1.2.0 but chess wants utf8 v2.0.0; run rig get URL@TAG to choose one
+//   json and chess want utf8 v1.2.0 with different checksums, sha256-A and sha256-B; its tag has moved since one
+//     of them locked it
+//   json wants utf8 from file://A/utf8 but chess wants it from file://B/utf8; two libraries can't share a name in
+//     a project
+//   json wants utf8 from file://A/utf8, but this project's utf8 is file://B/utf8; to have both, rig remove utf8,
+//     then rig get file://B/utf8@v1 as NAME
+//   json wants file://A/utf8 v1.2.0 as 'utf8', which rig.lock has as 'unicode'; a library has one name in a
+//     project
+//   json wants a library named 'chess', which is this project's own module
+// the first three D' with R's words, then D with L's; the fourth R's
+// direct line, its URL and tag the command to type; the fifth for a
+// library another line has under another name (same_library, or the same
+// checksum); the sixth for `own_module`, the project's own module's name.
+// URL is R's as the lock writes it, with --gitea before it when R has the
+// marker. Or the reader's *why, as it says it. `project_directory` is the
+// project's, which relative file:// URLs are resolved from to compare them
+// (same_library).
+bool lock_resolve(Arena *a, String project_directory, String own_module, Array<Lock_Dependency> direct, String last,
+                  Lock_Reader read, void *context, Array<Lock_Dependency> *lines, Array<String> *notes, String *why);
 
 // `url` as a lock line keeps it, in the arena (spec 10.9): a file:// URL as
 // rig get is given it, its directory as the user wrote it, its bytes as
@@ -224,8 +356,9 @@ String file_url_written(Arena *a, String url);
 // at the top of its tree, when it has one, else the last segment of its
 // URL, a '/' after it ignored, without a "rig-" in front (file://m/rig-json
 // is json) unless that would leave nothing. The library's lock is read as a
-// project's (project_read_lock), its dependency lines checked too but not
-// followed (#255 follows them); one that isn't right is false with *why,
+// project's (project_read_lock), its dependency lines checked too, which
+// rig get then follows once the library is named (lock_resolve, through
+// package.cpp's read_library_lock); one that isn't right is false with *why,
 // `SOURCE's rig.lock:LINE: MESSAGE`, `source` being what messages name the
 // archive by (fetch_files' *source). A name from the URL that isn't a
 // module's is false with *why
@@ -250,7 +383,8 @@ enum Get_Change {
     GET_MARKED,    // the name's line at its tag, the marker added: `NAME TAG is marked gitea now`
     GET_UNMARKED,  // the name's line at its tag, the marker dropped: `NAME TAG is no longer marked gitea`
     GET_DIRECT,    // the name's line at its tag and marker, its via dropped: `NAME TAG is a direct dependency now`
-    GET_ALREADY,   // the name's line is the one asked for: nothing written, `NAME TAG is in rig.lock already`
+    GET_ALREADY,   // the name's line is the one asked for: `NAME TAG is in rig.lock already`, nothing
+                   // written unless the other lines, rebuilt, differ from the lock's (lock_lines_equal)
 };
 
 // The line rig get writes for `library`, named `name`, its files' checksum
@@ -264,7 +398,10 @@ Get_Change get_lock_line(const Lock_Dependency *old, String name, const Library_
 
 // rig get [--gitea] URL@TAG [as NAME] (spec 10.1, 10.9): adds the library
 // at URL, tag TAG, to the project's rig.lock, or moves the line of its name
-// to TAG, fetching it as rig fetch does and putting its tree in the cache.
+// to TAG, fetching it as rig fetch does and putting its tree in the cache;
+// and follows its own rig.lock (issue #255): the lines it reaches, at any
+// depth, join the lock via the direct dependencies that need them, their
+// trees fetched and stored too (lock_resolve).
 // `words` are the words after "get". --gitea, only before the URL, says
 // the URL's host is a Gitea or Forgejo server, which its line then marks
 // (host_archive_url). The word splits at its last '@'; with none, or
@@ -319,23 +456,46 @@ Get_Change get_lock_line(const Lock_Dependency *old, String name, const Library_
 //     there to catch, so it's said as rig fetch says it, `'greet' (v0.1.0)
 //     from URL has the checksum sha256-X, but rig.lock says sha256-Y;
 //     nothing was stored`, and the line must be removed by hand to take the
-//     new files.
-// Then the cache directory is found (cache_directory), the tree installed
-// (cache_install), and only then the lock written (lock_set_dependency),
-// so it never names a tree that couldn't be stored: to
-// rig.lock.partial-PID beside it, then renamed over it (os_replace_file),
-// so a reader sees the old lock or the new one, never half of one. A lock
-// that is a link is written beside the file it reaches, and renamed over
-// that file (os_real_path), so the link stays a link. When the name's line
-// is the one asked for already, its tag and its marker (and has no via),
-// nothing is written, even in a lock that isn't aligned; with a via, the
-// lock is written, the line without it. An empty rig.lock, as `touch
-// rig.lock` makes, is taken for a new one.
+//     new files;
+//   - the cache directory (cache_directory);
+//   - the lock rebuilt (lock_resolve): its direct lines, those without via,
+//     the name's replaced by the line asked for (with no via: a library
+//     asked for is a direct dependency), and each library's own lock, read
+//     from the files fetched for it, else from the cache, else fetched and
+//     checked as rig fetch does, said as it says it, but for a checksum
+//     that isn't the one the library's lock gave, `'utf8' (v1.2.0) from URL
+//     has the checksum sha256-X, but json's rig.lock says sha256-Y; nothing
+//     was stored`; a lock that isn't right, `PLACE:LINE: MESSAGE`, PLACE
+//     `SOURCE's rig.lock` for fetched files and the lock's path in the
+//     cache; a line's URL the project's lock can't have (library_lock_url);
+//     and lock_resolve's clashes, as `json wants utf8 v1.2.0 but chess wants
+//     utf8 v2.0.0; run rig get URL@TAG to choose one`.
+// Then each tree fetched, the library's and those of the lines its lock
+// reaches, is installed (cache_install), in their names' order, and only
+// then the lock written (lock_write_dependencies), so it never names a tree
+// that couldn't be stored (one that fails stops it there, those installed
+// already staying, checked and harmless): to rig.lock.partial-PID beside
+// it, then renamed over it (os_replace_file), so a reader sees the old lock
+// or the new one, never half of one. A lock that is a link is written
+// beside the file it reaches, and renamed over that file (os_real_path), so
+// the link stays a link. When the lines rebuilt are the lock's already
+// (lock_lines_equal), nothing is written, even in a lock that isn't
+// aligned; a line asked for that has a via is written without it. An empty
+// rig.lock, as `touch rig.lock` makes, is taken for a new one.
 //
-// What it did, on stdout, get_lock_line's Get_Change: `added NAME TAG`,
-// `updated NAME TAG (was OLD)`, `NAME TAG is marked gitea now`, `NAME TAG
-// is no longer marked gitea`, `NAME TAG is a direct dependency now` (its
-// via dropped), or `NAME TAG is in rig.lock already` (nothing written).
+// What it did, on stdout, a line each: first get_lock_line's Get_Change,
+// `added NAME TAG`, `updated NAME TAG (was OLD)`, `NAME TAG is marked gitea
+// now`, `NAME TAG is no longer marked gitea`, `NAME TAG is a direct
+// dependency now` (its via dropped), or `NAME TAG is in rig.lock already`,
+// with `; it's a direct dependency now` after the second to fourth when the
+// line had a via; then lock_changes' lines for the others, `added utf8
+// v1.2.0 via json` say; then lock_resolve's notes, `kept utf8 v2.0.0, which
+// json wants at v1.2.0`; then the notes about the copies rig vendor made
+// in PROJECT/modules, as rig remove says them (command_remove): of a line
+// that went, `modules/json, which rig vendor made, is still there; delete
+// it, or the project keeps using it`, and of a line whose tree isn't the
+// copy's (vendored_copy, load.h), `modules/greet is rig vendor's copy of
+// greet v0.1.0; run rig vendor to copy v0.2.0`, which a build refuses.
 // Returns the exit status: 0, 1 on a failure, and 2, with the usage, for
 // no URL (--gitea alone among them), `as` with no name after it, or any
 // other word (--gitea after the URL, or twice, among them).
@@ -344,9 +504,165 @@ int command_get(Arena *a, Array<String> words, void (*print_usage)());
 // command_get's work once the network is permitted, for its unit test: the
 // project found from `directory` (rig get's is "."), an https:// URL's
 // archive fetched with `get_once` (net_get_once, or a unit test's fake
-// transport), what it did, the line command_get prints on stdout, in
-// *said (empty on a failure), and why it failed, the message command_get
-// prints after `rig: error: `, in *error (empty unless the status is 1).
+// transport), what it did, the lines command_get prints on stdout, joined
+// by "\n", in *said (empty on a failure), and why it failed, the message
+// command_get prints after `rig: error: `, in *error (empty unless the
+// status is 1).
 // Returns command_get's exit status.
 int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, Net_Get_Once get_once,
                    String *said, String *error);
+
+// rig remove NAME (spec 10.1, 10.9; issue #255): takes the direct
+// dependency NAME out of the project's rig.lock, with the lines nothing
+// needs once it's gone, the via lines rebuilt (lock_resolve) from the
+// direct lines left and their libraries' own locks, read from the cache.
+// It never fetches anything (it doesn't call net_permit, so net.h's gate
+// stops any connection), and never touches the cache, which every project
+// shares and nothing prunes. `words` are the words after "remove": exactly
+// one, NAME; any other count is 2, with the usage. The project is the
+// nearest rig.lock from the current directory up (project_find_in).
+//
+// In order, each failure `rig: error: MESSAGE` with status 1 and nothing
+// written:
+//   - the lock: with none, `there's no rig.lock in 'DIR' or above it;
+//     there's nothing to remove`, DIR the current directory, absolute; one
+//     that can't be read or isn't right, as a build says it;
+//   - NAME: not in the lock, `there's no 'json' in rig.lock` (NAME as
+//     load_shown_name shows it); a via line, which goes once nothing needs
+//     it, `'utf8' is json's dependency, not this program's; rig remove takes
+//     it out once nothing needs it`, the via names as lock_via_owners lists
+//     them;
+//   - the cache directory (cache_directory), when a direct line is left
+//     whose lock must be read;
+//   - the lock rebuilt from the other direct lines: a tree the cache lacks,
+//     `'chess' (v1.1.0) isn't in the cache, and rig remove reads its
+//     rig.lock; run rig fetch first`, or, for a line no line of the lock
+//     has the checksum of, which rig fetch can't fetch, as when NAME's line
+//     kept json's utf8 v1.2.0 out, `'utf8' (v1.2.0), which json's rig.lock
+//     names, isn't in the cache, and rig fetch fetches only rig.lock's
+//     lines; run rig get URL@v1.2.0 first` (with `--gitea ` before a marked
+//     line's URL); or a library lock that can't be read or isn't right, as
+//     rig get says them; and a clash NAME's line settled (the lock with it
+//     resolves), `utf8 can't go: ` and lock_resolve's message, as in `utf8
+//     can't go: chess wants utf8 v2.0.0 but json wants utf8 v1.2.0; run rig
+//     get URL@TAG to choose one`, the direct lines walked in name order, or
+//     lock_resolve's message alone for one the lock has with NAME's line
+//     too, as a hand merge can leave it; when the lock with NAME's line
+//     can't be read (NAME's own tree not in the cache), that failure, which
+//     says what to fetch first;
+//   - the lock written as rig get writes it (lock_write_dependencies,
+//     through rig.lock.partial-PID and os_replace_file), its failure said as
+//     rig get says it.
+//
+// What it did, on stdout, a line each: NAME's first, `removed json v0.1.0`,
+// or, when a library left still needs it, `utf8 v1.2.0 is no longer a direct
+// dependency; it stays via json`, or, when that library needs it at
+// another tag (or URL, or with other files), lock_changes' line for it with
+// `; it's no longer a direct dependency` after it, `updated utf8 v1.2.0
+// (was v2.0.0) via json; it's no longer a direct dependency`; then
+// lock_changes' lines for the others, `removed utf8 v1.2.0, which nothing
+// needs now` say; then the notes about the copies rig vendor made in
+// PROJECT/modules, those it has a marker of, .rig-vendor (VENDOR_MARKER),
+// in the lines' name order: of each line that went, `modules/json, which
+// rig vendor made, is still there; delete it, or the project keeps using
+// it`, as a copy whose line is gone is a module of the project's own,
+// found before rig's, and rig remove never deletes one; and of each line
+// whose tree isn't the copy's any more (vendored_copy, load.h), `modules/
+// utf8 is rig vendor's copy of utf8 v2.0.0; run rig vendor to copy
+// v1.2.0`, which a build refuses until rig vendor copies the line again.
+// Returns the exit status: 0, 1 on a failure, 2 with the usage.
+int command_remove(Arena *a, Array<String> words, void (*print_usage)());
+
+// command_remove's work in `directory` (rig remove's is "."), for its unit
+// test: what it did, the lines command_remove prints on stdout, joined by
+// "\n", in *said (empty on a failure), and why it failed, the message
+// command_remove prints after `rig: error: `, in *error (empty unless the
+// status is 1). Returns command_remove's exit status.
+int command_remove_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, String *said,
+                      String *error);
+
+// rig vendor (spec 10.1, 10.9; issue #255): copies the tree of every line
+// of the project's rig.lock from the cache into PROJECT/modules/NAME, where
+// a build finds a library before the cache (load.h), so a project can
+// commit its libraries and build with no cache at all. It never fetches
+// anything (it doesn't call net_permit, so net.h's gate stops any
+// connection), and never writes rig.lock. `words` are the words after
+// "vendor": none; any is 2, with the usage. The project is the nearest
+// rig.lock from the current directory up (project_find_in).
+//
+// Each copy holds a marker beside the library's files, .rig-vendor
+// (vendor_marker), which tells rig vendor's copies from the project's own
+// modules, and says which line a copy is of. An existing PROJECT/modules/
+// NAME is replaced only when it's a copy rig vendor made, its files
+// unchanged since (hashed, the marker left out, to the marker's checksum),
+// at another checksum than the line's; at the line's it's left as it is.
+// Anything else there is the project's own, which rig vendor never touches.
+//
+// Every line is checked first, in the lock's order; any refusal is `rig:
+// error: MESSAGE`, status 1, with nothing written:
+//   - the lock: with none, `there's no rig.lock in 'DIR' or above it; rig
+//     get makes one`, DIR the current directory, absolute; one that can't
+//     be read or isn't right, as a build says it. A lock with no dependency
+//     lines has nothing to copy: 0, saying nothing;
+//   - each line, as vendor_check says it: a PROJECT/modules/NAME rig vendor
+//     didn't make, `'PROJECT/modules/json' isn't a copy rig vendor made;
+//     move it away to vendor json`, or one edited since, `'PROJECT/modules/
+//     json' has changed since rig vendor wrote it; move it away to vendor
+//     json again`, or one whose files can't be hashed, `cannot check
+//     'PROJECT/modules/json': REASON`, a link in it say; and, for a line to
+//     copy, the cache directory, a tree the cache lacks, `'json' (v0.1.0)
+//     isn't in the cache; run rig fetch, then rig vendor`, a link or a file
+//     at its name, as a build says it, one that has changed there, as rig
+//     fetch --verify says it, or one holding a .rig-vendor of its own at
+//     its top, `'json' (v0.1.0) has a .rig-vendor
+//     at its top, the name of rig vendor's marker; it can't be vendored`.
+// Then each line, in the lock's order, said on stdout as it's done: `json
+// v0.1.0 is vendored already`, `vendored json v0.1.0`, or, for a copy
+// replaced, `vendored json v0.2.0 (was v0.1.0)`, the old copy's tag from its
+// marker, or its checksum when that's the line's tag, `vendored json
+// v0.1.0 (was sha256-...)`. A copy is written beside NAME and renamed into place, the old one
+// renamed aside first and removed after (vendor_install), so modules/NAME
+// is always a whole copy. A failure, `'json' (v0.1.0): cannot write 'PATH':
+// MESSAGE` say, stops it there, status 1, with the old copy put back and
+// nothing of the new one left, the lines done before it staying; an old
+// copy that can't be put back is named, `...; the old copy is at
+// 'PROJECT/modules/.json.old-PID': move it back to modules/json`. A copy
+// made whose old copy can't be removed is said, then `cannot remove
+// 'PROJECT/modules/.json.old-PID': MESSAGE; delete it`, and stops it there
+// too, status 1, the new copy in place. Copies of lines the lock no longer
+// has are left: rig remove names them. Returns the exit status: 0, 1 on a
+// failure, 2 with the usage.
+int command_vendor(Arena *a, Array<String> words, void (*print_usage)());
+
+// command_vendor's work in `directory` (rig vendor's is "."), for its unit
+// test: the lines command_vendor prints on stdout, joined by "\n", in
+// *said, the lines done before a failure too, and why it failed, the
+// message command_vendor prints after `rig: error: `, in *error (empty
+// unless the status is 1). Returns command_vendor's exit status.
+int command_vendor_in(Arena *a, Array<String> words, void (*print_usage)(), String directory, String *said,
+                      String *error);
+
+// A test's hook into rig vendor's writing of a copy: when it isn't null,
+// it's called with the copy's temporary directory, PROJECT/modules/
+// .NAME.partial-PID, once the library's files are written there, before
+// the marker is written and they're hashed back, so a test can change
+// them, as a file system might (cache_install_after_write's for a tree in
+// the cache), or put something in the marker's way. Null in rig.
+extern void (*vendor_install_after_write)(String partial);
+
+// A test's hook into rig vendor's writing of a copy: when it isn't null,
+// it's called with the copy's temporary directory, PROJECT/modules/
+// .NAME.partial-PID, written and hashed back, and PROJECT/modules/NAME,
+// once an old copy there is renamed aside, before the new one is renamed
+// into place, so a test can make that rename, or what follows it, fail, as
+// a file system might. Null in rig.
+extern void (*vendor_install_before_rename)(String partial, String copy);
+
+// The marker rig vendor writes in its copy of lock line `line`,
+// PROJECT/modules/NAME/.rig-vendor, in the arena: one line, `# made by rig
+// vendor; NAME URL TAG CHECKSUM` and "\n", the URL as the lock writes it.
+// It isn't a .rig file, so no build reads it. The gitea marker isn't kept:
+// a copy is known by its checksum.
+String vendor_marker(Arena *a, const Lock_Dependency *line);
+
+// (Its reading, vendor_marker_read, is load.h's, as a build reads it too.)

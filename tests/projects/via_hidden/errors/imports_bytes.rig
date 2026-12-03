@@ -1,0 +1,5 @@
+// bytes is json's, and neither the project's modules nor rig's have a
+// bytes, so with nothing else found the via line's refusal is said.
+#import "bytes";
+
+main :: () {}

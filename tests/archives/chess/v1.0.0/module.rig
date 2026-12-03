@@ -1,0 +1,7 @@
+#import "Basic";
+#import "utf8";
+
+chess_describe :: () {
+    print_string("chess counts with utf8 ");
+    print_line(utf8_version());
+}

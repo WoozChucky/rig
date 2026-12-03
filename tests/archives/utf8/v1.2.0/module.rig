@@ -1,0 +1,13 @@
+#import "bytes";
+
+// The characters of `text`: each byte but a continuation byte, 10xxxxxx,
+// starts one.
+utf8_length :: (text: string) -> int {
+    n := 0;
+    for i: 0..byte_count(text) - 1 {
+        if (text[i] & 0xC0) != 0x80 { n += 1; }
+    }
+    return n;
+}
+
+utf8_version :: () -> string { return "1.2.0"; }

@@ -1,0 +1,4 @@
+// sneaky imports utf8, which its own rig.lock doesn't name.
+#import "utf8";
+
+sneaky_length :: (text: string) -> int { return utf8_length(text); }

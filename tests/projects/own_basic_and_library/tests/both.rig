@@ -1,0 +1,7 @@
+#import "Basic";
+#import "greet";
+
+main :: () {
+    print_line("rig's Basic would print this");
+    greet("library");
+}

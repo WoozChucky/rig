@@ -53,12 +53,18 @@
 // makes a few archives of its own as well: greetings-tampered/v0.1.0.tar.gz,
 // greetings v0.1.0 with "Howdy, " for "Hello, ", whose checksum isn't
 // v0.1.0's; rig-my-lib/v1.0.0.tar.gz, rig-shout's files under a URL whose
-// name, my-lib, isn't a module's, for rig get to refuse; and in bad/,
-// TAG.tar.gz for each of the tar reader's refusals of an entry
-// (src/archive.h) and a few of a whole archive's (a header's checksum, data
-// cut short, no tar, a base-256 size, no gzip, a wrong CRC-32), each with the
-// reason rig must give (pack_bad_archives), and no_module.tar.gz, a tree with
-// no module.rig.
+// name, my-lib, isn't a module's, for rig get to refuse;
+// json-badsum/v0.1.0.tar.gz, json v0.1.0 whose own lock has utf8's line at
+// a checksum no archive has (NO_TREE), for rig get to refuse once it
+// fetches utf8; json-unreachable/v0.1.0.tar.gz, json v0.1.0 whose own lock
+// has utf8's line at v9.9.9, a tag utf8 has no archive of;
+// bytes-badlock/v1.0.0.tar.gz, bytes v1.0.0 whose own lock has a third
+// line named x-y, which isn't a module's name; and in bad/, TAG.tar.gz for
+// each of the tar reader's refusals of an entry (src/archive.h) and a few
+// of a whole archive's (a header's checksum, data cut short, no tar, a
+// base-256 size, no gzip, a wrong CRC-32), each with the reason rig must
+// give (pack_bad_archives), and no_module.tar.gz, a tree with no
+// module.rig.
 //
 // After the compiled tests/run programs, every program of tests/run again,
 // interpreted: `bin/unit-tests --interpret tests/run/NAME.rig`, with the
@@ -181,10 +187,17 @@
 // and checked as they are. @PROJECT@ in their expectations is NAME's
 // absolute path. Each is reported as tests/projects/NAME/tests/P (or
 // errors/P), with "interpreted " or "rig check " before it
-// (project_tests). A project with a NAME/fetch.out is fetched before its
-// programs run: `RIG fetch` runs in NAME, and must exit 0, say nothing on
-// stderr, and print NAME/fetch.out, reported as tests/projects/NAME: rig
-// fetch (project_fetch_test). Its lock names the test archives by a
+// (project_tests). A NAME/tests/P.rig with a debugger script, P.gdb and
+// P.cdb, each with its .expect, is also run under the host's debugger once
+// it's built, as a tests/debug program is (below), reported as
+// tests/projects/NAME/tests/P under gdb (or cdb), and skipped as those are
+// without the debugger; @CACHE@ in its expectations stands for the
+// runner's cache, as @ROOT@ does for the repository's root, so a locked
+// library's frame names its file there (project_debug_tests). A project
+// with a NAME/fetch.out is fetched before its programs run: `RIG fetch`
+// runs in NAME, and must exit 0, say nothing on stderr, and print
+// NAME/fetch.out, reported as tests/projects/NAME: rig fetch
+// (project_fetch_test). Its lock names the test archives by a
 // relative file:// URL, file://../../../.build/tests/archives/LIB, so it
 // works from the repository's layout alone; @CACHE@ stands for the
 // runner's cache, where its libraries' files are. Every project shares
@@ -325,11 +338,72 @@
 // Windows a rig.lock held open) is left as it was, no rig.lock.partial-PID
 // beside it, the tree kept. get_an_empty_lock: an empty rig.lock is written
 // as a new one. get_through_a_linked_lock (Linux): a rig.lock that is a
-// link stays one, the file it reaches written, its mode kept. The cases
-// that run rig with no lock aren't run when a directory above them has one
-// (expect_no_lock_above). Every case so far stays on the machine: the
-// https:// URLs they fetch are refused before a connection, or are
-// 127.0.0.1's.
+// link stays one, the file it reaches written, its mode kept.
+// Then the cases of libraries' own locks (issue #255), the first five
+// getting json first in an app with no lock (get_json), which adds json
+// and, via it, utf8 and bytes, the lines its lock reaches:
+// get_follows_dependencies, the lock, the cache, and a program calling
+// through json into utf8 and bytes; get_adds_to_via, chess v1.1.0, which
+// needs that utf8, joins their via, bytes' through utf8's own lock;
+// get_conflict, chess v1.0.0, which needs utf8 v2.0.0, is a clash, nothing
+// written, neither the lock nor a tree; get_settles_by_direct, a direct
+// utf8 v2.0.0 settles it, said as kept, chess v1.0.0 then added and the
+// program built with utf8 2.0.0; get_direct_of_a_via, utf8 at json's tag
+// made direct, bytes then via json and utf8, and again nothing written.
+// Then get_fetches_what_the_cache_lacks, a lock of json's lines and an
+// empty cache, whose trees rig get of chess fetches to read their locks,
+// and installs; get_dependency_checksum, json-badsum got as json, whose
+// lock gives utf8 a checksum its archive hasn't, refused naming that lock,
+// nothing written; get_dependency_unreachable, json-unreachable got as
+// json, whose lock names a tag utf8 has no archive of, refused as rig fetch
+// says it, nothing written; get_direct_line_checksum, a lock whose json
+// line has a checksum json's archive hasn't, refused naming rig.lock;
+// get_reads_a_cached_lock_that_isnt_right, a cached tree's hand-made lock,
+// refused at its path in the cache, and get_fetches_a_lock_that_isnt_right,
+// bytes-badlock's, refused at its archive's; get_drops_what_nothing_needs,
+// chess v1.1.0 then v1.0.0, which moves utf8 and removes bytes; and
+// fetch_with_via_lines, rig fetch of json's lines, via ones as direct
+// ones. Then rig remove's: remove_direct_and_its_dependencies, json
+// removed after it was got, with utf8 and bytes, which nothing needs then,
+// the lock's header left and the cache untouched;
+// remove_keeps_what_another_needs, json removed beside chess v1.1.0, utf8
+// and bytes staying via chess; remove_a_direct_one_another_needs, a direct
+// utf8 that json needs too removed, staying via json;
+// remove_a_direct_one_that_settled_a_tag, a direct utf8 v2.0.0 that kept
+// json's v1.2.0 out of the lock and the cache, whose removal is refused,
+// naming the rig get that fetches v1.2.0, which rig fetch can't, and once
+// that's run, removed, utf8 staying via json at v1.2.0; and
+// remove_writes_nothing_on_refusal, a via line, a name the lock hasn't, a
+// direct line whose tree an empty cache lacks, and a direct utf8 settling
+// a clash, each refused with the lock as it was. Then rig vendor's:
+// vendor_copies_every_line, json's three trees copied into app/modules
+// after rig get of json, each byte for byte with its .rig-vendor marker,
+// the lock as it was, the program built with an empty cache from the
+// copies alone, and its #import "utf8" still refused; vendor_again, each
+// copy left as vendored already, then rig get moving utf8 to v2.0.0, which
+// says utf8's copy is v1.2.0's, a build refusing that copy, and rig vendor
+// replacing it; vendor_refusals, a modules/json of the project's own, a
+// copy edited since, a tree the cache lacks, a tree edited in the cache,
+// and no lock, each refused with nothing written in modules/, not even
+// chess's copy, a line before the refused one; vendor_cannot_write, a copy
+// that can't be replaced (on Linux a read-only modules/, on Windows a file
+// of the old copy held open), left as it was with no .partial-* or .old-*
+// beside it, then replaced once it can be;
+// vendor_without_a_cache_directory, no cache variable set, each copy there
+// already left, then a line to copy refused as no cache directory;
+// remove_leaves_a_vendored_copy, rig remove json naming the three copies
+// rig vendor made, which it leaves; get_notes_vendored_copies, rig get of
+// chess v1.0.0 after rig vendor of chess v1.1.0's lines, naming the copy
+// of bytes, which went, and those of chess and utf8, of their old trees;
+// and get_refuses_names_in_another_case, rig get as LIB beside lib
+// refused, and rig vendor of a lock with both refused as it's read.
+// Existing get cases whose lock has a direct line no archive holds, at
+// NO_TREE, first make CACHE/NO_TREE, an empty tree with no lock, since rig
+// get now reads every direct line's own lock (get_updates,
+// get_keeps_a_hand_written_lock). The cases that run rig with no lock
+// aren't run when a directory above them has one (expect_no_lock_above).
+// Every case so far stays on the machine: the https:// URLs they fetch are
+// refused before a connection, or are 127.0.0.1's.
 //
 // Then the network cases, lock cases too, which fetch over HTTPS from
 // github.com, each rig given NETWORK_TIMEOUT. They run only when
@@ -484,7 +558,9 @@
 // of nothing else, or of only '!' lines, which would pass whatever the
 // debugger printed, is an error, and so is a '!' with nothing after it but
 // blanks, which would forbid nothing), and @ROOT@ stands for the repository's
-// root, absolute, with the host's separators (C:\dev\rig, /home/me/rig). The
+// root, absolute, with the host's separators (C:\dev\rig, /home/me/rig), and
+// @CACHE@ for the runner's cache, with them too, where a locked library's
+// files are (a tests/projects program's script, above). The
 // first piece missing, or forbidden and there, fails the test, which prints it
 // and the whole output. Expectations name procedures, the file's name with
 // line numbers, and source text, never addresses or offsets, which change with
@@ -3296,9 +3372,16 @@ static const Command_Case COMMAND_CASES[] = {
      "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
      "       rig get [--gitea] URL@TAG [as NAME]\n"
      "       rig fetch [--verify]\n"
+     "       rig remove NAME\n"
+     "       rig vendor\n"
      "       rig version [--verbose]\n"},
     {"rig fetch --verify twice", {"fetch", "--verify", "--verify"}, 2, "usage: "},
     {"rig fetch with an unknown option", {"fetch", "--frob"}, 2, "usage: "},
+    // rig remove takes one name, judged before any lock is read.
+    {"rig remove with no name", {"remove"}, 2, "usage: "},
+    {"rig remove with two names", {"remove", "a", "b"}, 2, "usage: "},
+    // rig vendor takes no word, judged before any lock is read.
+    {"rig vendor with a word after it", {"vendor", "x"}, 2, "usage: "},
     // rig get's command line is judged before anything is read or written,
     // so none of these makes a rig.lock in the repository's root.
     {"rig get with no URL", {"get"}, 2, "usage: "},
@@ -4779,12 +4862,69 @@ static String project_fetch_test(Arena *a, String rig, String project) {
     return expect_result(a, "rig fetch", &fetched, 0, expected, {});
 }
 
+// Defined with the debugger tests, below: a debugger script's expectations
+// read and checked, and a built program run under the host's debugger.
+static String read_debugger_expectations(Arena *a, String path, String *expected);
+static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
+                                 bool *skipped);
+
+// The project program `name` of `place` (a project's tests/), built by
+// run_test, run under the host's debugger with its script, NAME.gdb or
+// NAME.cdb, what it prints held to the script's .expect, as a tests/debug
+// program's is (run_under_debugger), when it has a script; *has_script
+// says whether it has. {} when it holds, otherwise why not; with *skipped
+// set when the debugger can't be started and isn't required.
+static String project_debug_test(Arena *a, const Program_Dir *place, String name, bool *has_script, bool *skipped) {
+    *skipped = false;
+    String script = string_printf(a, STR_FMT "/" STR_FMT ".%s", STR_ARG(place->dir), STR_ARG(name), DEBUGGER);
+    *has_script = os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".gdb", STR_ARG(place->dir), STR_ARG(name))) ||
+                  os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".cdb", STR_ARG(place->dir), STR_ARG(name)));
+    if (!*has_script) return {};
+    if (!os_file_exists(script)) {
+        return string_printf(a, "no " STR_FMT ": a debugger test needs a script for each host's debugger",
+                             STR_ARG(script));
+    }
+    String expected = {};
+    String why = read_debugger_expectations(a, string_printf(a, STR_FMT ".expect", STR_ARG(script)), &expected);
+    if (why.count) return why;
+    String program = string_printf(a, STR_FMT "/" STR_FMT "%s", STR_ARG(place->out), STR_ARG(name), EXE);
+    if (!os_file_exists(program)) return string_printf(a, "no " STR_FMT ": its build failed", STR_ARG(program));
+    String here = os_current_directory(a);
+    return run_under_debugger(a, path_absolute(a, here, script, HOST_IS_WINDOWS),
+                              path_absolute(a, here, program, HOST_IS_WINDOWS), expected, {}, skipped);
+}
+
+// Every program of `place`, a project's tests/, that has a debugger script
+// (project_debug_test), each reported as tests/projects/NAME/tests/P under
+// gdb (or cdb), or skipped, counted in *skipped, without the debugger.
+static void project_debug_tests(Arena *a, const Program_Dir *place, s64 *passed, s64 *failed, s64 *skipped) {
+    Array<String> names = {};
+    if (!os_list_directory(a, place->dir, &names)) return;  // run_directory said so
+    for (s64 i = 0; i < names.count; i++) {
+        if (!ends_with(names[i], ".rig")) continue;
+        String name = string_slice(names[i], 0, names[i].count - 4);
+        bool has_script = false, skip = false;
+        String why = project_debug_test(a, place, name, &has_script, &skip);
+        if (!has_script) continue;
+        String shown = string_printf(a, STR_FMT "/" STR_FMT " under %s", STR_ARG(place->dir), STR_ARG(name), DEBUGGER);
+        if (skip) {
+            printf("SKIP " STR_FMT ": " STR_FMT "\n", STR_ARG(shown), STR_ARG(why));
+            fflush(stdout);
+            (*skipped)++;
+            continue;
+        }
+        report(string_cstr(a, shown), why, passed, failed);
+    }
+    array_free(&names);
+}
+
 // Every project's programs, each reported as tests/projects/NAME/tests/P
-// (or errors/P), and as "interpreted " and "rig check " that. A project
-// with a fetch.out is fetched first (project_fetch_test), reported as
-// tests/projects/NAME: rig fetch; one without isn't, as its lock may name
-// a tree no archive holds on purpose (modules_before_lock).
-static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed) {
+// (or errors/P), and as "interpreted " and "rig check " that, and a
+// program with a debugger script under the debugger (project_debug_tests).
+// A project with a fetch.out is fetched first (project_fetch_test),
+// reported as tests/projects/NAME: rig fetch; one without isn't, as its
+// lock may name a tree no archive holds on purpose (modules_before_lock).
+static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/projects"), &names)) {
         report("tests/projects", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
@@ -4805,6 +4945,7 @@ static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, 
         if (os_file_exists(tests)) {
             Program_Dir place = program_dir(a, tests, out, project);
             run_directory(a, rig, "", &place, run_test, passed, failed);
+            project_debug_tests(a, &place, passed, failed, skipped);
             run_directory(a, unit_tests, "interpreted ", &place, interpreted_test, passed, failed);
             run_directory(a, rig, "rig check ", &place, check_run_test, passed, failed);
         }
@@ -5146,12 +5287,6 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
     return why;
 }
 
-// Defined with the debugger tests, below: a debugger script's expectations
-// read and checked, and a built program run under the host's debugger.
-static String read_debugger_expectations(Arena *a, String path, String *expected);
-static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
-                                 bool *skipped);
-
 // Build `index`'s program, `program`, run under the host's debugger with
 // the case's script, `script` (debug.cdb or debug.gdb in `source`), what it
 // prints held to `expected`, as a tests/debug program's is
@@ -5367,6 +5502,21 @@ static const char *GREETINGS_YO = "sha256-f4f617b90e79df87667bc3791e40c4f7438e75
 // A checksum no archive has, for lock lines whose archive is refused
 // before its checksum matters.
 static const char *NO_TREE = "sha256-0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
+// The libraries whose own locks name others (issue #255), each lock line
+// a relative file://../LIB, beside it among the archives: json v0.1.0
+// needs utf8 v1.2.0, which needs bytes v1.0.0; chess v1.0.0 needs utf8
+// v2.0.0, which needs nothing, and chess v1.1.0 utf8 v1.2.0, its lock
+// naming no bytes, which only utf8's own lock names. (sneaky v1.0.0, which
+// imports utf8 though its lock doesn't name it, is for a project's lock to
+// name; no case here gets it, so its checksum isn't one of these.)
+static const char *BYTES_V100 = "sha256-49af697d7ddd45a16edfb8fdbf03239deb4f76de9f05be1c96712439f02aaf45";
+static const char *UTF8_V120 = "sha256-3b4d4cf081d87ec14e98d864208ea3916e51c6ef875e432f8252ab5892718222";
+static const char *UTF8_V200 = "sha256-abadc1ee8565c170713a46587b2487fadf63972f4c98896b738e0cc874cd007f";
+static const char *JSON_V010 = "sha256-11aa08ac0df0889aca8a2dcbd2ee06341ef20136cabd5f0bc4c9dd97b3287dcb";
+static const char *CHESS_V100 = "sha256-2172569817450f9e2db534a1e1f018be41540a472664e5ee4c6133b34de9a7bc";
+static const char *CHESS_V110 = "sha256-c5b444b0e896724488ce4b707057f55c2ab9574fe1368da579405faee3b25494";
+// bytes v1.0.0 with a lock line named x-y, as bytes-badlock packs it.
+static const char *BYTES_BADLOCK = "sha256-b32bb576cb01eefc103fb5b2f184e68e9da55bb2f1941ca36b157e3ebe1ed7ac";
 
 // `path` as a file:// URL's directory writes it (spec 10.9): '/' for each
 // separator, a space as %20 and a '%' as %25, so a checkout under a path
@@ -5622,8 +5772,11 @@ static String pack_bad_archives(Arena *a) {
 // Packs every test archive (see the header): each tests/archives/LIB/TAG
 // into .build/tests/archives/LIB/TAG.tar.gz, greetings v0.1.0 again with
 // "Howdy, " for "Hello, " as greetings-tampered/v0.1.0.tar.gz, rig-shout
-// v1.0.0 again as rig-my-lib/v1.0.0.tar.gz, the bad ones, and
-// bad/no_module.tar.gz, a tree with no module.rig. {} when
+// v1.0.0 again as rig-my-lib/v1.0.0.tar.gz, json v0.1.0 again with its
+// lock's utf8 line at NO_TREE as json-badsum/v0.1.0.tar.gz, and with it at
+// v9.9.9 as json-unreachable/v0.1.0.tar.gz, bytes v1.0.0 again
+// with a third lock line named x-y as bytes-badlock/v1.0.0.tar.gz, the bad
+// ones, and bad/no_module.tar.gz, a tree with no module.rig. {} when
 // they're all written, otherwise why not.
 static String pack_test_archives(Arena *a) {
     os_remove_tree(str(".build/tests/archives"));
@@ -5654,6 +5807,22 @@ static String pack_test_archives(Arena *a) {
     if (!why.count) {
         why = pack_library(a, str("tests/archives/rig-shout/v1.0.0"), str("rig-my-lib-v1.0.0"),
                            str(".build/tests/archives/rig-my-lib/v1.0.0.tar.gz"));
+    }
+    if (!why.count) {
+        why = pack_library(a, str("tests/archives/json/v0.1.0"), str("json-badsum-v0.1.0"),
+                           str(".build/tests/archives/json-badsum/v0.1.0.tar.gz"), "rig.lock", UTF8_V120, NO_TREE);
+    }
+    if (!why.count) {
+        why = pack_library(a, str("tests/archives/json/v0.1.0"), str("json-unreachable-v0.1.0"),
+                           str(".build/tests/archives/json-unreachable/v0.1.0.tar.gz"), "rig.lock", "v1.2.0",
+                           "v9.9.9");
+    }
+    if (!why.count) {
+        const char *bad = string_cstr(a, string_printf(a, "module bytes\nx-y  file://../bytes  v1.0.0  %s\n",
+                                                       BYTES_V100));
+        why = pack_library(a, str("tests/archives/bytes/v1.0.0"), str("bytes-badlock-v1.0.0"),
+                           str(".build/tests/archives/bytes-badlock/v1.0.0.tar.gz"), "rig.lock", "module bytes\n",
+                           bad);
     }
     if (!why.count) why = pack_bad_archives(a);
     if (!why.count) {
@@ -6266,9 +6435,11 @@ static bool rig_get(Arena *a, String rig, String dir, Process_Result *r, String 
     return run_rig_in(a, rig, dir, r, why, "get", string_cstr(a, word), name ? "as" : nullptr, name);
 }
 
-// What the rig.lock in `dir` holds: {} when it's `lock`, or, when `lock`
-// is null, when there's none, and no rig.lock.partial-PID is left beside
-// it; otherwise what it holds, or the file left.
+// What the rig.lock in `dir` holds after `what`, the command run (`rig
+// get of json`, `rig remove json`), which failures name: {} when it's
+// `lock`, or, when `lock` is null, when there's none, and no
+// rig.lock.partial-PID is left beside it; otherwise what it holds, or the
+// file left.
 static String expect_lock(Arena *a, String dir, const char *what, const char *lock) {
     Array<String> names = {};
     os_list_directory(a, dir, &names);
@@ -6278,13 +6449,13 @@ static String expect_lock(Arena *a, String dir, const char *what, const char *lo
     }
     array_free(&names);
     if (left.count) {
-        return string_printf(a, "%s: rig get left " STR_FMT " in " STR_FMT, what, STR_ARG(left), STR_ARG(dir));
+        return string_printf(a, "%s left " STR_FMT " in " STR_FMT, what, STR_ARG(left), STR_ARG(dir));
     }
     String path = string_printf(a, STR_FMT "/rig.lock", STR_ARG(dir));
     String text = {};
     bool there = os_read_file(a, path, &text);
     if (!lock) {
-        return there ? string_printf(a, "%s: rig get made a rig.lock: \"" STR_FMT "\"", what, STR_ARG(text)) : String{};
+        return there ? string_printf(a, "%s made a rig.lock: \"" STR_FMT "\"", what, STR_ARG(text)) : String{};
     }
     if (!there) return string_printf(a, "%s: there's no rig.lock", what);
     if (string_eq(text, str(lock))) return {};
@@ -6431,15 +6602,28 @@ static String get_names_test(Arena *a, String rig) {
     return expect_lock(a, other, "rig get as hello in another project", string_cstr(a, lock));
 }
 
+// Makes CACHE/NO_TREE in a lock case's cache, an empty tree: rig get reads
+// every direct line's own lock (issue #255), from its tree in the cache
+// when it's there, trusted by its name, and a tree with no rig.lock needs
+// nothing. So a case whose lock has a direct line at NO_TREE, which no
+// archive holds, can run rig get. {} when it's made, otherwise why not.
+static String make_no_tree(Arena *a, const Lock_Case *c) {
+    if (os_make_directories(string_printf(a, STR_FMT "/%s", STR_ARG(c->cache), NO_TREE))) return {};
+    return string_printf(a, "can't make the case's empty tree: " STR_FMT, STR_ARG(os_error_message(a)));
+}
+
 // get_updates: rig get of another tag replaces the name's line in its
 // place, with the tag's checksum, and the lines are aligned again; the URL
 // is the lock's, though rig get was given it with a '/' after it, the same
 // directory. The program then builds with the new tag's files. The same
 // again changes nothing, not a byte of the lock, even of one whose lines
 // are a space apart and out of order; and of a line with a via, only the
-// via goes, which rig get says.
+// via goes, which rig get says. The other line's tree, at NO_TREE, is an
+// empty one in the cache (make_no_tree).
 static String get_updates_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "get-updates");
+    String made = make_no_tree(a, &c);
+    if (made.count) return made;
     String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
     String greetings = archives_url(a, "greetings");
     // A lock whose other line is longer in every column, so greet's is
@@ -6465,7 +6649,7 @@ static String get_updates_test(Arena *a, String rig) {
                          STR_ARG(aligned_line(a, widths, str("longer_name"), longer, "v0.1.0-rc1", NO_TREE)));
     why = expect_lock(a, app, "rig get of v0.2.0", string_cstr(a, lock));
     if (why.count) return why;
-    why = expect_cache(a, c.cache, GREETINGS_V020);
+    why = expect_cache(a, c.cache, string_cstr(a, string_printf(a, "%s %s", NO_TREE, GREETINGS_V020)));
     if (why.count) return why;
     why = build_and_run_main(a, rig, app, str("Hi, get\n"));
     if (why.count) return why;
@@ -6848,9 +7032,13 @@ static String get_through_a_linked_lock_test(Arena *a, String rig) {
 // comments and a blank line, its dependency lines a space apart and out of
 // order, gets greet's line, ending "\r\n" as its others do; the dependency
 // lines come out sorted, into their places, and aligned, and every other
-// line is as it was, byte for byte.
+// line is as it was, byte for byte. abc's tree, at NO_TREE, which no
+// archive holds, is an empty one in the cache (make_no_tree); shout's,
+// which the cache lacks, rig get fetches to read its lock, and installs.
 static String get_keeps_a_hand_written_lock_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "get-hand-written");
+    String made = make_no_tree(a, &c);
+    if (made.count) return made;
     String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
     String shout = archives_url(a, "rig-shout"), greetings = archives_url(a, "greetings");
     String lock = string_printf(a,
@@ -7182,6 +7370,1082 @@ static String get_without_a_cache_directory_test(Arena *a, String rig) {
     return expect_cache(a, c.cache, "");
 }
 
+// A dependency line the cases of libraries' own locks expect (issue
+// #255): the library `name`, from the test archives' LIB `library`, at
+// `tag` with `checksum`, and `via` and its names after it when `via` isn't
+// null.
+struct Expected_Line {
+    const char *name;
+    const char *library;
+    const char *tag;
+    const char *checksum;
+    const char *via;
+};
+
+// The lock rig get makes of `lines`, given in name order: its header, then
+// the lines in aligned columns, the via last (aligned_line).
+static String expected_lock(Arena *a, const Expected_Line *lines, s64 count) {
+    int widths[3] = {};
+    for (s64 i = 0; i < count; i++) {
+        String columns[3] = {str(lines[i].name), archives_url(a, lines[i].library), str(lines[i].tag)};
+        for (int k = 0; k < 3; k++) widths[k] = characters(columns[k]) > widths[k] ? characters(columns[k]) : widths[k];
+    }
+    String text = str(GET_HEADER);
+    for (s64 i = 0; i < count; i++) {
+        const Expected_Line *l = &lines[i];
+        String ending = l->via ? string_printf(a, "  via %s\n", l->via) : str("\n");
+        text = string_printf(a, STR_FMT STR_FMT, STR_ARG(text),
+                             STR_ARG(aligned_line(a, widths, str(l->name), archives_url(a, l->library), l->tag,
+                                                  l->checksum, string_cstr(a, ending))));
+    }
+    return text;
+}
+
+// json's lines as rig get writes them in a project with json alone: json,
+// and bytes and utf8 via it.
+static const Expected_Line JSON_LINES[] = {
+    {"bytes", "bytes", "v1.0.0", BYTES_V100, "json"},
+    {"json", "json", "v0.1.0", JSON_V010, nullptr},
+    {"utf8", "utf8", "v1.2.0", UTF8_V120, "json"},
+};
+
+// The cache's trees once json's lines are fetched, as expect_cache takes
+// them: json's, utf8 v1.2.0's and bytes', sorted, then `more` (trees that
+// sort after them, or "").
+static const char *json_trees(Arena *a, const char *more) {
+    return string_cstr(a, string_printf(a, "%s %s %s%s%s", JSON_V010, UTF8_V120, BYTES_V100, *more ? " " : "", more));
+}
+
+// The program that calls json, which calls utf8, and through it bytes:
+// "ação" has 4 characters in 6 bytes.
+static const char *JSON_MAIN = "#import \"json\";\n\nmain :: () {\n    json_describe(\"ação\");\n}\n";
+
+// A get case's start: CASE/app with no lock above it, then rig get of
+// json v0.1.0 there, which must add json and the two lines its lock
+// reaches, and leave JSON_LINES' lock. *app is CASE/app. {} when it did,
+// otherwise why not.
+static String get_json(Arena *a, String rig, const Lock_Case *c, String *app) {
+    *app = string_printf(a, STR_FMT "/app", STR_ARG(c->dir));
+    if (!os_make_directories(*app) ||
+        !write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(*app)), str(JSON_MAIN))) {
+        return string_printf(a, "can't write the case's files: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, *app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, *app, &r, &why, "json", "v0.1.0")) return why;
+    why = expect_result(a, "rig get of json", &r, 0,
+                        str("added json v0.1.0\nadded bytes v1.0.0 via json\nadded utf8 v1.2.0 via json\n"), {});
+    if (why.count) return why;
+    return expect_lock(a, *app, "rig get of json", string_cstr(a, expected_lock(a, JSON_LINES, 3)));
+}
+
+// get_follows_dependencies: rig get of json, in a project with no lock,
+// adds json's line and the lines its own lock reaches, at any depth, each
+// via json: utf8, which json's lock names, and bytes, which it names via
+// utf8. The cache holds the three trees, and a program calling json, which
+// calls utf8, which calls bytes, builds and runs.
+static String get_follows_dependencies_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-follows");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, json_trees(a, ""));
+    if (why.count) return why;
+    return build_and_run_main(a, rig, app, str("4 characters, by utf8 1.2.0\n"));
+}
+
+// The lock with json's lines and chess v1.1.0's, which needs utf8 v1.2.0,
+// whose own lock needs bytes: both via chess and json.
+static const Expected_Line CHESS_JSON_LINES[] = {
+    {"bytes", "bytes", "v1.0.0", BYTES_V100, "chess,json"},
+    {"chess", "chess", "v1.1.0", CHESS_V110, nullptr},
+    {"json", "json", "v0.1.0", JSON_V010, nullptr},
+    {"utf8", "utf8", "v1.2.0", UTF8_V120, "chess,json"},
+};
+
+// get_adds_to_via: then rig get of chess v1.1.0, which needs the utf8
+// json has, adds chess, and utf8's via and bytes' gain it: bytes through
+// utf8's own lock, which chess's doesn't name (a dependency's dependencies,
+// at any depth).
+static String get_adds_to_via_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-adds-to-via");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
+    why = expect_result(a, "rig get of chess", &r, 0,
+                        str("added chess v1.1.0\nbytes v1.0.0 is via chess,json now\nutf8 v1.2.0 is via chess,json "
+                            "now\n"),
+                        {});
+    if (why.count) return why;
+    return expect_lock(a, app, "rig get of chess", string_cstr(a, expected_lock(a, CHESS_JSON_LINES, 4)));
+}
+
+// get_conflict: then rig get of chess v1.0.0, which needs utf8 v2.0.0
+// while json needs v1.2.0, is refused, naming both, json first and chess,
+// the library got, second, and the command that settles it; nothing is
+// written, neither the lock nor a tree of the cache (chess's, fetched,
+// isn't stored, nor is utf8 v2.0.0's).
+static String get_conflict_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-conflict");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.0.0")) return why;
+    why = expect_result(a, "rig get of chess", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: json wants utf8 v1.2.0 but chess wants utf8 v2.0.0; run rig get "
+                                      STR_FMT "@TAG to choose one\n",
+                                      STR_ARG(archives_url(a, "utf8"))));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of chess", string_cstr(a, expected_lock(a, JSON_LINES, 3)));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, json_trees(a, ""));
+}
+
+// get_settles_by_direct: rig get of utf8 v2.0.0, after json, makes utf8
+// a direct dependency at v2.0.0, which every library then uses, and says
+// that json wanted v1.2.0; bytes stays, as json's own lock names it. chess
+// v1.0.0, which wants utf8 v2.0.0, is then added with no clash, and the
+// program builds with utf8 v2.0.0.
+static String get_settles_by_direct_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-settles");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v2.0.0")) return why;
+    why = expect_result(a, "rig get of utf8", &r, 0,
+                        str("updated utf8 v2.0.0 (was v1.2.0); it's a direct dependency now\nkept utf8 v2.0.0, which "
+                            "json wants at v1.2.0\n"),
+                        {});
+    if (why.count) return why;
+    const Expected_Line direct[] = {
+        {"bytes", "bytes", "v1.0.0", BYTES_V100, "json"},
+        {"json", "json", "v0.1.0", JSON_V010, nullptr},
+        {"utf8", "utf8", "v2.0.0", UTF8_V200, nullptr},
+    };
+    why = expect_lock(a, app, "rig get of utf8", string_cstr(a, expected_lock(a, direct, 3)));
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.0.0")) return why;
+    why = expect_result(a, "rig get of chess", &r, 0, str("added chess v1.0.0\n"), {});
+    if (why.count) return why;
+    const Expected_Line with_chess[] = {
+        {"bytes", "bytes", "v1.0.0", BYTES_V100, "json"},
+        {"chess", "chess", "v1.0.0", CHESS_V100, nullptr},
+        {"json", "json", "v0.1.0", JSON_V010, nullptr},
+        {"utf8", "utf8", "v2.0.0", UTF8_V200, nullptr},
+    };
+    why = expect_lock(a, app, "rig get of chess", string_cstr(a, expected_lock(a, with_chess, 4)));
+    if (why.count) return why;
+    return build_and_run_main(a, rig, app, str("4 characters, by utf8 2.0.0\n"));
+}
+
+// get_direct_of_a_via: rig get of utf8 at the tag json's lock gave it
+// makes it a direct dependency, its line without via, and bytes, which
+// utf8's own lock needs, is via json and utf8 now. A second time it's in
+// the lock already, and the lock isn't written.
+static String get_direct_of_a_via_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-direct-of-a-via");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v1.2.0")) return why;
+    why = expect_result(a, "rig get of utf8", &r, 0,
+                        str("utf8 v1.2.0 is a direct dependency now\nbytes v1.0.0 is via json,utf8 now\n"), {});
+    if (why.count) return why;
+    const Expected_Line direct[] = {
+        {"bytes", "bytes", "v1.0.0", BYTES_V100, "json,utf8"},
+        {"json", "json", "v0.1.0", JSON_V010, nullptr},
+        {"utf8", "utf8", "v1.2.0", UTF8_V120, nullptr},
+    };
+    String lock = expected_lock(a, direct, 3);
+    why = expect_lock(a, app, "rig get of utf8", string_cstr(a, lock));
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v1.2.0")) return why;
+    why = expect_result(a, "rig get of utf8 again", &r, 0, str("utf8 v1.2.0 is in rig.lock already\n"), {});
+    if (why.count) return why;
+    return expect_lock(a, app, "rig get of utf8 again", string_cstr(a, lock));
+}
+
+// get_fetches_what_the_cache_lacks: a lock with json's lines, as a fresh
+// clone has it, and an empty cache: rig get of chess v1.1.0 fetches json's
+// tree, and those of the lines it reaches, to read their locks, as well
+// as chess's, and installs the four once the lock resolves.
+static String get_fetches_what_the_cache_lacks_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-fetches");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), expected_lock(a, JSON_LINES, 3))) {
+        return string_printf(a, "can't write rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    String why = {};
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
+    why = expect_result(a, "rig get of chess", &r, 0,
+                        str("added chess v1.1.0\nbytes v1.0.0 is via chess,json now\nutf8 v1.2.0 is via chess,json "
+                            "now\n"),
+                        {});
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of chess", string_cstr(a, expected_lock(a, CHESS_JSON_LINES, 4)));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, json_trees(a, CHESS_V110));
+}
+
+// get_dependency_checksum: json-badsum, json whose own lock has utf8's
+// line at a checksum utf8's archive hasn't, is refused once utf8 is
+// fetched, naming the lock that gave the checksum, and nothing is
+// written: no lock, and no tree (bytes', fetched first, isn't stored).
+static String get_dependency_checksum_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-dependency-checksum");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "json-badsum", "v0.1.0", "json")) return why;
+    why = expect_result(a, "rig get of json-badsum", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: 'utf8' (v1.2.0) from " STR_FMT " has the checksum %s, but json's "
+                                      "rig.lock says %s; nothing was stored\n",
+                                      STR_ARG(archives_url(a, "utf8")), UTF8_V120, NO_TREE));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of json-badsum", nullptr);
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// get_dependency_unreachable: json-unreachable, json whose own lock has
+// utf8's line at v9.9.9, a tag utf8 has no archive of, is refused once
+// utf8's archive can't be read, as rig fetch says it, and nothing is
+// written: no lock, and no tree (neither json's nor bytes', fetched before
+// utf8).
+static String get_dependency_unreachable_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-dependency-unreachable");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "json-unreachable", "v0.1.0", "json")) return why;
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    why = expect_result(a, "rig get of json-unreachable", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: 'utf8' (v9.9.9): cannot read '" STR_FMT "%cutf8%cv9.9.9.tar.gz': "
+                                      STR_FMT "\n",
+                                      STR_ARG(ARCHIVES), separator, separator, STR_ARG(no_such_file_message(a))));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of json-unreachable", nullptr);
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// get_direct_line_checksum: a lock whose json line has a checksum json's
+// archive hasn't, and an empty cache: rig get of chess fetches json's tree
+// to read its lock, and refuses it, naming the project's lock, which gave
+// the checksum; the lock is left as it was, and no tree is stored.
+static String get_direct_line_checksum_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-direct-line-checksum");
+    String line = string_printf(a, "json " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "json")), NO_TREE);
+    String lock = string_printf(a, "rig.lock 1\n" STR_FMT, STR_ARG(line));
+    String why = write_case_lock(a, &c, line);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, c.dir, &r, &why, "chess", "v1.1.0")) return why;
+    why = expect_result(a, "rig get of chess", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: 'json' (v0.1.0) from " STR_FMT " has the checksum %s, but rig.lock "
+                                      "says %s; nothing was stored\n",
+                                      STR_ARG(archives_url(a, "json")), JSON_V010, NO_TREE));
+    if (why.count) return why;
+    why = expect_lock(a, c.dir, "rig get of chess", string_cstr(a, lock));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// get_reads_a_cached_lock_that_isnt_right: a lock whose json line's tree
+// is in the cache, its rig.lock made by hand with a line named x-y: rig get
+// of chess reads that lock, trusting the tree by its name, and refuses it,
+// naming the file at its line; the lock is left as it was, and chess's
+// tree isn't stored.
+static String get_reads_a_cached_lock_that_isnt_right_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-cached-lock");
+    String line = string_printf(a, "json " STR_FMT " v0.1.0 %s\n", STR_ARG(archives_url(a, "json")), JSON_V010);
+    String lock = string_printf(a, "rig.lock 1\n" STR_FMT, STR_ARG(line));
+    String why = write_case_lock(a, &c, line);
+    if (why.count) return why;
+    String own = string_printf(a, "rig.lock 1\nmodule json\nx-y  file://../utf8  v1.2.0  %s\n", UTF8_V120);
+    if (!write_test_file(string_printf(a, STR_FMT "/%s/rig.lock", STR_ARG(c.cache), JSON_V010), own)) {
+        return string_printf(a, "can't write the cached tree's rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    if (!rig_get(a, rig, c.dir, &r, &why, "chess", "v1.1.0")) return why;
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    why = expect_result(a, "rig get of chess", &r, 1, {},
+                        string_printf(a, "rig: error: " STR_FMT "%c%s%crig.lock:3: 'x-y' isn't a module's name\n",
+                                      STR_ARG(c.cache), separator, JSON_V010, separator));
+    if (why.count) return why;
+    why = expect_lock(a, c.dir, "rig get of chess", string_cstr(a, lock));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, JSON_V010);
+}
+
+// get_fetches_a_lock_that_isnt_right: a lock whose bytes line is
+// bytes-badlock's, whose own lock has a line named x-y, and an empty cache:
+// rig get of greetings fetches bytes' tree to read its lock, and refuses
+// it, naming bytes' archive, not greetings', at the line; the lock is left
+// as it was, and no tree is stored.
+static String get_fetches_a_lock_that_isnt_right_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-fetched-lock");
+    String line = string_printf(a, "bytes " STR_FMT " v1.0.0 %s\n", STR_ARG(archives_url(a, "bytes-badlock")),
+                                BYTES_BADLOCK);
+    String lock = string_printf(a, "rig.lock 1\n" STR_FMT, STR_ARG(line));
+    String why = write_case_lock(a, &c, line);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, c.dir, &r, &why, "greetings", "v0.1.0")) return why;
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    why = expect_result(a, "rig get of greetings", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: " STR_FMT "%cbytes-badlock%cv1.0.0.tar.gz's rig.lock:3: 'x-y' isn't "
+                                      "a module's name\n",
+                                      STR_ARG(ARCHIVES), separator, separator));
+    if (why.count) return why;
+    why = expect_lock(a, c.dir, "rig get of greetings", string_cstr(a, lock));
+    if (why.count) return why;
+    return expect_cache(a, c.cache, "");
+}
+
+// get_drops_what_nothing_needs: rig get of chess v1.1.0, in an app with no
+// lock, adds utf8 v1.2.0 and bytes via chess; then rig get of chess v1.0.0,
+// whose lock needs utf8 v2.0.0, which needs nothing, moves utf8 to v2.0.0
+// and removes bytes, each said. Both tags' trees stay in the cache.
+static String get_drops_what_nothing_needs_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-drops");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
+    why = expect_result(a, "rig get of chess v1.1.0", &r, 0,
+                        str("added chess v1.1.0\nadded bytes v1.0.0 via chess\nadded utf8 v1.2.0 via chess\n"), {});
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.0.0")) return why;
+    why = expect_result(a, "rig get of chess v1.0.0", &r, 0,
+                        str("updated chess v1.0.0 (was v1.1.0)\nremoved bytes v1.0.0, which nothing needs now\n"
+                            "updated utf8 v2.0.0 (was v1.2.0) via chess\n"),
+                        {});
+    if (why.count) return why;
+    const Expected_Line lines[] = {
+        {"chess", "chess", "v1.0.0", CHESS_V100, nullptr},
+        {"utf8", "utf8", "v2.0.0", UTF8_V200, "chess"},
+    };
+    why = expect_lock(a, app, "rig get of chess v1.0.0", string_cstr(a, expected_lock(a, lines, 2)));
+    if (why.count) return why;
+    return expect_cache(a, c.cache,
+                        string_cstr(a, string_printf(a, "%s %s %s %s %s", CHESS_V100, UTF8_V120, BYTES_V100,
+                                                     UTF8_V200, CHESS_V110)));
+}
+
+// fetch_with_via_lines: rig fetch of a lock with via lines, and an empty
+// cache, fetches every line in the lock's order, via ones as direct ones.
+static String fetch_with_via_lines_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "fetch-via");
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(c.dir)), expected_lock(a, JSON_LINES, 3))) {
+        return string_printf(a, "can't write rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, c.dir, &r, &why, "fetch")) return why;
+    why = expect_result(a, "rig fetch", &r, 0,
+                        str("fetched bytes v1.0.0\nfetched json v0.1.0\nfetched utf8 v1.2.0\n"), {});
+    if (why.count) return why;
+    return expect_cache(a, c.cache, json_trees(a, ""));
+}
+
+// remove_direct_and_its_dependencies: after rig get of json, rig remove
+// json takes out its line and the two lines nothing needs then, leaving the
+// lock's header alone. The cache keeps the three trees: it's shared, and
+// never pruned.
+static String remove_direct_and_its_dependencies_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "remove-direct");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, app, &r, &why, "remove", "json")) return why;
+    why = expect_result(a, "rig remove json", &r, 0,
+                        str("removed json v0.1.0\nremoved bytes v1.0.0, which nothing needs now\nremoved utf8 v1.2.0, "
+                            "which nothing needs now\n"),
+                        {});
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig remove json", GET_HEADER);
+    if (why.count) return why;
+    return expect_cache(a, c.cache, json_trees(a, ""));
+}
+
+// remove_keeps_what_another_needs: with json and chess v1.1.0, which both
+// need utf8 and bytes, rig remove json leaves those two via chess alone.
+static String remove_keeps_what_another_needs_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "remove-keeps");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
+    why = expect_lock(a, app, "rig get of chess", string_cstr(a, expected_lock(a, CHESS_JSON_LINES, 4)));
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, app, &r, &why, "remove", "json")) return why;
+    why = expect_result(a, "rig remove json", &r, 0,
+                        str("removed json v0.1.0\nbytes v1.0.0 is via chess now\nutf8 v1.2.0 is via chess now\n"), {});
+    if (why.count) return why;
+    const Expected_Line lines[] = {
+        {"bytes", "bytes", "v1.0.0", BYTES_V100, "chess"},
+        {"chess", "chess", "v1.1.0", CHESS_V110, nullptr},
+        {"utf8", "utf8", "v1.2.0", UTF8_V120, "chess"},
+    };
+    return expect_lock(a, app, "rig remove json", string_cstr(a, expected_lock(a, lines, 3)));
+}
+
+// remove_a_direct_one_another_needs: utf8 got directly, then json, which
+// needs it too: rig remove utf8 leaves its line, via json now, and bytes,
+// which utf8's own lock and json's both needed, is via json alone. The lock
+// is then the one rig get of json alone writes.
+static String remove_a_direct_one_another_needs_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "remove-direct-needed");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v1.2.0")) return why;
+    why = expect_result(a, "rig get of utf8", &r, 0, str("added utf8 v1.2.0\nadded bytes v1.0.0 via utf8\n"), {});
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "json", "v0.1.0")) return why;
+    why = expect_result(a, "rig get of json", &r, 0, str("added json v0.1.0\nbytes v1.0.0 is via json,utf8 now\n"),
+                        {});
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, app, &r, &why, "remove", "utf8")) return why;
+    why = expect_result(a, "rig remove utf8", &r, 0,
+                        str("utf8 v1.2.0 is no longer a direct dependency; it stays via json\nbytes v1.0.0 is via json "
+                            "now\n"),
+                        {});
+    if (why.count) return why;
+    return expect_lock(a, app, "rig remove utf8", string_cstr(a, expected_lock(a, JSON_LINES, 3)));
+}
+
+// rig remove NAME in `dir`, which must fail with `err` on stderr (after
+// `rig: error: `), printing nothing, and leave the lock `lock` byte for
+// byte, no rig.lock.partial-PID beside it. {} when it does, otherwise why
+// not.
+static String expect_remove_refused(Arena *a, String rig, String dir, const char *name, String lock, String err) {
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, dir, &r, &why, "remove", name)) return why;
+    String what = string_printf(a, "rig remove %s", name);
+    why = expect_result(a, string_cstr(a, what), &r, 1, {},
+                        string_printf(a, "rig: error: " STR_FMT "\n", STR_ARG(err)));
+    if (why.count) return why;
+    return expect_lock(a, dir, string_cstr(a, what), string_cstr(a, lock));
+}
+
+// remove_a_direct_one_that_settled_a_tag: utf8 v2.0.0 got directly, then
+// json, which wants v1.2.0, kept at v2.0.0, so v1.2.0's tree is never
+// fetched. rig remove utf8 would have json's v1.2.0 join, whose tree the
+// case's cache lacks, and no line of the lock names, so rig fetch can't
+// fetch it: it's refused, naming json's lock and the rig get that can. Once
+// that rig get has run, rig remove utf8 keeps utf8 via json.
+static String remove_a_direct_one_that_settled_a_tag_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "remove-settled-tag");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v2.0.0")) return why;
+    why = expect_result(a, "rig get of utf8", &r, 0, str("added utf8 v2.0.0\n"), {});
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "json", "v0.1.0")) return why;
+    why = expect_result(a, "rig get of json", &r, 0,
+                        str("added json v0.1.0\nadded bytes v1.0.0 via json\nkept utf8 v2.0.0, which json wants at "
+                            "v1.2.0\n"),
+                        {});
+    if (why.count) return why;
+    why = expect_cache(a, c.cache, string_cstr(a, string_printf(a, "%s %s %s", JSON_V010, BYTES_V100, UTF8_V200)));
+    if (why.count) return why;
+    const Expected_Line settled[] = {
+        {"bytes", "bytes", "v1.0.0", BYTES_V100, "json"},
+        {"json", "json", "v0.1.0", JSON_V010, nullptr},
+        {"utf8", "utf8", "v2.0.0", UTF8_V200, nullptr},
+    };
+    why = expect_remove_refused(a, rig, app, "utf8", expected_lock(a, settled, 3),
+                                string_printf(a,
+                                              "'utf8' (v1.2.0), which json's rig.lock names, isn't in the cache, and "
+                                              "rig fetch fetches only rig.lock's lines; run rig get " STR_FMT
+                                              "@v1.2.0 first",
+                                              STR_ARG(archives_url(a, "utf8"))));
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v1.2.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of utf8 v1.2.0 failed"), r.err);
+    if (!run_rig_in(a, rig, app, &r, &why, "remove", "utf8")) return why;
+    why = expect_result(a, "rig remove utf8", &r, 0,
+                        str("utf8 v1.2.0 is no longer a direct dependency; it stays via json\nbytes v1.0.0 is via json "
+                            "now\n"),
+                        {});
+    if (why.count) return why;
+    return expect_lock(a, app, "rig remove utf8", string_cstr(a, expected_lock(a, JSON_LINES, 3)));
+}
+
+// remove_writes_nothing_on_refusal: each refusal of rig remove exits 1 and
+// writes nothing: a via line, which goes only once nothing needs it; a name
+// the lock hasn't; a direct line whose tree an empty cache lacks, whose own
+// lock it can't read then (rig remove never fetches); and utf8 v2.0.0,
+// direct, which settles json's and chess v1.0.0's clash, said with chess's
+// side first, as the direct lines are walked in name order.
+static String remove_writes_nothing_on_refusal_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "remove-refused");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    String lock = expected_lock(a, JSON_LINES, 3);
+    why = expect_remove_refused(a, rig, app, "utf8", lock,
+                                str("'utf8' is json's dependency, not this program's; rig remove takes it out once "
+                                    "nothing needs it"));
+    if (why.count) return why;
+    why = expect_remove_refused(a, rig, app, "nope", lock, str("there's no 'nope' in rig.lock"));
+    if (why.count) return why;
+
+    // json's and chess's lines, as a fresh clone has them, and a cache of
+    // their own, empty.
+    String fresh = string_printf(a, STR_FMT "/fresh", STR_ARG(c.dir));
+    String chess_lock = expected_lock(a, CHESS_JSON_LINES, 4);
+    if (!write_test_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(fresh)), chess_lock)) {
+        return string_printf(a, "can't write rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    set_rig_cache(a, path_absolute(a, os_current_directory(a), string_printf(a, STR_FMT "/empty", STR_ARG(c.dir)),
+                                   HOST_IS_WINDOWS));
+    why = expect_remove_refused(a, rig, fresh, "json", chess_lock,
+                                str("'chess' (v1.1.0) isn't in the cache, and rig remove reads its rig.lock; run rig "
+                                    "fetch first"));
+    if (why.count) return why;
+    set_rig_cache(a, c.cache);
+
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v2.0.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of utf8 v2.0.0 failed"), r.err);
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.0.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of chess v1.0.0 failed"), r.err);
+    const Expected_Line settled[] = {
+        {"bytes", "bytes", "v1.0.0", BYTES_V100, "json"},
+        {"chess", "chess", "v1.0.0", CHESS_V100, nullptr},
+        {"json", "json", "v0.1.0", JSON_V010, nullptr},
+        {"utf8", "utf8", "v2.0.0", UTF8_V200, nullptr},
+    };
+    return expect_remove_refused(a, rig, app, "utf8", expected_lock(a, settled, 4),
+                                 string_printf(a,
+                                               "utf8 can't go: chess wants utf8 v2.0.0 but json wants utf8 v1.2.0; "
+                                               "run rig get " STR_FMT "@TAG to choose one",
+                                               STR_ARG(archives_url(a, "utf8"))));
+}
+
+// The marker rig vendor writes in its copy of the lock line `name`, the
+// test archives' LIB `library` at `tag`, with `checksum`: .rig-vendor's
+// one line.
+static String vendor_marker_text(Arena *a, const char *name, const char *library, const char *tag,
+                                 const char *checksum) {
+    return string_printf(a, "# made by rig vendor; %s " STR_FMT " %s %s\n", name, STR_ARG(archives_url(a, library)),
+                         tag, checksum);
+}
+
+// `app`'s modules directory, absolute, with the host's separators, as rig
+// vendor's messages name it, and `name` in it when it isn't null.
+static String app_modules(Arena *a, String app, const char *name = nullptr) {
+    String modules = path_absolute(a, os_current_directory(a), string_printf(a, STR_FMT "/modules", STR_ARG(app)),
+                                   HOST_IS_WINDOWS);
+    return name ? path_absolute(a, modules, str(name), HOST_IS_WINDOWS) : modules;
+}
+
+// What `app`/modules holds: {} when it's `names` (sorted, separated by
+// spaces), nothing else, no .NAME.partial-PID or .NAME.old-PID left by rig
+// vendor among them; otherwise what it holds.
+static String expect_modules(Arena *a, String app, const char *names) {
+    Array<String> held = {};
+    os_list_directory(a, string_printf(a, STR_FMT "/modules", STR_ARG(app)), &held);
+    String listed = {};
+    for (s64 i = 0; i < held.count; i++) {
+        listed = listed.count ? string_printf(a, STR_FMT " " STR_FMT, STR_ARG(listed), STR_ARG(held[i])) : held[i];
+    }
+    array_free(&held);
+    if (string_eq(listed, str(names))) return {};
+    return string_printf(a, STR_FMT "/modules holds \"" STR_FMT "\", expected \"%s\"", STR_ARG(app), STR_ARG(listed),
+                         names);
+}
+
+// {} when `app`/modules/NAME is rig vendor's copy of the test archives'
+// LIB `library` at `tag`: the files of tests/archives/LIB/TAG, byte for
+// byte (none of them has a directory), and its marker for `checksum`,
+// .rig-vendor, and nothing else; otherwise how it isn't.
+static String expect_vendored(Arena *a, String app, const char *name, const char *library, const char *tag,
+                              const char *checksum) {
+    String copy = string_printf(a, STR_FMT "/modules/%s", STR_ARG(app), name);
+    String source = string_printf(a, "tests/archives/%s/%s", library, tag);
+    Array<String> files = {}, held = {};
+    os_list_directory(a, source, &files);
+    os_list_directory(a, copy, &held);
+    String why = {};
+    // The marker's name sorts first, its '.' before any letter.
+    if (held.count != files.count + 1 || !string_eq(held[0], str(".rig-vendor"))) {
+        why = string_printf(a, STR_FMT " doesn't hold " STR_FMT "'s files and .rig-vendor alone", STR_ARG(copy),
+                            STR_ARG(source));
+    }
+    for (s64 i = 0; !why.count && i < files.count; i++) {
+        String want = {}, got = {};
+        os_read_file(a, string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(source), STR_ARG(files[i])), &want);
+        bool there = os_read_file(a, string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(copy), STR_ARG(files[i])), &got);
+        if (!there || !string_eq(got, want)) {
+            why = string_printf(a, STR_FMT "/" STR_FMT " isn't " STR_FMT "'s", STR_ARG(copy), STR_ARG(files[i]),
+                                STR_ARG(source));
+        }
+    }
+    array_free(&files);
+    array_free(&held);
+    if (why.count) return why;
+    String marker = {};
+    os_read_file(a, string_printf(a, STR_FMT "/.rig-vendor", STR_ARG(copy)), &marker);
+    String expected = vendor_marker_text(a, name, library, tag, checksum);
+    if (string_eq(marker, expected)) return {};
+    return first_difference(a, string_cstr(a, string_printf(a, STR_FMT "/.rig-vendor", STR_ARG(copy))), expected,
+                            marker);
+}
+
+// A vendor case's start: get_json's, then rig vendor, which must copy
+// json's three lines into app/modules. {} when it did, otherwise why not.
+static String vendor_json(Arena *a, String rig, const Lock_Case *c, String *app) {
+    String why = get_json(a, rig, c, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, *app, &r, &why, "vendor")) return why;
+    why = expect_result(a, "rig vendor", &r, 0,
+                        str("vendored bytes v1.0.0\nvendored json v0.1.0\nvendored utf8 v1.2.0\n"), {});
+    if (why.count) return why;
+    return expect_modules(a, *app, "bytes json utf8");
+}
+
+// vendor_copies_every_line: after rig get of json, rig vendor copies the
+// three locked trees into app/modules, each with its marker, and leaves
+// rig.lock byte for byte. With an empty cache the program then builds and
+// runs from the copies alone, json's #import "utf8" finding modules/utf8,
+// and the program's own #import "utf8" is still refused, utf8 being json's.
+static String vendor_copies_every_line_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "vendor-copies");
+    String app = {};
+    String why = vendor_json(a, rig, &c, &app);
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig vendor", string_cstr(a, expected_lock(a, JSON_LINES, 3)));
+    if (why.count) return why;
+    why = expect_vendored(a, app, "bytes", "bytes", "v1.0.0", BYTES_V100);
+    if (why.count) return why;
+    why = expect_vendored(a, app, "json", "json", "v0.1.0", JSON_V010);
+    if (why.count) return why;
+    why = expect_vendored(a, app, "utf8", "utf8", "v1.2.0", UTF8_V120);
+    if (why.count) return why;
+
+    String empty = string_printf(a, STR_FMT "/empty-cache", STR_ARG(c.dir));
+    if (!os_make_directories(empty)) {
+        return string_printf(a, "can't make " STR_FMT ": " STR_FMT, STR_ARG(empty), STR_ARG(os_error_message(a)));
+    }
+    set_rig_cache(a, path_absolute(a, os_current_directory(a), empty, HOST_IS_WINDOWS));
+    why = build_and_run_main(a, rig, app, str("4 characters, by utf8 1.2.0\n"));
+    if (why.count) return why;
+    why = expect_cache(a, empty, "");
+    if (why.count) return why;
+    const char *imports_utf8 = "#import \"utf8\";\n\nmain :: () {}\n";
+    if (!write_test_file(string_printf(a, STR_FMT "/imports_utf8.rig", STR_ARG(app)), str(imports_utf8))) {
+        return string_printf(a, "can't write imports_utf8.rig: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, app, &r, &why, "build", "imports_utf8.rig", "-o", "imports_utf8")) return why;
+    return expect_result(a, "rig build imports_utf8.rig", &r, 1, {},
+                         string_printf(a,
+                                       "imports_utf8.rig:1:9: error: 'utf8' is json's dependency, not this "
+                                       "program's; rig get " STR_FMT "@v1.2.0 to use it directly\n"
+                                       "    #import \"utf8\";\n            ^\n",
+                                       STR_ARG(archives_url(a, "utf8"))));
+}
+
+// vendor_again: rig vendor a second time leaves each copy, said vendored
+// already; rig get then moves utf8 to v2.0.0, saying that utf8's copy is
+// v1.2.0's, and a build, json's #import "utf8" finding that copy, is
+// refused; rig vendor then replaces it, unchanged since rig vendor made
+// it, the other two left, and the program builds with utf8 2.0.0. No
+// temporary directory is left.
+static String vendor_again_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "vendor-again");
+    String app = {};
+    String why = vendor_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, app, &r, &why, "vendor")) return why;
+    why = expect_result(a, "rig vendor again", &r, 0,
+                        str("bytes v1.0.0 is vendored already\njson v0.1.0 is vendored already\nutf8 v1.2.0 is "
+                            "vendored already\n"),
+                        {});
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v2.0.0")) return why;
+    why = expect_result(a, "rig get of utf8 v2.0.0", &r, 0,
+                        str("updated utf8 v2.0.0 (was v1.2.0); it's a direct dependency now\n"
+                            "kept utf8 v2.0.0, which json wants at v1.2.0\n"
+                            "modules/utf8 is rig vendor's copy of utf8 v1.2.0; run rig vendor to copy v2.0.0\n"),
+                        {});
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, app, &r, &why, "build", "main.rig", "-o", "main")) return why;
+    String json_module =
+        path_absolute(a, app_modules(a, app, "json"), str("module.rig"), HOST_IS_WINDOWS);
+    why = expect_result(a, "rig build before rig vendor", &r, 1, {},
+                        string_printf(a,
+                                      STR_FMT ":2:9: error: modules/utf8 is rig vendor's copy of utf8 v1.2.0; run "
+                                              "rig vendor to copy v2.0.0\n    #import \"utf8\";\n            ^\n",
+                                      STR_ARG(json_module)));
+    if (why.count) return why;
+    if (!run_rig_in(a, rig, app, &r, &why, "vendor")) return why;
+    why = expect_result(a, "rig vendor after utf8 v2.0.0", &r, 0,
+                        str("bytes v1.0.0 is vendored already\njson v0.1.0 is vendored already\nvendored utf8 v2.0.0 "
+                            "(was v1.2.0)\n"),
+                        {});
+    if (why.count) return why;
+    why = expect_modules(a, app, "bytes json utf8");
+    if (why.count) return why;
+    why = expect_vendored(a, app, "utf8", "utf8", "v2.0.0", UTF8_V200);
+    if (why.count) return why;
+    return build_and_run_main(a, rig, app, str("4 characters, by utf8 2.0.0\n"));
+}
+
+// rig vendor in `dir`, which must fail with `err` on stderr (after `rig:
+// error: `), printing nothing, and leave `app`/modules holding `modules`
+// (expect_modules). {} when it does, otherwise why not.
+static String expect_vendor_refused(Arena *a, String rig, String dir, String app, const char *modules, String err) {
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, dir, &r, &why, "vendor")) return why;
+    why = expect_result(a, "rig vendor", &r, 1, {}, string_printf(a, "rig: error: " STR_FMT "\n", STR_ARG(err)));
+    if (why.count) return why;
+    return expect_modules(a, app, modules);
+}
+
+// vendor_refusals: each refusal of rig vendor exits 1 with nothing written
+// in modules/, not even the lines before it that it would copy (chess,
+// added after the first rig vendor, is never copied): a modules/json of the
+// project's own, with no marker; a vendored copy edited since; a tree the
+// cache lacks (rig vendor never fetches); a tree edited in the cache (here
+// chess v1.1.0's given v1.0.0's rig.lock, so it has v1.0.0's checksum); and
+// no lock.
+static String vendor_refusals_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "vendor-refused");
+    String app = {};
+    String why = get_json(a, rig, &c, &app);
+    if (why.count) return why;
+    String mine = string_printf(a, STR_FMT "/modules/json/module.rig", STR_ARG(app));
+    if (!os_make_directories(string_printf(a, STR_FMT "/modules/json", STR_ARG(app))) ||
+        !write_test_file(mine, str("// the project's own json\n"))) {
+        return string_printf(a, "can't write " STR_FMT ": " STR_FMT, STR_ARG(mine), STR_ARG(os_error_message(a)));
+    }
+    why = expect_vendor_refused(a, rig, app, app, "json",
+                                string_printf(a, "'" STR_FMT "' isn't a copy rig vendor made; move it away to vendor "
+                                                 "json",
+                                              STR_ARG(app_modules(a, app, "json"))));
+    if (why.count) return why;
+    String text = {};
+    if (!os_read_file(a, mine, &text) || !string_eq(text, str("// the project's own json\n"))) {
+        return str("rig vendor changed the project's own modules/json");
+    }
+    if (!os_remove_tree(string_printf(a, STR_FMT "/modules", STR_ARG(app)))) {
+        return string_printf(a, "can't remove modules/: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, app, &r, &why, "vendor")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig vendor failed"), r.err);
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of chess v1.1.0 failed"), r.err);
+    String extra = string_printf(a, STR_FMT "/modules/utf8/extra.rig", STR_ARG(app));
+    if (!write_test_file(extra, str("// added by hand\n"))) {
+        return string_printf(a, "can't write " STR_FMT ": " STR_FMT, STR_ARG(extra), STR_ARG(os_error_message(a)));
+    }
+    why = expect_vendor_refused(a, rig, app, app, "bytes json utf8",
+                                string_printf(a,
+                                              "'" STR_FMT "' has changed since rig vendor wrote it; move it away to "
+                                              "vendor utf8 again",
+                                              STR_ARG(app_modules(a, app, "utf8"))));
+    if (why.count) return why;
+    if (!os_remove_tree(extra)) {
+        return string_printf(a, "can't remove " STR_FMT ": " STR_FMT, STR_ARG(extra), STR_ARG(os_error_message(a)));
+    }
+
+    String empty = string_printf(a, STR_FMT "/empty-cache", STR_ARG(c.dir));
+    set_rig_cache(a, path_absolute(a, os_current_directory(a), empty, HOST_IS_WINDOWS));
+    why = expect_vendor_refused(a, rig, app, app, "bytes json utf8",
+                                str("'chess' (v1.1.0) isn't in the cache; run rig fetch, then rig vendor"));
+    if (why.count) return why;
+    set_rig_cache(a, c.cache);
+
+    char separator = HOST_IS_WINDOWS ? '\\' : '/';
+    String tree = string_printf(a, STR_FMT "%c%s", STR_ARG(c.cache), separator, CHESS_V110);
+    String chess_lock = string_printf(a, STR_FMT "%crig.lock", STR_ARG(tree), separator);
+    String v100_lock = {};
+    if (!os_read_file(a, str("tests/archives/chess/v1.0.0/rig.lock"), &v100_lock) ||
+        !os_write_file(chess_lock, v100_lock)) {
+        return string_printf(a, "can't change " STR_FMT ": " STR_FMT, STR_ARG(chess_lock),
+                             STR_ARG(os_error_message(a)));
+    }
+    why = expect_vendor_refused(a, rig, app, app, "bytes json utf8",
+                                string_printf(a,
+                                              "'chess' (v1.1.0) has changed in the cache, at " STR_FMT
+                                              ": its files' checksum is %s; delete it and run rig fetch",
+                                              STR_ARG(tree), CHESS_V100));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig vendor", string_cstr(a, expected_lock(a, CHESS_JSON_LINES, 4)));
+    if (why.count) return why;
+
+    String none = string_printf(a, STR_FMT "/none", STR_ARG(c.dir));
+    if (!os_make_directories(none)) {
+        return string_printf(a, "can't make " STR_FMT ": " STR_FMT, STR_ARG(none), STR_ARG(os_error_message(a)));
+    }
+    why = expect_no_lock_above(a, none);
+    if (why.count) return why;
+    return expect_vendor_refused(
+        a, rig, none, none, "",
+        string_printf(a, "there's no rig.lock in '" STR_FMT "' or above it; rig get makes one",
+                      STR_ARG(path_absolute(a, os_current_directory(a), none, HOST_IS_WINDOWS))));
+}
+
+// vendor_cannot_write: rig vendor that can't replace utf8's copy, after
+// rig get moved utf8 to v2.0.0 (on Linux a modules/ it can't write in, on
+// Windows a file of the old copy held open, so the copy can't be renamed),
+// fails, having said the two lines it had nothing to do for, and leaves the
+// old copy as it was, with no temporary directory beside it. Once it can,
+// rig vendor replaces it. As root, whom a mode doesn't stop, the Linux side
+// can't be made to fail, so only the replacing is checked there.
+static String vendor_cannot_write_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "vendor-cannot-write");
+    String app = {};
+    String why = vendor_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "utf8", "v2.0.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of utf8 v2.0.0 failed"), r.err);
+    // The failure is said after the library's name and tag.
+#ifdef _WIN32
+    bool failing = true;
+    String old_file = path_absolute(a, app_modules(a, app, "utf8"), str("module.rig"), true);
+    // Without FILE_SHARE_DELETE, which renaming its directory needs.
+    HANDLE held = CreateFileW(to_wide(a, old_file), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (held == INVALID_HANDLE_VALUE && !os_fail()) {
+        return string_printf(a, "can't open " STR_FMT ": " STR_FMT, STR_ARG(old_file), STR_ARG(os_error_message(a)));
+    }
+    bool started = run_rig_in(a, rig, app, &r, &why, "vendor");
+    CloseHandle(held);
+    if (!started) return why;
+    String prefix = string_printf(a, "rig: error: 'utf8' (v2.0.0): cannot write '" STR_FMT "': ",
+                                  STR_ARG(app_modules(a, app, "utf8")));
+#else
+    bool failing = geteuid() != 0;
+    String modules = app_modules(a, app);
+    String prefix =
+        string_printf(a, "rig: error: 'utf8' (v2.0.0): cannot write '" STR_FMT "/.utf8.partial-", STR_ARG(modules));
+    if (failing) {
+        if (chmod(string_cstr(a, modules), 0555) != 0) {
+            return string_printf(a, "can't make " STR_FMT " read-only: " STR_FMT, STR_ARG(modules),
+                                 STR_ARG(os_error_message(a)));
+        }
+        bool started = run_rig_in(a, rig, app, &r, &why, "vendor");
+        chmod(string_cstr(a, modules), 0755);
+        if (!started) return why;
+    }
+#endif
+    if (failing) {
+        // The system's reason, and on Linux the process's id, are the
+        // system's: the rest of the message is checked.
+        String err = string_printf(a, STR_FMT "REST\n", STR_ARG(prefix));
+        if (starts_with(r.err, string_cstr(a, prefix)) && ends_with(r.err, "\n")) {
+            String rest = string_slice(r.err, prefix.count, r.err.count - prefix.count - 1);
+            if (rest.count && !memchr(rest.data, '\n', (size_t)rest.count)) err = r.err;
+        }
+        why = expect_result(a, "rig vendor", &r, 1,
+                            str("bytes v1.0.0 is vendored already\njson v0.1.0 is vendored already\n"), err);
+        if (why.count) return why;
+        why = expect_modules(a, app, "bytes json utf8");
+        if (why.count) return why;
+        why = expect_vendored(a, app, "utf8", "utf8", "v1.2.0", UTF8_V120);
+        if (why.count) return why;
+    }
+    if (!run_rig_in(a, rig, app, &r, &why, "vendor")) return why;
+    why = expect_result(a, "rig vendor once it can write", &r, 0,
+                        str("bytes v1.0.0 is vendored already\njson v0.1.0 is vendored already\nvendored utf8 v2.0.0 "
+                            "(was v1.2.0)\n"),
+                        {});
+    if (why.count) return why;
+    why = expect_modules(a, app, "bytes json utf8");
+    if (why.count) return why;
+    return expect_vendored(a, app, "utf8", "utf8", "v2.0.0", UTF8_V200);
+}
+
+// vendor_without_a_cache_directory: with RIG_CACHE and the host's variables
+// unset (cache_variables_unset), and put back after, rig vendor in a project
+// whose copies are all there needs no cache, as a fresh clone that commits
+// modules/ has none: 0, each said vendored already. Once rig get adds chess,
+// a line to copy, it's cache_directory's reason, exit 1, with modules/ as
+// it was.
+static String vendor_without_a_cache_directory_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "vendor-no-cache");
+    String app = {};
+    String why = vendor_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Saved_Variable saved[3] = {};
+    cache_variables_unset(a, saved);
+    Process_Result r = {};
+    bool started = run_rig_in(a, rig, app, &r, &why, "vendor");
+    cache_variables_restore(a, saved);
+    if (!started) return why;
+    why = expect_result(a, "rig vendor with no cache directory", &r, 0,
+                        str("bytes v1.0.0 is vendored already\njson v0.1.0 is vendored already\nutf8 v1.2.0 is "
+                            "vendored already\n"),
+                        {});
+    if (why.count) return why;
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of chess v1.1.0 failed"), r.err);
+    cache_variables_unset(a, saved);
+    started = run_rig_in(a, rig, app, &r, &why, "vendor");
+    cache_variables_restore(a, saved);
+    if (!started) return why;
+    why = expect_result(a, "rig vendor of chess with no cache directory", &r, 1, {},
+                        string_printf(a, "rig: error: %s\n", NO_CACHE_DIRECTORY));
+    if (why.count) return why;
+    why = expect_modules(a, app, "bytes json utf8");
+    if (why.count) return why;
+    return expect_vendored(a, app, "utf8", "utf8", "v1.2.0", UTF8_V120);
+}
+
+// remove_leaves_a_vendored_copy: rig remove json after rig vendor takes the
+// three lines out of the lock, and names each copy rig vendor made of them,
+// which it leaves: a module of the project's own now.
+static String remove_leaves_a_vendored_copy_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "remove-vendored");
+    String app = {};
+    String why = vendor_json(a, rig, &c, &app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!run_rig_in(a, rig, app, &r, &why, "remove", "json")) return why;
+    why = expect_result(a, "rig remove json", &r, 0,
+                        str("removed json v0.1.0\nremoved bytes v1.0.0, which nothing needs now\nremoved utf8 v1.2.0, "
+                            "which nothing needs now\n"
+                            "modules/bytes, which rig vendor made, is still there; delete it, or the project keeps "
+                            "using it\n"
+                            "modules/json, which rig vendor made, is still there; delete it, or the project keeps "
+                            "using it\n"
+                            "modules/utf8, which rig vendor made, is still there; delete it, or the project keeps "
+                            "using it\n"),
+                        {});
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig remove json", GET_HEADER);
+    if (why.count) return why;
+    why = expect_modules(a, app, "bytes json utf8");
+    if (why.count) return why;
+    return expect_vendored(a, app, "json", "json", "v0.1.0", JSON_V010);
+}
+
+// get_notes_vendored_copies: rig get of chess v1.1.0, then rig vendor of
+// its three lines; rig get of chess v1.0.0 then says, after its changes,
+// in the names' order, that bytes' copy, a line that went, is still
+// there, and that chess's and utf8's copies are of the trees they had
+// before; it writes nothing in modules/.
+static String get_notes_vendored_copies_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-notes-vendored");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of chess v1.1.0 failed"), r.err);
+    if (!run_rig_in(a, rig, app, &r, &why, "vendor")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig vendor failed"), r.err);
+    if (!rig_get(a, rig, app, &r, &why, "chess", "v1.0.0")) return why;
+    why = expect_result(a, "rig get of chess v1.0.0", &r, 0,
+                        str("updated chess v1.0.0 (was v1.1.0)\nremoved bytes v1.0.0, which nothing needs now\n"
+                            "updated utf8 v2.0.0 (was v1.2.0) via chess\n"
+                            "modules/bytes, which rig vendor made, is still there; delete it, or the project keeps "
+                            "using it\n"
+                            "modules/chess is rig vendor's copy of chess v1.1.0; run rig vendor to copy v1.0.0\n"
+                            "modules/utf8 is rig vendor's copy of utf8 v1.2.0; run rig vendor to copy v2.0.0\n"),
+                        {});
+    if (why.count) return why;
+    why = expect_modules(a, app, "bytes chess utf8");
+    if (why.count) return why;
+    return expect_vendored(a, app, "chess", "chess", "v1.1.0", CHESS_V110);
+}
+
+// get_refuses_names_in_another_case: rig get of greetings as lib, then of
+// rig-shout as LIB, a name lib's in another case alone, which no lock may
+// hold beside it, is refused, the lock as it was; and rig vendor of a lock
+// written by hand with both refuses it as it reads it, at the second
+// line, with nothing written in modules/ (on Windows the two copies would
+// be one directory).
+static String get_refuses_names_in_another_case_test(Arena *a, String rig) {
+    Lock_Case c = lock_case_start(a, "get-case");
+    String app = string_printf(a, STR_FMT "/app", STR_ARG(c.dir));
+    if (!os_make_directories(app)) {
+        return string_printf(a, "can't make the case's directory: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = expect_no_lock_above(a, app);
+    if (why.count) return why;
+    Process_Result r = {};
+    if (!rig_get(a, rig, app, &r, &why, "greetings", "v0.1.0", "lib")) return why;
+    if (r.exit_code != 0) return with_stderr(a, str("rig get of greetings as lib failed"), r.err);
+    String lock = {};
+    os_read_file(a, string_printf(a, STR_FMT "/rig.lock", STR_ARG(app)), &lock);
+    if (!rig_get(a, rig, app, &r, &why, "rig-shout", "v1.0.0", "LIB")) return why;
+    why = expect_result(a, "rig get of rig-shout as LIB", &r, 1, {},
+                        str("rig: error: 'LIB' differs from 'lib', which rig.lock has, only in case; choose another "
+                            "name with as NAME\n"));
+    if (why.count) return why;
+    why = expect_lock(a, app, "rig get of rig-shout as LIB", string_cstr(a, lock));
+    if (why.count) return why;
+    String both = string_printf(a, "rig.lock 1\nlib " STR_FMT " v0.1.0 %s\nLIB " STR_FMT " v1.0.0 %s\n",
+                                STR_ARG(archives_url(a, "greetings")), GREETINGS_V010,
+                                STR_ARG(archives_url(a, "rig-shout")), SHOUT_V100);
+    String lock_path = string_printf(a, STR_FMT "/rig.lock", STR_ARG(app));
+    if (!write_test_file(lock_path, both)) {
+        return string_printf(a, "can't write rig.lock: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    if (!run_rig_in(a, rig, app, &r, &why, "vendor")) return why;
+    String absolute_lock = path_absolute(a, os_current_directory(a), lock_path, HOST_IS_WINDOWS);
+    why = expect_result(a, "rig vendor", &r, 1, {},
+                        string_printf(a,
+                                      "rig: error: " STR_FMT ":3: 'LIB' differs from 'lib', at line 2, only in case; "
+                                      "names in a lock must differ in more, as Windows holds modules/LIB and "
+                                      "modules/lib as one\n",
+                                      STR_ARG(absolute_lock)));
+    if (why.count) return why;
+    return os_file_kind(app_modules(a, app)) == FILE_KIND_NONE ? String{} : str("rig vendor made app/modules");
+}
+
 // --- The network cases -------------------------------------------------------
 //
 // See the header: lock cases that fetch from github.com, run only when
@@ -7350,6 +8614,32 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skip
 #ifndef _WIN32
         {"get_through_a_linked_lock", get_through_a_linked_lock_test},
 #endif
+        {"get_follows_dependencies", get_follows_dependencies_test},
+        {"get_adds_to_via", get_adds_to_via_test},
+        {"get_conflict", get_conflict_test},
+        {"get_settles_by_direct", get_settles_by_direct_test},
+        {"get_direct_of_a_via", get_direct_of_a_via_test},
+        {"get_fetches_what_the_cache_lacks", get_fetches_what_the_cache_lacks_test},
+        {"get_dependency_checksum", get_dependency_checksum_test},
+        {"get_dependency_unreachable", get_dependency_unreachable_test},
+        {"get_direct_line_checksum", get_direct_line_checksum_test},
+        {"get_reads_a_cached_lock_that_isnt_right", get_reads_a_cached_lock_that_isnt_right_test},
+        {"get_fetches_a_lock_that_isnt_right", get_fetches_a_lock_that_isnt_right_test},
+        {"get_drops_what_nothing_needs", get_drops_what_nothing_needs_test},
+        {"fetch_with_via_lines", fetch_with_via_lines_test},
+        {"remove_direct_and_its_dependencies", remove_direct_and_its_dependencies_test},
+        {"remove_keeps_what_another_needs", remove_keeps_what_another_needs_test},
+        {"remove_a_direct_one_another_needs", remove_a_direct_one_another_needs_test},
+        {"remove_a_direct_one_that_settled_a_tag", remove_a_direct_one_that_settled_a_tag_test},
+        {"remove_writes_nothing_on_refusal", remove_writes_nothing_on_refusal_test},
+        {"vendor_copies_every_line", vendor_copies_every_line_test},
+        {"vendor_again", vendor_again_test},
+        {"vendor_refusals", vendor_refusals_test},
+        {"vendor_cannot_write", vendor_cannot_write_test},
+        {"vendor_without_a_cache_directory", vendor_without_a_cache_directory_test},
+        {"remove_leaves_a_vendored_copy", remove_leaves_a_vendored_copy_test},
+        {"get_notes_vendored_copies", get_notes_vendored_copies_test},
+        {"get_refuses_names_in_another_case", get_refuses_names_in_another_case_test},
     };
     const Case network_cases[] = {
         {"network_fetch_github", network_fetch_github_test},
@@ -7823,18 +9113,24 @@ static const char *DEFAULT_CDB = "C:\\Program Files (x86)\\Windows Kits\\10\\Deb
 static const char SEPARATOR = '\\';
 #endif
 
-// The repository's root, absolute, with the host's separators: what @ROOT@
-// stands for. The runner runs there. Windows takes either slash, so a '/'
-// becomes the '\' its debuggers print; on Linux the directory is already
-// right, and a backslash there is a character of a name, kept as it is.
-static String repository_root(Arena *a) {
-    String root = string_copy(a, os_current_directory(a));
+// `path`, absolute, as the host's debugger prints it, in a copy: Windows
+// takes either slash, so a '/' becomes the '\' its debuggers print; on
+// Linux the path is already right, and a backslash there is a character
+// of a name, kept as it is.
+static String debugger_path(Arena *a, String path) {
+    String shown = string_copy(a, path);
 #ifdef _WIN32
-    for (s64 i = 0; i < root.count; i++) {
-        if (root.data[i] == '/') ((u8 *)root.data)[i] = (u8)SEPARATOR;
+    for (s64 i = 0; i < shown.count; i++) {
+        if (shown.data[i] == '/') ((u8 *)shown.data)[i] = (u8)SEPARATOR;
     }
 #endif
-    return root;
+    return shown;
+}
+
+// The repository's root, absolute, with the host's separators: what @ROOT@
+// stands for. The runner runs there.
+static String repository_root(Arena *a) {
+    return debugger_path(a, os_current_directory(a));
 }
 
 // Where `needle` first occurs in `haystack` from `from` on, or -1.
@@ -7949,7 +9245,9 @@ static bool debugger_required() {
 }
 
 // The debugger expectations in the file `path`, a script's SCRIPT.expect
-// or a library case's build's own, in *expected, with @ROOT@ put in place.
+// or a library case's build's own, in *expected, with @ROOT@ put in place,
+// and @CACHE@, the runner's cache (runner_cache), where a locked library's
+// files are, named by their absolute paths (a project program's).
 // {} when they're there and expect something, otherwise what's wrong with
 // them.
 static String read_debugger_expectations(Arena *a, String path, String *expected) {
@@ -7963,6 +9261,7 @@ static String read_debugger_expectations(Arena *a, String path, String *expected
                              STR_ARG(path), (long long)line);
     }
     *expected = replace_all(a, *expected, "@ROOT@", repository_root(a));
+    *expected = replace_all(a, *expected, "@CACHE@", debugger_path(a, runner_cache));
     return {};
 }
 
@@ -8150,7 +9449,7 @@ int main(int argc, char **argv) {
 #endif
     run_directory(&a, rig, "", &ERROR_PROGRAMS, error_test, &passed, &failed);
     build_directory_tests(&a, rig, &passed, &failed);
-    project_tests(&a, rig, unit_tests, &passed, &failed);
+    project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     lock_tests(&a, rig, &passed, &failed, &skipped);
     report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,

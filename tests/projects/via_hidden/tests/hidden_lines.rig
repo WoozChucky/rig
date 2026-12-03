@@ -1,0 +1,16 @@
+// Lines via a library are invisible to the importers that may not import
+// them (spec 2.14): fancy's Basic is fancy's alone, so the program and
+// greet, another library, import rig's Basic, beside it; json's utf8 is
+// json's alone, so the program imports its own modules/utf8, beside it.
+#import "Basic";
+#import "fancy";
+#import "greet";
+#import "json";
+#import "utf8";
+
+main :: () {
+    print_line(fancy_word());
+    greet("rig's Basic");
+    json_describe("ação");
+    print_line(utf8_version());
+}

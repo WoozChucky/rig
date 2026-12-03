@@ -1,0 +1,3 @@
+tests/projects/via_dependencies/errors/imports_utf8.rig:1:9: error: 'utf8' is json's dependency, not this program's; rig get file://../../../.build/tests/archives/utf8@v1.2.0 to use it directly
+    #import "utf8";
+            ^
