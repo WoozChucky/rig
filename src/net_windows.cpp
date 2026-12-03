@@ -251,8 +251,9 @@ bool net_get_once(Arena *a, const Url *url, u64 limit, Http_Response *response, 
         set = WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof protocols);
     }
     // Spec 9.4's times: to find the host's name, to connect and to send,
-    // NET_CONNECT_SECONDS; for each piece of the answer, NET_READ_SECONDS.
-    int connect_ms = (int)(NET_CONNECT_SECONDS * 1000), read_ms = (int)(NET_READ_SECONDS * 1000);
+    // NET_CONNECT_SECONDS; for each piece of the answer,
+    // net_read_milliseconds (NET_READ_SECONDS).
+    int connect_ms = (int)(NET_CONNECT_SECONDS * 1000), read_ms = (int)net_read_milliseconds;
     set = set && WinHttpSetTimeouts(session, connect_ms, connect_ms, connect_ms, read_ms);
     HINTERNET connection = set ? WinHttpConnect(session, to_wide(a, url->host), url->port, 0) : nullptr;
     bool ok = false;

@@ -69,7 +69,8 @@ struct Library_Source {
 // The command a library is fetched for, which chooses the words of
 // fetch_files' and host_archive_url's messages: rig fetch's, for a lock
 // line, or rig get's, which name no library (rig get may not know its name
-// yet), and whose suggested command keeps the name `as NAME` gave.
+// yet), and whose suggested command keeps the name `as NAME` gave, when
+// it's a module's name and not Preload.
 struct Fetch_Command {
     bool get;        // rig get; else rig fetch
     String as_name;  // rig get's `as NAME`; empty when it had none
@@ -95,8 +96,9 @@ struct Fetch_Command {
 // False with *why, the whole of a message. A host rig doesn't know, with
 // no marker, and a host it knows, with one, are said in rig get's words
 // when `command` is rig get, naming --gitea, the command it suggests with
-// ` as NAME` after it when rig get had one, else in a lock line's, which
-// rig fetch says after the library's name and tag:
+// ` as NAME` after it when rig get had one that is a module's name and not
+// Preload, else in a lock line's, which rig fetch says after the
+// library's name and tag:
 //   'git.example.org' isn't a host rig knows (github.com, gitlab.com, codeberg.org, gitea.com); for a Gitea or
 //     Forgejo server, write rig get --gitea https://git.example.org/me/rig-x@v1
 //   'git.example.org' isn't a host rig knows (github.com, gitlab.com, codeberg.org, gitea.com); a Gitea or

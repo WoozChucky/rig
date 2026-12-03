@@ -463,17 +463,21 @@ TEST(http_parse_refusals) {
     CHECK_STR(http_parsed(&a, str("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nfour"), limit, &ok),
               "the answer was cut short");
     CHECK(!ok);
-    // A chunk past the data, however large its size, and no last chunk. A
-    // size that would wrap a u64 round to 5 (2^64 + 5) is past it too.
+    // A chunk past the data, and no last chunk. A chunk past the limit is
+    // that, whether its data came or not; a size that would wrap a u64
+    // round to 5 (2^64 + 5) is past it too.
     const char *chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
     CHECK_STR(http_parsed(&a, string_printf(&a, "%sffffffffffffffff\r\nhello\r\n0\r\n\r\n", chunked), limit, &ok),
-              "the answer was cut short");
+              "it's larger than 1 GiB, which rig doesn't fetch");
     CHECK(!ok);
     CHECK_STR(http_parsed(&a, string_printf(&a, "%s10000000000000005\r\nhello\r\n0\r\n\r\n", chunked), limit, &ok),
-              "the answer was cut short");
+              "it's larger than 1 GiB, which rig doesn't fetch");
     CHECK(!ok);
     CHECK_STR(http_parsed(&a, string_printf(&a, "%sfffffffffffffffffffffffff\r\nhello", chunked), limit, &ok),
-              "the answer was cut short");
+              "it's larger than 1 GiB, which rig doesn't fetch");
+    CHECK(!ok);
+    CHECK_STR(http_parsed(&a, string_printf(&a, "%s9\r\nhello", chunked), 8, &ok),
+              "it's larger than 8 bytes, which rig doesn't fetch");
     CHECK(!ok);
     CHECK_STR(http_parsed(&a, string_printf(&a, "%s10\r\nshort", chunked), limit, &ok), "the answer was cut short");
     CHECK(!ok);
@@ -976,6 +980,36 @@ TEST(http_read_answer_stops_at_its_end) {
     CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "204 [] ");
     reader = {str("HTTP/1.1 304 Not Modified\r\nContent-Length: 99\r\n\r\n"), 0, true, 100, 0};
     CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "304 [] ");
+    // Bytes after the end aren't the answer's: more after a body of
+    // Content-Length's bytes, then the connection kept open, or bytes that
+    // never end, which, were they read, would be past the limit of 64.
+    reader = {str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloEXTRA"), 0, true, 4, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "200 [] hello");
+    reader = {str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"), 'z', false, 3, 0};
+    CHECK_STR(read_answer(&a, &reader, 64), "200 [] zzzzz");
+    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"), 'q', false, 3, 0};
+    CHECK_STR(read_answer(&a, &reader, 64), "200 [] hi");
+    // Chunked beside a Content-Length: the chunks win, so the reading ends
+    // at their end, not after Content-Length's 3 bytes (which, as the
+    // chunks are then cut short, would say so), with a quoted extension,
+    // a trailer and bytes after the blank line, read in pieces of every
+    // size.
+    String beside = str("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n"
+                        "5;x=\"a b\"\r\nhello\r\n1\r\n!\r\n0\r\nT: 1\r\n\r\nGARBAGE");
+    for (s64 piece = 1; piece <= beside.count; piece++) {
+        reader = {beside, 0, true, piece, 0};
+        CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "200 [] hello!");
+    }
+    // A chunk whose size takes the body past the limit is refused as soon
+    // as its size is read, not once that much has come: the first chunk's,
+    // or a later one's past what the chunks before it left.
+    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffff\r\n"), 0, true, 100, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "answer: it's larger than 1 GiB, which rig doesn't fetch");
+    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n4\r\n"), 0, true, 100, 0};
+    CHECK_STR(read_answer(&a, &reader, 8), "answer: it's larger than 8 bytes, which rig doesn't fetch");
+    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n3\r\n678\r\n0\r\n\r\n"), 0, true,
+              100, 0};
+    CHECK_STR(read_answer(&a, &reader, 8), "200 [] hello678");
     // A chunked body that goes wrong is said at once, without waiting for
     // the close: a size that isn't hex, and a chunk's data with more after
     // it than its line break.
@@ -1030,6 +1064,49 @@ TEST(http_read_answer_bounds) {
     reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"), '1', false, piece, 0};
     CHECK_STR(read_answer(&a, &reader, 1 << 20), "answer: it's larger than 1 MiB, which rig doesn't fetch");
     CHECK(reader.given <= (1 << 20) + (1 << 20) / 8 + HTTP_MAX_HEADER_BYTES + 1);
+    arena_free(&a);
+}
+
+// Headers that come a line a read, as a server that sends each in a TLS
+// record of its own has mbedTLS read them, cost memory that grows with
+// their bytes alone: 2000 Transfer-Encoding lines, which HTTP joins into
+// one list, refused once they've ended, and 2000 1xx answers before the
+// answer, each skipped once.
+TEST(http_read_answer_headers_a_line_a_read) {
+    Arena a = arena_make();
+    Array<u8> head = {};
+    for (const char *c = "HTTP/1.1 200 OK\r\n"; *c; c++) array_add(&head, (u8)*c);
+    for (s64 i = 0; i < 2000; i++) {
+        for (const char *c = "Transfer-Encoding: a\r\n"; *c; c++) array_add(&head, (u8)*c);
+    }
+    for (const char *c = "\r\n"; *c; c++) array_add(&head, (u8)*c);
+    // The list's first 100 bytes, then "...".
+    Array<u8> shown = {};
+    while (shown.count < 100) array_add(&shown, (u8)"a, "[shown.count % 3]);
+    String first = {shown.data, shown.count};
+    String refused = string_printf(&a,
+                                   "answer: h's answer isn't HTTP rig reads: its Transfer-Encoding is '" STR_FMT
+                                   "...', and rig reads only chunked",
+                                   STR_ARG(first));
+    u64 before = arena_reserved(&a);
+    Fake_Reader reader = {{head.data, head.count}, 0, true, 22, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), string_cstr(&a, refused));
+    u64 used = arena_reserved(&a) - before;
+    CHECK(used < 4 * (u64)head.count + (u64)HTTP_MAX_HEADER_BYTES);
+    array_free(&head);
+    array_free(&shown);
+
+    head = {};
+    for (s64 i = 0; i < 2000; i++) {
+        for (const char *c = "HTTP/1.1 100 Continue\r\n\r\n"; *c; c++) array_add(&head, (u8)*c);
+    }
+    for (const char *c = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"; *c; c++) array_add(&head, (u8)*c);
+    before = arena_reserved(&a);
+    reader = {{head.data, head.count}, 0, true, 25, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "200 [] hi");
+    used = arena_reserved(&a) - before;
+    CHECK(used < 4 * (u64)head.count + (u64)HTTP_MAX_HEADER_BYTES);
+    array_free(&head);
     arena_free(&a);
 }
 
@@ -1299,7 +1376,9 @@ TEST(connect_fault_kept) {
 // first (at most 4 KiB), writes its reply, and closes. Before it closes it
 // reads what more the client sends, until the client closes too, at most
 // 10 seconds: a socket closed with bytes unread sends a reset, which the
-// client could see before the reply. It serves each connection that comes
+// client could see before the reply. With no reply (null), it writes
+// nothing and keeps the connection open, as a server that stalls does,
+// until the client closes it. It serves each connection that comes
 // so, until the test stops it: WinHTTP, its handshake failed, connects
 // again. Waiting at most 30 seconds in all for a connection, a client that
 // never comes can't hang the tests.
@@ -1387,13 +1466,15 @@ static void test_server_serve() {
             setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof timeout);
             char buffer[4096];
             recv(client, buffer, sizeof buffer, 0);
-            s64 sent = 0;
-            while (sent < test_server.count) {
-                s64 n = (s64)send(client, test_server.reply + sent, (int)(test_server.count - sent), no_signal);
-                if (n <= 0) break;
-                sent += n;
+            if (test_server.reply) {
+                s64 sent = 0;
+                while (sent < test_server.count) {
+                    s64 n = (s64)send(client, test_server.reply + sent, (int)(test_server.count - sent), no_signal);
+                    if (n <= 0) break;
+                    sent += n;
+                }
+                shutdown(client, write_side);
             }
-            shutdown(client, write_side);
             while (recv(client, buffer, sizeof buffer, 0) > 0) {
             }
             test_socket_close(client);
@@ -1523,6 +1604,22 @@ TEST(net_plain_http_answer) {
     Arena a = arena_make();
     CHECK_STR(got_reply_with_test_ca(&a, plain_http, sizeof plain_http - 1),
               "TLS: a TLS failure: the handshake with 127.0.0.1 failed");
+    arena_free(&a);
+}
+
+// A server that takes the connection and never answers the client's hello:
+// the handshake stalls, which both hosts say as an answer that stopped
+// coming, not as a connection never made, since it was. Windows tells the
+// two apart by WinHTTP's callback, which says when it has connected
+// (winhttp_request_failure's stage). The wait is shortened from the
+// minute the message still says.
+TEST(net_stalled_handshake) {
+    net_permit();
+    Arena a = arena_make();
+    s64 saved = net_read_milliseconds;
+    net_read_milliseconds = 300;
+    CHECK_STR(got_reply_with_test_ca(&a, nullptr, 0), "no connection: 127.0.0.1 stopped sending for 60 seconds");
+    net_read_milliseconds = saved;
     arena_free(&a);
 }
 

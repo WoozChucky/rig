@@ -446,6 +446,18 @@ TEST(host_archive_url_rules) {
                                                  "Forgejo server, write rig get --gitea "
                                                  "https://git.example.org/me/rig-x@v1 as foo",
                                                  hosts)));
+    // But not a name rig get would then refuse: one that isn't a module's,
+    // or Preload.
+    const char *refused_names[] = {"a b", "x-y", "program", "Preload"};
+    for (const char *name : refused_names) {
+        get_as = {true, str(name)};
+        CHECK(!host_archive_url(&a, &unknown, &get_as, &suggested, &why));
+        CHECK_STR(why, string_cstr(&a, string_printf(&a,
+                                                     "'git.example.org' isn't a host rig knows %s; for a Gitea or "
+                                                     "Forgejo server, write rig get --gitea "
+                                                     "https://git.example.org/me/rig-x@v1",
+                                                     hosts)));
+    }
     // www.github.com is another host.
     CHECK_STR(archive_url(&a, "https://www.github.com/o/r", "v1", false, false, &found),
               string_cstr(&a, string_printf(&a,

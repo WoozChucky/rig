@@ -217,7 +217,8 @@ String http_request_text(Arena *a, const Url *url);
 // False with *why, one of spec 10.9's sentences: the answer's own two,
 //   the answer was cut short       (a status line or headers with no end, fewer bytes than
 //                                   Content-Length says, a chunk past the data, no last chunk)
-//   it's larger than 1 GiB, which rig doesn't fetch      (`limit` in archive_size_text's words)
+//   it's larger than 1 GiB, which rig doesn't fetch      (`limit` in archive_size_text's words: a body
+//                                   past it, or a chunk whose size takes the body past it, come or not)
 // or `HOST's answer isn't HTTP rig reads: WHY`, WHY one of
 //   its status line is 'ICY 200 OK'
 //   its headers are longer than 64 KiB
@@ -261,6 +262,11 @@ String http_status_reason(Arena *a, s32 status, String retry_after);
 // time, for the next of the answer's bytes.
 const s64 NET_CONNECT_SECONDS = 30;
 const s64 NET_READ_SECONDS = 60;
+
+// How long, in milliseconds, the transports wait for the next of the
+// answer's bytes: NET_READ_SECONDS, which their messages say. A unit test
+// shortens it, to see a stalled server said without waiting a minute.
+extern s64 net_read_milliseconds;
 
 // What went wrong in a transport, as both hosts' errors are told apart:
 // net_failure says each in the same words on both.
@@ -327,17 +333,21 @@ typedef s64 (*Net_Read)(void *context, u8 *buffer, s64 room, Net_Failure *failur
 // chunk and the trailers' blank line; or, for a body with neither, the
 // connection's close. So a server that answers whole and keeps the
 // connection open isn't waited for, as WinHTTP doesn't wait for it either.
-// A chunked body that goes wrong (a size that isn't hex, data that doesn't
-// end at a line break) ends the reading there too, for http_parse_response
-// to say why. As the answer is read whole before it's parsed, the reading
-// is bounded (spec 9.4): until the headers have ended, what it holds is
-// parsed each time a line may have ended, and once past
-// HTTP_MAX_HEADER_BYTES, and a failure there but `the answer was cut
-// short` (headers past 64 KiB, two Content-Lengths, a Content-Length past
-// `limit`) is the answer's, and nothing more is read; and it never holds
-// more than `limit`, an eighth of it again for a chunked body's framing,
-// and HTTP_MAX_HEADER_BYTES, past which it's http_too_big's. So a server
-// whose headers or body never end can't fill the memory.
+// A chunked body that goes wrong (a size that isn't hex, or that takes the
+// body past `limit`, data that doesn't end at a line break) ends the
+// reading there too, for http_parse_response to say why. As the answer is
+// read whole before it's parsed, the reading is bounded (spec 9.4): until
+// the headers have ended, what it holds is parsed each time a blank line
+// comes, which may end them, and once past HTTP_MAX_HEADER_BYTES, and a
+// failure there but `the answer was cut short` (headers past 64 KiB, two
+// Content-Lengths, a Content-Length past `limit`) is the answer's, and
+// nothing more is read; and it never holds more than `limit`, an eighth
+// of it again for a chunked body's framing, and HTTP_MAX_HEADER_BYTES,
+// past which it's http_too_big's. Each byte is looked at a bounded number
+// of times, however many reads bring them, and the parses before the
+// headers have ended allocate nothing, so what the reading costs grows
+// only with what it holds. So a server whose headers or body never end,
+// or that sends them a line a read, can't fill the memory.
 bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *context, Http_Response *response,
                       Net_Failure *failure);
 
@@ -412,11 +422,11 @@ bool winhttp_too_big(s32 status, bool has_transfer_encoding, bool has_length, u6
 // An mbedTLS `error` (mbedtls_ssl_handshake's) as net_get_once's failure,
 // `verify_flags` the certificate's verification's
 // (mbedtls_ssl_get_verify_result, MBEDTLS_X509_BADCERT_*), for `host`.
-// Pure. A certificate that
-// failed verification (MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) is told by its
-// flags: its authority first, then its name, then its dates (expired, or
-// not valid yet); any other error, or a verification with none of those
-// flags, is the handshake's.
+// Pure. A certificate that failed verification
+// (MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) is told by its flags: its
+// authority first, then its name, then its dates (expired, or not valid
+// yet); any other error, or a verification with none of those flags, is
+// the handshake's.
 Net_Failure tls_failure(Arena *a, int error, u32 verify_flags, String host);
 
 // What a socket's error, errno's `error`, means for a fetch: a refusal, no

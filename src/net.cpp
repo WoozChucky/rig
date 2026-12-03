@@ -377,7 +377,7 @@ static s32 http_status(String line) {
 enum Http_Chunks {
     HTTP_CHUNKS,          // the body is whole
     HTTP_CHUNKS_SHORT,    // a chunk past the data, or no last chunk
-    HTTP_CHUNKS_BIG,      // more than the limit
+    HTTP_CHUNKS_BIG,      // more than the limit, by a chunk's size whether its data came or not
     HTTP_CHUNKS_NOT_HEX,  // a chunk's size isn't hex; *bad is its line
     HTTP_CHUNKS_UNENDED,  // a chunk's data isn't followed by a line break
 };
@@ -386,7 +386,7 @@ enum Http_Chunks {
 // hex digits, then nothing but blanks or an extension after a ';',
 // skipped. False when it isn't one. A size stops growing once it's past
 // HTTP_TOO_BIG / 16, more than any answer held, so `ffffffffffffffff`
-// can't overflow: it's past the data.
+// can't overflow: it's past the limit, or the data.
 static bool http_chunk_size(String line, u64 *size) {
     *size = 0;
     s64 digits = 0;
@@ -414,8 +414,8 @@ static Http_Chunks http_chunks(String raw, s64 at, u64 limit, u8 *out, u64 *tota
             return HTTP_CHUNKS_NOT_HEX;
         }
         if (size == 0) break;
-        if (size > (u64)(raw.count - at)) return HTTP_CHUNKS_SHORT;
         if (*total + size > limit) return HTTP_CHUNKS_BIG;
+        if (size > (u64)(raw.count - at)) return HTTP_CHUNKS_SHORT;
         if (out) memcpy(out + *total, raw.data + at, (size_t)size);
         *total += size;
         at += (s64)size;
@@ -470,13 +470,45 @@ struct Http_Framing {
     Http_Body_End end;   // where its body ends
     s64 body;            // where its body starts, after its headers
     u64 length;          // HTTP_END_LENGTH's Content-Length
+    s64 next;            // unknown: where the answer whose headers haven't ended starts
 };
 
-// http_parse_response, telling *framing too, when it isn't null: known once
-// the answer's headers have ended and were read, whether its body has come
-// or not, so a parse that fails with `the answer was cut short` may know
-// it.
-static bool http_parse(Arena *a, String host, String raw, u64 limit, Http_Response *response, String *why,
+// The values of the Transfer-Encoding lines among the headers at `at` in
+// `raw`, read already to their blank line, joined as one list, as HTTP
+// joins a header's lines, in the arena. Made only for the message that
+// refuses them, and on the heap until it's whole, so a server's many lines
+// cost their bytes once.
+static String http_transfer_encodings(Arena *a, String raw, s64 at) {
+    Array<u8> list = {};
+    bool first = true;
+    String line = {};
+    while (http_read_line(raw, &at, raw.count, &line) == HTTP_LINE && line.count) {
+        s64 colon = 0;
+        while (colon < line.count && line.data[colon] != ':') colon++;
+        if (!http_eq_folded(string_slice(line, 0, colon), "transfer-encoding")) continue;
+        if (!first) {
+            array_add(&list, (u8)',');
+            array_add(&list, (u8)' ');
+        }
+        first = false;
+        String value = http_trim(string_slice(line, colon + 1, line.count - colon - 1));
+        for (s64 i = 0; i < value.count; i++) array_add(&list, value.data[i]);
+    }
+    String joined = string_copy(a, {list.data, list.count});
+    array_free(&list);
+    return joined;
+}
+
+// http_parse_response, its answers' status lines read from `from` (0, or
+// where http_read_answer's last parse found an answer's headers unended,
+// past the 1xx answers before it, which it needn't read again), telling
+// *framing too, when it isn't null: known once the answer's headers have
+// ended and were read, whether its body has come or not, so a parse that
+// fails with `the answer was cut short` may know it; else where to parse
+// from next. Until the answer's headers have ended, it allocates nothing
+// in the arena but to say why it refuses one, so parsing an answer as it
+// comes costs no memory.
+static bool http_parse(Arena *a, String host, String raw, s64 from, u64 limit, Http_Response *response, String *why,
                        Http_Framing *framing) {
     *response = {};
     if (framing) *framing = {};
@@ -484,14 +516,18 @@ static bool http_parse(Arena *a, String host, String raw, u64 limit, Http_Respon
     s64 head_end = raw.count < HTTP_MAX_HEADER_BYTES ? raw.count : HTTP_MAX_HEADER_BYTES;
     String fault = {};  // why the answer isn't HTTP rig reads
     String cut_short = str(http_cut_short);
-    s64 at = 0;
-    String transfer_encoding = {};
+    s64 at = from;
+    s64 headers = 0;  // where the answer's headers start, after its status line
+    // Whether the answer has Transfer-Encoding lines, and whether they're
+    // one, which is `chunked`: their list, joined, is that alone.
     bool has_transfer_encoding = false;
+    bool chunked = false;
     String length_text = {};  // the first Content-Length, as written
     u64 length = 0;
     bool has_length = false;
     for (;;) {
         // An answer: its status line, then its headers to a blank line.
+        if (framing) framing->next = at;
         String line = {};
         Http_Line read = http_read_line(raw, &at, head_end, &line);
         if (read == HTTP_LINE_SHORT) {
@@ -508,9 +544,10 @@ static bool http_parse(Arena *a, String host, String raw, u64 limit, Http_Respon
             break;
         }
         // A 1xx answer's headers are none of the answer's.
+        headers = at;
         response->location = response->content_encoding = response->retry_after = {};
-        transfer_encoding = length_text = {};
-        has_transfer_encoding = has_length = false;
+        length_text = {};
+        has_transfer_encoding = chunked = has_length = false;
         length = 0;
         for (;;) {
             read = http_read_line(raw, &at, head_end, &line);
@@ -536,10 +573,9 @@ static bool http_parse(Arena *a, String host, String raw, u64 limit, Http_Respon
             } else if (http_eq_folded(name, "retry-after")) {
                 if (!response->retry_after.data) response->retry_after = value;
             } else if (http_eq_folded(name, "transfer-encoding")) {
-                // Its lines are one list, as HTTP joins a header's lines.
-                transfer_encoding = has_transfer_encoding ? string_printf(a, STR_FMT ", " STR_FMT,
-                                                                          STR_ARG(transfer_encoding), STR_ARG(value))
-                                                          : value;
+                // Its lines are one list, as HTTP joins a header's lines:
+                // two or more of them are never `chunked` alone.
+                chunked = !has_transfer_encoding && http_eq_folded(value, "chunked");
                 has_transfer_encoding = true;
             } else if (http_eq_folded(name, "content-length")) {
                 // A list of the same number is that number (RFC 9110
@@ -608,10 +644,11 @@ static bool http_parse(Arena *a, String host, String raw, u64 limit, Http_Respon
         // Only chunked, which wins over a Content-Length (RFC 9112
         // section 6.3): another coding would need its own reader, and
         // rig asks for none.
-        if (!http_eq_folded(transfer_encoding, "chunked")) {
+        if (!chunked) {
+            String list = http_transfer_encodings(a, raw, headers);
             *why = http_unread(a, host,
                                string_printf(a, "its Transfer-Encoding is '" STR_FMT "', and rig reads only chunked",
-                                             STR_ARG(http_shown(a, transfer_encoding))));
+                                             STR_ARG(http_shown(a, list))));
             return false;
         }
         u64 total = 0;
@@ -660,7 +697,7 @@ static bool http_parse(Arena *a, String host, String raw, u64 limit, Http_Respon
 }
 
 bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Response *response, String *why) {
-    return http_parse(a, host, raw, limit, response, why, nullptr);
+    return http_parse(a, host, raw, 0, limit, response, why, nullptr);
 }
 
 String http_status_reason(Arena *a, s32 status, String retry_after) {
@@ -696,6 +733,7 @@ String http_status_reason(Arena *a, s32 status, String retry_after) {
 // Whether net_permit was called: by rig get or rig fetch, the only callers.
 static bool net_permitted = false;
 bool net_assert_permitted = true;
+s64 net_read_milliseconds = NET_READ_SECONDS * 1000;
 
 void net_permit() {
     net_permitted = true;
@@ -859,18 +897,21 @@ struct Http_Chunks_Seen {
     s64 at;                // where it starts
     s64 looked;            // how far a line break has been looked for: `at` or past it
     u64 size;              // HTTP_PART_DATA's: the chunk's size
+    u64 total;             // the sizes of the chunks before it
 };
 
 // Whether the chunked body of `raw`, an answer read so far, has ended or
 // gone wrong, by the same rules as http_chunks: past the last chunk and the
-// trailers' blank line, or at a size line that isn't one, or a chunk's
-// data followed by more than a line break. http_read_answer then reads no
-// more, and http_parse_response says which. False while more is to come.
-static bool http_chunks_ended(String raw, Http_Chunks_Seen *seen) {
+// trailers' blank line, or at a size line that isn't one, or that takes
+// the body past `limit`, or a chunk's data followed by more than a line
+// break. http_read_answer then reads no more, and http_parse_response says
+// which. False while more is to come.
+static bool http_chunks_ended(String raw, u64 limit, Http_Chunks_Seen *seen) {
     for (;;) {
         if (seen->next == HTTP_PART_DATA) {
             if (seen->size > (u64)(raw.count - seen->at)) return false;
             seen->at = seen->looked = seen->at + (s64)seen->size;
+            seen->total += seen->size;
             seen->next = HTTP_PART_DATA_END;
         }
         // The next line, its line break looked for from where the last look
@@ -888,7 +929,7 @@ static bool http_chunks_ended(String raw, Http_Chunks_Seen *seen) {
         } else if (seen->next == HTTP_PART_TRAILER) {
             if (!line.count) return true;
         } else {
-            if (!http_chunk_size(line, &seen->size)) return true;
+            if (!http_chunk_size(line, &seen->size) || seen->size > limit - seen->total) return true;
             seen->next = seen->size ? HTTP_PART_DATA : HTTP_PART_TRAILER;
         }
     }
@@ -915,6 +956,10 @@ bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *con
     for (s64 i = 0; i < ARENA_ADOPT_ROOM; i++) array_add(&raw, (u8)0);
     Http_Framing framing = {};
     Http_Chunks_Seen chunks = {};
+    // Until the headers have ended, where the line being looked at starts
+    // and how far its line break has been looked for: each byte is looked
+    // at once, however many reads bring it.
+    s64 line = 0, looked = 0;
     for (;;) {
         net_make_room(&raw, most);
         s64 got = read(context, raw.data + raw.count, raw.capacity - raw.count, failure);
@@ -923,7 +968,6 @@ bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *con
             return false;
         }
         if (got == 0) break;
-        bool line_break = memchr(raw.data + raw.count, '\n', (size_t)got) != nullptr;
         raw.count += got;
         u64 held = (u64)(raw.count - ARENA_ADOPT_ROOM);
         if (held > most) {
@@ -932,21 +976,30 @@ bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *con
             return false;
         }
         String held_text = {raw.data + ARENA_ADOPT_ROOM, (s64)held};
-        if (!framing.known && (line_break || held > (u64)HTTP_MAX_HEADER_BYTES)) {
-            // Until the headers have ended, what it holds is parsed each
-            // time a line may have ended, and once it's past 64 KiB, where
-            // they must have: an answer refused on what it holds is refused
+        bool blank_line = false;
+        for (; !framing.known && looked < held_text.count; looked++) {
+            if (held_text.data[looked] != '\n') continue;
+            s64 n = looked - line;
+            blank_line = blank_line || n == 0 || (n == 1 && held_text.data[line] == '\r');
+            line = looked + 1;
+        }
+        if (!framing.known && (blank_line || held > (u64)HTTP_MAX_HEADER_BYTES)) {
+            // What it holds is parsed when a blank line has come, which may
+            // end the headers, and once it's past 64 KiB, where they must
+            // have ended: an answer refused on what it holds is refused
             // then, whatever more would come. Only `cut short` waits for the
-            // rest.
+            // rest. A parse that ends at a 1xx answer's blank line says
+            // where the next answer starts, and the next parse starts
+            // there, so each answer's bytes are parsed once.
             Http_Response so_far = {};
             String why = {};
-            if (!http_parse(a, host, held_text, limit, &so_far, &why, &framing) &&
+            if (!http_parse(a, host, held_text, framing.next, limit, &so_far, &why, &framing) &&
                 !string_eq(why, str(http_cut_short))) {
                 *failure = {NET_ANSWER, why};
                 array_free(&raw);
                 return false;
             }
-            chunks = {HTTP_PART_SIZE, framing.body, framing.body, 0};
+            chunks = {HTTP_PART_SIZE, framing.body, framing.body, 0, 0};
         }
         // Once the headers say where the answer ends, it ends there, and
         // nothing more is read: a server needn't close the connection after
@@ -955,7 +1008,8 @@ bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *con
         bool ended = framing.known && (framing.end == HTTP_END_HEADERS ||
                                        (framing.end == HTTP_END_LENGTH &&
                                         held - (u64)framing.body >= framing.length) ||
-                                       (framing.end == HTTP_END_CHUNKS && http_chunks_ended(held_text, &chunks)));
+                                       (framing.end == HTTP_END_CHUNKS &&
+                                        http_chunks_ended(held_text, limit, &chunks)));
         if (ended) break;
     }
     String answer = arena_adopt(a, &raw);

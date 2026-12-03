@@ -185,10 +185,11 @@ bool host_archive_url(Arena *a, const Library_Source *library, const Fetch_Comma
     if (host == REPO_HOST_UNKNOWN && !library->gitea) {
         if (command->get) {
             // The command to type: the URL in its lock form, --gitea
-            // added, its `as NAME` kept.
-            String as = command->as_name.count ? string_printf(a, " as " STR_FMT,
-                                                               STR_ARG(load_shown_name(a, command->as_name)))
-                                               : String{};
+            // added, its `as NAME` kept when it's a module's name and not
+            // Preload (which command_get checks only after the fetch), so
+            // the command isn't one that's then refused for its name.
+            bool name_taken = is_module_name(command->as_name) && !string_eq(command->as_name, str("Preload"));
+            String as = name_taken ? string_printf(a, " as " STR_FMT, STR_ARG(command->as_name)) : String{};
             *why = string_printf(a,
                                  "'" STR_FMT "' isn't a host rig knows %s; for a Gitea or Forgejo server, write rig "
                                  "get --gitea " STR_FMT "@" STR_FMT STR_FMT,

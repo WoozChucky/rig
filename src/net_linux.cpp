@@ -158,10 +158,10 @@ static void net_connection_failed(Net_Connection *connection, Net_Fault fault) {
 }
 
 // mbedTLS's send callback: sends what it can of `length` bytes, waiting at
-// most NET_READ_SECONDS for room to. MSG_NOSIGNAL, so a peer that closed
-// can't kill rig with SIGPIPE; it's EPIPE, a connection lost. A server
-// that takes nothing for that long has stopped answering, as one that
-// sends nothing has.
+// most net_read_milliseconds (NET_READ_SECONDS) for room to. MSG_NOSIGNAL,
+// so a peer that closed can't kill rig with SIGPIPE; it's EPIPE, a
+// connection lost. A server that takes nothing for that long has stopped
+// answering, as one that sends nothing has.
 static int net_tls_send(void *context, const unsigned char *buffer, size_t length) {
     Net_Connection *connection = (Net_Connection *)context;
     for (;;) {
@@ -169,7 +169,7 @@ static int net_tls_send(void *context, const unsigned char *buffer, size_t lengt
         if (sent >= 0) return (int)sent;
         if (errno == EINTR) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            int ready = net_poll(connection->fd, POLLOUT, NET_READ_SECONDS * 1000);
+            int ready = net_poll(connection->fd, POLLOUT, (int)net_read_milliseconds);
             if (ready > 0) continue;
             net_connection_failed(connection, ready == 0 ? NET_READ_TIMEOUT : errno_fault(errno, false));
         } else {
@@ -180,8 +180,9 @@ static int net_tls_send(void *context, const unsigned char *buffer, size_t lengt
 }
 
 // mbedTLS's receive callback: up to `length` bytes, waiting at most
-// NET_READ_SECONDS for them; 0 when the server closed the connection,
-// which mbedTLS takes for the end (MBEDTLS_ERR_SSL_CONN_EOF).
+// net_read_milliseconds (NET_READ_SECONDS) for them; 0 when the server
+// closed the connection, which mbedTLS takes for the end
+// (MBEDTLS_ERR_SSL_CONN_EOF).
 static int net_tls_receive(void *context, unsigned char *buffer, size_t length) {
     Net_Connection *connection = (Net_Connection *)context;
     for (;;) {
@@ -189,7 +190,7 @@ static int net_tls_receive(void *context, unsigned char *buffer, size_t length) 
         if (got >= 0) return (int)got;
         if (errno == EINTR) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            int ready = net_poll(connection->fd, POLLIN, NET_READ_SECONDS * 1000);
+            int ready = net_poll(connection->fd, POLLIN, (int)net_read_milliseconds);
             if (ready > 0) continue;
             net_connection_failed(connection, ready == 0 ? NET_READ_TIMEOUT : errno_fault(errno, false));
         } else {
@@ -202,10 +203,10 @@ static int net_tls_receive(void *context, unsigned char *buffer, size_t length) 
 // http_read_answer's reader: the answer's bytes, decrypted. The
 // connection's end is the server's close_notify, a clean close, or a TCP
 // close without a close_notify (MBEDTLS_ERR_SSL_CONN_EOF), which many
-// servers send: whether the answer was whole is its framing's to say. A session ticket
-// (TLS 1.3's, which mbedTLS 4.1 hands back once or twice a connection) is
-// read past. Any other error is a lost connection: the socket's own
-// failure when it was that.
+// servers send: whether the answer was whole is its framing's to say. A
+// session ticket (TLS 1.3's, which mbedTLS 4.1 hands back once or twice a
+// connection) is read past. Any other error is a lost connection: the
+// socket's own failure when it was that.
 static s64 net_tls_read(void *context, u8 *buffer, s64 room, Net_Failure *failure) {
     Net_Connection *connection = (Net_Connection *)context;
     // At most 1 MiB a read; mbedTLS gives one record, 16 KiB, at most.
