@@ -132,8 +132,9 @@ SYSTEM_LIBS="-lpthread -lrt -ldl -lm"
 # they're compiled again only when .build/mbedtls/stamp is missing, or a
 # file of third_party/mbedtls or this script, which holds their flags, is
 # newer than it, or the clang that compiled them isn't this one: the stamp
-# holds the first line of its --version, so a new LLVM (or another
-# RIG_LLVM_DIR) compiles them again too. Then all of them are, in parallel,
+# holds the first line of its --version, so another clang release (a new
+# LLVM, or a RIG_LLVM_DIR holding another one) compiles them again too; the
+# same release in another directory doesn't. Then all of them are, in parallel,
 # so a file a new release removed leaves no object behind. A warning of
 # theirs is shown but fails nothing; the pinned clang gives none for 4.1.2.
 MBEDTLS_DIRECTORIES="library tf-psa-crypto/core tf-psa-crypto/drivers/builtin/src tf-psa-crypto/extras

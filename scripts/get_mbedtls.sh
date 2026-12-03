@@ -78,8 +78,15 @@ release="$work/mbedtls-$VERSION"
 rm -rf "$DEST"
 # Recursive, since the public headers are in subdirectories (include/mbedtls/,
 # tf-psa-crypto/include/psa/, .../mbedtls/private/, ...); the source
-# directories have none.
+# directories have none. A directory the release no longer has stops the
+# script: find's failure inside the pipeline below would go unnoticed, since
+# a pipeline's status is its last command's, and the count further down
+# covers only the compiled directories.
 for dir in $COPIED; do
+    [ -d "$release/$dir" ] || {
+        echo "get_mbedtls.sh: the release has no $dir; check its layout" >&2
+        exit 1
+    }
     (cd "$release" && find "$dir" -type f \( -name '*.c' -o -name '*.h' \)) | while read -r file; do
         mkdir -p "$DEST/$(dirname "$file")"
         cp "$release/$file" "$DEST/$file"
