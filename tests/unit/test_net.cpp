@@ -3,21 +3,35 @@
 // redirect's Location from them; the HTTP/1.1 request Linux sends and the
 // answers it reads; https_get's redirects and its reasons, through a fake
 // transport; and the two guards that keep the network out of the compiler's
-// core. Pure, so the same on both hosts, and no test here opens a
-// connection. Then, by host, that the library under each
-// host's HTTPS is in the build: mbedTLS, which build.sh compiles into rig
-// on Linux, and WinHTTP, which build.bat links on Windows.
+// core; and how Linux's transport reads an answer, through a fake reader.
+// Pure, so the same on both hosts, and none of these opens a connection.
+// Then, by host, that the library under each host's HTTPS is in the build:
+// mbedTLS, which build.sh compiles into rig on Linux, and WinHTTP, which
+// build.bat links on Windows. Last, the transports themselves: how each
+// says its host's errors, and what each makes of a server on 127.0.0.1
+// that refuses, or answers with no TLS; no test reaches past this machine.
 
 #include "test.h"
 
 #include "../../src/net.h"
 
 #ifdef _WIN32
-#include <winhttp.h>  // WinHttpCheckPlatform
+#include <winsock2.h>  // the test server's sockets
+#include <ws2tcpip.h>  // socklen_t
+#include <winhttp.h>   // WinHttpCheckPlatform
 #else
+#include <arpa/inet.h>   // htonl, htons, for the test server's address
+#include <netinet/in.h>  // sockaddr_in
+#include <poll.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <sys/time.h>  // timeval, the test server's receive timeout
+#include <unistd.h>    // close
 // From third_party/mbedtls, whose public headers build.sh puts on the
 // include path.
+#include "mbedtls/ssl.h"            // MBEDTLS_ERR_SSL_*, for tls_failure
 #include "mbedtls/version.h"        // MBEDTLS_VERSION_STRING
+#include "mbedtls/x509.h"           // MBEDTLS_ERR_X509_CERT_VERIFY_FAILED, MBEDTLS_X509_BADCERT_*
 #include "psa/crypto.h"             // psa_crypto_init, psa_hash_compute
 #include "tf-psa-crypto/version.h"  // TF_PSA_CRYPTO_VERSION_STRING
 #endif
@@ -822,6 +836,163 @@ TEST(network_code_stays_in_its_files) {
     arena_free(&a);
 }
 
+// --- Reading an answer, and where Linux looks for CA certificates ---
+
+// A Net_Failure as a C string, "KIND: REASON", KIND one of "no connection",
+// "TLS" and "answer".
+static const char *failure_text(Arena *a, Net_Failure failure) {
+    const char *kind = failure.kind == NET_NO_CONNECTION ? "no connection" : failure.kind == NET_TLS ? "TLS" : "answer";
+    return string_cstr(a, string_printf(a, "%s: " STR_FMT, kind, STR_ARG(failure.reason)));
+}
+
+// The fake connection http_read_answer reads below: `head`, then `fill`
+// over and over when it isn't 0 (a server that never stops sending), else
+// the end, or a failure when `fails`; at most `piece` bytes a read. `given`
+// counts the bytes it has handed over, which shows how much the reader
+// held before it stopped.
+struct Fake_Reader {
+    String head;
+    u8 fill;
+    bool fails;
+    s64 piece;
+    s64 given;
+};
+
+static s64 fake_read(void *context, u8 *buffer, s64 room, Net_Failure *failure) {
+    Fake_Reader *reader = (Fake_Reader *)context;
+    s64 n = room < reader->piece ? room : reader->piece;
+    if (reader->given < reader->head.count) {
+        s64 left = reader->head.count - reader->given;
+        if (n > left) n = left;
+        memcpy(buffer, reader->head.data + reader->given, (size_t)n);
+    } else if (reader->fill) {
+        memset(buffer, reader->fill, (size_t)n);
+    } else if (reader->fails) {
+        *failure = {NET_NO_CONNECTION, str("h stopped sending for 60 seconds")};
+        return -1;
+    } else {
+        return 0;
+    }
+    reader->given += n;
+    return n;
+}
+
+// http_read_answer's answer from `reader`, at most `limit` bytes of body:
+// "STATUS [LOCATION] BODY", or the failure, as a C string.
+static const char *read_answer(Arena *a, Fake_Reader *reader, u64 limit) {
+    Http_Response response = {};
+    Net_Failure failure = {};
+    if (!http_read_answer(a, str("h"), limit, fake_read, reader, &response, &failure)) return failure_text(a, failure);
+    return string_cstr(a, string_printf(a, "%d [" STR_FMT "] " STR_FMT, response.status, STR_ARG(response.location),
+                                        STR_ARG(response.body)));
+}
+
+TEST(http_read_answer_pieces) {
+    Arena a = arena_make();
+    // Read in pieces of 3 bytes, then of 1, to the connection's close: the
+    // answer whole, its headers and body kept past the reading.
+    Fake_Reader reader = {str("HTTP/1.1 302 Found\r\nLocation: /x\r\nContent-Length: 5\r\n\r\nhello"), 0, false, 3, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "302 [/x] hello");
+    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"), 0, false, 1, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "200 [] hello");
+    // A body far past the headers' 64 KiB, within the limit.
+    Array<u8> big = {};
+    for (const char *c = "HTTP/1.1 200 OK\r\nContent-Length: 200000\r\n\r\n"; *c; c++) array_add(&big, (u8)*c);
+    s64 head = big.count;
+    for (s64 i = 0; i < 200000; i++) array_add(&big, (u8)('a' + i % 26));
+    reader = {{big.data, big.count}, 0, false, 1 << 20, 0};
+    Http_Response response = {};
+    Net_Failure failure = {};
+    CHECK(http_read_answer(&a, str("h"), ARCHIVE_MAX_BYTES, fake_read, &reader, &response, &failure));
+    CHECK_EQ(response.body.count, 200000);
+    CHECK(response.body.count == 200000 && memcmp(response.body.data, big.data + head, 200000) == 0);
+    array_free(&big);
+    // What the answer's framing says is cut short, at the close.
+    reader = {str("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nfour"), 0, false, 100, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "answer: the answer was cut short");
+    // The connection's failure is the reader's, as it said it.
+    reader = {str("HTTP/1.1 200 OK\r\n"), 0, true, 100, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "no connection: h stopped sending for 60 seconds");
+    arena_free(&a);
+}
+
+TEST(http_read_answer_bounds) {
+    Arena a = arena_make();
+    s64 piece = 1 << 20;
+    // Headers that never end: once it holds more than 64 KiB, the headers
+    // are looked at, and refused; nothing more is read.
+    Fake_Reader reader = {str("HTTP/1.1 200 OK\r\nX-Big: "), 'x', false, piece, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES),
+              "answer: h's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
+    CHECK(reader.given > HTTP_MAX_HEADER_BYTES && reader.given <= 2 * HTTP_MAX_HEADER_BYTES);
+    // A Content-Length past the limit, its body never ending: refused at
+    // the same point.
+    reader = {str("HTTP/1.1 200 OK\r\nContent-Length: 2000000000\r\n\r\n"), 'y', false, piece, 0};
+    CHECK_STR(read_answer(&a, &reader, ARCHIVE_MAX_BYTES), "answer: it's larger than 1 GiB, which rig doesn't fetch");
+    CHECK(reader.given <= 2 * HTTP_MAX_HEADER_BYTES);
+    // A body that never ends, with no length, and one chunked whose chunks
+    // never end: never more held than the limit, an eighth of it for the
+    // framing, and the headers' 64 KiB, and one byte past that.
+    reader = {str("HTTP/1.1 200 OK\r\n\r\n"), 'z', false, 7, 0};
+    CHECK_STR(read_answer(&a, &reader, 8), "answer: it's larger than 8 bytes, which rig doesn't fetch");
+    CHECK(reader.given <= 8 + 1 + HTTP_MAX_HEADER_BYTES + 1);
+    reader = {str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"), '1', false, piece, 0};
+    CHECK_STR(read_answer(&a, &reader, 1 << 20), "answer: it's larger than 1 MiB, which rig doesn't fetch");
+    CHECK(reader.given <= (1 << 20) + (1 << 20) / 8 + HTTP_MAX_HEADER_BYTES + 1);
+    arena_free(&a);
+}
+
+TEST(ca_bundle_candidates_order) {
+    Arena a = arena_make();
+    // Go's six files, in its order, then the directory.
+    Array<String> candidates = ca_bundle_candidates(&a, str(""));
+    CHECK_STR(string_list(&a, candidates, " and "),
+              "/etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem, "
+              "/etc/pki/tls/cacert.pem, /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem, /etc/ssl/cert.pem and "
+              "/etc/ssl/certs");
+    array_free(&candidates);
+    // SSL_CERT_FILE alone, when it's set.
+    candidates = ca_bundle_candidates(&a, str("/x.pem"));
+    CHECK_STR(string_list(&a, candidates, " and "), "/x.pem");
+    array_free(&candidates);
+    // What a fetch says when none holds a certificate.
+    CHECK_STR(failure_text(&a, ca_bundle_failure(&a, str("github.com"), str(""))),
+              "TLS: a TLS failure: there are no CA certificates to check github.com's with; rig looked in "
+              "/etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem, "
+              "/etc/pki/tls/cacert.pem, /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem, /etc/ssl/cert.pem and "
+              "/etc/ssl/certs (install ca-certificates, or set SSL_CERT_FILE)");
+    CHECK_STR(failure_text(&a, ca_bundle_failure(&a, str("github.com"), str("/x.pem"))),
+              "TLS: a TLS failure: SSL_CERT_FILE names '/x.pem', which holds no certificate rig can read");
+    arena_free(&a);
+}
+
+TEST(net_failure_reasons) {
+    Arena a = arena_make();
+    String host = str("github.com");
+    // Each of the transports' reasons, worded once for both hosts.
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_NAME_NOT_FOUND, host)),
+              "no connection: github.com's name wasn't found");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_REFUSED, host)), "no connection: github.com refused the connection");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_CONNECT_TIMEOUT, host)),
+              "no connection: github.com didn't answer in 30 seconds");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_READ_TIMEOUT, host)),
+              "no connection: github.com stopped sending for 60 seconds");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_LOST, host)), "no connection: the connection to github.com was lost");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_NO_ROUTE, host)),
+              "no connection: there's no network route to github.com");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_CERTIFICATE_UNTRUSTED, host)),
+              "TLS: a TLS failure: github.com's certificate isn't signed by an authority this system trusts");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_CERTIFICATE_NAME, host)),
+              "TLS: a TLS failure: github.com's certificate is for another name");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_CERTIFICATE_DATE, host)),
+              "TLS: a TLS failure: github.com's certificate has expired or isn't valid yet");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_HANDSHAKE, host)),
+              "TLS: a TLS failure: the handshake with github.com failed");
+    CHECK_STR(failure_text(&a, net_failure(&a, NET_HEADERS_TOO_LONG, host)),
+              "answer: github.com's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
+    arena_free(&a);
+}
+
 // --- The libraries under HTTPS (issue #254) ---
 
 #ifdef _WIN32
@@ -846,6 +1017,320 @@ TEST(mbedtls_is_built_in) {
     CHECK_EQ(length, 32);
     CHECK_STR(hex_lower(&a, digest, 32), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     CHECK_STR(hex_lower(&a, digest, 32), string_cstr(&a, sha256_hex(&a, str("abc"))));
+    arena_free(&a);
+}
+#endif
+
+// --- The transports: each host's net_get_once ---
+
+#ifdef _WIN32
+// WinHTTP's errors, Fact 6 of the plan's probe among them, and the flags of
+// a certificate's failure, as Windows says them.
+static const char *winhttp_said(Arena *a, u32 error, u32 flags) {
+    return failure_text(a, winhttp_failure(a, error, flags, str("h")));
+}
+
+TEST(winhttp_failure_reasons) {
+    Arena a = arena_make();
+    CHECK_STR(winhttp_said(&a, 12007, 0), "no connection: h's name wasn't found");
+    CHECK_STR(winhttp_said(&a, 12029, 0), "no connection: h refused the connection");
+    CHECK_STR(winhttp_said(&a, 12002, 0), "no connection: h didn't answer in 30 seconds");
+    CHECK_STR(winhttp_said(&a, 12030, 0), "no connection: the connection to h was lost");
+    // 12175, a secure failure: what failed is in the status callback's
+    // flags, the certificate's authority first, then its name, then its
+    // dates; with none of those, the handshake.
+    CHECK_STR(winhttp_said(&a, 12175, 0x8), "TLS: a TLS failure: h's certificate isn't signed by an authority this "
+                                            "system trusts");
+    CHECK_STR(winhttp_said(&a, 12175, 0x10), "TLS: a TLS failure: h's certificate is for another name");
+    CHECK_STR(winhttp_said(&a, 12175, 0x20), "TLS: a TLS failure: h's certificate has expired or isn't valid yet");
+    CHECK_STR(winhttp_said(&a, 12175, 0x8 | 0x20), "TLS: a TLS failure: h's certificate isn't signed by an "
+                                                   "authority this system trusts");
+    CHECK_STR(winhttp_said(&a, 12175, 0x10 | 0x20), "TLS: a TLS failure: h's certificate is for another name");
+    CHECK_STR(winhttp_said(&a, 12175, 0), "TLS: a TLS failure: the handshake with h failed");
+    CHECK_STR(winhttp_said(&a, 12175, 0x80000000), "TLS: a TLS failure: the handshake with h failed");
+    // The certificate's own errors, should WinHTTP give one of them.
+    CHECK_STR(winhttp_said(&a, 12045, 0), "TLS: a TLS failure: h's certificate isn't signed by an authority this "
+                                          "system trusts");
+    CHECK_STR(winhttp_said(&a, 12038, 0), "TLS: a TLS failure: h's certificate is for another name");
+    CHECK_STR(winhttp_said(&a, 12037, 0), "TLS: a TLS failure: h's certificate has expired or isn't valid yet");
+    CHECK_STR(winhttp_said(&a, 12157, 0), "TLS: a TLS failure: the handshake with h failed");
+    // Headers past 64 KiB, WinHTTP's limit, which rig sets to Linux's.
+    CHECK_STR(winhttp_said(&a, 12182, 0), "answer: h's answer isn't HTTP rig reads: its headers are longer than 64 KiB");
+    // Anything else: the connection failed, as far as rig can tell
+    // (ERROR_WINHTTP_INTERNAL_ERROR).
+    CHECK_STR(winhttp_said(&a, 12004, 0), "no connection: the connection to h was lost");
+    arena_free(&a);
+}
+#else
+// mbedTLS's errors, Fact 7 of the plan's probe, and the verification's
+// flags, as Linux says them.
+static const char *tls_said(Arena *a, int error, u32 flags) {
+    return failure_text(a, tls_failure(a, error, flags, str("h")));
+}
+
+TEST(tls_failure_reasons) {
+    Arena a = arena_make();
+    int verify = MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
+    // A certificate that failed: the authority first, then the name, then
+    // the dates; with none of those flags, the handshake.
+    CHECK_STR(tls_said(&a, verify, MBEDTLS_X509_BADCERT_NOT_TRUSTED),
+              "TLS: a TLS failure: h's certificate isn't signed by an authority this system trusts");
+    CHECK_STR(tls_said(&a, verify, MBEDTLS_X509_BADCERT_CN_MISMATCH),
+              "TLS: a TLS failure: h's certificate is for another name");
+    CHECK_STR(tls_said(&a, verify, MBEDTLS_X509_BADCERT_EXPIRED),
+              "TLS: a TLS failure: h's certificate has expired or isn't valid yet");
+    CHECK_STR(tls_said(&a, verify, MBEDTLS_X509_BADCERT_FUTURE),
+              "TLS: a TLS failure: h's certificate has expired or isn't valid yet");
+    CHECK_STR(tls_said(&a, verify, MBEDTLS_X509_BADCERT_NOT_TRUSTED | MBEDTLS_X509_BADCERT_EXPIRED),
+              "TLS: a TLS failure: h's certificate isn't signed by an authority this system trusts");
+    CHECK_STR(tls_said(&a, verify, MBEDTLS_X509_BADCERT_CN_MISMATCH | MBEDTLS_X509_BADCERT_EXPIRED),
+              "TLS: a TLS failure: h's certificate is for another name");
+    CHECK_STR(tls_said(&a, verify, 0), "TLS: a TLS failure: the handshake with h failed");
+    // Any other error: a fatal alert, a server that isn't TLS, a missing
+    // hostname (which net_get_once always sets), or the crypto's own.
+    CHECK_STR(tls_said(&a, MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE, 0), "TLS: a TLS failure: the handshake with h failed");
+    CHECK_STR(tls_said(&a, MBEDTLS_ERR_SSL_INVALID_RECORD, 0), "TLS: a TLS failure: the handshake with h failed");
+    CHECK_STR(tls_said(&a, MBEDTLS_ERR_SSL_CERTIFICATE_VERIFICATION_WITHOUT_HOSTNAME, 0),
+              "TLS: a TLS failure: the handshake with h failed");
+    CHECK_STR(tls_said(&a, -0x3e00, 0), "TLS: a TLS failure: the handshake with h failed");
+    arena_free(&a);
+}
+#endif
+
+// A server on 127.0.0.1, at a port the system picks, for the transports'
+// tests: a thread that accepts a connection, reads what the client sends
+// first (at most 4 KiB), writes its reply, and closes. Before it closes it
+// reads what more the client sends, until the client closes too, at most
+// 10 seconds: a socket closed with bytes unread sends a reset, which the
+// client could see before the reply. It serves each connection that comes
+// so, until the test stops it: WinHTTP, its handshake failed, connects
+// again. Waiting at most 30 seconds in all for a connection, a client that
+// never comes can't hang the tests.
+#ifdef _WIN32
+typedef SOCKET Test_Socket;
+const Test_Socket TEST_NO_SOCKET = INVALID_SOCKET;
+
+static void test_socket_close(Test_Socket s) {
+    closesocket(s);
+}
+
+// Whether `s` has a connection to accept within `milliseconds`.
+static bool test_socket_ready(Test_Socket s, int milliseconds) {
+    WSAPOLLFD p = {s, POLLRDNORM, 0};
+    return WSAPoll(&p, 1, milliseconds) > 0;
+}
+#else
+typedef int Test_Socket;
+const Test_Socket TEST_NO_SOCKET = -1;
+
+static void test_socket_close(Test_Socket s) {
+    close(s);
+}
+
+static bool test_socket_ready(Test_Socket s, int milliseconds) {
+    pollfd p = {s, POLLIN, 0};
+    return poll(&p, 1, milliseconds) > 0;
+}
+#endif
+
+// A TCP socket bound to 127.0.0.1 at a port the system picks, into *port,
+// listening for a connection when `listening`; TEST_NO_SOCKET when it
+// couldn't be made.
+static Test_Socket test_socket_bound(u16 *port, bool listening) {
+#ifdef _WIN32
+    // Winsock, once; it's never stopped, so it lasts the tests' process.
+    static bool started = false;
+    WSADATA data;
+    if (!started && WSAStartup(MAKEWORD(2, 2), &data) != 0) return TEST_NO_SOCKET;
+    started = true;
+#endif
+    Test_Socket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == TEST_NO_SOCKET) return s;
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t size = sizeof address;
+    if (bind(s, (sockaddr *)&address, sizeof address) != 0 || getsockname(s, (sockaddr *)&address, &size) != 0 ||
+        (listening && listen(s, 1) != 0)) {
+        test_socket_close(s);
+        return TEST_NO_SOCKET;
+    }
+    *port = ntohs(address.sin_port);
+    return s;
+}
+
+static struct {
+    Test_Socket listener;
+    const char *reply;
+    s64 count;
+    bool stopping;  // set by test_server_stop, on the test's thread: read and written atomically
+#ifdef _WIN32
+    HANDLE thread;
+#else
+    pthread_t thread;
+#endif
+} test_server;
+
+static void test_server_serve() {
+    s64 idle = 0;  // milliseconds waited for a connection
+    while (!__atomic_load_n(&test_server.stopping, __ATOMIC_ACQUIRE) && idle < 30000) {
+        if (!test_socket_ready(test_server.listener, 100)) {
+            idle += 100;
+            continue;
+        }
+        Test_Socket client = accept(test_server.listener, nullptr, nullptr);
+        if (client != TEST_NO_SOCKET) {
+#ifdef _WIN32
+            DWORD timeout = 10000;
+            int no_signal = 0, write_side = SD_SEND;
+#else
+            timeval timeout = {10, 0};
+            int no_signal = MSG_NOSIGNAL, write_side = SHUT_WR;
+#endif
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof timeout);
+            char buffer[4096];
+            recv(client, buffer, sizeof buffer, 0);
+            s64 sent = 0;
+            while (sent < test_server.count) {
+                s64 n = (s64)send(client, test_server.reply + sent, (int)(test_server.count - sent), no_signal);
+                if (n <= 0) break;
+                sent += n;
+            }
+            shutdown(client, write_side);
+            while (recv(client, buffer, sizeof buffer, 0) > 0) {
+            }
+            test_socket_close(client);
+        }
+    }
+    test_socket_close(test_server.listener);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI test_server_thread(void *) {
+    test_server_serve();
+    return 0;
+}
+#else
+static void *test_server_thread(void *) {
+    test_server_serve();
+    return nullptr;
+}
+#endif
+
+// Starts the test server, to write the `count` bytes of `reply`, its port
+// into *port; false when it couldn't. test_server_stop stops it.
+static bool test_server_start(const char *reply, s64 count, u16 *port) {
+    test_server.reply = reply;
+    test_server.count = count;
+    test_server.stopping = false;
+    test_server.listener = test_socket_bound(port, true);
+    if (test_server.listener == TEST_NO_SOCKET) return false;
+#ifdef _WIN32
+    test_server.thread = CreateThread(nullptr, 0, test_server_thread, nullptr, 0, nullptr);
+    if (test_server.thread) return true;
+#else
+    if (pthread_create(&test_server.thread, nullptr, test_server_thread, nullptr) == 0) return true;
+#endif
+    test_socket_close(test_server.listener);
+    return false;
+}
+
+static void test_server_stop() {
+    __atomic_store_n(&test_server.stopping, true, __ATOMIC_RELEASE);
+#ifdef _WIN32
+    WaitForSingleObject(test_server.thread, INFINITE);
+    CloseHandle(test_server.thread);
+#else
+    pthread_join(test_server.thread, nullptr);
+#endif
+}
+
+// net_get_once of https://127.0.0.1:PORT/: "answered STATUS", or its
+// failure, as a C string.
+static const char *got_from(Arena *a, u16 port) {
+    Url url = {str("127.0.0.1"), port, str("/")};
+    Http_Response response = {};
+    Net_Failure failure = {};
+    if (net_get_once(a, &url, 1000, &response, &failure)) {
+        return string_cstr(a, string_printf(a, "answered %d", response.status));
+    }
+    return failure_text(a, failure);
+}
+
+// got_from the test server, which writes `reply`.
+static const char *got_reply(Arena *a, const char *reply, s64 count) {
+    u16 port = 0;
+    if (!test_server_start(reply, count, &port)) return "the test server didn't start";
+    const char *got = got_from(a, port);
+    test_server_stop();
+    return got;
+}
+
+// A TLS fatal alert (handshake_failure, 40), as a server that won't take
+// the client's hello sends one, and an answer in plain HTTP, as a server
+// that isn't TLS on that port gives.
+static const char tls_alert[] = "\x15\x03\x03\x00\x02\x02\x28";
+static const char plain_http[] = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nplain";
+
+TEST(net_connection_refused) {
+    net_permit();
+    Arena a = arena_make();
+    // A port bound, then closed: nothing listens on it.
+    u16 port = 0;
+    Test_Socket s = test_socket_bound(&port, false);
+    CHECK(s != TEST_NO_SOCKET);
+    test_socket_close(s);
+    CHECK_STR(got_from(&a, port), "no connection: 127.0.0.1 refused the connection");
+    arena_free(&a);
+}
+
+// got_reply, with Linux's CA certificates the tests' own, so that the
+// tests need none of the system's, which are loaded before the handshake
+// (a debian:stable-slim container has none).
+static const char *got_reply_with_test_ca(Arena *a, const char *reply, s64 count) {
+#ifdef _WIN32
+    return got_reply(a, reply, count);
+#else
+    Saved_Variable saved = variable_save(a, "SSL_CERT_FILE");
+    variable_set(a, "SSL_CERT_FILE", "tests/net/untrusted-ca.pem");
+    const char *got = got_reply(a, reply, count);
+    variable_restore(a, saved);
+    return got;
+#endif
+}
+
+// A TLS client never takes a server that won't speak TLS, and both hosts
+// say so alike: Linux's mbedTLS reads the alert, or a record that isn't
+// one; WinHTTP gives a secure failure, its flag the channel's
+// (WINHTTP_CALLBACK_STATUS_FLAG_SECURITY_CHANNEL_ERROR), once it has tried
+// a second connection, as it does after a failed handshake.
+TEST(net_tls_alert) {
+    net_permit();
+    Arena a = arena_make();
+    CHECK_STR(got_reply_with_test_ca(&a, tls_alert, sizeof tls_alert - 1),
+              "TLS: a TLS failure: the handshake with 127.0.0.1 failed");
+    arena_free(&a);
+}
+
+TEST(net_plain_http_answer) {
+    net_permit();
+    Arena a = arena_make();
+    CHECK_STR(got_reply_with_test_ca(&a, plain_http, sizeof plain_http - 1),
+              "TLS: a TLS failure: the handshake with 127.0.0.1 failed");
+    arena_free(&a);
+}
+
+#ifndef _WIN32
+// SSL_CERT_FILE naming a file that isn't there: its own failure, after the
+// connection's, which comes first, so the server is needed.
+TEST(net_missing_ca_file) {
+    net_permit();
+    Arena a = arena_make();
+    Saved_Variable saved = variable_save(&a, "SSL_CERT_FILE");
+    variable_set(&a, "SSL_CERT_FILE", "/nonexistent.pem");
+    CHECK_STR(got_reply(&a, tls_alert, sizeof tls_alert - 1),
+              "TLS: a TLS failure: SSL_CERT_FILE names '/nonexistent.pem', which holds no certificate rig can read");
+    variable_restore(&a, saved);
     arena_free(&a);
 }
 #endif

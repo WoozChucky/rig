@@ -45,6 +45,12 @@
 #endif
 #include "build_report.cpp"
 #include "driver.cpp"
-// The network's code, right before package.cpp, its only user.
+// The network's code, right before package.cpp, its only user: what both
+// hosts share, then the host's transport.
 #include "net.cpp"
+#ifdef _WIN32
+#include "net_windows.cpp"
+#else
+#include "net_linux.cpp"
+#endif
 #include "package.cpp"

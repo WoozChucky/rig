@@ -9,9 +9,14 @@
 //   - https_get: one archive's GET, following redirects, with the reasons
 //     a failure gives, through a host's transport that does one request;
 //   - the gate (net_permit), which lets only rig get and rig fetch reach
-//     the network.
+//     the network;
+//   - what the transports share: the reasons a failure gives
+//     (net_failure), the reading of an answer to the connection's close
+//     (http_read_answer), and where Linux looks for CA certificates
+//     (ca_bundle_candidates).
 // All of these are pure, the same on both hosts, and open no connection:
-// the transports, which do, are net_windows.cpp's and net_linux.cpp's.
+// the transports, which do, are net_windows.cpp's and net_linux.cpp's,
+// each one net_get_once, declared at the end.
 
 #pragma once
 
@@ -204,6 +209,10 @@ String http_request_text(Arena *a, const Url *url);
 // against `host`, which only names the server in the reasons.
 bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Response *response, String *why);
 
+// The reason a body past `limit` gives, in the arena: `it's larger than 1
+// GiB, which rig doesn't fetch`, `limit` in archive_size_text's words.
+String http_too_big(Arena *a, u64 limit);
+
 // The reason for an answer of HTTP `status` that isn't 200 or a redirect
 // (spec 10.9), in the arena, `retry_after` the answer's Retry-After:
 //   HTTP 403 (forbidden); the host may be limiting how often it's asked, so try again later
@@ -217,3 +226,109 @@ bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Resp
 // own reason phrase isn't shown, so a message never holds what a server
 // wrote there.
 String http_status_reason(Arena *a, s32 status, String retry_after);
+
+// ---------------------------------------------------------------------------
+// The transports
+
+// How long a transport waits (spec 9.4): for a connection, and then, each
+// time, for the next of the answer's bytes.
+const s64 NET_CONNECT_SECONDS = 30;
+const s64 NET_READ_SECONDS = 60;
+
+// What went wrong in a transport, as both hosts' errors are told apart:
+// net_failure says each in the same words on both.
+enum Net_Fault {
+    NET_NAME_NOT_FOUND,         // github.com's name wasn't found
+    NET_REFUSED,                // github.com refused the connection
+    NET_CONNECT_TIMEOUT,        // github.com didn't answer in 30 seconds
+    NET_READ_TIMEOUT,           // github.com stopped sending for 60 seconds
+    NET_LOST,                   // the connection to github.com was lost
+    NET_NO_ROUTE,               // there's no network route to github.com
+    NET_CERTIFICATE_UNTRUSTED,  // a TLS failure: github.com's certificate isn't signed by an authority this system trusts
+    NET_CERTIFICATE_NAME,       // a TLS failure: github.com's certificate is for another name
+    NET_CERTIFICATE_DATE,       // a TLS failure: github.com's certificate has expired or isn't valid yet
+    NET_HANDSHAKE,              // a TLS failure: the handshake with github.com failed
+    NET_HEADERS_TOO_LONG,       // github.com's answer isn't HTTP rig reads: its headers are longer than 64 KiB
+};
+
+// `fault` with `host`, as a transport's failure (spec 10.9), its reason in
+// the arena: the sentence beside its name above, its kind the first six's
+// NET_NO_CONNECTION, the next four's NET_TLS, and the last's NET_ANSWER.
+Net_Failure net_failure(Arena *a, Net_Fault fault, String host);
+
+// Where Linux's transport looks for the CA certificates it trusts, in the
+// order it looks (spec 10.9), in an array the caller frees: when
+// `ssl_cert_file`, SSL_CERT_FILE's value, isn't empty, that file alone;
+// else the files that hold them on the common distributions, Go's list
+// (Debian and Ubuntu's, Fedora's, openSUSE's, OpenELEC's, CentOS and RHEL
+// 7's, Alpine's), then the directory /etc/ssl/certs, the one
+// entry that isn't a file. The first that holds a certificate rig can read
+// is the one used. Pure, so tested on both hosts.
+Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file);
+
+// The failure when none of ca_bundle_candidates(ssl_cert_file) holds a
+// certificate rig can read, fetching from `host`, in the arena (spec 10.9):
+//   a TLS failure: there are no CA certificates to check github.com's with; rig looked in
+//     /etc/ssl/certs/ca-certificates.crt, ... and /etc/ssl/certs (install ca-certificates, or set SSL_CERT_FILE)
+//   a TLS failure: SSL_CERT_FILE names '/x.pem', which holds no certificate rig can read
+// the second when `ssl_cert_file` isn't empty, the path shown with its
+// control bytes escaped.
+Net_Failure ca_bundle_failure(Arena *a, String host, String ssl_cert_file);
+
+// One read of a transport's connection, into the `room` bytes at `buffer`:
+// how many bytes it read, 0 at the answer's end, when the connection
+// closed, or -1 with *failure.
+typedef s64 (*Net_Read)(void *context, u8 *buffer, s64 room, Net_Failure *failure);
+
+// Reads the answer from `host` through `read` until the connection closes,
+// then parses it with http_parse_response into *response, its strings in
+// the arena; false with *failure, the reader's, or http_parse_response's
+// reason as NET_ANSWER. Linux's transport reads so, and as the answer is
+// read whole before it's parsed, the reading itself is bounded (spec 9.4):
+// the first time it holds more than HTTP_MAX_HEADER_BYTES, what it holds is
+// parsed, and a failure there but `the answer was cut short` (headers past
+// 64 KiB, a Content-Length past `limit`) is the answer's, and nothing more
+// is read; and it never holds more than `limit`, an eighth of it again for
+// a chunked body's framing, and HTTP_MAX_HEADER_BYTES, past which it's
+// http_too_big's. So a server whose headers or body never end can't fill
+// the memory.
+bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *context, Http_Response *response,
+                      Net_Failure *failure);
+
+// One GET of `url` (Net_Get_Once): the host's transport, which https_get
+// is given in rig. It follows no redirect, and opens a connection only
+// after net_permit (the gate), which it asserts. Windows' (net_windows.cpp)
+// is WinHTTP, with the system's proxy settings, certificate store and TLS;
+// Linux's (net_linux.cpp) is mbedTLS over the system's sockets, with no
+// proxy, and the CA certificates of ca_bundle_candidates, loaded for each
+// request once it's connected, so a fetch that can't connect never depends
+// on them. Both speak TLS 1.2 or 1.3, and check the certificate's name
+// against url's host. They wait as NET_CONNECT_SECONDS and
+// NET_READ_SECONDS say, and fail with net_failure's reasons, or with
+// http_read_answer's and http_too_big's.
+bool net_get_once(Arena *a, const Url *url, u64 limit, Http_Response *response, Net_Failure *failure);
+
+#ifdef _WIN32
+// A WinHTTP `error` (GetLastError's after a WinHTTP call) as net_get_once's
+// failure, `secure_flags` the flags of WinHTTP's secure-failure callback
+// (WINHTTP_CALLBACK_STATUS_FLAG_*), for `host`. Pure. A secure failure
+// (12175) is told by its flags: the certificate's authority (0x8) first,
+// then its name (0x10), then its dates (0x20), and the handshake with none
+// of them, as when a server sends a TLS alert, or answers in plain HTTP
+// (the channel's flag, 0x80000000). ERROR_WINHTTP_TIMEOUT (12002) is the
+// connection's, as WinHTTP gives it while connecting; net_get_once says a
+// timeout while reading the answer itself. An error rig doesn't know is a
+// lost connection, as is 12030, which WinHTTP gives for a connection reset
+// in the handshake too: a failure there that isn't TLS's own can't be told
+// from one that is.
+Net_Failure winhttp_failure(Arena *a, u32 error, u32 secure_flags, String host);
+#else
+// An mbedTLS `error` (mbedtls_ssl_handshake's) as net_get_once's failure,
+// `verify_flags` the certificate's verification's (mbedtls_ssl_get_verify_
+// result, MBEDTLS_X509_BADCERT_*), for `host`. Pure. A certificate that
+// failed verification (MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) is told by its
+// flags: its authority first, then its name, then its dates (expired, or
+// not valid yet); any other error, or a verification with none of those
+// flags, is the handshake's.
+Net_Failure tls_failure(Arena *a, int error, u32 verify_flags, String host);
+#endif

@@ -428,12 +428,21 @@ static Http_Chunks http_chunks(String raw, s64 at, u64 limit, u8 *out, u64 *tota
     }
 }
 
+// The reason an answer gives that ends before its framing says it does:
+// http_read_answer tells it from the others.
+static const char http_cut_short[] = "the answer was cut short";
+
+String http_too_big(Arena *a, u64 limit) {
+    return string_printf(a, "it's larger than " STR_FMT ", which rig doesn't fetch",
+                         STR_ARG(archive_size_text(a, limit)));
+}
+
 bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Response *response, String *why) {
     *response = {};
     // The status line and headers end within HTTP_MAX_HEADER_BYTES.
     s64 head_end = raw.count < HTTP_MAX_HEADER_BYTES ? raw.count : HTTP_MAX_HEADER_BYTES;
     String fault = {};  // why the answer isn't HTTP rig reads
-    String cut_short = str("the answer was cut short");
+    String cut_short = str(http_cut_short);
     String headers_too_long = string_printf(a, "its headers are longer than " STR_FMT,
                                             STR_ARG(archive_size_text(a, (u64)HTTP_MAX_HEADER_BYTES)));
     s64 at = 0;
@@ -546,8 +555,7 @@ bool http_parse_response(Arena *a, String host, String raw, u64 limit, Http_Resp
     if (response->status == 204 || response->status == 304) return true;
 
     // The body.
-    String too_big = string_printf(a, "it's larger than " STR_FMT ", which rig doesn't fetch",
-                                   STR_ARG(archive_size_text(a, limit)));
+    String too_big = http_too_big(a, limit);
     if (has_transfer_encoding) {
         // Only chunked, which wins over a Content-Length (RFC 9112
         // section 6.3): another coding would need its own reader, and
@@ -695,12 +703,151 @@ Net_Result https_get(Arena *a, String url, u64 limit, Net_Get_Once get_once) {
         // The transport keeps to the limit; this is so a transport that
         // didn't can't hand on more.
         if ((u64)response.body.count > limit) {
-            result.why = string_printf(a, "it's larger than " STR_FMT ", which rig doesn't fetch",
-                                       STR_ARG(archive_size_text(a, limit)));
+            result.why = http_too_big(a, limit);
             return result;
         }
         result.ok = true;
         result.body = response.body;
         return result;
     }
+}
+
+// ---------------------------------------------------------------------------
+// What the transports share
+
+Net_Failure net_failure(Arena *a, Net_Fault fault, String host) {
+    switch (fault) {
+    case NET_NAME_NOT_FOUND:
+        return {NET_NO_CONNECTION, string_printf(a, STR_FMT "'s name wasn't found", STR_ARG(host))};
+    case NET_REFUSED:
+        return {NET_NO_CONNECTION, string_printf(a, STR_FMT " refused the connection", STR_ARG(host))};
+    case NET_CONNECT_TIMEOUT:
+        return {NET_NO_CONNECTION, string_printf(a, STR_FMT " didn't answer in %lld seconds", STR_ARG(host),
+                                                 (long long)NET_CONNECT_SECONDS)};
+    case NET_READ_TIMEOUT:
+        return {NET_NO_CONNECTION, string_printf(a, STR_FMT " stopped sending for %lld seconds", STR_ARG(host),
+                                                 (long long)NET_READ_SECONDS)};
+    case NET_LOST:
+        return {NET_NO_CONNECTION, string_printf(a, "the connection to " STR_FMT " was lost", STR_ARG(host))};
+    case NET_NO_ROUTE:
+        return {NET_NO_CONNECTION, string_printf(a, "there's no network route to " STR_FMT, STR_ARG(host))};
+    case NET_CERTIFICATE_UNTRUSTED:
+        return {NET_TLS, string_printf(a,
+                                       "a TLS failure: " STR_FMT "'s certificate isn't signed by an authority this "
+                                       "system trusts",
+                                       STR_ARG(host))};
+    case NET_CERTIFICATE_NAME:
+        return {NET_TLS, string_printf(a, "a TLS failure: " STR_FMT "'s certificate is for another name", STR_ARG(host))};
+    case NET_CERTIFICATE_DATE:
+        return {NET_TLS, string_printf(a, "a TLS failure: " STR_FMT "'s certificate has expired or isn't valid yet",
+                                       STR_ARG(host))};
+    case NET_HANDSHAKE:
+        return {NET_TLS, string_printf(a, "a TLS failure: the handshake with " STR_FMT " failed", STR_ARG(host))};
+    case NET_HEADERS_TOO_LONG:
+        return {NET_ANSWER,
+                string_printf(a, STR_FMT "'s answer isn't HTTP rig reads: its headers are longer than " STR_FMT,
+                              STR_ARG(host), STR_ARG(archive_size_text(a, (u64)HTTP_MAX_HEADER_BYTES)))};
+    }
+    RIG_ASSERT(false);
+    return {};
+}
+
+Array<String> ca_bundle_candidates(Arena *a, String ssl_cert_file) {
+    (void)a;  // nothing to make: the paths are ssl_cert_file and constants
+    Array<String> candidates = {};
+    if (ssl_cert_file.count) {
+        array_add(&candidates, ssl_cert_file);
+        return candidates;
+    }
+    const char *defaults[] = {
+        "/etc/ssl/certs/ca-certificates.crt",                 // Debian, Ubuntu
+        "/etc/pki/tls/certs/ca-bundle.crt",                   // Fedora
+        "/etc/ssl/ca-bundle.pem",                             // openSUSE
+        "/etc/pki/tls/cacert.pem",                            // OpenELEC
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  // CentOS, RHEL 7
+        "/etc/ssl/cert.pem",                                  // Alpine
+        "/etc/ssl/certs",                                     // a directory of them, a file each
+    };
+    for (const char *path : defaults) array_add(&candidates, str(path));
+    return candidates;
+}
+
+Net_Failure ca_bundle_failure(Arena *a, String host, String ssl_cert_file) {
+    if (ssl_cert_file.count) {
+        return {NET_TLS, string_printf(a,
+                                       "a TLS failure: SSL_CERT_FILE names '" STR_FMT "', which holds no certificate "
+                                       "rig can read",
+                                       STR_ARG(url_shown(a, ssl_cert_file)))};
+    }
+    Array<String> candidates = ca_bundle_candidates(a, {});
+    String looked = string_list(a, candidates, " and ");
+    array_free(&candidates);
+    return {NET_TLS, string_printf(a,
+                                   "a TLS failure: there are no CA certificates to check " STR_FMT "'s with; rig "
+                                   "looked in " STR_FMT " (install ca-certificates, or set SSL_CERT_FILE)",
+                                   STR_ARG(host), STR_ARG(looked))};
+}
+
+bool http_read_answer(Arena *a, String host, u64 limit, Net_Read read, void *context, Http_Response *response,
+                      Net_Failure *failure) {
+    *response = {};
+    *failure = {};
+    // The most it holds: the body's limit, an eighth more for the framing
+    // of a chunked body of that size (a chunk of a few bytes has as many
+    // more of size and line breaks: GitHub's are 8 KiB or more), and the
+    // headers. A limit too large to matter is held to HTTP_TOO_BIG, so the
+    // sum can't overflow.
+    u64 body_most = limit < HTTP_TOO_BIG ? limit : HTTP_TOO_BIG;
+    u64 most = body_most + body_most / 8 + (u64)HTTP_MAX_HEADER_BYTES;
+    // Read into an array on the heap, which grows as the answer does, room
+    // left at its start for arena_adopt to hand it to the arena whole: never
+    // copied, as a copy would hold an archive of up to 1 GiB twice at once.
+    Array<u8> raw = {};
+    for (s64 i = 0; i < ARENA_ADOPT_ROOM; i++) array_add(&raw, (u8)0);
+    bool headers_looked_at = false;
+    for (;;) {
+        if (raw.count == raw.capacity) {
+            // Its room for the answer doubled, at least to the headers' 64
+            // KiB, but never past one byte more than `most`, which is
+            // enough to see it's past.
+            u64 room = (u64)(raw.capacity - ARENA_ADOPT_ROOM) * 2;
+            if (room < (u64)HTTP_MAX_HEADER_BYTES) room = HTTP_MAX_HEADER_BYTES;
+            if (room > most) room = most + 1;
+            array_reserve(&raw, ARENA_ADOPT_ROOM + (s64)room);
+        }
+        s64 got = read(context, raw.data + raw.count, raw.capacity - raw.count, failure);
+        if (got < 0) {
+            array_free(&raw);
+            return false;
+        }
+        if (got == 0) break;
+        raw.count += got;
+        u64 held = (u64)(raw.count - ARENA_ADOPT_ROOM);
+        if (held > most) {
+            *failure = {NET_ANSWER, http_too_big(a, limit)};
+            array_free(&raw);
+            return false;
+        }
+        if (!headers_looked_at && held > (u64)HTTP_MAX_HEADER_BYTES) {
+            // The headers must have ended by now: an answer refused on what
+            // it holds is refused, whatever more would come. Only `cut
+            // short` waits for the rest.
+            headers_looked_at = true;
+            Http_Response so_far = {};
+            String why = {};
+            String held_text = {raw.data + ARENA_ADOPT_ROOM, (s64)held};
+            if (!http_parse_response(a, host, held_text, limit, &so_far, &why) && !string_eq(why, str(http_cut_short))) {
+                *failure = {NET_ANSWER, why};
+                array_free(&raw);
+                return false;
+            }
+        }
+    }
+    String answer = arena_adopt(a, &raw);
+    String why = {};
+    if (!http_parse_response(a, host, answer, limit, response, &why)) {
+        *failure = {NET_ANSWER, why};
+        return false;
+    }
+    return true;
 }
