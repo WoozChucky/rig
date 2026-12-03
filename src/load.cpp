@@ -953,7 +953,11 @@ static String no_module_message(Arena *a, String name, Array<String> looked) {
 // loading arena: a plain #load would put the library's file in the holder's
 // scope, the via rule sidestepped. Its copy is one only when rig vendor
 // made it (module_find): a modules/NAME without the marker is the
-// program's own module. *library is the module's side, module_find's.
+// program's own module. A copy rig vendor made of another tree than its
+// line's (vendored_copy's VENDORED_STALE), by its identity, of a line the
+// holder may import, is refused too, with the stale copy's message, as
+// that #import would be: a plain #load would build the old files. *library
+// is the module's side, module_find's.
 static String module_loaded(Loading *l, String loaded, File_Key key, s32 holder, String *refused, s64 *library) {
     *library = IMPORTER_PROGRAM;
     if (l->has_own_module && same_key(key, l->own_module_key)) return l->project.own_module;
@@ -967,18 +971,27 @@ static String module_loaded(Loading *l, String loaded, File_Key key, s32 holder,
     // Each locked library the holder's side may not import: its two
     // module.rig files are compared with this one, as the directory's name
     // can be another spelling of the copy's (on Windows in another case, or
-    // through a link), or the tree's sha256-HEX. Any other module.rig in a
-    // directory of its name is a plain #load's file (module_find, below,
-    // gives none).
+    // through a link), or the tree's sha256-HEX; and of each it may, its
+    // copy, for a stale one. Any other module.rig in a directory of its
+    // name is a plain #load's file (module_find, below, gives none).
     s64 importer = importer_of(l, holder);
     for (s64 k = 0; k < l->project.dependencies.count; k++) {
         const Lock_Dependency *line = &l->project.dependencies.data[k];
         String why = {};
-        if (lock_import_allowed(arena, &l->project, importer, line, &why)) continue;
+        bool allowed = lock_import_allowed(arena, &l->project, importer, line, &why);
         String modules = path_join(arena, l->project.directory, str("modules"));
         String copy = module_in_place(arena, modules, line->name);
         bool is_copy = copy.count && vendored(arena, modules, line->name) &&
                        same_key(file_key(arena, l->directory, copy), key);
+        // A line the holder may import: its copy rig vendor made of another
+        // tree is refused, as its #import is (module_find), whatever path
+        // names it, so the old files aren't built in the holder's scope.
+        String stale = {};
+        if (allowed && is_copy && vendored_copy(arena, l->project.directory, line, &stale) == VENDORED_STALE) {
+            *refused = stale;
+            return {};
+        }
+        if (allowed) continue;
         bool is_tree = false;
         if (l->project.cache.count) {
             String tree = path_join(arena, cache_tree_path(arena, l->project.cache, line->checksum), str("module.rig"));
@@ -994,10 +1007,11 @@ static String module_loaded(Loading *l, String loaded, File_Key key, s32 holder,
     while (directory_start > 0 && absolute.data[directory_start - 1] != MODULE_SEPARATOR) directory_start--;
     String directory = string_slice(absolute, directory_start, directory_end - directory_start);
     if (!is_module_name(directory)) return {};
-    // A locked module that can't be used (module_find's *why) is no module
-    // this file could be: the #load is a plain one. A cached tree's
-    // module.rig is in a directory named sha256-HEX, no module's name, so a
-    // #load of it is never an #import, as above.
+    // A locked module that can't be used (module_find's *why), but a stale
+    // copy, refused above, is no module this file could be: the #load is a
+    // plain one. A cached tree's module.rig is in a directory named
+    // sha256-HEX, no module's name, so a #load of it is never an #import,
+    // as above.
     Array<String> looked = {};
     String unused = {};
     s64 side = IMPORTER_PROGRAM;

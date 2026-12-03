@@ -129,7 +129,10 @@
 // import (lock_import_allowed), by its identity its copy rig vendor made in
 // the project's modules/ or its tree's in the cache, is refused with that
 // #import's message, as the #load would put the library's file in the
-// holder's scope (module_loaded).
+// holder's scope (module_loaded); and a #load of the copy rig vendor made
+// of a line it may import, when the copy is another tree's
+// (vendored_copy), is refused with the stale copy's message, as its
+// #import is, so the old files aren't built.
 // Each #import records the scope it imports (Ast_Load.imports): the
 // program's when the module.rig is the main file or a further file, which
 // then takes the module's name (Ast_Scope.imported_as). A file that a

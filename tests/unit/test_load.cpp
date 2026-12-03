@@ -4062,10 +4062,10 @@ TEST(module_find_stale_vendored_copy) {
     // where it would be the line's, from the program's side and from a
     // library's, naming both tags, or both trees at one tag, and the
     // lookup ends there; so is one whose marker isn't one of the line's,
-    // or can't be read. A copy of the line's tree, whatever its URL, is
-    // the line's. A via line's stale copy is no matter to the program,
-    // which may not import the line: it's passed over, and the via
-    // refusal said.
+    // or can't be read, and a #load of a stale copy's module.rig. A copy of
+    // the line's tree, whatever its URL, is the line's. A via line's stale
+    // copy is no matter to the program, which may not import the line:
+    // it's passed over, and the via refusal said.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "module_find_stale_vendored_copy");
     Module_Places places = test_places(&a, dir);
@@ -4138,6 +4138,15 @@ TEST(module_find_stale_vendored_copy) {
                                   str("#import \"json\";\n#import \"greet\";\nmain :: () {}\n"), &options);
     CHECK_STR(messages(&a, &d), string_cstr(&a, string_printf(&a, "2:9: %s\n1:9: %s\n", greet_stale, greet_stale)));
     CHECK(tree->lost_a_file);
+    diag_free(&d);
+    // And at a #load of the stale copy's module.rig, which is the #import's
+    // file: refused as the #import is, so the old files aren't built.
+    d = {};
+    tree = load_program(&a, &d, str(in_directory(&a, dir, "p/main.rig")),
+                        str("#load \"modules/greet/module.rig\";\nmain :: () {}\n"), &options);
+    CHECK_STR(messages(&a, &d), string_cstr(&a, string_printf(&a, "1:7: %s\n", greet_stale)));
+    CHECK(tree->lost_a_file);
+    CHECK_EQ(d.files.count, 1);
     diag_free(&d);
     arena_free(&a);
 }
