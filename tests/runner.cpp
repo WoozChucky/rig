@@ -342,14 +342,23 @@
 // said, the others run all the same. With a debugger script, NAME.gdb and
 // NAME.cdb, both builds then run under the host's debugger as a tests/debug
 // program does, below, held to NAME.gdb.expect or NAME.cdb.expect. A
-// program needs the host's two files of raylib's library in
-// modules/raylib/lib, which a checkout has once scripts/get_raylib.bat or
-// get_raylib.sh has built them, and on Linux libX11 and libGL, found as rig
-// finds a #system_library (spec 10.6): without them it's said as SKIP,
-// with the reason (naming the get_raylib script when it's the libraries
-// that are missing), and counted, unless
-// RIG_RAYLIB_TESTS is "required", when it fails with that reason
-// (raylib_gate).
+// program that opens a window (`window`, which draws a frame and reads its
+// pixels back) isn't interpreted, as the window would open in
+// bin/unit-tests. It draws on a software OpenGL, Mesa's llvmpipe, which
+// the section asks for from its start for every program the runner starts
+// (GALLIUM_DRIVER=llvmpipe on Windows, LIBGL_ALWAYS_SOFTWARE=1 on Linux);
+// on Windows Mesa's opengl32.dll and libgallium_wgl.dll, from RIG_MESA_DIR
+// or else deps/mesa-windows, where scripts/get_mesa.bat puts them, are
+// copied next to each build before it runs. A program needs the host's two
+// files of raylib's library in modules/raylib/lib, which a checkout has
+// once scripts/get_raylib.bat or get_raylib.sh has built them, and on Linux
+// libX11 and libGL, found as rig finds a #system_library (spec 10.6); a
+// window also needs, on Linux, an X server, which DISPLAY names (Xvfb's
+// under xvfb-run, or WSLg's), and on Windows Mesa's two files
+// (display_unavailable). Without them it's said as SKIP, with the reason
+// (naming the get_raylib or get_mesa script when it's their files that are
+// missing), and counted, unless RIG_RAYLIB_TESTS is "required", when it
+// fails with that reason (raylib_gate).
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
@@ -6772,11 +6781,51 @@ static String raylib_unavailable(Arena *a) {
     return {};
 }
 
+// Mesa's two files of its OpenGL for Windows, which scripts\get_mesa.bat
+// puts in RIG_MESA_DIR or deps\mesa-windows: opengl32.dll, which Windows
+// loads from a program's directory before System32's, opengl32.dll not
+// being one of the DLLs it always takes from there (KnownDLLs), and
+// libgallium_wgl.dll, its renderers, llvmpipe among them, which
+// opengl32.dll loads from beside itself. Named on both hosts, as
+// raylib_program_test copies them on either when it's given a directory.
+static const char *MESA_FILES[] = {"opengl32.dll", "libgallium_wgl.dll"};
+
+// Why a raylib program that opens a window can't open it here, or {} when
+// it can, once raylib_unavailable has found nothing missing. On Linux the
+// window needs an X server, which a non-empty DISPLAY names: Xvfb's under
+// xvfb-run, as CI runs the tests, or WSLg's, which WSL sets itself, its
+// OpenGL then drawn by Mesa's llvmpipe (LIBGL_ALWAYS_SOFTWARE, raylib_tests);
+// *mesa is {}. On Windows it needs Mesa's two files (MESA_FILES) in
+// RIG_MESA_DIR, or else, when that's unset or empty, deps\mesa-windows, from
+// the current directory, the checkout's root, as get_mesa.bat's default is:
+// *mesa is then that directory, absolute, from which raylib_program_test
+// copies them beside the program, so the window draws on the CPU however
+// the machine's own OpenGL is, or whether it has one.
+static String display_unavailable([[maybe_unused]] Arena *a, String *mesa) {
+    *mesa = {};
+#ifdef _WIN32
+    String dir = {};
+    if (!os_environment(a, str("RIG_MESA_DIR"), &dir) || !dir.count) dir = str("deps\\mesa-windows");
+    dir = path_absolute(a, os_current_directory(a), dir, true);
+    for (const char *file : MESA_FILES) {
+        if (!os_is_file(path_join(a, dir, str(file)))) {
+            return string_printf(a, "there's no Mesa in " STR_FMT "; run scripts\\get_mesa.bat", STR_ARG(dir));
+        }
+    }
+    *mesa = dir;
+#else
+    const char *display = getenv("DISPLAY");
+    if (!display || !*display) return str("DISPLAY isn't set; run the tests under xvfb-run");
+#endif
+    return {};
+}
+
 // The raylib program tests/raylib/NAME, which can't be tested here for the
-// reason `why` (raylib_unavailable): a failure, `WHY (RIG_RAYLIB_TESTS is
-// required)`, when RIG_RAYLIB_TESTS is "required"; otherwise said as SKIP
-// and counted, as a network case is without RIG_NETWORK_TESTS, so a
-// checkout where get_raylib hasn't run passes.
+// reason `why` (raylib_unavailable, display_unavailable): a failure, `WHY
+// (RIG_RAYLIB_TESTS is required)`, when RIG_RAYLIB_TESTS is "required";
+// otherwise said as SKIP and counted, as a network case is without
+// RIG_NETWORK_TESTS, so a checkout where get_raylib (or get_mesa) hasn't
+// run passes.
 static void raylib_gate(const char *name, String why, s64 *passed, s64 *failed, s64 *skipped) {
     if (!raylib_required()) {
         printf("SKIP tests/raylib/%s: " STR_FMT "\n", name, STR_ARG(why));
@@ -6909,18 +6958,22 @@ static String with_failure(Arena *a, String list, String why) {
     return string_printf(a, STR_FMT "\n  " STR_FMT, STR_ARG(list), STR_ARG(why));
 }
 
-// A raylib program, tests/raylib/NAME.rig, once raylib_unavailable has
-// found nothing missing: rig check of it prints nothing and exits 0; then
-// each build, `RIG build tests/raylib/NAME.rig -o DIR/NAME --quiet`, DIR
-// being .build/tests/raylib/NAME/static, then .build/tests/raylib/NAME/dynamic
+// A raylib program, tests/raylib/NAME.rig, once raylib_unavailable (and,
+// for a window, display_unavailable) has found nothing missing: rig check
+// of it prints nothing and exits 0; then each build, `RIG build
+// tests/raylib/NAME.rig -o DIR/NAME --quiet`, DIR being
+// .build/tests/raylib/NAME/static, then .build/tests/raylib/NAME/dynamic
 // with --dynamic raylib, each emptied and made first (rig build makes no
 // program's directory), and the programs' own, as a window program's has
 // Mesa's DLLs beside it, which a shared one would leave beside the next
 // program's; each must exit 0 and print nothing, leave next to the program
-// no dynamic library, or with --dynamic raylib exactly RAYLIB_COPIED, link
-// to only what raylib_program_links_test allows, and, run by its absolute
-// path, so only its own directory can hold its libraries, print NAME.out,
-// nothing on stderr, and exit 0. raylib's own library is read first
+// no dynamic library, or with --dynamic raylib exactly RAYLIB_COPIED, and
+// link to only what raylib_program_links_test allows. Then, given `mesa`, a
+// directory holding Mesa's two files (MESA_FILES), as display_unavailable
+// gives one on Windows, both are copied next to the program; and the
+// program, run by its absolute path, so only its own directory can hold its
+// libraries, must print NAME.out, nothing on stderr, and exit 0, within
+// TIMEOUT, so a window that hangs fails. raylib's own library is read first
 // (raylib_library_test). Unless the program opens a window (`window`),
 // `UNIT_TESTS --interpret tests/raylib/NAME.rig` must print the same, its
 // #run and main calling raylib through its dynamic library: a window would
@@ -6934,7 +6987,7 @@ static String with_failure(Arena *a, String list, String why) {
 // not, a line for each run that went wrong; with *debugger_skipped set when
 // the debugger can't be started and isn't required, the rest being tested
 // all the same.
-static String raylib_program_test(Arena *a, String rig, String unit_tests, const char *name, bool window,
+static String raylib_program_test(Arena *a, String rig, String unit_tests, const char *name, bool window, String mesa,
                                   bool *debugger_skipped) {
     *debugger_skipped = false;
     String source = string_printf(a, "tests/raylib/%s.rig", name);
@@ -7032,6 +7085,18 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
         why = raylib_program_links_test(a, executable, string_cstr(a, string_printf(a, "%s's program", what)), dynamic);
         if (why.count) return with_failure(a, wrong, why);
 
+        // Mesa's OpenGL beside the program, once what rig build left there
+        // has been checked; copied as copy_program copies, in an arena of its
+        // own, as libgallium_wgl.dll is tens of megabytes.
+        for (s64 i = 0; i < 2 && mesa.count; i++) {
+            String from = path_join(a, mesa, str(MESA_FILES[i]));
+            if (!copy_program(a, from, path_join(a, dir, str(MESA_FILES[i])))) {
+                return with_failure(a, wrong,
+                                    string_printf(a, "couldn't copy " STR_FMT " next to the program: " STR_FMT,
+                                                  STR_ARG(from), STR_ARG(os_error_message(a))));
+            }
+        }
+
         argv = {};
         array_add(&argv, path_absolute(a, os_current_directory(a), executable, HOST_IS_WINDOWS));
         Process_Result ran = {};
@@ -7084,12 +7149,28 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
 // written again for its own system on either host, since one host's clang
 // writes the other's with --target (spec 10.10), and the check's own check;
 // on Linux, system_library_here's own check; then tests/raylib's programs
-// (raylib_program_test), each named here, `colors` alone so far, and
-// reported as tests/raylib/NAME, or, when raylib_unavailable says why it
-// can't be, skipped or failed by raylib_gate. A program whose debugger
-// couldn't be started (and isn't required) is said as SKIP and counted, the
-// rest of it reported, as a tests/libraries case is.
+// (raylib_program_test), each named here with whether it opens a window,
+// and reported as tests/raylib/NAME, or, when raylib_unavailable (or, for a
+// window, display_unavailable) says why it can't be, skipped or failed by
+// raylib_gate. A program whose debugger couldn't be started (and isn't
+// required) is said as SKIP and counted, the rest of it reported, as a
+// tests/libraries case is.
+//
+// Every program started from here on gets a software OpenGL, Mesa's
+// llvmpipe, so a window draws the same on any machine, a GPU or none:
+// GALLIUM_DRIVER=llvmpipe on Windows, where Mesa would otherwise take the
+// GPU through D3D12, on which tests/raylib/window was seen to die with
+// 0x80070057 before it printed anything, and a program that only opened
+// and closed a window to hang in CloseWindow (TIMEOUT bounds each run);
+// LIBGL_ALWAYS_SOFTWARE=1 on Linux, where libGL is Mesa's. Only Mesa reads
+// either, so the later sections' programs, which open no window, aren't
+// changed by them.
 static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
+#ifdef _WIN32
+    variable_set(a, "GALLIUM_DRIVER", "llvmpipe");
+#else
+    variable_set(a, "LIBGL_ALWAYS_SOFTWARE", "1");
+#endif
     report("the bindings check passes a version alone and fails any other byte", raylib_bindings_check_test(a), passed,
            failed);
     report("modules/raylib/raylib_windows.rig is what rig bindings writes",
@@ -7101,21 +7182,28 @@ static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s
            failed);
 #endif
 
-    const char *name = "colors";
-    String why = raylib_unavailable(a);
-    if (why.count) {
-        raylib_gate(name, why, passed, failed, skipped);
-        return;
+    const char *names[] = {"colors", "window"};
+    const bool opens_window[] = {false, true};
+    String unavailable = raylib_unavailable(a);
+    for (s64 i = 0; i < 2; i++) {
+        const char *name = names[i];
+        String mesa = {};
+        String why = unavailable;
+        if (!why.count && opens_window[i]) why = display_unavailable(a, &mesa);
+        if (why.count) {
+            raylib_gate(name, why, passed, failed, skipped);
+            continue;
+        }
+        bool debugger_skipped = false;
+        why = raylib_program_test(a, rig, unit_tests, name, opens_window[i], mesa, &debugger_skipped);
+        if (debugger_skipped) {
+            printf("SKIP debug tests/raylib/%s: " STR_FMT "\n", name, STR_ARG(why));
+            fflush(stdout);
+            (*skipped)++;
+            why = {};
+        }
+        report(string_cstr(a, string_printf(a, "tests/raylib/%s", name)), why, passed, failed);
     }
-    bool debugger_skipped = false;
-    why = raylib_program_test(a, rig, unit_tests, name, false, &debugger_skipped);
-    if (debugger_skipped) {
-        printf("SKIP debug tests/raylib/%s: " STR_FMT "\n", name, STR_ARG(why));
-        fflush(stdout);
-        (*skipped)++;
-        why = {};
-    }
-    report(string_cstr(a, string_printf(a, "tests/raylib/%s", name)), why, passed, failed);
 }
 
 // --- Libraries: the test archives and rig fetch ------------------------------

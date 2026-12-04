@@ -1,0 +1,73 @@
+// A raylib window, from the module that ships with rig (spec 10.11), the
+// runner building this program statically and with --dynamic raylib and
+// running both, never interpreted: a window would open in bin/unit-tests.
+// It runs on a software OpenGL, so it runs where there's no GPU: on Windows
+// Mesa's llvmpipe, whose opengl32.dll the runner copies beside each build
+// (scripts\get_mesa.bat), and on Linux the X server's (Xvfb in CI, WSLg
+// locally) with LIBGL_ALWAYS_SOFTWARE=1, which the runner sets.
+//
+// The window is hidden and 64 by 64. Each of three frames draws into a
+// render texture, blue with a red left half, which EndTextureMode flushes
+// from raylib's batch, and clears the screen to green. The texture is read
+// back with LoadImageFromTexture, and the screen with LoadImageFromScreen
+// in the last frame, before its EndDrawing, while the back buffer just
+// cleared is defined (after the swap it isn't). The program prints the
+// pixels it read, then, if one is wrong, why, and ends with status 1, as
+// it does when the window can't open: what a missing or broken OpenGL
+// looks like.
+#import "raylib";
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+exit :: (status: s32) #foreign libc;
+
+// Ends the program with status 1 unless `got` is `want`, the colour
+// `name`, in red, green and blue (alpha is always 255 here), saying where
+// `what` the pixel is.
+expect_colour :: (what: *u8, got: Color, want: Color, name: *u8) {
+    if got.r == want.r && got.g == want.g && got.b == want.b { return; }
+    printf("%s is %d %d %d, not %s's %d %d %d\n", what, cast(s32) got.r, cast(s32) got.g, cast(s32) got.b, name,
+           cast(s32) want.r, cast(s32) want.g, cast(s32) want.b);
+    exit(1);
+}
+
+main :: () {
+    SetTraceLogLevel(LOG_WARNING);
+    SetConfigFlags(FLAG_WINDOW_HIDDEN);
+    InitWindow(64, 64, "rig raylib test");
+    if !IsWindowReady() {
+        printf("raylib couldn't open a window: no OpenGL 3.3 here?\n");
+        exit(1);
+    }
+    target := LoadRenderTexture(64, 64);
+    if !IsRenderTextureValid(target) {
+        printf("raylib couldn't make a render texture\n");
+        exit(1);
+    }
+    screen: Image;
+    for frame: 1..3 {
+        BeginTextureMode(target);
+        ClearBackground(BLUE);
+        DrawRectangle(0, 0, 32, 64, RED);
+        EndTextureMode();
+        BeginDrawing();
+        ClearBackground(GREEN);
+        if frame == 3 { screen = LoadImageFromScreen(); }
+        EndDrawing();
+    }
+
+    image := LoadImageFromTexture(target.texture);
+    left := GetImageColor(image, 8, 8);
+    right := GetImageColor(image, 56, 8);
+    on_screen := GetImageColor(screen, 8, 8);
+    printf("left %d %d %d right %d %d %d\n", cast(s32) left.r, cast(s32) left.g, cast(s32) left.b,
+           cast(s32) right.r, cast(s32) right.g, cast(s32) right.b);
+    printf("screen %d %d %d\n", cast(s32) on_screen.r, cast(s32) on_screen.g, cast(s32) on_screen.b);
+    expect_colour("the render texture's left half", left, RED, "RED");
+    expect_colour("the render texture's right half", right, BLUE, "BLUE");
+    expect_colour("the screen", on_screen, GREEN, "GREEN");
+
+    UnloadImage(screen);
+    UnloadImage(image);
+    UnloadRenderTexture(target);
+    CloseWindow();
+}
