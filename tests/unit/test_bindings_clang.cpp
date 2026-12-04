@@ -176,12 +176,12 @@ TEST(read_numbers) {
 // with no name whose type is their record, a record named only by a field
 // with that field and its record as its parent, a struct declared inside
 // another after it, bit-fields with their widths and bit offsets, an
-// unnamed bit-field, a flexible array member, an incomplete struct, a
-// packed one's size, a struct pointing at itself, a struct declared
-// before its definition, once, where first declared, records with no name
-// that a field holds through a pointer or an array, or that only a typedef
-// of a pointer to it names, and a field's function pointer's parameter
-// names.
+// unnamed bit-field, a flexible array member, of no size, an incomplete
+// struct, a packed one's size, a struct pointing at itself, a struct
+// declared before its definition, once, where first declared, records with
+// no name that a field holds through a pointer or an array, or that only a
+// typedef of a pointer to it names, and a field's function pointer's
+// parameter names.
 TEST(read_records) {
     Arena a = arena_make();
     Bindings b = {};
@@ -295,6 +295,8 @@ TEST(read_records) {
     CHECK(data.type && data.type->kind == C_ARRAY && data.type->count == 0);
     CHECK_EQ(data.offset_bits, 32);
     CHECK_EQ(flex->size, 4);
+    // No size, clang's error, which the type option's message says so.
+    CHECK(data.size < 0);
 
     const Bind_Decl *handle = bindings_test_decl(&b, DECL_STRUCT, "Handle");
     CHECK_EQ(handle->size, -2);
@@ -437,7 +439,7 @@ TEST(read_enums) {
 // and a variable declared again more completely, read from their last
 // declaration; and each parameter's type as C spells it as it passes it,
 // an array's or a function's as a pointer, a va_list's as va_list, and a
-// result's.
+// result's, with its size, none for an incomplete struct by value.
 TEST(read_functions) {
     Arena a = arena_make();
     Bindings b = {};
@@ -472,7 +474,10 @@ TEST(read_functions) {
                           "int later_named(int x, int y);\n"
                           "extern int later_size[];\n"
                           "extern int later_size[3];\n"
-                          "void takes_callbacks(int (*cbs[2])(int), void handler(int), char *names[2]);\n",
+                          "void takes_callbacks(int (*cbs[2])(int), void handler(int), char *names[2]);\n"
+                          "struct Inc;\n"
+                          "void by_value(struct Inc s);\n"
+                          "struct Inc ret_inc(void);\n",
                           &b);
     const Bind_Decl *sum = bindings_test_decl(&b, DECL_FUNCTION, "sum");
     CHECK(sum->type && sum->type->variadic && sum->type->params.count == 1);
@@ -521,6 +526,14 @@ TEST(read_functions) {
     // A result's spelling and size, for the options file's FUNC.return.
     CHECK_STR(sum->result_spelling, "int");
     CHECK_EQ(sum->result_size, 4);
+    // An incomplete struct passed or returned by value has no size, clang's
+    // error, which the type option's message says so.
+    const Bind_Decl *by_value = bindings_test_decl(&b, DECL_FUNCTION, "by_value");
+    CHECK_STR(by_value->type->params.data[0].spelling, "struct Inc");
+    CHECK(by_value->type->params.data[0].size < 0);
+    const Bind_Decl *ret_inc = bindings_test_decl(&b, DECL_FUNCTION, "ret_inc");
+    CHECK_STR(ret_inc->result_spelling, "struct Inc");
+    CHECK(ret_inc->result_size < 0);
 
     // int (*get_cb(void))(int): no parameters of its own, its result a
     // pointer to a function of one.

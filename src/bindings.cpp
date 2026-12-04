@@ -1,8 +1,9 @@
 // bindings.cpp: rig bindings (spec 10.10, bindings.h): its command line,
-// and the command, which checks what it was given, then loads libclang,
-// reads the header with it into the C model (bindings_clang.cpp), and
-// writes the model as Rig: the names it chooses, what it skips and why,
-// and the file's text, written once it checks as Rig with C's layouts
+// and the command, which checks what it was given and reads the options
+// file, then loads libclang, reads the header with it into the C model
+// (bindings_clang.cpp), applies the options file to the model, and writes
+// the model as Rig: the names it chooses, what it skips and why, and the
+// file's text, written once it checks as Rig with C's layouts
 // (bindings_check.cpp).
 
 #include "bindings.h"
@@ -392,7 +393,9 @@ static void bindings_count_tag_use(void *context, s32 decl) {
 // is Pair_t), the typedef written as it; one with no tag takes its first
 // typedef's name, whatever else names it. A use by its tag is any
 // declaration's but the typedef's own naming of it: a field, a parameter, a
-// pointer's target, another typedef's struct Pair_s *.
+// pointer's target, another typedef's struct Pair_s *. One the options file
+// renames to one name and its typedef to another keeps its own, the typedef
+// an alias of it, so each rename is written.
 static void bindings_find_merges(Bindings_Namer *n) {
     Bindings *b = n->b;
     s32 count = (s32)b->decls.count;
@@ -419,6 +422,8 @@ static void bindings_find_merges(Bindings_Namer *n) {
     for (s32 i = 0; i < count; i++) {
         const Bind_Decl *d = &b->decls[i];
         if (!d->is_tag || d->anonymous_member || bindings_named_by_field(d) || first[i] < 0) continue;
+        const Bind_Decl *t = &b->decls[first[i]];
+        if (d->renamed.count && t->renamed.count && !string_eq(d->renamed, t->renamed)) continue;
         if (!d->c_name.count || (typedefs[i] == 1 && tag_uses[i] == 0)) {
             n->merged[i] = first[i];
             n->merged_into[first[i]] = i;
@@ -453,7 +458,8 @@ static void bindings_choose_names(Bindings_Namer *n) {
             if (d->anonymous_member || bindings_unnameable(n, i)) {
                 d->left_out = true;
             } else if (n->merged[i] >= 0) {
-                // The options file's name for it, or for its typedef.
+                // The options file's name for it, or for its typedef (one
+                // name, when both are renamed: bindings_find_merges).
                 Bind_Decl *t = &b->decls[n->merged[i]];
                 d->rig_name = d->renamed.count ? d->renamed
                               : t->renamed.count ? t->renamed
@@ -490,10 +496,11 @@ static void bindings_choose_names(Bindings_Namer *n) {
     // writes only as itself (typedef void GLvoid;, its uses *void). One the
     // options file renames is written as its record only under that name;
     // one it skips is left out only as its record, or when it names its
-    // record or enum under its own name, whose skip covers it (typedef
-    // struct X X; when skip X skips both), so one that names Rig's own type
-    // or void is listed, and what uses it is skipped (typedef unsigned char
-    // u8; skipped skips what takes a u8).
+    // record or enum under its own name and that is skipped too, whose skip
+    // covers it (typedef struct X X; when skip X skips both), so one that
+    // names Rig's own type or void, or a record renamed to its name that
+    // isn't skipped (rename struct A B, skip B), is listed, and what uses it
+    // is skipped (typedef unsigned char u8; skipped skips what takes a u8).
     for (s32 i = 0; i < count; i++) {
         Bind_Decl *d = &b->decls[i];
         if (d->kind != DECL_TYPEDEF) continue;
@@ -501,7 +508,8 @@ static void bindings_choose_names(Bindings_Namer *n) {
         bool own_name = d->renamed.count ? string_eq(text, d->renamed)
                                          : string_eq(text, d->c_name) ||
                                                string_eq(text, bindings_top_name(n, d->c_name));
-        bool own_tag = own_name && d->type && d->type->kind == C_NAMED && b->decls[d->type->decl].is_tag;
+        bool own_tag = own_name && d->type && d->type->kind == C_NAMED && b->decls[d->type->decl].is_tag &&
+                       (!d->skip_reason.count || b->decls[d->type->decl].skip_reason.count);
         if (n->merged_into[i] >= 0) {
             d->rig_name = b->decls[n->merged_into[i]].rig_name;
             d->left_out = true;
@@ -1046,8 +1054,24 @@ struct Bindings_Top_Name {
     s32 member;
 };
 
+// A line of the options file as messages show it (below).
+static String bindings_option_target(Arena *a, const Bindings_Option *o);
+
+// The options file's rename that gives a top-level name its Rig name: its
+// own, or, for a struct written under its typedef's name, the typedef's;
+// null when it's named after its C name.
+static const Bindings_Option *bindings_rename_of(const Bindings_Namer *n, Bindings_Top_Name name) {
+    const Bind_Decl *d = &n->b->decls[name.decl];
+    if (name.member >= 0) return d->members.data[name.member].rename_option;
+    if (d->rename_option) return d->rename_option;
+    s32 merged = n->merged.data[name.decl];
+    return merged >= 0 ? n->b->decls.data[merged].rename_option : nullptr;
+}
+
 // Decision 12's collisions: two top-level names alike, or one that is
-// --library's, in the header's order, the first said. False with *error.
+// --library's, in the header's order, the first said. A name the options
+// file gives is said by its line, the one to change, since renaming it
+// again would be a second line for one target. False with *error.
 static bool bindings_check_collisions(Bindings_Namer *n, String library, String *error) {
     Bindings *b = n->b;
     Table<s32> seen = {};
@@ -1065,7 +1089,14 @@ static bool bindings_check_collisions(Bindings_Namer *n, String library, String 
             Bindings_Top_Name name = here[k];
             String rig = name.member >= 0 ? d->members.data[name.member].rig_name : d->rig_name;
             String c = name.member >= 0 ? d->members.data[name.member].name : d->shown_name;
-            if (string_eq(rig, library)) {
+            const Bindings_Option *rename = bindings_rename_of(n, name);
+            if (string_eq(rig, library) && rename) {
+                *error = string_printf(n->a, STR_FMT ":%d: '" STR_FMT "' is renamed to '" STR_FMT
+                                       "', --library's name; choose another name",
+                                       STR_ARG(b->options_shown), (int)rename->line,
+                                       STR_ARG(bindings_option_target(n->a, rename)), STR_ARG(library));
+                ok = false;
+            } else if (string_eq(rig, library)) {
                 *error = string_printf(n->a, "--library " STR_FMT " names " STR_FMT "'s '" STR_FMT
                                        "' too; choose another library name",
                                        STR_ARG(library), STR_ARG(b->header_name), STR_ARG(c));
@@ -1074,19 +1105,29 @@ static bool bindings_check_collisions(Bindings_Namer *n, String library, String 
                 Bindings_Top_Name first = names[*other];
                 const Bind_Decl *f = &b->decls[first.decl];
                 String first_c = first.member >= 0 ? f->members.data[first.member].name : f->shown_name;
-                // The rename that would part them: the first's, by its C
+                // The rename that would part them: the options file's line
+                // that gives either its name, else the first's, by its C
                 // name, with its tag's keyword when that's the name.
-                const char *tag = "";
-                if (first.member < 0 && f->is_tag && n->merged[first.decl] < 0 && f->c_name.count) {
-                    tag = f->kind == DECL_STRUCT ? "struct " : f->kind == DECL_UNION ? "union " : "enum ";
+                const Bindings_Option *renamed = bindings_rename_of(n, first);
+                if (!renamed) renamed = rename;
+                String part = {};
+                if (renamed) {
+                    part = string_printf(n->a, "change the rename on " STR_FMT ":%d", STR_ARG(b->options_shown),
+                                         (int)renamed->line);
+                } else {
+                    const char *tag = "";
+                    if (first.member < 0 && f->is_tag && n->merged[first.decl] < 0 && f->c_name.count) {
+                        tag = f->kind == DECL_STRUCT ? "struct " : f->kind == DECL_UNION ? "union " : "enum ";
+                    }
+                    part = string_printf(n->a, "rename one with the options file, as in rename %s" STR_FMT " " STR_FMT
+                                         "_t",
+                                         tag, STR_ARG(first_c), STR_ARG(first_c));
                 }
                 *error = string_printf(n->a, STR_FMT "'s '" STR_FMT "' (%s) and '" STR_FMT
-                                       "' (%s) would both be '" STR_FMT "' in Rig; rename one with the options "
-                                       "file, as in rename %s" STR_FMT " " STR_FMT "_t",
+                                       "' (%s) would both be '" STR_FMT "' in Rig; " STR_FMT,
                                        STR_ARG(b->header_name), STR_ARG(first_c),
                                        bindings_kind_text(f, first.member >= 0), STR_ARG(c),
-                                       bindings_kind_text(d, name.member >= 0), STR_ARG(rig), tag, STR_ARG(first_c),
-                                       STR_ARG(first_c));
+                                       bindings_kind_text(d, name.member >= 0), STR_ARG(rig), STR_ARG(part));
                 ok = false;
             } else {
                 table_put(&seen, rig, (s32)names.count);
@@ -1384,8 +1425,8 @@ static String bindings_option_missing(Arena *a, const Bindings *b, const Binding
 
 // Applies a type line, pointing its parameter, result or field at it
 // (spec 10.10): FUNC a function's C name, STRUCT a struct's or union's tag
-// or a typedef's name; a parameter by its C name, or argN for one C leaves
-// unnamed. Why it can't be applied, or {}.
+// or a typedef's name; a parameter by its C name, or, when none has it,
+// argN for one C leaves unnamed. Why it can't be applied, or {}.
 static String bindings_apply_type(Arena *a, Bindings *b, const Bindings_Option *o) {
     s32 named = -1, function = -1, record = -1;
     for (s32 i = 0; i < (s32)b->decls.count; i++) {
@@ -1420,11 +1461,18 @@ static String bindings_apply_type(Arena *a, Bindings *b, const Bindings_Option *
         return {};
     }
     if (function >= 0) {
+        // By its C name first, so void f(int, int arg1);'s arg1 is the one
+        // C names so; then argN for one C leaves unnamed.
         C_Type *f = b->decls[function].type;
-        for (s64 k = 0; k < f->params.count; k++) {
-            C_Param *p = &f->params[k];
-            String name = p->name.count ? p->name : string_printf(a, "arg%lld", (long long)(k + 1));
-            if (!string_eq(name, o->member)) continue;
+        C_Param *p = nullptr;
+        for (s64 k = 0; k < f->params.count && !p; k++) {
+            if (string_eq(f->params[k].name, o->member)) p = &f->params[k];
+        }
+        for (s64 k = 0; k < f->params.count && !p; k++) {
+            String generated = string_printf(a, "arg%lld", (long long)(k + 1));
+            if (!f->params[k].name.count && string_eq(generated, o->member)) p = &f->params[k];
+        }
+        if (p) {
             if (p->type_option) {
                 return string_printf(a, "'" STR_FMT "' is given a type on line %d already", STR_ARG(target),
                                      (int)p->type_option->line);
@@ -1482,16 +1530,22 @@ bool bindings_apply_options(Arena *a, Bindings *b, String shown, Array<Bindings_
                     // tag. (A tag has no reason of the reader's.)
                     d->skip_reason = {};
                     d->renamed = {};
+                    d->rename_option = nullptr;
                 }
                 if (o->kind == OPTION_SKIP) d->skip_reason = reason;
-                if (o->kind == OPTION_RENAME) d->renamed = o->value;
+                if (o->kind == OPTION_RENAME) {
+                    d->renamed = o->value;
+                    d->rename_option = o;
+                }
             }
             // An enum's member, by its name alone (a skip of one is refused).
             for (s64 i = 0; !tagged && o->kind == OPTION_RENAME && i < b->decls.count; i++) {
                 Bind_Decl *d = &b->decls[i];
                 if (d->kind != DECL_ENUM) continue;
                 for (s64 m = 0; m < d->members.count; m++) {
-                    if (string_eq(d->members[m].name, o->name)) d->members[m].renamed = o->value;
+                    if (!string_eq(d->members[m].name, o->name)) continue;
+                    d->members[m].renamed = o->value;
+                    d->members[m].rename_option = o;
                 }
             }
         }

@@ -4,13 +4,15 @@
 // has no import of it, so every other command works on a machine without
 // it, and only command_bindings loads it (bindings_clang.cpp).
 //
-// bindings.cpp holds the command, and the translation of the C model to
-// Rig: names, skips and the file's text; bindings_check.cpp, the check of
-// that text as Rig, and of its layouts against clang's, before it is
-// written; bindings_clang.cpp, libclang's
-// table of functions and its loading, and the reading of a header into the
-// C model below (bindings_read_header): the header's declarations as plain
-// structs, which the rest of the command reads without libclang.
+// bindings.cpp holds the command, the options file, read and applied to
+// the model, and the translation of the C model to Rig: names, skips and
+// the file's text; bindings_check.cpp, the check of that text as Rig, of
+// the options file's types against their C types' sizes, and of its
+// layouts against clang's, before it is written; bindings_clang.cpp,
+// libclang's table of functions and its loading, and the reading of a
+// header into the C model below (bindings_read_header): the header's
+// declarations as plain structs, which the rest of the command reads
+// without libclang.
 
 #pragma once
 
@@ -288,6 +290,7 @@ struct C_Enum_Member {
     s64 value;
     u64 unsigned_value;
     String renamed;   // the options file's Rig name for it (rename), or empty
+    const Bindings_Option *rename_option;  // and the line that gives it, for messages, or null
     String rig_name;  // bindings_name's: the member's Rig name, and its constant's
 };
 
@@ -353,6 +356,7 @@ struct Bind_Decl {
                                     // it has no value for (spec 10.10), the options file's skip
                                     // (`skipped by raylib.options:3`), bindings_name's for the rest
     String renamed;                 // the options file's Rig name for it (rename), or empty
+    const Bindings_Option *rename_option;  // and the line that gives it, for messages, or null
     String file;                    // where declared, as clang names the file, for messages
     s32 line;
 
@@ -416,9 +420,11 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
 // a function's C name, and STRUCT a struct's or union's, by its tag or a
 // typedef's name, its FIELD reached through its anonymous members; PARAM is
 // a parameter's C name, or argN, N its place from 1, for one C leaves
-// unnamed. b->options holds a copy of `options`, and b->options_shown
-// `shown`. False with *error, in the arena, without the "rig: error: ", at
-// the first line, in the file's order, whose target the header lacks:
+// unnamed when no parameter's C name is argN. b->options holds a copy of
+// `options`, which each rename_option and type_option points into, and
+// b->options_shown `shown`. False with *error, in the arena, without the
+// "rig: error: ", at the first line, in the file's order, whose target the
+// header lacks:
 //   raylib.options:3: raylib.h declares no 'IsKeyDwn'
 //   raylib.options:3: 'IsKeyDown' has no parameter 'ky'
 //   raylib.options:3: 'Color' has no field 'alpha'
@@ -439,17 +445,24 @@ bool bindings_apply_options(Arena *a, Bindings *b, String shown, Array<Bindings_
 // outer and skip_reason, and the rig_name of each C_Field, C_Param and
 // C_Enum_Member of what is written. The options file's skips and renames
 // (bindings_apply_options) are kept: a struct written under its typedef's
-// name takes the typedef's skip and rename (its own rename first), and a
-// typedef skipped is left out only as its record, or when it names its
-// record or enum under its own name, whose skip covers it, so one that
-// names Rig's own type or void is listed, and what uses it is skipped. A parameter, result or field the options file gives a type is
-// written with it, its C type no reason to skip what holds it, and no need
-// for a system header's type. `library` is --library's name, which no
-// declaration may have in Rig. False with *error, in the arena, without the
-// "rig: error: " the command prints before it, when two declarations would
-// have one Rig name, or one would have the library's:
+// name takes the typedef's skip and rename, or its own rename (renamed to
+// one name and its typedef to another, it isn't written under the
+// typedef's name, the typedef being an alias of it), and a typedef skipped
+// is left out only as its record, or when it names its record or enum
+// under its own name and that is skipped too, whose skip covers it, so one
+// that names Rig's own type or void, or a record not skipped, is listed,
+// and what uses it is skipped. A parameter, result or field the options
+// file gives a type is written with it, its C type no reason to skip what
+// holds it, and no need for a system header's type. `library` is
+// --library's name, which no declaration may have in Rig. False with
+// *error, in the arena, without the "rig: error: " the command prints
+// before it, when two declarations would have one Rig name, or one would
+// have the library's; a Rig name the options file gives is said by its
+// line, the one to change:
 //   raylib.h's 'stat' (a struct) and 'stat' (a function) would both be 'stat' in Rig; rename one with the options file, as in rename struct stat stat_t
+//   raylib.h's 'CloseWindow' (a function) and 'IsKeyDown' (a function) would both be 'IsKeyDown' in Rig; change the rename on raylib.options:3
 //   --library raylib names raylib.h's 'raylib' too; choose another library name
+//   raylib.options:3: 'CloseWindow' is renamed to 'raylib', --library's name; choose another name
 bool bindings_name(Arena *a, Bindings *b, String library, String *error);
 
 // Whether Rig keeps `name` for itself (spec 10.10), so a binding can't

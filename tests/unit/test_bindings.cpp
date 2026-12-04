@@ -1261,7 +1261,8 @@ static bool bindings_test_options(Arena *a, const char *text, Array<Bindings_Opt
 // lines skipped, words split at spaces and tabs, CRLF line breaks, and a
 // last line with none. A line with a tag and one without for the same name
 // are for two targets, so both are read; so are a type line's procedure
-// type, its ',' and ':' inside its parentheses.
+// type, its ',' and ':' inside its parentheses, and C names that are Rig
+// keywords (spec A.5).
 TEST(options_read) {
     Arena a = arena_make();
     Array<Bindings_Option> options = {};
@@ -1282,6 +1283,8 @@ TEST(options_read) {
                                 "   # rename enum E Mode\n"
                                 "rename enum E Mode\n"
                                 "skip stat\n"
+                                "skip context\n"
+                                "type context.cast u32\n"
                                 "skip struct stat",
                                 &options, &error));
     CHECK_STR(error, "");
@@ -1302,7 +1305,9 @@ TEST(options_read) {
         {OPTION_RENAME, 12, "union", "U", "", "Either"},
         {OPTION_RENAME, 14, "enum", "E", "", "Mode"},
         {OPTION_SKIP, 15, "", "stat", "", ""},
-        {OPTION_SKIP, 16, "struct", "stat", "", ""},
+        {OPTION_SKIP, 16, "", "context", "", ""},
+        {OPTION_TYPE, 17, "", "context", "cast", "u32"},
+        {OPTION_SKIP, 18, "struct", "stat", "", ""},
     };
     CHECK_EQ(options.count, (s64)(sizeof expected / sizeof expected[0]));
     for (s64 i = 0; i < options.count && i < (s64)(sizeof expected / sizeof expected[0]); i++) {
@@ -1496,8 +1501,9 @@ static void bindings_options_model(Arena *a, Bindings *b) {
 // constant; and a rename with a tag beside one without for one name, each
 // for its own declaration. Then, on models of their own: a line with a tag
 // beside one of the other kind without; a type line taking away its C
-// type's reason to be skipped; renames and skips through typedefs; and a
-// procedure type given to a result, and a type to a renamed function.
+// type's reason to be skipped, its skip's and its need of a system header's
+// type; C names that are Rig keywords; renames and skips through typedefs;
+// and a procedure type given to a result, and a type to a renamed function.
 TEST(options_apply) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1652,10 +1658,77 @@ TEST(options_apply) {
                                                  "ld :: () -> float64 #foreign lib;\n");
     array_free(&options);
 
-    // A struct written under its typedef's name takes its own rename first,
-    // then its typedef's; and a typedef of a struct's own name, which keeps
-    // its tag for a use of it, is left out when both are renamed, as it is
-    // when neither is, and listed once when both are skipped.
+    // Nor of a skip of what their C types name, a skipped typedef; nor do
+    // they need a system header's type, which nothing else needs, so it
+    // isn't written.
+    //   typedef void (*Log)(int level, va_list args);
+    //   struct H { Log cb; FILE *fp; };
+    //   Log get_log(void);
+    //   void use_file(FILE *fp);
+    //   FILE, a system header's struct
+    Bindings uses = {};
+    s32 log = bindings_model_typedef(
+        &uses, "Log",
+        bindings_model_pointer(&a, bindings_model_function(&a, nullptr, false,
+                                                           {{"level", bindings_model_int(&a, 4, true)},
+                                                            {"args", bindings_model_type(&a, C_VA_LIST)}})));
+    s32 holder = bindings_model_record(&uses, DECL_STRUCT, "H", 16, 8);
+    s32 file = bindings_model_record(&uses, DECL_STRUCT, "FILE", 8, 8);
+    uses.decls[file].from_system = true;
+    bindings_model_field(&uses, file, "handle", bindings_model_pointer(&a, bindings_model_type(&a, C_VOID)), 0);
+    bindings_model_field(&uses, holder, "cb", bindings_model_named(&a, log), 0);
+    bindings_model_field(&uses, holder, "fp", bindings_model_pointer(&a, bindings_model_named(&a, file)), 64);
+    bindings_model_function_decl(&uses, "get_log", bindings_model_function(&a, bindings_model_named(&a, log), false));
+    bindings_model_function_decl(
+        &uses, "use_file",
+        bindings_model_function(&a, nullptr, false, {{"fp", bindings_model_pointer(&a, bindings_model_named(&a, file))}}));
+    CHECK(bindings_test_options(&a, "type H.cb *void\ntype H.fp *void\ntype get_log.return *void\ntype use_file.fp *void\n",
+                                &options, &error));
+    CHECK(bindings_apply_options(&a, &uses, str("my.options"), options, &error));
+    bindings_model_name(&a, &uses);
+    CHECK_STR(bindings_model_skipped(&a, &uses), "Log: it takes a va_list\n");
+    CHECK_STR(bindings_model_body(&a, &uses), "H :: struct {\n"
+                                              "    cb: *void;\n"
+                                              "    fp: *void;\n"
+                                              "}\n"
+                                              "\n"
+                                              "get_log :: () -> *void #foreign lib;\n"
+                                              "use_file :: (fp: *void) #foreign lib;\n");
+    array_free(&options);
+
+    // A C name that is a Rig keyword is the options file's target by its C
+    // name, which Rig writes with a trailing _.
+    //   struct S { int context; };
+    //   void context(int cast);
+    //   void defer(void);
+    //   void cast(void);
+    Bindings keywords = {};
+    s32 s = bindings_model_record(&keywords, DECL_STRUCT, "S", 4, 4);
+    bindings_model_field(&keywords, s, "context", bindings_model_int(&a, 4, true), 0);
+    bindings_model_function_decl(&keywords, "context",
+                                 bindings_model_function(&a, nullptr, false, {{"cast", bindings_model_int(&a, 4, true)}}));
+    bindings_model_function_decl(&keywords, "defer", bindings_model_function(&a, nullptr, false));
+    bindings_model_function_decl(&keywords, "cast", bindings_model_function(&a, nullptr, false));
+    CHECK(bindings_test_options(&a, "type S.context u32\ntype context.cast u32\nskip defer\nrename cast to_type\n",
+                                &options, &error));
+    CHECK(bindings_apply_options(&a, &keywords, str("my.options"), options, &error));
+    CHECK_STR(error, "");
+    bindings_model_name(&a, &keywords);
+    CHECK_STR(bindings_model_skipped(&a, &keywords), "defer: skipped by my.options:3\n");
+    CHECK_STR(bindings_model_body(&a, &keywords), "S :: struct {\n"
+                                                  "    context_: u32;\n"
+                                                  "}\n"
+                                                  "\n"
+                                                  "context_ :: (cast_: u32) #foreign lib \"context\";\n"
+                                                  "to_type :: () #foreign lib \"cast\";\n");
+    array_free(&options);
+
+    // A struct written under its typedef's name takes the typedef's rename,
+    // or its own; renamed both ways, to two names, it is written under its
+    // own, and the typedef as an alias of it. A typedef of a struct's own
+    // name, which keeps its tag for a use of it, is left out when both are
+    // renamed, as it is when neither is, and listed once when both are
+    // skipped.
     //   typedef struct Pair_s { int a, b; } Pair_t;
     //   int UsePair(Pair_t pair);
     //   struct X { int x; };
@@ -1682,7 +1755,7 @@ TEST(options_apply) {
                                        "UsePair :: (pair: P) -> s32 #foreign lib;\n"
                                        "\n%s",
                                        xs))},
-        {"rename Pair_t P\nrename struct Pair_s Q\nrename X Y\n", "",
+        {"rename struct Pair_s Q\nrename X Y\n", "",
          string_cstr(&a, string_printf(&a,
                                        "Q :: struct {\n"
                                        "    a: s32;\n"
@@ -1690,6 +1763,17 @@ TEST(options_apply) {
                                        "}\n"
                                        "\n"
                                        "UsePair :: (pair: Q) -> s32 #foreign lib;\n"
+                                       "\n%s",
+                                       xs))},
+        {"rename Pair_t P\nrename struct Pair_s Q\nrename X Y\n", "",
+         string_cstr(&a, string_printf(&a,
+                                       "Q :: struct {\n"
+                                       "    a: s32;\n"
+                                       "    b: s32;\n"
+                                       "}\n"
+                                       "\n"
+                                       "P :: Q;\n"
+                                       "UsePair :: (pair: P) -> s32 #foreign lib;\n"
                                        "\n%s",
                                        xs))},
         {"skip X\nskip Pair_t\n",
@@ -1725,6 +1809,39 @@ TEST(options_apply) {
         bindings_model_name(&a, &pairs);
         CHECK_STR(bindings_model_skipped(&a, &pairs), c.skipped);
         CHECK_STR(bindings_model_body(&a, &pairs), c.body);
+        array_free(&options);
+    }
+
+    // A typedef skipped whose struct, not skipped, is renamed to the
+    // typedef's name is listed, and what uses it is skipped: the struct's
+    // skip doesn't cover it.
+    //   struct A { int x; };
+    //   typedef struct A B;
+    //   void useA(struct A *a);
+    //   void useB(B *b);
+    const char *onto[] = {"rename struct A B\nskip B\n", "rename A B\nskip B\n"};
+    for (const char *text : onto) {
+        Bindings ab = {};
+        s32 rec = bindings_model_record(&ab, DECL_STRUCT, "A", 4, 4);
+        bindings_model_field(&ab, rec, "x", bindings_model_int(&a, 4, true), 0);
+        s32 alias = bindings_model_typedef(&ab, "B", bindings_model_named(&a, rec));
+        bindings_model_function_decl(
+            &ab, "useA",
+            bindings_model_function(&a, nullptr, false, {{"a", bindings_model_pointer(&a, bindings_model_named(&a, rec))}}));
+        bindings_model_function_decl(
+            &ab, "useB",
+            bindings_model_function(&a, nullptr, false,
+                                    {{"b", bindings_model_pointer(&a, bindings_model_named(&a, alias))}}));
+        CHECK(bindings_test_options(&a, text, &options, &error));
+        CHECK(bindings_apply_options(&a, &ab, str("my.options"), options, &error));
+        bindings_model_name(&a, &ab);
+        CHECK_STR(bindings_model_skipped(&a, &ab), "B: skipped by my.options:2\n"
+                                                   "useB: it uses 'B', which is skipped\n");
+        CHECK_STR(bindings_model_body(&a, &ab), "B :: struct {\n"
+                                                "    x: s32;\n"
+                                                "}\n"
+                                                "\n"
+                                                "useA :: (a: *B) #foreign lib;\n");
         array_free(&options);
     }
 
@@ -1838,18 +1955,23 @@ TEST(options_apply_errors) {
         array_free(&options);
     }
     // What the model has is found: a union's field, a struct's through its
-    // typedef, an unnamed parameter's argN, a result, an enum's member
-    // renamed, a struct and a function of one name parted by the tag; and
-    // each written as its line says.
+    // typedef, an unnamed parameter's argN, and a parameter C names argN
+    // before an unnamed one, a result, an enum's member renamed, a struct
+    // and a function of one name parted by the tag; and each written as its
+    // line says.
     Bindings b = {};
     bindings_options_errors_model(&a, &b);
     bindings_model_function_decl(&b, "g",
                                  bindings_model_function(&a, nullptr, false, {{"", bindings_model_int(&a, 4, true)}}));
+    bindings_model_function_decl(&b, "h",
+                                 bindings_model_function(&a, nullptr, false,
+                                                         {{"", bindings_model_int(&a, 4, true)},
+                                                          {"arg1", bindings_model_int(&a, 4, true)}}));
     Array<Bindings_Option> options = {};
     String error = {};
     CHECK(bindings_test_options(&a,
                                 "type U.i u32\ntype T.a u32\ntype g.arg1 u32\ntype f.return u32\n"
-                                "rename KEY_A key_a\nskip struct Bits\nrename E Letters\n",
+                                "rename KEY_A key_a\nskip struct Bits\nrename E Letters\ntype h.arg1 u32\n",
                                 &options, &error));
     CHECK(bindings_apply_options(&a, &b, str("dir/my.options"), options, &error));
     CHECK_STR(error, "");
@@ -1873,8 +1995,65 @@ TEST(options_apply_errors) {
                                            "    i: u32;\n"
                                            "}\n"
                                            "\n"
-                                           "g :: (arg1: u32) #foreign lib;\n");
+                                           "g :: (arg1: u32) #foreign lib;\n"
+                                           "h :: (arg1_: s32, arg1: u32) #foreign lib;\n");
     array_free(&options);
+    arena_free(&a);
+}
+
+// Collisions the options file makes, each said by the rename's line, which
+// is the one to change: a rename onto a name the header has, a function's
+// or an enum member's, and onto --library's name, a struct's under its
+// typedef's name by its tag's rename among them.
+//   void CloseWindow(void);
+//   int IsKeyDown(int key);
+//   enum { KEY_NULL, KEY_A = 65 };
+//   int KEY_B(void);
+//   typedef struct Pair_s { int a, b; } Pair_t;
+TEST(options_collide) {
+    Arena a = arena_make();
+    struct Case {
+        const char *text, *library, *error;
+    };
+    const Case cases[] = {
+        {"rename CloseWindow IsKeyDown\n", "lib",
+         "h.h's 'CloseWindow' (a function) and 'IsKeyDown' (a function) would both be 'IsKeyDown' in Rig; change the "
+         "rename on dir/my.options:1"},
+        {"# a comment\nrename IsKeyDown CloseWindow\n", "lib",
+         "h.h's 'CloseWindow' (a function) and 'IsKeyDown' (a function) would both be 'CloseWindow' in Rig; change "
+         "the rename on dir/my.options:2"},
+        {"rename KEY_A KEY_B\n", "lib",
+         "h.h's 'KEY_A' (an enum member) and 'KEY_B' (a function) would both be 'KEY_B' in Rig; change the rename on "
+         "dir/my.options:1"},
+        {"rename IsKeyDown lib\n", "lib",
+         "dir/my.options:1: 'IsKeyDown' is renamed to 'lib', --library's name; choose another name"},
+        {"rename KEY_A lib\n", "lib", "dir/my.options:1: 'KEY_A' is renamed to 'lib', --library's name; choose another name"},
+        {"rename struct Pair_s lib\n", "lib",
+         "dir/my.options:1: 'struct Pair_s' is renamed to 'lib', --library's name; choose another name"},
+        {"rename Pair_t lib\n", "lib", "dir/my.options:1: 'Pair_t' is renamed to 'lib', --library's name; choose another name"},
+        // A name of C's, which no rename gives, is --library's to change.
+        {"rename CloseWindow close_window\n", "IsKeyDown",
+         "--library IsKeyDown names h.h's 'IsKeyDown' too; choose another library name"},
+    };
+    for (const Case &c : cases) {
+        Bindings b = {};
+        C_Type *int_type = bindings_model_int(&a, 4, true);
+        bindings_model_function_decl(&b, "CloseWindow", bindings_model_function(&a, nullptr, false));
+        bindings_model_function_decl(&b, "IsKeyDown", bindings_model_function(&a, int_type, false, {{"key", int_type}}));
+        bindings_model_enum(&b, "", bindings_model_int(&a, 4, false), {"KEY_NULL", "KEY_A"}, {0, 65});
+        bindings_model_function_decl(&b, "KEY_B", bindings_model_function(&a, int_type, false));
+        s32 pair = bindings_model_record(&b, DECL_STRUCT, "Pair_s", 8, 4);
+        bindings_model_field(&b, pair, "a", int_type, 0);
+        bindings_model_field(&b, pair, "b", int_type, 32);
+        bindings_model_typedef(&b, "Pair_t", bindings_model_named(&a, pair));
+        Array<Bindings_Option> options = {};
+        String error = {};
+        CHECK(bindings_test_options(&a, c.text, &options, &error));
+        CHECK(bindings_apply_options(&a, &b, str("dir/my.options"), options, &error));
+        CHECK(!bindings_name(&a, &b, str(c.library), &error));
+        CHECK_STR(error, c.error);
+        array_free(&options);
+    }
     arena_free(&a);
 }
 
