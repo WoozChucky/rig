@@ -316,9 +316,14 @@
 // after the check's own check (raylib_bindings_check_test), reported as
 // `the bindings check passes a version alone and fails any other byte`: a
 // copy of raylib_linux.rig with another version passes it, and one with a
-// byte changed in its clang arguments or its bindings fails it.
+// byte changed in its clang arguments or its bindings fails it. On Linux,
+// system_library_here's own check, reported as `a system library is a
+// file, not a dangling link or a directory`: it finds libplain.so and the
+// link libnumbered.so.6, but not dangling links or directories of those
+// names, nor a libNAME.so.N whose N isn't digits alone.
 // Then tests/raylib's programs, raylib called from the module itself, each
-// reported as tests/raylib/NAME (raylib_program_test). The libraries get
+// named in raylib_tests, so a new one is added there, and reported as
+// tests/raylib/NAME (raylib_program_test). The libraries get
 // read first: modules/raylib/lib/raylib.dll must import exactly gdi32,
 // winmm, user32, shell32, ucrtbase and kernel32, and libraylib.so's SONAME
 // must be libraylib.so.620, needing exactly libX11.so.6, libm.so.6 and
@@ -341,7 +346,8 @@
 // modules/raylib/lib, which a checkout has once scripts/get_raylib.bat or
 // get_raylib.sh has built them, and on Linux libX11 and libGL, found as rig
 // finds a #system_library (spec 10.6): without them it's said as SKIP,
-// with the reason and the script to run, and counted, unless
+// with the reason (naming the get_raylib script when it's the libraries
+// that are missing), and counted, unless
 // RIG_RAYLIB_TESTS is "required", when it fails with that reason
 // (raylib_gate).
 //
@@ -6709,8 +6715,11 @@ static bool system_library_here(Arena *a, const char *name, const char *const *d
 // system_library_here's own check, in .build/tests/system_library_here: a
 // file named libplain.so is found, and a link libnumbered.so.6 to the file
 // libnumbered.so.6.0.1; a libgone.so and libgone.so.1 that are dangling
-// links aren't, nor a libdir.so and libdir.so.2 that are directories, as
-// rig's system_library_find takes none of those.
+// links aren't, nor a libdir.so and libdir.so.2 that are directories, nor
+// the files libversioned.so.1.7.0, libletters.so.x and libletters.so12,
+// whose names past libNAME.so aren't '.' and digits alone (with no
+// libversioned.so.1 beside it, as a libGL.so.1.7.0 can be), as rig's
+// system_library_find takes none of those.
 static String system_library_here_test(Arena *a) {
     const char *directory = ".build/tests/system_library_here";
     String dir = str(directory);
@@ -6718,14 +6727,17 @@ static String system_library_here_test(Arena *a) {
     bool made = os_make_directories(path_join(a, dir, str("libdir.so"))) &&
                 os_make_directories(path_join(a, dir, str("libdir.so.2"))) &&
                 os_write_file(path_join(a, dir, str("libplain.so")), {}) &&
-                os_write_file(path_join(a, dir, str("libnumbered.so.6.0.1")), {});
+                os_write_file(path_join(a, dir, str("libnumbered.so.6.0.1")), {}) &&
+                os_write_file(path_join(a, dir, str("libversioned.so.1.7.0")), {}) &&
+                os_write_file(path_join(a, dir, str("libletters.so.x")), {}) &&
+                os_write_file(path_join(a, dir, str("libletters.so12")), {});
     const char *links[][2] = {
         {"libnumbered.so.6", "libnumbered.so.6.0.1"}, {"libgone.so", "nowhere"}, {"libgone.so.1", "nowhere"}};
     for (s64 i = 0; i < 3 && made; i++) {
         made = symlink(links[i][1], string_cstr(a, path_join(a, dir, str(links[i][0])))) == 0;
     }
     if (!made) return string_printf(a, "couldn't make " STR_FMT "'s files", STR_ARG(dir));
-    const char *found[] = {"plain", "numbered"}, *not_found[] = {"gone", "dir"};
+    const char *found[] = {"plain", "numbered"}, *not_found[] = {"gone", "dir", "versioned", "letters"};
     for (const char *name : found) {
         if (!system_library_here(a, name, &directory, 1)) return string_printf(a, "lib%s isn't found", name);
     }
@@ -6917,7 +6929,8 @@ static String with_failure(Arena *a, String list, String why) {
 // each build then runs under the host's debugger, what it prints held to
 // the script's .expect, as a tests/debug program's is (run_under_debugger).
 // A run that went wrong doesn't stop the others, so each one's difference
-// is said, as the three should print the same. {} when it all holds, otherwise why
+// is said, as the three should print the same, and a build or check that
+// fails after it is said below it. {} when it all holds, otherwise why
 // not, a line for each run that went wrong; with *debugger_skipped set when
 // the debugger can't be started and isn't required, the rest being tested
 // all the same.
@@ -6968,9 +6981,13 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
         const char *what = dynamic ? "the --dynamic raylib build" : "the static build";
         String dir = string_printf(a, ".build/tests/raylib/%s/%s", name, dynamic ? "dynamic" : "static");
         os_remove_tree(dir);
-        if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+        if (os_file_exists(dir)) {
+            return with_failure(a, wrong, string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir)));
+        }
         if (!os_make_directories(dir)) {
-            return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
+            return with_failure(a, wrong,
+                                string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                                              STR_ARG(os_error_message(a))));
         }
         String program = string_printf(a, STR_FMT "/%s", STR_ARG(dir), name);
         argv = {};
@@ -6987,9 +7004,9 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
         Process_Result built = {};
         started = run(a, argv, {}, &built, &why);
         array_free(&argv);
-        if (!started) return why;
+        if (!started) return with_failure(a, wrong, why);
         why = expect_result(a, string_cstr(a, string_printf(a, "rig build (%s)", what)), &built, 0, {}, {});
-        if (why.count) return why;
+        if (why.count) return with_failure(a, wrong, why);
 
         // The dynamic libraries next to the program: none, or the copy.
         Array<String> names = {};
@@ -7009,11 +7026,11 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
         if (!why.count && dynamic && !copied) {
             why = string_printf(a, "%s left no %s next to the program", what, RAYLIB_COPIED);
         }
-        if (why.count) return why;
+        if (why.count) return with_failure(a, wrong, why);
 
         String executable = string_printf(a, STR_FMT "%s", STR_ARG(program), EXE);
         why = raylib_program_links_test(a, executable, string_cstr(a, string_printf(a, "%s's program", what)), dynamic);
-        if (why.count) return why;
+        if (why.count) return with_failure(a, wrong, why);
 
         argv = {};
         array_add(&argv, path_absolute(a, os_current_directory(a), executable, HOST_IS_WINDOWS));
@@ -7066,11 +7083,12 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
 // The raylib section: the module's two committed bindings files, each
 // written again for its own system on either host, since one host's clang
 // writes the other's with --target (spec 10.10), and the check's own check;
-// on Linux, system_library_here's own check; then tests/raylib's programs (raylib_program_test), each reported as
-// tests/raylib/NAME, or, when raylib_unavailable says why it can't be,
-// skipped or failed by raylib_gate. A program whose debugger couldn't be
-// started (and isn't required) is said as SKIP and counted, the rest of it
-// reported, as a tests/libraries case is.
+// on Linux, system_library_here's own check; then tests/raylib's programs
+// (raylib_program_test), each named here, `colors` alone so far, and
+// reported as tests/raylib/NAME, or, when raylib_unavailable says why it
+// can't be, skipped or failed by raylib_gate. A program whose debugger
+// couldn't be started (and isn't required) is said as SKIP and counted, the
+// rest of it reported, as a tests/libraries case is.
 static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
     report("the bindings check passes a version alone and fails any other byte", raylib_bindings_check_test(a), passed,
            failed);
