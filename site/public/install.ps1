@@ -10,10 +10,10 @@
 # isn't there yet. Then it installs the VS Code extension when `code` is on the
 # PATH, and builds hello world with the installed rig.exe to check that it
 # builds and runs a program (a release up to 0.3.0 needs Visual Studio's C++
-# tools to link one). Running it again upgrades: the files are
-# replaced, and the modules and clang folders replaced whole, so a file a
-# module no longer has doesn't stay behind (step 3). -Help lists the
-# options. It asks nothing, and needs no administrator.
+# tools to link one). Running it again upgrades: the files are replaced,
+# and the modules and clang folders replaced whole, so a file a module or
+# clang's headers no longer have doesn't stay behind (step 3). -Help lists
+# the options. It asks nothing, and needs no administrator.
 #
 # RIG_INSTALL_BASE_URL, if set, replaces the releases' URL ($releaseBase
 # below), for tests: a release's files are then fetched from
@@ -91,7 +91,8 @@ if ($true) { & {
     function Show-Usage {
         Write-Host @'
 Installs Rig for your user, on Windows x64: the compiler, its linker, Rig's
-runtime and the modules that ship with it.
+runtime, the modules that ship with it, and libclang with clang's headers,
+which rig bindings reads C headers with.
 
   irm https://woozchucky.github.io/rig/install.ps1 | iex
   & ([scriptblock]::Create((irm https://woozchucky.github.io/rig/install.ps1))) OPTIONS
@@ -277,14 +278,14 @@ More, and how to install by hand: https://woozchucky.github.io/rig/install
         # can't be overwritten, and when one is, the copy stops there and
         # the old installation is still whole. Only then are the old
         # modules\ and clang\ removed and the new ones copied in, so they
-        # replace them whole: a file a module no longer has mustn't stay
-        # behind, and Copy-Item copies a folder into the one there, keeping
-        # its other files. The
-        # archive is unpacked with .NET's ZipFile rather than
-        # Expand-Archive: in Windows PowerShell 5.1 that is a function of a
-        # script module, which doesn't see the block's preferences, so it
-        # would draw its progress bar, slowly, file by file. (5.1 needs the
-        # assembly loaded; PowerShell 7 has it already.)
+        # replace them whole: a file a module or clang's headers no longer
+        # have mustn't stay behind, and Copy-Item copies a folder into the
+        # one there, keeping its other files. The archive is unpacked with
+        # .NET's ZipFile rather than Expand-Archive: in Windows PowerShell
+        # 5.1 that is a function of a script module, which doesn't see the
+        # block's preferences, so it would draw its progress bar, slowly,
+        # file by file. (5.1 needs the assembly loaded; PowerShell 7 has it
+        # already.)
         $unpacked = Join-Path $work 'unpacked'
         try {
             Add-Type -AssemblyName System.IO.Compression.FileSystem

@@ -225,13 +225,14 @@
 // print NAME/expected.check.err (or the host's, expected.windows.check.err
 // or expected.linux.check.err) and exit 1, or print nothing and exit 0: a
 // check needs no library's files, but the dynamic one an expression #run
-// calls into (run_constant). Then each line of NAME/libraries, `PATH KIND SOURCE.c
-// [soname=NAME]`, PATH and SOURCE relative to the case, is built with the
-// pinned clang, -g, and the linker beside RIG (build_case_library): KIND
-// static into PATH.lib or DIR/libBASE.a, dynamic into PATH.dll (with its
-// PDB, and /noimplib) or DIR/libBASE.so (-soname NAME with soname=, which
-// Windows ignores), both into both, and implib as dynamic but leaving the
-// DLL's import library, PATH.lib, beside it, as Visual Studio's linker does.
+// calls into (run_constant). Then each line of NAME/libraries,
+// `PATH KIND SOURCE.c [soname=NAME]`, PATH and SOURCE relative to the case,
+// is built with the pinned clang, -g, and the linker beside RIG
+// (build_case_library): KIND static into PATH.lib or DIR/libBASE.a,
+// dynamic into PATH.dll (with its PDB, and /noimplib) or DIR/libBASE.so
+// (-soname NAME with soname=, which Windows ignores), both into both, and
+// implib as dynamic but leaving the DLL's import library, PATH.lib, beside
+// it, as Visual Studio's linker does.
 // Then each line I of NAME/builds, `FLAGS... : COPIED...`, counted from 0,
 // is `RIG build main.rig -o out/I/main FLAGS... --quiet` in the copy
 // (case_build_test), or without that -o when FLAGS give one, `-o PROGRAM`,
@@ -281,22 +282,22 @@
 // (-nostdlibinc). The case absolute_path gives the header and the options
 // file by their absolute paths instead, and runs from .build/tests/bindings
 // with -o absolute_path/out.rig, so where it runs and how the header and
-// the options file are named change nothing it writes. A case with NAME/expected.rig, or the host's,
-// expected.windows.rig or expected.linux.rig, for a header whose bindings
-// differ between the systems (a long, an enum with a value from 0x80000000
-// up), must exit 0, print nothing, and write out.rig as it is, byte for
-// byte, @VERSION@ in it standing for the VERSION file's line, the version
-// rig bindings writes; then it runs again, over an out.rig of other bytes,
-// and must write the same bytes. A case
-// with NAME/expected.err, or the host's, runs over an out.rig the runner
-// writes first, and must exit 1, print it on stderr and nothing on stdout
-// (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err), and
-// leave that out.rig as it was, and no out.rig.tmp-PID, the file it writes
-// before renaming it: a struct whose layout Rig can't make (layout_packed),
-// say. A case may have a .rig on one system and a .err on the other, as
-// bitfield_shared_unit has, whose bit-field shares the storage of the field
-// before it on Linux alone. Each case is reported as tests/bindings/NAME. Then
-// bindings_write_failure_test: an output rig bindings can't write.
+// the options file are named change nothing it writes. A case with
+// NAME/expected.rig, or the host's, expected.windows.rig or
+// expected.linux.rig, for a header whose bindings differ between the
+// systems (a long, an enum with a value from 0x80000000 up), must exit 0,
+// print nothing, and write out.rig as it is, byte for byte, @VERSION@ in it
+// standing for the VERSION file's line, the version rig bindings writes;
+// then it runs again, over an out.rig of other bytes, and must write the
+// same bytes. A case with NAME/expected.err, or the host's, runs over an
+// out.rig the runner writes first, and must exit 1, print it on stderr and
+// nothing on stdout (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as
+// in a .err), and leave that out.rig as it was, and no out.rig.tmp-PID, the
+// file it writes before renaming it: a struct whose layout Rig can't make
+// (layout_packed), say. A case may have a .rig on one system and a .err on
+// the other, as bitfield_shared_unit and empty_struct have. Each case is
+// reported as tests/bindings/NAME. Then bindings_write_failure_test: an
+// output rig bindings can't write.
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
@@ -512,9 +513,8 @@
 // nothing, and rig check by such a copy of a main file that isn't there says
 // that file can't be read instead, and rig bindings by one with libclang
 // beside it says there's no Preload, writing nothing (no_preload_test), rig
-// build of
-// tests/run/hello.rig by a copy of rig in .build/tests/no-runtime/bin with
-// Preload beside it but not the linker nor Rig's runtime: it names the
+// build of tests/run/hello.rig by a copy of rig in .build/tests/no-runtime/bin
+// with Preload beside it but not the linker nor Rig's runtime: it names the
 // missing linker and says how to get it back, then that linking failed, exit
 // 1, and makes no program (no_runtime_test), a copy of rig in
 // .build/tests/no-libclang/bin with all of that beside it but libclang, and
@@ -523,9 +523,8 @@
 // the libclang it can't load, exit 1, while each mistake of its command
 // line and files is said as ever, before libclang is loaded, then the same
 // with a text file in libclang's place (no_libclang_test), the command
-// line's mistakes, and
-// rig version's output, by its shape (version_test: it names the commit rig
-// was built from).
+// line's mistakes, and rig version's output, by its shape (version_test: it
+// names the commit rig was built from).
 //
 // Then rig check on every program of tests/run and tests/errors (not
 // tests/build's), from a file and from stdin under the file's name, a loaded
@@ -5958,11 +5957,11 @@ static String case_interpreted_test(Arena *a, String unit_tests, String source, 
 // A case of tests/libraries (see the header): copied to
 // .build/tests/libraries/NAME (emptied first); its bindings written again
 // there and compared with the committed ones (case_bindings_test), when it
-// has a bindings file; rig check main.rig (or
-// build.rig, a build program's case's) there before any of its C is
-// built, which must print expected.check.err, or the host's (exit 1), or
-// nothing (exit 0), so a check needs no library's files but the dynamic
-// one an expression #run calls into; its libraries built
+// has a bindings file; rig check main.rig (or build.rig, a build program's
+// case's) there before any of its C is built, which must print
+// expected.check.err, or the host's (exit 1), or nothing (exit 0), so a
+// check needs no library's files but the dynamic one an expression #run
+// calls into; its libraries built
 // (build_case_library); then each line of `builds` (case_build_test), a
 // case with an error file having exactly one, each program then run under
 // the host's debugger when the case has a debugger script
@@ -6105,15 +6104,15 @@ static bool directory_has_prefixed(Arena *a, String dir, const char *prefix) {
 // first line. absolute_path gives the header and the options by their
 // absolute paths (with \ on Windows) and runs from .build/tests/bindings,
 // with -o NAME/out.rig, so its output must be the bytes the header and the
-// options give from anywhere. With an expected .rig (the
-// host's, or one for both), rig bindings must exit 0, print nothing, and
-// write out.rig as it is, @VERSION@ being the VERSION file's line; then it
-// runs again, over an out.rig of other bytes, and must write the same bytes
-// as the first time. With an expected .err, it runs over an out.rig the
-// runner writes first, and must exit 1, print nothing on stdout and that on
-// stderr (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a
-// tests/errors .err), and leave out.rig as it was, and none of the file it
-// writes before renaming it. Either way the copy then holds the case's
+// options give from anywhere. With an expected .rig (the host's, or one
+// for both), rig bindings must exit 0, print nothing, and write out.rig as
+// it is, @VERSION@ being the VERSION file's line; then it runs again, over
+// an out.rig of other bytes, and must write the same bytes as the first
+// time. With an expected .err, it runs over an out.rig the runner writes
+// first, and must exit 1, print nothing on stdout and that on stderr
+// (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a tests/errors
+// .err), and leave out.rig as it was, and none of the file it writes before
+// renaming it. Either way the copy then holds the case's
 // files and out.rig alone. {} when all that holds, otherwise why not.
 static String bindings_case_test(Arena *a, String rig, String name) {
     String source = string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(name));
@@ -6202,7 +6201,7 @@ static String bindings_case_test(Arena *a, String rig, String name) {
         }
     }
     // The copy holds the case's files and out.rig, and nothing else: the
-    // layout check's main file is never written (Decision 13), nor anything
+    // layout check's main file is never written (spec 10.10), nor anything
     // else beside the output.
     Array<String> copied = {}, left = {};
     if (!why.count && os_list_directory(a, source, &copied) && os_list_directory(a, dir, &left)) {

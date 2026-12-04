@@ -2,10 +2,9 @@
 // model (bindings_read_header, bindings.h), through the real libclang
 // beside bin/unit-tests and clang's own headers beside it, as rig bindings
 // finds them. Each test writes its header into .build/tests/bindings_unit/
-// and asserts on the model: the types of Decision 7, the records of
-// Decision 9 with clang's layouts, the enums of Decision 8, the functions
-// of Decision 10, the macros of Decision 11, a system header's types
-// (Decision 6) and clang's errors (Decision 5).
+// and asserts on the model, as spec 10.10 says the header is read: its
+// numbers, its structs and unions with clang's layouts, its enums, its
+// functions, its macros, a system header's types and clang's errors.
 
 #include "test.h"
 
@@ -105,7 +104,7 @@ static const C_Type *bindings_test_param(const Bind_Decl *function, s64 i) {
     return f->params.data[i].type;
 }
 
-// Every C number type of Decision 7 by its canonical type, plain char
+// Every C number type of spec 10.10 by its canonical type, plain char
 // apart; pointers to text and to void; a system header's typedefs of
 // numbers seen through to the numbers, size_t an 8-byte unsigned integer on
 // both systems, long 4 bytes on Windows and 8 on Linux.
@@ -483,8 +482,7 @@ TEST(read_functions) {
     CHECK(sum->type && sum->type->variadic && sum->type->params.count == 1);
     CHECK(sum->c_calling_convention && !sum->is_static_or_inline);
     CHECK(bindings_test_int(sum->type->result, 4, true, false));
-    CHECK_EQ(sum->param_names.count, 1);
-    if (sum->param_names.count == 1) CHECK_STR(sum->param_names.data[0], "count");
+    if (sum->type && sum->type->params.count == 1) CHECK_STR(sum->type->params.data[0].name, "count");
 
     const Bind_Decl *vlog = bindings_test_decl(&b, DECL_FUNCTION, "vlog");
     CHECK(bindings_test_param(vlog, 1) && bindings_test_param(vlog, 1)->kind == C_VA_LIST);
@@ -499,9 +497,9 @@ TEST(read_functions) {
     CHECK(bindings_test_int(global->type, 4, true, false));
 
     const Bind_Decl *unnamed = bindings_test_decl(&b, DECL_FUNCTION, "unnamed");
-    CHECK_EQ(unnamed->param_names.count, 2);
-    if (unnamed->param_names.count == 2) {
-        CHECK_STR(unnamed->param_names.data[0], "");
+    CHECK_EQ(unnamed->type->params.count, 2);
+    if (unnamed->type->params.count == 2) {
+        CHECK_STR(unnamed->type->params.data[0].name, "");
         CHECK_STR(unnamed->type->params.data[1].name, "");
         CHECK(unnamed->type->params.data[1].type->kind == C_FLOAT);
     }
@@ -545,10 +543,9 @@ TEST(read_functions) {
 
     const Bind_Decl *cmp = bindings_test_decl(&b, DECL_TYPEDEF, "Cmp");
     CHECK(cmp->type->kind == C_POINTER && cmp->type->element->kind == C_FUNCTION);
-    CHECK_EQ(cmp->param_names.count, 2);
-    if (cmp->param_names.count == 2) {
-        CHECK_STR(cmp->param_names.data[0], "a");
-        CHECK_STR(cmp->param_names.data[1], "b");
+    CHECK_EQ(cmp->type->element->params.count, 2);
+    if (cmp->type->element->params.count == 2) {
+        CHECK_STR(cmp->type->element->params.data[0].name, "a");
         CHECK_STR(cmp->type->element->params.data[1].name, "b");
     }
 
@@ -559,7 +556,7 @@ TEST(read_functions) {
     CHECK(log_function && log_function->kind == C_FUNCTION && log_function->params.count == 3);
     if (log_function && log_function->params.count == 3) {
         CHECK(log_function->params.data[2].type->kind == C_VA_LIST);
-        CHECK_STR(log->param_names.data[2], "");
+        CHECK_STR(log_function->params.data[2].name, "");
     }
 
     const Bind_Decl *set_cb = bindings_test_decl(&b, DECL_FUNCTION, "set_cb");
@@ -589,8 +586,8 @@ TEST(read_functions) {
     // Declared again, with a prototype or with names: the last declaration
     // says what C's composite type is, and names the parameters.
     const Bind_Decl *redecl = bindings_test_decl(&b, DECL_FUNCTION, "redecl");
-    CHECK_EQ(redecl->param_names.count, 1);
-    if (redecl->param_names.count == 1) CHECK_STR(redecl->param_names.data[0], "x");
+    CHECK_EQ(redecl->type->params.count, 1);
+    if (redecl->type->params.count == 1) CHECK_STR(redecl->type->params.data[0].name, "x");
     const Bind_Decl *later_proto = bindings_test_decl(&b, DECL_FUNCTION, "later_proto");
     CHECK(later_proto->type && later_proto->type->params.count == 2);
     if (later_proto->type && later_proto->type->params.count == 2) {
@@ -599,10 +596,10 @@ TEST(read_functions) {
         CHECK_STR(later_proto->type->params.data[1].name, "y");
     }
     const Bind_Decl *later_named = bindings_test_decl(&b, DECL_FUNCTION, "later_named");
-    CHECK_EQ(later_named->param_names.count, 2);
-    if (later_named->param_names.count == 2) {
-        CHECK_STR(later_named->param_names.data[0], "x");
-        CHECK_STR(later_named->param_names.data[1], "y");
+    CHECK_EQ(later_named->type->params.count, 2);
+    if (later_named->type->params.count == 2) {
+        CHECK_STR(later_named->type->params.data[0].name, "x");
+        CHECK_STR(later_named->type->params.data[1].name, "y");
     }
     const C_Type *later_size = bindings_test_decl(&b, DECL_VARIABLE, "later_size")->type;
     CHECK(later_size && later_size->kind == C_ARRAY && later_size->count == 3);
@@ -619,7 +616,7 @@ static const Bind_Decl *bindings_test_macro(const Bindings *b, const char *name,
     return m;
 }
 
-// Macros (Decision 11): integers, signed and unsigned, at their value;
+// Macros (spec 10.10): integers, signed and unsigned, at their value;
 // floats, a float's at a float's precision; strings, a control byte kept
 // and a zero byte refused; compound literals, nested and through a
 // function-like macro, typed by what they're written with, a typedef or a
@@ -956,8 +953,8 @@ TEST(read_system_function_redeclared) {
     CHECK(!puts_decl->from_system);
     CHECK(bindings_test_ends_with(puts_decl->file, "redeclared.h"));
     CHECK_EQ(puts_decl->line, 2);
-    CHECK_EQ(puts_decl->param_names.count, 1);
-    if (puts_decl->param_names.count == 1) CHECK_STR(puts_decl->param_names.data[0], "s");
+    CHECK(puts_decl->type && puts_decl->type->params.count == 1);
+    if (puts_decl->type && puts_decl->type->params.count == 1) CHECK_STR(puts_decl->type->params.data[0].name, "s");
     arena_free(&a);
 }
 
@@ -1070,6 +1067,82 @@ TEST(read_source_order) {
     for (s64 i = 0; i < 10 && i < b.decls.count; i++) CHECK_STR(b.decls.data[i].c_name, order[i]);
     CHECK(bindings_test_ends_with(bindings_test_decl(&b, DECL_FUNCTION, "inner")->file, "order_inner.h"));
     CHECK(bindings_test_ends_with(bindings_test_decl(&b, DECL_FUNCTION, "before")->file, "order.h"));
+    arena_free(&a);
+}
+
+// A function's symbol, as clang names it for the linker: an asm label's
+// name, without the \1 clang marks it with; none for a function exported
+// by its C name; and an overloadable function's, which clang mangles, each
+// overload's, said mangled.
+TEST(read_function_symbols) {
+    Arena a = arena_make();
+    Bindings b = {};
+    bindings_test_read_ok(&a, "symbols",
+                          "int foo(int x) __asm__(\"foo_v2\");\n"
+                          "int plain(int x);\n"
+                          "int same(void) __asm__(\"same\");\n"
+                          "int __attribute__((overloadable)) over(int x);\n"
+                          "int __attribute__((overloadable)) over(float x);\n",
+                          &b);
+    const Bind_Decl *foo = bindings_test_decl(&b, DECL_FUNCTION, "foo");
+    CHECK_STR(foo->symbol, "foo_v2");
+    CHECK(!foo->mangled);
+    const Bind_Decl *plain = bindings_test_decl(&b, DECL_FUNCTION, "plain");
+    CHECK_STR(plain->symbol, "");
+    CHECK(!plain->mangled);
+    CHECK_STR(bindings_test_decl(&b, DECL_FUNCTION, "same")->symbol, "same");
+    s32 overloads = 0;
+    for (s64 i = 0; i < b.decls.count; i++) {
+        const Bind_Decl *d = &b.decls.data[i];
+        if (d->kind != DECL_FUNCTION || !string_eq(d->c_name, str("over"))) continue;
+        overloads++;
+        CHECK(d->mangled);
+        CHECK_STR(d->symbol, "");
+    }
+    CHECK_EQ(overloads, 2);
+    arena_free(&a);
+}
+
+// A header found by quotes or through -I is the header's own whole, though
+// it says #pragma clang system_header or #pragma GCC system_header, which
+// makes clang treat the rest of it as a system header's: its declarations
+// and macros are read, and bound, after the pragma too.
+TEST(read_pragma_system_header) {
+    Arena a = arena_make();
+    String dir = bindings_test_directory(&a);
+    CHECK(os_write_file(path_join(&a, dir, str("pragma_clang.h")),
+                        str("int before_pragma(void);\n"
+                            "#pragma clang system_header\n"
+                            "int inner(void);\n"
+                            "#define INNER 3\n"
+                            "typedef struct In { int x; } In;\n")));
+    CHECK(os_write_file(path_join(&a, dir, str("pragma_gcc.h")),
+                        str("#pragma GCC system_header\nint gcc_inner(void);\n")));
+    Bindings b = {};
+    bindings_test_read_ok(&a, "pragma",
+                          "#include \"pragma_clang.h\"\n"
+                          "#include \"pragma_gcc.h\"\n"
+                          "int top(In in);\n",
+                          &b);
+    const char *order[] = {"before_pragma", "inner", "INNER", "In", "In", "gcc_inner", "top"};
+    CHECK_EQ(b.decls.count, 7);
+    for (s64 i = 0; i < 7 && i < b.decls.count; i++) {
+        CHECK_STR(b.decls.data[i].c_name, order[i]);
+        CHECK(!b.decls.data[i].from_system);
+    }
+    CHECK_EQ(bindings_test_decl(&b, DECL_MACRO, "INNER")->value.i, 3);
+    arena_free(&a);
+}
+
+// An enum of an integer type Rig has none for, C23's enum E : __int128,
+// has that type as its integer, C_UNSUPPORTED, with C's spelling.
+TEST(read_enum_unknown_integer) {
+    Arena a = arena_make();
+    Bindings b = {};
+    bindings_test_read_ok(&a, "enum_int128", "enum E : __int128 { A = 1 };\nvoid f(enum E e);\n", &b, "-std=c23");
+    const Bind_Decl *e = bindings_test_decl(&b, DECL_ENUM, "E");
+    CHECK(e->integer && e->integer->kind == C_UNSUPPORTED);
+    if (e->integer) CHECK_STR(e->integer->spelling, "__int128");
     arena_free(&a);
 }
 

@@ -14,8 +14,8 @@
 #              clang's C API, which rig bindings loads from rig's own
 #              directory (spec 10.10), named as its SONAME; no other command
 #              needs it. The copy packed is stripped of its symbol tables
-#              (strip --strip-unneeded), bin/'s left as it is; the archive's
-#              checks below run with the stripped one
+#              and static relocations (strip --strip-all), bin/'s left as it
+#              is; the archive's checks below run with the stripped one
 #   clang/include/
 #              clang's own headers (stddef.h, stdarg.h...), which rig
 #              bindings gives libclang
@@ -25,6 +25,9 @@
 #   LICENSE-LLVM.txt, LICENSE-LLD.txt, LICENSE-CLANG.txt
 #              the licences of LLVM, which rig links statically, of ld.lld,
 #              and of libclang and clang's headers (third_party/README.md)
+#   LICENSE-ZSTD.txt
+#              the licence of zstd 1.4.8, which LLVM's release build of
+#              libclang links statically (third_party/README.md)
 #   LICENSE-MBEDTLS.txt, LICENSE-TF-PSA-CRYPTO.txt
 #              the licences of mbedTLS and TF-PSA-Crypto, rig's TLS on
 #              Linux, which build.sh compiles into it (third_party/README.md);
@@ -63,7 +66,7 @@ for file in bin/libclang.so.*; do
     libclang=${file#bin/}
 done
 [ -f "bin/$libclang" ] || { echo "package_linux.sh: build.sh put no libclang.so.* in bin/" >&2; exit 1; }
-files="rig ld.lld rig_runtime.o $libclang clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-MBEDTLS.txt LICENSE-TF-PSA-CRYPTO.txt"
+files="rig ld.lld rig_runtime.o $libclang clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-ZSTD.txt LICENSE-MBEDTLS.txt LICENSE-TF-PSA-CRYPTO.txt"
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -72,15 +75,17 @@ trap 'rm -rf "$stage"' EXIT
 trap 'exit 1' INT TERM HUP
 mkdir "$stage/pack" "$stage/check"
 cp bin/rig bin/ld.lld bin/rig_runtime.o "bin/$libclang" LICENSE README.md "$stage/pack/"
-# libclang, 221 MB as the LLVM release has it, carries symbol tables no one
-# running it needs: the packed copy is stripped of them. Its dynamic
-# symbols, by which rig finds its functions, stay, as --strip-unneeded
-# keeps what loading it needs.
-strip --strip-unneeded "$stage/pack/$libclang"
+# libclang, 221 MB as the LLVM release has it, carries what no one running
+# it needs: symbol tables, and the static relocations it was linked with
+# (--emit-relocs), which refer to them. The packed copy is stripped of all
+# of it (149 MB); its dynamic symbols, by which rig finds its functions,
+# stay, as --strip-all keeps .dynsym and what loading needs.
+strip --strip-all "$stage/pack/$libclang"
 cp -R modules bin/clang "$stage/pack/"
 cp third_party/llvm/LICENSE.TXT "$stage/pack/LICENSE-LLVM.txt"
 cp third_party/lld/LICENSE.TXT "$stage/pack/LICENSE-LLD.txt"
 cp third_party/clang/LICENSE.TXT "$stage/pack/LICENSE-CLANG.txt"
+cp third_party/zstd/1.4.8/LICENSE "$stage/pack/LICENSE-ZSTD.txt"
 cp third_party/mbedtls/LICENSE "$stage/pack/LICENSE-MBEDTLS.txt"
 cp third_party/mbedtls/tf-psa-crypto/LICENSE "$stage/pack/LICENSE-TF-PSA-CRYPTO.txt"
 

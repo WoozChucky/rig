@@ -40,7 +40,34 @@ bool clang_api_load(Arena *a, String path, Clang_Api *api, String *error) {
     }
     CLANG_FUNCTIONS(CLANG_LOAD)
 #undef CLANG_LOAD
+    // Another major version's libclang reads with other headers than the
+    // clang/include beside rig, and may lay out or name what it reads
+    // otherwise.
+    CXString version = api->clang_getClangVersion();
+    const char *text = api->clang_getCString(version);
+    *error = clang_version_problem(a, path, str(text ? text : ""));
+    api->clang_disposeString(version);
+    if (error->count) {
+        *api = {};
+        return false;
+    }
     return true;
+}
+
+String clang_version_problem(Arena *a, String path, String version) {
+    // The digits after "clang version ", up to the first '.'.
+    String marker = str("clang version ");
+    for (s64 i = 0; i + marker.count <= version.count; i++) {
+        if (!string_eq(string_slice(version, i, marker.count), marker)) continue;
+        s64 start = i + marker.count, end = start;
+        while (end < version.count && version.data[end] >= '0' && version.data[end] <= '9') end++;
+        String major = string_slice(version, start, end - start);
+        bool dotted = end < version.count && version.data[end] == '.';
+        if (dotted && string_eq(major, str(BINDINGS_STRINGIZE(LLVM_VERSION_MAJOR)))) return {};
+        break;
+    }
+    return string_printf(a, STR_FMT " isn't the libclang %d rig bindings needs: it is " STR_FMT, STR_ARG(path),
+                         LLVM_VERSION_MAJOR, STR_ARG(version));
 }
 
 // ---------------------------------------------------------------------------
@@ -104,7 +131,8 @@ static String clang_text(Clang_Reader *r, CXString s) {
 }
 
 // Whether a CXString's text is `text`; the CXString is disposed of. For
-// the tests made of every type, which shouldn't copy what they only look at.
+// the checks made of every type met (clang_is_va_list's), which shouldn't
+// copy into the arena what they only look at.
 static bool clang_text_is(Clang_Reader *r, CXString s, const char *text) {
     const char *spelled = r->api->clang_getCString(s);
     bool same = spelled && strcmp(spelled, text) == 0;
@@ -130,6 +158,15 @@ static Array<CXCursor> clang_children(Clang_Reader *r, CXCursor c) {
     Array<CXCursor> children = {};
     r->api->clang_visitChildren(c, clang_child_add, &children);
     return children;
+}
+
+// Whether a cursor has a child of `kind` (an attribute among them).
+static bool clang_has_child(Clang_Reader *r, CXCursor c, CXCursorKind kind) {
+    Array<CXCursor> children = clang_children(r, c);
+    bool found = false;
+    for (s64 i = 0; i < children.count; i++) found = found || r->api->clang_getCursorKind(children[i]) == kind;
+    array_free(&children);
+    return found;
 }
 
 // A record's fields, as clang_Type_visitFields gives them: every
@@ -158,10 +195,22 @@ static CXFile clang_file(Clang_Reader *r, CXCursor c, u32 *line) {
     return file;
 }
 
-// Whether the declaration at `c` is bound (spec 10.10): in a file, and not
-// in a system header. clang's own aren't.
+// Whether `file`, of translation unit `tu`, is a system header (spec
+// 10.10): one clang found in a system directory, its own, the system's or
+// one of -isystem, which it marks so from the file's first byte. A #pragma
+// system_header (GCC's or clang's) marks only the lines after it, so a
+// header found otherwise, through -I or by quotes, is told by its first
+// byte, and is the header's own whole.
+static bool clang_is_system_file(Clang_Reader *r, CXTranslationUnit tu, CXFile file) {
+    return r->api->clang_Location_isInSystemHeader(r->api->clang_getLocationForOffset(tu, file, 0));
+}
+
+// Whether the declaration at `c`, of the header's translation unit, is
+// bound (spec 10.10): in a file, and not in a system header. clang's own
+// aren't.
 static bool clang_bound(Clang_Reader *r, CXCursor c) {
-    return clang_file(r, c, nullptr) && !r->api->clang_Location_isInSystemHeader(r->api->clang_getCursorLocation(c));
+    CXFile file = clang_file(r, c, nullptr);
+    return file && !clang_is_system_file(r, r->tu, file);
 }
 
 // A new Bind_Decl of `kind` named `c_name`, made from `c`, its first
@@ -260,13 +309,6 @@ static C_Type *clang_named(Clang_Reader *r, s32 decl) {
     C_Type *t = clang_new_type(r, C_NAMED);
     t->decl = decl;
     return t;
-}
-
-// A function's C_FUNCTION, or a pointer to one's, or null for any other
-// type.
-static C_Type *clang_function_of(C_Type *t) {
-    if (t && t->kind == C_POINTER) t = t->element;
-    return t && t->kind == C_FUNCTION ? t : nullptr;
 }
 
 // The C_FUNCTION `t` is made of through any number of pointers and arrays
@@ -539,6 +581,15 @@ static C_Type *clang_param_type(Clang_Reader *r, CXType t) {
     }
 }
 
+// Whether C passes a parameter of type `t` as a pointer it decays to: an
+// array's or a function's, a Linux va_list (an array of one
+// __va_list_tag) among them.
+static bool clang_decays(Clang_Reader *r, CXType t) {
+    CXTypeKind kind = clang_canonical(r, t).kind;
+    return kind == CXType_ConstantArray || kind == CXType_IncompleteArray || kind == CXType_VariableArray ||
+           kind == CXType_DependentSizedArray || kind == CXType_FunctionProto || kind == CXType_FunctionNoProto;
+}
+
 // A parameter's type as C spells it, as C passes it, in the arena: as
 // written, but an array's or a function's as the pointer C passes, which
 // libclang has no way to make: int[4] is int *, char *[2] char **,
@@ -546,18 +597,22 @@ static C_Type *clang_param_type(Clang_Reader *r, CXType t) {
 static String clang_passed_spelling(Clang_Reader *r, CXType t) {
     const Clang_Api *api = r->api;
     CXType c = clang_canonical(r, t);
-    bool array = c.kind == CXType_ConstantArray || c.kind == CXType_IncompleteArray ||
-                 c.kind == CXType_VariableArray || c.kind == CXType_DependentSizedArray;
-    bool function = c.kind == CXType_FunctionProto || c.kind == CXType_FunctionNoProto;
-    if (!array && !function) return clang_text(r, api->clang_getTypeSpelling(t));
+    if (!clang_decays(r, t)) return clang_reason_spelling(r, clang_text(r, api->clang_getTypeSpelling(t)));
+    bool array = c.kind != CXType_FunctionProto && c.kind != CXType_FunctionNoProto;
     // What the pointer points at: an array's element (the one written when
     // `t` is the array itself, as clang_param_type takes it), or the function.
-    String target = clang_text(r, api->clang_getTypeSpelling(
-                                      array ? api->clang_getArrayElementType(t.kind == c.kind ? t : c) : t));
+    CXType pointed = array ? api->clang_getArrayElementType(t.kind == c.kind ? t : c) : t;
+    String target = clang_reason_spelling(r, clang_text(r, api->clang_getTypeSpelling(pointed)));
     // A target that is an array or a function itself: (*) before its [ or
     // its parameters' (; one that is a pointer to either, (*) in it
-    // already, a * more there: int (*)(int) is int (**)(int).
+    // already, a * more there: int (*)(int) is int (**)(int). A record
+    // with no name's place, "(unnamed at t.h:1:20)", is no such (.
     for (s64 i = 0; i < target.count; i++) {
+        String rest = string_slice(target, i, target.count - i);
+        if (bindings_starts_with(rest, "(unnamed") || bindings_starts_with(rest, "(anonymous")) {
+            while (i < target.count && target.data[i] != ')') i++;
+            continue;
+        }
         if (target.data[i] != '[' && target.data[i] != '(') continue;
         if (target.data[i] == '(' && i + 1 < target.count && target.data[i + 1] == '*') {
             return string_printf(r->a, STR_FMT "*" STR_FMT, STR_ARG(string_slice(target, 0, i + 1)),
@@ -569,15 +624,6 @@ static String clang_passed_spelling(Clang_Reader *r, CXType t) {
     }
     bool pointer = target.count && target.data[target.count - 1] == '*';
     return string_printf(r->a, STR_FMT "%s*", STR_ARG(target), pointer ? "" : " ");
-}
-
-// Whether C passes a parameter of type `t` as a pointer it decays to: an
-// array's or a function's, a Linux va_list (an array of one
-// __va_list_tag) among them.
-static bool clang_decays(Clang_Reader *r, CXType t) {
-    CXTypeKind kind = clang_canonical(r, t).kind;
-    return kind == CXType_ConstantArray || kind == CXType_IncompleteArray || kind == CXType_VariableArray ||
-           kind == CXType_DependentSizedArray || kind == CXType_FunctionProto || kind == CXType_FunctionNoProto;
 }
 
 // A function's type as C_FUNCTION: its parameters' types (clang_param_type),
@@ -620,12 +666,12 @@ static Array<CXCursor> clang_parm_decls(Clang_Reader *r, CXCursor declarator) {
 static void clang_param_names(Clang_Reader *r, CXCursor declarator, C_Type *t);
 
 // Names the parameters of `f`, and of each function pointer (or pointer to
-// one) its result is in turn, from the first `count` of `parms`, the ParmDecls of the
-// declarator that writes them all: libclang visits a function's result
-// before its parameters, so the innermost result's come first and f's own
-// last, `int (*(*F)(int a))(int b)` giving b, then a. A parameter that is a
-// function pointer itself is named from its own ParmDecl's children. When
-// the count isn't theirs, none is named.
+// one) its result is in turn, from the first `count` of `parms`, the
+// ParmDecls of the declarator that writes them all: libclang visits a
+// function's result before its parameters, so the innermost result's come
+// first and f's own last, `int (*(*F)(int a))(int b)` giving b, then a. A
+// parameter that is a function pointer itself is named from its own
+// ParmDecl's children. When the count isn't theirs, none is named.
 static void clang_name_functions(Clang_Reader *r, Array<CXCursor> parms, s64 count, C_Type *f) {
     s64 total = 0;
     for (C_Type *g = f; g; g = clang_function_within(g->result)) total += g->params.count;
@@ -645,8 +691,9 @@ static void clang_name_functions(Clang_Reader *r, Array<CXCursor> parms, s64 cou
 // them, `t` its type (or the function's own, or an array of function
 // pointers or a pointer to one, clang_function_within): a typedef's, a
 // field's or a parameter's ParmDecl children, as `int (*cb)(int level,
-// char *text)` and `int (*ops[2])(int a, int b)` have them, and those of the function pointers among its parameters and its
-// result, at every level (clang_name_functions).
+// char *text)` and `int (*ops[2])(int a, int b)` have them, and those of
+// the function pointers among its parameters and its result, at every
+// level (clang_name_functions).
 static void clang_param_names(Clang_Reader *r, CXCursor declarator, C_Type *t) {
     C_Type *f = clang_function_within(t);
     if (!f) return;
@@ -887,7 +934,7 @@ static void clang_fill_record(Clang_Reader *r, s32 i) {
         C_Field field = {};
         field.name = anonymous_member ? String{} : clang_spelling(r, f);
         field.type = clang_type(r, field_type, false);
-        field.spelling = clang_text(r, api->clang_getTypeSpelling(field_type));
+        field.spelling = clang_reason_spelling(r, clang_text(r, api->clang_getTypeSpelling(field_type)));
         field.size = api->clang_Type_getSizeOf(field_type);
         field.offset_bits = api->clang_Cursor_getOffsetOfField(f);
         field.bit_width = api->clang_Cursor_isBitField(f) ? api->clang_getFieldDeclBitWidth(f) : -1;
@@ -928,7 +975,8 @@ static void clang_fill_enum(Clang_Reader *r, s32 i) {
 // The third pass for a bound typedef: what it names, as a pointer's target
 // is (a typedef is a name, which needs no system header's record whole: its
 // uses do, clang_type), and, for a function or a pointer to one, its
-// parameters' names, "" for each when it doesn't name them all. A record
+// parameters' names (clang_param_names), none when it doesn't name them
+// all. A record
 // with no tag that it names only through a pointer or an array, which no
 // typedef names itself (`typedef struct { ... } *PFOO;`, which clang calls
 // anonymous), gets the typedef as its parent, with no field.
@@ -945,27 +993,34 @@ static void clang_fill_typedef(Clang_Reader *r, s32 i) {
         if (r->out->decls[held_decl].parent < 0) r->out->decls[held_decl].parent = i;
     }
     clang_param_names(r, c, type);
-    if (C_Type *f = clang_function_of(type)) {
-        for (s64 k = 0; k < f->params.count; k++) array_add(&r->out->decls[i].param_names, f->params[k].name);
-    }
 }
 
 // The third pass for a function: its type, its parameters' names (and
 // those of the function pointers they are, and of the one it returns),
 // from its definition when the header has one, else its last declaration,
-// whether it's of C's calling convention, the platform's, and its result's
-// spelling and size.
+// whether it's of C's calling convention, the platform's, the name the
+// library exports it by, and its result's spelling and size.
 static void clang_fill_function(Clang_Reader *r, s32 i) {
     const Clang_Api *api = r->api;
     CXCursor c = api->clang_getCursorDefinition(r->state[i].cursor);
     if (api->clang_Cursor_isNull(c)) c = r->state[i].last;
     CXType type = api->clang_getCursorType(c);
     C_Type *f = clang_function_type(r, type);
-    r->out->decls[i].type = f;
-    r->out->decls[i].c_calling_convention = api->clang_getFunctionTypeCallingConv(type) == CXCallingConv_C;
+    Bind_Decl *d = &r->out->decls[i];
+    d->type = f;
+    d->c_calling_convention = api->clang_getFunctionTypeCallingConv(type) == CXCallingConv_C;
+    // Its symbol, as clang names it for the linker: its C name, an asm
+    // label's name (without the \1 that marks one, which says the name is
+    // the label's as it is), or an overloadable function's mangled name,
+    // which C has no way to write. (A calling convention's decorations,
+    // __vectorcall's on Windows, are another convention's, refused anyway.)
+    String mangling = clang_text(r, api->clang_Cursor_getMangling(c));
+    if (mangling.count && mangling.data[0] == '\1') mangling = string_slice(mangling, 1, mangling.count - 1);
+    if (clang_has_child(r, c, CXCursor_AsmLabelAttr)) d->symbol = mangling;
+    else d->mangled = mangling.count && !string_eq(mangling, d->c_name);
     CXType result = api->clang_getResultType(type);
-    r->out->decls[i].result_spelling = clang_text(r, api->clang_getTypeSpelling(result));
-    r->out->decls[i].result_size = api->clang_Type_getSizeOf(result);
+    d->result_spelling = clang_reason_spelling(r, clang_text(r, api->clang_getTypeSpelling(result)));
+    d->result_size = api->clang_Type_getSizeOf(result);
     int named = api->clang_Cursor_getNumArguments(c);
     for (s64 k = 0; k < f->params.count; k++) {
         String name = {};
@@ -975,7 +1030,6 @@ static void clang_fill_function(Clang_Reader *r, s32 i) {
             clang_param_names(r, parameter, f->params[k].type);
         }
         f->params[k].name = name;
-        array_add(&r->out->decls[i].param_names, name);
     }
     // The ParmDecls of the function pointer it returns come before its own
     // (clang_name_functions).
@@ -1042,15 +1096,6 @@ static bool clang_only_expression(Clang_Reader *r, CXCursor c, CXCursor *out) {
     }
     array_free(&children);
     return count == 1;
-}
-
-// Whether a cursor has a child of `kind`.
-static bool clang_has_child(Clang_Reader *r, CXCursor c, CXCursorKind kind) {
-    Array<CXCursor> children = clang_children(r, c);
-    bool found = false;
-    for (s64 i = 0; i < children.count; i++) found = found || r->api->clang_getCursorKind(children[i]) == kind;
-    array_free(&children);
-    return found;
 }
 
 // The number clang evaluates the variable or expression at `c` to, into
@@ -1121,7 +1166,10 @@ static bool clang_literal(Clang_Reader *r, CXCursor list, CXType type, C_Value *
     if (c.kind == CXType_Record) {
         CXCursor record = api->clang_getTypeDeclaration(c);
         if (api->clang_getCursorKind(record) != CXCursor_StructDecl) return false;
-        if (api->clang_Location_isInSystemHeader(api->clang_getCursorLocation(record))) return false;
+        // The struct the header declares, whatever typedef names it: one
+        // of a system header's isn't among its declarations.
+        s32 held = clang_usr_decl(r, c);
+        if (held < 0 || r->out->decls[held].from_system) return false;
         out->type_decl = clang_usr_decl(r, type);
         if (out->type_decl < 0) return false;
         Array<CXCursor> fields = clang_fields(r, c);

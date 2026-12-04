@@ -116,7 +116,9 @@ if not exist bin mkdir bin
 "%CXX%" %FLAGS% src\rig.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% -o bin\rig.exe || exit /b 1
 rem The unit tests: the whole compiler again, with the tests and their own main.
 "%CXX%" %FLAGS% tests\unit\unit.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% -o bin\unit-tests.exe || exit /b 1
-rem The end-to-end tests' runner: no LLVM, it only runs rig and its programs.
+rem The end-to-end tests' runner: no LLVM library, it only runs rig and its
+rem programs; it reads libclang's file name from bindings.h, whose headers
+rem (clang-c, llvm-config.h) it needs, as -I gives them.
 "%CXX%" %FLAGS% tests\runner.cpp -o bin\run-tests.exe || exit /b 1
 
 rem Rig links programs with LLVM's lld-link, beside rig.exe (spec 10.6).

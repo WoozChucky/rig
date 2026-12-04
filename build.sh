@@ -191,7 +191,9 @@ mkdir -p bin
 $CXX $FLAGS src/rig.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS -o bin/rig
 # The unit tests: the whole compiler again, with the tests and their own main.
 $CXX $FLAGS tests/unit/unit.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS -o bin/unit-tests
-# The end-to-end tests' runner: no LLVM, it only runs rig and its programs.
+# The end-to-end tests' runner: no LLVM library, it only runs rig and its
+# programs; it reads libclang's file name from bindings.h, whose headers
+# (clang-c, llvm-config.h) it needs, as -I gives them.
 $CXX $FLAGS tests/runner.cpp -o bin/run-tests
 
 # Rig links programs with LLVM's lld, shipped beside rig (spec section 3).

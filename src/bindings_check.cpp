@@ -2,9 +2,9 @@
 // the text it is about to write is loaded and checked as Rig, in-process,
 // as part of a program that declares the library and #loads it; each type
 // the options file gives a parameter, result or field is compared with its
-// C type's size, and every struct and union Rig then lays out with clang's
-// layout, size, alignment and fields' offsets, so a binding whose layout
-// isn't C's is never written.
+// C type's size and kind; and every struct and union Rig then lays out is
+// compared with clang's layout, its size, alignment and fields' offsets, so
+// a binding whose layout isn't C's is never written.
 
 #include "bindings.h"
 #include "checker.h"  // check
@@ -14,22 +14,13 @@
 #include "types.h"  // type_find_member, type_path_offset
 
 // `name`, a file's name, as a Rig string literal, quotes included, in the
-// arena: \ and " escaped, a line feed, which a literal can't hold, as \n,
-// and a carriage return as \r, so the line can't be read as ending there;
-// every other byte stands for itself (spec 2.10), as a file's name has it.
+// arena: escaped as the AST's dump writes a literal (ast.cpp's out_quoted,
+// which the unity build has before this file), a line feed or a carriage
+// return among them, so the line can't be read as ending there; every
+// other byte stands for itself (spec 2.10), as a file's name has it.
 static String bindings_load_literal(Arena *a, String name) {
     Array<u8> out = {};
-    array_add(&out, (u8)'"');
-    for (s64 i = 0; i < name.count; i++) {
-        u8 c = name.data[i];
-        const char *escape = c == '\\' ? "\\\\" : c == '"' ? "\\\"" : c == '\n' ? "\\n" : c == '\r' ? "\\r" : nullptr;
-        if (!escape) {
-            array_add(&out, c);
-            continue;
-        }
-        for (const char *e = escape; *e; e++) array_add(&out, (u8)*e);
-    }
-    array_add(&out, (u8)'"');
+    out_quoted(&out, name);
     String text = string_copy(a, String{out.data, out.count});
     array_free(&out);
     return text;
@@ -53,9 +44,7 @@ static bool bindings_field_differs(const Bindings *b, const Bind_Decl *d, s64 ba
                                    s64 *in_c, s64 *in_rig) {
     for (s64 k = 0; k < d->fields.count; k++) {
         const C_Field *f = &d->fields.data[k];
-        bool anonymous_member = !f->name.count && f->bit_width < 0 && f->type && f->type->kind == C_NAMED &&
-                                b->decls.data[f->type->decl].anonymous_member;
-        if (anonymous_member) {
+        if (bindings_is_anonymous_member(b, f)) {
             if (bindings_field_differs(b, &b->decls.data[f->type->decl], base + f->offset_bits / 8, outer, field,
                                        in_c, in_rig)) {
                 return true;
@@ -154,23 +143,124 @@ static String bindings_no_size_line(Arena *a, const Bindings *b, const Bind_Decl
                          STR_ARG(spelling), STR_ARG(d->c_name));
 }
 
-// Adds `line` to `lines`, after a "\n" when there are lines already.
+// How C passes a value of a type, and holds it in a struct C passes: the
+// kinds the options file's type must keep (spec 10.10). KIND_NONE for a
+// type whose kind isn't told here (va_list, a type Rig has none for), of
+// which only the size is compared.
+enum Bindings_Kind { KIND_NONE, KIND_INTEGER, KIND_FLOAT, KIND_AGGREGATE };
+
+// A C type's kind, through typedefs: an integer, a _Bool, a pointer and an
+// enum are passed as integers; a float as a float; a struct, a union and a
+// field's array as a struct.
+static Bindings_Kind bindings_c_kind(const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
+    if (!t) return KIND_NONE;
+    switch (t->kind) {
+    case C_BOOL:
+    case C_INT:
+    case C_POINTER:
+        return KIND_INTEGER;
+    case C_FLOAT:
+        return KIND_FLOAT;
+    case C_ARRAY:
+        return KIND_AGGREGATE;
+    case C_NAMED:
+        return b->decls.data[t->decl].kind == DECL_ENUM ? KIND_INTEGER : KIND_AGGREGATE;
+    default:
+        return KIND_NONE;
+    }
+}
+
+// A Rig type's kind, as bindings_c_kind's, and in *what, what it is as the
+// check's message says it ("a float", "a struct").
+static Bindings_Kind bindings_rig_kind(const Type *t, const char **what) {
+    switch (t->kind) {
+    case TYPE_INTEGER:
+        *what = "an integer";
+        return KIND_INTEGER;
+    case TYPE_BOOL:
+        *what = "a bool";
+        return KIND_INTEGER;
+    case TYPE_POINTER:
+        *what = "a pointer";
+        return KIND_INTEGER;
+    case TYPE_PROC:
+        *what = "a procedure type";
+        return KIND_INTEGER;
+    case TYPE_ENUM:
+        *what = "an enum";
+        return KIND_INTEGER;
+    case TYPE_FLOAT:
+        *what = "a float";
+        return KIND_FLOAT;
+    case TYPE_STRUCT:
+        *what = t->is_union ? "a union" : "a struct";
+        return KIND_AGGREGATE;
+    case TYPE_STRING:
+        *what = "a string";
+        return KIND_AGGREGATE;
+    case TYPE_ARRAY:
+        *what = "an array";
+        return KIND_AGGREGATE;
+    case TYPE_VIEW:
+        *what = "a view";
+        return KIND_AGGREGATE;
+    case TYPE_RESIZABLE:
+        *what = "a resizable array";
+        return KIND_AGGREGATE;
+    default:
+        *what = "neither a number, a pointer nor a struct";
+        return KIND_NONE;
+    }
+}
+
+// The line that says a type line's type, of C's size, is of another kind
+// than C's, which C passes otherwise, in the arena, or {} when it is of
+// C's kind: `raylib.options:5: 'twice.x' is a 4-byte 'int' in C, but
+// 'float32' is a float`.
+static String bindings_type_kind_line(Arena *a, const Bindings *b, const Bindings_Option *o, const C_Type *c_type,
+                                      String spelling, s64 c_size, const Type *rig_type) {
+    Bindings_Kind c_kind = bindings_c_kind(b, c_type);
+    const char *what = "";
+    if (c_kind == KIND_NONE || bindings_rig_kind(rig_type, &what) == c_kind) return {};
+    return string_printf(a, STR_FMT ":%d: '" STR_FMT "." STR_FMT "' is " STR_FMT " '" STR_FMT "' in C, but '" STR_FMT
+                            "' is %s",
+                         STR_ARG(b->options_shown), (int)o->line, STR_ARG(o->name), STR_ARG(o->member),
+                         STR_ARG(bindings_sized(a, c_size)), STR_ARG(spelling), STR_ARG(o->value), what);
+}
+
+// Adds `line` to `lines`, after a "\n" when there are lines already, and
+// nothing for an empty one (bindings_append is bindings.cpp's, which the
+// unity build has before this file).
 static void bindings_add_line(Array<u8> *lines, String line) {
+    if (!line.count) return;
     if (lines->count) array_add(lines, (u8)'\n');
-    for (s64 k = 0; k < line.count; k++) array_add(lines, line.data[k]);
+    bindings_append(lines, line);
+}
+
+// The line for a type line's type, `rig_type`, in place of C's, `c_type`
+// spelt `spelling`, of `c_size` bytes, added to `lines` when it differs:
+// of another size, or of C's size and another kind.
+static void bindings_compare_type(Arena *a, const Bindings *b, const Bindings_Option *o, const C_Type *c_type,
+                                  String spelling, s64 c_size, const Type *rig_type, Array<u8> *lines) {
+    if (rig_type->size != c_size) {
+        bindings_add_line(lines, bindings_type_size_line(a, b, o, spelling, c_size, rig_type->size));
+    } else {
+        bindings_add_line(lines, bindings_type_kind_line(a, b, o, c_type, spelling, c_size, rig_type));
+    }
 }
 
 // The fields of record `d` the options file gives a type, its anonymous
-// members' among them, each of another size than C's said in `lines`:
-// `outer` is Rig's struct the top-level record is, where each is found by
-// its Rig name (type_find_member), as the layout check finds them. A field
-// whose C type has no size (a flexible array member's) has none to compare.
-static void bindings_field_sizes(Arena *a, const Bindings *b, const Bind_Decl *d, Type *outer, Array<u8> *lines) {
+// members' among them, each of another size or kind than C's said in
+// `lines`: `outer` is Rig's struct the top-level record is, where each is
+// found by its Rig name (type_find_member), as the layout check finds
+// them. A field whose C type has no size (a flexible array member's) has
+// none to compare.
+static void bindings_field_types(Arena *a, const Bindings *b, const Bind_Decl *d, Type *outer, Array<u8> *lines) {
     for (s64 k = 0; k < d->fields.count; k++) {
         const C_Field *f = &d->fields.data[k];
-        if (!f->name.count && f->bit_width < 0 && f->type && f->type->kind == C_NAMED &&
-            b->decls.data[f->type->decl].anonymous_member) {
-            bindings_field_sizes(a, b, &b->decls.data[f->type->decl], outer, lines);
+        if (bindings_is_anonymous_member(b, f)) {
+            bindings_field_types(a, b, &b->decls.data[f->type->decl], outer, lines);
             continue;
         }
         if (!f->type_option || f->size < 0) continue;
@@ -182,17 +272,15 @@ static void bindings_field_sizes(Arena *a, const Bindings *b, const Bind_Decl *d
         for (s64 i = 0; i < path.count; i++) t = t->fields[path[i]].type;
         array_free(&path);
         RIG_ASSERT(t);
-        if (t->size != f->size) {
-            bindings_add_line(lines, bindings_type_size_line(a, b, f->type_option, f->spelling, f->size, t->size));
-        }
+        bindings_compare_type(a, b, f->type_option, f->type, f->spelling, f->size, t, lines);
     }
 }
 
 // Every parameter, result and field the options file gives a type,
-// compared with its C type's size, in the header's order (spec 10.10): one
-// line in `lines` for each of another size, or for a parameter or result
-// whose C type has no size. `structs` and `procs` are the output's
-// top-level structs and procedures, by name.
+// compared with its C type's size and kind, in the header's order (spec
+// 10.10): one line in `lines` for each of another size or kind, or for a
+// parameter or result whose C type has no size. `structs` and `procs` are
+// the output's top-level structs and procedures, by name.
 static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *> *structs, Table<Ast_Proc *> *procs,
                                 Array<u8> *lines) {
     for (s32 i = 0; i < (s32)b->decls.count; i++) {
@@ -213,9 +301,8 @@ static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *>
                 if (!p->type_option) continue;
                 if (p->size < 0) {
                     bindings_add_line(lines, bindings_no_size_line(a, b, d, p->type_option, p->spelling));
-                } else if (t->size != p->size) {
-                    bindings_add_line(lines,
-                                      bindings_type_size_line(a, b, p->type_option, p->spelling, p->size, t->size));
+                } else {
+                    bindings_compare_type(a, b, p->type_option, p->type, p->spelling, p->size, t, lines);
                 }
             }
             if (d->result_option) {
@@ -223,15 +310,15 @@ static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *>
                 Type *t = proc->results[0]->type;
                 if (d->result_size < 0) {
                     bindings_add_line(lines, bindings_no_size_line(a, b, d, d->result_option, d->result_spelling));
-                } else if (t->size != d->result_size) {
-                    bindings_add_line(lines, bindings_type_size_line(a, b, d->result_option, d->result_spelling,
-                                                                     d->result_size, t->size));
+                } else {
+                    bindings_compare_type(a, b, d->result_option, d->type->result, d->result_spelling,
+                                          d->result_size, t, lines);
                 }
             }
         } else if ((d->kind == DECL_STRUCT || d->kind == DECL_UNION) && !d->anonymous_member && d->size >= 0) {
             Ast_Struct **found = table_get(structs, d->rig_name);
             RIG_ASSERT(found && (*found)->declared);
-            bindings_field_sizes(a, b, d, (*found)->declared, lines);
+            bindings_field_types(a, b, d, (*found)->declared, lines);
         }
     }
 }
@@ -266,9 +353,8 @@ bool bindings_check_quiet(Arena *a, const Bindings *b, String output, String lib
     // bindings #import nothing, and a lock above them, broken or not, is
     // no business of theirs.
     Project project = {};
-    project.directory =
-        path_absolute(&arena, here, path_join(&arena, path_absolute(&arena, here, main_path, HOST_IS_WINDOWS), str("..")),
-                      HOST_IS_WINDOWS);
+    String main_absolute = path_absolute(&arena, here, main_path, HOST_IS_WINDOWS);
+    project.directory = path_absolute(&arena, here, path_join(&arena, main_absolute, str("..")), HOST_IS_WINDOWS);
     Load_Options options = {};
     bool reached = false;
     options.stdin_for = output;
@@ -305,15 +391,13 @@ bool bindings_check_quiet(Arena *a, const Bindings *b, String output, String lib
         Table<Ast_Proc *> procs = {};
         for (s64 i = 0; i < tree->globals.count; i++) {
             Ast *g = tree->globals[i];
-            s32 file = g->pos.file;
-            s32 scope = file < tree->file_scope.count ? tree->file_scope[file] : 0;
-            if (g->kind == AST_STRUCT && scope == 0) table_put(&structs, ((Ast_Struct *)g)->name, (Ast_Struct *)g);
+            if (g->kind == AST_STRUCT && ast_scope_of(tree, g->pos.file) == 0) {
+                table_put(&structs, ((Ast_Struct *)g)->name, (Ast_Struct *)g);
+            }
         }
         for (s64 i = 0; i < tree->procs.count; i++) {
             Ast_Proc *p = tree->procs[i];
-            s32 file = p->pos.file;
-            s32 scope = file < tree->file_scope.count ? tree->file_scope[file] : 0;
-            if (scope == 0) table_put(&procs, p->name, p);
+            if (ast_scope_of(tree, p->pos.file) == 0) table_put(&procs, p->name, p);
         }
         // The options file's types first: one of another size makes its
         // struct's layout differ too, which would say the same again.

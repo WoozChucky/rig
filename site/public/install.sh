@@ -13,8 +13,8 @@
 # installed rig to check that it builds and runs a program (a release up to
 # 0.3.0 needs glibc's development files to link one). Running it again
 # upgrades: the files are replaced, and the modules and clang folders
-# replaced whole, so a file a module no longer has doesn't stay behind
-# (step 3).
+# replaced whole, so a file a module or clang's headers no longer have
+# doesn't stay behind (step 3).
 # `--help` lists the options. It asks nothing, and needs no root or sudo.
 #
 # RIG_INSTALL_BASE_URL, if set, replaces the releases' URL (release_base
@@ -59,7 +59,8 @@ settings() {
 usage() {
     cat <<'EOF'
 Installs Rig for your user, on Linux x86-64: the compiler, its linker, Rig's
-runtime and the modules that ship with it.
+runtime, the modules that ship with it, and libclang with clang's headers,
+which rig bindings reads C headers with.
 
   curl -fsSL https://woozchucky.github.io/rig/install.sh | sh
   curl -fsSL https://woozchucky.github.io/rig/install.sh | sh -s -- OPTIONS
@@ -371,9 +372,9 @@ install_rig() {
     # rig_runtime.o, beside its own file, and the modules that ship with
     # it in modules/ beside it, as rig bindings finds libclang beside it and
     # clang's headers in clang/. The old modules/ and clang/ are removed
-    # first, so the new ones replace them whole: a file a module no longer has
-    # mustn't stay behind, and mv can't move a folder over one that isn't
-    # empty.
+    # first, so the new ones replace them whole: a file a module or clang's
+    # headers no longer have mustn't stay behind, and mv can't move a folder
+    # over one that isn't empty.
     mkdir "$work/unpacked" || die "couldn't make $work/unpacked"
     tar -xzf "$work/$archive" -C "$work/unpacked" || die "couldn't unpack $archive"
     [ -x "$work/unpacked/rig" ] || die "$archive has no rig in it"

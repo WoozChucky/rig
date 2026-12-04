@@ -24,6 +24,10 @@ rem   LICENSE-LLVM.txt, LICENSE-LLD.txt, LICENSE-CLANG.txt
 rem                  the licences of LLVM, which rig.exe links statically,
 rem                  of lld-link.exe, and of libclang and clang's headers
 rem                  (third_party\README.md)
+rem   LICENSE-ZSTD.txt, LICENSE-ZLIB.txt
+rem                  the licences of zstd 1.5.7 and zlib 1.3.2, which LLVM's
+rem                  release build of libclang.dll links statically
+rem                  (third_party\README.md)
 rem
 rem Then it checks the archive as someone downloading it would use it: it
 rem unpacks it into a temporary folder and, with the rig.exe it holds, as
@@ -70,10 +74,12 @@ xcopy /e /i /q /y bin\clang "%STAGE%\pack\clang" >nul || goto failed
 copy /y third_party\llvm\LICENSE.TXT "%STAGE%\pack\LICENSE-LLVM.txt" >nul || goto failed
 copy /y third_party\lld\LICENSE.TXT "%STAGE%\pack\LICENSE-LLD.txt" >nul || goto failed
 copy /y third_party\clang\LICENSE.TXT "%STAGE%\pack\LICENSE-CLANG.txt" >nul || goto failed
+copy /y third_party\zstd\1.5.7\LICENSE "%STAGE%\pack\LICENSE-ZSTD.txt" >nul || goto failed
+copy /y third_party\zlib\LICENSE "%STAGE%\pack\LICENSE-ZLIB.txt" >nul || goto failed
 
 if not exist dist mkdir dist
 if exist "%ARCHIVE%" del "%ARCHIVE%"
-"%TAR%" --format zip -cf "%ARCHIVE%" -C "%STAGE%\pack" rig.exe lld-link.exe rig_runtime.lib ucrtbase.lib kernel32.lib libclang.dll clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt || goto failed
+"%TAR%" --format zip -cf "%ARCHIVE%" -C "%STAGE%\pack" rig.exe lld-link.exe rig_runtime.lib ucrtbase.lib kernel32.lib libclang.dll clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-ZSTD.txt LICENSE-ZLIB.txt || goto failed
 
 "%TAR%" -xf "%ARCHIVE%" -C "%STAGE%\check" || goto failed
 pushd "%STAGE%\check"

@@ -3,7 +3,9 @@
 // options: none
 // clang arguments: none
 //
-// skipped: nothing
+// skipped:
+//   Huge: '__int128', which Rig has no type for
+//   set_huge: it uses 'Huge', which is skipped
 
 Fixed :: enum u8 {
     FIXED_A :: 1;

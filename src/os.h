@@ -33,8 +33,9 @@ bool os_read_file_parts(String path, bool (*take)(void *context, String part), v
 
 // True if os_read_file could read the file, which is opened to see and
 // closed, never read: for rig build's --link files, which the linker reads
-// (a static library can be hundreds of megabytes). False, with the reason
-// os_read_file would give, if it can't be.
+// (a static library can be hundreds of megabytes), and rig bindings'
+// header, which clang reads. False, with the reason os_read_file would
+// give, if it can't be.
 bool os_file_readable(String path);
 
 // Everything on standard input, to its end, into the arena: the bytes as
@@ -122,11 +123,11 @@ bool os_rename_directory(String from, String to);
 
 // Renames the file `from` to `to`, replacing `to` if it's there, in one
 // step: a reader sees the old file or the new one, never part of either.
-// For rewriting a file that others read, rig.lock, after writing the new
-// bytes beside it. Linux: rename(2), `from` first given the mode of the
-// `to` it replaces, so a lock only its owner may read stays so; Windows:
-// MoveFileExW with MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH,
-// tried again as os_rename_directory is.
+// For rewriting a file that others read, rig.lock or rig bindings' output,
+// after writing the new bytes beside it. Linux: rename(2), `from` first
+// given the mode of the `to` it replaces, so a lock only its owner may read
+// stays so; Windows: MoveFileExW with MOVEFILE_REPLACE_EXISTING and
+// MOVEFILE_WRITE_THROUGH, tried again as os_rename_directory is.
 bool os_replace_file(String from, String to);
 
 // Removes `path` and, when it's a directory, everything in it, at any
@@ -144,8 +145,8 @@ bool os_remove_tree(String path);
 // This process's id: no other running process on this system has it,
 // though a later one may, and so may one in another PID namespace (another
 // container). The cache names its temporary directories with it (cache.h),
-// and rig get the rig.lock it writes before renaming it into place
-// (package.h).
+// rig get the rig.lock it writes before renaming it into place
+// (package.h), and rig bindings its output's (bindings.h).
 u64 os_process_id();
 
 // Whether a process with the id `pid` is running on this system, as far as

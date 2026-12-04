@@ -16,10 +16,11 @@
 #     (bin/../lib/clang/MAJOR). None of its other tools are kept; and
 #   - libclang, clang's C API as a shared library, which rig bindings loads
 #     at run time (spec 10.10) and build.sh puts beside rig:
-#     lib/libclang.so.MAJOR.MINOR.PATCH, the file, with lib/libclang.so.
-#     MAJOR.MINOR (its SONAME, the name rig loads) and lib/libclang.so, the
-#     symlinks to it, and include/clang-c, its headers, which Rig's compiler
-#     is compiled against (only for the functions' types: it's never linked).
+#     lib/libclang.so.MAJOR.MINOR.PATCH, the file, with
+#     lib/libclang.so.MAJOR.MINOR (its SONAME, the name rig loads) and
+#     lib/libclang.so, the symlinks to it, and include/clang-c, its headers,
+#     which Rig's compiler is compiled against (only for the functions'
+#     types: it's never linked).
 #     lib/clang/MAJOR/include, kept for clang above, is also what libclang
 #     needs to read a header: build.sh copies it beside rig too.
 # Running it again extracts everything again over what's there, so a

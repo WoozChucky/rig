@@ -60,17 +60,19 @@
 // must end in .rig, so the header is never written over; --library's name
 // must be an ASCII identifier (spec 2.5) that Rig doesn't keep for itself
 // (a keyword, one of Rig's own types, another predeclared name, size_of,
-// type_info, or one of Preload's public names, preload_public_names), and
-// not libc, the C library's, main, nor one starting with __rig_; then the
-// header must be readable and the options file read, its lines checked
-// (bindings_read_options); and only then is libclang loaded
-// (clang_api_load), the last of the checks before the header is parsed.
-// The header read (bindings_read_header), the options applied to it
-// (bindings_apply_options) and named (bindings_name), its text (bindings_text) is checked as Rig, and its
-// structs' layouts against clang's (bindings_check), then written beside
-// OUT, as OUT.tmp-PID, and renamed over it (os_replace_file), so OUT is
-// never left half written, nor written with a layout that isn't C's; on
-// success nothing is printed.
+// type_info, or one of Preload's public names, preload_public_names, which
+// the command reads once), and not libc, the C library's, main, nor one
+// starting with __rig_; then the header must be readable, and the options
+// file is read and its lines checked (bindings_read_options); and only
+// then is libclang loaded (clang_api_load), the last of the checks before
+// the header is parsed. Then the header is read into the C model
+// (bindings_read_header), the options file applied to the model
+// (bindings_apply_options), the model named (bindings_name) and its text
+// made (bindings_text), which is checked as Rig, with its structs' layouts
+// against clang's (bindings_check), then written beside OUT, as
+// OUT.tmp-PID, and renamed over it (os_replace_file), so OUT is never left
+// half written, nor written with a layout that isn't C's; on success
+// nothing is printed.
 int command_bindings(Arena *a, Array<String> words, void (*print_usage)());
 
 // rig bindings' command line, parsed (bindings_parse_command).
@@ -113,21 +115,20 @@ Array<String> preload_public_names(Arena *a);
     X(clang_getCursorExtent) X(clang_getCursorUSR) X(clang_getCanonicalCursor)                        \
     X(clang_getCursorDefinition) X(clang_Cursor_isNull) X(clang_isExpression) X(clang_isDeclaration)  \
     X(clang_getExpansionLocation) X(clang_getFileName) X(clang_getFile) X(clang_File_isEqual)         \
-    X(clang_Location_isInSystemHeader) X(clang_Location_isFromMainFile) X(clang_getNumDiagnostics)    \
-    X(clang_getDiagnostic)                                                                            \
-    X(clang_disposeDiagnostic) X(clang_getDiagnosticSeverity) X(clang_getDiagnosticLocation)          \
-    X(clang_formatDiagnostic) X(clang_defaultDiagnosticDisplayOptions) X(clang_getCanonicalType)      \
-    X(clang_getTypeSpelling) X(clang_getTypeDeclaration) X(clang_getTypedefDeclUnderlyingType)        \
-    X(clang_Type_getNamedType) X(clang_getPointeeType) X(clang_getArrayElementType)                   \
-    X(clang_getArraySize) X(clang_Type_getSizeOf) X(clang_Type_getAlignOf) X(clang_getNumArgTypes)    \
-    X(clang_getArgType) X(clang_getResultType) X(clang_isFunctionTypeVariadic)                        \
-    X(clang_getFunctionTypeCallingConv) X(clang_Type_visitFields) X(clang_Cursor_getOffsetOfField)    \
-    X(clang_Cursor_isBitField) X(clang_getFieldDeclBitWidth) X(clang_Cursor_isAnonymous)              \
-    X(clang_Cursor_isAnonymousRecordDecl) X(clang_getEnumDeclIntegerType)                             \
+    X(clang_getLocationForOffset) X(clang_Location_isInSystemHeader) X(clang_Location_isFromMainFile) \
+    X(clang_getNumDiagnostics) X(clang_getDiagnostic) X(clang_disposeDiagnostic)                      \
+    X(clang_getDiagnosticSeverity) X(clang_getDiagnosticLocation) X(clang_formatDiagnostic)           \
+    X(clang_defaultDiagnosticDisplayOptions) X(clang_getCanonicalType) X(clang_getTypeSpelling)       \
+    X(clang_getTypeDeclaration) X(clang_getTypedefDeclUnderlyingType) X(clang_Type_getNamedType)      \
+    X(clang_getPointeeType) X(clang_getArrayElementType) X(clang_getArraySize) X(clang_Type_getSizeOf) \
+    X(clang_Type_getAlignOf) X(clang_getNumArgTypes) X(clang_getArgType) X(clang_getResultType)       \
+    X(clang_isFunctionTypeVariadic) X(clang_getFunctionTypeCallingConv) X(clang_Type_visitFields)     \
+    X(clang_Cursor_getOffsetOfField) X(clang_Cursor_isBitField) X(clang_getFieldDeclBitWidth)         \
+    X(clang_Cursor_isAnonymous) X(clang_Cursor_isAnonymousRecordDecl) X(clang_getEnumDeclIntegerType) \
     X(clang_getEnumConstantDeclValue) X(clang_getEnumConstantDeclUnsignedValue)                       \
     X(clang_Cursor_getNumArguments) X(clang_Cursor_getArgument) X(clang_Cursor_getStorageClass)       \
-    X(clang_Cursor_isFunctionInlined) X(clang_Cursor_isMacroFunctionLike) X(clang_tokenize)           \
-    X(clang_disposeTokens) X(clang_Cursor_Evaluate) X(clang_EvalResult_getKind)                       \
+    X(clang_Cursor_isFunctionInlined) X(clang_Cursor_getMangling) X(clang_Cursor_isMacroFunctionLike) \
+    X(clang_tokenize) X(clang_disposeTokens) X(clang_Cursor_Evaluate) X(clang_EvalResult_getKind)     \
     X(clang_EvalResult_isUnsignedInt) X(clang_EvalResult_getAsUnsigned)                               \
     X(clang_EvalResult_getAsLongLong) X(clang_EvalResult_getAsDouble) X(clang_EvalResult_getAsStr)    \
     X(clang_EvalResult_dispose) X(clang_getUnqualifiedType) X(clang_getInclusions)
@@ -153,18 +154,30 @@ String libclang_path(Arena *a);
 // isn't there beside rig.
 String clang_resource_dir(Arena *a);
 
-// Loads the library at `path` (os_load_library, for the process's life) and
-// looks up every function of the table (os_library_function) into *api.
-// False with the whole message in *error, in the arena, without the
-// "rig: error: " the command prints before it:
+// Loads the library at `path` (os_load_library, for the process's life),
+// looks up every function of the table (os_library_function) into *api,
+// and checks that it is the pinned release's libclang, of its major
+// version (clang_version_problem). False, *api emptied, with the whole
+// message in *error, in the arena, without the "rig: error: " the command
+// prints before it:
 //   rig bindings needs libclang, and PATH can't be loaded: REASON; rebuild Rig with build.bat, which puts it beside rig, or install Rig again
 //   PATH isn't the libclang 23 rig bindings needs: it has no clang_getClangVersion
+//   PATH isn't the libclang 23 rig bindings needs: it is Ubuntu clang version 21.1.8
 // the first when the file isn't there or isn't a library (REASON the
 // system's, os_load_library's; build.sh on Linux), the second, naming the
 // first function of CLANG_FUNCTIONS it lacks, for a library that isn't
 // libclang, or a release of it that lacks one of the functions (another
-// release's may).
+// release's may), the third for a libclang of another major version,
+// which reads with other headers than the clang/include beside rig.
 bool clang_api_load(Arena *a, String path, Clang_Api *api, String *error);
+
+// Why the libclang at `path`, whose clang_getClangVersion says `version`
+// ("clang version 23.1.5 (https://github.com/llvm/llvm-project ...)"),
+// isn't the one rig bindings needs, in the arena, or {} when it is: one
+// whose version, after "clang version ", has another major version than
+// the pinned LLVM's (LLVM_VERSION_MAJOR), or none, is said by that text, as
+// clang_api_load's third message.
+String clang_version_problem(Arena *a, String path, String version);
 
 // ---------------------------------------------------------------------------
 // The options file (spec 10.10, Appendix A.5): what the bindings leave out,
@@ -200,10 +213,11 @@ struct Bindings_Option {
 // and whose ',' and ':' are inside its parentheses, so it can't reach past
 // its place in the text (s32,y:s32 would add a parameter); a Rig name is an
 // identifier Rig doesn't keep for itself (rig_name_reserved, main, or one
-// starting with __rig_). A second line for one target, the same C name (and
-// tag) for skip and rename alike, or the same FUNC.PARAM for type, is a
-// mistake. False with *error, in the arena, without the "rig: error: " the
-// command prints before it, at the first mistake:
+// starting with __rig_), `preload_names` being Preload's public names
+// (preload_public_names). A second line for one target, the same C name
+// (and tag) for skip and rename alike, or the same FUNC.PARAM for type, is
+// a mistake. False with *error, in the arena, without the "rig: error: "
+// the command prints before it, at the first mistake:
 //   raylib.options:3: unknown option 'skp'; the options are skip, type and rename
 //   raylib.options:3: 'skip' takes one C name, as in skip TraceLog
 //   raylib.options:3: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey
@@ -212,7 +226,8 @@ struct Bindings_Option {
 //   raylib.options:3: 'close-window' isn't a Rig name
 //   raylib.options:3: 'context' is a Rig keyword; a name needs another
 //   raylib.options:3: 'TraceLog' is skipped on line 2 already
-bool bindings_read_options(Arena *a, String shown, String text, Array<Bindings_Option> *options, String *error);
+bool bindings_read_options(Arena *a, String shown, String text, Array<String> preload_names,
+                           Array<Bindings_Option> *options, String *error);
 
 // ---------------------------------------------------------------------------
 // The C model: the header's declarations as rig bindings sees them, before
@@ -259,7 +274,8 @@ struct C_Param {
     String name;
     C_Type *type;
     String spelling;  // its type as C spells it, as passed (an array as a pointer), and its size in
-    s64 size;         //   bytes, clang's: for the type option's message (bindings_check)
+    s64 size;         //   bytes, clang's, a pointer's for one that decays to a pointer, negative for a
+                      //   struct declared but not defined: for the type option's check (bindings_check)
     const Bindings_Option *type_option;  // a function's parameter's: the options file's type line that
                                          // gives it its Rig type (bindings_apply_options), or null
     String rig_name;  // bindings_name's: its Rig name (argN for one C leaves unnamed, a function's); empty
@@ -274,7 +290,7 @@ struct C_Field {
     s64 offset_bits;    // clang's, in bits from the record's start
     s32 bit_width;      // -1 unless a bit-field
     String spelling;    // its type as C spells it, and its size in bytes, clang's (negative for a
-    s64 size;           //   flexible array member's): for the type option's message (bindings_check)
+    s64 size;           //   flexible array member's): for the type option's check (bindings_check)
     const Bindings_Option *type_option;  // the options file's type line that gives it its Rig type
                                          // (bindings_apply_options), or null
     String rig_name;    // bindings_name's: its Rig name; for a bit-field, the name of the field that
@@ -343,12 +359,16 @@ struct Bind_Decl {
     Array<C_Enum_Member> members;   // DECL_ENUM, in order
     C_Type *type;                   // DECL_TYPEDEF: what it names; DECL_FUNCTION: its C_FUNCTION;
                                     // DECL_VARIABLE: its type
-    Array<String> param_names;      // DECL_FUNCTION, and DECL_TYPEDEF of a function or a pointer to
-                                    // one: its parameters' names, C's, "" when unnamed
     bool is_static_or_inline;       // DECL_FUNCTION: static or inline in any of its declarations
     bool c_calling_convention;      // DECL_FUNCTION: the platform's C convention
+    String symbol;                  // DECL_FUNCTION: the name the library exports it by, its asm
+                                    // label's (int f(int) __asm__("f_v2");) when it has one; empty
+                                    // for its C name
+    bool mangled;                   // DECL_FUNCTION: exported by a name clang mangles, as it does an
+                                    // overloadable function's (__attribute__((overloadable)))
     String result_spelling;         // DECL_FUNCTION: its result's type as C spells it, and its size in
-    s64 result_size;                //   bytes, clang's: for the type option's message (bindings_check)
+    s64 result_size;                //   bytes, clang's, negative for a struct declared but not
+                                    //   defined: for the type option's check (bindings_check)
     const Bindings_Option *result_option;  // DECL_FUNCTION: the options file's type line that gives its
                                            // result its Rig type (FUNC.return), or null
     C_Value value;                  // DECL_MACRO, when it is a constant
@@ -362,9 +382,11 @@ struct Bind_Decl {
 
     // Set by bindings_name (spec 10.10), for bindings_text:
     String rig_name;       // its Rig name: a struct's, union's or enum's its typedef's when it's written
-                           // under that, `Anon_pos` for one named after its field; a typedef written
-                           // as its struct, union or enum, its record's; empty for a record or enum
-                           // with no name (an anonymous enum is written as its constants alone)
+                           // under that, `Anon_pos` for one named after its field; a typedef left out
+                           // (left_out), the text of what it's written as, its record's name, Rig's
+                           // own type (u8) or another typedef's name, which its uses are written
+                           // with; empty for a record or enum with no name (an anonymous enum is
+                           // written as its constants alone)
     String shown_name;     // its name in the header comment's skipped list and in messages: its C name,
                            // its typedef's when it's written under that, its Rig name when it has no
                            // C name (Anon_pos)
@@ -390,7 +412,10 @@ struct Bindings {
 // evaluates its object-like macros in a second translation unit
 // (spec 10.10). Every declaration and macro of a file that isn't a system
 // header is read, a system header's types only when one of those needs them
-// (spec 10.10). False when clang failed: on a diagnostic of severity error
+// (spec 10.10). A file is a system header by where clang found it, in a
+// system directory, its own or one of -isystem, as clang marks the file's
+// start; a #pragma system_header in a header found otherwise doesn't make
+// its rest one. False when clang failed: on a diagnostic of severity error
 // or fatal, every one of those is in *clang_errors, formatted as clang
 // prints them, each ending in \n, and *error says `clang couldn't read
 // HEADER (above); no bindings were written`; on a crashed parse,
@@ -455,7 +480,8 @@ bool bindings_apply_options(Arena *a, Bindings *b, String shown, Array<Bindings_
 // and what uses it is skipped. A parameter, result or field the options
 // file gives a type is written with it, its C type no reason to skip what
 // holds it, and no need for a system header's type. `library` is
-// --library's name, which no declaration may have in Rig. False with
+// --library's name, which no declaration may have in Rig; `preload_names`
+// are Preload's public names (preload_public_names). False with
 // *error, in the arena, without the "rig: error: " the command prints
 // before it, when two declarations would have one Rig name, or one would
 // have the library's; a Rig name the options file gives is said by its
@@ -464,7 +490,13 @@ bool bindings_apply_options(Arena *a, Bindings *b, String shown, Array<Bindings_
 //   raylib.h's 'CloseWindow' (a function) and 'IsKeyDown' (a function) would both be 'IsKeyDown' in Rig; change the rename on raylib.options:3
 //   --library raylib names raylib.h's 'raylib' too; choose another library name
 //   raylib.options:3: 'CloseWindow' is renamed to 'raylib', --library's name; choose another name
-bool bindings_name(Arena *a, Bindings *b, String library, String *error);
+bool bindings_name(Arena *a, Bindings *b, String library, Array<String> preload_names, String *error);
+
+// Whether field `f` of a record of `b` is an anonymous member, `union {
+// ... };` in its record: a field with no name that isn't a bit-field, of a
+// record that is an anonymous member, whose fields Rig reaches as its
+// record's own.
+bool bindings_is_anonymous_member(const Bindings *b, const C_Field *f);
 
 // Whether Rig keeps `name` for itself (spec 10.10), so a binding can't
 // have it: a keyword, one of Rig's own types (float included), another
@@ -520,18 +552,25 @@ bool bindings_string_text(Arena *a, String bytes, String *text);
 // declares the library, `LIBRARY :: #system_library "LIBRARY";`, #loads
 // the output, whose text is `text` in place of what's on disk, and declares
 // an empty main; its project is the output's directory alone, so no rig.lock
-// is read. Any diagnostic is printed as rig build prints them, at its place
-// in the output's name, and then the check is false, its message:
+// is read. When Preload can't be found or read beside rig, the check is
+// false, and *error is the loader's reason, as rig build says it. Any
+// diagnostic is printed as rig build prints them, at its place in the
+// output's name, and then the check is false, its message:
 //   the bindings of raylib.h don't check as Rig (above); skip or rename those declarations with the options file
 // Otherwise each parameter, result and field written with the options
 // file's type (bindings_apply_options) is compared with C's, in the header's
 // order: a type of another size than C's, which would pass or hold another
-// value than C's, is said, every one, with the options file's line, and then
-// the check is false, with one line for each, joined by "\n", the layouts
-// not compared (a field's own size makes its struct's differ); a parameter
-// or result of a C type with no size, a struct declared but not defined
-// passed by value, has no Rig type C passes alike, and is said so:
+// value than C's, or of the same size but of another kind, which C passes
+// otherwise (an integer, a pointer, an enum or a bool where C has a float,
+// a float where C has none, or anything but a struct or a union where C has
+// one; a field's array is held as a struct is), is said, every one, with the
+// options file's line, and then the check is false, with one line for each,
+// joined by "\n", the layouts not compared (a field's own size makes its
+// struct's differ); a parameter or result of a C type with no size, a struct
+// declared but not defined passed by value, has no Rig type C passes alike,
+// and is said so:
 //   raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'u8' is 1 byte
+//   raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'float32' is a float
 //   raylib.options:6: 'f.s' is 'struct Inc' in C, which has no size; skip it with the options file, as in skip f
 // Otherwise every struct and union written whole (not an incomplete one,
 // written struct {}) is compared with clang's: its size, its alignment, and
@@ -540,11 +579,11 @@ bool bindings_string_text(Arena *a, String bytes, String *text);
 // difference of each is said, every one is checked, and the check is false
 // with one line for each that differs, joined by "\n":
 //   raylib.h's 'Packed' is 5 bytes in C but 8 in Rig; skip it with the options file, as in skip Packed
-//   raylib.h's 'Wide' is aligned to 8 bytes in C but 4 in Rig; skip it with the options file, as in skip Wide
+//   raylib.h's 'Wide' is aligned to 16 bytes in C but 4 in Rig; skip it with the options file, as in skip Wide
 //   raylib.h's 'Moved' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in skip Moved
 // the record named as the header comment names it, a field by its C name
 // (a run of bit-fields by its first one's, or by its Rig name when that one
-// has none), and the skip the one a record named after its field needs, its
+// has none), and the skip a record named after its field needs being its
 // outer struct's. *error is in the arena, without the "rig: error: " the
 // command prints before each line.
 bool bindings_check(Arena *a, const Bindings *b, String output, String library, String text, String *error);

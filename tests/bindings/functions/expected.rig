@@ -15,6 +15,8 @@
 //   by_result: it passes 'Inc', a struct the header doesn't define, by value
 //   by_typedef: it passes 'Inc', a struct the header doesn't define, by value
 //   by_callback: it passes 'Inc', a struct the header doesn't define, by value
+//   over: an overloadable function, which the library exports by a mangled name
+//   over: an overloadable function, which the library exports by a mangled name
 
 sum :: (count: s32, ..) -> s32 #foreign functions;
 unnamed :: (arg1: s32, arg2: float32) #foreign functions;
@@ -46,3 +48,4 @@ Label :: struct {
 Inc :: struct {}
 IncT :: Inc;
 by_pointer :: (p: *Inc) #foreign functions;
+versioned :: (x: s32) -> s32 #foreign functions "versioned_v2";

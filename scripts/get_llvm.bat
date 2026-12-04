@@ -25,9 +25,9 @@ rem   - libclang, clang's C API as a DLL, which rig bindings loads at run
 rem     time (spec 10.10) and build.bat puts beside rig.exe: bin\libclang.dll
 rem     (lib\libclang.lib, its import library, isn't kept: rig.exe never
 rem     links it), and include\clang-c, its headers, which Rig's compiler is
-rem     compiled against (only for the functions' types). lib\clang\MAJOR\
-rem     include, kept for clang above, is also what libclang needs to read
-rem     a header: build.bat copies it beside rig.exe too.
+rem     compiled against (only for the functions' types).
+rem     lib\clang\MAJOR\include, kept for clang above, is also what libclang
+rem     needs to read a header: build.bat copies it beside rig.exe too.
 rem Running it again extracts everything again over what's there, so a
 rem deps\llvm-windows from before clang, or libclang, was kept gets it
 rem without being deleted (the archive is downloaded again, since it isn't

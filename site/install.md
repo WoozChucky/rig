@@ -6,7 +6,7 @@ title: Install
 
 [![The latest release](https://img.shields.io/github/v/release/WoozChucky/rig)](https://github.com/WoozChucky/rig/releases/latest)
 
-Each release of Rig has the compiler built for 64-bit Windows and Linux, each with LLVM's linker, Rig's runtime and the modules that ship with Rig beside it, and the VS Code extension. The [release notes](https://github.com/WoozChucky/rig/releases/latest) say what is new; [every release](https://github.com/WoozChucky/rig/releases) is on GitHub.
+Each release of Rig has the compiler built for 64-bit Windows and Linux, each with LLVM's linker, Rig's runtime, the modules that ship with Rig, and libclang with clang's headers for `rig bindings` beside it, and the VS Code extension. The [release notes](https://github.com/WoozChucky/rig/releases/latest) say what is new; [every release](https://github.com/WoozChucky/rig/releases) is on GitHub.
 
 Rig is early: the language will change from one release to the next.
 
@@ -27,7 +27,7 @@ irm https://woozchucky.github.io/rig/install.ps1 | iex
 Either one installs the latest release for your user alone, with no administrator rights and no questions asked. It does what the [steps by hand](#install-by-hand) below do:
 
 1. It downloads the archive and `SHA256SUMS`, and checks the archive's SHA-256. If it doesn't match, the script stops, with nothing installed.
-2. It unpacks the archive into `%LOCALAPPDATA%\Programs\rig` on Windows, or into `~/.local/share/rig` on Linux, linked as `~/.local/bin/rig`, overwriting the files already there. The `modules` folder there is replaced whole, so a file a module no longer has doesn't stay behind.
+2. It unpacks the archive into `%LOCALAPPDATA%\Programs\rig` on Windows, or into `~/.local/share/rig` on Linux, linked as `~/.local/bin/rig`, overwriting the files already there. The `modules` and `clang` folders there are replaced whole, so a file a module or clang's headers no longer have doesn't stay behind.
 3. It puts Rig on your `PATH`, unless it is there already. On Windows, it adds the folder to your user `PATH` as [step 4 for Windows](#windows) does. On Linux, when `~/.local/bin` isn't on the `PATH`, it adds this line to the end of `~/.profile` and `~/.bashrc`, and of `~/.zshrc` if you have one, once:
 
    ```sh
@@ -99,7 +99,7 @@ In PowerShell (Windows PowerShell, which comes with Windows, or PowerShell 7):
    if ((Get-FileHash -Algorithm SHA256 rig-windows-x64.zip).Hash -eq $sum) { 'rig-windows-x64.zip: OK' } else { throw 'rig-windows-x64.zip: FAILED, its checksum is not the one in SHA256SUMS' }
    ```
 
-3. Unpack it into `%LOCALAPPDATA%\Programs\rig`, overwriting the files already there, then delete the download. The first two lines remove the `modules` and `clang` folders an older release put there, so that a file a module no longer has doesn't stay behind:
+3. Unpack it into `%LOCALAPPDATA%\Programs\rig`, overwriting the files already there, then delete the download. The first two lines remove the `modules` and `clang` folders an older release put there, so that a file a module or clang's headers no longer have doesn't stay behind:
 
    ```powershell
    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\rig\modules" -ErrorAction SilentlyContinue
@@ -159,7 +159,7 @@ In a terminal:
    sha256sum -c --ignore-missing SHA256SUMS
    ```
 
-3. Unpack it into `~/.local/share/rig`, overwriting the files already there, then delete the download. The `modules` and `clang` folders an older release put there are removed first, so that a file a module no longer has doesn't stay behind:
+3. Unpack it into `~/.local/share/rig`, overwriting the files already there, then delete the download. The `modules` and `clang` folders an older release put there are removed first, so that a file a module or clang's headers no longer have doesn't stay behind:
 
    ```sh
    mkdir -p ~/.local/share/rig && rm -rf ~/.local/share/rig/modules ~/.local/share/rig/clang && tar xzf rig-linux-x64.tar.gz -C ~/.local/share/rig
@@ -199,7 +199,7 @@ rm -f ~/.local/bin/rig
 
 From the release after 0.3.0 on, Rig needs nothing installed besides itself. `rig build` links a program with the linker and Rig's runtime beside `rig`, against the C runtime every system has, as section 10.6 of [the specification](/spec/implementation#106-linking) says: on Windows (10 or later) the Universal C Runtime, `ucrtbase.dll`, and `kernel32.dll`; on Linux glibc's shared libraries, `libc.so.6` and `libm.so.6`. Visual Studio and glibc's development files aren't needed, and aren't read when they are installed.
 
-`rig bindings`, which writes a C header's declarations as Rig, reads the header with the libclang beside `rig`, as section 10.10 of [the specification](/spec/implementation#1010-the-bindings-generator) says. On Windows it needs nothing more. On Linux libclang needs zlib's `libz.so.1`, which most systems have (`sudo apt install zlib1g` on Debian and Ubuntu, `sudo dnf install zlib` on Fedora); no other command needs it. A header that includes the C library's own headers, `<stdio.h>` or `<time.h>` say, needs them where `rig bindings` runs: on Windows the Windows SDK's, which Visual Studio's C++ workload installs, and on Linux glibc's development files (`sudo apt install libc6-dev` on Debian and Ubuntu, `sudo dnf install glibc-devel` on Fedora). A header that includes only clang's own, `<stdarg.h>`, `<stddef.h>` or `<stdbool.h>` as raylib's does, needs neither.
+`rig bindings`, which writes a C header's declarations as Rig, reads the header with the libclang beside `rig`, as section 10.10 of [the specification](/spec/implementation#1010-the-bindings-generator) says. On Windows it needs nothing more. On Linux libclang needs zlib's `libz.so.1`, which most systems have (`sudo apt install zlib1g` on Debian and Ubuntu, `sudo dnf install zlib` on Fedora), as the linker `ld.lld` beside `rig` does, so `rig build` needs it too. A header that includes the C library's own headers, `<stdio.h>` or `<time.h>` say, needs them where `rig bindings` runs: on Windows the Windows SDK's, which Visual Studio's C++ workload installs, and on Linux glibc's development files (`sudo apt install libc6-dev` on Debian and Ubuntu, `sudo dnf install glibc-devel` on Fedora). A header that includes only clang's own, `<stdarg.h>`, `<stddef.h>` or `<stdbool.h>` as raylib's does, needs neither.
 
 Fetching libraries over HTTPS, `rig get` and `rig fetch` of an `https://` URL, checks the host's certificate against the authorities the system trusts, as section 10.9 of [the specification](/spec/implementation#109-libraries-riglock-the-cache-and-the-checksum) says. Windows has them. On Linux they're the CA certificates most systems have, which the `ca-certificates` package installs (`sudo apt install ca-certificates` on Debian and Ubuntu, `sudo dnf install ca-certificates` on Fedora), or those of the file `SSL_CERT_FILE` names; a minimal container image may have none. Building needs neither.
 

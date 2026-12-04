@@ -312,9 +312,9 @@ done
 # library makes it; with run-fails, it writes a hello that can't run, as a
 # temporary folder mounted noexec makes it. Beside rig, as in a release's
 # archive, are modules/, with Basic's module.rig, and clang/, with a header
-# standing for clang's own, and no rig_runtime.o: it
-# stands for a release without Rig's runtime (0.3.0 and before), which
-# sets it apart from the second stand-in, below.
+# standing for clang's own, and no rig_runtime.o: it stands for a release
+# without Rig's runtime (0.3.0 and before), which sets it apart from the
+# second stand-in, below.
 fake="$work/fake/download/v9.0.0"
 mkdir -p "$fake" "$work/fakerig/modules/Basic"
 echo "// Basic, as a stand-in release ships it." > "$work/fakerig/modules/Basic/module.rig"

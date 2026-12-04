@@ -64,3 +64,11 @@ struct Inc by_result(void);
 void by_typedef(IncT t);
 void by_callback(void (*cb)(struct Inc));
 void by_pointer(struct Inc *p);
+
+// A function's symbol: one an asm label names, which symbol versioning and
+// compatibility shims use, is its #foreign string, so the function C calls
+// is the one Rig calls; an overloadable function, whose symbol clang
+// mangles as C++'s, is skipped.
+int versioned(int x) __asm__("versioned_v2");
+int __attribute__((overloadable)) over(int x);
+int __attribute__((overloadable)) over(float x);

@@ -23,3 +23,8 @@ typedef struct Style {
 } Style;
 
 void set_mode(Mode mode, Shade shade, enum Fixed fixed);
+
+// An enum of an integer type Rig has none for is skipped, with that type,
+// and so is what uses it.
+enum Huge : __int128 { HUGE_A = 1 };
+void set_huge(enum Huge huge);
