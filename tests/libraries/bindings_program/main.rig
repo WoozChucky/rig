@@ -1,0 +1,68 @@
+// A program calling a C library through the bindings rig bindings writes
+// (spec 10.10): module thing's thing.rig, which the runner makes again from
+// thing.h and thing.options, and compares with the one committed here,
+// before the program is checked. Every rule of the bindings a program can
+// feel is used: a struct by value both ways, a struct constant from a
+// CLITERAL-style macro passed to C, an enum's member as the untyped
+// constant C takes as an int and, by the options file's type line, as the
+// enum itself, a callback, a variadic function, an opaque handle, an
+// anonymous union and bit-fields that C fills, a function named as a Rig
+// keyword, a renamed one, and a string and a float macro.
+//
+// The top-level #run calls into the library while compiling, through its
+// dynamic file (spec 7.6, 10.8). The runner runs each build under the
+// host's debugger, stopped in show, which takes the struct with the
+// anonymous union and the enum (spec 10.7). Interpreted, main runs as far
+// as the callback, the last thing it does, which the interpreter can't
+// give to C (spec 10.8): expected.interp.err.
+#import "thing";
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#run {
+    v := thing_add(.{1, 2}, .{3, 4});
+    printf("while compiling: %d %d\n", cast(s32) v.x, cast(s32) v.y);
+}
+
+// What C calls back: its value plus the s32 that user points at.
+add_offset :: (value: s32, user: *void) -> s32 #c_call {
+    offset : *s32 = user;
+    return value + offset.*;
+}
+
+show :: (value: Thing_Value, key: KeyboardKey) {
+    if value.kind == 1 {
+        printf("value %d, key %d\n", value.i, key);
+    } else {
+        printf("value %g, key %d\n", value.f, key);
+    }
+}
+
+main :: () {
+    v := thing_add(.{1, 2}, .{3, 4});
+    printf("add %d %d\n", cast(s32) v.x, cast(s32) v.y);
+    printf("color %d\n", thing_sum_color(RED));
+    printf("key %d %d\n", thing_key(KEY_A), thing_key_typed(.KEY_A));
+    printf("sum %d\n", thing_sum(3, cast(s32) 1, cast(s32) 2, cast(s32) 3));
+
+    handle := thing_open(7);
+    printf("handle %d\n", thing_id(handle));
+    thing_close(handle);
+    printf("closed %d\n", thing_id(handle));
+
+    value: Thing_Value;
+    thing_fill(*value, 1);
+    show(value, .KEY_A);
+    thing_fill(*value, 2);
+    show(value, .KEY_B);
+
+    bits: Thing_Bits;
+    thing_fill_bits(*bits);
+    printf("bits %d %d %d\n", bits.x, bits.y, bits._bitfields_0[0] & 7);
+
+    printf("context %d, renamed %d\n", context_(5), thing_new_name(5));
+    printf("%s %g\n", THING_NAME, THING_SCALE);
+
+    offset : s32 = 100;
+    printf("callback %d\n", thing_call(add_offset, 20, *offset));
+}

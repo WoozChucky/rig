@@ -1,0 +1,1 @@
+modules/thing/thing.h -o modules/thing/thing.rig --library thing --options modules/thing/thing.options

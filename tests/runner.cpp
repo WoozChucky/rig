@@ -211,12 +211,21 @@
 // After tests/projects, tests/libraries: each subdirectory NAME is a program
 // with C libraries of its own (#library, spec 7.6), its main.rig, any
 // modules/, and the C its libraries are built from (library_case_test). It's
-// copied to .build/tests/libraries/NAME (emptied first), and `RIG check
-// main.rig` runs there before any library is built, which must print
-// NAME/expected.check.err (or the host's, expected.windows.check.err or
-// expected.linux.check.err) and exit 1, or print nothing and exit 0: a check
-// needs no library's files, but the dynamic one an expression #run calls
-// into (run_constant). Then each line of NAME/libraries, `PATH KIND SOURCE.c
+// copied to .build/tests/libraries/NAME (emptied first). A case whose
+// program calls its C through bindings rig bindings writes (spec 10.10) has
+// NAME/bindings: each line, `[windows:|linux:] WORDS...`, is `RIG bindings
+// WORDS...` run in the copy first, on that host alone when it has the
+// prefix, as a header whose bindings differ between the systems is bound
+// on each into a file of its own (bindings_per_platform); it must exit 0
+// and print nothing, and the file after its -o, written over the copy's,
+// must be the one NAME commits at that path, @VERSION@ in it standing for
+// the VERSION file's line, so the program is built with the bindings
+// written now, which are the ones committed (case_bindings_test). Then
+// `RIG check main.rig` runs there before any library is built, which must
+// print NAME/expected.check.err (or the host's, expected.windows.check.err
+// or expected.linux.check.err) and exit 1, or print nothing and exit 0: a
+// check needs no library's files, but the dynamic one an expression #run
+// calls into (run_constant). Then each line of NAME/libraries, `PATH KIND SOURCE.c
 // [soname=NAME]`, PATH and SOURCE relative to the case, is built with the
 // pinned clang, -g, and the linker beside RIG (build_case_library): KIND
 // static into PATH.lib or DIR/libBASE.a, dynamic into PATH.dll (with its
@@ -5570,6 +5579,82 @@ static String build_case_library(Arena *a, String rig, String clang, String dir,
     return {};
 }
 
+// The VERSION file's line, without its line break: what @VERSION@ stands
+// for in a bindings file a case commits, tests/bindings' expected .rig or a
+// tests/libraries case's own, the version rig bindings writes in its first
+// line (spec 10.10).
+static String version_file_line(Arena *a) {
+    String text = {};
+    if (!os_read_file(a, str("VERSION"), &text)) return str("(no VERSION)");
+    while (text.count && (text.data[text.count - 1] == '\n' || text.data[text.count - 1] == '\r')) text.count--;
+    return text;
+}
+
+// The case's `bindings` file, run in `dir`, the case's copy, right after
+// it's made: each line, `[windows:|linux:] WORDS...`, is `RIG bindings
+// WORDS...` there, on that host alone when it has the prefix, since a
+// header whose bindings differ between the systems is bound on each, into
+// a file for each (spec 10.10). It must exit 0 and print nothing, and the
+// file after its -o, which it writes over in the copy (a -o after the
+// first --, a word for clang, isn't its), must then be the one the case
+// commits at that path, read from `source`, @VERSION@ in it standing for
+// the VERSION file's line. So the case's program is checked, built and run
+// with the bindings rig bindings writes now, and they are the ones
+// committed. {} when every line holds, or there's no bindings file,
+// otherwise why not.
+static String case_bindings_test(Arena *a, String rig, String source, String dir) {
+    String text = {};
+    if (!os_read_file(a, string_printf(a, STR_FMT "/bindings", STR_ARG(source)), &text)) return {};
+    Array<String> lines = names_in(text);
+    String why = {};
+    for (s64 i = 0; i < lines.count && !why.count; i++) {
+        Array<String> words = line_words(lines[i]);
+        // A host's prefix: the line is for that host alone.
+        s64 first = 0;
+        bool here = true;
+        if (words.count && (string_eq(words[0], str("windows:")) || string_eq(words[0], str("linux:")))) {
+            first = 1;
+            here = string_eq(words[0], str(HOST_IS_WINDOWS ? "windows:" : "linux:"));
+        }
+        String output = {};
+        for (s64 j = first; j + 1 < words.count && !string_eq(words[j], str("--")); j++) {
+            if (string_eq(words[j], str("-o"))) output = words[j + 1];
+        }
+        String what = string_printf(a, "rig bindings (" STR_FMT ")", STR_ARG(lines[i]));
+        if (!output.count) {
+            why = string_printf(a, "the bindings line '" STR_FMT "' has no -o OUT.rig", STR_ARG(lines[i]));
+        } else if (here) {
+            Array<String> argv = {};
+            array_add(&argv, rig);
+            array_add(&argv, str("bindings"));
+            for (s64 j = first; j < words.count; j++) array_add(&argv, words[j]);
+            Process_Result r = {};
+            if (run(a, argv, dir, &r, &why)) why = expect_result(a, string_cstr(a, what), &r, 0, {}, {});
+            array_free(&argv);
+            String committed = {}, written = {};
+            String committed_path = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(source), STR_ARG(output));
+            if (!why.count && !os_read_file(a, committed_path, &committed)) {
+                why = string_printf(a, "no " STR_FMT ", the bindings " STR_FMT " must write", STR_ARG(committed_path),
+                                    STR_ARG(what));
+            }
+            if (!why.count && !os_read_file(a, string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(output)),
+                                            &written)) {
+                why = string_printf(a, STR_FMT " exited 0 but " STR_FMT " can't be read: " STR_FMT, STR_ARG(what),
+                                    STR_ARG(output), STR_ARG(os_error_message(a)));
+            }
+            committed = replace_all(a, committed, "@VERSION@", version_file_line(a));
+            if (!why.count && !string_eq(committed, written)) {
+                why = first_difference(a, string_cstr(a, string_printf(a, STR_FMT " written by " STR_FMT,
+                                                                       STR_ARG(output), STR_ARG(what))),
+                                       committed, written);
+            }
+        }
+        array_free(&words);
+    }
+    array_free(&lines);
+    return why;
+}
+
 // The case's `libraries` file read into *libraries, a line each (blank
 // lines skipped). {} when it's read and right, or there's none, otherwise
 // what's wrong.
@@ -5838,7 +5923,9 @@ static String case_interpreted_test(Arena *a, String unit_tests, String source, 
 }
 
 // A case of tests/libraries (see the header): copied to
-// .build/tests/libraries/NAME (emptied first); rig check main.rig (or
+// .build/tests/libraries/NAME (emptied first); its bindings written again
+// there and compared with the committed ones (case_bindings_test), when it
+// has a bindings file; rig check main.rig (or
 // build.rig, a build program's case's) there before any of its C is
 // built, which must print expected.check.err, or the host's (exit 1), or
 // nothing (exit 0), so a check needs no library's files but the dynamic
@@ -5885,11 +5972,15 @@ static String library_case_test(Arena *a, String rig, String unit_tests, String 
     bool build_program = os_file_exists(string_printf(a, STR_FMT "/build.rig", STR_ARG(source)));
     const char *main_file = build_program ? "build.rig" : "main.rig";
 
+    // The case's bindings, written again over the committed ones in the
+    // copy, which the program is then checked, built and run with.
+    String why = case_bindings_test(a, rig, source, dir);
+    if (why.count) return why;
+
     // rig check, before there's any library file to find.
     String expected_check = {};
     bool check_fails = read_case_expectation(a, source, "check.err", &expected_check);
     Process_Result checked = {};
-    String why = {};
     if (!run_rig_in(a, rig, dir, &checked, &why, "check", main_file)) return why;
     checked.err = with_module_placeholders(a, checked.err, rig_modules, rig_bin_modules, project);
     why = expect_result(a, string_cstr(a, string_printf(a, "rig check %s", main_file)), &checked,
@@ -5961,16 +6052,6 @@ static void library_case_tests(Arena *a, String rig, String unit_tests, s64 *pas
 //
 // See the header. Each case is a header, its optional options and args,
 // and what rig bindings must write from it, or say.
-
-// The VERSION file's line, without its line break: what @VERSION@ stands
-// for in a case's expected .rig, the version rig bindings writes in its
-// first line (spec 10.10).
-static String version_file_line(Arena *a) {
-    String text = {};
-    if (!os_read_file(a, str("VERSION"), &text)) return str("(no VERSION)");
-    while (text.count && (text.data[text.count - 1] == '\n' || text.data[text.count - 1] == '\r')) text.count--;
-    return text;
-}
 
 // Whether `dir` holds a file whose name starts with `prefix`: what rig
 // bindings writes before renaming it over its output, out.rig.tmp-PID,

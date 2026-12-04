@@ -1,0 +1,67 @@
+// Bindings of thing.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: thing
+// options: thing.options
+// clang arguments: none
+//
+// skipped:
+//   THING_H: an empty macro
+//   THING_API: an empty macro
+//   CLITERAL: a function-like macro
+//   thing_skipped: skipped by thing.options:3
+
+THING_NAME :: "thing";
+THING_SCALE :: 2.5;
+RED :: Color.{230, 41, 55, 255};
+
+Vector2 :: struct {
+    x: float32;
+    y: float32;
+}
+
+Color :: struct {
+    r: u8;
+    g: u8;
+    b: u8;
+    a: u8;
+}
+
+KeyboardKey :: enum s32 {
+    KEY_NULL :: 0;
+    KEY_A :: 65;
+    KEY_B :: 66;
+}
+
+KEY_NULL :: 0;
+KEY_A :: 65;
+KEY_B :: 66;
+
+Thing_Value :: struct {
+    kind: s32;
+    union {
+        i: s32;
+        f: float32;
+    };
+}
+
+Thing_Bits :: struct {
+    x: s32;
+    // bit-fields a (3 bits) and b (5 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+    y: s32;
+}
+
+Thing_Handle :: struct {}
+Thing_Callback :: (value: s32, user: *void) -> s32 #c_call;
+thing_add :: (a: Vector2, b: Vector2) -> Vector2 #foreign thing;
+thing_sum_color :: (color: Color) -> s32 #foreign thing;
+thing_key :: (key: s32) -> s32 #foreign thing;
+thing_key_typed :: (key: KeyboardKey) -> s32 #foreign thing;
+thing_call :: (callback: Thing_Callback, value: s32, user: *void) -> s32 #foreign thing;
+thing_sum :: (count: s32, ..) -> s32 #foreign thing;
+thing_open :: (id: s32) -> *Thing_Handle #foreign thing;
+thing_id :: (handle: *Thing_Handle) -> s32 #foreign thing;
+thing_close :: (handle: *Thing_Handle) #foreign thing;
+thing_fill :: (value: *Thing_Value, kind: s32) #foreign thing;
+thing_fill_bits :: (bits: *Thing_Bits) #foreign thing;
+context_ :: (x: s32) -> s32 #foreign thing "context";
+thing_new_name :: (x: s32) -> s32 #foreign thing "thing_old_name";

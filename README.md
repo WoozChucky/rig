@@ -85,6 +85,7 @@ total 20, dearest: cheese
 
 - **Native:** compiled ahead of time through LLVM to executables for Windows x64 and Linux x86-64, with no garbage collector or virtual machine.
 - **C's layout and calls:** structs, unions, tagged unions and enums laid out as C lays them out and passed to and from C by value, with C functions called directly with `#foreign`, from the C runtime or a module's own C libraries (`#library`).
+- **C bindings:** `rig bindings raylib.h -o raylib.rig --library raylib` writes a C header's declarations as Rig, through the libclang that ships with Rig.
 - **Generics:** procedures with `$T` and constant `$N` parameters, and structs with parameters, `Map(string, int)`, each compiled once per set of types and values, with `#modify` to check or change those first; type aliases; and types written where values go.
 - **A generic library:** Basic's hash tables are typed by key and value, `Table(string, int)`, its `sort` and `binary_search` take any view, and `min`, `max`, `sqrt` and the rest of its maths serve every type they fit.
 - **Operators for your own types:** `operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }` on structs, unions and enums, generic ones too, with `#symmetric` for either order.

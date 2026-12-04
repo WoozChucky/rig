@@ -1,0 +1,2 @@
+windows: lib/sizes.h -o sizes_windows.rig --library sizes
+linux: lib/sizes.h -o sizes_linux.rig --library sizes

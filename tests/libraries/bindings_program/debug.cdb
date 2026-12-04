@@ -1,0 +1,8 @@
+l+t
+l+s
+l+l
+bp `main.rig:34`
+g
+dv /t
+dx -r2 value
+q
