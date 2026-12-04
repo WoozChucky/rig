@@ -120,13 +120,16 @@ jobs:
       # whether raylib came from the cache or not. Each file's glibc is the
       # highest GLIBC_x.y among the versions of the names it takes from
       # glibc (objdump -T), compared as versions (sort -V). As in the
-      # script, a version not found fails the step rather than pass it
-      # unmeasured; bash's pipefail (shell: bash) fails it as well when
-      # objdump does.
+      # script, a version not found fails the step with an error rather
+      # than pass it unmeasured. grep finding nothing exits 1, which bash's
+      # pipefail (shell: bash) would turn into the step ending at once with
+      # no message, so that grep's status is dropped and the empty version
+      # reaches the check below; pipefail still fails the step when objdump
+      # does, with objdump's own message.
       - name: raylib's glibc
         shell: bash
         run: |
-          highest() { objdump -T "$1" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -1; }
+          highest() { objdump -T "$1" | { grep -o 'GLIBC_[0-9][0-9.]*' || true; } | sed 's/^GLIBC_//' | sort -uV | tail -1; }
           rig=$(highest bin/rig)
           raylib=$(highest modules/raylib/lib/libraylib.so)
           if [ -z "$rig" ] || [ -z "$raylib" ]; then
