@@ -1,10 +1,15 @@
 // A raylib window, from the module that ships with rig (spec 10.11), the
 // runner building this program statically and with --dynamic raylib and
 // running both, never interpreted: a window would open in bin/unit-tests.
-// It runs on a software OpenGL, so it runs where there's no GPU: on Windows
-// Mesa's llvmpipe, whose opengl32.dll the runner copies beside each build
-// (scripts\get_mesa.bat), and on Linux the X server's (Xvfb in CI, WSLg
-// locally) with LIBGL_ALWAYS_SOFTWARE=1, which the runner sets.
+// It runs on a software OpenGL, Mesa's llvmpipe, so it runs where there's
+// no GPU: on Windows Mesa's own, whose opengl32.dll the runner copies
+// beside each build (scripts\get_mesa.bat), and on Linux the system's
+// Mesa, which GALLIUM_DRIVER=llvmpipe and LIBGL_ALWAYS_SOFTWARE=1, set by
+// the runner, make draw with llvmpipe, in a window on an X server (Xvfb in
+// CI, WSLg locally). Once the window is open the program reads OpenGL's
+// renderer, through the glGetString raylib loaded, and ends with status 1,
+// saying which it is, unless it's llvmpipe: any OpenGL draws the colours
+// below, so they alone wouldn't show that a GPU's didn't.
 //
 // The window is hidden and 64 by 64. Each of three frames draws into a
 // render texture, blue with a red left half, which EndTextureMode flushes
@@ -19,6 +24,16 @@
 
 printf :: (format: *u8, ..) -> s32 #foreign libc;
 exit :: (status: s32) #foreign libc;
+strncmp :: (a: *u8, b: *u8, count: u64) -> s32 #foreign libc;
+
+// rlgl's, which the bindings of raylib.h don't have: the address of an
+// OpenGL function, found by the loader raylib's window gave rlgl, so from
+// the OpenGL that window draws with.
+rlGetProcAddress :: (name: *u8) -> *void #foreign raylib;
+
+// OpenGL's glGetString, and its name for the renderer's string.
+Get_String :: (name: u32) -> *u8 #c_call;
+GL_RENDERER :: 0x1F01;
 
 // Ends the program with status 1 unless `got` is `want`, the colour
 // `name`, in red, green and blue (alpha is always 255 here), saying where
@@ -36,6 +51,20 @@ main :: () {
     InitWindow(64, 64, "rig raylib test");
     if !IsWindowReady() {
         printf("raylib couldn't open a window: no OpenGL 3.3 here?\n");
+        exit(1);
+    }
+    get_string := cast(Get_String) rlGetProcAddress("glGetString");
+    if get_string == null {
+        printf("raylib's OpenGL has no glGetString\n");
+        exit(1);
+    }
+    renderer := get_string(GL_RENDERER);
+    if renderer == null {
+        printf("OpenGL names no renderer\n");
+        exit(1);
+    }
+    if strncmp(renderer, "llvmpipe", 8) != 0 {
+        printf("OpenGL's renderer is %s, not Mesa's llvmpipe\n", renderer);
         exit(1);
     }
     target := LoadRenderTexture(64, 64);
