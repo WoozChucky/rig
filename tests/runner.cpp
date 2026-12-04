@@ -283,7 +283,10 @@
 // writes first, and must exit 1, print it on stderr and nothing on stdout
 // (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err), and
 // leave that out.rig as it was, and no out.rig.tmp-PID, the file it writes
-// before renaming it. Each case is reported as tests/bindings/NAME. Then
+// before renaming it: a struct whose layout Rig can't make (layout_packed),
+// say. A case may have a .rig on one system and a .err on the other, as
+// bitfield_shared_unit has, whose bit-field shares the storage of the field
+// before it on Linux alone. Each case is reported as tests/bindings/NAME. Then
 // bindings_write_failure_test: an output rig bindings can't write.
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE

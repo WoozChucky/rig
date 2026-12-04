@@ -1241,3 +1241,205 @@ TEST(deterministic) {
     CHECK(first.count > 1 && first.data[first.count - 1] == '\n' && first.data[first.count - 2] != '\n');
     arena_free(&a);
 }
+
+// ---------------------------------------------------------------------------
+// The layout check (bindings_check, spec 10.10): the text checked as Rig,
+// then every written struct's and union's size, alignment and fields'
+// offsets compared with clang's, on models made by hand whose clang numbers
+// are given, as the reader would give them.
+
+// The model's text checked as the bindings written to
+// .build/tests/bindings_unit/check.rig, with --library lib: whether it
+// passed, the diagnostics it would print in *diagnostics, and what the
+// command would say after them in *error.
+static bool bindings_model_check(Arena *a, const Bindings *b, String *diagnostics, String *error, String text = {}) {
+    String output = path_join(a, bindings_test_directory(a), str("check.rig"));
+    if (!text.count) text = bindings_model_text(a, b);
+    *diagnostics = {};
+    *error = {};
+    return bindings_check_quiet(a, b, output, str("lib"), text, diagnostics, error);
+}
+
+// raylib's Color, Vector2, Vector3 and Camera3D, a struct with anonymous
+// members and one named after its field, the bit-fields of bitfield_runs,
+// and an incomplete struct, which only a pointer names: all are laid out by
+// Rig as clang lays them out, and the check says nothing.
+TEST(check_accepts) {
+    Arena a = arena_make();
+    Bindings b = {};
+    C_Type *int_type = bindings_model_int(&a, 4, true), *unsigned_type = bindings_model_int(&a, 4, false);
+    C_Type *float_type = bindings_model_float(&a, 4), *byte_type = bindings_model_int(&a, 1, false);
+    s32 color = bindings_model_record(&b, DECL_STRUCT, "Color", 4, 1);
+    const char *channels[] = {"r", "g", "b", "a"};
+    for (s32 k = 0; k < 4; k++) bindings_model_field(&b, color, channels[k], byte_type, k * 8);
+    bindings_model_typedef(&b, "Color", bindings_model_named(&a, color));
+    s32 vector2 = bindings_model_record(&b, DECL_STRUCT, "Vector2", 8, 4);
+    bindings_model_field(&b, vector2, "x", float_type, 0);
+    bindings_model_field(&b, vector2, "y", float_type, 32);
+    bindings_model_typedef(&b, "Vector2", bindings_model_named(&a, vector2));
+    s32 vector3 = bindings_model_record(&b, DECL_STRUCT, "Vector3", 12, 4);
+    bindings_model_field(&b, vector3, "x", float_type, 0);
+    bindings_model_field(&b, vector3, "y", float_type, 32);
+    bindings_model_field(&b, vector3, "z", float_type, 64);
+    s32 vector3_t = bindings_model_typedef(&b, "Vector3", bindings_model_named(&a, vector3));
+    s32 camera = bindings_model_record(&b, DECL_STRUCT, "Camera3D", 44, 4);
+    bindings_model_field(&b, camera, "position", bindings_model_named(&a, vector3_t), 0);
+    bindings_model_field(&b, camera, "target", bindings_model_named(&a, vector3_t), 96);
+    bindings_model_field(&b, camera, "up", bindings_model_named(&a, vector3_t), 192);
+    bindings_model_field(&b, camera, "fovy", float_type, 288);
+    bindings_model_field(&b, camera, "projection", int_type, 320);
+    bindings_model_typedef(&b, "Camera3D", bindings_model_named(&a, camera));
+    // struct Anon { int kind; union { int i; float f; }; struct { short lo,
+    // hi; }; struct { int x; } pos; double d; }: its fields' offsets in their
+    // anonymous members are from the member's start, as clang gives them.
+    s32 anon = bindings_model_record(&b, DECL_STRUCT, "Anon", 24, 8);
+    s32 either = bindings_model_record(&b, DECL_UNION, "", 4, 4);
+    b.decls[either].anonymous_member = true;
+    bindings_model_field(&b, either, "i", int_type, 0);
+    bindings_model_field(&b, either, "f", float_type, 0);
+    s32 halves = bindings_model_record(&b, DECL_STRUCT, "", 4, 2);
+    b.decls[halves].anonymous_member = true;
+    bindings_model_field(&b, halves, "lo", bindings_model_int(&a, 2, true), 0);
+    bindings_model_field(&b, halves, "hi", bindings_model_int(&a, 2, true), 16);
+    s32 pos = bindings_model_record(&b, DECL_STRUCT, "", 4, 4);
+    b.decls[pos].parent = anon;
+    b.decls[pos].parent_field = str("pos");
+    bindings_model_field(&b, pos, "x", int_type, 0);
+    bindings_model_field(&b, anon, "kind", int_type, 0);
+    bindings_model_field(&b, anon, "", bindings_model_named(&a, either), 32);
+    bindings_model_field(&b, anon, "", bindings_model_named(&a, halves), 64);
+    bindings_model_field(&b, anon, "pos", bindings_model_named(&a, pos), 96);
+    bindings_model_field(&b, anon, "d", bindings_model_float(&a, 8), 128);
+    // bitfield_runs' Bits, whose runs are checked where they start.
+    s32 bits = bindings_model_record(&b, DECL_STRUCT, "Bits", 16, 4);
+    bindings_model_field(&b, bits, "x", int_type, 0);
+    bindings_model_field(&b, bits, "a", unsigned_type, 32, 3);
+    bindings_model_field(&b, bits, "b", unsigned_type, 35, 5);
+    bindings_model_field(&b, bits, "y", int_type, 64);
+    bindings_model_field(&b, bits, "z", byte_type, 96, 1);
+    s32 handle = bindings_model_decl(&b, DECL_STRUCT, "Handle");
+    bindings_model_function_decl(
+        &b, "use",
+        bindings_model_function(&a, nullptr, false,
+                                {{"h", bindings_model_pointer(&a, bindings_model_named(&a, handle))},
+                                 {"anon", bindings_model_named(&a, anon)},
+                                 {"bits", bindings_model_named(&a, bits)}}));
+    bindings_model_name(&a, &b);
+    String diagnostics = {}, error = {};
+    CHECK(bindings_model_check(&a, &b, &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "");
+    arena_free(&a);
+}
+
+// A struct that clang lays out in 5 bytes (#pragma pack(1)'s char and
+// int) but Rig in 8: the size is said, and not the offset after it, since
+// only a struct's first difference is; and every struct is checked, each
+// that differs said on a line of its own.
+TEST(check_size) {
+    Arena a = arena_make();
+    Bindings b = {};
+    s32 packed = bindings_model_record(&b, DECL_STRUCT, "Packed", 5, 1);
+    bindings_model_field(&b, packed, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, packed, "i", bindings_model_int(&a, 4, true), 8);
+    s32 fine = bindings_model_record(&b, DECL_STRUCT, "Fine", 4, 4);
+    bindings_model_field(&b, fine, "i", bindings_model_int(&a, 4, true), 0);
+    // A byte in C, two in Rig: "1 byte", not "1 bytes".
+    s32 one = bindings_model_record(&b, DECL_STRUCT, "One", 1, 1);
+    bindings_model_field(&b, one, "s", bindings_model_int(&a, 2, true), 0);
+    bindings_model_name(&a, &b);
+    String diagnostics = {}, error = {};
+    CHECK(!bindings_model_check(&a, &b, &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "h.h's 'Packed' is 5 bytes in C but 8 in Rig; skip it with the options file, as in skip Packed\n"
+                     "h.h's 'One' is 1 byte in C but 2 in Rig; skip it with the options file, as in skip One");
+    arena_free(&a);
+}
+
+// A field clang puts elsewhere than Rig, the struct's size and alignment
+// alike (a field aligned to 4 that takes the padding Rig puts after the
+// next one): its C name and both offsets, in bytes. In a record named after
+// its field, the skip that leaves it out is its outer struct's; a field in
+// an anonymous member is at its member's offset and its own.
+TEST(check_offset) {
+    Arena a = arena_make();
+    Bindings b = {};
+    s32 moved = bindings_model_record(&b, DECL_STRUCT, "Moved", 12, 4);
+    bindings_model_field(&b, moved, "a", bindings_model_char(&a), 0);
+    bindings_model_field(&b, moved, "b", bindings_model_int(&a, 2, true), 32);
+    bindings_model_field(&b, moved, "c", bindings_model_char(&a), 48);
+    bindings_model_field(&b, moved, "d", bindings_model_int(&a, 4, true), 64);
+    s32 outer = bindings_model_record(&b, DECL_STRUCT, "Outer", 12, 4);
+    s32 inner = bindings_model_record(&b, DECL_STRUCT, "", 12, 4);
+    b.decls[inner].parent = outer;
+    b.decls[inner].parent_field = str("inner");
+    bindings_model_field(&b, inner, "a", bindings_model_char(&a), 0);
+    bindings_model_field(&b, inner, "b", bindings_model_int(&a, 2, true), 32);
+    bindings_model_field(&b, inner, "c", bindings_model_char(&a), 48);
+    bindings_model_field(&b, inner, "d", bindings_model_int(&a, 4, true), 64);
+    bindings_model_field(&b, outer, "inner", bindings_model_named(&a, inner), 0);
+    s32 holder = bindings_model_record(&b, DECL_STRUCT, "Holder", 12, 4);
+    s32 member = bindings_model_record(&b, DECL_STRUCT, "", 8, 4);
+    b.decls[member].anonymous_member = true;
+    bindings_model_field(&b, member, "x", bindings_model_int(&a, 4, true), 0);
+    bindings_model_field(&b, member, "y", bindings_model_int(&a, 4, true), 0);
+    bindings_model_field(&b, holder, "k", bindings_model_int(&a, 4, true), 0);
+    bindings_model_field(&b, holder, "", bindings_model_named(&a, member), 32);
+    bindings_model_name(&a, &b);
+    String diagnostics = {}, error = {};
+    CHECK(!bindings_model_check(&a, &b, &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "h.h's 'Moved' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in skip "
+                     "Moved\n"
+                     "h.h's 'Outer_inner' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in "
+                     "skip Outer\n"
+                     "h.h's 'Holder' puts 'y' at byte 4 in C but 8 in Rig; skip it with the options file, as in skip "
+                     "Holder");
+    arena_free(&a);
+}
+
+// A struct clang aligns otherwise than Rig, its size and fields alike (a
+// struct of two ints aligned to 8): both alignments; and a bit-field
+// sharing its int's storage with a char before it, whose run Rig keeps in
+// bytes, so the struct is aligned to 1 in Rig.
+TEST(check_align) {
+    Arena a = arena_make();
+    Bindings b = {};
+    s32 wide = bindings_model_record(&b, DECL_STRUCT, "Wide", 8, 8);
+    bindings_model_field(&b, wide, "x", bindings_model_int(&a, 4, true), 0);
+    bindings_model_field(&b, wide, "y", bindings_model_int(&a, 4, true), 32);
+    s32 shared = bindings_model_record(&b, DECL_STRUCT, "Shared", 4, 4);
+    bindings_model_field(&b, shared, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, shared, "a", bindings_model_int(&a, 4, false), 8, 3);
+    bindings_model_name(&a, &b);
+    String diagnostics = {}, error = {};
+    CHECK(!bindings_model_check(&a, &b, &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "h.h's 'Wide' is aligned to 8 bytes in C but 4 in Rig; skip it with the options file, as in skip "
+                     "Wide\n"
+                     "h.h's 'Shared' is aligned to 4 bytes in C but 1 in Rig; skip it with the options file, as in "
+                     "skip Shared");
+    arena_free(&a);
+}
+
+// A text Rig refuses, a field typed with a name nothing declares: its
+// diagnostics, as rig prints them, at their places in the output's name,
+// then the message; no layout is compared.
+TEST(check_diagnostics) {
+    Arena a = arena_make();
+    Bindings b = {};
+    s32 s = bindings_model_record(&b, DECL_STRUCT, "S", 4, 4);
+    bindings_model_field(&b, s, "x", bindings_model_int(&a, 4, true), 0);
+    bindings_model_name(&a, &b);
+    String text = str("S :: struct {\n    x: Missing;\n}\n");
+    String diagnostics = {}, error = {};
+    CHECK(!bindings_model_check(&a, &b, &diagnostics, &error, text));
+    String output = path_join(&a, bindings_test_directory(&a), str("check.rig"));
+    CHECK_STR(diagnostics, string_cstr(&a, string_printf(&a, STR_FMT ":2:8: error: unknown type 'Missing'\n"
+                                                              "        x: Missing;\n"
+                                                              "           ^\n",
+                                                         STR_ARG(output))));
+    CHECK_STR(error, "the bindings of h.h don't check as Rig (above); skip or rename those declarations with the "
+                     "options file");
+    arena_free(&a);
+}

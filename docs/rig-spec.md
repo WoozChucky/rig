@@ -5583,6 +5583,10 @@ The sections defining each construct give its messages. Some of those met most o
 | `rig: error: clang couldn't read raylib.h (above); no bindings were written` | 10.10 |
 | `rig: error: raylib.h's 'stat' (a struct) and 'stat' (a function) would both be 'stat' in Rig; rename one with the options file, as in rename struct stat stat_t` | 10.10 |
 | `rig: error: --library raylib names raylib.h's 'raylib' too; choose another library name` | 10.10 |
+| `rig: error: the bindings of raylib.h don't check as Rig (above); skip or rename those declarations with the options file` | 10.10 |
+| `rig: error: raylib.h's 'Packed' is 5 bytes in C but 8 in Rig; skip it with the options file, as in skip Packed` | 10.10 |
+| `rig: error: raylib.h's 'Wide' is aligned to 16 bytes in C but 4 in Rig; skip it with the options file, as in skip Wide` | 10.10 |
+| `rig: error: raylib.h's 'Moved' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in skip Moved` | 10.10 |
 | `#run in a body must be a value, as in x := #run f();` | 2.7, 7.8 |
 | `#run can't use 'x': it's a local, which doesn't exist while compiling` | 7.8, 7.12 |
 | `main is where the program starts; #run can't call it` | 7.8 |
@@ -6479,7 +6483,7 @@ Bits :: struct {
 }
 ```
 
-It covers the bytes from the one that holds the run's first bit to the next field's offset, or to the struct's end after the last run; its type is `[K]uU`, `U` the widest of 8, 4, 2 and 1 bytes that is no wider than the first bit-field's type and divides both where the run starts and how many bytes it covers, and `K` how many of those it takes. In a union, each bit-field is a run of its own, from its start to its type's size. A program reads and writes them by masking those bytes itself.
+It covers the bytes from the one that holds the run's first bit to the next field's offset, or to the struct's end after the last run; its type is `[K]uU`, `U` the widest of 8, 4, 2 and 1 bytes that is no wider than the first bit-field's type and divides both where the run starts and how many bytes it covers, and `K` how many of those it takes. In a union, each bit-field is a run of its own, from its start to its type's size. A program reads and writes them by masking those bytes itself. A bit-field that shares its storage with the field before it, as Linux's C puts `unsigned a : 3;` after a `char c;` in the `unsigned`'s bytes the `char` begins, makes a run of bytes that Rig aligns otherwise than C: the layout check (below) says so, and the struct is skipped with the options file. Windows' C never shares a field's storage with a bit-field of another type, so there the same struct binds.
 
 **Enums.** A C enum is `NAME :: enum T { MEMBER :: VALUE; ... }` (section 3.18), each member with its value, and right after it each member again as an untyped constant, `MEMBER :: VALUE;`, as C's members are names of the file's scope, which a program passes where C takes an `int`. `T` comes from the values: when clang's integer type for the enum is of 32 bits, `s32` when every value fits in an `int`, `u32` when one doesn't; when it is of another size (an enum with a fixed type, `enum : unsigned char`, or a packed or 64-bit one), that type's Rig type, which C's layout and calls need, and `u8` for a fixed type `_Bool`, whose `true` is `1`. So an enum whose values all fit in an `int`, as raylib's do, has the same type on both systems, though clang gives raylib's enums `int` on Windows and `unsigned int` on Linux, which pass alike. One with a value from 0x80000000 up differs: on Linux it is `enum u32`, with that value, while on Windows, whose C makes every such enum an `int`, the value is wrapped into an `int`'s range, `-2147483648`, and the enum is `enum s32`. A typedef of an enum names it as a struct's typedef does, `typedef enum { ... } KeyboardKey;` being `KeyboardKey :: enum s32`; an enum with no name and no typedef is its constants alone, and a field or parameter of its type is of the enum's type `T`, as chosen above (`s32` when every value fits in an `int`), even when the enum is skipped. Such an enum is named by its first member where it is said to be skipped, `enum { A, ... }`.
 
@@ -6521,7 +6525,23 @@ sizes :: #library "lib/sizes";
 }
 ```
 
-**Writing.** The whole text is made before anything is written, then written beside the output, as `OUT.tmp-PID`, `PID` the process's id, and renamed over it, so the output is never left half written, and a failure leaves the file that was there as it was. On success `rig bindings` prints nothing and exits with 0. An output it can't write is `rig: error: cannot write 'raylib.rig': MESSAGE`, with the system's reason, status 1.
+**The layout check.** Before anything is written, the text is checked as Rig, by `rig` itself, as part of a program whose main file, beside the output, declares the library, `raylib :: #system_library "raylib";`, `#load`s the output and declares an empty `main`. Neither that file nor the output is read from the disk: the main file is made in memory, and the output's text is the one about to be written. The program's project is the output's directory alone, so no `rig.lock` is read. A diagnostic of that check is printed as `rig check` prints it, at its place in the output's name, and then, status 1:
+
+```text
+rig: error: the bindings of raylib.h don't check as Rig (above); skip or rename those declarations with the options file
+```
+
+Then every struct and union written with its fields is compared with clang's own layout of it, so that bindings whose layout differs from C's are never written: its size, its alignment, and the offset of each of its fields, those of its anonymous members included, and of each run of bit-fields' `_bitfields_N` at the byte its run starts at. C can lay a struct out as Rig can't, with `#pragma pack`, `__attribute__((packed))`, a field aligned beyond its type, `__attribute__((aligned(16)))` or Visual C's `__declspec(align(16))`, or a bit-field that shares its storage with the field before it. Each struct's first difference is said, its size first, then its alignment, then its fields in order, a field by its C name; every struct is checked, each that differs said on a line of its own, and nothing is written, status 1:
+
+```text
+rig: error: raylib.h's 'Packed' is 5 bytes in C but 8 in Rig; skip it with the options file, as in skip Packed
+rig: error: raylib.h's 'Wide' is aligned to 16 bytes in C but 4 in Rig; skip it with the options file, as in skip Wide
+rig: error: raylib.h's 'Moved' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in skip Moved
+```
+
+A struct is named as the header comment names it, its typedef's name when it is written under that; one named after its field, `Anon_pos`, goes with the struct it is written after, whose skip the message gives. A struct the header declares but doesn't define, written `struct {}`, has no layout in C to compare.
+
+**Writing.** The whole text is made and checked before anything is written, then written beside the output, as `OUT.tmp-PID`, `PID` the process's id, and renamed over it, so the output is never left half written, and a failure leaves the file that was there as it was. On success `rig bindings` prints nothing and exits with 0. An output it can't write is `rig: error: cannot write 'raylib.rig': MESSAGE`, with the system's reason, status 1.
 
 ## Appendix A: Grammar
 

@@ -5,7 +5,9 @@
 // it, and only command_bindings loads it (bindings_clang.cpp).
 //
 // bindings.cpp holds the command, and the translation of the C model to
-// Rig: names, skips and the file's text; bindings_clang.cpp, libclang's
+// Rig: names, skips and the file's text; bindings_check.cpp, the check of
+// that text as Rig, and of its layouts against clang's, before it is
+// written; bindings_clang.cpp, libclang's
 // table of functions and its loading, and the reading of a header into the
 // C model below (bindings_read_header): the header's declarations as plain
 // structs, which the rest of the command reads without libclang.
@@ -61,9 +63,11 @@
 // header must be readable and the options file read; and only then is
 // libclang loaded (clang_api_load), the last of the checks before the
 // header is parsed. The header read (bindings_read_header) and named
-// (bindings_name), its text (bindings_text) is written beside OUT, as
-// OUT.tmp-PID, then renamed over it (os_replace_file), so OUT is never left
-// half written; on success nothing is printed.
+// (bindings_name), its text (bindings_text) is checked as Rig, and its
+// structs' layouts against clang's (bindings_check), then written beside
+// OUT, as OUT.tmp-PID, and renamed over it (os_replace_file), so OUT is
+// never left half written, nor written with a layout that isn't C's; on
+// success nothing is printed.
 int command_bindings(Arena *a, Array<String> words, void (*print_usage)());
 
 // rig bindings' command line, parsed (bindings_parse_command).
@@ -383,3 +387,39 @@ String bindings_float_text(Arena *a, f64 value, bool is_float32);
 // is. False for a string with any other byte below 0x20, which Rig's
 // literals can't write.
 bool bindings_string_text(Arena *a, String bytes, String *text);
+
+// ---------------------------------------------------------------------------
+// The layout check (bindings_check.cpp): the text checked as Rig before it
+// is written, and its structs' layouts compared with clang's.
+
+// Checks `text`, the bindings of `b` (named by bindings_name) to be written
+// to `output`, as Rig (spec 10.10), before anything is written: loads and
+// checks, in an arena and a compile-time world of its own, freed before it
+// returns, a program whose main file, beside the output and never on disk,
+// declares the library, `LIBRARY :: #system_library "LIBRARY";`, #loads
+// the output, whose text is `text` in place of what's on disk, and declares
+// an empty main; its project is the output's directory alone, so no rig.lock
+// is read. Any diagnostic is printed as rig build prints them, at its place
+// in the output's name, and then the check is false, its message:
+//   the bindings of raylib.h don't check as Rig (above); skip or rename those declarations with the options file
+// Otherwise every struct and union written whole (not an incomplete one,
+// written struct {}) is compared with clang's: its size, its alignment, and
+// each field's offset, a named field's and each run of bit-fields'
+// _bitfields_N, those of its anonymous members found through them; the first
+// difference of each is said, every one is checked, and the check is false
+// with one line for each that differs, joined by "\n":
+//   raylib.h's 'Packed' is 5 bytes in C but 8 in Rig; skip it with the options file, as in skip Packed
+//   raylib.h's 'Wide' is aligned to 8 bytes in C but 4 in Rig; skip it with the options file, as in skip Wide
+//   raylib.h's 'Moved' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in skip Moved
+// the record named as the header comment names it, a field by its C name
+// (a run of bit-fields by its first one's, or by its Rig name when that one
+// has none), and the skip the one a record named after its field needs, its
+// outer struct's. *error is in the arena, without the "rig: error: " the
+// command prints before each line.
+bool bindings_check(Arena *a, const Bindings *b, String output, String library, String text, String *error);
+
+// bindings_check, the diagnostics it prints given instead, in *diagnostics,
+// in the arena, as diag_render renders them, sorted (empty when there are
+// none): what the unit tests read.
+bool bindings_check_quiet(Arena *a, const Bindings *b, String output, String library, String text,
+                          String *diagnostics, String *error);

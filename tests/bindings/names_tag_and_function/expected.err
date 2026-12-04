@@ -1,0 +1,1 @@
+rig: error: header.h's 'stat' (a struct) and 'stat' (a function) would both be 'stat' in Rig; rename one with the options file, as in rename struct stat stat_t

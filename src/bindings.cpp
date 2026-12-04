@@ -2,7 +2,8 @@
 // and the command, which checks what it was given, then loads libclang,
 // reads the header with it into the C model (bindings_clang.cpp), and
 // writes the model as Rig: the names it chooses, what it skips and why,
-// and the file's text.
+// and the file's text, written once it checks as Rig with C's layouts
+// (bindings_check.cpp).
 
 #include "bindings.h"
 #include "diag.h"
@@ -195,6 +196,18 @@ int command_bindings(Arena *a, Array<String> words, void (*print_usage)()) {
     header.version = build_stamp().version;
     header.clang_args = command.clang_args;
     String text = bindings_text(a, &bindings, &header);
+    // Checked as Rig, and its layouts against clang's, before anything is
+    // written: a binding whose layout isn't C's is never written. A line
+    // for each struct that differs, each said as an error of its own.
+    if (!bindings_check(a, &bindings, command.output, command.library, text, &error)) {
+        for (s64 start = 0; start < error.count;) {
+            s64 end = start;
+            while (end < error.count && error.data[end] != '\n') end++;
+            fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(string_slice(error, start, end - start)));
+            start = end + 1;
+        }
+        return 1;
+    }
     // Written whole beside the output, then renamed over it: a failure
     // leaves the old file as it was, never half of the new one. One of this
     // process's id can only be a killed rig's that had it.
