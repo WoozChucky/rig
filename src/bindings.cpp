@@ -236,6 +236,13 @@ static bool bindings_is_record(const Bind_Decl *d) {
     return d->kind == DECL_STRUCT || d->kind == DECL_UNION;
 }
 
+// Whether `t` is C's void, itself or through typedefs (typedef void
+// GLvoid;): a function returning it returns nothing.
+static bool bindings_is_void(const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
+    return !t || t->kind == C_VOID;
+}
+
 // A record named only by a field, `struct { int x; } pos;`, which is named
 // after its record and the field (Anon_pos).
 static bool bindings_named_by_field(const Bind_Decl *d) {
@@ -434,7 +441,9 @@ static void bindings_choose_names(Bindings_Namer *n) {
     // the record that takes its name; left out when what it names is
     // written as its own name, C's or the one Rig gives it (typedef
     // unsigned char u8;, or typedef struct X X; when X keeps its tag, X_
-    // when Rig keeps X for itself, as typedef struct Context Context;).
+    // when Rig keeps X for itself, as typedef struct Context Context;), and
+    // when it names void, directly or through another typedef, which Rig
+    // writes only as itself (typedef void GLvoid;, its uses *void).
     for (s32 i = 0; i < count; i++) {
         Bind_Decl *d = &b->decls[i];
         if (d->kind != DECL_TYPEDEF) continue;
@@ -442,7 +451,8 @@ static void bindings_choose_names(Bindings_Namer *n) {
         if (n->merged_into[i] >= 0) {
             d->rig_name = b->decls[n->merged_into[i]].rig_name;
             d->left_out = true;
-        } else if (d->type && (string_eq(text, d->c_name) || string_eq(text, bindings_top_name(n, d->c_name)))) {
+        } else if (d->type && (string_eq(text, d->c_name) || string_eq(text, bindings_top_name(n, d->c_name)) ||
+                               bindings_is_void(b, d->type))) {
             d->rig_name = text;
             d->left_out = true;
         } else {
@@ -468,8 +478,9 @@ static void bindings_choose_names(Bindings_Namer *n) {
 
 // Where a type is met, for the reason a va_list in it gives: as a
 // function's parameter (or anywhere inside one, a function pointer's result
-// among them), as its result, or elsewhere.
-enum Bindings_Use { USE_ELSEWHERE, USE_TAKES, USE_RETURNS };
+// among them), as its result, in a record's field (anywhere inside it, so a
+// struct isn't said to take or return one), or elsewhere.
+enum Bindings_Use { USE_ELSEWHERE, USE_TAKES, USE_RETURNS, USE_FIELD };
 
 // Why Rig can't write `t` (spec 10.10), in the arena, or {} when it can:
 // a type it has none for, a va_list, a pointer to a variadic function, a
@@ -491,12 +502,12 @@ static String bindings_type_reason(Bindings_Namer *n, const C_Type *t, Bindings_
         // A function pointer: Rig's #c_call procedure types take no '..'.
         if (t->variadic) return str("a pointer to a variadic function, which a #c_call procedure type can't be");
         for (s64 k = 0; k < t->params.count; k++) {
-            String reason = bindings_type_reason(n, t->params.data[k].type, USE_TAKES);
+            String reason = bindings_type_reason(n, t->params.data[k].type, use == USE_FIELD ? USE_FIELD : USE_TAKES);
             if (reason.count) return reason;
         }
         // Inside a parameter, what its function pointer returns is still
         // something the declaration takes.
-        return bindings_type_reason(n, t->result, use == USE_TAKES ? USE_TAKES : USE_RETURNS);
+        return bindings_type_reason(n, t->result, use == USE_TAKES || use == USE_FIELD ? use : USE_RETURNS);
     }
     case C_NAMED:
         if (bindings_unnameable(n, t->decl)) {
@@ -524,7 +535,7 @@ static String bindings_record_reason(Bindings_Namer *n, s32 i) {
             if (reason.count) return reason;
             continue;
         }
-        String reason = bindings_type_reason(n, f->type, USE_ELSEWHERE);
+        String reason = bindings_type_reason(n, f->type, USE_FIELD);
         if (reason.count) return reason;
     }
     return {};
@@ -580,11 +591,20 @@ static String bindings_own_reason(Bindings_Namer *n, s32 i) {
     case DECL_TYPEDEF: {
         // A pointer to a struct with no name, or an array of them: the
         // typedef can't name what it points at (typedef struct {...} *PFOO;).
+        // Each level is said, after an array's in the plural: "an array of
+        // pointers to a struct with no name".
         const C_Type *t = d->type;
-        const char *how = t && t->kind == C_POINTER ? "a pointer to" : "an array of";
-        while (t && (t->kind == C_POINTER || t->kind == C_ARRAY)) t = t->element;
+        String how = str("");
+        bool plural = false;
+        while (t && (t->kind == C_POINTER || t->kind == C_ARRAY)) {
+            const char *level = t->kind == C_POINTER ? (plural ? "pointers to " : "a pointer to ")
+                                                     : (plural ? "arrays of " : "an array of ");
+            how = string_printf(n->a, STR_FMT "%s", STR_ARG(how), level);
+            plural = plural || t->kind == C_ARRAY;
+            t = t->element;
+        }
         if (t && t->kind == C_NAMED && bindings_unnameable(n, t->decl) && t != d->type) {
-            return string_printf(n->a, "%s a %s with no name", how,
+            return string_printf(n->a, STR_FMT "a %s with no name", STR_ARG(how),
                                  n->b->decls[t->decl].kind == DECL_UNION ? "union" : "struct");
         }
         return bindings_type_reason(n, d->type, USE_ELSEWHERE);
@@ -1082,9 +1102,10 @@ static bool bindings_is_procedure_text(const C_Type *t) {
 
 // An enum's Rig type (spec 10.10): from its values when clang's integer
 // type is 32 bits, s32 when every one fits in int, else u32; its own for
-// any other size.
+// any other size, and u8 for a _Bool, the byte that holds 0 or 1.
 static const char *bindings_enum_type(const Bind_Decl *d) {
     const C_Type *integer = d->integer;
+    if (integer && integer->kind == C_BOOL) return bindings_int_type(integer->size, false);
     if (!integer || integer->kind != C_INT) return "s32";
     if (integer->size != 4) return bindings_int_type(integer->size, integer->is_signed);
     for (s64 k = 0; k < d->members.count; k++) {
@@ -1096,9 +1117,10 @@ static const char *bindings_enum_type(const Bind_Decl *d) {
     return "s32";
 }
 
-// An enum member's value, signed or not as its integer type is.
+// An enum member's value, signed or not as its integer type is, a _Bool's
+// unsigned (clang's signed value of true is -1, its one bit sign-extended).
 static String bindings_member_value(Arena *a, const Bind_Decl *d, const C_Enum_Member *m) {
-    if (d->integer && d->integer->kind == C_INT && !d->integer->is_signed) {
+    if (d->integer && (d->integer->kind == C_BOOL || (d->integer->kind == C_INT && !d->integer->is_signed))) {
         return string_printf(a, "%llu", (unsigned long long)m->unsigned_value);
     }
     return string_printf(a, "%lld", (long long)m->value);
@@ -1132,7 +1154,7 @@ static String bindings_procedure_type(Arena *a, const Bindings *b, const C_Type 
     }
     if (f->variadic) bindings_append(&out, f->params.count ? ", .." : "..");
     bindings_append(&out, ")");
-    if (f->result && f->result->kind != C_VOID) {
+    if (!bindings_is_void(b, f->result)) {
         bool parenthesised = bindings_is_procedure_text(f->result);
         bindings_append(&out, parenthesised ? " -> (" : " -> ");
         bindings_append(&out, bindings_rig_type(a, b, f->result, false));
@@ -1152,7 +1174,9 @@ String bindings_rig_type(Arena *a, const Bindings *b, const C_Type *t, bool elem
     case C_BOOL:
         return str("bool");
     case C_INT:
-        if (t->is_char) return str(element_of_text ? "u8" : "s8");
+        // Plain char is u8 as text, else of its own signedness, which
+        // -funsigned-char changes.
+        if (t->is_char && element_of_text) return str("u8");
         return str(bindings_int_type(t->size, t->is_signed));
     case C_FLOAT:
         return str(t->size == 4 ? "float32" : "float64");
@@ -1365,9 +1389,9 @@ static void bindings_write_fields(Bindings_Writer *w, const Bind_Decl *d, s64 de
     }
 }
 
-// A struct or union: NAME :: struct { ... } over its lines, or on one,
-// NAME :: struct {}, when it's incomplete (a union too: it's only pointed
-// at) or has no field.
+// A struct or union: NAME :: struct { ... } over its lines, or on one when
+// it has no field: NAME :: struct {} for a struct, or for an incomplete
+// union (only pointed at), NAME :: union {} for a complete union.
 static void bindings_write_record(Bindings_Writer *w, const Bind_Decl *d) {
     bool complete = d->size >= 0;
     bool block = complete && d->fields.count;
@@ -1446,7 +1470,7 @@ static void bindings_write_function(Bindings_Writer *w, const Bind_Decl *d) {
     }
     if (f->variadic) bindings_append(&w->out, ", ..");
     bindings_append(&w->out, ")");
-    if (f->result && f->result->kind != C_VOID) {
+    if (!bindings_is_void(w->b, f->result)) {
         bool parenthesised = bindings_is_procedure_text(f->result);
         bindings_append(&w->out, parenthesised ? " -> (" : " -> ");
         bindings_append(&w->out, bindings_rig_type(w->a, w->b, f->result, false));

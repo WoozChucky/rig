@@ -1,7 +1,7 @@
 // Function pointers (spec 10.10): #c_call procedure types, with their
 // parameters' names when C gives each one and without when it doesn't, a
 // function type's typedef, pointers to them (a typedef of one is #type),
-// arrays of them, one returned;
+// arrays of them, one returned, names at every level;
 // and the ones skipped: a va_list's, a variadic one's, and what uses them.
 #include <stdarg.h>
 
@@ -26,3 +26,12 @@ typedef struct Ops {
     int (**indirect)(int);
     Bare bare;
 } Ops;
+
+// Names at every level: a function pointer's own parameter's, and those
+// of the function pointer a typedef, a field or a function returns.
+typedef void (*Nested)(int a, void (*cb)(int x));
+typedef char (*(*Returns)(int a))(float b);
+typedef struct Deep {
+    int (*(*ret)(int a))(short b);
+} Deep;
+int (*pick_named(int which))(int code, const char *message);

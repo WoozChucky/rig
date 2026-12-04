@@ -25,3 +25,12 @@ Ops :: struct {
     indirect: *((s32) -> s32 #c_call);
     bare: Bare;
 }
+
+Nested :: (a: s32, cb: (x: s32) #c_call) #c_call;
+Returns :: (a: s32) -> ((b: float32) -> s8 #c_call) #c_call;
+
+Deep :: struct {
+    ret: (a: s32) -> ((b: s16) -> s32 #c_call) #c_call;
+}
+
+pick_named :: (which: s32) -> ((code: s32, message: *u8) -> s32 #c_call) #foreign function_pointers;

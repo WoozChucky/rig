@@ -7,4 +7,10 @@
 
 write_to :: (file: *FILE, text: *u8, length: u64) #foreign system_types;
 open_file :: (path: *u8) -> *FILE #foreign system_types;
+my_div :: (a: s32, b: s32) -> div_t #foreign system_types;
 FILE :: struct {}
+
+div_t :: struct {
+    quot: s32;
+    rem: s32;
+}

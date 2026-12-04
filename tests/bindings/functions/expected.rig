@@ -27,3 +27,5 @@ make_point :: (x: s32, y: s32) -> Point #foreign functions;
 move_point :: (point: *Point, by: Point) #foreign functions;
 name_of :: (id: s32) -> *u8 #foreign functions;
 get_cb :: () -> ((s32) -> s32 #c_call) #foreign functions;
+gl_map :: (data: *void) -> *void #foreign functions;
+gl_flush :: (mode: s32) #foreign functions;

@@ -274,7 +274,7 @@ struct Bind_Decl {
     s64 size, align;       // records: clang's, bytes; -2 when incomplete, and for a system
                            // header's record that is only pointed at (bound as struct {})
     Array<C_Field> fields;          // records
-    C_Type *integer;                // DECL_ENUM: clang's integer type, a C_INT
+    C_Type *integer;                // DECL_ENUM: clang's integer type, a C_INT (or C_BOOL)
     Array<C_Enum_Member> members;   // DECL_ENUM, in order
     C_Type *type;                   // DECL_TYPEDEF: what it names; DECL_FUNCTION: its C_FUNCTION;
                                     // DECL_VARIABLE: its type
@@ -353,8 +353,8 @@ bool rig_name_reserved(String name, const Array<String> *preload_names);
 // A C type as Rig writes it, in the arena, from the names bindings_name
 // chose (spec 10.10). `element_of_text`: it's a pointer's target or an
 // array's element, where a plain char is u8, as C keeps text there; it's s8
-// anywhere else. A pointer to a function is a #c_call procedure type, which
-// is a pointer already.
+// anywhere else, or u8 when char is unsigned (-funsigned-char). A pointer
+// to a function is a #c_call procedure type, which is a pointer already.
 String bindings_rig_type(Arena *a, const Bindings *b, const C_Type *t, bool element_of_text);
 
 // What the file's first lines say (spec 10.10): the --library name, the

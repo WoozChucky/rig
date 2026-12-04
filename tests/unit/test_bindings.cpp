@@ -348,18 +348,23 @@ static s32 bindings_model_function_decl(Bindings *b, const char *name, C_Type *t
 }
 
 // An enum of `integer`, its members named by `names`, each with its value
-// read both ways, as clang gives them.
+// read both ways, as clang gives them: the value cut to the integer type's
+// width (a _Bool's one bit), then sign-extended, whatever its signedness,
+// and zero-extended, so 200 in an unsigned char is -56 and 200, and
+// 0x80000000 in an unsigned int -2147483648 and 2147483648.
 template<s64 N>
 static s32 bindings_model_enum(Bindings *b, const char *name, C_Type *integer, const char *const (&names)[N],
                                const s64 (&values)[N]) {
     s32 i = bindings_model_decl(b, DECL_ENUM, name);
     b->decls[i].integer = integer;
+    s64 bits = integer->kind == C_BOOL ? 1 : integer->size * 8;
+    u64 mask = bits < 64 ? (1ull << bits) - 1 : ~0ull;
     for (s64 k = 0; k < N; k++) {
         C_Enum_Member m = {};
         m.name = str(names[k]);
-        m.value = values[k];
-        m.unsigned_value = (u64)values[k];
-        if (integer->size < 8 && !integer->is_signed) m.unsigned_value &= (1ull << (integer->size * 8)) - 1;
+        m.unsigned_value = (u64)values[k] & mask;
+        bool negative = bits < 64 && (m.unsigned_value >> (bits - 1)) & 1;
+        m.value = (s64)(negative ? m.unsigned_value | ~mask : m.unsigned_value);
         array_add(&b->decls[i].members, m);
     }
     return i;
@@ -417,11 +422,12 @@ static String bindings_model_skipped(Arena *a, const Bindings *b) {
     return out;
 }
 
-// Decision 7's numbers; plain char as s8 alone and u8 as text; pointers and
-// arrays of them; function pointers with their parameters' names and
-// without, a pointer to one, an array of them, and one returning one; and a
-// header's aliases of function pointers, with names and without, and a
-// variadic function.
+// Decision 7's numbers; plain char as s8 alone (u8 when it's unsigned) and
+// u8 as text; pointers and arrays of them; function pointers with their
+// parameters' names and without, a pointer to one, an array of them, and
+// one returning one; a header's aliases of function pointers, with names
+// and without, and a variadic function; and a typedef of void, which is
+// void.
 TEST(rig_types) {
     Arena a = arena_make();
     Bindings b = {};
@@ -444,6 +450,9 @@ TEST(rig_types) {
         {bindings_model_float(&a, 8), "float64"},
         {bindings_model_char(&a), "s8"},
         {bindings_model_pointer(&a, bindings_model_char(&a)), "*u8"},
+        // Plain char under -funsigned-char.
+        {bindings_model_int(&a, 1, false, true), "u8"},
+        {bindings_model_pointer(&a, bindings_model_int(&a, 1, false, true)), "*u8"},
         {bindings_model_array(&a, bindings_model_char(&a), 8), "[8]u8"},
         {bindings_model_pointer(&a, bindings_model_pointer(&a, bindings_model_char(&a))), "**u8"},
         {bindings_model_pointer(&a, bindings_model_pointer(&a, bindings_model_type(&a, C_VOID))), "**void"},
@@ -504,14 +513,34 @@ TEST(rig_types) {
                                            "Hooks :: #type [2]((x: s32) #c_call);\n"
                                            "ok :: (flag: bool, format: *u8, ..) -> s32 #foreign lib;\n"
                                            "set :: (cb: Callback, c: s8) #foreign lib;\n");
+
+    // typedef void GLvoid; is void itself, as a typedef of it is: left out,
+    // a pointer to it *void, a function or a function pointer returning it
+    // returning nothing.
+    Bindings v = {};
+    s32 gl_void = bindings_model_typedef(&v, "GLvoid", bindings_model_type(&a, C_VOID));
+    s32 my_void = bindings_model_typedef(&v, "MyVoid", bindings_model_named(&a, gl_void));
+    C_Type *gl_void_pointer = bindings_model_pointer(&a, bindings_model_named(&a, gl_void));
+    bindings_model_function_decl(&v, "p", bindings_model_function(&a, gl_void_pointer, false, {{"x", gl_void_pointer}}));
+    bindings_model_function_decl(&v, "q",
+                                 bindings_model_function(&a, bindings_model_named(&a, gl_void), false, {{"", int_type}}));
+    C_Type *returns_void = bindings_model_function(&a, bindings_model_named(&a, my_void), false, {{"n", int_type}});
+    bindings_model_function_decl(&v, "r",
+                                 bindings_model_function(&a, bindings_model_named(&a, my_void), false,
+                                                         {{"cb", bindings_model_pointer(&a, returns_void)}}));
+    bindings_model_name(&a, &v);
+    CHECK_STR(bindings_model_body(&a, &v), "p :: (x: *void) -> *void #foreign lib;\n"
+                                           "q :: (arg1: s32) #foreign lib;\n"
+                                           "r :: (cb: (n: s32) #c_call) #foreign lib;\n");
+    CHECK_STR(bindings_model_skipped(&a, &v), "");
     arena_free(&a);
 }
 
 // Decision 8: an enum's type from its values, not from clang's 32-bit
 // integer type, which differs between the systems: s32 when they all fit in
-// int, u32 when one doesn't; any other size its type's own. Each member is
-// also an untyped constant, right after the enum; an enum with no name is
-// its constants alone.
+// int, u32 when one doesn't; any other size its type's own, a _Bool's u8.
+// Each member is also an untyped constant, right after the enum; an enum
+// with no name is its constants alone.
 TEST(enum_type_rule) {
     Arena a = arena_make();
     Bindings b = {};
@@ -520,6 +549,10 @@ TEST(enum_type_rule) {
     bindings_model_enum(&b, "C", bindings_model_int(&a, 1, false), {"C_A", "C_B"}, {1, 200});
     bindings_model_enum(&b, "D", bindings_model_int(&a, 4, true), {"D_NEG"}, {-1});
     bindings_model_enum(&b, "E", bindings_model_int(&a, 8, true), {"E_WIDE"}, {-5000000000ll});
+    // A _Bool's: its byte, true 1. Windows' int for a value from 0x80000000
+    // up: wrapped, and it fits.
+    bindings_model_enum(&b, "F", bindings_model_bool(&a), {"F_NO", "F_YES"}, {0, 1});
+    bindings_model_enum(&b, "W", bindings_model_int(&a, 4, true), {"W_BIG", "W_ONE"}, {0x80000000ll, 1});
     bindings_model_enum(&b, "", bindings_model_int(&a, 4, false), {"LONELY"}, {7});
     s32 empty = bindings_model_decl(&b, DECL_ENUM, "Empty");
     b.decls[empty].integer = bindings_model_int(&a, 4, true);
@@ -557,6 +590,22 @@ TEST(enum_type_rule) {
                                            "}\n"
                                            "\n"
                                            "E_WIDE :: -5000000000;\n"
+                                           "\n"
+                                           "F :: enum u8 {\n"
+                                           "    F_NO :: 0;\n"
+                                           "    F_YES :: 1;\n"
+                                           "}\n"
+                                           "\n"
+                                           "F_NO :: 0;\n"
+                                           "F_YES :: 1;\n"
+                                           "\n"
+                                           "W :: enum s32 {\n"
+                                           "    W_BIG :: -2147483648;\n"
+                                           "    W_ONE :: 1;\n"
+                                           "}\n"
+                                           "\n"
+                                           "W_BIG :: -2147483648;\n"
+                                           "W_ONE :: 1;\n"
                                            "LONELY :: 7;\n"
                                            "Empty :: enum s32 {}\n");
     arena_free(&a);
@@ -912,16 +961,30 @@ TEST(skips) {
     bindings_model_function_decl(
         &b, "use_has_ld",
         bindings_model_function(&a, nullptr, false, {{"p", bindings_model_pointer(&a, bindings_model_named(&a, has_ld))}}));
-    bindings_model_function_decl(&b, "fine", bindings_model_function(&a, nullptr, false, {{"c", bindings_model_char(&a)}}));
-    // A va_list as a field; a name that isn't Rig's, a function's, a
-    // field's, a member's, an enum with no name's (shown by its first
-    // member), whose type a parameter still has; an array's typedef of a
-    // struct with no name, and a function taking one (its parameter a
-    // pointer, as C passes an array); a function taking a function pointer
-    // that returns a va_list.
+    // A compound literal of it, LD_ZERO (HasLd){ 0 }.
+    s32 ld_zero = bindings_model_macro(&b, "LD_ZERO", VALUE_LITERAL);
+    b.decls[ld_zero].value.type_decl = has_ld;
+    C_Value zero = {};
+    zero.kind = VALUE_INT;
+    array_add(&b.decls[ld_zero].value.elements, zero);
+    bindings_model_function_decl(&b, "fine",bindings_model_function(&a, nullptr, false, {{"c", bindings_model_char(&a)}}));
+    // A va_list as a field, and in a field's function pointer, which the
+    // struct neither takes nor returns; a name that isn't Rig's, a
+    // function's, a field's, a member's, an enum with no name's (shown by
+    // its first member), whose type a parameter still has; an array's
+    // typedef of a struct with no name, and a function taking one (its
+    // parameter a pointer, as C passes an array), and an array of pointers
+    // to one; a function taking a function pointer that returns a va_list.
     s32 has_va = bindings_model_record(&b, DECL_STRUCT, "HasVa", 8, 8);
     bindings_model_field(&b, has_va, "args", va_list_type, 0);
-    bindings_model_function_decl(&b, "a$b", bindings_model_function(&a, nullptr, false, {{"x", int_type}}));
+    s32 va_maker = bindings_model_record(&b, DECL_STRUCT, "VaMaker", 8, 8);
+    bindings_model_field(&b, va_maker, "make",
+                         bindings_model_pointer(&a, bindings_model_function(&a, va_list_type, false)), 0);
+    s32 va_taker = bindings_model_record(&b, DECL_STRUCT, "VaTaker", 8, 8);
+    bindings_model_field(
+        &b, va_taker, "cb",
+        bindings_model_pointer(&a, bindings_model_function(&a, nullptr, false, {{"", int_type}, {"", va_list_type}})), 0);
+    bindings_model_function_decl(&b, "a$b",bindings_model_function(&a, nullptr, false, {{"x", int_type}}));
     s32 bad_field = bindings_model_record(&b, DECL_STRUCT, "BadField", 4, 4);
     bindings_model_field(&b, bad_field, "x$y", int_type, 0);
     bindings_model_enum(&b, "BadEnum", int_type, {"OK", "caf\xc3\xa9"}, {0, 1});
@@ -936,6 +999,11 @@ TEST(skips) {
     bindings_model_function_decl(
         &b, "use_arr",
         bindings_model_function(&a, nullptr, false, {{"a", bindings_model_pointer(&a, bindings_model_named(&a, element))}}));
+    s32 parr = bindings_model_typedef(&b, "PARR", nullptr);
+    s32 pointed = bindings_model_record(&b, DECL_STRUCT, "", 4, 4);
+    b.decls[pointed].parent = parr;
+    bindings_model_field(&b, pointed, "w", int_type, 0);
+    b.decls[parr].type = bindings_model_array(&a, bindings_model_pointer(&a, bindings_model_named(&a, pointed)), 2);
     bindings_model_function_decl(
         &b, "takes_make",
         bindings_model_function(&a, nullptr, false,
@@ -969,13 +1037,17 @@ TEST(skips) {
               "PFOO: a pointer to a struct with no name\n"
               "HasLd: 'long double', which Rig has no type for\n"
               "use_has_ld: it uses 'HasLd', which is skipped\n"
+              "LD_ZERO: it uses 'HasLd', which is skipped\n"
               "HasVa: 'va_list', which Rig has no type for\n"
+              "VaMaker: 'va_list', which Rig has no type for\n"
+              "VaTaker: 'va_list', which Rig has no type for\n"
               "a$b: 'a$b' isn't a Rig name\n"
               "BadField: its field 'x$y' isn't a Rig name\n"
               "BadEnum: its member 'caf\xc3\xa9' isn't a Rig name\n"
               "enum { ANON_OK, ... }: its member 'ANON$' isn't a Rig name\n"
               "ARR: an array of a struct with no name\n"
               "use_arr: it uses a struct with no name\n"
+              "PARR: an array of pointers to a struct with no name\n"
               "takes_make: it takes a va_list\n"
               "log_to: it uses 'Log', which is skipped\n");
     CHECK_STR(bindings_model_body(&a, &b), "fine :: (c: s8) #foreign lib;\n"
@@ -1017,8 +1089,9 @@ TEST(string_text) {
 }
 
 // Decision 15's header comment: the version, the library, the options
-// file's name, the clang arguments (one holding a space or a quote in
-// quotes), and the skipped list; none and nothing when so.
+// file's name, the clang arguments (an empty one, and one holding a space,
+// a quote or a control byte, in quotes, the byte as \xHH), and the skipped
+// list; none and nothing when so.
 TEST(header_comment) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1035,11 +1108,13 @@ TEST(header_comment) {
     array_add(&h.clang_args, str("-nostdlibinc"));
     array_add(&h.clang_args, str("-DNAME=\"a b\""));
     array_add(&h.clang_args, str("-DX=\"y\""));
+    array_add(&h.clang_args, str(""));
+    array_add(&h.clang_args, str("-DA=\tb"));
     CHECK_STR(bindings_text(&a, &b, &h),
               "// Bindings of raylib.h for Rig, made by rig bindings 1.2.3: make them again rather than edit them.\n"
               "// library: raylib\n"
               "// options: raylib.options\n"
-              "// clang arguments: -nostdlibinc \"-DNAME=\\\"a b\\\"\" \"-DX=\\\"y\\\"\"\n"
+              "// clang arguments: -nostdlibinc \"-DNAME=\\\"a b\\\"\" \"-DX=\\\"y\\\"\" \"\" \"-DA=\\x09b\"\n"
               "//\n"
               "// skipped:\n"
               "//   RAYLIB_H: an empty macro\n"

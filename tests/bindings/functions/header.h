@@ -1,7 +1,8 @@
 // Functions (spec 10.10): variadic ones, unnamed parameters, arrays as
 // pointers, no prototype, structs by value, a function returning a
-// function pointer; and the ones skipped: a va_list's, static inline, a
-// variable, long double, another calling convention, main and __rig_.
+// function pointer, a typedef of void; and the ones skipped: a va_list's,
+// static inline, a variable, long double, another calling convention,
+// main and __rig_.
 #include <stdarg.h>
 
 int sum(int count, ...);
@@ -32,3 +33,9 @@ void __attribute__((ms_abi)) fast(int x);
 int main(int argc, char **argv);
 void __rig_hidden(void);
 int (*get_cb(void))(int);
+
+// A typedef of void is void: a pointer to it *void, a function returning
+// it returning nothing.
+typedef void GLvoid;
+GLvoid *gl_map(const GLvoid *data);
+GLvoid gl_flush(int mode);

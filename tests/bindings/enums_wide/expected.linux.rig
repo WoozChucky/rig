@@ -1,0 +1,16 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: enums_wide
+// options: none
+// clang arguments: none
+//
+// skipped: nothing
+
+Big :: enum u32 {
+    BIG_A :: 2147483648;
+    BIG_B :: 1;
+}
+
+BIG_A :: 2147483648;
+BIG_B :: 1;
+LONE_BIG :: 4294967295;
+set_big :: (big: Big) #foreign enums_wide;

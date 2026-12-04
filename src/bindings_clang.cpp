@@ -506,28 +506,52 @@ static C_Type *clang_function_type(Clang_Reader *r, CXType t) {
     return f;
 }
 
+// A declarator's ParmDecl children, in a new array the caller frees.
+static Array<CXCursor> clang_parm_decls(Clang_Reader *r, CXCursor declarator) {
+    Array<CXCursor> children = clang_children(r, declarator);
+    Array<CXCursor> parms = {};
+    for (s64 i = 0; i < children.count; i++) {
+        if (r->api->clang_getCursorKind(children[i]) == CXCursor_ParmDecl) array_add(&parms, children[i]);
+    }
+    array_free(&children);
+    return parms;
+}
+
+static void clang_param_names(Clang_Reader *r, CXCursor declarator, C_Type *t);
+
+// Names the parameters of `f`, and of each function pointer its result is
+// in turn, from the first `count` of `parms`, the ParmDecls of the
+// declarator that writes them all: libclang visits a function's result
+// before its parameters, so the innermost result's come first and f's own
+// last, `int (*(*F)(int a))(int b)` giving b, then a. A parameter that is a
+// function pointer itself is named from its own ParmDecl's children. When
+// the count isn't theirs, none is named.
+static void clang_name_functions(Clang_Reader *r, Array<CXCursor> parms, s64 count, C_Type *f) {
+    s64 total = 0;
+    for (C_Type *g = f; g; g = clang_function_of(g->result)) total += g->params.count;
+    if (total != count) return;
+    s64 end = count;
+    for (C_Type *g = f; g; g = clang_function_of(g->result)) {
+        s64 start = end - g->params.count;
+        for (s64 k = 0; k < g->params.count; k++) {
+            g->params[k].name = clang_spelling(r, parms[start + k]);
+            clang_param_names(r, parms[start + k], g->params[k].type);
+        }
+        end = start;
+    }
+}
+
 // A function pointer's parameter names, from the declarator that writes
 // them, `t` its type (or the function's own): a typedef's, a field's or a
 // parameter's ParmDecl children, as `int (*cb)(int level, char *text)` has
-// them. They're given to the C_FUNCTION only when there's one per
-// parameter: a declarator whose function returns another function pointer
-// has that one's ParmDecls among its children too, and they can't be told
-// apart.
+// them, and those of the function pointers among its parameters and its
+// result, at every level (clang_name_functions).
 static void clang_param_names(Clang_Reader *r, CXCursor declarator, C_Type *t) {
     C_Type *f = clang_function_of(t);
     if (!f) return;
-    Array<CXCursor> children = clang_children(r, declarator);
-    Array<String> names = {};
-    for (s64 i = 0; i < children.count; i++) {
-        if (r->api->clang_getCursorKind(children[i]) == CXCursor_ParmDecl) {
-            array_add(&names, clang_spelling(r, children[i]));
-        }
-    }
-    if (names.count == f->params.count) {
-        for (s64 i = 0; i < names.count; i++) f->params[i].name = names[i];
-    }
-    array_free(&names);
-    array_free(&children);
+    Array<CXCursor> parms = clang_parm_decls(r, declarator);
+    clang_name_functions(r, parms, parms.count, f);
+    array_free(&parms);
 }
 
 // A macro's Bind_Decl (the first pass): a function-like or empty macro is
@@ -824,9 +848,9 @@ static void clang_fill_typedef(Clang_Reader *r, s32 i) {
 }
 
 // The third pass for a function: its type, its parameters' names (and
-// those of the function pointers they are), from its definition when the
-// header has one, else its last declaration, and whether it's of C's
-// calling convention, the platform's.
+// those of the function pointers they are, and of the one it returns),
+// from its definition when the header has one, else its last declaration,
+// and whether it's of C's calling convention, the platform's.
 static void clang_fill_function(Clang_Reader *r, s32 i) {
     const Clang_Api *api = r->api;
     CXCursor c = api->clang_getCursorDefinition(r->state[i].cursor);
@@ -845,6 +869,13 @@ static void clang_fill_function(Clang_Reader *r, s32 i) {
         }
         f->params[k].name = name;
         array_add(&r->out->decls[i].param_names, name);
+    }
+    // The ParmDecls of the function pointer it returns come before its own
+    // (clang_name_functions).
+    if (C_Type *result = clang_function_of(f->result)) {
+        Array<CXCursor> parms = clang_parm_decls(r, c);
+        if (parms.count >= f->params.count) clang_name_functions(r, parms, parms.count - f->params.count, result);
+        array_free(&parms);
     }
 }
 

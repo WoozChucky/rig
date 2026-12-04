@@ -274,13 +274,15 @@
 // absolute_path/out.rig, so where it runs and how the header is named
 // change nothing it writes. A case with NAME/expected.rig, or the host's,
 // expected.windows.rig or expected.linux.rig, for a header whose bindings
-// differ between the systems (a long), must exit 0, print nothing, and
-// write out.rig as it is, byte for byte, @VERSION@ in it standing for the
-// VERSION file's line, the version rig bindings writes; then it runs again,
-// over an out.rig of other bytes, and must write the same bytes. A case
-// with NAME/expected.err, or the host's, must exit 1, print it on stderr
-// and nothing on stdout (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@
-// as in a .err), and leave no out.rig, nor the out.rig.tmp-PID it writes
+// differ between the systems (a long, an enum with a value from 0x80000000
+// up), must exit 0, print nothing, and write out.rig as it is, byte for
+// byte, @VERSION@ in it standing for the VERSION file's line, the version
+// rig bindings writes; then it runs again, over an out.rig of other bytes,
+// and must write the same bytes. A case
+// with NAME/expected.err, or the host's, runs over an out.rig the runner
+// writes first, and must exit 1, print it on stderr and nothing on stdout
+// (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err), and
+// leave that out.rig as it was, and no out.rig.tmp-PID, the file it writes
 // before renaming it. Each case is reported as tests/bindings/NAME. Then
 // bindings_write_failure_test: an output rig bindings can't write.
 //
@@ -5950,11 +5952,11 @@ static bool directory_has_prefixed(Arena *a, String dir, const char *prefix) {
 // host's, or one for both), rig bindings must exit 0, print nothing, and
 // write out.rig as it is, @VERSION@ being the VERSION file's line; then it
 // runs again, over an out.rig of other bytes, and must write the same bytes
-// as the first time. With an expected .err, it must
-// exit 1, print nothing on stdout and that on stderr (@PROJECT@ being the
-// copy, absolute, @NO_SUCH_FILE@ as in a tests/errors .err), and leave no
-// out.rig, nor the file it writes before renaming it. {} when all that
-// holds, otherwise why not.
+// as the first time. With an expected .err, it runs over an out.rig the
+// runner writes first, and must exit 1, print nothing on stdout and that on
+// stderr (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a
+// tests/errors .err), and leave out.rig as it was, and none of the file it
+// writes before renaming it. {} when all that holds, otherwise why not.
 static String bindings_case_test(Arena *a, String rig, String name) {
     String source = string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(name));
     String parent = str(".build/tests/bindings");
@@ -6002,8 +6004,9 @@ static String bindings_case_test(Arena *a, String rig, String name) {
     String first = {};
     for (s32 round = 0; round < (has_rig ? 2 : 1) && !why.count; round++) {
         // The second round's out.rig starts as other bytes, so the same
-        // bytes after it are written again, over a file that is there.
-        if (round == 1 && !os_write_file(out_file, str("stale\n"))) {
+        // bytes after it are written again, over a file that is there; a
+        // failure's out.rig is there before it runs, to be kept as it was.
+        if ((round == 1 || has_err) && !os_write_file(out_file, str(has_err ? "kept\n" : "stale\n"))) {
             why = string_printf(a, "couldn't write over out.rig: " STR_FMT, STR_ARG(os_error_message(a)));
             break;
         }
@@ -6013,7 +6016,10 @@ static String bindings_case_test(Arena *a, String rig, String name) {
             String expected = replace_all(a, expected_err, "@PROJECT@", project);
             expected = replace_all(a, expected, "@NO_SUCH_FILE@", no_such_file_message(a));
             why = expect_result(a, "rig bindings", &r, 1, {}, expected);
-            if (!why.count && os_file_exists(out_file)) why = str("rig bindings failed but wrote out.rig");
+            String kept = {};
+            if (!why.count && (!os_read_file(a, out_file, &kept) || !string_eq(kept, str("kept\n")))) {
+                why = str("rig bindings failed but didn't leave out.rig as it was");
+            }
             if (!why.count && directory_has_prefixed(a, dir, "out.rig.tmp-")) {
                 why = str("rig bindings failed and left its out.rig.tmp- file");
             }
