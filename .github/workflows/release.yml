@@ -159,7 +159,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: modules/raylib/lib
-          key: raylib-6.2-linux-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh') }}
+          key: raylib-6.2-linux-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
 
       - name: Get raylib
         if: steps.raylib.outputs.cache-hit != 'true'

@@ -16,7 +16,8 @@
 #              shows in git status only if the release changed
 # lib/ is git-ignored: a checkout runs this once to build and test raylib
 # programs, and the release workflow runs it before packing the archive,
-# which carries modules/ whole. Windows' twin is get_raylib.bat.
+# or restores the libraries CI built with it (cached, ci.yml), and the
+# archive carries modules/ whole. Windows' twin is get_raylib.bat.
 #
 # What it compiles is what raylib's own src/Makefile compiles for the
 # desktop: its seven sources, rcore, rshapes, rtextures, rtext, rmodels,

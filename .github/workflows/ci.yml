@@ -56,20 +56,22 @@ jobs:
           && gdb --version | head -1
 
       # raylib's libraries, which get_raylib.sh builds from raylib's source
-      # with the pinned clang into modules/raylib/lib (git-ignored) in about
-      # a minute; cached, keyed by the version, the script, and LLVM's
-      # script, which pins the clang that compiles them. After System
-      # packages, since the build needs X11's headers.
+      # with the pinned clang into modules/raylib/lib (git-ignored); cached,
+      # keyed by the version, the script, LLVM's script, which pins the
+      # clang that compiles them, and the committed raylib.h and LICENSE,
+      # so that an edit to either misses and Get raylib checks them. After
+      # System packages, since the build needs X11's headers.
       - name: Cache raylib
         id: raylib
         uses: actions/cache@v6
         with:
           path: modules/raylib/lib
-          key: raylib-6.2-linux-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh') }}
+          key: raylib-6.2-linux-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
 
       # The script also copies the release's raylib.h and LICENSE into
       # modules/raylib, where both are committed: git diff fails if they
-      # aren't the pinned release's, byte for byte.
+      # aren't the pinned release's, byte for byte. A cache hit skips it,
+      # but only while both are as they were when it last ran (the key).
       - name: Get raylib
         if: steps.raylib.outputs.cache-hit != 'true'
         run: scripts/get_raylib.sh && git diff --exit-code -- modules/raylib
@@ -117,12 +119,20 @@ jobs:
       # with the same release build, on the runner the release is built on,
       # whether raylib came from the cache or not. Each file's glibc is the
       # highest GLIBC_x.y among the versions of the names it takes from
-      # glibc (objdump -T), compared as versions (sort -V).
+      # glibc (objdump -T), compared as versions (sort -V). As in the
+      # script, a version not found fails the step rather than pass it
+      # unmeasured; bash's pipefail (shell: bash) fails it as well when
+      # objdump does.
       - name: raylib's glibc
+        shell: bash
         run: |
           highest() { objdump -T "$1" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -1; }
           rig=$(highest bin/rig)
           raylib=$(highest modules/raylib/lib/libraylib.so)
+          if [ -z "$rig" ] || [ -z "$raylib" ]; then
+            echo "::error::objdump -T found no glibc version in bin/rig or modules/raylib/lib/libraylib.so"
+            exit 1
+          fi
           echo "rig needs glibc $rig; libraylib.so needs glibc $raylib"
           if [ "$(printf '%s\n%s\n' "$rig" "$raylib" | sort -V | tail -1)" != "$rig" ]; then
             echo "::error::modules/raylib/lib/libraylib.so needs glibc $raylib, newer than rig's $rig"
