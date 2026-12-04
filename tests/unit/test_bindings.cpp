@@ -3,8 +3,11 @@
 // libclang, loaded at run time from beside the running program (bin/,
 // where build.bat and build.sh copy it) or refused with the system's
 // reason when it can't be; then the translation of the C model to Rig, on
-// models made by hand: names, skips, types and the file's text. The files
-// the tests write are under .build/tests/bindings_unit/.
+// models made by hand: names, skips, types and the file's text; the
+// options file, read (bindings_read_options) and applied to hand-made
+// models (bindings_apply_options); and the layout check of the text as Rig
+// (bindings_check_quiet). The files the tests write are under
+// .build/tests/bindings_unit/.
 
 #include "test.h"
 
@@ -949,6 +952,8 @@ TEST(skips) {
     b.decls[ctrl].value.s = str("a\x01");
     s32 huge = bindings_model_macro(&b, "HUGE", VALUE_FLOAT64);
     b.decls[huge].value.f = __builtin_inf();
+    s32 not_a_number = bindings_model_macro(&b, "NOT_A_NUMBER", VALUE_FLOAT64);
+    b.decls[not_a_number].value.f = __builtin_nan("");
     bindings_model_typedef(
         &b, "VarCb", bindings_model_pointer(&a, bindings_model_function(&a, nullptr, true, {{"n", int_type}})));
     s32 pfoo = bindings_model_typedef(&b, "PFOO", nullptr);
@@ -1033,6 +1038,7 @@ TEST(skips) {
               "EMPTY: an empty macro\n"
               "CTRL: a string Rig's literals can't write\n"
               "HUGE: a float Rig can't write\n"
+              "NOT_A_NUMBER: a float Rig can't write\n"
               "VarCb: a pointer to a variadic function, which a #c_call procedure type can't be\n"
               "PFOO: a pointer to a struct with no name\n"
               "HasLd: 'long double', which Rig has no type for\n"
@@ -1052,6 +1058,46 @@ TEST(skips) {
               "log_to: it uses 'Log', which is skipped\n");
     CHECK_STR(bindings_model_body(&a, &b), "fine :: (c: s8) #foreign lib;\n"
                                            "takes_anon :: (e: s32) #foreign lib;\n");
+    arena_free(&a);
+}
+
+// A struct or union the header declares but doesn't define (struct Inc;)
+// has no size C could pass it by value with: a function taking or
+// returning one, itself or through a typedef, or taking a function pointer
+// that does, is skipped with that reason, which says what it passes by the
+// name it's shown by. One taking a pointer to it is bound.
+TEST(skips_undefined_by_value) {
+    Arena a = arena_make();
+    Bindings b = {};
+    s32 inc = bindings_model_decl(&b, DECL_STRUCT, "Inc");
+    s32 inc_t = bindings_model_typedef(&b, "IncT", bindings_model_named(&a, inc));
+    s32 opaque = bindings_model_decl(&b, DECL_UNION, "Opaque");
+    C_Type *inc_type = bindings_model_named(&a, inc);
+    bindings_model_function_decl(&b, "by_value", bindings_model_function(&a, nullptr, false, {{"s", inc_type}}));
+    bindings_model_function_decl(&b, "by_result", bindings_model_function(&a, inc_type, false));
+    bindings_model_function_decl(
+        &b, "by_typedef", bindings_model_function(&a, nullptr, false, {{"t", bindings_model_named(&a, inc_t)}}));
+    bindings_model_function_decl(
+        &b, "by_union", bindings_model_function(&a, nullptr, false, {{"u", bindings_model_named(&a, opaque)}}));
+    bindings_model_function_decl(
+        &b, "by_callback",
+        bindings_model_function(
+            &a, nullptr, false,
+            {{"cb", bindings_model_pointer(&a, bindings_model_function(&a, nullptr, false, {{"", inc_type}}))}}));
+    bindings_model_function_decl(
+        &b, "by_maker",
+        bindings_model_function(&a, nullptr, false,
+                                {{"make", bindings_model_pointer(&a, bindings_model_function(&a, inc_type, false))}}));
+    bindings_model_function_decl(
+        &b, "by_pointer", bindings_model_function(&a, nullptr, false, {{"p", bindings_model_pointer(&a, inc_type)}}));
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_skipped(&a, &b),
+              "by_value: it passes 'Inc', a struct the header doesn't define, by value\n"
+              "by_result: it passes 'Inc', a struct the header doesn't define, by value\n"
+              "by_typedef: it passes 'Inc', a struct the header doesn't define, by value\n"
+              "by_union: it passes 'Opaque', a union the header doesn't define, by value\n"
+              "by_callback: it passes 'Inc', a struct the header doesn't define, by value\n"
+              "by_maker: it passes 'Inc', a struct the header doesn't define, by value\n");
     arena_free(&a);
 }
 

@@ -240,7 +240,7 @@ enum C_Kind {
 struct C_Param;
 struct C_Type {
     C_Kind kind;
-    s32 size;               // C_INT, C_FLOAT: bytes
+    s32 size;               // C_INT, C_BOOL, C_FLOAT: bytes
     bool is_signed;         // C_INT
     bool is_char;           // C_INT: plain char, neither signed char nor unsigned char (spec 10.10)
     C_Type *element;        // C_POINTER: its target (C_VOID for void *); C_ARRAY: its element
@@ -357,8 +357,8 @@ struct Bind_Decl {
                                     // (`skipped by raylib.options:3`), bindings_name's for the rest
     String renamed;                 // the options file's Rig name for it (rename), or empty
     const Bindings_Option *rename_option;  // and the line that gives it, for messages, or null
-    String file;                    // where declared, as clang names the file, for messages
-    s32 line;
+    String file;                    // where declared, as clang names the file, and its line: the
+    s32 line;                       //   reader's record of its source order, which the tests check
 
     // Set by bindings_name (spec 10.10), for bindings_text:
     String rig_name;       // its Rig name: a struct's, union's or enum's its typedef's when it's written

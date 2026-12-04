@@ -520,7 +520,7 @@
 // 1, and makes no program (no_runtime_test), a copy of rig in
 // .build/tests/no-libclang/bin with all of that beside it but libclang, and
 // none the loader could find instead (PATH on Windows, LD_LIBRARY_PATH on
-// Linux): rig version, build and check work, and rig bindings names
+// Linux): rig version, build, check and fetch work, and rig bindings names
 // the libclang it can't load, exit 1, while each mistake of its command
 // line and files is said as ever, before libclang is loaded, then the same
 // with a text file in libclang's place (no_libclang_test), the command
@@ -3399,19 +3399,21 @@ static String no_runtime_test(Arena *a, String rig) {
 // installation has beside it but libclang and clang's headers: its linker,
 // its runtime's files and modules/. libclang is loaded by rig bindings
 // alone (spec 10.10), so without it rig version, rig build of
-// tests/run/hello.rig, whose program prints hello.out, and rig check of it
-// work as ever; rig bindings then says, status 1 and nothing on stdout,
-// which file it couldn't load, by its absolute path in the copy's
-// directory, with the system's reason, os_load_library's, asked here of
-// the same path (for a file that isn't there), and how to get it back, and
-// writes no output. Each mistake of rig bindings' command line and files is
-// still said, its own message and status, and not libclang's, since they
-// are judged before libclang is loaded: no words, the usage, status 2; then
-// an output not ending in .rig, a library named as Preload's (read from
-// beside the copy), a header that isn't there, an options file that isn't
-// and one with a line that isn't an option, status 1. With `broken`, a text file is where libclang would be,
-// and the reason is the system's for a file that isn't a library; only rig
-// bindings is run, with a right command line. no_libclang_test runs it.
+// tests/run/hello.rig, whose program prints hello.out, rig check of it and
+// a package command, rig fetch of a lock with nothing in it, work as ever;
+// rig bindings then says, status 1 and nothing on stdout, which file it
+// couldn't load, by its absolute path in the copy's directory, with the
+// system's reason, os_load_library's, asked here of the same path (for a
+// file that isn't there), and how to get it back, and writes no output.
+// Each mistake of rig bindings' command line and files is still said, its
+// own message and status, and not libclang's, since they are judged before
+// libclang is loaded: no words, the usage, status 2; then an output not
+// ending in .rig, a library named as Preload's (read from beside the
+// copy), a header that isn't there, an options file that isn't and one
+// with a line that isn't an option, status 1. With `broken`, a text file is
+// where libclang would be, and the reason is the system's for a file that
+// isn't a library; only rig bindings is run, with a right command line.
+// no_libclang_test runs it.
 static String no_libclang_case(Arena *a, String rig, bool broken) {
     String dir = str(".build/tests/no-libclang");
     String bin = string_printf(a, STR_FMT "/bin", STR_ARG(dir));
@@ -3519,6 +3521,29 @@ static String no_libclang_case(Arena *a, String rig, bool broken) {
                 r.err);
         }
         if (!string_eq(r.out, expected_out)) return first_difference(a, "hello's stdout", expected_out, r.out);
+        // A package command, rig fetch of a lock with nothing in it, which
+        // needs no network: status 0, saying nothing, as with libclang.
+        String project = string_printf(a, STR_FMT "/project", STR_ARG(dir));
+        if (!os_make_directories(project) ||
+            !os_write_file(string_printf(a, STR_FMT "/rig.lock", STR_ARG(project)), str("rig.lock 1\n"))) {
+            return string_printf(a, "couldn't write " STR_FMT "/rig.lock: " STR_FMT, STR_ARG(project),
+                                 STR_ARG(os_error_message(a)));
+        }
+        argv.count = 0;
+        array_add(&argv, copy);
+        array_add(&argv, str("fetch"));
+        started = run(a, argv, project, &r, &why);
+        array_free(&argv);
+        if (!started) return why;
+        if (r.exit_code != 0) {
+            return with_stderr(
+                a, string_printf(a, "rig fetch exited with " STR_FMT ", expected 0", STR_ARG(exit_code_text(a, r.exit_code))),
+                r.err);
+        }
+        if (r.out.count || r.err.count) {
+            return string_printf(a, "rig fetch said \"" STR_FMT STR_FMT "\", expected nothing", STR_ARG(r.out),
+                                 STR_ARG(r.err));
+        }
     }
 
     argv.count = 0;
@@ -5596,12 +5621,12 @@ static String version_file_line(Arena *a) {
 // header whose bindings differ between the systems is bound on each, into
 // a file for each (spec 10.10). It must exit 0 and print nothing, and the
 // file after its -o, which it writes over in the copy (a -o after the
-// first --, a word for clang, isn't its), must then be the one the case
-// commits at that path, read from `source`, @VERSION@ in it standing for
-// the VERSION file's line. So the case's program is checked, built and run
-// with the bindings rig bindings writes now, and they are the ones
-// committed. {} when every line holds, or there's no bindings file,
-// otherwise why not.
+// first --, a word for clang, isn't its), made other bytes before it runs,
+// must then be the one the case commits at that path, read from `source`,
+// @VERSION@ in it standing for the VERSION file's line. So the case's
+// program is checked, built and run with the bindings rig bindings writes
+// now, and they are the ones committed. {} when every line holds, or
+// there's no bindings file, otherwise why not.
 static String case_bindings_test(Arena *a, String rig, String source, String dir) {
     String text = {};
     if (!os_read_file(a, string_printf(a, STR_FMT "/bindings", STR_ARG(source)), &text)) return {};
@@ -5624,6 +5649,16 @@ static String case_bindings_test(Arena *a, String rig, String source, String dir
         if (!output.count) {
             why = string_printf(a, "the bindings line '" STR_FMT "' has no -o OUT.rig", STR_ARG(lines[i]));
         } else if (here) {
+            // The copy's file starts as other bytes, not the committed
+            // ones copy_tree put there, so only a run that writes it
+            // passes.
+            String written_path = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(output));
+            if (!os_write_file(written_path, str("stale\n"))) {
+                why = string_printf(a, "couldn't write over " STR_FMT ": " STR_FMT, STR_ARG(written_path),
+                                    STR_ARG(os_error_message(a)));
+                array_free(&words);
+                break;
+            }
             Array<String> argv = {};
             array_add(&argv, rig);
             array_add(&argv, str("bindings"));
@@ -5637,8 +5672,7 @@ static String case_bindings_test(Arena *a, String rig, String source, String dir
                 why = string_printf(a, "no " STR_FMT ", the bindings " STR_FMT " must write", STR_ARG(committed_path),
                                     STR_ARG(what));
             }
-            if (!why.count && !os_read_file(a, string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(output)),
-                                            &written)) {
+            if (!why.count && !os_read_file(a, written_path, &written)) {
                 why = string_printf(a, STR_FMT " exited 0 but " STR_FMT " can't be read: " STR_FMT, STR_ARG(what),
                                     STR_ARG(output), STR_ARG(os_error_message(a)));
             }

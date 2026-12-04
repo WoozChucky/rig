@@ -711,7 +711,10 @@ TEST(read_macros) {
                           "#define LB {\n"
                           "#define AFTER_LB 2\n"
                           "#define RB }\n"
-                          "#define AFTER_RB 3\n",
+                          "#define AFTER_RB 3\n"
+                          "#define ROW1 (Row){ { 7 } }\n"
+                          "typedef struct Vecs { Vec v[2]; } Vecs;\n"
+                          "#define VECS1 (Vecs){ { { 1, 2 } } }\n",
                           &b);
     CHECK_EQ(bindings_test_macro(&b, "ANSWER", VALUE_INT)->value.i, 42);
     CHECK_EQ(bindings_test_decl(&b, DECL_MACRO, "ANSWER")->line, 8);
@@ -785,9 +788,12 @@ TEST(read_macros) {
     CHECK_EQ(tag_literal->type_decl, bindings_test_find(&b, DECL_STRUCT, "Vec"));
     CHECK_EQ(tag_literal->elements.count, 2);
     // A designator, a brace left out, a struct with bit-fields (C stores
-    // 1 of the 9 in its 3 bits), a union, and fields that are a pointer, a
-    // _Bool or an enum, which Rig writes otherwise than as C's numbers.
-    const char *cant_hold[] = {"DESIG", "ELIDED", "BITLIT", "ULIT", "PTRLIT", "BOOLLIT", "ENUMLIT"};
+    // 1 of the 9 in its 3 bits), a union, fields that are a pointer, a
+    // _Bool or an enum, which Rig writes otherwise than as C's numbers, and
+    // an array, of numbers or of structs, given fewer elements than it has,
+    // which C makes zero and Rig's array literal must give.
+    const char *cant_hold[] = {"DESIG",   "ELIDED",  "BITLIT", "ULIT", "PTRLIT",
+                               "BOOLLIT", "ENUMLIT", "ROW1",   "VECS1"};
     for (const char *name : cant_hold) {
         const Bind_Decl *m = bindings_test_decl(&b, DECL_MACRO, name);
         CHECK_STR(m->skip_reason, "a compound literal Rig's constants can't hold");

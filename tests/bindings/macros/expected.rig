@@ -8,7 +8,9 @@
 //   ZERO: a string Rig's literals can't write
 //   WIDE: a string Rig's literals can't write
 //   INFINITE: a float Rig can't write
+//   NOT_A_NUMBER: a float Rig can't write
 //   CLITERAL: a function-like macro
+//   ROW1: a compound literal Rig's constants can't hold
 //   DESIG: a compound literal Rig's constants can't hold
 //   ELIDED: a compound literal Rig's constants can't hold
 //   TYPEISH: a macro that isn't a constant

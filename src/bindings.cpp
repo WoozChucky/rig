@@ -543,10 +543,25 @@ static void bindings_choose_names(Bindings_Namer *n) {
 // struct isn't said to take or return one), or elsewhere.
 enum Bindings_Use { USE_ELSEWHERE, USE_TAKES, USE_RETURNS, USE_FIELD };
 
+// Why a function, or a function pointer, can't pass `t` by value, as a
+// parameter or its result, or {}: `t` is, through typedefs, a struct or
+// union the header declares but doesn't define (struct Inc;), which has no
+// size C could pass it with. Rig writes it struct {}, of size 0, which a
+// foreign procedure refuses to pass.
+static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
+    while (t && t->kind == C_NAMED && n->b->decls[t->decl].kind == DECL_TYPEDEF) t = n->b->decls[t->decl].type;
+    if (!t || t->kind != C_NAMED) return {};
+    const Bind_Decl *d = &n->b->decls[t->decl];
+    if (!bindings_is_record(d) || d->size >= 0) return {};
+    return string_printf(n->a, "it passes '" STR_FMT "', a %s the header doesn't define, by value",
+                         STR_ARG(d->shown_name), d->kind == DECL_UNION ? "union" : "struct");
+}
+
 // Why Rig can't write `t` (spec 10.10), in the arena, or {} when it can:
-// a type it has none for, a va_list, a pointer to a variadic function, a
-// struct or union with no name. What `t` names is told skipped later, once
-// every declaration's own reasons are known.
+// a type it has none for, a va_list, a pointer to a variadic function or
+// one passing a struct the header doesn't define by value, a struct or
+// union with no name. What `t` names is told skipped later, once every
+// declaration's own reasons are known.
 static String bindings_type_reason(Bindings_Namer *n, const C_Type *t, Bindings_Use use) {
     if (!t) return {};
     switch (t->kind) {
@@ -563,9 +578,14 @@ static String bindings_type_reason(Bindings_Namer *n, const C_Type *t, Bindings_
         // A function pointer: Rig's #c_call procedure types take no '..'.
         if (t->variadic) return str("a pointer to a variadic function, which a #c_call procedure type can't be");
         for (s64 k = 0; k < t->params.count; k++) {
-            String reason = bindings_type_reason(n, t->params.data[k].type, use == USE_FIELD ? USE_FIELD : USE_TAKES);
+            String reason = bindings_by_value_reason(n, t->params.data[k].type);
+            if (!reason.count) {
+                reason = bindings_type_reason(n, t->params.data[k].type, use == USE_FIELD ? USE_FIELD : USE_TAKES);
+            }
             if (reason.count) return reason;
         }
+        String reason = bindings_by_value_reason(n, t->result);
+        if (reason.count) return reason;
         // Inside a parameter, what its function pointer returns is still
         // something the declaration takes.
         return bindings_type_reason(n, t->result, use == USE_TAKES || use == USE_FIELD ? use : USE_RETURNS);
@@ -647,10 +667,13 @@ static String bindings_own_reason(Bindings_Namer *n, s32 i) {
         if (!f->params.count && f->variadic) return str("it takes only C's '...', and Rig needs a parameter before it");
         for (s64 k = 0; k < f->params.count; k++) {
             if (f->params.data[k].type_option) continue;
-            String reason = bindings_type_reason(n, f->params.data[k].type, USE_TAKES);
+            String reason = bindings_by_value_reason(n, f->params.data[k].type);
+            if (!reason.count) reason = bindings_type_reason(n, f->params.data[k].type, USE_TAKES);
             if (reason.count) return reason;
         }
-        return d->result_option ? String{} : bindings_type_reason(n, f->result, USE_RETURNS);
+        if (d->result_option) return {};
+        String reason = bindings_by_value_reason(n, f->result);
+        return reason.count ? reason : bindings_type_reason(n, f->result, USE_RETURNS);
     }
     case DECL_VARIABLE:
         return str("a variable; Rig binds C's functions, not its variables");

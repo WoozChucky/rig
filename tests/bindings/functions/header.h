@@ -2,7 +2,7 @@
 // pointers, no prototype, structs by value, a function returning a
 // function pointer, a typedef of void; and the ones skipped: a va_list's,
 // static inline, a variable, long double, another calling convention,
-// main and __rig_.
+// main and __rig_, and a struct the header doesn't define passed by value.
 #include <stdarg.h>
 
 int sum(int count, ...);
@@ -39,3 +39,15 @@ int (*get_cb(void))(int);
 typedef void GLvoid;
 GLvoid *gl_map(const GLvoid *data);
 GLvoid gl_flush(int mode);
+
+// A struct the header declares but doesn't define has no size C could
+// pass it with by value, as a parameter or a result, itself, through a
+// typedef or by a function pointer: those are skipped. Through a pointer
+// it's bound, as struct {}.
+struct Inc;
+typedef struct Inc IncT;
+void by_value(struct Inc s);
+struct Inc by_result(void);
+void by_typedef(IncT t);
+void by_callback(void (*cb)(struct Inc));
+void by_pointer(struct Inc *p);

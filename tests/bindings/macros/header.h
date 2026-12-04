@@ -1,7 +1,9 @@
 // Macros (spec 10.10): integers, signed and unsigned; floats, a float's at
 // a float's precision; strings; compound literals, nested, through a
 // function-like macro, with float fields; expressions and macros naming
-// macros and enum members; and the ones skipped, each with its reason.
+// macros and enum members; and the ones skipped, each with its reason:
+// an infinite float and a NaN among them, and an array given fewer
+// elements than it has.
 typedef struct Pair_s {
     int a;
 } Pair_t;
@@ -42,11 +44,13 @@ int some_function(int x);
 #define ZERO "a\0b"
 #define WIDE L"ab"
 #define INFINITE __builtin_inff()
+#define NOT_A_NUMBER __builtin_nanf("")
 #define PAIR (Pair_t){ 3 }
 #define NESTED (Rect){ { 1, 2 }, { 3, 4 } }
 #define CLITERAL(type) (type)
 #define RED CLITERAL(Color){ 230, 41, 55, 255 }
 #define ROW (Row){ { 4, 5, 6 } }
+#define ROW1 (Row){ { 7 } }
 #define ORIGIN (Vector2){ 0.5f, 2 }
 #define DESIG (Vec){ .y = 1 }
 #define ELIDED (Rect){ 1, 2, 3, 4 }

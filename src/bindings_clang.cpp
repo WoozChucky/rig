@@ -1048,7 +1048,8 @@ static s32 clang_usr_decl(Clang_Reader *r, CXType t) {
 // order, a number clang evaluates for an integer's or a float's field or
 // element, or a {...} of its own for a struct's or an array's, with no
 // designator (.x = 1, which libclang shows as a reference to the field) and
-// no brace left out, which would give a value to the wrong field. A field
+// no brace left out, which would give a value to the wrong field; an
+// array's every element, none left for C to make zero. A field
 // that is a pointer, a _Bool or an enum takes none: Rig writes those
 // otherwise than as C's numbers. Each number is C's value for its field,
 // since what the list holds is the initializer converted to the field's
@@ -1114,6 +1115,10 @@ static bool clang_literal(Clang_Reader *r, CXCursor list, CXType type, C_Value *
         if (ok) array_add(&out->elements, v);
         k++;
     }
+    // An array given fewer elements than it has: C fills the rest with
+    // zeros, but Rig's array literal gives every one. (A struct's fields
+    // left out are zero in Rig's literal too.)
+    if (c.kind == CXType_ConstantArray && k < count) ok = false;
     array_free(&children);
     array_free(&slots);
     return ok;

@@ -11,6 +11,10 @@
 //   fast: its calling convention isn't C's
 //   main: 'main' is where a Rig program starts
 //   __rig_hidden: names starting with __rig_ are the compiler's own
+//   by_value: it passes 'Inc', a struct the header doesn't define, by value
+//   by_result: it passes 'Inc', a struct the header doesn't define, by value
+//   by_typedef: it passes 'Inc', a struct the header doesn't define, by value
+//   by_callback: it passes 'Inc', a struct the header doesn't define, by value
 
 sum :: (count: s32, ..) -> s32 #foreign functions;
 unnamed :: (arg1: s32, arg2: float32) #foreign functions;
@@ -29,3 +33,6 @@ name_of :: (id: s32) -> *u8 #foreign functions;
 get_cb :: () -> ((s32) -> s32 #c_call) #foreign functions;
 gl_map :: (data: *void) -> *void #foreign functions;
 gl_flush :: (mode: s32) #foreign functions;
+Inc :: struct {}
+IncT :: Inc;
+by_pointer :: (p: *Inc) #foreign functions;
