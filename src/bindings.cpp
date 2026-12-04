@@ -271,7 +271,15 @@ static bool bindings_is_record(const Bind_Decl *d) {
 
 bool bindings_is_anonymous_member(const Bindings *b, const C_Field *f) {
     return !f->name.count && f->bit_width < 0 && f->type && f->type->kind == C_NAMED &&
-           b->decls.data[f->type->decl].anonymous_member;
+           bindings_is_record(&b->decls.data[f->type->decl]);
+}
+
+// Whether field `f` is an anonymous member of a record with a name of its
+// own, a top-level declaration too, as Microsoft's C has (struct tagInner;
+// in a struct, windows.h's DUMMYSTRUCTNAME), whose fields are written in
+// both places under the names the record's own naming gives them.
+static bool bindings_is_shared_member(const Bindings *b, const C_Field *f) {
+    return bindings_is_anonymous_member(b, f) && !b->decls.data[f->type->decl].anonymous_member;
 }
 
 // Whether `t` is C's void, itself or through typedefs (typedef void
@@ -296,6 +304,7 @@ struct Bindings_Namer {
     Array<s32> merged;       // a struct, union or enum written under a typedef's name: that typedef; else -1
     Array<s32> merged_into;  // a typedef whose name a struct, union or enum takes: that one; else -1
     Array<bool> needed;      // a system header's declaration that the header's own declarations need
+    Array<bool> fields_named; // a struct or union whose fields have their Rig names
 };
 
 // Whether a struct or union can't be named in Rig: no tag, no typedef that
@@ -387,7 +396,9 @@ static void bindings_find_containers(Bindings_Namer *n) {
         if (!bindings_is_record(d)) continue;
         for (s64 k = 0; k < d->fields.count; k++) {
             const C_Field *f = &d->fields.data[k];
-            if (bindings_is_anonymous_member(b, f)) n->container[f->type->decl] = i;
+            if (bindings_is_anonymous_member(b, f) && !bindings_is_shared_member(b, f)) {
+                n->container[f->type->decl] = i;
+            }
         }
     }
 }
@@ -1043,6 +1054,9 @@ static void bindings_name_fields(Bindings_Namer *n, s32 i, Table<s32> *taken, s6
     for (s64 k = 0; k < count; k++) {
         C_Field *f = &d->fields[k];
         f->rig_name = rig_names[k];
+        // A shared member's fields keep its record's names, in `taken`
+        // already (bindings_take_field_names).
+        if (bindings_is_shared_member(n->b, f)) continue;
         if (bindings_is_anonymous_member(n->b, f)) {
             bindings_name_fields(n, f->type->decl, taken, runs);
             f->rig_name = {};
@@ -1052,9 +1066,24 @@ static void bindings_name_fields(Bindings_Namer *n, s32 i, Table<s32> *taken, s6
     }
 }
 
+// The Rig names a shared member's record gives its fields, its own
+// anonymous members' among them (bindings_is_shared_member), in `taken`.
+static void bindings_take_written_names(const Bindings *b, s32 i, Table<s32> *taken) {
+    const Bind_Decl *d = &b->decls.data[i];
+    for (s64 k = 0; k < d->fields.count; k++) {
+        const C_Field *f = &d->fields.data[k];
+        if (bindings_is_anonymous_member(b, f)) {
+            bindings_take_written_names(b, f->type->decl, taken);
+        } else if (f->rig_name.count) {
+            table_put(taken, f->rig_name, 1);
+        }
+    }
+}
+
 // The C names a record's fields have, its anonymous members' among them,
 // that Rig keeps as they are: taken before any is renamed, so a renamed
-// field never takes one of them.
+// field never takes one of them. A shared member's fields are taken by
+// the Rig names its record gives them, which keeps them.
 static void bindings_take_field_names(Bindings_Namer *n, s32 i, Table<s32> *taken) {
     const Bind_Decl *d = &n->b->decls[i];
     for (s64 k = 0; k < d->fields.count; k++) {
@@ -1062,8 +1091,41 @@ static void bindings_take_field_names(Bindings_Namer *n, s32 i, Table<s32> *take
         if (f->bit_width < 0 && bindings_is_identifier(f->name) && !rig_name_reserved(f->name, &n->preload)) {
             table_put(taken, f->name, 1);
         }
-        if (bindings_is_anonymous_member(n->b, f)) bindings_take_field_names(n, f->type->decl, taken);
+        if (bindings_is_shared_member(n->b, f)) {
+            bindings_take_written_names(n->b, f->type->decl, taken);
+        } else if (bindings_is_anonymous_member(n->b, f)) {
+            bindings_take_field_names(n, f->type->decl, taken);
+        }
     }
+}
+
+static void bindings_name_record(Bindings_Namer *n, s32 i);
+
+// Names the records record `i`'s shared members hold, its anonymous
+// members' among them.
+static void bindings_name_shared_records(Bindings_Namer *n, s32 i) {
+    const Bind_Decl *d = &n->b->decls[i];
+    for (s64 k = 0; k < d->fields.count; k++) {
+        const C_Field *f = &d->fields.data[k];
+        if (bindings_is_shared_member(n->b, f)) {
+            bindings_name_record(n, f->type->decl);
+        } else if (bindings_is_anonymous_member(n->b, f)) {
+            bindings_name_shared_records(n, f->type->decl);
+        }
+    }
+}
+
+// Names record `i`'s fields (bindings_name_fields), once, after those of
+// each record a shared member of it holds, whose names it takes.
+static void bindings_name_record(Bindings_Namer *n, s32 i) {
+    if (n->fields_named[i]) return;
+    n->fields_named[i] = true;
+    bindings_name_shared_records(n, i);
+    Table<s32> taken = {};
+    s64 runs = 0;
+    bindings_take_field_names(n, i, &taken);
+    bindings_name_fields(n, i, &taken, &runs);
+    table_free(&taken);
 }
 
 // The names inside what is written: fields, parameters and members.
@@ -1074,14 +1136,9 @@ static void bindings_name_members(Bindings_Namer *n) {
         if (!bindings_written(b, i)) continue;
         switch (d->kind) {
         case DECL_STRUCT:
-        case DECL_UNION: {
-            Table<s32> taken = {};
-            s64 runs = 0;
-            bindings_take_field_names(n, i, &taken);
-            bindings_name_fields(n, i, &taken, &runs);
-            table_free(&taken);
+        case DECL_UNION:
+            bindings_name_record(n, i);
             break;
-        }
         case DECL_ENUM: {
             s64 count = d->members.count;
             String *names = arena_new_array<String>(n->a, count ? count : 1);
@@ -1250,6 +1307,7 @@ bool bindings_name(Arena *a, Bindings *b, String library, Array<String> preload_
         array_add(&n.merged, -1);
         array_add(&n.merged_into, -1);
         array_add(&n.needed, false);
+        array_add(&n.fields_named, false);
     }
     bindings_find_containers(&n);
     bindings_find_merges(&n);
@@ -1261,6 +1319,7 @@ bool bindings_name(Arena *a, Bindings *b, String library, Array<String> preload_
     array_free(&n.merged);
     array_free(&n.merged_into);
     array_free(&n.needed);
+    array_free(&n.fields_named);
     return ok;
 }
 

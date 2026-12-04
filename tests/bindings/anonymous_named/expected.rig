@@ -1,0 +1,43 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: anonymous_named
+// options: none
+// clang arguments: -fms-extensions
+//
+// skipped: nothing
+
+tagInner :: struct {
+    a: s32;
+    context_: s32;
+    // bit-field flags (3 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+Inner :: tagInner;
+
+tagChoice :: union {
+    i: s32;
+    f: float32;
+}
+
+Choice :: tagChoice;
+
+Outer :: struct {
+    struct {
+        a: s32;
+        context_: s32;
+        // bit-field flags (3 bits), which Rig doesn't have
+        _bitfields_0: [1]u32;
+    };
+    // bit-field mode (2 bits), which Rig doesn't have
+    _bitfields_0_: [1]u32;
+    union {
+        union {
+            i: s32;
+            f: float32;
+        };
+        d: float64;
+    };
+    c: s32;
+}
+
+use :: (o: *Outer, inner: Inner) #foreign anonymous_named;

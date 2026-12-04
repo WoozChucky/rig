@@ -494,8 +494,11 @@ bool bindings_name(Arena *a, Bindings *b, String library, Array<String> preload_
 
 // Whether field `f` of a record of `b` is an anonymous member, `union {
 // ... };` in its record: a field with no name that isn't a bit-field, of a
-// record that is an anonymous member, whose fields Rig reaches as its
-// record's own.
+// struct or union, whose fields Rig reaches as its record's own. Its record
+// has no name (Bind_Decl.anonymous_member), or, in Microsoft's C (clang's
+// default for Windows, -fms-extensions elsewhere), is one with a name of
+// its own, a top-level declaration too, held by its name with no field's
+// (struct tagInner; in a struct, windows.h's DUMMYSTRUCTNAME).
 bool bindings_is_anonymous_member(const Bindings *b, const C_Field *f);
 
 // Whether Rig keeps `name` for itself (spec 10.10), so a binding can't

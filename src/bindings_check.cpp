@@ -255,10 +255,12 @@ static void bindings_compare_type(Arena *a, const Bindings *b, const Bindings_Op
 // `lines`: `outer` is Rig's struct the top-level record is, where each is
 // found by its Rig name (type_find_member), as the layout check finds
 // them. A field whose C type has no size (a flexible array member's) has
-// none to compare.
+// none to compare. A record with a name of its own that is an anonymous
+// member (Microsoft's C, struct tagInner;) is compared as itself, once.
 static void bindings_field_types(Arena *a, const Bindings *b, const Bind_Decl *d, Type *outer, Array<u8> *lines) {
     for (s64 k = 0; k < d->fields.count; k++) {
         const C_Field *f = &d->fields.data[k];
+        if (bindings_is_anonymous_member(b, f) && !b->decls.data[f->type->decl].anonymous_member) continue;
         if (bindings_is_anonymous_member(b, f)) {
             bindings_field_types(a, b, &b->decls.data[f->type->decl], outer, lines);
             continue;
