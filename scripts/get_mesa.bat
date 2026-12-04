@@ -1,7 +1,7 @@
 @echo off
 rem get_mesa.bat: downloads the pinned release of mesa-dist-win, Mesa's
 rem OpenGL built for Windows, into deps\mesa-windows (or RIG_MESA_DIR),
-rem keeping only the two files of its software renderer, llvmpipe:
+rem keeping only the two files its software renderer, llvmpipe, needs:
 rem   - opengl32.dll, Mesa's OpenGL for Windows (WGL), which a program loads
 rem     in place of Windows' own when it's in the program's directory, since
 rem     opengl32.dll isn't one of the DLLs Windows always takes from
@@ -57,7 +57,10 @@ if /i not "%ACTUAL%"=="%SHA256%" (
 )
 
 echo extracting into %DEST%
-"%SystemRoot%\System32\tar.exe" -xf "deps\%ARCHIVE%" -C "%DEST%" --strip-components=1 x64/opengl32.dll x64/libgallium_wgl.dll || exit /b 1
+rem "%DEST%\." rather than "%DEST%": a DEST ending in a backslash would
+rem otherwise end in \", which tar reads as a quote, the rest of the line
+rem then being taken as part of the directory.
+"%SystemRoot%\System32\tar.exe" -xf "deps\%ARCHIVE%" -C "%DEST%\." --strip-components=1 x64/opengl32.dll x64/libgallium_wgl.dll || exit /b 1
 
 del "deps\%ARCHIVE%"
 echo Mesa %VERSION%'s llvmpipe is in %DEST%

@@ -4,8 +4,9 @@
 // It runs on a software OpenGL, Mesa's llvmpipe, so it runs where there's
 // no GPU: on Windows Mesa's own, whose opengl32.dll the runner copies
 // beside each build (scripts\get_mesa.bat), and on Linux the system's
-// Mesa, which GALLIUM_DRIVER=llvmpipe and LIBGL_ALWAYS_SOFTWARE=1, set by
-// the runner, make draw with llvmpipe, in a window on an X server (Xvfb in
+// Mesa, which GALLIUM_DRIVER=llvmpipe, LIBGL_ALWAYS_SOFTWARE=1 and
+// __GLX_VENDOR_LIBRARY_NAME=mesa, set by the runner, make draw with
+// llvmpipe, whatever the X server's own OpenGL, in a window on it (Xvfb in
 // CI, WSLg locally). Once the window is open the program reads OpenGL's
 // renderer, through the glGetString raylib loaded, and ends with status 1,
 // saying which it is, unless it's llvmpipe: any OpenGL draws the colours

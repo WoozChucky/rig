@@ -347,10 +347,13 @@
 // window would open in bin/unit-tests. It draws on a software OpenGL,
 // Mesa's llvmpipe, which the section asks for from its start for every
 // program the runner starts (GALLIUM_DRIVER=llvmpipe, and on Linux
-// LIBGL_ALWAYS_SOFTWARE=1 too), and fails when its renderer is another;
-// on Windows Mesa's opengl32.dll and libgallium_wgl.dll, from RIG_MESA_DIR
-// or else deps/mesa-windows, where scripts/get_mesa.bat puts them, are
-// copied next to each build before it runs. A program needs the host's two
+// LIBGL_ALWAYS_SOFTWARE=1 and __GLX_VENDOR_LIBRARY_NAME=mesa too, which has
+// glvnd's libGL load Mesa's OpenGL whatever the X server's is; and on both
+// MESA_SHADER_CACHE_DISABLE=true, so Mesa writes no shader cache in the
+// user's home), and fails when its renderer is another; on Windows Mesa's
+// opengl32.dll and libgallium_wgl.dll, from RIG_MESA_DIR or else
+// deps/mesa-windows, where scripts/get_mesa.bat puts them, are copied next
+// to each build before it runs. A program needs the host's two
 // files of raylib's library in modules/raylib/lib, which a checkout has
 // once scripts/get_raylib.bat or get_raylib.sh has built them, and on Linux
 // libX11 and libGL, found as rig finds a #system_library (spec 10.6); a
@@ -6795,8 +6798,9 @@ static const char *MESA_FILES[] = {"opengl32.dll", "libgallium_wgl.dll"};
 // it can, once raylib_unavailable has found nothing missing. On Linux the
 // window needs an X server, which a non-empty DISPLAY names: Xvfb's under
 // xvfb-run, as CI runs the tests, or WSLg's, which WSL sets itself, its
-// OpenGL then drawn by Mesa's llvmpipe (GALLIUM_DRIVER and
-// LIBGL_ALWAYS_SOFTWARE, raylib_tests); *mesa is {}. On Windows it needs
+// OpenGL then drawn by Mesa's llvmpipe (GALLIUM_DRIVER,
+// LIBGL_ALWAYS_SOFTWARE and __GLX_VENDOR_LIBRARY_NAME, raylib_tests);
+// *mesa is {}. On Windows it needs
 // Mesa's two files (MESA_FILES) in RIG_MESA_DIR, or else, when that's unset
 // or empty, deps\mesa-windows, from the current directory, the checkout's
 // root, as get_mesa.bat's default is: *mesa is then that directory,
@@ -6979,7 +6983,7 @@ static String with_failure(Arena *a, String list, String why) {
 // (raylib_library_test). Unless the program opens a window (`window`),
 // `UNIT_TESTS --interpret tests/raylib/NAME.rig` must print the same, its
 // #run and main calling raylib through its dynamic library: a window would
-// open in bin/unit-tests, beside which there's no software OpenGL. With a
+// open in bin/unit-tests, beside which, on Windows, there's no Mesa. With a
 // debugger script, NAME.gdb and NAME.cdb, once all three print NAME.out,
 // each build then runs under the host's debugger, what it prints held to
 // the script's .expect, as a tests/debug program's is (run_under_debugger).
@@ -7090,9 +7094,10 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
         // Mesa's OpenGL beside the program, once what rig build left there
         // has been checked; copied as copy_program copies, in an arena of its
         // own, as libgallium_wgl.dll is tens of megabytes.
-        for (s64 i = 0; i < 2 && mesa.count; i++) {
-            String from = path_join(a, mesa, str(MESA_FILES[i]));
-            if (!copy_program(a, from, path_join(a, dir, str(MESA_FILES[i])))) {
+        for (const char *file : MESA_FILES) {
+            if (!mesa.count) break;
+            String from = path_join(a, mesa, str(file));
+            if (!copy_program(a, from, path_join(a, dir, str(file)))) {
                 return with_failure(a, wrong,
                                     string_printf(a, "couldn't copy " STR_FMT " next to the program: " STR_FMT,
                                                   STR_ARG(from), STR_ARG(os_error_message(a))));
@@ -7164,15 +7169,22 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
 // through D3D12, on which tests/raylib/window was seen to die with
 // 0x80070057 before it printed anything, and a program that only opened
 // and closed a window to hang in CloseWindow (TIMEOUT bounds each run);
-// and on Linux, where libGL is Mesa's, LIBGL_ALWAYS_SOFTWARE=1, beside
-// GALLIUM_DRIVER=llvmpipe, which replaces a GALLIUM_DRIVER of the user's
-// own (d3d12 or zink, say) that Mesa would put before
-// LIBGL_ALWAYS_SOFTWARE, so taking the GPU. Only Mesa reads either, so the
-// later sections' programs, which open no window, aren't changed by them.
+// and on Linux, LIBGL_ALWAYS_SOFTWARE=1, beside GALLIUM_DRIVER=llvmpipe,
+// which replaces a GALLIUM_DRIVER of the user's own (d3d12 or zink, say)
+// that Mesa would put before LIBGL_ALWAYS_SOFTWARE, so taking the GPU; and
+// __GLX_VENDOR_LIBRARY_NAME=mesa, as libGL is glvnd's on most systems, which
+// otherwise loads the OpenGL the X server names, NVIDIA's own on a desktop
+// with its driver, which reads neither of Mesa's. On both,
+// MESA_SHADER_CACHE_DISABLE=true, as Mesa otherwise keeps the shaders it
+// compiled on disk, on Linux in the user's ~/.cache, which no test writes.
+// Only Mesa and glvnd read these, so the later sections' programs, which
+// open no window, aren't changed by them.
 static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
     variable_set(a, "GALLIUM_DRIVER", "llvmpipe");
+    variable_set(a, "MESA_SHADER_CACHE_DISABLE", "true");
 #ifndef _WIN32
     variable_set(a, "LIBGL_ALWAYS_SOFTWARE", "1");
+    variable_set(a, "__GLX_VENDOR_LIBRARY_NAME", "mesa");
 #endif
     report("the bindings check passes a version alone and fails any other byte", raylib_bindings_check_test(a), passed,
            failed);
@@ -7185,20 +7197,23 @@ static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s
            failed);
 #endif
 
-    const char *names[] = {"colors", "window"};
-    const bool opens_window[] = {false, true};
+    struct Raylib_Program {
+        const char *name;
+        bool window;
+    };
+    const Raylib_Program programs[] = {{"colors", false}, {"window", true}};
     String unavailable = raylib_unavailable(a);
-    for (s64 i = 0; i < 2; i++) {
-        const char *name = names[i];
+    for (const Raylib_Program &program : programs) {
+        const char *name = program.name;
         String mesa = {};
         String why = unavailable;
-        if (!why.count && opens_window[i]) why = display_unavailable(a, &mesa);
+        if (!why.count && program.window) why = display_unavailable(a, &mesa);
         if (why.count) {
             raylib_gate(name, why, passed, failed, skipped);
             continue;
         }
         bool debugger_skipped = false;
-        why = raylib_program_test(a, rig, unit_tests, name, opens_window[i], mesa, &debugger_skipped);
+        why = raylib_program_test(a, rig, unit_tests, name, program.window, mesa, &debugger_skipped);
         if (debugger_skipped) {
             printf("SKIP debug tests/raylib/%s: " STR_FMT "\n", name, STR_ARG(why));
             fflush(stdout);
