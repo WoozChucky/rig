@@ -305,6 +305,7 @@ struct Bindings_Namer {
     Array<s32> merged_into;  // a typedef whose name a struct, union or enum takes: that one; else -1
     Array<bool> needed;      // a system header's declaration that the header's own declarations need
     Array<bool> fields_named; // a struct or union whose fields have their Rig names
+    Array<s32> empty_inside;  // a struct or union: the empty one it holds (bindings_empty_inside), -1 for none, -2 unknown
 };
 
 // Whether a struct or union can't be named in Rig: no tag, no typedef that
@@ -588,7 +589,8 @@ static bool bindings_type_empty(const Bindings *b, const C_Type *t, bool system_
 // an empty struct, and bit-fields of 0 bits, so Rig writes it as a struct
 // of size 0, whatever C's size; or, with `system_v`, only unnamed
 // bit-fields besides, which System V's C passes as nothing (clang's empty
-// record), where Rig would pass their bytes (struct B { int : 3; }).
+// record) when it's of up to 16 bytes, which the caller checks, where Rig
+// would pass their bytes (struct B { int : 3; }).
 // Windows' C passes those bytes, as Rig does. An anonymous member is a
 // field whose struct is checked so.
 static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool system_v) {
@@ -603,13 +605,45 @@ static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool sy
     return true;
 }
 
+static s32 bindings_empty_inside(Bindings_Namer *n, s32 i);
+
+// The struct or union that a field of type `t` holds and Rig writes as one
+// of size 0 (bindings_record_empty, without System V's rule), itself or at
+// any depth inside it, through typedefs, arrays of any count and anonymous
+// members, as Rig's Type.empty_inside finds it: -1 for none.
+static s32 bindings_empty_held(Bindings_Namer *n, const C_Type *t) {
+    const Bindings *b = n->b;
+    while (t && (t->kind == C_ARRAY || (t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF))) {
+        t = t->kind == C_ARRAY ? t->element : b->decls.data[t->decl].type;
+    }
+    if (!t || t->kind != C_NAMED || !bindings_is_record(&b->decls.data[t->decl])) return -1;
+    if (bindings_record_empty(b, &b->decls.data[t->decl], false)) return t->decl;
+    return bindings_empty_inside(n, t->decl);
+}
+
+// The first struct or union of size 0 in Rig that record `i`'s fields hold
+// (bindings_empty_held), once: -1 for none.
+static s32 bindings_empty_inside(Bindings_Namer *n, s32 i) {
+    if (n->empty_inside[i] != -2) return n->empty_inside[i];
+    const Bind_Decl *d = &n->b->decls[i];
+    s32 held = -1;
+    for (s64 k = 0; k < d->fields.count && held < 0; k++) {
+        if (d->fields.data[k].bit_width < 0) held = bindings_empty_held(n, d->fields.data[k].type);
+    }
+    n->empty_inside[i] = held;
+    return held;
+}
+
 // Why a function, or a function pointer, can't pass `t` by value, as a
 // parameter or its result, or {}: `t` is, through typedefs, a struct or
 // union the header declares but doesn't define (struct Inc;), which has no
-// size C could pass it with, or an empty one (bindings_record_empty, System
-// V's rule on Linux): struct E {};, which GNU C makes of size 0 and
-// Windows' C of 4 bytes, and Rig of size 0, which a foreign procedure
-// refuses to pass.
+// size C could pass it with; an empty one (bindings_record_empty, System V's
+// rule on Linux for one of up to 16 bytes, which System V passes in
+// registers, a bigger one in memory, as Rig does): struct E {};, which GNU
+// C makes of size 0 and Windows' C of 4 bytes, and Rig of size 0, which a
+// foreign procedure refuses to pass; or one that holds an empty one at any
+// depth (bindings_empty_inside), which a foreign procedure refuses too:
+// struct HX { struct E e; int x; }.
 static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
     while (t && t->kind == C_NAMED && n->b->decls[t->decl].kind == DECL_TYPEDEF) t = n->b->decls[t->decl].type;
     if (!t || t->kind != C_NAMED) return {};
@@ -620,8 +654,19 @@ static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
         return string_printf(n->a, "it passes '" STR_FMT "', a %s the header doesn't define, by value",
                              STR_ARG(d->shown_name), what);
     }
-    if (d->size == 0 || bindings_record_empty(n->b, d, !HOST_IS_WINDOWS)) {
+    if (d->size == 0 || bindings_record_empty(n->b, d, !HOST_IS_WINDOWS && d->size <= 16)) {
         return string_printf(n->a, "it passes '" STR_FMT "', an empty %s, by value", STR_ARG(d->shown_name), what);
+    }
+    s32 held = bindings_empty_inside(n, t->decl);
+    if (held >= 0) {
+        const Bind_Decl *e = &n->b->decls[held];
+        const char *kind = e->kind == DECL_UNION ? "union" : "struct";
+        if (e->anonymous_member) {
+            return string_printf(n->a, "it passes '" STR_FMT "', which holds an empty anonymous %s, by value",
+                                 STR_ARG(d->shown_name), kind);
+        }
+        return string_printf(n->a, "it passes '" STR_FMT "', which holds '" STR_FMT "', an empty %s, by value",
+                             STR_ARG(d->shown_name), STR_ARG(e->shown_name), kind);
     }
     return {};
 }
@@ -725,12 +770,14 @@ static String bindings_value_reason(Bindings_Namer *n, const C_Value *v) {
     }
 }
 
+static String bindings_shared_clash(Bindings_Namer *n, s32 i);
+
 // Why declaration `i` can't be bound by itself (spec 10.10), or {}: the
 // reasons of spec 10.10's Numbers, Functions and Macros' constants, a
-// name, a field's or a member's that isn't a Rig name, and an enum's
-// integer type Rig has none for, but for using what is skipped. A
-// parameter or result the options file gives a type has none of its C
-// type's.
+// name, a field's or a member's that isn't a Rig name, an enum's integer
+// type Rig has none for, and a record's shared members' fields of one name
+// (bindings_shared_clash), but for using what is skipped. A parameter or
+// result the options file gives a type has none of its C type's.
 static String bindings_own_reason(Bindings_Namer *n, s32 i) {
     Bind_Decl *d = &n->b->decls[i];
     // The reader's, for a macro, or the options file's skip.
@@ -786,7 +833,8 @@ static String bindings_own_reason(Bindings_Namer *n, s32 i) {
     }
     case DECL_STRUCT:
     case DECL_UNION:
-        return bindings_record_reason(n, i);
+        text = bindings_record_reason(n, i);
+        return text.count ? text : bindings_shared_clash(n, i);
     case DECL_ENUM:
         // Its integer type, which Rig would write the enum with.
         if (!bindings_enum_integer_known(d)) return bindings_type_reason(n, d->integer, USE_ELSEWHERE);
@@ -1062,9 +1110,11 @@ static Bindings_Bitfield_Run bindings_bitfield_run(const Bindings *b, const Bind
 // The Rig names of a record's fields (spec 10.10), those of its anonymous
 // members' records among them, which Rig reaches as the record's own, so
 // all are unique together, in `taken`: C's, a reserved one with a trailing
-// _, and each run of bit-fields' _bitfields_N, N counting the record's runs
-// from 0, on the run's first bit-field (a run that keeps no byte has none).
-static void bindings_name_fields(Bindings_Namer *n, s32 i, Table<s32> *taken, s64 *runs) {
+// _, and so one that a shared member's record gives its own field, in
+// `shared`, and each run of bit-fields' _bitfields_N, N counting the
+// record's runs from 0, on the run's first bit-field (a run that keeps no
+// byte has none).
+static void bindings_name_fields(Bindings_Namer *n, s32 i, Table<s32> *taken, Table<s32> *shared, s64 *runs) {
     Bind_Decl *d = &n->b->decls[i];
     s64 count = d->fields.count;
     String *names = arena_new_array<String>(n->a, count ? count : 1);
@@ -1074,6 +1124,12 @@ static void bindings_name_fields(Bindings_Namer *n, s32 i, Table<s32> *taken, s6
         const C_Field *f = &d->fields[k];
         names[k] = f->bit_width >= 0 ? String{} : f->name;  // a bit-field's own name isn't Rig's
         rig_names[k] = generated[k] = {};
+        // A C name a shared member's record gives one of its fields already
+        // is renamed as a reserved one is: context__ after its context_.
+        if (names[k].count && table_get(shared, names[k])) {
+            generated[k] = names[k];
+            names[k] = {};
+        }
     }
     for (s64 k = 0; k < count;) {
         if (d->fields[k].bit_width < 0) {
@@ -1092,7 +1148,7 @@ static void bindings_name_fields(Bindings_Namer *n, s32 i, Table<s32> *taken, s6
         // already (bindings_take_field_names).
         if (bindings_is_shared_member(n->b, f)) continue;
         if (bindings_is_anonymous_member(n->b, f)) {
-            bindings_name_fields(n, f->type->decl, taken, runs);
+            bindings_name_fields(n, f->type->decl, taken, shared, runs);
             f->rig_name = {};
             continue;
         }
@@ -1100,16 +1156,43 @@ static void bindings_name_fields(Bindings_Namer *n, s32 i, Table<s32> *taken, s6
     }
 }
 
-// The Rig names a shared member's record gives its fields, its own
-// anonymous members' among them (bindings_is_shared_member), in `taken`.
-static void bindings_take_written_names(const Bindings *b, s32 i, Table<s32> *taken) {
-    const Bind_Decl *d = &b->decls.data[i];
+// The Rig names a shared member's record, `i`, gives its fields, its own
+// anonymous members' among them (bindings_is_shared_member), in `names`,
+// each with `owner`, the record the shared member holds. One there already
+// is another shared member's, which `clash`, when not null, gets the first
+// of as a reason (bindings_shared_clash).
+static void bindings_take_written_names(Bindings_Namer *n, s32 i, s32 owner, Table<s32> *names, String *clash) {
+    const Bind_Decl *d = &n->b->decls[i];
     for (s64 k = 0; k < d->fields.count; k++) {
         const C_Field *f = &d->fields.data[k];
-        if (bindings_is_anonymous_member(b, f)) {
-            bindings_take_written_names(b, f->type->decl, taken);
-        } else if (f->rig_name.count) {
-            table_put(taken, f->rig_name, 1);
+        if (bindings_is_anonymous_member(n->b, f)) {
+            bindings_take_written_names(n, f->type->decl, owner, names, clash);
+            continue;
+        }
+        if (!f->rig_name.count) continue;
+        s32 *earlier = table_get(names, f->rig_name);
+        if (!earlier) {
+            table_put(names, f->rig_name, owner);
+        } else if (clash && !clash->count) {
+            *clash = string_printf(n->a, "its anonymous members '" STR_FMT "' and '" STR_FMT "' both have '" STR_FMT
+                                   "'",
+                                   STR_ARG(n->b->decls[*earlier].shown_name), STR_ARG(n->b->decls[owner].shown_name),
+                                   STR_ARG(f->rig_name));
+        }
+    }
+}
+
+// The Rig names the records record `i`'s shared members hold give their
+// fields (bindings_take_written_names), its anonymous members' among them,
+// in `shared`, and the first two of them give alike, as a reason, in `clash`.
+static void bindings_take_shared_names(Bindings_Namer *n, s32 i, Table<s32> *shared, String *clash) {
+    const Bind_Decl *d = &n->b->decls[i];
+    for (s64 k = 0; k < d->fields.count; k++) {
+        const C_Field *f = &d->fields.data[k];
+        if (bindings_is_shared_member(n->b, f)) {
+            bindings_take_written_names(n, f->type->decl, f->type->decl, shared, clash);
+        } else if (bindings_is_anonymous_member(n->b, f)) {
+            bindings_take_shared_names(n, f->type->decl, shared, clash);
         }
     }
 }
@@ -1126,7 +1209,7 @@ static void bindings_take_field_names(Bindings_Namer *n, s32 i, Table<s32> *take
             table_put(taken, f->name, 1);
         }
         if (bindings_is_shared_member(n->b, f)) {
-            bindings_take_written_names(n->b, f->type->decl, taken);
+            bindings_take_written_names(n, f->type->decl, f->type->decl, taken, nullptr);
         } else if (bindings_is_anonymous_member(n->b, f)) {
             bindings_take_field_names(n, f->type->decl, taken);
         }
@@ -1155,11 +1238,29 @@ static void bindings_name_record(Bindings_Namer *n, s32 i) {
     if (n->fields_named[i]) return;
     n->fields_named[i] = true;
     bindings_name_shared_records(n, i);
+    // A record whose shared members give a field one name is skipped
+    // (bindings_shared_clash), so its own fields' names aren't written.
+    Table<s32> shared = {};
+    String clash = {};
+    bindings_take_shared_names(n, i, &shared, &clash);
     Table<s32> taken = {};
     s64 runs = 0;
     bindings_take_field_names(n, i, &taken);
-    bindings_name_fields(n, i, &taken, &runs);
+    bindings_name_fields(n, i, &taken, &shared, &runs);
     table_free(&taken);
+    table_free(&shared);
+}
+
+// Why record `i` can't be written (spec 10.10), or {}: the records two of
+// its shared members hold give a field one Rig name, which it would declare
+// twice, "its anonymous members 'A' and 'B' both have '_bitfields_0'".
+static String bindings_shared_clash(Bindings_Namer *n, s32 i) {
+    bindings_name_shared_records(n, i);
+    Table<s32> shared = {};
+    String clash = {};
+    bindings_take_shared_names(n, i, &shared, &clash);
+    table_free(&shared);
+    return clash;
 }
 
 // The names inside what is written: fields, parameters and members.
@@ -1342,6 +1443,7 @@ bool bindings_name(Arena *a, Bindings *b, String library, Array<String> preload_
         array_add(&n.merged_into, -1);
         array_add(&n.needed, false);
         array_add(&n.fields_named, false);
+        array_add(&n.empty_inside, -2);
     }
     bindings_find_containers(&n);
     bindings_find_merges(&n);
@@ -1354,6 +1456,7 @@ bool bindings_name(Arena *a, Bindings *b, String library, Array<String> preload_
     array_free(&n.merged_into);
     array_free(&n.needed);
     array_free(&n.fields_named);
+    array_free(&n.empty_inside);
     return ok;
 }
 

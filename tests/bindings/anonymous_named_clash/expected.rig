@@ -1,0 +1,47 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: anonymous_named_clash
+// options: none
+// clang arguments: -fms-extensions
+//
+// skipped:
+//   Two: its anonymous members 'tagA' and 'tagB' both have '_bitfields_0'
+//   use_two: it uses 'Two', which is skipped
+//   H2: its anonymous members 'tagR' and 'tagR2' both have 'context_'
+//   use_h2: it uses 'H2', which is skipped
+
+tagA :: struct {
+    a: s32;
+    // bit-field fa (1 bit), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+A :: tagA;
+
+tagB :: struct {
+    b: s32;
+    // bit-field fb (1 bit), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+B :: tagB;
+
+tagR :: struct {
+    context_: s32;
+}
+
+R :: tagR;
+
+H :: struct {
+    struct {
+        context_: s32;
+    };
+    context__: s32;
+}
+
+use_h :: (h: *H) #foreign anonymous_named_clash;
+
+tagR2 :: struct {
+    context_: s32;
+}
+
+R2 :: tagR2;
