@@ -526,3 +526,4 @@ raylib 6.2 is still the latest release (checked 2026-12-04, Fact 1), so the vers
 
 1. **Packages in WSL: (a).** X11's development headers are installed in WSL (`libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev`). The Linux raylib tests run locally, required.
 2. **The window test on GitHub's Windows runner: (a).** Windows is verified on the maintainer's machine for every change, with `RIG_RAYLIB_TESTS=required`. The release workflow's Windows job requires the test too (`RIG_RAYLIB_TESTS: required`), and the Release workflow runs as a dry run right after this PR merges.
+3. **Two bindings files.** The module commits `raylib_windows.rig` and `raylib_linux.rig`, both generated unchanged, and `module.rig` picks one with `#if OS`, as Decision 3 says. This replaces the issue's single `raylib.rig`, since `GetFileModTime`'s `long` differs between the systems.
