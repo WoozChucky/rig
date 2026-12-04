@@ -1347,7 +1347,8 @@ TEST(check_accepts) {
 // A struct that clang lays out in 5 bytes (#pragma pack(1)'s char and
 // int) but Rig in 8: the size is said, and not the offset after it, since
 // only a struct's first difference is; and every struct is checked, each
-// that differs said on a line of its own.
+// that differs said on a line of its own. One named by its typedef alone,
+// struct Pair_s's Pair_t, is said, and skipped, by the typedef's name.
 TEST(check_size) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1359,12 +1360,17 @@ TEST(check_size) {
     // A byte in C, two in Rig: "1 byte", not "1 bytes".
     s32 one = bindings_model_record(&b, DECL_STRUCT, "One", 1, 1);
     bindings_model_field(&b, one, "s", bindings_model_int(&a, 2, true), 0);
+    s32 pair = bindings_model_record(&b, DECL_STRUCT, "Pair_s", 5, 1);
+    bindings_model_field(&b, pair, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, pair, "i", bindings_model_int(&a, 4, true), 8);
+    bindings_model_typedef(&b, "Pair_t", bindings_model_named(&a, pair));
     bindings_model_name(&a, &b);
     String diagnostics = {}, error = {};
     CHECK(!bindings_model_check(&a, &b, &diagnostics, &error));
     CHECK_STR(diagnostics, "");
     CHECK_STR(error, "h.h's 'Packed' is 5 bytes in C but 8 in Rig; skip it with the options file, as in skip Packed\n"
-                     "h.h's 'One' is 1 byte in C but 2 in Rig; skip it with the options file, as in skip One");
+                     "h.h's 'One' is 1 byte in C but 2 in Rig; skip it with the options file, as in skip One\n"
+                     "h.h's 'Pair_t' is 5 bytes in C but 8 in Rig; skip it with the options file, as in skip Pair_t");
     arena_free(&a);
 }
 
@@ -1375,7 +1381,10 @@ TEST(check_size) {
 // an anonymous member is at its member's offset and its own. A run of
 // bit-fields that C starts at byte 3, after a char, where Rig puts its
 // [1]u8 at byte 1, is named by its first bit-field, or by its Rig name
-// when that one has none.
+// when that one has none. Names Rig keeps for itself are C's in the
+// message, as the options file takes them: struct Context, Rig's
+// Context_, with a field context, context_, and a record named after
+// that field, Context__inner, whose skip is Context.
 TEST(check_offset) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1409,6 +1418,19 @@ TEST(check_offset) {
     bindings_model_field(&b, blank, "", bindings_model_int(&a, 4, true), 24, 3);
     bindings_model_field(&b, blank, "b", bindings_model_int(&a, 4, true), 27, 2);
     bindings_model_field(&b, blank, "d", bindings_model_int(&a, 4, true), 32);
+    s32 context = bindings_model_record(&b, DECL_STRUCT, "Context", 24, 4);
+    s32 context_inner = bindings_model_record(&b, DECL_STRUCT, "", 12, 4);
+    b.decls[context_inner].parent = context;
+    b.decls[context_inner].parent_field = str("inner");
+    bindings_model_field(&b, context_inner, "a", bindings_model_char(&a), 0);
+    bindings_model_field(&b, context_inner, "b", bindings_model_int(&a, 2, true), 32);
+    bindings_model_field(&b, context_inner, "c", bindings_model_char(&a), 48);
+    bindings_model_field(&b, context_inner, "d", bindings_model_int(&a, 4, true), 64);
+    bindings_model_field(&b, context, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, context, "context", bindings_model_int(&a, 2, true), 32);
+    bindings_model_field(&b, context, "d", bindings_model_char(&a), 48);
+    bindings_model_field(&b, context, "e", bindings_model_int(&a, 4, true), 64);
+    bindings_model_field(&b, context, "inner", bindings_model_named(&a, context_inner), 96);
     bindings_model_name(&a, &b);
     String diagnostics = {}, error = {};
     CHECK(!bindings_model_check(&a, &b, &diagnostics, &error));
@@ -1422,7 +1444,11 @@ TEST(check_offset) {
                      "h.h's 'Late' puts 'a' at byte 3 in C but 1 in Rig; skip it with the options file, as in skip "
                      "Late\n"
                      "h.h's 'Blank' puts '_bitfields_0' at byte 3 in C but 1 in Rig; skip it with the options file, "
-                     "as in skip Blank");
+                     "as in skip Blank\n"
+                     "h.h's 'Context' puts 'context' at byte 4 in C but 2 in Rig; skip it with the options file, as "
+                     "in skip Context\n"
+                     "h.h's 'Context__inner' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as "
+                     "in skip Context");
     arena_free(&a);
 }
 
@@ -1479,9 +1505,11 @@ TEST(check_diagnostics) {
 
 // Wherever the output is, and whatever its name, the check sees its text
 // and nothing else: an output named as the check's own main file would be
-// (in another case too, which Windows' names fold), or with a " or a \ in
-// its name, which the main file's #load escapes, checks clean; and so does
-// one beside a rig.lock that isn't one, which the check never reads.
+// (in another case too, which Windows' names fold), or with a " in its
+// name, or on Linux a \, a line feed or a carriage return, which the main
+// file's #load escapes, checks clean; and so does one beside a rig.lock
+// that isn't one, which the check never reads. No file of those names is
+// made.
 TEST(check_output_place) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1491,8 +1519,13 @@ TEST(check_output_place) {
     s32 q = bindings_model_record(&b, DECL_STRUCT, "Q", 1, 1);
     bindings_model_field(&b, q, "c", bindings_model_char(&a), 0);
     bindings_model_name(&a, &b);
-    const char *names[] = {"__rig_bindings_check.rig", "__RIG_BINDINGS_CHECK.rig", "my\"bindings.rig",
-                           HOST_IS_WINDOWS ? "plain.rig" : "back\\slash.rig", "locked/check.rig"};
+    const char *names[] = {"__rig_bindings_check.rig",
+                           "__RIG_BINDINGS_CHECK.rig",
+                           "my\"bindings.rig",
+                           HOST_IS_WINDOWS ? "plain.rig" : "back\\slash.rig",
+                           HOST_IS_WINDOWS ? "plain.rig" : "line\nfeed.rig",
+                           HOST_IS_WINDOWS ? "plain.rig" : "carriage\rreturn.rig",
+                           "locked/check.rig"};
     String locked = path_join(&a, bindings_test_directory(&a), str("locked"));
     CHECK(os_make_directories(locked));
     CHECK(os_write_file(path_join(&a, locked, str("rig.lock")), str("bogus line\n")));

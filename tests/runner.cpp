@@ -501,7 +501,9 @@
 // or above: each says there's no module 'Preload', alone on stderr (not that
 // the program doesn't load the --stdin-for file), exit 1, and the build makes
 // nothing, and rig check by such a copy of a main file that isn't there says
-// that file can't be read instead (no_preload_test), rig build of
+// that file can't be read instead, and rig bindings by one with libclang
+// beside it says there's no Preload, writing nothing (no_preload_test), rig
+// build of
 // tests/run/hello.rig by a copy of rig in .build/tests/no-runtime/bin with
 // Preload beside it but not the linker nor Rig's runtime: it names the
 // missing linker and says how to get it back, then that linking failed, exit
@@ -3192,23 +3194,30 @@ static String workspace_unwritable_test(Arena *a, String rig) {
 }
 
 // `command` ("check", "stdin-for", "build" or "interpret" of
-// tests/run/hello.rig, or "missing", below) by copies of rig and
-// bin/unit-tests in .build/tests/no-preload/bin, with no modules/ beside
+// tests/run/hello.rig, or "missing" or "bindings", below) by copies of rig
+// and bin/unit-tests in .build/tests/no-preload/bin, with no modules/ beside
 // them or above: the error, alone, status 1, nothing on stdout, and for
 // build no .build/ nor program made. A broken installation, rig without its
 // modules: every program imports Preload (spec 2.14), so rig says it can't
 // find it, in the words of an #import's (with the copy's two places, made
 // placeholders as for any program's), before anything is checked, built or
 // run, and before what --stdin-for's file is to the program. Only the
-// program the command runs is copied: rig for check, stdin-for and build,
-// bin/unit-tests for interpret.
+// program the command runs is copied: rig for check, stdin-for, build and
+// bindings, bin/unit-tests for interpret.
 //
 // "missing" is rig check of a main file that isn't there: Preload is looked
 // for once the main file is read (spec 10.1), so the main file that can't
 // be read is said, alone, not the missing Preload.
+//
+// "bindings" is rig bindings h.h -o o.rig --library lib, of a header with a
+// struct, with libclang copied beside rig: the header is read, but the
+// check that loads the bindings as Rig finds no Preload, and says so, as
+// rig build would; no o.rig is written. libclang is left in the copy's
+// directory, which the other commands never load.
 static String no_preload_test(Arena *a, String rig, String unit_tests, const char *command) {
     bool interpreted = strcmp(command, "interpret") == 0;
     bool missing = strcmp(command, "missing") == 0;
+    bool bindings = strcmp(command, "bindings") == 0;
     const char *name = interpreted ? "unit-tests" : "rig";
     String dir = str(".build/tests/no-preload");
     String bin = string_printf(a, STR_FMT "/bin", STR_ARG(dir));
@@ -3230,6 +3239,21 @@ static String no_preload_test(Arena *a, String rig, String unit_tests, const cha
         if (os_file_exists(path)) return string_printf(a, "couldn't remove " STR_FMT, STR_ARG(path));
     }
     if (!remove_nested_build(a, dir)) return str("couldn't remove the last run's .build/");
+    String output = string_printf(a, STR_FMT "/o.rig", STR_ARG(dir));
+    if (bindings) {
+        String rig_dir = string_slice(rig, 0, rig.count - path_last_name(rig, HOST_IS_WINDOWS).count);
+        String from = string_printf(a, STR_FMT "%s", STR_ARG(rig_dir), LIBCLANG_FILE);
+        String to = string_printf(a, STR_FMT "/%s", STR_ARG(bin), LIBCLANG_FILE);
+        if (!copy_program(a, from, to)) {
+            return string_printf(a, "couldn't copy " STR_FMT ": " STR_FMT, STR_ARG(from), STR_ARG(os_error_message(a)));
+        }
+        String header = string_printf(a, STR_FMT "/h.h", STR_ARG(dir));
+        if (!os_write_file(header, str("struct P { char c; int i; };\nvoid f(struct P p);\n"))) {
+            return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(header), STR_ARG(os_error_message(a)));
+        }
+        remove(string_cstr(a, output));
+        if (os_file_exists(output)) return string_printf(a, "couldn't remove " STR_FMT, STR_ARG(output));
+    }
 
     // "stdin-for" is rig check hello.rig --stdin-for nope.rig, nothing on
     // stdin: a file the program doesn't load, which the loader, stopping at
@@ -3238,8 +3262,13 @@ static String no_preload_test(Arena *a, String rig, String unit_tests, const cha
     bool stdin_for = strcmp(command, "stdin-for") == 0;
     Array<String> argv = {};
     array_add(&argv, copy);
-    array_add(&argv, interpreted ? str("--interpret") : stdin_for || missing ? str("check") : str(command));
-    array_add(&argv, missing ? str("../../../tests/missing.rig") : str("../../../tests/run/hello.rig"));
+    if (bindings) {
+        const char *words[] = {"bindings", "h.h", "-o", "o.rig", "--library", "lib"};
+        for (const char *word : words) array_add(&argv, str(word));
+    } else {
+        array_add(&argv, interpreted ? str("--interpret") : stdin_for || missing ? str("check") : str(command));
+        array_add(&argv, missing ? str("../../../tests/missing.rig") : str("../../../tests/run/hello.rig"));
+    }
     Process_Result r = {};
     String why = {};
     bool started;
@@ -3261,6 +3290,7 @@ static String no_preload_test(Arena *a, String rig, String unit_tests, const cha
     String what = interpreted ? str("unit-tests --interpret")
                   : stdin_for ? str("rig check --stdin-for")
                   : missing   ? str("rig check of a missing file")
+                  : bindings  ? str("rig bindings")
                               : string_printf(a, "rig %s", command);
     if (r.exit_code != 1) {
         return with_stderr(a,
@@ -3282,7 +3312,7 @@ static String no_preload_test(Arena *a, String rig, String unit_tests, const cha
     } else if (!string_eq(r.err, expected)) {
         return first_difference(a, "stderr", expected, r.err);
     }
-    String made[2] = {string_printf(a, STR_FMT "/.build", STR_ARG(dir)), program};
+    String made[3] = {string_printf(a, STR_FMT "/.build", STR_ARG(dir)), program, output};
     for (String path : made) {
         if (os_file_exists(path)) return string_printf(a, STR_FMT " made " STR_FMT, STR_ARG(what), STR_ARG(path));
     }
@@ -10215,6 +10245,8 @@ int main(int argc, char **argv) {
            no_preload_test(&a, rig, unit_tests, "interpret"), &passed, &failed);
     report("rig check of a missing file without modules/Preload beside it: the file said, not Preload",
            no_preload_test(&a, rig, unit_tests, "missing"), &passed, &failed);
+    report("rig bindings without modules/Preload beside it: said, no bindings written",
+           no_preload_test(&a, rig, unit_tests, "bindings"), &passed, &failed);
     report("rig build without its linker and runtime beside it: the missing linker said, no program made",
            no_runtime_test(&a, rig), &passed, &failed);
     report("rig without libclang beside it builds, and rig bindings says what's missing",
