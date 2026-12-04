@@ -2,7 +2,8 @@
 // name, a predeclared name or Preload's gets a trailing _, a function's C
 // name kept as its #foreign string; fields and parameters made unique; a
 // typedef named as Rig's own type of its number left out, one of another
-// type renamed.
+// type renamed, one of a Preload name's struct by its own name left out;
+// an enum's member main renamed, in the enum and as its constant.
 int context(int cast, int);
 typedef struct Fields {
     int context;
@@ -22,3 +23,9 @@ void array_add(void);
 #define size_of 2
 void type_info(int arg2, int);
 void use(u8 byte, s32 number, string text, u16 wide, Any *any, Context *ctx);
+struct Allocator {
+    int a;
+};
+void use_allocator(struct Allocator *allocator);
+typedef struct Allocator Allocator;
+enum Entry { main, other };

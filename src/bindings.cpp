@@ -432,30 +432,43 @@ static void bindings_choose_names(Bindings_Namer *n) {
     }
     // Typedefs, in order, so one naming another finds its name: written as
     // the record that takes its name; left out when what it names is
-    // written as its own name (typedef unsigned char u8;, or typedef struct
-    // X X; when X keeps its tag).
+    // written as its own name, C's or the one Rig gives it (typedef
+    // unsigned char u8;, or typedef struct X X; when X keeps its tag, X_
+    // when Rig keeps X for itself, as typedef struct Context Context;).
     for (s32 i = 0; i < count; i++) {
         Bind_Decl *d = &b->decls[i];
         if (d->kind != DECL_TYPEDEF) continue;
+        String text = d->type ? bindings_rig_type(n->a, b, d->type, false) : String{};
         if (n->merged_into[i] >= 0) {
             d->rig_name = b->decls[n->merged_into[i]].rig_name;
             d->left_out = true;
-        } else if (d->type && string_eq(bindings_rig_type(n->a, b, d->type, false), d->c_name)) {
-            d->rig_name = d->c_name;
+        } else if (d->type && (string_eq(text, d->c_name) || string_eq(text, bindings_top_name(n, d->c_name)))) {
+            d->rig_name = text;
             d->left_out = true;
         } else {
             d->rig_name = bindings_top_name(n, d->c_name);
         }
     }
+    // An enum with no name and no typedef is shown by its first member, as
+    // C would write it: enum { A, ... }.
     for (s32 i = 0; i < count; i++) {
         Bind_Decl *d = &b->decls[i];
-        if (n->merged[i] >= 0) d->shown_name = b->decls[n->merged[i]].c_name;
-        else d->shown_name = d->c_name.count ? d->c_name : d->rig_name;
+        if (n->merged[i] >= 0) {
+            d->shown_name = b->decls[n->merged[i]].c_name;
+        } else if (d->c_name.count || d->rig_name.count || d->kind != DECL_ENUM) {
+            d->shown_name = d->c_name.count ? d->c_name : d->rig_name;
+        } else if (d->members.count) {
+            d->shown_name = string_printf(n->a, "enum { " STR_FMT "%s }", STR_ARG(d->members[0].name),
+                                          d->members.count > 1 ? ", ..." : "");
+        } else {
+            d->shown_name = str("enum {}");
+        }
     }
 }
 
 // Where a type is met, for the reason a va_list in it gives: as a
-// function's parameter (or inside one), as its result, or elsewhere.
+// function's parameter (or anywhere inside one, a function pointer's result
+// among them), as its result, or elsewhere.
 enum Bindings_Use { USE_ELSEWHERE, USE_TAKES, USE_RETURNS };
 
 // Why Rig can't write `t` (spec 10.10), in the arena, or {} when it can:
@@ -481,7 +494,9 @@ static String bindings_type_reason(Bindings_Namer *n, const C_Type *t, Bindings_
             String reason = bindings_type_reason(n, t->params.data[k].type, USE_TAKES);
             if (reason.count) return reason;
         }
-        return bindings_type_reason(n, t->result, USE_RETURNS);
+        // Inside a parameter, what its function pointer returns is still
+        // something the declaration takes.
+        return bindings_type_reason(n, t->result, use == USE_TAKES ? USE_TAKES : USE_RETURNS);
     }
     case C_NAMED:
         if (bindings_unnameable(n, t->decl)) {
@@ -599,9 +614,24 @@ static void bindings_mark_needed(void *context, s32 decl) {
     bindings_visit_decl(&n->b->decls[decl], bindings_mark_needed, n);
 }
 
+// Marks the system header's declarations a written declaration's text
+// needs, through the typedefs written as what they name and anonymous
+// members' fields, which aren't written as declarations of their own: the
+// context is the namer.
+static void bindings_mark_written_needs(void *context, s32 decl) {
+    Bindings_Namer *n = (Bindings_Namer *)context;
+    const Bind_Decl *d = &n->b->decls[decl];
+    if (d->from_system) {
+        bindings_mark_needed(n, decl);
+    } else if ((d->kind == DECL_TYPEDEF && d->left_out) || d->anonymous_member) {
+        bindings_visit_decl(d, bindings_mark_written_needs, n);
+    }
+}
+
 // The first declaration a use of `decl` reaches that is skipped, through
 // typedefs written as what they name and anonymous members' fields, in
-// *found (the context); -1 for none.
+// *found (the context); -1 for none. An enum with no name is used as its
+// integer type, which needs nothing written.
 static void bindings_find_skipped(void *context, s32 decl);
 
 struct Bindings_Skipped_Use {
@@ -617,16 +647,26 @@ static void bindings_find_skipped(void *context, s32 decl) {
         bindings_visit_type(d->type, bindings_find_skipped, use);
     } else if (d->anonymous_member) {
         bindings_visit_decl(d, bindings_find_skipped, use);
-    } else if (d->skip_reason.count) {
+    } else if (d->skip_reason.count && !(d->kind == DECL_ENUM && !d->rig_name.count)) {
         use->found = decl;
     }
+}
+
+// Whether declaration `i` is written (spec 10.10): bound, not left out,
+// and, for one written after or in another record, that one is too.
+static bool bindings_written(const Bindings *b, s32 i) {
+    const Bind_Decl *d = &b->decls.data[i];
+    if (d->left_out || d->skip_reason.count) return false;
+    return d->outer < 0 || bindings_written(b, d->outer);
 }
 
 // What isn't bound (spec 10.10): each declaration's own reason, then what
 // uses a skipped declaration, until nothing more is. A system header's type
 // that none of the header's own declarations needs is left out, said
 // nowhere, before the uses are looked at: one that is needed and skipped is
-// listed, for the declarations its skipping skips.
+// listed, for the declarations its skipping skips. Last, a system header's
+// type that only skipped declarations needed is left out too, so only what
+// is written decides what of the system headers is.
 static void bindings_choose_skips(Bindings_Namer *n) {
     Bindings *b = n->b;
     s32 count = (s32)b->decls.count;
@@ -657,14 +697,23 @@ static void bindings_choose_skips(Bindings_Namer *n) {
             more = true;
         }
     }
+    for (s32 i = 0; i < count; i++) n->needed[i] = false;
+    for (s32 i = 0; i < count; i++) {
+        if (!b->decls[i].from_system && bindings_written(b, i)) {
+            bindings_visit_decl(&b->decls[i], bindings_mark_written_needs, n);
+        }
+    }
+    for (s32 i = 0; i < count; i++) {
+        Bind_Decl *d = &b->decls[i];
+        if (d->from_system && !d->skip_reason.count && !n->needed[i]) d->left_out = true;
+    }
 }
 
-// Whether declaration `i` is written (spec 10.10): bound, not left out,
-// and, for one written after or in another record, that one is too.
-static bool bindings_written(const Bindings *b, s32 i) {
-    const Bind_Decl *d = &b->decls.data[i];
-    if (d->left_out || d->skip_reason.count) return false;
-    return d->outer < 0 || bindings_written(b, d->outer);
+// Whether Rig keeps `name` for itself (rig_name_reserved), or, for a
+// name that is also a top-level one (`top_level`), whether it's main, which
+// the program that loads the bindings declares.
+static bool bindings_name_kept(Bindings_Namer *n, String name, bool top_level) {
+    return rig_name_reserved(name, &n->preload) || (top_level && string_eq(name, str("main")));
 }
 
 // Rig names for a list of C names, `names`, in place in `rig_names`, unique
@@ -673,23 +722,24 @@ static bool bindings_written(const Bindings *b, s32 i) {
 // and so does `generated`'s name for each C name that is empty or isn't an
 // identifier, when it's one of the others (argN, _bitfields_N). `taken`
 // holds the names already used where these go (an anonymous member's
-// record's fields), and gets these.
+// record's fields), and gets these. `top_level` for an enum's members,
+// which are top-level constants too.
 static void bindings_unique_names(Bindings_Namer *n, Table<s32> *taken, String *names, String *rig_names, s64 count,
-                                  String *generated) {
+                                  String *generated, bool top_level = false) {
     for (s64 k = 0; k < count; k++) {
-        if (bindings_is_identifier(names[k]) && !rig_name_reserved(names[k], &n->preload)) {
+        if (bindings_is_identifier(names[k]) && !bindings_name_kept(n, names[k], top_level)) {
             table_put(taken, names[k], 1);
         }
     }
     for (s64 k = 0; k < count; k++) {
         String name = names[k];
-        if (bindings_is_identifier(name) && !rig_name_reserved(name, &n->preload)) {
+        if (bindings_is_identifier(name) && !bindings_name_kept(n, name, top_level)) {
             rig_names[k] = name;
             continue;
         }
         String candidate = bindings_is_identifier(name) ? name : generated[k];
         if (!candidate.count) continue;  // no name, none given (a bit-field's after a run's first)
-        while (rig_name_reserved(candidate, &n->preload) || table_get(taken, candidate)) {
+        while (bindings_name_kept(n, candidate, top_level) || table_get(taken, candidate)) {
             candidate = string_printf(n->a, STR_FMT "_", STR_ARG(candidate));
         }
         table_put(taken, candidate, 1);
@@ -869,7 +919,7 @@ static void bindings_name_members(Bindings_Namer *n) {
                 rig_names[k] = generated[k] = {};
             }
             Table<s32> taken = {};
-            bindings_unique_names(n, &taken, names, rig_names, count, generated);
+            bindings_unique_names(n, &taken, names, rig_names, count, generated, true);
             table_free(&taken);
             for (s64 k = 0; k < count; k++) d->members[k].rig_name = rig_names[k];
             break;
@@ -1355,18 +1405,29 @@ static void bindings_write_enum(Bindings_Writer *w, const Bind_Decl *d) {
     }
 }
 
+// Whether `t`'s text holds a procedure type: a pointer to a function, or
+// a pointer to one or an array of them.
+static bool bindings_holds_procedure(const C_Type *t) {
+    while (t && (t->kind == C_POINTER || t->kind == C_ARRAY)) t = t->element;
+    return t && t->kind == C_FUNCTION;
+}
+
 // A typedef: an alias, NAME :: TYPE;, a function pointer's with its
-// parameters' names, or #type before it when they aren't all named, which
-// Rig's declaration needs to read it as a type.
+// parameters' names, or #type before it, which Rig's declaration needs to
+// read it as a type, when they aren't all named, or when the procedure type
+// is inside a pointer or an array (*((s32) #c_call)), which Rig would read
+// as an expression.
 static void bindings_write_typedef(Bindings_Writer *w, const Bind_Decl *d) {
     bindings_start(w, false);
     const C_Type *f = d->type && d->type->kind == C_POINTER ? d->type->element : d->type;
-    bool named = true;
+    bool is_type = false;
     if (f && f->kind == C_FUNCTION) {
-        for (s64 k = 0; k < f->params.count; k++) named = named && f->params.data[k].rig_name.count;
+        for (s64 k = 0; k < f->params.count; k++) is_type = is_type || !f->params.data[k].rig_name.count;
+    } else {
+        is_type = bindings_holds_procedure(d->type);
     }
     bindings_append(&w->out, string_printf(w->a, STR_FMT " :: %s" STR_FMT ";\n", STR_ARG(d->rig_name),
-                                           f && f->kind == C_FUNCTION && !named ? "#type " : "",
+                                           is_type ? "#type " : "",
                                            STR_ARG(bindings_rig_type(w->a, w->b, d->type, false))));
 }
 

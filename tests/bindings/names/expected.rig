@@ -24,3 +24,17 @@ array_add_ :: () #foreign names "array_add";
 size_of_ :: 2;
 type_info_ :: (arg2: s32, arg2_: s32) #foreign names "type_info";
 use :: (byte: u8, number: s32, text: string_, wide: u16_, any: *Any_, ctx: *Context_) #foreign names;
+
+Allocator_ :: struct {
+    a: s32;
+}
+
+use_allocator :: (allocator: *Allocator_) #foreign names;
+
+Entry :: enum s32 {
+    main_ :: 0;
+    other :: 1;
+}
+
+main_ :: 0;
+other :: 1;

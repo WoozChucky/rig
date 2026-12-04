@@ -13,6 +13,7 @@ Cmp :: (a: *void, b: *void) -> s32 #c_call;
 Bare :: #type (s32, *u8) #c_call;
 Nothing :: () #c_call;
 Fn :: (x: s32) -> s32 #c_call;
+PP :: #type *((s32) #c_call);
 sort :: (items: *void, count: s32, size: s32, cmp: Cmp) #foreign function_pointers;
 set_callback :: (callback: (code: s32, message: *u8) #c_call) #foreign function_pointers;
 apply :: (fn: Fn, x: s32) -> s32 #foreign function_pointers;

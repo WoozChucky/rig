@@ -277,11 +277,12 @@
 // differ between the systems (a long), must exit 0, print nothing, and
 // write out.rig as it is, byte for byte, @VERSION@ in it standing for the
 // VERSION file's line, the version rig bindings writes; then it runs again,
-// and must write the same bytes. A case with NAME/expected.err, or the
-// host's, must exit 1, print it on stderr and nothing on stdout (@PROJECT@
-// being the copy, absolute, @NO_SUCH_FILE@ as in a .err), and leave no
-// out.rig, nor the out.rig.tmp-PID it writes before renaming it. Each case
-// is reported as tests/bindings/NAME.
+// over an out.rig of other bytes, and must write the same bytes. A case
+// with NAME/expected.err, or the host's, must exit 1, print it on stderr
+// and nothing on stdout (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@
+// as in a .err), and leave no out.rig, nor the out.rig.tmp-PID it writes
+// before renaming it. Each case is reported as tests/bindings/NAME. Then
+// bindings_write_failure_test: an output rig bindings can't write.
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
@@ -5948,7 +5949,8 @@ static bool directory_has_prefixed(Arena *a, String dir, const char *prefix) {
 // the bytes the header gives from anywhere. With an expected .rig (the
 // host's, or one for both), rig bindings must exit 0, print nothing, and
 // write out.rig as it is, @VERSION@ being the VERSION file's line; then it
-// runs again, and must write the same bytes. With an expected .err, it must
+// runs again, over an out.rig of other bytes, and must write the same bytes
+// as the first time. With an expected .err, it must
 // exit 1, print nothing on stdout and that on stderr (@PROJECT@ being the
 // copy, absolute, @NO_SUCH_FILE@ as in a tests/errors .err), and leave no
 // out.rig, nor the file it writes before renaming it. {} when all that
@@ -5999,6 +6001,12 @@ static String bindings_case_test(Arena *a, String rig, String name) {
     String why = {};
     String first = {};
     for (s32 round = 0; round < (has_rig ? 2 : 1) && !why.count; round++) {
+        // The second round's out.rig starts as other bytes, so the same
+        // bytes after it are written again, over a file that is there.
+        if (round == 1 && !os_write_file(out_file, str("stale\n"))) {
+            why = string_printf(a, "couldn't write over out.rig: " STR_FMT, STR_ARG(os_error_message(a)));
+            break;
+        }
         Process_Result r = {};
         if (!run(a, argv, run_in, &r, &why)) break;
         if (has_err) {
@@ -6048,6 +6056,58 @@ static void bindings_case_tests(Arena *a, String rig, s64 *passed, s64 *failed) 
                bindings_case_test(a, rig, names[i]), passed, failed);
     }
     array_free(&names);
+}
+
+// rig bindings with an output it can't write (spec 10.10): in a directory
+// that isn't there, where it can't write its file, and where a directory
+// is, which its file can't be renamed over. Each is `rig: error: cannot
+// write 'OUT': MESSAGE`, status 1, nothing on stdout; the second leaves
+// what was there as it was, a file in it kept, and removes the file it
+// wrote, OUT.tmp-PID. {} when all that holds, otherwise why not.
+static String bindings_write_failure_test(Arena *a, String rig) {
+    String dir = str(".build/tests/bindings-write");
+    os_remove_tree(dir);
+    if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+    String taken = string_printf(a, STR_FMT "/x.rig", STR_ARG(dir));
+    String kept = string_printf(a, STR_FMT "/kept", STR_ARG(taken));
+    if (!os_make_directories(taken) || !os_write_file(kept, str("kept\n"))) {
+        return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(kept), STR_ARG(os_error_message(a)));
+    }
+    const String outputs[] = {string_printf(a, STR_FMT "/no-such-dir/x.rig", STR_ARG(dir)), taken};
+    for (const String &output : outputs) {
+        Array<String> argv = {};
+        array_add(&argv, rig);
+        array_add(&argv, str("bindings"));
+        array_add(&argv, str("tests/bindings/absolute_path/header.h"));
+        array_add(&argv, str("-o"));
+        array_add(&argv, output);
+        array_add(&argv, str("--library"));
+        array_add(&argv, str("lib"));
+        Process_Result r = {};
+        String why = {};
+        bool started = run(a, argv, {}, &r, &why);
+        array_free(&argv);
+        if (!started) return why;
+        String what = string_printf(a, "rig bindings -o " STR_FMT, STR_ARG(output));
+        if (r.exit_code != 1) {
+            return with_stderr(a,
+                               string_printf(a, STR_FMT " exited with " STR_FMT ", expected 1", STR_ARG(what),
+                                             STR_ARG(exit_code_text(a, r.exit_code))),
+                               r.err);
+        }
+        if (r.out.count) return string_printf(a, STR_FMT " wrote to stdout: \"" STR_FMT "\"", STR_ARG(what), STR_ARG(r.out));
+        String start = string_printf(a, "rig: error: cannot write '" STR_FMT "': ", STR_ARG(output));
+        if (!starts_with(r.err, string_cstr(a, start)) || r.err.count == start.count) {
+            return string_printf(a, STR_FMT ": stderr doesn't start with \"" STR_FMT "MESSAGE\": \"" STR_FMT "\"",
+                                 STR_ARG(what), STR_ARG(start), STR_ARG(r.err));
+        }
+    }
+    String text = {};
+    if (os_file_kind(taken) != FILE_KIND_DIRECTORY || !os_read_file(a, kept, &text) || !string_eq(text, str("kept\n"))) {
+        return string_printf(a, "rig bindings changed " STR_FMT ", which it couldn't write over", STR_ARG(taken));
+    }
+    if (directory_has_prefixed(a, dir, "x.rig.tmp-")) return str("rig bindings left its x.rig.tmp- file");
+    return {};
 }
 
 // --- Libraries: the test archives and rig fetch ------------------------------
@@ -10067,6 +10127,8 @@ int main(int argc, char **argv) {
     project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     bindings_case_tests(&a, rig, &passed, &failed);
+    report("rig bindings says an output it can't write, and leaves what was there", bindings_write_failure_test(&a, rig),
+           &passed, &failed);
     lock_tests(&a, rig, &passed, &failed, &skipped);
     report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,
            &failed);

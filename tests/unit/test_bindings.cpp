@@ -473,8 +473,9 @@ TEST(rig_types) {
               "(s32) -> ((s32) -> s32 #c_call) #c_call");
 
     // A header's: a typedef of a function pointer whose parameters are all
-    // named is written with them, one with an unnamed parameter is #type;
-    // a variadic function takes .. last.
+    // named is written with them, one with an unnamed parameter is #type,
+    // and so is one of a pointer to one or an array of them, whatever their
+    // names; a variadic function takes .. last.
     Bindings h = {};
     s32 callback = bindings_model_typedef(
         &h, "Callback",
@@ -483,6 +484,13 @@ TEST(rig_types) {
     bindings_model_typedef(&h, "Bare",
                            bindings_model_pointer(&a, bindings_model_function(&a, nullptr, false,
                                                                               {{"", int_type}, {"text", text}})));
+    bindings_model_typedef(
+        &h, "PP",
+        bindings_model_pointer(&a, bindings_model_pointer(&a, bindings_model_function(&a, nullptr, false, {{"", int_type}}))));
+    bindings_model_typedef(
+        &h, "Hooks",
+        bindings_model_array(&a, bindings_model_pointer(&a, bindings_model_function(&a, nullptr, false, {{"x", int_type}})),
+                             2));
     bindings_model_function_decl(&h, "ok", bindings_model_function(&a, int_type, true,
                                                                    {{"flag", bindings_model_bool(&a)}, {"format", text}}));
     bindings_model_function_decl(
@@ -492,6 +500,8 @@ TEST(rig_types) {
     bindings_model_name(&a, &h);
     CHECK_STR(bindings_model_body(&a, &h), "Callback :: (level: s32, text: *u8) -> bool #c_call;\n"
                                            "Bare :: #type (s32, *u8) #c_call;\n"
+                                           "PP :: #type *((s32) #c_call);\n"
+                                           "Hooks :: #type [2]((x: s32) #c_call);\n"
                                            "ok :: (flag: bool, format: *u8, ..) -> s32 #foreign lib;\n"
                                            "set :: (cb: Callback, c: s8) #foreign lib;\n");
     arena_free(&a);
@@ -611,6 +621,62 @@ TEST(names_reserved) {
     bindings_model_name(&a, &own);
     CHECK_STR(bindings_model_body(&a, &own), "f :: (x: u8) #foreign lib;\n");
     CHECK_STR(bindings_model_skipped(&a, &own), "");
+
+    // typedef struct context context; whose tag a declaration uses: the
+    // typedef names its own record, context_, and is left out, as it is
+    // when the name is Rig's to keep; so does typedef enum string string;.
+    // An enum's member main is main_, in the enum and as its constant, as
+    // a struct main is main_.
+    Bindings tag = {};
+    s32 context = bindings_model_record(&tag, DECL_STRUCT, "context", 4, 4);
+    bindings_model_field(&tag, context, "a", int_type, 0);
+    bindings_model_function_decl(&tag, "ctx_free",
+                                 bindings_model_function(&a, nullptr, false,
+                                                         {{"c", bindings_model_pointer(&a, bindings_model_named(&a, context))}}));
+    s32 context_typedef = bindings_model_typedef(&tag, "context", bindings_model_named(&a, context));
+    bindings_model_function_decl(
+        &tag, "ctx_use",
+        bindings_model_function(&a, nullptr, false,
+                                {{"c", bindings_model_pointer(&a, bindings_model_named(&a, context_typedef))}}));
+    s32 big_context = bindings_model_decl(&tag, DECL_STRUCT, "Context");
+    bindings_model_function_decl(
+        &tag, "f", bindings_model_function(&a, nullptr, false,
+                                           {{"c", bindings_model_pointer(&a, bindings_model_named(&a, big_context))}}));
+    bindings_model_typedef(&tag, "Context", bindings_model_named(&a, big_context));
+    s32 string_enum = bindings_model_enum(&tag, "string", int_type, {"S_A"}, {0});
+    bindings_model_typedef(&tag, "string", bindings_model_named(&a, string_enum));
+    bindings_model_function_decl(&tag, "g",
+                                 bindings_model_function(&a, nullptr, false, {{"s", bindings_model_named(&a, string_enum)}}));
+    bindings_model_enum(&tag, "Entry", int_type, {"main", "other"}, {0, 1});
+    bindings_model_name(&a, &tag);
+    CHECK_STR(bindings_model_body(&a, &tag), "context_ :: struct {\n"
+                                             "    a: s32;\n"
+                                             "}\n"
+                                             "\n"
+                                             "ctx_free :: (c: *context_) #foreign lib;\n"
+                                             "ctx_use :: (c: *context_) #foreign lib;\n"
+                                             "Context_ :: struct {}\n"
+                                             "f :: (c: *Context_) #foreign lib;\n"
+                                             "\n"
+                                             "string_ :: enum s32 {\n"
+                                             "    S_A :: 0;\n"
+                                             "}\n"
+                                             "\n"
+                                             "S_A :: 0;\n"
+                                             "g :: (s: string_) #foreign lib;\n"
+                                             "\n"
+                                             "Entry :: enum s32 {\n"
+                                             "    main_ :: 0;\n"
+                                             "    other :: 1;\n"
+                                             "}\n"
+                                             "\n"
+                                             "main_ :: 0;\n"
+                                             "other :: 1;\n");
+    CHECK_STR(bindings_model_skipped(&a, &tag), "");
+    Bindings main_struct = {};
+    bindings_model_decl(&main_struct, DECL_STRUCT, "main");
+    bindings_model_name(&a, &main_struct);
+    CHECK_STR(bindings_model_body(&a, &main_struct), "main_ :: struct {}\n");
     arena_free(&a);
 }
 
@@ -750,6 +816,17 @@ TEST(bitfield_runs) {
     s32 either = bindings_model_record(&b, DECL_UNION, "Either", 4, 4);
     bindings_model_field(&b, either, "flags", unsigned_type, 0, 3);
     bindings_model_field(&b, either, "i", int_type, 0);
+    // A run starting at byte 2 and keeping 4: u32 would fit its length,
+    // but not where it starts, so it's [2]u16.
+    s32 mid = bindings_model_record(&b, DECL_STRUCT, "Mid", 8, 2);
+    bindings_model_field(&b, mid, "s", bindings_model_int(&a, 2, true), 0);
+    bindings_model_field(&b, mid, "m", unsigned_type, 16, 3);
+    bindings_model_field(&b, mid, "t", bindings_model_int(&a, 2, true), 48);
+    // int : 0; keeps no byte: its comment alone.
+    s32 zero = bindings_model_record(&b, DECL_STRUCT, "Zero", 8, 4);
+    bindings_model_field(&b, zero, "a", int_type, 0);
+    bindings_model_field(&b, zero, "", int_type, 32, 0);
+    bindings_model_field(&b, zero, "b", int_type, 32);
     bindings_model_name(&a, &b);
     CHECK_STR(bindings_model_body(&a, &b),
               "Bits :: struct {\n"
@@ -771,6 +848,19 @@ TEST(bitfield_runs) {
               "    // bit-field flags (3 bits), which Rig doesn't have\n"
               "    _bitfields_0: [1]u32;\n"
               "    i: s32;\n"
+              "}\n"
+              "\n"
+              "Mid :: struct {\n"
+              "    s: s16;\n"
+              "    // bit-field m (3 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [2]u16;\n"
+              "    t: s16;\n"
+              "}\n"
+              "\n"
+              "Zero :: struct {\n"
+              "    a: s32;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    b: s32;\n"
               "}\n");
     arena_free(&a);
 }
@@ -823,6 +913,42 @@ TEST(skips) {
         &b, "use_has_ld",
         bindings_model_function(&a, nullptr, false, {{"p", bindings_model_pointer(&a, bindings_model_named(&a, has_ld))}}));
     bindings_model_function_decl(&b, "fine", bindings_model_function(&a, nullptr, false, {{"c", bindings_model_char(&a)}}));
+    // A va_list as a field; a name that isn't Rig's, a function's, a
+    // field's, a member's, an enum with no name's (shown by its first
+    // member), whose type a parameter still has; an array's typedef of a
+    // struct with no name, and a function taking one (its parameter a
+    // pointer, as C passes an array); a function taking a function pointer
+    // that returns a va_list.
+    s32 has_va = bindings_model_record(&b, DECL_STRUCT, "HasVa", 8, 8);
+    bindings_model_field(&b, has_va, "args", va_list_type, 0);
+    bindings_model_function_decl(&b, "a$b", bindings_model_function(&a, nullptr, false, {{"x", int_type}}));
+    s32 bad_field = bindings_model_record(&b, DECL_STRUCT, "BadField", 4, 4);
+    bindings_model_field(&b, bad_field, "x$y", int_type, 0);
+    bindings_model_enum(&b, "BadEnum", int_type, {"OK", "caf\xc3\xa9"}, {0, 1});
+    s32 anonymous = bindings_model_enum(&b, "", int_type, {"ANON_OK", "ANON$"}, {0, 1});
+    bindings_model_function_decl(&b, "takes_anon",
+                                 bindings_model_function(&a, nullptr, false, {{"e", bindings_model_named(&a, anonymous)}}));
+    s32 arr = bindings_model_typedef(&b, "ARR", nullptr);
+    s32 element = bindings_model_record(&b, DECL_STRUCT, "", 4, 4);
+    b.decls[element].parent = arr;
+    bindings_model_field(&b, element, "q", int_type, 0);
+    b.decls[arr].type = bindings_model_array(&a, bindings_model_named(&a, element), 2);
+    bindings_model_function_decl(
+        &b, "use_arr",
+        bindings_model_function(&a, nullptr, false, {{"a", bindings_model_pointer(&a, bindings_model_named(&a, element))}}));
+    bindings_model_function_decl(
+        &b, "takes_make",
+        bindings_model_function(&a, nullptr, false,
+                                {{"make", bindings_model_pointer(&a, bindings_model_function(&a, va_list_type, false))}}));
+    // A system header's FILE, which only a skipped function uses: not
+    // written.
+    s32 file = bindings_model_decl(&b, DECL_STRUCT, "FILE");
+    b.decls[file].from_system = true;
+    bindings_model_function_decl(
+        &b, "log_to",
+        bindings_model_function(&a, nullptr, false,
+                                {{"f", bindings_model_pointer(&a, bindings_model_named(&a, file))},
+                                 {"cb", bindings_model_named(&a, log)}}));
     bindings_model_name(&a, &b);
     CHECK_STR(bindings_model_skipped(&a, &b),
               "vlog: it takes a va_list\n"
@@ -842,8 +968,18 @@ TEST(skips) {
               "VarCb: a pointer to a variadic function, which a #c_call procedure type can't be\n"
               "PFOO: a pointer to a struct with no name\n"
               "HasLd: 'long double', which Rig has no type for\n"
-              "use_has_ld: it uses 'HasLd', which is skipped\n");
-    CHECK_STR(bindings_model_body(&a, &b), "fine :: (c: s8) #foreign lib;\n");
+              "use_has_ld: it uses 'HasLd', which is skipped\n"
+              "HasVa: 'va_list', which Rig has no type for\n"
+              "a$b: 'a$b' isn't a Rig name\n"
+              "BadField: its field 'x$y' isn't a Rig name\n"
+              "BadEnum: its member 'caf\xc3\xa9' isn't a Rig name\n"
+              "enum { ANON_OK, ... }: its member 'ANON$' isn't a Rig name\n"
+              "ARR: an array of a struct with no name\n"
+              "use_arr: it uses a struct with no name\n"
+              "takes_make: it takes a va_list\n"
+              "log_to: it uses 'Log', which is skipped\n");
+    CHECK_STR(bindings_model_body(&a, &b), "fine :: (c: s8) #foreign lib;\n"
+                                           "takes_anon :: (e: s32) #foreign lib;\n");
     arena_free(&a);
 }
 
