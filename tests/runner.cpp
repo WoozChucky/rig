@@ -342,11 +342,12 @@
 // said, the others run all the same. With a debugger script, NAME.gdb and
 // NAME.cdb, both builds then run under the host's debugger as a tests/debug
 // program does, below, held to NAME.gdb.expect or NAME.cdb.expect. A
-// program that opens a window (`window`, which draws a frame and reads its
-// pixels back) isn't interpreted, as the window would open in
-// bin/unit-tests. It draws on a software OpenGL, Mesa's llvmpipe, which
-// the section asks for from its start for every program the runner starts
-// (GALLIUM_DRIVER=llvmpipe on Windows, LIBGL_ALWAYS_SOFTWARE=1 on Linux);
+// program that opens a window (`window`, which draws into a render texture
+// and the screen and reads their pixels back) isn't interpreted, as the
+// window would open in bin/unit-tests. It draws on a software OpenGL,
+// Mesa's llvmpipe, which the section asks for from its start for every
+// program the runner starts (GALLIUM_DRIVER=llvmpipe, and on Linux
+// LIBGL_ALWAYS_SOFTWARE=1 too), and fails when its renderer is another;
 // on Windows Mesa's opengl32.dll and libgallium_wgl.dll, from RIG_MESA_DIR
 // or else deps/mesa-windows, where scripts/get_mesa.bat puts them, are
 // copied next to each build before it runs. A program needs the host's two
@@ -6794,13 +6795,14 @@ static const char *MESA_FILES[] = {"opengl32.dll", "libgallium_wgl.dll"};
 // it can, once raylib_unavailable has found nothing missing. On Linux the
 // window needs an X server, which a non-empty DISPLAY names: Xvfb's under
 // xvfb-run, as CI runs the tests, or WSLg's, which WSL sets itself, its
-// OpenGL then drawn by Mesa's llvmpipe (LIBGL_ALWAYS_SOFTWARE, raylib_tests);
-// *mesa is {}. On Windows it needs Mesa's two files (MESA_FILES) in
-// RIG_MESA_DIR, or else, when that's unset or empty, deps\mesa-windows, from
-// the current directory, the checkout's root, as get_mesa.bat's default is:
-// *mesa is then that directory, absolute, from which raylib_program_test
-// copies them beside the program, so the window draws on the CPU however
-// the machine's own OpenGL is, or whether it has one.
+// OpenGL then drawn by Mesa's llvmpipe (GALLIUM_DRIVER and
+// LIBGL_ALWAYS_SOFTWARE, raylib_tests); *mesa is {}. On Windows it needs
+// Mesa's two files (MESA_FILES) in RIG_MESA_DIR, or else, when that's unset
+// or empty, deps\mesa-windows, from the current directory, the checkout's
+// root, as get_mesa.bat's default is: *mesa is then that directory,
+// absolute, from which raylib_program_test copies them beside the program,
+// so the window draws on the CPU however the machine's own OpenGL is, or
+// whether it has one.
 static String display_unavailable([[maybe_unused]] Arena *a, String *mesa) {
     *mesa = {};
 #ifdef _WIN32
@@ -7158,17 +7160,18 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
 //
 // Every program started from here on gets a software OpenGL, Mesa's
 // llvmpipe, so a window draws the same on any machine, a GPU or none:
-// GALLIUM_DRIVER=llvmpipe on Windows, where Mesa would otherwise take the
-// GPU through D3D12, on which tests/raylib/window was seen to die with
+// GALLIUM_DRIVER=llvmpipe, which on Windows keeps Mesa from taking the GPU
+// through D3D12, on which tests/raylib/window was seen to die with
 // 0x80070057 before it printed anything, and a program that only opened
 // and closed a window to hang in CloseWindow (TIMEOUT bounds each run);
-// LIBGL_ALWAYS_SOFTWARE=1 on Linux, where libGL is Mesa's. Only Mesa reads
-// either, so the later sections' programs, which open no window, aren't
-// changed by them.
+// and on Linux, where libGL is Mesa's, LIBGL_ALWAYS_SOFTWARE=1, beside
+// GALLIUM_DRIVER=llvmpipe, which replaces a GALLIUM_DRIVER of the user's
+// own (d3d12 or zink, say) that Mesa would put before
+// LIBGL_ALWAYS_SOFTWARE, so taking the GPU. Only Mesa reads either, so the
+// later sections' programs, which open no window, aren't changed by them.
 static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
-#ifdef _WIN32
     variable_set(a, "GALLIUM_DRIVER", "llvmpipe");
-#else
+#ifndef _WIN32
     variable_set(a, "LIBGL_ALWAYS_SOFTWARE", "1");
 #endif
     report("the bindings check passes a version alone and fails any other byte", raylib_bindings_check_test(a), passed,
