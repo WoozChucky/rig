@@ -1072,3 +1072,21 @@ TEST(read_source_order) {
     CHECK(bindings_test_ends_with(bindings_test_decl(&b, DECL_FUNCTION, "before")->file, "order.h"));
     arena_free(&a);
 }
+
+// A skip reason's spelling of a type: each record with no name's place cut
+// to its file's last name, whatever path clang was given, one with a ')'
+// in it included; a spelling with none as it is.
+TEST(reason_spelling_places) {
+    Arena a = arena_make();
+    Clang_Reader r = {};
+    r.a = &a;
+    const char *dir = HOST_IS_WINDOWS ? "C:\\Program Files (x86)\\inc\\" : "/opt/inc (x86)/";
+    String spelling = string_printf(&a,
+                                    "_Atomic(struct S::(unnamed at %st.h:1:20)) (*)(union (anonymous union at "
+                                    "../u.h:3:4))",
+                                    dir);
+    CHECK_STR(clang_reason_spelling(&r, spelling),
+              "_Atomic(struct S::(unnamed at t.h:1:20)) (*)(union (anonymous union at u.h:3:4))");
+    CHECK_STR(clang_reason_spelling(&r, str("long double")), "long double");
+    arena_free(&a);
+}

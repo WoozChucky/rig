@@ -278,11 +278,10 @@
 // first), and `RIG bindings header.h -o out.rig --library NAME` runs there,
 // with `--options options` when the case has an options file, and `--`
 // then the words of the first line of NAME/args when it has one
-// (-nostdlibinc). The case absolute_path gives the header by its absolute
-// path instead, and runs from .build/tests/bindings with -o
-// absolute_path/out.rig and --options absolute_path/options, so where it
-// runs and how the header and the options file are named change nothing it
-// writes. A case with NAME/expected.rig, or the host's,
+// (-nostdlibinc). The case absolute_path gives the header and the options
+// file by their absolute paths instead, and runs from .build/tests/bindings
+// with -o absolute_path/out.rig, so where it runs and how the header and
+// the options file are named change nothing it writes. A case with NAME/expected.rig, or the host's,
 // expected.windows.rig or expected.linux.rig, for a header whose bindings
 // differ between the systems (a long, an enum with a value from 0x80000000
 // up), must exit 0, print nothing, and write out.rig as it is, byte for
@@ -6103,10 +6102,10 @@ static bool directory_has_prefixed(Arena *a, String dir, const char *prefix) {
 // One case of tests/bindings: NAME is copied to .build/tests/bindings/NAME
 // (emptied first), where `RIG bindings header.h -o out.rig --library NAME
 // [--options options] [-- ARGS...]` runs, ARGS the words of NAME/args'
-// first line. absolute_path gives the header by its absolute path and runs
-// from .build/tests/bindings, with -o NAME/out.rig and --options
-// NAME/options, so its output must be the bytes the header and the options
-// give from anywhere. With an expected .rig (the
+// first line. absolute_path gives the header and the options by their
+// absolute paths (with \ on Windows) and runs from .build/tests/bindings,
+// with -o NAME/out.rig, so its output must be the bytes the header and the
+// options give from anywhere. With an expected .rig (the
 // host's, or one for both), rig bindings must exit 0, print nothing, and
 // write out.rig as it is, @VERSION@ being the VERSION file's line; then it
 // runs again, over an out.rig of other bytes, and must write the same bytes
@@ -6146,7 +6145,7 @@ static String bindings_case_test(Arena *a, String rig, String name) {
     array_add(&argv, name);
     if (os_file_exists(string_printf(a, STR_FMT "/options", STR_ARG(source)))) {
         array_add(&argv, str("--options"));
-        array_add(&argv, string_printf(a, STR_FMT "options", STR_ARG(in_case)));
+        array_add(&argv, absolute ? path_join(a, project, str("options")) : str("options"));
     }
     String args = {};
     Array<String> words = {};

@@ -1604,6 +1604,17 @@ static bool bindings_is_function(const Bindings *b, const C_Type *t) {
     return t && t->kind == C_FUNCTION;
 }
 
+// Whether `t` is plain char, itself or a typedef of it through any
+// typedefs (GLchar), which is u8 as text (spec 10.10).
+static bool bindings_is_plain_char(const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED) {
+        const Bind_Decl *d = &b->decls.data[t->decl];
+        if (d->kind != DECL_TYPEDEF) return false;
+        t = d->type;
+    }
+    return t && t->kind == C_INT && t->is_char;
+}
+
 // Whether `t` is written as a procedure type's own text, which a pointer
 // to it, an array of it and a procedure's result put in parentheses:
 // (s32) -> s32 #c_call, for a pointer to a C_FUNCTION.
@@ -1708,6 +1719,9 @@ String bindings_rig_type(Arena *a, const Bindings *b, const C_Type *t, bool elem
         return bindings_procedure_type(a, b, t);
     case C_NAMED: {
         const Bind_Decl *d = &b->decls.data[t->decl];
+        // A typedef of plain char is u8 as text, as char is: a string
+        // literal passes for a const GLchar *.
+        if (element_of_text && bindings_is_plain_char(b, t)) return str("u8");
         // An enum with no name, its members' constants alone: its type.
         if (d->kind == DECL_ENUM && !d->rig_name.count) return str(bindings_enum_type(d));
         return d->rig_name;

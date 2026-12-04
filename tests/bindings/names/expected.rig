@@ -38,3 +38,9 @@ Entry :: enum s32 {
 
 main_ :: 0;
 other :: 1;
+set_context :: (context_: s32) #foreign names;
+Cb :: (context_: s32, string_: *u8) #c_call;
+
+Hooks :: struct {
+    on: (context_: s32, it: s32) #c_call;
+}

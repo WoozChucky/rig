@@ -1,8 +1,9 @@
 // Functions (spec 10.10): variadic ones, unnamed parameters, arrays as
 // pointers, no prototype, structs by value, a function returning a
-// function pointer, a typedef of void; and the ones skipped: a va_list's,
-// static inline, a variable, long double, another calling convention,
-// main and __rig_, and a struct the header doesn't define passed by value.
+// function pointer, a typedef of void, one of char; and the ones skipped:
+// a va_list's, static inline, a variable, long double, another calling
+// convention, main and __rig_, and a struct the header doesn't define
+// passed by value.
 #include <stdarg.h>
 
 int sum(int count, ...);
@@ -39,6 +40,18 @@ int (*get_cb(void))(int);
 typedef void GLvoid;
 GLvoid *gl_map(const GLvoid *data);
 GLvoid gl_flush(int mode);
+
+// A typedef of plain char, through any typedefs, is u8 as a pointer's
+// target or an array's element, as char is, so a string literal passes
+// for a const GLchar *; anywhere else it's the typedef.
+typedef char GLchar;
+typedef GLchar GLtext;
+void shader(const GLchar *src);
+void shaders(int count, const GLchar *const *sources);
+typedef struct Label {
+    GLtext text[8];
+    GLchar first;
+} Label;
 
 // A struct the header declares but doesn't define has no size C could
 // pass it with by value, as a parameter or a result, itself, through a

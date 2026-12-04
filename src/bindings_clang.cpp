@@ -269,6 +269,14 @@ static C_Type *clang_function_of(C_Type *t) {
     return t && t->kind == C_FUNCTION ? t : nullptr;
 }
 
+// The C_FUNCTION `t` is made of through any number of pointers and arrays
+// (an array of function pointers, a pointer to one), or null when it's
+// none: the function whose parameters a declarator of `t` names.
+static C_Type *clang_function_within(C_Type *t) {
+    while (t && (t->kind == C_POINTER || t->kind == C_ARRAY)) t = t->element;
+    return t && t->kind == C_FUNCTION ? t : nullptr;
+}
+
 // Whether `t` is C's va_list (spec 10.10), which is a different type on
 // each system: a char * on Windows; on Linux an array of one struct
 // __va_list_tag, which a parameter has decayed to a pointer to it. So it's
@@ -338,6 +346,48 @@ static bool clang_is_signed(CXTypeKind kind) {
 static void clang_need(Clang_Reader *r, CXType t);
 
 static C_Type *clang_function_type(Clang_Reader *r, CXType t);
+
+// Whether `s` has ":LINE:COL)" at `at`, the end of where clang says a
+// record with no name is.
+static bool clang_location_end(String s, s64 at) {
+    for (s32 number = 0; number < 2; number++) {
+        if (at >= s.count || s.data[at] != ':') return false;
+        s64 digits = ++at;
+        while (at < s.count && s.data[at] >= '0' && s.data[at] <= '9') at++;
+        if (at == digits) return false;
+    }
+    return at < s.count && s.data[at] == ')';
+}
+
+// C's spelling of a type, in the arena, for a skip's reason, its records
+// with no name's places cut to their files' last names, as the header's
+// name is: clang writes "(unnamed at ../t.h:1:20)" with the file as it was
+// given, which the bindings' bytes mustn't depend on (spec 10.10).
+static String clang_reason_spelling(Clang_Reader *r, String spelling) {
+    String out = {};
+    s64 from = 0;
+    for (s64 i = 0; i < spelling.count; i++) {
+        String rest = string_slice(spelling, i, spelling.count - i);
+        bool unnamed = (rest.count >= 8 && memcmp(rest.data, "(unnamed", 8) == 0) ||
+                       (rest.count >= 10 && memcmp(rest.data, "(anonymous", 10) == 0);
+        if (!unnamed) continue;
+        s64 path = i;
+        while (path + 4 <= spelling.count && memcmp(spelling.data + path, " at ", 4) != 0) path++;
+        if (path + 4 > spelling.count) break;
+        path += 4;
+        s64 end = path;
+        while (end < spelling.count && !clang_location_end(spelling, end)) end++;
+        if (end == spelling.count) break;
+        String name = path_last_name(string_slice(spelling, path, end - path), HOST_IS_WINDOWS);
+        out = string_printf(r->a, STR_FMT STR_FMT STR_FMT, STR_ARG(out),
+                            STR_ARG(string_slice(spelling, from, path - from)), STR_ARG(name));
+        from = end;
+        i = end;
+    }
+    if (!from) return spelling;
+    return string_printf(r->a, STR_FMT STR_FMT, STR_ARG(out),
+                         STR_ARG(string_slice(spelling, from, spelling.count - from)));
+}
 
 // `t` as a C_Type (spec 10.10): numbers by their canonical type; void;
 // pointers, arrays and functions, of what they're made of; a struct, union
@@ -439,7 +489,8 @@ static C_Type *clang_type(Clang_Reader *r, CXType t, bool pointed) {
         break;
     }
     out = clang_new_type(r, C_UNSUPPORTED);
-    out->spelling = clang_text(r, api->clang_getTypeSpelling(api->clang_getUnqualifiedType(canonical)));
+    out->spelling =
+        clang_reason_spelling(r, clang_text(r, api->clang_getTypeSpelling(api->clang_getUnqualifiedType(canonical))));
     return out;
 }
 
@@ -567,8 +618,8 @@ static Array<CXCursor> clang_parm_decls(Clang_Reader *r, CXCursor declarator) {
 
 static void clang_param_names(Clang_Reader *r, CXCursor declarator, C_Type *t);
 
-// Names the parameters of `f`, and of each function pointer its result is
-// in turn, from the first `count` of `parms`, the ParmDecls of the
+// Names the parameters of `f`, and of each function pointer (or pointer to
+// one) its result is in turn, from the first `count` of `parms`, the ParmDecls of the
 // declarator that writes them all: libclang visits a function's result
 // before its parameters, so the innermost result's come first and f's own
 // last, `int (*(*F)(int a))(int b)` giving b, then a. A parameter that is a
@@ -576,10 +627,10 @@ static void clang_param_names(Clang_Reader *r, CXCursor declarator, C_Type *t);
 // the count isn't theirs, none is named.
 static void clang_name_functions(Clang_Reader *r, Array<CXCursor> parms, s64 count, C_Type *f) {
     s64 total = 0;
-    for (C_Type *g = f; g; g = clang_function_of(g->result)) total += g->params.count;
+    for (C_Type *g = f; g; g = clang_function_within(g->result)) total += g->params.count;
     if (total != count) return;
     s64 end = count;
-    for (C_Type *g = f; g; g = clang_function_of(g->result)) {
+    for (C_Type *g = f; g; g = clang_function_within(g->result)) {
         s64 start = end - g->params.count;
         for (s64 k = 0; k < g->params.count; k++) {
             g->params[k].name = clang_spelling(r, parms[start + k]);
@@ -590,12 +641,13 @@ static void clang_name_functions(Clang_Reader *r, Array<CXCursor> parms, s64 cou
 }
 
 // A function pointer's parameter names, from the declarator that writes
-// them, `t` its type (or the function's own): a typedef's, a field's or a
-// parameter's ParmDecl children, as `int (*cb)(int level, char *text)` has
-// them, and those of the function pointers among its parameters and its
+// them, `t` its type (or the function's own, or an array of function
+// pointers or a pointer to one, clang_function_within): a typedef's, a
+// field's or a parameter's ParmDecl children, as `int (*cb)(int level,
+// char *text)` and `int (*ops[2])(int a, int b)` have them, and those of the function pointers among its parameters and its
 // result, at every level (clang_name_functions).
 static void clang_param_names(Clang_Reader *r, CXCursor declarator, C_Type *t) {
-    C_Type *f = clang_function_of(t);
+    C_Type *f = clang_function_within(t);
     if (!f) return;
     Array<CXCursor> parms = clang_parm_decls(r, declarator);
     clang_name_functions(r, parms, parms.count, f);
@@ -926,7 +978,7 @@ static void clang_fill_function(Clang_Reader *r, s32 i) {
     }
     // The ParmDecls of the function pointer it returns come before its own
     // (clang_name_functions).
-    if (C_Type *result = clang_function_of(f->result)) {
+    if (C_Type *result = clang_function_within(f->result)) {
         Array<CXCursor> parms = clang_parm_decls(r, c);
         if (parms.count >= f->params.count) clang_name_functions(r, parms, parms.count - f->params.count, result);
         array_free(&parms);

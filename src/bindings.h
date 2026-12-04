@@ -474,9 +474,10 @@ bool rig_name_reserved(String name, const Array<String> *preload_names);
 
 // A C type as Rig writes it, in the arena, from the names bindings_name
 // chose (spec 10.10). `element_of_text`: it's a pointer's target or an
-// array's element, where a plain char is u8, as C keeps text there; it's s8
-// anywhere else, or u8 when char is unsigned (-funsigned-char). A pointer
-// to a function is a #c_call procedure type, which is a pointer already.
+// array's element, where a plain char, or a typedef of one, is u8, as C
+// keeps text there; it's s8 anywhere else, or u8 when char is unsigned
+// (-funsigned-char). A pointer to a function is a #c_call procedure type,
+// which is a pointer already.
 String bindings_rig_type(Arena *a, const Bindings *b, const C_Type *t, bool element_of_text);
 
 // What the file's first lines say (spec 10.10): the --library name, the

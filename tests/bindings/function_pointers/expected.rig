@@ -34,3 +34,11 @@ Deep :: struct {
 }
 
 pick_named :: (which: s32) -> ((code: s32, message: *u8) -> s32 #c_call) #foreign function_pointers;
+Handlers :: #type [2]((a: s32) #c_call);
+
+Named :: struct {
+    ops: [2]((a: s32, b: s32) -> s32 #c_call);
+    pp: *((x: s32) -> s32 #c_call);
+}
+
+pick_far :: (which: s32) -> *((code: s32) -> s32 #c_call) #foreign function_pointers;

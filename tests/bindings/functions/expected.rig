@@ -33,6 +33,16 @@ name_of :: (id: s32) -> *u8 #foreign functions;
 get_cb :: () -> ((s32) -> s32 #c_call) #foreign functions;
 gl_map :: (data: *void) -> *void #foreign functions;
 gl_flush :: (mode: s32) #foreign functions;
+GLchar :: s8;
+GLtext :: GLchar;
+shader :: (src: *u8) #foreign functions;
+shaders :: (count: s32, sources: **u8) #foreign functions;
+
+Label :: struct {
+    text: [8]u8;
+    first: GLchar;
+}
+
 Inc :: struct {}
 IncT :: Inc;
 by_pointer :: (p: *Inc) #foreign functions;
