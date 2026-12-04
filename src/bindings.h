@@ -193,8 +193,9 @@ struct C_Type {
     String spelling;        // C_UNSUPPORTED: C's spelling, for the skip's reason ("long double")
 };
 // A parameter of a C_FUNCTION. Its name is C's, empty when C gives none: a
-// function's are its declaration's; a function pointer's those its
-// declarator writes (int (*cb)(int level)), when it writes one for each.
+// function's are its definition's, else its last declaration's; a function
+// pointer's those its declarator writes (int (*cb)(int level)), when it
+// writes one for each.
 struct C_Param {
     String name;
     C_Type *type;
@@ -245,13 +246,15 @@ enum Decl_Kind { DECL_STRUCT, DECL_UNION, DECL_ENUM, DECL_TYPEDEF, DECL_FUNCTION
 
 // One declaration of the header, or of a system header when a bound one
 // needs it (spec 10.10). A C declaration declared more than once is one
-// Bind_Decl, where it is first declared, with its definition's contents.
+// Bind_Decl, where it is first declared, with its definition's contents, or
+// a function's or variable's last declaration's when it has no definition.
 struct Bind_Decl {
     Decl_Kind kind;
     String c_name;         // a tag's for a tagged record or enum; empty for one without a tag (struct {
                            // ... } and typedef enum { ... } Name, which a typedef names) until named
     bool is_tag;           // a struct, union or enum: its name is in C's tag namespace
-    bool from_system;      // declared in a system header: bound only when needed (spec 10.10)
+    bool from_system;      // declared in a system header: bound only when needed (spec 10.10); a
+                           // function or variable the header declares too is the header's
     bool anonymous_member; // a record that is a struct's or union's anonymous member
     s32 parent;            // a record named only by a field, `struct { int x; } pos;` (or `*pos`, `pos[2]`):
                            // its record; one a typedef names only through a pointer or an array,

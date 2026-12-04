@@ -55,7 +55,9 @@ bool clang_api_load(Arena *a, String path, Clang_Api *api, String *error) {
 // 2. The macros: each object-like macro that isn't empty is declared in a
 //    second translation unit, `static const __typeof__(M) __rig_macro_M =
 //    M;`, which includes the header, and clang evaluates what compiles
-//    (spec 10.10). Its errors only say which macros aren't constants.
+//    (spec 10.10). Its errors only say which macros aren't constants, and
+//    those whose lines an error may have swallowed are declared again in
+//    another.
 // 3. The contents: each declaration's fields, members and types. Types are
 //    read as they're met: a struct, union, enum or typedef the first pass
 //    didn't make, a system header's, gets its Bind_Decl then, at the end of
@@ -65,8 +67,14 @@ bool clang_api_load(Arena *a, String path, Clang_Api *api, String *error) {
 // What the reader keeps of each Bind_Decl beside it, at the same index.
 struct Clang_Decl {
     CXCursor cursor;  // its first declaration (clang's canonical cursor); a macro's definition
+    // A function's or variable's last declaration in a bound file, whose
+    // type is the most complete: clang gives each declaration C's composite
+    // of those before it (int f(); then int f(int x); is a function of an
+    // int, named x).
+    CXCursor last;
     bool filled;      // its contents are read (or it has none to read)
     bool needed;      // a system header's record: needed whole, not only pointed at
+    bool candidate;   // a macro the macro pass evaluates
 };
 
 // The reader's state, for one header.
@@ -85,7 +93,6 @@ struct Clang_Reader {
     // macro pass's literals name their types (records, typedefs) through it.
     Table<s32> by_usr;
     Table<s32> macros;        // a macro's index by its name
-    Array<s32> candidates;    // the macros the macro pass evaluates, the k-th declared on line k + 1
 };
 
 // A CXString's text, copied into the arena; the CXString is disposed of.
@@ -159,7 +166,8 @@ static bool clang_bound(Clang_Reader *r, CXCursor c) {
 
 // A new Bind_Decl of `kind` named `c_name`, made from `c`, its first
 // declaration, at the end of the list: where it is, and whether a system
-// header declares it. Returns its index.
+// header declares it (a function or a variable the header declares again
+// is the header's: clang_declare). Returns its index.
 static s32 clang_decl_new(Clang_Reader *r, Decl_Kind kind, CXCursor c, String c_name) {
     Bind_Decl d = {};
     d.kind = kind;
@@ -173,6 +181,7 @@ static s32 clang_decl_new(Clang_Reader *r, Decl_Kind kind, CXCursor c, String c_
     array_add(&r->out->decls, d);
     Clang_Decl state = {};
     state.cursor = c;
+    state.last = c;
     array_add(&r->state, state);
     return (s32)(r->out->decls.count - 1);
 }
@@ -524,14 +533,20 @@ static void clang_param_names(Clang_Reader *r, CXCursor declarator, C_Type *t) {
 // A macro's Bind_Decl (the first pass): a function-like or empty macro is
 // skipped with its reason, any other is a candidate for the macro pass,
 // not a constant until that pass gives it a value. A macro defined twice is
-// the first's Bind_Decl, the macro pass reading its last definition, which
-// the header leaves in force.
+// the first's Bind_Decl, judged again by each later definition, so the
+// last one, which the header leaves in force and the macro pass reads,
+// decides what it is.
 static void clang_macro_decl(Clang_Reader *r, CXCursor c) {
     String name = clang_spelling(r, c);
-    if (table_get(&r->macros, name)) return;
-    s32 i = clang_decl_new(r, DECL_MACRO, c, name);
-    table_put(&r->macros, name, i);
-    r->state[i].filled = true;
+    s32 i = 0;
+    if (s32 *known = table_get(&r->macros, name)) {
+        i = *known;
+    } else {
+        i = clang_decl_new(r, DECL_MACRO, c, name);
+        table_put(&r->macros, name, i);
+        r->state[i].filled = true;
+    }
+    r->state[i].candidate = false;
     if (r->api->clang_Cursor_isMacroFunctionLike(c)) {
         r->out->decls[i].skip_reason = str("a function-like macro");
         return;
@@ -546,14 +561,28 @@ static void clang_macro_decl(Clang_Reader *r, CXCursor c) {
         return;
     }
     r->out->decls[i].skip_reason = str("a macro that isn't a constant");
-    array_add(&r->candidates, i);
+    r->state[i].candidate = true;
+}
+
+// A function or variable at `c`, one of its declarations in a bound file:
+// the last met is the one its type is read from. One a system header
+// declared first is the header's all the same (spec 10.10), where the
+// header first declares it.
+static void clang_redeclare(Clang_Reader *r, s32 i, CXCursor c) {
+    r->state[i].last = c;
+    Bind_Decl *d = &r->out->decls[i];
+    if (!d->from_system) return;
+    d->from_system = false;
+    u32 line = 0;
+    d->file = clang_text(r, r->api->clang_getFileName(clang_file(r, c, &line)));
+    d->line = (s32)line;
 }
 
 // The first pass at a cursor of the translation unit, or a record's own
 // record or enum: its Bind_Decl, and those of the records and enums
 // declared inside it (C puts their names in the file's scope), after it, in
 // order. A function's static or inline is taken from every declaration of
-// it.
+// it, its type from the last (clang_redeclare).
 static void clang_declare(Clang_Reader *r, CXCursor c) {
     const Clang_Api *api = r->api;
     bool made = false;
@@ -579,13 +608,14 @@ static void clang_declare(Clang_Reader *r, CXCursor c) {
         break;
     case CXCursor_FunctionDecl: {
         s32 i = clang_plain_decl(r, c, DECL_FUNCTION, &made);
+        clang_redeclare(r, i, c);
         if (api->clang_Cursor_getStorageClass(c) == CX_SC_Static || api->clang_Cursor_isFunctionInlined(c)) {
             r->out->decls[i].is_static_or_inline = true;
         }
         break;
     }
     case CXCursor_VarDecl:
-        clang_plain_decl(r, c, DECL_VARIABLE, &made);
+        clang_redeclare(r, clang_plain_decl(r, c, DECL_VARIABLE, &made), c);
         break;
     case CXCursor_MacroDefinition:
         clang_macro_decl(r, c);
@@ -795,12 +825,12 @@ static void clang_fill_typedef(Clang_Reader *r, s32 i) {
 
 // The third pass for a function: its type, its parameters' names (and
 // those of the function pointers they are), from its definition when the
-// header has one, else its first declaration, and whether it's of C's
+// header has one, else its last declaration, and whether it's of C's
 // calling convention, the platform's.
 static void clang_fill_function(Clang_Reader *r, s32 i) {
     const Clang_Api *api = r->api;
     CXCursor c = api->clang_getCursorDefinition(r->state[i].cursor);
-    if (api->clang_Cursor_isNull(c)) c = r->state[i].cursor;
+    if (api->clang_Cursor_isNull(c)) c = r->state[i].last;
     CXType type = api->clang_getCursorType(c);
     C_Type *f = clang_function_type(r, type);
     r->out->decls[i].type = f;
@@ -834,7 +864,7 @@ static void clang_fill(Clang_Reader *r, s32 i) {
         clang_fill_function(r, i);
         break;
     case DECL_VARIABLE: {
-        C_Type *type = clang_type(r, r->api->clang_getCursorType(r->state[i].cursor), false);
+        C_Type *type = clang_type(r, r->api->clang_getCursorType(r->state[i].last), false);
         r->out->decls[i].type = type;
         break;
     }
@@ -1095,71 +1125,96 @@ static void clang_macro_value(Clang_Reader *r, s32 i, CXCursor var) {
 // still compile, with no limit on the errors before clang stops
 // (-ferror-limit=0). `args` are the header's own, so the macros mean what
 // they meant there, and then -w: no warning of these lines (each variable
-// is unused) becomes an error, though the user's -Werror asks for it.
+// is unused) becomes an error, though the user's -Werror asks for it; and
+// -Wno-fatal-errors: no error is fatal, though the user's -Wfatal-errors
+// asks for it, since after a fatal error clang goes on but reports no
+// other, and a later line that doesn't compile would look as if it did
+// (`#define COMMA 1, 2` would be 1).
 // Before the lines, each predefined macro whose value is where or when it
 // is expanded, never the header's (the pass's file name and lines, the
-// day), is made a name nothing declares, so a macro that uses one, itself
-// or through another, is an error on its line: it would be a wrong
-// constant, and __DATE__ would make the bindings' bytes depend on the day
-// they're made.
-static const char *const clang_place_macros[] = {"__FILE__", "__FILE_NAME__", "__BASE_FILE__", "__LINE__",
-                                                 "__DATE__", "__TIME__",      "__TIMESTAMP__", "__COUNTER__",
-                                                 "__INCLUDE_LEVEL__"};
+// day), and each builtin function of the same meaning, is made a name
+// nothing declares, so a macro that uses one, itself or through another, is
+// an error on its line: it would be a wrong constant, and __DATE__ would
+// make the bindings' bytes depend on the day they're made.
+static const char *const clang_place_macros[] = {
+    "__FILE__", "__FILE_NAME__", "__BASE_FILE__", "__LINE__", "__DATE__", "__TIME__", "__TIMESTAMP__",
+    "__COUNTER__", "__INCLUDE_LEVEL__",
+    "__builtin_LINE", "__builtin_COLUMN", "__builtin_FILE", "__builtin_FILE_NAME", "__builtin_FUNCTION"};
 
-static void clang_macro_pass(Clang_Reader *r, CXIndex index, String header, Array<const char *> args) {
+// A candidate's line in one translation unit of the macro pass.
+struct Clang_Macro_Line {
+    bool failed;    // an error where a macro expands on it
+    bool declared;  // its variable is among the translation unit's declarations
+    CXCursor var;
+};
+
+// One translation unit of the macro pass, for `macros`, candidates in
+// order, each on a line of its own after the lines of clang_place_macros. A
+// candidate whose line has its variable and no error gets its value. One
+// whose line doesn't keeps its reason when that is its own doing: its line
+// has its variable, so clang read the line as a declaration of its own and
+// its errors are its tokens', or the candidate before it compiled, or there
+// is none. Any other, whose line has no variable after a line that failed,
+// may have been swallowed by that line: clang recovers from an error by
+// skipping to the bracket that closes the one left open, so `#define LP (`
+// makes the lines after it the contents of its parentheses. It's put in
+// *retry, for another translation unit without the lines that failed. The
+// first candidate that doesn't compile is always its own doing, so *retry
+// is shorter than `macros`. When nothing of the translation unit can be
+// trusted, clang couldn't make it or it has a fatal error, after which
+// clang reports no other (an #error of the header's that only this
+// translation unit meets), every candidate keeps its reason, and none is
+// retried.
+static void clang_macro_run(Clang_Reader *r, CXIndex index, Array<const char *> args, Array<s32> macros,
+                            Array<s32> *retry) {
     const Clang_Api *api = r->api;
-    if (!r->candidates.count) return;
-    // The lines the unsaved file holds, and whether each has an error.
-    Array<bool> failed = {};
     Array<u8> text = {};
+    u32 first_line = 1;  // the first candidate's
     for (const char *macro : clang_place_macros) {
         String line = string_printf(r->a, "#define %s __rig_not_a_constant\n", macro);
         for (s64 b = 0; b < line.count; b++) array_add(&text, line.data[b]);
-        array_add(&failed, false);
+        first_line++;
     }
-    for (s64 k = 0; k < r->candidates.count; k++) {
-        String name = r->out->decls[r->candidates[k]].c_name;
+    Array<Clang_Macro_Line> lines = {};
+    for (s64 k = 0; k < macros.count; k++) {
+        String name = r->out->decls[macros[k]].c_name;
         String line = string_printf(r->a, "static const __typeof__(" STR_FMT ") __rig_macro_" STR_FMT " = " STR_FMT
                                     ";\n", STR_ARG(name), STR_ARG(name), STR_ARG(name));
         for (s64 b = 0; b < line.count; b++) array_add(&text, line.data[b]);
-        array_add(&failed, false);
+        array_add(&lines, Clang_Macro_Line{});
     }
-    Array<const char *> pass_args = {};
-    for (s64 k = 0; k < args.count; k++) array_add(&pass_args, args[k]);
-    array_add(&pass_args, "-w");
-    array_add(&pass_args, "-ferror-limit=0");
-    array_add(&pass_args, "-include");
-    array_add(&pass_args, string_cstr(r->a, path_absolute(r->a, os_current_directory(r->a), header, HOST_IS_WINDOWS)));
     const char *name = "__rig_bindings_macros.c";
     CXUnsavedFile file = {name, (const char *)text.data, (unsigned long)text.count};
     CXTranslationUnit tu = nullptr;
-    CXErrorCode code = api->clang_parseTranslationUnit2(index, name, pass_args.data, (int)pass_args.count, &file, 1,
+    CXErrorCode code = api->clang_parseTranslationUnit2(index, name, args.data, (int)args.count, &file, 1,
                                                         CXTranslationUnit_SkipFunctionBodies, &tu);
-    array_free(&pass_args);
     if (code != CXError_Success) {
-        // Every candidate keeps its reason: none can be evaluated.
-        array_free(&failed);
+        array_free(&lines);
         array_free(&text);
         return;
     }
-    // The lines of the unsaved file with an error where a macro expands
-    // there: an error inside the macro's body is in the header, where it's
-    // spelled, but expanded on the macro's own line (a macro naming a type
-    // makes `= int;`, the error at the int; `#define COMMA 1, 2` makes a
-    // declaration of a `2`).
+    // The lines with an error where a macro expands there: an error inside
+    // the macro's body is in the header, where it's spelled, but expanded
+    // on the macro's own line (a macro naming a type makes `= int;`, the
+    // error at the int; `#define COMMA 1, 2` makes a declaration of a `2`).
+    bool fatal = false;
     CXFile main_file = api->clang_getFile(tu, name);
     unsigned diagnostics = api->clang_getNumDiagnostics(tu);
     for (unsigned k = 0; k < diagnostics; k++) {
         CXDiagnostic d = api->clang_getDiagnostic(tu, k);
+        CXDiagnosticSeverity severity = api->clang_getDiagnosticSeverity(d);
         CXFile in = nullptr;
         unsigned line = 0, column = 0, offset = 0;
         api->clang_getExpansionLocation(api->clang_getDiagnosticLocation(d), &in, &line, &column, &offset);
-        if (api->clang_getDiagnosticSeverity(d) >= CXDiagnostic_Error && api->clang_File_isEqual(in, main_file) &&
-            line >= 1 && line <= (unsigned)failed.count) {
-            failed[line - 1] = true;
+        fatal = fatal || severity == CXDiagnostic_Fatal;
+        if (severity >= CXDiagnostic_Error && api->clang_File_isEqual(in, main_file) && line >= first_line &&
+            line - first_line < (unsigned)lines.count) {
+            lines[line - first_line].failed = true;
         }
         api->clang_disposeDiagnostic(d);
     }
+    // Each candidate's variable, on its own line: one a macro's body names
+    // on another line isn't its.
     Array<CXCursor> children = clang_children(r, api->clang_getTranslationUnitCursor(tu));
     String prefix = str("__rig_macro_");
     for (s64 k = 0; k < children.count; k++) {
@@ -1171,13 +1226,46 @@ static void clang_macro_pass(Clang_Reader *r, CXIndex index, String header, Arra
         String var = clang_spelling(r, c);
         if (var.count <= prefix.count || !string_eq(string_slice(var, 0, prefix.count), prefix)) continue;
         s32 *i = table_get(&r->macros, string_slice(var, prefix.count, var.count - prefix.count));
-        if (!i || line < 1 || line > (u32)failed.count || failed[line - 1]) continue;
-        clang_macro_value(r, *i, c);
+        if (!i || line < first_line || line - first_line >= (u32)lines.count || macros[line - first_line] != *i) {
+            continue;
+        }
+        lines[line - first_line].declared = true;
+        lines[line - first_line].var = c;
+    }
+    bool before_compiled = true;
+    for (s64 k = 0; k < lines.count && !fatal; k++) {
+        bool compiled = lines[k].declared && !lines[k].failed;
+        if (compiled) clang_macro_value(r, macros[k], lines[k].var);
+        else if (!lines[k].declared && !before_compiled) array_add(retry, macros[k]);
+        before_compiled = compiled;
     }
     array_free(&children);
-    array_free(&failed);
+    array_free(&lines);
     array_free(&text);
     api->clang_disposeTranslationUnit(tu);
+}
+
+// The macro pass over every candidate, a translation unit for them, then
+// one for those to retry, and so on until none is left.
+static void clang_macro_pass(Clang_Reader *r, CXIndex index, String header, Array<const char *> args) {
+    Array<s32> macros = {};
+    for (s32 i = 0; i < (s32)r->state.count; i++) {
+        if (r->state[i].candidate) array_add(&macros, i);
+    }
+    Array<const char *> pass_args = {};
+    for (s64 k = 0; k < args.count; k++) array_add(&pass_args, args[k]);
+    array_add(&pass_args, "-w");
+    array_add(&pass_args, "-Wno-fatal-errors");
+    array_add(&pass_args, "-ferror-limit=0");
+    array_add(&pass_args, "-include");
+    array_add(&pass_args, string_cstr(r->a, path_absolute(r->a, os_current_directory(r->a), header, HOST_IS_WINDOWS)));
+    while (macros.count) {
+        Array<s32> retry = {};
+        clang_macro_run(r, index, pass_args, macros, &retry);
+        array_free(&macros);
+        macros = retry;
+    }
+    array_free(&pass_args);
 }
 
 bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<String> args, String resource_dir,
@@ -1259,7 +1347,6 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
         }
     }
     array_free(&r.state);
-    array_free(&r.candidates);
     table_free(&r.by_decl);
     table_free(&r.by_usr);
     table_free(&r.macros);

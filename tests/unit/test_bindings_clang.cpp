@@ -408,11 +408,14 @@ TEST(read_enums) {
 }
 
 // Functions and function pointers: variadic, a va_list parameter (a
-// different type on each system), static inline, a variable, unnamed
-// parameters, arrays decayed to pointers, a function returning a function
-// pointer, the names of a typedef's and a parameter's function pointer,
-// int f() taking nothing, long double, which Rig has no type for, and a
-// function and a function pointer of another calling convention than C's.
+// different type on each system), static inline, inline alone, static alone
+// and static only in a first declaration, a variable, unnamed parameters,
+// arrays decayed to pointers, a function returning a function pointer, the
+// names of a typedef's and a parameter's function pointer, int f() taking
+// nothing, long double, which Rig has no type for, a function and a
+// function pointer of another calling convention than C's, and a function
+// and a variable declared again more completely, read from their last
+// declaration.
 TEST(read_functions) {
     Arena a = arena_make();
     Bindings b = {};
@@ -436,7 +439,17 @@ TEST(read_functions) {
                           "#else\n"
                           "void __attribute__((ms_abi)) other(int x);\n"
                           "typedef void (__attribute__((ms_abi)) *OtherCb)(int);\n"
-                          "#endif\n",
+                          "#endif\n"
+                          "inline int inline_only(int x) { return x; }\n"
+                          "static int static_only(int x);\n"
+                          "static int redecl(int);\n"
+                          "int redecl(int x);\n"
+                          "int later_proto();\n"
+                          "int later_proto(int x, double y);\n"
+                          "int later_named(int, int);\n"
+                          "int later_named(int x, int y);\n"
+                          "extern int later_size[];\n"
+                          "extern int later_size[3];\n",
                           &b);
     const Bind_Decl *sum = bindings_test_decl(&b, DECL_FUNCTION, "sum");
     CHECK(sum->type && sum->type->variadic && sum->type->params.count == 1);
@@ -514,6 +527,30 @@ TEST(read_functions) {
     CHECK(!bindings_test_decl(&b, DECL_FUNCTION, "other")->c_calling_convention);
     const C_Type *other_cb = bindings_test_decl(&b, DECL_TYPEDEF, "OtherCb")->type;
     CHECK(other_cb && other_cb->kind == C_POINTER && other_cb->element->kind == C_UNSUPPORTED);
+
+    // Static or inline in any declaration: neither is exported.
+    const char *not_exported[] = {"inline_only", "static_only", "redecl"};
+    for (const char *name : not_exported) CHECK(bindings_test_decl(&b, DECL_FUNCTION, name)->is_static_or_inline);
+    // Declared again, with a prototype or with names: the last declaration
+    // says what C's composite type is, and names the parameters.
+    const Bind_Decl *redecl = bindings_test_decl(&b, DECL_FUNCTION, "redecl");
+    CHECK_EQ(redecl->param_names.count, 1);
+    if (redecl->param_names.count == 1) CHECK_STR(redecl->param_names.data[0], "x");
+    const Bind_Decl *later_proto = bindings_test_decl(&b, DECL_FUNCTION, "later_proto");
+    CHECK(later_proto->type && later_proto->type->params.count == 2);
+    if (later_proto->type && later_proto->type->params.count == 2) {
+        CHECK(bindings_test_int(bindings_test_param(later_proto, 0), 4, true, false));
+        CHECK(bindings_test_param(later_proto, 1)->kind == C_FLOAT && bindings_test_param(later_proto, 1)->size == 8);
+        CHECK_STR(later_proto->type->params.data[1].name, "y");
+    }
+    const Bind_Decl *later_named = bindings_test_decl(&b, DECL_FUNCTION, "later_named");
+    CHECK_EQ(later_named->param_names.count, 2);
+    if (later_named->param_names.count == 2) {
+        CHECK_STR(later_named->param_names.data[0], "x");
+        CHECK_STR(later_named->param_names.data[1], "y");
+    }
+    const C_Type *later_size = bindings_test_decl(&b, DECL_VARIABLE, "later_size")->type;
+    CHECK(later_size && later_size->kind == C_ARRAY && later_size->count == 3);
     arena_free(&a);
 }
 
@@ -530,9 +567,12 @@ static const Bind_Decl *bindings_test_macro(const Bindings *b, const char *name,
 // Macros (Decision 11): integers, signed and unsigned, at their value;
 // floats, a float's at a float's precision; strings, a control byte kept
 // and a zero byte refused; compound literals, nested and through a
-// function-like macro, typed by what they're written with; expressions and
-// macros naming macros and enum members; a macro defined twice; and the
-// macros that aren't constants, each with its reason.
+// function-like macro, typed by what they're written with, a typedef or a
+// tag, with float fields; expressions and macros naming macros and enum
+// members; a macro defined twice, its last definition deciding what it is;
+// the macros that aren't constants, each with its reason; and the macros
+// after one whose brackets don't close, which clang's recovery from it
+// would swallow.
 TEST(read_macros) {
     Arena a = arena_make();
     Bindings b = {};
@@ -586,7 +626,37 @@ TEST(read_macros) {
                           "#define TWICE 1\n"
                           "#undef TWICE\n"
                           "int after_twice(void);\n"
-                          "#define TWICE 2\n",
+                          "#define TWICE 2\n"
+                          "#define BLINE __builtin_LINE()\n"
+                          "#define BCOL __builtin_COLUMN()\n"
+                          "#define BFILE __builtin_FILE()\n"
+                          "#define FILE_NAME_M __FILE_NAME__\n"
+                          "#define BASE_FILE_M __BASE_FILE__\n"
+                          "#define TIMESTAMP_M __TIMESTAMP__\n"
+                          "#define LEVEL_M __INCLUDE_LEVEL__\n"
+                          "#define LATE\n"
+                          "#undef LATE\n"
+                          "#define LATE 5\n"
+                          "#define LATE_FN 5\n"
+                          "#undef LATE_FN\n"
+                          "#define LATE_FN(a) a\n"
+                          "typedef union U { int i; float f; } U;\n"
+                          "typedef struct WithPtr { int *p; } WithPtr;\n"
+                          "typedef struct WithBool { int a; _Bool b; } WithBool;\n"
+                          "typedef struct WithEnum { enum Member m; } WithEnum;\n"
+                          "typedef struct V2 { float x, y; } V2;\n"
+                          "#define ULIT (U){ 1 }\n"
+                          "#define PTRLIT (WithPtr){ 0 }\n"
+                          "#define BOOLLIT (WithBool){ 1, 1 }\n"
+                          "#define ENUMLIT (WithEnum){ 1 }\n"
+                          "#define V2LIT (V2){ 1, 2.5 }\n"
+                          "#define TAGLIT (struct Vec){ 1, 2 }\n"
+                          "#define LP (\n"
+                          "#define AFTER_LP 1\n"
+                          "#define LB {\n"
+                          "#define AFTER_LB 2\n"
+                          "#define RB }\n"
+                          "#define AFTER_RB 3\n",
                           &b);
     CHECK_EQ(bindings_test_macro(&b, "ANSWER", VALUE_INT)->value.i, 42);
     CHECK_EQ(bindings_test_decl(&b, DECL_MACRO, "ANSWER")->line, 8);
@@ -648,9 +718,21 @@ TEST(read_macros) {
         CHECK_EQ(row->elements.data[0].type_decl, -1);
         CHECK_EQ(row->elements.data[0].elements.count, 3);
     }
+    // Float fields, each a float's value.
+    const C_Value *v2 = &bindings_test_macro(&b, "V2LIT", VALUE_LITERAL)->value;
+    CHECK_EQ(v2->elements.count, 2);
+    if (v2->elements.count == 2) {
+        CHECK(v2->elements.data[0].kind == VALUE_FLOAT32 && v2->elements.data[0].f == 1.0);
+        CHECK(v2->elements.data[1].kind == VALUE_FLOAT32 && v2->elements.data[1].f == 2.5);
+    }
+    // Written with the struct's tag: a literal of the struct itself.
+    const C_Value *tag_literal = &bindings_test_macro(&b, "TAGLIT", VALUE_LITERAL)->value;
+    CHECK_EQ(tag_literal->type_decl, bindings_test_find(&b, DECL_STRUCT, "Vec"));
+    CHECK_EQ(tag_literal->elements.count, 2);
     // A designator, a brace left out, a struct with bit-fields (C stores
-    // 1 of the 9 in its 3 bits).
-    const char *cant_hold[] = {"DESIG", "ELIDED", "BITLIT"};
+    // 1 of the 9 in its 3 bits), a union, and fields that are a pointer, a
+    // _Bool or an enum, which Rig writes otherwise than as C's numbers.
+    const char *cant_hold[] = {"DESIG", "ELIDED", "BITLIT", "ULIT", "PTRLIT", "BOOLLIT", "ENUMLIT"};
     for (const char *name : cant_hold) {
         const Bind_Decl *m = bindings_test_decl(&b, DECL_MACRO, name);
         CHECK_STR(m->skip_reason, "a compound literal Rig's constants can't hold");
@@ -664,13 +746,22 @@ TEST(read_macros) {
     CHECK_EQ(bindings_test_macro(&b, "NEGHEX", VALUE_UNSIGNED)->value.u, 2147483648ull);
     // A type, a function, a pointer, an array's literal, which C
     // initializes no array with, a comma's two values, whose line doesn't
-    // compile, and the predefined macros whose value is where or when
-    // they're expanded, through another macro too.
-    const char *not_constant[] = {"TYPEISH", "FNNAME", "PTR",    "ARRAY",   "COMMA",   "FILE_M",
-                                  "LINE_M",  "DATE_M", "TIME_M", "COUNT_M", "VIA_LINE"};
+    // compile, the predefined macros and the builtin functions whose value
+    // is where or when they're expanded, through another macro too, and
+    // brackets that don't close.
+    const char *not_constant[] = {"TYPEISH",     "FNNAME",      "PTR",         "ARRAY",   "COMMA",    "FILE_M",
+                                  "LINE_M",      "DATE_M",      "TIME_M",      "COUNT_M", "VIA_LINE", "BLINE",
+                                  "BCOL",        "BFILE",       "FILE_NAME_M", "BASE_FILE_M", "TIMESTAMP_M",
+                                  "LEVEL_M",     "LP",          "LB",          "RB"};
     for (const char *name : not_constant) {
-        CHECK_STR(bindings_test_decl(&b, DECL_MACRO, name)->skip_reason, "a macro that isn't a constant");
+        const Bind_Decl *m = bindings_test_decl(&b, DECL_MACRO, name);
+        CHECK_STR(m->skip_reason, "a macro that isn't a constant");
     }
+    // The macros after an unclosed bracket, which clang's recovery from
+    // that line swallows, are read again without it.
+    CHECK_EQ(bindings_test_macro(&b, "AFTER_LP", VALUE_INT)->value.i, 1);
+    CHECK_EQ(bindings_test_macro(&b, "AFTER_LB", VALUE_INT)->value.i, 2);
+    CHECK_EQ(bindings_test_macro(&b, "AFTER_RB", VALUE_INT)->value.i, 3);
     CHECK_STR(bindings_test_decl(&b, DECL_MACRO, "LD")->skip_reason, "'long double', which Rig has no type for");
     CHECK_STR(bindings_test_decl(&b, DECL_MACRO, "EMPTY")->skip_reason, "an empty macro");
     CHECK_STR(bindings_test_decl(&b, DECL_MACRO, "FL")->skip_reason, "a function-like macro");
@@ -684,6 +775,38 @@ TEST(read_macros) {
     CHECK_EQ(bindings_test_macro(&b, "TWICE", VALUE_INT)->value.i, 2);
     CHECK_EQ(bindings_test_decl(&b, DECL_MACRO, "TWICE")->line, 47);
     CHECK(bindings_test_find(&b, DECL_MACRO, "TWICE") < bindings_test_find(&b, DECL_FUNCTION, "after_twice"));
+    // Its last definition decides what it is: empty, then 5, is 5; 5, then
+    // function-like, is function-like.
+    CHECK_EQ(bindings_test_macro(&b, "LATE", VALUE_INT)->value.i, 5);
+    CHECK_STR(bindings_test_decl(&b, DECL_MACRO, "LATE_FN")->skip_reason, "a function-like macro");
+    arena_free(&a);
+}
+
+// More errors in the macro pass than clang's limit, 20, before a constant:
+// clang goes on to its line.
+TEST(read_macros_past_error_limit) {
+    Arena a = arena_make();
+    String text = {};
+    for (s32 k = 1; k <= 25; k++) text = string_printf(&a, STR_FMT "#define T%d int\n", STR_ARG(text), k);
+    text = string_printf(&a, STR_FMT "#define AFTER 5\n", STR_ARG(text));
+    Bindings b = {};
+    bindings_test_read_ok(&a, "error_limit", string_cstr(&a, text), &b);
+    CHECK_STR(bindings_test_decl(&b, DECL_MACRO, "T25")->skip_reason, "a macro that isn't a constant");
+    CHECK_EQ(bindings_test_macro(&b, "AFTER", VALUE_INT)->value.i, 5);
+    arena_free(&a);
+}
+
+// The user's -Wfatal-errors makes no fatal error of the macro pass's, which
+// would hide the errors of the lines after it: COMMA's line, which doesn't
+// compile, isn't taken for its first value, and AFTER is still read.
+TEST(read_macros_with_fatal_errors) {
+    Arena a = arena_make();
+    Bindings b = {};
+    bindings_test_read_ok(&a, "fatal_errors",
+                          "#define TYPEISH int\n#define COMMA 1, 2\n#define AFTER 3\nint f(void);\n", &b,
+                          "-Wfatal-errors");
+    CHECK_STR(bindings_test_decl(&b, DECL_MACRO, "COMMA")->skip_reason, "a macro that isn't a constant");
+    CHECK_EQ(bindings_test_macro(&b, "AFTER", VALUE_INT)->value.i, 3);
     arena_free(&a);
 }
 
@@ -759,20 +882,42 @@ TEST(read_system_types) {
     arena_free(&a);
 }
 
+// A system header's function the header declares again is the header's:
+// bound, where the header declares it, with its names.
+TEST(read_system_function_redeclared) {
+    Arena a = arena_make();
+    Bindings b = {};
+    bindings_test_read_ok(&a, "redeclared",
+                          "#include <stdio.h>\n"
+                          "int puts(const char *s);\n",
+                          &b);
+    const Bind_Decl *puts_decl = bindings_test_decl(&b, DECL_FUNCTION, "puts");
+    CHECK(!puts_decl->from_system);
+    CHECK(bindings_test_ends_with(puts_decl->file, "redeclared.h"));
+    CHECK_EQ(puts_decl->line, 2);
+    CHECK_EQ(puts_decl->param_names.count, 1);
+    if (puts_decl->param_names.count == 1) CHECK_STR(puts_decl->param_names.data[0], "s");
+    arena_free(&a);
+}
+
 // A system header's record needed whole only after the third pass's sweep
 // has passed it is read by another sweep: Inner, made pointed at by f, is
-// needed whole by Outer, which S's field makes after it.
+// needed whole by Outer, which S's field makes after it; sys_t's record,
+// pointed at through its typedef by g, by T's field.
 TEST(read_system_record_needed_late) {
     Arena a = arena_make();
     String sys = path_join(&a, bindings_test_directory(&a), str("sys"));
     CHECK(os_make_directories(sys));
     CHECK(os_write_file(path_join(&a, sys, str("sys_nested.h")),
-                        str("struct Inner { int x; };\nstruct Outer { struct Inner in; };\n")));
+                        str("struct Inner { int x; };\nstruct Outer { struct Inner in; };\n"
+                            "typedef struct { int a; } sys_t;\n")));
     Bindings b = {};
     bindings_test_read_ok(&a, "late",
                           "#include <sys_nested.h>\n"
                           "void f(struct Inner *p);\n"
-                          "struct S { struct Outer o; };\n",
+                          "struct S { struct Outer o; };\n"
+                          "void g(sys_t *p);\n"
+                          "struct T { sys_t s; };\n",
                           &b, string_cstr(&a, string_printf(&a, "-isystem" STR_FMT, STR_ARG(sys))));
     const Bind_Decl *inner = bindings_test_decl(&b, DECL_STRUCT, "Inner");
     CHECK(inner->from_system);
@@ -780,6 +925,11 @@ TEST(read_system_record_needed_late) {
     CHECK_EQ(inner->fields.count, 1);
     if (inner->fields.count == 1) CHECK_STR(inner->fields.data[0].name, "x");
     CHECK_EQ(bindings_test_decl(&b, DECL_STRUCT, "Outer")->size, 4);
+    const Bind_Decl *sys_t = bindings_test_named(&b, bindings_test_decl(&b, DECL_TYPEDEF, "sys_t")->type);
+    CHECK(sys_t->from_system);
+    CHECK_EQ(sys_t->size, 4);
+    CHECK_EQ(sys_t->fields.count, 1);
+    if (sys_t->fields.count == 1) CHECK_STR(sys_t->fields.data[0].name, "a");
     arena_free(&a);
 }
 
