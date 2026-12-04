@@ -94,7 +94,7 @@ if [ -z "$rig_glibc" ] || [ -z "$raylib_glibc" ]; then
     exit 1
 fi
 if [ "$(printf '%s\n%s\n' "$rig_glibc" "$raylib_glibc" | sort -V | tail -1)" != "$rig_glibc" ]; then
-    echo "package_linux.sh: modules/raylib/lib/libraylib.so needs glibc $raylib_glibc, newer than rig's $rig_glibc; run scripts/get_raylib.sh on a system whose glibc is no newer than $rig_glibc" >&2
+    echo "package_linux.sh: modules/raylib/lib/libraylib.so needs glibc $raylib_glibc, newer than rig's $rig_glibc, which would raise the release's; get_raylib.sh links against the glibc of the system it runs on, so run it on an older one, as the release's runner is" >&2
     exit 1
 fi
 # libclang's file, as build.sh names it beside rig: its SONAME,
