@@ -1,9 +1,10 @@
 // Fields aligned beyond their types (spec 10.10), with GCC's attribute,
 // and on Windows with Visual C's __declspec, which clang reads there: a
 // short aligned to 4 that takes the padding Rig puts after the char behind
-// it, so only its offset differs, and an int aligned to 16, which makes its
-// struct 32 bytes. Each struct's first difference is said, on a line of its
-// own, and nothing is written.
+// it, so its struct's size and alignment are Rig's too, and its offset is
+// the first that differs, and an int aligned to 16, which makes its struct
+// 32 bytes. Each struct's first difference is said, on a line of its own,
+// and nothing is written.
 #ifdef _WIN32
 #define ALIGNED(n) __declspec(align(n))
 #else

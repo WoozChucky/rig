@@ -442,7 +442,7 @@ bool bindings_check(Arena *a, const Bindings *b, String output, String library, 
 **Files:**
 - Modify: `src/bindings.h`, `src/bindings.cpp` (parse, then apply after the header is read and before naming), `src/bindings_check.cpp` (the `type` size check).
 - Modify: `tests/unit/test_bindings.cpp`.
-- Create: `tests/bindings/options/` (`skip`, `skip struct`, `type` on a parameter, an unnamed parameter `argN`, `return` and a field, `rename` of a function, a type, a macro, an enum member; golden), and error cases `options_unknown/`, `options_words/`, `options_not_declared/`, `options_twice/`, `options_reserved/`, `options_type_size/`, each with `expected.err`.
+- Create: `tests/bindings/options/` (`skip`, `skip struct`, `type` on a parameter, an unnamed parameter `argN`, `return` and a field, `rename` of a function, a type, a macro, an enum member; golden), and error cases `options_unknown/`, `options_words/`, `options_not_declared/`, `options_twice/`, `options_reserved/`, `options_type_size/`, `options_type_refused/`, each with `expected.err`.
 
 **Interfaces:**
 - Produces:
@@ -467,7 +467,7 @@ bool bindings_apply_options(Arena *a, Bindings *b, String shown, Array<Bindings_
 
 - [ ] **Step 1: Write the failing tests.**
   - Unit: `options_read` (every form of the grammar; blank and `#` lines; CRLF; a BOM; tabs) and `options_errors` (each of Decision 14's file messages, with its line number); `options_apply` on a hand-made model (each kind, `skip` making a user of the skipped type skipped, `rename` reaching `#foreign`'s string, `type` reaching the text) and `options_apply_errors`.
-  - Runner: the cases above. `options_type_size` gives `rig: error: options:2: 'f.x' is a 4-byte 'int' in C, but 'u8' is 1 byte\n`.
+  - Runner: the cases above. `options_type_size` gives `rig: error: options:2: 'f.x' is a 4-byte 'int' in C, but 'u8' is 1 byte\n`. `options_type_refused` (`type S.x Missing`, a name Rig doesn't know) is the case that covers `bindings_check`'s own printing, which no unit test reaches (`check_diagnostics` reads `bindings_check_quiet`): its `expected.err` holds the diagnostic, with its source line and caret, at `out.rig`'s place, then `rig: error: the bindings of header.h don't check as Rig (above); ...`, and `out.rig` is left as it was.
 - [ ] **Step 2: Run them to see them fail.**
 - [ ] **Step 3: Implement.** The options file is read and parsed before libclang is loaded; applied after the header is read. The header comment's `options:` line names its file name and each option's skip says `skipped by NAME:LINE`.
 - [ ] **Step 4: Run everything on both hosts.** Expected: all pass.

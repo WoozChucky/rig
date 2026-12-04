@@ -1249,11 +1249,12 @@ TEST(deterministic) {
 // are given, as the reader would give them.
 
 // The model's text checked as the bindings written to
-// .build/tests/bindings_unit/check.rig, with --library lib: whether it
-// passed, the diagnostics it would print in *diagnostics, and what the
-// command would say after them in *error.
-static bool bindings_model_check(Arena *a, const Bindings *b, String *diagnostics, String *error, String text = {}) {
-    String output = path_join(a, bindings_test_directory(a), str("check.rig"));
+// .build/tests/bindings_unit/check.rig (or to `name` there), with --library
+// lib: whether it passed, the diagnostics it would print in *diagnostics,
+// and what the command would say after them in *error.
+static bool bindings_model_check(Arena *a, const Bindings *b, String *diagnostics, String *error, String text = {},
+                                 const char *name = "check.rig") {
+    String output = path_join(a, bindings_test_directory(a), str(name));
     if (!text.count) text = bindings_model_text(a, b);
     *diagnostics = {};
     *error = {};
@@ -1262,8 +1263,9 @@ static bool bindings_model_check(Arena *a, const Bindings *b, String *diagnostic
 
 // raylib's Color, Vector2, Vector3 and Camera3D, a struct with anonymous
 // members and one named after its field, the bit-fields of bitfield_runs,
-// and an incomplete struct, which only a pointer names: all are laid out by
-// Rig as clang lays them out, and the check says nothing.
+// a run in an anonymous member that isn't at the struct's start, and an
+// incomplete struct, which only a pointer names: all are laid out by Rig as
+// clang lays them out, and the check says nothing.
 TEST(check_accepts) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1317,13 +1319,23 @@ TEST(check_accepts) {
     bindings_model_field(&b, bits, "b", unsigned_type, 35, 5);
     bindings_model_field(&b, bits, "y", int_type, 64);
     bindings_model_field(&b, bits, "z", byte_type, 96, 1);
+    // struct Nest { int k; struct { int x; unsigned a : 3; }; }: the run's
+    // start, byte 4 of its member, is byte 8 of Nest, in C as in Rig.
+    s32 nest = bindings_model_record(&b, DECL_STRUCT, "Nest", 12, 4);
+    s32 nested = bindings_model_record(&b, DECL_STRUCT, "", 8, 4);
+    b.decls[nested].anonymous_member = true;
+    bindings_model_field(&b, nested, "x", int_type, 0);
+    bindings_model_field(&b, nested, "a", unsigned_type, 32, 3);
+    bindings_model_field(&b, nest, "k", int_type, 0);
+    bindings_model_field(&b, nest, "", bindings_model_named(&a, nested), 32);
     s32 handle = bindings_model_decl(&b, DECL_STRUCT, "Handle");
     bindings_model_function_decl(
         &b, "use",
         bindings_model_function(&a, nullptr, false,
                                 {{"h", bindings_model_pointer(&a, bindings_model_named(&a, handle))},
                                  {"anon", bindings_model_named(&a, anon)},
-                                 {"bits", bindings_model_named(&a, bits)}}));
+                                 {"bits", bindings_model_named(&a, bits)},
+                                 {"nest", bindings_model_named(&a, nest)}}));
     bindings_model_name(&a, &b);
     String diagnostics = {}, error = {};
     CHECK(bindings_model_check(&a, &b, &diagnostics, &error));
@@ -1360,7 +1372,10 @@ TEST(check_size) {
 // alike (a field aligned to 4 that takes the padding Rig puts after the
 // next one): its C name and both offsets, in bytes. In a record named after
 // its field, the skip that leaves it out is its outer struct's; a field in
-// an anonymous member is at its member's offset and its own.
+// an anonymous member is at its member's offset and its own. A run of
+// bit-fields that C starts at byte 3, after a char, where Rig puts its
+// [1]u8 at byte 1, is named by its first bit-field, or by its Rig name
+// when that one has none.
 TEST(check_offset) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1385,6 +1400,15 @@ TEST(check_offset) {
     bindings_model_field(&b, member, "y", bindings_model_int(&a, 4, true), 0);
     bindings_model_field(&b, holder, "k", bindings_model_int(&a, 4, true), 0);
     bindings_model_field(&b, holder, "", bindings_model_named(&a, member), 32);
+    s32 late = bindings_model_record(&b, DECL_STRUCT, "Late", 8, 4);
+    bindings_model_field(&b, late, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, late, "a", bindings_model_int(&a, 4, false), 24, 3);
+    bindings_model_field(&b, late, "d", bindings_model_int(&a, 4, true), 32);
+    s32 blank = bindings_model_record(&b, DECL_STRUCT, "Blank", 8, 4);
+    bindings_model_field(&b, blank, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, blank, "", bindings_model_int(&a, 4, true), 24, 3);
+    bindings_model_field(&b, blank, "b", bindings_model_int(&a, 4, true), 27, 2);
+    bindings_model_field(&b, blank, "d", bindings_model_int(&a, 4, true), 32);
     bindings_model_name(&a, &b);
     String diagnostics = {}, error = {};
     CHECK(!bindings_model_check(&a, &b, &diagnostics, &error));
@@ -1394,14 +1418,19 @@ TEST(check_offset) {
                      "h.h's 'Outer_inner' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in "
                      "skip Outer\n"
                      "h.h's 'Holder' puts 'y' at byte 4 in C but 8 in Rig; skip it with the options file, as in skip "
-                     "Holder");
+                     "Holder\n"
+                     "h.h's 'Late' puts 'a' at byte 3 in C but 1 in Rig; skip it with the options file, as in skip "
+                     "Late\n"
+                     "h.h's 'Blank' puts '_bitfields_0' at byte 3 in C but 1 in Rig; skip it with the options file, "
+                     "as in skip Blank");
     arena_free(&a);
 }
 
 // A struct clang aligns otherwise than Rig, its size and fields alike (a
 // struct of two ints aligned to 8): both alignments; and a bit-field
 // sharing its int's storage with a char before it, whose run Rig keeps in
-// bytes, so the struct is aligned to 1 in Rig.
+// bytes, so the struct is aligned to 1 in Rig; and a union, checked as a
+// struct is, that #pragma pack(1) aligns to 1 in C.
 TEST(check_align) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1411,6 +1440,9 @@ TEST(check_align) {
     s32 shared = bindings_model_record(&b, DECL_STRUCT, "Shared", 4, 4);
     bindings_model_field(&b, shared, "c", bindings_model_char(&a), 0);
     bindings_model_field(&b, shared, "a", bindings_model_int(&a, 4, false), 8, 3);
+    s32 either = bindings_model_record(&b, DECL_UNION, "U", 4, 1);
+    bindings_model_field(&b, either, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, either, "i", bindings_model_int(&a, 4, true), 0);
     bindings_model_name(&a, &b);
     String diagnostics = {}, error = {};
     CHECK(!bindings_model_check(&a, &b, &diagnostics, &error));
@@ -1418,7 +1450,8 @@ TEST(check_align) {
     CHECK_STR(error, "h.h's 'Wide' is aligned to 8 bytes in C but 4 in Rig; skip it with the options file, as in skip "
                      "Wide\n"
                      "h.h's 'Shared' is aligned to 4 bytes in C but 1 in Rig; skip it with the options file, as in "
-                     "skip Shared");
+                     "skip Shared\n"
+                     "h.h's 'U' is aligned to 1 byte in C but 4 in Rig; skip it with the options file, as in skip U");
     arena_free(&a);
 }
 
@@ -1441,5 +1474,35 @@ TEST(check_diagnostics) {
                                                          STR_ARG(output))));
     CHECK_STR(error, "the bindings of h.h don't check as Rig (above); skip or rename those declarations with the "
                      "options file");
+    arena_free(&a);
+}
+
+// Wherever the output is, and whatever its name, the check sees its text
+// and nothing else: an output named as the check's own main file would be
+// (in another case too, which Windows' names fold), or with a " or a \ in
+// its name, which the main file's #load escapes, checks clean; and so does
+// one beside a rig.lock that isn't one, which the check never reads.
+TEST(check_output_place) {
+    Arena a = arena_make();
+    Bindings b = {};
+    s32 p = bindings_model_record(&b, DECL_STRUCT, "P", 8, 4);
+    bindings_model_field(&b, p, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, p, "i", bindings_model_int(&a, 4, true), 32);
+    s32 q = bindings_model_record(&b, DECL_STRUCT, "Q", 1, 1);
+    bindings_model_field(&b, q, "c", bindings_model_char(&a), 0);
+    bindings_model_name(&a, &b);
+    const char *names[] = {"__rig_bindings_check.rig", "__RIG_BINDINGS_CHECK.rig", "my\"bindings.rig",
+                           HOST_IS_WINDOWS ? "plain.rig" : "back\\slash.rig", "locked/check.rig"};
+    String locked = path_join(&a, bindings_test_directory(&a), str("locked"));
+    CHECK(os_make_directories(locked));
+    CHECK(os_write_file(path_join(&a, locked, str("rig.lock")), str("bogus line\n")));
+    for (const char *name : names) {
+        String diagnostics = {}, error = {};
+        bool ok = bindings_model_check(&a, &b, &diagnostics, &error, {}, name);
+        if (!ok) fprintf(stderr, "  %s\n", name);
+        CHECK(ok);
+        CHECK_STR(diagnostics, "");
+        CHECK_STR(error, "");
+    }
     arena_free(&a);
 }

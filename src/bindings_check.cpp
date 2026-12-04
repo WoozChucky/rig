@@ -13,9 +13,9 @@
 #include "types.h"  // type_find_member, type_path_offset
 
 // `name`, a file's name, as a Rig string literal, quotes included, in the
-// arena: \ and " escaped, and a line break, which a literal can't hold, as
-// \n or \r; every other byte stands for itself (spec 2.10), as a file's
-// name has it.
+// arena: \ and " escaped, a line feed, which a literal can't hold, as \n,
+// and a carriage return as \r, so the line can't be read as ending there;
+// every other byte stands for itself (spec 2.10), as a file's name has it.
 static String bindings_load_literal(Arena *a, String name) {
     Array<u8> out = {};
     array_add(&out, (u8)'"');
@@ -125,10 +125,16 @@ bool bindings_check_quiet(Arena *a, const Bindings *b, String output, String lib
     String here = os_current_directory(&arena);
     // The main file beside the output, so its #load of the output's name
     // reaches the output's path as given (load_path), which the loader
-    // finds the text for and messages name the file by.
+    // finds the text for and messages name the file by. Its name is never
+    // the output's, as the system compares names: the output's text would
+    // then be the main file's too.
     String name = path_last_name(output, HOST_IS_WINDOWS);
-    String main_path = string_printf(&arena, STR_FMT "__rig_bindings_check.rig",
-                                     STR_ARG(string_slice(output, 0, output.count - name.count)));
+    String main_name = str("__rig_bindings_check.rig");
+    if (string_eq(os_fold_case(&arena, name), os_fold_case(&arena, main_name))) {
+        main_name = str("__rig_bindings_check_main.rig");
+    }
+    String main_path = string_printf(&arena, STR_FMT STR_FMT,
+                                     STR_ARG(string_slice(output, 0, output.count - name.count)), STR_ARG(main_name));
     String main_text = string_printf(&arena,
                                      STR_FMT " :: #system_library \"" STR_FMT "\";\n"
                                      "#load " STR_FMT ";\n"
@@ -142,8 +148,10 @@ bool bindings_check_quiet(Arena *a, const Bindings *b, String output, String lib
         path_absolute(&arena, here, path_join(&arena, path_absolute(&arena, here, main_path, HOST_IS_WINDOWS), str("..")),
                       HOST_IS_WINDOWS);
     Load_Options options = {};
+    bool reached = false;
     options.stdin_for = output;
     options.stdin_text = text;
+    options.stdin_for_reached = &reached;
     options.project = &project;
     Diagnostics d = {};
     Ast_File *tree = load_program(&arena, &d, main_path, main_text, &options);
@@ -164,6 +172,9 @@ bool bindings_check_quiet(Arena *a, const Bindings *b, String output, String lib
         }
     }
     if (ok) {
+        // A program that checked has reached the output, whose text is the
+        // one given: one the check didn't see could pass it otherwise.
+        RIG_ASSERT(reached);
         // The output's structs and unions, by name: the program's own top
         // level, which only the output declares structs in.
         Table<Ast_Struct *> structs = {};
