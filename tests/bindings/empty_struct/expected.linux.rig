@@ -5,6 +5,11 @@
 //
 // skipped:
 //   byval: it passes 'E', an empty struct, by value
+//   zero_byval: it passes 'Z', an empty struct, by value
 
 E :: struct {}
 byptr :: (e: *E) #foreign empty_struct;
+
+Z :: struct {
+    a: [0]s32;
+}

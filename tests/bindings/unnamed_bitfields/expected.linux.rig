@@ -1,0 +1,25 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: unnamed_bitfields
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   p_b3: it passes 'B3', an empty struct, by value
+//   p_bh: it passes 'BH', an empty struct, by value
+
+B3 :: struct {
+    // an unnamed bit-field (3 bits), which Rig doesn't have
+    _bitfields_0: [1]u8;
+}
+
+BH :: struct {
+    inner: B3;
+}
+
+BN :: struct {
+    // bit-fields an unnamed one (3 bits) and on (2 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+p_bn :: (b: BN, x: s32) -> s32 #foreign unnamed_bitfields;
+p_ptr :: (b: *B3) #foreign unnamed_bitfields;

@@ -569,12 +569,46 @@ static void bindings_choose_names(Bindings_Namer *n) {
 // struct isn't said to take or return one), or elsewhere.
 enum Bindings_Use { USE_ELSEWHERE, USE_TAKES, USE_RETURNS, USE_FIELD };
 
+static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool system_v);
+
+// Whether a field of type `t` holds nothing (bindings_record_empty): an
+// array of no elements or of what holds nothing, or such a struct or union.
+static bool bindings_type_empty(const Bindings *b, const C_Type *t, bool system_v) {
+    while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
+    if (!t) return false;
+    if (t->kind == C_ARRAY) return t->count == 0 || bindings_type_empty(b, t->element, system_v);
+    if (t->kind == C_NAMED && bindings_is_record(&b->decls.data[t->decl])) {
+        return bindings_record_empty(b, &b->decls.data[t->decl], system_v);
+    }
+    return false;
+}
+
+// Whether record `d` holds nothing a function can pass: no field (struct
+// E {};), or only fields that hold nothing, an array of none (int a[0];) or
+// an empty struct, and bit-fields of 0 bits, so Rig writes it as a struct
+// of size 0, whatever C's size; or, with `system_v`, only unnamed
+// bit-fields besides, which System V's C passes as nothing (clang's empty
+// record), where Rig would pass their bytes (struct B { int : 3; }).
+// Windows' C passes those bytes, as Rig does. An anonymous member is a
+// field whose struct is checked so.
+static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool system_v) {
+    for (s64 k = 0; k < d->fields.count; k++) {
+        const C_Field *f = &d->fields.data[k];
+        if (f->bit_width >= 0) {
+            if (f->bit_width > 0 && (f->name.count || !system_v)) return false;
+            continue;
+        }
+        if (!bindings_type_empty(b, f->type, system_v)) return false;
+    }
+    return true;
+}
+
 // Why a function, or a function pointer, can't pass `t` by value, as a
 // parameter or its result, or {}: `t` is, through typedefs, a struct or
 // union the header declares but doesn't define (struct Inc;), which has no
-// size C could pass it with, or an empty one, with no field or of size 0
-// (struct E {};, which GNU C makes of size 0 and Windows' C of 4 bytes).
-// Rig writes either as a struct of size 0, which a foreign procedure
+// size C could pass it with, or an empty one (bindings_record_empty, System
+// V's rule on Linux): struct E {};, which GNU C makes of size 0 and
+// Windows' C of 4 bytes, and Rig of size 0, which a foreign procedure
 // refuses to pass.
 static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
     while (t && t->kind == C_NAMED && n->b->decls[t->decl].kind == DECL_TYPEDEF) t = n->b->decls[t->decl].type;
@@ -586,7 +620,7 @@ static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
         return string_printf(n->a, "it passes '" STR_FMT "', a %s the header doesn't define, by value",
                              STR_ARG(d->shown_name), what);
     }
-    if (d->size == 0 || !d->fields.count) {
+    if (d->size == 0 || bindings_record_empty(n->b, d, !HOST_IS_WINDOWS)) {
         return string_printf(n->a, "it passes '" STR_FMT "', an empty %s, by value", STR_ARG(d->shown_name), what);
     }
     return {};

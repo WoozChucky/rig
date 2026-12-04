@@ -1,1 +1,2 @@
 rig: error: header.h's 'E' is 4 bytes in C but 0 in Rig; skip it with the options file, as in skip E
+rig: error: header.h's 'Z' is 4 bytes in C but 0 in Rig; skip it with the options file, as in skip Z
