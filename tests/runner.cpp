@@ -316,7 +316,11 @@
 // after the check's own check (raylib_bindings_check_test), reported as
 // `the bindings check passes a version alone and fails any other byte`: a
 // copy of raylib_linux.rig with another version passes it, and one with a
-// byte changed in its clang arguments or its bindings fails it. On Linux,
+// byte changed in its clang arguments or its bindings fails it. Then
+// examples/'s programs (examples_test), reported as
+// `examples/raylib_window.rig checks`: `RIG check examples/NAME.rig` must
+// print nothing and exit 0 for each. They're checked, never run, as
+// raylib_window's window stays open until it's closed. On Linux,
 // system_library_here's own check, reported as `a system library is a
 // file, not a dangling link or a directory`: it finds libplain.so and the
 // link libnumbered.so.6, but not dangling links or directories of those
@@ -7152,9 +7156,39 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
     return {};
 }
 
+// examples/'s programs, each `RIG check examples/NAME.rig`, which must
+// print nothing and exit 0, so an example a change to rig breaks fails
+// here. They're checked, never run: raylib_window loops until its window
+// is closed. A check needs no library's files (spec 10.6), so this runs
+// on a checkout get_raylib hasn't been run in, and on a Linux without X11.
+// {} when every one checks; otherwise the first that doesn't, and rig's
+// diagnostic, or that examples/ holds no .rig at all.
+static String examples_test(Arena *a, String rig) {
+    Array<String> names = {};
+    if (!os_list_directory(a, str("examples"), &names)) {
+        return string_printf(a, "can't list examples: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = {};
+    s64 checked = 0;
+    for (s64 i = 0; i < names.count && !why.count; i++) {
+        String name = names[i];
+        if (name.count <= 4 || !string_eq(string_slice(name, name.count - 4, 4), str(".rig"))) continue;
+        checked++;
+        String file = string_printf(a, "examples/" STR_FMT, STR_ARG(name));
+        Process_Result r = {};
+        if (!run_check(a, rig, file, false, {}, {}, &r, &why)) break;
+        why = expect_result(a, string_cstr(a, string_printf(a, "rig check " STR_FMT, STR_ARG(file))), &r, 0, {}, {});
+    }
+    array_free(&names);
+    if (!why.count && !checked) return str("examples holds no .rig");
+    return why;
+}
+
 // The raylib section: the module's two committed bindings files, each
 // written again for its own system on either host, since one host's clang
 // writes the other's with --target (spec 10.10), and the check's own check;
+// then examples/'s programs, checked (examples_test), which need no
+// library's files, so they're checked whatever raylib_unavailable says;
 // on Linux, system_library_here's own check; then tests/raylib's programs
 // (raylib_program_test), each named here with whether it opens a window,
 // and reported as tests/raylib/NAME, or, when raylib_unavailable (or, for a
@@ -7192,6 +7226,7 @@ static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s
            raylib_bindings_test(a, rig, "raylib_windows.rig", "x86_64-pc-windows-msvc"), passed, failed);
     report("modules/raylib/raylib_linux.rig is what rig bindings writes",
            raylib_bindings_test(a, rig, "raylib_linux.rig", "x86_64-pc-linux-gnu"), passed, failed);
+    report("examples/raylib_window.rig checks", examples_test(a, rig), passed, failed);
 #ifndef _WIN32
     report("a system library is a file, not a dangling link or a directory", system_library_here_test(a), passed,
            failed);
