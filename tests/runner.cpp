@@ -6672,20 +6672,25 @@ static bool elf_dynamic_names(Arena *a, String path, String *soname, Array<Strin
     return table != 0;
 }
 
-// Whether the system has the library NAME as rig's #system_library finds
-// it (src/library.h's system_library_find): libNAME.so, or libNAME.so.N, N
-// digits alone, in one of the directories glibc is looked for in, those of
-// src/link.cpp's linux_libc_candidates (spec 10.6). The runner doesn't
-// include src/library.cpp, whose library_host_rules needs link.cpp, and
-// with it the linker's functions, which the runner would leave unused.
-static bool system_library_here(Arena *a, const char *name) {
-    const char *directories[] = {"/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu",
-                                 "/lib64"};
+// The directories glibc is looked for in, those of src/link.cpp's
+// linux_libc_candidates (spec 10.6), where #system_library looks.
+static const char *SYSTEM_LIBRARY_DIRECTORIES[] = {"/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib",
+                                                   "/lib/x86_64-linux-gnu", "/lib64"};
+
+// Whether the library NAME is in one of the `count` `directories` as rig's
+// #system_library finds it (src/library.h's system_library_find):
+// libNAME.so, or libNAME.so.N, N digits alone, that is a file, a symbolic
+// link being followed, so a dangling one or a directory by that name isn't
+// the library. The runner doesn't include src/library.cpp, whose
+// library_host_rules needs link.cpp, and with it the linker's functions,
+// which the runner would leave unused.
+static bool system_library_here(Arena *a, const char *name, const char *const *directories, s64 count) {
     String plain = string_printf(a, "lib%s.so", name);
     bool found = false;
-    for (const char *directory : directories) {
+    for (s64 d = 0; d < count && !found; d++) {
+        String directory = str(directories[d]);
         Array<String> names = {};
-        if (os_list_directory(a, str(directory), &names)) {
+        if (os_list_directory(a, directory, &names)) {
             for (s64 i = 0; i < names.count && !found; i++) {
                 String n = names[i];
                 if (n.count < plain.count || memcmp(n.data, plain.data, (size_t)plain.count) != 0) continue;
@@ -6693,13 +6698,41 @@ static bool system_library_here(Arena *a, const char *name) {
                 for (s64 j = plain.count + 1; j < n.count && numbered; j++) {
                     numbered = n.data[j] >= '0' && n.data[j] <= '9';
                 }
-                found = n.count == plain.count || numbered;
+                found = (n.count == plain.count || numbered) && os_is_file(path_join(a, directory, n));
             }
         }
         array_free(&names);
-        if (found) break;
     }
     return found;
+}
+
+// system_library_here's own check, in .build/tests/system_library_here: a
+// file named libplain.so is found, and a link libnumbered.so.6 to the file
+// libnumbered.so.6.0.1; a libgone.so and libgone.so.1 that are dangling
+// links aren't, nor a libdir.so and libdir.so.2 that are directories, as
+// rig's system_library_find takes none of those.
+static String system_library_here_test(Arena *a) {
+    const char *directory = ".build/tests/system_library_here";
+    String dir = str(directory);
+    os_remove_tree(dir);
+    bool made = os_make_directories(path_join(a, dir, str("libdir.so"))) &&
+                os_make_directories(path_join(a, dir, str("libdir.so.2"))) &&
+                os_write_file(path_join(a, dir, str("libplain.so")), {}) &&
+                os_write_file(path_join(a, dir, str("libnumbered.so.6.0.1")), {});
+    const char *links[][2] = {
+        {"libnumbered.so.6", "libnumbered.so.6.0.1"}, {"libgone.so", "nowhere"}, {"libgone.so.1", "nowhere"}};
+    for (s64 i = 0; i < 3 && made; i++) {
+        made = symlink(links[i][1], string_cstr(a, path_join(a, dir, str(links[i][0])))) == 0;
+    }
+    if (!made) return string_printf(a, "couldn't make " STR_FMT "'s files", STR_ARG(dir));
+    const char *found[] = {"plain", "numbered"}, *not_found[] = {"gone", "dir"};
+    for (const char *name : found) {
+        if (!system_library_here(a, name, &directory, 1)) return string_printf(a, "lib%s isn't found", name);
+    }
+    for (const char *name : not_found) {
+        if (system_library_here(a, name, &directory, 1)) return string_printf(a, "lib%s is found", name);
+    }
+    return {};
 }
 #endif
 
@@ -6719,7 +6752,7 @@ static String raylib_unavailable(Arena *a) {
 #ifndef _WIN32
     const char *systems[] = {"X11", "GL"};
     for (const char *name : systems) {
-        if (!system_library_here(a, name)) {
+        if (!system_library_here(a, name, SYSTEM_LIBRARY_DIRECTORIES, 5)) {
             return string_printf(a, "there's no system library '%s' here (raylib needs X11 and GL)", name);
         }
     }
@@ -6829,9 +6862,9 @@ static String raylib_library_test(Arena *a) {
 // or the Windows SDK; with --dynamic raylib, raylib.dll and none but the C
 // runtime's ucrtbase and kernel32. Linux: linked statically it needs no
 // libraylib, and with --dynamic raylib libraylib.so.620; what else it needs
-// is glibc's and the system libraries' module.rig declares, which differ
-// between glibc's releases (2.34 keeps pthread, dl and rt in libc), so they
-// aren't listed.
+// comes from module.rig's #system_library declarations, which this check
+// needn't repeat (only libraylib.so's own are pinned, raylib_library_test),
+// so they aren't listed.
 static String raylib_program_links_test(Arena *a, String program, const char *what, bool dynamic) {
 #ifdef _WIN32
     const char *system[] = {"gdi32.dll", "winmm.dll", "user32.dll", "shell32.dll", "ucrtbase.dll", "kernel32.dll"};
@@ -6987,7 +7020,10 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
         Process_Result ran = {};
         started = run(a, argv, {}, &ran, &why);
         array_free(&argv);
-        if (!started) return why;
+        if (!started) {
+            wrong = with_failure(a, wrong, why);
+            continue;
+        }
         why = expect_result(a, string_cstr(a, string_printf(a, "%s's program", what)), &ran, 0, expected, {});
         if (why.count) {
             wrong = with_failure(a, wrong, why);
@@ -7006,8 +7042,7 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
         Process_Result ran = {};
         started = run_within(a, argv, {}, INTERPRETED_TIMEOUT, &ran, &why);
         array_free(&argv);
-        if (!started) return why;
-        why = expect_result(a, "unit-tests --interpret", &ran, 0, expected, {});
+        if (started) why = expect_result(a, "unit-tests --interpret", &ran, 0, expected, {});
         if (why.count) wrong = with_failure(a, wrong, why);
     }
     if (wrong.count) return wrong;
@@ -7031,7 +7066,7 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
 // The raylib section: the module's two committed bindings files, each
 // written again for its own system on either host, since one host's clang
 // writes the other's with --target (spec 10.10), and the check's own check;
-// then tests/raylib's programs (raylib_program_test), each reported as
+// on Linux, system_library_here's own check; then tests/raylib's programs (raylib_program_test), each reported as
 // tests/raylib/NAME, or, when raylib_unavailable says why it can't be,
 // skipped or failed by raylib_gate. A program whose debugger couldn't be
 // started (and isn't required) is said as SKIP and counted, the rest of it
@@ -7043,6 +7078,10 @@ static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s
            raylib_bindings_test(a, rig, "raylib_windows.rig", "x86_64-pc-windows-msvc"), passed, failed);
     report("modules/raylib/raylib_linux.rig is what rig bindings writes",
            raylib_bindings_test(a, rig, "raylib_linux.rig", "x86_64-pc-linux-gnu"), passed, failed);
+#ifndef _WIN32
+    report("a system library is a file, not a dangling link or a directory", system_library_here_test(a), passed,
+           failed);
+#endif
 
     const char *name = "colors";
     String why = raylib_unavailable(a);
