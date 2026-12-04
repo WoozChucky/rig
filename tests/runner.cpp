@@ -1646,11 +1646,12 @@ static String link_not_at_compile_time_test(Arena *a, String rig) {
 
 #ifdef _WIN32
 // clang's command line for C built against the Windows SDK's headers, as
-// raylib's will be (#259): the C at `source` into `object`, C17 at -O2,
-// every warning an error, for the target rig builds for. Hosted, unlike a
-// test's own C (c_compile_command): it includes stdio.h, whose inline
-// functions define each function of the printf and scanf families it
-// calls, and the options function each reads, in the object.
+// scripts\get_raylib.bat builds raylib's with flags of its own: the C at
+// `source` into `object`, C17 at -O2, every warning an error, for the
+// target rig builds for. Hosted, unlike a test's own C
+// (c_compile_command): it includes stdio.h, whose inline functions define
+// each function of the printf and scanf families it calls, and the options
+// function each reads, in the object.
 // A hosted compile has the unwind information C has on Windows by default,
 // and its object exports nothing.
 static Array<String> sdk_compile_command(String clang, String source, String object) {

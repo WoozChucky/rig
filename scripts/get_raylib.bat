@@ -25,6 +25,9 @@ rem raudio, and rglfw, which compiles GLFW in for Win32, with
 rem PLATFORM_DESKTOP_GLFW and GRAPHICS_API_OPENGL_33, and the Makefile's
 rem -std=c99, -fno-strict-aliasing and, for Windows, UNICODE, with these
 rem differences:
+rem   - no _GNU_SOURCE, which the Makefile defines on every system but
+rem     Linux: it asks glibc for its extensions, and neither the UCRT's
+rem     headers nor raylib's Windows code looks at it;
 rem   - -O2 rather than its -O1, as Rig's runtime is compiled;
 rem   - -w: raylib's warnings are raylib's to fix, not this build's;
 rem   - no -g: Rig promises a library's own symbols, not its source lines;
@@ -51,10 +54,21 @@ rem from, so raylib.dll imports gdi32 winmm user32 shell32 ucrtbase
 rem kernel32: GLFW loads opengl32.dll itself when a window opens. The one
 rem other name it needs is _fltused, which clang's objects ask for when
 rem they use floating point and Visual Studio's runtime would define: an
-rem object of its own defines it, as the runner's test DLLs do.
+rem object of its own defines it, as the runner's test DLLs do. The DLL's
+rem link has /lldignoreenv, as rig's own link does (src\link.cpp): without
+rem it, lld-link adds the options in LINK before its command line's and
+rem those in _LINK_ after them, as link.exe does, and looks for libraries
+rem in LIB's directories, so a developer with one of them set, as a Visual
+rem Studio prompt may have, would get another DLL, or one with Visual
+rem Studio's libraries in it. lld-link /lib, which makes the static library
+rem and the import libraries, reads neither LINK nor _LINK_, finds its
+rem inputs, named by path, before it looks in LIB's directories, and
+rem refuses /lldignoreenv.
 rem
 rem The work is done in .build\raylib, emptied first; the tarball is deleted
-rem when the script ends, however it ends, and the libraries are moved into
+rem when the script ends, whether it succeeds or a step fails (cmd has no
+rem trap, so a run interrupted with Ctrl+C can leave it in .build\raylib,
+rem which the next run empties), and the libraries are moved into
 rem modules\raylib\lib only once both are built, so a failure leaves the
 rem ones there as they were. The pinned clang and lld-link come from
 rem RIG_LLVM_DIR, or else deps\llvm-windows, as the build's do.
@@ -98,7 +112,7 @@ if /i not "%ACTUAL%"=="%SHA256%" goto bad_checksum
 "%SystemRoot%\System32\tar.exe" -xf %WORK%\%ARCHIVE% -C %WORK% raylib-%VERSION%/src raylib-%VERSION%/LICENSE || goto failed
 
 echo compiling raylib %VERSION%
-set FLAGS=-x c --target=x86_64-pc-windows-msvc -std=c99 -O2 -fms-runtime-lib=dll -fno-stack-protector -fno-strict-aliasing -w -DPLATFORM_DESKTOP_GLFW -DGRAPHICS_API_OPENGL_33 -DUNICODE -D_CRT_SECURE_NO_WARNINGS -I%SRC% -I%SRC%\external\glfw\include
+set FLAGS=-x c --target=x86_64-pc-windows-msvc -std=c99 -O2 -fms-runtime-lib=dll -fno-stack-protector -fno-strict-aliasing -w -DPLATFORM_DESKTOP_GLFW -DGRAPHICS_API_OPENGL_33 -DUNICODE -I%SRC% -I%SRC%\external\glfw\include
 set STATIC_OBJECTS=
 set SHARED_OBJECTS=
 for %%s in (%SOURCES%) do call :compile %%s static || goto failed
@@ -112,7 +126,7 @@ for %%d in (opengl32 gdi32 winmm user32 shell32) do call :system_import_library 
 for %%d in (ucrtbase kernel32) do call :import_library runtime\%%d.def %%d || goto failed
 
 "%LLVM%\bin\lld-link.exe" /lib /nologo /machine:x64 /out:%WORK%\raylib.lib %STATIC_OBJECTS% || goto failed
-"%LLVM%\bin\lld-link.exe" /dll /noentry /nodefaultlib /noimplib /nologo /machine:x64 /out:%WORK%\raylib.dll %SHARED_OBJECTS% %WORK%\fltused.obj %IMPORT_LIBRARIES% || goto failed
+"%LLVM%\bin\lld-link.exe" /dll /noentry /nodefaultlib /noimplib /lldignoreenv /nologo /machine:x64 /out:%WORK%\raylib.dll %SHARED_OBJECTS% %WORK%\fltused.obj %IMPORT_LIBRARIES% || goto failed
 
 if not exist %DEST% mkdir %DEST% || goto failed
 move /y %WORK%\raylib.lib %DEST%\raylib.lib >nul || goto failed

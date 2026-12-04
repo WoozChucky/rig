@@ -31,24 +31,29 @@
 #   - no -g: Rig promises a library's own symbols, not its source lines;
 #   - one set of objects for both libraries, compiled as the Makefile's
 #     shared build compiles them, with -fPIC, -fvisibility=hidden and
-#     BUILD_LIBTYPE_SHARED, which makes raylib's own functions (RLAPI) the
-#     only ones the .so exports. A static library is linked into a program
-#     whole, where visibility changes nothing.
+#     BUILD_LIBTYPE_SHARED, with which the .so exports raylib's own
+#     functions (RLAPI, raylib.h's and rlgl.h's) and GLAD's loader, as
+#     upstream's shared build does, and nothing else of GLFW's or the other
+#     single-header libraries'. What a program takes from the static
+#     library becomes part of the program, where visibility changes nothing.
 # The objects are compiled in parallel, one process each.
 #
 # The .so is linked by the pinned LLVM's lld against the system's own
-# libraries, by path, from the first of the directories rig looks for glibc
-# in (spec 10.6) that has libc.so.6 and libm.so.6: libX11.so.6 for rcore's
-# clipboard, the only X11 names GLFW doesn't load at run time, libm.so.6
-# and libc.so.6, which since glibc 2.34 holds libpthread, libdl and librt
-# too, and glibc's dynamic loader. OpenGL isn't linked: GLFW loads
+# libraries, by path, found as rig finds them (spec 10.6): libm.so.6 and
+# libc.so.6, which since glibc 2.34 holds libpthread, libdl and librt too,
+# from the first of the directories rig looks for glibc in that has both;
+# libX11.so.6, for rcore's clipboard, the only X11 names GLFW doesn't load
+# at run time, from the first of the same directories that has it, which
+# on a system whose /usr isn't merged with / is another one; and glibc's
+# dynamic loader. OpenGL isn't linked: GLFW loads
 # libGL.so.1 when a window opens. -z defs refuses a name left undefined,
 # and --as-needed records only the libraries a name comes from. The pinned
 # LLVM keeps no llvm-ar, so binutils' ar writes the .a, with D for
 # deterministic members (no dates or owners).
 #
-# It needs X11's development headers, which GLFW includes, and ar; both
-# are looked for first, so a missing one stops it before the download.
+# It needs X11's development headers, which GLFW includes, ar, glibc and
+# libX11.so.6; all are looked for first, so a missing one stops it before
+# the download.
 # The work is done in .build/raylib/, emptied first; the tarball is
 # deleted when the script ends, however it ends, and the libraries are
 # moved into modules/raylib/lib only once both are built, so a failure
@@ -98,8 +103,11 @@ command -v ar >/dev/null || {
     echo "get_raylib.sh: ar isn't installed; on Debian and Ubuntu: sudo apt install binutils" >&2
     exit 1
 }
+# The directories rig looks for glibc and system libraries in, in its order
+# (spec 10.6).
+LIBRARY_DIRS="/usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib /lib/x86_64-linux-gnu /lib64"
 libc_dir=
-for dir in /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib /lib/x86_64-linux-gnu /lib64; do
+for dir in $LIBRARY_DIRS; do
     if [ -f "$dir/libc.so.6" ] && [ -f "$dir/libm.so.6" ]; then
         libc_dir=$dir
         break
@@ -107,6 +115,17 @@ for dir in /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib /lib/x86_64-linux-gnu /
 done
 if [ -z "$libc_dir" ]; then
     echo "get_raylib.sh: glibc's libc.so.6 and libm.so.6 weren't found in /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib, /lib/x86_64-linux-gnu or /lib64" >&2
+    exit 1
+fi
+x11_dir=
+for dir in $LIBRARY_DIRS; do
+    if [ -f "$dir/libX11.so.6" ]; then
+        x11_dir=$dir
+        break
+    fi
+done
+if [ -z "$x11_dir" ]; then
+    echo "get_raylib.sh: libX11.so.6 wasn't found in /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib, /lib/x86_64-linux-gnu or /lib64; on Debian and Ubuntu: sudo apt install libx11-6" >&2
     exit 1
 fi
 
@@ -155,7 +174,7 @@ ar rcsD "$work/libraylib.a" $objects
 # shellcheck disable=SC2086 # as above
 "$LLD" -flavor gnu -shared -z defs --as-needed -soname "libraylib.so.$API_VERSION" \
     -o "$work/libraylib.so" $objects \
-    "$libc_dir/libX11.so.6" "$libc_dir/libm.so.6" "$libc_dir/libc.so.6" /lib64/ld-linux-x86-64.so.2
+    "$x11_dir/libX11.so.6" "$libc_dir/libm.so.6" "$libc_dir/libc.so.6" /lib64/ld-linux-x86-64.so.2
 
 mkdir -p "$DEST"
 mv -f "$work/libraylib.a" "$work/libraylib.so" "$DEST/"
