@@ -1,0 +1,7 @@
+// A header given by its absolute path, from another directory: the
+// bindings name it by its file name alone, the same bytes as from here.
+typedef struct Point {
+    int x, y;
+} Point;
+int distance(Point a, Point b);
+#define ORIGIN_X 0

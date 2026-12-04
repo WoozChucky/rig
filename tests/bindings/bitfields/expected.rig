@@ -1,0 +1,35 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: bitfields
+// options: none
+// clang arguments: none
+//
+// skipped: nothing
+
+Bits :: struct {
+    x: s32;
+    // bit-fields a (3 bits) and b (5 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+    y: s32;
+    // bit-field z (1 bit), which Rig doesn't have
+    _bitfields_1: [4]u8;
+}
+
+Gap :: struct {
+    a: s32;
+    // bit-fields an unnamed one (4 bits), b (2 bits) and c (2 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+Flags :: struct {
+    // bit-fields on (1 bit) and visible (1 bit), which Rig doesn't have
+    _bitfields_0: [2]u8;
+    level: u16;
+}
+
+Either :: union {
+    // bit-field flags (3 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+    i: s32;
+}
+
+set_bits :: (bits: *Bits, flags: Flags) #foreign bitfields;

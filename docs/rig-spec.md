@@ -5575,6 +5575,14 @@ The sections defining each construct give its messages. Some of those met most o
 | `rig: error: 'json' (v0.1.0) has a .rig-vendor at its top, the name of rig vendor's marker; it can't be vendored` | 10.9 |
 | `rig: error: 'json' (v0.2.0): cannot write 'PROJECT/modules/json': MESSAGE; the old copy is at 'PROJECT/modules/.json.old-PID': move it back to modules/json` | 10.9 |
 | `rig: error: cannot remove 'PROJECT/modules/.json.old-PID': MESSAGE; delete it` | 10.9 |
+| `rig: error: the output 'raylib.h' doesn't end in .rig` | 10.10 |
+| `rig: error: --library 'my lib' isn't a name; it's the name of the library the bindings call, as in --library raylib` | 10.10 |
+| `rig: error: --library context is a Rig keyword; it's the name of the library the bindings call, as in --library raylib` | 10.10 |
+| `rig: error: rig bindings needs libclang, and PATH can't be loaded: REASON; rebuild Rig with build.bat, which puts it beside rig, or install Rig again` | 10.10 |
+| `rig: error: PATH isn't the libclang 23 rig bindings needs: it has no clang_getClangVersion` | 10.10 |
+| `rig: error: clang couldn't read raylib.h (above); no bindings were written` | 10.10 |
+| `rig: error: raylib.h's 'stat' (a struct) and 'stat' (a function) would both be 'stat' in Rig; rename one with the options file, as in rename struct stat stat_t` | 10.10 |
+| `rig: error: --library raylib names raylib.h's 'raylib' too; choose another library name` | 10.10 |
 | `#run in a body must be a value, as in x := #run f();` | 2.7, 7.8 |
 | `#run can't use 'x': it's a local, which doesn't exist while compiling` | 7.8, 7.12 |
 | `main is where the program starts; #run can't call it` | 7.8 |
@@ -6377,6 +6385,143 @@ rig: error: clang couldn't read raylib.h (above); no bindings were written
 - a compound literal of a struct the header declares, `(Color){ 200, 200, 200, 255 }`, whether written so or through another macro (`CLITERAL(Color){ ... }`), whose initializers are, in their fields' order, numbers for fields of integer and float types, each the value C gives its field, or `{ ... }` of their own for fields that are structs or arrays.
 
 Any other object-like macro is skipped, and why: one whose body is empty, `an empty macro`; a function-like one, `a function-like macro`; one that isn't an expression of those types, which C refuses there or clang can't evaluate (a type's name, a function's, a pointer), or that uses, itself or through another macro, one of the predefined macros whose value is where or when it is expanded, never the header's (`__FILE__`, `__FILE_NAME__`, `__BASE_FILE__`, `__LINE__`, `__DATE__`, `__TIME__`, `__TIMESTAMP__`, `__COUNTER__`, `__INCLUDE_LEVEL__`) or of the builtin functions of the same meaning (`__builtin_LINE()`, `__builtin_COLUMN()`, `__builtin_FILE()`, `__builtin_FILE_NAME()`, `__builtin_FUNCTION()`), `a macro that isn't a constant`; a string with a zero byte before its end, or a wide one, `a string Rig's literals can't write`; a compound literal with a designator (`.x = 1`), with a brace left out, with an initializer for a field that is a pointer, a `_Bool` or an enum, of a struct with a bit-field (which Rig's struct holds as bytes, not as fields), or of a union or a system header's struct, whatever typedef names it, `a compound literal Rig's constants can't hold`; a value of a type Rig has none for, `'long double', which Rig has no type for`. A macro defined more than once is where it is first defined, and is what its last definition, the one in force at the header's end, makes it: `#define X`, `#undef X`, `#define X 5` is 5.
+
+**What it writes.** The file starts with a comment that says where it comes from and what was left out, then a blank line, then the declarations, in the header's order, macros among them, and a system header's types last. A struct, a union or an enum is written over several lines, with four spaces before each field or member, and has a blank line before and after it; functions, aliases and constants are one line each, with no blank line between them. Lines end with LF alone, on both systems, and the file with one. From this header:
+
+```c
+#include <stdarg.h>
+
+#define RAYLIB_H
+#define PI 3.14159265358979323846f
+#define CLITERAL(type) (type)
+#define RED CLITERAL(Color){ 230, 41, 55, 255 }
+
+typedef struct Color { unsigned char r, g, b, a; } Color;
+typedef struct Vector2 { float x, y; } Vector2;
+typedef enum { FLAG_VSYNC = 64, FLAG_FULLSCREEN = 2 } ConfigFlags;
+typedef void (*TraceLogCallback)(int logLevel, const char *text, va_list args);
+
+void InitWindow(int width, int height, const char *title);
+Vector2 GetMousePosition(void);
+void SetTraceLogCallback(TraceLogCallback callback);
+const char *TextFormat(const char *text, ...);
+```
+
+`rig bindings raylib.h -o raylib.rig --library raylib` writes:
+
+```rig file=raylib.rig
+// Bindings of raylib.h for Rig, made by rig bindings 0.6.0: make them again rather than edit them.
+// library: raylib
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   RAYLIB_H: an empty macro
+//   CLITERAL: a function-like macro
+//   TraceLogCallback: it takes a va_list
+//   SetTraceLogCallback: it uses 'TraceLogCallback', which is skipped
+
+PI :: 3.1415927;
+RED :: Color.{230, 41, 55, 255};
+
+Color :: struct {
+    r: u8;
+    g: u8;
+    b: u8;
+    a: u8;
+}
+
+Vector2 :: struct {
+    x: float32;
+    y: float32;
+}
+
+ConfigFlags :: enum s32 {
+    FLAG_VSYNC :: 64;
+    FLAG_FULLSCREEN :: 2;
+}
+
+FLAG_VSYNC :: 64;
+FLAG_FULLSCREEN :: 2;
+InitWindow :: (width: s32, height: s32, title: *u8) #foreign raylib;
+GetMousePosition :: () -> Vector2 #foreign raylib;
+TextFormat :: (text: *u8, ..) -> *u8 #foreign raylib;
+```
+
+A program, or a module, declares the library and loads the file:
+
+```rig fragment
+raylib :: #library "lib/raylib";
+#load "raylib.rig";
+```
+
+The comment's first line names the header by its file name and the version of `rig` that wrote it, never its commit, so every build of one version writes the same bytes; then the `--library` name, the options file's name (`none` without one), the words after `--` as they were given, joined by spaces, a word holding a space or a `"` in double quotes with each `"` as `\"` (`none` without any), and the skipped declarations and macros, each by its C name with why, in the header's order (`skipped: nothing` when none is). The header and the options file are named by their file names alone, so the bytes don't depend on the directory they are in or how they were named: the same header and options give the same file from any directory, by a relative path or an absolute one.
+
+**Numbers.** A C type is written as the Rig type of section 7.6's table, by what it is after its typedefs: `_Bool` is `bool`; `signed char` `s8` and `unsigned char` `u8`; `short` `s16` and `unsigned short` `u16`; `int` `s32` and `unsigned int` `u32`; `long` and `unsigned long` `s32` and `u32` on Windows, `s64` and `u64` on Linux; `long long` `s64` and `unsigned long long` `u64`; `float` `float32` and `double` `float64`; `wchar_t`, `char16_t` and `char32_t` the integer types they are. Plain `char` is `u8` as a pointer's target or an array's element, where C keeps text, so a string literal passes for a `const char *` (section 3.13), and `s8` anywhere else, since `char` is signed on both systems and the C that takes one expects it so. `void *` is `*void`, `T *` is `*T`, `T[N]` is `[N]T`, and `const` and `volatile` are dropped. A system header's typedef of a number is that number: `size_t` is `u64`, `int32_t` `s32`. A declaration that uses a type Rig has none for, `long double`, `__int128`, `_Complex`, a vector type, `_Atomic` or `_BitInt`, is skipped: `'long double', which Rig has no type for`.
+
+**Names.** A declaration keeps its C name, unless Rig keeps that name for itself: a keyword (section 2.6), one of Rig's own types, a predeclared name (section 2.5), `size_of`, `type_info`, a public name of Preload's (section 2.14), as the `rig` that runs finds Preload, or, for a declaration at the top level, `main`, which the program declares. Such a name gets a trailing `_`: `context` is `context_`, `Any` is `Any_`. A function so renamed keeps its C name as its `#foreign` string, `context_ :: () #foreign raylib "context";`, so the library's own function is the one called. A field or a parameter so named gets as many `_` as make it unique among its struct's fields, an anonymous member's among them, or its function's parameters: beside a field `context_`, a field `context` is `context__`. A parameter C leaves unnamed is `argN`, `N` its place from 1, with a `_` after it when another parameter has that name. A typedef named as Rig's own type of the same number, `typedef unsigned char u8;` or `typedef int s32;`, is left out, its uses being that type; one of another type is renamed, `typedef int u8;` being `u8_ :: s32;`. Two declarations that would have one name in Rig, whose names C keeps apart (a struct's tag and a function, `struct stat` and `stat`), or a name renamed onto another (`context` onto a `context_` the header has), are an error, the first two in the header's order said, and nothing is written; so is a declaration named as `--library` names the library, which the program declares:
+
+```text
+rig: error: raylib.h's 'stat' (a struct) and 'stat' (a function) would both be 'stat' in Rig; rename one with the options file, as in rename struct stat stat_t
+rig: error: --library raylib names raylib.h's 'raylib' too; choose another library name
+```
+
+**Structs and unions.** A struct is `NAME :: struct { ... }`, a union `NAME :: union { ... }`, each field `name: T;`, in C's order. A struct named by one typedef only, and never by its tag in a declaration of the header's, takes the typedef's name, and the typedef is written as it: `typedef struct Pair_s { ... } Pair_t;` is `Pair_t :: struct`, `typedef struct _iobuf FILE;` is `FILE`. Otherwise it keeps its tag, and each typedef of it is an alias, `Pair_t :: Pair_s;` (section 3.22), and so is a typedef of a typedef, `Quaternion :: Vector4;`; a struct with no tag takes the name of its first typedef. A struct declared inside another is declared at the top level, after it, as C's scope has it. An anonymous member is written in its place as `union { ... };` or `struct { ... };` (section 3.19); a named field whose struct has no name, `struct { int x; } pos;`, or that holds one through a pointer or as an array's elements, gets a struct of its own, named after its record and the field, `Anon_pos`, written right after it. A struct with no name that only a typedef of a pointer to it names, `typedef struct { ... } *PFOO;`, has no name Rig can give it: the typedef is skipped, `a pointer to a struct with no name`, and what uses it with it. A flexible array member, `int data[];`, is `data: [0]s32;`. A struct or union the header declares but doesn't define, which a program only points at, is `NAME :: struct {}`.
+
+A run of consecutive **bit-fields**, which Rig hasn't got, becomes one field that keeps their bytes, `_bitfields_N`, `N` counting a struct's runs from 0, after a comment that names them:
+
+```rig fragment
+Bits :: struct {
+    x: s32;
+    // bit-fields a (3 bits) and b (5 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+    y: s32;
+}
+```
+
+It covers the bytes from the one that holds the run's first bit to the next field's offset, or to the struct's end after the last run; its type is `[K]uU`, `U` the widest of 8, 4, 2 and 1 bytes that is no wider than the first bit-field's type and divides both where the run starts and how many bytes it covers, and `K` how many of those it takes. In a union, each bit-field is a run of its own, from its start to its type's size. A program reads and writes them by masking those bytes itself.
+
+**Enums.** A C enum is `NAME :: enum T { MEMBER :: VALUE; ... }` (section 3.18), each member with its value, and right after it each member again as an untyped constant, `MEMBER :: VALUE;`, as C's members are names of the file's scope, which a program passes where C takes an `int`. `T` comes from the values: when clang's integer type for the enum is of 32 bits, `s32` when every value fits in an `int`, `u32` when one doesn't; when it is of another size (an enum with a fixed type, `enum : unsigned char`, or a packed or 64-bit one), that type's Rig type, which C's layout and calls need. So an enum's type is the same on both systems, though clang gives raylib's enums `int` on Windows and `unsigned int` on Linux, which pass alike. A typedef of an enum names it as a struct's typedef does, `typedef enum { ... } KeyboardKey;` being `KeyboardKey :: enum s32`; an enum with no name and no typedef is its constants alone, and a field or parameter of its type is of its integer type.
+
+**Functions.** A function is a foreign procedure, `NAME :: (PARAMS) -> RESULT #foreign LIBRARY;` (section 7.6), with no `->` when it returns `void`, and its C name after the library when its Rig name differs. A parameter of an array type is a pointer to its element, as C passes it. `int f(void)` and `int f()` both take nothing. A variadic function takes `..` last, `TextFormat :: (text: *u8, ..) -> *u8 #foreign raylib;`; one that takes only C's `...`, with no parameter before it, is skipped: `it takes only C's '...', and Rig needs a parameter before it`. A pointer to a function is a `#c_call` procedure type (section 3.15), with its parameters' names when C names every one, `(level: s32, text: *u8) -> bool #c_call`, and without otherwise, `(s32, *u8) #c_call`; a typedef of one is an alias, written `NAME :: #type (s32, *u8) #c_call;` when its parameters have no names, which `#type` makes a type. A procedure type a function returns, or a pointer or an array holds, is in parentheses: `pick :: (which: s32) -> ((s32) -> s32 #c_call) #foreign lib;`, `*((s32) -> s32 #c_call)`. Rig's `#c_call` procedure types take no `..`, so a pointer to a variadic function is skipped: `a pointer to a variadic function, which a #c_call procedure type can't be`. These are skipped too, each with its reason:
+
+- a function or a function pointer that takes or returns C's `va_list`, which Rig can't pass: `it takes a va_list`, `it returns a va_list`; a `va_list` anywhere else, `'va_list', which Rig has no type for`;
+- a `static` or `inline` function, which the library doesn't export: `an inline function, which the library doesn't export`;
+- a function named `main`, `'main' is where a Rig program starts`, or starting with `__rig_`, `names starting with __rig_ are the compiler's own` (section 7.6);
+- a function of another calling convention than the system's C one (`__vectorcall`, `__attribute__((ms_abi))` on Linux): `its calling convention isn't C's`;
+- a variable: `a variable; Rig binds C's functions, not its variables`;
+- a name that isn't an identifier of Rig's (section 2.5), as clang allows a `$` in one: `'a$b' isn't a Rig name`;
+- whatever uses a skipped declaration, by its type, a parameter's, a field's or a compound literal's: `it uses 'TraceLogCallback', which is skipped`.
+
+**Macros' constants.** A macro that is a constant is `NAME :: VALUE;`, untyped, as Rig's literals are (section 3.12), but for a compound literal, which is typed by its struct. An integer is written in decimal, with a `-` when it is negative, `BIGV :: 18446744073709551615;`. A float is written as the shortest of C's `%.1g` to `%.9g` for a `float`, `%.17g` for a `double`, that reads back as the same value, with `.0` added when it has neither a `.` nor an exponent: `PI :: 3.1415927;`, `100.0`, `1e-05`; an infinite one or a NaN, which Rig can't write, is skipped, `a float Rig can't write`. A string is a Rig string literal (section 2.10), `\n`, `\t`, `\r`, `\\` and `\"` escaped and every other byte from 0x20 up as it is, its UTF-8 included; one with another byte below 0x20 is skipped, `a string Rig's literals can't write`. A compound literal is `T.{V1, V2, ...}`, a struct field's own `{ ... }` as `.{ ... }` and an array field's as `.[ ... ]`: `NESTED :: Rect.{.{1, 2}, .{3, 4}};`.
+
+**One file for each system.** `rig bindings` writes the bindings of the system it runs on, which are the same on both for a header whose types don't depend on the system. A header whose bindings differ between Windows and Linux (a `long`, which is 4 bytes on Windows and 8 on Linux, as raylib 6.2's `long GetFileModTime(const char *fileName);` returns; a `wchar_t`; a system header's struct) is bound on each, into a file for each, which a module loads by the system it is built for (section 4.9). From `struct Sizes { long l; int i; };`, `rig bindings` writes `Sizes :: struct { l: s32; i: s32; }` on Windows and `Sizes :: struct { l: s64; i: s32; }` on Linux, after their comments:
+
+```rig file=sizes_windows.rig
+Sizes :: struct {
+    l: s32;
+    i: s32;
+}
+```
+
+```rig file=sizes_linux.rig
+Sizes :: struct {
+    l: s64;
+    i: s32;
+}
+```
+
+```rig fragment
+sizes :: #library "lib/sizes";
+
+#if OS == .WINDOWS {
+    #load "sizes_windows.rig";
+} else {
+    #load "sizes_linux.rig";
+}
+```
+
+**Writing.** The whole text is made before anything is written, then written beside the output, as `OUT.tmp-PID`, `PID` the process's id, and renamed over it, so the output is never left half written, and a failure leaves the file that was there as it was. On success `rig bindings` prints nothing and exits with 0. An output it can't write is `rig: error: cannot write 'raylib.rig': MESSAGE`, with the system's reason, status 1.
 
 ## Appendix A: Grammar
 

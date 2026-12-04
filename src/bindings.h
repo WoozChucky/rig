@@ -4,10 +4,11 @@
 // has no import of it, so every other command works on a machine without
 // it, and only command_bindings loads it (bindings_clang.cpp).
 //
-// bindings.cpp holds the command; bindings_clang.cpp, libclang's table of
-// functions and its loading, and the reading of a header into the C model
-// below (bindings_read_header): the header's declarations as plain structs,
-// which the rest of the command reads without libclang.
+// bindings.cpp holds the command, and the translation of the C model to
+// Rig: names, skips and the file's text; bindings_clang.cpp, libclang's
+// table of functions and its loading, and the reading of a header into the
+// C model below (bindings_read_header): the header's declarations as plain
+// structs, which the rest of the command reads without libclang.
 
 #pragma once
 
@@ -59,7 +60,10 @@
 // not libc, the C library's, main, nor one starting with __rig_; then the
 // header must be readable and the options file read; and only then is
 // libclang loaded (clang_api_load), the last of the checks before the
-// header is parsed.
+// header is parsed. The header read (bindings_read_header) and named
+// (bindings_name), its text (bindings_text) is written beside OUT, as
+// OUT.tmp-PID, then renamed over it (os_replace_file), so OUT is never left
+// half written; on success nothing is printed.
 int command_bindings(Arena *a, Array<String> words, void (*print_usage)());
 
 // rig bindings' command line, parsed (bindings_parse_command).
@@ -199,6 +203,8 @@ struct C_Type {
 struct C_Param {
     String name;
     C_Type *type;
+    String rig_name;  // bindings_name's: its Rig name (argN for one C leaves unnamed, a function's); empty
+                      // in a function pointer's type that doesn't name every parameter
 };
 
 // A field of a struct or union, in C's order, which is their order in
@@ -208,6 +214,9 @@ struct C_Field {
     C_Type *type;       // an anonymous member's: C_NAMED of its record
     s64 offset_bits;    // clang's, in bits from the record's start
     s32 bit_width;      // -1 unless a bit-field
+    String rig_name;    // bindings_name's: its Rig name; for a bit-field, the name of the field that
+                        // keeps the bytes of the run it starts (_bitfields_N), empty for the rest of
+                        // the run; empty for an anonymous member
 };
 
 // A member of an enum, its value read both ways: `value` as a signed
@@ -217,6 +226,7 @@ struct C_Enum_Member {
     String name;
     s64 value;
     u64 unsigned_value;
+    String rig_name;  // bindings_name's: the member's Rig name, and its constant's
 };
 
 // A macro's value (spec 10.10), as clang evaluates it. A float is held as
@@ -274,9 +284,24 @@ struct Bind_Decl {
     bool c_calling_convention;      // DECL_FUNCTION: the platform's C convention
     C_Value value;                  // DECL_MACRO, when it is a constant
     String skip_reason;             // why it isn't bound, empty when it is: the reader's for a macro
-                                    // it has no value for (spec 10.10), the rest's later
+                                    // it has no value for (spec 10.10), bindings_name's for the rest
     String file;                    // where declared, as clang names the file, for messages
     s32 line;
+
+    // Set by bindings_name (spec 10.10), for bindings_text:
+    String rig_name;       // its Rig name: a struct's, union's or enum's its typedef's when it's written
+                           // under that, `Anon_pos` for one named after its field; a typedef written
+                           // as its struct, union or enum, its record's; empty for a record or enum
+                           // with no name (an anonymous enum is written as its constants alone)
+    String shown_name;     // its name in the header comment's skipped list and in messages: its C name,
+                           // its typedef's when it's written under that, its Rig name when it has no
+                           // C name (Anon_pos)
+    bool left_out;         // not written as a declaration of its own, nor listed as skipped: a typedef
+                           // written as its struct, union or enum, or naming Rig's own type of its
+                           // name (typedef unsigned char u8); an anonymous member, written in its
+                           // record; a record with no name; a system header's type nothing bound needs
+    s32 outer;             // an anonymous member's, or a record's named after its field: the
+                           // top-level record it's written in or after; else -1
 };
 
 struct Bindings {
@@ -302,3 +327,59 @@ struct Bindings {
 // they only make their macros not constants.
 bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<String> args,
                           String resource_dir, Bindings *out, String *clang_errors, String *error);
+
+// ---------------------------------------------------------------------------
+// Translation to Rig (bindings.cpp): the model's declarations named, those
+// Rig can't bind skipped with their reasons, and the whole file written.
+
+// Chooses every bound declaration's Rig name and skips what Rig can't bind
+// (spec 10.10), in place: each Bind_Decl's rig_name, shown_name, left_out,
+// outer and skip_reason, and the rig_name of each C_Field, C_Param and
+// C_Enum_Member of what is written. `library` is --library's name, which no
+// declaration may have in Rig. False with *error, in the arena, without the
+// "rig: error: " the command prints before it, when two declarations would
+// have one Rig name, or one would have the library's:
+//   raylib.h's 'stat' (a struct) and 'stat' (a function) would both be 'stat' in Rig; rename one with the options file, as in rename struct stat stat_t
+//   --library raylib names raylib.h's 'raylib' too; choose another library name
+bool bindings_name(Arena *a, Bindings *b, String library, String *error);
+
+// Whether Rig keeps `name` for itself (spec 10.10), so a binding can't
+// have it: a keyword, one of Rig's own types (float included), another
+// predeclared name (OS, Operating_System, a resizable array's procedure),
+// size_of, type_info, or one of `preload_names`, Preload's public names
+// (preload_public_names), read once by the caller.
+bool rig_name_reserved(String name, const Array<String> *preload_names);
+
+// A C type as Rig writes it, in the arena, from the names bindings_name
+// chose (spec 10.10). `element_of_text`: it's a pointer's target or an
+// array's element, where a plain char is u8, as C keeps text there; it's s8
+// anywhere else. A pointer to a function is a #c_call procedure type, which
+// is a pointer already.
+String bindings_rig_type(Arena *a, const Bindings *b, const C_Type *t, bool element_of_text);
+
+// What the file's first lines say (spec 10.10): the --library name, the
+// options file's name (empty when there's none), the version of rig that
+// writes it, build_stamp().version, never the commit, so builds of one
+// version write the same bytes, and the words after --.
+struct Bindings_Header {
+    String library, options_name, version;
+    Array<String> clang_args;
+};
+
+// The whole file, in the arena (spec 10.10): the header comment, then the
+// declarations bindings_name left bound, in the header's order. LF line
+// ends, one at the end.
+String bindings_text(Arena *a, const Bindings *b, const Bindings_Header *h);
+
+// A macro's float as Rig writes it (spec 10.10), in the arena: the
+// shortest of printf's %.Pg for P from 1 to 9 (a float32) or 17 (a float64)
+// that reads back as the same value, ".0" added when it has no '.' and no
+// exponent, so it's a float literal: 3.1415927 for C's float pi, 100.0, 1e+20.
+// Infinity and NaN, which Rig can't write, are the caller's to refuse.
+String bindings_float_text(Arena *a, f64 value, bool is_float32);
+
+// A macro's string as a Rig literal (spec 2.10), quotes included, in
+// *text: \n, \t, \r, \ and \" escaped, every other byte from 0x20 up as it
+// is. False for a string with any other byte below 0x20, which Rig's
+// literals can't write.
+bool bindings_string_text(Arena *a, String bytes, String *text);

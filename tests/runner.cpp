@@ -263,6 +263,26 @@
 // build program, the workspace's output_name making out/I/main instead; and
 // it isn't interpreted. Each case is reported as tests/libraries/NAME.
 //
+// After tests/libraries, tests/bindings: each subdirectory NAME is a C
+// header, NAME/header.h, which rig bindings (spec 10.10) writes as Rig
+// (bindings_case_test). It's copied to .build/tests/bindings/NAME (emptied
+// first), and `RIG bindings header.h -o out.rig --library NAME` runs there,
+// with `--options options` when the case has an options file, and `--`
+// then the words of the first line of NAME/args when it has one
+// (-nostdlibinc). The case absolute_path gives the header by its absolute
+// path instead, and runs from .build/tests/bindings with -o
+// absolute_path/out.rig, so where it runs and how the header is named
+// change nothing it writes. A case with NAME/expected.rig, or the host's,
+// expected.windows.rig or expected.linux.rig, for a header whose bindings
+// differ between the systems (a long), must exit 0, print nothing, and
+// write out.rig as it is, byte for byte, @VERSION@ in it standing for the
+// VERSION file's line, the version rig bindings writes; then it runs again,
+// and must write the same bytes. A case with NAME/expected.err, or the
+// host's, must exit 1, print it on stderr and nothing on stdout (@PROJECT@
+// being the copy, absolute, @NO_SUCH_FILE@ as in a .err), and leave no
+// out.rig, nor the out.rig.tmp-PID it writes before renaming it. Each case
+// is reported as tests/bindings/NAME.
+//
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
 // runner's again after it), each reported by its name. They write their own
@@ -5568,7 +5588,9 @@ static bool is_dynamic_library_name(String name) {
 // check.err (rig check's) or interp.err (its interpreted run's), or else
 // the host's, expected.windows.WHAT or expected.linux.WHAT, since a message
 // naming a library's file names a .dll or a .so, in *expected. False when
-// it has neither.
+// it has neither. A tests/bindings case's too, `what` being rig (what rig
+// bindings writes) or err: a header's bindings may differ between the
+// systems, as long is 4 bytes on Windows and 8 on Linux.
 static bool read_case_expectation(Arena *a, String source, const char *what, String *expected) {
     const char *host = HOST_IS_WINDOWS ? "windows" : "linux";
     return os_read_file(a, string_printf(a, STR_FMT "/expected.%s", STR_ARG(source), what), expected) ||
@@ -5886,6 +5908,144 @@ static void library_case_tests(Arena *a, String rig, String unit_tests, s64 *pas
         String why = library_case_test(a, rig, unit_tests, names[i], &debugger_skipped);
         if (debugger_skipped) (*skipped)++;
         report(string_cstr(a, string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(names[i]))), why, passed, failed);
+    }
+    array_free(&names);
+}
+
+// --- tests/bindings: rig bindings' output --------------------------------
+//
+// See the header. Each case is a header, its optional options and args,
+// and what rig bindings must write from it, or say.
+
+// The VERSION file's line, without its line break: what @VERSION@ stands
+// for in a case's expected .rig, the version rig bindings writes in its
+// first line (spec 10.10).
+static String version_file_line(Arena *a) {
+    String text = {};
+    if (!os_read_file(a, str("VERSION"), &text)) return str("(no VERSION)");
+    while (text.count && (text.data[text.count - 1] == '\n' || text.data[text.count - 1] == '\r')) text.count--;
+    return text;
+}
+
+// Whether `dir` holds a file whose name starts with `prefix`: what rig
+// bindings writes before renaming it over its output, out.rig.tmp-PID,
+// which a failure must not leave.
+static bool directory_has_prefixed(Arena *a, String dir, const char *prefix) {
+    Array<String> names = {};
+    bool found = false;
+    if (os_list_directory(a, dir, &names)) {
+        for (s64 i = 0; i < names.count; i++) found = found || starts_with(names[i], prefix);
+    }
+    array_free(&names);
+    return found;
+}
+
+// One case of tests/bindings: NAME is copied to .build/tests/bindings/NAME
+// (emptied first), where `RIG bindings header.h -o out.rig --library NAME
+// [--options options] [-- ARGS...]` runs, ARGS the words of NAME/args'
+// first line. absolute_path gives the header by its absolute path and runs
+// from .build/tests/bindings, with -o NAME/out.rig, so its output must be
+// the bytes the header gives from anywhere. With an expected .rig (the
+// host's, or one for both), rig bindings must exit 0, print nothing, and
+// write out.rig as it is, @VERSION@ being the VERSION file's line; then it
+// runs again, and must write the same bytes. With an expected .err, it must
+// exit 1, print nothing on stdout and that on stderr (@PROJECT@ being the
+// copy, absolute, @NO_SUCH_FILE@ as in a tests/errors .err), and leave no
+// out.rig, nor the file it writes before renaming it. {} when all that
+// holds, otherwise why not.
+static String bindings_case_test(Arena *a, String rig, String name) {
+    String source = string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(name));
+    String parent = str(".build/tests/bindings");
+    String dir = path_join(a, parent, name);
+    String expected_rig = {}, expected_err = {};
+    bool has_rig = read_case_expectation(a, source, "rig", &expected_rig);
+    bool has_err = read_case_expectation(a, source, "err", &expected_err);
+    if (has_rig == has_err) return str("a case has an expected .rig or an expected .err, and not both");
+
+    os_remove_tree(dir);
+    if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+    if (!copy_tree(a, source, dir)) {
+        return string_printf(a, "couldn't copy " STR_FMT " to " STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    String project = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+
+    // The command, run from the copy, or from its parent for absolute_path.
+    bool absolute = string_eq(name, str("absolute_path"));
+    String run_in = absolute ? parent : dir;
+    String in_case = absolute ? string_printf(a, STR_FMT "/", STR_ARG(name)) : str("");
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("bindings"));
+    array_add(&argv, absolute ? path_join(a, project, str("header.h")) : str("header.h"));
+    array_add(&argv, str("-o"));
+    array_add(&argv, string_printf(a, STR_FMT "out.rig", STR_ARG(in_case)));
+    array_add(&argv, str("--library"));
+    array_add(&argv, name);
+    if (os_file_exists(string_printf(a, STR_FMT "/options", STR_ARG(source)))) {
+        array_add(&argv, str("--options"));
+        array_add(&argv, string_printf(a, STR_FMT "options", STR_ARG(in_case)));
+    }
+    String args = {};
+    Array<String> words = {};
+    if (os_read_file(a, string_printf(a, STR_FMT "/args", STR_ARG(source)), &args)) {
+        s64 end = 0;
+        while (end < args.count && args.data[end] != '\n') end++;
+        words = line_words(string_slice(args, 0, end));
+        array_add(&argv, str("--"));
+        for (s64 i = 0; i < words.count; i++) array_add(&argv, words[i]);
+    }
+    String out_file = path_join(a, dir, str("out.rig"));
+    String why = {};
+    String first = {};
+    for (s32 round = 0; round < (has_rig ? 2 : 1) && !why.count; round++) {
+        Process_Result r = {};
+        if (!run(a, argv, run_in, &r, &why)) break;
+        if (has_err) {
+            String expected = replace_all(a, expected_err, "@PROJECT@", project);
+            expected = replace_all(a, expected, "@NO_SUCH_FILE@", no_such_file_message(a));
+            why = expect_result(a, "rig bindings", &r, 1, {}, expected);
+            if (!why.count && os_file_exists(out_file)) why = str("rig bindings failed but wrote out.rig");
+            if (!why.count && directory_has_prefixed(a, dir, "out.rig.tmp-")) {
+                why = str("rig bindings failed and left its out.rig.tmp- file");
+            }
+            break;
+        }
+        why = expect_result(a, "rig bindings", &r, 0, {}, {});
+        String written = {};
+        if (!why.count && !os_read_file(a, out_file, &written)) {
+            why = string_printf(a, "rig bindings exited 0 but out.rig can't be read: " STR_FMT,
+                                STR_ARG(os_error_message(a)));
+        }
+        String expected = replace_all(a, expected_rig, "@VERSION@", version_file_line(a));
+        if (!why.count && round == 0 && !string_eq(expected, written)) {
+            why = first_difference(a, "out.rig", expected, written);
+        } else if (!why.count && round == 0) {
+            first = written;
+        } else if (!why.count && !string_eq(first, written)) {
+            why = first_difference(a, "out.rig written again", first, written);
+        }
+        if (!why.count && directory_has_prefixed(a, dir, "out.rig.tmp-")) {
+            why = str("rig bindings left its out.rig.tmp- file");
+        }
+    }
+    array_free(&words);
+    array_free(&argv);
+    return why;
+}
+
+// Every case of tests/bindings, each reported as tests/bindings/NAME.
+static void bindings_case_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+    Array<String> names = {};
+    if (!os_list_directory(a, str("tests/bindings"), &names)) {
+        report("tests/bindings", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
+               failed);
+        return;
+    }
+    os_make_directories(str(".build/tests/bindings"));
+    for (s64 i = 0; i < names.count; i++) {
+        report(string_cstr(a, string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(names[i]))),
+               bindings_case_test(a, rig, names[i]), passed, failed);
     }
     array_free(&names);
 }
@@ -9906,6 +10066,7 @@ int main(int argc, char **argv) {
     build_directory_tests(&a, rig, &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
+    bindings_case_tests(&a, rig, &passed, &failed);
     lock_tests(&a, rig, &passed, &failed, &skipped);
     report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,
            &failed);

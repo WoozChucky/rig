@@ -1,0 +1,10 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: system_types
+// options: none
+// clang arguments: none
+//
+// skipped: nothing
+
+write_to :: (file: *FILE, text: *u8, length: u64) #foreign system_types;
+open_file :: (path: *u8) -> *FILE #foreign system_types;
+FILE :: struct {}

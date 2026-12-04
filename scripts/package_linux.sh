@@ -38,7 +38,10 @@
 #     which imports the Compiler module, as `rig build try/build.rig`, runs
 #     the game it makes and compares what it prints with game.out;
 #   - builds tests/run/basic_string.rig, which imports Basic, runs it and
-#     compares what it prints with basic_string.out.
+#     compares what it prints with basic_string.out;
+#   - writes the bindings of tests/bindings/resource_headers/header.h with
+#     rig bindings, which loads the archive's stripped libclang and reads
+#     clang's headers in its clang/include, and looks for ok's line in them.
 # Every program imports Preload without asking, hello too, so all three
 # builds find the archive's modules/, beside its rig: Preload in each,
 # Compiler and Basic in theirs.
@@ -113,6 +116,19 @@ if ! (cd "$stage/check" && ./rig build "$root/tests/run/basic_string.rig" -o bas
 fi
 if ! cmp -s "$stage/check/basic.txt" tests/run/basic_string.out; then
     echo "package_linux.sh: the packed rig's basic_string doesn't print tests/run/basic_string.out" >&2
+    exit 1
+fi
+
+# rig bindings, with the archive's libclang and clang's headers beside its
+# rig, and no system header (-nostdlibinc): ok's line must be among what it
+# writes.
+if ! (cd "$stage/check" && ./rig bindings "$root/tests/bindings/resource_headers/header.h" -o b.rig --library b \
+    -- -nostdlibinc); then
+    echo "package_linux.sh: the packed rig couldn't write the bindings of tests/bindings/resource_headers/header.h" >&2
+    exit 1
+fi
+if ! grep -qx 'ok :: (flag: bool, format: \*u8, \.\.) -> s32 #foreign b;' "$stage/check/b.rig"; then
+    echo "package_linux.sh: the packed rig's bindings of tests/bindings/resource_headers/header.h have no ok" >&2
     exit 1
 fi
 echo "package_linux.sh: wrote $archive"

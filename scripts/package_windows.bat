@@ -34,7 +34,10 @@ rem   - builds a copy of tests\build\load_across_files, a build program,
 rem     which imports the Compiler module, as rig build try\build.rig, runs
 rem     the game it makes and compares what it prints with game.out;
 rem   - builds tests\run\basic_string.rig, which imports Basic, runs it and
-rem     compares what it prints with basic_string.out.
+rem     compares what it prints with basic_string.out;
+rem   - writes the bindings of tests\bindings\resource_headers\header.h with
+rem     rig bindings, which loads the archive's libclang.dll and reads clang's
+rem     headers in its clang\include, and looks for ok's line in them.
 rem Every program imports Preload without asking, hello too, so all three
 rem builds find the archive's modules\, beside its rig.exe: Preload in each,
 rem Compiler and Basic in theirs.
@@ -111,6 +114,24 @@ if not "%STATUS%"=="0" (
 )
 "%SystemRoot%\System32\fc.exe" /l "%ROOT%\tests\run\basic_string.out" "%STAGE%\check\basic.txt" >nul || (
     echo package_windows.bat: the packed rig.exe's basic_string doesn't print tests\run\basic_string.out 1>&2
+    goto failed
+)
+
+rem rig bindings, with the archive's libclang and clang's headers beside
+rem its rig.exe, and no system header (-nostdlibinc): ok's line must be
+rem among what it writes. findstr's /x and /e never match at a line break
+rem without a \r before it, which rig bindings doesn't write, so the line is
+rem matched from its start (/b), the ; it ends with included.
+pushd "%STAGE%\check"
+.\rig.exe bindings "%ROOT%\tests\bindings\resource_headers\header.h" -o b.rig --library b -- -nostdlibinc
+set STATUS=%ERRORLEVEL%
+popd
+if not "%STATUS%"=="0" (
+    echo package_windows.bat: the packed rig.exe couldn't write the bindings of tests\bindings\resource_headers\header.h 1>&2
+    goto failed
+)
+"%SystemRoot%\System32\findstr.exe" /l /b /c:"ok :: (flag: bool, format: *u8, ..) -> s32 #foreign b;" "%STAGE%\check\b.rig" >nul || (
+    echo package_windows.bat: the packed rig.exe's bindings of tests\bindings\resource_headers\header.h have no ok 1>&2
     goto failed
 )
 

@@ -2,8 +2,9 @@
 // line, parsed alone, Preload's names, which --library's may not be, and
 // libclang, loaded at run time from beside the running program (bin/,
 // where build.bat and build.sh copy it) or refused with the system's
-// reason when it can't be. The files the tests write are under
-// .build/tests/bindings_unit/.
+// reason when it can't be; then the translation of the C model to Rig, on
+// models made by hand: names, skips, types and the file's text. The files
+// the tests write are under .build/tests/bindings_unit/.
 
 #include "test.h"
 
@@ -206,5 +207,826 @@ TEST(preload_public_names_read) {
         CHECK(found);
     }
     for (s64 i = 1; i < names.count; i++) CHECK(!string_eq(names[i - 1], names[i]));
+    arena_free(&a);
+}
+
+// ---------------------------------------------------------------------------
+// Translation to Rig (bindings_name, bindings_rig_type, bindings_text), on
+// models made by hand, as bindings_read_header would make them from a
+// header, without libclang: each test asserts the exact text.
+
+static C_Type *bindings_model_type(Arena *a, C_Kind kind) {
+    C_Type *t = arena_new<C_Type>(a);
+    t->kind = kind;
+    t->decl = -1;
+    return t;
+}
+
+static C_Type *bindings_model_int(Arena *a, s32 size, bool is_signed, bool is_char = false) {
+    C_Type *t = bindings_model_type(a, C_INT);
+    t->size = size;
+    t->is_signed = is_signed;
+    t->is_char = is_char;
+    return t;
+}
+
+static C_Type *bindings_model_float(Arena *a, s32 size) {
+    C_Type *t = bindings_model_type(a, C_FLOAT);
+    t->size = size;
+    return t;
+}
+
+static C_Type *bindings_model_bool(Arena *a) {
+    C_Type *t = bindings_model_type(a, C_BOOL);
+    t->size = 1;
+    return t;
+}
+
+// Plain char, signed on both systems.
+static C_Type *bindings_model_char(Arena *a) {
+    return bindings_model_int(a, 1, true, true);
+}
+
+static C_Type *bindings_model_pointer(Arena *a, C_Type *element) {
+    C_Type *t = bindings_model_type(a, C_POINTER);
+    t->element = element;
+    return t;
+}
+
+static C_Type *bindings_model_array(Arena *a, C_Type *element, s64 count) {
+    C_Type *t = bindings_model_type(a, C_ARRAY);
+    t->element = element;
+    t->count = count;
+    return t;
+}
+
+static C_Type *bindings_model_named(Arena *a, s32 decl) {
+    C_Type *t = bindings_model_type(a, C_NAMED);
+    t->decl = decl;
+    return t;
+}
+
+static C_Type *bindings_model_unsupported(Arena *a, const char *spelling) {
+    C_Type *t = bindings_model_type(a, C_UNSUPPORTED);
+    t->spelling = str(spelling);
+    return t;
+}
+
+// A parameter of a hand-made C_FUNCTION: its C name, "" for none, and type.
+struct Model_Param {
+    const char *name;
+    C_Type *type;
+};
+
+// A C_FUNCTION returning `result` (void when null), taking nothing or
+// `params`, variadic when said.
+static C_Type *bindings_model_function(Arena *a, C_Type *result, bool variadic) {
+    C_Type *f = bindings_model_type(a, C_FUNCTION);
+    f->result = result ? result : bindings_model_type(a, C_VOID);
+    f->variadic = variadic;
+    return f;
+}
+template<s64 N>
+static C_Type *bindings_model_function(Arena *a, C_Type *result, bool variadic, const Model_Param (&params)[N]) {
+    C_Type *f = bindings_model_function(a, result, variadic);
+    for (s64 i = 0; i < N; i++) {
+        C_Param p = {};
+        p.name = str(params[i].name);
+        p.type = params[i].type;
+        array_add(&f->params, p);
+    }
+    return f;
+}
+
+// A new declaration of `kind` named `name` ("" for none), at the end of
+// the model, as the reader makes one: a struct, union or enum a tag, a
+// record incomplete until given a size, a function of C's calling
+// convention. Returns its index.
+static s32 bindings_model_decl(Bindings *b, Decl_Kind kind, const char *name) {
+    Bind_Decl d = {};
+    d.kind = kind;
+    d.c_name = str(name);
+    d.parent = -1;
+    d.is_tag = kind == DECL_STRUCT || kind == DECL_UNION || kind == DECL_ENUM;
+    d.size = d.align = -2;
+    d.c_calling_convention = true;
+    d.file = str("h.h");
+    d.line = (s32)b->decls.count + 1;
+    if (!b->header_name.count) b->header_name = str("h.h");
+    array_add(&b->decls, d);
+    return (s32)(b->decls.count - 1);
+}
+
+static s32 bindings_model_record(Bindings *b, Decl_Kind kind, const char *name, s64 size, s64 align) {
+    s32 i = bindings_model_decl(b, kind, name);
+    b->decls[i].size = size;
+    b->decls[i].align = align;
+    return i;
+}
+
+static void bindings_model_field(Bindings *b, s32 record, const char *name, C_Type *type, s64 offset_bits,
+                                 s32 bit_width = -1) {
+    C_Field f = {};
+    f.name = str(name);
+    f.type = type;
+    f.offset_bits = offset_bits;
+    f.bit_width = bit_width;
+    array_add(&b->decls[record].fields, f);
+}
+
+static s32 bindings_model_typedef(Bindings *b, const char *name, C_Type *type) {
+    s32 i = bindings_model_decl(b, DECL_TYPEDEF, name);
+    b->decls[i].type = type;
+    return i;
+}
+
+static s32 bindings_model_function_decl(Bindings *b, const char *name, C_Type *type) {
+    s32 i = bindings_model_decl(b, DECL_FUNCTION, name);
+    b->decls[i].type = type;
+    for (s64 k = 0; k < type->params.count; k++) array_add(&b->decls[i].param_names, type->params[k].name);
+    return i;
+}
+
+// An enum of `integer`, its members named by `names`, each with its value
+// read both ways, as clang gives them.
+template<s64 N>
+static s32 bindings_model_enum(Bindings *b, const char *name, C_Type *integer, const char *const (&names)[N],
+                               const s64 (&values)[N]) {
+    s32 i = bindings_model_decl(b, DECL_ENUM, name);
+    b->decls[i].integer = integer;
+    for (s64 k = 0; k < N; k++) {
+        C_Enum_Member m = {};
+        m.name = str(names[k]);
+        m.value = values[k];
+        m.unsigned_value = (u64)values[k];
+        if (integer->size < 8 && !integer->is_signed) m.unsigned_value &= (1ull << (integer->size * 8)) - 1;
+        array_add(&b->decls[i].members, m);
+    }
+    return i;
+}
+
+static s32 bindings_model_macro(Bindings *b, const char *name, C_Value_Kind kind) {
+    s32 i = bindings_model_decl(b, DECL_MACRO, name);
+    b->decls[i].value.kind = kind;
+    b->decls[i].value.type_decl = -1;
+    return i;
+}
+
+// The model named with --library `library`: a failure fails the test, its
+// message printed.
+static void bindings_model_name(Arena *a, Bindings *b, const char *library = "lib") {
+    String error = {};
+    bool named = bindings_name(a, b, str(library), &error);
+    if (!named) fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
+    CHECK(named);
+}
+
+// The model's text, written with --library lib, no options and no clang
+// arguments.
+static String bindings_model_text(Arena *a, const Bindings *b) {
+    Bindings_Header h = {};
+    h.library = str("lib");
+    h.version = str("1.2.3");
+    return bindings_text(a, b, &h);
+}
+
+// The model's text after its header comment and the blank line after it.
+static String bindings_model_body(Arena *a, const Bindings *b) {
+    String text = bindings_model_text(a, b);
+    for (s64 i = 0; i + 1 < text.count; i++) {
+        if (text.data[i] == '\n' && text.data[i + 1] == '\n') return string_slice(text, i + 2, text.count - i - 2);
+    }
+    return {};
+}
+
+// The lines of the header comment's skipped list, each "NAME: reason\n".
+static String bindings_model_skipped(Arena *a, const Bindings *b) {
+    String text = bindings_model_text(a, b);
+    String marker = str("// skipped:\n");
+    String out = string_printf(a, "%s", "");
+    s64 at = -1;
+    for (s64 i = 0; i + marker.count <= text.count && at < 0; i++) {
+        if (string_eq(string_slice(text, i, marker.count), marker)) at = i + marker.count;
+    }
+    while (at >= 0 && at + 5 <= text.count && string_eq(string_slice(text, at, 5), str("//   "))) {
+        s64 end = at;
+        while (end < text.count && text.data[end] != '\n') end++;
+        out = string_printf(a, STR_FMT STR_FMT "\n", STR_ARG(out), STR_ARG(string_slice(text, at + 5, end - at - 5)));
+        at = end + 1;
+    }
+    return out;
+}
+
+// Decision 7's numbers; plain char as s8 alone and u8 as text; pointers and
+// arrays of them; function pointers with their parameters' names and
+// without, a pointer to one, an array of them, and one returning one; and a
+// header's aliases of function pointers, with names and without, and a
+// variadic function.
+TEST(rig_types) {
+    Arena a = arena_make();
+    Bindings b = {};
+    C_Type *int_type = bindings_model_int(&a, 4, true);
+    struct Case {
+        C_Type *type;
+        const char *rig;
+    };
+    Case cases[] = {
+        {bindings_model_bool(&a), "bool"},
+        {bindings_model_int(&a, 1, true), "s8"},
+        {bindings_model_int(&a, 1, false), "u8"},
+        {bindings_model_int(&a, 2, true), "s16"},
+        {bindings_model_int(&a, 2, false), "u16"},
+        {int_type, "s32"},
+        {bindings_model_int(&a, 4, false), "u32"},
+        {bindings_model_int(&a, 8, true), "s64"},
+        {bindings_model_int(&a, 8, false), "u64"},
+        {bindings_model_float(&a, 4), "float32"},
+        {bindings_model_float(&a, 8), "float64"},
+        {bindings_model_char(&a), "s8"},
+        {bindings_model_pointer(&a, bindings_model_char(&a)), "*u8"},
+        {bindings_model_array(&a, bindings_model_char(&a), 8), "[8]u8"},
+        {bindings_model_pointer(&a, bindings_model_pointer(&a, bindings_model_char(&a))), "**u8"},
+        {bindings_model_pointer(&a, bindings_model_pointer(&a, bindings_model_type(&a, C_VOID))), "**void"},
+        {bindings_model_array(&a, bindings_model_array(&a, int_type, 3), 2), "[2][3]s32"},
+        {bindings_model_pointer(&a, bindings_model_array(&a, int_type, 4)), "*[4]s32"},
+        {bindings_model_array(&a, int_type, 0), "[0]s32"},
+    };
+    for (const Case &c : cases) CHECK_STR(bindings_rig_type(&a, &b, c.type, false), c.rig);
+
+    // Function pointers: their parameters' Rig names, which bindings_name
+    // gives, written when every one has one.
+    C_Type *text = bindings_model_pointer(&a, bindings_model_char(&a));
+    C_Type *named = bindings_model_function(&a, bindings_model_bool(&a), false, {{"level", int_type}, {"text", text}});
+    named->params[0].rig_name = str("level");
+    named->params[1].rig_name = str("text");
+    CHECK_STR(bindings_rig_type(&a, &b, bindings_model_pointer(&a, named), false),
+              "(level: s32, text: *u8) -> bool #c_call");
+    C_Type *unnamed = bindings_model_function(&a, nullptr, false, {{"", int_type}, {"", text}});
+    CHECK_STR(bindings_rig_type(&a, &b, bindings_model_pointer(&a, unnamed), false), "(s32, *u8) #c_call");
+    C_Type *int_to_int = bindings_model_function(&a, int_type, false, {{"", int_type}});
+    CHECK_STR(bindings_rig_type(&a, &b, bindings_model_pointer(&a, bindings_model_pointer(&a, int_to_int)), false),
+              "*((s32) -> s32 #c_call)");
+    CHECK_STR(bindings_rig_type(&a, &b, bindings_model_array(&a, bindings_model_pointer(&a, int_to_int), 2), false),
+              "[2]((s32) -> s32 #c_call)");
+    C_Type *returns = bindings_model_function(&a, bindings_model_pointer(&a, int_to_int), false, {{"", int_type}});
+    CHECK_STR(bindings_rig_type(&a, &b, bindings_model_pointer(&a, returns), false),
+              "(s32) -> ((s32) -> s32 #c_call) #c_call");
+
+    // A header's: a typedef of a function pointer whose parameters are all
+    // named is written with them, one with an unnamed parameter is #type;
+    // a variadic function takes .. last.
+    Bindings h = {};
+    s32 callback = bindings_model_typedef(
+        &h, "Callback",
+        bindings_model_pointer(&a, bindings_model_function(&a, bindings_model_bool(&a), false,
+                                                           {{"level", int_type}, {"text", text}})));
+    bindings_model_typedef(&h, "Bare",
+                           bindings_model_pointer(&a, bindings_model_function(&a, nullptr, false,
+                                                                              {{"", int_type}, {"text", text}})));
+    bindings_model_function_decl(&h, "ok", bindings_model_function(&a, int_type, true,
+                                                                   {{"flag", bindings_model_bool(&a)}, {"format", text}}));
+    bindings_model_function_decl(
+        &h, "set",
+        bindings_model_function(&a, nullptr, false,
+                                {{"cb", bindings_model_named(&a, callback)}, {"c", bindings_model_char(&a)}}));
+    bindings_model_name(&a, &h);
+    CHECK_STR(bindings_model_body(&a, &h), "Callback :: (level: s32, text: *u8) -> bool #c_call;\n"
+                                           "Bare :: #type (s32, *u8) #c_call;\n"
+                                           "ok :: (flag: bool, format: *u8, ..) -> s32 #foreign lib;\n"
+                                           "set :: (cb: Callback, c: s8) #foreign lib;\n");
+    arena_free(&a);
+}
+
+// Decision 8: an enum's type from its values, not from clang's 32-bit
+// integer type, which differs between the systems: s32 when they all fit in
+// int, u32 when one doesn't; any other size its type's own. Each member is
+// also an untyped constant, right after the enum; an enum with no name is
+// its constants alone.
+TEST(enum_type_rule) {
+    Arena a = arena_make();
+    Bindings b = {};
+    bindings_model_enum(&b, "A", bindings_model_int(&a, 4, false), {"A_X", "A_Y"}, {0, 5});
+    bindings_model_enum(&b, "B", bindings_model_int(&a, 4, false), {"B_BIG"}, {0x80000000ll});
+    bindings_model_enum(&b, "C", bindings_model_int(&a, 1, false), {"C_A", "C_B"}, {1, 200});
+    bindings_model_enum(&b, "D", bindings_model_int(&a, 4, true), {"D_NEG"}, {-1});
+    bindings_model_enum(&b, "E", bindings_model_int(&a, 8, true), {"E_WIDE"}, {-5000000000ll});
+    bindings_model_enum(&b, "", bindings_model_int(&a, 4, false), {"LONELY"}, {7});
+    s32 empty = bindings_model_decl(&b, DECL_ENUM, "Empty");
+    b.decls[empty].integer = bindings_model_int(&a, 4, true);
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_body(&a, &b), "A :: enum s32 {\n"
+                                           "    A_X :: 0;\n"
+                                           "    A_Y :: 5;\n"
+                                           "}\n"
+                                           "\n"
+                                           "A_X :: 0;\n"
+                                           "A_Y :: 5;\n"
+                                           "\n"
+                                           "B :: enum u32 {\n"
+                                           "    B_BIG :: 2147483648;\n"
+                                           "}\n"
+                                           "\n"
+                                           "B_BIG :: 2147483648;\n"
+                                           "\n"
+                                           "C :: enum u8 {\n"
+                                           "    C_A :: 1;\n"
+                                           "    C_B :: 200;\n"
+                                           "}\n"
+                                           "\n"
+                                           "C_A :: 1;\n"
+                                           "C_B :: 200;\n"
+                                           "\n"
+                                           "D :: enum s32 {\n"
+                                           "    D_NEG :: -1;\n"
+                                           "}\n"
+                                           "\n"
+                                           "D_NEG :: -1;\n"
+                                           "\n"
+                                           "E :: enum s64 {\n"
+                                           "    E_WIDE :: -5000000000;\n"
+                                           "}\n"
+                                           "\n"
+                                           "E_WIDE :: -5000000000;\n"
+                                           "LONELY :: 7;\n"
+                                           "Empty :: enum s32 {}\n");
+    arena_free(&a);
+}
+
+// Decision 12: a name Rig keeps for itself gets a trailing _, once at the
+// top level, as many as make it unique among a struct's fields or a
+// procedure's parameters, an unnamed parameter's argN among them; a
+// procedure so renamed keeps its C name as its #foreign string; a typedef
+// named as Rig's own type of its number is left out, its uses that type,
+// and one naming another type is renamed.
+TEST(names_reserved) {
+    Arena a = arena_make();
+    Bindings b = {};
+    C_Type *int_type = bindings_model_int(&a, 4, true);
+    bindings_model_function_decl(&b, "context",
+                                 bindings_model_function(&a, int_type, false, {{"cast", int_type}, {"", int_type}}));
+    s32 fields = bindings_model_record(&b, DECL_STRUCT, "Fields", 12, 4);
+    bindings_model_field(&b, fields, "context", int_type, 0);
+    bindings_model_field(&b, fields, "context_", int_type, 32);
+    bindings_model_field(&b, fields, "string", int_type, 64);
+    bindings_model_typedef(&b, "string", int_type);
+    bindings_model_typedef(&b, "u8", int_type);
+    bindings_model_decl(&b, DECL_STRUCT, "Any");
+    bindings_model_decl(&b, DECL_STRUCT, "Context");
+    s32 os = bindings_model_macro(&b, "OS", VALUE_INT);
+    b.decls[os].value.i = 1;
+    bindings_model_function_decl(&b, "array_add", bindings_model_function(&a, nullptr, false));
+    s32 size_of = bindings_model_macro(&b, "size_of", VALUE_INT);
+    b.decls[size_of].value.i = 2;
+    bindings_model_function_decl(&b, "type_info",
+                                 bindings_model_function(&a, nullptr, false, {{"arg2", int_type}, {"", int_type}}));
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_body(&a, &b),
+              "context_ :: (cast_: s32, arg2: s32) -> s32 #foreign lib \"context\";\n"
+              "\n"
+              "Fields :: struct {\n"
+              "    context__: s32;\n"
+              "    context_: s32;\n"
+              "    string_: s32;\n"
+              "}\n"
+              "\n"
+              "string_ :: s32;\n"
+              "u8_ :: s32;\n"
+              "Any_ :: struct {}\n"
+              "Context_ :: struct {}\n"
+              "OS_ :: 1;\n"
+              "array_add_ :: () #foreign lib \"array_add\";\n"
+              "size_of_ :: 2;\n"
+              "type_info_ :: (arg2: s32, arg2_: s32) #foreign lib \"type_info\";\n");
+    CHECK(rig_name_reserved(str("cast"), nullptr));
+    CHECK(rig_name_reserved(str("float"), nullptr));
+    CHECK(rig_name_reserved(str("Operating_System"), nullptr));
+    CHECK(rig_name_reserved(str("type_info"), nullptr));
+    CHECK(!rig_name_reserved(str("Vector2"), nullptr));
+
+    // typedef unsigned char u8; is u8 itself: left out, its uses u8.
+    Bindings own = {};
+    s32 u8_typedef = bindings_model_typedef(&own, "u8", bindings_model_int(&a, 1, false));
+    bindings_model_function_decl(&own, "f", bindings_model_function(&a, nullptr, false,
+                                                                    {{"x", bindings_model_named(&a, u8_typedef)}}));
+    bindings_model_name(&a, &own);
+    CHECK_STR(bindings_model_body(&a, &own), "f :: (x: u8) #foreign lib;\n");
+    CHECK_STR(bindings_model_skipped(&a, &own), "");
+    arena_free(&a);
+}
+
+// Decision 12's collisions: a tag and a function of one name; a reserved
+// name renamed onto one the header has; --library's name declared by the
+// header.
+TEST(names_collide) {
+    Arena a = arena_make();
+    C_Type *int_type = bindings_model_int(&a, 4, true);
+    Bindings b = {};
+    s32 stat = bindings_model_record(&b, DECL_STRUCT, "stat", 4, 4);
+    bindings_model_field(&b, stat, "st_size", int_type, 0);
+    bindings_model_function_decl(
+        &b, "stat",
+        bindings_model_function(&a, int_type, false,
+                                {{"path", bindings_model_pointer(&a, bindings_model_char(&a))},
+                                 {"buf", bindings_model_pointer(&a, bindings_model_named(&a, stat))}}));
+    String error = {};
+    CHECK(!bindings_name(&a, &b, str("lib"), &error));
+    CHECK_STR(error, "h.h's 'stat' (a struct) and 'stat' (a function) would both be 'stat' in Rig; rename one with "
+                     "the options file, as in rename struct stat stat_t");
+
+    Bindings c = {};
+    bindings_model_function_decl(&c, "context", bindings_model_function(&a, nullptr, false));
+    bindings_model_function_decl(&c, "context_", bindings_model_function(&a, nullptr, false));
+    error = {};
+    CHECK(!bindings_name(&a, &c, str("lib"), &error));
+    CHECK_STR(error, "h.h's 'context' (a function) and 'context_' (a function) would both be 'context_' in Rig; "
+                     "rename one with the options file, as in rename context context_t");
+
+    Bindings v = {};
+    s32 vector2 = bindings_model_record(&v, DECL_STRUCT, "Vector2", 8, 4);
+    bindings_model_field(&v, vector2, "x", bindings_model_float(&a, 4), 0);
+    bindings_model_field(&v, vector2, "y", bindings_model_float(&a, 4), 32);
+    error = {};
+    CHECK(!bindings_name(&a, &v, str("Vector2"), &error));
+    CHECK_STR(error, "--library Vector2 names h.h's 'Vector2' too; choose another library name");
+    arena_free(&a);
+}
+
+// Decision 9: a struct named by one typedef only takes its name; one
+// whose tag a declaration names keeps it, the typedef an alias; a record
+// named only by a field is named after its struct and the field, written
+// right after it; anonymous members are written in their record; an
+// incomplete union is struct {}.
+TEST(record_naming) {
+    Arena a = arena_make();
+    Bindings b = {};
+    C_Type *int_type = bindings_model_int(&a, 4, true);
+    s32 pair = bindings_model_record(&b, DECL_STRUCT, "Pair_s", 4, 4);
+    bindings_model_field(&b, pair, "a", int_type, 0);
+    s32 pair_t = bindings_model_typedef(&b, "Pair_t", bindings_model_named(&a, pair));
+    s32 kept = bindings_model_record(&b, DECL_STRUCT, "Kept_s", 4, 4);
+    bindings_model_field(&b, kept, "a", int_type, 0);
+    bindings_model_typedef(&b, "Kept_t", bindings_model_named(&a, kept));
+    bindings_model_function_decl(
+        &b, "use_kept",
+        bindings_model_function(&a, nullptr, false, {{"k", bindings_model_pointer(&a, bindings_model_named(&a, kept))}}));
+    s32 anon = bindings_model_record(&b, DECL_STRUCT, "Anon", 16, 4);
+    s32 either = bindings_model_record(&b, DECL_UNION, "", 4, 4);
+    b.decls[either].anonymous_member = true;
+    bindings_model_field(&b, either, "i", int_type, 0);
+    bindings_model_field(&b, either, "f", bindings_model_float(&a, 4), 0);
+    s32 halves = bindings_model_record(&b, DECL_STRUCT, "", 4, 2);
+    b.decls[halves].anonymous_member = true;
+    bindings_model_field(&b, halves, "lo", bindings_model_int(&a, 2, true), 0);
+    bindings_model_field(&b, halves, "hi", bindings_model_int(&a, 2, true), 16);
+    s32 pos = bindings_model_record(&b, DECL_STRUCT, "", 4, 4);
+    b.decls[pos].parent = anon;
+    b.decls[pos].parent_field = str("pos");
+    bindings_model_field(&b, pos, "x", int_type, 0);
+    bindings_model_field(&b, anon, "kind", int_type, 0);
+    bindings_model_field(&b, anon, "", bindings_model_named(&a, either), 32);
+    bindings_model_field(&b, anon, "", bindings_model_named(&a, halves), 64);
+    bindings_model_field(&b, anon, "pos", bindings_model_named(&a, pos), 96);
+    bindings_model_typedef(&b, "Anon", bindings_model_named(&a, anon));
+    s32 u = bindings_model_decl(&b, DECL_UNION, "U");
+    bindings_model_function_decl(
+        &b, "use",
+        bindings_model_function(&a, nullptr, false,
+                                {{"p", bindings_model_pointer(&a, bindings_model_named(&a, pair_t))},
+                                 {"u", bindings_model_pointer(&a, bindings_model_named(&a, u))}}));
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_body(&a, &b), "Pair_t :: struct {\n"
+                                           "    a: s32;\n"
+                                           "}\n"
+                                           "\n"
+                                           "Kept_s :: struct {\n"
+                                           "    a: s32;\n"
+                                           "}\n"
+                                           "\n"
+                                           "Kept_t :: Kept_s;\n"
+                                           "use_kept :: (k: *Kept_s) #foreign lib;\n"
+                                           "\n"
+                                           "Anon :: struct {\n"
+                                           "    kind: s32;\n"
+                                           "    union {\n"
+                                           "        i: s32;\n"
+                                           "        f: float32;\n"
+                                           "    };\n"
+                                           "    struct {\n"
+                                           "        lo: s16;\n"
+                                           "        hi: s16;\n"
+                                           "    };\n"
+                                           "    pos: Anon_pos;\n"
+                                           "}\n"
+                                           "\n"
+                                           "Anon_pos :: struct {\n"
+                                           "    x: s32;\n"
+                                           "}\n"
+                                           "\n"
+                                           "U :: struct {}\n"
+                                           "use :: (p: *Pair_t, u: *U) #foreign lib;\n");
+    CHECK_STR(bindings_model_skipped(&a, &b), "");
+    arena_free(&a);
+}
+
+// Decision 9's bit-fields: each run of them one field of their bytes,
+// _bitfields_N, of the widest unsigned integer the first bit-field's type
+// allows that divides where the run starts and how long it is, after a
+// comment naming them; in a union, each its own run.
+TEST(bitfield_runs) {
+    Arena a = arena_make();
+    Bindings b = {};
+    C_Type *int_type = bindings_model_int(&a, 4, true), *unsigned_type = bindings_model_int(&a, 4, false);
+    s32 bits = bindings_model_record(&b, DECL_STRUCT, "Bits", 16, 4);
+    bindings_model_field(&b, bits, "x", int_type, 0);
+    bindings_model_field(&b, bits, "a", unsigned_type, 32, 3);
+    bindings_model_field(&b, bits, "b", unsigned_type, 35, 5);
+    bindings_model_field(&b, bits, "y", int_type, 64);
+    bindings_model_field(&b, bits, "z", bindings_model_int(&a, 1, false), 96, 1);
+    s32 gap = bindings_model_record(&b, DECL_STRUCT, "Gap", 8, 4);
+    bindings_model_field(&b, gap, "a", int_type, 0);
+    bindings_model_field(&b, gap, "", int_type, 32, 4);
+    bindings_model_field(&b, gap, "b", int_type, 36, 2);
+    bindings_model_field(&b, gap, "c", int_type, 38, 2);
+    s32 either = bindings_model_record(&b, DECL_UNION, "Either", 4, 4);
+    bindings_model_field(&b, either, "flags", unsigned_type, 0, 3);
+    bindings_model_field(&b, either, "i", int_type, 0);
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_body(&a, &b),
+              "Bits :: struct {\n"
+              "    x: s32;\n"
+              "    // bit-fields a (3 bits) and b (5 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u32;\n"
+              "    y: s32;\n"
+              "    // bit-field z (1 bit), which Rig doesn't have\n"
+              "    _bitfields_1: [4]u8;\n"
+              "}\n"
+              "\n"
+              "Gap :: struct {\n"
+              "    a: s32;\n"
+              "    // bit-fields an unnamed one (4 bits), b (2 bits) and c (2 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u32;\n"
+              "}\n"
+              "\n"
+              "Either :: union {\n"
+              "    // bit-field flags (3 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u32;\n"
+              "    i: s32;\n"
+              "}\n");
+    arena_free(&a);
+}
+
+// Decisions 9, 10 and 11: what Rig can't bind is skipped, said in the
+// header comment, in the header's order, with its reason, and so is what
+// uses it.
+TEST(skips) {
+    Arena a = arena_make();
+    Bindings b = {};
+    C_Type *int_type = bindings_model_int(&a, 4, true);
+    C_Type *text = bindings_model_pointer(&a, bindings_model_char(&a));
+    C_Type *va_list_type = bindings_model_type(&a, C_VA_LIST);
+    bindings_model_function_decl(&b, "vlog",
+                                 bindings_model_function(&a, nullptr, false, {{"fmt", text}, {"args", va_list_type}}));
+    bindings_model_function_decl(&b, "get_va", bindings_model_function(&a, va_list_type, false));
+    s32 log = bindings_model_typedef(
+        &b, "Log",
+        bindings_model_pointer(&a, bindings_model_function(&a, nullptr, false,
+                                                           {{"", int_type}, {"", text}, {"", va_list_type}})));
+    bindings_model_function_decl(&b, "set_log",
+                                 bindings_model_function(&a, nullptr, false, {{"cb", bindings_model_named(&a, log)}}));
+    s32 helper = bindings_model_function_decl(&b, "helper", bindings_model_function(&a, int_type, false, {{"x", int_type}}));
+    b.decls[helper].is_static_or_inline = true;
+    bindings_model_function_decl(&b, "main", bindings_model_function(&a, int_type, false));
+    bindings_model_function_decl(&b, "__rig_x", bindings_model_function(&a, nullptr, false));
+    s32 other = bindings_model_function_decl(&b, "other", bindings_model_function(&a, nullptr, false, {{"x", int_type}}));
+    b.decls[other].c_calling_convention = false;
+    bindings_model_function_decl(&b, "only_dots", bindings_model_function(&a, nullptr, true));
+    s32 global = bindings_model_decl(&b, DECL_VARIABLE, "global_count");
+    b.decls[global].type = int_type;
+    bindings_model_function_decl(&b, "ld",
+                                 bindings_model_function(&a, bindings_model_unsupported(&a, "long double"), false));
+    s32 empty = bindings_model_macro(&b, "EMPTY", VALUE_INT);
+    b.decls[empty].skip_reason = str("an empty macro");
+    s32 ctrl = bindings_model_macro(&b, "CTRL", VALUE_STRING);
+    b.decls[ctrl].value.s = str("a\x01");
+    s32 huge = bindings_model_macro(&b, "HUGE", VALUE_FLOAT64);
+    b.decls[huge].value.f = __builtin_inf();
+    bindings_model_typedef(
+        &b, "VarCb", bindings_model_pointer(&a, bindings_model_function(&a, nullptr, true, {{"n", int_type}})));
+    s32 pfoo = bindings_model_typedef(&b, "PFOO", nullptr);
+    s32 unnamed = bindings_model_record(&b, DECL_STRUCT, "", 4, 4);
+    b.decls[unnamed].parent = pfoo;
+    bindings_model_field(&b, unnamed, "z", int_type, 0);
+    b.decls[pfoo].type = bindings_model_pointer(&a, bindings_model_named(&a, unnamed));
+    s32 has_ld = bindings_model_record(&b, DECL_STRUCT, "HasLd", 16, 16);
+    bindings_model_field(&b, has_ld, "x", bindings_model_unsupported(&a, "long double"), 0);
+    bindings_model_function_decl(
+        &b, "use_has_ld",
+        bindings_model_function(&a, nullptr, false, {{"p", bindings_model_pointer(&a, bindings_model_named(&a, has_ld))}}));
+    bindings_model_function_decl(&b, "fine", bindings_model_function(&a, nullptr, false, {{"c", bindings_model_char(&a)}}));
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_skipped(&a, &b),
+              "vlog: it takes a va_list\n"
+              "get_va: it returns a va_list\n"
+              "Log: it takes a va_list\n"
+              "set_log: it uses 'Log', which is skipped\n"
+              "helper: an inline function, which the library doesn't export\n"
+              "main: 'main' is where a Rig program starts\n"
+              "__rig_x: names starting with __rig_ are the compiler's own\n"
+              "other: its calling convention isn't C's\n"
+              "only_dots: it takes only C's '...', and Rig needs a parameter before it\n"
+              "global_count: a variable; Rig binds C's functions, not its variables\n"
+              "ld: 'long double', which Rig has no type for\n"
+              "EMPTY: an empty macro\n"
+              "CTRL: a string Rig's literals can't write\n"
+              "HUGE: a float Rig can't write\n"
+              "VarCb: a pointer to a variadic function, which a #c_call procedure type can't be\n"
+              "PFOO: a pointer to a struct with no name\n"
+              "HasLd: 'long double', which Rig has no type for\n"
+              "use_has_ld: it uses 'HasLd', which is skipped\n");
+    CHECK_STR(bindings_model_body(&a, &b), "fine :: (c: s8) #foreign lib;\n");
+    arena_free(&a);
+}
+
+// Decision 11's floats: the shortest text that reads back as the same
+// float32 or float64, a float literal always.
+TEST(float_text) {
+    Arena a = arena_make();
+    CHECK_STR(bindings_float_text(&a, 3.1415927410125732, true), "3.1415927");
+    CHECK_STR(bindings_float_text(&a, 3.1415927410125732, false), "3.1415927410125732");
+    CHECK_STR(bindings_float_text(&a, 0.5, false), "0.5");
+    CHECK_STR(bindings_float_text(&a, 0.5, true), "0.5");
+    CHECK_STR(bindings_float_text(&a, 1e-05, false), "1e-05");
+    CHECK_STR(bindings_float_text(&a, 100.0, false), "100.0");
+    CHECK_STR(bindings_float_text(&a, 1e+20, false), "1e+20");
+    CHECK_STR(bindings_float_text(&a, -2.0, true), "-2.0");
+    CHECK_STR(bindings_float_text(&a, (f64)(1.0f / 3), true), "0.33333334");
+    CHECK_STR(bindings_float_text(&a, 0.017453292519943295, false), "0.017453292519943295");
+    arena_free(&a);
+}
+
+// Decision 11's strings: Rig's escapes, other bytes as they are, and a
+// control byte Rig's literals can't write refused.
+TEST(string_text) {
+    Arena a = arena_make();
+    String text = {};
+    CHECK(bindings_string_text(&a, str("a\"b\\c\n\t\r"), &text));
+    CHECK_STR(text, "\"a\\\"b\\\\c\\n\\t\\r\"");
+    CHECK(bindings_string_text(&a, str("caf\xc3\xa9 \x7f"), &text));
+    CHECK_STR(text, "\"caf\xc3\xa9 \x7f\"");
+    CHECK(bindings_string_text(&a, str(""), &text));
+    CHECK_STR(text, "\"\"");
+    CHECK(!bindings_string_text(&a, str("a\x01"), &text));
+    CHECK(!bindings_string_text(&a, str("\x1b[0m"), &text));
+    arena_free(&a);
+}
+
+// Decision 15's header comment: the version, the library, the options
+// file's name, the clang arguments (one holding a space or a quote in
+// quotes), and the skipped list; none and nothing when so.
+TEST(header_comment) {
+    Arena a = arena_make();
+    Bindings b = {};
+    b.header_name = str("raylib.h");
+    s32 empty = bindings_model_macro(&b, "RAYLIB_H", VALUE_INT);
+    b.decls[empty].skip_reason = str("an empty macro");
+    s32 answer = bindings_model_macro(&b, "ANSWER", VALUE_INT);
+    b.decls[answer].value.i = 42;
+    bindings_model_name(&a, &b, "raylib");
+    Bindings_Header h = {};
+    h.library = str("raylib");
+    h.options_name = str("raylib.options");
+    h.version = str("1.2.3");
+    array_add(&h.clang_args, str("-nostdlibinc"));
+    array_add(&h.clang_args, str("-DNAME=\"a b\""));
+    array_add(&h.clang_args, str("-DX=\"y\""));
+    CHECK_STR(bindings_text(&a, &b, &h),
+              "// Bindings of raylib.h for Rig, made by rig bindings 1.2.3: make them again rather than edit them.\n"
+              "// library: raylib\n"
+              "// options: raylib.options\n"
+              "// clang arguments: -nostdlibinc \"-DNAME=\\\"a b\\\"\" \"-DX=\\\"y\\\"\"\n"
+              "//\n"
+              "// skipped:\n"
+              "//   RAYLIB_H: an empty macro\n"
+              "\n"
+              "ANSWER :: 42;\n");
+    array_free(&h.clang_args);
+
+    Bindings none = {};
+    none.header_name = str("empty.h");
+    bindings_model_name(&a, &none, "e");
+    Bindings_Header plain = {};
+    plain.library = str("e");
+    plain.version = str("1.2.3");
+    CHECK_STR(bindings_text(&a, &none, &plain),
+              "// Bindings of empty.h for Rig, made by rig bindings 1.2.3: make them again rather than edit them.\n"
+              "// library: e\n"
+              "// options: none\n"
+              "// clang arguments: none\n"
+              "//\n"
+              "// skipped: nothing\n");
+    arena_free(&a);
+}
+
+// Decision 11's constants: integers, signed and unsigned, floats at their
+// precision, strings, and compound literals typed by their struct (through
+// its typedef too), a nested one .{} for a struct field and .[] for an
+// array's.
+TEST(macro_constants) {
+    Arena a = arena_make();
+    Bindings b = {};
+    C_Type *int_type = bindings_model_int(&a, 4, true);
+    s32 vec = bindings_model_record(&b, DECL_STRUCT, "Vec", 8, 4);
+    bindings_model_field(&b, vec, "x", bindings_model_float(&a, 4), 0);
+    bindings_model_field(&b, vec, "y", bindings_model_float(&a, 4), 32);
+    s32 vec_typedef = bindings_model_typedef(&b, "Vec", bindings_model_named(&a, vec));
+    s32 row = bindings_model_record(&b, DECL_STRUCT, "Row", 20, 4);
+    bindings_model_field(&b, row, "v", bindings_model_array(&a, int_type, 3), 0);
+    bindings_model_field(&b, row, "at", bindings_model_named(&a, vec_typedef), 96);
+    struct Number {
+        const char *name;
+        C_Value_Kind kind;
+        s64 i;
+        u64 u;
+        f64 f;
+    };
+    Number numbers[] = {
+        {"NEGV", VALUE_INT, -3, 0, 0},
+        {"BIGV", VALUE_UNSIGNED, 0, 18446744073709551615ull, 0},
+        {"PI", VALUE_FLOAT32, 0, 0, 3.1415927410125732},
+        {"RATIO", VALUE_FLOAT64, 0, 0, 0.5},
+    };
+    for (const Number &n : numbers) {
+        s32 m = bindings_model_macro(&b, n.name, n.kind);
+        b.decls[m].value.i = n.i;
+        b.decls[m].value.u = n.u;
+        b.decls[m].value.f = n.f;
+    }
+    s32 name = bindings_model_macro(&b, "NAME", VALUE_STRING);
+    b.decls[name].value.s = str("ru\"les");
+    // ROW: (Row){ { 4, 5, 6 }, { 1.5f, 2.0f } }.
+    s32 literal = bindings_model_macro(&b, "ROW", VALUE_LITERAL);
+    C_Value array = {}, inner = {}, number = {};
+    array.kind = VALUE_LITERAL;
+    array.type_decl = -1;
+    number.kind = VALUE_INT;
+    for (s64 k = 4; k <= 6; k++) {
+        number.i = k;
+        array_add(&array.elements, number);
+    }
+    inner.kind = VALUE_LITERAL;
+    inner.type_decl = vec_typedef;
+    number.kind = VALUE_FLOAT32;
+    number.f = 1.5;
+    array_add(&inner.elements, number);
+    number.f = 2.0;
+    array_add(&inner.elements, number);
+    b.decls[literal].value.type_decl = row;
+    array_add(&b.decls[literal].value.elements, array);
+    array_add(&b.decls[literal].value.elements, inner);
+    // ORIGIN: (Vec){ 0 }, written with the typedef.
+    s32 origin = bindings_model_macro(&b, "ORIGIN", VALUE_LITERAL);
+    b.decls[origin].value.type_decl = vec_typedef;
+    number.f = 0;
+    array_add(&b.decls[origin].value.elements, number);
+    array_add(&b.decls[origin].value.elements, number);
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_body(&a, &b), "Vec :: struct {\n"
+                                           "    x: float32;\n"
+                                           "    y: float32;\n"
+                                           "}\n"
+                                           "\n"
+                                           "Row :: struct {\n"
+                                           "    v: [3]s32;\n"
+                                           "    at: Vec;\n"
+                                           "}\n"
+                                           "\n"
+                                           "NEGV :: -3;\n"
+                                           "BIGV :: 18446744073709551615;\n"
+                                           "PI :: 3.1415927;\n"
+                                           "RATIO :: 0.5;\n"
+                                           "NAME :: \"ru\\\"les\";\n"
+                                           "ROW :: Row.{.[4, 5, 6], .{1.5, 2.0}};\n"
+                                           "ORIGIN :: Vec.{0.0, 0.0};\n");
+    arena_free(&a);
+}
+
+// The same model gives the same bytes every time, and the file ends with
+// one line break.
+TEST(deterministic) {
+    Arena a = arena_make();
+    Bindings b = {};
+    C_Type *int_type = bindings_model_int(&a, 4, true);
+    s32 s = bindings_model_record(&b, DECL_STRUCT, "S", 8, 4);
+    bindings_model_field(&b, s, "a", int_type, 0);
+    bindings_model_field(&b, s, "b", int_type, 32);
+    bindings_model_function_decl(&b, "f",
+                                 bindings_model_function(&a, int_type, false, {{"s", bindings_model_named(&a, s)}}));
+    s32 m = bindings_model_macro(&b, "M", VALUE_INT);
+    b.decls[m].value.i = 1;
+    bindings_model_name(&a, &b);
+    String first = bindings_model_text(&a, &b);
+    String second = bindings_model_text(&a, &b);
+    CHECK(string_eq(first, second));
+    CHECK(first.count > 1 && first.data[first.count - 1] == '\n' && first.data[first.count - 2] != '\n');
     arena_free(&a);
 }

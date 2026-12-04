@@ -1,0 +1,51 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: enums
+// options: none
+// clang arguments: none
+//
+// skipped: nothing
+
+Fixed :: enum u8 {
+    FIXED_A :: 1;
+    FIXED_B :: 200;
+}
+
+FIXED_A :: 1;
+FIXED_B :: 200;
+
+Neg :: enum s32 {
+    NEG_A :: -1;
+    NEG_B :: 5;
+}
+
+NEG_A :: -1;
+NEG_B :: 5;
+LONELY :: 7;
+ALSO_LONELY :: 8;
+
+Shade :: enum s32 {
+    SHADE_LIGHT :: 0;
+    SHADE_DARK :: 1;
+}
+
+SHADE_LIGHT :: 0;
+SHADE_DARK :: 1;
+
+Mode :: enum s32 {
+    MODE_READ :: 1;
+    MODE_WRITE :: 2;
+    MODE_BOTH :: 3;
+}
+
+MODE_READ :: 1;
+MODE_WRITE :: 2;
+MODE_BOTH :: 3;
+Empty_Enum :: enum s32 {}
+
+Style :: struct {
+    shade: Shade;
+    neg: Neg;
+    fixed: Fixed;
+}
+
+set_mode :: (mode: Mode, shade: Shade, fixed: Fixed) #foreign enums;

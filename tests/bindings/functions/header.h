@@ -1,0 +1,34 @@
+// Functions (spec 10.10): variadic ones, unnamed parameters, arrays as
+// pointers, no prototype, structs by value, a function returning a
+// function pointer; and the ones skipped: a va_list's, static inline, a
+// variable, long double, another calling convention, main and __rig_.
+#include <stdarg.h>
+
+int sum(int count, ...);
+void vlog(const char *format, va_list args);
+static inline int helper(int x) {
+    return x;
+}
+extern int global_count;
+void unnamed(int, float);
+void takes_array(int a[4], int m[2][3]);
+int no_proto();
+int no_params(void);
+long double ld(void);
+
+typedef struct Point {
+    int x, y;
+} Point;
+Point make_point(int x, int y);
+void move_point(Point *point, Point by);
+const char *name_of(int id);
+
+#ifdef _WIN32
+void __vectorcall fast(int x);
+#else
+void __attribute__((ms_abi)) fast(int x);
+#endif
+
+int main(int argc, char **argv);
+void __rig_hidden(void);
+int (*get_cb(void))(int);

@@ -1,12 +1,15 @@
 // bindings.cpp: rig bindings (spec 10.10, bindings.h): its command line,
-// and the command, which checks what it was given, then loads libclang and
-// reads the header with it into the C model (bindings_clang.cpp).
+// and the command, which checks what it was given, then loads libclang,
+// reads the header with it into the C model (bindings_clang.cpp), and
+// writes the model as Rig: the names it chooses, what it skips and why,
+// and the file's text.
 
 #include "bindings.h"
 #include "diag.h"
 #include "load.h"  // load_shown_name, load_program
 #include "os.h"
 #include "types.h"  // type_from_name
+#include "version.h"  // build_stamp
 
 bool bindings_parse_command(Arena *a, Array<String> words, Bindings_Command *command) {
     *command = {};
@@ -182,7 +185,1304 @@ int command_bindings(Arena *a, Array<String> words, void (*print_usage)()) {
         fprintf(stderr, STR_FMT "rig: error: " STR_FMT "\n", STR_ARG(clang_errors), STR_ARG(error));
         return 1;
     }
-    fprintf(stderr, "rig: error: rig bindings read %lld declarations from " STR_FMT " but can't write them yet\n",
-            (long long)bindings.decls.count, STR_ARG(bindings.header_name));
-    return 1;
+    if (!bindings_name(a, &bindings, command.library, &error)) {
+        fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
+        return 1;
+    }
+    Bindings_Header header = {};
+    header.library = command.library;
+    if (command.options.count) header.options_name = path_last_name(command.options, HOST_IS_WINDOWS);
+    header.version = build_stamp().version;
+    header.clang_args = command.clang_args;
+    String text = bindings_text(a, &bindings, &header);
+    // Written whole beside the output, then renamed over it: a failure
+    // leaves the old file as it was, never half of the new one. One of this
+    // process's id can only be a killed rig's that had it.
+    String partial = string_printf(a, STR_FMT ".tmp-%llu", STR_ARG(command.output),
+                                   (unsigned long long)os_process_id());
+    if (!os_write_file(partial, text) || !os_replace_file(partial, command.output)) {
+        String message = os_error_message(a);
+        os_remove_tree(partial);
+        fprintf(stderr, "rig: error: cannot write '" STR_FMT "': " STR_FMT "\n", STR_ARG(command.output),
+                STR_ARG(message));
+        return 1;
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Names and skips (bindings_name, spec 10.10)
+//
+// In order: which record each anonymous member is in; which structs,
+// unions and enums take their typedef's name; every declaration's Rig name;
+// what Rig can't bind, by itself; which of a system header's types the
+// header needs; what uses what is skipped; the names of fields, parameters
+// and members; and last, two declarations that would have one name.
+
+bool rig_name_reserved(String name, const Array<String> *preload_names) {
+    if (bindings_is_keyword(name) || type_from_name(name) || bindings_is_predeclared(name)) return true;
+    for (s64 i = 0; preload_names && i < preload_names->count; i++) {
+        if (string_eq(name, preload_names->data[i])) return true;
+    }
+    return false;
+}
+
+static bool bindings_starts_with(String s, const char *prefix) {
+    String p = str(prefix);
+    return s.count >= p.count && string_eq(string_slice(s, 0, p.count), p);
+}
+
+static bool bindings_is_record(const Bind_Decl *d) {
+    return d->kind == DECL_STRUCT || d->kind == DECL_UNION;
+}
+
+// A record named only by a field, `struct { int x; } pos;`, which is named
+// after its record and the field (Anon_pos).
+static bool bindings_named_by_field(const Bind_Decl *d) {
+    return bindings_is_record(d) && d->parent >= 0 && d->parent_field.count;
+}
+
+// What the naming keeps beside the model, an entry per declaration.
+struct Bindings_Namer {
+    Arena *a;
+    Bindings *b;
+    Array<String> preload;   // Preload's public names
+    Array<s32> container;    // an anonymous member's record; else -1
+    Array<s32> merged;       // a struct, union or enum written under a typedef's name: that typedef; else -1
+    Array<s32> merged_into;  // a typedef whose name a struct, union or enum takes: that one; else -1
+    Array<bool> needed;      // a system header's declaration the header's need
+};
+
+// Whether a struct or union can't be named in Rig: no tag, no typedef that
+// names it, no field it's named after, and not an anonymous member, written
+// in its record. Only a typedef of a pointer to it or an array of it names
+// it, or nothing does.
+static bool bindings_unnameable(const Bindings_Namer *n, s32 i) {
+    const Bind_Decl *d = &n->b->decls[i];
+    return bindings_is_record(d) && !d->c_name.count && n->merged.data[i] < 0 && !d->anonymous_member &&
+           !bindings_named_by_field(d);
+}
+
+// The record an anonymous member or a record named after its field is
+// written in or after; -1 for any other.
+static s32 bindings_enclosing(const Bindings_Namer *n, s32 i) {
+    const Bind_Decl *d = &n->b->decls[i];
+    if (d->anonymous_member) return n->container.data[i];
+    if (bindings_named_by_field(d)) return d->parent;
+    return -1;
+}
+
+// What a visit of a declaration's types calls for each declaration they
+// name (C_NAMED), with its context.
+typedef void (*Bindings_Visit)(void *context, s32 decl);
+
+static void bindings_visit_type(const C_Type *t, Bindings_Visit visit, void *context) {
+    if (!t) return;
+    switch (t->kind) {
+    case C_POINTER:
+    case C_ARRAY:
+        bindings_visit_type(t->element, visit, context);
+        break;
+    case C_FUNCTION:
+        for (s64 k = 0; k < t->params.count; k++) bindings_visit_type(t->params.data[k].type, visit, context);
+        bindings_visit_type(t->result, visit, context);
+        break;
+    case C_NAMED:
+        visit(context, t->decl);
+        break;
+    default:
+        break;
+    }
+}
+
+static void bindings_visit_value(const C_Value *v, Bindings_Visit visit, void *context) {
+    if (v->kind != VALUE_LITERAL) return;
+    if (v->type_decl >= 0) visit(context, v->type_decl);
+    for (s64 k = 0; k < v->elements.count; k++) bindings_visit_value(&v->elements.data[k], visit, context);
+}
+
+// Every declaration the text of `d` names: its fields' types (an anonymous
+// member's record among them), what a typedef names, a function's
+// parameters and result, a compound literal's struct.
+static void bindings_visit_decl(const Bind_Decl *d, Bindings_Visit visit, void *context) {
+    switch (d->kind) {
+    case DECL_STRUCT:
+    case DECL_UNION:
+        for (s64 k = 0; k < d->fields.count; k++) bindings_visit_type(d->fields.data[k].type, visit, context);
+        break;
+    case DECL_TYPEDEF:
+    case DECL_FUNCTION:
+    case DECL_VARIABLE:
+        bindings_visit_type(d->type, visit, context);
+        break;
+    case DECL_MACRO:
+        if (!d->skip_reason.count) bindings_visit_value(&d->value, visit, context);
+        break;
+    case DECL_ENUM:
+        break;
+    }
+}
+
+// The anonymous members' records: each is the type of a field with no name.
+static void bindings_find_containers(Bindings_Namer *n) {
+    Bindings *b = n->b;
+    for (s32 i = 0; i < (s32)b->decls.count; i++) {
+        const Bind_Decl *d = &b->decls[i];
+        if (!bindings_is_record(d)) continue;
+        for (s64 k = 0; k < d->fields.count; k++) {
+            const C_Field *f = &d->fields.data[k];
+            if (f->name.count || f->bit_width >= 0 || !f->type || f->type->kind != C_NAMED) continue;
+            if (b->decls[f->type->decl].anonymous_member) n->container[f->type->decl] = i;
+        }
+    }
+}
+
+// Counts a struct's, union's or enum's uses by its tag (struct Pair_s):
+// the context is an array of counts, one per declaration.
+static void bindings_count_tag_use(void *context, s32 decl) {
+    ((s32 *)context)[decl]++;
+}
+
+// Spec 10.10: a struct, union or enum named by one typedef only, and never
+// by its tag, takes the typedef's name (typedef struct Pair_s {...} Pair_t;
+// is Pair_t), the typedef written as it; one with no tag takes its first
+// typedef's name, whatever else names it. A use by its tag is any
+// declaration's but the typedef's own naming of it: a field, a parameter, a
+// pointer's target, another typedef's struct Pair_s *.
+static void bindings_find_merges(Bindings_Namer *n) {
+    Bindings *b = n->b;
+    s32 count = (s32)b->decls.count;
+    s32 *tag_uses = arena_new_array<s32>(n->a, count ? count : 1);
+    s32 *typedefs = arena_new_array<s32>(n->a, count ? count : 1);
+    s32 *first = arena_new_array<s32>(n->a, count ? count : 1);
+    for (s32 i = 0; i < count; i++) {
+        tag_uses[i] = typedefs[i] = 0;
+        first[i] = -1;
+    }
+    for (s32 i = 0; i < count; i++) {
+        const Bind_Decl *d = &b->decls[i];
+        if (d->kind == DECL_TYPEDEF && d->type && d->type->kind == C_NAMED) {
+            // Its own naming of the record isn't a use by the tag.
+            s32 named = d->type->decl;
+            if (b->decls[named].is_tag) {
+                typedefs[named]++;
+                if (first[named] < 0) first[named] = i;
+            }
+            continue;
+        }
+        bindings_visit_decl(d, bindings_count_tag_use, tag_uses);
+    }
+    for (s32 i = 0; i < count; i++) {
+        const Bind_Decl *d = &b->decls[i];
+        if (!d->is_tag || d->anonymous_member || bindings_named_by_field(d) || first[i] < 0) continue;
+        if (!d->c_name.count || (typedefs[i] == 1 && tag_uses[i] == 0)) {
+            n->merged[i] = first[i];
+            n->merged_into[first[i]] = i;
+        }
+    }
+}
+
+// `name` with a trailing _ when Rig keeps it for itself (spec 10.10), or
+// when it's main, which the program that loads the bindings declares.
+static String bindings_top_name(Bindings_Namer *n, String name) {
+    if (rig_name_reserved(name, &n->preload) || string_eq(name, str("main"))) {
+        return string_printf(n->a, STR_FMT "_", STR_ARG(name));
+    }
+    return name;
+}
+
+// Every declaration's Rig name and the name it's shown by (spec 10.10),
+// and what isn't written as a declaration of its own: anonymous members, a
+// record with no name, a typedef written as its record or as Rig's own type
+// of its name.
+static void bindings_choose_names(Bindings_Namer *n) {
+    Bindings *b = n->b;
+    s32 count = (s32)b->decls.count;
+    for (s32 i = 0; i < count; i++) {
+        Bind_Decl *d = &b->decls[i];
+        d->rig_name = {};
+        d->left_out = false;
+        d->outer = -1;
+        for (s32 up = bindings_enclosing(n, i); up >= 0; up = bindings_enclosing(n, up)) d->outer = up;
+        if (d->kind == DECL_TYPEDEF) continue;  // after the records, whose names they may be
+        if (d->is_tag) {
+            if (d->anonymous_member || bindings_unnameable(n, i)) {
+                d->left_out = true;
+            } else if (n->merged[i] >= 0) {
+                d->rig_name = bindings_top_name(n, b->decls[n->merged[i]].c_name);
+            } else if (d->c_name.count) {
+                d->rig_name = bindings_top_name(n, d->c_name);
+            }
+            continue;
+        }
+        d->rig_name = bindings_top_name(n, d->c_name);
+    }
+    // A record named after its field, after the record it's in: its
+    // parent's name, an anonymous member's that of the record it's in, and
+    // the field's. Parents come first in the model, so their names are
+    // there.
+    for (s32 i = 0; i < count; i++) {
+        Bind_Decl *d = &b->decls[i];
+        if (!bindings_named_by_field(d)) continue;
+        s32 named = d->parent;
+        while (named >= 0 && !b->decls[named].rig_name.count) named = bindings_enclosing(n, named);
+        String parent = named >= 0 ? b->decls[named].rig_name : str("");
+        d->rig_name = bindings_top_name(n, string_printf(n->a, STR_FMT "_" STR_FMT, STR_ARG(parent),
+                                                          STR_ARG(d->parent_field)));
+    }
+    // Typedefs, in order, so one naming another finds its name: written as
+    // the record that takes its name; left out when what it names is
+    // written as its own name (typedef unsigned char u8;, or typedef struct
+    // X X; when X keeps its tag).
+    for (s32 i = 0; i < count; i++) {
+        Bind_Decl *d = &b->decls[i];
+        if (d->kind != DECL_TYPEDEF) continue;
+        if (n->merged_into[i] >= 0) {
+            d->rig_name = b->decls[n->merged_into[i]].rig_name;
+            d->left_out = true;
+        } else if (d->type && string_eq(bindings_rig_type(n->a, b, d->type, false), d->c_name)) {
+            d->rig_name = d->c_name;
+            d->left_out = true;
+        } else {
+            d->rig_name = bindings_top_name(n, d->c_name);
+        }
+    }
+    for (s32 i = 0; i < count; i++) {
+        Bind_Decl *d = &b->decls[i];
+        if (n->merged[i] >= 0) d->shown_name = b->decls[n->merged[i]].c_name;
+        else d->shown_name = d->c_name.count ? d->c_name : d->rig_name;
+    }
+}
+
+// Where a type is met, for the reason a va_list in it gives: as a
+// function's parameter (or inside one), as its result, or elsewhere.
+enum Bindings_Use { USE_ELSEWHERE, USE_TAKES, USE_RETURNS };
+
+// Why Rig can't write `t` (spec 10.10), in the arena, or {} when it can:
+// a type it has none for, a va_list, a pointer to a variadic function, a
+// struct or union with no name. What `t` names is told skipped later, once
+// every declaration's own reasons are known.
+static String bindings_type_reason(Bindings_Namer *n, const C_Type *t, Bindings_Use use) {
+    if (!t) return {};
+    switch (t->kind) {
+    case C_UNSUPPORTED:
+        return string_printf(n->a, "'" STR_FMT "', which Rig has no type for", STR_ARG(t->spelling));
+    case C_VA_LIST:
+        if (use == USE_TAKES) return str("it takes a va_list");
+        if (use == USE_RETURNS) return str("it returns a va_list");
+        return str("'va_list', which Rig has no type for");
+    case C_POINTER:
+    case C_ARRAY:
+        return bindings_type_reason(n, t->element, use);
+    case C_FUNCTION: {
+        // A function pointer: Rig's #c_call procedure types take no '..'.
+        if (t->variadic) return str("a pointer to a variadic function, which a #c_call procedure type can't be");
+        for (s64 k = 0; k < t->params.count; k++) {
+            String reason = bindings_type_reason(n, t->params.data[k].type, USE_TAKES);
+            if (reason.count) return reason;
+        }
+        return bindings_type_reason(n, t->result, USE_RETURNS);
+    }
+    case C_NAMED:
+        if (bindings_unnameable(n, t->decl)) {
+            return string_printf(n->a, "it uses a %s with no name",
+                                 n->b->decls[t->decl].kind == DECL_UNION ? "union" : "struct");
+        }
+        return {};
+    default:
+        return {};
+    }
+}
+
+// Why a record can't be bound by itself, its anonymous members' fields
+// among its own: a field's type, or a field's name that isn't a Rig name.
+static String bindings_record_reason(Bindings_Namer *n, s32 i) {
+    const Bind_Decl *d = &n->b->decls[i];
+    for (s64 k = 0; k < d->fields.count; k++) {
+        const C_Field *f = &d->fields.data[k];
+        if (f->name.count && !bindings_is_identifier(f->name)) {
+            return string_printf(n->a, "its field '" STR_FMT "' isn't a Rig name", STR_ARG(f->name));
+        }
+        if (!f->name.count && f->bit_width < 0 && f->type && f->type->kind == C_NAMED &&
+            n->b->decls[f->type->decl].anonymous_member) {
+            String reason = bindings_record_reason(n, f->type->decl);
+            if (reason.count) return reason;
+            continue;
+        }
+        String reason = bindings_type_reason(n, f->type, USE_ELSEWHERE);
+        if (reason.count) return reason;
+    }
+    return {};
+}
+
+// A macro's value that Rig can't write: a string with a control byte, a
+// float that is infinite or NaN, in itself or in a compound literal.
+static String bindings_value_reason(Bindings_Namer *n, const C_Value *v) {
+    String text = {};
+    switch (v->kind) {
+    case VALUE_STRING:
+        if (!bindings_string_text(n->a, v->s, &text)) return str("a string Rig's literals can't write");
+        return {};
+    case VALUE_FLOAT32:
+    case VALUE_FLOAT64:
+        if (!__builtin_isfinite(v->f)) return str("a float Rig can't write");
+        return {};
+    case VALUE_LITERAL:
+        for (s64 k = 0; k < v->elements.count; k++) {
+            String reason = bindings_value_reason(n, &v->elements.data[k]);
+            if (reason.count) return reason;
+        }
+        return {};
+    default:
+        return {};
+    }
+}
+
+// Why declaration `i` can't be bound by itself (spec 10.10), or {}: the
+// reasons of Decisions 7, 10 and 11, but for using what is skipped.
+static String bindings_own_reason(Bindings_Namer *n, s32 i) {
+    Bind_Decl *d = &n->b->decls[i];
+    if (d->skip_reason.count) return d->skip_reason;  // the reader's, for a macro
+    if (d->rig_name.count && !bindings_is_identifier(d->rig_name)) {
+        return string_printf(n->a, "'" STR_FMT "' isn't a Rig name", STR_ARG(d->shown_name));
+    }
+    switch (d->kind) {
+    case DECL_FUNCTION: {
+        if (string_eq(d->c_name, str("main"))) return str("'main' is where a Rig program starts");
+        if (bindings_starts_with(d->c_name, "__rig_")) return str("names starting with __rig_ are the compiler's own");
+        if (d->is_static_or_inline) return str("an inline function, which the library doesn't export");
+        if (!d->c_calling_convention) return str("its calling convention isn't C's");
+        const C_Type *f = d->type;  // the reader's C_FUNCTION
+        if (!f->params.count && f->variadic) return str("it takes only C's '...', and Rig needs a parameter before it");
+        for (s64 k = 0; k < f->params.count; k++) {
+            String reason = bindings_type_reason(n, f->params.data[k].type, USE_TAKES);
+            if (reason.count) return reason;
+        }
+        return bindings_type_reason(n, f->result, USE_RETURNS);
+    }
+    case DECL_VARIABLE:
+        return str("a variable; Rig binds C's functions, not its variables");
+    case DECL_TYPEDEF: {
+        // A pointer to a struct with no name, or an array of them: the
+        // typedef can't name what it points at (typedef struct {...} *PFOO;).
+        const C_Type *t = d->type;
+        const char *how = t && t->kind == C_POINTER ? "a pointer to" : "an array of";
+        while (t && (t->kind == C_POINTER || t->kind == C_ARRAY)) t = t->element;
+        if (t && t->kind == C_NAMED && bindings_unnameable(n, t->decl) && t != d->type) {
+            return string_printf(n->a, "%s a %s with no name", how,
+                                 n->b->decls[t->decl].kind == DECL_UNION ? "union" : "struct");
+        }
+        return bindings_type_reason(n, d->type, USE_ELSEWHERE);
+    }
+    case DECL_STRUCT:
+    case DECL_UNION:
+        return bindings_record_reason(n, i);
+    case DECL_ENUM:
+        for (s64 k = 0; k < d->members.count; k++) {
+            if (!bindings_is_identifier(d->members[k].name)) {
+                return string_printf(n->a, "its member '" STR_FMT "' isn't a Rig name", STR_ARG(d->members[k].name));
+            }
+        }
+        return {};
+    case DECL_MACRO:
+        return bindings_value_reason(n, &d->value);
+    }
+    return {};
+}
+
+// Marks a system header's declaration the header's need, and what it
+// needs in turn: the context is the namer.
+static void bindings_mark_needed(void *context, s32 decl) {
+    Bindings_Namer *n = (Bindings_Namer *)context;
+    if (n->needed[decl] || !n->b->decls[decl].from_system) return;
+    n->needed[decl] = true;
+    bindings_visit_decl(&n->b->decls[decl], bindings_mark_needed, n);
+}
+
+// The first declaration a use of `decl` reaches that is skipped, through
+// typedefs written as what they name and anonymous members' fields, in
+// *found (the context); -1 for none.
+static void bindings_find_skipped(void *context, s32 decl);
+
+struct Bindings_Skipped_Use {
+    const Bindings *b;
+    s32 found;
+};
+
+static void bindings_find_skipped(void *context, s32 decl) {
+    Bindings_Skipped_Use *use = (Bindings_Skipped_Use *)context;
+    if (use->found >= 0) return;
+    const Bind_Decl *d = &use->b->decls.data[decl];
+    if (d->kind == DECL_TYPEDEF && d->left_out) {
+        bindings_visit_type(d->type, bindings_find_skipped, use);
+    } else if (d->anonymous_member) {
+        bindings_visit_decl(d, bindings_find_skipped, use);
+    } else if (d->skip_reason.count) {
+        use->found = decl;
+    }
+}
+
+// What isn't bound (spec 10.10): each declaration's own reason, then what
+// uses a skipped declaration, until nothing more is. A system header's type
+// that none of the header's own declarations needs is left out, said
+// nowhere, before the uses are looked at: one that is needed and skipped is
+// listed, for the declarations its skipping skips.
+static void bindings_choose_skips(Bindings_Namer *n) {
+    Bindings *b = n->b;
+    s32 count = (s32)b->decls.count;
+    // What is left out has no reasons of its own: an anonymous member's are
+    // its record's, a typedef written as what it names has that one's.
+    for (s32 i = 0; i < count; i++) {
+        if (!b->decls[i].left_out) b->decls[i].skip_reason = bindings_own_reason(n, i);
+    }
+    for (s32 i = 0; i < count; i++) {
+        const Bind_Decl *d = &b->decls[i];
+        if (!d->from_system && !d->skip_reason.count && !bindings_unnameable(n, i)) {
+            bindings_visit_decl(d, bindings_mark_needed, n);
+        }
+    }
+    for (s32 i = 0; i < count; i++) {
+        if (b->decls[i].from_system && !n->needed[i]) b->decls[i].left_out = true;
+    }
+    for (bool more = true; more;) {
+        more = false;
+        for (s32 i = 0; i < count; i++) {
+            Bind_Decl *d = &b->decls[i];
+            if (d->skip_reason.count || d->left_out) continue;
+            Bindings_Skipped_Use use = {b, -1};
+            bindings_visit_decl(d, bindings_find_skipped, &use);
+            if (use.found < 0) continue;
+            d->skip_reason = string_printf(n->a, "it uses '" STR_FMT "', which is skipped",
+                                           STR_ARG(b->decls[use.found].shown_name));
+            more = true;
+        }
+    }
+}
+
+// Whether declaration `i` is written (spec 10.10): bound, not left out,
+// and, for one written after or in another record, that one is too.
+static bool bindings_written(const Bindings *b, s32 i) {
+    const Bind_Decl *d = &b->decls.data[i];
+    if (d->left_out || d->skip_reason.count) return false;
+    return d->outer < 0 || bindings_written(b, d->outer);
+}
+
+// Rig names for a list of C names, `names`, in place in `rig_names`, unique
+// among them (spec 10.10): each C name that is an identifier Rig doesn't
+// keep stays; a reserved one gets a trailing _, as many as make it unique,
+// and so does `generated`'s name for each C name that is empty or isn't an
+// identifier, when it's one of the others (argN, _bitfields_N). `taken`
+// holds the names already used where these go (an anonymous member's
+// record's fields), and gets these.
+static void bindings_unique_names(Bindings_Namer *n, Table<s32> *taken, String *names, String *rig_names, s64 count,
+                                  String *generated) {
+    for (s64 k = 0; k < count; k++) {
+        if (bindings_is_identifier(names[k]) && !rig_name_reserved(names[k], &n->preload)) {
+            table_put(taken, names[k], 1);
+        }
+    }
+    for (s64 k = 0; k < count; k++) {
+        String name = names[k];
+        if (bindings_is_identifier(name) && !rig_name_reserved(name, &n->preload)) {
+            rig_names[k] = name;
+            continue;
+        }
+        String candidate = bindings_is_identifier(name) ? name : generated[k];
+        if (!candidate.count) continue;  // no name, none given (a bit-field's after a run's first)
+        while (rig_name_reserved(candidate, &n->preload) || table_get(taken, candidate)) {
+            candidate = string_printf(n->a, STR_FMT "_", STR_ARG(candidate));
+        }
+        table_put(taken, candidate, 1);
+        rig_names[k] = candidate;
+    }
+}
+
+static void bindings_name_type(Bindings_Namer *n, C_Type *t);
+
+// A function's parameters' Rig names (spec 10.10): its C names, each one
+// without a name argN, N its position from 1; for a function pointer's
+// type (`unnamed_as_arg` false), only when C names every one, else none.
+static void bindings_name_params(Bindings_Namer *n, C_Type *f, bool unnamed_as_arg) {
+    s64 count = f->params.count;
+    bool all_named = true;
+    for (s64 k = 0; k < count; k++) all_named = all_named && bindings_is_identifier(f->params[k].name);
+    String *names = arena_new_array<String>(n->a, count ? count : 1);
+    String *rig_names = arena_new_array<String>(n->a, count ? count : 1);
+    String *generated = arena_new_array<String>(n->a, count ? count : 1);
+    for (s64 k = 0; k < count; k++) {
+        names[k] = f->params[k].name;
+        rig_names[k] = {};
+        generated[k] = string_printf(n->a, "arg%lld", (long long)(k + 1));
+    }
+    if (unnamed_as_arg || all_named) {
+        Table<s32> taken = {};
+        bindings_unique_names(n, &taken, names, rig_names, count, generated);
+        table_free(&taken);
+    }
+    for (s64 k = 0; k < count; k++) {
+        f->params[k].rig_name = rig_names[k];
+        bindings_name_type(n, f->params[k].type);
+    }
+    bindings_name_type(n, f->result);
+}
+
+// The parameters' names of every function pointer's type in `t`.
+static void bindings_name_type(Bindings_Namer *n, C_Type *t) {
+    if (!t) return;
+    if (t->kind == C_POINTER || t->kind == C_ARRAY) bindings_name_type(n, t->element);
+    if (t->kind == C_FUNCTION) bindings_name_params(n, t, false);
+}
+
+// The run of bit-fields from field `first` of a struct or union (spec
+// 10.10): the fields it holds, up to `end`; the byte it starts at and how
+// many it keeps, as `count` elements of `element_size` bytes.
+struct Bindings_Bitfield_Run {
+    s64 end;
+    s64 start_byte;
+    s64 element_size;
+    s64 count;
+};
+
+// A bit-field's type's size in bytes: its integer's, _Bool's, or its
+// enum's integer's, through typedefs.
+static s64 bindings_bitfield_size(const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED) {
+        const Bind_Decl *d = &b->decls.data[t->decl];
+        t = d->kind == DECL_ENUM ? d->integer : d->type;
+    }
+    return t && (t->kind == C_INT || t->kind == C_BOOL) ? t->size : 1;
+}
+
+// Decision 9's run: in a struct, the bit-fields from `first` to the next
+// field that isn't one, from the byte holding the first one's first bit to
+// the next field's offset, or the struct's size after the last run; in a
+// union, the bit-field alone, from 0 to its type's size. Its elements are
+// the widest unsigned integer, of 8, 4, 2 or 1 bytes, no wider than the
+// first bit-field's type, that divides both where the run starts and how
+// many bytes it keeps.
+static Bindings_Bitfield_Run bindings_bitfield_run(const Bindings *b, const Bind_Decl *d, s64 first) {
+    Bindings_Bitfield_Run run = {};
+    s64 type_size = bindings_bitfield_size(b, d->fields.data[first].type);
+    s64 end_byte = 0;
+    if (d->kind == DECL_UNION) {
+        run.end = first + 1;
+        run.start_byte = 0;
+        end_byte = type_size;
+    } else {
+        run.end = first;
+        while (run.end < d->fields.count && d->fields.data[run.end].bit_width >= 0) run.end++;
+        run.start_byte = d->fields.data[first].offset_bits / 8;
+        end_byte = run.end < d->fields.count ? d->fields.data[run.end].offset_bits / 8 : d->size;
+    }
+    s64 bytes = end_byte > run.start_byte ? end_byte - run.start_byte : 0;
+    const s64 sizes[] = {8, 4, 2, 1};
+    for (s64 size : sizes) {
+        if (size <= type_size && run.start_byte % size == 0 && bytes % size == 0) {
+            run.element_size = size;
+            break;
+        }
+    }
+    if (!run.element_size) run.element_size = 1;
+    run.count = bytes / run.element_size;
+    return run;
+}
+
+// The Rig names of a record's fields (spec 10.10), those of its anonymous
+// members' records among them, which Rig reaches as the record's own, so
+// all are unique together, in `taken`: C's, a reserved one with a trailing
+// _, and each run of bit-fields' _bitfields_N, N counting the record's runs
+// from 0, on the run's first bit-field (a run that keeps no byte has none).
+static void bindings_name_fields(Bindings_Namer *n, s32 i, Table<s32> *taken, s64 *runs) {
+    Bind_Decl *d = &n->b->decls[i];
+    s64 count = d->fields.count;
+    String *names = arena_new_array<String>(n->a, count ? count : 1);
+    String *rig_names = arena_new_array<String>(n->a, count ? count : 1);
+    String *generated = arena_new_array<String>(n->a, count ? count : 1);
+    for (s64 k = 0; k < count; k++) {
+        const C_Field *f = &d->fields[k];
+        names[k] = f->bit_width >= 0 ? String{} : f->name;  // a bit-field's own name isn't Rig's
+        rig_names[k] = generated[k] = {};
+    }
+    for (s64 k = 0; k < count;) {
+        if (d->fields[k].bit_width < 0) {
+            k++;
+            continue;
+        }
+        Bindings_Bitfield_Run run = bindings_bitfield_run(n->b, d, k);
+        if (run.count) generated[k] = string_printf(n->a, "_bitfields_%lld", (long long)(*runs)++);
+        k = run.end;
+    }
+    bindings_unique_names(n, taken, names, rig_names, count, generated);
+    for (s64 k = 0; k < count; k++) {
+        C_Field *f = &d->fields[k];
+        f->rig_name = rig_names[k];
+        if (!f->name.count && f->bit_width < 0 && f->type && f->type->kind == C_NAMED &&
+            n->b->decls[f->type->decl].anonymous_member) {
+            bindings_name_fields(n, f->type->decl, taken, runs);
+            f->rig_name = {};
+            continue;
+        }
+        bindings_name_type(n, f->type);
+    }
+}
+
+// The C names a record's fields have, its anonymous members' among them,
+// that Rig keeps as they are: taken before any is renamed, so a renamed
+// field never takes one of them.
+static void bindings_take_field_names(Bindings_Namer *n, s32 i, Table<s32> *taken) {
+    const Bind_Decl *d = &n->b->decls[i];
+    for (s64 k = 0; k < d->fields.count; k++) {
+        const C_Field *f = &d->fields.data[k];
+        if (f->bit_width < 0 && bindings_is_identifier(f->name) && !rig_name_reserved(f->name, &n->preload)) {
+            table_put(taken, f->name, 1);
+        }
+        if (!f->name.count && f->bit_width < 0 && f->type && f->type->kind == C_NAMED &&
+            n->b->decls[f->type->decl].anonymous_member) {
+            bindings_take_field_names(n, f->type->decl, taken);
+        }
+    }
+}
+
+// The names inside what is written: fields, parameters and members.
+static void bindings_name_members(Bindings_Namer *n) {
+    Bindings *b = n->b;
+    for (s32 i = 0; i < (s32)b->decls.count; i++) {
+        Bind_Decl *d = &b->decls[i];
+        if (!bindings_written(b, i)) continue;
+        switch (d->kind) {
+        case DECL_STRUCT:
+        case DECL_UNION: {
+            Table<s32> taken = {};
+            s64 runs = 0;
+            bindings_take_field_names(n, i, &taken);
+            bindings_name_fields(n, i, &taken, &runs);
+            table_free(&taken);
+            break;
+        }
+        case DECL_ENUM: {
+            s64 count = d->members.count;
+            String *names = arena_new_array<String>(n->a, count ? count : 1);
+            String *rig_names = arena_new_array<String>(n->a, count ? count : 1);
+            String *generated = arena_new_array<String>(n->a, count ? count : 1);
+            for (s64 k = 0; k < count; k++) {
+                names[k] = d->members[k].name;
+                rig_names[k] = generated[k] = {};
+            }
+            Table<s32> taken = {};
+            bindings_unique_names(n, &taken, names, rig_names, count, generated);
+            table_free(&taken);
+            for (s64 k = 0; k < count; k++) d->members[k].rig_name = rig_names[k];
+            break;
+        }
+        case DECL_FUNCTION:
+            bindings_name_params(n, d->type, true);
+            break;
+        case DECL_TYPEDEF:
+            bindings_name_type(n, d->type);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+// What a declaration is, for Decision 12's message: "a struct", "a
+// function"...; `member` for an enum's member's constant.
+static const char *bindings_kind_text(const Bind_Decl *d, bool member) {
+    if (member) return "an enum member";
+    switch (d->kind) {
+    case DECL_STRUCT:
+        return "a struct";
+    case DECL_UNION:
+        return "a union";
+    case DECL_ENUM:
+        return "an enum";
+    case DECL_TYPEDEF:
+        return "a typedef";
+    case DECL_FUNCTION:
+        return "a function";
+    case DECL_VARIABLE:
+        return "a variable";
+    case DECL_MACRO:
+        return "a macro";
+    }
+    return "a declaration";
+}
+
+// A top-level name the file declares: a declaration's, or an enum
+// member's constant's (`member` its index, else -1).
+struct Bindings_Top_Name {
+    s32 decl;
+    s32 member;
+};
+
+// Decision 12's collisions: two top-level names alike, or one that is
+// --library's, in the header's order, the first said. False with *error.
+static bool bindings_check_collisions(Bindings_Namer *n, String library, String *error) {
+    Bindings *b = n->b;
+    Table<s32> seen = {};
+    Array<Bindings_Top_Name> names = {};
+    bool ok = true;
+    for (s32 i = 0; i < (s32)b->decls.count && ok; i++) {
+        const Bind_Decl *d = &b->decls[i];
+        if (!bindings_written(b, i)) continue;
+        Array<Bindings_Top_Name> here = {};
+        if (d->rig_name.count) array_add(&here, Bindings_Top_Name{i, -1});
+        if (d->kind == DECL_ENUM) {
+            for (s32 k = 0; k < (s32)d->members.count; k++) array_add(&here, Bindings_Top_Name{i, k});
+        }
+        for (s64 k = 0; k < here.count && ok; k++) {
+            Bindings_Top_Name name = here[k];
+            String rig = name.member >= 0 ? d->members.data[name.member].rig_name : d->rig_name;
+            String c = name.member >= 0 ? d->members.data[name.member].name : d->shown_name;
+            if (string_eq(rig, library)) {
+                *error = string_printf(n->a, "--library " STR_FMT " names " STR_FMT "'s '" STR_FMT
+                                       "' too; choose another library name",
+                                       STR_ARG(library), STR_ARG(b->header_name), STR_ARG(c));
+                ok = false;
+            } else if (s32 *other = table_get(&seen, rig)) {
+                Bindings_Top_Name first = names[*other];
+                const Bind_Decl *f = &b->decls[first.decl];
+                String first_c = first.member >= 0 ? f->members.data[first.member].name : f->shown_name;
+                // The rename that would part them: the first's, by its C
+                // name, with its tag's keyword when that's the name.
+                const char *tag = "";
+                if (first.member < 0 && f->is_tag && n->merged[first.decl] < 0 && f->c_name.count) {
+                    tag = f->kind == DECL_STRUCT ? "struct " : f->kind == DECL_UNION ? "union " : "enum ";
+                }
+                *error = string_printf(n->a, STR_FMT "'s '" STR_FMT "' (%s) and '" STR_FMT
+                                       "' (%s) would both be '" STR_FMT "' in Rig; rename one with the options "
+                                       "file, as in rename %s" STR_FMT " " STR_FMT "_t",
+                                       STR_ARG(b->header_name), STR_ARG(first_c),
+                                       bindings_kind_text(f, first.member >= 0), STR_ARG(c),
+                                       bindings_kind_text(d, name.member >= 0), STR_ARG(rig), tag, STR_ARG(first_c),
+                                       STR_ARG(first_c));
+                ok = false;
+            } else {
+                table_put(&seen, rig, (s32)names.count);
+                array_add(&names, name);
+            }
+        }
+        array_free(&here);
+    }
+    array_free(&names);
+    table_free(&seen);
+    return ok;
+}
+
+bool bindings_name(Arena *a, Bindings *b, String library, String *error) {
+    *error = {};
+    Bindings_Namer n = {};
+    n.a = a;
+    n.b = b;
+    n.preload = preload_public_names(a);
+    for (s64 i = 0; i < b->decls.count; i++) {
+        array_add(&n.container, -1);
+        array_add(&n.merged, -1);
+        array_add(&n.merged_into, -1);
+        array_add(&n.needed, false);
+    }
+    bindings_find_containers(&n);
+    bindings_find_merges(&n);
+    bindings_choose_names(&n);
+    bindings_choose_skips(&n);
+    bindings_name_members(&n);
+    bool ok = bindings_check_collisions(&n, library, error);
+    array_free(&n.container);
+    array_free(&n.merged);
+    array_free(&n.merged_into);
+    array_free(&n.needed);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Rig's text (bindings_rig_type, bindings_text, spec 10.10)
+
+// Rig's integer type of `size` bytes.
+static const char *bindings_int_type(s64 size, bool is_signed) {
+    switch (size) {
+    case 1:
+        return is_signed ? "s8" : "u8";
+    case 2:
+        return is_signed ? "s16" : "u16";
+    case 8:
+        return is_signed ? "s64" : "u64";
+    default:
+        return is_signed ? "s32" : "u32";
+    }
+}
+
+// Whether `t` is a function's type as Rig writes it, a procedure type,
+// which is a pointer already: a C_FUNCTION, or a typedef of one.
+static bool bindings_is_function(const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED) {
+        const Bind_Decl *d = &b->decls.data[t->decl];
+        if (d->kind != DECL_TYPEDEF) return false;
+        t = d->type;
+    }
+    return t && t->kind == C_FUNCTION;
+}
+
+// Whether `t` is written as a procedure type's own text, which a pointer
+// to it, an array of it and a procedure's result put in parentheses:
+// (s32) -> s32 #c_call, for a pointer to a C_FUNCTION.
+static bool bindings_is_procedure_text(const C_Type *t) {
+    return t && t->kind == C_POINTER && t->element && t->element->kind == C_FUNCTION;
+}
+
+// An enum's Rig type (spec 10.10): from its values when clang's integer
+// type is 32 bits, s32 when every one fits in int, else u32; its own for
+// any other size.
+static const char *bindings_enum_type(const Bind_Decl *d) {
+    const C_Type *integer = d->integer;
+    if (!integer || integer->kind != C_INT) return "s32";
+    if (integer->size != 4) return bindings_int_type(integer->size, integer->is_signed);
+    for (s64 k = 0; k < d->members.count; k++) {
+        const C_Enum_Member *m = &d->members.data[k];
+        bool fits = integer->is_signed ? m->value >= -2147483648ll && m->value <= 2147483647ll
+                                       : m->unsigned_value <= 2147483647ull;
+        if (!fits) return "u32";
+    }
+    return "s32";
+}
+
+// An enum member's value, signed or not as its integer type is.
+static String bindings_member_value(Arena *a, const Bind_Decl *d, const C_Enum_Member *m) {
+    if (d->integer && d->integer->kind == C_INT && !d->integer->is_signed) {
+        return string_printf(a, "%llu", (unsigned long long)m->unsigned_value);
+    }
+    return string_printf(a, "%lld", (long long)m->value);
+}
+
+// Adds the bytes of `s` to *out.
+static void bindings_append(Array<u8> *out, String s) {
+    for (s64 i = 0; i < s.count; i++) array_add(out, s.data[i]);
+}
+
+static void bindings_append(Array<u8> *out, const char *s) {
+    bindings_append(out, str(s));
+}
+
+// A C_FUNCTION as a #c_call procedure type: (level: s32, text: *u8) ->
+// bool #c_call, its parameters named when bindings_name named every one,
+// a result that is itself a procedure type in parentheses.
+static String bindings_procedure_type(Arena *a, const Bindings *b, const C_Type *f) {
+    Array<u8> out = {};
+    bool named = true;
+    for (s64 k = 0; k < f->params.count; k++) named = named && f->params.data[k].rig_name.count;
+    bindings_append(&out, "(");
+    for (s64 k = 0; k < f->params.count; k++) {
+        const C_Param *p = &f->params.data[k];
+        if (k) bindings_append(&out, ", ");
+        if (named) {
+            bindings_append(&out, p->rig_name);
+            bindings_append(&out, ": ");
+        }
+        bindings_append(&out, bindings_rig_type(a, b, p->type, false));
+    }
+    if (f->variadic) bindings_append(&out, f->params.count ? ", .." : "..");
+    bindings_append(&out, ")");
+    if (f->result && f->result->kind != C_VOID) {
+        bool parenthesised = bindings_is_procedure_text(f->result);
+        bindings_append(&out, parenthesised ? " -> (" : " -> ");
+        bindings_append(&out, bindings_rig_type(a, b, f->result, false));
+        if (parenthesised) bindings_append(&out, ")");
+    }
+    bindings_append(&out, " #c_call");
+    String text = string_copy(a, String{out.data, out.count});
+    array_free(&out);
+    return text;
+}
+
+String bindings_rig_type(Arena *a, const Bindings *b, const C_Type *t, bool element_of_text) {
+    if (!t) return str("void");
+    switch (t->kind) {
+    case C_VOID:
+        return str("void");
+    case C_BOOL:
+        return str("bool");
+    case C_INT:
+        if (t->is_char) return str(element_of_text ? "u8" : "s8");
+        return str(bindings_int_type(t->size, t->is_signed));
+    case C_FLOAT:
+        return str(t->size == 4 ? "float32" : "float64");
+    case C_POINTER:
+    case C_ARRAY: {
+        // A pointer to a function is the procedure type itself.
+        if (t->kind == C_POINTER && bindings_is_function(b, t->element)) {
+            return bindings_rig_type(a, b, t->element, false);
+        }
+        String element = bindings_rig_type(a, b, t->element, true);
+        String before = t->kind == C_POINTER ? str("*") : string_printf(a, "[%lld]", (long long)t->count);
+        if (bindings_is_procedure_text(t->element)) {
+            return string_printf(a, STR_FMT "(" STR_FMT ")", STR_ARG(before), STR_ARG(element));
+        }
+        return string_printf(a, STR_FMT STR_FMT, STR_ARG(before), STR_ARG(element));
+    }
+    case C_FUNCTION:
+        return bindings_procedure_type(a, b, t);
+    case C_NAMED: {
+        const Bind_Decl *d = &b->decls.data[t->decl];
+        // An enum with no name, its members' constants alone: its type.
+        if (d->kind == DECL_ENUM && !d->rig_name.count) return str(bindings_enum_type(d));
+        return d->rig_name;
+    }
+    case C_VA_LIST:
+        return str("va_list");
+    case C_UNSUPPORTED:
+        return t->spelling;
+    }
+    return str("void");
+}
+
+String bindings_float_text(Arena *a, f64 value, bool is_float32) {
+    // The shortest of %.1g to %.9g (%.17g) that reads back as the value; of
+    // two as short, the one with fewer digits.
+    char best[64] = "";
+    size_t best_length = 0;
+    int most = is_float32 ? 9 : 17;
+    for (int precision = 1; precision <= most; precision++) {
+        char text[64];
+        snprintf(text, sizeof text, "%.*g", precision, value);
+        f64 back = strtod(text, nullptr);
+        bool same = is_float32 ? (f32)back == (f32)value : back == value;
+        size_t length = strlen(text);
+        if (same && (!best_length || length < best_length)) {
+            memcpy(best, text, length + 1);
+            best_length = length;
+        }
+    }
+    if (!best_length) snprintf(best, sizeof best, "%.17g", value);
+    bool is_float = false;
+    for (const char *c = best; *c; c++) is_float = is_float || *c == '.' || *c == 'e';
+    return string_printf(a, "%s%s", best, is_float ? "" : ".0");
+}
+
+bool bindings_string_text(Arena *a, String bytes, String *text) {
+    Array<u8> out = {};
+    bool ok = true;
+    bindings_append(&out, "\"");
+    for (s64 i = 0; i < bytes.count && ok; i++) {
+        u8 c = bytes.data[i];
+        switch (c) {
+        case '\n':
+            bindings_append(&out, "\\n");
+            break;
+        case '\t':
+            bindings_append(&out, "\\t");
+            break;
+        case '\r':
+            bindings_append(&out, "\\r");
+            break;
+        case '\\':
+            bindings_append(&out, "\\\\");
+            break;
+        case '"':
+            bindings_append(&out, "\\\"");
+            break;
+        default:
+            if (c < 0x20) ok = false;
+            else array_add(&out, c);
+            break;
+        }
+    }
+    bindings_append(&out, "\"");
+    *text = ok ? string_copy(a, String{out.data, out.count}) : String{};
+    array_free(&out);
+    return ok;
+}
+
+// A macro's constant as Rig writes it (spec 10.10): an integer in
+// decimal, a float, a string, or a compound literal, T.{V1, V2, ...} with
+// a nested one .{...} for a struct field and .[...] for an array's.
+static String bindings_value_text(Arena *a, const Bindings *b, const C_Value *v, bool nested) {
+    String text = {};
+    switch (v->kind) {
+    case VALUE_INT:
+        return string_printf(a, "%lld", (long long)v->i);
+    case VALUE_UNSIGNED:
+        return string_printf(a, "%llu", (unsigned long long)v->u);
+    case VALUE_FLOAT32:
+    case VALUE_FLOAT64:
+        return bindings_float_text(a, v->f, v->kind == VALUE_FLOAT32);
+    case VALUE_STRING:
+        bindings_string_text(a, v->s, &text);
+        return text;
+    case VALUE_LITERAL: {
+        Array<u8> out = {};
+        if (!nested) {
+            C_Type named = {};
+            named.kind = C_NAMED;
+            named.decl = v->type_decl;
+            bindings_append(&out, bindings_rig_type(a, b, &named, false));
+        }
+        bool array = v->type_decl < 0;
+        bindings_append(&out, array ? ".[" : ".{");
+        for (s64 k = 0; k < v->elements.count; k++) {
+            if (k) bindings_append(&out, ", ");
+            bindings_append(&out, bindings_value_text(a, b, &v->elements.data[k], true));
+        }
+        bindings_append(&out, array ? "]" : "}");
+        text = string_copy(a, String{out.data, out.count});
+        array_free(&out);
+        return text;
+    }
+    }
+    return text;
+}
+
+// The text being written, and how its last declaration ended, so a struct,
+// union or enum has a blank line before and after it, and a run of
+// one-line declarations none between them.
+struct Bindings_Writer {
+    Arena *a;
+    const Bindings *b;
+    const Bindings_Header *h;
+    Array<u8> out;
+    enum { START, LINE, BLOCK } last;
+};
+
+// Starts a declaration of one line (`block` false) or of several.
+static void bindings_start(Bindings_Writer *w, bool block) {
+    if (w->last == Bindings_Writer::START || w->last == Bindings_Writer::BLOCK || block) {
+        bindings_append(&w->out, "\n");
+    }
+    w->last = block ? Bindings_Writer::BLOCK : Bindings_Writer::LINE;
+}
+
+static void bindings_indent(Bindings_Writer *w, s64 depth) {
+    for (s64 i = 0; i < depth; i++) bindings_append(&w->out, "    ");
+}
+
+// The comment before a run of bit-fields: "bit-fields a (3 bits) and b (5
+// bits), which Rig doesn't have", each by its C name.
+static String bindings_bitfield_comment(Arena *a, const Bind_Decl *d, s64 first, s64 end) {
+    Array<String> items = {};
+    for (s64 k = first; k < end; k++) {
+        const C_Field *f = &d->fields.data[k];
+        const char *bits = f->bit_width == 1 ? "bit" : "bits";
+        if (f->name.count) {
+            array_add(&items, string_printf(a, STR_FMT " (%d %s)", STR_ARG(f->name), (int)f->bit_width, bits));
+        } else {
+            array_add(&items, string_printf(a, "an unnamed one (%d %s)", (int)f->bit_width, bits));
+        }
+    }
+    String text = {};
+    if (items.count == 1 && !d->fields.data[first].name.count) {
+        text = string_printf(a, "an unnamed bit-field (%d %s), which Rig doesn't have",
+                             (int)d->fields.data[first].bit_width, d->fields.data[first].bit_width == 1 ? "bit" : "bits");
+    } else {
+        text = string_printf(a, "%s " STR_FMT ", which Rig doesn't have", items.count == 1 ? "bit-field" : "bit-fields",
+                             STR_ARG(string_list(a, items, " and ")));
+    }
+    array_free(&items);
+    return text;
+}
+
+// A record's fields, one a line at `depth`, an anonymous member's as a
+// struct { ... }; or union { ... }; of its own (spec 10.10).
+static void bindings_write_fields(Bindings_Writer *w, const Bind_Decl *d, s64 depth) {
+    for (s64 k = 0; k < d->fields.count;) {
+        const C_Field *f = &d->fields.data[k];
+        if (f->bit_width >= 0) {
+            Bindings_Bitfield_Run run = bindings_bitfield_run(w->b, d, k);
+            bindings_indent(w, depth);
+            bindings_append(&w->out, "// ");
+            bindings_append(&w->out, bindings_bitfield_comment(w->a, d, k, run.end));
+            bindings_append(&w->out, "\n");
+            if (f->rig_name.count) {
+                bindings_indent(w, depth);
+                bindings_append(&w->out, string_printf(w->a, STR_FMT ": [%lld]u%lld;\n", STR_ARG(f->rig_name),
+                                                       (long long)run.count, (long long)(run.element_size * 8)));
+            }
+            k = run.end;
+            continue;
+        }
+        bindings_indent(w, depth);
+        if (!f->name.count && f->type && f->type->kind == C_NAMED) {
+            const Bind_Decl *member = &w->b->decls.data[f->type->decl];
+            bindings_append(&w->out, member->kind == DECL_UNION ? "union {\n" : "struct {\n");
+            bindings_write_fields(w, member, depth + 1);
+            bindings_indent(w, depth);
+            bindings_append(&w->out, "};\n");
+        } else {
+            bindings_append(&w->out, f->rig_name);
+            bindings_append(&w->out, ": ");
+            bindings_append(&w->out, bindings_rig_type(w->a, w->b, f->type, false));
+            bindings_append(&w->out, ";\n");
+        }
+        k++;
+    }
+}
+
+// A struct or union: NAME :: struct { ... } over its lines, or on one,
+// NAME :: struct {}, when it's incomplete (a union too: it's only pointed
+// at) or has no field.
+static void bindings_write_record(Bindings_Writer *w, const Bind_Decl *d) {
+    bool complete = d->size >= 0;
+    bool block = complete && d->fields.count;
+    bindings_start(w, block);
+    const char *keyword = complete && d->kind == DECL_UNION ? "union" : "struct";
+    bindings_append(&w->out, string_printf(w->a, STR_FMT " :: %s {", STR_ARG(d->rig_name), keyword));
+    if (block) {
+        bindings_append(&w->out, "\n");
+        bindings_write_fields(w, d, 1);
+    }
+    bindings_append(&w->out, "}\n");
+}
+
+// An enum, then its members' constants; an enum with no name, the
+// constants alone.
+static void bindings_write_enum(Bindings_Writer *w, const Bind_Decl *d) {
+    if (d->rig_name.count) {
+        bool block = d->members.count;
+        bindings_start(w, block);
+        bindings_append(&w->out,
+                        string_printf(w->a, STR_FMT " :: enum %s {", STR_ARG(d->rig_name), bindings_enum_type(d)));
+        if (block) bindings_append(&w->out, "\n");
+        for (s64 k = 0; k < d->members.count; k++) {
+            const C_Enum_Member *m = &d->members.data[k];
+            bindings_append(&w->out, string_printf(w->a, "    " STR_FMT " :: " STR_FMT ";\n", STR_ARG(m->rig_name),
+                                                   STR_ARG(bindings_member_value(w->a, d, m))));
+        }
+        bindings_append(&w->out, "}\n");
+    }
+    for (s64 k = 0; k < d->members.count; k++) {
+        const C_Enum_Member *m = &d->members.data[k];
+        bindings_start(w, false);
+        bindings_append(&w->out, string_printf(w->a, STR_FMT " :: " STR_FMT ";\n", STR_ARG(m->rig_name),
+                                               STR_ARG(bindings_member_value(w->a, d, m))));
+    }
+}
+
+// A typedef: an alias, NAME :: TYPE;, a function pointer's with its
+// parameters' names, or #type before it when they aren't all named, which
+// Rig's declaration needs to read it as a type.
+static void bindings_write_typedef(Bindings_Writer *w, const Bind_Decl *d) {
+    bindings_start(w, false);
+    const C_Type *f = d->type && d->type->kind == C_POINTER ? d->type->element : d->type;
+    bool named = true;
+    if (f && f->kind == C_FUNCTION) {
+        for (s64 k = 0; k < f->params.count; k++) named = named && f->params.data[k].rig_name.count;
+    }
+    bindings_append(&w->out, string_printf(w->a, STR_FMT " :: %s" STR_FMT ";\n", STR_ARG(d->rig_name),
+                                           f && f->kind == C_FUNCTION && !named ? "#type " : "",
+                                           STR_ARG(bindings_rig_type(w->a, w->b, d->type, false))));
+}
+
+// A function: NAME :: (PARAMS) -> RESULT #foreign LIBRARY;, its C name
+// after the library when its Rig name differs.
+static void bindings_write_function(Bindings_Writer *w, const Bind_Decl *d) {
+    bindings_start(w, false);
+    const C_Type *f = d->type;
+    bindings_append(&w->out, d->rig_name);
+    bindings_append(&w->out, " :: (");
+    for (s64 k = 0; k < f->params.count; k++) {
+        const C_Param *p = &f->params.data[k];
+        if (k) bindings_append(&w->out, ", ");
+        bindings_append(&w->out, string_printf(w->a, STR_FMT ": " STR_FMT, STR_ARG(p->rig_name),
+                                               STR_ARG(bindings_rig_type(w->a, w->b, p->type, false))));
+    }
+    if (f->variadic) bindings_append(&w->out, ", ..");
+    bindings_append(&w->out, ")");
+    if (f->result && f->result->kind != C_VOID) {
+        bool parenthesised = bindings_is_procedure_text(f->result);
+        bindings_append(&w->out, parenthesised ? " -> (" : " -> ");
+        bindings_append(&w->out, bindings_rig_type(w->a, w->b, f->result, false));
+        if (parenthesised) bindings_append(&w->out, ")");
+    }
+    bindings_append(&w->out, string_printf(w->a, " #foreign " STR_FMT, STR_ARG(w->h->library)));
+    if (!string_eq(d->rig_name, d->c_name)) {
+        bindings_append(&w->out, string_printf(w->a, " \"" STR_FMT "\"", STR_ARG(d->c_name)));
+    }
+    bindings_append(&w->out, ";\n");
+}
+
+// A word of the clang arguments as the header comment shows it: as it is,
+// or in double quotes, a quote in it as \", when it holds a space, a quote
+// or a control byte (which a line of the comment can't hold, written \xHH).
+static String bindings_shown_argument(Arena *a, String word) {
+    bool quoted = !word.count;
+    for (s64 i = 0; i < word.count; i++) quoted = quoted || word.data[i] <= ' ' || word.data[i] == '"';
+    if (!quoted) return word;
+    Array<u8> out = {};
+    bindings_append(&out, "\"");
+    for (s64 i = 0; i < word.count; i++) {
+        u8 c = word.data[i];
+        if (c == '"') bindings_append(&out, "\\\"");
+        else if (c < ' ') bindings_append(&out, string_printf(a, "\\x%02x", c));
+        else array_add(&out, c);
+    }
+    bindings_append(&out, "\"");
+    String text = string_copy(a, String{out.data, out.count});
+    array_free(&out);
+    return text;
+}
+
+String bindings_text(Arena *a, const Bindings *b, const Bindings_Header *h) {
+    Bindings_Writer w = {};
+    w.a = a;
+    w.b = b;
+    w.h = h;
+    w.last = Bindings_Writer::START;
+    bindings_append(&w.out, string_printf(a,
+                                          "// Bindings of " STR_FMT " for Rig, made by rig bindings " STR_FMT
+                                          ": make them again rather than edit them.\n",
+                                          STR_ARG(b->header_name), STR_ARG(h->version)));
+    bindings_append(&w.out, string_printf(a, "// library: " STR_FMT "\n", STR_ARG(h->library)));
+    bindings_append(&w.out, string_printf(a, "// options: " STR_FMT "\n",
+                                          STR_ARG(h->options_name.count ? h->options_name : str("none"))));
+    bindings_append(&w.out, "// clang arguments:");
+    for (s64 i = 0; i < h->clang_args.count; i++) {
+        bindings_append(&w.out, " ");
+        bindings_append(&w.out, bindings_shown_argument(a, h->clang_args.data[i]));
+    }
+    bindings_append(&w.out, h->clang_args.count ? "\n" : " none\n");
+    bindings_append(&w.out, "//\n");
+    s64 skipped = 0;
+    for (s64 i = 0; i < b->decls.count; i++) {
+        const Bind_Decl *d = &b->decls.data[i];
+        if (!d->skip_reason.count || d->left_out) continue;
+        if (!skipped++) bindings_append(&w.out, "// skipped:\n");
+        bindings_append(&w.out, string_printf(a, "//   " STR_FMT ": " STR_FMT "\n", STR_ARG(d->shown_name),
+                                              STR_ARG(d->skip_reason)));
+    }
+    if (!skipped) bindings_append(&w.out, "// skipped: nothing\n");
+
+    for (s32 i = 0; i < (s32)b->decls.count; i++) {
+        const Bind_Decl *d = &b->decls.data[i];
+        if (d->outer >= 0 || !bindings_written(b, i)) continue;
+        switch (d->kind) {
+        case DECL_STRUCT:
+        case DECL_UNION:
+            bindings_write_record(&w, d);
+            // The records named after their fields, written after it.
+            for (s32 j = i + 1; j < (s32)b->decls.count; j++) {
+                const Bind_Decl *inner = &b->decls.data[j];
+                if (inner->outer == i && !inner->anonymous_member && bindings_written(b, j)) {
+                    bindings_write_record(&w, inner);
+                }
+            }
+            break;
+        case DECL_ENUM:
+            bindings_write_enum(&w, d);
+            break;
+        case DECL_TYPEDEF:
+            bindings_write_typedef(&w, d);
+            break;
+        case DECL_FUNCTION:
+            bindings_write_function(&w, d);
+            break;
+        case DECL_MACRO:
+            bindings_start(&w, false);
+            bindings_append(&w.out, string_printf(a, STR_FMT " :: " STR_FMT ";\n", STR_ARG(d->rig_name),
+                                                  STR_ARG(bindings_value_text(a, b, &d->value, false))));
+            break;
+        case DECL_VARIABLE:
+            break;
+        }
+    }
+    String text = string_copy(a, String{w.out.data, w.out.count});
+    array_free(&w.out);
+    return text;
 }
