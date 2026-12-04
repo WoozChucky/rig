@@ -60,10 +60,11 @@
 // (a keyword, one of Rig's own types, another predeclared name, size_of,
 // type_info, or one of Preload's public names, preload_public_names), and
 // not libc, the C library's, main, nor one starting with __rig_; then the
-// header must be readable and the options file read; and only then is
-// libclang loaded (clang_api_load), the last of the checks before the
-// header is parsed. The header read (bindings_read_header) and named
-// (bindings_name), its text (bindings_text) is checked as Rig, and its
+// header must be readable and the options file read, its lines checked
+// (bindings_read_options); and only then is libclang loaded
+// (clang_api_load), the last of the checks before the header is parsed.
+// The header read (bindings_read_header), the options applied to it
+// (bindings_apply_options) and named (bindings_name), its text (bindings_text) is checked as Rig, and its
 // structs' layouts against clang's (bindings_check), then written beside
 // OUT, as OUT.tmp-PID, and renamed over it (os_replace_file), so OUT is
 // never left half written, nor written with a layout that isn't C's; on
@@ -164,6 +165,54 @@ String clang_resource_dir(Arena *a);
 bool clang_api_load(Arena *a, String path, Clang_Api *api, String *error);
 
 // ---------------------------------------------------------------------------
+// The options file (spec 10.10, Appendix A.5): what the bindings leave out,
+// the Rig types some parameters, results and fields take in place of their
+// C ones, and the Rig names some declarations take in place of their C
+// ones. Read before libclang is loaded (bindings_read_options), applied to
+// the model once the header is read (bindings_apply_options), before
+// bindings_name names it.
+
+enum Option_Kind { OPTION_SKIP, OPTION_TYPE, OPTION_RENAME };
+
+// One line of the options file:
+//   skip [struct|union|enum] NAME
+//   type FUNC.PARAM TYPE, type FUNC.return TYPE, type STRUCT.FIELD TYPE
+//   rename [struct|union|enum] NAME RIG_NAME
+struct Bindings_Option {
+    Option_Kind kind;
+    s32 line;               // from 1, for messages
+    String tag;             // "struct", "union", "enum" or empty (skip, rename)
+    String name;            // C_NAME, or FUNC / STRUCT for type
+    String member;          // type: PARAM, FIELD or "return"
+    String value;           // type: the Rig type; rename: RIG_NAME
+};
+
+// Reads the options file's text (spec 10.10, Appendix A.5) into *options,
+// a heap array, in order, its strings in the arena. `shown` is the file's
+// name as messages give it, the path as given. Lines are read as rig.lock's
+// are (spec 10.9): words split at spaces and tabs, a carriage return before
+// a line break ignored, a UTF-8 byte-order mark first skipped, and a blank
+// line, or one whose first word starts with #, skipped. Each line's words
+// are checked here, before the header is read: a C name is an identifier;
+// a type is one Rig type written without white space, whose brackets match
+// and whose ',' and ':' are inside its parentheses, so it can't reach past
+// its place in the text (s32,y:s32 would add a parameter); a Rig name is an
+// identifier Rig doesn't keep for itself (rig_name_reserved, main, or one
+// starting with __rig_). A second line for one target, the same C name (and
+// tag) for skip and rename alike, or the same FUNC.PARAM for type, is a
+// mistake. False with *error, in the arena, without the "rig: error: " the
+// command prints before it, at the first mistake:
+//   raylib.options:3: unknown option 'skp'; the options are skip, type and rename
+//   raylib.options:3: 'skip' takes one C name, as in skip TraceLog
+//   raylib.options:3: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey
+//   raylib.options:3: 's32;' isn't one Rig type, as in *Color or [4]u8
+//   raylib.options:3: 'rename' takes a C name and a Rig name, as in rename CloseWindow close_window
+//   raylib.options:3: 'close-window' isn't a Rig name
+//   raylib.options:3: 'context' is a Rig keyword; a name needs another
+//   raylib.options:3: 'TraceLog' is skipped on line 2 already
+bool bindings_read_options(Arena *a, String shown, String text, Array<Bindings_Option> *options, String *error);
+
+// ---------------------------------------------------------------------------
 // The C model: the header's declarations as rig bindings sees them, before
 // any Rig name is chosen. bindings_read_header makes it from libclang's
 // cursors; the rest of rig bindings reads it without libclang. Its structs,
@@ -207,6 +256,10 @@ struct C_Type {
 struct C_Param {
     String name;
     C_Type *type;
+    String spelling;  // its type as C spells it, as passed (an array as a pointer), and its size in
+    s64 size;         //   bytes, clang's: for the type option's message (bindings_check)
+    const Bindings_Option *type_option;  // a function's parameter's: the options file's type line that
+                                         // gives it its Rig type (bindings_apply_options), or null
     String rig_name;  // bindings_name's: its Rig name (argN for one C leaves unnamed, a function's); empty
                       // in a function pointer's type that doesn't name every parameter
 };
@@ -218,6 +271,10 @@ struct C_Field {
     C_Type *type;       // an anonymous member's: C_NAMED of its record
     s64 offset_bits;    // clang's, in bits from the record's start
     s32 bit_width;      // -1 unless a bit-field
+    String spelling;    // its type as C spells it, and its size in bytes, clang's (negative for a
+    s64 size;           //   flexible array member's): for the type option's message (bindings_check)
+    const Bindings_Option *type_option;  // the options file's type line that gives it its Rig type
+                                         // (bindings_apply_options), or null
     String rig_name;    // bindings_name's: its Rig name; for a bit-field, the name of the field that
                         // keeps the bytes of the run it starts (_bitfields_N), empty for the rest of
                         // the run; empty for an anonymous member
@@ -230,6 +287,7 @@ struct C_Enum_Member {
     String name;
     s64 value;
     u64 unsigned_value;
+    String renamed;   // the options file's Rig name for it (rename), or empty
     String rig_name;  // bindings_name's: the member's Rig name, and its constant's
 };
 
@@ -286,9 +344,15 @@ struct Bind_Decl {
                                     // one: its parameters' names, C's, "" when unnamed
     bool is_static_or_inline;       // DECL_FUNCTION: static or inline in any of its declarations
     bool c_calling_convention;      // DECL_FUNCTION: the platform's C convention
+    String result_spelling;         // DECL_FUNCTION: its result's type as C spells it, and its size in
+    s64 result_size;                //   bytes, clang's: for the type option's message (bindings_check)
+    const Bindings_Option *result_option;  // DECL_FUNCTION: the options file's type line that gives its
+                                           // result its Rig type (FUNC.return), or null
     C_Value value;                  // DECL_MACRO, when it is a constant
     String skip_reason;             // why it isn't bound, empty when it is: the reader's for a macro
-                                    // it has no value for (spec 10.10), bindings_name's for the rest
+                                    // it has no value for (spec 10.10), the options file's skip
+                                    // (`skipped by raylib.options:3`), bindings_name's for the rest
+    String renamed;                 // the options file's Rig name for it (rename), or empty
     String file;                    // where declared, as clang names the file, for messages
     s32 line;
 
@@ -311,6 +375,9 @@ struct Bind_Decl {
 struct Bindings {
     Array<Bind_Decl> decls;     // in source order (macros among them), then system types as first needed
     String header_name;         // the header's file name, no directory
+    Array<Bindings_Option> options;  // the options file's lines (bindings_apply_options), which the
+                                     // type_options above point into; empty without one
+    String options_shown;            // the options file's name as messages give it, the path as given
 };
 
 // Parses `header` with libclang (spec 10.10: -x c, -resource-dir
@@ -336,10 +403,44 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
 // Translation to Rig (bindings.cpp): the model's declarations named, those
 // Rig can't bind skipped with their reasons, and the whole file written.
 
+// Applies the options file's lines, `options` (bindings_read_options), to
+// the model read from the header, in place, before bindings_name names it:
+// a skip gives each declaration of its C name the reason `skipped by
+// FILE:LINE`, FILE `shown`'s file name, so the bytes don't depend on where
+// it is; a rename gives each its `renamed` (an enum's member too); a type
+// line points its parameter, result or field at the line (type_option,
+// result_option). A line without a tag is for every declaration of its C
+// name, in the tag namespace and out of it, but one a line with a tag is
+// for, whatever their order: `rename stat file_stat` and `rename struct stat
+// stat_t` part a struct and a function C calls alike. A type line's FUNC is
+// a function's C name, and STRUCT a struct's or union's, by its tag or a
+// typedef's name, its FIELD reached through its anonymous members; PARAM is
+// a parameter's C name, or argN, N its place from 1, for one C leaves
+// unnamed. b->options holds a copy of `options`, and b->options_shown
+// `shown`. False with *error, in the arena, without the "rig: error: ", at
+// the first line, in the file's order, whose target the header lacks:
+//   raylib.options:3: raylib.h declares no 'IsKeyDwn'
+//   raylib.options:3: 'IsKeyDown' has no parameter 'ky'
+//   raylib.options:3: 'Color' has no field 'alpha'
+//   raylib.options:3: 'IsKeyDown' is a function, not a struct
+//   raylib.options:3: 'Color' is a struct, not a function
+//   raylib.options:3: 'KEY_A' is an enum member, which skip can't leave out alone; skip its enum
+//   raylib.options:3: 'CloseWindow' returns void, which 'type' can't change
+//   raylib.options:3: 'Bits.flag' is a bit-field, which has no field of its own in Rig
+//   raylib.options:3: 'Camera3D.up' is given a type on line 2 already
+// the last for a field two names reach, a struct's tag and its typedef's.
+bool bindings_apply_options(Arena *a, Bindings *b, String shown, Array<Bindings_Option> options, String *error);
+
 // Chooses every bound declaration's Rig name and skips what Rig can't bind
 // (spec 10.10), in place: each Bind_Decl's rig_name, shown_name, left_out,
 // outer and skip_reason, and the rig_name of each C_Field, C_Param and
-// C_Enum_Member of what is written. `library` is --library's name, which no
+// C_Enum_Member of what is written. The options file's skips and renames
+// (bindings_apply_options) are kept: a struct written under its typedef's
+// name takes the typedef's skip and rename (its own rename first), and a
+// typedef skipped is never left out, so it's listed, and what uses it is
+// skipped. A parameter, result or field the options file gives a type is
+// written with it, its C type no reason to skip what holds it, and no need
+// for a system header's type. `library` is --library's name, which no
 // declaration may have in Rig. False with *error, in the arena, without the
 // "rig: error: " the command prints before it, when two declarations would
 // have one Rig name, or one would have the library's:
@@ -402,6 +503,13 @@ bool bindings_string_text(Arena *a, String bytes, String *text);
 // is read. Any diagnostic is printed as rig build prints them, at its place
 // in the output's name, and then the check is false, its message:
 //   the bindings of raylib.h don't check as Rig (above); skip or rename those declarations with the options file
+// Otherwise each parameter, result and field written with the options
+// file's type (bindings_apply_options) is compared with C's, in the header's
+// order: a type of another size than C's, which would pass or hold another
+// value than C's, is said, every one, with the options file's line, and then
+// the check is false, with one line for each, joined by "\n", the layouts
+// not compared (a field's own size makes its struct's differ):
+//   raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'u8' is 1 byte
 // Otherwise every struct and union written whole (not an incomplete one,
 // written struct {}) is compared with clang's: its size, its alignment, and
 // each field's offset, a named field's and each run of bit-fields'

@@ -5583,7 +5583,22 @@ The sections defining each construct give its messages. Some of those met most o
 | `rig: error: clang couldn't read raylib.h (above); no bindings were written` | 10.10 |
 | `rig: error: raylib.h's 'stat' (a struct) and 'stat' (a function) would both be 'stat' in Rig; rename one with the options file, as in rename struct stat stat_t` | 10.10 |
 | `rig: error: --library raylib names raylib.h's 'raylib' too; choose another library name` | 10.10 |
+| `rig: error: raylib.options:3: unknown option 'skp'; the options are skip, type and rename` | 10.10, A.5 |
+| `rig: error: raylib.options:3: 'skip' takes one C name, as in skip TraceLog` | 10.10, A.5 |
+| `rig: error: raylib.options:3: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey` | 10.10, A.5 |
+| `rig: error: raylib.options:3: 's32,y:s32' isn't one Rig type, as in *Color or [4]u8` | 10.10, A.5 |
+| `rig: error: raylib.options:3: 'rename' takes a C name and a Rig name, as in rename CloseWindow close_window` | 10.10, A.5 |
+| `rig: error: raylib.options:3: 'close-window' isn't a Rig name` | 10.10 |
+| `rig: error: raylib.options:3: 'context' is a Rig keyword; a name needs another` | 10.10 |
+| `rig: error: raylib.options:3: 'TraceLog' is skipped on line 2 already` | 10.10 |
+| `rig: error: raylib.options:3: raylib.h declares no 'IsKeyDwn'` | 10.10 |
+| `rig: error: raylib.options:3: 'IsKeyDown' has no parameter 'ky'` | 10.10 |
+| `rig: error: raylib.options:3: 'IsKeyDown' is a function, not a struct` | 10.10 |
+| `rig: error: raylib.options:3: 'KEY_A' is an enum member, which skip can't leave out alone; skip its enum` | 10.10 |
+| `rig: error: raylib.options:3: 'CloseWindow' returns void, which 'type' can't change` | 10.10 |
+| `rig: error: raylib.options:3: 'Bits.flag' is a bit-field, which has no field of its own in Rig` | 10.10 |
 | `rig: error: the bindings of raylib.h don't check as Rig (above); skip or rename those declarations with the options file` | 10.10 |
+| `rig: error: raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'u8' is 1 byte` | 10.10 |
 | `rig: error: raylib.h's 'Packed' is 5 bytes in C but 8 in Rig; skip it with the options file, as in skip Packed` | 10.10 |
 | `rig: error: raylib.h's 'Wide' is aligned to 16 bytes in C but 4 in Rig; skip it with the options file, as in skip Wide` | 10.10 |
 | `rig: error: raylib.h's 'Moved' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in skip Moved` | 10.10 |
@@ -6357,10 +6372,10 @@ rig bindings HEADER.h -o OUT.rig --library NAME [--options FILE] [-- CLANG_ARGS.
 - `HEADER.h` is the header, read from its path, relative to the current directory when it isn't absolute.
 - `-o OUT.rig` is the file it writes, whose name must end in `.rig`, in any case, so that the header given twice by mistake is never written over: `rig: error: the output 'raylib.h' doesn't end in .rig`.
 - `--library NAME` names the library the bindings' foreign procedures call, `#foreign NAME`, which the program that loads them declares, as `NAME :: #library "lib/raylib";` (section 7.6). It must be an identifier (section 2.5), `rig: error: --library 'my lib' isn't a name; it's the name of the library the bindings call, as in --library raylib`, and not one Rig keeps for itself: a keyword, `rig: error: --library context is a Rig keyword; it's the name of the library the bindings call, as in --library raylib`, one of Rig's own types, `rig: error: --library u8 is Rig's own type; ...`, another predeclared name (section 2.5), `OS`, `Operating_System`, a resizable array's procedure, `size_of` or `type_info`, `rig: error: --library OS is predeclared in Rig; ...`, or a public name of Preload's, which every program sees (section 2.14), `rig: error: --library Any is declared by Preload; ...`; nor `libc`, the C library's name, which Preload's own foreign procedures call, `rig: error: --library libc is the C library's name; ...`, nor `main`, the program's entry point (section 7.4), `rig: error: --library main is where a Rig program starts; ...`, nor a name starting with `__rig_`, the prefix of the procedures the compiler adds (section 10.5), `rig: error: --library __rig_lib starts with __rig_, as the compiler's own names do; ...`.
-- `--options FILE` names the bindings' options file, read before the header is: one that can't be read is `rig: error: cannot read 'raylib.options': MESSAGE`, with the system's reason.
+- `--options FILE` names the bindings' options file (below), what to leave out, rename or give another type, read before the header is: one that can't be read is `rig: error: cannot read 'raylib.options': MESSAGE`, with the system's reason.
 - Every word after the first `--` is clang's, given to it as it is and in order, a second `--` or a `-o` among them: `-- -I include -DRAYLIB_STATIC`.
 
-The words before `--` may come in any order. A command line with no header or two, without `-o` or `--library`, with `-o`, `--library` or `--options` twice, without its value or with an empty one, or with a word before `--` that starts with `-` and is none of them, is malformed: the usage is printed, status 2. The word after `-o`, `--library` or `--options` is its value, whatever it is, as `rig build`'s `-o` takes its name. Then these are checked, in this order, each mistake said alone, status 1, before libclang is loaded, and nothing is written: the output's name, the library's name, the header, which must be a file rig can read (`rig: error: cannot read 'raylib.h': MESSAGE`, with the system's reason, a directory's as `rig build` says it of a `--link` file), and the options file.
+The words before `--` may come in any order. A command line with no header or two, without `-o` or `--library`, with `-o`, `--library` or `--options` twice, without its value or with an empty one, or with a word before `--` that starts with `-` and is none of them, is malformed: the usage is printed, status 2. The word after `-o`, `--library` or `--options` is its value, whatever it is, as `rig build`'s `-o` takes its name. Then these are checked, in this order, each mistake said alone, status 1, before libclang is loaded, and nothing is written: the output's name, the library's name, the header, which must be a file rig can read (`rig: error: cannot read 'raylib.h': MESSAGE`, with the system's reason, a directory's as `rig build` says it of a `--link` file), and the options file, which must be one rig can read, and whose lines must be options (below).
 
 **libclang.** `rig bindings` loads libclang when it runs, from `rig`'s own directory: `libclang.dll` on Windows, `libclang.so.23.1` on Linux, the name the pinned LLVM release's libclang gives itself (its SONAME), and clang's own headers (`stddef.h`, `stdarg.h`, `stdbool.h` and the rest a C compiler brings) are in `clang/include` beside it: libclang is given the directory `clang` as clang's resource directory, and finds them in its `include`. `build.bat` and `build.sh` put them in `bin/` beside `rig`, and the release archives carry them, with clang's licence. `rig` isn't linked with libclang, and no other command loads it: an installation without it, or with a broken one, builds and checks programs as before. When it can't be loaded, `rig bindings` says which file, by its absolute path, with the system's reason, and how to get it back, status 1, and writes nothing:
 
@@ -6525,11 +6540,61 @@ sizes :: #library "lib/sizes";
 }
 ```
 
+**The options file.** `--options FILE` names a file of lines that change what is written: what is left out, the Rig type of a function's parameter or result or of a struct's field, and the Rig name of a declaration. It is read before the header is, line by line, as `rig.lock` is (section 10.9): its words are separated by spaces and tabs, a carriage return before a line break is ignored, a UTF-8 byte-order mark at its start is skipped, and a blank line, or one whose first word starts with `#`, is a comment. Its grammar is Appendix A.5's:
+
+```text
+# raylib's options
+skip TraceLog
+skip struct rAudioBuffer
+type IsKeyDown.key KeyboardKey
+type GetKeyPressed.return KeyboardKey
+rename CloseWindow close_window
+rename struct stat stat_t
+```
+
+- `skip NAME` leaves out every declaration and macro of that C name, a struct's, union's or enum's tag among them; `skip struct NAME` (or `union`, `enum`) only the struct, union or enum of that tag. What is left out is listed in the header comment, `TraceLog: skipped by raylib.options:2`, the options file by its file name, and whatever uses it is skipped, as for any skipped declaration: `it uses 'TraceLog', which is skipped`. A struct written under its typedef's name, `typedef struct Pair_s { ... } Pair_t;` being `Pair_t :: struct`, is skipped by that name, `skip Pair_t`, as the layout check's messages (below) say. A typedef left out because it names Rig's own type of its name, or `void`, is listed when it is skipped, and what uses it is skipped too. An enum's member can't be left out of its enum alone: `rig: error: raylib.options:4: 'KEY_A' is an enum member, which skip can't leave out alone; skip its enum`.
+- `type FUNC.PARAM TYPE` writes a function's parameter with the Rig type `TYPE` in place of C's, the parameter named by its C name, or as `argN`, `N` its place from 1, when C leaves it unnamed; `type FUNC.return TYPE` writes the function's result so, and `type STRUCT.FIELD TYPE` a struct's or a union's field, the struct named by its tag or by a typedef's name, the field by its C name, an anonymous member's field too. `TYPE` is one Rig type written without white space, `*Color`, `[4]u8`, `(level:s32,text:*u8)->bool#c_call`: its brackets and parentheses match, and a `,` or a `:` is only inside its parentheses, so it can't reach past its place in the text, as `s32,y:s32` would, adding a parameter: `rig: error: raylib.options:5: 's32,y:s32' isn't one Rig type, as in *Color or [4]u8`. It is written as it is, so it can name the bindings' own types: `type IsKeyDown.key KeyboardKey` writes `IsKeyDown :: (key: KeyboardKey) -> bool #foreign raylib;`, which a program calls as `IsKeyDown(.KEY_A)`; a result that is a procedure type is written in parentheses, as C's is. The parameter, result or field then has none of its C type's reasons to be skipped, and needs none of a system header's types: `type SetTraceLogCallback.callback *void` binds a function whose C parameter is a pointer to a function that takes a `va_list`. A result of `void` and a bit-field, which has no field of its own (above), can't be given a type. The layout check (below) says when a type isn't of its C type's size.
+- `rename NAME RIG_NAME` gives the declarations of that C name the Rig name `RIG_NAME`: a function, which keeps its C name as its `#foreign` string, `close_window :: () #foreign raylib "CloseWindow";`, a struct, union, enum or typedef, whose uses are written with the new name, a macro, or an enum's member, in its enum and as its constant; `rename struct NAME RIG_NAME` (or `union`, `enum`) renames only the struct, union or enum of that tag. `RIG_NAME` is an identifier, and not one Rig keeps for itself, `main` or one starting with `__rig_`, as `--library`'s name may not be: `rig: error: raylib.options:6: 'context' is a Rig keyword; a name needs another`. So two declarations that would have one name are parted, `rename struct stat stat_t`, and a name Rig would give a trailing `_` can be chosen.
+
+A line without a tag is for every declaration of its C name but one that a line with a tag is for, whatever their order: `rename stat file_stat` and `rename struct stat stat_t` name C's function `file_stat` and its struct `stat_t`. The file's own mistakes are said before the header is read, the first of them, with the file's name as given and the line, status 1, and nothing is written:
+
+```text
+rig: error: raylib.options:3: unknown option 'skp'; the options are skip, type and rename
+rig: error: raylib.options:3: 'skip' takes one C name, as in skip TraceLog
+rig: error: raylib.options:3: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey
+rig: error: raylib.options:3: 'rename' takes a C name and a Rig name, as in rename CloseWindow close_window
+rig: error: raylib.options:3: 'close-window' isn't a Rig name
+rig: error: raylib.options:3: 'TraceLog' is skipped on line 2 already
+```
+
+The last is a second line for one target: one C name, with its tag if it has one, skipped or renamed, or one `FUNC.PARAM` given a type. Once the header is read, the first line, in the file's order, whose target the header lacks is said, status 1, and nothing is written: a name it doesn't declare, a parameter or a field its function or struct hasn't, or a declaration of another kind than the line's tag or `FUNC.return` says:
+
+```text
+rig: error: raylib.options:3: raylib.h declares no 'IsKeyDwn'
+rig: error: raylib.options:3: 'IsKeyDown' has no parameter 'ky'
+rig: error: raylib.options:3: 'Color' has no field 'alpha'
+rig: error: raylib.options:3: 'IsKeyDown' is a function, not a struct
+rig: error: raylib.options:3: 'Color' is a struct, not a function
+rig: error: raylib.options:3: 'CloseWindow' returns void, which 'type' can't change
+rig: error: raylib.options:3: 'Bits.flag' is a bit-field, which has no field of its own in Rig
+rig: error: raylib.options:3: 'Camera3D.up' is given a type on line 2 already
+```
+
+The last is a field that two type lines reach by two names, a struct's tag and its typedef's.
+
 **The layout check.** Before anything is written, the text is checked as Rig, by `rig` itself, as part of a program whose main file, beside the output, declares the library, `raylib :: #system_library "raylib";`, `#load`s the output and declares an empty `main`. Neither that file nor the output is read from the disk: the main file is made in memory, and the output's text is the one about to be written. The program's project is the output's directory alone, so no `rig.lock` is read. A diagnostic of that check is printed as `rig check` prints it, at its place in the output's name, and then, status 1:
 
 ```text
 rig: error: the bindings of raylib.h don't check as Rig (above); skip or rename those declarations with the options file
 ```
+
+Then each type the options file gives a parameter, a result or a field is compared with its C type's size. One of another size, which would pass, return or hold another value than C's, is said, every one, in the header's order, with the options file's line and the C type as C spells it, a parameter's as C passes it (an array's as a pointer), status 1, and nothing is written; the structs' layouts aren't compared then, since a field's own size makes its struct's differ:
+
+```text
+rig: error: raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'u8' is 1 byte
+```
+
+A type of its C type's size is taken as one C passes and lays out as it does its own, an enum for an `int`, a pointer for a pointer: that is the options file's to say.
 
 Then every struct and union written with its fields is compared with clang's own layout of it, so that bindings whose layout differs from C's are never written: its size, its alignment, and the offset of each of its fields, those of its anonymous members included, and of each run of bit-fields' `_bitfields_N` at the byte its run starts at. C can lay a struct out as Rig can't, with `#pragma pack`, `__attribute__((packed))`, a field aligned beyond its type, `__attribute__((aligned(16)))` or Visual C's `__declspec(align(16))`, or a bit-field that shares its storage with the field before it. Each struct's first difference is said, its size first, then its alignment, then its fields in order, a field by its C name and a run of bit-fields by its first bit-field's, or by its `_bitfields_N` when that one has none; every struct is checked, each that differs said on a line of its own, and nothing is written, status 1:
 
@@ -6713,6 +6778,22 @@ ArrayBody     = "[" [ Expression { "," Expression } [ "," ] ] "]" .
 ```
 
 Binary operators bind by the levels of section 5.2, loosest first: `||`; `&&`; the comparisons; `+ - | ^`; `* / % << >> &`. Each level associates to the left. An `"=="` followed by `"{"` is never a `BinaryOp`: it ends the `Expression`, however deep, since no `Unary` starts with `"{"`, and only a switch's `IfStmt` reads it (section 6.14). A `TypedLiteral` follows only a `Primary` that is an identifier not in parentheses, which names the literal's type, or such a `Primary` and its `Arguments`, not in parentheses either, which name a generic struct's instance, the literal's type (sections 5.17, 3.23); or such a `Primary` and a `"." identifier`, a `QualifiedName`, `J.Value.{2}`, with or without its `Arguments`, `J.Box(int).{3}`, a module's type (section 2.14). In `Primary`, `size_of` and `type_info` are each an identifier followed by `(`, and `trunc` in `Cast` is an identifier, not a keyword. `#caller_location` is a directive (section 2.7), which the grammar allows wherever a `Primary` goes, and the checker only as a `Param`'s whole default value (section 7.2). A `#run` in `Unary` takes an expression only, never a `Block`, which only a `RunDecl` has (section 7.8). A `..` in `Unary` is a spread, a prefix operator as `-` is, so `..a + b` is `(..a) + b`; the grammar allows it wherever a `Unary` goes, and the checker only as a call's last argument for a `..T` parameter (section 5.10). In a `StructBody` the fields are all named or all unnamed; an `ArrayBody`'s values are never named. A `"." identifier` `Primary` is a member without its enum, `.FREE`; after a `Primary`, `"." identifier` is a member access, an enum's member when the `Primary` is the enum's name (sections 3.18, 5.12). A `"["` starting a `Primary` begins a `TypeValue`, since no expression starts with one (unless section 5.20 refuses it as a C-style array literal), and so does `#type`: a type written where a value goes, which the checker takes only where section 5.20 says; no `TypedLiteral` follows one, as it isn't an identifier.
+
+### A.5 The bindings options file
+
+The options file of `rig bindings` (section 10.10) isn't Rig, and isn't read by the lexer: it is read line by line, as `rig.lock` is (section 10.9), each line's words separated by spaces and tabs, a carriage return before a line break ignored, a UTF-8 byte-order mark at its start skipped, and a blank line, or one whose first word starts with `#`, a comment. Its lines are:
+
+```ebnf
+OptionsFile = { OptionLine } .
+OptionLine  = ( Skip | TypeOption | Rename ) newline .
+Skip        = "skip" CName .
+TypeOption  = "type" identifier "." ( identifier | "return" ) RigType .
+Rename      = "rename" CName identifier .
+CName       = [ "struct" | "union" | "enum" ] identifier .
+RigType     = a Rig type written without white space, as in *Color or [4]u8 .
+```
+
+Each `identifier` has A.1's form, but a C name may be a Rig keyword (`skip context`): the identifiers of a `CName` and those before and after a `TypeOption`'s `.` are C names, and none of them is a tag's keyword, `struct`, `union` or `enum`. The last `identifier` of a `Rename` is a Rig name, which Rig doesn't keep for itself (section 10.10). In a `TypeOption`, `identifier "." identifier` is one word, `IsKeyDown.key`. A `RigType` is one word whose brackets and parentheses match and whose `,` and `:` are inside its parentheses, made of names, numbers, `*`, `.`, `->` and `#c_call`. The last line may end without a `newline`.
 
 ## Appendix B: Index of keywords and operators
 

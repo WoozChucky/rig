@@ -1,0 +1,45 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: options
+// options: options
+// clang arguments: none
+//
+// skipped:
+//   Pair_t: skipped by options:4
+//   Hidden: skipped by options:3
+//   TraceLogCallback: it takes a va_list
+//   TraceLog: skipped by options:2
+//   UsePair: it uses 'Pair_t', which is skipped
+//   UseHidden: it uses 'Hidden', which is skipped
+
+RAYLIB_VERSION_TEXT :: "6.2";
+
+Vec2 :: struct {
+    x: float32;
+    y: float32;
+}
+
+KeyboardKey :: enum s32 {
+    KEY_NULL :: 0;
+    KEY_LETTER_A :: 65;
+}
+
+KEY_NULL :: 0;
+KEY_LETTER_A :: 65;
+
+Camera :: struct {
+    position: Vec2;
+    mode: KeyboardKey;
+}
+
+SetTraceLogCallback :: (callback: *void) #foreign options;
+IsKeyDown :: (key: KeyboardKey) -> s32 #foreign options;
+GetKeyPressed :: () -> KeyboardKey #foreign options;
+SetKeys :: (arg1: s32, arg2: KeyboardKey) #foreign options;
+close_window :: () #foreign options "CloseWindow";
+GetMousePosition :: () -> Vec2 #foreign options;
+
+stat_t :: struct {
+    st_size: s64;
+}
+
+file_stat :: (path: *u8, buf: *stat_t) -> s32 #foreign options "stat";

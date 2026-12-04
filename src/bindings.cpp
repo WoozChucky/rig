@@ -95,46 +95,46 @@ Array<String> preload_public_names(Arena *a) {
     return names;
 }
 
+// Why a name a program would declare from the bindings, --library's or a
+// Rig name the options file gives, can't be that name, as a message says it
+// after the name, or null when it can: a name Rig keeps for itself, which a
+// program can't declare or would mean another thing by, a keyword, one of
+// Rig's own types (types.cpp's names, float included), another predeclared
+// name, or one of `preload_names`, Preload's public names
+// (preload_public_names), which every program sees; main, which the
+// program declares as its entry point (spec 7.4); or one starting with
+// __rig_, the prefix of the procedures the compiler adds (spec 10.5).
+static const char *bindings_kept_why(String name, Array<String> preload_names) {
+    if (bindings_is_keyword(name)) return "is a Rig keyword";
+    if (type_from_name(name)) return "is Rig's own type";
+    if (bindings_is_predeclared(name)) return "is predeclared in Rig";
+    for (s64 i = 0; i < preload_names.count; i++) {
+        if (string_eq(name, preload_names[i])) return "is declared by Preload";
+    }
+    if (string_eq(name, str("main"))) return "is where a Rig program starts";
+    if (name.count >= 6 && string_eq(string_slice(name, 0, 6), str("__rig_"))) {
+        return "starts with __rig_, as the compiler's own names do";
+    }
+    return nullptr;
+}
+
 // Why --library's `name` can't name the library the bindings call, or {}
 // when it can, in the arena; `preload_names` are Preload's public names
 // (preload_public_names). The program that loads the bindings declares the
 // name, as `NAME :: #library "lib/raylib";` (spec 7.6), and every `#foreign
-// NAME` of the bindings names it: so it must be an identifier, and one Rig
-// doesn't keep for itself, which a program can't declare or would mean
-// another thing by: a keyword, one of Rig's own types (types.cpp's names,
-// float included), another predeclared name, or one of Preload's, which
-// every program sees; nor libc, the C library's name, which Preload's own
-// foreign procedures use (spec 7.6); nor main, which the program declares
-// as its entry point (spec 7.4), nor one starting with __rig_, the prefix
-// of the procedures the compiler adds (spec 10.5).
+// NAME` of the bindings names it: so it must be an identifier, and one a
+// program can declare (bindings_kept_why); nor libc, the C library's name,
+// which Preload's own foreign procedures use (spec 7.6).
 static String bindings_library_problem(Arena *a, String name, Array<String> preload_names) {
     const char *after = "it's the name of the library the bindings call, as in --library raylib";
     if (!bindings_is_identifier(name)) {
         return string_printf(a, "--library '" STR_FMT "' isn't a name; %s", STR_ARG(load_shown_name(a, name)), after);
     }
-    if (bindings_is_keyword(name)) {
-        return string_printf(a, "--library " STR_FMT " is a Rig keyword; %s", STR_ARG(name), after);
-    }
-    if (type_from_name(name)) {
-        return string_printf(a, "--library " STR_FMT " is Rig's own type; %s", STR_ARG(name), after);
-    }
-    if (bindings_is_predeclared(name)) {
-        return string_printf(a, "--library " STR_FMT " is predeclared in Rig; %s", STR_ARG(name), after);
-    }
-    for (s64 i = 0; i < preload_names.count; i++) {
-        if (string_eq(name, preload_names[i])) {
-            return string_printf(a, "--library " STR_FMT " is declared by Preload; %s", STR_ARG(name), after);
-        }
+    if (const char *why = bindings_kept_why(name, preload_names)) {
+        return string_printf(a, "--library " STR_FMT " %s; %s", STR_ARG(name), why, after);
     }
     if (string_eq(name, str("libc"))) {
         return string_printf(a, "--library libc is the C library's name; %s", after);
-    }
-    if (string_eq(name, str("main"))) {
-        return string_printf(a, "--library main is where a Rig program starts; %s", after);
-    }
-    if (name.count >= 6 && string_eq(string_slice(name, 0, 6), str("__rig_"))) {
-        return string_printf(a, "--library " STR_FMT " starts with __rig_, as the compiler's own names do; %s",
-                             STR_ARG(name), after);
     }
     return {};
 }
@@ -170,10 +170,17 @@ int command_bindings(Arena *a, Array<String> words, void (*print_usage)()) {
                 STR_ARG(os_error_message(a)));
         return 1;
     }
+    // The options file's own mistakes, which need no header, are said
+    // before the header is read; what it names, once it is.
+    Array<Bindings_Option> options = {};
+    String error = {};
+    if (command.options.count && !bindings_read_options(a, command.options, options_text, &options, &error)) {
+        fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
+        return 1;
+    }
     // libclang last: every mistake of the command line and its files is
     // said first, with or without it.
     Clang_Api api = {};
-    String error = {};
     if (!clang_api_load(a, libclang_path(a), &api, &error)) {
         fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
         return 1;
@@ -184,6 +191,10 @@ int command_bindings(Arena *a, Array<String> words, void (*print_usage)()) {
     if (!bindings_read_header(a, &api, command.header, command.clang_args, clang_resource_dir(a), &bindings,
                               &clang_errors, &error)) {
         fprintf(stderr, STR_FMT "rig: error: " STR_FMT "\n", STR_ARG(clang_errors), STR_ARG(error));
+        return 1;
+    }
+    if (command.options.count && !bindings_apply_options(a, &bindings, command.options, options, &error)) {
+        fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
         return 1;
     }
     if (!bindings_name(a, &bindings, command.library, &error)) {
@@ -323,15 +334,26 @@ static void bindings_visit_value(const C_Value *v, Bindings_Visit visit, void *c
 
 // Every declaration the text of `d` names: its fields' types (an anonymous
 // member's record among them), what a typedef names, a function's
-// parameters and result, a compound literal's struct.
+// parameters and result, a compound literal's struct. A field, parameter or
+// result the options file gives a type is written with it, and names none
+// of C's.
 static void bindings_visit_decl(const Bind_Decl *d, Bindings_Visit visit, void *context) {
     switch (d->kind) {
     case DECL_STRUCT:
     case DECL_UNION:
-        for (s64 k = 0; k < d->fields.count; k++) bindings_visit_type(d->fields.data[k].type, visit, context);
+        for (s64 k = 0; k < d->fields.count; k++) {
+            if (!d->fields.data[k].type_option) bindings_visit_type(d->fields.data[k].type, visit, context);
+        }
+        break;
+    case DECL_FUNCTION:
+        if (!d->type) break;
+        for (s64 k = 0; k < d->type->params.count; k++) {
+            const C_Param *p = &d->type->params.data[k];
+            if (!p->type_option) bindings_visit_type(p->type, visit, context);
+        }
+        if (!d->result_option) bindings_visit_type(d->type->result, visit, context);
         break;
     case DECL_TYPEDEF:
-    case DECL_FUNCTION:
     case DECL_VARIABLE:
         bindings_visit_type(d->type, visit, context);
         break;
@@ -429,13 +451,20 @@ static void bindings_choose_names(Bindings_Namer *n) {
             if (d->anonymous_member || bindings_unnameable(n, i)) {
                 d->left_out = true;
             } else if (n->merged[i] >= 0) {
-                d->rig_name = bindings_top_name(n, b->decls[n->merged[i]].c_name);
+                // The options file's name for it, or for its typedef.
+                Bind_Decl *t = &b->decls[n->merged[i]];
+                d->rig_name = d->renamed.count ? d->renamed
+                              : t->renamed.count ? t->renamed
+                                                 : bindings_top_name(n, t->c_name);
+                // Skipped by the typedef's name, which it's written under,
+                // and shown by: so is it.
+                if (!d->skip_reason.count) d->skip_reason = t->skip_reason;
             } else if (d->c_name.count) {
-                d->rig_name = bindings_top_name(n, d->c_name);
+                d->rig_name = d->renamed.count ? d->renamed : bindings_top_name(n, d->c_name);
             }
             continue;
         }
-        d->rig_name = bindings_top_name(n, d->c_name);
+        d->rig_name = d->renamed.count ? d->renamed : bindings_top_name(n, d->c_name);
     }
     // A record named after its field, after the record it's in: its
     // parent's name, an anonymous member's that of the record it's in, and
@@ -456,20 +485,26 @@ static void bindings_choose_names(Bindings_Namer *n) {
     // unsigned char u8;, or typedef struct X X; when X keeps its tag, X_
     // when Rig keeps X for itself, as typedef struct Context Context;), and
     // when it names void, directly or through another typedef, which Rig
-    // writes only as itself (typedef void GLvoid;, its uses *void).
+    // writes only as itself (typedef void GLvoid;, its uses *void). One the
+    // options file renames is written as its record only under that name;
+    // one it skips is never left out but as its record, so it is listed,
+    // and what uses it is skipped (typedef unsigned char u8; skipped skips
+    // what takes a u8).
     for (s32 i = 0; i < count; i++) {
         Bind_Decl *d = &b->decls[i];
         if (d->kind != DECL_TYPEDEF) continue;
         String text = d->type ? bindings_rig_type(n->a, b, d->type, false) : String{};
+        bool own_name = d->renamed.count ? string_eq(text, d->renamed)
+                                         : string_eq(text, d->c_name) ||
+                                               string_eq(text, bindings_top_name(n, d->c_name));
         if (n->merged_into[i] >= 0) {
             d->rig_name = b->decls[n->merged_into[i]].rig_name;
             d->left_out = true;
-        } else if (d->type && (string_eq(text, d->c_name) || string_eq(text, bindings_top_name(n, d->c_name)) ||
-                               bindings_is_void(b, d->type))) {
+        } else if (d->type && !d->skip_reason.count && (own_name || bindings_is_void(b, d->type))) {
             d->rig_name = text;
             d->left_out = true;
         } else {
-            d->rig_name = bindings_top_name(n, d->c_name);
+            d->rig_name = d->renamed.count ? d->renamed : bindings_top_name(n, d->c_name);
         }
     }
     // An enum with no name and no typedef is shown by its first member, as
@@ -548,6 +583,7 @@ static String bindings_record_reason(Bindings_Namer *n, s32 i) {
             if (reason.count) return reason;
             continue;
         }
+        if (f->type_option) continue;  // written with the options file's type, not C's
         String reason = bindings_type_reason(n, f->type, USE_FIELD);
         if (reason.count) return reason;
     }
@@ -578,10 +614,13 @@ static String bindings_value_reason(Bindings_Namer *n, const C_Value *v) {
 }
 
 // Why declaration `i` can't be bound by itself (spec 10.10), or {}: the
-// reasons of Decisions 7, 10 and 11, but for using what is skipped.
+// reasons of Decisions 7, 10 and 11, but for using what is skipped. A
+// parameter or result the options file gives a type has none of its C
+// type's.
 static String bindings_own_reason(Bindings_Namer *n, s32 i) {
     Bind_Decl *d = &n->b->decls[i];
-    if (d->skip_reason.count) return d->skip_reason;  // the reader's, for a macro
+    // The reader's, for a macro, or the options file's skip.
+    if (d->skip_reason.count) return d->skip_reason;
     if (d->rig_name.count && !bindings_is_identifier(d->rig_name)) {
         return string_printf(n->a, "'" STR_FMT "' isn't a Rig name", STR_ARG(d->shown_name));
     }
@@ -594,10 +633,11 @@ static String bindings_own_reason(Bindings_Namer *n, s32 i) {
         const C_Type *f = d->type;  // the reader's C_FUNCTION
         if (!f->params.count && f->variadic) return str("it takes only C's '...', and Rig needs a parameter before it");
         for (s64 k = 0; k < f->params.count; k++) {
+            if (f->params.data[k].type_option) continue;
             String reason = bindings_type_reason(n, f->params.data[k].type, USE_TAKES);
             if (reason.count) return reason;
         }
-        return bindings_type_reason(n, f->result, USE_RETURNS);
+        return d->result_option ? String{} : bindings_type_reason(n, f->result, USE_RETURNS);
     }
     case DECL_VARIABLE:
         return str("a variable; Rig binds C's functions, not its variables");
@@ -947,8 +987,10 @@ static void bindings_name_members(Bindings_Namer *n) {
             String *names = arena_new_array<String>(n->a, count ? count : 1);
             String *rig_names = arena_new_array<String>(n->a, count ? count : 1);
             String *generated = arena_new_array<String>(n->a, count ? count : 1);
+            // A member the options file renames has that name, which is a
+            // Rig name already (bindings_read_options).
             for (s64 k = 0; k < count; k++) {
-                names[k] = d->members[k].name;
+                names[k] = d->members[k].renamed.count ? d->members[k].renamed : d->members[k].name;
                 rig_names[k] = generated[k] = {};
             }
             Table<s32> taken = {};
@@ -1076,6 +1118,372 @@ bool bindings_name(Arena *a, Bindings *b, String library, String *error) {
     array_free(&n.merged_into);
     array_free(&n.needed);
     return ok;
+}
+
+// ---------------------------------------------------------------------------
+// The options file (bindings_read_options, bindings_apply_options, spec
+// 10.10 and Appendix A.5)
+
+// Whether `word` is struct, union or enum: a tag's keyword, before a C
+// name that is a tag.
+static bool bindings_is_tag_word(String word) {
+    return string_eq(word, str("struct")) || string_eq(word, str("union")) || string_eq(word, str("enum"));
+}
+
+// Whether `word` is a C name as the options file writes one: an
+// identifier, and not a tag's keyword, which `skip struct` would otherwise
+// take for a name.
+static bool bindings_is_c_name(String word) {
+    return bindings_is_identifier(word) && !bindings_is_tag_word(word);
+}
+
+// Whether `text` is one Rig type written without white space, as far as
+// the options file checks it before the text it's written into does: names,
+// numbers, *, ., -> and #c_call, the one directive a type has, and brackets
+// and parentheses that match, a ',' or ':' only inside parentheses, as a
+// procedure type's parameters have them. So it can't end its place in the
+// text early, as s32;, s32) and s32,y:s32 would, adding to it what Rig would
+// read as more fields or parameters, nor hold a #run that would run while
+// it's checked; whether it is a type, and of C's size, the layout check
+// says (bindings_check).
+static bool bindings_is_type_text(String text) {
+    if (!text.count) return false;
+    u8 open[64];  // the brackets open, innermost last
+    s64 depth = 0;
+    for (s64 i = 0; i < text.count; i++) {
+        u8 c = text.data[i];
+        if (is_letter(c) || is_digit(c) || c == '*' || c == '.' || c == '-' || c == '>') continue;
+        if (c == '#') {
+            String directive = str("#c_call");
+            s64 end = i + directive.count;
+            if (end > text.count || !string_eq(string_slice(text, i, directive.count), directive)) return false;
+            if (end < text.count && (is_letter(text.data[end]) || is_digit(text.data[end]))) return false;
+            i = end - 1;
+        } else if (c == '(' || c == '[') {
+            if (depth == (s64)sizeof open) return false;
+            open[depth++] = c;
+        } else if (c == ')' || c == ']') {
+            if (!depth || open[depth - 1] != (c == ')' ? '(' : '[')) return false;
+            depth--;
+        } else if (c != ',' && c != ':') {
+            return false;
+        } else if (!depth || open[depth - 1] != '(') {
+            return false;
+        }
+    }
+    return depth == 0;
+}
+
+// A line's target, as messages show it: `struct stat`, `TraceLog`,
+// `IsKeyDown.key`, in the arena.
+static String bindings_option_target(Arena *a, const Bindings_Option *o) {
+    if (o->kind == OPTION_TYPE) {
+        return string_printf(a, STR_FMT "." STR_FMT, STR_ARG(o->name), STR_ARG(o->member));
+    }
+    if (o->tag.count) return string_printf(a, STR_FMT " " STR_FMT, STR_ARG(o->tag), STR_ARG(o->name));
+    return o->name;
+}
+
+bool bindings_read_options(Arena *a, String shown, String text, Array<Bindings_Option> *options, String *error) {
+    *options = {};
+    *error = {};
+    // A UTF-8 byte order mark first, which some Windows editors write, is
+    // skipped, as rig.lock's is (project_read_lock).
+    if (text.count >= 3 && memcmp(text.data, "\xEF\xBB\xBF", 3) == 0) text = string_slice(text, 3, text.count - 3);
+    Array<String> preload = {};  // Preload's names, read at the first rename
+    bool preload_read = false;
+    String message = {};
+    s32 number = 0;
+    for (s64 start = 0; start < text.count && !message.count;) {
+        s64 end = start;
+        while (end < text.count && text.data[end] != '\n') end++;
+        String line = string_slice(text, start, end - start);
+        start = end + 1;
+        number++;
+        // Four words at most are a line's; a fifth is counted, and wrong.
+        // Split as rig.lock's (load.cpp's lock_words, which the unity build
+        // has before this file), a \r among the blanks.
+        String words[5] = {};
+        s64 n = lock_words(line, words, 5);
+        if (n == 0 || words[0].data[0] == '#') continue;  // blank, or a comment
+        Bindings_Option o = {};
+        o.line = number;
+        String first = words[0];
+        if (string_eq(first, str("skip"))) {
+            o.kind = OPTION_SKIP;
+            if (n == 2 && bindings_is_c_name(words[1])) {
+                o.name = words[1];
+            } else if (n == 3 && bindings_is_tag_word(words[1]) && bindings_is_c_name(words[2])) {
+                o.tag = words[1];
+                o.name = words[2];
+            } else {
+                message = str("'skip' takes one C name, as in skip TraceLog");
+            }
+        } else if (string_eq(first, str("rename"))) {
+            o.kind = OPTION_RENAME;
+            if (n == 3 && bindings_is_c_name(words[1])) {
+                o.name = words[1];
+                o.value = words[2];
+            } else if (n == 4 && bindings_is_tag_word(words[1]) && bindings_is_c_name(words[2])) {
+                o.tag = words[1];
+                o.name = words[2];
+                o.value = words[3];
+            } else {
+                message = str("'rename' takes a C name and a Rig name, as in rename CloseWindow close_window");
+            }
+            if (!message.count && !bindings_is_identifier(o.value)) {
+                message = string_printf(a, "'" STR_FMT "' isn't a Rig name", STR_ARG(load_shown_name(a, o.value)));
+            } else if (!message.count) {
+                if (!preload_read) preload = preload_public_names(a);
+                preload_read = true;
+                if (const char *why = bindings_kept_why(o.value, preload)) {
+                    message = string_printf(a, "'" STR_FMT "' %s; a name needs another", STR_ARG(o.value), why);
+                }
+            }
+        } else if (string_eq(first, str("type"))) {
+            o.kind = OPTION_TYPE;
+            // FUNC.PARAM: one '.', a C name on each side.
+            s64 dot = -1, dots = 0;
+            for (s64 i = 0; n == 3 && i < words[1].count; i++) {
+                if (words[1].data[i] != '.') continue;
+                dot = i;
+                dots++;
+            }
+            if (dots == 1) {
+                o.name = string_slice(words[1], 0, dot);
+                o.member = string_slice(words[1], dot + 1, words[1].count - dot - 1);
+                o.value = words[2];
+            }
+            if (dots != 1 || !bindings_is_c_name(o.name) || !bindings_is_c_name(o.member)) {
+                message = str("'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key "
+                              "KeyboardKey");
+            } else if (!bindings_is_type_text(o.value)) {
+                message = string_printf(a, "'" STR_FMT "' isn't one Rig type, as in *Color or [4]u8",
+                                        STR_ARG(load_shown_name(a, o.value)));
+            }
+        } else {
+            message = string_printf(a, "unknown option '" STR_FMT "'; the options are skip, type and rename",
+                                    STR_ARG(load_shown_name(a, first)));
+        }
+        // One line for each target: a skip and a rename of one C name (and
+        // tag) are for one, and so are two types for one FUNC.PARAM.
+        for (s64 k = 0; k < options->count && !message.count; k++) {
+            const Bindings_Option *e = &options->data[k];
+            bool same = (e->kind == OPTION_TYPE) == (o.kind == OPTION_TYPE) && string_eq(e->tag, o.tag) &&
+                        string_eq(e->name, o.name) && string_eq(e->member, o.member);
+            if (!same) continue;
+            const char *done = e->kind == OPTION_SKIP ? "is skipped" : e->kind == OPTION_RENAME ? "is renamed"
+                                                                                                : "is given a type";
+            message = string_printf(a, "'" STR_FMT "' %s on line %d already", STR_ARG(bindings_option_target(a, &o)),
+                                    done, (int)e->line);
+        }
+        if (message.count) break;
+        o.tag = string_copy(a, o.tag);
+        o.name = string_copy(a, o.name);
+        o.member = string_copy(a, o.member);
+        o.value = string_copy(a, o.value);
+        array_add(options, o);
+    }
+    if (!message.count) return true;
+    *error = string_printf(a, STR_FMT ":%d: " STR_FMT, STR_ARG(shown), (int)number, STR_ARG(message));
+    return false;
+}
+
+// Whether the struct, union or enum `d` is the one a line's tag says.
+static bool bindings_tag_matches(const Bind_Decl *d, String tag) {
+    if (!d->is_tag) return false;
+    if (string_eq(tag, str("struct"))) return d->kind == DECL_STRUCT;
+    if (string_eq(tag, str("union"))) return d->kind == DECL_UNION;
+    return d->kind == DECL_ENUM;
+}
+
+// Whether a declaration can be named by the options file: one with a C
+// name of its own (an anonymous member, a record named after its field,
+// and an enum with no tag have none).
+static bool bindings_option_named(const Bind_Decl *d, String name) {
+    return !d->anonymous_member && d->c_name.count && string_eq(d->c_name, name);
+}
+
+// Whether an enum of the model has a member named `name`.
+static bool bindings_has_member(const Bindings *b, String name) {
+    for (s64 i = 0; i < b->decls.count; i++) {
+        const Bind_Decl *d = &b->decls.data[i];
+        if (d->kind != DECL_ENUM) continue;
+        for (s64 k = 0; k < d->members.count; k++) {
+            if (string_eq(d->members.data[k].name, name)) return true;
+        }
+    }
+    return false;
+}
+
+// The struct or union declaration `i` names: itself, or, for a typedef,
+// what it names, through typedefs. -1 when it names none.
+static s32 bindings_record_of(const Bindings *b, s32 i) {
+    const Bind_Decl *d = &b->decls.data[i];
+    while (d->kind == DECL_TYPEDEF && d->type && d->type->kind == C_NAMED) {
+        i = d->type->decl;
+        d = &b->decls.data[i];
+    }
+    return bindings_is_record(d) ? i : -1;
+}
+
+// The field of record `i` named `name` in C, or one of its anonymous
+// members' (whose fields Rig reaches as its own), or null.
+static C_Field *bindings_option_field(Bindings *b, s32 i, String name) {
+    Bind_Decl *d = &b->decls[i];
+    for (s64 k = 0; k < d->fields.count; k++) {
+        C_Field *f = &d->fields[k];
+        if (f->name.count && string_eq(f->name, name)) return f;
+        if (!f->name.count && f->bit_width < 0 && f->type && f->type->kind == C_NAMED &&
+            b->decls[f->type->decl].anonymous_member) {
+            if (C_Field *found = bindings_option_field(b, f->type->decl, name)) return found;
+        }
+    }
+    return nullptr;
+}
+
+// Why a skip or rename line has no target in the model, or {}: no
+// declaration of its name, one of another kind than its tag says, or, for
+// a skip, an enum's member, which can't be left out of its enum alone.
+static String bindings_option_missing(Arena *a, const Bindings *b, const Bindings_Option *o) {
+    s32 named = -1;
+    bool matched = false;
+    for (s32 i = 0; i < (s32)b->decls.count; i++) {
+        const Bind_Decl *d = &b->decls.data[i];
+        if (!bindings_option_named(d, o->name)) continue;
+        if (named < 0) named = i;
+        matched = matched || !o->tag.count || bindings_tag_matches(d, o->tag);
+    }
+    bool member = bindings_has_member(b, o->name);
+    if (!o->tag.count && o->kind == OPTION_SKIP && member) {
+        return string_printf(a, "'" STR_FMT "' is an enum member, which skip can't leave out alone; skip its enum",
+                             STR_ARG(o->name));
+    }
+    if (matched || (!o->tag.count && member)) return {};
+    if (o->tag.count && (named >= 0 || member)) {
+        const char *what = named >= 0 ? bindings_kind_text(&b->decls.data[named], false) : "an enum member";
+        return string_printf(a, "'" STR_FMT "' is %s, not %s " STR_FMT, STR_ARG(o->name), what,
+                             string_eq(o->tag, str("enum")) ? "an" : "a", STR_ARG(o->tag));
+    }
+    return string_printf(a, STR_FMT " declares no '" STR_FMT "'", STR_ARG(b->header_name),
+                         STR_ARG(bindings_option_target(a, o)));
+}
+
+// Applies a type line, pointing its parameter, result or field at it
+// (spec 10.10): FUNC a function's C name, STRUCT a struct's or union's tag
+// or a typedef's name; a parameter by its C name, or argN for one C leaves
+// unnamed. Why it can't be applied, or {}.
+static String bindings_apply_type(Arena *a, Bindings *b, const Bindings_Option *o) {
+    s32 named = -1, function = -1, record = -1;
+    for (s32 i = 0; i < (s32)b->decls.count; i++) {
+        const Bind_Decl *d = &b->decls[i];
+        if (!bindings_option_named(d, o->name)) continue;
+        if (named < 0) named = i;
+        if (d->kind == DECL_FUNCTION && function < 0) function = i;
+        if (d->kind != DECL_FUNCTION && record < 0) record = bindings_record_of(b, i);
+    }
+    String target = bindings_option_target(a, o);
+    if (function < 0 && record < 0) {
+        if (named >= 0 || bindings_has_member(b, o->name)) {
+            const char *what = named >= 0 ? bindings_kind_text(&b->decls[named], false) : "an enum member";
+            return string_printf(a, "'" STR_FMT "' is %s, not a function, a struct or a union", STR_ARG(o->name), what);
+        }
+        return string_printf(a, STR_FMT " declares no '" STR_FMT "'", STR_ARG(b->header_name), STR_ARG(o->name));
+    }
+    if (string_eq(o->member, str("return"))) {
+        if (function < 0) {
+            return string_printf(a, "'" STR_FMT "' is %s, not a function", STR_ARG(o->name),
+                                 bindings_kind_text(&b->decls[named], false));
+        }
+        Bind_Decl *d = &b->decls[function];
+        if (bindings_is_void(b, d->type->result)) {
+            return string_printf(a, "'" STR_FMT "' returns void, which 'type' can't change", STR_ARG(o->name));
+        }
+        if (d->result_option) {
+            return string_printf(a, "'" STR_FMT "' is given a type on line %d already", STR_ARG(target),
+                                 (int)d->result_option->line);
+        }
+        d->result_option = o;
+        return {};
+    }
+    if (function >= 0) {
+        C_Type *f = b->decls[function].type;
+        for (s64 k = 0; k < f->params.count; k++) {
+            C_Param *p = &f->params[k];
+            String name = p->name.count ? p->name : string_printf(a, "arg%lld", (long long)(k + 1));
+            if (!string_eq(name, o->member)) continue;
+            if (p->type_option) {
+                return string_printf(a, "'" STR_FMT "' is given a type on line %d already", STR_ARG(target),
+                                     (int)p->type_option->line);
+            }
+            p->type_option = o;
+            return {};
+        }
+    }
+    C_Field *field = record >= 0 ? bindings_option_field(b, record, o->member) : nullptr;
+    if (!field) {
+        return string_printf(a, "'" STR_FMT "' has no %s '" STR_FMT "'", STR_ARG(o->name),
+                             function >= 0 ? "parameter" : "field", STR_ARG(o->member));
+    }
+    if (field->bit_width >= 0) {
+        return string_printf(a, "'" STR_FMT "' is a bit-field, which has no field of its own in Rig", STR_ARG(target));
+    }
+    if (field->type_option) {
+        return string_printf(a, "'" STR_FMT "' is given a type on line %d already", STR_ARG(target),
+                             (int)field->type_option->line);
+    }
+    field->type_option = o;
+    return {};
+}
+
+bool bindings_apply_options(Arena *a, Bindings *b, String shown, Array<Bindings_Option> options, String *error) {
+    *error = {};
+    b->options_shown = shown;
+    // A copy, which the parameters, results and fields point into: made
+    // whole before any points into it.
+    b->options = {};
+    for (s64 k = 0; k < options.count; k++) array_add(&b->options, options[k]);
+    // In the file's order: each line's target found, a type line's
+    // applied, the first that has none said.
+    for (s64 k = 0; k < b->options.count; k++) {
+        const Bindings_Option *o = &b->options[k];
+        String why = o->kind == OPTION_TYPE ? bindings_apply_type(a, b, o) : bindings_option_missing(a, b, o);
+        if (why.count) {
+            *error = string_printf(a, STR_FMT ":%d: " STR_FMT, STR_ARG(shown), (int)o->line, STR_ARG(why));
+            return false;
+        }
+    }
+    // Then the skips and renames, those without a tag first, so that one
+    // with a tag is what its declaration takes, wherever it is in the file.
+    String file = path_last_name(shown, HOST_IS_WINDOWS);
+    for (s32 tagged = 0; tagged < 2; tagged++) {
+        for (s64 k = 0; k < b->options.count; k++) {
+            const Bindings_Option *o = &b->options[k];
+            if (o->kind == OPTION_TYPE || (o->tag.count > 0) != (tagged == 1)) continue;
+            String reason = string_printf(a, "skipped by " STR_FMT ":%d", STR_ARG(file), (int)o->line);
+            for (s32 i = 0; i < (s32)b->decls.count; i++) {
+                Bind_Decl *d = &b->decls[i];
+                if (!bindings_option_named(d, o->name) || (tagged && !bindings_tag_matches(d, o->tag))) continue;
+                if (tagged) {
+                    // A tag's own line takes the place of one without a
+                    // tag. (A tag has no reason of the reader's.)
+                    d->skip_reason = {};
+                    d->renamed = {};
+                }
+                if (o->kind == OPTION_SKIP) d->skip_reason = reason;
+                if (o->kind == OPTION_RENAME) d->renamed = o->value;
+            }
+            // An enum's member, by its name alone (a skip of one is refused).
+            for (s64 i = 0; !tagged && o->kind == OPTION_RENAME && i < b->decls.count; i++) {
+                Bind_Decl *d = &b->decls[i];
+                if (d->kind != DECL_ENUM) continue;
+                for (s64 m = 0; m < d->members.count; m++) {
+                    if (string_eq(d->members[m].name, o->name)) d->members[m].renamed = o->value;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1341,6 +1749,12 @@ static void bindings_indent(Bindings_Writer *w, s64 depth) {
     for (s64 i = 0; i < depth; i++) bindings_append(&w->out, "    ");
 }
 
+// The type a field, parameter or result is written with: the options
+// file's, as its type line gives it, or C's as Rig writes it.
+static String bindings_written_type(Bindings_Writer *w, const C_Type *t, const Bindings_Option *type_option) {
+    return type_option ? type_option->value : bindings_rig_type(w->a, w->b, t, false);
+}
+
 // The comment before a run of bit-fields: "bit-fields a (3 bits) and b (5
 // bits), which Rig doesn't have", each by its C name.
 static String bindings_bitfield_comment(Arena *a, const Bind_Decl *d, s64 first, s64 end) {
@@ -1395,7 +1809,7 @@ static void bindings_write_fields(Bindings_Writer *w, const Bind_Decl *d, s64 de
         } else {
             bindings_append(&w->out, f->rig_name);
             bindings_append(&w->out, ": ");
-            bindings_append(&w->out, bindings_rig_type(w->a, w->b, f->type, false));
+            bindings_append(&w->out, bindings_written_type(w, f->type, f->type_option));
             bindings_append(&w->out, ";\n");
         }
         k++;
@@ -1469,7 +1883,9 @@ static void bindings_write_typedef(Bindings_Writer *w, const Bind_Decl *d) {
 }
 
 // A function: NAME :: (PARAMS) -> RESULT #foreign LIBRARY;, its C name
-// after the library when its Rig name differs.
+// after the library when its Rig name differs. A parameter or result the
+// options file gives a type is written with it; a result's, when it is a
+// procedure type, which starts with '(', in parentheses, as C's is.
 static void bindings_write_function(Bindings_Writer *w, const Bind_Decl *d) {
     bindings_start(w, false);
     const C_Type *f = d->type;
@@ -1479,14 +1895,15 @@ static void bindings_write_function(Bindings_Writer *w, const Bind_Decl *d) {
         const C_Param *p = &f->params.data[k];
         if (k) bindings_append(&w->out, ", ");
         bindings_append(&w->out, string_printf(w->a, STR_FMT ": " STR_FMT, STR_ARG(p->rig_name),
-                                               STR_ARG(bindings_rig_type(w->a, w->b, p->type, false))));
+                                               STR_ARG(bindings_written_type(w, p->type, p->type_option))));
     }
     if (f->variadic) bindings_append(&w->out, ", ..");
     bindings_append(&w->out, ")");
-    if (!bindings_is_void(w->b, f->result)) {
-        bool parenthesised = bindings_is_procedure_text(f->result);
+    if (d->result_option || !bindings_is_void(w->b, f->result)) {
+        String result = bindings_written_type(w, f->result, d->result_option);
+        bool parenthesised = d->result_option ? result.data[0] == '(' : bindings_is_procedure_text(f->result);
         bindings_append(&w->out, parenthesised ? " -> (" : " -> ");
-        bindings_append(&w->out, bindings_rig_type(w->a, w->b, f->result, false));
+        bindings_append(&w->out, result);
         if (parenthesised) bindings_append(&w->out, ")");
     }
     bindings_append(&w->out, string_printf(w->a, " #foreign " STR_FMT, STR_ARG(w->h->library)));

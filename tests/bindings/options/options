@@ -1,0 +1,17 @@
+# The bindings' options (spec 10.10, Appendix A.5).
+skip TraceLog
+skip struct Hidden
+skip Pair_t
+
+type IsKeyDown.key KeyboardKey
+type GetKeyPressed.return KeyboardKey
+type SetKeys.arg2 KeyboardKey
+type Camera.mode KeyboardKey
+type SetTraceLogCallback.callback *void
+
+rename CloseWindow close_window
+rename Vector2 Vec2
+rename RL_VERSION RAYLIB_VERSION_TEXT
+rename KEY_A KEY_LETTER_A
+rename struct stat stat_t
+rename stat file_stat

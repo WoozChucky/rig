@@ -1243,6 +1243,439 @@ TEST(deterministic) {
 }
 
 // ---------------------------------------------------------------------------
+// The options file (bindings_read_options, bindings_apply_options, spec
+// 10.10 and Appendix A.5): its lines read, and applied to models made by
+// hand.
+
+// The options of `text`, read as the file dir/my.options: whether they
+// were, the lines in *options (a heap array the caller frees), the mistake
+// in *error.
+static bool bindings_test_options(Arena *a, const char *text, Array<Bindings_Option> *options, String *error) {
+    *options = {};
+    *error = {};
+    return bindings_read_options(a, str("dir/my.options"), str(text), options, error);
+}
+
+// Every form of Decision 14's grammar, read as rig.lock's lines are: a
+// UTF-8 byte-order mark first, comments, an indented one too, and blank
+// lines skipped, words split at spaces and tabs, CRLF line breaks, and a
+// last line with none. A line with a tag and one without for the same name
+// are for two targets, so both are read; so are a type line's procedure
+// type, its ',' and ':' inside its parentheses.
+TEST(options_read) {
+    Arena a = arena_make();
+    Array<Bindings_Option> options = {};
+    String error = {};
+    CHECK(bindings_test_options(&a,
+                                "\xEF\xBB\xBF# raylib's options\r\n"
+                                "\r\n"
+                                "skip TraceLog\r\n"
+                                "skip\tstruct  rAudioBuffer\n"
+                                " \t \n"
+                                "type IsKeyDown.key KeyboardKey\n"
+                                "  type GetColor.return Color\n"
+                                "type Camera.up *Vector3\n"
+                                "type SetKeys.arg2 [4]u8\n"
+                                "type SetCallback.cb (level:s32,text:*u8)->bool#c_call\n"
+                                "rename CloseWindow close_window\r\n"
+                                "rename union U Either\n"
+                                "   # rename enum E Mode\n"
+                                "rename enum E Mode\n"
+                                "skip stat\n"
+                                "skip struct stat",
+                                &options, &error));
+    CHECK_STR(error, "");
+    struct Expected {
+        Option_Kind kind;
+        s32 line;
+        const char *tag, *name, *member, *value;
+    };
+    const Expected expected[] = {
+        {OPTION_SKIP, 3, "", "TraceLog", "", ""},
+        {OPTION_SKIP, 4, "struct", "rAudioBuffer", "", ""},
+        {OPTION_TYPE, 6, "", "IsKeyDown", "key", "KeyboardKey"},
+        {OPTION_TYPE, 7, "", "GetColor", "return", "Color"},
+        {OPTION_TYPE, 8, "", "Camera", "up", "*Vector3"},
+        {OPTION_TYPE, 9, "", "SetKeys", "arg2", "[4]u8"},
+        {OPTION_TYPE, 10, "", "SetCallback", "cb", "(level:s32,text:*u8)->bool#c_call"},
+        {OPTION_RENAME, 11, "", "CloseWindow", "", "close_window"},
+        {OPTION_RENAME, 12, "union", "U", "", "Either"},
+        {OPTION_RENAME, 14, "enum", "E", "", "Mode"},
+        {OPTION_SKIP, 15, "", "stat", "", ""},
+        {OPTION_SKIP, 16, "struct", "stat", "", ""},
+    };
+    CHECK_EQ(options.count, (s64)(sizeof expected / sizeof expected[0]));
+    for (s64 i = 0; i < options.count && i < (s64)(sizeof expected / sizeof expected[0]); i++) {
+        const Bindings_Option *o = &options[i];
+        CHECK(o->kind == expected[i].kind);
+        CHECK_EQ(o->line, expected[i].line);
+        CHECK_STR(o->tag, expected[i].tag);
+        CHECK_STR(o->name, expected[i].name);
+        CHECK_STR(o->member, expected[i].member);
+        CHECK_STR(o->value, expected[i].value);
+    }
+    array_free(&options);
+
+    // A file of nothing but comments and blank lines, or empty, has none.
+    CHECK(bindings_test_options(&a, "# nothing\n\n", &options, &error));
+    CHECK_EQ(options.count, 0);
+    CHECK(bindings_test_options(&a, "", &options, &error));
+    CHECK_EQ(options.count, 0);
+    arena_free(&a);
+}
+
+// Each of Decision 14's mistakes of the file's own, with its line, the file
+// named as given: an unknown option, a line of the wrong words, a type that
+// isn't one or could reach past its place, a Rig name that isn't one or that
+// Rig keeps for itself, and a second line for one target.
+TEST(options_errors) {
+    Arena a = arena_make();
+    struct Case {
+        const char *text, *error;
+    };
+    const Case cases[] = {
+        {"skp TraceLog\n", "dir/my.options:1: unknown option 'skp'; the options are skip, type and rename"},
+        {"Skip TraceLog\n", "dir/my.options:1: unknown option 'Skip'; the options are skip, type and rename"},
+        {"\n# a comment\nskip\n", "dir/my.options:3: 'skip' takes one C name, as in skip TraceLog"},
+        {"skip a b\n", "dir/my.options:1: 'skip' takes one C name, as in skip TraceLog"},
+        {"skip struct\n", "dir/my.options:1: 'skip' takes one C name, as in skip TraceLog"},
+        {"skip class Foo\n", "dir/my.options:1: 'skip' takes one C name, as in skip TraceLog"},
+        {"skip 3d\n", "dir/my.options:1: 'skip' takes one C name, as in skip TraceLog"},
+        {"skip struct a b\n", "dir/my.options:1: 'skip' takes one C name, as in skip TraceLog"},
+        {"type f.x\n",
+         "dir/my.options:1: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey"},
+        {"type f u8\n",
+         "dir/my.options:1: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey"},
+        {"type .x u8\n",
+         "dir/my.options:1: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey"},
+        {"type f. u8\n",
+         "dir/my.options:1: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey"},
+        {"type f.x.y u8\n",
+         "dir/my.options:1: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey"},
+        {"type f.x u8 s8\n",
+         "dir/my.options:1: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey"},
+        {"type f.x s32;\n", "dir/my.options:1: 's32;' isn't one Rig type, as in *Color or [4]u8"},
+        {"type f.x s32,y:s32\n", "dir/my.options:1: 's32,y:s32' isn't one Rig type, as in *Color or [4]u8"},
+        {"type f.x s32)\n", "dir/my.options:1: 's32)' isn't one Rig type, as in *Color or [4]u8"},
+        {"type f.x (s32\n", "dir/my.options:1: '(s32' isn't one Rig type, as in *Color or [4]u8"},
+        {"type f.x [2)s32\n", "dir/my.options:1: '[2)s32' isn't one Rig type, as in *Color or [4]u8"},
+        {"type f.x {}\n", "dir/my.options:1: '{}' isn't one Rig type, as in *Color or [4]u8"},
+        {"type f.x [#run(g())]u8\n", "dir/my.options:1: '[#run(g())]u8' isn't one Rig type, as in *Color or [4]u8"},
+        {"type f.x s32//\n", "dir/my.options:1: 's32//' isn't one Rig type, as in *Color or [4]u8"},
+        {"rename a\n",
+         "dir/my.options:1: 'rename' takes a C name and a Rig name, as in rename CloseWindow close_window"},
+        {"rename a b c\n",
+         "dir/my.options:1: 'rename' takes a C name and a Rig name, as in rename CloseWindow close_window"},
+        {"rename struct a\n",
+         "dir/my.options:1: 'rename' takes a C name and a Rig name, as in rename CloseWindow close_window"},
+        {"rename a close-window\n", "dir/my.options:1: 'close-window' isn't a Rig name"},
+        {"rename a context\n", "dir/my.options:1: 'context' is a Rig keyword; a name needs another"},
+        {"rename struct a cast\n", "dir/my.options:1: 'cast' is a Rig keyword; a name needs another"},
+        {"rename a u8\n", "dir/my.options:1: 'u8' is Rig's own type; a name needs another"},
+        {"rename a OS\n", "dir/my.options:1: 'OS' is predeclared in Rig; a name needs another"},
+        {"rename a size_of\n", "dir/my.options:1: 'size_of' is predeclared in Rig; a name needs another"},
+        {"rename a Any\n", "dir/my.options:1: 'Any' is declared by Preload; a name needs another"},
+        {"rename a main\n", "dir/my.options:1: 'main' is where a Rig program starts; a name needs another"},
+        {"rename a __rig_a\n",
+         "dir/my.options:1: '__rig_a' starts with __rig_, as the compiler's own names do; a name needs another"},
+        {"skip TraceLog\nskip TraceLog\n", "dir/my.options:2: 'TraceLog' is skipped on line 1 already"},
+        {"skip X\n\nrename X Y\n", "dir/my.options:3: 'X' is skipped on line 1 already"},
+        {"rename X Y\nskip X\n", "dir/my.options:2: 'X' is renamed on line 1 already"},
+        {"rename struct X Y\nrename struct X Z\n", "dir/my.options:2: 'struct X' is renamed on line 1 already"},
+        {"type f.x u8\ntype f.x s8\n", "dir/my.options:2: 'f.x' is given a type on line 1 already"},
+    };
+    for (const Case &c : cases) {
+        Array<Bindings_Option> options = {};
+        String error = {};
+        CHECK(!bindings_test_options(&a, c.text, &options, &error));
+        CHECK_STR(error, c.error);
+        array_free(&options);
+    }
+    arena_free(&a);
+}
+
+// The model options_apply applies its options to, as a header would give
+// it:
+//   typedef struct Vector2 { float x, y; } Vector2;
+//   typedef struct Pair_s { int a, b; } Pair_t;
+//   struct Hidden { int h; };
+//   typedef enum { KEY_NULL = 0, KEY_A = 65 } KeyboardKey;
+//   typedef struct Camera { Vector2 position; int mode; } Camera;
+//   typedef void (*Log)(int level, va_list args);
+//   void TraceLog(int level, const char *text, ...);
+//   void SetLog(Log log);
+//   int IsKeyDown(int key);
+//   int GetKeyPressed(void);
+//   void SetKeys(int, int);
+//   void CloseWindow(void);
+//   Vector2 GetMousePosition(void);
+//   int UsePair(Pair_t pair);
+//   void UseHidden(struct Hidden *hidden);
+//   struct stat { long long st_size; };
+//   int stat(const char *path, struct stat *buf);
+//   #define RL_VERSION "6.2"
+static void bindings_options_model(Arena *a, Bindings *b) {
+    C_Type *int_type = bindings_model_int(a, 4, true), *float_type = bindings_model_float(a, 4);
+    s32 vector2 = bindings_model_record(b, DECL_STRUCT, "Vector2", 8, 4);
+    bindings_model_field(b, vector2, "x", float_type, 0);
+    bindings_model_field(b, vector2, "y", float_type, 32);
+    s32 vector2_t = bindings_model_typedef(b, "Vector2", bindings_model_named(a, vector2));
+    s32 pair = bindings_model_record(b, DECL_STRUCT, "Pair_s", 8, 4);
+    bindings_model_field(b, pair, "a", int_type, 0);
+    bindings_model_field(b, pair, "b", int_type, 32);
+    s32 pair_t = bindings_model_typedef(b, "Pair_t", bindings_model_named(a, pair));
+    s32 hidden = bindings_model_record(b, DECL_STRUCT, "Hidden", 4, 4);
+    bindings_model_field(b, hidden, "h", int_type, 0);
+    s32 keys = bindings_model_enum(b, "", bindings_model_int(a, 4, false), {"KEY_NULL", "KEY_A"}, {0, 65});
+    bindings_model_typedef(b, "KeyboardKey", bindings_model_named(a, keys));
+    s32 camera = bindings_model_record(b, DECL_STRUCT, "Camera", 12, 4);
+    bindings_model_field(b, camera, "position", bindings_model_named(a, vector2_t), 0);
+    bindings_model_field(b, camera, "mode", int_type, 64);
+    bindings_model_typedef(b, "Camera", bindings_model_named(a, camera));
+    s32 log = bindings_model_typedef(
+        b, "Log",
+        bindings_model_pointer(a, bindings_model_function(a, nullptr, false,
+                                                          {{"level", int_type},
+                                                           {"args", bindings_model_type(a, C_VA_LIST)}})));
+    bindings_model_function_decl(
+        b, "TraceLog",
+        bindings_model_function(a, nullptr, true,
+                                {{"level", int_type}, {"text", bindings_model_pointer(a, bindings_model_char(a))}}));
+    bindings_model_function_decl(b, "SetLog",
+                                 bindings_model_function(a, nullptr, false, {{"log", bindings_model_named(a, log)}}));
+    bindings_model_function_decl(b, "IsKeyDown", bindings_model_function(a, int_type, false, {{"key", int_type}}));
+    bindings_model_function_decl(b, "GetKeyPressed", bindings_model_function(a, int_type, false));
+    bindings_model_function_decl(b, "SetKeys",
+                                 bindings_model_function(a, nullptr, false, {{"", int_type}, {"", int_type}}));
+    bindings_model_function_decl(b, "CloseWindow", bindings_model_function(a, nullptr, false));
+    bindings_model_function_decl(b, "GetMousePosition",
+                                 bindings_model_function(a, bindings_model_named(a, vector2_t), false));
+    bindings_model_function_decl(
+        b, "UsePair", bindings_model_function(a, int_type, false, {{"pair", bindings_model_named(a, pair_t)}}));
+    bindings_model_function_decl(
+        b, "UseHidden",
+        bindings_model_function(a, nullptr, false,
+                                {{"hidden", bindings_model_pointer(a, bindings_model_named(a, hidden))}}));
+    s32 stat = bindings_model_record(b, DECL_STRUCT, "stat", 8, 8);
+    bindings_model_field(b, stat, "st_size", bindings_model_int(a, 8, true), 0);
+    bindings_model_function_decl(
+        b, "stat",
+        bindings_model_function(a, int_type, false,
+                                {{"path", bindings_model_pointer(a, bindings_model_char(a))},
+                                 {"buf", bindings_model_pointer(a, bindings_model_named(a, stat))}}));
+    s32 version = bindings_model_macro(b, "RL_VERSION", VALUE_STRING);
+    b->decls[version].value.s = str("6.2");
+    // The C spellings and sizes the reader gives, which the layout check
+    // compares the options' types with: the parameters, results and fields
+    // options_apply gives one.
+    for (s64 i = 0; i < b->decls.count; i++) {
+        Bind_Decl *d = &b->decls[i];
+        for (s64 k = 0; d->kind == DECL_FUNCTION && k < d->type->params.count; k++) {
+            C_Param *p = &d->type->params[k];
+            bool pointer = p->type->kind == C_POINTER || p->type->kind == C_NAMED;  // Log is a pointer
+            p->spelling = str(pointer ? "Log" : "int");
+            p->size = pointer ? 8 : 4;
+        }
+        d->result_spelling = str("int");
+        d->result_size = 4;
+        for (s64 k = 0; k < d->fields.count; k++) {
+            d->fields[k].spelling = str("int");
+            d->fields[k].size = 4;
+        }
+    }
+}
+
+// Each kind of option applied, then named and written: a skip of a
+// function, of a struct by its tag, and of a struct written under its
+// typedef's name by that name, each listed with its file's name and line,
+// and what uses them skipped in turn; a type for a named parameter, an
+// unnamed one (argN), a result, a struct's field, and a parameter whose C
+// type is skipped, which its type binds; a rename of a function, which keeps
+// its C name for #foreign, of a struct and its typedef, which its uses
+// follow, of a macro and of an enum's member, in the enum and as its
+// constant; and a rename with a tag beside one without for one name, each
+// for its own declaration.
+TEST(options_apply) {
+    Arena a = arena_make();
+    Bindings b = {};
+    bindings_options_model(&a, &b);
+    Array<Bindings_Option> options = {};
+    String error = {};
+    CHECK(bindings_test_options(&a,
+                                "skip TraceLog\n"
+                                "skip struct Hidden\n"
+                                "skip Pair_t\n"
+                                "type IsKeyDown.key KeyboardKey\n"
+                                "type GetKeyPressed.return KeyboardKey\n"
+                                "type SetKeys.arg2 KeyboardKey\n"
+                                "type Camera.mode KeyboardKey\n"
+                                "type SetLog.log *void\n"
+                                "rename CloseWindow close_window\n"
+                                "rename Vector2 Vec2\n"
+                                "rename RL_VERSION RAYLIB_VERSION_TEXT\n"
+                                "rename KEY_A KEY_LETTER_A\n"
+                                "rename struct stat stat_t\n"
+                                "rename stat file_stat\n",
+                                &options, &error));
+    CHECK(bindings_apply_options(&a, &b, str("dir/my.options"), options, &error));
+    CHECK_STR(error, "");
+    CHECK_STR(b.options_shown, "dir/my.options");
+    CHECK_EQ(b.options.count, options.count);
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_skipped(&a, &b), "Pair_t: skipped by my.options:3\n"
+                                              "Hidden: skipped by my.options:2\n"
+                                              "Log: it takes a va_list\n"
+                                              "TraceLog: skipped by my.options:1\n"
+                                              "UsePair: it uses 'Pair_t', which is skipped\n"
+                                              "UseHidden: it uses 'Hidden', which is skipped\n");
+    CHECK_STR(bindings_model_body(&a, &b), "Vec2 :: struct {\n"
+                                           "    x: float32;\n"
+                                           "    y: float32;\n"
+                                           "}\n"
+                                           "\n"
+                                           "KeyboardKey :: enum s32 {\n"
+                                           "    KEY_NULL :: 0;\n"
+                                           "    KEY_LETTER_A :: 65;\n"
+                                           "}\n"
+                                           "\n"
+                                           "KEY_NULL :: 0;\n"
+                                           "KEY_LETTER_A :: 65;\n"
+                                           "\n"
+                                           "Camera :: struct {\n"
+                                           "    position: Vec2;\n"
+                                           "    mode: KeyboardKey;\n"
+                                           "}\n"
+                                           "\n"
+                                           "SetLog :: (log: *void) #foreign lib;\n"
+                                           "IsKeyDown :: (key: KeyboardKey) -> s32 #foreign lib;\n"
+                                           "GetKeyPressed :: () -> KeyboardKey #foreign lib;\n"
+                                           "SetKeys :: (arg1: s32, arg2: KeyboardKey) #foreign lib;\n"
+                                           "close_window :: () #foreign lib \"CloseWindow\";\n"
+                                           "GetMousePosition :: () -> Vec2 #foreign lib;\n"
+                                           "\n"
+                                           "stat_t :: struct {\n"
+                                           "    st_size: s64;\n"
+                                           "}\n"
+                                           "\n"
+                                           "file_stat :: (path: *u8, buf: *stat_t) -> s32 #foreign lib \"stat\";\n"
+                                           "RAYLIB_VERSION_TEXT :: \"6.2\";\n");
+    // The text checks as Rig, with C's layouts.
+    String diagnostics = {};
+    CHECK(bindings_check_quiet(&a, &b, path_join(&a, bindings_test_directory(&a), str("options.rig")), str("lib"),
+                               bindings_model_text(&a, &b), &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "");
+    array_free(&options);
+
+    // A typedef skipped that would be left out, as Rig's own type of its
+    // name or naming void, is listed instead, and what uses it is skipped.
+    Bindings own = {};
+    s32 u8_t = bindings_model_typedef(&own, "u8", bindings_model_int(&a, 1, false));
+    s32 glvoid = bindings_model_typedef(&own, "GLvoid", bindings_model_type(&a, C_VOID));
+    bindings_model_function_decl(&own, "put",
+                                 bindings_model_function(&a, nullptr, false, {{"c", bindings_model_named(&a, u8_t)}}));
+    bindings_model_function_decl(&own, "flush", bindings_model_function(&a, bindings_model_named(&a, glvoid), false));
+    CHECK(bindings_test_options(&a, "skip u8\nskip GLvoid\n", &options, &error));
+    CHECK(bindings_apply_options(&a, &own, str("my.options"), options, &error));
+    bindings_model_name(&a, &own);
+    CHECK_STR(bindings_model_skipped(&a, &own), "u8: skipped by my.options:1\n"
+                                                "GLvoid: skipped by my.options:2\n"
+                                                "put: it uses 'u8', which is skipped\n"
+                                                "flush: it uses 'GLvoid', which is skipped\n");
+    array_free(&options);
+    arena_free(&a);
+}
+
+// The model options_apply_errors applies options to:
+//   int f(int x);
+//   void v(void);
+//   typedef struct S { int a; } T;
+//   struct Bits { unsigned a : 3; };
+//   enum E { KEY_A = 65 };
+//   #define M 1
+//   union U { int i; };
+static void bindings_options_errors_model(Arena *a, Bindings *b) {
+    C_Type *int_type = bindings_model_int(a, 4, true);
+    bindings_model_function_decl(b, "f", bindings_model_function(a, int_type, false, {{"x", int_type}}));
+    bindings_model_function_decl(b, "v", bindings_model_function(a, nullptr, false));
+    s32 s = bindings_model_record(b, DECL_STRUCT, "S", 4, 4);
+    bindings_model_field(b, s, "a", int_type, 0);
+    bindings_model_typedef(b, "T", bindings_model_named(a, s));
+    s32 bits = bindings_model_record(b, DECL_STRUCT, "Bits", 4, 4);
+    bindings_model_field(b, bits, "a", bindings_model_int(a, 4, false), 0, 3);
+    bindings_model_enum(b, "E", bindings_model_int(a, 4, false), {"KEY_A"}, {65});
+    bindings_model_macro(b, "M", VALUE_INT);
+    s32 u = bindings_model_record(b, DECL_UNION, "U", 4, 4);
+    bindings_model_field(b, u, "i", int_type, 0);
+}
+
+// Decision 14's mistakes found once the header is read, each with its
+// line, the file named as given: a name the header doesn't declare, with a
+// tag or without; a declaration of another kind than the tag says; an
+// enum's member, which skip can't leave out alone; a parameter or a field
+// it hasn't, an unnamed parameter's argN for a named one; a type for what
+// isn't a function, a struct or a union, for a result of void, and for a
+// bit-field; and a field two names reach, given two types.
+TEST(options_apply_errors) {
+    Arena a = arena_make();
+    struct Case {
+        const char *text, *error;
+    };
+    const Case cases[] = {
+        {"skip Missing\n", "dir/my.options:1: h.h declares no 'Missing'"},
+        {"\n# a comment\nrename Missing X\n", "dir/my.options:3: h.h declares no 'Missing'"},
+        {"skip struct Missing\n", "dir/my.options:1: h.h declares no 'struct Missing'"},
+        {"skip struct f\n", "dir/my.options:1: 'f' is a function, not a struct"},
+        {"skip union S\n", "dir/my.options:1: 'S' is a struct, not a union"},
+        {"rename enum U X\n", "dir/my.options:1: 'U' is a union, not an enum"},
+        {"rename struct T X\n", "dir/my.options:1: 'T' is a typedef, not a struct"},
+        {"skip struct KEY_A\n", "dir/my.options:1: 'KEY_A' is an enum member, not a struct"},
+        {"skip KEY_A\n",
+         "dir/my.options:1: 'KEY_A' is an enum member, which skip can't leave out alone; skip its enum"},
+        {"type f.y u8\n", "dir/my.options:1: 'f' has no parameter 'y'"},
+        {"type f.arg1 u8\n", "dir/my.options:1: 'f' has no parameter 'arg1'"},
+        {"type S.b u8\n", "dir/my.options:1: 'S' has no field 'b'"},
+        {"type T.b u8\n", "dir/my.options:1: 'T' has no field 'b'"},
+        {"type S.return u8\n", "dir/my.options:1: 'S' is a struct, not a function"},
+        {"type M.x u8\n", "dir/my.options:1: 'M' is a macro, not a function, a struct or a union"},
+        {"type E.x u8\n", "dir/my.options:1: 'E' is an enum, not a function, a struct or a union"},
+        {"type KEY_A.x u8\n", "dir/my.options:1: 'KEY_A' is an enum member, not a function, a struct or a union"},
+        {"type Missing.x u8\n", "dir/my.options:1: h.h declares no 'Missing'"},
+        {"type v.return u8\n", "dir/my.options:1: 'v' returns void, which 'type' can't change"},
+        {"type Bits.a u8\n", "dir/my.options:1: 'Bits.a' is a bit-field, which has no field of its own in Rig"},
+        {"type S.a s32\ntype T.a s32\n", "dir/my.options:2: 'T.a' is given a type on line 1 already"},
+        {"skip f\nskip Missing\n", "dir/my.options:2: h.h declares no 'Missing'"},
+    };
+    for (const Case &c : cases) {
+        Bindings b = {};
+        bindings_options_errors_model(&a, &b);
+        Array<Bindings_Option> options = {};
+        String error = {};
+        CHECK(bindings_test_options(&a, c.text, &options, &error));
+        CHECK(!bindings_apply_options(&a, &b, str("dir/my.options"), options, &error));
+        CHECK_STR(error, c.error);
+        array_free(&options);
+    }
+    // What the model has is found: a union's field, a struct's through its
+    // typedef, an unnamed parameter's argN, a result, an enum's member
+    // renamed, a struct and a function of one name parted by the tag.
+    Bindings b = {};
+    bindings_options_errors_model(&a, &b);
+    bindings_model_function_decl(&b, "g",
+                                 bindings_model_function(&a, nullptr, false, {{"", bindings_model_int(&a, 4, true)}}));
+    Array<Bindings_Option> options = {};
+    String error = {};
+    CHECK(bindings_test_options(&a,
+                                "type U.i u32\ntype T.a u32\ntype g.arg1 u32\ntype f.return u32\n"
+                                "rename KEY_A key_a\nskip struct Bits\nrename E Letters\n",
+                                &options, &error));
+    CHECK(bindings_apply_options(&a, &b, str("dir/my.options"), options, &error));
+    CHECK_STR(error, "");
+    array_free(&options);
+    arena_free(&a);
+}
+
+// ---------------------------------------------------------------------------
 // The layout check (bindings_check, spec 10.10): the text checked as Rig,
 // then every written struct's and union's size, alignment and fields'
 // offsets compared with clang's, on models made by hand whose clang numbers
@@ -1500,6 +1933,85 @@ TEST(check_diagnostics) {
                                                          STR_ARG(output))));
     CHECK_STR(error, "the bindings of h.h don't check as Rig (above); skip or rename those declarations with the "
                      "options file");
+    arena_free(&a);
+}
+
+// The options file's types, each compared with its C type's size: a
+// parameter's, a result's, a variadic function's parameter's, a field's,
+// and one in an anonymous member, each
+// one of another size said with its line, the C type as C spells it, in the
+// header's order, and the layouts not compared then (S's is 8 bytes in C,
+// 4 in Rig, but only its field is said); a type of C's size, an enum's for
+// an int, or a float's of four bytes for an int's, passes, and with only
+// those the check is clean.
+TEST(check_type_option) {
+    Arena a = arena_make();
+    Bindings b = {};
+    C_Type *int_type = bindings_model_int(&a, 4, true);
+    bindings_model_enum(&b, "Key", bindings_model_int(&a, 4, false), {"KEY_A"}, {65});
+    s32 f = bindings_model_function_decl(&b, "f", bindings_model_function(&a, nullptr, false, {{"x", int_type}}));
+    s32 g = bindings_model_function_decl(&b, "g", bindings_model_function(&a, int_type, false));
+    s32 h = bindings_model_function_decl(&b, "h", bindings_model_function(&a, nullptr, false, {{"k", int_type}}));
+    // A variadic one, which has no procedure type in Rig, its parameters'
+    // types its own.
+    s32 vf = bindings_model_function_decl(&b, "vf", bindings_model_function(&a, nullptr, true, {{"n", int_type}}));
+    s32 s = bindings_model_record(&b, DECL_STRUCT, "S", 8, 8);
+    bindings_model_field(&b, s, "d", bindings_model_float(&a, 8), 0);
+    s32 anon = bindings_model_record(&b, DECL_STRUCT, "A", 8, 4);
+    s32 either = bindings_model_record(&b, DECL_UNION, "", 4, 4);
+    b.decls[either].anonymous_member = true;
+    bindings_model_field(&b, either, "i", int_type, 0);
+    bindings_model_field(&b, either, "f", bindings_model_float(&a, 4), 0);
+    bindings_model_field(&b, anon, "k", int_type, 0);
+    bindings_model_field(&b, anon, "", bindings_model_named(&a, either), 32);
+    // C's spellings and sizes, as the reader gives them.
+    const s32 takes_int[] = {f, h, vf};
+    for (s32 i : takes_int) {
+        b.decls[i].type->params[0].spelling = str("int");
+        b.decls[i].type->params[0].size = 4;
+    }
+    b.decls[g].result_spelling = str("int");
+    b.decls[g].result_size = 4;
+    b.decls[s].fields[0].spelling = str("double");
+    b.decls[s].fields[0].size = 8;
+    b.decls[either].fields[0].spelling = str("int");
+    b.decls[either].fields[0].size = 4;
+    b.decls[either].fields[1].spelling = str("float");
+    b.decls[either].fields[1].size = 4;
+    Array<Bindings_Option> options = {};
+    String error = {};
+    CHECK(bindings_read_options(&a, str("o.txt"), str("type f.x u8\ntype g.return s64\ntype h.k Key\ntype S.d s32\n"
+                                                      "type A.i u8\ntype A.f s32\ntype vf.n s16\n"),
+                                &options, &error));
+    CHECK(bindings_apply_options(&a, &b, str("o.txt"), options, &error));
+    bindings_model_name(&a, &b);
+    String diagnostics = {};
+    CHECK(!bindings_model_check(&a, &b, &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "o.txt:1: 'f.x' is a 4-byte 'int' in C, but 'u8' is 1 byte\n"
+                     "o.txt:2: 'g.return' is a 4-byte 'int' in C, but 's64' is 8 bytes\n"
+                     "o.txt:7: 'vf.n' is a 4-byte 'int' in C, but 's16' is 2 bytes\n"
+                     "o.txt:4: 'S.d' is an 8-byte 'double' in C, but 's32' is 4 bytes\n"
+                     "o.txt:5: 'A.i' is a 4-byte 'int' in C, but 'u8' is 1 byte");
+    array_free(&options);
+
+    // Only the types of C's sizes: clean.
+    Bindings fine = {};
+    bindings_model_enum(&fine, "Key", bindings_model_int(&a, 4, false), {"KEY_A"}, {65});
+    s32 k = bindings_model_function_decl(&fine, "h", bindings_model_function(&a, nullptr, false, {{"k", int_type}}));
+    fine.decls[k].type->params[0].spelling = str("int");
+    fine.decls[k].type->params[0].size = 4;
+    s32 r = bindings_model_record(&fine, DECL_STRUCT, "R", 4, 4);
+    bindings_model_field(&fine, r, "i", int_type, 0);
+    fine.decls[r].fields[0].spelling = str("int");
+    fine.decls[r].fields[0].size = 4;
+    CHECK(bindings_read_options(&a, str("o.txt"), str("type h.k Key\ntype R.i float32\n"), &options, &error));
+    CHECK(bindings_apply_options(&a, &fine, str("o.txt"), options, &error));
+    bindings_model_name(&a, &fine);
+    CHECK(bindings_model_check(&a, &fine, &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "");
+    array_free(&options);
     arena_free(&a);
 }
 

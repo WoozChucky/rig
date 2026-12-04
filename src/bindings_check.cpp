@@ -1,9 +1,10 @@
 // bindings_check.cpp: rig bindings' layout check (spec 10.10, bindings.h):
 // the text it is about to write is loaded and checked as Rig, in-process,
-// as part of a program that declares the library and #loads it, and every
-// struct and union Rig then lays out is compared with clang's layout, size,
-// alignment and fields' offsets, so a binding whose layout isn't C's is
-// never written.
+// as part of a program that declares the library and #loads it; each type
+// the options file gives a parameter, result or field is compared with its
+// C type's size, and every struct and union Rig then lays out with clang's
+// layout, size, alignment and fields' offsets, so a binding whose layout
+// isn't C's is never written.
 
 #include "bindings.h"
 #include "checker.h"  // check
@@ -114,6 +115,106 @@ static String bindings_layout_difference(Arena *a, const Bindings *b, const Bind
                          STR_ARG(b->header_name), STR_ARG(shown), STR_ARG(what), STR_ARG(skip));
 }
 
+// "a 4-byte", "an 8-byte": the article English reads before the number,
+// "an" before one said starting with a vowel, as 8, 11, 18, 80 to 89 and
+// 11000 are.
+static String bindings_sized(Arena *a, s64 size) {
+    char digits[32];
+    snprintf(digits, sizeof digits, "%lld", (long long)size);
+    size_t count = strlen(digits);
+    bool an = digits[0] == '8' || (count % 3 == 2 && digits[0] == '1' && (digits[1] == '1' || digits[1] == '8'));
+    return string_printf(a, "%s %s-byte", an ? "an" : "a", digits);
+}
+
+// The line that says a type line's type is of another size than C's, in
+// the arena: `raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but
+// 'u8' is 1 byte`, the C type as C spells it.
+static String bindings_type_size_line(Arena *a, const Bindings *b, const Bindings_Option *o, String spelling,
+                                      s64 c_size, s64 rig_size) {
+    return string_printf(a,
+                         STR_FMT ":%d: '" STR_FMT "." STR_FMT "' is " STR_FMT " '" STR_FMT "' in C, but '" STR_FMT
+                         "' is %lld %s",
+                         STR_ARG(b->options_shown), (int)o->line, STR_ARG(o->name), STR_ARG(o->member),
+                         STR_ARG(bindings_sized(a, c_size)), STR_ARG(spelling), STR_ARG(o->value), (long long)rig_size,
+                         bindings_bytes(rig_size));
+}
+
+// Adds `line` to `lines`, after a "\n" when there are lines already.
+static void bindings_add_line(Array<u8> *lines, String line) {
+    if (lines->count) array_add(lines, (u8)'\n');
+    for (s64 k = 0; k < line.count; k++) array_add(lines, line.data[k]);
+}
+
+// The fields of record `d` the options file gives a type, its anonymous
+// members' among them, each of another size than C's said in `lines`:
+// `outer` is Rig's struct the top-level record is, where each is found by
+// its Rig name (type_find_member), as the layout check finds them. A field
+// whose C type has no size (a flexible array member's) has none to compare.
+static void bindings_field_sizes(Arena *a, const Bindings *b, const Bind_Decl *d, Type *outer, Array<u8> *lines) {
+    for (s64 k = 0; k < d->fields.count; k++) {
+        const C_Field *f = &d->fields.data[k];
+        if (!f->name.count && f->bit_width < 0 && f->type && f->type->kind == C_NAMED &&
+            b->decls.data[f->type->decl].anonymous_member) {
+            bindings_field_sizes(a, b, &b->decls.data[f->type->decl], outer, lines);
+            continue;
+        }
+        if (!f->type_option || f->size < 0) continue;
+        Array<s32> path = {};
+        type_find_member(outer, f->rig_name, &path);
+        // bindings_text wrote the field under this name, and it checked.
+        RIG_ASSERT(path.count > 0);
+        Type *t = outer;
+        for (s64 i = 0; i < path.count; i++) t = t->fields[path[i]].type;
+        array_free(&path);
+        RIG_ASSERT(t);
+        if (t->size != f->size) {
+            bindings_add_line(lines, bindings_type_size_line(a, b, f->type_option, f->spelling, f->size, t->size));
+        }
+    }
+}
+
+// Every parameter, result and field the options file gives a type,
+// compared with its C type's size, in the header's order (spec 10.10): one
+// line in `lines` for each of another size. `structs` and `procs` are the
+// output's top-level structs and procedures, by name.
+static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *> *structs, Table<Ast_Proc *> *procs,
+                                Array<u8> *lines) {
+    for (s32 i = 0; i < (s32)b->decls.count; i++) {
+        const Bind_Decl *d = &b->decls.data[i];
+        if (!bindings_written(b, i)) continue;
+        if (d->kind == DECL_FUNCTION) {
+            // Each parameter's and result's own type, which the checker
+            // keeps on them: a variadic one, C's '..' last, has no procedure
+            // type (Ast_Proc.type), which can't take that '..'.
+            Ast_Proc **found = table_get(procs, d->rig_name);
+            // bindings_text wrote it under its Rig name, and it checked.
+            RIG_ASSERT(found && (*found)->params.count == d->type->params.count);
+            Ast_Proc *proc = *found;
+            for (s64 k = 0; k < d->type->params.count; k++) {
+                const C_Param *p = &d->type->params.data[k];
+                Type *t = proc->params[k]->type;
+                RIG_ASSERT(t);
+                if (p->type_option && t->size != p->size) {
+                    bindings_add_line(lines,
+                                      bindings_type_size_line(a, b, p->type_option, p->spelling, p->size, t->size));
+                }
+            }
+            if (d->result_option) {
+                RIG_ASSERT(proc->results.count == 1 && proc->results[0]->type);
+                Type *t = proc->results[0]->type;
+                if (t->size != d->result_size) {
+                    bindings_add_line(lines, bindings_type_size_line(a, b, d->result_option, d->result_spelling,
+                                                                     d->result_size, t->size));
+                }
+            }
+        } else if ((d->kind == DECL_STRUCT || d->kind == DECL_UNION) && !d->anonymous_member && d->size >= 0) {
+            Ast_Struct **found = table_get(structs, d->rig_name);
+            RIG_ASSERT(found && (*found)->declared);
+            bindings_field_sizes(a, b, d, (*found)->declared, lines);
+        }
+    }
+}
+
 bool bindings_check_quiet(Arena *a, const Bindings *b, String output, String library, String text,
                           String *diagnostics, String *error) {
     *diagnostics = {};
@@ -175,17 +276,30 @@ bool bindings_check_quiet(Arena *a, const Bindings *b, String output, String lib
         // A program that checked has reached the output, whose text is the
         // one given: one the check didn't see could pass it otherwise.
         RIG_ASSERT(reached);
-        // The output's structs and unions, by name: the program's own top
-        // level, which only the output declares structs in.
+        // The output's structs, unions and procedures, by name: the
+        // program's own top level, which only the output declares them in
+        // (but the main file's main). Procedures are in the tree's procs,
+        // the rest in its globals.
         Table<Ast_Struct *> structs = {};
+        Table<Ast_Proc *> procs = {};
         for (s64 i = 0; i < tree->globals.count; i++) {
             Ast *g = tree->globals[i];
             s32 file = g->pos.file;
             s32 scope = file < tree->file_scope.count ? tree->file_scope[file] : 0;
             if (g->kind == AST_STRUCT && scope == 0) table_put(&structs, ((Ast_Struct *)g)->name, (Ast_Struct *)g);
         }
+        for (s64 i = 0; i < tree->procs.count; i++) {
+            Ast_Proc *p = tree->procs[i];
+            s32 file = p->pos.file;
+            s32 scope = file < tree->file_scope.count ? tree->file_scope[file] : 0;
+            if (scope == 0) table_put(&procs, p->name, p);
+        }
+        // The options file's types first: one of another size makes its
+        // struct's layout differ too, which would say the same again.
         Array<u8> lines = {};
-        for (s32 i = 0; i < (s32)b->decls.count; i++) {
+        bindings_type_sizes(a, b, &structs, &procs, &lines);
+        bool types_differ = lines.count > 0;
+        for (s32 i = 0; i < (s32)b->decls.count && !types_differ; i++) {
             const Bind_Decl *r = &b->decls.data[i];
             // Every record written whole, at the top level; an anonymous
             // member is checked through its record, and an incomplete one
@@ -196,9 +310,7 @@ bool bindings_check_quiet(Arena *a, const Bindings *b, String output, String lib
             // bindings_text wrote it under its Rig name, and it checked.
             RIG_ASSERT(found && (*found)->declared);
             String line = bindings_layout_difference(a, b, r, (*found)->declared);
-            if (!line.count) continue;
-            if (lines.count) array_add(&lines, (u8)'\n');
-            for (s64 k = 0; k < line.count; k++) array_add(&lines, line.data[k]);
+            if (line.count) bindings_add_line(&lines, line);
         }
         if (lines.count) {
             *error = string_copy(a, String{lines.data, lines.count});
@@ -206,6 +318,7 @@ bool bindings_check_quiet(Arena *a, const Bindings *b, String output, String lib
         }
         array_free(&lines);
         table_free(&structs);
+        table_free(&procs);
     }
     diag_free(&d);
     arena_free(&arena);

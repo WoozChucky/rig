@@ -487,17 +487,55 @@ static C_Type *clang_param_type(Clang_Reader *r, CXType t) {
     }
 }
 
+// A parameter's type as C spells it, as C passes it, in the arena: as
+// written, but an array's or a function's as the pointer C passes, which
+// libclang has no way to make: int[4] is int *, char *[2] char **,
+// int[2][3] int (*)[3], void (int) void (*)(int).
+static String clang_passed_spelling(Clang_Reader *r, CXType t) {
+    const Clang_Api *api = r->api;
+    CXType c = clang_canonical(r, t);
+    bool array = c.kind == CXType_ConstantArray || c.kind == CXType_IncompleteArray ||
+                 c.kind == CXType_VariableArray || c.kind == CXType_DependentSizedArray;
+    bool function = c.kind == CXType_FunctionProto || c.kind == CXType_FunctionNoProto;
+    if (!array && !function) return clang_text(r, api->clang_getTypeSpelling(t));
+    // What the pointer points at: an array's element (the one written when
+    // `t` is the array itself, as clang_param_type takes it), or the function.
+    String target = clang_text(r, api->clang_getTypeSpelling(
+                                      array ? api->clang_getArrayElementType(t.kind == c.kind ? t : c) : t));
+    // A target that is an array or a function itself: (*) before its [ or
+    // its parameters' (; one that is a pointer to either, (*) in it
+    // already, a * more there: int (*)(int) is int (**)(int).
+    for (s64 i = 0; i < target.count; i++) {
+        if (target.data[i] != '[' && target.data[i] != '(') continue;
+        if (target.data[i] == '(' && i + 1 < target.count && target.data[i + 1] == '*') {
+            return string_printf(r->a, STR_FMT "*" STR_FMT, STR_ARG(string_slice(target, 0, i + 1)),
+                                 STR_ARG(string_slice(target, i + 1, target.count - i - 1)));
+        }
+        bool spaced = i > 0 && target.data[i - 1] == ' ';
+        return string_printf(r->a, STR_FMT "%s(*)" STR_FMT, STR_ARG(string_slice(target, 0, i)), spaced ? "" : " ",
+                             STR_ARG(string_slice(target, i, target.count - i)));
+    }
+    bool pointer = target.count && target.data[target.count - 1] == '*';
+    return string_printf(r->a, STR_FMT "%s*", STR_ARG(target), pointer ? "" : " ");
+}
+
 // A function's type as C_FUNCTION: its parameters' types (clang_param_type),
-// unnamed (its declarations name them), its result, and whether it takes
-// C's '...' after them. A function declared without a prototype, int f(),
-// takes nothing (spec 10.10), where libclang would call it variadic.
+// unnamed (its declarations name them), each with C's spelling of it and
+// its size, its result, and whether it takes C's '...' after them. A
+// function declared without a prototype, int f(), takes nothing (spec
+// 10.10), where libclang would call it variadic.
 static C_Type *clang_function_type(Clang_Reader *r, CXType t) {
     const Clang_Api *api = r->api;
     C_Type *f = clang_new_type(r, C_FUNCTION);
     int count = api->clang_getNumArgTypes(t);  // -1 without a prototype
     for (int i = 0; i < count; i++) {
         C_Param p = {};
-        p.type = clang_param_type(r, api->clang_getArgType(t, (unsigned)i));
+        CXType arg = api->clang_getArgType(t, (unsigned)i);
+        p.type = clang_param_type(r, arg);
+        // As C passes it: an array or a function as a pointer, of the
+        // host's size, which rig bindings writes the bindings of.
+        p.spelling = clang_passed_spelling(r, arg);
+        p.size = p.type->kind == C_POINTER ? (s64)sizeof(void *) : api->clang_Type_getSizeOf(arg);
         array_add(&f->params, p);
     }
     C_Type *result = clang_type(r, api->clang_getResultType(t), false);
@@ -761,11 +799,11 @@ static CXType clang_record_held(Clang_Reader *r, CXType t) {
 }
 
 // The third pass for a struct or union: its size, alignment and fields
-// from its definition. One without a definition stays incomplete. An
-// anonymous member is a field with no name whose type is its record; a
-// record with no tag and no typedef that a named field holds (`struct { int
-// x; } pos;`, or a pointer to it or an array of it) gets that field and its
-// record as its parent.
+// (each with C's spelling of its type and its size) from its definition.
+// One without a definition stays incomplete. An anonymous member is a
+// field with no name whose type is its record; a record with no tag and no
+// typedef that a named field holds (`struct { int x; } pos;`, or a pointer
+// to it or an array of it) gets that field and its record as its parent.
 static void clang_fill_record(Clang_Reader *r, s32 i) {
     const Clang_Api *api = r->api;
     CXCursor definition = api->clang_getCursorDefinition(r->state[i].cursor);
@@ -786,6 +824,8 @@ static void clang_fill_record(Clang_Reader *r, s32 i) {
         C_Field field = {};
         field.name = anonymous_member ? String{} : clang_spelling(r, f);
         field.type = clang_type(r, field_type, false);
+        field.spelling = clang_text(r, api->clang_getTypeSpelling(field_type));
+        field.size = api->clang_Type_getSizeOf(field_type);
         field.offset_bits = api->clang_Cursor_getOffsetOfField(f);
         field.bit_width = api->clang_Cursor_isBitField(f) ? api->clang_getFieldDeclBitWidth(f) : -1;
         clang_param_names(r, f, field.type);
@@ -850,7 +890,8 @@ static void clang_fill_typedef(Clang_Reader *r, s32 i) {
 // The third pass for a function: its type, its parameters' names (and
 // those of the function pointers they are, and of the one it returns),
 // from its definition when the header has one, else its last declaration,
-// and whether it's of C's calling convention, the platform's.
+// whether it's of C's calling convention, the platform's, and its result's
+// spelling and size.
 static void clang_fill_function(Clang_Reader *r, s32 i) {
     const Clang_Api *api = r->api;
     CXCursor c = api->clang_getCursorDefinition(r->state[i].cursor);
@@ -859,6 +900,9 @@ static void clang_fill_function(Clang_Reader *r, s32 i) {
     C_Type *f = clang_function_type(r, type);
     r->out->decls[i].type = f;
     r->out->decls[i].c_calling_convention = api->clang_getFunctionTypeCallingConv(type) == CXCallingConv_C;
+    CXType result = api->clang_getResultType(type);
+    r->out->decls[i].result_spelling = clang_text(r, api->clang_getTypeSpelling(result));
+    r->out->decls[i].result_size = api->clang_Type_getSizeOf(result);
     int named = api->clang_Cursor_getNumArguments(c);
     for (s64 k = 0; k < f->params.count; k++) {
         String name = {};

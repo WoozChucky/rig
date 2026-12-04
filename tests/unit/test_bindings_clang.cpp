@@ -155,6 +155,16 @@ TEST(read_numbers) {
     CHECK(bindings_test_int(bindings_test_param(f, 18), 8, false, false));
     CHECK(bindings_test_int(bindings_test_param(f, 19), 4, true, false));
     CHECK_STR(f->type->params.data[18].name, "n");
+    // Each parameter's type as C spells it, and its size, for the options
+    // file's type messages.
+    CHECK_STR(f->type->params.data[7].spelling, "long");
+    CHECK_EQ(f->type->params.data[7].size, long_size);
+    CHECK_STR(f->type->params.data[15].spelling, "const char *");
+    CHECK_EQ(f->type->params.data[15].size, 8);
+    CHECK_STR(f->type->params.data[18].spelling, "size_t");
+    CHECK_EQ(f->type->params.data[18].size, 8);
+    CHECK_STR(f->type->params.data[19].spelling, "int32_t");
+    CHECK_EQ(f->type->params.data[19].size, 4);
     // Nothing but the function: size_t and int32_t are numbers, not
     // declarations of their own.
     CHECK_EQ(b.decls.count, 1);
@@ -248,6 +258,16 @@ TEST(read_records) {
     CHECK(bindings_test_int(bindings_test_field(outer, "w").type, HOST_IS_WINDOWS ? 2 : 4, !HOST_IS_WINDOWS, false));
     CHECK(bindings_test_int(bindings_test_field(outer, "n").type, 8, false, false));
     CHECK_EQ(outer->size, HOST_IS_WINDOWS ? 40 : 48);
+    // Each field's type as C spells it, and its size, for the options
+    // file's type messages.
+    CHECK_STR(bindings_test_field(outer, "l").spelling, "long");
+    CHECK_EQ(bindings_test_field(outer, "l").size, HOST_IS_WINDOWS ? 4 : 8);
+    CHECK_STR(bindings_test_field(outer, "n").spelling, "size_t");
+    CHECK_EQ(bindings_test_field(outer, "n").size, 8);
+    CHECK_STR(bindings_test_field(outer, "name").spelling, "char[8]");
+    CHECK_EQ(bindings_test_field(outer, "name").size, 8);
+    CHECK_STR(bindings_test_field(outer, "inner").spelling, "struct Inner");
+    CHECK_EQ(bindings_test_field(outer, "inner").size, 4);
 
     const Bind_Decl *bits = bindings_test_decl(&b, DECL_STRUCT, "Bits");
     CHECK_EQ(bits->size, 16);
@@ -415,7 +435,8 @@ TEST(read_enums) {
 // nothing, long double, which Rig has no type for, a function and a
 // function pointer of another calling convention than C's, and a function
 // and a variable declared again more completely, read from their last
-// declaration.
+// declaration; and each parameter's type as C spells it as it passes it,
+// an array's or a function's as a pointer, and a result's.
 TEST(read_functions) {
     Arena a = arena_make();
     Bindings b = {};
@@ -449,7 +470,8 @@ TEST(read_functions) {
                           "int later_named(int, int);\n"
                           "int later_named(int x, int y);\n"
                           "extern int later_size[];\n"
-                          "extern int later_size[3];\n",
+                          "extern int later_size[3];\n"
+                          "void takes_callbacks(int (*cbs[2])(int), void handler(int), char *names[2]);\n",
                           &b);
     const Bind_Decl *sum = bindings_test_decl(&b, DECL_FUNCTION, "sum");
     CHECK(sum->type && sum->type->variadic && sum->type->params.count == 1);
@@ -479,6 +501,21 @@ TEST(read_functions) {
     CHECK(a4 && a4->kind == C_POINTER && bindings_test_int(a4->element, 4, true, false));
     CHECK(m23 && m23->kind == C_POINTER && m23->element->kind == C_ARRAY && m23->element->count == 3);
     CHECK_STR(takes->type->params.data[1].name, "m");
+    // As C passes them, so spelt and sized: pointers.
+    CHECK_STR(takes->type->params.data[0].spelling, "int *");
+    CHECK_EQ(takes->type->params.data[0].size, 8);
+    CHECK_STR(takes->type->params.data[1].spelling, "int (*)[3]");
+    const Bind_Decl *callbacks = bindings_test_decl(&b, DECL_FUNCTION, "takes_callbacks");
+    CHECK_EQ(callbacks->type->params.count, 3);
+    if (callbacks->type->params.count == 3) {
+        CHECK_STR(callbacks->type->params.data[0].spelling, "int (**)(int)");
+        CHECK_STR(callbacks->type->params.data[1].spelling, "void (*)(int)");
+        CHECK_STR(callbacks->type->params.data[2].spelling, "char **");
+        CHECK_EQ(callbacks->type->params.data[1].size, 8);
+    }
+    // A result's spelling and size, for the options file's FUNC.return.
+    CHECK_STR(sum->result_spelling, "int");
+    CHECK_EQ(sum->result_size, 4);
 
     // int (*get_cb(void))(int): no parameters of its own, its result a
     // pointer to a function of one.
