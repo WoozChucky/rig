@@ -7159,10 +7159,10 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
 // examples/'s programs, each `RIG check examples/NAME.rig`, which must
 // print nothing and exit 0, so an example a change to rig breaks fails
 // here. They're checked, never run: raylib_window loops until its window
-// is closed. A check needs no library's files (spec 10.6), so this runs
-// on a checkout get_raylib hasn't been run in, and on a Linux without X11.
-// {} when every one checks; otherwise the first that doesn't, and rig's
-// diagnostic, or that examples/ holds no .rig at all.
+// is closed. A check needs no library's files (spec 7.6, 10.11), so this
+// runs on a checkout get_raylib hasn't been run in, and on a Linux without
+// X11. {} when every one checks; otherwise the first that doesn't, and
+// rig's diagnostic, or that examples/ holds no .rig at all.
 static String examples_test(Arena *a, String rig) {
     Array<String> names = {};
     if (!os_list_directory(a, str("examples"), &names)) {
