@@ -295,9 +295,12 @@
 // in a .err), and leave that out.rig as it was, and no out.rig.tmp-PID, the
 // file it writes before renaming it: a struct whose layout Rig can't make
 // (layout_packed), say. A case may have a .rig on one system and a .err on
-// the other, as bitfield_shared_unit and empty_struct have. Each case is
-// reported as tests/bindings/NAME. Then bindings_write_failure_test: an
-// output rig bindings can't write.
+// the other, as bitfield_shared_unit and empty_struct have. A case with a
+// NAME/c_headers file, whose header includes the C library's headers
+// (system_types' <stdio.h>), is a SKIP, counted in the summary, on a Linux
+// without them, libc6-dev's /usr/include (CI's debian:stable-slim run).
+// Each case is reported as tests/bindings/NAME. Then
+// bindings_write_failure_test: an output rig bindings can't write.
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
@@ -6219,8 +6222,24 @@ static String bindings_case_test(Arena *a, String rig, String name) {
     return why;
 }
 
-// Every case of tests/bindings, each reported as tests/bindings/NAME.
-static void bindings_case_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+// Whether the platform's C headers, which a header's #include <stdio.h>
+// needs (spec 10.10), are here. On Windows they're the Windows SDK's, which
+// building the tests needs, so always. On Linux they're the C library's,
+// libc6-dev's /usr/include/stdio.h, which a system with glibc's shared
+// libraries alone, as CI's debian:stable-slim container, hasn't. The unit
+// tests ask the same (bindings_test_c_headers, test_bindings_clang.cpp).
+static bool c_headers_present() {
+#ifdef _WIN32
+    return true;
+#else
+    return os_file_exists(str("/usr/include/stdio.h"));
+#endif
+}
+
+// Every case of tests/bindings, each reported as tests/bindings/NAME. A
+// case with a c_headers file reads the C library's headers, and is a SKIP,
+// counted in *skipped, on a host without them (c_headers_present).
+static void bindings_case_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skipped) {
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/bindings"), &names)) {
         report("tests/bindings", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
@@ -6228,7 +6247,15 @@ static void bindings_case_tests(Arena *a, String rig, s64 *passed, s64 *failed) 
         return;
     }
     os_make_directories(str(".build/tests/bindings"));
+    bool c_headers = c_headers_present();
     for (s64 i = 0; i < names.count; i++) {
+        if (!c_headers && os_file_exists(string_printf(a, "tests/bindings/" STR_FMT "/c_headers", STR_ARG(names[i])))) {
+            printf("SKIP tests/bindings/" STR_FMT ": the C library's headers aren't installed (no "
+                   "/usr/include/stdio.h: libc6-dev)\n",
+                   STR_ARG(names[i]));
+            (*skipped)++;
+            continue;
+        }
         report(string_cstr(a, string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(names[i]))),
                bindings_case_test(a, rig, names[i]), passed, failed);
     }
@@ -10303,7 +10330,7 @@ int main(int argc, char **argv) {
     build_directory_tests(&a, rig, &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
-    bindings_case_tests(&a, rig, &passed, &failed);
+    bindings_case_tests(&a, rig, &passed, &failed, &skipped);
     report("rig bindings says an output it can't write, and leaves what was there", bindings_write_failure_test(&a, rig),
            &passed, &failed);
     lock_tests(&a, rig, &passed, &failed, &skipped);

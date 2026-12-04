@@ -4,7 +4,9 @@
 // finds them. Each test writes its header into .build/tests/bindings_unit/
 // and asserts on the model, as spec 10.10 says the header is read: its
 // numbers, its structs and unions with clang's layouts, its enums, its
-// functions, its macros, a system header's types and clang's errors.
+// functions, its macros, a system header's types and clang's errors. The
+// tests of the C library's own headers, <stdio.h> and <time.h>, are
+// skipped on a host without them (bindings_test_c_headers).
 
 #include "test.h"
 
@@ -38,6 +40,23 @@ static void bindings_test_read_ok(Arena *a, const char *name, const char *text, 
     bool ok = bindings_test_read(a, name, text, b, &clang_errors, &error, arg, arg2);
     if (!ok) fprintf(stderr, "  " STR_FMT STR_FMT "\n", STR_ARG(clang_errors), STR_ARG(error));
     CHECK(ok);
+}
+
+// Whether the platform's C headers, which a header's #include <stdio.h>
+// needs (spec 10.10), are here; otherwise the test is skipped (test_skip),
+// and returns. On Windows they're the Windows SDK's, which building the
+// tests needs, so always. On Linux they're the C library's, libc6-dev's
+// /usr/include/stdio.h, which a system with glibc's shared libraries alone,
+// as CI's debian:stable-slim container, hasn't. bin/run-tests asks the
+// same of a tests/bindings case with a c_headers file (c_headers_present).
+static bool bindings_test_c_headers() {
+#ifdef _WIN32
+    return true;
+#else
+    if (os_file_exists(str("/usr/include/stdio.h"))) return true;
+    test_skip("the C library's headers aren't installed (no /usr/include/stdio.h: libc6-dev)");
+    return false;
+#endif
 }
 
 // The index of the first declaration of `kind` with C name `name`, or -1.
@@ -900,8 +919,9 @@ TEST(read_macros_with_werror) {
 // incomplete record (bound as struct {}); struct tm, held by value, whole.
 // The system header's functions aren't read. A compound literal of a system
 // header's struct isn't a constant Rig's can hold, through a typedef of the
-// header's too.
+// header's too. Skipped without the platform's C headers.
 TEST(read_system_types) {
+    if (!bindings_test_c_headers()) return;
     Arena a = arena_make();
     Bindings b = {};
     bindings_test_read_ok(&a, "system",
@@ -941,8 +961,10 @@ TEST(read_system_types) {
 }
 
 // A system header's function the header declares again is the header's:
-// bound, where the header declares it, with its names.
+// bound, where the header declares it, with its names. Skipped without the
+// platform's C headers.
 TEST(read_system_function_redeclared) {
+    if (!bindings_test_c_headers()) return;
     Arena a = arena_make();
     Bindings b = {};
     bindings_test_read_ok(&a, "redeclared",

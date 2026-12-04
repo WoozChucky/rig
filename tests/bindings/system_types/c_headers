@@ -1,0 +1,1 @@
+header.h includes the C library's <stdio.h> and <stdlib.h>: the runner skips this case on a Linux without libc6-dev's /usr/include (spec 10.10).

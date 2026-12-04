@@ -64,7 +64,9 @@ jobs:
       # stays the runner's. The image has no gdb, so the debugger tests
       # skip there; RIG_NETWORK_TESTS isn't passed in, so the network cases
       # skip too (the image has no CA certificates, so they couldn't pass);
-      # both ran above.
+      # and the tests of rig bindings reading the C library's headers,
+      # <stdio.h> and <time.h>, which the image hasn't, skip as well (a
+      # header that includes them needs them, spec 10.10); all ran above.
       - name: End-to-end tests without libc6-dev
         run: >-
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/rig" -w /rig debian:stable-slim
