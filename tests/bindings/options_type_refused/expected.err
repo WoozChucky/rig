@@ -1,0 +1,4 @@
+out.rig:9:8: error: unknown type 'Missing'
+        x: Missing;
+           ^
+rig: error: the bindings of header.h don't check as Rig (above); skip or rename those declarations with the options file

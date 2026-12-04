@@ -1,0 +1,11 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: resource_headers
+// options: none
+// clang arguments: -nostdlibinc
+//
+// skipped:
+//   vok: it takes a va_list
+
+ok_flag :: (flag: bool) -> bool #foreign resource_headers;
+ok :: (flag: bool, format: *u8, ..) -> s32 #foreign resource_headers;
+length :: (text: *u8) -> u64 #foreign resource_headers;

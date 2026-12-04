@@ -1,0 +1,8 @@
+type twice.x float32
+type halve.return s32
+type px.p u64
+type sum.s P2
+type sum_same.s Q2
+type mixed.m S
+type Named.text [2]u16
+type Named.range string

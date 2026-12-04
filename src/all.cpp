@@ -54,3 +54,10 @@
 #include "net_linux.cpp"
 #endif
 #include "package.cpp"
+// rig bindings: its command (bindings.cpp), the layout check of what it
+// writes, which loads and checks it as Rig (bindings_check.cpp), then
+// libclang's table and its loading, which only that command uses
+// (bindings_clang.cpp).
+#include "bindings.cpp"
+#include "bindings_check.cpp"
+#include "bindings_clang.cpp"

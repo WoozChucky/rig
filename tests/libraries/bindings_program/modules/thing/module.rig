@@ -1,0 +1,8 @@
+// A module that wraps a C library through bindings rig bindings writes
+// (spec 10.10): thing.rig, made from thing.h and thing.options by the
+// runner's `bindings` line, then loaded here beside the library's
+// declaration, which its foreign procedures name (spec 7.6). The runner
+// builds lib/thing both ways from lib/thing.c.
+thing :: #library "lib/thing";
+
+#load "thing.rig";

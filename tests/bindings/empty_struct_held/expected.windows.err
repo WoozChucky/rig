@@ -1,0 +1,5 @@
+rig: error: header.h's 'E' is 4 bytes in C but 0 in Rig; skip it with the options file, as in skip E
+rig: error: header.h's 'HX' is 8 bytes in C but 4 in Rig; skip it with the options file, as in skip HX
+rig: error: header.h's 'HA' is 12 bytes in C but 4 in Rig; skip it with the options file, as in skip HA
+rig: error: header.h's 'HH' is 12 bytes in C but 8 in Rig; skip it with the options file, as in skip HH
+rig: error: header.h's 'HN' is 8 bytes in C but 4 in Rig; skip it with the options file, as in skip HN

@@ -20,9 +20,10 @@
 #     the message asking for a bug report from one with it; a program that
 #     builds but doesn't run gets another (two stand-in releases, whose rig
 #     is a script, say which).
-#   - An upgrade replaces the archive's modules/ whole: a file the old
-#     modules/ had and the new one hasn't doesn't stay behind (the first
-#     stand-in release, without Rig's runtime).
+#   - An upgrade replaces the archive's modules/ and clang/ whole: a file
+#     the old ones had and the new ones haven't doesn't stay behind, and
+#     the folders are installed over themselves without an error (the
+#     first stand-in release, without Rig's runtime).
 #   - Installing the latest release: rig on the PATH's link, hello world
 #     built and run, the PATH line added to ~/.profile and ~/.bashrc, the
 #     extension installed.
@@ -310,12 +311,15 @@ done
 # "Hello, World!"; with build-fails, the build fails as a missing C
 # library makes it; with run-fails, it writes a hello that can't run, as a
 # temporary folder mounted noexec makes it. Beside rig, as in a release's
-# archive, is modules/, with Basic's module.rig, and no rig_runtime.o: it
-# stands for a release without Rig's runtime (0.3.0 and before), which
-# sets it apart from the second stand-in, below.
+# archive, are modules/, with Basic's module.rig, and clang/, with a header
+# standing for clang's own, and no rig_runtime.o: it stands for a release
+# without Rig's runtime (0.3.0 and before), which sets it apart from the
+# second stand-in, below.
 fake="$work/fake/download/v9.0.0"
 mkdir -p "$fake" "$work/fakerig/modules/Basic"
 echo "// Basic, as a stand-in release ships it." > "$work/fakerig/modules/Basic/module.rig"
+mkdir -p "$work/fakerig/clang/include"
+echo "/* stdarg.h, as a stand-in release ships it. */" > "$work/fakerig/clang/include/stdarg.h"
 cat > "$work/fakerig/rig" <<'EOF'
 #!/bin/sh
 case $1 in
@@ -335,7 +339,7 @@ case $1 in
 esac
 EOF
 chmod +x "$work/fakerig/rig"
-tar -czf "$fake/rig-linux-x64.tar.gz" -C "$work/fakerig" rig modules
+tar -czf "$fake/rig-linux-x64.tar.gz" -C "$work/fakerig" rig modules clang
 (cd "$fake" && sha256sum rig-linux-x64.tar.gz > SHA256SUMS)
 fake_installer() {
     RIG_INSTALL_BASE_URL="file://$work/fake" installer --version 9.0.0 --no-vscode "$@"
@@ -385,18 +389,24 @@ says "./hello: Permission denied" || fail "a hello world that doesn't run: the p
 ! says "glibc's development files" || fail "a hello world that built but didn't run got the requirements message"
 pass "a hello world that builds but doesn't run is said to, without the requirements message"
 
-# The archive's modules/ is installed beside rig, and installing again
-# replaces it whole: stale.rig, added by hand, stands for a file an older
-# release's module had and the new one hasn't, which mustn't stay behind.
+# The archive's modules/ and clang/ are installed beside rig, and
+# installing again replaces them whole: stale.rig and stale.h, added by
+# hand, stand for files an older release had and the new one hasn't, which
+# mustn't stay behind. (mv can't move a folder over one that isn't empty:
+# without the old one removed, the second install fails.)
 fresh_home
 fake_installer --no-modify-path || fail "installing the stand-in release failed"
 modules="$HOME/.local/share/rig/modules"
+clang="$HOME/.local/share/rig/clang"
 [ -f "$modules/Basic/module.rig" ] || fail "the stand-in release's modules/Basic/module.rig isn't installed"
-touch "$modules/Basic/stale.rig"
-fake_installer --no-modify-path || fail "installing the stand-in release again, over its modules/, failed"
+[ -f "$clang/include/stdarg.h" ] || fail "the stand-in release's clang/include/stdarg.h isn't installed"
+touch "$modules/Basic/stale.rig" "$clang/include/stale.h"
+fake_installer --no-modify-path || fail "installing the stand-in release again, over its modules/ and clang/, failed"
 [ -f "$modules/Basic/module.rig" ] || fail "installing again lost modules/Basic/module.rig"
 [ ! -e "$modules/Basic/stale.rig" ] || fail "installing again left modules/Basic/stale.rig, which the release hasn't got"
-pass "installing again replaces modules/ whole: a file the release hasn't got doesn't stay behind"
+[ -f "$clang/include/stdarg.h" ] || fail "installing again lost clang/include/stdarg.h"
+[ ! -e "$clang/include/stale.h" ] || fail "installing again left clang/include/stale.h, which the release hasn't got"
+pass "installing again replaces modules/ and clang/ whole: a file the release hasn't got doesn't stay behind"
 
 # --uninstall when the folder and the link are already gone (deleted by
 # hand) still removes the PATH lines, and says Rig is uninstalled.

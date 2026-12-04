@@ -17,10 +17,10 @@ jobs:
       - uses: actions/checkout@v7
 
       # The LLVM archive is 2 GB; what get_llvm.sh keeps of it is cached:
-      # LLVM's headers, libraries and lld, and the clang that builds Rig and
-      # its runtime (build.sh uses it, not a clang of the image). The key
-      # hashes the script, so a change to what it keeps fetches the archive
-      # again.
+      # LLVM's headers, libraries and lld, the clang that builds Rig and its
+      # runtime (build.sh uses it, not a clang of the image), and libclang,
+      # which build.sh puts beside rig for rig bindings. The key hashes the
+      # script, so a change to what it keeps fetches the archive again.
       - name: Cache LLVM
         id: llvm
         uses: actions/cache@v6
@@ -64,7 +64,9 @@ jobs:
       # stays the runner's. The image has no gdb, so the debugger tests
       # skip there; RIG_NETWORK_TESTS isn't passed in, so the network cases
       # skip too (the image has no CA certificates, so they couldn't pass);
-      # both ran above.
+      # and the tests of rig bindings reading the C library's headers,
+      # <stdio.h> and <time.h>, which the image hasn't, skip as well (a
+      # header that includes them needs them, spec 10.10); all ran above.
       - name: End-to-end tests without libc6-dev
         run: >-
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/rig" -w /rig debian:stable-slim
@@ -94,7 +96,7 @@ jobs:
   # against the releases on GitHub. scripts/test_install.sh runs install.sh
   # as its users do, piped into sh, in a throwaway HOME: the latest release
   # installed, run again, --version 0.2.0, --uninstall, an upgrade that
-  # replaces modules/ whole, and the failures.
+  # replaces modules/ and clang/ whole, and the failures.
   # install.ps1 runs on Windows only, which has no runner here
   # (scripts/test_install.ps1 checks it locally); PowerShell 7, on the
   # image as shellcheck is, checks that it parses.

@@ -1,0 +1,22 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: numbers
+// options: none
+// clang arguments: none
+//
+// skipped: nothing
+
+all_numbers :: (b: bool, sc: s8, uc: u8, s: s16, us: u16, i: s32, u: u32, l: s32, ul: u32, ll: s64, ull: u64, f: float32, d: float64) #foreign numbers;
+plain :: (c: s8, text: *u8, constant: *u8, signed_text: *s8, bytes: *u8) -> s8 #foreign numbers;
+pointers :: (p: *void, pp: **void, cp: *void, ip: *s32, ipp: **s32, lines: **u8) -> *void #foreign numbers;
+sizes :: (n: u64, d: s64, ip: s64, up: u64) -> u64 #foreign numbers;
+fixed :: (a: s8, b: u8, c: s16, d: u16, e: s32, f: u32, g: s64, h: u64) -> s32 #foreign numbers;
+my_long :: s32;
+longs :: (x: my_long) -> my_long #foreign numbers;
+
+Holder :: struct {
+    l: s32;
+    ul: u32;
+    name: [8]u8;
+    w: u16;
+    v: s32;
+}

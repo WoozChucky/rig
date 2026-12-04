@@ -1,0 +1,52 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: functions
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   vlog: it takes a va_list
+//   helper: an inline function, which the library doesn't export
+//   global_count: a variable; Rig binds C's functions, not its variables
+//   ld: 'long double', which Rig has no type for
+//   fast: its calling convention isn't C's
+//   main: 'main' is where a Rig program starts
+//   __rig_hidden: names starting with __rig_ are the compiler's own
+//   by_value: it passes 'Inc', a struct the header doesn't define, by value
+//   by_result: it passes 'Inc', a struct the header doesn't define, by value
+//   by_typedef: it passes 'Inc', a struct the header doesn't define, by value
+//   by_callback: it passes 'Inc', a struct the header doesn't define, by value
+//   over: an overloadable function, which the library exports by a mangled name
+//   over: an overloadable function, which the library exports by a mangled name
+
+sum :: (count: s32, ..) -> s32 #foreign functions;
+unnamed :: (arg1: s32, arg2: float32) #foreign functions;
+takes_array :: (a: *s32, m: *[3]s32) #foreign functions;
+no_proto :: () -> s32 #foreign functions;
+no_params :: () -> s32 #foreign functions;
+
+Point :: struct {
+    x: s32;
+    y: s32;
+}
+
+make_point :: (x: s32, y: s32) -> Point #foreign functions;
+move_point :: (point: *Point, by: Point) #foreign functions;
+name_of :: (id: s32) -> *u8 #foreign functions;
+get_cb :: () -> ((s32) -> s32 #c_call) #foreign functions;
+gl_map :: (data: *void) -> *void #foreign functions;
+gl_flush :: (mode: s32) #foreign functions;
+GLchar :: s8;
+GLtext :: GLchar;
+shader :: (src: *u8) #foreign functions;
+shaders :: (count: s32, sources: **u8) #foreign functions;
+
+Label :: struct {
+    text: [8]u8;
+    first: GLchar;
+}
+
+Inc :: struct {}
+IncT :: Inc;
+by_pointer :: (p: *Inc) #foreign functions;
+versioned :: (x: s32) -> s32 #foreign functions "versioned_v2";
+redefined :: (x: s32) -> s32 #foreign functions "redefined_real";

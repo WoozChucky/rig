@@ -18,7 +18,11 @@
 # builds need nothing of glibc's development files (spec 10.6). mbedTLS,
 # rig's TLS on Linux, from third_party/mbedtls, is compiled with that clang
 # too, but before rig, which links it, and as ordinary C against glibc's
-# headers (below).
+# headers (below). Beside rig in bin/ it also puts LLVM's linker and
+# libclang, with clang's own headers in bin/clang/include, which rig
+# bindings reads C headers with (spec 10.10): rig is compiled against
+# libclang's headers but never linked with it, and loads it only for rig
+# bindings.
 #
 # Every build is stamped with Rig's version, from the VERSION file, and the
 # commit it is built from, from git (below; `rig version` shows them).
@@ -52,6 +56,20 @@ fi
 RUNTIME_CC="$LLVM/bin/clang"
 if [ ! -x "$RUNTIME_CC" ]; then
     echo "build.sh: clang not found in $LLVM; run scripts/get_llvm.sh again" >&2
+    exit 1
+fi
+# libclang, which build.sh puts beside rig (at the end), and its headers,
+# which src/bindings.h includes, are looked for now too: a deps/ made before
+# get_llvm.sh kept them has neither. Its file beside rig is named as its
+# SONAME, libclang.so.MAJOR.MINOR (libclang.so.23.1), from llvm-config's
+# version, 23.1.5; clang's own headers are in lib/clang/MAJOR/include.
+LLVM_VERSION=$("$LLVM/bin/llvm-config" --version)
+LLVM_MAJOR=${LLVM_VERSION%%.*}
+LLVM_MINOR=${LLVM_VERSION#*.}
+LLVM_MINOR=${LLVM_MINOR%%.*}
+LIBCLANG="libclang.so.$LLVM_MAJOR.$LLVM_MINOR"
+if [ ! -e "$LLVM/lib/$LIBCLANG" ] || [ ! -f "$LLVM/include/clang-c/Index.h" ]; then
+    echo "build.sh: libclang not found in $LLVM; run scripts/get_llvm.sh again" >&2
     exit 1
 fi
 # Which compiler made this build, first in its log: "clang version 23.1.5 ...",
@@ -173,11 +191,26 @@ mkdir -p bin
 $CXX $FLAGS src/rig.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS -o bin/rig
 # The unit tests: the whole compiler again, with the tests and their own main.
 $CXX $FLAGS tests/unit/unit.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS -o bin/unit-tests
-# The end-to-end tests' runner: no LLVM, it only runs rig and its programs.
+# The end-to-end tests' runner: no LLVM library, it only runs rig and its
+# programs; it reads libclang's file name from bindings.h, whose headers
+# (clang-c, llvm-config.h) it needs, as -I gives them.
 $CXX $FLAGS tests/runner.cpp -o bin/run-tests
 
 # Rig links programs with LLVM's lld, shipped beside rig (spec section 3).
 cp "$LLVM/bin/lld" bin/ld.lld
+
+# rig bindings reads C headers with libclang, which it loads at run time
+# from beside rig, never linked (spec 10.10): the library itself, copied
+# through its links (-L) as the one name rig loads, $LIBCLANG; and clang's
+# own headers (stddef.h, stdarg.h...), which it gives libclang, beside it in
+# clang/include. Both are made again each build so nothing of an older
+# LLVM's stays: an older libclang.so.MAJOR.MINOR is removed, so the one
+# there is always the one rig loads, which package_linux.sh packs.
+rm -f bin/libclang.so.*
+cp -L "$LLVM/lib/$LIBCLANG" "bin/$LIBCLANG"
+rm -rf bin/clang
+mkdir -p bin/clang
+cp -R "$LLVM/lib/clang/$LLVM_MAJOR/include" bin/clang/
 
 # Rig's runtime, beside rig too, which rig links into every program against
 # glibc's libc.so.6 and libm.so.6 (spec 10.6): runtime/linux.c, the

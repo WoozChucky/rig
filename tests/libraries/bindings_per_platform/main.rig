@@ -1,0 +1,24 @@
+// Bindings that differ between the systems (spec 10.10): rig bindings
+// writes sizes.h's on each, sizes_windows.rig on Windows and
+// sizes_linux.rig on Linux, where a long is 8 bytes, and the runner makes
+// the host's again and compares it with the one committed here. The
+// program loads the one of the system it's built for (spec 4.9), whose
+// Sizes is as C lays it out there, and calls the long functions through it.
+sizes :: #library "lib/sizes";
+
+#if OS == .WINDOWS {
+    #load "sizes_windows.rig";
+} else {
+    #load "sizes_linux.rig";
+}
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    if size_of(Sizes) == cast(s64) sizes_size() {
+        printf("Sizes is as C lays it out\n");
+    } else {
+        printf("Sizes is %lld bytes in Rig but %lld in C\n", size_of(Sizes), cast(s64) sizes_size());
+    }
+    printf("twice %lld\n", cast(s64) sizes_twice(21));
+}

@@ -1,0 +1,7 @@
+rig: error: options:7: 'Named.text' is a 4-byte 'char[4]' in C, but '[2]u16' differs from it at byte 0: a 4-byte array of 2 where C has a 4-byte array of 4
+rig: error: options:8: 'Named.range' is a 16-byte 'D2' in C, but 'string' differs from it at byte 0: a 16-byte string where C has a 16-byte struct
+rig: error: options:1: 'twice.x' is a 4-byte 'int' in C, but 'float32' is a float
+rig: error: options:2: 'halve.return' is a 4-byte 'float' in C, but 's32' is an integer
+rig: error: options:3: 'px.p' is an 8-byte 'P2' in C, but 'u64' is an integer
+rig: error: options:4: 'sum.s' is an 8-byte 'S' in C, but 'P2' differs from it at byte 0: a 4-byte float where C has a 4-byte integer
+rig: error: options:6: 'mixed.m' is an 8-byte 'M' in C, but 'S' differs from it at byte 4: a 4-byte integer where C has a 4-byte float

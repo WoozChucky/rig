@@ -10,12 +10,24 @@
 #              Rig's runtime, which rig links into every program from its
 #              own directory (spec 10.6): the start-up, _start, and the
 #              few functions glibc's development files would add
+#   libclang.so.23.1
+#              clang's C API, which rig bindings loads from rig's own
+#              directory (spec 10.10), named as its SONAME; no other command
+#              needs it. The copy packed is stripped of its symbol tables
+#              and static relocations (strip --strip-all), bin/'s left as it
+#              is; the archive's checks below run with the stripped one
+#   clang/include/
+#              clang's own headers (stddef.h, stdarg.h...), which rig
+#              bindings gives libclang
 #   modules/   the modules that ship with rig (Preload, Basic, Compiler),
 #              which rig finds in modules/ beside rig (spec 2.14)
 #   LICENSE, README.md
-#   LICENSE-LLVM.txt, LICENSE-LLD.txt
-#              the licences of LLVM, which rig links statically, and of
-#              ld.lld (third_party/README.md)
+#   LICENSE-LLVM.txt, LICENSE-LLD.txt, LICENSE-CLANG.txt
+#              the licences of LLVM, which rig links statically, of ld.lld,
+#              and of libclang and clang's headers (third_party/README.md)
+#   LICENSE-ZSTD.txt
+#              the licence of zstd 1.4.8, which LLVM's release build of
+#              libclang links statically (third_party/README.md)
 #   LICENSE-MBEDTLS.txt, LICENSE-TF-PSA-CRYPTO.txt
 #              the licences of mbedTLS and TF-PSA-Crypto, rig's TLS on
 #              Linux, which build.sh compiles into it (third_party/README.md);
@@ -29,7 +41,10 @@
 #     which imports the Compiler module, as `rig build try/build.rig`, runs
 #     the game it makes and compares what it prints with game.out;
 #   - builds tests/run/basic_string.rig, which imports Basic, runs it and
-#     compares what it prints with basic_string.out.
+#     compares what it prints with basic_string.out;
+#   - writes the bindings of tests/bindings/resource_headers/header.h with
+#     rig bindings, which loads the archive's stripped libclang and reads
+#     clang's headers in its clang/include, and looks for ok's line in them.
 # Every program imports Preload without asking, hello too, so all three
 # builds find the archive's modules/, beside its rig: Preload in each,
 # Compiler and Basic in theirs.
@@ -38,10 +53,20 @@ set -e
 cd "$(dirname "$0")/.."
 root=$(pwd)
 archive=dist/rig-linux-x64.tar.gz
-files="rig ld.lld rig_runtime.o modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-MBEDTLS.txt LICENSE-TF-PSA-CRYPTO.txt"
 
 ./build.sh release
 bin/rig version
+# libclang's file, as build.sh names it beside rig: its SONAME,
+# libclang.so.MAJOR.MINOR, the only libclang.so.* there, as build.sh
+# removes any other first. One more there, put by something else, stops
+# the script rather than pack the wrong one.
+libclang=
+for file in bin/libclang.so.*; do
+    [ -z "$libclang" ] || { echo "package_linux.sh: more than one libclang.so.* in bin/" >&2; exit 1; }
+    libclang=${file#bin/}
+done
+[ -f "bin/$libclang" ] || { echo "package_linux.sh: build.sh put no libclang.so.* in bin/" >&2; exit 1; }
+files="rig ld.lld rig_runtime.o $libclang clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-ZSTD.txt LICENSE-MBEDTLS.txt LICENSE-TF-PSA-CRYPTO.txt"
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -49,10 +74,18 @@ trap 'rm -rf "$stage"' EXIT
 # through it: Ctrl+C would otherwise leave the directory behind.
 trap 'exit 1' INT TERM HUP
 mkdir "$stage/pack" "$stage/check"
-cp bin/rig bin/ld.lld bin/rig_runtime.o LICENSE README.md "$stage/pack/"
-cp -R modules "$stage/pack/"
+cp bin/rig bin/ld.lld bin/rig_runtime.o "bin/$libclang" LICENSE README.md "$stage/pack/"
+# libclang, 221 MB as the LLVM release has it, carries what no one running
+# it needs: symbol tables, and the static relocations it was linked with
+# (--emit-relocs), which refer to them. The packed copy is stripped of all
+# of it (149 MB); its dynamic symbols, by which rig finds its functions,
+# stay, as --strip-all keeps .dynsym and what loading needs.
+strip --strip-all "$stage/pack/$libclang"
+cp -R modules bin/clang "$stage/pack/"
 cp third_party/llvm/LICENSE.TXT "$stage/pack/LICENSE-LLVM.txt"
 cp third_party/lld/LICENSE.TXT "$stage/pack/LICENSE-LLD.txt"
+cp third_party/clang/LICENSE.TXT "$stage/pack/LICENSE-CLANG.txt"
+cp third_party/zstd/1.4.8/LICENSE "$stage/pack/LICENSE-ZSTD.txt"
 cp third_party/mbedtls/LICENSE "$stage/pack/LICENSE-MBEDTLS.txt"
 cp third_party/mbedtls/tf-psa-crypto/LICENSE "$stage/pack/LICENSE-TF-PSA-CRYPTO.txt"
 
@@ -88,6 +121,19 @@ if ! (cd "$stage/check" && ./rig build "$root/tests/run/basic_string.rig" -o bas
 fi
 if ! cmp -s "$stage/check/basic.txt" tests/run/basic_string.out; then
     echo "package_linux.sh: the packed rig's basic_string doesn't print tests/run/basic_string.out" >&2
+    exit 1
+fi
+
+# rig bindings, with the archive's libclang and clang's headers beside its
+# rig, and no system header (-nostdlibinc): ok's line must be among what it
+# writes.
+if ! (cd "$stage/check" && ./rig bindings "$root/tests/bindings/resource_headers/header.h" -o b.rig --library b \
+    -- -nostdlibinc); then
+    echo "package_linux.sh: the packed rig couldn't write the bindings of tests/bindings/resource_headers/header.h" >&2
+    exit 1
+fi
+if ! grep -qx 'ok :: (flag: bool, format: \*u8, \.\.) -> s32 #foreign b;' "$stage/check/b.rig"; then
+    echo "package_linux.sh: the packed rig's bindings of tests/bindings/resource_headers/header.h have no ok" >&2
     exit 1
 fi
 echo "package_linux.sh: wrote $archive"

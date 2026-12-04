@@ -3788,6 +3788,8 @@ open_and_close :: () {
 }
 ```
 
+A module's foreign procedures, and the structs, unions, enums and constants they take, may be written by `rig bindings` from the library's C header (section 10.10), into a file the module `#load`s beside its library's declaration, `thing :: #library "lib/thing";` then `#load "thing.rig";`, or, when they differ between Windows and Linux, as raylib 6.2's do, into one for each system, which the module loads by the system it is built for (section 10.10). What it writes is ordinary Rig, called as any foreign procedure is.
+
 **Static or dynamic.** `rig build` finds every library the program declares in the files it read, in the branches of its `#if`s taken, whether its procedures are called or not, once the program has checked and before its top-level `#run`s run. One whose files aren't found is an error at its string, which names what was looked for, `there's no library 'lib/raylib' (looked for lib/raylib.lib and lib/raylib.dll)` (`lib/libraylib.a and lib/libraylib.so` on Linux); `there's no dynamic library 'lib/fast' (looked for lib/fast.dll); #library,dynamic links only a dynamic one`; on Windows `there's no library 'lib/raylib': lib/raylib.lib is an import library, and lib/raylib.dll isn't there`; and for a system library `there's no system library 'opengl33' (looked for C:\WINDOWS\system32\opengl33.dll)`, or on Linux `there's no system library 'GLX' (looked for libGLX.so and libGLX.so.N in /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib, /lib/x86_64-linux-gnu and /lib64)`. On Linux a `#library`'s `libBASE.so` must itself be a shared library, an ELF file: one that isn't, a linker script such as a development package may install, is no dynamic file, since linked from a copy of its own the script's relative paths aren't found, and copied next to the program it is the script that the loader is given. Without a static file the library then isn't found, `there's no library 'lib/greet': lib/libgreet.so isn't an ELF shared library, and lib/libgreet.a isn't there`, and as `#library,dynamic` it is `there's no dynamic library 'lib/fast': lib/libfast.so isn't an ELF shared library; #library,dynamic links only a dynamic one`. A `libBASE.so` that can't be read isn't taken for one that isn't ELF, since what it is can't be known: it is the dynamic file, and linking it dynamically then fails with the system's reason, `rig: error: cannot copy 'A' to 'B': MESSAGE` (section 10.1), as a `#run` that loads it does (below). The paths are as messages name the declaring file's (section 9.1): relative for a file named relatively, absolute for a module's. A library links statically when it has a static file, and dynamically when it has only a dynamic one; `#library,dynamic` and a system library always link dynamically, and `rig build --dynamic NAME` asks for a library to link dynamically, `--dynamic all` for every one that has a dynamic file (section 10.1). A dynamic library that isn't the system's is copied next to the program, where the program finds it when it runs (section 10.6). Two more errors at the string are its dynamic file's, said once the libraries are chosen, for each library they hold for: on Windows a DLL whose name isn't ASCII, a system library's too, `lib/ärger.dll can't be linked dynamically: Windows finds a program's DLLs by ASCII names only`, since the system reads the names of the DLLs a program needs in its ANSI code page, not as UTF-8, and wouldn't find it; and on Linux a `.so` whose SONAME, the name the program needs it by and its copy's, isn't a file's name, being empty, `.` or `..`, or holding a `/`, which the loader takes for a path from wherever the program runs: `lib/libgreet.so has the SONAME '../escaped.so', which isn't a file's name`.
 
 **Order and system needs.** The libraries are linked in the order they are declared, file by file in load order (section 2.13), after the program's object file and the files given to `rig build` with `--link`, and before the C runtime. A static library's code becomes the program's, so the libraries its C calls into are the program's to link: the module that declares it declares them too, a system library with `#system_library`, for each system in a top-level `#if`'s branch when they differ. A module whose static `lib/helper` calls zlib's `crc32` on Linux and shlwapi's `PathFindExtensionA` on Windows:
@@ -5575,6 +5577,40 @@ The sections defining each construct give its messages. Some of those met most o
 | `rig: error: 'json' (v0.1.0) has a .rig-vendor at its top, the name of rig vendor's marker; it can't be vendored` | 10.9 |
 | `rig: error: 'json' (v0.2.0): cannot write 'PROJECT/modules/json': MESSAGE; the old copy is at 'PROJECT/modules/.json.old-PID': move it back to modules/json` | 10.9 |
 | `rig: error: cannot remove 'PROJECT/modules/.json.old-PID': MESSAGE; delete it` | 10.9 |
+| `rig: error: the output 'raylib.h' doesn't end in .rig` | 10.10 |
+| `rig: error: --library 'my lib' isn't a name; it's the name of the library the bindings call, as in --library raylib` | 10.10 |
+| `rig: error: --library context is a Rig keyword; it's the name of the library the bindings call, as in --library raylib` | 10.10 |
+| `rig: error: rig bindings needs libclang, and PATH can't be loaded: REASON; rebuild Rig with build.bat, which puts it beside rig, or install Rig again` | 10.10 |
+| `rig: error: PATH isn't the libclang 23 rig bindings needs: it has no clang_getClangVersion` | 10.10 |
+| `rig: error: PATH isn't the libclang 23 rig bindings needs: it is Ubuntu clang version 21.1.8 (1ubuntu1)` | 10.10 |
+| `rig: error: clang couldn't read raylib.h (above); no bindings were written` | 10.10 |
+| `rig: error: raylib.h's 'stat' (a struct) and 'stat' (a function) would both be 'stat' in Rig; rename one with the options file, as in rename struct stat stat_t` | 10.10 |
+| `rig: error: raylib.h's 'CloseWindow' (a function) and 'IsKeyDown' (a function) would both be 'IsKeyDown' in Rig; change the rename on raylib.options:6` | 10.10 |
+| `rig: error: --library raylib names raylib.h's 'raylib' too; choose another library name` | 10.10 |
+| `rig: error: raylib.options:6: 'CloseWindow' is renamed to 'raylib', --library's name; choose another name` | 10.10 |
+| `rig: error: raylib.options:3: unknown option 'skp'; the options are skip, type and rename` | 10.10, A.5 |
+| `rig: error: raylib.options:3: 'skip' takes one C name, as in skip TraceLog` | 10.10, A.5 |
+| `rig: error: raylib.options:3: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey` | 10.10, A.5 |
+| `rig: error: raylib.options:3: 's32,y:s32' isn't one Rig type, as in *Color or [4]u8` | 10.10, A.5 |
+| `rig: error: raylib.options:3: 'rename' takes a C name and a Rig name, as in rename CloseWindow close_window` | 10.10, A.5 |
+| `rig: error: raylib.options:3: 'close-window' isn't a Rig name` | 10.10 |
+| `rig: error: raylib.options:3: 'context' is a Rig keyword; a name needs another` | 10.10 |
+| `rig: error: raylib.options:3: 'TraceLog' is skipped on line 2 already` | 10.10 |
+| `rig: error: raylib.options:3: raylib.h declares no 'IsKeyDwn'` | 10.10 |
+| `rig: error: raylib.options:3: 'IsKeyDown' has no parameter 'ky'` | 10.10 |
+| `rig: error: raylib.options:3: 'IsKeyDown' is a function, not a struct` | 10.10 |
+| `rig: error: raylib.options:3: 'KEY_A' is an enum member, not a function, a struct or a union` | 10.10 |
+| `rig: error: raylib.options:3: 'GLvoid' names void, which Rig writes as itself, so it can't be renamed` | 10.10 |
+| `rig: error: raylib.options:3: 'KEY_A' is an enum member, which skip can't leave out alone; skip its enum` | 10.10 |
+| `rig: error: raylib.options:3: 'CloseWindow' returns void, which 'type' can't change` | 10.10 |
+| `rig: error: raylib.options:3: 'Bits.flag' is a bit-field, which has no field of its own in Rig` | 10.10 |
+| `rig: error: the bindings of raylib.h don't check as Rig (above); skip or rename those declarations with the options file` | 10.10 |
+| `rig: error: raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'u8' is 1 byte` | 10.10 |
+| `rig: error: raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'float32' is a float` | 10.10 |
+| `rig: error: raylib.options:6: 'f.s' is 'struct Inc' in C, which has no size; skip it with the options file, as in skip f` | 10.10 |
+| `rig: error: raylib.h's 'Packed' is 5 bytes in C but 8 in Rig; skip it with the options file, as in skip Packed` | 10.10 |
+| `rig: error: raylib.h's 'Wide' is aligned to 16 bytes in C but 4 in Rig; skip it with the options file, as in skip Wide` | 10.10 |
+| `rig: error: raylib.h's 'Moved' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in skip Moved` | 10.10 |
 | `#run in a body must be a value, as in x := #run f();` | 2.7, 7.8 |
 | `#run can't use 'x': it's a local, which doesn't exist while compiling` | 7.8, 7.12 |
 | `main is where the program starts; #run can't call it` | 7.8 |
@@ -5711,6 +5747,7 @@ rig get [--gitea] URL@TAG [as NAME]
 rig fetch [--verify]
 rig remove NAME
 rig vendor
+rig bindings HEADER.h -o OUT.rig --library NAME [--options FILE] [-- CLANG_ARGS...]
 rig version [--verbose]
 ```
 
@@ -5882,6 +5919,8 @@ json v0.2.0 is vendored already
 vendored utf8 v2.0.0 (was v1.2.0)
 ```
 
+**`rig bindings`** writes the declarations of a C header as Rig, into a file a program `#load`s to call the C library the header declares, through `#foreign` (section 7.6): `rig bindings raylib.h -o raylib.rig --library raylib`. It reads the header with clang's own C API, libclang, which ships beside `rig`; it is the only command that uses it, and every other works without it. Section 10.10 says what it takes and what it writes.
+
 **`rig version`** says which compiler this is, on one line: its version, the commit of Rig's repository it was built from with that commit's date, and the version of the LLVM linked into it:
 
 ```text
@@ -5908,7 +5947,7 @@ Both `build` and `check` take only a source file whose name ends in `.rig`, in a
 
 The exit status is 0 on success; 1 when the program has errors (a `#run` that fails among them), cannot be read, or has a `--link` file that cannot be, has no Preload that can be found and read (section 2.14), has a project whose `rig.lock` can't be read or isn't right (above), has an `#import` of a locked library that isn't in the cache (section 10.9), doesn't load the `--stdin-for` file or loads it only in an `#if` branch not taken, has a library whose files aren't found (section 7.6), has a `--dynamic` name that is a mistake (above), or cannot be built or linked, or has a dynamic library that can't be copied next to it, when `rig build` is given no file and there is no `build.rig`, and when one of a build program's workspaces fails or the build program has an error of its own (section 7.9); and 2 when the command line is malformed (no command or an unknown one, no file for `rig check`, two files, an option but `--link` and `--dynamic` given twice, `-o`, `--link`, `--dynamic` or `--stdin-for` without a name or with an empty one, `--stdin` with `--stdin-for`, `-o`, `--no-bounds-checks`, `--quiet`, `--link` or `--dynamic` given to `rig check`, `--stdin-for` given to `rig build`, even as `-o`'s, `--link`'s or `--dynamic`'s name, anything but `--verbose` after `rig version`, anything but `--verify`, once, after `rig fetch`, anything but one name after `rig remove`, anything after `rig vendor`, or, after `rig get`, no URL (`--gitea` alone among them), `as` with no name after it, or any word but `as NAME` after its URL, `--gitea` among them, or `--gitea` twice), in which case the usage is printed, and when `-o`, `--no-bounds-checks`, `--link` or `--dynamic` is given with a build program (above), in which case it isn't. A word that is not an option is taken as the file's name: an unknown option alone is a file that isn't a `.rig` file, and beside the file it is a second file. The word after `-o`, `--link`, `--dynamic` or `--stdin-for` is its name, whatever it is: `--stdin-for --stdin` names a file `--stdin`, which isn't a `.rig` file. A `#run` whose code calls C's `exit` ends `rig` there, `rig build` or `rig check`, with the status it gives, after the diagnostics found so far (section 7.8).
 
-`rig fetch` exits with 0 when every library its lock names is in the cache, fetched or there already (and, with `--verify`, verified), and with 1 when one couldn't be fetched or verified, when there is no `rig.lock` at or above the current directory or it can't be read or isn't right, and when the lock has dependency lines but there is no cache directory (section 10.9). `rig get` exits with 0 when the library is in the lock and its tree in the cache, added, updated or there already, and with 1 when it refuses the library or can't fetch, store or write it, or a library its lock reaches, when the libraries' locks clash (section 10.9), or when the lock at or above the current directory can't be read or isn't right. `rig remove` exits with 0 when the library's line is out of the lock, or kept only `via` the libraries that need it, and with 1 when there is no `rig.lock` at or above the current directory or it can't be read or isn't right, when the lock has no line of the name or has it `via` another library, when it must read a library's own lock and there is no cache directory, or the library's tree isn't in the cache, or its lock can't be read or isn't right, when the libraries' locks clash without the line, whether it settled the clash or the lock had it already, or when the lock can't be written (section 10.9). `rig vendor` exits with 0 when every library the lock names has its copy in the project's `modules`, made or there already, and with 1 when there is no `rig.lock` at or above the current directory or it can't be read or isn't right, when it refuses a library, its `modules/NAME` not a copy it made, edited since, or not one it can hash, its tree not in the cache, a link or a file at its name, changed there, or holding a `.rig-vendor` of its own, when there is no cache directory and a library must be copied, when a copy can't be written, or when a copy is written but the old copy it replaced can't be removed, which leaves the lines after it undone (section 10.9).
+`rig fetch` exits with 0 when every library its lock names is in the cache, fetched or there already (and, with `--verify`, verified), and with 1 when one couldn't be fetched or verified, when there is no `rig.lock` at or above the current directory or it can't be read or isn't right, and when the lock has dependency lines but there is no cache directory (section 10.9). `rig get` exits with 0 when the library is in the lock and its tree in the cache, added, updated or there already, and with 1 when it refuses the library or can't fetch, store or write it, or a library its lock reaches, when the libraries' locks clash (section 10.9), or when the lock at or above the current directory can't be read or isn't right. `rig remove` exits with 0 when the library's line is out of the lock, or kept only `via` the libraries that need it, and with 1 when there is no `rig.lock` at or above the current directory or it can't be read or isn't right, when the lock has no line of the name or has it `via` another library, when it must read a library's own lock and there is no cache directory, or the library's tree isn't in the cache, or its lock can't be read or isn't right, when the libraries' locks clash without the line, whether it settled the clash or the lock had it already, or when the lock can't be written (section 10.9). `rig vendor` exits with 0 when every library the lock names has its copy in the project's `modules`, made or there already, and with 1 when there is no `rig.lock` at or above the current directory or it can't be read or isn't right, when it refuses a library, its `modules/NAME` not a copy it made, edited since, or not one it can hash, its tree not in the cache, a link or a file at its name, changed there, or holding a `.rig-vendor` of its own, when there is no cache directory and a library must be copied, when a copy can't be written, or when a copy is written but the old copy it replaced can't be removed, which leaves the lines after it undone (section 10.9). `rig bindings` exits with 0 when it has written the bindings, with 1 when it can't (section 10.10), and with 2, with the usage, when its command line is malformed (section 10.10).
 
 ### 10.2 The compiler's stages
 
@@ -6056,7 +6095,7 @@ The libraries are `LIBRARIES...` on the command lines above, in the order they a
 
 When a tool is missing, an import library or a library's copy in `.build/libs/` can't be made, or the linker fails, the compiler prints the reason (rig's own error about a DLL or a file of `.build/imports/` or `.build/libs/`, `rig: error: ...`) or the linker's own output, then `rig: error: linking failed`, and exits with status 1.
 
-A release archive, and an installation made from one, keeps beside `rig` the linker the compiler uses from its own directory (`lld-link.exe` on Windows, `ld.lld` on Linux) and the files it links every program with from there (`rig_runtime.lib`, `ucrtbase.lib` and `kernel32.lib` on Windows, `rig_runtime.o` on Linux), so a program links with nothing installed besides Rig, and beside them the directory `modules`, with the modules that ship with rig, where `#import` finds them (section 2.14). It holds Preload too, which every program imports, so without it rig can't compile any program.
+A release archive, and an installation made from one, keeps beside `rig` the linker the compiler uses from its own directory (`lld-link.exe` on Windows, `ld.lld` on Linux) and the files it links every program with from there (`rig_runtime.lib`, `ucrtbase.lib` and `kernel32.lib` on Windows, `rig_runtime.o` on Linux), so a program links with nothing installed besides Rig, and beside them the directory `modules`, with the modules that ship with rig, where `#import` finds them (section 2.14). It holds Preload too, which every program imports, so without it rig can't compile any program. Beside them too are libclang (`libclang.dll` on Windows, `libclang.so.23.1` on Linux) and clang's own headers in `clang/include`, which only `rig bindings` loads (section 10.10).
 
 ### 10.7 Debug information
 
@@ -6331,9 +6370,284 @@ Line breaks count: git set to turn LF into CRLF on checkout, as Git for Windows 
 
 A lock `rig get` makes starts with `# rig.lock: written by rig get; commit it` and `rig.lock 1`, and so does an empty `rig.lock`, as `touch rig.lock` makes, which `rig get` takes for a new one. The new lock is written beside the old one, `rig.lock.partial-PID`, and renamed over it, so a build reading it meanwhile reads one or the other, never half of either. A `rig.lock` that is a link is written beside the file it reaches and renamed over that file, so the link stays a link; on Linux the file keeps its mode. When the line asked for is in the lock already, and the lines rebuilt are the lock's, the same words, nothing is written, even when the lock's lines aren't aligned; but a line asked for that has a `via` is written without one, as a direct dependency's.
 
+### 10.10 The bindings generator
+
+`rig bindings` writes a C header's declarations as Rig: what a program needs to call a C library through `#foreign` (section 7.6), in one file the program `#load`s. It reads the header with clang itself, through libclang, clang's C API, so the header means what it means to a C compiler.
+
+```text
+rig bindings HEADER.h -o OUT.rig --library NAME [--options FILE] [-- CLANG_ARGS...]
+```
+
+- `HEADER.h` is the header, read from its path, relative to the current directory when it isn't absolute.
+- `-o OUT.rig` is the file it writes, whose name must end in `.rig`, in any case, so that the header given twice by mistake is never written over: `rig: error: the output 'raylib.h' doesn't end in .rig`.
+- `--library NAME` names the library the bindings' foreign procedures call, `#foreign NAME`, which the program that loads them declares, as `NAME :: #library "lib/raylib";` (section 7.6). It must be an identifier (section 2.5), `rig: error: --library 'my lib' isn't a name; it's the name of the library the bindings call, as in --library raylib`, and not one Rig keeps for itself: a keyword, `rig: error: --library context is a Rig keyword; it's the name of the library the bindings call, as in --library raylib`, one of Rig's own types, `rig: error: --library u8 is Rig's own type; ...`, another predeclared name (section 2.5), `OS`, `Operating_System`, a resizable array's procedure, `size_of` or `type_info`, `rig: error: --library OS is predeclared in Rig; ...`, or a public name of Preload's, which every program sees (section 2.14), `rig: error: --library Any is declared by Preload; ...`; nor `libc`, the C library's name, which Preload's own foreign procedures call, `rig: error: --library libc is the C library's name; ...`, nor `main`, the program's entry point (section 7.4), `rig: error: --library main is where a Rig program starts; ...`, nor a name starting with `__rig_`, the prefix of the procedures the compiler adds (section 10.5), `rig: error: --library __rig_lib starts with __rig_, as the compiler's own names do; ...`.
+- `--options FILE` names the bindings' options file (below), what to leave out, rename or give another type, read before clang reads the header: one that can't be read is `rig: error: cannot read 'raylib.options': MESSAGE`, with the system's reason.
+- Every word after the first `--` is clang's, given to it as it is and in order, a second `--` or a `-o` among them: `-- -I include -DRAYLIB_STATIC`.
+
+The words before `--` may come in any order. A command line with no header or two, without `-o` or `--library`, with `-o`, `--library` or `--options` twice, without its value or with an empty one, or with a word before `--` that starts with `-` and is none of them, is malformed: the usage is printed, status 2. The word after `-o`, `--library` or `--options` is its value, whatever it is, as `rig build`'s `-o` takes its name. Then these are checked, in this order, each mistake said alone, status 1, before libclang is loaded, and nothing is written: the output's name, the library's name, the header, which must be a file rig can read (`rig: error: cannot read 'raylib.h': MESSAGE`, with the system's reason, a directory's as `rig build` says it of a `--link` file), and the options file, which must be one rig can read, and whose lines must be options (below).
+
+**libclang.** `rig bindings` loads libclang when it runs, from `rig`'s own directory: `libclang.dll` on Windows, `libclang.so.23.1` on Linux, the name the pinned LLVM release's libclang gives itself (its SONAME), and clang's own headers (`stddef.h`, `stdarg.h`, `stdbool.h` and the rest a C compiler brings) are in `clang/include` beside it: libclang is given the directory `clang` as clang's resource directory, and finds them in its `include`. `build.bat` and `build.sh` put them in `bin/` beside `rig`, and the release archives carry them, with clang's licence. `rig` isn't linked with libclang, and no other command loads it: an installation without it, or with a broken one, builds and checks programs as before. When it can't be loaded, `rig bindings` says which file, by its absolute path, with the system's reason, and how to get it back, status 1, and writes nothing:
+
+```text
+rig: error: rig bindings needs libclang, and C:\Users\ana\AppData\Local\Programs\rig\libclang.dll can't be loaded: The specified module could not be found; rebuild Rig with build.bat, which puts it beside rig, or install Rig again
+```
+
+On Linux the message names `build.sh`, and the reason is the dynamic loader's (`cannot open shared object file: No such file or directory`). A file that loads but lacks a function `rig bindings` calls, as another release's libclang may, isn't the one it needs, and the first function it lacks is named: `rig: error: /home/ana/.local/share/rig/libclang.so.23.1 isn't the libclang 23 rig bindings needs: it has no clang_getClangVersion`. Nor is a libclang of another major version than the pinned release's, which would read the header with other headers than those in `clang/include`: it is named with the version it gives, `rig: error: /home/ana/.local/share/rig/libclang.so.23.1 isn't the libclang 23 rig bindings needs: it is Ubuntu clang version 21.1.8 (1ubuntu1)`. On Linux, libclang needs zlib's `libz.so.1`, which most systems have, as the linker `ld.lld` beside `rig` does, so `rig build` needs it too.
+
+**Reading the header.** clang reads the header as C, `-x c`, with its own headers beside `rig` as its resource directory, `-resource-dir`, then the words after `--`, as they are: nothing else, so the C standard is clang's default and the target the system `rig bindings` runs on, whose bindings it writes. A diagnostic of clang's of severity error or fatal is printed as clang prints it, each one, and then `rig: error: clang couldn't read raylib.h (above); no bindings were written`, status 1, the header named as given; its warnings aren't printed. A word after `--` that clang doesn't know is such an error (`error: unknown argument: '-frobnicate'`). Words after `--` that clang refuses before reading anything, with no diagnostic, as a second input or a `-o` without its file, are `rig: error: clang couldn't read raylib.h with the arguments after --; no bindings were written`. A clang that crashes reading it is `rig: error: clang crashed reading raylib.h`.
+
+```text
+raylib.h:87:10: fatal error: 'stdarg.h' file not found
+rig: error: clang couldn't read raylib.h (above); no bindings were written
+```
+
+**What is bound.** Every declaration and every object-like macro of the header, and of each header it includes that isn't a system header: one found through `-I`, or by a path relative to the file that includes it, is the header's own; one found in the system's directories, in clang's own or through `-isystem` is a system header. A header is one or the other by where it was found, whole: a `#pragma GCC system_header` or `#pragma clang system_header` in a header of the library's own, which makes clang treat the rest of that file as a system header's, doesn't make its declarations a system header's, and they are bound. A system header's struct, union, enum or typedef is bound only when one of those that is bound needs it, never for one that is skipped: a typedef of a number is that number (`size_t` is `u64`, `int32_t` `s32`), a struct or union is bound whole, or as `struct {}` when it is only pointed at (`FILE`, which a program only passes as a `*FILE`), and an enum is bound whole, after the header's own declarations. A declaration declared more than once (`struct Handle;` before `struct Handle { ... }`) is bound once, where it is first declared, with what its definition holds, or, for a function or a variable with no definition, what its last declaration says, which C makes the most complete: `int f();` then `int f(int x);` is a function of an `int` named `x`. A function or variable that a system header declares and the header declares again is the header's, bound where the header first declares it. The declarations and macros are in the header's order, an included header's at its `#include`.
+
+**System headers.** A header that includes the C library's headers, `<stdio.h>` or `<time.h>`, needs them where `rig bindings` runs: on Windows those of the Windows SDK and its Universal C Runtime, which Visual Studio's C++ workload installs; on Linux those of `libc6-dev` (or the distribution's package of the C library's headers). clang finds them as it does when it compiles. A header that includes only clang's own, `<stddef.h>`, `<stdarg.h>`, `<stdbool.h>` and the like, as `raylib.h` does, needs none, and `-- -nostdlibinc` makes sure no system header is read. Building a program with the bindings never needs any: they are Rig.
+
+**Macros.** clang evaluates each object-like macro, as C would, in a translation unit of its own that includes the header after it is read, with the same words after `--`, so a macro means what it meant in the header, and with clang's warnings off (`-w`), so a `-Werror` among them makes no error of that translation unit's own lines, and no error fatal (`-Wno-fatal-errors`), so a `-Wfatal-errors` among them doesn't hide the errors of the macros after the first that isn't a constant: each macro `M` is declared there as `static const __typeof__(M) __rig_macro_M = M;`, and what compiles, clang evaluates. A macro is a constant when its value is one of these:
+
+- an integer, signed or unsigned as its C type is: `#define BIGV 0xFFFFFFFFFFFFFFFFull` is 18446744073709551615, `#define EXPR (ANSWER * 2)` 84, and a macro naming another macro or an enum's member is that one's value;
+- a float, as a `float` or a `double`, as its C type is: `#define PI 3.14159265358979323846f` is the `float` closest to it;
+- a string literal, its bytes as they are;
+- a compound literal of a struct the header declares, `(Color){ 200, 200, 200, 255 }`, whether written so or through another macro (`CLITERAL(Color){ ... }`), whose initializers are, in their fields' order, numbers for fields of integer and float types, each the value C gives its field, or `{ ... }` of their own for fields that are structs or arrays.
+
+Any other object-like macro is skipped, and why: one whose body is empty, `an empty macro`; a function-like one, `a function-like macro`; one that isn't an expression of those types, which C refuses there or clang can't evaluate (a type's name, a function's, a pointer), or that uses, itself or through another macro, one of the predefined macros whose value is where or when it is expanded, never the header's (`__FILE__`, `__FILE_NAME__`, `__BASE_FILE__`, `__LINE__`, `__DATE__`, `__TIME__`, `__TIMESTAMP__`, `__COUNTER__`, `__INCLUDE_LEVEL__`) or of the builtin functions of the same meaning (`__builtin_LINE()`, `__builtin_COLUMN()`, `__builtin_FILE()`, `__builtin_FILE_NAME()`, `__builtin_FUNCTION()`), `a macro that isn't a constant`; a string with a zero byte before its end, or a wide one, `a string Rig's literals can't write`; a compound literal with a designator (`.x = 1`), with a brace left out, with fewer elements for an array than it has (which C fills with zeros, where Rig's array literal gives every one), with an initializer for a field that is a pointer, a `_Bool` or an enum, of a struct with a bit-field (which Rig's struct holds as bytes, not as fields), or of a union or a system header's struct, whatever typedef names it, `a compound literal Rig's constants can't hold`; a value of a type Rig has none for, `'long double', which Rig has no type for`. A macro defined more than once is where it is first defined, and is what its last definition, the one in force at the header's end, makes it: `#define X`, `#undef X`, `#define X 5` is 5. A macro whose value is that of an enum's member of its own name, C's `#define PROTO_IP PROTO_IP`, which lets `#ifdef` test for the member, is left out, and not listed as skipped, when the member is bound: the member's constant declares that name with that value already.
+
+**What it writes.** The file starts with a comment that says where it comes from and what was left out, then a blank line, then the declarations, in the header's order, macros among them, and a system header's types last. A struct, a union or an enum with fields or members is written over several lines, with four spaces before each field or member, and has a blank line before and after it; functions, aliases and constants are one line each, with no blank line between them, and so is a struct, a union or an enum with none, `Handle :: struct {}` or `Empty :: enum s32 {}`. Lines end with LF alone, on both systems, and the file with one. From this header:
+
+```c
+#include <stdarg.h>
+
+#define RAYLIB_H
+#define PI 3.14159265358979323846f
+#define CLITERAL(type) (type)
+#define RED CLITERAL(Color){ 230, 41, 55, 255 }
+
+typedef struct Color { unsigned char r, g, b, a; } Color;
+typedef struct Vector2 { float x, y; } Vector2;
+typedef enum { FLAG_VSYNC = 64, FLAG_FULLSCREEN = 2 } ConfigFlags;
+typedef void (*TraceLogCallback)(int logLevel, const char *text, va_list args);
+
+void InitWindow(int width, int height, const char *title);
+Vector2 GetMousePosition(void);
+void SetTraceLogCallback(TraceLogCallback callback);
+const char *TextFormat(const char *text, ...);
+```
+
+`rig bindings raylib.h -o raylib.rig --library raylib` writes:
+
+```rig file=raylib.rig
+// Bindings of raylib.h for Rig, made by rig bindings 0.6.0: make them again rather than edit them.
+// library: raylib
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   RAYLIB_H: an empty macro
+//   CLITERAL: a function-like macro
+//   TraceLogCallback: it takes a va_list
+//   SetTraceLogCallback: it uses 'TraceLogCallback', which is skipped
+
+PI :: 3.1415927;
+RED :: Color.{230, 41, 55, 255};
+
+Color :: struct {
+    r: u8;
+    g: u8;
+    b: u8;
+    a: u8;
+}
+
+Vector2 :: struct {
+    x: float32;
+    y: float32;
+}
+
+ConfigFlags :: enum s32 {
+    FLAG_VSYNC :: 64;
+    FLAG_FULLSCREEN :: 2;
+}
+
+FLAG_VSYNC :: 64;
+FLAG_FULLSCREEN :: 2;
+InitWindow :: (width: s32, height: s32, title: *u8) #foreign raylib;
+GetMousePosition :: () -> Vector2 #foreign raylib;
+TextFormat :: (text: *u8, ..) -> *u8 #foreign raylib;
+```
+
+A program, or a module, declares the library and loads the file:
+
+```rig fragment
+raylib :: #library "lib/raylib";
+#load "raylib.rig";
+```
+
+The comment's first line names the header by its file name and the version of `rig` that wrote it, never its commit, so every build of one version writes the same bytes; then the `--library` name, the options file's name (`none` without one), the words after `--` as they were given, joined by spaces, an empty word as `""` and a word holding a space, a tab or another control byte (DEL among them), or a `"` in double quotes, each `"` as `\"`, each `\` as `\\` and each control byte as `\xHH`, `"-DA=\x09b"` and `"-IC:\\My Dir\\"` (`none` without any), and the skipped declarations and macros, each by its C name with why, in the header's order (`skipped: nothing` when none is). The header and the options file are named by their file names alone, so the bytes don't depend on the directory they are in or how they were named: the same header and options give the same file from any directory, by a relative path or an absolute one.
+
+**In a program.** `rig bindings` is a command, not part of a compilation, and the Compiler module (section 7.9) has no procedure that runs it: a program's `#run`, or a build program, can start it only as it starts any other command, with Basic's `run_command`. So a module commits the bindings it writes and makes them again when its header changes. What it writes is ordinary Rig, which the program uses as it would bindings written by hand: compiled, its foreign procedures call the library as section 7.6 says, statically or dynamically; a `#run`, and the test mode that interprets a program, call them through the library's dynamic file (sections 7.6, 10.8), but for a Rig procedure given to C as a callback, which the interpreter can't pass (section 10.8); and a debugger shows its structs, an anonymous union's members among them, its enums by their members' names and its procedure values as it shows any (section 10.7), each a module's type in the module's namespace to cdb, `raylib::Color` for a module `raylib`'s, as any module's is, and a run of bit-fields as its `_bitfields_N` bytes.
+
+**Numbers.** A C type is written as the Rig type of section 7.6's table, by what it is after its typedefs: `_Bool` is `bool`; `signed char` `s8` and `unsigned char` `u8`; `short` `s16` and `unsigned short` `u16`; `int` `s32` and `unsigned int` `u32`; `long` and `unsigned long` `s32` and `u32` on Windows, `s64` and `u64` on Linux; `long long` `s64` and `unsigned long long` `u64`; `float` `float32` and `double` `float64`; `wchar_t`, `char16_t` and `char32_t` the integer types they are. Plain `char` is `u8` as a pointer's target or an array's element, where C keeps text, so a string literal passes for a `const char *` (section 3.13), and anywhere else `s8` when `char` is signed, as it is by default on both systems, since the C that takes one expects it so, and `u8` when it isn't (`-- -funsigned-char`). `void *` is `*void`, and a typedef of `void`, `typedef void GLvoid;`, is left out, its uses being `void` itself: `GLvoid *` is `*void`, and a function that returns a `GLvoid` returns nothing. `T *` is `*T`, `T[N]` is `[N]T`, and `const` and `volatile` are dropped. A system header's typedef of a number is that number: `size_t` is `u64`, `int32_t` `s32`. A declaration that uses a type Rig has none for, `long double`, `__int128`, `_Complex`, a vector type, `_Atomic` or `_BitInt`, is skipped: `'long double', which Rig has no type for`; and so is an enum whose integer type is one of them, C23's `enum E : __int128 { ... }`, `'__int128', which Rig has no type for`, with what uses it.
+
+**Names.** A declaration keeps its C name, unless Rig keeps that name for itself: a keyword (section 2.6), one of Rig's own types, a predeclared name (section 2.5), `size_of`, `type_info`, a public name of Preload's (section 2.14), as the `rig` that runs finds Preload, or, for a declaration at the top level, an enum's member among them since it is a constant there too, `main`, which the program declares. Such a name gets a trailing `_`: `context` is `context_`, `Any` is `Any_`, `enum Entry { main, other };`'s `main` is `main_` in the enum and as its constant. A function so renamed keeps the name the library exports it by as its `#foreign` string, its C name, `context_ :: () #foreign raylib "context";`, so the library's own function is the one called. A field or a parameter so named gets as many `_` as make it unique among its struct's fields, an anonymous member's among them, or its function's parameters: beside a field `context_`, a field `context` is `context__`. A parameter C leaves unnamed is `argN`, `N` its place from 1, with a `_` after it when another parameter has that name. A typedef named as Rig's own type of the same number, `typedef unsigned char u8;` or `typedef int s32;`, is left out, its uses being that type; one of another type is renamed, `typedef int u8;` being `u8_ :: s32;`. A typedef of a struct, a union or an enum by its own name, `typedef struct context context;`, is left out too when the struct keeps its tag, its uses being the struct's `context_`. Two declarations that would have one name in Rig, whose names C keeps apart (a struct's tag and a function, `struct stat` and `stat`), or a name renamed onto another (`context` onto a `context_` the header has), are an error, the first two in the header's order said, and nothing is written; so is a declaration named as `--library` names the library, which the program declares. A name the options file gives (below) is said by its line, the one to change, since a second line can't rename the same declaration:
+
+```text
+rig: error: raylib.h's 'stat' (a struct) and 'stat' (a function) would both be 'stat' in Rig; rename one with the options file, as in rename struct stat stat_t
+rig: error: raylib.h's 'CloseWindow' (a function) and 'IsKeyDown' (a function) would both be 'IsKeyDown' in Rig; change the rename on raylib.options:6
+rig: error: --library raylib names raylib.h's 'raylib' too; choose another library name
+rig: error: raylib.options:6: 'CloseWindow' is renamed to 'raylib', --library's name; choose another name
+```
+
+**Structs and unions.** A struct is `NAME :: struct { ... }`, a union `NAME :: union { ... }`, each field `name: T;`, in C's order. A struct named by one typedef only, and never by its tag in a declaration of the header's, takes the typedef's name, and the typedef is written as it: `typedef struct Pair_s { ... } Pair_t;` is `Pair_t :: struct`, `typedef struct _iobuf FILE;` is `FILE`. Otherwise it keeps its tag, and each typedef of it is an alias, `Pair_t :: Pair_s;` (section 3.22), and so is a typedef of a typedef, `Quaternion :: Vector4;`; a struct with no tag takes the name of its first typedef. A struct declared inside another is declared at the top level, after it, as C's scope has it. An anonymous member is written in its place as `union { ... };` or `struct { ... };` (section 3.19), and so is a struct or union held by its name with no field's, as Microsoft's C allows (clang's default for Windows, `-fms-extensions` elsewhere; windows.h's `DUMMYSTRUCTNAME`), `struct tagOuter { Inner; int c; };`: the struct is written as itself too, its fields under the same names in both places, and a field of the struct that holds it takes another `_` when the held struct's field has its name already, a run of bit-fields' (`_bitfields_0_`) or one of C's (`context__` when the held struct's `context` is `context_`); a named field whose struct has no name, `struct { int x; } pos;`, or that holds one through a pointer or as an array's elements, gets a struct of its own, named after its record and the field, `Anon_pos`, written right after it. A struct with no name that only a typedef of a pointer to it or of an array of it names, `typedef struct { ... } *PFOO;`, has no name Rig can give it: the typedef is skipped, `a pointer to a struct with no name`, or `an array of a struct with no name`, each level said (`an array of pointers to a struct with no name`), and what uses it with it; a declaration that names the struct itself, as a function whose parameter of the array's type C passes as a pointer to the struct, is skipped as `it uses a struct with no name`. A flexible array member, `int data[];`, is `data: [0]s32;`. A struct or union the header declares but doesn't define, which a program only points at, is `NAME :: struct {}`.
+
+A run of consecutive **bit-fields**, which Rig hasn't got, becomes one field that keeps their bytes, `_bitfields_N`, `N` counting a struct's runs from 0, after a comment that names them:
+
+```rig fragment
+Bits :: struct {
+    x: s32;
+    // bit-fields a (3 bits) and b (5 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+    y: s32;
+}
+```
+
+It covers the bytes from the one that holds the run's first bit to the next field's offset, or to the struct's end after the last run; its type is `[K]uU`, `U` the widest of 8, 4, 2 and 1 bytes that is no wider than the first bit-field's type and divides both where the run starts and how many bytes it covers, and `K` how many of those it takes. In a union, each bit-field is a run of its own, from its start to its type's size. A program reads and writes them by masking those bytes itself. A bit-field that shares its storage with the field before it, as Linux's C puts `unsigned a : 3;` after a `char c;` in the `unsigned`'s bytes the `char` begins, makes a run that Rig aligns as its elements, where C aligns that storage as the bit-field's type. When that changes the struct's size, its alignment or a field's offset, as for `struct { char c; unsigned a : 3; }`, 4 bytes aligned to 4 in C, whose `_bitfields_0: [3]u8` Rig aligns to 1, the layout check (below) says so, and the struct is skipped with the options file; otherwise it binds, as `struct { int x; char c; unsigned a : 3; }` does, which `x` aligns to 4 in Rig too. Windows' C never puts a bit-field in the storage of a field that isn't a bit-field, or of a bit-field whose type has another size, so there both structs bind.
+
+**Enums.** A C enum is `NAME :: enum T { MEMBER :: VALUE; ... }` (section 3.18), each member with its value, and right after it each member again as an untyped constant, `MEMBER :: VALUE;`, as C's members are names of the file's scope, which a program passes where C takes an `int`. `T` comes from the values: when clang's integer type for the enum is of 32 bits, `s32` when every value fits in an `int`, `u32` when one doesn't; when it is of another size (an enum with a fixed type, `enum : unsigned char`, or a packed or 64-bit one), that type's Rig type, which C's layout and calls need, and `u8` for a fixed type `_Bool`, whose `true` is `1`. So an enum whose values all fit in an `int`, as raylib's do, has the same type on both systems, though clang gives raylib's enums `int` on Windows and `unsigned int` on Linux, which pass alike. One with a value from 0x80000000 up differs: on Linux it is `enum u32`, with that value, while on Windows, whose C makes every such enum an `int`, the value is wrapped into an `int`'s range, `-2147483648`, and the enum is `enum s32`. A typedef of an enum names it as a struct's typedef does, `typedef enum { ... } KeyboardKey;` being `KeyboardKey :: enum s32`; an enum with no name and no typedef is its constants alone, and a field or parameter of its type is of the enum's type `T`, as chosen above (`s32` when every value fits in an `int`), even when the enum is skipped. Such an enum is named by its first member where it is said to be skipped, `enum { A, ... }`. An enum whose integer type Rig has none for (above, **Numbers**) is skipped, and what uses it with it: by the enum's name, `it uses 'E', which is skipped`, or, for one with no name, which is written as its type, by its type's own reason, `'__int128', which Rig has no type for`.
+
+**Functions.** A function is a foreign procedure, `NAME :: (PARAMS) -> RESULT #foreign LIBRARY;` (section 7.6), with no `->` when it returns `void`, and, after the library when its Rig name differs from it, the name the library exports it by: its C name, or the name an asm label gives it, as symbol versioning and compatibility shims do, `int foo(int x) __asm__("foo_v2");` being `foo :: (x: s32) -> s32 #foreign raylib "foo_v2";`, or `#pragma redefine_extname foo foo_v2` gives it, so the function C calls is the one Rig calls. A parameter of an array type is a pointer to its element, as C passes it. `int f(void)` and `int f()` both take nothing. A variadic function takes `..` last, `TextFormat :: (text: *u8, ..) -> *u8 #foreign raylib;`; one that takes only C's `...`, with no parameter before it, is skipped: `it takes only C's '...', and Rig needs a parameter before it`. A pointer to a function is a `#c_call` procedure type (section 3.15), with its parameters' names when C names every one, `(level: s32, text: *u8) -> bool #c_call`, and without otherwise, `(s32, *u8) #c_call`, at every level, a parameter's own function pointer and the one a function pointer returns each by its own: `typedef void (*H)(int a, void (*cb)(int x));` is `H :: (a: s32, cb: (x: s32) #c_call) #c_call;`; a typedef of one is an alias, written `NAME :: #type (s32, *u8) #c_call;` when its parameters have no names, which `#type` makes a type, and so is a typedef of a pointer to one or of an array of them, `typedef void (**PP)(int);` being `PP :: #type *((s32) #c_call);`. A procedure type a function returns, or a pointer or an array holds, is in parentheses: `pick :: (which: s32) -> ((s32) -> s32 #c_call) #foreign lib;`, `*((s32) -> s32 #c_call)`. Rig's `#c_call` procedure types take no `..`, so a pointer to a variadic function is skipped: `a pointer to a variadic function, which a #c_call procedure type can't be`. These are skipped too, each with its reason:
+
+- a function or a function pointer that takes or returns C's `va_list`, which Rig can't pass: `it takes a va_list`, `it returns a va_list`; a `va_list` anywhere else, in a struct's field or in a field's function pointer, `'va_list', which Rig has no type for`;
+- a `static` or `inline` function, which the library doesn't export: `an inline function, which the library doesn't export`;
+- a function named `main`, `'main' is where a Rig program starts`, or starting with `__rig_`, `names starting with __rig_ are the compiler's own` (section 7.6);
+- a function of another calling convention than the system's C one (`__vectorcall`, `__attribute__((ms_abi))` on Linux): `its calling convention isn't C's`;
+- an overloadable function, `__attribute__((overloadable))`, which the library exports by the name clang mangles as C++'s, and which C has no way to write: `an overloadable function, which the library exports by a mangled name`; and a function whose asm label holds a control byte, which no string literal of Rig's holds: `its asm label is a string Rig's literals can't write`;
+- a variable: `a variable; Rig binds C's functions, not its variables`;
+- a function or a function pointer that passes, as a parameter or its result, a struct or union the header declares but doesn't define (`struct Inc;`), which has no size C could pass it with, by value: `it passes 'Inc', a struct the header doesn't define, by value`; or an empty one, whose fields, if any, hold nothing, `struct E {};`, `struct Z { int a[0]; };` (an array of none, an empty struct, a bit-field of 0 bits), which Rig writes as a struct of size 0, whatever C's size, which no foreign procedure passes, and on Linux one of up to 16 bytes whose other fields are unnamed bit-fields, `struct B { int : 3; };`, which System V's C passes as nothing where Rig would pass their bytes (a bigger one System V passes in memory, as Rig does, and Windows' C passes them, as Rig does, so there it is passed): `it passes 'E', an empty struct, by value` (GNU C makes `E` and `Z` of size 0, which Rig's are too, so on Linux the struct is bound; Windows' C makes each of 4 bytes, which the layout check, below, says); or one that holds an empty one among other fields, at any depth, in an array or in an anonymous member, `struct HX { struct E e; int x; };`, which no foreign procedure passes either: `it passes 'HX', which holds 'E', an empty struct, by value`, `it passes 'HN', which holds an empty anonymous struct, by value` (on Linux the struct is bound; on Windows the layout check says it, its `E` of 4 bytes in C);
+- a struct or union that holds two structs or unions by name, as Microsoft's C allows (**Structs and unions**, above), whose fields, under the names they are written with, have a name in common, as two runs of bit-fields' `_bitfields_0`, which it would declare twice: `its anonymous members 'tagA' and 'tagB' both have '_bitfields_0'`;
+- a name that isn't an identifier of Rig's (section 2.5), as clang allows a `$` in one: `'a$b' isn't a Rig name`, and a struct's or union's whose field's name isn't, `its field 'x$y' isn't a Rig name`, or an enum's whose member's isn't, `its member 'café' isn't a Rig name`;
+- whatever uses a skipped declaration, by its type, a parameter's, a field's or a compound literal's: `it uses 'TraceLogCallback', which is skipped`.
+
+**Macros' constants.** A macro that is a constant is `NAME :: VALUE;`, untyped, as Rig's literals are (section 3.12), but for a compound literal, which is typed by its struct. An integer is written in decimal, with a `-` when it is negative, `BIGV :: 18446744073709551615;`. A float is written as the shortest of C's `%.1g` to `%.9g` for a `float`, `%.17g` for a `double`, that reads back as the same value, with `.0` added when it has neither a `.` nor an exponent: `PI :: 3.1415927;`, `100.0`, `1e-05`; an infinite one or a NaN, which Rig can't write, is skipped, `a float Rig can't write`. A string is a Rig string literal (section 2.10), `\n`, `\t`, `\r`, `\\` and `\"` escaped and every other byte from 0x20 up as it is, its UTF-8 included; one with another byte below 0x20 is skipped, `a string Rig's literals can't write`. A compound literal is `T.{V1, V2, ...}`, a struct field's own `{ ... }` as `.{ ... }` and an array field's as `.[ ... ]`: `NESTED :: Rect.{.{1, 2}, .{3, 4}};`.
+
+**One file for each system.** `rig bindings` writes the bindings of the system it runs on, which are the same on both for a header whose types don't depend on the system. A header whose bindings differ between Windows and Linux (a `long`, which is 4 bytes on Windows and 8 on Linux, as raylib 6.2's `long GetFileModTime(const char *fileName);` returns; a `wchar_t`; an enum with a value from 0x80000000 up, which Windows' C makes a negative `int`; a system header's struct) is bound on each, into a file for each, which a module loads by the system it is built for (section 4.9). From `struct Sizes { long l; int i; };`, `rig bindings` writes `Sizes :: struct { l: s32; i: s32; }` on Windows and `Sizes :: struct { l: s64; i: s32; }` on Linux, after their comments:
+
+```rig file=sizes_windows.rig
+Sizes :: struct {
+    l: s32;
+    i: s32;
+}
+```
+
+```rig file=sizes_linux.rig
+Sizes :: struct {
+    l: s64;
+    i: s32;
+}
+```
+
+```rig fragment
+sizes :: #library "lib/sizes";
+
+#if OS == .WINDOWS {
+    #load "sizes_windows.rig";
+} else {
+    #load "sizes_linux.rig";
+}
+```
+
+**The options file.** `--options FILE` names a file of lines that change what is written: what is left out, the Rig type of a function's parameter or result or of a struct's field, and the Rig name of a declaration. It is read before the header is, line by line, as `rig.lock` is (section 10.9): its words are separated by spaces and tabs, a carriage return before a line break is ignored, a UTF-8 byte-order mark at its start is skipped, and a blank line, or one whose first word starts with `#`, is a comment. Its grammar is Appendix A.5's:
+
+```text
+# raylib's options
+skip TraceLog
+skip struct rAudioBuffer
+type IsKeyDown.key KeyboardKey
+type GetKeyPressed.return KeyboardKey
+rename CloseWindow close_window
+rename struct stat stat_t
+```
+
+- `skip NAME` leaves out every declaration and macro of that C name, a struct's, union's or enum's tag among them; `skip struct NAME` (or `union`, `enum`) only the struct, union or enum of that tag. What is left out is listed in the header comment, `TraceLog: skipped by raylib.options:2`, the options file by its file name, and whatever uses it is skipped, as for any skipped declaration: `it uses 'TraceLog', which is skipped`. A struct written under its typedef's name, `typedef struct Pair_s { ... } Pair_t;` being `Pair_t :: struct`, is skipped by that name, `skip Pair_t`, as the layout check's messages (below) say. A typedef left out because it names Rig's own type of its name, or `void`, is listed when it is skipped, and what uses it is skipped too. An enum's member can't be left out of its enum alone: `rig: error: raylib.options:4: 'KEY_A' is an enum member, which skip can't leave out alone; skip its enum`.
+- `type FUNC.PARAM TYPE` writes a function's parameter with the Rig type `TYPE` in place of C's, the parameter named by its C name, or as `argN`, `N` its place from 1, when C leaves it unnamed and no parameter's C name is `argN` (in `void f(int, int arg1);`, `f.arg1` is the second); `type FUNC.return TYPE` writes the function's result so, and `type STRUCT.FIELD TYPE` a struct's or a union's field, the struct named by its tag or by a typedef's name, the field by its C name, an anonymous member's field too (one of a struct held by its name, Microsoft's way, above, is that struct's own, and its type is written wherever that struct's fields are). `TYPE` is one Rig type written without white space, `*Color`, `[4]u8`, `(level:s32,text:*u8)->bool#c_call`: its brackets and parentheses match, and a `,` or a `:` is only inside its parentheses, so it can't reach past its place in the text, as `s32,y:s32` would, adding a parameter: `rig: error: raylib.options:5: 's32,y:s32' isn't one Rig type, as in *Color or [4]u8`. It is written as it is, so it can name the bindings' own types: `type IsKeyDown.key KeyboardKey` writes `IsKeyDown :: (key: KeyboardKey) -> bool #foreign raylib;`, which a program calls as `IsKeyDown(.KEY_A)`; a result that is a procedure type is written in parentheses, as C's is. The parameter, result or field then has none of its C type's reasons to be skipped, and needs none of a system header's types: `type SetTraceLogCallback.callback *void` binds a function whose C parameter is a pointer to a function that takes a `va_list`. A result of `void` and a bit-field, which has no field of its own (above), can't be given a type. The layout check (below) says when a type isn't of its C type's size and kind.
+- `rename NAME RIG_NAME` gives the declarations of that C name the Rig name `RIG_NAME`: a function, which keeps its C name as its `#foreign` string, `close_window :: () #foreign raylib "CloseWindow";`, a struct, union, enum or typedef, whose uses are written with the new name (but a typedef that names `void`, which Rig writes as `void` itself, has no name of its own to give: `rig: error: raylib.options:6: 'GLvoid' names void, which Rig writes as itself, so it can't be renamed`), a macro, or an enum's member, in its enum and as its constant; `rename struct NAME RIG_NAME` (or `union`, `enum`) renames only the struct, union or enum of that tag. A struct written under its typedef's name takes the typedef's rename, `rename Pair_t Pair`, or its own, `rename struct Pair_s Pair`; renamed both ways, to two names, `rename struct Pair_s Pair` and `rename Pair_t PairT`, it is written under its own, `Pair :: struct`, and the typedef as an alias of it, `PairT :: Pair;`, so each rename is written. A typedef left out because its struct is written under its name, `typedef struct A B;` once `rename struct A B` names the struct `B`, is listed when it is skipped and the struct isn't, and what uses it is skipped. `RIG_NAME` is an identifier, and not one Rig keeps for itself, `main` or one starting with `__rig_`, as `--library`'s name may not be: `rig: error: raylib.options:6: 'context' is a Rig keyword; a name needs another`. So two declarations that would have one name are parted, `rename struct stat stat_t`, and a name Rig would give a trailing `_` can be chosen.
+
+A line without a tag is for every declaration of its C name but one that a line with a tag is for, whatever their order: `rename stat file_stat` and `rename struct stat stat_t` name C's function `file_stat` and its struct `stat_t`. The file's own mistakes are said before the header is read, the first of them, with the file's name as given and the line, status 1, and nothing is written:
+
+```text
+rig: error: raylib.options:3: unknown option 'skp'; the options are skip, type and rename
+rig: error: raylib.options:3: 'skip' takes one C name, as in skip TraceLog
+rig: error: raylib.options:3: 'type' takes a function's parameter and a Rig type, as in type IsKeyDown.key KeyboardKey
+rig: error: raylib.options:3: 'rename' takes a C name and a Rig name, as in rename CloseWindow close_window
+rig: error: raylib.options:3: 'close-window' isn't a Rig name
+rig: error: raylib.options:3: 'TraceLog' is skipped on line 2 already
+```
+
+The last is a second line for one target: one C name, with its tag if it has one, skipped or renamed, or one `FUNC.PARAM` given a type. Once the header is read, the first line, in the file's order, whose target the header lacks is said, status 1, and nothing is written: a name it doesn't declare, a parameter or a field its function or struct hasn't, a declaration of another kind than the line's tag or `FUNC.return` says, or a type line's name that isn't a function's, a struct's or a union's:
+
+```text
+rig: error: raylib.options:3: raylib.h declares no 'IsKeyDwn'
+rig: error: raylib.options:3: 'IsKeyDown' has no parameter 'ky'
+rig: error: raylib.options:3: 'Color' has no field 'alpha'
+rig: error: raylib.options:3: 'IsKeyDown' is a function, not a struct
+rig: error: raylib.options:3: 'Color' is a struct, not a function
+rig: error: raylib.options:3: 'KEY_A' is an enum member, not a function, a struct or a union
+rig: error: raylib.options:3: 'CloseWindow' returns void, which 'type' can't change
+rig: error: raylib.options:3: 'Bits.flag' is a bit-field, which has no field of its own in Rig
+rig: error: raylib.options:3: 'Camera3D.up' is given a type on line 2 already
+```
+
+The last is a field that two type lines reach by two names, a struct's tag and its typedef's.
+
+**The layout check.** Before anything is written, the text is checked as Rig, by `rig` itself, as part of a program whose main file, beside the output, declares the library, `raylib :: #system_library "raylib";`, `#load`s the output and declares an empty `main`. Its Preload is the one beside `rig`, as `rig build` finds it: when it can't be found or read, `rig bindings` says so as `rig build` would, status 1, and nothing is written. Neither that file nor the output is read from the disk: the main file is made in memory, and the output's text is the one about to be written. The program's project is the output's directory alone, so no `rig.lock` is read. A diagnostic of that check is printed as `rig check` prints it, at its place in the output's name, and then, status 1:
+
+```text
+rig: error: the bindings of raylib.h don't check as Rig (above); skip or rename those declarations with the options file
+```
+
+Then each type the options file gives a parameter, a result or a field is compared with its C type's size and kind. One of another size, which would pass, return or hold another value than C's, is said, every one, in the header's order, with the options file's line and the C type as C spells it, a parameter's as C passes it (an array's as a pointer), status 1, and nothing is written; the structs' layouts aren't compared then, since a field's own size makes its struct's differ:
+
+```text
+rig: error: raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'u8' is 1 byte
+```
+
+A parameter or a result of a struct the header declares but doesn't define, passed by value, has no size in C, and no Rig type is passed as C passes it, so it is said so, and its function is to be skipped:
+
+```text
+rig: error: raylib.options:6: 'f.s' is 'struct Inc' in C, which has no size; skip it with the options file, as in skip f
+```
+
+A type of its C type's size must also be of its kind, which C passes and holds as its own: an integer, a `bool`, an enum, a pointer or a procedure type where C has an integer, a `_Bool`, an enum or a pointer; a float where C has a float; and an aggregate (a struct, a union, an array, a `string`, a view) where C has a struct or a union, or, for a field, an array. One of another kind, which C passes otherwise (an `int` in an integer register, a `float` in a float one), is said with those of another size, in the header's order, every one, and nothing is written; a type Rig has none for, or a `va_list`, is compared by its size alone:
+
+```text
+rig: error: raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'float32' is a float
+rig: error: raylib.options:7: 'GetMousePosition.return' is an 8-byte 'Vector2' in C, but 'u64' is an integer
+```
+
+An aggregate is compared by its contents too, since C passes a struct by its fields' kinds (System V passes `struct { int a, b; }` in an integer register and `struct { float x, y; }` in a float one): where C has a struct, a struct; where it has a union, a union; and where it has an array, an array of as many elements. A struct's or a union's fields are compared as the bindings write them, an anonymous member as one field and a run of bit-fields as its bytes: Rig's must be as many, each at C's offset, of its size and compared so in turn, a run's bytes being integers, or an array of them; an array's elements are compared so. The first difference is said, at its byte from the start of the parameter, result or field, with what each type has there, `nothing` where one has no field:
+
+```text
+rig: error: raylib.options:8: 'DrawText.pos' is an 8-byte 'Point' in C, but 'Vector2' differs from it at byte 0: a 4-byte float where C has a 4-byte integer
+rig: error: raylib.options:9: 'Glyph.name' is a 4-byte 'char[4]' in C, but '[2]u16' differs from it at byte 0: a 4-byte array of 2 where C has a 4-byte array of 4
+```
+
+Which type of the kind and size, an enum for an `int`, a pointer for a pointer, is the options file's to say.
+
+Then every struct and union written with its fields is compared with clang's own layout of it, so that bindings whose layout differs from C's are never written: its size, its alignment, and the offset of each of its fields, those of its anonymous members included, and of each run of bit-fields' `_bitfields_N` at the byte its run starts at. C can lay a struct out as Rig can't, with `#pragma pack`, `__attribute__((packed))`, a field aligned beyond its type, `__attribute__((aligned(16)))` or Visual C's `__declspec(align(16))`, or a bit-field that shares its storage with the field before it. Each struct's first difference is said, its size first, then its alignment, then its fields in order, a field by its C name and a run of bit-fields by its first bit-field's, or by its `_bitfields_N` when that one has none; every struct is checked, each that differs said on a line of its own, and nothing is written, status 1:
+
+```text
+rig: error: raylib.h's 'Packed' is 5 bytes in C but 8 in Rig; skip it with the options file, as in skip Packed
+rig: error: raylib.h's 'Wide' is aligned to 16 bytes in C but 4 in Rig; skip it with the options file, as in skip Wide
+rig: error: raylib.h's 'Moved' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in skip Moved
+```
+
+A struct is named as the header comment names it, its typedef's name when it is written under that; one named after its field, `Anon_pos`, goes with the struct it is written after, whose skip the message gives. A struct the header declares but doesn't define, written `struct {}`, has no layout in C to compare.
+
+**Writing.** The whole text is made and checked before anything is written, then written beside the output, as `OUT.tmp-PID`, `PID` the process's id, and renamed over it, so the output is never left half written, and a failure leaves the file that was there as it was. On success `rig bindings` prints nothing and exits with 0. An output it can't write is `rig: error: cannot write 'raylib.rig': MESSAGE`, with the system's reason, status 1.
+
 ## Appendix A: Grammar
 
-This appendix is the complete syntax of Rig, taken from the parser. It uses Extended Backus-Naur Form:
+This appendix is the complete syntax of Rig, taken from the parser, and, in A.5, that of `rig bindings`' options file, which isn't Rig. It uses Extended Backus-Naur Form:
 
 | Notation | Meaning |
 |---|---|
@@ -6346,7 +6660,7 @@ This appendix is the complete syntax of Rig, taken from the parser. It uses Exte
 | `"x"` | the token `x` |
 | `a … b` | any character from `a` to `b` |
 
-Productions with capitalised names are syntax, over tokens; productions with lowercase names are lexical, over characters, and white space and comments may not appear inside them (section 2.3).
+Productions with capitalised names are syntax, over tokens; productions with lowercase names are lexical, over characters, and white space and comments may not appear inside them (section 2.3). A.5's are over the options file's words and lines instead (A.5).
 
 ### A.1 Lexical grammar
 
@@ -6501,6 +6815,22 @@ ArrayBody     = "[" [ Expression { "," Expression } [ "," ] ] "]" .
 ```
 
 Binary operators bind by the levels of section 5.2, loosest first: `||`; `&&`; the comparisons; `+ - | ^`; `* / % << >> &`. Each level associates to the left. An `"=="` followed by `"{"` is never a `BinaryOp`: it ends the `Expression`, however deep, since no `Unary` starts with `"{"`, and only a switch's `IfStmt` reads it (section 6.14). A `TypedLiteral` follows only a `Primary` that is an identifier not in parentheses, which names the literal's type, or such a `Primary` and its `Arguments`, not in parentheses either, which name a generic struct's instance, the literal's type (sections 5.17, 3.23); or such a `Primary` and a `"." identifier`, a `QualifiedName`, `J.Value.{2}`, with or without its `Arguments`, `J.Box(int).{3}`, a module's type (section 2.14). In `Primary`, `size_of` and `type_info` are each an identifier followed by `(`, and `trunc` in `Cast` is an identifier, not a keyword. `#caller_location` is a directive (section 2.7), which the grammar allows wherever a `Primary` goes, and the checker only as a `Param`'s whole default value (section 7.2). A `#run` in `Unary` takes an expression only, never a `Block`, which only a `RunDecl` has (section 7.8). A `..` in `Unary` is a spread, a prefix operator as `-` is, so `..a + b` is `(..a) + b`; the grammar allows it wherever a `Unary` goes, and the checker only as a call's last argument for a `..T` parameter (section 5.10). In a `StructBody` the fields are all named or all unnamed; an `ArrayBody`'s values are never named. A `"." identifier` `Primary` is a member without its enum, `.FREE`; after a `Primary`, `"." identifier` is a member access, an enum's member when the `Primary` is the enum's name (sections 3.18, 5.12). A `"["` starting a `Primary` begins a `TypeValue`, since no expression starts with one (unless section 5.20 refuses it as a C-style array literal), and so does `#type`: a type written where a value goes, which the checker takes only where section 5.20 says; no `TypedLiteral` follows one, as it isn't an identifier.
+
+### A.5 The bindings options file
+
+The options file of `rig bindings` (section 10.10) isn't Rig, and isn't read by the lexer: it is read line by line, as `rig.lock` is (section 10.9), each line's words separated by spaces and tabs, a carriage return before a line break ignored, a UTF-8 byte-order mark at its start skipped, and a blank line, or one whose first word starts with `#`, a comment. Its productions are over those words and lines, not over tokens: `newline` is a line break, a line feed, and `RigType` is one word, which the prose below describes. Its lines are:
+
+```ebnf
+OptionsFile = { OptionLine } .
+OptionLine  = ( Skip | TypeOption | Rename ) newline .
+Skip        = "skip" CName .
+TypeOption  = "type" identifier "." ( identifier | "return" ) RigType .
+Rename      = "rename" CName identifier .
+CName       = [ "struct" | "union" | "enum" ] identifier .
+RigType     = a Rig type written without white space, as in *Color or [4]u8 .
+```
+
+Each `identifier` has A.1's form, but a C name may be a Rig keyword (`skip context`): the identifiers of a `CName` and those before and after a `TypeOption`'s `.` are C names, and none of them is a tag's keyword, `struct`, `union` or `enum`. The last `identifier` of a `Rename` is a Rig name, which Rig doesn't keep for itself (section 10.10). In a `TypeOption`, `identifier "." identifier` is one word, `IsKeyDown.key`. A `RigType` is one word whose brackets and parentheses match and whose `,` and `:` are inside its parentheses, made of names, numbers, `*`, `.`, `->` and `#c_call`, a `-` or a `>` only as `->`. The last line may end without a `newline`.
 
 ## Appendix B: Index of keywords and operators
 

@@ -1,0 +1,44 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: function_pointers
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   Log: it takes a va_list
+//   Printer: a pointer to a variadic function, which a #c_call procedure type can't be
+//   set_log: it uses 'Log', which is skipped
+//   set_printer: it uses 'Printer', which is skipped
+
+Cmp :: (a: *void, b: *void) -> s32 #c_call;
+Bare :: #type (s32, *u8) #c_call;
+Nothing :: () #c_call;
+Fn :: (x: s32) -> s32 #c_call;
+PP :: #type *((s32) #c_call);
+sort :: (items: *void, count: s32, size: s32, cmp: Cmp) #foreign function_pointers;
+set_callback :: (callback: (code: s32, message: *u8) #c_call) #foreign function_pointers;
+apply :: (fn: Fn, x: s32) -> s32 #foreign function_pointers;
+pick :: (which: s32) -> ((s32) -> s32 #c_call) #foreign function_pointers;
+
+Ops :: struct {
+    add: (a: s32, b: s32) -> s32 #c_call;
+    hooks: [2](() #c_call);
+    indirect: *((s32) -> s32 #c_call);
+    bare: Bare;
+}
+
+Nested :: (a: s32, cb: (x: s32) #c_call) #c_call;
+Returns :: (a: s32) -> ((b: float32) -> s8 #c_call) #c_call;
+
+Deep :: struct {
+    ret: (a: s32) -> ((b: s16) -> s32 #c_call) #c_call;
+}
+
+pick_named :: (which: s32) -> ((code: s32, message: *u8) -> s32 #c_call) #foreign function_pointers;
+Handlers :: #type [2]((a: s32) #c_call);
+
+Named :: struct {
+    ops: [2]((a: s32, b: s32) -> s32 #c_call);
+    pp: *((x: s32) -> s32 #c_call);
+}
+
+pick_far :: (which: s32) -> *((code: s32) -> s32 #c_call) #foreign function_pointers;

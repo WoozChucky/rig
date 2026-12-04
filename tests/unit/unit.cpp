@@ -4,7 +4,8 @@
 // (tests/archive_writer.cpp), then every test file. A new test file is
 // added to the list at the end, unless it must come earlier.
 //
-//   bin/unit-tests              every test
+//   bin/unit-tests              every test; one its host can't run is a SKIP,
+//                               counted in the summary (test_skip, test.h)
 //   bin/unit-tests lex          the tests whose names, or files' names, contain "lex"
 //   bin/unit-tests --self-test  checks that the harness can fail
 //   bin/unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]
@@ -35,6 +36,7 @@ struct Test_Case {
 static Test_Case test_cases[MAX_TESTS];
 static int test_case_count;
 static bool current_test_failed;
+static const char *current_test_skip;  // why the running test is skipped, or null
 
 void test_register(const char *name, const char *file, Test_Function function) {
     RIG_ASSERT(test_case_count < MAX_TESTS);
@@ -66,6 +68,10 @@ void test_check_str(const char *file, int line, const char *check, const char *a
     test_check_str(file, line, check, s, expected);
 }
 
+void test_skip(const char *why) {
+    current_test_skip = why;
+}
+
 static bool ends_with(const char *s, const char *suffix) {
     size_t n = strlen(s), m = strlen(suffix);
     return n >= m && strcmp(s + n - m, suffix) == 0;
@@ -75,22 +81,27 @@ static bool starts_with(const char *s, const char *prefix) {
     return strncmp(s, prefix, strlen(prefix)) == 0;
 }
 
-// Runs one test and says whether it passed.
-static bool run_test(Test_Case *test) {
+enum Test_Result { TEST_PASSED, TEST_FAILED, TEST_SKIPPED };
+
+// Runs one test and says how it went: failed when a check failed, skipped
+// or not.
+static Test_Result run_test(Test_Case *test) {
     current_test_failed = false;
+    current_test_skip = nullptr;
     test->function();
-    return !current_test_failed;
+    if (current_test_failed) return TEST_FAILED;
+    return current_test_skip ? TEST_SKIPPED : TEST_PASSED;
 }
 
 // --self-test: the harness's own tests, where a test named *_deliberately
-// must fail and every other must pass.
+// must fail and every other must not.
 static int self_test() {
     int wrong = 0;
     for (int i = 0; i < test_case_count; i++) {
         Test_Case *test = &test_cases[i];
         if (!starts_with(test->name, "harness_")) continue;
         bool should_fail = ends_with(test->name, "_deliberately");
-        if (run_test(test) == should_fail) {
+        if ((run_test(test) == TEST_FAILED) != should_fail) {
             printf("WRONG %s: it %s\n", test->name, should_fail ? "passed" : "failed");
             wrong++;
         }
@@ -277,10 +288,10 @@ static int helper_mode(int argc, char **argv) {
 }
 
 // The tests whose name or file contains `filter`, and how many of them
-// passed and failed (run_tests).
+// passed, failed and were skipped (run_tests).
 struct Test_Run {
     const char *filter;
-    int passed, failed;
+    int passed, failed, skipped;
 };
 
 static void run_tests(void *data) {
@@ -289,8 +300,12 @@ static void run_tests(void *data) {
         Test_Case *test = &test_cases[i];
         bool chosen = strstr(test->name, run->filter) || strstr(test->file, run->filter);
         if (ends_with(test->name, "_deliberately") || !chosen) continue;
-        if (run_test(test)) {
+        Test_Result result = run_test(test);
+        if (result == TEST_PASSED) {
             run->passed++;
+        } else if (result == TEST_SKIPPED) {
+            printf("SKIP %s: %s\n", test->name, current_test_skip);
+            run->skipped++;
         } else {
             printf("FAIL %s\n", test->name);
             run->failed++;
@@ -330,14 +345,16 @@ int main(int argc, char **argv) {
     }
     // The tests run on the compiler's stack, RIG_STACK_SIZE, as rig works
     // (main.cpp), so the tests at its limits have the room rig has.
-    Test_Run run = {argc >= 2 ? argv[1] : "", 0, 0};
+    Test_Run run = {argc >= 2 ? argv[1] : "", 0, 0, 0};
     if (!os_run_on_stack(RIG_STACK_SIZE, run_tests, &run)) {
         Arena a = arena_make();
         fprintf(stderr, "unit-tests: can't start the tests' thread: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
         arena_free(&a);
         return 1;
     }
-    printf("%d passed, %d failed\n", run.passed, run.failed);
+    printf("%d passed, %d failed", run.passed, run.failed);
+    if (run.skipped) printf(", %d skipped", run.skipped);
+    printf("\n");
     return run.failed ? 1 : 0;
 }
 
@@ -380,3 +397,6 @@ int main(int argc, char **argv) {
 // After test_library.cpp: its tests of choosing libraries write the
 // library files that one makes.
 #include "test_driver.cpp"
+#include "test_bindings.cpp"
+// After test_bindings.cpp: its bindings_test_directory, for the headers.
+#include "test_bindings_clang.cpp"

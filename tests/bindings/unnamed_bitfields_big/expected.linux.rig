@@ -1,0 +1,19 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: unnamed_bitfields_big
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   p_b16: it passes 'B16', an empty struct, by value
+
+B16 :: struct {
+    // bit-fields an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits) and an unnamed one (8 bits), which Rig doesn't have
+    _bitfields_0: [16]u8;
+}
+
+B17 :: struct {
+    // bit-fields an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits) and an unnamed one (8 bits), which Rig doesn't have
+    _bitfields_0: [17]u8;
+}
+
+p_b17 :: (s: B17, x: s32) -> s32 #foreign unnamed_bitfields_big;

@@ -1,0 +1,2 @@
+type IsKeyDown.key s32
+skip IsKeyDwn

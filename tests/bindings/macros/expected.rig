@@ -1,0 +1,85 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: macros
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   CTRL: a string Rig's literals can't write
+//   ZERO: a string Rig's literals can't write
+//   WIDE: a string Rig's literals can't write
+//   INFINITE: a float Rig can't write
+//   NOT_A_NUMBER: a float Rig can't write
+//   CLITERAL: a function-like macro
+//   ROW1: a compound literal Rig's constants can't hold
+//   DESIG: a compound literal Rig's constants can't hold
+//   ELIDED: a compound literal Rig's constants can't hold
+//   TYPEISH: a macro that isn't a constant
+//   FNNAME: a macro that isn't a constant
+//   PTR: a macro that isn't a constant
+//   LD: 'long double', which Rig has no type for
+//   WHERE: a macro that isn't a constant
+//   EMPTY: an empty macro
+//   FL: a function-like macro
+
+Pair_t :: struct {
+    a: s32;
+}
+
+Vec :: struct {
+    x: s32;
+    y: s32;
+}
+
+Rect :: struct {
+    min: Vec;
+    max: Vec;
+}
+
+Color :: struct {
+    r: u8;
+    g: u8;
+    b: u8;
+    a: u8;
+}
+
+Row :: struct {
+    v: [3]s32;
+}
+
+Vector2 :: struct {
+    x: float32;
+    y: float32;
+}
+
+Member :: enum s32 {
+    MEMBER_A :: 0;
+    MEMBER_B :: 1;
+}
+
+MEMBER_A :: 0;
+MEMBER_B :: 1;
+some_function :: (x: s32) -> s32 #foreign macros;
+ANSWER :: 42;
+HEXVAL :: 255;
+NEGV :: -3;
+BIGV :: 18446744073709551615;
+NEGHEX :: 2147483648;
+RATIO :: 0.5;
+PI :: 3.1415927;
+DEG2RAD :: 0.017453292;
+THIRD :: 0.33333334;
+PRECISE :: 0.1;
+BIG_FLOAT :: 1e+300;
+TINY :: 1e-05;
+NAME :: "rules";
+ESCAPES :: "tab\there \"quoted\" back\\slash\n";
+UTF8 :: "café";
+PAIR :: Pair_t.{3};
+NESTED :: Rect.{.{1, 2}, .{3, 4}};
+RED :: Color.{230, 41, 55, 255};
+ROW :: Row.{.[4, 5, 6]};
+ORIGIN :: Vector2.{0.5, 2.0};
+WRAPS :: Color.{255, 0, 0, 0};
+EXPR :: 84;
+ALIAS :: 42;
+ENUMV :: 1;

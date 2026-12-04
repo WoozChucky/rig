@@ -1,0 +1,46 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: names
+// options: none
+// clang arguments: none
+//
+// skipped: nothing
+
+context_ :: (cast_: s32, arg2: s32) -> s32 #foreign names "context";
+
+Fields :: struct {
+    context__: s32;
+    context_: s32;
+    string_: s32;
+    it: s32;
+    type: s32;
+}
+
+string_ :: s32;
+u16_ :: s32;
+Any_ :: struct {}
+Context_ :: struct {}
+OS_ :: 1;
+array_add_ :: () #foreign names "array_add";
+size_of_ :: 2;
+type_info_ :: (arg2: s32, arg2_: s32) #foreign names "type_info";
+use :: (byte: u8, number: s32, text: string_, wide: u16_, any: *Any_, ctx: *Context_) #foreign names;
+
+Allocator_ :: struct {
+    a: s32;
+}
+
+use_allocator :: (allocator: *Allocator_) #foreign names;
+
+Entry :: enum s32 {
+    main_ :: 0;
+    other :: 1;
+}
+
+main_ :: 0;
+other :: 1;
+set_context :: (context_: s32) #foreign names;
+Cb :: (context_: s32, string_: *u8) #c_call;
+
+Hooks :: struct {
+    on: (context_: s32, it: s32) #c_call;
+}

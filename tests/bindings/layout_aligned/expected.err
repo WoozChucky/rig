@@ -1,0 +1,3 @@
+rig: error: header.h's 'Moved' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in skip Moved
+rig: error: header.h's 'Padded' is 32 bytes in C but 8 in Rig; skip it with the options file, as in skip Padded
+rig: error: header.h's 'Wide' is aligned to 16 bytes in C but 4 in Rig; skip it with the options file, as in skip Wide

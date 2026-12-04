@@ -1,0 +1,8 @@
+34:     if value.kind == 1 {
+struct thing::Thing_Value * value = 0x
+thing::KeyboardKey key = KEY_A (0n65)
+[+0x000] kind
+: 1 [Type: int]
+[+0x004] i
+: 42 [Type: int]
+[+0x004] f

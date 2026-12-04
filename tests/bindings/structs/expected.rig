@@ -1,0 +1,64 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: structs
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   PFOO: a pointer to a struct with no name
+//   use_pfoo: it uses 'PFOO', which is skipped
+
+Vector2 :: struct {
+    x: float32;
+    y: float32;
+}
+
+Pair_t :: struct {
+    a: s32;
+    b: s32;
+}
+
+Kept_s :: struct {
+    a: s32;
+}
+
+Kept_t :: Kept_s;
+use_kept :: (kept: *Kept_s) #foreign structs;
+
+Outer :: struct {
+    inner: Inner;
+    name: [8]u8;
+    weight: float64;
+}
+
+Inner :: struct {
+    a: s32;
+}
+
+Node :: struct {
+    next: *Node;
+    value: s32;
+}
+
+Flex :: struct {
+    count: s32;
+    data: [0]s32;
+}
+
+Matrix :: struct {
+    m: [4][4]float32;
+}
+
+Handle :: struct {}
+open_handle :: (name: *u8) -> *Handle #foreign structs;
+close_handle :: (handle: *Handle) #foreign structs;
+Opaque :: struct {}
+use_opaque :: (opaque: *Opaque) #foreign structs;
+
+Later :: struct {
+    x: s32;
+}
+
+use_later :: (later: *Later) #foreign structs;
+add :: (a: Vector2, b: Vector2) -> Vector2 #foreign structs;
+Point :: Vector2;
+Pair_Ptr :: *Pair_t;

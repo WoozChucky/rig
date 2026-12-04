@@ -1,0 +1,1 @@
+rig: error: options:2: 'f.x' is a 4-byte 'int' in C, but 'u8' is 1 byte

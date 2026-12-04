@@ -1,0 +1,36 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: empty_struct_held
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   p_hx: it passes 'HX', which holds 'E', an empty struct, by value
+//   p_ha: it passes 'HA', which holds 'E', an empty struct, by value
+//   r_hh: it passes 'HH', which holds 'E', an empty struct, by value
+//   p_hn: it passes 'HN', which holds an empty anonymous struct, by value
+
+E :: struct {}
+
+HX :: struct {
+    e: E;
+    x: s32;
+}
+
+HA :: struct {
+    x: s32;
+    es: [2]E;
+}
+
+HH :: struct {
+    y: s32;
+    hx: HX;
+}
+
+HN :: struct {
+    x: s32;
+    struct {
+        e: E;
+    };
+}
+
+p_ptr :: (s: *HX) -> s32 #foreign empty_struct_held;

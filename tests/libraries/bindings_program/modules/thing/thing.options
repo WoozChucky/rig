@@ -1,0 +1,5 @@
+# thing.h's options (spec 10.10): a function left out, one renamed, and a
+# parameter C declares an int given its enum's type.
+skip thing_skipped
+rename thing_old_name thing_new_name
+type thing_key_typed.key KeyboardKey

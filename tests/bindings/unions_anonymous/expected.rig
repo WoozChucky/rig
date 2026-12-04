@@ -1,0 +1,60 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: unions_anonymous
+// options: none
+// clang arguments: none
+//
+// skipped: nothing
+
+Anon :: struct {
+    kind: s32;
+    union {
+        i: s32;
+        f: float32;
+    };
+    struct {
+        lo: s16;
+        hi: s16;
+    };
+    pos: Anon_pos;
+}
+
+Anon_pos :: struct {
+    x: s32;
+    y: s32;
+}
+
+Value :: union {
+    i: s64;
+    d: float64;
+    bytes: [8]u8;
+}
+
+Holder :: struct {
+    ptr: *Holder_ptr;
+    arr: [2]Holder_arr;
+}
+
+Holder_ptr :: struct {
+    x: s32;
+}
+
+Holder_arr :: struct {
+    y: s32;
+}
+
+Tagged :: struct {
+    type: s32;
+    union {
+        struct {
+            a: s32;
+            b: s32;
+        };
+        inner: Tagged_inner;
+    };
+}
+
+Tagged_inner :: struct {
+    c: float32;
+}
+
+read_value :: (value: Value, anon: *Anon, tagged: *Tagged) #foreign unions_anonymous;

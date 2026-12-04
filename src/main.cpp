@@ -1,5 +1,6 @@
 // main.cpp: the rig command and its subcommands.
 
+#include "bindings.h"
 #include "package.h"
 #include "version.h"
 
@@ -12,6 +13,7 @@ static void print_usage() {
             "       rig fetch [--verify]\n"
             "       rig remove NAME\n"
             "       rig vendor\n"
+            "       rig bindings HEADER.h -o OUT.rig --library NAME [--options FILE] [-- CLANG_ARGS...]\n"
             "       rig version [--verbose]\n");
 }
 
@@ -84,6 +86,12 @@ static void run_command(void *data) {
         // into its modules directory (package.cpp). It fetches nothing.
         Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
         status = command_vendor(&a, words, print_usage);
+    } else if (args.count >= 2 && string_eq(args[1], str("bindings"))) {
+        // rig bindings: a C header's declarations as Rig, read through
+        // libclang (bindings.cpp). The only command that loads libclang,
+        // from beside rig: every other one works without it.
+        Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
+        status = command_bindings(&a, words, print_usage);
     } else {
         print_usage();
     }

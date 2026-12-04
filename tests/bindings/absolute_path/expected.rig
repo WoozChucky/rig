@@ -1,0 +1,15 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: absolute_path
+// options: options
+// clang arguments: none
+//
+// skipped:
+//   ORIGIN_X: skipped by options:3
+//   Holder: '_Atomic(struct Holder::(unnamed at header.h:11:13))', which Rig has no type for
+
+Point :: struct {
+    x: s32;
+    y: s32;
+}
+
+distance :: (a: Point, b: Point) -> s32 #foreign absolute_path;

@@ -1,0 +1,8 @@
+show (context=
+value=0x
+key=KEY_A) at
+main.rig:34
+if value.kind == 1 {
+value = 0x
+key = KEY_A
+$1 = {kind = 1, {i = 42, f =

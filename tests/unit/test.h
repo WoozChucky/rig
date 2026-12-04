@@ -5,6 +5,9 @@
 // TEST registers the function before main runs (a static object's
 // constructor), so a test file needs no list of its tests. A failed check
 // prints where and what, marks the test failed, and the test goes on.
+// A test its host can't run calls test_skip and returns: it's said as
+// SKIP, with why, and counted in the summary, as bin/run-tests says a
+// debugger test on a host without the debugger.
 
 #pragma once
 
@@ -17,6 +20,9 @@ void test_fail(const char *file, int line, const char *message);
 void test_fail_values(const char *file, int line, const char *check, s64 a, s64 b);
 void test_check_str(const char *file, int line, const char *check, String actual, const char *expected);
 void test_check_str(const char *file, int line, const char *check, const char *actual, const char *expected);
+// Marks the running test skipped, saying why. A test that also failed a
+// check is failed: a skip never hides a failure.
+void test_skip(const char *why);
 
 struct Test_Registrar {
     Test_Registrar(const char *name, const char *file, Test_Function function) { test_register(name, file, function); }
