@@ -41,20 +41,50 @@ jobs:
       - name: Unit tests
         run: bin/unit-tests --self-test && bin/unit-tests
 
-      # gdb, for the debugger tests (tests/debug): GitHub's Ubuntu image
-      # has none. Required, so a gdb that can't start fails the run rather
-      # than skipping them.
-      - name: gdb
-        run: sudo apt-get update && sudo apt-get install -y gdb && gdb --version | head -1
+      # What the tests need of the system that GitHub's Ubuntu image hasn't:
+      # gdb, for the debugger tests (tests/debug), required, so a gdb that
+      # can't start fails the run rather than skipping them; X11's
+      # development headers, which get_raylib.sh compiles GLFW against;
+      # and, for the raylib programs (tests/raylib), libGL and libX11, which
+      # they link, Xvfb, the X server the window test opens its window on,
+      # and Mesa's GLX and drivers, whose llvmpipe draws it.
+      - name: System packages
+        run: >-
+          sudo apt-get update && sudo apt-get install -y gdb
+          libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev
+          xvfb libgl1 libglx-mesa0 libgl1-mesa-dri
+          && gdb --version | head -1
+
+      # raylib's libraries, which get_raylib.sh builds from raylib's source
+      # with the pinned clang into modules/raylib/lib (git-ignored) in about
+      # a minute; cached, keyed by the version, the script, and LLVM's
+      # script, which pins the clang that compiles them. After System
+      # packages, since the build needs X11's headers.
+      - name: Cache raylib
+        id: raylib
+        uses: actions/cache@v6
+        with:
+          path: modules/raylib/lib
+          key: raylib-6.2-linux-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh') }}
+
+      # The script also copies the release's raylib.h and LICENSE into
+      # modules/raylib, where both are committed: git diff fails if they
+      # aren't the pinned release's, byte for byte.
+      - name: Get raylib
+        if: steps.raylib.outputs.cache-hit != 'true'
+        run: scripts/get_raylib.sh && git diff --exit-code -- modules/raylib
 
       # The network cases (lock_tests' network_*) fetch from github.com,
       # and run only when RIG_NETWORK_TESTS is required: otherwise each is
-      # a SKIP.
+      # a SKIP. The raylib programs are required too, under Xvfb, which
+      # xvfb-run starts on a free display (-a) and names in DISPLAY; the
+      # runner has Mesa draw on the CPU, llvmpipe, as there's no GPU.
       - name: End-to-end tests
         env:
           RIG_DEBUGGER_TESTS: required
           RIG_NETWORK_TESTS: required
-        run: bin/run-tests
+          RIG_RAYLIB_TESTS: required
+        run: xvfb-run -a -s "-screen 0 1024x768x24" bin/run-tests
 
       # The same build's tests on a system with glibc's shared libraries
       # alone: debian:stable-slim has no development files, no crt1.o and
@@ -66,7 +96,10 @@ jobs:
       # skip too (the image has no CA certificates, so they couldn't pass);
       # and the tests of rig bindings reading the C library's headers,
       # <stdio.h> and <time.h>, which the image hasn't, skip as well (a
-      # header that includes them needs them, spec 10.10); all ran above.
+      # header that includes them needs them, spec 10.10); and, without
+      # libX11 and libGL and with RIG_RAYLIB_TESTS not passed in, so do the
+      # raylib programs, while the check of the raylib module's bindings
+      # still runs; all ran above.
       - name: End-to-end tests without libc6-dev
         run: >-
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/rig" -w /rig debian:stable-slim
@@ -78,6 +111,24 @@ jobs:
       - name: Build (release)
         run: ./build.sh release
 
+      # package_linux.sh refuses a libraylib.so that needs a newer glibc
+      # than the release rig does, so that raylib never raises the glibc a
+      # release needs; CI doesn't pack, so this makes the same comparison,
+      # with the same release build, on the runner the release is built on,
+      # whether raylib came from the cache or not. Each file's glibc is the
+      # highest GLIBC_x.y among the versions of the names it takes from
+      # glibc (objdump -T), compared as versions (sort -V).
+      - name: raylib's glibc
+        run: |
+          highest() { objdump -T "$1" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -1; }
+          rig=$(highest bin/rig)
+          raylib=$(highest modules/raylib/lib/libraylib.so)
+          echo "rig needs glibc $rig; libraylib.so needs glibc $raylib"
+          if [ "$(printf '%s\n%s\n' "$rig" "$raylib" | sort -V | tail -1)" != "$rig" ]; then
+            echo "::error::modules/raylib/lib/libraylib.so needs glibc $raylib, newer than rig's $rig"
+            exit 1
+          fi
+
       - name: Unit tests (release)
         run: bin/unit-tests --self-test && bin/unit-tests
 
@@ -85,7 +136,8 @@ jobs:
         env:
           RIG_DEBUGGER_TESTS: required
           RIG_NETWORK_TESTS: required
-        run: bin/run-tests
+          RIG_RAYLIB_TESTS: required
+        run: xvfb-run -a -s "-screen 0 1024x768x24" bin/run-tests
 
       # The VS Code extension's checks (editors/vscode/test/check.js): not
       # the compiler's, and needing nothing but the Node the runner has.

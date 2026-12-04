@@ -19,8 +19,12 @@
 #   clang/include/
 #              clang's own headers (stddef.h, stdarg.h...), which rig
 #              bindings gives libclang
-#   modules/   the modules that ship with rig (Preload, Basic, Compiler),
-#              which rig finds in modules/ beside rig (spec 2.14)
+#   modules/   the modules that ship with rig (Preload, Basic, Compiler,
+#              raylib), which rig finds in modules/ beside rig (spec 2.14);
+#              raylib's (spec 10.11) holds its libraries, libraylib.a and
+#              libraylib.so, which scripts/get_raylib.sh builds into
+#              modules/raylib/lib (git-ignored), with raylib.h and raylib's
+#              zlib licence, LICENSE
 #   LICENSE, README.md
 #   LICENSE-LLVM.txt, LICENSE-LLD.txt, LICENSE-CLANG.txt
 #              the licences of LLVM, which rig links statically, of ld.lld,
@@ -44,18 +48,55 @@
 #     compares what it prints with basic_string.out;
 #   - writes the bindings of tests/bindings/resource_headers/header.h with
 #     rig bindings, which loads the archive's stripped libclang and reads
-#     clang's headers in its clang/include, and looks for ok's line in them.
-# Every program imports Preload without asking, hello too, so all three
+#     clang's headers in its clang/include, and looks for ok's line in them;
+#   - builds tests/raylib/colors.rig, which imports raylib and Basic, twice,
+#     statically and with --dynamic raylib, the second with
+#     libraylib.so.620 copied beside it, runs both and compares what each
+#     prints with colors.out: its #run calls raylib through the archive's
+#     libraylib.so while compiling, either way.
+# Every program imports Preload without asking, hello too, so all its
 # builds find the archive's modules/, beside its rig: Preload in each,
-# Compiler and Basic in theirs.
+# Compiler, Basic and raylib in theirs.
+#
+# It refuses to pack, before building anything, without raylib's two
+# libraries in modules/raylib/lib (run scripts/get_raylib.sh first), and,
+# once rig is built, if libraylib.so needs a newer glibc than rig does:
+# the highest GLIBC_x.y among the versions of the names each takes from
+# glibc (objdump -T). The release would then need that glibc, where rig
+# alone runs on an older one: get_raylib.sh links against the glibc of
+# the system it runs on, so build raylib where rig is built, on the
+# release's runner. ci.yml's "raylib's glibc" step makes the same
+# comparison, since CI doesn't pack.
 
 set -e
 cd "$(dirname "$0")/.."
 root=$(pwd)
 archive=dist/rig-linux-x64.tar.gz
 
+for file in libraylib.a libraylib.so; do
+    if [ ! -f "modules/raylib/lib/$file" ]; then
+        echo "package_linux.sh: modules/raylib/lib has no $file; run scripts/get_raylib.sh first" >&2
+        exit 1
+    fi
+done
+
 ./build.sh release
 bin/rig version
+# The highest glibc version the file's names need: GLIBC_PRIVATE, which
+# only glibc's own libraries use, isn't a version.
+highest_glibc() {
+    objdump -T "$1" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -1
+}
+rig_glibc=$(highest_glibc bin/rig)
+raylib_glibc=$(highest_glibc modules/raylib/lib/libraylib.so)
+if [ -z "$rig_glibc" ] || [ -z "$raylib_glibc" ]; then
+    echo "package_linux.sh: objdump -T (binutils) found no glibc version in bin/rig or modules/raylib/lib/libraylib.so" >&2
+    exit 1
+fi
+if [ "$(printf '%s\n%s\n' "$rig_glibc" "$raylib_glibc" | sort -V | tail -1)" != "$rig_glibc" ]; then
+    echo "package_linux.sh: modules/raylib/lib/libraylib.so needs glibc $raylib_glibc, newer than rig's $rig_glibc; run scripts/get_raylib.sh on a system whose glibc is no newer than $rig_glibc" >&2
+    exit 1
+fi
 # libclang's file, as build.sh names it beside rig: its SONAME,
 # libclang.so.MAJOR.MINOR, the only libclang.so.* there, as build.sh
 # removes any other first. One more there, put by something else, stops
@@ -134,6 +175,31 @@ if ! (cd "$stage/check" && ./rig bindings "$root/tests/bindings/resource_headers
 fi
 if ! grep -qx 'ok :: (flag: bool, format: \*u8, \.\.) -> s32 #foreign b;' "$stage/check/b.rig"; then
     echo "package_linux.sh: the packed rig's bindings of tests/bindings/resource_headers/header.h have no ok" >&2
+    exit 1
+fi
+
+# A raylib program, from the archive's modules/raylib, linked statically
+# and dynamically, each into a directory of its own, made first, as rig
+# build writes into an existing one only. The dynamic one's must hold the
+# copy of libraylib.so, named by its SONAME, which the program finds there
+# by its RUNPATH; the program runs with it.
+mkdir "$stage/check/static" "$stage/check/dynamic"
+for link in static dynamic; do
+    dynamic=
+    [ "$link" = static ] || dynamic="--dynamic raylib"
+    # shellcheck disable=SC2086 # $dynamic is two words, or none
+    if ! (cd "$stage/check" && ./rig build "$root/tests/raylib/colors.rig" -o "$link/colors" $dynamic \
+        && "$link/colors" > "$link/colors.txt"); then
+        echo "package_linux.sh: the packed rig couldn't build and run tests/raylib/colors.rig ($link)" >&2
+        exit 1
+    fi
+    if ! cmp -s "$stage/check/$link/colors.txt" tests/raylib/colors.out; then
+        echo "package_linux.sh: the packed rig's colors ($link) doesn't print tests/raylib/colors.out" >&2
+        exit 1
+    fi
+done
+if [ ! -f "$stage/check/dynamic/libraylib.so.620" ]; then
+    echo "package_linux.sh: the packed rig's --dynamic raylib didn't copy libraylib.so.620 beside colors" >&2
     exit 1
 fi
 echo "package_linux.sh: wrote $archive"
