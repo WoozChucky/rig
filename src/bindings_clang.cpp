@@ -332,8 +332,9 @@ static bool clang_is_integer(CXTypeKind kind) {
     }
 }
 
-// Whether an integer type of clang_is_integer is signed. Plain char is,
-// on both systems.
+// Whether an integer type of clang_is_integer is signed. Plain char is
+// signed by default on both systems (CXType_Char_S); with -funsigned-char
+// clang gives CXType_Char_U, unsigned.
 static bool clang_is_signed(CXTypeKind kind) {
     return kind == CXType_Char_S || kind == CXType_SChar || kind == CXType_Short || kind == CXType_Int ||
            kind == CXType_Long || kind == CXType_LongLong;

@@ -769,13 +769,34 @@ static bool bindings_written(const Bindings *b, s32 i) {
     return d->outer < 0 || bindings_written(b, d->outer);
 }
 
+// Whether enum `d`'s members' values are unsigned, as its integer type is:
+// a _Bool's are (clang's signed value of true is -1, its one bit
+// sign-extended).
+static bool bindings_members_unsigned(const Bind_Decl *d) {
+    return d->integer && (d->integer->kind == C_BOOL || (d->integer->kind == C_INT && !d->integer->is_signed));
+}
+
+// Whether macro `macro`'s value is enum `e`'s member `m`'s, as Rig writes
+// both: the same integer.
+static bool bindings_macro_is_member(const Bind_Decl *macro, const Bind_Decl *e, const C_Enum_Member *m) {
+    const C_Value *v = &macro->value;
+    if (v->kind != VALUE_INT && v->kind != VALUE_UNSIGNED) return false;
+    if (bindings_members_unsigned(e)) {
+        return v->kind == VALUE_UNSIGNED ? v->u == m->unsigned_value : v->i >= 0 && (u64)v->i == m->unsigned_value;
+    }
+    return v->kind == VALUE_INT ? v->i == m->value : m->value >= 0 && v->u == (u64)m->value;
+}
+
 // What isn't bound (spec 10.10): each declaration's own reason, then what
 // uses a skipped declaration, until nothing more is. A system header's type
 // that none of the header's own declarations needs is left out, said
 // nowhere, before the uses are looked at: one that is needed and skipped is
 // listed, for the declarations its skipping skips. Last, a system header's
 // type that only skipped declarations needed is left out too, so only what
-// is written decides what of the system headers is.
+// is written decides what of the system headers is. And a macro whose value
+// is a written enum's member's of its name, C's #define PROTO_IP PROTO_IP
+// that lets #ifdef test for the member, is left out, said nowhere: the
+// member's constant declares that name with that value already.
 static void bindings_choose_skips(Bindings_Namer *n) {
     Bindings *b = n->b;
     s32 count = (s32)b->decls.count;
@@ -815,6 +836,18 @@ static void bindings_choose_skips(Bindings_Namer *n) {
     for (s32 i = 0; i < count; i++) {
         Bind_Decl *d = &b->decls[i];
         if (d->from_system && !d->skip_reason.count && !n->needed[i]) d->left_out = true;
+    }
+    for (s32 i = 0; i < count; i++) {
+        Bind_Decl *macro = &b->decls[i];
+        if (macro->kind != DECL_MACRO || !bindings_written(b, i)) continue;
+        for (s32 e = 0; e < count && !macro->left_out; e++) {
+            const Bind_Decl *d = &b->decls[e];
+            if (d->kind != DECL_ENUM || !bindings_written(b, e)) continue;
+            for (s64 k = 0; k < d->members.count; k++) {
+                const C_Enum_Member *m = &d->members.data[k];
+                if (string_eq(m->name, macro->c_name) && bindings_macro_is_member(macro, d, m)) macro->left_out = true;
+            }
+        }
     }
 }
 
@@ -1129,8 +1162,10 @@ static bool bindings_check_collisions(Bindings_Namer *n, String library, String 
                 const Bind_Decl *f = &b->decls[first.decl];
                 String first_c = first.member >= 0 ? f->members.data[first.member].name : f->shown_name;
                 // The rename that would part them: the options file's line
-                // that gives either its name, else the first's, by its C
-                // name, with its tag's keyword when that's the name.
+                // that gives either its name, else, by its tag's keyword, a
+                // tag's that is the name, whichever comes first, since one
+                // without a tag renames every declaration of the C name, a
+                // member of it too; else the first's, by its C name.
                 const Bindings_Option *renamed = bindings_rename_of(n, first);
                 if (!renamed) renamed = rename;
                 String part = {};
@@ -1139,12 +1174,20 @@ static bool bindings_check_collisions(Bindings_Namer *n, String library, String 
                                          (int)renamed->line);
                 } else {
                     const char *tag = "";
+                    String target = first_c;
+                    const Bind_Decl *tagged = nullptr;
                     if (first.member < 0 && f->is_tag && n->merged[first.decl] < 0 && f->c_name.count) {
-                        tag = f->kind == DECL_STRUCT ? "struct " : f->kind == DECL_UNION ? "union " : "enum ";
+                        tagged = f;
+                    } else if (name.member < 0 && d->is_tag && n->merged[name.decl] < 0 && d->c_name.count) {
+                        tagged = d;
+                        target = c;
+                    }
+                    if (tagged) {
+                        tag = tagged->kind == DECL_STRUCT ? "struct " : tagged->kind == DECL_UNION ? "union " : "enum ";
                     }
                     part = string_printf(n->a, "rename one with the options file, as in rename %s" STR_FMT " " STR_FMT
                                          "_t",
-                                         tag, STR_ARG(first_c), STR_ARG(first_c));
+                                         tag, STR_ARG(target), STR_ARG(target));
                 }
                 *error = string_printf(n->a, STR_FMT "'s '" STR_FMT "' (%s) and '" STR_FMT
                                        "' (%s) would both be '" STR_FMT "' in Rig; " STR_FMT,
@@ -1639,10 +1682,10 @@ static const char *bindings_enum_type(const Bind_Decl *d) {
     return "s32";
 }
 
-// An enum member's value, signed or not as its integer type is, a _Bool's
-// unsigned (clang's signed value of true is -1, its one bit sign-extended).
+// An enum member's value, signed or not as its integer type is
+// (bindings_members_unsigned).
 static String bindings_member_value(Arena *a, const Bind_Decl *d, const C_Enum_Member *m) {
-    if (d->integer && (d->integer->kind == C_BOOL || (d->integer->kind == C_INT && !d->integer->is_signed))) {
+    if (bindings_members_unsigned(d)) {
         return string_printf(a, "%llu", (unsigned long long)m->unsigned_value);
     }
     return string_printf(a, "%lld", (long long)m->value);
@@ -2018,18 +2061,22 @@ static void bindings_write_function(Bindings_Writer *w, const Bind_Decl *d) {
 }
 
 // A word of the clang arguments as the header comment shows it: as it is,
-// or in double quotes, a quote in it as \", when it holds a space, a quote
-// or a control byte (which a line of the comment can't hold, written \xHH).
+// or in double quotes, a quote in it as \" and a \ as \\, so the quotes
+// read back as they were, when it holds a space, a quote or a control byte,
+// DEL among them (which a line of the comment can't hold, written \xHH).
 static String bindings_shown_argument(Arena *a, String word) {
     bool quoted = !word.count;
-    for (s64 i = 0; i < word.count; i++) quoted = quoted || word.data[i] <= ' ' || word.data[i] == '"';
+    for (s64 i = 0; i < word.count; i++) {
+        quoted = quoted || word.data[i] <= ' ' || word.data[i] == 0x7F || word.data[i] == '"';
+    }
     if (!quoted) return word;
     Array<u8> out = {};
     bindings_append(&out, "\"");
     for (s64 i = 0; i < word.count; i++) {
         u8 c = word.data[i];
         if (c == '"') bindings_append(&out, "\\\"");
-        else if (c < ' ') bindings_append(&out, string_printf(a, "\\x%02x", c));
+        else if (c == '\\') bindings_append(&out, "\\\\");
+        else if (c < ' ' || c == 0x7F) bindings_append(&out, string_printf(a, "\\x%02x", c));
         else array_add(&out, c);
     }
     bindings_append(&out, "\"");

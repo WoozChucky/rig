@@ -759,6 +759,51 @@ TEST(names_collide) {
     CHECK_STR(error, "h.h's 'context' (a function) and 'context_' (a function) would both be 'context_' in Rig; "
                      "rename one with the options file, as in rename context context_t");
 
+    // A member first and a struct of its name after: the rename said is
+    // the struct's, by its tag, since one without a tag would rename both.
+    Bindings m = {};
+    bindings_model_enum(&m, "Kind", int_type, {"Color", "Other"}, {1, 2});
+    s32 color = bindings_model_record(&m, DECL_STRUCT, "Color", 4, 4);
+    bindings_model_field(&m, color, "r", int_type, 0);
+    error = {};
+    CHECK(!bindings_name(&a, &m, str("lib"), &error));
+    CHECK_STR(error, "h.h's 'Color' (an enum member) and 'Color' (a struct) would both be 'Color' in Rig; rename one "
+                     "with the options file, as in rename struct Color Color_t");
+
+    // A macro defined as a member's own name (#define PROTO_IP PROTO_IP),
+    // its value the member's, is left out, said nowhere, signed or not; one
+    // of another value is the header's own and collides.
+    Bindings same = {};
+    bindings_model_enum(&same, "Proto", int_type, {"PROTO_IP", "PROTO_TCP"}, {0, 6});
+    s32 ip = bindings_model_macro(&same, "PROTO_IP", VALUE_INT);
+    same.decls[ip].value.i = 0;
+    bindings_model_enum(&same, "Big", bindings_model_int(&a, 4, false), {"BIG"}, {0xFFFFFFFF});
+    s32 big = bindings_model_macro(&same, "BIG", VALUE_UNSIGNED);
+    same.decls[big].value.u = 0xFFFFFFFF;
+    bindings_model_name(&a, &same);
+    CHECK_STR(bindings_model_body(&a, &same), "Proto :: enum s32 {\n"
+                                              "    PROTO_IP :: 0;\n"
+                                              "    PROTO_TCP :: 6;\n"
+                                              "}\n"
+                                              "\n"
+                                              "PROTO_IP :: 0;\n"
+                                              "PROTO_TCP :: 6;\n"
+                                              "\n"
+                                              "Big :: enum u32 {\n"
+                                              "    BIG :: 4294967295;\n"
+                                              "}\n"
+                                              "\n"
+                                              "BIG :: 4294967295;\n");
+    CHECK_STR(bindings_model_skipped(&a, &same), "");
+    Bindings other = {};
+    bindings_model_enum(&other, "Proto", int_type, {"PROTO_IP"}, {0});
+    s32 two = bindings_model_macro(&other, "PROTO_IP", VALUE_INT);
+    other.decls[two].value.i = 2;
+    error = {};
+    CHECK(!bindings_name(&a, &other, str("lib"), &error));
+    CHECK_STR(error, "h.h's 'PROTO_IP' (an enum member) and 'PROTO_IP' (a macro) would both be 'PROTO_IP' in Rig; "
+                     "rename one with the options file, as in rename PROTO_IP PROTO_IP_t");
+
     Bindings v = {};
     s32 vector2 = bindings_model_record(&v, DECL_STRUCT, "Vector2", 8, 4);
     bindings_model_field(&v, vector2, "x", bindings_model_float(&a, 4), 0);
@@ -1156,11 +1201,15 @@ TEST(header_comment) {
     array_add(&h.clang_args, str("-DX=\"y\""));
     array_add(&h.clang_args, str(""));
     array_add(&h.clang_args, str("-DA=\tb"));
+    array_add(&h.clang_args, str("-DA=x\x7fy"));      // DEL is a control byte too
+    array_add(&h.clang_args, str("-IC:\\My Dir\\"));  // a \ in quotes is \\, so the quote ends it
+    array_add(&h.clang_args, str("-IC:\\inc"));       // and out of them stays as it is
     CHECK_STR(bindings_text(&a, &b, &h),
               "// Bindings of raylib.h for Rig, made by rig bindings 1.2.3: make them again rather than edit them.\n"
               "// library: raylib\n"
               "// options: raylib.options\n"
-              "// clang arguments: -nostdlibinc \"-DNAME=\\\"a b\\\"\" \"-DX=\\\"y\\\"\" \"\" \"-DA=\\x09b\"\n"
+              "// clang arguments: -nostdlibinc \"-DNAME=\\\"a b\\\"\" \"-DX=\\\"y\\\"\" \"\" \"-DA=\\x09b\" "
+              "\"-DA=x\\x7fy\" \"-IC:\\\\My Dir\\\\\" -IC:\\inc\n"
               "//\n"
               "// skipped:\n"
               "//   RAYLIB_H: an empty macro\n"
@@ -2520,12 +2569,22 @@ TEST(check_output_place) {
     CHECK(os_make_directories(locked));
     CHECK(os_write_file(path_join(&a, locked, str("rig.lock")), str("bogus line\n")));
     for (const char *name : names) {
+        // The directory is the last run's too: what it left is removed
+        // first, so a file there now is this check's. (Windows refuses a
+        // name with a ", which so can't be there.)
+        String output = path_join(&a, bindings_test_directory(&a), str(name));
+        String main_file = load_path(&a, output, str("__rig_bindings_check.rig"), HOST_IS_WINDOWS);
+        os_remove_tree(output);
+        os_remove_tree(main_file);
+        CHECK(!os_file_exists(output) && !os_file_exists(main_file));
         String diagnostics = {}, error = {};
         bool ok = bindings_model_check(&a, &b, &diagnostics, &error, {}, name);
         if (!ok) fprintf(stderr, "  %s\n", name);
         CHECK(ok);
         CHECK_STR(diagnostics, "");
         CHECK_STR(error, "");
+        CHECK(!os_file_exists(output));
+        CHECK(!os_file_exists(main_file));
     }
     arena_free(&a);
 }

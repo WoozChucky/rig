@@ -371,7 +371,8 @@ struct Bind_Decl {
     bool left_out;         // not written as a declaration of its own, nor listed as skipped: a typedef
                            // written as its struct, union or enum, or naming Rig's own type of its
                            // name (typedef unsigned char u8); an anonymous member, written in its
-                           // record; a record with no name; a system header's type nothing bound needs
+                           // record; a record with no name; a system header's type nothing bound needs;
+                           // a macro whose value is an enum member's of its name (#define X X)
     s32 outer;             // an anonymous member's, or a record's named after its field: the
                            // top-level record it's written in or after; else -1
 };

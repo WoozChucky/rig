@@ -6113,7 +6113,8 @@ static bool directory_has_prefixed(Arena *a, String dir, const char *prefix) {
 // runner writes first, and must exit 1, print nothing on stdout and that on
 // stderr (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a
 // tests/errors .err), and leave out.rig as it was, and none of the file it
-// writes before renaming it. {} when all that holds, otherwise why not.
+// writes before renaming it. Either way the copy then holds the case's
+// files and out.rig alone. {} when all that holds, otherwise why not.
 static String bindings_case_test(Arena *a, String rig, String name) {
     String source = string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(name));
     String parent = str(".build/tests/bindings");
@@ -6200,6 +6201,20 @@ static String bindings_case_test(Arena *a, String rig, String name) {
             why = str("rig bindings left its out.rig.tmp- file");
         }
     }
+    // The copy holds the case's files and out.rig, and nothing else: the
+    // layout check's main file is never written (Decision 13), nor anything
+    // else beside the output.
+    Array<String> copied = {}, left = {};
+    if (!why.count && os_list_directory(a, source, &copied) && os_list_directory(a, dir, &left)) {
+        array_add(&copied, str("out.rig"));
+        for (s64 i = 0; i < left.count && !why.count; i++) {
+            bool expected = false;
+            for (s64 k = 0; k < copied.count; k++) expected = expected || string_eq(left[i], copied[k]);
+            if (!expected) why = string_printf(a, "rig bindings left " STR_FMT " beside out.rig", STR_ARG(left[i]));
+        }
+    }
+    array_free(&copied);
+    array_free(&left);
     array_free(&words);
     array_free(&argv);
     return why;
