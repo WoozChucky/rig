@@ -10,11 +10,11 @@
 #include "test.h"
 
 // Writes `text` as .build/tests/bindings_unit/NAME.h and reads it into *b,
-// with `arg` as clang's one argument when given. Its result, with clang's
-// errors and the message in *clang_errors and *error; a libclang that
-// doesn't load fails the test, and reads nothing.
+// with `arg` and `arg2` as clang's arguments when given. Its result, with
+// clang's errors and the message in *clang_errors and *error; a libclang
+// that doesn't load fails the test, and reads nothing.
 static bool bindings_test_read(Arena *a, const char *name, const char *text, Bindings *b, String *clang_errors,
-                               String *error, const char *arg = nullptr) {
+                               String *error, const char *arg = nullptr, const char *arg2 = nullptr) {
     *b = {};
     String path = path_join(a, bindings_test_directory(a), string_printf(a, "%s.h", name));
     CHECK(os_write_file(path, str(text)));
@@ -25,6 +25,7 @@ static bool bindings_test_read(Arena *a, const char *name, const char *text, Bin
     if (!loaded) return false;
     Array<String> args = {};
     if (arg) array_add(&args, str(arg));
+    if (arg2) array_add(&args, str(arg2));
     bool ok = bindings_read_header(a, &api, path, args, clang_resource_dir(a), b, clang_errors, error);
     array_free(&args);
     return ok;
@@ -33,9 +34,9 @@ static bool bindings_test_read(Arena *a, const char *name, const char *text, Bin
 // bindings_test_read of a header that must read: clang's errors, if any,
 // are printed, and fail the test.
 static void bindings_test_read_ok(Arena *a, const char *name, const char *text, Bindings *b,
-                                  const char *arg = nullptr) {
+                                  const char *arg = nullptr, const char *arg2 = nullptr) {
     String clang_errors = {}, error = {};
-    bool ok = bindings_test_read(a, name, text, b, &clang_errors, &error, arg);
+    bool ok = bindings_test_read(a, name, text, b, &clang_errors, &error, arg, arg2);
     if (!ok) fprintf(stderr, "  " STR_FMT STR_FMT "\n", STR_ARG(clang_errors), STR_ARG(error));
     CHECK(ok);
 }
@@ -66,6 +67,21 @@ static C_Field bindings_test_field(const Bind_Decl *d, const char *name) {
     fprintf(stderr, "  no field '%s' in '" STR_FMT "'\n", name, STR_ARG(d->c_name));
     CHECK(false);
     return {};
+}
+
+// Whether `text` holds `part`.
+static bool bindings_test_contains(String text, const char *part) {
+    String p = str(part);
+    for (s64 i = 0; i + p.count <= text.count; i++) {
+        if (string_eq(string_slice(text, i, p.count), p)) return true;
+    }
+    return false;
+}
+
+// Whether `text` ends with `end`.
+static bool bindings_test_ends_with(String text, const char *end) {
+    String e = str(end);
+    return text.count >= e.count && string_eq(string_slice(text, text.count - e.count, e.count), e);
 }
 
 // The declaration a C_NAMED type names, or an empty one, failing the test.
@@ -151,8 +167,11 @@ TEST(read_numbers) {
 // with that field and its record as its parent, a struct declared inside
 // another after it, bit-fields with their widths and bit offsets, an
 // unnamed bit-field, a flexible array member, an incomplete struct, a
-// packed one's size, a struct pointing at itself, and a struct declared
-// before its definition, once, where first declared.
+// packed one's size, a struct pointing at itself, a struct declared
+// before its definition, once, where first declared, records with no name
+// that a field holds through a pointer or an array, or that only a typedef
+// of a pointer to it names, and a field's function pointer's parameter
+// names.
 TEST(read_records) {
     Arena a = arena_make();
     Bindings b = {};
@@ -172,7 +191,11 @@ TEST(read_records) {
                           "struct Node { struct Node *next; int value; };\n"
                           "struct Later;\n"
                           "void use_later(struct Later *later);\n"
-                          "struct Later { int x; };\n",
+                          "struct Later { int x; };\n"
+                          "typedef struct Holder { struct { int x; } *ptr; struct { int y; } arr[2]; } Holder;\n"
+                          "typedef struct { int z; } *PFOO;\n"
+                          "typedef struct { int w; } *PBAR, BAR;\n"
+                          "struct Ops { int (*cb)(int level, const char *text); };\n",
                           &b);
 
     s32 anon_index = bindings_test_find(&b, DECL_STRUCT, "Anon");
@@ -276,6 +299,51 @@ TEST(read_records) {
     CHECK(bindings_test_find(&b, DECL_STRUCT, "Later") < bindings_test_find(&b, DECL_FUNCTION, "use_later"));
     CHECK_EQ(bindings_test_decl(&b, DECL_STRUCT, "Later")->fields.count, 1);
     CHECK_EQ(bindings_test_decl(&b, DECL_STRUCT, "Later")->line, 14);
+
+    // A field's record reached through a pointer or an array: the field
+    // and its record name it.
+    s32 holder_index = bindings_test_find(&b, DECL_STRUCT, "Holder");
+    const Bind_Decl *holder = bindings_test_decl(&b, DECL_STRUCT, "Holder");
+    const C_Type *ptr = bindings_test_field(holder, "ptr").type;
+    CHECK(ptr && ptr->kind == C_POINTER);
+    if (ptr && ptr->kind == C_POINTER) {
+        const Bind_Decl *ptr_record = bindings_test_named(&b, ptr->element);
+        CHECK(ptr_record->kind == DECL_STRUCT && !ptr_record->anonymous_member);
+        CHECK_STR(ptr_record->c_name, "");
+        CHECK_EQ(ptr_record->parent, holder_index);
+        CHECK_STR(ptr_record->parent_field, "ptr");
+    }
+    const C_Type *arr = bindings_test_field(holder, "arr").type;
+    CHECK(arr && arr->kind == C_ARRAY);
+    if (arr && arr->kind == C_ARRAY) {
+        const Bind_Decl *arr_record = bindings_test_named(&b, arr->element);
+        CHECK_EQ(arr_record->parent, holder_index);
+        CHECK_STR(arr_record->parent_field, "arr");
+    }
+    // A record only a pointer's typedef names: that typedef is its parent,
+    // with no field; one another typedef names itself has none.
+    s32 pfoo_index = bindings_test_find(&b, DECL_TYPEDEF, "PFOO");
+    const C_Type *pfoo = bindings_test_decl(&b, DECL_TYPEDEF, "PFOO")->type;
+    CHECK(pfoo && pfoo->kind == C_POINTER);
+    if (pfoo && pfoo->kind == C_POINTER) {
+        const Bind_Decl *pfoo_record = bindings_test_named(&b, pfoo->element);
+        CHECK_STR(pfoo_record->c_name, "");
+        CHECK_EQ(pfoo_record->parent, pfoo_index);
+        CHECK_STR(pfoo_record->parent_field, "");
+    }
+    const Bind_Decl *bar_record = bindings_test_named(&b, bindings_test_decl(&b, DECL_TYPEDEF, "BAR")->type);
+    CHECK_EQ(bar_record->parent, -1);
+    const C_Type *pbar = bindings_test_decl(&b, DECL_TYPEDEF, "PBAR")->type;
+    CHECK(pbar && pbar->kind == C_POINTER && pbar->element->kind == C_NAMED &&
+          &b.decls.data[pbar->element->decl] == bar_record);
+
+    // A field's function pointer, its parameters named by its declarator.
+    const C_Type *cb = bindings_test_field(bindings_test_decl(&b, DECL_STRUCT, "Ops"), "cb").type;
+    CHECK(cb && cb->kind == C_POINTER && cb->element->kind == C_FUNCTION && cb->element->params.count == 2);
+    if (cb && cb->kind == C_POINTER && cb->element->params.count == 2) {
+        CHECK_STR(cb->element->params.data[0].name, "level");
+        CHECK_STR(cb->element->params.data[1].name, "text");
+    }
     arena_free(&a);
 }
 
@@ -334,6 +402,7 @@ TEST(read_enums) {
 
     const Bind_Decl *big = bindings_test_decl(&b, DECL_ENUM, "Big");
     CHECK(bindings_test_int(big->integer, 4, HOST_IS_WINDOWS, false));
+    CHECK_EQ(big->members.count, 1);
     if (big->members.count == 1) CHECK_EQ(big->members.data[0].unsigned_value, 0x80000000ull);
     arena_free(&a);
 }
@@ -342,7 +411,8 @@ TEST(read_enums) {
 // different type on each system), static inline, a variable, unnamed
 // parameters, arrays decayed to pointers, a function returning a function
 // pointer, the names of a typedef's and a parameter's function pointer,
-// int f() taking nothing, and long double, which Rig has no type for.
+// int f() taking nothing, long double, which Rig has no type for, and a
+// function and a function pointer of another calling convention than C's.
 TEST(read_functions) {
     Arena a = arena_make();
     Bindings b = {};
@@ -359,7 +429,14 @@ TEST(read_functions) {
                           "typedef void (*Log)(int, const char *, va_list);\n"
                           "void set_cb(int (*cb)(int level, const char *text));\n"
                           "int no_proto();\n"
-                          "long double ld(void);\n",
+                          "long double ld(void);\n"
+                          "#ifdef _WIN32\n"
+                          "void __vectorcall other(int x);\n"
+                          "typedef void (__vectorcall *OtherCb)(int);\n"
+                          "#else\n"
+                          "void __attribute__((ms_abi)) other(int x);\n"
+                          "typedef void (__attribute__((ms_abi)) *OtherCb)(int);\n"
+                          "#endif\n",
                           &b);
     const Bind_Decl *sum = bindings_test_decl(&b, DECL_FUNCTION, "sum");
     CHECK(sum->type && sum->type->variadic && sum->type->params.count == 1);
@@ -431,6 +508,12 @@ TEST(read_functions) {
     const C_Type *ld = bindings_test_decl(&b, DECL_FUNCTION, "ld")->type->result;
     CHECK(ld->kind == C_UNSUPPORTED);
     CHECK_STR(ld->spelling, "long double");
+
+    // Another convention: the function says so; the function pointer is a
+    // type Rig hasn't got.
+    CHECK(!bindings_test_decl(&b, DECL_FUNCTION, "other")->c_calling_convention);
+    const C_Type *other_cb = bindings_test_decl(&b, DECL_TYPEDEF, "OtherCb")->type;
+    CHECK(other_cb && other_cb->kind == C_POINTER && other_cb->element->kind == C_UNSUPPORTED);
     arena_free(&a);
 }
 
@@ -448,8 +531,8 @@ static const Bind_Decl *bindings_test_macro(const Bindings *b, const char *name,
 // floats, a float's at a float's precision; strings, a control byte kept
 // and a zero byte refused; compound literals, nested and through a
 // function-like macro, typed by what they're written with; expressions and
-// macros naming macros and enum members; and the macros that aren't
-// constants, each with its reason.
+// macros naming macros and enum members; a macro defined twice; and the
+// macros that aren't constants, each with its reason.
 TEST(read_macros) {
     Arena a = arena_make();
     Bindings b = {};
@@ -489,7 +572,21 @@ TEST(read_macros) {
                           "#define PTR ((void *)0)\n"
                           "#define LD 1.0L\n"
                           "#define EMPTY\n"
-                          "#define FL(x) (x)\n",
+                          "#define FL(x) (x)\n"
+                          "typedef struct Bits { unsigned a:3; unsigned b:5; int y; } Bits;\n"
+                          "#define BITLIT (Bits){ 9, 1, 2 }\n"
+                          "#define COMMA 1, 2\n"
+                          "#define NEGHEX -0x80000000\n"
+                          "#define FILE_M __FILE__\n"
+                          "#define LINE_M __LINE__\n"
+                          "#define DATE_M __DATE__\n"
+                          "#define TIME_M __TIME__\n"
+                          "#define COUNT_M __COUNTER__\n"
+                          "#define VIA_LINE (LINE_M + 1)\n"
+                          "#define TWICE 1\n"
+                          "#undef TWICE\n"
+                          "int after_twice(void);\n"
+                          "#define TWICE 2\n",
                           &b);
     CHECK_EQ(bindings_test_macro(&b, "ANSWER", VALUE_INT)->value.i, 42);
     CHECK_EQ(bindings_test_decl(&b, DECL_MACRO, "ANSWER")->line, 8);
@@ -541,6 +638,7 @@ TEST(read_macros) {
     }
     // -1 for an unsigned char is 255, C's value.
     const C_Value *wraps = &bindings_test_macro(&b, "WRAPS", VALUE_LITERAL)->value;
+    CHECK_EQ(wraps->elements.count, 4);
     if (wraps->elements.count == 4) CHECK_EQ(wraps->elements.data[0].u, 255);
     // An array field's {...}: a literal with no type of its own.
     const C_Value *row = &bindings_test_macro(&b, "ROW", VALUE_LITERAL)->value;
@@ -550,8 +648,9 @@ TEST(read_macros) {
         CHECK_EQ(row->elements.data[0].type_decl, -1);
         CHECK_EQ(row->elements.data[0].elements.count, 3);
     }
-    // A designator, a brace left out.
-    const char *cant_hold[] = {"DESIG", "ELIDED"};
+    // A designator, a brace left out, a struct with bit-fields (C stores
+    // 1 of the 9 in its 3 bits).
+    const char *cant_hold[] = {"DESIG", "ELIDED", "BITLIT"};
     for (const char *name : cant_hold) {
         const Bind_Decl *m = bindings_test_decl(&b, DECL_MACRO, name);
         CHECK_STR(m->skip_reason, "a compound literal Rig's constants can't hold");
@@ -560,9 +659,15 @@ TEST(read_macros) {
     CHECK_EQ(bindings_test_macro(&b, "EXPR", VALUE_INT)->value.i, 84);
     CHECK_EQ(bindings_test_macro(&b, "ALIAS", VALUE_INT)->value.i, 42);
     CHECK_EQ(bindings_test_macro(&b, "ENUMV", VALUE_INT)->value.i, 1);
-    // A type, a function, a pointer, and an array's literal, which C
-    // initializes no array with.
-    const char *not_constant[] = {"TYPEISH", "FNNAME", "PTR", "ARRAY"};
+    // -0x80000000: C's 0x80000000 is an unsigned int, and so is its
+    // negation.
+    CHECK_EQ(bindings_test_macro(&b, "NEGHEX", VALUE_UNSIGNED)->value.u, 2147483648ull);
+    // A type, a function, a pointer, an array's literal, which C
+    // initializes no array with, a comma's two values, whose line doesn't
+    // compile, and the predefined macros whose value is where or when
+    // they're expanded, through another macro too.
+    const char *not_constant[] = {"TYPEISH", "FNNAME", "PTR",    "ARRAY",   "COMMA",   "FILE_M",
+                                  "LINE_M",  "DATE_M", "TIME_M", "COUNT_M", "VIA_LINE"};
     for (const char *name : not_constant) {
         CHECK_STR(bindings_test_decl(&b, DECL_MACRO, name)->skip_reason, "a macro that isn't a constant");
     }
@@ -570,13 +675,51 @@ TEST(read_macros) {
     CHECK_STR(bindings_test_decl(&b, DECL_MACRO, "EMPTY")->skip_reason, "an empty macro");
     CHECK_STR(bindings_test_decl(&b, DECL_MACRO, "FL")->skip_reason, "a function-like macro");
     CHECK_STR(bindings_test_decl(&b, DECL_MACRO, "CLITERAL")->skip_reason, "a function-like macro");
+
+    // TWICE, defined, #undef'd and defined again after a declaration: one
+    // macro, where first defined, with the value it has at the end.
+    s64 twices = 0;
+    for (s64 i = 0; i < b.decls.count; i++) twices += string_eq(b.decls.data[i].c_name, str("TWICE"));
+    CHECK_EQ(twices, 1);
+    CHECK_EQ(bindings_test_macro(&b, "TWICE", VALUE_INT)->value.i, 2);
+    CHECK_EQ(bindings_test_decl(&b, DECL_MACRO, "TWICE")->line, 47);
+    CHECK(bindings_test_find(&b, DECL_MACRO, "TWICE") < bindings_test_find(&b, DECL_FUNCTION, "after_twice"));
+    arena_free(&a);
+}
+
+// The words after -- reach clang, in the header's reading and in the macro
+// pass: WIDTH, which the header requires, gives AREA its value.
+TEST(read_with_arguments) {
+    Arena a = arena_make();
+    Bindings b = {};
+    bindings_test_read_ok(&a, "arguments",
+                          "#ifndef WIDTH\n"
+                          "#error no WIDTH\n"
+                          "#endif\n"
+                          "#define AREA (WIDTH * 2)\n"
+                          "int f(void);\n",
+                          &b, "-DWIDTH=3");
+    CHECK_EQ(bindings_test_macro(&b, "AREA", VALUE_INT)->value.i, 6);
+    arena_free(&a);
+}
+
+// The user's -Werror makes no error of the macro pass's own lines, each an
+// unused variable: the macros keep their values.
+TEST(read_macros_with_werror) {
+    Arena a = arena_make();
+    Bindings b = {};
+    bindings_test_read_ok(&a, "werror", "#define A 1\n#define B 2.5\nint f(void);\n", &b, "-Wall", "-Werror");
+    CHECK_EQ(bindings_test_macro(&b, "A", VALUE_INT)->value.i, 1);
+    CHECK(bindings_test_macro(&b, "B", VALUE_FLOAT64)->value.f == 2.5);
     arena_free(&a);
 }
 
 // A system header's types are read only as a bound declaration needs
 // them, after the header's own: FILE, only pointed at, its typedef and an
 // incomplete record (bound as struct {}); struct tm, held by value, whole.
-// The system header's functions aren't read.
+// The system header's functions aren't read. A compound literal of a system
+// header's struct isn't a constant Rig's can hold, through a typedef of the
+// header's too.
 TEST(read_system_types) {
     Arena a = arena_make();
     Bindings b = {};
@@ -584,12 +727,16 @@ TEST(read_system_types) {
                           "#include <stdio.h>\n"
                           "#include <time.h>\n"
                           "void f(FILE *file);\n"
-                          "struct Clock { struct tm when; };\n",
+                          "struct Clock { struct tm when; };\n"
+                          "typedef struct tm Tm;\n"
+                          "#define EPOCH (Tm){ 0 }\n"
+                          "#define TM_LIT (struct tm){ 0 }\n",
                           &b);
     s32 f = bindings_test_find(&b, DECL_FUNCTION, "f");
     s32 clock = bindings_test_find(&b, DECL_STRUCT, "Clock");
     CHECK(f == 0 && clock == 1);
-    for (s64 i = 2; i < b.decls.count; i++) CHECK(b.decls.data[i].from_system);
+    CHECK_EQ(bindings_test_find(&b, DECL_MACRO, "TM_LIT"), 4);
+    for (s64 i = 5; i < b.decls.count; i++) CHECK(b.decls.data[i].from_system);
     s32 file = bindings_test_find(&b, DECL_TYPEDEF, "FILE");
     CHECK(file > clock);
     if (file >= 0) {
@@ -604,26 +751,64 @@ TEST(read_system_types) {
     CHECK(tm->from_system && tm->size > 0 && tm->fields.count >= 9);
     CHECK_STR(tm->c_name, "tm");
     CHECK_EQ(bindings_test_find(&b, DECL_FUNCTION, "printf"), -1);
+    const char *system_literals[] = {"EPOCH", "TM_LIT"};
+    for (const char *name : system_literals) {
+        CHECK_STR(bindings_test_decl(&b, DECL_MACRO, name)->skip_reason,
+                  "a compound literal Rig's constants can't hold");
+    }
+    arena_free(&a);
+}
+
+// A system header's record needed whole only after the third pass's sweep
+// has passed it is read by another sweep: Inner, made pointed at by f, is
+// needed whole by Outer, which S's field makes after it.
+TEST(read_system_record_needed_late) {
+    Arena a = arena_make();
+    String sys = path_join(&a, bindings_test_directory(&a), str("sys"));
+    CHECK(os_make_directories(sys));
+    CHECK(os_write_file(path_join(&a, sys, str("sys_nested.h")),
+                        str("struct Inner { int x; };\nstruct Outer { struct Inner in; };\n")));
+    Bindings b = {};
+    bindings_test_read_ok(&a, "late",
+                          "#include <sys_nested.h>\n"
+                          "void f(struct Inner *p);\n"
+                          "struct S { struct Outer o; };\n",
+                          &b, string_cstr(&a, string_printf(&a, "-isystem" STR_FMT, STR_ARG(sys))));
+    const Bind_Decl *inner = bindings_test_decl(&b, DECL_STRUCT, "Inner");
+    CHECK(inner->from_system);
+    CHECK_EQ(inner->size, 4);
+    CHECK_EQ(inner->fields.count, 1);
+    if (inner->fields.count == 1) CHECK_STR(inner->fields.data[0].name, "x");
+    CHECK_EQ(bindings_test_decl(&b, DECL_STRUCT, "Outer")->size, 4);
     arena_free(&a);
 }
 
 // clang's errors, as it prints them, end the reading, and the message
-// names the header as given.
+// names the header as given; its warnings aren't among them. A command line
+// clang refuses before reading anything has no errors, and a message of
+// its own.
 TEST(read_clang_error) {
     Arena a = arena_make();
     Bindings b = {};
     String clang_errors = {}, error = {};
-    CHECK(!bindings_test_read(&a, "error", "#include \"missing.h\"\nint f(void);\n", &b, &clang_errors, &error));
+    CHECK(!bindings_test_read(&a, "error",
+                              "#warning a warning, which rig bindings doesn't print\n"
+                              "#include \"missing.h\"\n"
+                              "int f(void);\n",
+                              &b, &clang_errors, &error));
     CHECK(clang_errors.count > 0 && clang_errors.data[clang_errors.count - 1] == '\n');
-    String text = str("'missing.h' file not found");
-    bool found = false;
-    for (s64 i = 0; i + text.count <= clang_errors.count; i++) {
-        found = found || string_eq(string_slice(clang_errors, i, text.count), text);
-    }
-    CHECK(found);
+    CHECK(bindings_test_contains(clang_errors, "'missing.h' file not found"));
+    CHECK(!bindings_test_contains(clang_errors, "warning"));
     String header = path_join(&a, bindings_test_directory(&a), str("error.h"));
     String expected =
         string_printf(&a, "clang couldn't read " STR_FMT " (above); no bindings were written", STR_ARG(header));
+    CHECK_STR(error, string_cstr(&a, expected));
+
+    CHECK(!bindings_test_read(&a, "refused", "int f(void);\n", &b, &clang_errors, &error, "-o"));
+    CHECK_STR(clang_errors, "");
+    header = path_join(&a, bindings_test_directory(&a), str("refused.h"));
+    expected = string_printf(&a, "clang couldn't read " STR_FMT " with the arguments after --; no bindings were written",
+                             STR_ARG(header));
     CHECK_STR(error, string_cstr(&a, expected));
     arena_free(&a);
 }
@@ -649,22 +834,30 @@ TEST(read_resource_headers_only) {
 }
 
 // Declarations and macros in the translation unit's order, an included
-// header's in its #include's place, though libclang gives every macro
-// before the declarations.
+// header's in its #include's place, though libclang gives every macro, and
+// every macro's expansion and #include, before the declarations; each
+// declaration with its own file. A warning doesn't fail the reading.
 TEST(read_source_order) {
     Arena a = arena_make();
     CHECK(os_write_file(path_join(&a, bindings_test_directory(&a), str("order_inner.h")),
                         str("#define INNER 2\nint inner(void);\n")));
     Bindings b = {};
     bindings_test_read_ok(&a, "order",
+                          "#warning a warning, which rig bindings doesn't print\n"
+                          "int zero(void);\n"
                           "#define FIRST 1\n"
                           "int before(void);\n"
+                          "#define API\n"
+                          "API int second(void);\n"
+                          "#define MID 2\n"
                           "#include \"order_inner.h\"\n"
                           "#define LAST 3\n"
-                          "int after(void);\n",
+                          "int after(int x[MID]);\n",
                           &b);
-    const char *order[] = {"FIRST", "before", "INNER", "inner", "LAST", "after"};
-    CHECK_EQ(b.decls.count, 6);
-    for (s64 i = 0; i < 6 && i < b.decls.count; i++) CHECK_STR(b.decls.data[i].c_name, order[i]);
+    const char *order[] = {"zero", "FIRST", "before", "API", "second", "MID", "INNER", "inner", "LAST", "after"};
+    CHECK_EQ(b.decls.count, 10);
+    for (s64 i = 0; i < 10 && i < b.decls.count; i++) CHECK_STR(b.decls.data[i].c_name, order[i]);
+    CHECK(bindings_test_ends_with(bindings_test_decl(&b, DECL_FUNCTION, "inner")->file, "order_inner.h"));
+    CHECK(bindings_test_ends_with(bindings_test_decl(&b, DECL_FUNCTION, "before")->file, "order.h"));
     arena_free(&a);
 }

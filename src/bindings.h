@@ -100,9 +100,10 @@ Array<String> preload_public_names(Arena *a);
     X(clang_getTranslationUnitCursor) X(clang_visitChildren) X(clang_getCursorKind)                   \
     X(clang_getCursorSpelling) X(clang_getCursorType) X(clang_getCursorLocation)                      \
     X(clang_getCursorExtent) X(clang_getCursorUSR) X(clang_getCanonicalCursor)                        \
-    X(clang_getCursorDefinition) X(clang_Cursor_isNull) X(clang_isExpression)                         \
-    X(clang_getExpansionLocation) X(clang_getFileName) X(clang_Location_isInSystemHeader)             \
-    X(clang_Location_isFromMainFile) X(clang_getNumDiagnostics) X(clang_getDiagnostic)                \
+    X(clang_getCursorDefinition) X(clang_Cursor_isNull) X(clang_isExpression) X(clang_isDeclaration)  \
+    X(clang_getExpansionLocation) X(clang_getFileName) X(clang_getFile) X(clang_File_isEqual)         \
+    X(clang_Location_isInSystemHeader) X(clang_Location_isFromMainFile) X(clang_getNumDiagnostics)    \
+    X(clang_getDiagnostic)                                                                            \
     X(clang_disposeDiagnostic) X(clang_getDiagnosticSeverity) X(clang_getDiagnosticLocation)          \
     X(clang_formatDiagnostic) X(clang_defaultDiagnosticDisplayOptions) X(clang_getCanonicalType)      \
     X(clang_getTypeSpelling) X(clang_getTypeDeclaration) X(clang_getTypedefDeclUnderlyingType)        \
@@ -252,8 +253,11 @@ struct Bind_Decl {
     bool is_tag;           // a struct, union or enum: its name is in C's tag namespace
     bool from_system;      // declared in a system header: bound only when needed (spec 10.10)
     bool anonymous_member; // a record that is a struct's or union's anonymous member
-    s32 parent;            // a record named only by a field, `struct { int x; } pos;`: its record; else -1
-    String parent_field;   //   and that field's name (spec 10.10 names its record after both)
+    s32 parent;            // a record named only by a field, `struct { int x; } pos;` (or `*pos`, `pos[2]`):
+                           // its record; one a typedef names only through a pointer or an array,
+                           // `typedef struct { ... } *PFOO;`: the typedef; else -1
+    String parent_field;   //   and that field's name (spec 10.10 names its record after both); empty
+                           //   for a typedef
     s64 size, align;       // records: clang's, bytes; -2 when incomplete, and for a system
                            // header's record that is only pointed at (bound as struct {})
     Array<C_Field> fields;          // records
@@ -286,7 +290,11 @@ struct Bindings {
 // or fatal, every one of those is in *clang_errors, formatted as clang
 // prints them, each ending in \n, and *error says `clang couldn't read
 // HEADER (above); no bindings were written`; on a crashed parse,
-// *clang_errors is empty and *error says `clang crashed reading HEADER`.
+// *clang_errors is empty and *error says `clang crashed reading HEADER`;
+// on a command line clang refuses before it reads anything, with no
+// diagnostic (a second input, a -o without its file), *clang_errors is
+// empty and *error says `clang couldn't read HEADER with the arguments
+// after --; no bindings were written`.
 // HEADER is `header` as given. The macro pass's errors are never given:
 // they only make their macros not constants.
 bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<String> args,

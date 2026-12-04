@@ -322,18 +322,6 @@ static bool clang_is_signed(CXTypeKind kind) {
            kind == CXType_Long || kind == CXType_LongLong;
 }
 
-// Whether an integer value fits in an integer type of `size` bytes, signed
-// or not: a literal's field gets it as Rig's constant, which must fit,
-// where C would have wrapped it (-1 in an unsigned char is 255).
-static bool clang_fits(C_Value v, s64 size, bool is_signed) {
-    if (v.kind != VALUE_INT && v.kind != VALUE_UNSIGNED) return false;
-    s64 bits = size * 8;
-    u64 max = bits >= 64 ? (is_signed ? (u64)INT64_MAX : UINT64_MAX) : (1ull << (is_signed ? bits - 1 : bits)) - 1;
-    if (v.kind == VALUE_UNSIGNED) return v.u <= max;
-    if (v.i >= 0) return (u64)v.i <= max;
-    return is_signed && (bits >= 64 || v.i >= -(s64)(1ull << (bits - 1)));
-}
-
 // A system header's record that something needs whole, `t` it or an array
 // of it, through any typedefs: the third pass reads its fields. A record
 // that is only pointed at is bound as struct {} (spec 10.10), so what it
@@ -610,10 +598,11 @@ static void clang_declare(Clang_Reader *r, CXCursor c) {
 // The translation unit's order, the header's text with each #include'd
 // file in its place, is the order the first pass makes the Bind_Decls in
 // (spec 10.10 has the declarations so, macros among them). libclang
-// gives the declarations in it, but every macro before them, so the two
-// lists are merged by each cursor's place: the offsets of the #include
-// directives that lead from the header to the cursor's file, then the
-// cursor's own offset in that file, compared one after the other.
+// gives the declarations in it, but every macro (and every other cursor of
+// the preprocessing record) before them, so the two lists are merged by
+// each cursor's place: the offsets of the #include directives that lead
+// from the header to the cursor's file, then the cursor's own offset in
+// that file, compared one after the other.
 
 // The #include offsets leading to each file the translation unit includes
 // (clang_getInclusions), by the file's CXFile.
@@ -660,15 +649,20 @@ static bool clang_place_before(Array<u32> a, Array<u32> b) {
 }
 
 // The bound cursors of the translation unit's top level, the declarations
-// and the macros, merged in its order (each list is in it already), into a
-// new array the caller frees.
+// and the macros' definitions, merged in its order (each list is in it
+// already), into a new array the caller frees. The other cursors of the
+// preprocessing record, a macro's expansion and an #include, which libclang
+// gives among the macros, are neither: in the declarations' list they would
+// break its order.
 static Array<CXCursor> clang_top_level(Clang_Reader *r) {
     const Clang_Api *api = r->api;
     Array<CXCursor> all = clang_children(r, api->clang_getTranslationUnitCursor(r->tu));
     Array<CXCursor> lists[2] = {};  // the declarations, the macros
     for (s64 i = 0; i < all.count; i++) {
-        if (!clang_bound(r, all[i])) continue;
-        array_add(&lists[api->clang_getCursorKind(all[i]) == CXCursor_MacroDefinition], all[i]);
+        CXCursorKind kind = api->clang_getCursorKind(all[i]);
+        bool macro = kind == CXCursor_MacroDefinition;
+        if ((!macro && !api->clang_isDeclaration(kind)) || !clang_bound(r, all[i])) continue;
+        array_add(&lists[macro], all[i]);
     }
     Clang_Includes in = {};
     in.r = r;
@@ -696,11 +690,28 @@ static Array<CXCursor> clang_top_level(Clang_Reader *r) {
     return merged;
 }
 
+// The canonical type `t` is, its arrays' elements and its pointers'
+// targets looked through: the record a field or a typedef of type `t`
+// reaches, when it reaches one.
+static CXType clang_record_held(Clang_Reader *r, CXType t) {
+    CXType held = clang_canonical(r, t);
+    for (;;) {
+        if (held.kind == CXType_ConstantArray || held.kind == CXType_IncompleteArray) {
+            held = clang_canonical(r, r->api->clang_getArrayElementType(held));
+        } else if (held.kind == CXType_Pointer) {
+            held = clang_canonical(r, r->api->clang_getPointeeType(held));
+        } else {
+            return held;
+        }
+    }
+}
+
 // The third pass for a struct or union: its size, alignment and fields
 // from its definition. One without a definition stays incomplete. An
 // anonymous member is a field with no name whose type is its record; a
-// record with no tag and no typedef that a named field has as its type
-// (`struct { int x; } pos;`) gets that field and its record as its parent.
+// record with no tag and no typedef that a named field holds (`struct { int
+// x; } pos;`, or a pointer to it or an array of it) gets that field and its
+// record as its parent.
 static void clang_fill_record(Clang_Reader *r, s32 i) {
     const Clang_Api *api = r->api;
     CXCursor definition = api->clang_getCursorDefinition(r->state[i].cursor);
@@ -712,11 +723,9 @@ static void clang_fill_record(Clang_Reader *r, s32 i) {
     for (s64 k = 0; k < fields.count; k++) {
         CXCursor f = fields[k];
         CXType field_type = api->clang_getCursorType(f);
-        // The record the field holds, itself or as an array's elements.
-        CXType held = clang_canonical(r, field_type);
-        while (held.kind == CXType_ConstantArray || held.kind == CXType_IncompleteArray) {
-            held = clang_canonical(r, api->clang_getArrayElementType(held));
-        }
+        // The record the field holds, itself, as an array's elements or as
+        // a pointer's target.
+        CXType held = clang_record_held(r, field_type);
         CXCursor record = api->clang_getTypeDeclaration(held);
         bool is_record = held.kind == CXType_Record;
         bool anonymous_member = is_record && api->clang_Cursor_isAnonymousRecordDecl(record);
@@ -762,11 +771,22 @@ static void clang_fill_enum(Clang_Reader *r, s32 i) {
 // The third pass for a bound typedef: what it names, as a pointer's target
 // is (a typedef is a name, which needs no system header's record whole: its
 // uses do, clang_type), and, for a function or a pointer to one, its
-// parameters' names, "" for each when it doesn't name them all.
+// parameters' names, "" for each when it doesn't name them all. A record
+// with no tag that it names only through a pointer or an array, which no
+// typedef names itself (`typedef struct { ... } *PFOO;`, which clang calls
+// anonymous), gets the typedef as its parent, with no field.
 static void clang_fill_typedef(Clang_Reader *r, s32 i) {
+    const Clang_Api *api = r->api;
     CXCursor c = r->state[i].cursor;
-    C_Type *type = clang_type(r, r->api->clang_getTypedefDeclUnderlyingType(c), true);
+    CXType under = api->clang_getTypedefDeclUnderlyingType(c);
+    C_Type *type = clang_type(r, under, true);
     r->out->decls[i].type = type;
+    CXType held = clang_record_held(r, under);
+    CXCursor record = api->clang_getTypeDeclaration(held);
+    if (held.kind == CXType_Record && api->clang_Cursor_isAnonymous(record)) {
+        s32 held_decl = clang_tag_decl(r, record);
+        if (r->out->decls[held_decl].parent < 0) r->out->decls[held_decl].parent = i;
+    }
     clang_param_names(r, c, type);
     if (C_Type *f = clang_function_of(type)) {
         for (s64 k = 0; k < f->params.count; k++) array_add(&r->out->decls[i].param_names, f->params[k].name);
@@ -907,37 +927,45 @@ static s32 clang_usr_decl(Clang_Reader *r, CXType t) {
 // A compound literal's initializer list, `list`, of type `type` (as
 // written: a typedef's name, a field's type), into *out as a VALUE_LITERAL
 // (spec 10.10). True only when it's what Rig's constant T.{V1, V2, ...}
-// can hold: a struct of the header's (not a union, nor a system header's),
-// or an array; each initializer, in order, a number clang evaluates for an
-// integer's or a float's field or element (an integer's an integer that
-// fits it), or a {...} of its own for a struct's or an array's, with no
+// can hold: a struct of the header's (not a union, nor a system header's,
+// whatever typedef names it), with no bit-field, which Rig's struct has
+// none of (C stores 1 of a 9 in 3 bits), or an array; each initializer, in
+// order, a number clang evaluates for an integer's or a float's field or
+// element, or a {...} of its own for a struct's or an array's, with no
 // designator (.x = 1, which libclang shows as a reference to the field) and
 // no brace left out, which would give a value to the wrong field. A field
 // that is a pointer, a _Bool or an enum takes none: Rig writes those
-// otherwise than as C's numbers.
+// otherwise than as C's numbers. Each number is C's value for its field,
+// since what the list holds is the initializer converted to the field's
+// type, as C converts it: -1 for an unsigned char is 255.
 static bool clang_literal(Clang_Reader *r, CXCursor list, CXType type, C_Value *out) {
     const Clang_Api *api = r->api;
     *out = {};
     out->kind = VALUE_LITERAL;
     out->type_decl = -1;
     CXType c = clang_canonical(r, type);
-    // The type each initializer is for: a struct's fields' types, but an
-    // unnamed bit-field's, which takes none; an array's element type, `count`
-    // of them.
+    // The type each initializer is for: a struct's fields' types; an
+    // array's element type, `count` of them.
     Array<CXType> slots = {};
     CXType element = {};
     s64 count = 0;
     if (c.kind == CXType_Record) {
-        if (api->clang_getCursorKind(api->clang_getTypeDeclaration(c)) != CXCursor_StructDecl) return false;
+        CXCursor record = api->clang_getTypeDeclaration(c);
+        if (api->clang_getCursorKind(record) != CXCursor_StructDecl) return false;
+        if (api->clang_Location_isInSystemHeader(api->clang_getCursorLocation(record))) return false;
         out->type_decl = clang_usr_decl(r, type);
         if (out->type_decl < 0) return false;
         Array<CXCursor> fields = clang_fields(r, c);
+        bool bit_field = false;
         for (s64 i = 0; i < fields.count; i++) {
-            bool unnamed = clang_text_is(r, api->clang_getCursorSpelling(fields[i]), "");
-            if (api->clang_Cursor_isBitField(fields[i]) && unnamed) continue;
+            bit_field = bit_field || api->clang_Cursor_isBitField(fields[i]);
             array_add(&slots, api->clang_getCursorType(fields[i]));
         }
         array_free(&fields);
+        if (bit_field) {
+            array_free(&slots);
+            return false;
+        }
         count = slots.count;
     } else if (c.kind == CXType_ConstantArray) {
         element = api->clang_getArrayElementType(type.kind == CXType_ConstantArray ? type : c);
@@ -964,8 +992,7 @@ static bool clang_literal(Clang_Reader *r, CXCursor list, CXType type, C_Value *
         } else if (slot_type.kind == CXType_Float || slot_type.kind == CXType_Double) {
             ok = kind != CXCursor_InitListExpr && clang_number(r, e, &v);
         } else if (clang_is_integer(slot_type.kind) && slot_type.kind != CXType_Bool && slot_type.kind != CXType_Enum) {
-            ok = kind != CXCursor_InitListExpr && clang_number(r, e, &v) &&
-                 clang_fits(v, api->clang_Type_getSizeOf(slot_type), clang_is_signed(slot_type.kind));
+            ok = kind != CXCursor_InitListExpr && clang_number(r, e, &v);
         } else {
             ok = false;  // a pointer's, a bool's or an enum's, which Rig's constants don't write as C's numbers
         }
@@ -1067,19 +1094,39 @@ static void clang_macro_value(Clang_Reader *r, s32 i, CXCursor var) {
 // statement) makes an error on its line, and keeps its reason; the others
 // still compile, with no limit on the errors before clang stops
 // (-ferror-limit=0). `args` are the header's own, so the macros mean what
-// they meant there.
+// they meant there, and then -w: no warning of these lines (each variable
+// is unused) becomes an error, though the user's -Werror asks for it.
+// Before the lines, each predefined macro whose value is where or when it
+// is expanded, never the header's (the pass's file name and lines, the
+// day), is made a name nothing declares, so a macro that uses one, itself
+// or through another, is an error on its line: it would be a wrong
+// constant, and __DATE__ would make the bindings' bytes depend on the day
+// they're made.
+static const char *const clang_place_macros[] = {"__FILE__", "__FILE_NAME__", "__BASE_FILE__", "__LINE__",
+                                                 "__DATE__", "__TIME__",      "__TIMESTAMP__", "__COUNTER__",
+                                                 "__INCLUDE_LEVEL__"};
+
 static void clang_macro_pass(Clang_Reader *r, CXIndex index, String header, Array<const char *> args) {
     const Clang_Api *api = r->api;
     if (!r->candidates.count) return;
+    // The lines the unsaved file holds, and whether each has an error.
+    Array<bool> failed = {};
     Array<u8> text = {};
+    for (const char *macro : clang_place_macros) {
+        String line = string_printf(r->a, "#define %s __rig_not_a_constant\n", macro);
+        for (s64 b = 0; b < line.count; b++) array_add(&text, line.data[b]);
+        array_add(&failed, false);
+    }
     for (s64 k = 0; k < r->candidates.count; k++) {
         String name = r->out->decls[r->candidates[k]].c_name;
         String line = string_printf(r->a, "static const __typeof__(" STR_FMT ") __rig_macro_" STR_FMT " = " STR_FMT
                                     ";\n", STR_ARG(name), STR_ARG(name), STR_ARG(name));
         for (s64 b = 0; b < line.count; b++) array_add(&text, line.data[b]);
+        array_add(&failed, false);
     }
     Array<const char *> pass_args = {};
     for (s64 k = 0; k < args.count; k++) array_add(&pass_args, args[k]);
+    array_add(&pass_args, "-w");
     array_add(&pass_args, "-ferror-limit=0");
     array_add(&pass_args, "-include");
     array_add(&pass_args, string_cstr(r->a, path_absolute(r->a, os_current_directory(r->a), header, HOST_IS_WINDOWS)));
@@ -1091,23 +1138,25 @@ static void clang_macro_pass(Clang_Reader *r, CXIndex index, String header, Arra
     array_free(&pass_args);
     if (code != CXError_Success) {
         // Every candidate keeps its reason: none can be evaluated.
+        array_free(&failed);
         array_free(&text);
         return;
     }
-    // The lines of the unsaved file with an error on them, where a macro
-    // expands (a macro naming a type makes `= int;`, the error at the int,
-    // which the macro's own line holds).
-    Array<bool> failed = {};
-    for (s64 k = 0; k < r->candidates.count; k++) array_add(&failed, false);
+    // The lines of the unsaved file with an error where a macro expands
+    // there: an error inside the macro's body is in the header, where it's
+    // spelled, but expanded on the macro's own line (a macro naming a type
+    // makes `= int;`, the error at the int; `#define COMMA 1, 2` makes a
+    // declaration of a `2`).
+    CXFile main_file = api->clang_getFile(tu, name);
     unsigned diagnostics = api->clang_getNumDiagnostics(tu);
     for (unsigned k = 0; k < diagnostics; k++) {
         CXDiagnostic d = api->clang_getDiagnostic(tu, k);
-        CXSourceLocation at = api->clang_getDiagnosticLocation(d);
-        if (api->clang_getDiagnosticSeverity(d) >= CXDiagnostic_Error && api->clang_Location_isFromMainFile(at)) {
-            CXFile in = nullptr;
-            unsigned line = 0, column = 0, offset = 0;
-            api->clang_getExpansionLocation(at, &in, &line, &column, &offset);
-            if (line >= 1 && line <= (unsigned)failed.count) failed[line - 1] = true;
+        CXFile in = nullptr;
+        unsigned line = 0, column = 0, offset = 0;
+        api->clang_getExpansionLocation(api->clang_getDiagnosticLocation(d), &in, &line, &column, &offset);
+        if (api->clang_getDiagnosticSeverity(d) >= CXDiagnostic_Error && api->clang_File_isEqual(in, main_file) &&
+            line >= 1 && line <= (unsigned)failed.count) {
+            failed[line - 1] = true;
         }
         api->clang_disposeDiagnostic(d);
     }
@@ -1151,9 +1200,14 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
         CXTranslationUnit_DetailedPreprocessingRecord | CXTranslationUnit_SkipFunctionBodies, &tu);
     if (code != CXError_Success) {
         // No translation unit, so no diagnostics to say why: a crash, or a
-        // command line clang refused.
+        // command line clang refused before reading anything, which only
+        // the user's words can make it (a second input, a -o without its
+        // file). A word clang doesn't know is a diagnostic, below.
         *error = code == CXError_Crashed ? string_printf(a, "clang crashed reading " STR_FMT, STR_ARG(header))
-                                         : string_printf(a, "clang couldn't read " STR_FMT, STR_ARG(header));
+                                         : string_printf(a,
+                                                         "clang couldn't read " STR_FMT
+                                                         " with the arguments after --; no bindings were written",
+                                                         STR_ARG(header));
         array_free(&clang_args);
         api->clang_disposeIndex(index);
         return false;

@@ -3787,6 +3787,18 @@ static const Command_Case COMMAND_CASES[] = {
      1,
      "VERSION:1:1: error: expected identifier or '('\n"
      "rig: error: clang couldn't read VERSION (above); no bindings were written\n"},
+    // A word after -- that clang doesn't know is clang's error; words it
+    // refuses before reading anything (-o without its file) are rig's.
+    {"rig bindings with a word clang doesn't know",
+     {"bindings", "VERSION", "-o", ".build/tests/b.rig", "--library", "x", "--", "-frobnicate"},
+     1,
+     "error: unknown argument: '-frobnicate'\n"
+     "VERSION:1:1: error: expected identifier or '('\n"
+     "rig: error: clang couldn't read VERSION (above); no bindings were written\n"},
+    {"rig bindings with a command line clang refuses",
+     {"bindings", "VERSION", "-o", ".build/tests/b.rig", "--library", "x", "--", "-o"},
+     1,
+     "rig: error: clang couldn't read VERSION with the arguments after --; no bindings were written\n"},
     // An output ending in .RIG, as any case of .rig, and a library's name
     // starting with '_' and holding digits pass their checks too.
     {"rig bindings with an output ending in .RIG",
