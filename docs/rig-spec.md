@@ -6530,7 +6530,7 @@ It covers the bytes from the one that holds the run's first bit to the next fiel
 
 **Macros' constants.** A macro that is a constant is `NAME :: VALUE;`, untyped, as Rig's literals are (section 3.12), but for a compound literal, which is typed by its struct. An integer is written in decimal, with a `-` when it is negative, `BIGV :: 18446744073709551615;`. A float is written as the shortest of C's `%.1g` to `%.9g` for a `float`, `%.17g` for a `double`, that reads back as the same value, with `.0` added when it has neither a `.` nor an exponent: `PI :: 3.1415927;`, `100.0`, `1e-05`; an infinite one or a NaN, which Rig can't write, is skipped, `a float Rig can't write`. A string is a Rig string literal (section 2.10), `\n`, `\t`, `\r`, `\\` and `\"` escaped and every other byte from 0x20 up as it is, its UTF-8 included; one with another byte below 0x20 is skipped, `a string Rig's literals can't write`. A compound literal is `T.{V1, V2, ...}`, a struct field's own `{ ... }` as `.{ ... }` and an array field's as `.[ ... ]`: `NESTED :: Rect.{.{1, 2}, .{3, 4}};`.
 
-**One file for each system.** `rig bindings` writes the bindings of the system it runs on, which are the same on both for a header whose types don't depend on the system. A header whose bindings differ between Windows and Linux (a `long`, which is 4 bytes on Windows and 8 on Linux, as raylib 6.2's `long GetFileModTime(const char *fileName);` returns; a `wchar_t`; an enum with a value from 0x80000000 up, which Windows' C makes a negative `int`; a system header's struct) is bound on each, into a file for each, which a module loads by the system it is built for (section 4.9). From `struct Sizes { long l; int i; };`, `rig bindings` writes `Sizes :: struct { l: s32; i: s32; }` on Windows and `Sizes :: struct { l: s64; i: s32; }` on Linux, after their comments:
+**One file for each system.** `rig bindings` writes the bindings of the system it runs on, unless `--target` names another (below), which are the same on both for a header whose types don't depend on the system. A header whose bindings differ between Windows and Linux (a `long`, which is 4 bytes on Windows and 8 on Linux, as raylib 6.2's `long GetFileModTime(const char *fileName);` returns; a `wchar_t`; an enum with a value from 0x80000000 up, which Windows' C makes a negative `int`; a system header's struct) is bound for each, into a file for each, which a module loads by the system it is built for (section 4.9). From `struct Sizes { long l; int i; };`, `rig bindings` writes `Sizes :: struct { l: s32; i: s32; }` on Windows and `Sizes :: struct { l: s64; i: s32; }` on Linux, after their comments:
 
 ```rig file=sizes_windows.rig
 Sizes :: struct {
@@ -6674,7 +6674,21 @@ A struct is named as the header comment names it, its typedef's name when it is 
 
 **#run and rig check.** A `#run` calls raylib's functions through the dynamic library, whether the program links it statically or not (section 7.6): those that need no window, `ColorToHSV` say, since a `#run` that opened one would open it while compiling. `rig check` reads no library file unless a `#run` calls raylib.
 
-**The bindings** are `raylib.h`'s, written on either system for each with `--target` (section 10.10, **One file for each system**), with `raylib.options`, which holds only comments. The two differ only in their comments and in `GetFileModTime`, whose C `long` is `s32` in `raylib_windows.rig` and `s64` in `raylib_linux.rig`. The module's README has the two commands; `bin/run-tests` runs them on both systems and fails when what they write isn't the committed files, byte for byte, but for the version on the first line, which a release changes.
+**The bindings** are `raylib.h`'s, written on either system for each with `--target` (section 10.10, **One file for each system**), with `raylib.options`, which holds only comments. The two differ only in their comments and in `GetFileModTime`, whose C `long` is `s32` in `raylib_windows.rig` and `s64` in `raylib_linux.rig`. The module's README has the two commands; `bin/run-tests` runs them on both systems and fails when what they write isn't the committed files, byte for byte, but for the version on the first line, which a release changes. A program that keeps `GetFileModTime` as a value writes its type for each system, since a procedure type converts to no other (section 3.15):
+
+```rig fragment
+#import "raylib";
+
+// The time a file was last changed, an s64 on either system.
+modified :: (path: *u8) -> s64 {
+    #if OS == .WINDOWS {
+        mod_time: (*u8) -> s32 #c_call = GetFileModTime;
+    } else {
+        mod_time: (*u8) -> s64 #c_call = GetFileModTime;
+    }
+    return mod_time(path);
+}
+```
 
 **Another raylib.** A project's own `modules/raylib`, or a library its lock names `raylib`, takes the place of rig's, as any module of rig's but Preload (section 2.14).
 

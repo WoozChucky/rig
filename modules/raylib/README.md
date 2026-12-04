@@ -42,13 +42,13 @@ A function that needs a window, or the OpenGL context one makes, would open it w
 
 ## Its names
 
-The module's public names are `raylib.h`'s, as `rig bindings` writes them (spec 10.10), in `raylib_windows.rig` and `raylib_linux.rig`: the structs (`Color`, `Vector2`, `Rectangle`, `Camera3D`, ...), the enums, with each member also a constant of its own (`KEY_SPACE`, `FLAG_WINDOW_RESIZABLE`), the colours and the other macros' constants (`RED`, `RAYWHITE`, `PI`), and the 618 functions, each with C's types, an `int` as `s32` (so `IsKeyDown(KEY_SPACE)`, as in C). Two are left out, `TraceLogCallback` and `SetTraceLogCallback`, which take a `va_list`, which Rig can't pass; the files' header comments list them, with the macros left out. And `raylib`, the library itself, is public, so a program may declare others of its exports, such as rlgl's, `rlDrawRenderBatchActive :: () #foreign raylib;`.
+The module's public names are `raylib.h`'s, as `rig bindings` writes them (spec 10.10), in `raylib_windows.rig` and `raylib_linux.rig`: the structs (`Color`, `Vector2`, `Rectangle`, `Camera3D`, ...), the enums, with each member also a constant of its own (`KEY_SPACE`, `FLAG_WINDOW_RESIZABLE`), the colours and the other macros' constants (`RED`, `RAYWHITE`, `PI`), and the 618 functions, each with C's types, an `int` as `s32` (so `IsKeyDown(KEY_SPACE)`, as in C). Two declarations are left out: `TraceLogCallback`, the type of a callback that takes a `va_list`, which Rig can't pass, and `SetTraceLogCallback`, which takes one; the files' header comments list them, with the macros left out. And `raylib`, the library itself, is public, so a program may declare others of its exports, such as rlgl's, `rlDrawRenderBatchActive :: () #foreign raylib;`.
 
 The system libraries raylib calls (`opengl32`, `gdi32`, `winmm`, `user32` and `shell32` on Windows; `GL`, `X11`, `m`, `pthread`, `dl` and `rt` on Linux) are the module's own, `#scope_module`: a program doesn't see them.
 
 ### With Basic
 
-raylib's `PI` is a `float32`, and Basic's (`modules/Basic`) a `float64`. A program that imports both may use neither as `PI`: `'PI' is both Basic's (at ...) and raylib's (at ...); import one by name, as in B :: #import "Basic";` (spec 2.14). Everything else of the two is used as ever. Import one by name as well, and name its `PI` through it:
+raylib's `PI` is 3.1415927, `float32`'s nearest value, and Basic's (`modules/Basic`) is `float64`'s nearest, 3.141592653589793; both are untyped constants. A program that imports both may use neither as `PI`: `'PI' is both Basic's (at ...) and raylib's (at ...); import one by name, as in B :: #import "Basic";` (spec 2.14). Everything else of the two is used as ever. Import one by name as well, and name its `PI` through it:
 
 ```rig
 #import "Basic";

@@ -126,7 +126,7 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
    - The two differ only in `GetFileModTime :: (fileName: *u8) -> s32` (Windows) or `-> s64` (Linux), and in the `clang arguments:` line. That's raylib 6.2's `long`, which spec 10.10 (`:6533`) already names.
    - The output has 618 foreign procedures and no renames. It skips only the function-like and empty macros, `TraceLogCallback` (va_list) and `SetTraceLogCallback`.
    - An options file holding only comments is accepted. It's named in the comment's third line and changes nothing else.
-   - Against Basic and Preload, the only shared public name is `PI`: Basic's `math.rig:110` is float64, raylib's float32. Spec 2.14's "Two imports" rule (`:407`) makes a use of it an error only when the program imports both.
+   - Against Basic and Preload, the only shared public name is `PI`: both are untyped constants, Basic's `math.rig:110` float64's nearest value, raylib's float32's. Spec 2.14's "Two imports" rule (`:407`) makes a use of it an error only when the program imports both.
 6. **The module's shape, proven on both hosts.**
    - `#scope_module` inside an `#if` branch is `#scope_module can't be in an #if's branch, for now`.
    - `raylib :: #library "lib/raylib";` comes first, then an `#if` that loads one bindings file, then `#scope_module`, then an `#if` of the system libraries. That shape works, and the private system libraries are still linked.

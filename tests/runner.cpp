@@ -312,7 +312,11 @@
 // named by their absolute paths. rig bindings must exit 0, print nothing,
 // and write the committed file byte for byte, but for the version on its
 // first line, which the release commit changes (same_but_bindings_version).
-// Each is reported as `modules/raylib/FILE is what rig bindings writes`.
+// Each is reported as `modules/raylib/FILE is what rig bindings writes`,
+// after the check's own check (raylib_bindings_check_test), reported as
+// `the bindings check passes a version alone and fails any other byte`: a
+// copy of raylib_linux.rig with another version passes it, and one with a
+// byte changed in its clang arguments or its bindings fails it.
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
@@ -6366,6 +6370,24 @@ static bool same_but_bindings_version(String written, String committed) {
            string_eq(string_slice(written, we, written.count - we), string_slice(committed, ce, committed.count - ce));
 }
 
+// Why `written`, a bindings file rig bindings wrote, isn't modules/raylib's
+// committed `file`, `committed`: {} when it is, but for its version
+// (same_but_bindings_version); otherwise the first line that differs, the
+// committed version put in the written file's first line, so a version
+// alone never reads as the difference, and how to write the files again.
+static String bindings_difference(Arena *a, const char *file, String written, String committed) {
+    if (same_but_bindings_version(written, committed)) return {};
+    s64 ws = 0, we = 0, cs = 0, ce = 0;
+    if (bindings_version_at(written, &ws, &we) && bindings_version_at(committed, &cs, &ce)) {
+        written = string_printf(a, STR_FMT STR_FMT STR_FMT, STR_ARG(string_slice(written, 0, ws)),
+                                STR_ARG(string_slice(committed, cs, ce - cs)),
+                                STR_ARG(string_slice(written, we, written.count - we)));
+    }
+    String what = string_printf(a, "modules/raylib/%s", file);
+    return string_printf(a, STR_FMT "; run the commands in modules/raylib/README.md",
+                         STR_ARG(first_difference(a, string_cstr(a, what), written, committed)));
+}
+
 // One of modules/raylib's bindings files, `file`, written again for
 // `target`, clang's name of its system, as the module's README says:
 // `RIG bindings RAYLIB_H -o .build/tests/raylib/FILE --library raylib
@@ -6376,7 +6398,8 @@ static bool same_but_bindings_version(String written, String committed) {
 // no directory that isn't there, and last run's output is removed, so a
 // file that isn't written can't pass. {} when rig bindings exits 0, prints
 // nothing, and writes the committed file (same_but_bindings_version);
-// otherwise why not, naming the first line that differs.
+// otherwise why not, naming the first line that differs
+// (bindings_difference).
 static String raylib_bindings_test(Arena *a, String rig, const char *file, const char *target) {
     String dir = str(".build/tests/raylib");
     String output = string_printf(a, STR_FMT "/%s", STR_ARG(dir), file);
@@ -6415,24 +6438,59 @@ static String raylib_bindings_test(Arena *a, String rig, const char *file, const
     if (!os_read_file(a, committed_path, &committed)) {
         return string_printf(a, "can't read " STR_FMT, STR_ARG(committed_path));
     }
-    if (same_but_bindings_version(written, committed)) return {};
-    // The first line that differs, the committed version put in the written
-    // file's first line, so a version alone never reads as the difference.
-    s64 ws = 0, we = 0, cs = 0, ce = 0;
-    if (bindings_version_at(written, &ws, &we) && bindings_version_at(committed, &cs, &ce)) {
-        written = string_printf(a, STR_FMT STR_FMT STR_FMT, STR_ARG(string_slice(written, 0, ws)),
-                                STR_ARG(string_slice(committed, cs, ce - cs)),
-                                STR_ARG(string_slice(written, we, written.count - we)));
+    return bindings_difference(a, file, written, committed);
+}
+
+// The bindings check's own check, which only a release or a stale file
+// would reach otherwise: on copies of the committed raylib_linux.rig, a
+// version alone changed on line 1 passes it, and a byte changed in the
+// `// clang arguments:` line or in the bindings fails it. With the version
+// changed too, the bindings' change is still the difference the message
+// names, with how to write the files again.
+static String raylib_bindings_check_test(Arena *a) {
+    String path = path_join(a, path_join(a, rig_modules, str("raylib")), str("raylib_linux.rig"));
+    String committed = {};
+    if (!os_read_file(a, path, &committed)) return string_printf(a, "can't read " STR_FMT, STR_ARG(path));
+    s64 vs = 0, ve = 0;
+    if (!bindings_version_at(committed, &vs, &ve)) {
+        return str("modules/raylib/raylib_linux.rig's first line names no version");
     }
-    String what = string_printf(a, "modules/raylib/%s", file);
-    return string_printf(a, STR_FMT "; run the commands in modules/raylib/README.md",
-                         STR_ARG(first_difference(a, string_cstr(a, what), written, committed)));
+    String versioned = string_printf(a, STR_FMT "9.9.9" STR_FMT, STR_ARG(string_slice(committed, 0, vs)),
+                                     STR_ARG(string_slice(committed, ve, committed.count - ve)));
+    String why = bindings_difference(a, "raylib_linux.rig", versioned, committed);
+    if (why.count) return string_printf(a, "with version 9.9.9 on line 1: " STR_FMT, STR_ARG(why));
+
+    const char *arguments = "--target=x86_64-pc-linux-gnu";
+    String argued = replace_all(a, committed, arguments, str("--target=x86_64-pc-linux-gnv"));
+    if (string_eq(argued, committed)) return string_printf(a, "raylib_linux.rig has no %s", arguments);
+    if (same_but_bindings_version(argued, committed)) return str("a changed clang arguments line passes");
+
+    const char *line = "GetFileModTime :: (fileName: *u8) -> s64 #foreign raylib;";
+    s64 at = find_from(committed, 0, str(line));
+    if (at < 0) return string_printf(a, "raylib_linux.rig has no \"%s\"", line);
+    String changed = replace_all(a, versioned, line, str("GetFileModTime :: (fileName: *u8) -> s32 #foreign raylib;"));
+    if (same_but_bindings_version(changed, committed)) return str("a changed GetFileModTime passes");
+    s64 number = 1;
+    for (s64 i = 0; i < at; i++) number += committed.data[i] == '\n';
+    String expected = string_printf(a,
+                                    "modules/raylib/raylib_linux.rig line %lld: expected \"GetFileModTime :: (fileName: "
+                                    "*u8) -> s32 #foreign raylib;\", got \"%s\"; run the commands in "
+                                    "modules/raylib/README.md",
+                                    (long long)number, line);
+    why = bindings_difference(a, "raylib_linux.rig", changed, committed);
+    if (!string_eq(why, expected)) {
+        return string_printf(a, "a changed GetFileModTime's message is \"" STR_FMT "\", expected \"" STR_FMT "\"",
+                             STR_ARG(why), STR_ARG(expected));
+    }
+    return {};
 }
 
 // The raylib section: the module's two committed bindings files, each
 // written again for its own system on either host, since one host's clang
-// writes the other's with --target (spec 10.10).
+// writes the other's with --target (spec 10.10), and the check's own check.
 static void raylib_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+    report("the bindings check passes a version alone and fails any other byte", raylib_bindings_check_test(a), passed,
+           failed);
     report("modules/raylib/raylib_windows.rig is what rig bindings writes",
            raylib_bindings_test(a, rig, "raylib_windows.rig", "x86_64-pc-windows-msvc"), passed, failed);
     report("modules/raylib/raylib_linux.rig is what rig bindings writes",
