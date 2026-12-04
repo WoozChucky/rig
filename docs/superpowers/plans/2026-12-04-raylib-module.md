@@ -41,7 +41,7 @@
   - `docs/rig-spec.md` is the source of truth, and each task changes it in the commit that changes the behaviour. The changes are 2.14 (`:319`, `:555`), 10.1 (`:5765`), 10.6 (`:6098`), 10.10 (`:6533`), and a new **10.11 The raylib module** before Appendix A (`:6648`). No grammar, directive or command changes.
   - `site/features.md` (a new bullet after C interop, `:43`), `site/install.md` (`:76-77`, Requirements `:198-204`), exactly one new `README.md` line (after `:88`), `CONTRIBUTING.md` (Building `:9-37`, Tests `:90-115`, Releasing `:126-148`), and `third_party/README.md`.
   - The VS Code grammar doesn't change: there's no new directive. Its check still runs.
-  - Every new script, runner function and rule gets a comment in its file's style: what it does, its edge cases, and why. Fix any comment this change makes wrong, such as the package scripts' headers and `third_party/README.md:18`.
+  - Every new script, runner function and rule gets a comment in its file's style: what it does, its edge cases, and why. Fix any comment this change makes wrong, such as the package scripts' headers, `third_party/README.md:18`, and `runner.cpp:1649`'s "as raylib's will be (#259)" above `sdk_compile_command`.
 - **Both hosts, debug and release, for every commit.** Run Windows before the push and Linux right after. The debugger, network and raylib tests must PASS, not SKIP.
   - **Windows** (PowerShell, cwd `C:\dev\rig-wt\259`):
     ```powershell
@@ -52,7 +52,7 @@
     .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS='required'; $env:RIG_NETWORK_TESTS='required'; $env:RIG_RAYLIB_TESTS='required'; .\bin\run-tests.exe
     node editors/vscode/test/check.js
     ```
-  - **Linux** (WSL, `~/rig-wt/259`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/259 issue/259-raylib-module`. `get_raylib.sh` needs X11's headers (Question 1). Then, from Git Bash:
+  - **Linux** (WSL, `~/rig-wt/259`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/259 issue/259-raylib-module`. `get_raylib.sh` needs X11's headers, which are installed (Settled 1). Then, from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
     set -e
@@ -155,7 +155,7 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
 9. **The pipeline today:**
    - CI is Linux-only by policy (`ci.yml:1-2`). Its job is `linux` (`ci.yml:11-93`), with `sudo apt-get install` already used for gdb (`:44-48`). Its slim Debian run (`:59-73`) has no X11 and no GL.
    - The release's Windows job is GitHub's `windows-latest`, which needs no debugger (`release.yml:178-254`). In both release jobs `Pack` (`:146-147`, `:227-228`) comes before the tests, and the Linux job's gdb step (`:153-154`) after `Pack`.
-   - The package scripts copy `modules` whole (`package_windows.bat:72`, `package_linux.sh:84`), and the installers replace `modules` whole (`install.sh:391`, `install.ps1:304`). So shipping needs no installer change.
+   - The package scripts copy `modules` whole (`package_windows.bat:72`, `package_linux.sh:84`), and the installers replace `modules` whole (`site/public/install.sh:391`, `site/public/install.ps1:304`). So shipping needs no installer change.
    - There's no self-hosted Windows runner.
 10. **The runner:**
     - Its sections are called from `main` (`runner.cpp:10330-10336`). `report` is at `:4569`, `run_within` at `:925`, and `TIMEOUT` (60 s) at `:702`.
@@ -252,9 +252,9 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
      - On a wrong pixel or a window that isn't ready, it prints why and calls `exit(1)`.
      - The runner builds it static and `--dynamic raylib` and runs both. It isn't interpreted: an interpreted window would open in `unit-tests`, beside which no Mesa is.
    - **Builds:**
-     - Each goes to `.build/tests/raylib/static/NAME` or `dynamic/NAME`, with the directories made first (Fact 8).
+     - Each goes to `.build/tests/raylib/NAME/static/NAME` or `NAME/dynamic/NAME`, each program's two directories emptied (`os_remove_tree`) and made first (Fact 8). Shared directories would break the next check: `window`'s Mesa DLLs, copied beside it, would be in `colors`' `static/` on the next run.
      - After `--dynamic`, the directory holds `raylib.dll` / `libraylib.so.620` and no other library. After a static build, it holds none.
-     - Every program runs by its absolute path, prints its `.out` exactly, writes nothing to stderr, and exits 0, all within `TIMEOUT`.
+     - Every built program runs by its absolute path, prints its `.out` exactly, writes nothing to stderr, and exits 0, all within `TIMEOUT`. The interpreted run has `INTERPRETED_TIMEOUT`, as `case_interpreted_test` does.
    - **Gates:**
      - `RIG_RAYLIB_TESTS=required` makes every unmet need a failure, `WHY (RIG_RAYLIB_TESTS is required)`. Otherwise the program is `SKIP tests/raylib/NAME: WHY`, counted as skipped.
      - Both programs need the host's two files in `rig_modules/raylib/lib`. Otherwise: `modules/raylib/lib has no raylib.dll; run scripts\get_raylib.bat` (`.sh` on Linux).
@@ -268,8 +268,9 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
 11. **CI and the release:**
     - **The `ci.yml` `linux` job:**
       - The gdb step becomes `System packages`: `gdb libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev xvfb libgl1 libglx-mesa0 libgl1-mesa-dri`.
-      - A `Cache raylib` step caches `modules/raylib/lib`, keyed `raylib-6.2-linux-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh') }}`.
+      - A `Cache raylib` step caches `modules/raylib/lib`, keyed `raylib-6.2-linux-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh') }}`. It and `Get raylib` come after `System packages`, since `get_raylib.sh` needs the X11 headers.
       - A `Get raylib` step runs on a miss: `scripts/get_raylib.sh && git diff --exit-code -- modules/raylib`. That proves the committed `raylib.h` and `LICENSE` are the pinned release's.
+      - A `raylib's glibc` step, after `Build` and `Get raylib`, always runs, cache hit or not. It makes the same comparison `package_linux.sh` makes: the highest `GLIBC_x.y` of `libraylib.so` against `bin/rig`'s (`objdump -T`), failing as the package script would. CI never runs the package scripts, so without this step noble's result would first show in the release's dry run after merge.
       - Both end-to-end steps get `RIG_RAYLIB_TESTS: required` and `xvfb-run`.
       - The slim Debian run passes nothing, and its raylib programs SKIP (no X11). Its bindings check still runs.
     - **`release.yml`:**
@@ -324,11 +325,11 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
   The missing-header message is: `get_raylib.sh: X11's development headers are missing (X11/Xlib.h); on Debian and Ubuntu: sudo apt install libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev`.
 - [ ] **Step 2: Write `get_raylib.bat`**, in `get_llvm.bat`'s style: `curl.exe -fL`, `certutil`, `%SystemRoot%\System32\tar.exe`, and `:find_msvc`. It writes `fltused.c` with `echo`, makes the seven import libraries, compiles both object sets, and runs `lld-link /lib` and `/dll` (Decision 8). Every step is followed by `|| goto failed`.
 - [ ] **Step 3: Run both** (Global Constraints). Expected on Windows: exit 0, `raylib.lib` about 3.8 MB and `raylib.dll` about 1.9 MB, and `git status` showing `modules/raylib/raylib.h` and `LICENSE` new.
-  - If `C:\Program Files\LLVM\bin\llvm-objdump.exe` exists, `llvm-objdump -p modules\raylib\lib\raylib.dll | findstr "DLL Name"` lists only `gdi32 winmm user32 shell32 ucrtbase kernel32`.
+  - The pinned LLVM has `llvm-objdump.exe` (`C:\dev\rig\deps\llvm-windows\bin`, that is `%RIG_LLVM_DIR%\bin`): `llvm-objdump -p modules\raylib\lib\raylib.dll | findstr "DLL Name"` lists only `gdi32 winmm user32 shell32 ucrtbase kernel32`.
   - Expected on Linux: `readelf -d modules/raylib/lib/libraylib.so` shows `SONAME [libraylib.so.620]` and NEEDED `libX11.so.6 libm.so.6 libc.so.6`.
   - Both hosts: `cmp modules/raylib/raylib.h tests/bindings/raylib/header.h` succeeds.
 - [ ] **Step 4: See them fail cleanly.**
-  - Run `get_raylib.sh` where the headers are missing: in WSL before the packages are installed (Question 1), or else a scratch copy of the script that checks for `X11/NoSuchHeader.h`. Expected: the Step 1 message, exit 1, and `lib/` untouched.
+  - Run `get_raylib.sh` where a header is missing. WSL has the packages now (Settled 1), so use a scratch copy of the script (under `~/rig-scratch`) that checks for `X11/NoSuchHeader.h`. Expected: the Step 1 message, exit 1, and `lib/` untouched.
   - Corrupt the pinned SHA by one digit in a scratch copy of the script. Expected: `doesn't match the pinned checksum`, exit 1.
 - [ ] **Step 5: Run the full test commands on both hosts.** Nothing has changed yet, so all pass. Commit, push and update `## Changed`: `Build raylib 6.2 from source with get_raylib`.
 
@@ -349,7 +350,7 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
 **Interfaces:**
 - Consumes: Task 1's `modules/raylib/raylib.h`.
 - Produces:
-  - `static String raylib_bindings_test(Arena *a, String rig, const char *file, const char *target)`. It runs Decision 4's command for `file`, with `rig_modules`' `raylib/raylib.h` and `raylib/raylib.options` by absolute path and `-o .build/tests/raylib/FILE`. It returns `{}` when rig exits 0 with nothing printed and the file equals the committed one under Decision 6. Otherwise it says why, naming the first differing line and `run the commands in modules/raylib/README.md`.
+  - `static String raylib_bindings_test(Arena *a, String rig, const char *file, const char *target)`. It runs Decision 4's command for `file`, with `rig_modules`' `raylib/raylib.h` and `raylib/raylib.options` by absolute path and `-o .build/tests/raylib/FILE`, the directory made first, since rig bindings won't write into a missing one (`bindings_write_failure_test`). It returns `{}` when rig exits 0 with nothing printed and the file equals the committed one under Decision 6. Otherwise it says why, naming the first differing line and `run the commands in modules/raylib/README.md`.
   - `static bool same_but_bindings_version(String written, String committed)`, Decision 6's comparison.
   - The two report names: `modules/raylib/raylib_windows.rig is what rig bindings writes` and `modules/raylib/raylib_linux.rig is what rig bindings writes`.
 
@@ -390,7 +391,7 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
 **Files:**
 - Create: `tests/raylib/colors.rig`, `colors.out`, `colors.gdb`, `colors.gdb.expect`, `colors.cdb` and `colors.cdb.expect`.
 - Modify:
-  - `tests/runner.cpp`: the header comment, `raylib_tests`, and the helpers below. `#include "../src/library.cpp"`, with what it needs, if that compiles cleanly in the runner; otherwise look in spec 10.6's five directories directly, as `system_library_find` does;
+  - `tests/runner.cpp`: the header comment, `raylib_tests`, and the helpers below. `#include "../src/library.cpp"`, with what it needs, if that compiles cleanly in the runner; otherwise look in spec 10.6's five directories directly, as `system_library_find` does. What it needs is more than it looks: `library_host_rules` calls `linux_libc_candidates`, which is in `src/link.cpp`, and `library.cpp` includes `link.h`, which includes `llvm_backend.h` and `ir.h`;
   - `CONTRIBUTING.md`: a `tests/raylib/` bullet, and `RIG_RAYLIB_TESTS` beside the debugger and network paragraph.
 
 **Interfaces:**
@@ -405,8 +406,8 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
 - [ ] **Step 2: Write the runner's part for `colors`**, without the debugger. Build, then run it before `get_raylib` in a fresh worktree, or with `lib/` renamed. Expected: `SKIP tests/raylib/colors: modules/raylib/lib has no raylib.dll; run scripts\get_raylib.bat`. With `RIG_RAYLIB_TESTS=required` it is a FAIL with the same reason.
 - [ ] **Step 3: With the libraries, run it.** Expected PASS on both hosts:
   - `rig check` prints nothing;
-  - `static/colors` has no `.dll`/`.so` beside it;
-  - `dynamic/colors` has exactly `raylib.dll` / `libraylib.so.620`;
+  - `colors/static/` holds no `.dll`/`.so`;
+  - `colors/dynamic/` holds exactly `raylib.dll` / `libraylib.so.620`;
   - all three runs print `colors.out`.
 
   Then corrupt `colors.out` by one character and see all three runs report it. Restore it.
@@ -430,15 +431,15 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
 **Interfaces:**
 - Consumes: Task 3's `raylib_program_test` (with `window = true`) and `raylib_gate`.
 - Produces:
-  - `static String display_unavailable(Arena *a, String *mesa)`: `{}` or Decision 9's reason. On Windows `*mesa` is Mesa's directory, absolute; on Linux `{}`;
+  - `static String display_unavailable([[maybe_unused]] Arena *a, String *mesa)`: `{}` or Decision 9's reason. On Windows `*mesa` is Mesa's directory, absolute; on Linux `{}`, where `a` may go unused (`[[maybe_unused]]`, as `normalise_newlines` has it);
   - `raylib_program_test` gains `String mesa` after `window`: when it isn't empty, the two DLLs are copied from it (written for both hosts, so the parameter is used on Linux too);
   - `scripts/get_mesa.bat`: exit 0 and `Mesa 26.3.1's llvmpipe is in DIR`.
 
-- [ ] **Step 1: Write `window.rig`** (Decision 9) and `window.out`, then `get_mesa.bat` (Decision 12). Run `set RIG_MESA_DIR=C:\dev\rig-wt\259\deps\mesa-windows && scripts\get_mesa.bat` (the worktree's git-ignored `deps\`, never the main checkout's). Expected: `opengl32.dll` (139,264 B) and `libgallium_wgl.dll` (61,728,256 B) there.
+- [ ] **Step 1: Write `window.rig`** (Decision 9) and `window.out`, then `get_mesa.bat` (Decision 12). Run `cmd /c 'set "RIG_MESA_DIR=C:\dev\rig-wt\259\deps\mesa-windows" && C:\dev\rig-wt\259\scripts\get_mesa.bat'` (the worktree's git-ignored `deps\`, never the main checkout's). The quotes matter: an unquoted `set X=DIR && ...` puts a trailing space in the value. Expected: `opengl32.dll` (139,264 B) and `libgallium_wgl.dll` (61,728,256 B) there.
 - [ ] **Step 2: Write the runner's part:**
   - set `GALLIUM_DRIVER=llvmpipe` / `LIBGL_ALWAYS_SOFTWARE=1` at the section's start, in `main`'s way (`runner.cpp:10243-10267`);
   - gate `window` on `raylib_unavailable` and then `display_unavailable`;
-  - copy the two DLLs into `static/` and `dynamic/` after the copied-library check and before the runs.
+  - copy the two DLLs into `window/static/` and `window/dynamic/` after the copied-library check and before the runs.
 - [ ] **Step 3: Run it.** Expected PASS: on Windows through Mesa, static and dynamic; in WSL through WSLg with llvmpipe. Then make a scratch copy of `window.rig` that expects `BLUE` at (8, 8), build and run it beside Mesa, and see it print why and exit 1. Delete the copy.
 - [ ] **Step 4: The variables matter.** Temporarily remove the `GALLIUM_DRIVER` line on Windows. The run must still end within `TIMEOUT`, PASS or FAIL, never hang the runner. Note what happens in the PR's `## Limitations` if it fails, then restore the line.
 - [ ] **Step 5: Review Focus 3.** In WSL with `env -u DISPLAY`, and on Windows with `RIG_MESA_DIR` pointing at an empty scratch directory, expected `SKIP tests/raylib/window: …`, and a FAIL with `RIG_RAYLIB_TESTS=required`. Commit `Test a raylib window on Mesa's software OpenGL`. Push, and update `## Changed`.
@@ -468,10 +469,11 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
 - [ ] **Step 3: Run both package scripts on both hosts.** Expected `wrote dist/…`.
   - The zip and tar.gz each grow by about 2 MB: compare with `main`'s.
   - Then rename `modules/raylib/lib` away. Expected: the refusal, and no archive.
-  - In WSL the glibc check fails: the local `.so` needs 2.43 (Fact 4). Expected: the refusal names both versions. On noble it passes, which Step 4's CI run proves, so note the local failure in the PR.
+  - In WSL the glibc check fails: the local `.so` needs 2.43 (Fact 4). Expected: the refusal names both versions. On noble it should pass. Step 4's CI run proves that through ci.yml's `raylib's glibc` step, since CI doesn't run the package scripts. Note the local failure in the PR.
 - [ ] **Step 4: Push and watch CI.** `linux` must show:
   - the packages installed;
   - `Get raylib` (a cache miss), then a hit on a rerun;
+  - `raylib's glibc` passing on noble;
   - `tests/raylib/window` PASS under `xvfb-run`;
   - in the slim run, `SKIP tests/raylib/colors … 'X11'` and both bindings checks PASS.
 
