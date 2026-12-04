@@ -1011,9 +1011,11 @@ static void clang_fill_function(Clang_Reader *r, s32 i) {
     d->c_calling_convention = api->clang_getFunctionTypeCallingConv(type) == CXCallingConv_C;
     // Its symbol, as clang names it for the linker: its C name, an asm
     // label's name (without the \1 that marks one, which says the name is
-    // the label's as it is), or an overloadable function's mangled name,
-    // which C has no way to write. (A calling convention's decorations,
-    // __vectorcall's on Windows, are another convention's, refused anyway.)
+    // the label's as it is), the label #pragma redefine_extname gives it
+    // (an implicit one, which the parse visits), or an overloadable
+    // function's mangled name, which C has no way to write. (A calling
+    // convention's decorations, __vectorcall's on Windows, are another
+    // convention's, refused anyway.)
     String mangling = clang_text(r, api->clang_Cursor_getMangling(c));
     if (mangling.count && mangling.data[0] == '\1') mangling = string_slice(mangling, 1, mangling.count - 1);
     if (clang_has_child(r, c, CXCursor_AsmLabelAttr)) d->symbol = mangling;
@@ -1476,7 +1478,9 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
     CXTranslationUnit tu = nullptr;
     CXErrorCode code = api->clang_parseTranslationUnit2(
         index, string_cstr(a, header), clang_args.data, (int)clang_args.count, nullptr, 0,
-        CXTranslationUnit_DetailedPreprocessingRecord | CXTranslationUnit_SkipFunctionBodies, &tu);
+        CXTranslationUnit_DetailedPreprocessingRecord | CXTranslationUnit_SkipFunctionBodies |
+            CXTranslationUnit_VisitImplicitAttributes,
+        &tu);
     if (code != CXError_Success) {
         // No translation unit, so no diagnostics to say why: a crash, or a
         // command line clang refused before reading anything, which only

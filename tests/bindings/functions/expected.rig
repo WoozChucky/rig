@@ -49,3 +49,4 @@ Inc :: struct {}
 IncT :: Inc;
 by_pointer :: (p: *Inc) #foreign functions;
 versioned :: (x: s32) -> s32 #foreign functions "versioned_v2";
+redefined :: (x: s32) -> s32 #foreign functions "redefined_real";
