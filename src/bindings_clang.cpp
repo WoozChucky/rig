@@ -519,6 +519,15 @@ static String clang_passed_spelling(Clang_Reader *r, CXType t) {
     return string_printf(r->a, STR_FMT "%s*", STR_ARG(target), pointer ? "" : " ");
 }
 
+// Whether C passes a parameter of type `t` as a pointer it decays to: an
+// array's or a function's, a Linux va_list (an array of one
+// __va_list_tag) among them.
+static bool clang_decays(Clang_Reader *r, CXType t) {
+    CXTypeKind kind = clang_canonical(r, t).kind;
+    return kind == CXType_ConstantArray || kind == CXType_IncompleteArray || kind == CXType_VariableArray ||
+           kind == CXType_DependentSizedArray || kind == CXType_FunctionProto || kind == CXType_FunctionNoProto;
+}
+
 // A function's type as C_FUNCTION: its parameters' types (clang_param_type),
 // unnamed (its declarations name them), each with C's spelling of it and
 // its size, its result, and whether it takes C's '...' after them. A
@@ -533,9 +542,10 @@ static C_Type *clang_function_type(Clang_Reader *r, CXType t) {
         CXType arg = api->clang_getArgType(t, (unsigned)i);
         p.type = clang_param_type(r, arg);
         // As C passes it: an array or a function as a pointer, of the
-        // host's size, which rig bindings writes the bindings of.
-        p.spelling = clang_passed_spelling(r, arg);
-        p.size = p.type->kind == C_POINTER ? (s64)sizeof(void *) : api->clang_Type_getSizeOf(arg);
+        // host's size, which rig bindings writes the bindings of. A va_list
+        // is spelt so on every system, not as what it is on this one.
+        p.spelling = p.type->kind == C_VA_LIST ? str("va_list") : clang_passed_spelling(r, arg);
+        p.size = clang_decays(r, arg) ? (s64)sizeof(void *) : api->clang_Type_getSizeOf(arg);
         array_add(&f->params, p);
     }
     C_Type *result = clang_type(r, api->clang_getResultType(t), false);

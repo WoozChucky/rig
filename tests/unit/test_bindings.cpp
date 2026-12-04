@@ -1494,7 +1494,10 @@ static void bindings_options_model(Arena *a, Bindings *b) {
 // its C name for #foreign, of a struct and its typedef, which its uses
 // follow, of a macro and of an enum's member, in the enum and as its
 // constant; and a rename with a tag beside one without for one name, each
-// for its own declaration.
+// for its own declaration. Then, on models of their own: a line with a tag
+// beside one of the other kind without; a type line taking away its C
+// type's reason to be skipped; renames and skips through typedefs; and a
+// procedure type given to a result, and a type to a renamed function.
 TEST(options_apply) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1583,6 +1586,180 @@ TEST(options_apply) {
                                                 "put: it uses 'u8', which is skipped\n"
                                                 "flush: it uses 'GLvoid', which is skipped\n");
     array_free(&options);
+
+    // A line with a tag takes the place of one without a tag of the other
+    // kind, whatever their order: a skip of a function and its struct's
+    // rename, or a rename of both and the struct's skip. On Windows the
+    // options file's path has a \, which its name is after.
+    //   struct stat { long long st_size; };
+    //   int stat(const char *path);
+    struct Tagged {
+        const char *text, *skipped, *body;
+    };
+    const Tagged tagged[] = {
+        {"skip stat\nrename struct stat stat_t\n", "stat: skipped by my.options:1\n",
+         "stat_t :: struct {\n    st_size: s64;\n}\n"},
+        {"rename struct stat stat_t\nskip stat\n", "stat: skipped by my.options:2\n",
+         "stat_t :: struct {\n    st_size: s64;\n}\n"},
+        {"rename stat file_stat\nskip struct stat\n", "stat: skipped by my.options:2\n",
+         "file_stat :: (path: *u8) -> s32 #foreign lib \"stat\";\n"},
+        {"skip struct stat\nrename stat file_stat\n", "stat: skipped by my.options:1\n",
+         "file_stat :: (path: *u8) -> s32 #foreign lib \"stat\";\n"},
+    };
+    for (const Tagged &c : tagged) {
+        Bindings two = {};
+        s32 st = bindings_model_record(&two, DECL_STRUCT, "stat", 8, 8);
+        bindings_model_field(&two, st, "st_size", bindings_model_int(&a, 8, true), 0);
+        bindings_model_function_decl(
+            &two, "stat",
+            bindings_model_function(&a, bindings_model_int(&a, 4, true), false,
+                                    {{"path", bindings_model_pointer(&a, bindings_model_char(&a))}}));
+        CHECK(bindings_test_options(&a, c.text, &options, &error));
+        CHECK(bindings_apply_options(&a, &two, str(HOST_IS_WINDOWS ? "dir\\my.options" : "dir/my.options"), options,
+                                     &error));
+        bindings_model_name(&a, &two);
+        CHECK_STR(bindings_model_skipped(&a, &two), c.skipped);
+        CHECK_STR(bindings_model_body(&a, &two), c.body);
+        array_free(&options);
+    }
+
+    // A parameter, a result and a field given a type have none of their C
+    // types' reasons to be skipped: a va_list, and long double.
+    //   struct F { int n; long double big; };
+    //   void vlog(const char *fmt, va_list args);
+    //   long double ld(void);
+    Bindings reasons = {};
+    C_Type *long_double = bindings_model_unsupported(&a, "long double");
+    s32 big = bindings_model_record(&reasons, DECL_STRUCT, "F", 32, 16);
+    bindings_model_field(&reasons, big, "n", bindings_model_int(&a, 4, true), 0);
+    bindings_model_field(&reasons, big, "big", long_double, 128);
+    bindings_model_function_decl(&reasons, "vlog",
+                                 bindings_model_function(&a, nullptr, false,
+                                                         {{"fmt", bindings_model_pointer(&a, bindings_model_char(&a))},
+                                                          {"args", bindings_model_type(&a, C_VA_LIST)}}));
+    bindings_model_function_decl(&reasons, "ld", bindings_model_function(&a, long_double, false));
+    CHECK(bindings_test_options(&a, "type vlog.args *void\ntype ld.return float64\ntype F.big float64\n", &options,
+                                &error));
+    CHECK(bindings_apply_options(&a, &reasons, str("my.options"), options, &error));
+    bindings_model_name(&a, &reasons);
+    CHECK_STR(bindings_model_skipped(&a, &reasons), "");
+    CHECK_STR(bindings_model_body(&a, &reasons), "F :: struct {\n"
+                                                 "    n: s32;\n"
+                                                 "    big: float64;\n"
+                                                 "}\n"
+                                                 "\n"
+                                                 "vlog :: (fmt: *u8, args: *void) #foreign lib;\n"
+                                                 "ld :: () -> float64 #foreign lib;\n");
+    array_free(&options);
+
+    // A struct written under its typedef's name takes its own rename first,
+    // then its typedef's; and a typedef of a struct's own name, which keeps
+    // its tag for a use of it, is left out when both are renamed, as it is
+    // when neither is, and listed once when both are skipped.
+    //   typedef struct Pair_s { int a, b; } Pair_t;
+    //   int UsePair(Pair_t pair);
+    //   struct X { int x; };
+    //   typedef struct X X;
+    //   void useX(struct X *x);
+    //   void useX2(X *x);
+    struct Renamed {
+        const char *text, *skipped, *body;
+    };
+    const char *xs = "Y :: struct {\n"
+                     "    x: s32;\n"
+                     "}\n"
+                     "\n"
+                     "useX :: (x: *Y) #foreign lib;\n"
+                     "useX2 :: (x: *Y) #foreign lib;\n";
+    const Renamed renamed[] = {
+        {"rename Pair_t P\nrename X Y\n", "",
+         string_cstr(&a, string_printf(&a,
+                                       "P :: struct {\n"
+                                       "    a: s32;\n"
+                                       "    b: s32;\n"
+                                       "}\n"
+                                       "\n"
+                                       "UsePair :: (pair: P) -> s32 #foreign lib;\n"
+                                       "\n%s",
+                                       xs))},
+        {"rename Pair_t P\nrename struct Pair_s Q\nrename X Y\n", "",
+         string_cstr(&a, string_printf(&a,
+                                       "Q :: struct {\n"
+                                       "    a: s32;\n"
+                                       "    b: s32;\n"
+                                       "}\n"
+                                       "\n"
+                                       "UsePair :: (pair: Q) -> s32 #foreign lib;\n"
+                                       "\n%s",
+                                       xs))},
+        {"skip X\nskip Pair_t\n",
+         "Pair_t: skipped by my.options:2\n"
+         "UsePair: it uses 'Pair_t', which is skipped\n"
+         "X: skipped by my.options:1\n"
+         "useX: it uses 'X', which is skipped\n"
+         "useX2: it uses 'X', which is skipped\n",
+         ""},
+    };
+    for (const Renamed &c : renamed) {
+        Bindings pairs = {};
+        C_Type *int_type = bindings_model_int(&a, 4, true);
+        s32 pair = bindings_model_record(&pairs, DECL_STRUCT, "Pair_s", 8, 4);
+        bindings_model_field(&pairs, pair, "a", int_type, 0);
+        bindings_model_field(&pairs, pair, "b", int_type, 32);
+        s32 pair_t = bindings_model_typedef(&pairs, "Pair_t", bindings_model_named(&a, pair));
+        bindings_model_function_decl(
+            &pairs, "UsePair",
+            bindings_model_function(&a, int_type, false, {{"pair", bindings_model_named(&a, pair_t)}}));
+        s32 x = bindings_model_record(&pairs, DECL_STRUCT, "X", 4, 4);
+        bindings_model_field(&pairs, x, "x", int_type, 0);
+        s32 x_t = bindings_model_typedef(&pairs, "X", bindings_model_named(&a, x));
+        bindings_model_function_decl(
+            &pairs, "useX",
+            bindings_model_function(&a, nullptr, false, {{"x", bindings_model_pointer(&a, bindings_model_named(&a, x))}}));
+        bindings_model_function_decl(
+            &pairs, "useX2",
+            bindings_model_function(&a, nullptr, false,
+                                    {{"x", bindings_model_pointer(&a, bindings_model_named(&a, x_t))}}));
+        CHECK(bindings_test_options(&a, c.text, &options, &error));
+        CHECK(bindings_apply_options(&a, &pairs, str("my.options"), options, &error));
+        bindings_model_name(&a, &pairs);
+        CHECK_STR(bindings_model_skipped(&a, &pairs), c.skipped);
+        CHECK_STR(bindings_model_body(&a, &pairs), c.body);
+        array_free(&options);
+    }
+
+    // A result given a procedure type is written in parentheses, as C's
+    // is; and a renamed function given a type is checked by its Rig name.
+    //   int (*get_cb(void))(int x);
+    //   int IsKeyDown(int key);
+    Bindings results = {};
+    C_Type *int_type = bindings_model_int(&a, 4, true);
+    s32 get_cb = bindings_model_function_decl(
+        &results, "get_cb",
+        bindings_model_function(
+            &a, bindings_model_pointer(&a, bindings_model_function(&a, int_type, false, {{"x", int_type}})), false));
+    results.decls[get_cb].result_spelling = str("int (*)(int)");
+    results.decls[get_cb].result_size = 8;
+    s32 key_down =
+        bindings_model_function_decl(&results, "IsKeyDown", bindings_model_function(&a, int_type, false, {{"key", int_type}}));
+    results.decls[key_down].type->params[0].spelling = str("int");
+    results.decls[key_down].type->params[0].size = 4;
+    results.decls[key_down].result_spelling = str("int");
+    results.decls[key_down].result_size = 4;
+    CHECK(bindings_test_options(&a,
+                                "type get_cb.return (x:s32)->s32#c_call\n"
+                                "rename IsKeyDown is_key_down\n"
+                                "type IsKeyDown.key u32\n",
+                                &options, &error));
+    CHECK(bindings_apply_options(&a, &results, str("my.options"), options, &error));
+    bindings_model_name(&a, &results);
+    CHECK_STR(bindings_model_body(&a, &results), "get_cb :: () -> ((x:s32)->s32#c_call) #foreign lib;\n"
+                                                 "is_key_down :: (key: u32) -> s32 #foreign lib \"IsKeyDown\";\n");
+    CHECK(bindings_check_quiet(&a, &results, path_join(&a, bindings_test_directory(&a), str("options_results.rig")),
+                               str("lib"), bindings_model_text(&a, &results), &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "");
+    array_free(&options);
     arena_free(&a);
 }
 
@@ -1594,6 +1771,7 @@ TEST(options_apply) {
 //   enum E { KEY_A = 65 };
 //   #define M 1
 //   union U { int i; };
+//   typedef void V;
 static void bindings_options_errors_model(Arena *a, Bindings *b) {
     C_Type *int_type = bindings_model_int(a, 4, true);
     bindings_model_function_decl(b, "f", bindings_model_function(a, int_type, false, {{"x", int_type}}));
@@ -1607,6 +1785,7 @@ static void bindings_options_errors_model(Arena *a, Bindings *b) {
     bindings_model_macro(b, "M", VALUE_INT);
     s32 u = bindings_model_record(b, DECL_UNION, "U", 4, 4);
     bindings_model_field(b, u, "i", int_type, 0);
+    bindings_model_typedef(b, "V", bindings_model_type(a, C_VOID));
 }
 
 // Decision 14's mistakes found once the header is read, each with its
@@ -1615,7 +1794,8 @@ static void bindings_options_errors_model(Arena *a, Bindings *b) {
 // enum's member, which skip can't leave out alone; a parameter or a field
 // it hasn't, an unnamed parameter's argN for a named one; a type for what
 // isn't a function, a struct or a union, for a result of void, and for a
-// bit-field; and a field two names reach, given two types.
+// bit-field; a field two names reach, given two types; and a rename of a
+// typedef that names void, which Rig writes as void itself.
 TEST(options_apply_errors) {
     Arena a = arena_make();
     struct Case {
@@ -1645,6 +1825,7 @@ TEST(options_apply_errors) {
         {"type Bits.a u8\n", "dir/my.options:1: 'Bits.a' is a bit-field, which has no field of its own in Rig"},
         {"type S.a s32\ntype T.a s32\n", "dir/my.options:2: 'T.a' is given a type on line 1 already"},
         {"skip f\nskip Missing\n", "dir/my.options:2: h.h declares no 'Missing'"},
+        {"rename V W\n", "dir/my.options:1: 'V' names void, which Rig writes as itself, so it can't be renamed"},
     };
     for (const Case &c : cases) {
         Bindings b = {};
@@ -1658,7 +1839,8 @@ TEST(options_apply_errors) {
     }
     // What the model has is found: a union's field, a struct's through its
     // typedef, an unnamed parameter's argN, a result, an enum's member
-    // renamed, a struct and a function of one name parted by the tag.
+    // renamed, a struct and a function of one name parted by the tag; and
+    // each written as its line says.
     Bindings b = {};
     bindings_options_errors_model(&a, &b);
     bindings_model_function_decl(&b, "g",
@@ -1671,6 +1853,27 @@ TEST(options_apply_errors) {
                                 &options, &error));
     CHECK(bindings_apply_options(&a, &b, str("dir/my.options"), options, &error));
     CHECK_STR(error, "");
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_skipped(&a, &b), "Bits: skipped by my.options:6\n");
+    CHECK_STR(bindings_model_body(&a, &b), "f :: (x: s32) -> u32 #foreign lib;\n"
+                                           "v :: () #foreign lib;\n"
+                                           "\n"
+                                           "T :: struct {\n"
+                                           "    a: u32;\n"
+                                           "}\n"
+                                           "\n"
+                                           "Letters :: enum s32 {\n"
+                                           "    key_a :: 65;\n"
+                                           "}\n"
+                                           "\n"
+                                           "key_a :: 65;\n"
+                                           "M :: 0;\n"
+                                           "\n"
+                                           "U :: union {\n"
+                                           "    i: u32;\n"
+                                           "}\n"
+                                           "\n"
+                                           "g :: (arg1: u32) #foreign lib;\n");
     array_free(&options);
     arena_free(&a);
 }
@@ -1943,7 +2146,9 @@ TEST(check_diagnostics) {
 // header's order, and the layouts not compared then (S's is 8 bytes in C,
 // 4 in Rig, but only its field is said); a type of C's size, an enum's for
 // an int, or a float's of four bytes for an int's, passes, and with only
-// those the check is clean.
+// those the check is clean; a parameter or result of a C type with no size
+// is said so, a flexible array member isn't, and the article before a size
+// is English's.
 TEST(check_type_option) {
     Arena a = arena_make();
     Bindings b = {};
@@ -2011,6 +2216,54 @@ TEST(check_type_option) {
     CHECK(bindings_model_check(&a, &fine, &diagnostics, &error));
     CHECK_STR(diagnostics, "");
     CHECK_STR(error, "");
+    array_free(&options);
+
+    // A parameter and a result of a struct C declares but doesn't define,
+    // passed by value, have no size in C (the reader's -2, clang's
+    // CXTypeLayoutError_Incomplete): each is said so, and its function's
+    // skip given. A flexible array member has none either, and isn't said.
+    // Sizes of 11, 18 and 11000 bytes read "an", 110 "a".
+    Bindings sizes = {};
+    s32 inc = bindings_model_decl(&sizes, DECL_STRUCT, "Inc");
+    s32 fs = bindings_model_function_decl(
+        &sizes, "f", bindings_model_function(&a, nullptr, false, {{"s", bindings_model_named(&a, inc)}}));
+    s32 gs = bindings_model_function_decl(&sizes, "g", bindings_model_function(&a, bindings_model_named(&a, inc), false));
+    sizes.decls[fs].type->params[0].spelling = str("struct Inc");
+    sizes.decls[fs].type->params[0].size = -2;
+    sizes.decls[gs].result_spelling = str("struct Inc");
+    sizes.decls[gs].result_size = -2;
+    s32 flex = bindings_model_record(&sizes, DECL_STRUCT, "Flex", 4, 4);
+    bindings_model_field(&sizes, flex, "n", int_type, 0);
+    bindings_model_field(&sizes, flex, "data", bindings_model_array(&a, int_type, 0), 32);
+    sizes.decls[flex].fields[1].spelling = str("int[]");
+    sizes.decls[flex].fields[1].size = -2;
+    s32 odd = bindings_model_record(&sizes, DECL_STRUCT, "Odd", 11139, 1);
+    const s64 lengths[] = {11, 18, 110, 11000};
+    const char *const odd_names[] = {"a", "b", "c", "d"};
+    s64 at = 0;
+    for (s64 k = 0; k < 4; k++) {
+        bindings_model_field(&sizes, odd, odd_names[k], bindings_model_array(&a, bindings_model_char(&a), lengths[k]),
+                             at * 8);
+        sizes.decls[odd].fields[k].spelling = string_printf(&a, "char[%lld]", (long long)lengths[k]);
+        sizes.decls[odd].fields[k].size = lengths[k];
+        at += lengths[k];
+    }
+    CHECK(bindings_read_options(&a, str("o.txt"),
+                                str("type f.s *void\ntype g.return *void\ntype Flex.data [0]s32\n"
+                                    "type Odd.a u8\ntype Odd.b u8\ntype Odd.c u8\ntype Odd.d u8\n"),
+                                &options, &error));
+    CHECK(bindings_apply_options(&a, &sizes, str("o.txt"), options, &error));
+    bindings_model_name(&a, &sizes);
+    CHECK(!bindings_model_check(&a, &sizes, &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "o.txt:1: 'f.s' is 'struct Inc' in C, which has no size; skip it with the options file, as "
+                     "in skip f\n"
+                     "o.txt:2: 'g.return' is 'struct Inc' in C, which has no size; skip it with the options file, "
+                     "as in skip g\n"
+                     "o.txt:4: 'Odd.a' is an 11-byte 'char[11]' in C, but 'u8' is 1 byte\n"
+                     "o.txt:5: 'Odd.b' is an 18-byte 'char[18]' in C, but 'u8' is 1 byte\n"
+                     "o.txt:6: 'Odd.c' is a 110-byte 'char[110]' in C, but 'u8' is 1 byte\n"
+                     "o.txt:7: 'Odd.d' is an 11000-byte 'char[11000]' in C, but 'u8' is 1 byte");
     array_free(&options);
     arena_free(&a);
 }

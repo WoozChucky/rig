@@ -424,11 +424,14 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
 //   raylib.options:3: 'Color' has no field 'alpha'
 //   raylib.options:3: 'IsKeyDown' is a function, not a struct
 //   raylib.options:3: 'Color' is a struct, not a function
+//   raylib.options:3: 'KEY_A' is an enum member, not a function, a struct or a union
 //   raylib.options:3: 'KEY_A' is an enum member, which skip can't leave out alone; skip its enum
+//   raylib.options:3: 'GLvoid' names void, which Rig writes as itself, so it can't be renamed
 //   raylib.options:3: 'CloseWindow' returns void, which 'type' can't change
 //   raylib.options:3: 'Bits.flag' is a bit-field, which has no field of its own in Rig
 //   raylib.options:3: 'Camera3D.up' is given a type on line 2 already
-// the last for a field two names reach, a struct's tag and its typedef's.
+// the last for a field two names reach, a struct's tag and its typedef's; a
+// type line's name must be a function's, a struct's or a union's.
 bool bindings_apply_options(Arena *a, Bindings *b, String shown, Array<Bindings_Option> options, String *error);
 
 // Chooses every bound declaration's Rig name and skips what Rig can't bind
@@ -437,8 +440,9 @@ bool bindings_apply_options(Arena *a, Bindings *b, String shown, Array<Bindings_
 // C_Enum_Member of what is written. The options file's skips and renames
 // (bindings_apply_options) are kept: a struct written under its typedef's
 // name takes the typedef's skip and rename (its own rename first), and a
-// typedef skipped is never left out, so it's listed, and what uses it is
-// skipped. A parameter, result or field the options file gives a type is
+// typedef skipped is left out only as its record, or when it names its
+// record or enum under its own name, whose skip covers it, so one that
+// names Rig's own type or void is listed, and what uses it is skipped. A parameter, result or field the options file gives a type is
 // written with it, its C type no reason to skip what holds it, and no need
 // for a system header's type. `library` is --library's name, which no
 // declaration may have in Rig. False with *error, in the arena, without the
@@ -491,7 +495,8 @@ bool bindings_string_text(Arena *a, String bytes, String *text);
 
 // ---------------------------------------------------------------------------
 // The layout check (bindings_check.cpp): the text checked as Rig before it
-// is written, and its structs' layouts compared with clang's.
+// is written, the options file's types' sizes compared with their C types',
+// and its structs' layouts compared with clang's.
 
 // Checks `text`, the bindings of `b` (named by bindings_name) to be written
 // to `output`, as Rig (spec 10.10), before anything is written: loads and
@@ -508,8 +513,11 @@ bool bindings_string_text(Arena *a, String bytes, String *text);
 // order: a type of another size than C's, which would pass or hold another
 // value than C's, is said, every one, with the options file's line, and then
 // the check is false, with one line for each, joined by "\n", the layouts
-// not compared (a field's own size makes its struct's differ):
+// not compared (a field's own size makes its struct's differ); a parameter
+// or result of a C type with no size, a struct declared but not defined
+// passed by value, has no Rig type C passes alike, and is said so:
 //   raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'u8' is 1 byte
+//   raylib.options:6: 'f.s' is 'struct Inc' in C, which has no size; skip it with the options file, as in skip f
 // Otherwise every struct and union written whole (not an incomplete one,
 // written struct {}) is compared with clang's: its size, its alignment, and
 // each field's offset, a named field's and each run of bit-fields'

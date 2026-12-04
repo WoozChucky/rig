@@ -436,7 +436,8 @@ TEST(read_enums) {
 // function pointer of another calling convention than C's, and a function
 // and a variable declared again more completely, read from their last
 // declaration; and each parameter's type as C spells it as it passes it,
-// an array's or a function's as a pointer, and a result's.
+// an array's or a function's as a pointer, a va_list's as va_list, and a
+// result's.
 TEST(read_functions) {
     Arena a = arena_make();
     Bindings b = {};
@@ -483,6 +484,10 @@ TEST(read_functions) {
     const Bind_Decl *vlog = bindings_test_decl(&b, DECL_FUNCTION, "vlog");
     CHECK(bindings_test_param(vlog, 1) && bindings_test_param(vlog, 1)->kind == C_VA_LIST);
     CHECK(!vlog->type->variadic);
+    // Spelt va_list, and passed as a pointer, on both systems: Linux's is an
+    // array of one 24-byte struct, which C passes as a pointer to it.
+    CHECK_STR(vlog->type->params.data[1].spelling, "va_list");
+    CHECK_EQ(vlog->type->params.data[1].size, 8);
 
     CHECK(bindings_test_decl(&b, DECL_FUNCTION, "helper")->is_static_or_inline);
     const Bind_Decl *global = bindings_test_decl(&b, DECL_VARIABLE, "global_count");

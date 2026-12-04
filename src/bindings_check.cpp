@@ -139,6 +139,21 @@ static String bindings_type_size_line(Arena *a, const Bindings *b, const Binding
                          bindings_bytes(rig_size));
 }
 
+// The line that says a type line's parameter or result is of a C type
+// with no size, a struct C declares but doesn't define, passed by value,
+// in the arena: no Rig type is passed as C passes it, so only a skip of
+// `d`, the function, by its C name, binds the header. `raylib.options:5:
+// 'f.s' is 'struct Inc' in C, which has no size; skip it with the options
+// file, as in skip f`.
+static String bindings_no_size_line(Arena *a, const Bindings *b, const Bind_Decl *d, const Bindings_Option *o,
+                                    String spelling) {
+    return string_printf(a,
+                         STR_FMT ":%d: '" STR_FMT "." STR_FMT "' is '" STR_FMT
+                         "' in C, which has no size; skip it with the options file, as in skip " STR_FMT,
+                         STR_ARG(b->options_shown), (int)o->line, STR_ARG(o->name), STR_ARG(o->member),
+                         STR_ARG(spelling), STR_ARG(d->c_name));
+}
+
 // Adds `line` to `lines`, after a "\n" when there are lines already.
 static void bindings_add_line(Array<u8> *lines, String line) {
     if (lines->count) array_add(lines, (u8)'\n');
@@ -175,8 +190,9 @@ static void bindings_field_sizes(Arena *a, const Bindings *b, const Bind_Decl *d
 
 // Every parameter, result and field the options file gives a type,
 // compared with its C type's size, in the header's order (spec 10.10): one
-// line in `lines` for each of another size. `structs` and `procs` are the
-// output's top-level structs and procedures, by name.
+// line in `lines` for each of another size, or for a parameter or result
+// whose C type has no size. `structs` and `procs` are the output's
+// top-level structs and procedures, by name.
 static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *> *structs, Table<Ast_Proc *> *procs,
                                 Array<u8> *lines) {
     for (s32 i = 0; i < (s32)b->decls.count; i++) {
@@ -194,7 +210,10 @@ static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *>
                 const C_Param *p = &d->type->params.data[k];
                 Type *t = proc->params[k]->type;
                 RIG_ASSERT(t);
-                if (p->type_option && t->size != p->size) {
+                if (!p->type_option) continue;
+                if (p->size < 0) {
+                    bindings_add_line(lines, bindings_no_size_line(a, b, d, p->type_option, p->spelling));
+                } else if (t->size != p->size) {
                     bindings_add_line(lines,
                                       bindings_type_size_line(a, b, p->type_option, p->spelling, p->size, t->size));
                 }
@@ -202,7 +221,9 @@ static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *>
             if (d->result_option) {
                 RIG_ASSERT(proc->results.count == 1 && proc->results[0]->type);
                 Type *t = proc->results[0]->type;
-                if (t->size != d->result_size) {
+                if (d->result_size < 0) {
+                    bindings_add_line(lines, bindings_no_size_line(a, b, d, d->result_option, d->result_spelling));
+                } else if (t->size != d->result_size) {
                     bindings_add_line(lines, bindings_type_size_line(a, b, d->result_option, d->result_spelling,
                                                                      d->result_size, t->size));
                 }

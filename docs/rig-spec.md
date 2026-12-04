@@ -5594,11 +5594,14 @@ The sections defining each construct give its messages. Some of those met most o
 | `rig: error: raylib.options:3: raylib.h declares no 'IsKeyDwn'` | 10.10 |
 | `rig: error: raylib.options:3: 'IsKeyDown' has no parameter 'ky'` | 10.10 |
 | `rig: error: raylib.options:3: 'IsKeyDown' is a function, not a struct` | 10.10 |
+| `rig: error: raylib.options:3: 'KEY_A' is an enum member, not a function, a struct or a union` | 10.10 |
+| `rig: error: raylib.options:3: 'GLvoid' names void, which Rig writes as itself, so it can't be renamed` | 10.10 |
 | `rig: error: raylib.options:3: 'KEY_A' is an enum member, which skip can't leave out alone; skip its enum` | 10.10 |
 | `rig: error: raylib.options:3: 'CloseWindow' returns void, which 'type' can't change` | 10.10 |
 | `rig: error: raylib.options:3: 'Bits.flag' is a bit-field, which has no field of its own in Rig` | 10.10 |
 | `rig: error: the bindings of raylib.h don't check as Rig (above); skip or rename those declarations with the options file` | 10.10 |
 | `rig: error: raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'u8' is 1 byte` | 10.10 |
+| `rig: error: raylib.options:6: 'f.s' is 'struct Inc' in C, which has no size; skip it with the options file, as in skip f` | 10.10 |
 | `rig: error: raylib.h's 'Packed' is 5 bytes in C but 8 in Rig; skip it with the options file, as in skip Packed` | 10.10 |
 | `rig: error: raylib.h's 'Wide' is aligned to 16 bytes in C but 4 in Rig; skip it with the options file, as in skip Wide` | 10.10 |
 | `rig: error: raylib.h's 'Moved' puts 'b' at byte 4 in C but 2 in Rig; skip it with the options file, as in skip Moved` | 10.10 |
@@ -6554,7 +6557,7 @@ rename struct stat stat_t
 
 - `skip NAME` leaves out every declaration and macro of that C name, a struct's, union's or enum's tag among them; `skip struct NAME` (or `union`, `enum`) only the struct, union or enum of that tag. What is left out is listed in the header comment, `TraceLog: skipped by raylib.options:2`, the options file by its file name, and whatever uses it is skipped, as for any skipped declaration: `it uses 'TraceLog', which is skipped`. A struct written under its typedef's name, `typedef struct Pair_s { ... } Pair_t;` being `Pair_t :: struct`, is skipped by that name, `skip Pair_t`, as the layout check's messages (below) say. A typedef left out because it names Rig's own type of its name, or `void`, is listed when it is skipped, and what uses it is skipped too. An enum's member can't be left out of its enum alone: `rig: error: raylib.options:4: 'KEY_A' is an enum member, which skip can't leave out alone; skip its enum`.
 - `type FUNC.PARAM TYPE` writes a function's parameter with the Rig type `TYPE` in place of C's, the parameter named by its C name, or as `argN`, `N` its place from 1, when C leaves it unnamed; `type FUNC.return TYPE` writes the function's result so, and `type STRUCT.FIELD TYPE` a struct's or a union's field, the struct named by its tag or by a typedef's name, the field by its C name, an anonymous member's field too. `TYPE` is one Rig type written without white space, `*Color`, `[4]u8`, `(level:s32,text:*u8)->bool#c_call`: its brackets and parentheses match, and a `,` or a `:` is only inside its parentheses, so it can't reach past its place in the text, as `s32,y:s32` would, adding a parameter: `rig: error: raylib.options:5: 's32,y:s32' isn't one Rig type, as in *Color or [4]u8`. It is written as it is, so it can name the bindings' own types: `type IsKeyDown.key KeyboardKey` writes `IsKeyDown :: (key: KeyboardKey) -> bool #foreign raylib;`, which a program calls as `IsKeyDown(.KEY_A)`; a result that is a procedure type is written in parentheses, as C's is. The parameter, result or field then has none of its C type's reasons to be skipped, and needs none of a system header's types: `type SetTraceLogCallback.callback *void` binds a function whose C parameter is a pointer to a function that takes a `va_list`. A result of `void` and a bit-field, which has no field of its own (above), can't be given a type. The layout check (below) says when a type isn't of its C type's size.
-- `rename NAME RIG_NAME` gives the declarations of that C name the Rig name `RIG_NAME`: a function, which keeps its C name as its `#foreign` string, `close_window :: () #foreign raylib "CloseWindow";`, a struct, union, enum or typedef, whose uses are written with the new name, a macro, or an enum's member, in its enum and as its constant; `rename struct NAME RIG_NAME` (or `union`, `enum`) renames only the struct, union or enum of that tag. `RIG_NAME` is an identifier, and not one Rig keeps for itself, `main` or one starting with `__rig_`, as `--library`'s name may not be: `rig: error: raylib.options:6: 'context' is a Rig keyword; a name needs another`. So two declarations that would have one name are parted, `rename struct stat stat_t`, and a name Rig would give a trailing `_` can be chosen.
+- `rename NAME RIG_NAME` gives the declarations of that C name the Rig name `RIG_NAME`: a function, which keeps its C name as its `#foreign` string, `close_window :: () #foreign raylib "CloseWindow";`, a struct, union, enum or typedef, whose uses are written with the new name (but a typedef that names `void`, which Rig writes as `void` itself, has no name of its own to give: `rig: error: raylib.options:6: 'GLvoid' names void, which Rig writes as itself, so it can't be renamed`), a macro, or an enum's member, in its enum and as its constant; `rename struct NAME RIG_NAME` (or `union`, `enum`) renames only the struct, union or enum of that tag. `RIG_NAME` is an identifier, and not one Rig keeps for itself, `main` or one starting with `__rig_`, as `--library`'s name may not be: `rig: error: raylib.options:6: 'context' is a Rig keyword; a name needs another`. So two declarations that would have one name are parted, `rename struct stat stat_t`, and a name Rig would give a trailing `_` can be chosen.
 
 A line without a tag is for every declaration of its C name but one that a line with a tag is for, whatever their order: `rename stat file_stat` and `rename struct stat stat_t` name C's function `file_stat` and its struct `stat_t`. The file's own mistakes are said before the header is read, the first of them, with the file's name as given and the line, status 1, and nothing is written:
 
@@ -6567,7 +6570,7 @@ rig: error: raylib.options:3: 'close-window' isn't a Rig name
 rig: error: raylib.options:3: 'TraceLog' is skipped on line 2 already
 ```
 
-The last is a second line for one target: one C name, with its tag if it has one, skipped or renamed, or one `FUNC.PARAM` given a type. Once the header is read, the first line, in the file's order, whose target the header lacks is said, status 1, and nothing is written: a name it doesn't declare, a parameter or a field its function or struct hasn't, or a declaration of another kind than the line's tag or `FUNC.return` says:
+The last is a second line for one target: one C name, with its tag if it has one, skipped or renamed, or one `FUNC.PARAM` given a type. Once the header is read, the first line, in the file's order, whose target the header lacks is said, status 1, and nothing is written: a name it doesn't declare, a parameter or a field its function or struct hasn't, a declaration of another kind than the line's tag or `FUNC.return` says, or a type line's name that isn't a function's, a struct's or a union's:
 
 ```text
 rig: error: raylib.options:3: raylib.h declares no 'IsKeyDwn'
@@ -6575,6 +6578,7 @@ rig: error: raylib.options:3: 'IsKeyDown' has no parameter 'ky'
 rig: error: raylib.options:3: 'Color' has no field 'alpha'
 rig: error: raylib.options:3: 'IsKeyDown' is a function, not a struct
 rig: error: raylib.options:3: 'Color' is a struct, not a function
+rig: error: raylib.options:3: 'KEY_A' is an enum member, not a function, a struct or a union
 rig: error: raylib.options:3: 'CloseWindow' returns void, which 'type' can't change
 rig: error: raylib.options:3: 'Bits.flag' is a bit-field, which has no field of its own in Rig
 rig: error: raylib.options:3: 'Camera3D.up' is given a type on line 2 already
@@ -6592,6 +6596,12 @@ Then each type the options file gives a parameter, a result or a field is compar
 
 ```text
 rig: error: raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'u8' is 1 byte
+```
+
+A parameter or a result of a struct the header declares but doesn't define, passed by value, has no size in C, and no Rig type is passed as C passes it, so it is said so, and its function is to be skipped:
+
+```text
+rig: error: raylib.options:6: 'f.s' is 'struct Inc' in C, which has no size; skip it with the options file, as in skip f
 ```
 
 A type of its C type's size is taken as one C passes and lays out as it does its own, an enum for an `int`, a pointer for a pointer: that is the options file's to say.

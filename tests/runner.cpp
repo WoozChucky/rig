@@ -3398,8 +3398,8 @@ static String no_runtime_test(Arena *a, String rig) {
 // still said, its own message and status, and not libclang's, since they
 // are judged before libclang is loaded: no words, the usage, status 2; then
 // an output not ending in .rig, a library named as Preload's (read from
-// beside the copy), a header that isn't there and an options file that
-// isn't, status 1. With `broken`, a text file is where libclang would be,
+// beside the copy), a header that isn't there, an options file that isn't
+// and one with a line that isn't an option, status 1. With `broken`, a text file is where libclang would be,
 // and the reason is the system's for a file that isn't a library; only rig
 // bindings is run, with a right command line. no_libclang_test runs it.
 static String no_libclang_case(Arena *a, String rig, bool broken) {
@@ -3452,6 +3452,11 @@ static String no_libclang_case(Arena *a, String rig, bool broken) {
     String output = string_printf(a, STR_FMT "/o.rig", STR_ARG(dir));
     if (!os_write_file(header, str("int f(void);\n"))) {
         return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(header), STR_ARG(os_error_message(a)));
+    }
+    String bad_options = string_printf(a, STR_FMT "/bad.options", STR_ARG(dir));
+    if (!os_write_file(bad_options, str("skp X\n"))) {
+        return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(bad_options),
+                             STR_ARG(os_error_message(a)));
     }
     remove(string_cstr(a, output));
     if (os_file_exists(output)) return string_printf(a, "couldn't remove " STR_FMT, STR_ARG(output));
@@ -3546,6 +3551,9 @@ static String no_libclang_case(Arena *a, String rig, bool broken) {
         {{"h.h", "-o", "o.rig", "--library", "x", "--options", "missing.options"},
          1,
          "rig: error: cannot read 'missing.options': "},
+        {{"h.h", "-o", "o.rig", "--library", "x", "--options", "bad.options"},
+         1,
+         "rig: error: bad.options:1: unknown option 'skp'"},
     };
     for (const Before_Libclang &m : mistakes) {
         argv.count = 0;

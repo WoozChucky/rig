@@ -207,9 +207,11 @@ int command_bindings(Arena *a, Array<String> words, void (*print_usage)()) {
     header.version = build_stamp().version;
     header.clang_args = command.clang_args;
     String text = bindings_text(a, &bindings, &header);
-    // Checked as Rig, and its layouts against clang's, before anything is
-    // written: a binding whose layout isn't C's is never written. A line
-    // for each struct that differs, each said as an error of its own.
+    // Checked as Rig, then the options file's types' sizes and its layouts
+    // against clang's, before anything is written: a binding whose layout
+    // isn't C's is never written. A line for each options-file type of
+    // another size than C's, or else for each struct whose layout differs,
+    // each said as an error of its own.
     if (!bindings_check(a, &bindings, command.output, command.library, text, &error)) {
         for (s64 start = 0; start < error.count;) {
             s64 end = start;
@@ -487,9 +489,11 @@ static void bindings_choose_names(Bindings_Namer *n) {
     // when it names void, directly or through another typedef, which Rig
     // writes only as itself (typedef void GLvoid;, its uses *void). One the
     // options file renames is written as its record only under that name;
-    // one it skips is never left out but as its record, so it is listed,
-    // and what uses it is skipped (typedef unsigned char u8; skipped skips
-    // what takes a u8).
+    // one it skips is left out only as its record, or when it names its
+    // record or enum under its own name, whose skip covers it (typedef
+    // struct X X; when skip X skips both), so one that names Rig's own type
+    // or void is listed, and what uses it is skipped (typedef unsigned char
+    // u8; skipped skips what takes a u8).
     for (s32 i = 0; i < count; i++) {
         Bind_Decl *d = &b->decls[i];
         if (d->kind != DECL_TYPEDEF) continue;
@@ -497,10 +501,11 @@ static void bindings_choose_names(Bindings_Namer *n) {
         bool own_name = d->renamed.count ? string_eq(text, d->renamed)
                                          : string_eq(text, d->c_name) ||
                                                string_eq(text, bindings_top_name(n, d->c_name));
+        bool own_tag = own_name && d->type && d->type->kind == C_NAMED && b->decls[d->type->decl].is_tag;
         if (n->merged_into[i] >= 0) {
             d->rig_name = b->decls[n->merged_into[i]].rig_name;
             d->left_out = true;
-        } else if (d->type && !d->skip_reason.count && (own_name || bindings_is_void(b, d->type))) {
+        } else if (d->type && (own_tag || (!d->skip_reason.count && (own_name || bindings_is_void(b, d->type))))) {
             d->rig_name = text;
             d->left_out = true;
         } else {
@@ -1343,20 +1348,28 @@ static C_Field *bindings_option_field(Bindings *b, s32 i, String name) {
 }
 
 // Why a skip or rename line has no target in the model, or {}: no
-// declaration of its name, one of another kind than its tag says, or, for
-// a skip, an enum's member, which can't be left out of its enum alone.
+// declaration of its name, one of another kind than its tag says, for a
+// skip, an enum's member, which can't be left out of its enum alone, and
+// for a rename, a typedef that names void, which Rig writes as void itself
+// wherever it's used (bindings_choose_names), so no name of its own would
+// be written.
 static String bindings_option_missing(Arena *a, const Bindings *b, const Bindings_Option *o) {
     s32 named = -1;
-    bool matched = false;
+    bool matched = false, names_void = false;
     for (s32 i = 0; i < (s32)b->decls.count; i++) {
         const Bind_Decl *d = &b->decls.data[i];
         if (!bindings_option_named(d, o->name)) continue;
         if (named < 0) named = i;
         matched = matched || !o->tag.count || bindings_tag_matches(d, o->tag);
+        names_void = names_void || (d->kind == DECL_TYPEDEF && d->type && bindings_is_void(b, d->type));
     }
     bool member = bindings_has_member(b, o->name);
     if (!o->tag.count && o->kind == OPTION_SKIP && member) {
         return string_printf(a, "'" STR_FMT "' is an enum member, which skip can't leave out alone; skip its enum",
+                             STR_ARG(o->name));
+    }
+    if (!o->tag.count && o->kind == OPTION_RENAME && names_void) {
+        return string_printf(a, "'" STR_FMT "' names void, which Rig writes as itself, so it can't be renamed",
                              STR_ARG(o->name));
     }
     if (matched || (!o->tag.count && member)) return {};
