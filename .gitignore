@@ -10,6 +10,9 @@
 /hello
 /deps/
 /.build/
+# raylib's libraries, which scripts/get_raylib.sh and get_raylib.bat build
+# from source; the module's other files are committed
+/modules/raylib/lib/
 # The documentation site (site/): its packages, its build, and the pages
 # scripts/spec.mjs generates from docs/rig-spec.md
 /site/node_modules/
