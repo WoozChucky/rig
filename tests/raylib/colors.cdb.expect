@@ -1,0 +1,13 @@
+29:     printf("blue: %g %g %g\n", blue.x, blue.y, blue.z);
+blue             [Type: raylib::Vector3]
+x                : 240.000000 [Type: float]
+y                : 1.000000 [Type: float]
+z                : 1.000000 [Type: float]
+green            [Type: raylib::Color]
+r                : 0x0 [Type: unsigned char]
+g                : 0xff [Type: unsigned char]
+b                : 0x0 [Type: unsigned char]
+a                : 0xff [Type: unsigned char]
+colors!main+
+@ROOT@\tests\raylib\colors.rig @ 29]
+colors!mainCRTStartup+

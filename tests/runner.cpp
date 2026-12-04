@@ -317,6 +317,33 @@
 // `the bindings check passes a version alone and fails any other byte`: a
 // copy of raylib_linux.rig with another version passes it, and one with a
 // byte changed in its clang arguments or its bindings fails it.
+// Then tests/raylib's programs, raylib called from the module itself, each
+// reported as tests/raylib/NAME (raylib_program_test). The libraries get
+// read first: modules/raylib/lib/raylib.dll must import exactly gdi32,
+// winmm, user32, shell32, ucrtbase and kernel32, and libraylib.so's SONAME
+// must be libraylib.so.620, needing exactly libX11.so.6, libm.so.6 and
+// libc.so.6. Then `RIG check tests/raylib/NAME.rig` must print nothing and
+// exit 0, and it's built twice, `RIG build tests/raylib/NAME.rig -o
+// .build/tests/raylib/NAME/KIND/NAME --quiet`, KIND static and then
+// dynamic, with --dynamic raylib, each directory emptied and made first:
+// each must print nothing and exit 0, leave beside the program no .dll or
+// .so but, with --dynamic raylib, raylib.dll or libraylib.so.620, and
+// link to no more than it should (on Windows the static program imports
+// none but raylib.dll's six, the dynamic one raylib.dll, and besides it
+// none but ucrtbase and kernel32; on Linux the dynamic one needs
+// libraylib.so.620 and the static one no libraylib). Each program, run by
+// its absolute path, and `UNIT_TESTS --interpret tests/raylib/NAME.rig`
+// must print NAME.out, nothing on stderr, and exit 0; each that doesn't is
+// said, the others run all the same. With a debugger script, NAME.gdb and
+// NAME.cdb, both builds then run under the host's debugger as a tests/debug
+// program does, below, held to NAME.gdb.expect or NAME.cdb.expect. A
+// program needs the host's two files of raylib's library in
+// modules/raylib/lib, which a checkout has once scripts/get_raylib.bat or
+// get_raylib.sh has built them, and on Linux libX11 and libGL, found as rig
+// finds a #system_library (spec 10.6): without them it's said as SKIP,
+// with the reason and the script to run, and counted, unless
+// RIG_RAYLIB_TESTS is "required", when it fails with that reason
+// (raylib_gate).
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
@@ -6485,16 +6512,553 @@ static String raylib_bindings_check_test(Arena *a) {
     return {};
 }
 
+// Whether RIG_RAYLIB_TESTS says a raylib program that can't be tested here
+// fails the tests (raylib_gate).
+static bool raylib_required() {
+    const char *value = getenv("RIG_RAYLIB_TESTS");
+    return value && strcmp(value, "required") == 0;
+}
+
+// The host's files of raylib's library in modules/raylib/lib, the dynamic
+// one first, and the script that builds them there in a checkout (git
+// ignores lib/); and the name the dynamic one has when rig build
+// --dynamic raylib copies it next to a program: its SONAME on Linux,
+// raylib's API version (spec 10.11).
+#ifdef _WIN32
+static const char *RAYLIB_FILES[] = {"raylib.dll", "raylib.lib"};
+static const char *RAYLIB_SCRIPT = "scripts\\get_raylib.bat";
+static const char *RAYLIB_COPIED = "raylib.dll";
+#else
+static const char *RAYLIB_FILES[] = {"libraylib.so", "libraylib.a"};
+static const char *RAYLIB_SCRIPT = "scripts/get_raylib.sh";
+static const char *RAYLIB_COPIED = "libraylib.so.620";
+#endif
+
+// The little-endian u16, u32 or u64 at `at` in `bytes`, as a PE file's and
+// an x86-64 ELF file's fields are, or 0 past its end; read byte by byte,
+// whatever the host's order. Windows' checks read no u64. The same as
+// tests/unit/test_link.cpp's, which the runner doesn't include.
+static u64 le_u16(String bytes, u64 at) {
+    if (at + 2 > (u64)bytes.count) return 0;
+    return (u64)bytes.data[at] | (u64)bytes.data[at + 1] << 8;
+}
+static u64 le_u32(String bytes, u64 at) {
+    if (at + 4 > (u64)bytes.count) return 0;
+    return le_u16(bytes, at) | le_u16(bytes, at + 2) << 16;
+}
+[[maybe_unused]] static u64 le_u64(String bytes, u64 at) {
+    if (at + 8 > (u64)bytes.count) return 0;
+    return le_u32(bytes, at) | le_u32(bytes, at + 4) << 32;
+}
+
+// The zero-ended string at `at` in `bytes`, without its zero, or an empty
+// one past its end: a DLL's name in a PE file, a library's in an ELF one.
+static String zero_ended_string(String bytes, u64 at) {
+    if (at >= (u64)bytes.count) return {};
+    s64 count = 0;
+    while ((s64)at + count < bytes.count && bytes.data[at + count]) count++;
+    return {bytes.data + at, count};
+}
+
+#ifdef _WIN32
+// The file offset of `rva` in a PE file whose section table, of `sections`
+// 40-byte entries, is at `table`, or 0 when no section holds it: the
+// section's file offset (at 20) plus how far past its virtual address (at
+// 12) the RVA is, within the larger of its sizes in memory (at 8) and in
+// the file (at 16). tests/unit/test_link.cpp's twin.
+static u64 pe_offset_of(String bytes, u64 table, u32 sections, u32 rva) {
+    for (u32 i = 0; i < sections; i++) {
+        u64 section = table + 40 * (u64)i;
+        u32 address = (u32)le_u32(bytes, section + 12);
+        u32 size = (u32)le_u32(bytes, section + 8);
+        if (size < le_u32(bytes, section + 16)) size = (u32)le_u32(bytes, section + 16);
+        if (rva >= address && rva - address < size) return rva - address + le_u32(bytes, section + 20);
+    }
+    return 0;
+}
+
+// The names of the DLLs a PE32+ file, a program or a DLL, imports, in its
+// import directory's order, read from the file's bytes, as
+// tests/unit/test_link.cpp's imported_dlls reads them. The DOS header's
+// e_lfanew (at 0x3C) is where the PE signature is; the 20-byte file header
+// after it says how many sections there are and how long the optional
+// header is, which follows it; the optional header's second data directory
+// (at 120 in a PE32+ one) is the import directory, an RVA, which the
+// section table, after the optional header, turns into a place in the file
+// (pe_offset_of). The import directory is a list of 20-byte descriptors,
+// each naming its DLL by the RVA at 12, up to one that is all zero. False
+// when the file can't be read or isn't a PE32+ one.
+static bool imported_dlls(Arena *a, String path, Array<String> *names) {
+    String bytes = {};
+    if (!os_read_file(a, path, &bytes)) return false;
+    u64 pe = le_u32(bytes, 0x3C);
+    if (le_u32(bytes, pe) != 0x00004550) return false;  // "PE\0\0"
+    u32 sections = (u32)le_u16(bytes, pe + 6);
+    u64 optional = pe + 24;
+    if (le_u16(bytes, optional) != 0x20B) return false;  // PE32+
+    u32 imports = (u32)le_u32(bytes, optional + 120);
+    u64 table = optional + le_u16(bytes, pe + 20);
+    u64 descriptor = imports ? pe_offset_of(bytes, table, sections, imports) : 0;
+    while (descriptor && descriptor + 20 <= (u64)bytes.count) {
+        u32 name = (u32)le_u32(bytes, descriptor + 12);
+        if (!name) break;
+        u64 at = pe_offset_of(bytes, table, sections, name);
+        if (!at) break;
+        array_add(names, zero_ended_string(bytes, at));
+        descriptor += 20;
+    }
+    return true;
+}
+
+#else
+// The SONAME and the NEEDED names of the ELF file at `path`, a 64-bit
+// little-endian one (x86-64's), in *soname ({} without one) and *needed,
+// in the dynamic section's order: as src/library.cpp's elf_soname reads the
+// SONAME, adding DT_NEEDED's entries. The program headers (where e_phoff,
+// at 32, says, e_phnum of them, at 56, each e_phentsize bytes, at 54) give
+// the dynamic section's place (PT_DYNAMIC's offset at 8 and size at 32),
+// whose 16-byte entries, a tag and a value, end at DT_NULL. DT_STRTAB's
+// value is the string table's address, which the PT_LOAD mapping it (its
+// offset at 8, address at 16, size in the file at 32) turns into a place in
+// the file; DT_SONAME's and DT_NEEDED's are names' places in that table.
+// False when the file can't be read, isn't such an ELF file, or has no
+// dynamic section or string table.
+static bool elf_dynamic_names(Arena *a, String path, String *soname, Array<String> *needed) {
+    const u64 PT_LOAD = 1, PT_DYNAMIC = 2, DT_NULL = 0, DT_NEEDED = 1, DT_STRTAB = 5, DT_SONAME = 14;
+    *soname = {};
+    String bytes = {};
+    if (!os_read_file(a, path, &bytes)) return false;
+    if (bytes.count < 64 || memcmp(bytes.data, "\x7f" "ELF", 4) != 0 || bytes.data[4] != 2 || bytes.data[5] != 1) {
+        return false;
+    }
+    u64 headers = le_u64(bytes, 32), header_size = le_u16(bytes, 54), header_count = le_u16(bytes, 56);
+    if (headers > (u64)bytes.count || header_size < 56) return false;
+    u64 dynamic = 0, dynamic_size = 0;
+    for (u64 i = 0; i < header_count && !dynamic; i++) {
+        u64 at = headers + header_size * i;
+        if (le_u32(bytes, at) != PT_DYNAMIC) continue;
+        dynamic = le_u64(bytes, at + 8);
+        dynamic_size = le_u64(bytes, at + 32);
+    }
+    if (!dynamic || dynamic > (u64)bytes.count) return false;
+    u64 strtab = 0, soname_at = 0;
+    bool has_soname = false;
+    Array<u64> needed_at = {};
+    for (u64 entry = 0; entry + 16 <= dynamic_size && dynamic + entry + 16 <= (u64)bytes.count; entry += 16) {
+        u64 tag = le_u64(bytes, dynamic + entry), value = le_u64(bytes, dynamic + entry + 8);
+        if (tag == DT_NULL) break;
+        if (tag == DT_STRTAB) strtab = value;
+        if (tag == DT_NEEDED) array_add(&needed_at, value);
+        if (tag == DT_SONAME) {
+            soname_at = value;
+            has_soname = true;
+        }
+    }
+    u64 table = 0;
+    for (u64 i = 0; i < header_count && !table; i++) {
+        u64 at = headers + header_size * i;
+        u64 offset = le_u64(bytes, at + 8), address = le_u64(bytes, at + 16), size = le_u64(bytes, at + 32);
+        if (le_u32(bytes, at) != PT_LOAD || strtab < address || strtab - address >= size) continue;
+        table = strtab - address + offset;
+    }
+    if (table && table < (u64)bytes.count) {
+        // Each place is the file's at most, so the sums can't wrap.
+        for (s64 i = 0; i < needed_at.count; i++) {
+            if (needed_at[i] < (u64)bytes.count) array_add(needed, zero_ended_string(bytes, table + needed_at[i]));
+        }
+        if (has_soname && soname_at < (u64)bytes.count) *soname = zero_ended_string(bytes, table + soname_at);
+    }
+    array_free(&needed_at);
+    return table != 0;
+}
+
+// Whether the system has the library NAME as rig's #system_library finds
+// it (src/library.h's system_library_find): libNAME.so, or libNAME.so.N, N
+// digits alone, in one of the directories glibc is looked for in, those of
+// src/link.cpp's linux_libc_candidates (spec 10.6). The runner doesn't
+// include src/library.cpp, whose library_host_rules needs link.cpp, and
+// with it the linker's functions, which the runner would leave unused.
+static bool system_library_here(Arena *a, const char *name) {
+    const char *directories[] = {"/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu",
+                                 "/lib64"};
+    String plain = string_printf(a, "lib%s.so", name);
+    bool found = false;
+    for (const char *directory : directories) {
+        Array<String> names = {};
+        if (os_list_directory(a, str(directory), &names)) {
+            for (s64 i = 0; i < names.count && !found; i++) {
+                String n = names[i];
+                if (n.count < plain.count || memcmp(n.data, plain.data, (size_t)plain.count) != 0) continue;
+                bool numbered = n.count > plain.count + 1 && n.data[plain.count] == '.';
+                for (s64 j = plain.count + 1; j < n.count && numbered; j++) {
+                    numbered = n.data[j] >= '0' && n.data[j] <= '9';
+                }
+                found = n.count == plain.count || numbered;
+            }
+        }
+        array_free(&names);
+        if (found) break;
+    }
+    return found;
+}
+#endif
+
+// Why a raylib program can't be built and run here, or {} when it can:
+// modules/raylib/lib (rig_modules') without the host's two files, which a
+// checkout has only once scripts/get_raylib.bat or get_raylib.sh has built
+// them, and the message names that script; and on Linux, a system without
+// libX11 or libGL, as CI's debian:stable-slim run is, which a static
+// raylib links (module.rig's #system_library) and a window loads.
+static String raylib_unavailable(Arena *a) {
+    String lib = path_join(a, path_join(a, rig_modules, str("raylib")), str("lib"));
+    for (const char *file : RAYLIB_FILES) {
+        if (!os_is_file(path_join(a, lib, str(file)))) {
+            return string_printf(a, "modules/raylib/lib has no %s; run %s", file, RAYLIB_SCRIPT);
+        }
+    }
+#ifndef _WIN32
+    const char *systems[] = {"X11", "GL"};
+    for (const char *name : systems) {
+        if (!system_library_here(a, name)) {
+            return string_printf(a, "there's no system library '%s' here (raylib needs X11 and GL)", name);
+        }
+    }
+#endif
+    return {};
+}
+
+// The raylib program tests/raylib/NAME, which can't be tested here for the
+// reason `why` (raylib_unavailable): a failure, `WHY (RIG_RAYLIB_TESTS is
+// required)`, when RIG_RAYLIB_TESTS is "required"; otherwise said as SKIP
+// and counted, as a network case is without RIG_NETWORK_TESTS, so a
+// checkout where get_raylib hasn't run passes.
+static void raylib_gate(const char *name, String why, s64 *passed, s64 *failed, s64 *skipped) {
+    if (!raylib_required()) {
+        printf("SKIP tests/raylib/%s: " STR_FMT "\n", name, STR_ARG(why));
+        fflush(stdout);
+        (*skipped)++;
+        return;
+    }
+    Arena scratch = arena_make();
+    report(string_cstr(&scratch, string_printf(&scratch, "tests/raylib/%s", name)),
+           string_printf(&scratch, STR_FMT " (RIG_RAYLIB_TESTS is required)", STR_ARG(why)), passed, failed);
+    arena_free(&scratch);
+}
+
+// Whether `name`, a library's name as a program or library names it, is
+// `wanted`: on Windows with case ignored, as Windows finds a DLL whatever
+// its case, so lld-link's KERNEL32.dll is kernel32.dll; on Linux exactly.
+static bool same_library_name(String name, const char *wanted) {
+    s64 n = (s64)strlen(wanted);
+    if (name.count != n) return false;
+    for (s64 i = 0; i < n; i++) {
+        u8 c = name.data[i], w = (u8)wanted[i];
+        if (HOST_IS_WINDOWS && c >= 'A' && c <= 'Z') c = (u8)(c - 'A' + 'a');
+        if (HOST_IS_WINDOWS && w >= 'A' && w <= 'Z') w = (u8)(w - 'A' + 'a');
+        if (c != w) return false;
+    }
+    return true;
+}
+
+// Why `names`, the libraries `what` links to (a PE file's imported DLLs, an
+// ELF file's NEEDED), holds one not among the `count` of `allowed`, or
+// lacks one of the first `required` of them; {} when it doesn't.
+static String linked_names_test(Arena *a, Array<String> names, const char *what, const char *const *allowed, s64 count,
+                                s64 required) {
+    for (s64 i = 0; i < names.count; i++) {
+        bool known = false;
+        for (s64 k = 0; k < count; k++) known = known || same_library_name(names[i], allowed[k]);
+        if (!known) return string_printf(a, "%s links to " STR_FMT, what, STR_ARG(names[i]));
+    }
+    for (s64 k = 0; k < required; k++) {
+        bool there = false;
+        for (s64 i = 0; i < names.count; i++) there = there || same_library_name(names[i], allowed[k]);
+        if (!there) return string_printf(a, "%s doesn't link to %s", what, allowed[k]);
+    }
+    return {};
+}
+
+// Why the file at `path`, `what` in the message, a program or a library,
+// links to a library not among the `count` of `allowed`, or doesn't link
+// to each of the first `required` of them, or can't be read: the DLLs a PE
+// file imports (imported_dlls), an ELF file's NEEDED (elf_dynamic_names).
+// With `soname`, the ELF file's SONAME must be it. {} when none of that.
+static String links_test(Arena *a, String path, const char *what, const char *const *allowed, s64 count,
+                         s64 required, [[maybe_unused]] const char *soname) {
+    Array<String> names = {};
+    String why = {};
+#ifdef _WIN32
+    if (!imported_dlls(a, path, &names)) why = string_printf(a, "%s can't be read as a 64-bit Windows program", what);
+#else
+    String its_soname = {};
+    if (!elf_dynamic_names(a, path, &its_soname, &names)) {
+        why = string_printf(a, "%s can't be read as a 64-bit ELF file with a dynamic section", what);
+    } else if (soname && !string_eq(its_soname, str(soname))) {
+        why = string_printf(a, "%s's SONAME is \"" STR_FMT "\", expected \"%s\"", what, STR_ARG(its_soname), soname);
+    }
+#endif
+    if (!why.count) why = linked_names_test(a, names, what, allowed, count, required);
+    array_free(&names);
+    return why;
+}
+
+// The library get_raylib built, read for what it links, so a broken build
+// fails here and not only when someone looks: on Windows raylib.dll
+// imports exactly gdi32, winmm, user32, shell32, ucrtbase and kernel32,
+// the system's DLLs and the C runtime's, nothing of Visual Studio or the
+// Windows SDK (spec 10.6), opengl32.dll being loaded by GLFW when a window
+// opens; on Linux libraylib.so's SONAME is libraylib.so.620, and it needs
+// exactly libX11.so.6, libm.so.6 and libc.so.6, libGL being loaded the same
+// way. {} when that holds, otherwise why not.
+static String raylib_library_test(Arena *a) {
+    String lib = path_join(a, path_join(a, rig_modules, str("raylib")), str("lib"));
+#ifdef _WIN32
+    const char *system[] = {"gdi32.dll", "winmm.dll", "user32.dll", "shell32.dll", "ucrtbase.dll", "kernel32.dll"};
+    return links_test(a, path_join(a, lib, str("raylib.dll")), "modules/raylib/lib/raylib.dll", system, 6, 6,
+                      nullptr);
+#else
+    const char *system[] = {"libX11.so.6", "libm.so.6", "libc.so.6"};
+    return links_test(a, path_join(a, lib, str("libraylib.so")), "modules/raylib/lib/libraylib.so", system, 3, 3,
+                      RAYLIB_COPIED);
+#endif
+}
+
+// Why `program`, a raylib program's build, `what` in the message, links to
+// what it mustn't, or {}. Windows: linked statically, it imports none but
+// raylib.dll's own six (raylib_library_test), so nothing of Visual Studio
+// or the Windows SDK; with --dynamic raylib, raylib.dll and none but the C
+// runtime's ucrtbase and kernel32. Linux: linked statically it needs no
+// libraylib, and with --dynamic raylib libraylib.so.620; what else it needs
+// is glibc's and the system libraries' module.rig declares, which differ
+// between glibc's releases (2.34 keeps pthread, dl and rt in libc), so they
+// aren't listed.
+static String raylib_program_links_test(Arena *a, String program, const char *what, bool dynamic) {
+#ifdef _WIN32
+    const char *system[] = {"gdi32.dll", "winmm.dll", "user32.dll", "shell32.dll", "ucrtbase.dll", "kernel32.dll"};
+    const char *shared[] = {"raylib.dll", "ucrtbase.dll", "kernel32.dll"};
+    if (!dynamic) return links_test(a, program, what, system, 6, 0, nullptr);
+    return links_test(a, program, what, shared, 3, 1, nullptr);
+#else
+    // Only libraylib's name matters here: every other name is allowed.
+    String soname = {};
+    Array<String> names = {};
+    if (!elf_dynamic_names(a, program, &soname, &names)) {
+        return string_printf(a, "%s can't be read as a 64-bit ELF file with a dynamic section", what);
+    }
+    bool shared = false, any = false;
+    for (s64 i = 0; i < names.count; i++) {
+        shared = shared || string_eq(names[i], str(RAYLIB_COPIED));
+        any = any || starts_with(names[i], "libraylib");
+    }
+    array_free(&names);
+    if (dynamic && !shared) return string_printf(a, "%s doesn't link to %s", what, RAYLIB_COPIED);
+    if (!dynamic && any) return string_printf(a, "%s links to a libraylib", what);
+    return {};
+#endif
+}
+
+// `list`, a test's failures so far, with `why` after them on a line of its
+// own, indented as report indents the first.
+static String with_failure(Arena *a, String list, String why) {
+    if (!list.count) return why;
+    return string_printf(a, STR_FMT "\n  " STR_FMT, STR_ARG(list), STR_ARG(why));
+}
+
+// A raylib program, tests/raylib/NAME.rig, once raylib_unavailable has
+// found nothing missing: rig check of it prints nothing and exits 0; then
+// each build, `RIG build tests/raylib/NAME.rig -o DIR/NAME --quiet`, DIR
+// being .build/tests/raylib/NAME/static, then .build/tests/raylib/NAME/dynamic
+// with --dynamic raylib, each emptied and made first (rig build makes no
+// program's directory), and the programs' own, as a window program's has
+// Mesa's DLLs beside it, which a shared one would leave beside the next
+// program's; each must exit 0 and print nothing, leave next to the program
+// no dynamic library, or with --dynamic raylib exactly RAYLIB_COPIED, link
+// to only what raylib_program_links_test allows, and, run by its absolute
+// path, so only its own directory can hold its libraries, print NAME.out,
+// nothing on stderr, and exit 0. raylib's own library is read first
+// (raylib_library_test). Unless the program opens a window (`window`),
+// `UNIT_TESTS --interpret tests/raylib/NAME.rig` must print the same, its
+// #run and main calling raylib through its dynamic library: a window would
+// open in bin/unit-tests, beside which there's no software OpenGL. With a
+// debugger script, NAME.gdb and NAME.cdb, once all three print NAME.out,
+// each build then runs under the host's debugger, what it prints held to
+// the script's .expect, as a tests/debug program's is (run_under_debugger).
+// A run that went wrong doesn't stop the others, so each one's difference
+// is said, as the three should print the same. {} when it all holds, otherwise why
+// not, a line for each run that went wrong; with *debugger_skipped set when
+// the debugger can't be started and isn't required, the rest being tested
+// all the same.
+static String raylib_program_test(Arena *a, String rig, String unit_tests, const char *name, bool window,
+                                  bool *debugger_skipped) {
+    *debugger_skipped = false;
+    String source = string_printf(a, "tests/raylib/%s.rig", name);
+    String expected = {};
+    String out_path = string_printf(a, "tests/raylib/%s.out", name);
+    if (!os_read_file(a, out_path, &expected)) return string_printf(a, "no " STR_FMT, STR_ARG(out_path));
+
+    // The debugger script, the host's of NAME.gdb and NAME.cdb, when the
+    // program has either: one without the host's is an error, as a
+    // tests/debug program's is.
+    String script = {}, expected_debug = {};
+    if (os_file_exists(string_printf(a, "tests/raylib/%s.gdb", name)) ||
+        os_file_exists(string_printf(a, "tests/raylib/%s.cdb", name))) {
+        script = string_printf(a, "tests/raylib/%s.%s", name, DEBUGGER);
+        if (!os_file_exists(script)) {
+            return string_printf(a, "no " STR_FMT ": a debugger test needs a script for each host's debugger",
+                                 STR_ARG(script));
+        }
+        String why =
+            read_debugger_expectations(a, string_printf(a, STR_FMT ".expect", STR_ARG(script)), &expected_debug);
+        if (why.count) return why;
+    }
+
+    String why = raylib_library_test(a);
+    if (why.count) return why;
+
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("check"));
+    array_add(&argv, source);
+    Process_Result checked = {};
+    bool started = run(a, argv, {}, &checked, &why);
+    array_free(&argv);
+    if (!started) return why;
+    why = expect_result(a, "rig check", &checked, 0, {}, {});
+    if (why.count) return why;
+
+    // The two builds, static then dynamic, each run; `wrong` gathers what
+    // each run, and the interpreted one, got wrong.
+    String programs[2] = {};
+    String wrong = {};
+    for (s64 k = 0; k < 2; k++) {
+        bool dynamic = k == 1;
+        const char *what = dynamic ? "the --dynamic raylib build" : "the static build";
+        String dir = string_printf(a, ".build/tests/raylib/%s/%s", name, dynamic ? "dynamic" : "static");
+        os_remove_tree(dir);
+        if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+        if (!os_make_directories(dir)) {
+            return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
+        }
+        String program = string_printf(a, STR_FMT "/%s", STR_ARG(dir), name);
+        argv = {};
+        array_add(&argv, rig);
+        array_add(&argv, str("build"));
+        array_add(&argv, source);
+        array_add(&argv, str("-o"));
+        array_add(&argv, program);
+        if (dynamic) {
+            array_add(&argv, str("--dynamic"));
+            array_add(&argv, str("raylib"));
+        }
+        array_add(&argv, str("--quiet"));
+        Process_Result built = {};
+        started = run(a, argv, {}, &built, &why);
+        array_free(&argv);
+        if (!started) return why;
+        why = expect_result(a, string_cstr(a, string_printf(a, "rig build (%s)", what)), &built, 0, {}, {});
+        if (why.count) return why;
+
+        // The dynamic libraries next to the program: none, or the copy.
+        Array<String> names = {};
+        bool copied = false;
+        if (!os_list_directory(a, dir, &names)) {
+            why = string_printf(a, "can't list " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
+        }
+        for (s64 i = 0; i < names.count && !why.count; i++) {
+            if (!is_dynamic_library_name(names[i])) continue;
+            if (dynamic && string_eq(names[i], str(RAYLIB_COPIED))) {
+                copied = true;
+            } else {
+                why = string_printf(a, "%s left " STR_FMT " next to the program", what, STR_ARG(names[i]));
+            }
+        }
+        array_free(&names);
+        if (!why.count && dynamic && !copied) {
+            why = string_printf(a, "%s left no %s next to the program", what, RAYLIB_COPIED);
+        }
+        if (why.count) return why;
+
+        String executable = string_printf(a, STR_FMT "%s", STR_ARG(program), EXE);
+        why = raylib_program_links_test(a, executable, string_cstr(a, string_printf(a, "%s's program", what)), dynamic);
+        if (why.count) return why;
+
+        argv = {};
+        array_add(&argv, path_absolute(a, os_current_directory(a), executable, HOST_IS_WINDOWS));
+        Process_Result ran = {};
+        started = run(a, argv, {}, &ran, &why);
+        array_free(&argv);
+        if (!started) return why;
+        why = expect_result(a, string_cstr(a, string_printf(a, "%s's program", what)), &ran, 0, expected, {});
+        if (why.count) {
+            wrong = with_failure(a, wrong, why);
+        } else {
+            programs[k] = executable;
+        }
+    }
+
+    // Interpreted, in INTERPRETED_TIMEOUT, as case_interpreted_test runs a
+    // library case.
+    if (!window) {
+        argv = {};
+        array_add(&argv, unit_tests);
+        array_add(&argv, str("--interpret"));
+        array_add(&argv, source);
+        Process_Result ran = {};
+        started = run_within(a, argv, {}, INTERPRETED_TIMEOUT, &ran, &why);
+        array_free(&argv);
+        if (!started) return why;
+        why = expect_result(a, "unit-tests --interpret", &ran, 0, expected, {});
+        if (why.count) wrong = with_failure(a, wrong, why);
+    }
+    if (wrong.count) return wrong;
+
+    // Each build under the debugger; one that can't be started is said
+    // once, by the caller.
+    String here = os_current_directory(a);
+    for (s64 k = 0; k < 2 && script.count; k++) {
+        why = run_under_debugger(a, path_absolute(a, here, script, HOST_IS_WINDOWS),
+                                 path_absolute(a, here, programs[k], HOST_IS_WINDOWS), expected_debug, {},
+                                 debugger_skipped);
+        if (*debugger_skipped) return why;
+        if (why.count) {
+            return string_printf(a, "the %s build under %s: " STR_FMT, k ? "--dynamic raylib" : "static", DEBUGGER,
+                                 STR_ARG(why));
+        }
+    }
+    return {};
+}
+
 // The raylib section: the module's two committed bindings files, each
 // written again for its own system on either host, since one host's clang
-// writes the other's with --target (spec 10.10), and the check's own check.
-static void raylib_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+// writes the other's with --target (spec 10.10), and the check's own check;
+// then tests/raylib's programs (raylib_program_test), each reported as
+// tests/raylib/NAME, or, when raylib_unavailable says why it can't be,
+// skipped or failed by raylib_gate. A program whose debugger couldn't be
+// started (and isn't required) is said as SKIP and counted, the rest of it
+// reported, as a tests/libraries case is.
+static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
     report("the bindings check passes a version alone and fails any other byte", raylib_bindings_check_test(a), passed,
            failed);
     report("modules/raylib/raylib_windows.rig is what rig bindings writes",
            raylib_bindings_test(a, rig, "raylib_windows.rig", "x86_64-pc-windows-msvc"), passed, failed);
     report("modules/raylib/raylib_linux.rig is what rig bindings writes",
            raylib_bindings_test(a, rig, "raylib_linux.rig", "x86_64-pc-linux-gnu"), passed, failed);
+
+    const char *name = "colors";
+    String why = raylib_unavailable(a);
+    if (why.count) {
+        raylib_gate(name, why, passed, failed, skipped);
+        return;
+    }
+    bool debugger_skipped = false;
+    why = raylib_program_test(a, rig, unit_tests, name, false, &debugger_skipped);
+    if (debugger_skipped) {
+        printf("SKIP debug tests/raylib/%s: " STR_FMT "\n", name, STR_ARG(why));
+        fflush(stdout);
+        (*skipped)++;
+        why = {};
+    }
+    report(string_cstr(a, string_printf(a, "tests/raylib/%s", name)), why, passed, failed);
 }
 
 // --- Libraries: the test archives and rig fetch ------------------------------
@@ -10516,7 +11080,7 @@ int main(int argc, char **argv) {
     bindings_case_tests(&a, rig, &passed, &failed, &skipped);
     report("rig bindings says an output it can't write, and leaves what was there", bindings_write_failure_test(&a, rig),
            &passed, &failed);
-    raylib_tests(&a, rig, &passed, &failed);
+    raylib_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     lock_tests(&a, rig, &passed, &failed, &skipped);
     report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,
            &failed);

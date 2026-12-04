@@ -1,0 +1,38 @@
+// raylib's functions that need no window, from the module that ships with
+// rig (spec 10.11), the runner building this program statically and with
+// --dynamic raylib, running both, interpreting it, and running both builds
+// under the host's debugger (colors.gdb, colors.cdb). What each call covers:
+// - RED_HSV's #run calls ColorToHSV while compiling, through raylib's
+//   dynamic library whichever way the program links it (spec 7.8);
+// - ColorToHSV takes a Color, a 4-byte struct, in a register on both
+//   systems, and returns a Vector3, a 12-byte one, through memory on
+//   Windows and in two SSE registers on Linux; ColorFromHSV returns a
+//   Color, in a register;
+// - GetCollisionRec takes two Rectangles and returns one, and
+//   CheckCollisionRecs takes two: 16-byte structs both ways, which Windows
+//   passes and returns through memory and Linux in two SSE registers each;
+// - TextFormat is variadic, its int and string passed as C's ... takes them;
+// - Basic is imported beside raylib: both have a PI, which the program
+//   doesn't use, so they coexist (spec 2.14), and Basic's print writes the
+//   last line after C's printf has written the others.
+#import "Basic";
+#import "raylib";
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+RED_HSV :: #run ColorToHSV(Color.{255, 0, 0, 255});
+
+main :: () {
+    printf("#run: %g %g %g\n", RED_HSV.x, RED_HSV.y, RED_HSV.z);
+    blue := ColorToHSV(Color.{0, 0, 255, 255});
+    green := ColorFromHSV(120, 1, 1);
+    printf("blue: %g %g %g\n", blue.x, blue.y, blue.z);
+    printf("green: %d %d %d %d\n", cast(s32) green.r, cast(s32) green.g, cast(s32) green.b, cast(s32) green.a);
+    a := Rectangle.{0, 0, 10, 10};
+    b := Rectangle.{5, 5, 10, 10};
+    overlap := GetCollisionRec(a, b);
+    printf("overlap: %g %g %g %g, collide %d\n", overlap.x, overlap.y, overlap.width, overlap.height,
+           cast(s32) CheckCollisionRecs(a, b));
+    printf("%s\n", TextFormat("%d %s", 7, "raylib"));
+    print("Basic and raylib in one program\n");
+}
