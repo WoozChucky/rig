@@ -2655,7 +2655,8 @@ TEST(check_type_option) {
                      "o.txt:12: 'ws.x' is a 4-byte 'int' in C, but 'Four' is a struct");
     array_free(&options);
 
-    // Only the types of C's sizes and kinds: clean.
+    // Only the types of C's sizes and kinds, a struct's of its fields' too:
+    // clean.
     Bindings fine = {};
     bindings_model_enum(&fine, "Key", bindings_model_int(&a, 4, false), {"KEY_A"}, {65});
     s32 k = bindings_model_function_decl(&fine, "h", bindings_model_function(&a, nullptr, false, {{"k", int_type}}));
@@ -2663,6 +2664,7 @@ TEST(check_type_option) {
     fine.decls[k].type->params[0].size = 4;
     s32 q = bindings_model_record(&fine, DECL_STRUCT, "Q", 4, 4);
     bindings_model_field(&fine, q, "i", int_type, 0);
+    fine.decls[q].fields[0].size = 4;
     s32 r = bindings_model_record(&fine, DECL_STRUCT, "R", 16, 8);
     bindings_model_field(&fine, r, "i", int_type, 0);
     bindings_model_field(&fine, r, "bytes", bindings_model_array(&a, bindings_model_char(&a), 4), 32);
@@ -2685,7 +2687,7 @@ TEST(check_type_option) {
         fine.decls[fp].type->params[i].size = fp_sizes[i];
     }
     CHECK(bindings_read_options(&a, str("o.txt"),
-                                str("type h.k Key\ntype R.i u32\ntype R.bytes Q\ntype R.d float64\n"
+                                str("type h.k Key\ntype R.i u32\ntype R.bytes [4]s8\ntype R.d float64\n"
                                     "type fp.p *u8\ntype fp.cb *void\ntype fp.v Q\n"),
                                 preload_public_names(&a), &options, &error));
     CHECK(bindings_apply_options(&a, &fine, str("o.txt"), options, &error));

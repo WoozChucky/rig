@@ -214,19 +214,226 @@ static Bindings_Kind bindings_rig_kind(const Type *t, const char **what) {
     }
 }
 
+// What a type holds at a place, as a message of the kind check says it:
+// "a 4-byte integer", "nothing".
+static String bindings_holds(Arena *a, s64 size, String noun) {
+    return string_printf(a, STR_FMT " " STR_FMT, STR_ARG(bindings_sized(a, size)), STR_ARG(noun));
+}
+
+// "array of 4", what an array of `count` elements is, as bindings_holds
+// says it.
+static String bindings_array_noun(Arena *a, s64 count) {
+    return string_printf(a, "array of %lld", (long long)count);
+}
+
+// What C's `t`, through typedefs, is, as bindings_holds says it.
+static String bindings_c_noun(Arena *a, const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
+    if (!t) return str("value");
+    switch (t->kind) {
+    case C_BOOL:
+        return str("bool");
+    case C_INT:
+        return str("integer");
+    case C_POINTER:
+        return str("pointer");
+    case C_FLOAT:
+        return str("float");
+    case C_ARRAY:
+        return bindings_array_noun(a, t->count);
+    case C_NAMED: {
+        Decl_Kind kind = b->decls.data[t->decl].kind;
+        return str(kind == DECL_ENUM ? "enum" : kind == DECL_UNION ? "union" : "struct");
+    }
+    default:
+        return str("value");
+    }
+}
+
+// What Rig's `t` is, as bindings_holds says it.
+static String bindings_rig_noun(Arena *a, const Type *t) {
+    switch (t->kind) {
+    case TYPE_INTEGER:
+        return str("integer");
+    case TYPE_BOOL:
+        return str("bool");
+    case TYPE_POINTER:
+        return str("pointer");
+    case TYPE_PROC:
+        return str("procedure type");
+    case TYPE_ENUM:
+        return str("enum");
+    case TYPE_FLOAT:
+        return str("float");
+    case TYPE_STRUCT:
+        return str(t->is_tagged ? "tagged union" : t->is_union ? "union" : "struct");
+    case TYPE_STRING:
+        return str("string");
+    case TYPE_ARRAY:
+        return bindings_array_noun(a, t->count);
+    case TYPE_VIEW:
+        return str("view");
+    case TYPE_RESIZABLE:
+        return str("resizable array");
+    default:
+        return str("value");
+    }
+}
+
+// Where the kind check found a type line's type's contents to differ from
+// C's: the byte, from the start of the parameter, result or field, and
+// what each holds there, as bindings_holds says it.
+struct Bindings_Kind_Difference {
+    s64 offset;
+    String c_holds;
+    String rig_holds;
+};
+
+// One of a C struct's or union's fields as Rig holds it: a field, an
+// anonymous member, or a run of bit-fields' bytes (bindings_bitfield_run),
+// whose type is null.
+struct Bindings_C_Part {
+    const C_Type *type;
+    s64 offset;
+    s64 size;
+};
+
+// Record `d`'s fields as Rig holds them (Bindings_C_Part), in order: a run
+// of bit-fields that keeps no byte has none, and a flexible array member,
+// whose C type has no size, is of 0 bytes, as Rig's [0]T is.
+static Array<Bindings_C_Part> bindings_c_parts(const Bindings *b, const Bind_Decl *d) {
+    Array<Bindings_C_Part> parts = {};
+    for (s64 k = 0; k < d->fields.count;) {
+        const C_Field *f = &d->fields.data[k];
+        if (f->bit_width >= 0) {
+            Bindings_Bitfield_Run run = bindings_bitfield_run(b, d, k);
+            if (run.count) array_add(&parts, Bindings_C_Part{nullptr, run.start_byte, run.count * run.element_size});
+            k = run.end;
+            continue;
+        }
+        array_add(&parts, Bindings_C_Part{f->type, f->offset_bits / 8, f->size < 0 ? 0 : f->size});
+        k++;
+    }
+    return parts;
+}
+
+// Whether Rig's `t` is an integer, or an array of them, at any depth, as a
+// run of bit-fields' bytes is.
+static bool bindings_rig_integers(const Type *t) {
+    while (t->kind == TYPE_ARRAY) t = t->element;
+    return t->kind == TYPE_INTEGER;
+}
+
+// Whether a type line's Rig type `t`, at byte `at` of the parameter, result
+// or field, differs in kind from C's `c`, of `c_size` bytes: the first
+// difference, in *out. A number, a pointer and an enum are of C's kind
+// (bindings_c_kind), and of its size; an array is an array of as many
+// elements, each of the element's kind; a struct or a union is one of
+// as many fields, Rig's anonymous members and a run of bit-fields' bytes
+// among them (bindings_c_parts), each at C's offset, of its size and of
+// its kind; a run's bytes are integers. A C type whose kind isn't told
+// (KIND_NONE) is of any.
+static bool bindings_kind_differs(Arena *a, const Bindings *b, const C_Type *c, s64 c_size, const Type *t, s64 at,
+                                  Bindings_Kind_Difference *out);
+
+// Record `d`'s fields against Rig's struct or union `t`'s (bindings_kind_differs).
+static bool bindings_fields_differ(Arena *a, const Bindings *b, const Bind_Decl *d, const Type *t, s64 at,
+                                   Bindings_Kind_Difference *out) {
+    Array<Bindings_C_Part> parts = bindings_c_parts(b, d);
+    bool differs = false;
+    s64 count = parts.count > t->fields.count ? parts.count : t->fields.count;
+    for (s64 k = 0; k < count && !differs; k++) {
+        const Bindings_C_Part *part = k < parts.count ? &parts[k] : nullptr;
+        const Type_Field *field = k < t->fields.count ? &t->fields.data[k] : nullptr;
+        if (part && field && part->offset == field->offset) {
+            if (part->type) {
+                differs = bindings_kind_differs(a, b, part->type, part->size, field->type, at + part->offset, out);
+            } else if (field->type->size != part->size || !bindings_rig_integers(field->type)) {
+                *out = {at + part->offset, bindings_holds(a, part->size, str("run of bit-fields")),
+                        bindings_holds(a, field->type->size, bindings_rig_noun(a, field->type))};
+                differs = true;
+            }
+        } else if (part && (!field || part->offset < field->offset)) {
+            String noun = part->type ? bindings_c_noun(a, b, part->type) : str("run of bit-fields");
+            *out = {at + part->offset, bindings_holds(a, part->size, noun), str("nothing")};
+            differs = true;
+        } else {
+            *out = {at + field->offset, str("nothing"),
+                    bindings_holds(a, field->type->size, bindings_rig_noun(a, field->type))};
+            differs = true;
+        }
+    }
+    array_free(&parts);
+    return differs;
+}
+
+// C's `c`, through typedefs.
+static const C_Type *bindings_c_resolved(const Bindings *b, const C_Type *c) {
+    while (c && c->kind == C_NAMED && b->decls.data[c->decl].kind == DECL_TYPEDEF) c = b->decls.data[c->decl].type;
+    return c;
+}
+
+// The struct or union C's `c` is, through typedefs, or null.
+static const Bind_Decl *bindings_c_record(const Bindings *b, const C_Type *c) {
+    c = bindings_c_resolved(b, c);
+    if (!c || c->kind != C_NAMED) return nullptr;
+    const Bind_Decl *d = &b->decls.data[c->decl];
+    return d->kind == DECL_STRUCT || d->kind == DECL_UNION ? d : nullptr;
+}
+
+// Whether Rig's `t` is what C's `c`, of `c_size` bytes, is, leaving their
+// contents aside: of its kind (bindings_c_kind) and its size, an array of
+// as many elements for an array, and a struct for a struct, a union for a
+// union.
+static bool bindings_shape_same(const Bindings *b, const C_Type *c, s64 c_size, const Type *t) {
+    const char *what = "";
+    if (bindings_rig_kind(t, &what) != bindings_c_kind(b, c) || t->size != c_size) return false;
+    const C_Type *resolved = bindings_c_resolved(b, c);
+    if (resolved->kind == C_ARRAY) return t->kind == TYPE_ARRAY && t->count == resolved->count;
+    if (const Bind_Decl *record = bindings_c_record(b, c)) {
+        return t->kind == TYPE_STRUCT && !t->is_tagged && t->is_union == (record->kind == DECL_UNION);
+    }
+    return true;
+}
+
+static bool bindings_kind_differs(Arena *a, const Bindings *b, const C_Type *c, s64 c_size, const Type *t, s64 at,
+                                  Bindings_Kind_Difference *out) {
+    if (bindings_c_kind(b, c) == KIND_NONE) return false;
+    if (!bindings_shape_same(b, c, c_size, t)) {
+        *out = {at, bindings_holds(a, c_size, bindings_c_noun(a, b, c)),
+                bindings_holds(a, t->size, bindings_rig_noun(a, t))};
+        return true;
+    }
+    const C_Type *resolved = bindings_c_resolved(b, c);
+    if (resolved->kind == C_ARRAY && resolved->count) {
+        return bindings_kind_differs(a, b, resolved->element, c_size / resolved->count, t->element, at, out);
+    }
+    if (const Bind_Decl *record = bindings_c_record(b, c)) return bindings_fields_differ(a, b, record, t, at, out);
+    return false;
+}
+
 // The line that says a type line's type, of C's size, is of another kind
 // than C's, which C passes otherwise, in the arena, or {} when it is of
 // C's kind: `raylib.options:5: 'twice.x' is a 4-byte 'int' in C, but
-// 'float32' is a float`.
+// 'float32' is a float`; for a type of C's kind whose contents aren't C's
+// (bindings_kind_differs), where they first differ: `'sum.s' is an 8-byte
+// 'S' in C, but 'Sf' differs from it at byte 0: a 4-byte float where C has
+// a 4-byte integer`.
 static String bindings_type_kind_line(Arena *a, const Bindings *b, const Bindings_Option *o, const C_Type *c_type,
                                       String spelling, s64 c_size, const Type *rig_type) {
-    Bindings_Kind c_kind = bindings_c_kind(b, c_type);
+    if (bindings_c_kind(b, c_type) == KIND_NONE) return {};
     const char *what = "";
-    if (c_kind == KIND_NONE || bindings_rig_kind(rig_type, &what) == c_kind) return {};
-    return string_printf(a, STR_FMT ":%d: '" STR_FMT "." STR_FMT "' is " STR_FMT " '" STR_FMT "' in C, but '" STR_FMT
-                            "' is %s",
-                         STR_ARG(b->options_shown), (int)o->line, STR_ARG(o->name), STR_ARG(o->member),
-                         STR_ARG(bindings_sized(a, c_size)), STR_ARG(spelling), STR_ARG(o->value), what);
+    String head = string_printf(a, STR_FMT ":%d: '" STR_FMT "." STR_FMT "' is " STR_FMT " '" STR_FMT "' in C, but '" STR_FMT
+                                   "'",
+                                STR_ARG(b->options_shown), (int)o->line, STR_ARG(o->name), STR_ARG(o->member),
+                                STR_ARG(bindings_sized(a, c_size)), STR_ARG(spelling), STR_ARG(o->value));
+    if (bindings_rig_kind(rig_type, &what) != bindings_c_kind(b, c_type)) {
+        return string_printf(a, STR_FMT " is %s", STR_ARG(head), what);
+    }
+    Bindings_Kind_Difference difference = {};
+    if (!bindings_kind_differs(a, b, c_type, c_size, rig_type, 0, &difference)) return {};
+    return string_printf(a, STR_FMT " differs from it at byte %lld: " STR_FMT " where C has " STR_FMT, STR_ARG(head),
+                         (long long)difference.offset, STR_ARG(difference.rig_holds), STR_ARG(difference.c_holds));
 }
 
 // Adds `line` to `lines`, after a "\n" when there are lines already, and

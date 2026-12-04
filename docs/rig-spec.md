@@ -6616,11 +6616,18 @@ A parameter or a result of a struct the header declares but doesn't define, pass
 rig: error: raylib.options:6: 'f.s' is 'struct Inc' in C, which has no size; skip it with the options file, as in skip f
 ```
 
-A type of its C type's size must also be of its kind, which C passes and holds as its own: an integer, a `bool`, an enum, a pointer or a procedure type where C has an integer, a `_Bool`, an enum or a pointer; a float where C has a float; and a struct, a union or another aggregate (an array, a `string`, a view) where C has a struct or a union, or, for a field, an array. One of another kind, which C passes otherwise (an `int` in an integer register, a `float` in a float one), is said with those of another size, in the header's order, every one, and nothing is written; a type Rig has none for, or a `va_list`, is compared by its size alone:
+A type of its C type's size must also be of its kind, which C passes and holds as its own: an integer, a `bool`, an enum, a pointer or a procedure type where C has an integer, a `_Bool`, an enum or a pointer; a float where C has a float; and an aggregate (a struct, a union, an array, a `string`, a view) where C has a struct or a union, or, for a field, an array. One of another kind, which C passes otherwise (an `int` in an integer register, a `float` in a float one), is said with those of another size, in the header's order, every one, and nothing is written; a type Rig has none for, or a `va_list`, is compared by its size alone:
 
 ```text
 rig: error: raylib.options:5: 'IsKeyDown.key' is a 4-byte 'int' in C, but 'float32' is a float
 rig: error: raylib.options:7: 'GetMousePosition.return' is an 8-byte 'Vector2' in C, but 'u64' is an integer
+```
+
+An aggregate is compared by its contents too, since C passes a struct by its fields' kinds (System V passes `struct { int a, b; }` in an integer register and `struct { float x, y; }` in a float one): where C has a struct, a struct; where it has a union, a union; and where it has an array, an array of as many elements. A struct's or a union's fields are compared as the bindings write them, an anonymous member as one field and a run of bit-fields as its bytes: Rig's must be as many, each at C's offset, of its size and compared so in turn, a run's bytes being integers, or an array of them; an array's elements are compared so. The first difference is said, at its byte from the start of the parameter, result or field, with what each type has there, `nothing` where one has no field:
+
+```text
+rig: error: raylib.options:8: 'DrawText.pos' is an 8-byte 'Point' in C, but 'Vector2' differs from it at byte 0: a 4-byte float where C has a 4-byte integer
+rig: error: raylib.options:9: 'Glyph.name' is a 4-byte 'char[4]' in C, but '[2]u16' differs from it at byte 0: a 4-byte array of 2 where C has a 4-byte array of 4
 ```
 
 Which type of the kind and size, an enum for an `int`, a pointer for a pointer, is the options file's to say.
