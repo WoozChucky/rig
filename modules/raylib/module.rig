@@ -1,0 +1,70 @@
+// raylib: raylib 6.2, a C library for games and graphics (raylib.com), with
+// its bindings for Rig (spec 10.11). A program imports it by the module's
+// name, as it imports any module that ships with rig (spec 2.14), and calls
+// raylib's functions by their C names:
+//
+//     #import "raylib";
+//
+//     main :: () {
+//         InitWindow(800, 450, "Rig and raylib");
+//         SetTargetFPS(60);
+//         while !WindowShouldClose() {
+//             BeginDrawing();
+//             ClearBackground(RAYWHITE);
+//             DrawText("Hello from raylib", 190, 200, 20, DARKGRAY);
+//             EndDrawing();
+//         }
+//         CloseWindow();
+//     }
+//
+// The library is lib/raylib, beside this file: raylib.lib and raylib.dll on
+// Windows, libraylib.a and libraylib.so on Linux, built from raylib's source
+// by scripts/get_raylib.bat and get_raylib.sh with rig's own clang, and
+// carried by the release archives. A program links it statically, and
+// `rig build --dynamic raylib` links the dynamic one, copied beside the
+// program (spec 7.6). A #run calls its functions through the dynamic one
+// (spec 7.8), and rig check reads neither unless a #run calls raylib.
+// `raylib` is public, so a program may declare raylib's other exports
+// itself, `#foreign raylib`, as rlgl's rlDrawRenderBatchActive.
+raylib :: #library "lib/raylib";
+
+// The bindings, written by rig bindings from raylib.h with raylib.options,
+// one file for each system (spec 10.10): raylib.h's GetFileModTime returns
+// a long, which is 4 bytes on Windows and 8 on Linux, and nothing else
+// differs. README.md says how to write them again; never edit them.
+#if OS == .WINDOWS {
+    #load "raylib_windows.rig";
+} else {
+    #load "raylib_linux.rig";
+}
+
+// The system libraries raylib calls, those raylib's own Makefile links,
+// which are the module's own: a program sees none of them. A static raylib
+// needs them, since a static library brings none of what it calls with it;
+// the dynamic one names its own itself. A #scope_module can't be in an #if's
+// branch, so it comes before the #if.
+#scope_module
+
+#if OS == .WINDOWS {
+    // raylib's window is GLFW's, on Win32: user32 for the window and its
+    // input, gdi32 for its pixel format and the swapped buffers, winmm for
+    // the timer's resolution, and shell32 for files dropped on the window.
+    // opengl32 is Windows' OpenGL, which GLFW loads itself when a window
+    // opens, so a program needn't import it.
+    opengl32 :: #system_library "opengl32";
+    gdi32    :: #system_library "gdi32";
+    winmm    :: #system_library "winmm";
+    user32   :: #system_library "user32";
+    shell32  :: #system_library "shell32";
+} else {
+    // raylib's window is GLFW's, on X11, with GLX's OpenGL: GLFW loads
+    // libX11 and libGL itself when a window opens, and raylib calls X11
+    // for the clipboard. m is C's math; pthread, dl and rt are glibc's
+    // threads, loader and clocks, which glibc 2.34 and later keep in libc.
+    GL      :: #system_library "GL";
+    X11     :: #system_library "X11";
+    m       :: #system_library "m";
+    pthread :: #system_library "pthread";
+    dl      :: #system_library "dl";
+    rt      :: #system_library "rt";
+}

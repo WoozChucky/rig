@@ -1,7 +1,7 @@
-// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// Bindings of raylib.h for Rig, made by rig bindings 0.5.0: make them again rather than edit them.
 // library: raylib
-// options: none
-// clang arguments: -nostdlibinc
+// options: raylib.options
+// clang arguments: -nostdlibinc --target=x86_64-pc-linux-gnu
 //
 // skipped:
 //   RAYLIB_H: an empty macro
@@ -1178,7 +1178,7 @@ DirectoryExists :: (dirPath: *u8) -> bool #foreign raylib;
 IsFileExtension :: (fileName: *u8, ext: *u8) -> bool #foreign raylib;
 IsFileHidden :: (filePath: *u8) -> bool #foreign raylib;
 GetFileLength :: (fileName: *u8) -> s32 #foreign raylib;
-GetFileModTime :: (fileName: *u8) -> s32 #foreign raylib;
+GetFileModTime :: (fileName: *u8) -> s64 #foreign raylib;
 GetFileExtension :: (fileName: *u8) -> *u8 #foreign raylib;
 GetFileName :: (filePath: *u8) -> *u8 #foreign raylib;
 GetFileNameWithoutExt :: (filePath: *u8) -> *u8 #foreign raylib;

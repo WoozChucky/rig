@@ -302,6 +302,18 @@
 // Each case is reported as tests/bindings/NAME. Then
 // bindings_write_failure_test: an output rig bindings can't write.
 //
+// Then raylib (raylib_tests), the module that ships with rig (spec 10.11).
+// Its two committed bindings files, modules/raylib/raylib_windows.rig and
+// raylib_linux.rig, are written again on either host, as the module's
+// README says to, each for its own system with clang's --target
+// (raylib_bindings_test): `RIG bindings RAYLIB_H -o
+// .build/tests/raylib/FILE --library raylib --options OPTIONS --
+// -nostdlibinc --target=TARGET`, the module's raylib.h and raylib.options
+// named by their absolute paths. rig bindings must exit 0, print nothing,
+// and write the committed file byte for byte, but for the version on its
+// first line, which the release commit changes (same_but_bindings_version).
+// Each is reported as `modules/raylib/FILE is what rig bindings writes`.
+//
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
 // runner's again after it), each reported by its name. They write their own
@@ -6315,6 +6327,118 @@ static String bindings_write_failure_test(Arena *a, String rig) {
     return {};
 }
 
+// --- raylib: the module that ships with rig ----------------------------------
+//
+// See the header. modules/raylib (spec 10.11) commits the bindings rig
+// bindings wrote from raylib.h, one file for each system; they're checked
+// here against what it writes now.
+
+// Where the version is on the first line of a bindings file, `made by rig
+// bindings VERSION: make them again ...` (spec 10.10): from just after
+// "rig bindings " to the next ':', both on line 1. False when line 1 has
+// no such text.
+static bool bindings_version_at(String text, s64 *start, s64 *end) {
+    s64 line_end = 0;
+    while (line_end < text.count && text.data[line_end] != '\n') line_end++;
+    String marker = str("rig bindings ");
+    s64 at = find_from(string_slice(text, 0, line_end), 0, marker);
+    if (at < 0) return false;
+    s64 colon = at + marker.count;
+    while (colon < line_end && text.data[colon] != ':') colon++;
+    if (colon == line_end) return false;
+    *start = at + marker.count;
+    *end = colon;
+    return true;
+}
+
+// Whether a bindings file rig bindings wrote, `written`, is the committed
+// one, `committed`, byte for byte, but for the version on line 1
+// (bindings_version_at). The committed files' first line names the version
+// that wrote them, and the release commit changes VERSION, so a version
+// alone mustn't fail the check; every other byte counts, the clang
+// arguments and the options file's name on the lines below it included.
+static bool same_but_bindings_version(String written, String committed) {
+    s64 ws = 0, we = 0, cs = 0, ce = 0;
+    if (!bindings_version_at(written, &ws, &we) || !bindings_version_at(committed, &cs, &ce)) {
+        return string_eq(written, committed);
+    }
+    return string_eq(string_slice(written, 0, ws), string_slice(committed, 0, cs)) &&
+           string_eq(string_slice(written, we, written.count - we), string_slice(committed, ce, committed.count - ce));
+}
+
+// One of modules/raylib's bindings files, `file`, written again for
+// `target`, clang's name of its system, as the module's README says:
+// `RIG bindings RAYLIB_H -o .build/tests/raylib/FILE --library raylib
+// --options OPTIONS -- -nostdlibinc --target=TARGET`, the module's raylib.h
+// and raylib.options named by their absolute paths, so the comment at the
+// file's top names them as the README's commands, run in modules/raylib,
+// do. The output's directory is made first, since rig bindings writes into
+// no directory that isn't there, and last run's output is removed, so a
+// file that isn't written can't pass. {} when rig bindings exits 0, prints
+// nothing, and writes the committed file (same_but_bindings_version);
+// otherwise why not, naming the first line that differs.
+static String raylib_bindings_test(Arena *a, String rig, const char *file, const char *target) {
+    String dir = str(".build/tests/raylib");
+    String output = string_printf(a, STR_FMT "/%s", STR_ARG(dir), file);
+    if (!os_make_directories(dir)) {
+        return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
+    }
+    os_remove_tree(output);
+    if (os_file_exists(output)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(output));
+    String module = path_join(a, rig_modules, str("raylib"));
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("bindings"));
+    array_add(&argv, path_join(a, module, str("raylib.h")));
+    array_add(&argv, str("-o"));
+    array_add(&argv, output);
+    array_add(&argv, str("--library"));
+    array_add(&argv, str("raylib"));
+    array_add(&argv, str("--options"));
+    array_add(&argv, path_join(a, module, str("raylib.options")));
+    array_add(&argv, str("--"));
+    array_add(&argv, str("-nostdlibinc"));
+    array_add(&argv, string_printf(a, "--target=%s", target));
+    Process_Result r = {};
+    String why = {};
+    bool started = run(a, argv, {}, &r, &why);
+    array_free(&argv);
+    if (!started) return why;
+    why = expect_result(a, "rig bindings", &r, 0, {}, {});
+    if (why.count) return why;
+    String written = {}, committed = {};
+    if (!os_read_file(a, output, &written)) {
+        return string_printf(a, "rig bindings exited 0 but " STR_FMT " can't be read: " STR_FMT, STR_ARG(output),
+                             STR_ARG(os_error_message(a)));
+    }
+    String committed_path = path_join(a, module, str(file));
+    if (!os_read_file(a, committed_path, &committed)) {
+        return string_printf(a, "can't read " STR_FMT, STR_ARG(committed_path));
+    }
+    if (same_but_bindings_version(written, committed)) return {};
+    // The first line that differs, the committed version put in the written
+    // file's first line, so a version alone never reads as the difference.
+    s64 ws = 0, we = 0, cs = 0, ce = 0;
+    if (bindings_version_at(written, &ws, &we) && bindings_version_at(committed, &cs, &ce)) {
+        written = string_printf(a, STR_FMT STR_FMT STR_FMT, STR_ARG(string_slice(written, 0, ws)),
+                                STR_ARG(string_slice(committed, cs, ce - cs)),
+                                STR_ARG(string_slice(written, we, written.count - we)));
+    }
+    String what = string_printf(a, "modules/raylib/%s", file);
+    return string_printf(a, STR_FMT "; run the commands in modules/raylib/README.md",
+                         STR_ARG(first_difference(a, string_cstr(a, what), written, committed)));
+}
+
+// The raylib section: the module's two committed bindings files, each
+// written again for its own system on either host, since one host's clang
+// writes the other's with --target (spec 10.10).
+static void raylib_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+    report("modules/raylib/raylib_windows.rig is what rig bindings writes",
+           raylib_bindings_test(a, rig, "raylib_windows.rig", "x86_64-pc-windows-msvc"), passed, failed);
+    report("modules/raylib/raylib_linux.rig is what rig bindings writes",
+           raylib_bindings_test(a, rig, "raylib_linux.rig", "x86_64-pc-linux-gnu"), passed, failed);
+}
+
 // --- Libraries: the test archives and rig fetch ------------------------------
 //
 // See the header. tests/archives/LIB/TAG/ holds a library's files as its
@@ -10334,6 +10458,7 @@ int main(int argc, char **argv) {
     bindings_case_tests(&a, rig, &passed, &failed, &skipped);
     report("rig bindings says an output it can't write, and leaves what was there", bindings_write_failure_test(&a, rig),
            &passed, &failed);
+    raylib_tests(&a, rig, &passed, &failed);
     lock_tests(&a, rig, &passed, &failed, &skipped);
     report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,
            &failed);
