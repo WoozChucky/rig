@@ -218,7 +218,7 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
      - No `-g`. The design promises no more than a library's own symbols (#257 Debug information).
      - `-DPLATFORM_DESKTOP_GLFW -DGRAPHICS_API_OPENGL_33`.
    - **Windows:**
-     - `-x c --target=x86_64-pc-windows-msvc -fms-runtime-lib=dll -fno-stack-protector -DUNICODE -D_CRT_SECURE_NO_WARNINGS`;
+     - `-x c --target=x86_64-pc-windows-msvc -fms-runtime-lib=dll -fno-stack-protector -DUNICODE`. Not `-D_CRT_SECURE_NO_WARNINGS`, which Fact 3's probe had: upstream's Makefile doesn't define it, and it only silences the UCRT's deprecation warnings, which `-w` silences anyway, so the objects are the same without it;
      - the DLL's set adds `-DBUILD_LIBTYPE_SHARED`;
      - `-fms-runtime-lib=dll` declares the UCRT's functions as `ucrtbase.dll`'s, as spec 10.6's "C built against the Windows SDK's headers" assumes.
    - **Linux:** `-fPIC -fvisibility=hidden -D_DEFAULT_SOURCE -D_GLFW_X11 -DBUILD_LIBTYPE_SHARED`, one object set for both libraries.
@@ -254,6 +254,7 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
    - **Builds:**
      - Each goes to `.build/tests/raylib/NAME/static/NAME` or `NAME/dynamic/NAME`, each program's two directories emptied (`os_remove_tree`) and made first (Fact 8). Shared directories would break the next check: `window`'s Mesa DLLs, copied beside it, would be in `colors`' `static/` on the next run.
      - After `--dynamic`, the directory holds `raylib.dll` / `libraylib.so.620` and no other library. After a static build, it holds none.
+     - **What the libraries and programs import**, so a broken `get_raylib` fails a test, not only Task 1's manual check, and a raylib program never needs Visual Studio (Global Constraints). On Windows the runner reads the PE import directory, as `imported_dlls` in `tests/unit/test_link.cpp` does: `modules/raylib/lib/raylib.dll` imports exactly `gdi32.dll winmm.dll user32.dll shell32.dll ucrtbase.dll kernel32.dll` (case ignored); the static `colors.exe` imports none but those six, and the `--dynamic` one none but `raylib.dll`, `ucrtbase.dll` and `kernel32.dll`. On Linux it reads the dynamic section, as `elf_soname` in `src/library.cpp` does, adding DT_NEEDED (1): `libraylib.so`'s SONAME is `libraylib.so.620` and its NEEDED are exactly `libX11.so.6`, `libm.so.6` and `libc.so.6`.
      - Every built program runs by its absolute path, prints its `.out` exactly, writes nothing to stderr, and exits 0, all within `TIMEOUT`. The interpreted run has `INTERPRETED_TIMEOUT`, as `case_interpreted_test` does.
    - **Gates:**
      - `RIG_RAYLIB_TESTS=required` makes every unmet need a failure, `WHY (RIG_RAYLIB_TESTS is required)`. Otherwise the program is `SKIP tests/raylib/NAME: WHY`, counted as skipped.
@@ -408,9 +409,10 @@ The probes are in the scratchpad's `probe259plan/` on Windows and in `~/rig-scra
   - `rig check` prints nothing;
   - `colors/static/` holds no `.dll`/`.so`;
   - `colors/dynamic/` holds exactly `raylib.dll` / `libraylib.so.620`;
-  - all three runs print `colors.out`.
+  - all three runs print `colors.out`;
+  - the libraries and both programs import only what Decision 9 lists.
 
-  Then corrupt `colors.out` by one character and see all three runs report it. Restore it.
+  Then corrupt `colors.out` by one character and see all three runs report it. Restore it. Then link a copy of `raylib.dll` with Visual Studio's `msvcrt.lib` among its inputs (Windows), or a `libraylib.so` with one more NEEDED (Linux), put it in `lib/`, and see the import check fail. Restore it.
 - [ ] **Step 4: The debugger.** Write `colors.gdb` (`break colors.rig:L`, `run`, `print blue`, `print green`, `bt`) and `colors.cdb` (`l+t`, `l+s`, `l+l`, `` bp `colors.rig:L` ``, `g`, `dx blue`, `dx green`, `k`, `q`), where L is the line after `green :=`: at the line after `blue :=`, `green` isn't assigned yet.
   - Generate each `.expect` from the debugger's own output once it's right, keeping only stable pieces (Fact 6 for gdb), as `tests/libraries/debug_frames/debug.*` do.
   - Run with `RIG_DEBUGGER_TESTS=required`: PASS on both builds, on both hosts.

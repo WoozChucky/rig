@@ -62,8 +62,9 @@ rem in LIB's directories, so a developer with one of them set, as a Visual
 rem Studio prompt may have, would get another DLL, or one with Visual
 rem Studio's libraries in it. lld-link /lib, which makes the static library
 rem and the import libraries, reads neither LINK nor _LINK_, finds its
-rem inputs, named by path, before it looks in LIB's directories, and
-rem refuses /lldignoreenv.
+rem inputs, named by path, before it looks in LIB's directories, and takes
+rem no /lldignoreenv (making an archive, it reads it as an input file's
+rem name and fails).
 rem
 rem The work is done in .build\raylib, emptied first; the tarball is deleted
 rem when the script ends, whether it succeeds or a step fails (cmd has no
