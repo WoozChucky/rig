@@ -20189,10 +20189,11 @@ TEST(foreign_names_a_broken_library) {
 }
 
 TEST(module_readmes_list_their_public_names) {
-    // Each module that ships with rig lists in its README.md its public
-    // names, every one ast_public_names gives, for Windows and for Linux,
-    // and none of its #scope_module ones; and Basic's internal helpers are
-    // #scope_module (spec 2.14), so a program sees none of them.
+    // Each module that ships with rig but raylib, whose README names
+    // raylib.h as its list of names (spec 2.14), lists in its README.md its
+    // public names, every one ast_public_names gives, for Windows and for
+    // Linux, and none of its #scope_module ones; and Basic's internal
+    // helpers are #scope_module (spec 2.14), so a program sees none of them.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "module_readmes_list_their_public_names");
     const char *text = "#import \"Basic\";\n#import \"Compiler\";\nmain :: () {}\n";

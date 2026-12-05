@@ -6518,10 +6518,21 @@ static String raylib_bindings_check_test(Arena *a) {
     if (!bindings_version_at(committed, &vs, &ve)) {
         return str("modules/raylib/raylib_linux.rig's first line names no version");
     }
-    String versioned = string_printf(a, STR_FMT "9.9.9" STR_FMT, STR_ARG(string_slice(committed, 0, vs)),
-                                     STR_ARG(string_slice(committed, ve, committed.count - ve)));
-    String why = bindings_difference(a, "raylib_linux.rig", versioned, committed);
-    if (why.count) return string_printf(a, "with version 9.9.9 on line 1: " STR_FMT, STR_ARG(why));
+    // A longer version and a shorter one than the committed file's, so the
+    // bytes after it move: the check must find each file's version on its
+    // own, never take the committed file's place of it for both.
+    const char *versions[] = {"10.20.300", "1.0"};
+    String versioned = {}, why = {};
+    for (const char *version : versions) {
+        if (strlen(version) == (size_t)(ve - vs)) {
+            return string_printf(a, "version %s is as long as raylib_linux.rig's", version);
+        }
+        String copy = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(string_slice(committed, 0, vs)), version,
+                                    STR_ARG(string_slice(committed, ve, committed.count - ve)));
+        why = bindings_difference(a, "raylib_linux.rig", copy, committed);
+        if (why.count) return string_printf(a, "with version %s on line 1: " STR_FMT, version, STR_ARG(why));
+        if (!versioned.count) versioned = copy;
+    }
 
     const char *arguments = "--target=x86_64-pc-linux-gnu";
     String argued = replace_all(a, committed, arguments, str("--target=x86_64-pc-linux-gnv"));
