@@ -23,15 +23,16 @@
 // carried by the release archives. A program links it statically, and
 // `rig build --dynamic raylib` links the dynamic one, copied beside the
 // program (spec 7.6). A #run calls its functions through the dynamic one
-// (spec 7.8), and rig check reads neither unless a #run calls raylib.
+// (spec 7.6), and rig check reads neither unless a #run calls raylib.
 // `raylib` is public, so a program may declare raylib's other exports
 // itself, `#foreign raylib`, as rlgl's rlDrawRenderBatchActive.
 raylib :: #library "lib/raylib";
 
 // The bindings, written by rig bindings from raylib.h with raylib.options,
 // one file for each system (spec 10.10): raylib.h's GetFileModTime returns
-// a long, which is 4 bytes on Windows and 8 on Linux, and nothing else
-// differs. README.md says how to write them again; never edit them.
+// a long, which is 4 bytes on Windows and 8 on Linux; besides that, only
+// the --target their header comments name differs. README.md says how to
+// write them again; never edit them.
 #if OS == .WINDOWS {
     #load "raylib_windows.rig";
 } else {

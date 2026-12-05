@@ -1,9 +1,10 @@
 # The options rig bindings writes raylib.h's bindings with (spec 10.10),
 # raylib_windows.rig and raylib_linux.rig: README.md has the commands.
 #
-# raylib.h needs none. rig bindings leaves out what Rig can't call by itself:
-# TraceLogCallback, a function pointer that takes a va_list, and
-# SetTraceLogCallback, which takes such a pointer. It keeps C's types as they are, int
-# parameters included, and writes each enum's members as constants of their
-# own, so a program writes IsKeyDown(KEY_A) as C does. A later option, a
-# skip, a type or a rename, goes here, and both files are then written again.
+# raylib.h needs none. rig bindings leaves out what Rig can't call by
+# itself: TraceLogCallback, a function pointer that takes a va_list, and
+# SetTraceLogCallback, which takes such a pointer. rig bindings keeps C's
+# types as they are, int parameters included, and writes each enum's members
+# as constants of their own, so a program writes IsKeyDown(KEY_A) as C does.
+# A later option, a skip, a type or a rename, goes here, and both files are
+# then written again.

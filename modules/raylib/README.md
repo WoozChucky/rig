@@ -19,7 +19,7 @@ main :: () {
 }
 ```
 
-raylib's window is GLFW's, with OpenGL 3.3: on Windows, Win32's and Windows' own OpenGL; on Linux, X11's, through an X server (XWayland on a Wayland desktop), with the system's `libGL.so.1` and `libX11.so.6`. OpenGL is loaded when the window opens.
+raylib's window is GLFW's, with OpenGL 3.3: on Windows, Win32's and Windows' own OpenGL; on Linux, X11's, through an X server (XWayland on a Wayland desktop), with the system's `libGL.so.1` and `libX11.so.6`. OpenGL is loaded when the window opens. Sound is loaded when `InitAudioDevice` is called: on Linux it needs ALSA's `libasound.so.2` or PulseAudio's `libpulse.so.0`, which a desktop has, and without either it fails, `IsAudioDeviceReady()` being false.
 
 ## Static or dynamic
 
@@ -30,7 +30,7 @@ The library is `raylib :: #library "lib/raylib";` (spec 7.6), the files in `lib/
 
 ## `#run`
 
-A `#run` calls raylib's functions while compiling, through the dynamic library, whether the program links raylib statically or not (spec 7.8): those that need no window, as raylib's colour and collision functions:
+A `#run` calls raylib's functions while compiling, through the dynamic library, whether the program links raylib statically or not (spec 7.6): those that need no window, as raylib's colour and collision functions:
 
 ```rig
 #import "raylib";
@@ -38,7 +38,7 @@ A `#run` calls raylib's functions while compiling, through the dynamic library, 
 RED_HSV :: #run ColorToHSV(RED);
 ```
 
-A function that needs a window, or the OpenGL context one makes, would open it while compiling: leave those to `main`. `rig check` reads no library file unless a `#run` calls raylib.
+A function that needs a window, or the OpenGL context one makes, would open it while compiling: leave those to `main`. `rig check` reads no library file unless a `#run` calls raylib. On Windows, the lines raylib logs while compiling (its `INFO` and `WARNING` lines, from `TraceLog`, `LoadImage` and the like) can come out of order with what the `#run`'s own `printf`s print, as raylib's DLL writes through another C runtime's buffer than the compiler's (issue #287); a built program's are in order.
 
 ## Its names
 
@@ -67,7 +67,7 @@ The release archives carry `lib/`. In a checkout of Rig's repository, `scripts\g
 
 ## The bindings
 
-`raylib_windows.rig` and `raylib_linux.rig` are written by `rig bindings` from `raylib.h`, raylib 6.2's own, with `raylib.options`; never edit them. They're two files because raylib.h's `GetFileModTime` returns a `long`, which is 4 bytes on Windows and 8 on Linux: it's `s32` in one and `s64` in the other, and nothing else differs. `module.rig` loads the one for the system it's built for. Both are written on either system, since clang reads the header as the system `--target` names would (spec 10.10). From this directory:
+`raylib_windows.rig` and `raylib_linux.rig` are written by `rig bindings` from `raylib.h`, raylib 6.2's own, with `raylib.options`; never edit them. They're two files because raylib.h's `GetFileModTime` returns a `long`, which is 4 bytes on Windows and 8 on Linux: it's `s32` in one and `s64` in the other; besides that, only the `--target` their header comments name differs. `module.rig` loads the one for the system it's built for. Both are written on either system, since clang reads the header as the system `--target` names would (spec 10.10). From this directory:
 
 ```text
 rig bindings raylib.h -o raylib_windows.rig --library raylib --options raylib.options -- -nostdlibinc --target=x86_64-pc-windows-msvc
