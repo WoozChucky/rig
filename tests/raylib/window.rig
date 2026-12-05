@@ -2,9 +2,9 @@
 // runner building this program statically and with --dynamic raylib and
 // running both, never interpreted: a window would open in bin/unit-tests.
 // It runs on a software OpenGL, Mesa's llvmpipe, so it runs where there's
-// no GPU: on Windows Mesa's own, whose opengl32.dll the runner copies
-// beside each build (scripts\get_mesa.bat), and on Linux the system's
-// Mesa, which GALLIUM_DRIVER=llvmpipe, LIBGL_ALWAYS_SOFTWARE=1 and
+// no GPU: on Windows Mesa's own, opengl32.dll and libgallium_wgl.dll, which
+// the runner copies beside each build (scripts\get_mesa.bat); on Linux the
+// system's Mesa, which GALLIUM_DRIVER=llvmpipe, LIBGL_ALWAYS_SOFTWARE=1 and
 // __GLX_VENDOR_LIBRARY_NAME=mesa, set by the runner, make draw with
 // llvmpipe, whatever the X server's own OpenGL, in a window on it (Xvfb in
 // CI, WSLg locally). Once the window is open the program reads OpenGL's
@@ -37,8 +37,8 @@ Get_String :: (name: u32) -> *u8 #c_call;
 GL_RENDERER :: 0x1F01;
 
 // Ends the program with status 1 unless `got` is `want`, the colour
-// `name`, in red, green and blue (alpha is always 255 here), saying where
-// `what` the pixel is.
+// `name`, in red, green and blue (alpha is always 255 here), first printing
+// both and `what`, which says where the pixel is.
 expect_colour :: (what: *u8, got: Color, want: Color, name: *u8) {
     if got.r == want.r && got.g == want.g && got.b == want.b { return; }
     printf("%s is %d %d %d, not %s's %d %d %d\n", what, cast(s32) got.r, cast(s32) got.g, cast(s32) got.b, name,

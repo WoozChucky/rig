@@ -338,48 +338,48 @@
 // files and not with either alone.
 // Then tests/raylib's programs, raylib called from the module itself, each
 // named in raylib_tests, so a new one is added there, and reported as
-// tests/raylib/NAME (raylib_program_test). The libraries get
-// read first: modules/raylib/lib/raylib.dll must import exactly gdi32,
-// winmm, user32, shell32, ucrtbase and kernel32, and libraylib.so's SONAME
-// must be libraylib.so.620, needing exactly libX11.so.6, libm.so.6 and
-// libc.so.6. Then `RIG check tests/raylib/NAME.rig` must print nothing and
-// exit 0, and it's built twice, `RIG build tests/raylib/NAME.rig -o
-// .build/tests/raylib/NAME/KIND/NAME --quiet`, KIND static and then
-// dynamic, with --dynamic raylib, each directory emptied and made first:
-// each must print nothing and exit 0, leave beside the program no .dll or
-// .so but, with --dynamic raylib, raylib.dll or libraylib.so.620, and
-// link to what it should (on Windows the static program imports none but
-// raylib.dll's six, the dynamic one raylib.dll, and besides it none but
-// ucrtbase and kernel32; on Linux the dynamic one needs libraylib.so.620
-// and the static one no libraylib, and both need libGL.so.1 and
-// libX11.so.6, which module.rig declares). Each program, run by
-// its absolute path, and `UNIT_TESTS --interpret tests/raylib/NAME.rig`
-// must print NAME.out, nothing on stderr, and exit 0; each that doesn't is
-// said, the others run all the same. With a debugger script, NAME.gdb and
-// NAME.cdb, both builds then run under the host's debugger as a tests/debug
-// program does, below, held to NAME.gdb.expect or NAME.cdb.expect. A
-// program that opens a window (`window`, which draws into a render texture
-// and the screen and reads their pixels back) isn't interpreted, as the
-// window would open in bin/unit-tests. It draws on a software OpenGL,
-// Mesa's llvmpipe, which the section asks for from its start for every
-// program the runner starts (GALLIUM_DRIVER=llvmpipe, and on Linux
-// LIBGL_ALWAYS_SOFTWARE=1 and __GLX_VENDOR_LIBRARY_NAME=mesa too, which has
-// glvnd's libGL load Mesa's OpenGL whatever the X server's is; and on both
+// tests/raylib/NAME (raylib_program_test). The libraries get read first:
+// modules/raylib/lib/raylib.dll must import exactly gdi32, winmm, user32,
+// shell32, ucrtbase and kernel32, and libraylib.so's SONAME must be
+// libraylib.so.620, needing exactly libX11.so.6, libm.so.6 and libc.so.6.
+// Then `RIG check tests/raylib/NAME.rig` must print nothing and exit 0, and
+// it's built twice, `RIG build tests/raylib/NAME.rig -o
+// .build/tests/raylib/NAME/KIND/NAME --quiet`, KIND static and then dynamic,
+// with --dynamic raylib, each directory emptied and made first: each must
+// print nothing and exit 0, leave beside the program no .dll or .so but,
+// with --dynamic raylib, raylib.dll or libraylib.so.620, and link to what it
+// should (on Windows the static program imports none but raylib.dll's six,
+// the dynamic one raylib.dll, and besides it none but ucrtbase and kernel32;
+// on Linux the dynamic one needs libraylib.so.620 and the static one no
+// libraylib, and both need libGL.so.1 and libX11.so.6, which module.rig
+// declares). Each program, run by its absolute path, and `UNIT_TESTS
+// --interpret tests/raylib/NAME.rig` must print NAME.out, nothing on stderr,
+// and exit 0; each that doesn't is said, the others run all the same. With a
+// debugger script, NAME.gdb and NAME.cdb, both builds then run under the
+// host's debugger as a tests/debug program does, below, held to
+// NAME.gdb.expect or NAME.cdb.expect. A program that opens a window
+// (`window`, which draws into a render texture and the screen and reads
+// their pixels back) isn't interpreted, as the window would open in
+// bin/unit-tests. It draws on a software OpenGL, Mesa's llvmpipe, which the
+// section asks for from its start for every program the runner starts
+// (GALLIUM_DRIVER=llvmpipe, and on Linux LIBGL_ALWAYS_SOFTWARE=1 and
+// __GLX_VENDOR_LIBRARY_NAME=mesa too, which has glvnd's libGL load Mesa's
+// OpenGL whatever the X server's is; and on both
 // MESA_SHADER_CACHE_DISABLE=true, so Mesa writes no shader cache in the
 // user's home), and fails when its renderer is another; on Windows Mesa's
 // opengl32.dll and libgallium_wgl.dll, from RIG_MESA_DIR or else
 // deps/mesa-windows, where scripts/get_mesa.bat puts them, are copied next
-// to each build before it runs. A program needs the host's two
-// files of raylib's library in modules/raylib/lib, which a checkout has
-// once scripts/get_raylib.bat or get_raylib.sh has built them, and on Linux
+// to each build before it runs. A program needs the host's two files of
+// raylib's library in modules/raylib/lib, which a checkout has once
+// scripts/get_raylib.bat or get_raylib.sh has built them, and on Linux
 // libX11 and libGL, found as rig finds a #system_library (spec 10.6); a
 // window also needs, on Linux, an X server, which DISPLAY names (Xvfb's
 // under xvfb-run, or WSLg's), and Mesa's libGLX_mesa.so.0 and
-// dri/swrast_dri.so, and on Windows Mesa's two files
-// (display_unavailable). Without them it's said as SKIP, with the reason
-// (naming the get_raylib or get_mesa script when it's their files that are
-// missing), and counted, unless RIG_RAYLIB_TESTS is "required", when it
-// fails with that reason (raylib_gate).
+// dri/swrast_dri.so, and on Windows Mesa's two files (display_unavailable).
+// Without them it's said as SKIP, with the reason (naming the get_raylib or
+// get_mesa script when it's their files that are missing), and counted,
+// unless RIG_RAYLIB_TESTS is "required", when it fails with that reason
+// (raylib_gate).
 //
 // Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
 // with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
@@ -1724,15 +1724,14 @@ static String link_not_at_compile_time_test(Arena *a, String rig) {
 }
 
 #ifdef _WIN32
-// clang's command line for C built against the Windows SDK's headers, as
-// scripts\get_raylib.bat builds raylib's with flags of its own: the C at
-// `source` into `object`, C17 at -O2, every warning an error, for the
-// target rig builds for. Hosted, unlike a test's own C
+// clang's command line for C built against the Windows SDK's headers: the
+// C at `source` into `object`, C17 at -O2, every warning an error, for the
+// target rig builds for. scripts\get_raylib.bat compiles raylib against the
+// same headers, with flags of its own. Hosted, unlike a test's own C
 // (c_compile_command): it includes stdio.h, whose inline functions define
 // each function of the printf and scanf families it calls, and the options
-// function each reads, in the object.
-// A hosted compile has the unwind information C has on Windows by default,
-// and its object exports nothing.
+// function each reads, in the object. A hosted compile has the unwind
+// information C has on Windows by default, and its object exports nothing.
 static Array<String> sdk_compile_command(String clang, String source, String object) {
     Array<String> argv = {};
     array_add(&argv, clang);
@@ -6452,19 +6451,18 @@ static String bindings_difference(Arena *a, const char *file, String written, St
 }
 
 // One of modules/raylib's bindings files, `file`, written again for
-// `target`, clang's name of its system, as the module's README says:
-// `RIG bindings RAYLIB_H -o .build/tests/raylib/FILE --library raylib
-// --options OPTIONS -- -nostdlibinc --target=TARGET`, the module's raylib.h
-// and raylib.options named by their paths in rig_modules, which is
-// absolute; the comment at the file's top names each by its last component
-// alone (path_last_name), so it's the same as the README's commands, run
-// in modules/raylib, write. The output's directory is made first, since
-// rig bindings writes into no directory that isn't there, and last run's
-// output is removed, so a file that isn't written can't pass. {} when rig
-// bindings exits 0, prints
-// nothing, and writes the committed file (same_but_bindings_version);
-// otherwise why not, naming the first line that differs
-// (bindings_difference).
+// `target`, clang's name of its system, as the module's README says: `RIG
+// bindings RAYLIB_H -o .build/tests/raylib/FILE --library raylib --options
+// OPTIONS -- -nostdlibinc --target=TARGET`, the module's raylib.h and
+// raylib.options named by their paths in rig_modules, which is absolute; the
+// comment at the file's top names each by its last component alone
+// (path_last_name), so it's the same as the README's commands, run in
+// modules/raylib, write. The output's directory is made first, since rig
+// bindings writes into no directory that isn't there, and last run's output
+// is removed, so a file that isn't written can't pass. {} when rig bindings
+// exits 0, prints nothing, and writes the committed file
+// (same_but_bindings_version); otherwise why not, naming the first line that
+// differs (bindings_difference).
 static String raylib_bindings_test(Arena *a, String rig, const char *file, const char *target) {
     String dir = str(".build/tests/raylib");
     String output = string_printf(a, STR_FMT "/%s", STR_ARG(dir), file);
@@ -6506,14 +6504,13 @@ static String raylib_bindings_test(Arena *a, String rig, const char *file, const
     return bindings_difference(a, file, written, committed);
 }
 
-// The bindings check's own check, which only a release or a stale file
-// would reach otherwise: on copies of the committed raylib_linux.rig, a
-// version alone changed on line 1 passes it, and a byte changed in the
-// `// clang arguments:` line, in line 1 before the version (`Bindings of
-// raylib.h`) or after it (`make them again`), or in the bindings fails it.
-// With the version changed too, the header's name or the bindings' change
-// is still the difference the message names, with how to write the files
-// again.
+// The bindings check's own check, which only a release or a stale file would
+// reach otherwise: on copies of the committed raylib_linux.rig, a version
+// alone changed on line 1 passes it, and a byte changed in the `// clang
+// arguments:` line, in line 1 before the version (`Bindings of raylib.h`) or
+// after it (`make them again`), or in the bindings fails it. With the
+// version changed too, the header's name or the bindings' change is still
+// the difference the message names, with how to write the files again.
 static String raylib_bindings_check_test(Arena *a) {
     String path = path_join(a, path_join(a, rig_modules, str("raylib")), str("raylib_linux.rig"));
     String committed = {};
@@ -6566,7 +6563,7 @@ static String raylib_bindings_check_test(Arena *a) {
                              STR_ARG(why), STR_ARG(expected_first));
     }
 
-    const char *line ="GetFileModTime :: (fileName: *u8) -> s64 #foreign raylib;";
+    const char *line = "GetFileModTime :: (fileName: *u8) -> s64 #foreign raylib;";
     s64 at = find_from(committed, 0, str(line));
     if (at < 0) return string_printf(a, "raylib_linux.rig has no \"%s\"", line);
     String changed = replace_all(a, versioned, line, str("GetFileModTime :: (fileName: *u8) -> s32 #foreign raylib;"));
@@ -6602,11 +6599,23 @@ static bool raylib_required() {
 static const char *RAYLIB_FILES[] = {"raylib.dll", "raylib.lib"};
 static const char *RAYLIB_SCRIPT = "scripts\\get_raylib.bat";
 static const char *RAYLIB_COPIED = "raylib.dll";
+// The DLLs raylib.dll imports, exactly (raylib_library_test), and so all a
+// raylib program linked statically may import (raylib_program_links_test):
+// the system's and the C runtime's.
+static const char *RAYLIB_DLL_IMPORTS[] = {"gdi32.dll",   "winmm.dll",    "user32.dll",
+                                           "shell32.dll", "ucrtbase.dll", "kernel32.dll"};
 #else
 static const char *RAYLIB_FILES[] = {"libraylib.so", "libraylib.a"};
 static const char *RAYLIB_SCRIPT = "scripts/get_raylib.sh";
 static const char *RAYLIB_COPIED = "libraylib.so.620";
 #endif
+
+// How many elements the array `array` has, so a count passed beside it
+// can't go stale when an element is added.
+template <typename T, size_t N>
+static constexpr s64 count_of(T (&)[N]) {
+    return (s64)N;
+}
 
 // The little-endian u16, u32 or u64 at `at` in `bytes`, as a PE file's and
 // an x86-64 ELF file's fields are, or 0 past its end; read byte by byte,
@@ -6696,9 +6705,12 @@ static bool imported_dlls(Arena *a, String path, Array<String> *names) {
 // offset at 8, address at 16, size in the file at 32) turns into a place in
 // the file; DT_SONAME's and DT_NEEDED's are names' places in that table.
 // False when the file can't be read, isn't such an ELF file, or has no
-// dynamic section or string table.
+// dynamic section or string table. The constants are named ELF_* as
+// src/library.cpp names them, since <elf.h>, which a Linux build may
+// include, has macros of the plain names.
 static bool elf_dynamic_names(Arena *a, String path, String *soname, Array<String> *needed) {
-    const u64 PT_LOAD = 1, PT_DYNAMIC = 2, DT_NULL = 0, DT_NEEDED = 1, DT_STRTAB = 5, DT_SONAME = 14;
+    const u64 ELF_PT_LOAD = 1, ELF_PT_DYNAMIC = 2, ELF_DT_NULL = 0, ELF_DT_NEEDED = 1, ELF_DT_STRTAB = 5,
+              ELF_DT_SONAME = 14;
     *soname = {};
     String bytes = {};
     if (!os_read_file(a, path, &bytes)) return false;
@@ -6710,7 +6722,7 @@ static bool elf_dynamic_names(Arena *a, String path, String *soname, Array<Strin
     u64 dynamic = 0, dynamic_size = 0;
     for (u64 i = 0; i < header_count && !dynamic; i++) {
         u64 at = headers + header_size * i;
-        if (le_u32(bytes, at) != PT_DYNAMIC) continue;
+        if (le_u32(bytes, at) != ELF_PT_DYNAMIC) continue;
         dynamic = le_u64(bytes, at + 8);
         dynamic_size = le_u64(bytes, at + 32);
     }
@@ -6720,10 +6732,10 @@ static bool elf_dynamic_names(Arena *a, String path, String *soname, Array<Strin
     Array<u64> needed_at = {};
     for (u64 entry = 0; entry + 16 <= dynamic_size && dynamic + entry + 16 <= (u64)bytes.count; entry += 16) {
         u64 tag = le_u64(bytes, dynamic + entry), value = le_u64(bytes, dynamic + entry + 8);
-        if (tag == DT_NULL) break;
-        if (tag == DT_STRTAB) strtab = value;
-        if (tag == DT_NEEDED) array_add(&needed_at, value);
-        if (tag == DT_SONAME) {
+        if (tag == ELF_DT_NULL) break;
+        if (tag == ELF_DT_STRTAB) strtab = value;
+        if (tag == ELF_DT_NEEDED) array_add(&needed_at, value);
+        if (tag == ELF_DT_SONAME) {
             soname_at = value;
             has_soname = true;
         }
@@ -6732,7 +6744,7 @@ static bool elf_dynamic_names(Arena *a, String path, String *soname, Array<Strin
     for (u64 i = 0; i < header_count && !table; i++) {
         u64 at = headers + header_size * i;
         u64 offset = le_u64(bytes, at + 8), address = le_u64(bytes, at + 16), size = le_u64(bytes, at + 32);
-        if (le_u32(bytes, at) != PT_LOAD || strtab < address || strtab - address >= size) continue;
+        if (le_u32(bytes, at) != ELF_PT_LOAD || strtab < address || strtab - address >= size) continue;
         table = strtab - address + offset;
     }
     if (table && table < (u64)bytes.count) {
@@ -6744,6 +6756,14 @@ static bool elf_dynamic_names(Arena *a, String path, String *soname, Array<Strin
     }
     array_free(&needed_at);
     return table != 0;
+}
+
+// Why the ELF file at `path`, `what` in the message, can't be read for its
+// names (elf_dynamic_names), or {} when it can, its SONAME then in *soname
+// and its NEEDED in *needed.
+static String read_elf_names(Arena *a, String path, const char *what, String *soname, Array<String> *needed) {
+    if (elf_dynamic_names(a, path, soname, needed)) return {};
+    return string_printf(a, "%s can't be read as a 64-bit ELF file with a dynamic section", what);
 }
 
 // The directories glibc is looked for in, those of src/link.cpp's
@@ -6874,7 +6894,7 @@ static String raylib_unavailable(Arena *a) {
 #ifndef _WIN32
     const char *systems[] = {"X11", "GL"};
     for (const char *name : systems) {
-        if (!system_library_here(a, name, SYSTEM_LIBRARY_DIRECTORIES, 5)) {
+        if (!system_library_here(a, name, SYSTEM_LIBRARY_DIRECTORIES, count_of(SYSTEM_LIBRARY_DIRECTORIES))) {
             return string_printf(a, "there's no system library '%s' here (raylib needs X11 and GL)", name);
         }
     }
@@ -6919,7 +6939,7 @@ static String display_unavailable(Arena *a, String *mesa) {
 #else
     const char *display = getenv("DISPLAY");
     if (!display || !*display) return str("DISPLAY isn't set; run the tests under xvfb-run");
-    String why = mesa_unavailable(a, SYSTEM_LIBRARY_DIRECTORIES, 5);
+    String why = mesa_unavailable(a, SYSTEM_LIBRARY_DIRECTORIES, count_of(SYSTEM_LIBRARY_DIRECTORIES));
     if (why.count) return why;
 #endif
     return {};
@@ -6990,9 +7010,8 @@ static String links_test(Arena *a, String path, const char *what, const char *co
     if (!imported_dlls(a, path, &names)) why = string_printf(a, "%s can't be read as a 64-bit Windows program", what);
 #else
     String its_soname = {};
-    if (!elf_dynamic_names(a, path, &its_soname, &names)) {
-        why = string_printf(a, "%s can't be read as a 64-bit ELF file with a dynamic section", what);
-    } else if (soname && !string_eq(its_soname, str(soname))) {
+    why = read_elf_names(a, path, what, &its_soname, &names);
+    if (!why.count && soname && !string_eq(its_soname, str(soname))) {
         why = string_printf(a, "%s's SONAME is \"" STR_FMT "\", expected \"%s\"", what, STR_ARG(its_soname), soname);
     }
 #endif
@@ -7012,38 +7031,36 @@ static String links_test(Arena *a, String path, const char *what, const char *co
 static String raylib_library_test(Arena *a) {
     String lib = path_join(a, path_join(a, rig_modules, str("raylib")), str("lib"));
 #ifdef _WIN32
-    const char *system[] = {"gdi32.dll", "winmm.dll", "user32.dll", "shell32.dll", "ucrtbase.dll", "kernel32.dll"};
-    return links_test(a, path_join(a, lib, str("raylib.dll")), "modules/raylib/lib/raylib.dll", system, 6, 6,
-                      nullptr);
+    return links_test(a, path_join(a, lib, str("raylib.dll")), "modules/raylib/lib/raylib.dll", RAYLIB_DLL_IMPORTS,
+                      count_of(RAYLIB_DLL_IMPORTS), count_of(RAYLIB_DLL_IMPORTS), nullptr);
 #else
     const char *system[] = {"libX11.so.6", "libm.so.6", "libc.so.6"};
-    return links_test(a, path_join(a, lib, str("libraylib.so")), "modules/raylib/lib/libraylib.so", system, 3, 3,
-                      RAYLIB_COPIED);
+    return links_test(a, path_join(a, lib, str("libraylib.so")), "modules/raylib/lib/libraylib.so", system,
+                      count_of(system), count_of(system), RAYLIB_COPIED);
 #endif
 }
 
 // Why `program`, a raylib program's build, `what` in the message, links to
-// what it mustn't, or not to what it must, or {}. Windows: linked statically, it imports none but
-// raylib.dll's own six (raylib_library_test), so nothing of Visual Studio
-// or the Windows SDK; with --dynamic raylib, raylib.dll and none but the C
-// runtime's ucrtbase and kernel32. Linux: linked statically it needs no
-// libraylib, and with --dynamic raylib libraylib.so.620; either way it
-// needs libGL.so.1 and libX11.so.6, as every system library module.rig
-// declares is named (spec 10.11), though the program calls neither itself.
-// Other names are allowed: only libraylib.so's own are pinned
-// (raylib_library_test).
+// what it mustn't, or not to what it must, or {}. Windows: linked
+// statically, it imports none but raylib.dll's own (RAYLIB_DLL_IMPORTS),
+// so nothing of Visual Studio or the Windows SDK; with --dynamic raylib,
+// raylib.dll, and besides it none but the C runtime's ucrtbase and
+// kernel32. Linux: linked statically it needs no libraylib, and with
+// --dynamic raylib libraylib.so.620; either way it needs libGL.so.1 and
+// libX11.so.6, as every system library module.rig declares is named (spec
+// 10.11), though the program calls neither itself. Other names are
+// allowed: only libraylib.so's own are pinned (raylib_library_test).
 static String raylib_program_links_test(Arena *a, String program, const char *what, bool dynamic) {
 #ifdef _WIN32
-    const char *system[] = {"gdi32.dll", "winmm.dll", "user32.dll", "shell32.dll", "ucrtbase.dll", "kernel32.dll"};
+    // raylib.dll first: the one of them the program must import.
     const char *shared[] = {"raylib.dll", "ucrtbase.dll", "kernel32.dll"};
-    if (!dynamic) return links_test(a, program, what, system, 6, 0, nullptr);
-    return links_test(a, program, what, shared, 3, 1, nullptr);
+    if (!dynamic) return links_test(a, program, what, RAYLIB_DLL_IMPORTS, count_of(RAYLIB_DLL_IMPORTS), 0, nullptr);
+    return links_test(a, program, what, shared, count_of(shared), 1, nullptr);
 #else
     String soname = {};
     Array<String> names = {};
-    if (!elf_dynamic_names(a, program, &soname, &names)) {
-        return string_printf(a, "%s can't be read as a 64-bit ELF file with a dynamic section", what);
-    }
+    String why = read_elf_names(a, program, what, &soname, &names);
+    if (why.count) return why;
     bool shared = false, any = false, gl = false, x11 = false;
     for (s64 i = 0; i < names.count; i++) {
         shared = shared || string_eq(names[i], str(RAYLIB_COPIED));
@@ -7068,34 +7085,39 @@ static String with_failure(Arena *a, String list, String why) {
 }
 
 // A raylib program, tests/raylib/NAME.rig, once raylib_unavailable (and,
-// for a window, display_unavailable) has found nothing missing: rig check
-// of it prints nothing and exits 0; then each build, `RIG build
-// tests/raylib/NAME.rig -o DIR/NAME --quiet`, DIR being
-// .build/tests/raylib/NAME/static, then .build/tests/raylib/NAME/dynamic
-// with --dynamic raylib, each emptied and made first (rig build makes no
-// program's directory), and the programs' own, as a window program's has
-// Mesa's DLLs beside it, which a shared one would leave beside the next
-// program's; each must exit 0 and print nothing, leave next to the program
-// no dynamic library, or with --dynamic raylib exactly RAYLIB_COPIED, and
-// link as raylib_program_links_test says. Then, given `mesa`, a
-// directory holding Mesa's two files (MESA_FILES), as display_unavailable
-// gives one on Windows, both are copied next to the program; and the
-// program, run by its absolute path, so only its own directory can hold its
-// libraries, must print NAME.out, nothing on stderr, and exit 0, within
-// TIMEOUT, so a window that hangs fails. raylib's own library is read first
-// (raylib_library_test). Unless the program opens a window (`window`),
-// `UNIT_TESTS --interpret tests/raylib/NAME.rig` must print the same, its
-// #run and main calling raylib through its dynamic library: a window would
-// open in bin/unit-tests, beside which, on Windows, there's no Mesa. With a
-// debugger script, NAME.gdb and NAME.cdb, once all three print NAME.out,
-// each build then runs under the host's debugger, what it prints held to
-// the script's .expect, as a tests/debug program's is (run_under_debugger).
-// A run that went wrong doesn't stop the others, so each one's difference
-// is said, as the three should print the same, and a build or check that
-// fails after it is said below it. {} when it all holds, otherwise why
-// not, a line for each run that went wrong; with *debugger_skipped set when
-// the debugger can't be started and isn't required, the rest being tested
-// all the same.
+// for a window, display_unavailable) has found nothing missing. raylib's
+// own library is read first (raylib_library_test). Then rig check of the
+// program must print nothing and exit 0.
+//
+// Then it's built twice, `RIG build tests/raylib/NAME.rig -o DIR/NAME
+// --quiet`, DIR being .build/tests/raylib/NAME/static, then
+// .build/tests/raylib/NAME/dynamic with --dynamic raylib. Each directory is
+// emptied and made first (rig build makes no program's directory), and
+// each program has its own two, as a window program has Mesa's DLLs beside
+// it, which a directory shared with the next program would leave there.
+// Each build must exit 0 and print nothing, leave next to the program no
+// dynamic library, or with --dynamic raylib exactly RAYLIB_COPIED, and
+// link as raylib_program_links_test says. Then, given `mesa`, a directory
+// holding Mesa's files (MESA_FILES), as display_unavailable gives one on
+// Windows, they're copied next to the program; and the program, run by its
+// absolute path, so only its own directory can hold its libraries, must
+// print NAME.out, nothing on stderr, and exit 0, within TIMEOUT, so a
+// window that hangs fails.
+//
+// Unless the program opens a window (`window`), `UNIT_TESTS --interpret
+// tests/raylib/NAME.rig` must print the same, its #run and main calling
+// raylib through its dynamic library: a window would open in
+// bin/unit-tests, beside which, on Windows, there's no Mesa. A run that
+// went wrong doesn't stop the others, as each run should print the same,
+// so each one's difference is said, and a build or check that fails after
+// it is said below it. With a debugger script, NAME.gdb and NAME.cdb, once
+// every run has printed NAME.out, each build then runs under the host's
+// debugger, what it prints held to the script's .expect, as a tests/debug
+// program's is (run_under_debugger).
+//
+// {} when it all holds, otherwise why not, a line for each run that went
+// wrong; with *debugger_skipped set when the debugger can't be started and
+// isn't required, the rest being tested all the same.
 static String raylib_program_test(Arena *a, String rig, String unit_tests, const char *name, bool window, String mesa,
                                   bool *debugger_skipped) {
     *debugger_skipped = false;
@@ -7123,14 +7145,8 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
     String why = raylib_library_test(a);
     if (why.count) return why;
 
-    Array<String> argv = {};
-    array_add(&argv, rig);
-    array_add(&argv, str("check"));
-    array_add(&argv, source);
     Process_Result checked = {};
-    bool started = run(a, argv, {}, &checked, &why);
-    array_free(&argv);
-    if (!started) return why;
+    if (!run_check(a, rig, source, false, {}, {}, &checked, &why)) return why;
     why = expect_result(a, "rig check", &checked, 0, {}, {});
     if (why.count) return why;
 
@@ -7138,6 +7154,8 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
     // each run, and the interpreted one, got wrong.
     String programs[2] = {};
     String wrong = {};
+    Array<String> argv = {};
+    bool started = false;
     for (s64 k = 0; k < 2; k++) {
         bool dynamic = k == 1;
         const char *what = dynamic ? "the --dynamic raylib build" : "the static build";
@@ -7310,24 +7328,6 @@ static String raylib_scope_test(Arena *a, String rig) {
     return expect_result(a, "rig check", &checked, 1, {}, expected);
 }
 
-// The raylib section: the module's two committed bindings files, each
-// written again for its own system on either host, since one host's clang
-// writes the other's with --target (spec 10.10), and the check's own check;
-// then examples/'s programs, checked (examples_test), a program naming
-// raylib's system libraries (raylib_scope_test), and the README's PI clash
-// with Basic and its fix (raylib_basic_pi_test), which need no library's
-// files, so they're checked whatever raylib_unavailable says; on Linux,
-// system_library_here's and mesa_unavailable's own checks; then
-// tests/raylib's programs (raylib_program_test), each named here with
-// whether it opens a window, and reported as tests/raylib/NAME, or, when
-// raylib_unavailable (or, for a window, display_unavailable) says why it
-// can't be, skipped or failed by raylib_gate. A program whose debugger
-// couldn't be started (and isn't required) is said as SKIP and counted, the
-// rest of it reported, as a tests/libraries case is.
-//
-// Every program started from here on gets a software OpenGL, Mesa's
-// llvmpipe, so a window draws the same on any machine, a GPU or none:
-// GALLIUM_DRIVER=llvmpipe, which on Windows keeps Mesa from taking the GPU
 // The clash modules/raylib/README.md's "With Basic" describes, and its
 // fix, each checked as the README has them, which needs no library's files:
 // `RIG check .build/tests/raylib/pi_clash.rig`, a program importing Basic
@@ -7373,6 +7373,24 @@ static String raylib_basic_pi_test(Arena *a, String rig) {
     return expect_result(a, "rig check (R.PI)", &checked, 0, {}, {});
 }
 
+// The raylib section: the module's two committed bindings files, each
+// written again for its own system on either host, since one host's clang
+// writes the other's with --target (spec 10.10), and the check's own check;
+// then examples/'s programs, checked (examples_test), a program naming
+// raylib's system libraries (raylib_scope_test), and the README's PI clash
+// with Basic and its fix (raylib_basic_pi_test), which need no library's
+// files, so they're checked whatever raylib_unavailable says; on Linux,
+// system_library_here's and mesa_unavailable's own checks; then
+// tests/raylib's programs (raylib_program_test), each named here with
+// whether it opens a window, and reported as tests/raylib/NAME, or, when
+// raylib_unavailable (or, for a window, display_unavailable) says why it
+// can't be, skipped or failed by raylib_gate. A program whose debugger
+// couldn't be started (and isn't required) is said as SKIP and counted, the
+// rest of it reported, as a tests/libraries case is.
+//
+// Every program started from here on gets a software OpenGL, Mesa's
+// llvmpipe, so a window draws the same on any machine, a GPU or none:
+// GALLIUM_DRIVER=llvmpipe, which on Windows keeps Mesa from taking the GPU
 // through D3D12, on which tests/raylib/window was seen to die with
 // 0x80070057 before it printed anything, and a program that only opened
 // and closed a window to hang in CloseWindow (TIMEOUT bounds each run);
@@ -7401,6 +7419,7 @@ static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s
            raylib_bindings_test(a, rig, "raylib_linux.rig", "x86_64-pc-linux-gnu"), passed, failed);
     report("examples/'s programs check", examples_test(a, rig), passed, failed);
     report("raylib's system libraries are the module's own", raylib_scope_test(a, rig), passed, failed);
+    report("raylib's PI and Basic's clash, and R.PI names raylib's", raylib_basic_pi_test(a, rig), passed, failed);
 #ifndef _WIN32
     report("a system library is a file, not a dangling link or a directory", system_library_here_test(a), passed,
            failed);
@@ -7419,7 +7438,6 @@ static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s
         String why = unavailable;
         if (!why.count && program.window) why = display_unavailable(a, &mesa);
         if (why.count) {
-    report("raylib's PI and Basic's clash, and R.PI names raylib's", raylib_basic_pi_test(a, rig), passed, failed);
             raylib_gate(name, why, passed, failed, skipped);
             continue;
         }
