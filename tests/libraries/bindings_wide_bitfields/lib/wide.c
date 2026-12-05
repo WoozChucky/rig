@@ -1,8 +1,8 @@
 // wide.c: the C of tests/libraries/bindings_wide_bitfields' library, built
 // by the runner both ways. wide_size and wide_align give C's size and
-// alignment of struct CharThenInt (0), NibbleWord (1), FlagBig (2) and
-// ShortThenLong (3), which the program compares with its own bindings'
-// (spec 10.10).
+// alignment of struct CharThenInt (0), NibbleWord (1), FlagBig (2),
+// ShortThenLong (3) and IntCharInt (4), which the program compares with its
+// own bindings' (spec 10.10).
 //
 // The runner compiles it -ffreestanding, with nothing but clang, so each
 // function that makes a struct zeroes its bytes in a loop: clang could make
@@ -69,16 +69,31 @@ WIDE_API int stl_read(const struct ShortThenLong *s) {
     return s->on;
 }
 
+WIDE_API struct IntCharInt ici_make(int x, int a, int b) {
+    struct IntCharInt s;
+    zero_bytes(&s, sizeof s);
+    s.x = x;
+    s.a = (unsigned char)a;
+    s.b = (unsigned int)b;
+    return s;
+}
+
+WIDE_API int ici_read(struct IntCharInt s) {
+    return s.x * 100 + s.a * 10 + (int)s.b;
+}
+
 WIDE_API int wide_size(int which) {
     if (which == 0) return (int)sizeof(struct CharThenInt);
     if (which == 1) return (int)sizeof(struct NibbleWord);
     if (which == 2) return (int)sizeof(struct FlagBig);
-    return (int)sizeof(struct ShortThenLong);
+    if (which == 3) return (int)sizeof(struct ShortThenLong);
+    return (int)sizeof(struct IntCharInt);
 }
 
 WIDE_API int wide_align(int which) {
     if (which == 0) return (int)_Alignof(struct CharThenInt);
     if (which == 1) return (int)_Alignof(struct NibbleWord);
     if (which == 2) return (int)_Alignof(struct FlagBig);
-    return (int)_Alignof(struct ShortThenLong);
+    if (which == 3) return (int)_Alignof(struct ShortThenLong);
+    return (int)_Alignof(struct IntCharInt);
 }

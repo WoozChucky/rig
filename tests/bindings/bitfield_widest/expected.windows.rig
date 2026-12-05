@@ -35,6 +35,23 @@ SameType :: struct {
     _bitfields_0: [1]u32;
 }
 
+CharZeroInt :: struct {
+    // bit-fields a (1 bit) and an unnamed one (0 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+    b: s8;
+}
+
+CharZeroLong :: struct {
+    // bit-fields a (1 bit) and an unnamed one (0 bits), which Rig doesn't have
+    _bitfields_0: [1]u64;
+    b: s8;
+}
+
+ZeroLong :: struct {
+    // bit-fields a (1 bit), an unnamed one (0 bits) and b (1 bit), which Rig doesn't have
+    _bitfields_0: [2]u64;
+}
+
 IntCharInt :: struct {
     x: s32;
     // bit-fields a (1 bit) and b (3 bits), which Rig doesn't have
@@ -61,4 +78,4 @@ EitherWidth :: union {
     _bitfields_1: [4]u8;
 }
 
-use :: (short_then_long: *ShortThenLong, char_then_int: *CharThenInt, nibble_word: *NibbleWord, flag_big: *FlagBig, char_then_long: *CharThenLong, same_type: *SameType, int_char_int: *IntCharInt, flag_then_long_later: *FlagThenLongLater, int_short_then_int: *IntShortThenInt, either_width: *EitherWidth) #foreign bitfield_widest;
+use :: (short_then_long: *ShortThenLong, char_then_int: *CharThenInt, nibble_word: *NibbleWord, flag_big: *FlagBig, char_then_long: *CharThenLong, same_type: *SameType, char_zero_int: *CharZeroInt, char_zero_long: *CharZeroLong, zero_long: *ZeroLong, int_char_int: *IntCharInt, flag_then_long_later: *FlagThenLongLater, int_short_then_int: *IntShortThenInt, either_width: *EitherWidth) #foreign bitfield_widest;

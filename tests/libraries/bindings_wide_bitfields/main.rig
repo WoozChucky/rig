@@ -5,9 +5,9 @@
 // types, and the runner makes the host's again and compares it with the
 // one committed here. The program loads the one of the system it's built
 // for (spec 4.9), checks each struct's size and alignment against C's, and
-// passes CharThenInt, NibbleWord and FlagBig both ways, CharThenInt by
-// pointer and while compiling too, and ShortThenLong by pointer, through
-// the library's dynamic file (spec 7.6, 10.8).
+// passes CharThenInt, NibbleWord, FlagBig and IntCharInt both ways,
+// CharThenInt by pointer and while compiling too, and ShortThenLong by
+// pointer, through the library's dynamic file (spec 7.6, 10.8).
 wide :: #library "lib/wide";
 
 #if OS == .WINDOWS {
@@ -38,11 +38,13 @@ main :: () {
     check_layout("NibbleWord", size_of(NibbleWord), type_info(NibbleWord).alignment, 1);
     check_layout("FlagBig", size_of(FlagBig), type_info(FlagBig).alignment, 2);
     check_layout("ShortThenLong", size_of(ShortThenLong), type_info(ShortThenLong).alignment, 3);
+    check_layout("IntCharInt", size_of(IntCharInt), type_info(IntCharInt).alignment, 4);
 
     c := cti_make(1, 5);
     printf("cti %d %d\n", cti_read(c), cti_read_ptr(*c));
     printf("nw %d\n", nw_read(nw_make(9, 12345)));
     printf("fb %lld\n", fb_read(fb_make(1, 123456789)));
+    printf("ici %d\n", ici_read(ici_make(42, 1, 5)));
 
     s: ShortThenLong;
     stl_set(*s, 77);

@@ -287,7 +287,7 @@ The probes used the pinned clang (`-Xclang -fdump-record-layouts`, and `-emit-ll
 5. **Output stability:** a binding written today stays the same except for Task 3's widening. Expected: every untouched golden, raylib's two files, and every `tests/libraries` binding are unchanged.
    - The anonymous-member exception (Fact 7) gets a model in `bitfield_runs` that pins its new `[8]u8`, with a comment saying why it changed.
    - Task 3's change is pinned by `bitfield_widest`'s `IntCharInt` (Linux `[1]u32`, Windows `[2]u32`), with a header comment naming the old output.
-   - The widened structs' by-value passing is unchanged: Task 3's library case passes them both ways on both hosts.
+   - The widened structs' by-value passing is unchanged: Task 3's library case returns and passes `IntCharInt` (`{ int x; unsigned char a : 1; unsigned int b : 3; }`, `[4]u8` and `[8]u8` before) by value on both hosts, and checks its layout against C's.
    - Splitting never touches a struct that binds with one field per run: `bitfield_split`'s `IntShortThenInt` and `InsideUnit` (`{ int a : 20; char c : 8; }`) pin that, unchanged from Task 3. Nor an anonymous member inside one (Settled 5): `bitfield_split`'s and `bitfield_runs`' `O` keeps `[3]u16`, beside `P` and `Q`, whose members are split.
 
 ---

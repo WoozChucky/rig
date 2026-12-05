@@ -1042,12 +1042,18 @@ static void bindings_model_unnamed_runs(Arena *a, Bindings *b) {
 // the widest of their bit-fields' types bounds (spec 10.10): CharInt's
 // unsigned char a : 1 and int b : 3 share an int on Linux, [1]u32, where
 // Microsoft's C puts b in an int of its own at byte 4, [2]u32; ShortLongMs'
-// unnamed long long : 64 makes it [2]u64 on Windows. IntCharInt's run was
-// [4]u8 before #283, bounded by a's char: its layout is the same, only the
-// element a program indexes is wider.
+// unnamed long long : 64 makes it [2]u64 on Windows. A : 0's type counts
+// too, since Microsoft's C ends a unit of it there, which aligns the
+// struct: CharZeroIntMs' int : 0 after a char a : 1 makes its run [1]u32,
+// and CharZeroLongMs' and ZeroLongMs' long long : 0, before a char b or a
+// char b : 1 at byte 8, [1]u64 and [2]u64, where a's char would make them
+// [4]u8, [8]u8 and [16]u8, aligned to 1. IntCharInt's run was [4]u8 before
+// #283, bounded by a's char: its layout is the same, only the element a
+// program indexes is wider.
 static void bindings_model_widest_runs(Arena *a, Bindings *b) {
     C_Type *byte_type = bindings_model_int(a, 1, false), *int_type = bindings_model_int(a, 4, true);
     C_Type *short_type = bindings_model_int(a, 2, true), *long_type = bindings_model_int(a, 8, true);
+    C_Type *char_type = bindings_model_char(a);
     s32 char_int = bindings_model_record(b, DECL_STRUCT, "CharInt", 4, 4);
     bindings_model_field(b, char_int, "a", byte_type, 0, 1);
     bindings_model_field(b, char_int, "b", int_type, 1, 3);
@@ -1057,6 +1063,18 @@ static void bindings_model_widest_runs(Arena *a, Bindings *b) {
     s32 short_long_ms = bindings_model_record(b, DECL_STRUCT, "ShortLongMs", 16, 8);
     bindings_model_field(b, short_long_ms, "on", short_type, 0, 16);
     bindings_model_field(b, short_long_ms, "", long_type, 64, 64);
+    s32 char_zero_int_ms = bindings_model_record(b, DECL_STRUCT, "CharZeroIntMs", 8, 4);
+    bindings_model_field(b, char_zero_int_ms, "a", byte_type, 0, 1);
+    bindings_model_field(b, char_zero_int_ms, "", int_type, 32, 0);
+    bindings_model_field(b, char_zero_int_ms, "b", char_type, 32);
+    s32 char_zero_long_ms = bindings_model_record(b, DECL_STRUCT, "CharZeroLongMs", 16, 8);
+    bindings_model_field(b, char_zero_long_ms, "a", byte_type, 0, 1);
+    bindings_model_field(b, char_zero_long_ms, "", long_type, 64, 0);
+    bindings_model_field(b, char_zero_long_ms, "b", char_type, 64);
+    s32 zero_long_ms = bindings_model_record(b, DECL_STRUCT, "ZeroLongMs", 16, 8);
+    bindings_model_field(b, zero_long_ms, "a", byte_type, 0, 1);
+    bindings_model_field(b, zero_long_ms, "", long_type, 64, 0);
+    bindings_model_field(b, zero_long_ms, "b", byte_type, 64, 1);
     s32 int_char_int = bindings_model_record(b, DECL_STRUCT, "IntCharInt", 8, 4);
     bindings_model_field(b, int_char_int, "x", int_type, 0);
     bindings_model_field(b, int_char_int, "a", byte_type, 32, 1);
@@ -1253,6 +1271,23 @@ TEST(bitfield_runs) {
               "\n"
               "ShortLongMs :: struct {\n"
               "    // bit-fields on (16 bits) and an unnamed one (64 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [2]u64;\n"
+              "}\n"
+              "\n"
+              "CharZeroIntMs :: struct {\n"
+              "    // bit-fields a (1 bit) and an unnamed one (0 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u32;\n"
+              "    b: s8;\n"
+              "}\n"
+              "\n"
+              "CharZeroLongMs :: struct {\n"
+              "    // bit-fields a (1 bit) and an unnamed one (0 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u64;\n"
+              "    b: s8;\n"
+              "}\n"
+              "\n"
+              "ZeroLongMs :: struct {\n"
+              "    // bit-fields a (1 bit), an unnamed one (0 bits) and b (1 bit), which Rig doesn't have\n"
               "    _bitfields_0: [2]u64;\n"
               "}\n"
               "\n"
