@@ -1,0 +1,6 @@
+ShortThenInt is as C lays it out
+ThreeUnits is as C lays it out
+FloatThenLong is as C lays it out
+sti 32012345 32012345
+tu 154000777
+ftl 2000123456789

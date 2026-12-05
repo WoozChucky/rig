@@ -1081,13 +1081,72 @@ static void bindings_model_widest_runs(Arena *a, Bindings *b) {
     bindings_model_field(b, int_char_int, "b", int_type, 33, 3);
 }
 
+// Runs that no one field lays out as C does, in C's layouts (clang's, the
+// same on Linux and Windows, but InsideUnit's, Linux's), which are split
+// where a bit-field's storage unit starts past the units before it (spec
+// 10.10): ShortThenInt's char a : 2 is in the char at byte 2 and its int b :
+// 20 in the int at byte 4, which aligns the struct to 4, where one run
+// from byte 2 could be no wider than u16; ThreeUnits' three bit-fields are
+// each in a unit of its own type, at bytes 1, 2 and 4. ZeroInSplit's int :
+// 0, between a and b, has no unit of its own and stays in a's piece, whose
+// element its int's size bounds, as for a run that isn't split. NoSplit's
+// x already aligns it to 4, so its run stays one, [3]u16, and so does
+// InsideUnit's, whose c is in a's int, which aligns it. An anonymous member
+// is split only when the struct holding it would be refused without it:
+// HeldNoSplit's x puts its member at byte 4 in Rig too, so the member, the
+// same as ShortThenInt, keeps its one run, while HeldSplit's member would be
+// at byte 2 after t, and so is split.
+static void bindings_model_split_runs(Arena *a, Bindings *b) {
+    C_Type *char_type = bindings_model_char(a), *short_type = bindings_model_int(a, 2, true);
+    C_Type *int_type = bindings_model_int(a, 4, true);
+    s32 short_then_int = bindings_model_record(b, DECL_STRUCT, "ShortThenInt", 8, 4);
+    bindings_model_field(b, short_then_int, "s", short_type, 0);
+    bindings_model_field(b, short_then_int, "a", char_type, 16, 2);
+    bindings_model_field(b, short_then_int, "b", int_type, 32, 20);
+    s32 three_units = bindings_model_record(b, DECL_STRUCT, "ThreeUnits", 8, 4);
+    bindings_model_field(b, three_units, "c", char_type, 0);
+    bindings_model_field(b, three_units, "a", char_type, 8, 3);
+    bindings_model_field(b, three_units, "b", short_type, 16, 12);
+    bindings_model_field(b, three_units, "d", int_type, 32, 20);
+    s32 zero_in_split = bindings_model_record(b, DECL_STRUCT, "ZeroInSplit", 8, 4);
+    bindings_model_field(b, zero_in_split, "s", short_type, 0);
+    bindings_model_field(b, zero_in_split, "a", char_type, 16, 2);
+    bindings_model_field(b, zero_in_split, "", int_type, 32, 0);
+    bindings_model_field(b, zero_in_split, "b", int_type, 32, 20);
+    s32 no_split = bindings_model_record(b, DECL_STRUCT, "NoSplit", 12, 4);
+    bindings_model_field(b, no_split, "x", int_type, 0);
+    bindings_model_field(b, no_split, "s", short_type, 32);
+    bindings_model_field(b, no_split, "a", char_type, 48, 2);
+    bindings_model_field(b, no_split, "b", int_type, 64, 20);
+    s32 inside_unit = bindings_model_record(b, DECL_STRUCT, "InsideUnit", 4, 4);
+    bindings_model_field(b, inside_unit, "a", int_type, 0, 20);
+    bindings_model_field(b, inside_unit, "c", char_type, 24, 8);
+    s32 held_no_split = bindings_model_record(b, DECL_STRUCT, "HeldNoSplit", 12, 4);
+    s32 aligned = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[aligned].anonymous_member = true;
+    bindings_model_field(b, aligned, "s", short_type, 0);
+    bindings_model_field(b, aligned, "a", char_type, 16, 2);
+    bindings_model_field(b, aligned, "b", int_type, 32, 20);
+    bindings_model_field(b, held_no_split, "x", int_type, 0);
+    bindings_model_field(b, held_no_split, "", bindings_model_named(a, aligned), 32);
+    s32 held_split = bindings_model_record(b, DECL_STRUCT, "HeldSplit", 12, 4);
+    s32 moved = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[moved].anonymous_member = true;
+    bindings_model_field(b, moved, "s", short_type, 0);
+    bindings_model_field(b, moved, "a", char_type, 16, 2);
+    bindings_model_field(b, moved, "b", int_type, 32, 20);
+    bindings_model_field(b, held_split, "t", short_type, 0);
+    bindings_model_field(b, held_split, "", bindings_model_named(a, moved), 32);
+}
+
 // Spec 10.10's bit-fields: each run of them one field of their bytes,
 // _bitfields_N, of the widest unsigned integer the widest of its
 // bit-fields' types and the record's alignment in C allow that divides
 // where the run starts and how long it is, after a comment naming them; in
 // a union, each its own run; bindings_model_unnamed_runs' runs of unnamed
-// bit-fields, and bindings_model_widest_runs' runs whose later bit-field is
-// the widest.
+// bit-fields, bindings_model_widest_runs' runs whose later bit-field is the
+// widest, and bindings_model_split_runs' runs split into one field per C
+// storage unit, each after its own comment.
 TEST(bitfield_runs) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1119,6 +1178,7 @@ TEST(bitfield_runs) {
     bindings_model_field(&b, zero, "b", int_type, 32);
     bindings_model_unnamed_runs(&a, &b);
     bindings_model_widest_runs(&a, &b);
+    bindings_model_split_runs(&a, &b);
     bindings_model_name(&a, &b);
     CHECK_STR(bindings_model_body(&a, &b),
               "Bits :: struct {\n"
@@ -1295,6 +1355,64 @@ TEST(bitfield_runs) {
               "    x: s32;\n"
               "    // bit-fields a (1 bit) and b (3 bits), which Rig doesn't have\n"
               "    _bitfields_0: [1]u32;\n"
+              "}\n"
+              "\n"
+              "ShortThenInt :: struct {\n"
+              "    s: s16;\n"
+              "    // bit-field a (2 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [2]u8;\n"
+              "    // bit-field b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_1: [1]u32;\n"
+              "}\n"
+              "\n"
+              "ThreeUnits :: struct {\n"
+              "    c: s8;\n"
+              "    // bit-field a (3 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u8;\n"
+              "    // bit-field b (12 bits), which Rig doesn't have\n"
+              "    _bitfields_1: [1]u16;\n"
+              "    // bit-field d (20 bits), which Rig doesn't have\n"
+              "    _bitfields_2: [1]u32;\n"
+              "}\n"
+              "\n"
+              "ZeroInSplit :: struct {\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and an unnamed one (0 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u16;\n"
+              "    // bit-field b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_1: [1]u32;\n"
+              "}\n"
+              "\n"
+              "NoSplit :: struct {\n"
+              "    x: s32;\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u16;\n"
+              "}\n"
+              "\n"
+              "InsideUnit :: struct {\n"
+              "    // bit-fields a (20 bits) and c (8 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u32;\n"
+              "}\n"
+              "\n"
+              "HeldNoSplit :: struct {\n"
+              "    x: s32;\n"
+              "    struct {\n"
+              "        s: s16;\n"
+              "        // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [3]u16;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldSplit :: struct {\n"
+              "    t: s16;\n"
+              "    struct {\n"
+              "        s: s16;\n"
+              "        // bit-field a (2 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [2]u8;\n"
+              "        // bit-field b (20 bits), which Rig doesn't have\n"
+              "        _bitfields_1: [1]u32;\n"
+              "    };\n"
               "}\n");
     arena_free(&a);
 }
@@ -1640,6 +1758,18 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
     s32 held_named = bindings_model_record(b, DECL_STRUCT, "HeldNamed", 16, 8);
     bindings_model_field(b, held_named, "d", double_type, 0);
     bindings_model_field(b, held_named, "n", bindings_model_named(a, named), 64);
+    // Split runs (bindings_model_split_runs) cover the bytes one run would:
+    // FloatThenLong's first eightbyte holds f and its unnamed char : 2's
+    // piece, nothing of an integer's to C, while ShortThenInt's s shares
+    // its eightbyte with both pieces.
+    s32 float_then_long = bindings_model_record(b, DECL_STRUCT, "FloatThenLong", 16, 8);
+    bindings_model_field(b, float_then_long, "f", float_type, 0);
+    bindings_model_field(b, float_then_long, "", bindings_model_char(a), 32, 2);
+    bindings_model_field(b, float_then_long, "b", long_type, 64, 60);
+    s32 short_then_int = bindings_model_record(b, DECL_STRUCT, "ShortThenInt", 8, 4);
+    bindings_model_field(b, short_then_int, "s", bindings_model_int(a, 2, true), 0);
+    bindings_model_field(b, short_then_int, "a", bindings_model_char(a), 16, 2);
+    bindings_model_field(b, short_then_int, "b", int_type, 32, 20);
     bindings_model_function_decl(
         b, "take_float_u", bindings_model_function(a, nullptr, false, {{"v", float_u_type}, {"x", int_type}}));
     bindings_model_function_decl(
@@ -1689,6 +1819,11 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
         b, "take_held_named", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, held_named)}}));
     bindings_model_function_decl(
         b, "by_pointer", bindings_model_function(a, nullptr, false, {{"p", bindings_model_pointer(a, float_u_type)}}));
+    bindings_model_function_decl(
+        b, "take_ftl",
+        bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, float_then_long)}}));
+    bindings_model_function_decl(
+        b, "take_sti", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, short_then_int)}}));
 }
 
 // System V's C passes a struct or union of up to 16 bytes by its
@@ -1701,8 +1836,10 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
 // an anonymous member, at any offset, is skipped; one where an integer, an
 // enum, a typedef's int or a named bit-field shares the eightbyte, or of
 // over 16 bytes, is bound, as is one taking a pointer. A struct of
-// unnamed bit-fields alone keeps the empty struct's reason. With another
-// target, whose C passes by size alone, nothing is skipped.
+// unnamed bit-fields alone keeps the empty struct's reason. A struct whose
+// run is split is skipped exactly when one run would make it so: by
+// FloatThenLong's first eightbyte, not ShortThenInt's. With another target,
+// whose C passes by size alone, nothing is skipped.
 TEST(skips_unnamed_bitfields_by_value) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1727,6 +1864,8 @@ TEST(skips_unnamed_bitfields_by_value) {
               "take_long_or_pair: it passes 'LongOrPair', which System V's C passes without its unnamed bit-fields, "
               "by value\n"
               "take_anon_after: it passes 'AnonAfter', which System V's C passes without its unnamed bit-fields, by "
+              "value\n"
+              "take_ftl: it passes 'FloatThenLong', which System V's C passes without its unnamed bit-fields, by "
               "value\n");
     Bindings windows = {};
     bindings_model_unnamed_by_value(&a, &windows, false);
@@ -2836,9 +2975,9 @@ static bool bindings_model_check(Arena *a, const Bindings *b, String *diagnostic
 // a run in an anonymous member that isn't at the struct's start, runs that
 // start where the field before them ends, bindings_model_unnamed_runs'
 // runs of unnamed bit-fields, bindings_model_widest_runs' runs whose later
-// bit-field is the widest, and an incomplete struct, which only a pointer
-// names: all are laid out by Rig as clang lays them out, and the check says
-// nothing.
+// bit-field is the widest, bindings_model_split_runs' runs, split and not,
+// and an incomplete struct, which only a pointer names: all are laid out by
+// Rig as clang lays them out, and the check says nothing.
 TEST(check_accepts) {
     Arena a = arena_make();
     Bindings b = {};
@@ -2917,6 +3056,7 @@ TEST(check_accepts) {
     bindings_model_field(&b, blank, "d", int_type, 32);
     bindings_model_unnamed_runs(&a, &b);
     bindings_model_widest_runs(&a, &b);
+    bindings_model_split_runs(&a, &b);
     s32 handle = bindings_model_decl(&b, DECL_STRUCT, "Handle");
     bindings_model_function_decl(
         &b, "use",
@@ -3049,7 +3189,11 @@ TEST(check_offset) {
 // bytes, so the struct is aligned to 1 in Rig; a union, checked as a
 // struct is, that #pragma pack(1) aligns to 1 in C; and an unnamed long
 // long : 64 that aligned(16) aligns to 16 in C, whose run of [2]u64 (its
-// 16 bytes) is no wider than its type, so Rig aligns it to 8.
+// 16 bytes) is no wider than its type, so Rig aligns it to 8. Splitting a
+// run doesn't hide a bit-field's storage shared with the field before it:
+// SharedLater's int b : 12 is in the int at byte 0, which s starts, on
+// Linux, a unit that starts before a's char at byte 2 ends, so nothing is
+// cut, and the run from byte 2 is a [1]u16, aligned to 2.
 TEST(check_align) {
     Arena a = arena_make();
     Bindings b = {};
@@ -3064,6 +3208,10 @@ TEST(check_align) {
     bindings_model_field(&b, either, "i", bindings_model_int(&a, 4, true), 0);
     s32 over = bindings_model_record(&b, DECL_STRUCT, "Over", 16, 16);
     bindings_model_field(&b, over, "", bindings_model_int(&a, 8, true), 0, 64);
+    s32 shared_later = bindings_model_record(&b, DECL_STRUCT, "SharedLater", 4, 4);
+    bindings_model_field(&b, shared_later, "s", bindings_model_int(&a, 2, true), 0);
+    bindings_model_field(&b, shared_later, "a", bindings_model_char(&a), 16, 2);
+    bindings_model_field(&b, shared_later, "b", bindings_model_int(&a, 4, true), 18, 12);
     bindings_model_name(&a, &b);
     String diagnostics = {}, error = {};
     CHECK(!bindings_model_check(&a, &b, &diagnostics, &error));
@@ -3074,7 +3222,9 @@ TEST(check_align) {
                      "skip Shared\n"
                      "h.h's 'U' is aligned to 1 byte in C but 4 in Rig; skip it with the options file, as in skip U\n"
                      "h.h's 'Over' is aligned to 16 bytes in C but 8 in Rig; skip it with the options file, as in "
-                     "skip Over");
+                     "skip Over\n"
+                     "h.h's 'SharedLater' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as "
+                     "in skip SharedLater");
     arena_free(&a);
 }
 

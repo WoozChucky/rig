@@ -1,0 +1,49 @@
+// Structs whose bit-field runs no one field lays out as C does, bound with
+// each run split into one field per C storage unit (spec 10.10): rig
+// bindings writes split.h's on each system, split_windows.rig on Windows
+// and split_linux.rig on Linux, and the runner makes the host's again and
+// compares it with the one committed here. The program loads the one of
+// the system it's built for (spec 4.9), checks each struct's size and
+// alignment against C's, and passes ShortThenInt both ways, by pointer and
+// while compiling too, ThreeUnits both ways, and FloatThenLong by pointer,
+// through the library's dynamic file (spec 7.6, 10.8). ftl_take isn't
+// called: Linux's bindings skip it, as System V's C passes FloatThenLong's
+// first eightbyte as a float alone, and Rig would pass it as an integer.
+split :: #library "lib/split";
+
+#if OS == .WINDOWS {
+    #load "split_windows.rig";
+} else {
+    #load "split_linux.rig";
+}
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#run printf("while compiling: %d\n", sti_read(sti_make(3, 2, 12345)));
+
+// Says whether the struct `name`, C's split_size(which) and
+// split_align(which), is `size` bytes aligned to `alignment` in Rig too.
+check_layout :: (name: *u8, size: s64, alignment: s64, which: s32) {
+    c_size := cast(s64) split_size(which);
+    c_alignment := cast(s64) split_align(which);
+    if size == c_size && alignment == c_alignment {
+        printf("%s is as C lays it out\n", name);
+    } else {
+        printf("%s is %lld bytes aligned to %lld in Rig but %lld aligned to %lld in C\n", name, size, alignment,
+               c_size, c_alignment);
+    }
+}
+
+main :: () {
+    check_layout("ShortThenInt", size_of(ShortThenInt), type_info(ShortThenInt).alignment, 0);
+    check_layout("ThreeUnits", size_of(ThreeUnits), type_info(ThreeUnits).alignment, 1);
+    check_layout("FloatThenLong", size_of(FloatThenLong), type_info(FloatThenLong).alignment, 2);
+
+    v := sti_make(3, 2, 12345);
+    printf("sti %d %d\n", sti_read(v), sti_read_ptr(*v));
+    printf("tu %d\n", tu_read(tu_make(1, 5, 4000, 777)));
+
+    f: FloatThenLong;
+    ftl_set(*f, 2.0, 123456789);
+    printf("ftl %lld\n", ftl_read(*f));
+}

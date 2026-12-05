@@ -21,7 +21,12 @@
 // own, and GapInt's, after the padding its run keeps, shares none with x,
 // so a function passing either, or TailHolder, by value is skipped;
 // CharGap's and Small's runs, kept from where their char ends, share c's
-// eightbyte, and Big is over 16 bytes: those are bound. The args make
+// eightbyte, and Big is over 16 bytes: those are bound. FloatThenLong's
+// and ShortThenInt's runs are split, one field per C storage unit, which
+// together keep the bytes one run would: FloatThenLong's first eightbyte
+// holds f and its unnamed bit-field's piece, nothing of an integer's to C,
+// so a function passing it is skipped, while ShortThenInt's s shares its
+// eightbyte with both pieces, so one passing it is bound. The args make
 // clang read the header for Linux, so the output is Linux's on either
 // host.
 struct FloatU { float f; int : 32; };
@@ -53,6 +58,8 @@ struct TailHolder { struct TailInt inner; };
 struct CharGap { char c; int : 32; };
 struct Small { char c; short : 16; char d; };
 struct Big { long long : 64; long long : 64; int x; };
+struct FloatThenLong { float f; char : 2; long long b : 60; };
+struct ShortThenInt { short s; char a : 2; int b : 20; };
 int take_float_u(struct FloatU v, int x);
 int take_lead_u(struct LeadU v);
 int take_double_u(struct DoubleU v);
@@ -85,3 +92,5 @@ int take_big(struct Big v);
 struct TailInt make_tail_int(void);
 int call_tail(int (*cb)(struct TailInt t));
 int use_pointers(struct TailInt *t, struct GapInt *g);
+int take_ftl(struct FloatThenLong v);
+int take_sti(struct ShortThenInt v);

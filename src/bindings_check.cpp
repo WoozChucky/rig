@@ -34,11 +34,12 @@ static const char *bindings_bytes(s64 count) {
 // Where record `d`'s fields are in C and in Rig, in bytes from the start of
 // `outer`, Rig's struct the top-level record is: `base` is where d starts in
 // it, in C, for an anonymous member's fields, whose offsets clang gives
-// from the member's start. Each named field, and each run of bit-fields at
-// the byte its _bitfields_N starts at in C (bindings_bitfield_run's: its
-// first bit-field's, or where the field before it ends when the run keeps
-// the padding C leaves there), is found in Rig by its Rig name, through the
-// anonymous members as Rig reaches them (type_find_member,
+// from the member's start. Each named field, and each run of bit-fields, a
+// split run's pieces each one, at the byte its _bitfields_N starts at in C
+// (bindings_bitfield_run's: its first bit-field's, a later piece's first
+// bit-field's storage unit's, or where the field before it ends when the
+// run keeps the padding C leaves there), is found in Rig by its Rig name,
+// through the anonymous members as Rig reaches them (type_find_member,
 // type_path_offset). True at the first that differs, with its name as a
 // message gives it, its C name (a run's first bit-field's, or its Rig name
 // when that one has none), and both offsets.
@@ -294,15 +295,16 @@ struct Bindings_Kind_Difference {
 
 // One of a C struct's or union's fields as Rig holds it: a field, an
 // anonymous member, or a run of bit-fields' bytes (bindings_bitfield_run),
-// whose type is null.
+// a split run's pieces each one, whose type is null.
 struct Bindings_C_Part {
     const C_Type *type;
     s64 offset;
     s64 size;
 };
 
-// Record `d`'s fields as Rig holds them (Bindings_C_Part), in order: a run
-// of bit-fields that keeps no byte has none, and a flexible array member,
+// Record `d`'s fields as Rig holds them (Bindings_C_Part), in order: each
+// run, a split run's pieces each one; a run of bit-fields that keeps no
+// byte has none, and a flexible array member,
 // whose C type has no size, is of 0 bytes, as Rig's [0]T is.
 static Array<Bindings_C_Part> bindings_c_parts(const Bindings *b, const Bind_Decl *d) {
     Array<Bindings_C_Part> parts = {};

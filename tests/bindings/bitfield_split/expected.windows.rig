@@ -1,0 +1,102 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: bitfield_split
+// options: none
+// clang arguments: none
+//
+// skipped: nothing
+
+ShortThenInt :: struct {
+    s: s16;
+    // bit-field a (2 bits), which Rig doesn't have
+    _bitfields_0: [2]u8;
+    // bit-field b (20 bits), which Rig doesn't have
+    _bitfields_1: [1]u32;
+}
+
+CharThenShort :: struct {
+    c: s8;
+    // bit-field a (2 bits), which Rig doesn't have
+    _bitfields_0: [1]u8;
+    // bit-field b (9 bits), which Rig doesn't have
+    _bitfields_1: [1]u16;
+}
+
+ShortThenLong :: struct {
+    s: s16;
+    // bit-field a (2 bits), which Rig doesn't have
+    _bitfields_0: [6]u8;
+    // bit-field b (63 bits), which Rig doesn't have
+    _bitfields_1: [1]u64;
+}
+
+FloatThenLong :: struct {
+    f: float32;
+    // an unnamed bit-field (2 bits), which Rig doesn't have
+    _bitfields_0: [4]u8;
+    // bit-field b (60 bits), which Rig doesn't have
+    _bitfields_1: [1]u64;
+}
+
+ThreeUnits :: struct {
+    c: s8;
+    // bit-field a (3 bits), which Rig doesn't have
+    _bitfields_0: [1]u8;
+    // bit-field b (12 bits), which Rig doesn't have
+    _bitfields_1: [1]u16;
+    // bit-field d (20 bits), which Rig doesn't have
+    _bitfields_2: [1]u32;
+}
+
+ZeroInSplit :: struct {
+    s: s16;
+    // bit-fields a (2 bits) and an unnamed one (0 bits), which Rig doesn't have
+    _bitfields_0: [1]u16;
+    // bit-field b (20 bits), which Rig doesn't have
+    _bitfields_1: [1]u32;
+}
+
+IntShortThenInt :: struct {
+    x: s32;
+    s: s16;
+    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have
+    _bitfields_0: [3]u16;
+}
+
+InsideUnit :: struct {
+    // bit-fields a (20 bits) and c (8 bits), which Rig doesn't have
+    _bitfields_0: [2]u32;
+}
+
+O :: struct {
+    x: s32;
+    struct {
+        s: s16;
+        // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have
+        _bitfields_0: [3]u16;
+    };
+}
+
+P :: struct {
+    t: s16;
+    struct {
+        s: s16;
+        // bit-field a (2 bits), which Rig doesn't have
+        _bitfields_0: [2]u8;
+        // bit-field b (20 bits), which Rig doesn't have
+        _bitfields_1: [1]u32;
+    };
+}
+
+Q :: struct {
+    x: s32;
+    t: s16;
+    struct {
+        s: s16;
+        // bit-field a (2 bits), which Rig doesn't have
+        _bitfields_0: [2]u8;
+        // bit-field b (20 bits), which Rig doesn't have
+        _bitfields_1: [1]u32;
+    };
+}
+
+use :: (short_then_int: *ShortThenInt, char_then_short: *CharThenShort, short_then_long: *ShortThenLong, float_then_long: *FloatThenLong, three_units: *ThreeUnits, zero_in_split: *ZeroInSplit, int_short_then_int: *IntShortThenInt, inside_unit: *InsideUnit, o: *O, p: *P, q: *Q) #foreign bitfield_split;
