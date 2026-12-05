@@ -112,7 +112,7 @@
    - Windows: a drive and a separator, or two separators.
    - Linux: a leading `/`.
 
-   An unusable variable counts as unset, with `there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set` on Windows and `…: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set` on Linux. A tree is `CACHE/sha256-HEX`, and a build uses it when it is a directory with `module.rig` at its top (`load.cpp:512-516`; `rig get` refuses a library without one, `package.cpp:1573`). The view's `treeState` doesn't look for `module.rig`. A link or a file there is `is a link in the cache` or `isn't a directory in the cache` (`load.cpp:481-517`).
+   An unusable variable counts as unset, with `there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set` on Windows and `…: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set` on Linux. A tree is `CACHE/sha256-HEX`, and a build uses it when it is a directory with `module.rig` at its top (`load.cpp:512-516`; `rig get` refuses a library without one, `package.cpp:1573`). The view's `treeState` looks for it too (`noModule`, Decision 4). A link or a file there is `is a link in the cache` or `isn't a directory in the cache` (`load.cpp:481-517`).
 8. **Rig's actions, probed** on Windows with `C:\dev\rig\bin\rig.exe` (`023db6f3`). The probe used a temporary project and `RIG_CACHE`, with archives written by a 30-line Node ustar writer (`zlib.gzipSync`). Rig took them.
    - `rig get file://../archives/rig-bytes@v1.0.0` printed `added bytes v1.0.0` on stdout, status 0, and made `rig.lock` with the header comment.
    - `rig get URL@TAG 'as unicode'` as one argument gave the usage, status 2. `as` and `NAME` must be separate arguments.
@@ -252,7 +252,7 @@
     | the Rig name of `rename` | `variable.other.rig` |
     | a line of no option's shape (A.5) | `invalid.illegal` |
 
-    Each scope but punctuation's and the URL's (underlined) is one VS Code's default themes colour (Dark Modern, Light Modern, Dark+, Light+, and both High Contrast ones): `comment`, `keyword`, `storage`, `string`, `constant.numeric`, `entity.name.function`, `entity.name.namespace`, `entity.name.type`, `variable` or `invalid`. `constant.other.*` and a bare `entity.name.*` get the text's own colour there.
+    Each scope but punctuation's, the operators' and the URL's (underlined) is one VS Code's default themes colour (Dark Modern, Light Modern, Dark+, Light+, and both High Contrast ones): `comment`, `keyword`, `storage`, `string`, `constant.numeric`, `entity.name.function`, `entity.name.namespace`, `entity.name.type`, `variable` or `invalid`. `constant.other.*` and a bare `entity.name.*` get the text's own colour there, and so does `keyword.operator`: the themes colour only word-like operators (`keyword.operator.new`, `.sizeof`, `.cast` and the like), none of which `*` or `->` is, so they stay `keyword.operator`, as in Rig's own grammar, and plain.
 
     The options grammar doesn't check a RigType's brackets: rig's message does. A C name may be a Rig keyword (`skip context`). `struct`/`union`/`enum` can't be the C name itself.
 15. **Language contributions:**
@@ -336,7 +336,7 @@
 - `findProject(directory: string) -> { directory, lock } | null`, where `lock` is the absolute path of the regular file `rig.lock`.
 - `shownProjects({ folders: string[], activeFile?: string, cache?: string }) -> Array<{ directory, lock: string|null, folder?: string }>` (Decision 2).
 - `cacheDirectory(env, platform) -> { directory } | { error }`. Only `'win32'` and anything else (Linux) are told apart.
-- `treeState(cache: {directory}|{error}, checksum) -> { state: 'present'|'missing'|'link'|'notDirectory'|'noCache', path?: string, reason?: string }`.
+- `treeState(cache: {directory}|{error}, checksum) -> { state: 'present'|'missing'|'link'|'notDirectory'|'noModule'|'noCache', path?: string, reason?: string }`.
 - `libraryTree(parsed, cache) -> Node[]`. Decision 4's model:
   - `{ kind: 'module', name }`;
   - `{ kind: 'library', direct: boolean, dependency, state, children: Node[] }`;
@@ -531,7 +531,7 @@
     17. File > Add Folder to Workspace: `C:\dev\rig-wt\288`. Expected: one node per project, `project` and `288`, the second with `no rig.lock: Add Library makes one`. Open `tests\build\workspace_project\src\main.rig`. Expected: that project's node, named `288`, with `tests\build\workspace_project\src` beside it. Remove the folder from the workspace.
     18. "Workspaces: Manage Workspace Trust" → Don't Trust. Expected: the list stays, the view has no buttons, and the Command Palette offers no "Rig: Add Library", "Rig: Remove Library" or "Rig: Fetch Libraries". Trust it again.
     19. Open `C:\dev\rig-wt\288\modules\raylib\raylib.options` and `C:\dev\rig-wt\288\tests\libraries\bindings_program\modules\thing\thing.options`. Expected: `skip`, `type` and `rename` coloured as keywords, the C names as functions, the Rig types as types and a `rename`'s Rig name as a variable; `Ctrl+/` toggles `#`.
-  - **Linux** (a WSL window; `code` and `python3` in WSL): the same steps, in `~/rig-scratch/libs/project` with `rig.compilerPath` `/home/USER/rig-wt/288/bin/rig`, after `./editors/vscode/install.sh`, with every WSL window closed first and `export RIG_CACHE=$HOME/rig-scratch/libs/cache` before `code ~/rig-scratch/libs/project`; `bin/rig vendor` in step 14. If step 7's tooltip names another cache, VS Code's server in WSL was still running from before: close the WSL windows, wait for it to end, and start again. Then once more, without RIG_CACHE and with `XDG_CACHE_HOME=$HOME/rig-scratch/libs/xdg` exported. Expected: a library's tooltip in step 7 names `~/rig-scratch/libs/xdg/rig/sha256-…`, where rig looks too.
+  - **Linux** (a WSL window; `code` and `python3` in WSL): the same steps, in `~/rig-scratch/libs/project` with `rig.compilerPath` `/home/USER/rig-wt/288/bin/rig`, after `./editors/vscode/install.sh`; `bin/rig vendor` in step 14. VS Code's server in WSL keeps the environment it started with, so first close every WSL window and end the server, from a WSL terminal outside VS Code: `pkill -f .vscode-server` (then `pgrep -f .vscode-server` prints nothing). In that terminal, `export RIG_CACHE=$HOME/rig-scratch/libs/cache` and `code ~/rig-scratch/libs/project`. Then steps 1-7 once more, in a new `~/rig-scratch/libs/project2`, with XDG's cache: close every WSL window, end the server as before, and in that terminal `unset RIG_CACHE`, `export XDG_CACHE_HOME=$HOME/rig-scratch/libs/xdg` and `code ~/rig-scratch/libs/project2`. Expected: a library's tooltip in step 7 names `~/rig-scratch/libs/xdg/rig/sha256-…`, where rig looks too.
   - Record the results in the PR body's "Manual checks (maintainer)".
 
 ## Not in this plan
