@@ -1,8 +1,8 @@
 #!/bin/sh
 # package_linux.sh: builds the release rig and packs it for a release, as
 # dist/rig-linux-x64.tar.gz, with rig's debug information beside it, as
-# dist/rig-linux-x64-debug.tar.gz. The release workflow runs it; so can
-# anyone.
+# dist/rig-linux-x64-debug.tar.gz. The release workflow runs it, and CI
+# on every push, which then tests the packed files; so can anyone.
 #
 # The archive holds, at its top level (no directory around them):
 #   rig        the compiler, an optimised build (./build.sh release),
@@ -88,8 +88,8 @@
 # glibc (objdump -T). The release would then need that glibc, where rig
 # alone runs on an older one: get_raylib.sh links against the glibc of
 # the system it runs on, so build raylib where rig is built, on the
-# release's runner. ci.yml's "raylib's glibc" step makes the same
-# comparison, since CI doesn't pack.
+# release's runner. CI runs this script too (ci.yml's Pack step), on the
+# same image as the release, so the comparison is made here alone.
 
 set -e
 cd "$(dirname "$0")/.."
