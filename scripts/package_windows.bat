@@ -30,6 +30,11 @@ rem   LICENSE-LLVM.txt, LICENSE-LLD.txt, LICENSE-CLANG.txt
 rem                  the licences of LLVM, which rig.exe links statically,
 rem                  of lld-link.exe, and of libclang and clang's headers
 rem                  (third_party\README.md)
+rem   LICENSE-LLVM-THIRD-PARTY.txt
+rem                  the notices of the code by others in LLVM's own source
+rem                  tree that rig.exe, lld-link.exe and libclang.dll are
+rem                  built with, such as its regular expressions and xxHash
+rem                  (third_party\README.md)
 rem   LICENSE-ZSTD.txt, LICENSE-ZLIB.txt
 rem                  the licences of zstd 1.5.7 and zlib 1.3.2, which LLVM's
 rem                  release builds of libclang.dll and lld-link.exe link
@@ -50,10 +55,10 @@ rem look for rig.pdb in rig.exe's folder (the path rig.exe holds is the
 rem build machine's) and take it because its GUID is the one rig.exe holds.
 rem
 rem Then it checks the archive as someone downloading it would use it: it
-rem unpacks it into a temporary folder, checks that LICENSE-LIBXML2.txt is
-rem there and not empty, and that the debug zip's rig.pdb is bin\rig.pdb,
-rem byte for byte, and, with the rig.exe it holds, as package_linux.sh
-rem does,
+rem unpacks it into a temporary folder, checks that LICENSE-LIBXML2.txt and
+rem LICENSE-LLVM-THIRD-PARTY.txt are there and not empty, and that the debug
+rem zip's rig.pdb is bin\rig.pdb, byte for byte, and, with the rig.exe it
+rem holds, as package_linux.sh does,
 rem   - builds tests\run\hello.rig, runs the program and compares what it
 rem     prints with tests\run\hello.out;
 rem   - builds a copy of tests\build\load_across_files, a build program,
@@ -109,6 +114,7 @@ xcopy /e /i /q /y bin\clang "%STAGE%\pack\clang" >nul || goto failed
 copy /y third_party\llvm\LICENSE.TXT "%STAGE%\pack\LICENSE-LLVM.txt" >nul || goto failed
 copy /y third_party\lld\LICENSE.TXT "%STAGE%\pack\LICENSE-LLD.txt" >nul || goto failed
 copy /y third_party\clang\LICENSE.TXT "%STAGE%\pack\LICENSE-CLANG.txt" >nul || goto failed
+copy /y third_party\llvm\THIRD-PARTY.TXT "%STAGE%\pack\LICENSE-LLVM-THIRD-PARTY.txt" >nul || goto failed
 copy /y third_party\zstd\1.5.7\LICENSE "%STAGE%\pack\LICENSE-ZSTD.txt" >nul || goto failed
 copy /y third_party\zlib\LICENSE "%STAGE%\pack\LICENSE-ZLIB.txt" >nul || goto failed
 copy /y third_party\libxml2\2.9.12\LICENSE "%STAGE%\pack\LICENSE-LIBXML2.txt" >nul || goto failed
@@ -117,20 +123,14 @@ if not exist dist mkdir dist
 rem Neither zip is left from an earlier run: both are written anew.
 if exist "%ARCHIVE%" del "%ARCHIVE%"
 if exist "%DEBUG_ARCHIVE%" del "%DEBUG_ARCHIVE%"
-"%TAR%" --format zip -cf "%ARCHIVE%" -C "%STAGE%\pack" rig.exe lld-link.exe rig_runtime.lib ucrtbase.lib kernel32.lib libclang.dll clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-ZSTD.txt LICENSE-ZLIB.txt LICENSE-LIBXML2.txt || goto failed
+"%TAR%" --format zip -cf "%ARCHIVE%" -C "%STAGE%\pack" rig.exe lld-link.exe rig_runtime.lib ucrtbase.lib kernel32.lib libclang.dll clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-LLVM-THIRD-PARTY.txt LICENSE-ZSTD.txt LICENSE-ZLIB.txt LICENSE-LIBXML2.txt || goto failed
 "%TAR%" --format zip -cf "%DEBUG_ARCHIVE%" -C bin rig.pdb || goto failed
 
 "%TAR%" -xf "%ARCHIVE%" -C "%STAGE%\check" || goto failed
-rem libxml2's notice, which lld-link.exe's static copy asks for: there, and
-rem not empty. if exist alone doesn't see an empty file, so its size is
-rem read too, as for's %%~z gives it, and stays 0 for a file that isn't
-rem there.
-set "SIZE=0"
-for %%A in ("%STAGE%\check\LICENSE-LIBXML2.txt") do if exist "%%~A" set "SIZE=%%~zA"
-if "%SIZE%"=="0" (
-    echo package_windows.bat: the archive has no LICENSE-LIBXML2.txt 1>&2
-    goto failed
-)
+rem libxml2's notice, which lld-link.exe's static copy asks for, and those
+rem of the code by others in LLVM's tree: there, and not empty.
+call :notice LICENSE-LIBXML2.txt || goto failed
+call :notice LICENSE-LLVM-THIRD-PARTY.txt || goto failed
 rem The debug zip, unpacked into a folder of its own: its rig.pdb must be
 rem bin\rig.pdb, byte for byte, the one the linker wrote with this rig.exe,
 rem whose path and GUID rig.exe holds. fc /b says why it differs, at
@@ -220,6 +220,19 @@ exit /b 0
 rmdir /s /q "%STAGE%" 2>nul
 echo package_windows.bat: packing or checking %ARCHIVE% and %DEBUG_ARCHIVE% failed 1>&2
 exit /b 1
+
+rem :notice NAME: 0 if the check's NAME is there and not empty; else 1,
+rem having said so. if exist alone doesn't see an empty file, so its size
+rem is read too, as for's %%~z gives it, and stays 0 for a file that isn't
+rem there.
+:notice
+set "SIZE=0"
+for %%A in ("%STAGE%\check\%~1") do if exist "%%~A" set "SIZE=%%~zA"
+if "%SIZE%"=="0" (
+    echo package_windows.bat: the archive has no %~1 1>&2
+    exit /b 1
+)
+exit /b 0
 
 rem :colors LINK [OPTIONS]: builds tests\raylib\colors.rig with the packed
 rem rig.exe, and OPTIONS, into the check's LINK folder, runs it and compares

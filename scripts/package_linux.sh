@@ -34,6 +34,10 @@
 #   LICENSE-LLVM.txt, LICENSE-LLD.txt, LICENSE-CLANG.txt
 #              the licences of LLVM, which rig links statically, of ld.lld,
 #              and of libclang and clang's headers (third_party/README.md)
+#   LICENSE-LLVM-THIRD-PARTY.txt
+#              the notices of the code by others in LLVM's own source tree
+#              that rig, ld.lld and libclang are built with, such as its
+#              regular expressions and xxHash (third_party/README.md)
 #   LICENSE-ZSTD.txt
 #              the licence of zstd 1.4.8, which LLVM's release builds of
 #              libclang and ld.lld link statically (third_party/README.md)
@@ -57,11 +61,11 @@
 #
 # Then it checks the archive as someone downloading it would use it: it
 # unpacks it into a temporary directory and checks that
-# LICENSE-LIBXML2.txt is there and not empty, that rig, ld.lld and
-# libclang have no symbol table and no debug section left (readelf -S),
-# and that rig's debug link names rig.debug. With the debug archive
-# unpacked there too, gdb must find main's line in src/main.cpp through
-# that link. Then, with the rig it holds, it
+# LICENSE-LIBXML2.txt and LICENSE-LLVM-THIRD-PARTY.txt are there and not
+# empty, that rig, ld.lld and libclang have no symbol table and no debug
+# section left (readelf -S), and that rig's debug link names rig.debug.
+# With the debug archive unpacked there too, gdb must find main's line in
+# src/main.cpp through that link. Then, with the rig it holds, it
 #   - builds tests/run/hello.rig, runs the program and compares what it
 #     prints with tests/run/hello.out;
 #   - builds a copy of tests/build/load_across_files, a build program,
@@ -136,7 +140,7 @@ for file in bin/libclang.so.*; do
     libclang=${file#bin/}
 done
 [ -f "bin/$libclang" ] || { echo "package_linux.sh: build.sh put no libclang.so.* in bin/" >&2; exit 1; }
-files="rig ld.lld rig_runtime.o $libclang clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-ZSTD.txt LICENSE-LIBXML2.txt LICENSE-MBEDTLS.txt LICENSE-TF-PSA-CRYPTO.txt"
+files="rig ld.lld rig_runtime.o $libclang clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-LLVM-THIRD-PARTY.txt LICENSE-ZSTD.txt LICENSE-LIBXML2.txt LICENSE-MBEDTLS.txt LICENSE-TF-PSA-CRYPTO.txt"
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -169,6 +173,7 @@ cp -R modules bin/clang "$stage/pack/"
 cp third_party/llvm/LICENSE.TXT "$stage/pack/LICENSE-LLVM.txt"
 cp third_party/lld/LICENSE.TXT "$stage/pack/LICENSE-LLD.txt"
 cp third_party/clang/LICENSE.TXT "$stage/pack/LICENSE-CLANG.txt"
+cp third_party/llvm/THIRD-PARTY.TXT "$stage/pack/LICENSE-LLVM-THIRD-PARTY.txt"
 cp third_party/zstd/1.4.8/LICENSE "$stage/pack/LICENSE-ZSTD.txt"
 cp third_party/libxml2/2.15.1/LICENSE "$stage/pack/LICENSE-LIBXML2.txt"
 cp third_party/mbedtls/LICENSE "$stage/pack/LICENSE-MBEDTLS.txt"
@@ -183,9 +188,11 @@ tar -czf "$archive" --owner=0 --group=0 --numeric-owner -C "$stage/pack" $files
 tar -czf "$debug_archive" --owner=0 --group=0 --numeric-owner -C "$stage/debug" rig.debug
 
 tar -xzf "$archive" -C "$stage/check"
-# libxml2's notice, which ld.lld's static copy asks for: there, and not
-# empty.
-[ -s "$stage/check/LICENSE-LIBXML2.txt" ] || { echo "package_linux.sh: the archive has no LICENSE-LIBXML2.txt" >&2; exit 1; }
+# libxml2's notice, which ld.lld's static copy asks for, and those of the
+# code by others in LLVM's tree: there, and not empty.
+for notice in LICENSE-LIBXML2.txt LICENSE-LLVM-THIRD-PARTY.txt; do
+    [ -s "$stage/check/$notice" ] || { echo "package_linux.sh: the archive has no $notice" >&2; exit 1; }
+done
 # The stripped files: no symbol table and no debug section left in any of
 # them. readelf runs on its own first, so that a file it can't read stops
 # the script rather than pass for stripped.
