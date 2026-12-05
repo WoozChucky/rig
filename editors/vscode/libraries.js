@@ -354,6 +354,12 @@ function findProject(directory) {
     }
 }
 
+// Whether two absolute directories are the same: Windows' file names ignore
+// case (as diagnostics.js's samePath).
+function sameDirectory(a, b) {
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 // The projects the view shows, for the workspace `folders` (their absolute
 // paths) and the file of the active editor, `activeFile`, if any, in order:
 // { directory, lock, folder }, where lock is null when there's none, and
@@ -369,12 +375,13 @@ function findProject(directory) {
 // rig.lock in the directory it runs in. An active file in no project, with
 // no folder of its own, shows nothing: it has no directory rig get should
 // make a lock in. Each project is shown once, though several folders, or
-// a folder and the active file, are in it; an active file outside every
-// folder whose project a folder is in takes that folder.
+// a folder and the active file, are in it, even when their paths write it
+// in another case on Windows; an active file outside every folder whose
+// project a folder is in takes that folder.
 function shownProjects({ folders, activeFile }) {
     const shown = [];
     const add = (project) => {
-        const known = shown.find((other) => other.directory === project.directory);
+        const known = shown.find((other) => sameDirectory(other.directory, project.directory));
         if (!known) shown.push(project);
         else if (known.folder === undefined && project.folder !== undefined) known.folder = project.folder;
     };

@@ -34,9 +34,10 @@ function check(name, fn) {
     checks.push({ name, fn });
 }
 
-// A check that can't run here, for want of something only a build makes,
-// throws Skipped: it's reported as `skip` and counted apart, neither passed
-// nor failed.
+// A check that can't run here, for want of something this host or this
+// checkout lacks (a built rig, a link the system won't make), throws
+// Skipped: it's reported as `skip` and counted apart, neither passed nor
+// failed.
 class Skipped extends Error {}
 
 // The rig this repository's build made, bin/rig.exe or bin/rig, for the
@@ -581,6 +582,8 @@ function lockRefusals() {
         [head + line('json', 'https://h/o', 'v\xc3', sum('a')), 3, "the line's tag isn't UTF-8"],              // cut short
         [head + line('json', 'https://h/o', 'v\xe0\x80\x80', sum('a')), 3, "the line's tag isn't UTF-8"],      // overlong
         [head + line('json', 'https://h/o', 'v\xf0\x80\x80\x80', sum('a')), 3, "the line's tag isn't UTF-8"],  // overlong
+        [head + line('json', 'https://h/o', 'v\xe2\x82X', sum('a')), 3, "the line's tag isn't UTF-8"],          // a bad third byte
+        [head + line('json', 'https://h/o', 'v\xf0\x9f\x9aX', sum('a')), 3, "the line's tag isn't UTF-8"],      // a bad fourth byte
         [head + line('json', 'https://h/o', 'a..b', sum('a')), 3, "'a..b' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'v1.lock', sum('a')), 3, "'v1.lock' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'x/.y', sum('a')), 3, "'x/.y' isn't a tag's name"],
@@ -588,6 +591,11 @@ function lockRefusals() {
         [head + line('json', 'https://h/o', '@', sum('a')), 3, "'@' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'x/', sum('a')), 3, "'x/' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'a\0b', sum('a')), 3, "'a\\0b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a\x7fb', sum('a')), 3, "'a\x7fb' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a~b', sum('a')), 3, "'a~b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a//b', sum('a')), 3, "'a//b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', '/x', sum('a')), 3, "'/x' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'x.', sum('a')), 3, "'x.' isn't a tag's name"],
         // Its checksum.
         [head + line('json', 'https://h/o', 'v1', sum('A')), 3, `'${sum('A')}' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits`],
         [head + line('json', 'https://h/o', 'v1', 'sha256-AB'), 3, "'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"],
@@ -607,6 +615,7 @@ function lockRefusals() {
             "'b' has the files of 'a', at line 3, its checksum the same; a library has one name in a project"],
         // Two mistakes: rig names the one it checks first, so these pin its
         // order.
+        [head + json + 'module a b\n', 4, "a module line comes right after 'rig.lock 1'"],
         [head + 'x-y https://h/o v1\n', 3, shape],
         [head + line('x-y', 'ftp://x', 'v1', sum('a')), 3, "'x-y' isn't a module's name"],
         [head + line('Preload', 'https://h/o', 'v1', 'sha256-AB'), 3, "'Preload' is always rig's, so no dependency can be named so"],
@@ -617,6 +626,7 @@ function lockRefusals() {
         [head + line('json', 'https://h/o', 'v\xff', sum('a'), 'a-b'), 3, "the line's tag isn't UTF-8"],
         [head + line('json', 'https://h/o', 'a..b', 'sha256-AB'), 3, "'a..b' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'v1', 'sha256-AB', 'a,,b'), 3, "'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"],
+        [head + line('json', 'https://h/o', 'v1', sum('a'), 'a-b,,c'), 3, "'a-b' isn't a module's name"],
         [head + json + json, 4, "'json' is in rig.lock twice; it's first at line 3"],
         [head + line('lib', 'https://h/o/a', 'v1', sum('a')) + line('LIB', 'https://h/o/a', 'v1', sum('a')), 4,
             "'LIB' differs from 'lib', at line 3, only in case; names in a lock must differ in more, as Windows holds modules/LIB and modules/lib as one"],
@@ -648,9 +658,12 @@ function lockAcceptances() {
         [`rig.lock 1\njson https://h/o/rig-json gitea ${sum('a')}\n`, one({ tag: 'gitea' })],
         [`rig.lock 1\njson https://h/o/rig-json gitea v1 ${sum('a')}\n`, one({ gitea: true })],
         [`rig.lock 1\njson https://h/o/rig-json gitea v1 ${sum('a')} via a\n`, one({ gitea: true, via: ['a'] })],
-        // A library may be named module: its line is a dependency's.
+        // A library may be named module: its line is a dependency's, with
+        // the gitea marker or without.
         [`rig.lock 1\nmodule https://h/o/rig-module v1 ${sum('a')}\n`,
             { ownModule: null, dependencies: [json({ name: 'module', url: 'https://h/o/rig-module' })] }],
+        [`rig.lock 1\nmodule https://h/o/rig-module gitea v1 ${sum('a')}\n`,
+            { ownModule: null, dependencies: [json({ name: 'module', url: 'https://h/o/rig-module', gitea: true })] }],
         // Comments and blank lines count as lines; the own module, then the
         // dependencies in the order they're written.
         [`# x\nrig.lock 1\n#y\nmodule shapes\n\nz https://h/o/z v2 ${sum('b')} via a\n# z\na https://h/o/a v1 ${sum('a')}\n`, {
@@ -719,9 +732,9 @@ check('the lock parser refuses what rig refuses, with rig\'s message', () => {
 // its own, is read by rig check, which reads the project's lock before
 // anything else, with a main file given on standard input that imports
 // nothing, so no library need be in the cache, which is an empty one of
-// the check's own. Where the parser reads the lock, rig says nothing of it;
-// where it refuses it, rig refuses it at the same line with the same
-// message.
+// the check's own. Where the parser reads the lock, rig checks the program
+// and says nothing; where it refuses it, rig refuses it at the same line
+// with the same message.
 check('the lock parser and rig agree on every lock', () => {
     const rig = realRig();
     const { parseLock } = libraries();
@@ -751,7 +764,8 @@ check('the lock parser and rig agree on every lock', () => {
                 assert.strictEqual(stderr, `rig: error: ${lock}:${parsed.error.line}: ${parsed.error.message}\n`, what);
                 assert.strictEqual(result.status, 1, what);
             } else {
-                assert.ok(!stderr.split('\n').some((line) => line.startsWith(`rig: error: ${lock}:`)), `${what}: ${stderr}`);
+                assert.strictEqual(stderr, '', what);
+                assert.strictEqual(result.status, 0, `${what}: ${stderr}`);
             }
         }
     });
@@ -837,6 +851,13 @@ check('shownProjects shows the active file\'s project, then each folder\'s', () 
         // Two folders in one project: shown once.
         assert.deepStrictEqual(shownProjects({ folders: [nested, at('nested', 'inner')] }), [top]);
         assert.deepStrictEqual(shownProjects({ folders: [at('nested', 'inner'), nested] }), [{ ...top, folder: at('nested', 'inner') }]);
+        // On Windows, whose file names ignore case, though their paths are
+        // written in another case.
+        if (process.platform === 'win32') {
+            assert.deepStrictEqual(shownProjects({ folders: [nested, at('NESTED', 'inner')] }), [top]);
+            assert.deepStrictEqual(shownProjects({ folders: [at('NESTED', 'inner')], activeFile: at('nested', 'top.rig') }),
+                [{ ...top, folder: at('NESTED', 'inner') }]);
+        }
         // An active file in two folders, one in the other: its project's
         // folder is the inner one, whichever comes first.
         const srcFolder = { ...src, folder: at('nested', 'src') };
