@@ -12,7 +12,7 @@ rem They're for the tests only: the runner copies both beside each build of
 rem tests\raylib\window.rig, which opens a window, and sets GALLIUM_DRIVER
 rem to llvmpipe, so the window opens and draws the same on any machine,
 rem with or without a GPU or its driver's OpenGL 3.3 (CONTRIBUTING.md,
-rem "Tests"). Without GALLIUM_DRIVER Mesa may take the GPU through D3D12,
+rem "Building"). Without GALLIUM_DRIVER Mesa may take the GPU through D3D12,
 rem where tests\raylib\window.rig was seen to die before drawing, and a
 rem program that only opened and closed a window to hang in CloseWindow.
 rem Nothing here is committed or packed into a release: a raylib program
@@ -25,8 +25,15 @@ rem and kept if a step fails, so the next run needn't download it again.
 rem
 rem The version is pinned on purpose: changing it is a deliberate change to
 rem this file and its checksum, and to third_party\README.md.
-rem curl.exe, certutil and tar.exe (which reads .7z) ship with Windows 10
-rem and later.
+rem
+rem The archive is a .7z, compressed with LZMA. 7-Zip's 7z.exe extracts it
+rem when it's installed, in %ProgramFiles%\7-Zip or on PATH, as it is on
+rem GitHub's Windows images; otherwise Windows' own tar.exe, bsdtar, which
+rem reads a .7z only when its libarchive has liblzma, as Windows 11's has
+rem (an older Windows' may not, and then can't read the archive). tar is
+rem run by its full path, System32's, since another tar earlier on PATH,
+rem Git's or MSYS2's GNU tar, reads no .7z. curl.exe and certutil ship
+rem with Windows 10 and later.
 
 setlocal
 cd /d "%~dp0\.."
@@ -56,11 +63,29 @@ if /i not "%ACTUAL%"=="%SHA256%" (
     exit /b 1
 )
 
+set SEVENZIP=
+if exist "%ProgramFiles%\7-Zip\7z.exe" set "SEVENZIP=%ProgramFiles%\7-Zip\7z.exe"
+if not defined SEVENZIP for /f "delims=" %%z in ('where 7z.exe 2^>nul') do if not defined SEVENZIP set "SEVENZIP=%%z"
+
+rem The two files are removed first, so the check after extracting sees
+rem this run's, not an earlier run's.
+for %%f in (opengl32.dll libgallium_wgl.dll) do if exist "%DEST%\%%f" del "%DEST%\%%f"
 echo extracting into %DEST%
 rem "%DEST%\." rather than "%DEST%": a DEST ending in a backslash would
-rem otherwise end in \", which tar reads as a quote, the rest of the line
-rem then being taken as part of the directory.
-"%SystemRoot%\System32\tar.exe" -xf "deps\%ARCHIVE%" -C "%DEST%\." --strip-components=1 x64/opengl32.dll x64/libgallium_wgl.dll || exit /b 1
+rem otherwise end in \", which both read as a quote, the rest of the line
+rem then being taken as part of the directory. 7z's e extracts without the
+rem archive's directories, as tar's --strip-components=1 does; -y answers
+rem its questions yes, and -bso0 -bsp0 keep it to errors.
+if defined SEVENZIP (
+    echo with "%SEVENZIP%"
+    "%SEVENZIP%" e "deps\%ARCHIVE%" -o"%DEST%\." -y -bso0 -bsp0 x64\opengl32.dll x64\libgallium_wgl.dll || exit /b 1
+) else (
+    "%SystemRoot%\System32\tar.exe" -xf "deps\%ARCHIVE%" -C "%DEST%\." --strip-components=1 x64/opengl32.dll x64/libgallium_wgl.dll || exit /b 1
+)
+for %%f in (opengl32.dll libgallium_wgl.dll) do if not exist "%DEST%\%%f" (
+    echo get_mesa.bat: deps\%ARCHIVE% held no x64\%%f 1>&2
+    exit /b 1
+)
 
 del "deps\%ARCHIVE%"
 echo Mesa %VERSION%'s llvmpipe is in %DEST%

@@ -263,8 +263,9 @@ jobs:
       # Mesa's software OpenGL, llvmpipe, for the tests only: the runner
       # copies it next to the raylib window test's programs, so the window
       # opens and draws on the CPU, the image having no GPU. get_mesa.bat
-      # extracts its two DLLs into deps\mesa-windows, where the runner looks
-      # for them; cached, keyed by the version and the script.
+      # extracts its two DLLs, with the image's 7-Zip, into
+      # deps\mesa-windows, where the runner looks for them; cached, keyed by
+      # the version and the script.
       - name: Cache Mesa
         id: mesa
         uses: actions/cache@v6
