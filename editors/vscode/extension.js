@@ -117,6 +117,15 @@ function isFile(file) {
     }
 }
 
+// `file`'s text, or undefined when it can't be read: it isn't there, say.
+function fileText(file) {
+    try {
+        return fs.readFileSync(file, 'utf8');
+    } catch {
+        return undefined;
+    }
+}
+
 // When `file` was last modified, in ms, or undefined when it can't be told.
 function modifiedTime(file) {
     try {
@@ -1501,6 +1510,8 @@ class LibrariesView {
         this.running = undefined; // the action under way, as `rig get`, while there's one
         this.child = undefined;   // and its rig, once started
         this.disposed = false;    // whether dispose() has run, after which an action does nothing more
+        this.acted = undefined;   // the lock the last action left, { lock, text }, which the open files were checked against
+        this.recheck = false;     // whether the pending refresh of lockChanged checks the open files again
         // A rig.lock created, changed or deleted in any workspace folder:
         // a shown project's, or one nearer the active file than its
         // project's. VS Code watches only the folders' files, so each shown
@@ -1526,6 +1537,12 @@ class LibrariesView {
     // under a .build directory is left alone, but for a shown project's
     // own, or one an open file is under: rig's tests write hundreds there
     // in a run, none of them a lock the view or the open files use.
+    //
+    // A lock just as the last action left it (rig get and rig remove write
+    // it, and the watcher says so a moment later) is no reason to check
+    // the open files again: runLibraryAction did, against that lock. Any
+    // other change is, and once the files have been checked for it, even
+    // the action's lock as it was is a change again.
     lockChanged(uri) {
         const directory = path.dirname(uri.fsPath);
         if (
@@ -1535,10 +1552,15 @@ class LibrariesView {
         ) {
             return;
         }
+        const acted = this.acted;
+        if (!acted || !samePath(acted.lock, uri.fsPath) || fileText(uri.fsPath) !== acted.text) this.recheck = true;
         clearTimeout(this.timer);
         this.timer = setTimeout(() => {
             this.timer = undefined;
             this.refresh();
+            if (!this.recheck) return;
+            this.recheck = false;
+            this.acted = undefined;
             this.live.refreshAll();
         }, LOCK_DELAY);
     }
@@ -1833,16 +1855,18 @@ class LibrariesView {
     // Fetch Libraries, the view's refresh button: rig fetch, which puts
     // in the cache the trees of the lock's libraries that aren't there. A
     // project with no lock has nothing to fetch, so only those with one
-    // are offered; when no project has one, rig says so.
+    // are offered; when no project shown has one, that's said, and no rig
+    // runs. (A project's node, which has a Fetch of its own, is given to
+    // rig as it is, which says when it has no lock.)
     async fetchLibraries(element) {
         if (await this.refused()) return;
         if (!element) this.refresh();
         const locked = this.projects.filter((project) => project.lock);
-        const project = await this.pickProject(
-            element,
-            locked.length ? locked : this.projects,
-            'Fetch the libraries of which project?',
-        );
+        if (!element && this.projects.length && !locked.length) {
+            vscode.window.showErrorMessage("Rig: no project shown has a rig.lock, so there's nothing to fetch; Add Library makes one.");
+            return;
+        }
+        const project = await this.pickProject(element, locked, 'Fetch the libraries of which project?');
         if (!project) return;
         return this.runLibraryAction(project, fetchArgs());
     }
@@ -1866,9 +1890,11 @@ class LibrariesView {
     // again: rig get and rig remove change the lock, and so what #imports
     // find, and rig fetch the cache. But once the view has been disposed
     // of, with the extension, which ended rig, nothing more is said or
-    // done.
+    // done; and an action that gets here after that, its input box or
+    // question answered late, starts no rig.
     async runLibraryAction(project, args) {
         const command = `rig ${args[0]}`;
+        if (this.disposed) return;
         if (this.running) {
             vscode.window.showWarningMessage(`Rig: ${this.running} is still running.`);
             return;
@@ -1911,6 +1937,12 @@ class LibrariesView {
         } finally {
             this.running = undefined;
             if (!this.disposed) {
+                // The lock as rig left it, which the watcher's report of
+                // its change needn't check the open files against again;
+                // nor need a change reported already, which is on disk.
+                const lock = path.join(directory, 'rig.lock');
+                this.acted = { lock, text: fileText(lock) };
+                this.recheck = false;
                 this.refresh();
                 this.live.refreshAll();
             }
@@ -1961,13 +1993,19 @@ class LibrariesView {
                     if (partial) line(partial);
                 });
             };
+            // Once the view has been disposed of, so has the channel, which
+            // would throw: what rig printed last, still on its way when it
+            // was ended, is dropped.
+            const write = (text) => {
+                if (!this.disposed) this.output.appendLine(text);
+            };
             lines(child.stdout, (text) => {
                 stdout.push(text);
-                this.output.appendLine(text);
+                write(text);
             });
             lines(child.stderr, (text) => {
                 stderr += `${text}\n`;
-                this.output.appendLine(text);
+                write(text);
             });
             child.stdin.on('error', () => {}); // rig ended before its stdin was closed
             child.stdin.end();

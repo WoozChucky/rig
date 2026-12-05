@@ -2990,6 +2990,7 @@ function reset() {
         pickLists: [],           // the items each list offered
         progress: [],            // withProgress's calls: { options, cancel() }, which cancels it
         status: undefined,       // the last setStatusBarMessage's text
+        statusTimeout: undefined, // and how long, in ms, it was to show
         outputShown: false,      // whether the output channel Rig was shown
         commands: [],            // executeCommand's calls, but setContext's (in contexts)
         onCommand: () => {},     // what a command does
@@ -3285,8 +3286,9 @@ const vscodeStub = {
             const label = stub.picks.shift();
             return Promise.resolve(items.find((item) => item.label === label));
         },
-        setStatusBarMessage: (text) => {
+        setStatusBarMessage: (text, timeout) => {
             stub.status = text;
+            stub.statusTimeout = timeout;
             return { dispose() {} };
         },
         // Runs `task` at once, with a token a check cancels through
@@ -3303,12 +3305,19 @@ const vscodeStub = {
             });
             return Promise.resolve(task({ report() {} }, token));
         },
+        // A channel disposed of takes no more lines: VS Code's throws.
         createOutputChannel: (name) => {
+            let closed = false;
             const channel = {
                 name,
-                appendLine: (line) => stub.output.push(line),
+                appendLine: (line) => {
+                    if (closed) throw new Error('Channel has been closed');
+                    stub.output.push(line);
+                },
                 show: () => (stub.outputShown = true),
-                dispose() {},
+                dispose() {
+                    closed = true;
+                },
             };
             activated.channels[name] = channel;
             return channel;
@@ -5876,7 +5885,9 @@ check('the view lists libraries in an untrusted workspace', async () => {
 // - for a target holding `nothere`, rig's error that it can't read the
 //   archive, status 1;
 // - for one holding `usage`, rig's usage, status 2;
-// - for one holding `slow`, nothing for 5 s, then it adds the same line to
+// - for one holding `slow`, a line, `starting`, and the start of another,
+//   `partial`, with no line break, which the extension writes once rig's
+//   output ends; then nothing for 5 s, and then it adds the same line to
 //   actions-answered.log, so a check can tell that a rig it ended never
 //   got that far;
 // - for one holding `killed`, it sends itself SIGTERM, which ends it on
@@ -5900,6 +5911,7 @@ if (target.includes('nothere')) {
     say(process.stderr, '       rig remove NAME');
     process.exitCode = 2;
 } else if (target.includes('slow')) {
+    process.stdout.write('starting\\r\\npartial');
     setTimeout(() => fs.appendFileSync('actions-answered.log', JSON.stringify({ cwd: process.cwd(), args }) + '\\n'), 5000);
 } else if (target.includes('killed')) {
     process.kill(process.pid, 'SIGTERM');
@@ -5977,6 +5989,7 @@ check('Add runs rig get TARGET [as NAME] in the project\'s directory', async () 
             'added json v0.1.0',
         ]);
         assert.strictEqual(stub.status, 'Rig: added json v0.1.0');
+        assert.strictEqual(stub.statusTimeout, 5000, 'the status bar message stays for 5 s');
         assert.deepStrictEqual(stub.errors, []);
         assert.deepStrictEqual(stub.progress.map((p) => p.options), [
             { location: vscodeStub.ProgressLocation.Notification, title: 'Rig: rig get file://../a/rig-json@v0.1.0', cancellable: true },
@@ -6117,7 +6130,7 @@ async function withTwoFolders(dir, fn) {
 }
 
 check('Remove from the Command Palette with two projects lists both\'s libraries, with their directories', async () => {
-    await withActions(async (dir) => {
+    await withActions(async (dir, view) => {
         await withTwoFolders(dir, async (one, two) => {
             fs.writeFileSync(path.join(one, 'rig.lock'), ACTIONS_LOCK);
             fs.writeFileSync(path.join(two, 'rig.lock'), `rig.lock 1\npng https://h/o/rig-png v1.0.0 ${sum('d')}\n`);
@@ -6130,13 +6143,20 @@ check('Remove from the Command Palette with two projects lists both\'s libraries
             );
             assert.deepStrictEqual([actions(one), actions(two)], [[], [['remove', 'png']]]);
 
+            // From a library under the second project's node: in that
+            // project, with nothing asked.
+            stub.answers = ['Remove'];
+            await removeLibrary(shownItem(view, 'png').element);
+            assert.strictEqual(stub.pickLists.length, 1);
+            assert.deepStrictEqual([actions(one), actions(two)], [[], [['remove', 'png'], ['remove', 'png']]]);
+
             // No lock names a library rig get added: nothing to pick.
             for (const folder of [one, two]) fs.writeFileSync(path.join(folder, 'rig.lock'), 'rig.lock 1\n');
             stub.pickLists = [];
             await removeLibrary();
             assert.deepStrictEqual(stub.errors, ['Rig: no rig.lock shown names a library rig get added.']);
             assert.deepStrictEqual(stub.pickLists, []);
-            assert.strictEqual(actions(one).length + actions(two).length, 1);
+            assert.strictEqual(actions(one).length + actions(two).length, 2);
             await rigsEnded();
         });
     });
@@ -6149,6 +6169,7 @@ check('Fetch runs rig fetch, and says when there was nothing to fetch', async ()
         await fetchLibraries();
         assert.deepStrictEqual(actions(dir), [['fetch']]);
         assert.strictEqual(stub.status, 'Rig: every library is in the cache');
+        assert.strictEqual(stub.statusTimeout, 5000);
         assert.deepStrictEqual(stub.errors, []);
         assert.deepStrictEqual(stub.progress.map((p) => p.options.title), ['Rig: rig fetch']);
 
@@ -6164,6 +6185,7 @@ check('Fetch runs rig fetch, and says when there was nothing to fetch', async ()
         stub.output = [];
         await fetchLibraries({ project: view.projects[0] });
         assert.strictEqual(stub.status, 'Rig: fetched json v0.1.0');
+        assert.strictEqual(stub.statusTimeout, 5000);
         assert.deepStrictEqual(stub.output.slice(1), ['fetched json v0.1.0', 'fetched sneaky v1.0.0']);
         assert.strictEqual(json(), 'v0.1.0');
         await rigsEnded();
@@ -6173,6 +6195,12 @@ check('Fetch runs rig fetch, and says when there was nothing to fetch', async ()
 check('Fetch runs in a project node\'s project, or in the one with a rig.lock, or asks which', async () => {
     await withActions(async (dir, view) => {
         await withTwoFolders(dir, async (one, two) => {
+            // Neither has a lock: nothing to fetch, which is said, with
+            // nothing asked and no rig run.
+            await fetchLibraries();
+            assert.deepStrictEqual(stub.errors, ["Rig: no project shown has a rig.lock, so there's nothing to fetch; Add Library makes one."]);
+            assert.deepStrictEqual([stub.pickLists, stub.rigs], [[], []]);
+
             // Only two has a lock: one has nothing to fetch, so two is
             // the project, and nothing is asked.
             fs.writeFileSync(path.join(two, 'rig.lock'), ACTIONS_LOCK);
@@ -6193,6 +6221,42 @@ check('Fetch runs in a project node\'s project, or in the one with a rig.lock, o
             await fetchLibraries(view.getChildren()[1]);
             assert.strictEqual(stub.pickLists.length, 1);
             assert.deepStrictEqual(actions(two), [['fetch'], ['fetch']]);
+            await rigsEnded();
+        });
+    });
+});
+
+// An action finds rig as for a file of its project's workspace folder: that
+// folder's bin/rig before another folder's, and ${workspaceFolder} in
+// rig.compilerPath is that folder. Here each folder has a bin/rig, which
+// starts Node in its place: the stand-in.
+check('an action runs the rig of its project\'s workspace folder', async () => {
+    await withActions(async (dir, view) => {
+        await withTwoFolders(dir, async (one, two) => {
+            const rigs = [one, two].map((folder) => path.join(folder, 'bin', process.platform === 'win32' ? 'rig.exe' : 'rig'));
+            for (const rig of rigs) {
+                fs.mkdirSync(path.dirname(rig));
+                fs.writeFileSync(rig, '', { mode: 0o755 });
+            }
+            const child_process = require('child_process');
+            const spawn = child_process.spawn;
+            const started = [];
+            child_process.spawn = (program, ...rest) => {
+                started.push(program);
+                return spawn.call(child_process, rigs.includes(program) ? process.execPath : program, ...rest);
+            };
+            try {
+                view.refresh();
+                for (const setting of ['', '${workspaceFolder}/bin/rig']) {
+                    stub.compilerPath = setting;
+                    await fetchLibraries(view.getChildren()[1]);
+                }
+            } finally {
+                child_process.spawn = spawn;
+            }
+            assert.deepStrictEqual(stub.errors, []);
+            assert.deepStrictEqual(started, [rigs[1], rigs[1]]);
+            assert.deepStrictEqual([actions(one), actions(two)], [[], [['fetch'], ['fetch']]]);
             await rigsEnded();
         });
     });
@@ -6230,10 +6294,15 @@ check('with no project, Add and Fetch say what to open', async () => {
 });
 
 check('a failing action shows rig\'s error, and Show Output', async () => {
-    await withActions(async (dir) => {
+    await withActions(async (dir, view) => {
+        // After it too, the view is read again, and the open file checked
+        // again. From the project's node, Add reads nothing before rig
+        // runs, so the lock written meanwhile is seen only after.
+        stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+        fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
         stub.inputs = ['file://../nothere@v1', ''];
         stub.answers = ['Show Output'];
-        await addLibrary();
+        await addLibrary({ project: view.projects[0] });
         assert.deepStrictEqual(stub.errors, ["Rig: 'nothere' (v1): cannot read 'X': no such file"]);
         assert.deepStrictEqual(stub.errorButtons, [['Show Output']]);
         await settle();
@@ -6243,6 +6312,10 @@ check('a failing action shows rig\'s error, and Show Output', async () => {
             'rig exited with status 1',
         ]);
         assert.strictEqual(stub.status, undefined);
+        assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json', 'sneaky']);
+        await until('the open file checked again', () => calls(dir).length === 1);
+        await rigsEnded();
+        stub.documents = [];
 
         // No error line: rig's usage, say.
         stub.errors = [];
@@ -6284,23 +6357,80 @@ check('a failing action shows rig\'s error, and Show Output', async () => {
 
 check('cancelling an action ends rig', async () => {
     await withActions(async (dir, view) => {
+        stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
         stub.inputs = ['file://../slow@v1', ''];
         const adding = addLibrary();
         await until('rig started', () => actions(dir).length === 1);
-        // Meanwhile, the lock changed: the view reads it again after.
+        // Meanwhile, the lock changed: the view reads it again after, and
+        // the open file is checked again.
         fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
         stub.progress[0].cancel();
         await adding;
-        assert.ok(stub.rigs.every((rig) => rig.ended), 'the action ended before rig did');
+        assert.ok(stub.rigs[0].ended, 'the action ended before rig did');
         assert.deepStrictEqual(actions(dir, 'actions-answered.log'), []);
         assert.strictEqual(stub.output[stub.output.length - 1], 'rig get was stopped');
         assert.deepStrictEqual(stub.errors, []);
         assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json', 'sneaky']);
+        await until('the open file checked again', () => calls(dir).length === 1);
+        await rigsEnded();
     });
+});
+
+// rig get and rig remove write the lock, which the watcher then reports, a
+// moment after the action has checked the open files again. The view is
+// read again, but the files aren't checked a second time for a lock as the
+// action left it: only for a change after that.
+check('the lock as an action left it doesn\'t check the open files again', async () => {
+    const view = librariesView();
+    // How many times the open files were all checked again.
+    let rechecks = 0;
+    const refreshAll = view.live.refreshAll.bind(view.live);
+    view.live.refreshAll = () => {
+        rechecks++;
+        refreshAll();
+    };
+    try {
+        await withActions(async (dir) => {
+            const lock = path.join(dir, 'rig.lock');
+            fs.writeFileSync(lock, ACTIONS_LOCK);
+            stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+            const changed = () => fire('watch:change:**/rig.lock', fileUri(lock));
+            // The change reported before the action ends, as it may be,
+            // and after: neither checks the files again.
+            const withProgress = vscodeStub.window.withProgress;
+            vscodeStub.window.withProgress = (options, task) =>
+                withProgress(options, task).then((result) => {
+                    changed();
+                    return result;
+                });
+            try {
+                stub.inputs = ['file://x@v1', ''];
+                await addLibrary();
+            } finally {
+                vscodeStub.window.withProgress = withProgress;
+            }
+            assert.strictEqual(rechecks, 1);
+            changed();
+            await sleep(400);
+            assert.strictEqual(rechecks, 1, 'the open files were checked again for the lock the action left');
+            // Changed after: checked again, and so when it's back as the
+            // action left it, since they were checked against the other.
+            fs.writeFileSync(lock, 'rig.lock 1\n');
+            changed();
+            await until('the open files checked again', () => rechecks === 2);
+            fs.writeFileSync(lock, ACTIONS_LOCK);
+            changed();
+            await until('the open files checked once more', () => rechecks === 3);
+            await rigsEnded();
+        });
+    } finally {
+        delete view.live.refreshAll;
+    }
 });
 
 check('one action at a time', async () => {
     await withActions(async (dir) => {
+        fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
         stub.inputs = ['file://../slow@v1', ''];
         const adding = addLibrary();
         await until('rig started', () => actions(dir).length === 1);
@@ -6351,36 +6481,61 @@ check('one action at a time', async () => {
 
 // Disposing of the view, with the extension, ends an action's rig, and the
 // action then says and starts nothing: no error, no refresh, no check of
-// the open files. A second activation, on a context of its own, runs a
-// slow Add, and is disposed of while its rig runs.
+// the open files, and none of what rig printed last goes to the output
+// channel, which is disposed of first, and so would throw. An action asked
+// for before, whose input box is answered after, starts no rig either. A
+// second activation, on a context of its own, runs a slow Add, and is
+// disposed of while its rig runs, and another Add's input box is open.
 check('disposing of the view ends an action\'s rig, and nothing follows', async () => {
     const { activate } = loadExtension();
     const collection = activated.collections.rig;
     const libraries = activated.treeViews.rigLibraries;
+    const channel = activated.channels.Rig;
     const commands = { ...stub.registered };
     await withActions(async (dir) => {
         const context = { subscriptions: [] };
+        const showInputBox = vscodeStub.window.showInputBox;
         try {
             activate(context);
             // An open file, which a check after the action would check.
             stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+            // An Add whose first input box is held open.
+            let answer;
+            const answered = new Promise((resolve) => (answer = resolve));
+            let held = false;
+            vscodeStub.window.showInputBox = () => {
+                vscodeStub.window.showInputBox = showInputBox;
+                held = true;
+                return answered;
+            };
+            const waiting = addLibrary();
+            await until('the input box held', () => held);
             stub.inputs = ['file://../slow@v1', ''];
             const adding = addLibrary();
             await until('rig started', () => actions(dir).length === 1);
+            // rig's first line is in; the start of its next one, which has
+            // no line break, is written only once its output ends.
+            await until('rig\'s first line', () => stub.output.includes('starting'));
             for (const subscription of context.subscriptions) subscription.dispose();
             delete stub.contexts['rig.libraries.state'];
             await adding;
+            stub.inputs = [''];
+            answer('file://x@v1');
+            await waiting;
             await sleep(500);
             assert.deepStrictEqual(actions(dir, 'actions-answered.log'), []);
             assert.strictEqual(stub.rigs.length, 1, 'a rig started after the action');
             assert.ok(stub.rigs[0].ended, 'the action ended before rig did');
+            assert.ok(!stub.output.includes('partial'), 'rig\'s last line was written after the view was disposed of');
             assert.deepStrictEqual(stub.errors, []);
             assert.strictEqual(stub.contexts['rig.libraries.state'], undefined, 'the view was refreshed');
         } finally {
-            // The first activation's collection, view and commands are the
-            // ones the other checks read and run.
+            vscodeStub.window.showInputBox = showInputBox;
+            // The first activation's collection, view, channel and commands
+            // are the ones the other checks read and run.
             activated.collections.rig = collection;
             activated.treeViews.rigLibraries = libraries;
+            activated.channels.Rig = channel;
             stub.registered = commands;
         }
     });
