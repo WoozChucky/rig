@@ -7,8 +7,10 @@ rem     Rig's compiler is compiled against and linked with;
 rem   - lld-link, the linker build.bat puts beside rig.exe, with which
 rem     rig.exe links every program, and which build.bat also runs as
 rem     lld-link /lib, LLVM's lib.exe, to make rig_runtime.lib, ucrtbase.lib
-rem     and kernel32.lib;
-rem   - clang, the compiler that builds Rig and its runtime (build.bat):
+rem     and kernel32.lib; scripts\get_raylib.bat links raylib.dll and
+rem     raylib.lib with it too;
+rem   - clang, the compiler that builds Rig and its runtime (build.bat), and
+rem     raylib's libraries (scripts\get_raylib.bat):
 rem     bin\clang++.exe, the one name build.bat runs, for Rig (it compiles
 rem     C++ and links C++'s runtime) and, with -x c, for runtime\windows.c
 rem     and runtime\windows_stdio.c (bin\rig_runtime.lib); and

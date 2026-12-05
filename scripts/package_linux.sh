@@ -55,8 +55,8 @@
 #     libraylib.so.620 copied beside it, runs both and compares what each
 #     prints with colors.out: its #run calls raylib through the archive's
 #     libraylib.so while compiling, either way.
-# Every program imports Preload without asking, hello too, so all its
-# builds find the archive's modules/, beside its rig: Preload in each,
+# Every program imports Preload without asking, hello too, so every build
+# here finds the archive's modules/, beside its rig: Preload in each,
 # Compiler, Basic and raylib in theirs.
 #
 # It refuses to pack, before building anything, without raylib's two
@@ -95,7 +95,7 @@ if [ -z "$rig_glibc" ] || [ -z "$raylib_glibc" ]; then
     exit 1
 fi
 if [ "$(printf '%s\n%s\n' "$rig_glibc" "$raylib_glibc" | sort -V | tail -1)" != "$rig_glibc" ]; then
-    echo "package_linux.sh: modules/raylib/lib/libraylib.so needs glibc $raylib_glibc, newer than rig's $rig_glibc, which would raise the release's; get_raylib.sh links against the glibc of the system it runs on, so run it on an older one, as the release's runner is" >&2
+    echo "package_linux.sh: modules/raylib/lib/libraylib.so needs glibc $raylib_glibc, newer than rig's $rig_glibc, which would raise the glibc a release needs; get_raylib.sh links against the glibc of the system it runs on, so run get_raylib.sh and this script on a system whose glibc is no newer than the release's runner's, or leave packing to the release workflow" >&2
     exit 1
 fi
 # libclang's file, as build.sh names it beside rig: its SONAME,

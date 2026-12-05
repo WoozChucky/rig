@@ -52,8 +52,8 @@ rem     twice, statically and with --dynamic raylib, the second with
 rem     raylib.dll copied beside it, runs both and compares what each prints
 rem     with colors.out: its #run calls raylib through the archive's
 rem     raylib.dll while compiling, either way.
-rem Every program imports Preload without asking, hello too, so all its
-rem builds find the archive's modules\, beside its rig.exe: Preload in each,
+rem Every program imports Preload without asking, hello too, so every build
+rem here finds the archive's modules\, beside its rig.exe: Preload in each,
 rem Compiler, Basic and raylib in theirs.
 rem
 rem It refuses to pack, before building anything, without raylib's two

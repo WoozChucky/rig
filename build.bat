@@ -200,6 +200,8 @@ exit /b 1
 echo build.bat: VERSION holds "%VERSION_NUMBER%", not a version such as 0.1.0 1>&2
 exit /b 1
 
+rem scripts\get_raylib.bat has a copy, its twin: a change to one is a change
+rem to both.
 :find_msvc
 set VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe
 if not exist "%VSWHERE%" goto no_msvc

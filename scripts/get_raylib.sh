@@ -44,17 +44,18 @@
 # libc.so.6, which since glibc 2.34 holds libpthread, libdl and librt too,
 # from the first of the directories rig looks for glibc in that has both;
 # libX11.so.6, for rcore's clipboard, the only X11 names GLFW doesn't load
-# at run time, from the first of the same directories that has it, which
-# on a system whose /usr isn't merged with / is another one; and glibc's
-# dynamic loader. OpenGL isn't linked: GLFW loads
-# libGL.so.1 when a window opens. -z defs refuses a name left undefined,
-# and --as-needed records only the libraries a name comes from. The pinned
-# LLVM keeps no llvm-ar, so binutils' ar writes the .a, with D for
-# deterministic members (no dates or owners).
+# at run time, from the first of the same directories that has it, which on
+# a system whose /usr isn't merged with / is another one; and glibc's
+# dynamic loader. OpenGL isn't linked: GLFW loads libGL.so.1 when a window
+# opens. -z defs refuses a name left undefined, and --as-needed records only
+# the libraries a name comes from. The pinned LLVM keeps no llvm-ar, so
+# binutils' ar writes the .a, with D for deterministic members (no dates or
+# owners).
 #
 # It needs X11's development headers, which GLFW includes, ar, glibc and
 # libX11.so.6; all are looked for first, so a missing one stops it before
 # the download.
+#
 # The work is done in .build/raylib/, emptied first; the tarball is
 # deleted when the script ends, however it ends, and the libraries are
 # moved into modules/raylib/lib only once both are built, so a failure

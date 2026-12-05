@@ -3,8 +3,10 @@
 # deps/llvm-linux (or RIG_LLVM_DIR), keeping only what building Rig needs:
 #   - the C API's headers, the static libraries and llvm-config, which Rig's
 #     compiler is compiled against and linked with;
-#   - lld, the linker build.sh puts beside rig (as ld.lld) to link programs;
-#   - clang, the compiler that builds Rig, its runtime and mbedTLS (build.sh):
+#   - lld, the linker build.sh puts beside rig (as ld.lld) to link programs,
+#     and which scripts/get_raylib.sh links libraylib.so with;
+#   - clang, the compiler that builds Rig, its runtime and mbedTLS (build.sh),
+#     and raylib's libraries (scripts/get_raylib.sh):
 #     bin/clang-MAJOR, the program, with bin/clang, a symlink to it, and
 #     bin/clang++, a symlink to clang, kept as the symlinks they are.
 #     build.sh runs both names: bin/clang++ for Rig (a clang run as clang++
