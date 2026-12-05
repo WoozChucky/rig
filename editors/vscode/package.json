@@ -84,6 +84,24 @@
                 "category": "Rig",
                 "title": "Debug Current File",
                 "icon": "$(debug-alt)"
+            },
+            {
+                "command": "rig.addLibrary",
+                "category": "Rig",
+                "title": "Add Library",
+                "icon": "$(add)"
+            },
+            {
+                "command": "rig.removeLibrary",
+                "category": "Rig",
+                "title": "Remove Library",
+                "icon": "$(trash)"
+            },
+            {
+                "command": "rig.fetchLibraries",
+                "category": "Rig",
+                "title": "Fetch Libraries",
+                "icon": "$(refresh)"
             }
         ],
         "menus": {
@@ -99,6 +117,18 @@
                 {
                     "command": "rig.debugFile",
                     "when": "editorLangId == rig"
+                },
+                {
+                    "command": "rig.addLibrary",
+                    "when": "rig.libraries.relevant && isWorkspaceTrusted"
+                },
+                {
+                    "command": "rig.removeLibrary",
+                    "when": "rig.libraries.relevant && isWorkspaceTrusted"
+                },
+                {
+                    "command": "rig.fetchLibraries",
+                    "when": "rig.libraries.relevant && isWorkspaceTrusted"
                 }
             ],
             "editor/title": [
@@ -111,6 +141,40 @@
                     "command": "rig.debugFile",
                     "when": "resourceLangId == rig",
                     "group": "navigation"
+                }
+            ],
+            "view/title": [
+                {
+                    "command": "rig.addLibrary",
+                    "when": "view == rigLibraries && isWorkspaceTrusted",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "rig.fetchLibraries",
+                    "when": "view == rigLibraries && isWorkspaceTrusted",
+                    "group": "navigation@2"
+                }
+            ],
+            "view/item/context": [
+                {
+                    "command": "rig.addLibrary",
+                    "when": "view == rigLibraries && viewItem == rigProject && isWorkspaceTrusted",
+                    "group": "inline@1"
+                },
+                {
+                    "command": "rig.fetchLibraries",
+                    "when": "view == rigLibraries && viewItem == rigProject && isWorkspaceTrusted",
+                    "group": "inline@2"
+                },
+                {
+                    "command": "rig.removeLibrary",
+                    "when": "view == rigLibraries && viewItem == rigLibrary.direct && isWorkspaceTrusted",
+                    "group": "inline"
+                },
+                {
+                    "command": "rig.removeLibrary",
+                    "when": "view == rigLibraries && viewItem == rigLibrary.direct && isWorkspaceTrusted",
+                    "group": "1_library"
                 }
             ]
         },
