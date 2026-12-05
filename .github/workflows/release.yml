@@ -199,7 +199,11 @@ jobs:
           RIG_RAYLIB_TESTS: required
         run: xvfb-run -a -s "-screen 0 1024x768x24" bin/run-tests
 
+      # The extension's checks first, those that run bin/rig among them,
+      # required as in CI, so a vsix is packed only once they've all run.
       - name: Pack rig-vscode.vsix
+        env:
+          RIG_VSCODE_RIG_TESTS: required
         run: node editors/vscode/test/check.js && editors/vscode/install.sh --vsix dist/rig-vscode.vsix
 
       # What the release's rig, the packed one, says it is, for publish to

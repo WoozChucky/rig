@@ -480,7 +480,10 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why) 
 // nothing fetched, so a build stays offline (spec 10.9). {} with *why when
 // it can't be used: no cache, no tree there (never fetched), a link or
 // anything else but a directory there, or a tree with no module.rig at its
-// top, in the arena.
+// top, in the arena. The VS Code extension's Libraries view says no cache,
+// a link, anything else and a tree with no module.rig in these words
+// (cacheNote and treeState in editors/vscode/extension.js and
+// libraries.js): a change here goes there too.
 static String locked_module(Arena *a, const Project *project, const Lock_Dependency *dependency, String *why) {
     String shown = string_printf(a, "'" STR_FMT "' (" STR_FMT ")", STR_ARG(dependency->name),
                                  STR_ARG(dependency->tag));

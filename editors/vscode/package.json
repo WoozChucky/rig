@@ -1,8 +1,8 @@
 {
     "name": "rig-language",
     "displayName": "Rig",
-    "description": "The Rig programming language: syntax highlighting, snippets, errors as you type, build and run commands, debugging",
-    "version": "0.15.0",
+    "description": "The Rig programming language: syntax highlighting (rig.lock and options files too), snippets, errors as you type, build and run commands, debugging, and a Libraries view (rig get, remove, fetch)",
+    "version": "0.16.0",
     "publisher": "woozchucky",
     "license": "MIT",
     "homepage": "https://woozchucky.github.io/rig/",
@@ -24,7 +24,7 @@
     "capabilities": {
         "untrustedWorkspaces": {
             "supported": "limited",
-            "description": "Building, running, debugging and checking as you type need a trusted workspace: they run rig and the program it builds. The grammar and snippets work everywhere.",
+            "description": "Building, running, debugging, checking as you type and adding, removing or fetching libraries need a trusted workspace: they run rig and the program it builds. The grammar, the snippets and the Libraries view's list work everywhere.",
             "restrictedConfigurations": [
                 "rig.compilerPath"
             ]
@@ -35,9 +35,42 @@
         "onTaskType:rig",
         "onDebugResolve:rig",
         "onDebugInitialConfigurations",
-        "onCommand:rig.debugFile"
+        "onCommand:rig.debugFile",
+        "workspaceContains:**/rig.lock",
+        "workspaceContains:**/*.rig"
     ],
     "contributes": {
+        "views": {
+            "explorer": [
+                {
+                    "id": "rigLibraries",
+                    "name": "Rig Libraries",
+                    "when": "rig.libraries.relevant"
+                }
+            ]
+        },
+        "viewsWelcome": [
+            {
+                "view": "rigLibraries",
+                "contents": "This project has no rig.lock.\n[Add Library](command:rig.addLibrary)",
+                "when": "rig.libraries.state == noLock && isWorkspaceTrusted"
+            },
+            {
+                "view": "rigLibraries",
+                "contents": "This project has no rig.lock. Adding a library runs rig, which needs a trusted workspace.",
+                "when": "rig.libraries.state == noLock && !isWorkspaceTrusted"
+            },
+            {
+                "view": "rigLibraries",
+                "contents": "Open a folder, or a file of a Rig project, to see its libraries.",
+                "when": "rig.libraries.state == noProject"
+            },
+            {
+                "view": "rigLibraries",
+                "contents": "This folder holds a library's files, in rig's cache or copied by rig vendor, so it's no project: its rig.lock is the library's own. Open a project that uses it to manage its libraries.",
+                "when": "rig.libraries.state == library"
+            }
+        ],
         "commands": [
             {
                 "command": "rig.buildFile",
@@ -56,6 +89,24 @@
                 "category": "Rig",
                 "title": "Debug Current File",
                 "icon": "$(debug-alt)"
+            },
+            {
+                "command": "rig.addLibrary",
+                "category": "Rig",
+                "title": "Add Library",
+                "icon": "$(add)"
+            },
+            {
+                "command": "rig.removeLibrary",
+                "category": "Rig",
+                "title": "Remove Library",
+                "icon": "$(trash)"
+            },
+            {
+                "command": "rig.fetchLibraries",
+                "category": "Rig",
+                "title": "Fetch Libraries",
+                "icon": "$(refresh)"
             }
         ],
         "menus": {
@@ -71,6 +122,18 @@
                 {
                     "command": "rig.debugFile",
                     "when": "editorLangId == rig"
+                },
+                {
+                    "command": "rig.addLibrary",
+                    "when": "rig.libraries.relevant && isWorkspaceTrusted"
+                },
+                {
+                    "command": "rig.removeLibrary",
+                    "when": "rig.libraries.relevant && isWorkspaceTrusted"
+                },
+                {
+                    "command": "rig.fetchLibraries",
+                    "when": "rig.libraries.relevant && isWorkspaceTrusted"
                 }
             ],
             "editor/title": [
@@ -83,6 +146,40 @@
                     "command": "rig.debugFile",
                     "when": "resourceLangId == rig",
                     "group": "navigation"
+                }
+            ],
+            "view/title": [
+                {
+                    "command": "rig.addLibrary",
+                    "when": "view == rigLibraries && isWorkspaceTrusted",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "rig.fetchLibraries",
+                    "when": "view == rigLibraries && isWorkspaceTrusted",
+                    "group": "navigation@2"
+                }
+            ],
+            "view/item/context": [
+                {
+                    "command": "rig.addLibrary",
+                    "when": "view == rigLibraries && viewItem == rigProject && isWorkspaceTrusted",
+                    "group": "inline@1"
+                },
+                {
+                    "command": "rig.fetchLibraries",
+                    "when": "view == rigLibraries && viewItem == rigProject && isWorkspaceTrusted",
+                    "group": "inline@2"
+                },
+                {
+                    "command": "rig.removeLibrary",
+                    "when": "view == rigLibraries && viewItem == rigLibrary.direct && isWorkspaceTrusted",
+                    "group": "inline"
+                },
+                {
+                    "command": "rig.removeLibrary",
+                    "when": "view == rigLibraries && viewItem == rigLibrary.direct && isWorkspaceTrusted",
+                    "group": "1_library"
                 }
             ]
         },
@@ -212,6 +309,26 @@
                     ".rig"
                 ],
                 "configuration": "./language-configuration.json"
+            },
+            {
+                "id": "rig-lock",
+                "aliases": [
+                    "Rig Lock"
+                ],
+                "filenames": [
+                    "rig.lock"
+                ],
+                "configuration": "./language-configuration-hash.json"
+            },
+            {
+                "id": "rig-options",
+                "aliases": [
+                    "Rig Bindings Options"
+                ],
+                "extensions": [
+                    ".options"
+                ],
+                "configuration": "./language-configuration-hash.json"
             }
         ],
         "grammars": [
@@ -219,6 +336,16 @@
                 "language": "rig",
                 "scopeName": "source.rig",
                 "path": "./syntaxes/rig.tmLanguage.json"
+            },
+            {
+                "language": "rig-lock",
+                "scopeName": "source.rig-lock",
+                "path": "./syntaxes/rig-lock.tmLanguage.json"
+            },
+            {
+                "language": "rig-options",
+                "scopeName": "source.rig-options",
+                "path": "./syntaxes/rig-options.tmLanguage.json"
             }
         ],
         "snippets": [

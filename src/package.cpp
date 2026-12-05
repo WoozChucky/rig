@@ -1797,7 +1797,10 @@ int command_get_in(Arena *a, Array<String> words, void (*print_usage)(), String 
     // The word splits at its last '@', since a URL may hold one, before a
     // host's name, and the tags of libraries seldom do. One that does, as
     // git allows (but for "@{"), can't be got so: its line is written by
-    // hand, and rig fetch fetches it.
+    // hand, and rig fetch fetches it. The VS Code extension's Add Library
+    // makes this check and the URL's scheme's below, in these words
+    // (validateTarget in editors/vscode/libraries.js): a change to either
+    // goes there too.
     String word = words[0];
     s64 at = word.count - 1;
     while (at >= 0 && word.data[at] != '@') at--;

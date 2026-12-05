@@ -10,6 +10,13 @@
 // compiler's diagnostics, a command declared in package.json but never
 // registered by extension.js, and the like. It isn't part of the compiler's
 // tests (bin/run-tests); CI runs it as a step of its own.
+//
+// A few checks run the rig this repository built, bin/rig.exe or bin/rig,
+// in temporary directories of their own, with a cache of their own. With
+// no such rig they're skipped, unless RIG_VSCODE_RIG_TESTS is `required`,
+// which makes them fail instead:
+//
+//     RIG_VSCODE_RIG_TESTS=required node editors/vscode/test/check.js
 
 'use strict';
 
@@ -25,6 +32,25 @@ const root = path.join(extension, '..', '..');          // the repository
 const checks = [];
 function check(name, fn) {
     checks.push({ name, fn });
+}
+
+// A check that can't run here, for want of something this host or this
+// checkout lacks (a built rig, a link the system won't make), throws
+// Skipped: it's reported as `skip` and counted apart, neither passed nor
+// failed.
+class Skipped extends Error {}
+
+// The rig this repository's build made, bin/rig.exe or bin/rig, for the
+// checks that run the real one. Without it they're skipped, unless
+// RIG_VSCODE_RIG_TESTS is `required` (CI sets it, after building rig), when
+// they fail instead: a check that should have run never passes by skipping.
+function realRig() {
+    const rig = path.join(root, 'bin', process.platform === 'win32' ? 'rig.exe' : 'rig');
+    if (fs.existsSync(rig)) return rig;
+    if (process.env.RIG_VSCODE_RIG_TESTS === 'required') {
+        assert.fail(`${rig} is missing, and RIG_VSCODE_RIG_TESTS is required: build rig first`);
+    }
+    throw new Skipped(`${rig} is missing: build rig to run this check`);
 }
 
 function read(file) {
@@ -47,6 +73,9 @@ check('every JSON file parses', () => {
         'snippets/rig.json',
         'syntaxes/rig.tmLanguage.json',
         'syntaxes/rig.tmLanguage.template.json',
+        'syntaxes/rig-lock.tmLanguage.json',
+        'syntaxes/rig-options.tmLanguage.json',
+        'language-configuration-hash.json',
     ];
     for (const file of files) {
         assert.doesNotThrow(() => readJson(file), `${file} isn't valid JSON`);
@@ -472,6 +501,749 @@ check('program.js: notTaken reads rig\'s answer', () => {
     assert.strictEqual(doesntLoad(1, line), false);
 });
 
+// --- The libraries: libraries.js -------------------------------------------
+
+// What the Rig Libraries view knows without VS Code: rig.lock read as rig
+// reads it, the project a directory is in, the cache and what's in it, the
+// view's tree, and the command lines the actions run. extension.js requires
+// it; so does this file, with no stand-in needed.
+function libraries() {
+    return require(path.join(extension, 'libraries.js'));
+}
+
+// The repository's locks: every rig.lock the tests use.
+function repositoryLocks() {
+    return trackedFiles((file) => path.basename(file) === 'rig.lock');
+}
+
+// The two of them rig refuses, each with the line and the message it says.
+const REFUSED_LOCKS = {
+    bad_lock: { line: 1, message: "rig.lock format 2 isn't one this rig reads; it reads 1" },
+    bad_dependency: { line: 2, message: "'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits" },
+};
+
+// Which of REFUSED_LOCKS `lock` is, by its project's directory, or undefined.
+function refusedLock(lock) {
+    const project = path.basename(path.dirname(lock));
+    return path.basename(path.dirname(path.dirname(lock))) === 'projects' ? REFUSED_LOCKS[project] : undefined;
+}
+
+// A checksum of 64 `digit`s, so a lock's lines can each have their own.
+const sum = (digit) => `sha256-${digit.repeat(64)}`;
+
+// Locks rig refuses, as [text, line, message]: the text as bytes, one
+// character each (latin1), the message as rig prints it after the lock's
+// path and line, each copied from src/load.cpp. In rig's order of checks,
+// for a line and against the earlier lines.
+function lockRefusals() {
+    const head = '# rig.lock: written by rig get; commit it\nrig.lock 1\n';
+    const line = (name, url, tag, checksum, via) => `${name} ${url} ${tag} ${checksum}${via ? ` via ${via}` : ''}\n`;
+    const json = line('json', 'https://github.com/o/rig-json', 'v0.1.0', sum('a'));
+    const format = "expected 'rig.lock 1', the lock file's format";
+    const shape = "expected a dependency, NAME URL TAG CHECKSUM, as in 'json https://github.com/WoozChucky/rig-json v0.1.0 sha256-…'";
+    return [
+        // The format line.
+        ['', 1, format],
+        ['# only a comment\n\n   \n# and another\n', 1, format],
+        ['rig.lock 1 x\n', 1, format],
+        ['rig.lock\n', 1, format],
+        ['json https://h/o/rig-json v1 ' + sum('a') + '\n', 1, format],
+        ['rig.lock 2\n', 1, "rig.lock format 2 isn't one this rig reads; it reads 1"],
+        // The module line.
+        [head + 'module\n', 3, "expected 'module NAME'"],
+        [head + 'module a b\n', 3, "expected 'module NAME'"],
+        [head + 'module shapes # mine\n', 3, "expected 'module NAME'"],
+        [head + 'module x-y\n', 3, "'x-y' isn't a module's name"],
+        [head + 'module program\n', 3, "'program' isn't a module's name: it names the program's own scope"],
+        [head + 'module Preload\n', 3, "'Preload' isn't a name for the project's own module: Preload is always rig's"],
+        [head + json + 'module shapes\n', 4, "a module line comes right after 'rig.lock 1'"],
+        [head + '# a comment\nmodule shapes\nmodule other\n', 5, "a module line comes right after 'rig.lock 1'"],
+        // A dependency line's shape.
+        [head + `json https://h/o/rig-json v1 ${sum('a')} extra\n`, 3, shape],
+        [head + `json https://h/o/rig-json v1 ${sum('a')} by chess\n`, 3, shape],
+        [head + `json https://h/o/rig-json v1 ${sum('a')} via chess extra\n`, 3, shape],
+        [head + 'a b c d e f g h\n', 3, shape],
+        [head + 'json https://h/o/rig-json v1\n', 3, shape],
+        // Its name.
+        [head + line('x-y', 'https://h/o/r', 'v1', sum('a')), 3, "'x-y' isn't a module's name"],
+        [head + line('_x', 'https://h/o/r', 'v1', sum('a')), 3, "'_x' isn't a module's name"],
+        [head + line('1x', 'https://h/o/r', 'v1', sum('a')), 3, "'1x' isn't a module's name"],
+        [head + line('a\0b', 'https://h/o/r', 'v1', sum('a')), 3, "'a\\0b' isn't a module's name"],
+        [head + line('program', 'https://h/o/r', 'v1', sum('a')), 3, "'program' isn't a module's name: it names the program's own scope"],
+        [head + line('Preload', 'https://h/o/r', 'v1', sum('a')), 3, "'Preload' is always rig's, so no dependency can be named so"],
+        [head + 'module shapes\n' + line('shapes', 'https://h/o/r', 'v1', sum('a')), 4, "'shapes' is the project's own module, so no dependency can be named so"],
+        // Its URL.
+        [head + line('json', 'ftp://x', 'v1', sum('a')), 3, "'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs"],
+        [head + `json file://x gitea v1 ${sum('a')}\n`, 3, "'gitea' marks a Gitea or Forgejo server's https:// URL, not a file:// one"],
+        // gitea third is the marker only when a checksum is fifth: else
+        // it's the tag, and the line is read as one without a marker.
+        [head + 'json https://h/o gitea v1 sha256-AB\n', 3, shape],
+        [head + 'json https://h/o gitea v1 via a\n', 3, "'v1' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"],
+        [head + line('json', 'https://h/\xff', 'v1', sum('a')), 3, "the line's URL isn't UTF-8"],
+        [head + line('json', 'https://h/\xc0\xaf', 'v1', sum('a')), 3, "the line's URL isn't UTF-8"],      // overlong
+        [head + line('json', 'https://h/\xed\xa0\x80', 'v1', sum('a')), 3, "the line's URL isn't UTF-8"],  // a surrogate
+        // Its tag.
+        [head + line('json', 'https://h/o', 'v\xff', sum('a')), 3, "the line's tag isn't UTF-8"],
+        [head + line('json', 'https://h/o', 'v\xf4\x90\x80\x80', sum('a')), 3, "the line's tag isn't UTF-8"],  // past U+10FFFF
+        [head + line('json', 'https://h/o', 'v\xc3', sum('a')), 3, "the line's tag isn't UTF-8"],              // cut short
+        [head + line('json', 'https://h/o', 'v\xe0\x80\x80', sum('a')), 3, "the line's tag isn't UTF-8"],      // overlong
+        [head + line('json', 'https://h/o', 'v\xf0\x80\x80\x80', sum('a')), 3, "the line's tag isn't UTF-8"],  // overlong
+        [head + line('json', 'https://h/o', 'v\xe2\x82X', sum('a')), 3, "the line's tag isn't UTF-8"],          // a bad third byte
+        [head + line('json', 'https://h/o', 'v\xf0\x9f\x9aX', sum('a')), 3, "the line's tag isn't UTF-8"],      // a bad fourth byte
+        [head + line('json', 'https://h/o', 'a..b', sum('a')), 3, "'a..b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'v1.lock', sum('a')), 3, "'v1.lock' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'x/y.lock/z', sum('a')), 3, "'x/y.lock/z' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'x/.y', sum('a')), 3, "'x/.y' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a@{b', sum('a')), 3, "'a@{b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', '@', sum('a')), 3, "'@' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'x/', sum('a')), 3, "'x/' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a\0b', sum('a')), 3, "'a\\0b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a\x7fb', sum('a')), 3, "'a\x7fb' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a\x01b', sum('a')), 3, "'a\x01b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a~b', sum('a')), 3, "'a~b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a^b', sum('a')), 3, "'a^b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a:b', sum('a')), 3, "'a:b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a?b', sum('a')), 3, "'a?b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a*b', sum('a')), 3, "'a*b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a[b', sum('a')), 3, "'a[b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a\\b', sum('a')), 3, "'a\\b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a//b', sum('a')), 3, "'a//b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', '/x', sum('a')), 3, "'/x' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'x.', sum('a')), 3, "'x.' isn't a tag's name"],
+        // Its checksum.
+        [head + line('json', 'https://h/o', 'v1', sum('A')), 3, `'${sum('A')}' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits`],
+        [head + line('json', 'https://h/o', 'v1', 'sha256-AB'), 3, "'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"],
+        // Its via list.
+        [head + line('json', 'https://h/o', 'v1', sum('a'), 'a,,b'), 3, "via's list 'a,,b' has an empty name; its names are joined by ','"],
+        [head + line('json', 'https://h/o', 'v1', sum('a'), ',a'), 3, "via's list ',a' has an empty name; its names are joined by ','"],
+        [head + line('json', 'https://h/o', 'v1', sum('a'), 'a,'), 3, "via's list 'a,' has an empty name; its names are joined by ','"],
+        [head + line('json', 'https://h/o', 'v1', sum('a'), 'a-b'), 3, "'a-b' isn't a module's name"],
+        [head + line('json', 'https://h/o', 'v1', sum('a'), 'a,program'), 3, "'program' isn't a module's name: it names the program's own scope"],
+        // Against the earlier lines.
+        [head + json + line('json', 'https://h/o/other', 'v2', sum('b')), 4, "'json' is in rig.lock twice; it's first at line 3"],
+        [head + line('lib', 'https://h/o/a', 'v1', sum('a')) + line('LIB', 'https://h/o/b', 'v1', sum('b')), 4,
+            "'LIB' differs from 'lib', at line 3, only in case; names in a lock must differ in more, as Windows holds modules/LIB and modules/lib as one"],
+        [head + line('a', 'https://h/o/r', 'v1', sum('a')) + line('b', 'https://h/o/r', 'v1', sum('b')), 4,
+            "'b' is https://h/o/r at v1, which is 'a' at line 3; a library has one name in a project"],
+        [head + line('a', 'https://h/o/r', 'v1', sum('a')) + line('b', 'https://h/o/s', 'v1', sum('a')), 4,
+            "'b' has the files of 'a', at line 3, its checksum the same; a library has one name in a project"],
+        // Two mistakes: rig names the one it checks first, so these pin its
+        // order.
+        [head + json + 'module a b\n', 4, "a module line comes right after 'rig.lock 1'"],
+        [head + 'x-y https://h/o v1\n', 3, shape],
+        [head + line('x-y', 'ftp://x', 'v1', sum('a')), 3, "'x-y' isn't a module's name"],
+        [head + line('Preload', 'https://h/o', 'v1', 'sha256-AB'), 3, "'Preload' is always rig's, so no dependency can be named so"],
+        [head + 'module shapes\n' + line('shapes', 'ftp://x', 'v1', sum('a')), 4, "'shapes' is the project's own module, so no dependency can be named so"],
+        [head + `json file://\xff gitea v1 ${sum('a')}\n`, 3, "'gitea' marks a Gitea or Forgejo server's https:// URL, not a file:// one"],
+        [head + line('json', 'https://h/\xff', 'v\xff', sum('a')), 3, "the line's URL isn't UTF-8"],
+        [head + line('json', 'https://h/o', '\xff..', sum('a')), 3, "the line's tag isn't UTF-8"],
+        [head + line('json', 'https://h/o', 'v\xff', sum('a'), 'a-b'), 3, "the line's tag isn't UTF-8"],
+        [head + line('json', 'https://h/o', 'a..b', 'sha256-AB'), 3, "'a..b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'v1', 'sha256-AB', 'a,,b'), 3, "'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"],
+        [head + line('json', 'https://h/o', 'v1', sum('a'), 'a-b,,c'), 3, "'a-b' isn't a module's name"],
+        [head + json + json, 4, "'json' is in rig.lock twice; it's first at line 3"],
+        [head + line('lib', 'https://h/o/a', 'v1', sum('a')) + line('LIB', 'https://h/o/a', 'v1', sum('a')), 4,
+            "'LIB' differs from 'lib', at line 3, only in case; names in a lock must differ in more, as Windows holds modules/LIB and modules/lib as one"],
+        [head + line('a', 'https://h/o/r', 'v1', sum('a')) + line('b', 'https://h/o/r', 'v1', sum('a')), 4,
+            "'b' is https://h/o/r at v1, which is 'a' at line 3; a library has one name in a project"],
+        // The earlier lines in order, each with every check: the first
+        // line's library before the second line's name.
+        [head + line('a', 'https://h/o/r', 'v1', sum('a')) + line('b', 'https://h/o/s', 'v1', sum('b')) +
+            line('b', 'https://h/o/r', 'v1', sum('c')), 5,
+            "'b' is https://h/o/r at v1, which is 'a' at line 3; a library has one name in a project"],
+    ];
+}
+
+// Locks rig reads, as [text, parsed]: the text as bytes, as above, and
+// parseLock's answer. A line's words are separated by spaces, tabs and CRs,
+// anywhere; a BOM first is skipped; lines may come in any order.
+function lockAcceptances() {
+    const json = (more) => ({ name: 'json', url: 'https://h/o/rig-json', gitea: false, tag: 'v1', checksum: sum('a'), via: [], line: 2, ...more });
+    const one = (more) => ({ ownModule: null, dependencies: [json(more)] });
+    return [
+        [`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`, one()],
+        [`\xef\xbb\xbfrig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`, one()],
+        [`rig.lock 1\r\njson https://h/o/rig-json v1 ${sum('a')}\r\n`, one()],
+        [`rig.lock\r1\njson\rhttps://h/o/rig-json\rv1\r${sum('a')}\n`, one()],
+        [`\trig.lock\t1\njson\thttps://h/o/rig-json \t v1\t${sum('a')}\t`, one()],
+        [`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}`, one()],
+        [`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')} via a,b`, one({ via: ['a', 'b'] })],
+        // gitea is the marker only when a tag and a checksum follow it.
+        [`rig.lock 1\njson https://h/o/rig-json gitea ${sum('a')}\n`, one({ tag: 'gitea' })],
+        [`rig.lock 1\njson https://h/o/rig-json gitea v1 ${sum('a')}\n`, one({ gitea: true })],
+        [`rig.lock 1\njson https://h/o/rig-json gitea v1 ${sum('a')} via a\n`, one({ gitea: true, via: ['a'] })],
+        // A library may be named module: its line is a dependency's, with
+        // the gitea marker or without.
+        [`rig.lock 1\nmodule https://h/o/rig-module v1 ${sum('a')}\n`,
+            { ownModule: null, dependencies: [json({ name: 'module', url: 'https://h/o/rig-module' })] }],
+        [`rig.lock 1\nmodule https://h/o/rig-module gitea v1 ${sum('a')}\n`,
+            { ownModule: null, dependencies: [json({ name: 'module', url: 'https://h/o/rig-module', gitea: true })] }],
+        // Comments and blank lines count as lines; the own module, then the
+        // dependencies in the order they're written.
+        [`# x\nrig.lock 1\n#y\nmodule shapes\n\nz https://h/o/z v2 ${sum('b')} via a\n# z\na https://h/o/a v1 ${sum('a')}\n`, {
+            ownModule: 'shapes',
+            dependencies: [
+                { name: 'z', url: 'https://h/o/z', gitea: false, tag: 'v2', checksum: sum('b'), via: ['a'], line: 6 },
+                { name: 'a', url: 'https://h/o/a', gitea: false, tag: 'v1', checksum: sum('a'), via: [], line: 8 },
+            ],
+        }],
+        // A lock with no line but its format's names no library.
+        ['rig.lock 1\n', { ownModule: null, dependencies: [] }],
+        // Its strings are UTF-8, of 2, 3 and 4 bytes a character, decoded
+        // for showing.
+        [`rig.lock 1\njson https://h/\xc3\xa9 caf\xc3\xa9 ${sum('a')}\n`, one({ url: 'https://h/é', tag: 'café' })],
+        [`rig.lock 1\njson https://h/o/rig-json v1-\xe2\x82\xac ${sum('a')}\n`, one({ tag: 'v1-€' })],
+        [`rig.lock 1\njson https://h/o/rig-json v1-\xf0\x9f\x9a\x80 ${sum('a')}\n`, one({ tag: 'v1-🚀' })],
+        // A tag may hold a '/' between segments, an '@' not before a '{',
+        // and dots but at the start of a segment or the end of the tag.
+        [`rig.lock 1\njson https://h/o/rig-json release/1.0 ${sum('a')}\n`, one({ tag: 'release/1.0' })],
+        [`rig.lock 1\njson https://h/o/rig-json a@b ${sum('a')}\n`, one({ tag: 'a@b' })],
+        [`rig.lock 1\njson https://h/o/rig-json a./b ${sum('a')}\n`, one({ tag: 'a./b' })],
+        [`rig.lock 1\njson https://h/o/rig-json v1.0-rc.1 ${sum('a')}\n`, one({ tag: 'v1.0-rc.1' })],
+    ];
+}
+
+check('the lock parser reads every lock of the repository as rig does', () => {
+    const { parseLock } = libraries();
+    // 26 when this was written; more may come, none should go unseen.
+    const locks = repositoryLocks();
+    assert.ok(locks.length >= 26, `only ${locks.length} locks found`);
+    let refusedCount = 0;
+    for (const lock of locks) {
+        const parsed = parseLock(fs.readFileSync(lock));
+        const refused = refusedLock(lock);
+        if (refused) {
+            assert.deepStrictEqual(parsed, { error: refused }, lock);
+            refusedCount++;
+        } else {
+            assert.ok(!parsed.error, `${lock}:${parsed.error && parsed.error.line}: ${parsed.error && parsed.error.message}`);
+        }
+    }
+    assert.strictEqual(refusedCount, Object.keys(REFUSED_LOCKS).length, 'a lock rig refuses went unfound');
+    const via = parseLock(fs.readFileSync(path.join(root, 'tests', 'projects', 'via_dependencies', 'rig.lock')));
+    assert.strictEqual(via.ownModule, null);
+    assert.deepStrictEqual(via.dependencies.map((d) => [d.name, d.via]), [['bytes', ['json']], ['json', []], ['sneaky', []], ['utf8', ['json']]]);
+    assert.deepStrictEqual(via.dependencies[1], {
+        name: 'json',
+        url: 'file://../../../.build/tests/archives/json',
+        gitea: false,
+        tag: 'v0.1.0',
+        checksum: 'sha256-11aa08ac0df0889aca8a2dcbd2ee06341ef20136cabd5f0bc4c9dd97b3287dcb',
+        via: [],
+        line: 4,
+    });
+    const own = parseLock(fs.readFileSync(path.join(root, 'tests', 'projects', 'own_module', 'rig.lock')));
+    assert.deepStrictEqual(own, { ownModule: 'shapes', dependencies: [] });
+});
+
+check('the lock parser refuses what rig refuses, with rig\'s message', () => {
+    const { parseLock } = libraries();
+    for (const [text, line, message] of lockRefusals()) {
+        assert.deepStrictEqual(parseLock(Buffer.from(text, 'latin1')), { error: { line, message } }, JSON.stringify(text));
+    }
+
+    // And what it reads, as rig reads it.
+    for (const [text, parsed] of lockAcceptances()) {
+        assert.deepStrictEqual(parseLock(Buffer.from(text, 'latin1')), parsed, JSON.stringify(text));
+    }
+});
+
+// The parser against the real rig: each lock, written into a project of
+// its own, is read by rig check, which reads the project's lock before
+// anything else, with a main file given on standard input that imports
+// nothing, so no library need be in the cache, which is an empty one of
+// the check's own. Where the parser reads the lock, rig checks the program
+// and says nothing; where it refuses it, rig refuses it at the same line
+// with the same message.
+check('the lock parser and rig agree on every lock', () => {
+    const rig = realRig();
+    const { parseLock } = libraries();
+    withScratch((dir) => {
+        const project = path.join(dir, 'project');
+        const cache = path.join(dir, 'cache');
+        fs.mkdirSync(project);
+        fs.mkdirSync(cache);
+        const lock = path.join(project, 'rig.lock');
+        const texts = [
+            ...repositoryLocks().map((file) => [file, fs.readFileSync(file)]),
+            ...lockRefusals().map(([text]) => [JSON.stringify(text), Buffer.from(text, 'latin1')]),
+            ...lockAcceptances().map(([text]) => [JSON.stringify(text), Buffer.from(text, 'latin1')]),
+        ];
+        for (const [what, bytes] of texts) {
+            fs.writeFileSync(lock, bytes);
+            const result = require('child_process').spawnSync(rig, ['check', path.join(project, 'libraries-view.rig'), '--stdin'], {
+                cwd: project,
+                input: 'main :: () {}\n',
+                env: { ...process.env, RIG_CACHE: cache },
+                encoding: 'utf8',
+            });
+            assert.ok(!result.error, `${what}: ${result.error}`);
+            const stderr = result.stderr.replace(/\r\n/g, '\n');
+            const parsed = parseLock(bytes);
+            if (parsed.error) {
+                assert.strictEqual(stderr, `rig: error: ${lock}:${parsed.error.line}: ${parsed.error.message}\n`, what);
+                assert.strictEqual(result.status, 1, what);
+            } else {
+                assert.strictEqual(stderr, '', what);
+                assert.strictEqual(result.status, 0, `${what}: ${stderr}`);
+            }
+        }
+    });
+});
+
+check('readLock says why a lock can\'t be read', () => {
+    const { readLock } = libraries();
+    withScratch((dir) => {
+        // Node's reason alone, which is libuv's and the same on every
+        // system, without the code, the call and the path Node adds.
+        const lock = path.join(dir, 'rig.lock');
+        assert.deepStrictEqual(readLock(lock), { error: { line: 0, message: `cannot read '${lock}': no such file or directory` } });
+        const directory = path.join(dir, 'directory');
+        fs.mkdirSync(directory);
+        assert.deepStrictEqual(readLock(directory),
+            { error: { line: 0, message: `cannot read '${directory}': illegal operation on a directory` } });
+        fs.writeFileSync(lock, 'rig.lock 1\nmodule shapes\n');
+        assert.deepStrictEqual(readLock(lock), { ownModule: 'shapes', dependencies: [] });
+
+        // One too big for a string, past about 512 MiB, which Node reads
+        // but can't decode, as it would a lock past 2 GiB, which it can't
+        // read: said, never thrown. A stand-in for the bytes throws as
+        // Node's Buffer does, so no such file need be written.
+        const tooLong = Object.assign(new Error('Cannot create a string longer than 0x1fffffe8 characters'), { code: 'ERR_STRING_TOO_LONG' });
+        const tooLarge = Object.assign(new RangeError('File size (2147483648) is greater than 2 GiB'), { code: 'ERR_FS_FILE_TOO_LARGE' });
+        const bigLock = { error: { line: 0, message: `cannot read '${lock}': it's too big for the Libraries view to read` } };
+        withBigLocks(() => tooLong, () => assert.deepStrictEqual(readLock(lock), bigLock));
+        withBigLocks(() => { throw tooLarge; }, () => assert.deepStrictEqual(readLock(lock), bigLock));
+    });
+});
+
+// Runs `fn`, and waits for it when it's async, while fs.readFileSync calls
+// `read` for every file named rig.lock: `read` throws what reading such a
+// file throws, or returns the error decoding its bytes throws, which the
+// bytes read then throw from toString, as a Buffer too big for a string
+// does.
+function withBigLocks(read, fn) {
+    const readFileSync = fs.readFileSync;
+    fs.readFileSync = function (file, ...rest) {
+        if (path.basename(String(file)) !== 'rig.lock') return readFileSync.call(this, file, ...rest);
+        const error = read();
+        return {
+            toString() {
+                throw error;
+            },
+        };
+    };
+    const restore = () => {
+        fs.readFileSync = readFileSync;
+    };
+    let result;
+    try {
+        result = fn();
+    } catch (e) {
+        restore();
+        throw e;
+    }
+    if (result && typeof result.then === 'function') return result.finally(restore);
+    restore();
+    return result;
+}
+
+// Makes the directories and files `tree` names under `dir`: a string is a
+// file's text, an object a directory's entries.
+function makeTree(dir, tree) {
+    for (const [name, entry] of Object.entries(tree)) {
+        const at = path.join(dir, name);
+        if (typeof entry === 'string') {
+            fs.writeFileSync(at, entry);
+        } else {
+            fs.mkdirSync(at, { recursive: true });
+            makeTree(at, entry);
+        }
+    }
+}
+
+check('findProject finds the nearest rig.lock at or above a directory', () => {
+    const { findProject } = libraries();
+    withScratch((dir) => {
+        makeTree(dir, { p: { 'rig.lock': 'rig.lock 1\n', a: { b: {} }, c: { 'rig.lock': {}, d: {} } }, q: {} });
+        const p = path.join(dir, 'p');
+        const lock = path.join(p, 'rig.lock');
+        assert.deepStrictEqual(findProject(p), { directory: p, lock });
+        assert.deepStrictEqual(findProject(path.join(p, 'a', 'b')), { directory: p, lock });
+        // A directory named rig.lock is no lock.
+        assert.deepStrictEqual(findProject(path.join(p, 'c', 'd')), { directory: p, lock });
+        assert.deepStrictEqual(findProject(path.join(p, 'c')), { directory: p, lock });
+        // None up to the root (unless the temporary directory is in a
+        // project, which it isn't meant to be).
+        assert.strictEqual(findProject(path.join(dir, 'q')), null);
+    });
+});
+
+check('shownProjects shows the active file\'s project, then each folder\'s', () => {
+    const { shownProjects } = libraries();
+    withScratch((dir) => {
+        makeTree(dir, {
+            plain: { 'a.rig': '' },
+            nested: { 'rig.lock': 'rig.lock 1\n', 'top.rig': '', src: { 'rig.lock': 'rig.lock 1\n', 'main.rig': '' }, inner: {} },
+            bare: { 'b.rig': '', other: { 'rig.lock': 'rig.lock 1\n', 'main.rig': '' } },
+            outside: { 'rig.lock': 'rig.lock 1\n', 'o.rig': '' },
+            loose: { 'l.rig': '' },
+        });
+        const at = (...names) => path.join(dir, ...names);
+        const plain = at('plain');
+        const nested = at('nested');
+        const bare = at('bare');
+        // A folder with no lock: the folder itself, with none.
+        assert.deepStrictEqual(shownProjects({ folders: [plain] }), [{ directory: plain, lock: null, folder: plain }]);
+        assert.deepStrictEqual(shownProjects({ folders: [plain], activeFile: at('plain', 'a.rig') }), [{ directory: plain, lock: null, folder: plain }]);
+        // The active file's project, nearer than the folder's: that one alone,
+        // as the folder holds the active file.
+        const src = { directory: at('nested', 'src'), lock: at('nested', 'src', 'rig.lock'), folder: nested };
+        assert.deepStrictEqual(shownProjects({ folders: [nested], activeFile: at('nested', 'src', 'main.rig') }), [src]);
+        // Elsewhere in the folder: the folder's.
+        const top = { directory: nested, lock: at('nested', 'rig.lock'), folder: nested };
+        assert.deepStrictEqual(shownProjects({ folders: [nested], activeFile: at('nested', 'top.rig') }), [top]);
+        assert.deepStrictEqual(shownProjects({ folders: [nested] }), [top]);
+        // A folder with no lock of its own, whose active file is in a
+        // project below it: that project alone, else the folder.
+        const other = { directory: at('bare', 'other'), lock: at('bare', 'other', 'rig.lock'), folder: bare };
+        assert.deepStrictEqual(shownProjects({ folders: [bare], activeFile: at('bare', 'other', 'main.rig') }), [other]);
+        assert.deepStrictEqual(shownProjects({ folders: [bare], activeFile: at('bare', 'b.rig') }), [{ directory: bare, lock: null, folder: bare }]);
+        // Two folders in one project: shown once.
+        assert.deepStrictEqual(shownProjects({ folders: [nested, at('nested', 'inner')] }), [top]);
+        assert.deepStrictEqual(shownProjects({ folders: [at('nested', 'inner'), nested] }), [{ ...top, folder: at('nested', 'inner') }]);
+        // On Windows, whose file names ignore case, though their paths are
+        // written in another case.
+        if (process.platform === 'win32') {
+            assert.deepStrictEqual(shownProjects({ folders: [nested, at('NESTED', 'inner')] }), [top]);
+            assert.deepStrictEqual(shownProjects({ folders: [at('NESTED', 'inner')], activeFile: at('nested', 'top.rig') }),
+                [{ ...top, folder: at('NESTED', 'inner') }]);
+        }
+        // An active file in two folders, one in the other: its project's
+        // folder is the inner one, whichever comes first.
+        const srcFolder = { ...src, folder: at('nested', 'src') };
+        assert.deepStrictEqual(shownProjects({ folders: [nested, at('nested', 'src')], activeFile: at('nested', 'src', 'main.rig') }), [srcFolder]);
+        assert.deepStrictEqual(shownProjects({ folders: [at('nested', 'src'), nested], activeFile: at('nested', 'src', 'main.rig') }), [srcFolder]);
+        // An active file outside every folder, in a folder's project: that
+        // project once, with the folder that leads to it.
+        assert.deepStrictEqual(shownProjects({ folders: [at('nested', 'inner')], activeFile: at('nested', 'top.rig') }),
+            [{ ...top, folder: at('nested', 'inner') }]);
+        // Two folders, two projects.
+        assert.deepStrictEqual(shownProjects({ folders: [plain, nested] }), [{ directory: plain, lock: null, folder: plain }, top]);
+        // An active file outside every folder, under a lock: its project
+        // first, with no folder, then the folders'.
+        assert.deepStrictEqual(shownProjects({ folders: [plain], activeFile: at('outside', 'o.rig') }), [
+            { directory: at('outside'), lock: at('outside', 'rig.lock') },
+            { directory: plain, lock: null, folder: plain },
+        ]);
+        // Under no lock: not shown.
+        assert.deepStrictEqual(shownProjects({ folders: [plain], activeFile: at('loose', 'l.rig') }), [{ directory: plain, lock: null, folder: plain }]);
+        // No folder, no active project: nothing.
+        assert.deepStrictEqual(shownProjects({ folders: [] }), []);
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: at('loose', 'l.rig') }), []);
+        // A library's tree in the cache has a lock of its own, but is no
+        // project: an active file there is as one under no lock.
+        const tree = at('cache', sum('a'));
+        makeTree(dir, { cache: { [sum('a')]: { 'rig.lock': 'rig.lock 1\n', 'module.rig': '' } } });
+        const inTree = path.join(tree, 'module.rig');
+        assert.deepStrictEqual(shownProjects({ folders: [plain], activeFile: inTree, cache: at('cache') }),
+            [{ directory: plain, lock: null, folder: plain }]);
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: inTree, cache: at('cache') }), []);
+        if (process.platform === 'win32') {
+            assert.deepStrictEqual(shownProjects({ folders: [], activeFile: inTree, cache: at('CACHE') }), []);
+        }
+        // Another cache leaves it a project.
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: inTree, cache: at('other-cache') }),
+            [{ directory: tree, lock: path.join(tree, 'rig.lock') }]);
+    });
+});
+
+// A workspace folder opened on the cache, or on a library's tree there, to
+// read a library's sources, is no project either: not one with the tree's
+// lock, nor one with no lock, where Add Library would make CACHE/rig.lock.
+// Nor is an active file in it, though the folder holds it.
+check('shownProjects shows no project for a folder in the cache', () => {
+    const { shownProjects } = libraries();
+    withScratch((dir) => {
+        const at = (...names) => path.join(dir, ...names);
+        makeTree(dir, {
+            cache: { [sum('a')]: { 'rig.lock': 'rig.lock 1\n', 'module.rig': '', src: {} } },
+            plain: {},
+        });
+        const cache = at('cache');
+        const tree = at('cache', sum('a'));
+        const plain = { directory: at('plain'), lock: null, folder: at('plain') };
+        for (const folder of [tree, cache, path.join(tree, 'src')]) {
+            assert.deepStrictEqual(shownProjects({ folders: [folder], cache }), [], folder);
+            assert.deepStrictEqual(shownProjects({ folders: [folder], activeFile: path.join(tree, 'module.rig'), cache }), [], folder);
+            // The other folders are shown as ever.
+            assert.deepStrictEqual(shownProjects({ folders: [folder, at('plain')], cache }), [plain], folder);
+        }
+        if (process.platform === 'win32') {
+            assert.deepStrictEqual(shownProjects({ folders: [tree], cache: at('CACHE') }), []);
+            assert.deepStrictEqual(shownProjects({ folders: [cache], cache: at('CACHE') }), []);
+        }
+        // With no cache, the tree is a project like any other.
+        assert.deepStrictEqual(shownProjects({ folders: [tree] }), [{ directory: tree, lock: path.join(tree, 'rig.lock'), folder: tree }]);
+    });
+});
+
+// rig vendor copies a library's whole tree, its rig.lock too, into
+// PROJECT/modules/NAME, with its marker, .rig-vendor (spec 10.9). Rig takes
+// that lock for the project of a file there; the view doesn't, as rig get
+// or rig remove there would edit the copy, which rig vendor then refuses to
+// replace. The project is the one the copy is in, found from above it.
+check('shownProjects passes over a library rig vendor copied', () => {
+    const { shownProjects } = libraries();
+    withScratch((dir) => {
+        const at = (...names) => path.join(dir, ...names);
+        const marker = `# made by rig vendor; json https://h/o/rig-json v1 ${sum('a')}\n`;
+        makeTree(dir, {
+            p: {
+                'rig.lock': `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`,
+                'main.rig': '',
+                modules: {
+                    json: { 'rig.lock': 'rig.lock 1\n', '.rig-vendor': marker, 'module.rig': '', tests: { 'rig.lock': 'rig.lock 1\n', 't.rig': '' } },
+                    // A module of the project's own, with no marker, which
+                    // may be a project of its own.
+                    mine: { 'rig.lock': 'rig.lock 1\n', 'module.rig': '' },
+                },
+            },
+            // A copy moved out of its project: in no project at all.
+            loose: { 'rig.lock': 'rig.lock 1\n', '.rig-vendor': marker, 'module.rig': '' },
+        });
+        const p = { directory: at('p'), lock: at('p', 'rig.lock') };
+        const json = at('p', 'modules', 'json');
+        // An active file in the copy, or in a project inside it: the project.
+        assert.deepStrictEqual(shownProjects({ folders: [at('p')], activeFile: path.join(json, 'module.rig') }), [{ ...p, folder: at('p') }]);
+        assert.deepStrictEqual(shownProjects({ folders: [at('p')], activeFile: path.join(json, 'tests', 't.rig') }), [{ ...p, folder: at('p') }]);
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: path.join(json, 'module.rig') }), [p]);
+        // A folder opened on the copy: the project it's in.
+        assert.deepStrictEqual(shownProjects({ folders: [json] }), [{ ...p, folder: json }]);
+        // A module of the project's own is no copy.
+        const mine = at('p', 'modules', 'mine');
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: path.join(mine, 'module.rig') }),
+            [{ directory: mine, lock: path.join(mine, 'rig.lock') }]);
+        // A copy in no project: nothing, not even a folder with no lock,
+        // where Add Library would make a lock in the copy.
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: at('loose', 'module.rig') }), []);
+        assert.deepStrictEqual(shownProjects({ folders: [at('loose')] }), []);
+        // Anything at the marker's name is one, as rig takes it: a link to
+        // nothing too, which is looked at, not followed. (Where no link can
+        // be made, Windows without the privilege, that's left unchecked.)
+        makeTree(dir, { p: { modules: { linked: { 'rig.lock': 'rig.lock 1\n', 'module.rig': '' } } } });
+        const linked = at('p', 'modules', 'linked');
+        let made = true;
+        try {
+            fs.symlinkSync(at('nowhere'), path.join(linked, '.rig-vendor'), 'file');
+        } catch {
+            made = false;
+        }
+        if (made) assert.deepStrictEqual(shownProjects({ folders: [], activeFile: path.join(linked, 'module.rig') }), [p]);
+    });
+});
+
+// Rig's rules for where the cache is (src/cache.cpp), by each system's,
+// whichever this runs on: the paths are made with that system's path
+// module, as the extension makes them.
+check('cacheDirectory follows rig\'s rules on both systems', () => {
+    const { cacheDirectory } = libraries();
+    const windows = (env) => cacheDirectory(env, 'win32');
+    const linux = (env) => cacheDirectory(env, 'linux');
+    const noWindowsCache = "there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set";
+    const noLinuxCache = "there's no cache directory: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set";
+
+    // RIG_CACHE, which must be absolute, before anything else.
+    assert.deepStrictEqual(windows({ RIG_CACHE: 'C:\\c', LOCALAPPDATA: 'C:\\L' }), { directory: 'C:\\c' });
+    assert.deepStrictEqual(windows({ RIG_CACHE: 'C:/c/' }), { directory: 'C:\\c' });
+    // A share's root keeps its separator, as Node writes one.
+    assert.deepStrictEqual(windows({ RIG_CACHE: '\\\\srv\\c' }), { directory: '\\\\srv\\c\\' });
+    assert.deepStrictEqual(windows({ RIG_CACHE: 'c', LOCALAPPDATA: 'C:\\L' }), { error: 'RIG_CACHE must be an absolute path, as in C:\\rig-cache' });
+    assert.deepStrictEqual(windows({ RIG_CACHE: '\\c' }), { error: 'RIG_CACHE must be an absolute path, as in C:\\rig-cache' });
+    assert.deepStrictEqual(windows({ RIG_CACHE: 'C:c' }), { error: 'RIG_CACHE must be an absolute path, as in C:\\rig-cache' });
+    assert.deepStrictEqual(linux({ RIG_CACHE: '/c', XDG_CACHE_HOME: '/x' }), { directory: '/c' });
+    assert.deepStrictEqual(linux({ RIG_CACHE: 'c', HOME: '/h' }), { error: 'RIG_CACHE must be an absolute path, as in /var/tmp/rig-cache' });
+    // Then LOCALAPPDATA's, on Windows; one that isn't absolute isn't set.
+    assert.deepStrictEqual(windows({ LOCALAPPDATA: 'C:\\L' }), { directory: 'C:\\L\\rig\\cache' });
+    assert.deepStrictEqual(windows({ LOCALAPPDATA: 'L' }), { error: noWindowsCache });
+    assert.deepStrictEqual(windows({ XDG_CACHE_HOME: 'C:\\x', HOME: 'C:\\h' }), { error: noWindowsCache });
+    assert.deepStrictEqual(windows({}), { error: noWindowsCache });
+    // Or XDG_CACHE_HOME's, then HOME's, on Linux.
+    assert.deepStrictEqual(linux({ XDG_CACHE_HOME: '/x', HOME: '/h' }), { directory: '/x/rig' });
+    assert.deepStrictEqual(linux({ XDG_CACHE_HOME: 'x', HOME: '/h' }), { directory: '/h/.cache/rig' });
+    assert.deepStrictEqual(linux({ HOME: '/h/' }), { directory: '/h/.cache/rig' });
+    assert.deepStrictEqual(linux({ HOME: 'h', LOCALAPPDATA: 'C:\\L' }), { error: noLinuxCache });
+    assert.deepStrictEqual(linux({}), { error: noLinuxCache });
+    // A variable set to nothing is one that isn't set.
+    assert.deepStrictEqual(windows({ RIG_CACHE: '', LOCALAPPDATA: 'C:\\L' }), { directory: 'C:\\L\\rig\\cache' });
+    assert.deepStrictEqual(linux({ RIG_CACHE: '', XDG_CACHE_HOME: '', HOME: '/h' }), { directory: '/h/.cache/rig' });
+});
+
+// Makes a link at `link` to the directory `target`: a symbolic link, or a
+// junction on Windows, where a symbolic link may need a privilege the user
+// hasn't. False when neither can be made.
+function makeDirectoryLink(target, link) {
+    for (const type of process.platform === 'win32' ? ['dir', 'junction'] : ['dir']) {
+        try {
+            fs.symlinkSync(target, link, type);
+            return true;
+        } catch (e) {
+            // Try the next kind.
+        }
+    }
+    return false;
+}
+
+check('treeState tells a tree from a missing one and a file', () => {
+    const { treeState } = libraries();
+    withScratch((dir) => {
+        const cache = { directory: dir };
+        const at = (digit) => path.join(dir, sum(digit));
+        fs.mkdirSync(at('a'));
+        fs.writeFileSync(path.join(at('a'), 'module.rig'), '');
+        fs.writeFileSync(at('b'), '');
+        assert.deepStrictEqual(treeState(cache, sum('a')), { state: 'present', path: at('a') });
+        assert.deepStrictEqual(treeState(cache, sum('c')), {
+            state: 'missing',
+            path: at('c'),
+            reason: `isn't in the cache, at ${at('c')}: Fetch Libraries (the view's refresh button) puts it there`,
+        });
+        assert.deepStrictEqual(treeState(cache, sum('b')), {
+            state: 'notDirectory',
+            path: at('b'),
+            reason: `isn't a directory in the cache, at ${at('b')}; delete it and run rig fetch`,
+        });
+        const cacheError = "there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set";
+        assert.deepStrictEqual(treeState({ error: cacheError }, sum('a')), { state: 'noCache', reason: cacheError });
+        // A tree with no module.rig at its top, emptied by hand say, which
+        // a build refuses, and which rig fetch leaves as it is, a directory
+        // being there.
+        fs.mkdirSync(at('e'));
+        fs.mkdirSync(path.join(at('e'), 'src'));
+        fs.writeFileSync(path.join(at('e'), 'src', 'module.rig'), '');
+        assert.deepStrictEqual(treeState(cache, sum('e')), {
+            state: 'noModule',
+            path: at('e'),
+            reason: `has no module.rig in the cache, at ${at('e')}; delete it and run rig fetch`,
+        });
+    });
+});
+
+// A link to a tree is never followed, by rig or here.
+check('treeState tells a link in the cache from a tree', () => {
+    const { treeState } = libraries();
+    withScratch((dir) => {
+        const at = (digit) => path.join(dir, sum(digit));
+        fs.mkdirSync(at('a'));
+        fs.writeFileSync(path.join(at('a'), 'module.rig'), '');
+        if (!makeDirectoryLink(at('a'), at('d'))) throw new Skipped('no link could be made here');
+        assert.deepStrictEqual(treeState({ directory: dir }, sum('d')), {
+            state: 'link',
+            path: at('d'),
+            reason: `is a link in the cache, at ${at('d')}; delete it and run rig fetch`,
+        });
+    });
+});
+
+check('libraryTree puts each via library under every direct library that needs it', () => {
+    const { parseLock, libraryTree } = libraries();
+    withScratch((dir) => {
+        const sums = { json: sum('1'), chess: sum('2'), utf8: sum('3'), bytes: sum('4'), orphan: sum('5'), half: sum('6'), Zed: sum('7') };
+        const parsed = parseLock(Buffer.from([
+            'rig.lock 1',
+            'module shapes',
+            `utf8 https://h/o/rig-utf8 v1.2.0 ${sums.utf8} via chess,json`,
+            `json https://h/o/rig-json v0.1.0 ${sums.json}`,
+            `orphan https://h/o/rig-orphan v1 ${sums.orphan} via gone`,
+            `chess https://h/o/rig-chess v1.1.0 ${sums.chess}`,
+            `bytes https://h/o/rig-bytes v1.0.0 ${sums.bytes} via json`,
+            `half https://h/o/rig-half v1 ${sums.half} via json,gone`,
+            `Zed https://h/o/rig-zed v1 ${sums.Zed}`,
+            '',
+        ].join('\n')));
+        assert.ok(!parsed.error, parsed.error && parsed.error.message);
+        makeTree(dir, { [sums.json]: { 'module.rig': '' } });
+        const cache = { directory: dir };
+        const named = (name) => parsed.dependencies.find((d) => d.name === name);
+        const library = (name, direct, children = []) => {
+            const state = name === 'json'
+                ? { state: 'present', path: path.join(dir, sums.json) }
+                : {
+                    state: 'missing',
+                    path: path.join(dir, sums[name]),
+                    reason: `isn't in the cache, at ${path.join(dir, sums[name])}: Fetch Libraries (the view's refresh button) puts it there`,
+                };
+            return { kind: 'library', direct, dependency: named(name), state, children };
+        };
+        // By the names' bytes, so Zed before chess; half, which one direct
+        // library needs, is under it and nowhere else.
+        assert.deepStrictEqual(libraryTree(parsed, cache), [
+            { kind: 'module', name: 'shapes' },
+            library('Zed', true),
+            library('chess', true, [library('utf8', false)]),
+            library('json', true, [library('bytes', false), library('half', false), library('utf8', false)]),
+            library('orphan', false),
+        ]);
+
+        // A lock that names nothing, a refused one, and no cache.
+        assert.deepStrictEqual(libraryTree(parseLock(Buffer.from('rig.lock 1\n')), cache), [{ kind: 'empty' }]);
+        assert.deepStrictEqual(libraryTree(parseLock(Buffer.from('rig.lock 1\nmodule shapes\n')), cache), [{ kind: 'module', name: 'shapes' }]);
+        assert.deepStrictEqual(libraryTree(parseLock(Buffer.from('rig.lock 2\n')), cache),
+            [{ kind: 'error', line: 1, message: "rig.lock format 2 isn't one this rig reads; it reads 1" }]);
+        const noCache = libraryTree(parsed, { error: 'no cache' });
+        const states = [];
+        const walk = (nodes) => nodes.forEach((n) => {
+            if (n.kind === 'library') {
+                states.push(n.state);
+                walk(n.children);
+            }
+        });
+        walk(noCache);
+        assert.strictEqual(states.length, 8);
+        for (const state of states) assert.deepStrictEqual(state, { state: 'noCache', reason: 'no cache' });
+    });
+});
+
+check('the actions\' command lines and checks', () => {
+    const { getArgs, removeArgs, fetchArgs, validateTarget, validateName, rigError } = libraries();
+    assert.deepStrictEqual(getArgs('file://x@v1'), ['get', 'file://x@v1']);
+    assert.deepStrictEqual(getArgs('file://x@v1', ''), ['get', 'file://x@v1']);
+    assert.deepStrictEqual(getArgs('file://x@v1', 'j'), ['get', 'file://x@v1', 'as', 'j']);
+    assert.deepStrictEqual(removeArgs('json'), ['remove', 'json']);
+    assert.deepStrictEqual(fetchArgs(), ['fetch']);
+
+    // rig get's own messages, for what it would refuse before anything else.
+    const noTag = (text) => `'${text}' names no tag; write URL@TAG, as in rig get file://archives/rig-json@v0.1.0`;
+    assert.strictEqual(validateTarget('file://vendor/rig-json'), noTag('file://vendor/rig-json'));
+    assert.strictEqual(validateTarget('file://x@'), noTag('file://x@'));
+    assert.strictEqual(validateTarget(''), noTag(''));
+    assert.strictEqual(validateTarget('ftp://x@v1'), "'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs");
+    assert.strictEqual(validateTarget('x@v1'), "'x' isn't a URL rig fetches from; it takes https:// and file:// URLs");
+    assert.strictEqual(validateTarget('file://my dir/rig-x@v1'), undefined);
+    assert.strictEqual(validateTarget('https://github.com/o/rig-x@release/1.0'), undefined);
+    // The last '@' ends the URL, which may hold one too. Split at the
+    // first '@', the second would name a tag, and the third's URL would
+    // be 'ftp://u'.
+    assert.strictEqual(validateTarget('https://user@host/o/rig-x@v1'), undefined);
+    assert.strictEqual(validateTarget('https://u@h/o/rig-x@'), noTag('https://u@h/o/rig-x@'));
+    assert.strictEqual(validateTarget('ftp://u@h/x@v1'), "'ftp://u@h/x' isn't a URL rig fetches from; it takes https:// and file:// URLs");
+
+    assert.strictEqual(validateName(''), undefined);
+    assert.strictEqual(validateName('json'), undefined);
+    assert.strictEqual(validateName('Basic'), undefined);
+    assert.strictEqual(validateName('x-y'), "'x-y' isn't a module's name");
+    assert.strictEqual(validateName('1x'), "'1x' isn't a module's name");
+    assert.strictEqual(validateName('program'), "'program' isn't a module's name: it names the program's own scope");
+    assert.strictEqual(validateName('Preload'), "'Preload' is always rig's; choose another name");
+
+    assert.strictEqual(rigError("rig: error: first\r\nnote\r\nrig: error: 'x' (v1): cannot read 'X': no such file\r\n"), "'x' (v1): cannot read 'X': no such file");
+    assert.strictEqual(rigError('rig: error: only\n'), 'only');
+    assert.strictEqual(rigError('usage: rig get URL@TAG [as NAME]\n'), undefined);
+    assert.strictEqual(rigError(''), undefined);
+    // A line quoted under another, indented, isn't rig's.
+    assert.strictEqual(rigError('rig: error: mine\n    rig: error: quoted\n'), 'mine');
+});
+
 // --- Snippets --------------------------------------------------------------
 
 // A snippet's body is a string or an array of lines; either way, its text.
@@ -517,8 +1289,9 @@ check('the snippets are the expected ones, written in Rig\'s syntax', () => {
 // --- The grammar: what it colours -------------------------------------------
 
 // VS Code colours a .rig file by running syntaxes/rig.tmLanguage.json over it
-// with vscode-textmate, an npm package this file can't have. tokenize() below
-// applies the grammar as vscode-textmate does, as far as this grammar needs:
+// with vscode-textmate, an npm package this file can't have (and a rig.lock
+// and an options file with their own grammars, below). tokenizeWith() applies
+// a grammar as vscode-textmate does, as far as these grammars need:
 //
 // - One line at a time (without its line break), carrying the begin/end
 //   rules still open from one line to the next.
@@ -536,15 +1309,15 @@ check('the snippets are the expected ones, written in Rig\'s syntax', () => {
 //   it's an error, so a check fails instead.
 //
 // The regular expressions are JavaScript's RegExp, not Oniguruma, which
-// vscode-textmate uses. They read this grammar's regexes alike, with these
-// differences, which the grammar avoids:
+// vscode-textmate uses. They read the three grammars' regexes alike, with
+// these differences, which the grammars avoid:
 //
 // - \w and \b are ASCII in JavaScript and Unicode in Oniguruma. Rig's names
-//   are ASCII, so the grammar's names are [A-Za-z_][A-Za-z0-9_]*, and \b
+//   are ASCII, so the grammars' names are [A-Za-z_][A-Za-z0-9_]*, and \b
 //   only stands beside one.
 // - $ is the end of the text in JavaScript, and the end of a line in
 //   Oniguruma, before a line break. vscode-textmate adds a "\n" to each line;
-//   tokenize() gives none, so $ is the line's end in both.
+//   tokenizeWith() gives none, so $ is the line's end in both.
 // - Oniguruma's \G, \A, \z, \Z, \h, \H, \R, \X, \K, \p{...} and \x{...}, and
 //   its inline flags (?i) (?m) (?x), mean nothing or something else in
 //   JavaScript, which reads most of them as a plain letter: regExp() refuses
@@ -553,9 +1326,9 @@ const ROOT_SCOPE = 'source.rig';
 const TYPE = 'entity.name.type.rig';
 const PRIMITIVE = 'support.type.primitive.rig';
 
-// The keys a rule may have, each one tokenize() handles. A rule using
+// The keys a rule may have, each one tokenizeWith() handles. A rule using
 // another of TextMate's (while, applyEndPatternLast, injections...) fails
-// the checks until tokenize() learns it.
+// the checks until tokenizeWith() learns it.
 const RULE_KEYS = new Set([
     'comment', 'name', 'contentName', 'match', 'captures',
     'begin', 'end', 'beginCaptures', 'endCaptures', 'patterns', 'include',
@@ -581,18 +1354,21 @@ function regExp(source) {
     return re;
 }
 
-// The rules a list of patterns stands for, in order: an include is the rule
-// it names (#name, the repository's; $self and $base, the grammar's top
-// level), and a rule with only `patterns` stands for those.
-const flattened = new Map();
-function rulesOf(patterns) {
-    if (flattened.has(patterns)) return flattened.get(patterns);
+// The rules a list of patterns of the grammar `g` stands for, in order: an
+// include is the rule it names (#name, g's repository's; $self and $base,
+// g's top level), and a rule with only `patterns` stands for those. Each
+// grammar has its own map of lists done, as one list's includes mean
+// another grammar's rules there.
+const flattened = new WeakMap();
+function rulesOf(patterns, g) {
+    if (!flattened.has(g)) flattened.set(g, new Map());
+    const done = flattened.get(g);
+    if (done.has(patterns)) return done.get(patterns);
     const rules = [];
     const seen = new Set();
     const add = (rule) => {
-        for (const key of Object.keys(rule)) assert.ok(RULE_KEYS.has(key), `tokenize() doesn't know a rule's "${key}"`);
+        for (const key of Object.keys(rule)) assert.ok(RULE_KEYS.has(key), `tokenizeWith() doesn't know a rule's "${key}"`);
         if (rule.include !== undefined) {
-            const g = grammar();
             let target;
             if (rule.include === '$self' || rule.include === '$base') target = { patterns: g.patterns };
             else if (rule.include.startsWith('#')) target = g.repository[rule.include.slice(1)];
@@ -611,7 +1387,7 @@ function rulesOf(patterns) {
         }
     };
     for (const p of patterns) add(p);
-    flattened.set(patterns, rules);
+    done.set(patterns, rules);
     return rules;
 }
 
@@ -621,9 +1397,9 @@ function fill(out, from, to, scopes) {
 }
 
 // A match's captures, as `spec` (a rule's captures, beginCaptures or
-// endCaptures) names them: in the order of their numbers, so a group inside
-// another gets its scope inside the other's.
-function applyCaptures(text, m, spec, out, line) {
+// endCaptures, of the grammar `g`) names them: in the order of their
+// numbers, so a group inside another gets its scope inside the other's.
+function applyCaptures(g, text, m, spec, out, line) {
     if (!spec) return;
     for (let i = 0; i < m.length; i++) {
         const capture = spec[i];
@@ -635,17 +1411,18 @@ function applyCaptures(text, m, spec, out, line) {
         }
         if (capture.patterns) {
             const base = out[start];
-            const stack = [{ rule: null, end: null, rules: rulesOf(capture.patterns), content: base }];
-            scan(text.slice(0, end), start, stack, out, line);
+            const stack = [{ rule: null, end: null, rules: rulesOf(capture.patterns, g), content: base }];
+            scan(g, text.slice(0, end), start, stack, out, line);
         }
     }
 }
 
-// Tokenizes `text` from `pos` with the open rules `stack` (innermost last),
-// which it updates, writing each character's scopes into `out`.
-function scan(text, pos, stack, out, line) {
+// Tokenizes `text` from `pos` with the open rules `stack` (innermost last)
+// of the grammar `g`, which it updates, writing each character's scopes
+// into `out`.
+function scan(g, text, pos, stack, out, line) {
     for (let steps = 0; ; steps++) {
-        assert.ok(steps < 100000, `tokenize() is in a loop on ${JSON.stringify(text)}`);
+        assert.ok(steps < 100000, `tokenizeWith() is in a loop on ${JSON.stringify(text)}`);
         const frame = stack[stack.length - 1];
         let best = null;
         const consider = (re, rule) => {
@@ -669,7 +1446,7 @@ function scan(text, pos, stack, out, line) {
                 throw new Error(`the rule ${frame.rule.begin} ends where it began, column ${pos + 1} of ${JSON.stringify(text)}`);
             }
             fill(out, start, end, frame.outer);
-            applyCaptures(text, m, frame.rule.endCaptures || frame.rule.captures, out, line);
+            applyCaptures(g, text, m, frame.rule.endCaptures || frame.rule.captures, out, line);
             stack.pop();
             pos = end;
             continue;
@@ -678,16 +1455,16 @@ function scan(text, pos, stack, out, line) {
         fill(out, start, end, outer);
         if (rule.match !== undefined) {
             if (end === pos) throw new Error(`the rule ${rule.match} matches nothing, column ${pos + 1} of ${JSON.stringify(text)}`);
-            applyCaptures(text, m, rule.captures, out, line);
+            applyCaptures(g, text, m, rule.captures, out, line);
             pos = end;
             continue;
         }
-        applyCaptures(text, m, rule.beginCaptures || rule.captures, out, line);
+        applyCaptures(g, text, m, rule.beginCaptures || rule.captures, out, line);
         if (end === pos && frame.rule === rule) throw new Error(`the rule ${rule.begin} begins again where it began, column ${pos + 1} of ${JSON.stringify(text)}`);
         stack.push({
             rule,
             end: regExp(rule.end),
-            rules: rulesOf(rule.patterns || []),
+            rules: rulesOf(rule.patterns || [], g),
             outer,
             content: rule.contentName ? [...outer, rule.contentName] : outer,
             // Where the scan that found the begin started, as vscode-textmate
@@ -700,17 +1477,68 @@ function scan(text, pos, stack, out, line) {
     }
 }
 
-// Each line of `source` as the scopes of each of its characters, from the
-// file's (source.rig) to the innermost. A byte order mark isn't part of the
-// text, as in VS Code.
-function tokenize(source) {
-    const lines = source.replace(/^﻿/, '').split(/\r?\n/);
-    const stack = [{ rule: null, end: null, rules: rulesOf(grammar().patterns), content: [ROOT_SCOPE] }];
+// Each line of `source` as the grammar `g` gives the scopes of each of its
+// characters, from the file's (`rootScope`) to the innermost. A byte order
+// mark isn't part of the text, and lines end at CRLF, LF or a CR alone, as
+// in VS Code.
+function tokenizeWith(g, rootScope, source) {
+    const lines = source.replace(/^﻿/, '').split(/\r\n|\r|\n/);
+    const stack = [{ rule: null, end: null, rules: rulesOf(g.patterns, g), content: [rootScope] }];
     return lines.map((text, line) => {
         const out = new Array(text.length);
-        scan(text, 0, stack, out, line);
+        scan(g, text, 0, stack, out, line);
         return { text, scopes: out };
     });
+}
+
+// A .rig file's lines, as the Rig grammar colours them.
+function tokenize(source) {
+    return tokenizeWith(grammar(), ROOT_SCOPE, source);
+}
+
+// The grammars of a rig.lock and of rig bindings' options file, and their
+// lines as those colour them.
+const LOCK_SCOPE = 'source.rig-lock';
+const OPTIONS_SCOPE = 'source.rig-options';
+let theLockGrammar = null;
+function lockGrammar() {
+    if (!theLockGrammar) theLockGrammar = readJson('syntaxes/rig-lock.tmLanguage.json');
+    return theLockGrammar;
+}
+
+let theOptionsGrammar = null;
+function optionsGrammar() {
+    if (!theOptionsGrammar) theOptionsGrammar = readJson('syntaxes/rig-options.tmLanguage.json');
+    return theOptionsGrammar;
+}
+
+function tokenizeLock(source) {
+    return tokenizeWith(lockGrammar(), LOCK_SCOPE, source);
+}
+
+function tokenizeOptions(source) {
+    return tokenizeWith(optionsGrammar(), OPTIONS_SCOPE, source);
+}
+
+// The repository's files under tests/ and modules/ that `test` takes, given
+// each one's absolute path, in path order; what a build or a test run left
+// under a .build directory isn't the repository's.
+function trackedFiles(test) {
+    const found = [];
+    const walk = (dir) => {
+        if (!fs.existsSync(dir)) return;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const file = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                if (entry.name !== '.build') walk(file);
+            } else if (entry.isFile() && test(file)) {
+                found.push(file);
+            }
+        }
+    };
+    walk(path.join(root, 'tests'));
+    walk(path.join(root, 'modules'));
+    return found.sort();
 }
 
 // The scope of the text at columns from..from+length (0-based) of a
@@ -723,43 +1551,53 @@ function scopeAt(tokenized, from, length) {
     return scopes.length > 1 ? scopes[scopes.length - 1] : null;
 }
 
-// The scope of each occurrence of `word` in `source`, in order: a name or a
-// number as a whole word, anything else as it's written.
-function scopesOf(source, word) {
+// The scope of each occurrence of `word` in `source`, as `tokenizer` (a
+// grammar's: tokenize, tokenizeLock, tokenizeOptions) colours it, in order:
+// a name or a number as a whole word, anything else as it's written.
+function scopesOf(source, word, tokenizer = tokenize) {
     const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(/^\w+$/.test(word) ? `\\b${escaped}\\b` : escaped, 'g');
     const found = [];
-    for (const tokenized of tokenize(source)) {
+    for (const tokenized of tokenizer(source)) {
         for (const m of tokenized.text.matchAll(re)) found.push(scopeAt(tokenized, m.index, word.length));
     }
     return found;
 }
 
-// Checks the scopes of words in `source`: `expected` gives each word the
-// scope of every occurrence, or a list with each occurrence's, in order
-// (null: none but the file's).
-function assertScopes(source, expected) {
+// Checks the scopes of words in `source`, as `tokenizer` colours it:
+// `expected` gives each word the scope of every occurrence, or a list with
+// each occurrence's, in order (null: none but the file's).
+function assertScopes(source, expected, tokenizer = tokenize) {
     for (const [word, scope] of Object.entries(expected)) {
-        const got = scopesOf(source, word);
+        const got = scopesOf(source, word, tokenizer);
         assert.ok(got.length > 0, `${JSON.stringify(word)} isn't in ${JSON.stringify(source)}`);
         const want = Array.isArray(scope) ? scope : got.map(() => scope);
         assert.deepStrictEqual(got, want, `the scopes of ${JSON.stringify(word)} in ${JSON.stringify(source)}`);
     }
 }
 
-check('every regex of the grammar runs in JavaScript as it does in Oniguruma', () => {
-    const sources = [];
-    const visit = (node) => {
-        if (Array.isArray(node)) return node.forEach(visit);
-        if (!node || typeof node !== 'object') return;
-        for (const key of ['match', 'begin', 'end']) if (typeof node[key] === 'string') sources.push(node[key]);
-        Object.values(node).forEach(visit);
-    };
-    visit(grammar());
-    assert.ok(sources.length > 30, `only ${sources.length} regexes`);
-    for (const source of sources) assert.doesNotThrow(() => regExp(source), source);
-    // And every rule, from the top, is one tokenize() knows.
-    assert.doesNotThrow(() => Object.keys(grammar().repository).forEach((name) => rulesOf([{ include: `#${name}` }])));
+check('every regex of every grammar runs in JavaScript as it does in Oniguruma', () => {
+    // Each grammar, and the fewest regexes it has.
+    const grammars = [
+        ['syntaxes/rig.tmLanguage.json', grammar(), 30],
+        ['syntaxes/rig-lock.tmLanguage.json', lockGrammar(), 10],
+        ['syntaxes/rig-options.tmLanguage.json', optionsGrammar(), 10],
+    ];
+    for (const [file, g, fewest] of grammars) {
+        const sources = [];
+        const visit = (node) => {
+            if (Array.isArray(node)) return node.forEach(visit);
+            if (!node || typeof node !== 'object') return;
+            for (const key of ['match', 'begin', 'end']) if (typeof node[key] === 'string') sources.push(node[key]);
+            Object.values(node).forEach(visit);
+        };
+        visit(g);
+        assert.ok(sources.length > fewest, `${file}: only ${sources.length} regexes`);
+        for (const source of sources) assert.doesNotThrow(() => regExp(source), `${file}: ${source}`);
+        // And every rule, from the top, is one tokenizeWith() knows.
+        assert.doesNotThrow(() => rulesOf(g.patterns, g), file);
+        assert.doesNotThrow(() => Object.keys(g.repository).forEach((name) => rulesOf([{ include: `#${name}` }], g)), file);
+    }
 });
 
 // The type names, wherever a type is written: after a single ':' (a
@@ -1551,6 +2389,363 @@ check('the grammar colours the types in every program of tests/run and tests/bui
     }
 });
 
+// --- The rig.lock and options file grammars ---------------------------------
+
+// A rig.lock (spec 10.9) and rig bindings' options file (spec 10.10,
+// Appendix A.5) are read a line at a time, as these grammars colour them: a
+// word that is wrong by its line's shape alone is invalid.illegal, and what
+// needs other lines (a module line out of place, a name twice) is rig's to
+// say. Their scopes:
+const LOCK = {
+    comment: 'comment.line.number-sign.rig-lock',
+    format: 'keyword.other.format.rig-lock',
+    version: 'constant.numeric.format.rig-lock',
+    module: 'keyword.other.module.rig-lock',
+    name: 'entity.name.namespace.rig-lock',
+    url: 'markup.underline.link.rig-lock',
+    gitea: 'storage.modifier.gitea.rig-lock',
+    tag: 'string.unquoted.tag.rig-lock',
+    checksum: 'constant.numeric.checksum.rig-lock',
+    via: 'keyword.other.via.rig-lock',
+    comma: 'punctuation.separator.comma.rig-lock',
+    invalid: 'invalid.illegal.rig-lock',
+};
+const OPTIONS = {
+    comment: 'comment.line.number-sign.rig-options',
+    option: 'keyword.other.option.rig-options',
+    tag: 'storage.type.tag.rig-options',
+    cName: 'entity.name.function.c.rig-options',
+    accessor: 'punctuation.accessor.rig-options',
+    parameter: 'variable.parameter.rig-options',
+    result: 'keyword.other.return.rig-options',
+    type: 'entity.name.type.rig-options',
+    operator: 'keyword.operator.rig-options',
+    number: 'constant.numeric.rig-options',
+    directive: 'keyword.other.directive.rig-options',
+    punctuation: 'punctuation.rig-options',
+    rigName: 'variable.other.rig.rig-options',
+    invalid: 'invalid.illegal.rig-options',
+};
+
+// The selectors of VS Code's default themes (Dark Modern, Light Modern,
+// Dark+, Light+ and the two High Contrast ones, in its extension
+// theme-defaults) that match these grammars' words, each with a colour in
+// all six. A scope none of them matches, such as constant.other.tag or
+// entity.name.c, is shown in the text's own colour there. So is
+// keyword.operator, though keyword matches it: each theme gives it the
+// text's own colour, or nearly, and colours only word-like operators
+// (keyword.operator.new, .sizeof, .cast and the like).
+const THEME_COLOURED = [
+    'comment',
+    'keyword',
+    'storage',
+    'string',
+    'constant.numeric',
+    'entity.name.function',
+    'entity.name.namespace',
+    'entity.name.type',
+    'variable',
+    'invalid',
+];
+
+check('every word the lock and options grammars name is coloured by VS Code\'s default themes', () => {
+    // Punctuation and a RigType's `*` and `->` are left plain, as the
+    // themes leave every symbol operator, and the URL is underlined, which
+    // every theme does.
+    const plain = [LOCK.url, LOCK.comma, OPTIONS.accessor, OPTIONS.operator, OPTIONS.punctuation];
+    for (const scope of [...Object.values(LOCK), ...Object.values(OPTIONS)]) {
+        if (plain.includes(scope)) continue;
+        assert.ok(THEME_COLOURED.some((selector) => scope.startsWith(`${selector}.`)), `${scope} gets no colour`);
+    }
+});
+
+// The text of each run of characters whose innermost scope is `invalid` in
+// the tokenized `lines`, after checking that every character but a blank has
+// a scope besides the file's: what `where` names is coloured throughout.
+function invalidWords(lines, invalid, where) {
+    const words = [];
+    lines.forEach(({ text, scopes }, n) => {
+        let run = '';
+        for (let i = 0; i <= text.length; i++) {
+            const blank = i === text.length || /[ \t\r]/.test(text[i]);
+            if (!blank) assert.ok(scopes[i].length > 1, `${where}:${n + 1}: ${JSON.stringify(text[i])} at column ${i + 1} of ${JSON.stringify(text)} has no scope`);
+            if (!blank && scopes[i][scopes[i].length - 1] === invalid) {
+                run += text[i];
+            } else if (run) {
+                words.push(run);
+                run = '';
+            }
+        }
+    });
+    return words;
+}
+
+const HEX = '0123456789abcdef'.repeat(4);   // a checksum's 64 digits
+const SUM = `sha256-${HEX}`;
+
+check('package.json contributes rig-lock by name and rig-options by extension, with their grammars and the # comment', () => {
+    const contributes = readJson('package.json').contributes;
+    const language = (id) => contributes.languages.find((l) => l.id === id);
+    const grammarOf = (id) => contributes.grammars.find((g) => g.language === id);
+    assert.deepStrictEqual(language('rig-lock'), {
+        id: 'rig-lock',
+        aliases: ['Rig Lock'],
+        filenames: ['rig.lock'],
+        configuration: './language-configuration-hash.json',
+    });
+    assert.deepStrictEqual(language('rig-options'), {
+        id: 'rig-options',
+        aliases: ['Rig Bindings Options'],
+        extensions: ['.options'],
+        configuration: './language-configuration-hash.json',
+    });
+    assert.deepStrictEqual(grammarOf('rig-lock'), {
+        language: 'rig-lock',
+        scopeName: 'source.rig-lock',
+        path: './syntaxes/rig-lock.tmLanguage.json',
+    });
+    assert.deepStrictEqual(grammarOf('rig-options'), {
+        language: 'rig-options',
+        scopeName: 'source.rig-options',
+        path: './syntaxes/rig-options.tmLanguage.json',
+    });
+    // Each grammar names itself as package.json does.
+    assert.strictEqual(lockGrammar().scopeName, LOCK_SCOPE);
+    assert.strictEqual(optionsGrammar().scopeName, OPTIONS_SCOPE);
+    // Ctrl+/ toggles a # comment, and an options file's types match their
+    // brackets.
+    assert.deepStrictEqual(readJson('language-configuration-hash.json'), {
+        comments: { lineComment: '#' },
+        brackets: [['[', ']'], ['(', ')']],
+    });
+});
+
+check('the lock grammar colours every line of the repository\'s locks', () => {
+    const locks = trackedFiles((file) => path.basename(file) === 'rig.lock');
+    assert.ok(locks.length >= 26, `only ${locks.length} locks`);
+    // The two that rig refuses for a word of their own: a format it doesn't
+    // read, and a checksum too short.
+    const refused = {
+        'tests/projects/bad_lock/rig.lock': ['2'],
+        'tests/projects/bad_dependency/rig.lock': ['sha256-AB'],
+    };
+    for (const file of locks) {
+        const name = path.relative(root, file).replace(/\\/g, '/');
+        const lines = tokenizeLock(fs.readFileSync(file, 'utf8'));
+        assert.deepStrictEqual(invalidWords(lines, LOCK.invalid, name), refused[name] || [], `${name}'s invalid words`);
+    }
+});
+
+check('the lock grammar colours a lock\'s words', () => {
+    const json = `json  https://github.com/WoozChucky/rig-json  v0.1.0  ${SUM}`;
+    // `json` again in the URL's rig-json.
+    assertScopes(json, {
+        json: [LOCK.name, LOCK.url],
+        'https://github.com/WoozChucky/rig-json': LOCK.url,
+        'v0.1.0': LOCK.tag,
+        [SUM]: LOCK.checksum,
+    }, tokenizeLock);
+    assertScopes(`${json}  via chess,json`, {
+        json: [LOCK.name, LOCK.url, LOCK.name],
+        chess: LOCK.name,
+        via: LOCK.via,
+        ',': LOCK.comma,
+        [SUM]: LOCK.checksum,
+    }, tokenizeLock);
+    assertScopes('# rig.lock: written by rig get; commit it\nrig.lock 1\nmodule shapes', {
+        written: LOCK.comment,
+        'rig.lock': [LOCK.comment, LOCK.format],
+        1: LOCK.version,
+        module: LOCK.module,
+        shapes: LOCK.name,
+    }, tokenizeLock);
+    // Leading blanks and tabs are a blank's, as rig reads them.
+    assertScopes(`\t lib\thttps://h/o/r v1 ${SUM}  `, { lib: LOCK.name, v1: LOCK.tag, [SUM]: LOCK.checksum }, tokenizeLock);
+
+    // The gitea marker, taken only with a tag and a checksum after it;
+    // otherwise gitea is the tag. A file:// URL can't have it.
+    assertScopes(`x https://h/o/r gitea v1 ${SUM}`, { gitea: LOCK.gitea, v1: LOCK.tag, x: LOCK.name }, tokenizeLock);
+    assertScopes(`x https://h/o/r gitea v1 ${SUM} via y`, { gitea: LOCK.gitea, v1: LOCK.tag, y: LOCK.name }, tokenizeLock);
+    assertScopes(`x https://h/o/r gitea ${SUM}`, { gitea: LOCK.tag, [SUM]: LOCK.checksum }, tokenizeLock);
+    assertScopes(`x file://h/o/r gitea v1 ${SUM}`, { gitea: LOCK.invalid, v1: LOCK.tag, 'file://h/o/r': LOCK.url }, tokenizeLock);
+    // Five words whose fifth isn't a checksum: gitea isn't the marker, so
+    // the line is of no shape, and wrong throughout.
+    for (const line of [`x https://h/o/r gitea v1 sha256-AB`, `x https://h/o/r gitea v1 ${SUM}x`]) {
+        for (const word of line.split(' ')) assertScopes(line, { [word]: LOCK.invalid }, tokenizeLock);
+    }
+
+    // A library may be named module: its line is a dependency's.
+    assertScopes(`module https://h/o/rig-module v1 ${SUM}`, { module: [LOCK.name, LOCK.url] }, tokenizeLock);
+    // A module line with more than its name is wrong throughout; a
+    // module's name is a module's, never program or Preload.
+    for (const word of ['module', 'shapes', '#', 'mine']) {
+        assertScopes('module shapes # mine', { [word]: LOCK.invalid }, tokenizeLock);
+    }
+    assertScopes('module program', { module: LOCK.module, program: LOCK.invalid }, tokenizeLock);
+    assertScopes('module Preload', { module: LOCK.module, Preload: LOCK.invalid }, tokenizeLock);
+    assertScopes('module x-y', { 'x-y': LOCK.invalid }, tokenizeLock);
+    assertScopes('module', { module: LOCK.invalid }, tokenizeLock);
+
+    // A dependency's name likewise.
+    for (const name of ['x-y', 'program', 'Preload', '_x', '1x']) {
+        assertScopes(`${name} https://h/o/r v1 ${SUM}`, { [name]: LOCK.invalid, v1: LOCK.tag, [SUM]: LOCK.checksum }, tokenizeLock);
+    }
+    assertScopes(`Basic https://h/o/r v1 ${SUM}`, { Basic: LOCK.name }, tokenizeLock);
+    // A name that only starts with program or Preload is a module's.
+    assertScopes(`programs https://h/o/r v1 ${SUM}`, { programs: LOCK.name }, tokenizeLock);
+    assertScopes('module Preloader', { module: LOCK.module, Preloader: LOCK.name }, tokenizeLock);
+
+    // Tags, as lock_tag_is_valid takes them (load.cpp).
+    for (const tag of ['release/1.0', 'v1', 'a./b', 'a@b', 'v1.0-rc.1', 'héllo']) {
+        assertScopes(`lib https://h/o/r ${tag} ${SUM}`, { [tag]: LOCK.tag }, tokenizeLock);
+    }
+    for (const tag of ['a..b', 'v1.lock', 'x/y.lock/z', '.x', 'x/.y', 'x.', '/x', 'x/', 'a//b', '@', 'a@{b', 'a~b', 'a^b', 'a:b', 'a?b', 'a*b', 'a[b', 'a\\b', 'a\x01b', 'a\x7fb']) {
+        assertScopes(`lib https://h/o/r ${tag} ${SUM}`, { [tag]: LOCK.invalid, [SUM]: LOCK.checksum }, tokenizeLock);
+    }
+
+    // Checksums: sha256- and 64 lowercase hex digits.
+    for (const sum of ['sha256-AB', `sha256-${HEX.toUpperCase()}`, `sha256-${HEX}0`, `sha256-${HEX.slice(1)}`, `sha512-${HEX}`]) {
+        assertScopes(`lib https://h/o/r v1 ${sum}`, { [sum]: LOCK.invalid, v1: LOCK.tag }, tokenizeLock);
+    }
+
+    // via's list: module names joined by ','. program is none, first or
+    // later, but programs is, and so is Preload.
+    for (const list of ['a,,b', ',a', 'a,', 'a-b', 'a,program', 'program', 'program,a']) {
+        assertScopes(`lib https://h/o/r v1 ${SUM} via ${list}`, { [list]: LOCK.invalid, via: LOCK.via }, tokenizeLock);
+    }
+    assertScopes(`lib https://h/o/r v1 ${SUM} via programs,Preload`, { programs: LOCK.name, ',': LOCK.comma, Preload: LOCK.name }, tokenizeLock);
+
+    // A line of no dependency's shape is wrong throughout: a URL rig
+    // doesn't fetch from, five words, a sixth that isn't via.
+    for (const line of [`lib ftp://x v1 ${SUM}`, `lib https://h/o/r v1 ${SUM} x`, `lib https://h/o/r v1 ${SUM} by a`, 'lib https://h/o/r v1']) {
+        for (const word of line.split(' ')) assertScopes(line, { [word]: LOCK.invalid }, tokenizeLock);
+    }
+
+    // The format line: rig.lock and 1.
+    assertScopes('rig.lock 2', { 'rig.lock': LOCK.format, 2: LOCK.invalid }, tokenizeLock);
+    assertScopes('rig.lock 1 x', { 'rig.lock': LOCK.invalid, 1: LOCK.invalid, x: LOCK.invalid }, tokenizeLock);
+    assertScopes('rig.lock 10', { 'rig.lock': LOCK.format, 10: LOCK.invalid }, tokenizeLock);
+
+    // A comment may start after blanks, as rig skips them.
+    assertScopes('  # x', { x: LOCK.comment }, tokenizeLock);
+
+    // A carriage return alone between words is a blank to rig, which reads
+    // the line (and so does the view's parser), but a line break to VS
+    // Code: its two lines are each of no shape, every word wrong.
+    const cr = `lib\rhttps://h/o/r v1 ${SUM}`;
+    for (const word of ['lib', 'https://h/o/r', 'v1', SUM]) assertScopes(cr, { [word]: LOCK.invalid }, tokenizeLock);
+
+    // CRLF line breaks and a byte order mark change nothing. This checks
+    // the tokenizer here, which, as VS Code does, takes both off before the
+    // grammar sees a line.
+    const lf = fs.readFileSync(path.join(root, 'tests', 'projects', 'via_dependencies', 'rig.lock'), 'utf8');
+    assert.ok(!lf.includes('\r') && !lf.startsWith('﻿'));
+    const crlf = '﻿' + lf.replace(/\n/g, '\r\n');
+    assert.deepStrictEqual(tokenizeLock(crlf), tokenizeLock(lf));
+    assert.deepStrictEqual(invalidWords(tokenizeLock(crlf), LOCK.invalid, 'via_dependencies with CRLF'), []);
+});
+
+check('the options grammar colours the repository\'s options files and the spec\'s example', () => {
+    const files = trackedFiles((file) => file.endsWith('.options')).map((file) => path.relative(root, file).replace(/\\/g, '/'));
+    assert.deepStrictEqual(files, ['modules/raylib/raylib.options', 'tests/libraries/bindings_program/modules/thing/thing.options']);
+    const spec = fs.readFileSync(path.join(root, 'docs', 'rig-spec.md'), 'utf8');
+    const example = /^```text\n(# raylib's options\n[\s\S]*?)^```/m.exec(spec);
+    assert.ok(example, 'docs/rig-spec.md has no options file example');
+    assert.strictEqual(example[1].split('\n').filter((l) => l).length, 7);
+    const sources = { 'docs/rig-spec.md': example[1] };
+    for (const file of files) sources[file] = fs.readFileSync(path.join(root, file), 'utf8');
+    for (const [name, source] of Object.entries(sources)) {
+        assert.deepStrictEqual(invalidWords(tokenizeOptions(source), OPTIONS.invalid, name), [], `${name}'s invalid words`);
+    }
+
+    assertScopes(example[1], {
+        raylib: OPTIONS.comment,
+        skip: OPTIONS.option,
+        type: OPTIONS.option,
+        rename: OPTIONS.option,
+        TraceLog: OPTIONS.cName,
+        struct: [OPTIONS.tag, OPTIONS.tag],
+        rAudioBuffer: OPTIONS.cName,
+        IsKeyDown: OPTIONS.cName,
+        key: OPTIONS.parameter,
+        KeyboardKey: OPTIONS.type,
+        GetKeyPressed: OPTIONS.cName,
+        return: OPTIONS.result,
+        CloseWindow: OPTIONS.cName,
+        close_window: OPTIONS.rigName,
+        stat: OPTIONS.cName,
+        stat_t: OPTIONS.rigName,
+    }, tokenizeOptions);
+    assertScopes(sources['tests/libraries/bindings_program/modules/thing/thing.options'], {
+        thing_skipped: OPTIONS.cName,
+        thing_old_name: OPTIONS.cName,
+        thing_new_name: OPTIONS.rigName,
+        thing_key_typed: OPTIONS.cName,
+        KeyboardKey: OPTIONS.type,
+    }, tokenizeOptions);
+
+    assertScopes('type IsKeyDown.key KeyboardKey', {
+        type: OPTIONS.option,
+        IsKeyDown: OPTIONS.cName,
+        '.': OPTIONS.accessor,
+        key: OPTIONS.parameter,
+        KeyboardKey: OPTIONS.type,
+    }, tokenizeOptions);
+    assertScopes('type GetKeyPressed.return KeyboardKey', { return: OPTIONS.result, GetKeyPressed: OPTIONS.cName }, tokenizeOptions);
+    assertScopes('type SetTraceLogCallback.callback (level:s32,text:*u8)->bool#c_call', {
+        SetTraceLogCallback: OPTIONS.cName,
+        callback: OPTIONS.parameter,
+        '(': OPTIONS.punctuation,
+        ')': OPTIONS.punctuation,
+        ':': [OPTIONS.punctuation, OPTIONS.punctuation],
+        ',': OPTIONS.punctuation,
+        s32: OPTIONS.type,
+        '*': OPTIONS.operator,
+        u8: OPTIONS.type,
+        '->': OPTIONS.operator,
+        bool: OPTIONS.type,
+        '#c_call': OPTIONS.directive,
+    }, tokenizeOptions);
+    assertScopes('type Image.data [4]u8', { '[': OPTIONS.punctuation, 4: OPTIONS.number, ']': OPTIONS.punctuation, u8: OPTIONS.type }, tokenizeOptions);
+    assertScopes('type Model.meshes *J.Mesh', {
+        J: OPTIONS.type,
+        Mesh: OPTIONS.type,
+        '*': OPTIONS.operator,
+        '.': [OPTIONS.accessor, OPTIONS.punctuation],
+    }, tokenizeOptions);
+    assertScopes('rename struct stat stat_t', { struct: OPTIONS.tag, stat: OPTIONS.cName, stat_t: OPTIONS.rigName }, tokenizeOptions);
+    assertScopes('skip union u', { union: OPTIONS.tag, u: OPTIONS.cName }, tokenizeOptions);
+    assertScopes('  skip\tenum e  ', { enum: OPTIONS.tag, e: OPTIONS.cName }, tokenizeOptions);
+    // A C name may be a Rig keyword, but never a tag's keyword, on either
+    // side of a member's dot; one that only starts with one is a C name.
+    assertScopes('skip context', { skip: OPTIONS.option, context: OPTIONS.cName }, tokenizeOptions);
+    assertScopes('skip struct', { struct: OPTIONS.invalid }, tokenizeOptions);
+    assertScopes('rename enum x', { enum: OPTIONS.invalid, x: OPTIONS.rigName }, tokenizeOptions);
+    assertScopes('type struct.x T', { 'struct.x': OPTIONS.invalid }, tokenizeOptions);
+    assertScopes('type f.struct T', { 'f.struct': OPTIONS.invalid }, tokenizeOptions);
+    assertScopes('skip structure', { structure: OPTIONS.cName }, tokenizeOptions);
+    // A comment may start after blanks, as rig skips them.
+    assertScopes('  # x', { x: OPTIONS.comment }, tokenizeOptions);
+
+    // A word that's wrong in a line of an option's shape.
+    assertScopes('skip x-y', { 'x-y': OPTIONS.invalid }, tokenizeOptions);
+    assertScopes('rename a b-c', { a: OPTIONS.cName, 'b-c': OPTIONS.invalid }, tokenizeOptions);
+    assertScopes('rename a 1b', { a: OPTIONS.cName, '1b': OPTIONS.invalid }, tokenizeOptions);
+    for (const member of ['f', 'f.x.y', 'f.', '.x', '1f.x']) {
+        assertScopes(`type ${member} T`, { [member]: OPTIONS.invalid, T: OPTIONS.type }, tokenizeOptions);
+    }
+    // A Rig type's characters, as bindings_is_type_text takes them; its
+    // brackets' matching, and where its ',' and ':' are, are rig's to judge.
+    for (const rigType of ['s32;', 'a-b', 'a>b', '-', '#run', '#c_callx', '"x"', '{}']) {
+        assertScopes(`type f.x ${rigType}`, { [rigType]: OPTIONS.invalid, f: OPTIONS.cName }, tokenizeOptions);
+    }
+
+    // A line of no option's shape is wrong throughout.
+    for (const line of ['skp TraceLog', 'skip', 'rename a', 'skip a b', 'type f.x', 'type f.x T U', 'rename a b c']) {
+        for (const word of line.split(' ')) assertScopes(line, { [word]: OPTIONS.invalid }, tokenizeOptions);
+    }
+});
+
 // --- extension.js: commands, tasks, settings --------------------------------
 
 // The names extension.js passes, as string literals, to one of VS Code's
@@ -1567,18 +2762,65 @@ check('package.json runs extension.js', () => {
     assert.ok(fs.existsSync(path.join(extension, 'extension.js')), 'extension.js is missing');
 });
 
+// The Libraries view's commands, which run rig get, rig remove and rig fetch.
+const LIBRARY_COMMANDS = ['rig.addLibrary', 'rig.removeLibrary', 'rig.fetchLibraries'];
+
 check('every command in package.json is registered by extension.js', () => {
     const contributes = readJson('package.json').contributes;
     const commands = (contributes.commands || []).map((c) => c.command);
-    assert.deepStrictEqual(commands.sort(), ['rig.buildFile', 'rig.debugFile', 'rig.runFile']);
+    assert.deepStrictEqual(commands.sort(), [
+        'rig.addLibrary',
+        'rig.buildFile',
+        'rig.debugFile',
+        'rig.fetchLibraries',
+        'rig.removeLibrary',
+        'rig.runFile',
+    ]);
     assert.deepStrictEqual(registered('registerCommand').sort(), commands);
-    // Menus may only name declared commands; each shows on .rig files only.
+    // Menus may only name declared commands. A file's command shows on .rig
+    // files only; a library's, which runs rig, in a trusted workspace only.
     for (const [menu, items] of Object.entries(contributes.menus || {})) {
         for (const item of items) {
             assert.ok(commands.includes(item.command), `menu ${menu} names an unknown ${item.command}`);
-            assert.match(item.when || '', /\b(editorLangId|resourceLangId) == rig\b/, `menu ${menu}: ${item.command}`);
+            const wanted = LIBRARY_COMMANDS.includes(item.command)
+                ? /(^|&& )isWorkspaceTrusted\b/
+                : /\b(editorLangId|resourceLangId) == rig\b/;
+            assert.match(item.when || '', wanted, `menu ${menu}: ${item.command}`);
         }
     }
+});
+
+// Add and Fetch in the view's title, Fetch's the refresh button; both on a
+// project's node, when the view has several; Remove on a library rig get
+// added, inline and in its context menu, never on one brought in via
+// another; and all three in the Command Palette, in a Rig workspace. Each
+// in a trusted workspace only, as each runs rig.
+check('package.json offers Add, Remove and Fetch in the Libraries view and the Command Palette', () => {
+    const { commands, menus } = readJson('package.json').contributes;
+    assert.deepStrictEqual(commands.filter((c) => LIBRARY_COMMANDS.includes(c.command)), [
+        { command: 'rig.addLibrary', category: 'Rig', title: 'Add Library', icon: '$(add)' },
+        { command: 'rig.removeLibrary', category: 'Rig', title: 'Remove Library', icon: '$(trash)' },
+        { command: 'rig.fetchLibraries', category: 'Rig', title: 'Fetch Libraries', icon: '$(refresh)' },
+    ]);
+    const trusted = 'rig.libraries.relevant && isWorkspaceTrusted';
+    assert.deepStrictEqual(menus.commandPalette.filter((m) => LIBRARY_COMMANDS.includes(m.command)), [
+        { command: 'rig.addLibrary', when: trusted },
+        { command: 'rig.removeLibrary', when: trusted },
+        { command: 'rig.fetchLibraries', when: trusted },
+    ]);
+    const view = 'view == rigLibraries && isWorkspaceTrusted';
+    assert.deepStrictEqual(menus['view/title'], [
+        { command: 'rig.addLibrary', when: view, group: 'navigation@1' },
+        { command: 'rig.fetchLibraries', when: view, group: 'navigation@2' },
+    ]);
+    const project = 'view == rigLibraries && viewItem == rigProject && isWorkspaceTrusted';
+    const direct = 'view == rigLibraries && viewItem == rigLibrary.direct && isWorkspaceTrusted';
+    assert.deepStrictEqual(menus['view/item/context'], [
+        { command: 'rig.addLibrary', when: project, group: 'inline@1' },
+        { command: 'rig.fetchLibraries', when: project, group: 'inline@2' },
+        { command: 'rig.removeLibrary', when: direct, group: 'inline' },
+        { command: 'rig.removeLibrary', when: direct, group: '1_library' },
+    ]);
 });
 
 check('every task type in package.json has a provider in extension.js', () => {
@@ -1810,17 +3052,17 @@ function ownModules() {
 }
 
 // No npm packages: VS Code's API, Node's own modules and the extension's own
-// files only. debug.js, diagnostics.js and program.js don't need VS Code at
-// all, so this file can test them as they are.
+// files only. debug.js, diagnostics.js, libraries.js and program.js don't
+// need VS Code at all, so this file can test them as they are.
 check('extension.js requires only vscode, Node\'s built-in modules and its own', () => {
     const builtIn = ['child_process', 'crypto', 'path', 'fs', 'os'];
     const required = requires('extension.js');
     assert.ok(required.includes('vscode'), 'extension.js never requires vscode');
-    assert.deepStrictEqual(ownModules(), ['debug.js', 'diagnostics.js', 'program.js']);
+    assert.deepStrictEqual(ownModules(), ['debug.js', 'diagnostics.js', 'libraries.js', 'program.js']);
     for (const name of required) {
         assert.ok(name === 'vscode' || name.startsWith('./') || builtIn.includes(name), `extension.js requires '${name}'`);
     }
-    for (const file of ['debug.js', 'diagnostics.js', 'program.js']) {
+    for (const file of ['debug.js', 'diagnostics.js', 'libraries.js', 'program.js']) {
         for (const name of requires(file)) {
             assert.ok(builtIn.includes(name), `${file} requires '${name}'`);
         }
@@ -1829,8 +3071,8 @@ check('extension.js requires only vscode, Node\'s built-in modules and its own',
 
 // Node parses the files without running them: a syntax error shows here
 // rather than when VS Code loads the extension.
-check('node --check extension.js, debug.js, diagnostics.js and program.js', () => {
-    for (const file of ['extension.js', 'debug.js', 'diagnostics.js', 'program.js']) {
+check('node --check extension.js, debug.js, diagnostics.js, libraries.js and program.js', () => {
+    for (const file of ['extension.js', 'debug.js', 'diagnostics.js', 'libraries.js', 'program.js']) {
         const result = require('child_process').spawnSync(process.execPath, ['--check', path.join(extension, file)], {
             encoding: 'utf8',
         });
@@ -1893,6 +3135,11 @@ check('extensionKind is workspace first, in package.json and the manifest alike'
     const identity = manifest.match(/<Identity [^>]*Id="([^"]*)" Version="([^"]*)" Publisher="([^"]*)"/);
     assert.ok(identity, 'the manifest has no Identity');
     assert.deepStrictEqual(identity.slice(1), [p.name, p.version, p.publisher]);
+    // And the description, which the Extensions view shows from either.
+    const description = manifest.match(/<Description xml:space="preserve">([^<]*)<\/Description>/);
+    assert.ok(description, 'the manifest has no Description');
+    assert.strictEqual(description[1], p.description);
+    assert.match(p.description, /Libraries view/);
 });
 
 check('package.json says the extension is limited in an untrusted workspace', () => {
@@ -1928,6 +3175,9 @@ class EventEmitter {
     fire(value) {
         for (const listener of this.listeners) listener(value);
     }
+    dispose() {
+        this.listeners = [];
+    }
 }
 
 const fileUri = (p) => ({ scheme: 'file', fsPath: path.resolve(p), toString: () => `file://${p}` });
@@ -1946,9 +3196,19 @@ function reset() {
         trusted: true,           // vscode.workspace.isTrusted
         document: undefined,     // the active editor's document
         documents: [],           // the other open documents
-        answers: [],             // what showErrorMessage's buttons answer, in turn
-        errors: [],              // the messages it showed
-        commands: [],            // executeCommand's calls
+        answers: [],             // what showErrorMessage's and showWarningMessage's buttons answer, in turn
+        errors: [],              // the messages showErrorMessage showed
+        errorButtons: [],        // and the buttons each had
+        warnings: [],            // showWarningMessage's calls: the message, then its options and buttons
+        inputs: [],              // what showInputBox's boxes answer, in turn (undefined: Escape)
+        inputBoxes: [],          // the options each was shown with, validateInput among them
+        picks: [],               // the label of the item showQuickPick's lists answer, in turn
+        pickLists: [],           // the items each list offered
+        progress: [],            // withProgress's calls: { options, cancel() }, which cancels it
+        status: undefined,       // the last setStatusBarMessage's text
+        statusTimeout: undefined, // and how long, in ms, it was to show
+        outputShown: false,      // whether the output channel Rig was shown
+        commands: [],            // executeCommand's calls, but setContext's (in contexts)
         onCommand: () => {},     // what a command does
         executed: [],            // tasks started
         runTasks: false,         // whether executeTask runs them, or only records them
@@ -1960,6 +3220,7 @@ function reset() {
         searches: [],            // findFiles' calls: the arguments of each
         rigs: [],                // the stand-in compilers started (withStandIn): { cwd, args, ended }
         output: [],              // the lines written to the output channel Rig
+        contexts: {},            // the context keys set with setContext, by name
     });
 }
 reset();
@@ -1968,8 +3229,10 @@ reset();
 // of VS Code's events, by the event's name, the task provider, the debug
 // configuration providers, by debug type, the diagnostic collections it
 // made, by name, each a Map from a document's uri (as a string) to its
-// diagnostics, the file system watchers it made, the output channels it
-// made, by name (each writes its lines to stub.output), and its context.
+// diagnostics, the file system watchers it made (and those made since),
+// the output channels it made, by name (each writes its lines to
+// stub.output), the tree data providers of the views it made, and the
+// options each was made with, by the view's id, and its context.
 const activated = {
     listeners: {},
     taskProvider: null,
@@ -1977,6 +3240,8 @@ const activated = {
     collections: {},
     watchers: [],
     channels: {},
+    treeViews: {},
+    treeViewOptions: {},
     context: null,
 };
 
@@ -2033,11 +3298,53 @@ function rigFiles(dir) {
     return found.sort().reverse();
 }
 
+// The files that make a workspace a Rig one under `dir`, at any depth but
+// none under a .build directory: each rig.lock and .rig file.
+function rigWorkspaceFiles(dir) {
+    const found = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+            if (entry.name !== '.build') found.push(...rigWorkspaceFiles(file));
+        } else if (entry.name === 'rig.lock' || /\.rig$/i.test(entry.name)) {
+            found.push(file);
+        }
+    }
+    return found;
+}
+
+// A tree view's item, as VS Code's TreeItem holds it: a label and whether
+// it's collapsed, and the rest set on it.
+class TreeItem {
+    constructor(label, collapsibleState = 0) {
+        Object.assign(this, { label, collapsibleState });
+    }
+}
+
+// An icon of the theme's, by its id, in a colour of the theme's (a
+// ThemeColor), if any.
+class ThemeIcon {
+    constructor(id, color) {
+        Object.assign(this, { id, color });
+    }
+}
+
+class ThemeColor {
+    constructor(id) {
+        this.id = id;
+    }
+}
+
 const vscodeStub = {
     EventEmitter,
     Position,
     Range,
     RelativePattern,
+    TreeItem,
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    ThemeIcon,
+    ThemeColor,
+    ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
     Diagnostic: class {
         constructor(range, message, severity) {
             Object.assign(this, { range, message, severity });
@@ -2102,11 +3409,21 @@ const vscodeStub = {
                 return fallback;
             },
         }),
-        // Each call is recorded in stub.searches. An exclude argument is
-        // recorded but not applied: VS Code would apply it instead of the
-        // setting files.exclude.
+        // Each call is recorded in stub.searches, which the checks compare
+        // with the arguments it should be given. A RelativePattern finds
+        // the .rig files under its base, and an exclude argument is recorded
+        // but not applied: VS Code would apply it instead of the setting
+        // files.exclude. A glob alone is the Libraries view's search of
+        // every folder for a Rig workspace's files: it finds each rig.lock
+        // and .rig file not under a .build directory, up to its limit,
+        // whatever glob and exclude it's given. (Checking them here would
+        // only reject the promise, which the extension takes for a search
+        // VS Code couldn't make.)
         findFiles: async (include, ...rest) => {
             stub.searches.push([include, ...rest]);
+            if (typeof include === 'string') {
+                return stub.folders.flatMap((f) => rigWorkspaceFiles(f.uri.fsPath)).slice(0, rest[1]).map(fileUri);
+            }
             const base = include.base.uri ? include.base.uri.fsPath : include.base.fsPath;
             return rigFiles(base).map(fileUri);
         },
@@ -2114,14 +3431,36 @@ const vscodeStub = {
             readFile: (uri) => fs.promises.readFile(uri.fsPath),
         },
         // Each watcher made is recorded in activated.watchers, with its glob
-        // pattern.
+        // pattern, and its name, by which its events are fired: the live
+        // check's, '**/*.rig', fires fsCreate, fsChange and fsDelete, and
+        // any other fires watch:create:NAME, watch:change:NAME and
+        // watch:delete:NAME, its name the glob, or DIR|GLOB for a
+        // RelativePattern. Disposing of one sets its `disposed`, and takes
+        // its listeners away, as VS Code's watcher sends no more events.
         createFileSystemWatcher: (pattern) => {
+            const name =
+                typeof pattern === 'string' ? pattern : `${(pattern.base.uri || pattern.base).fsPath}|${pattern.pattern}`;
+            const events =
+                name === '**/*.rig'
+                    ? ['fsCreate', 'fsChange', 'fsDelete']
+                    : ['create', 'change', 'delete'].map((event) => `watch:${event}:${name}`);
+            const subscriptions = [];
+            const on = (event) => (listener) => {
+                const subscription = listen(event)(listener);
+                subscriptions.push(subscription);
+                return subscription;
+            };
             const watcher = {
                 pattern,
-                onDidCreate: listen('fsCreate'),
-                onDidChange: listen('fsChange'),
-                onDidDelete: listen('fsDelete'),
-                dispose() {},
+                name,
+                disposed: false,
+                onDidCreate: on(events[0]),
+                onDidChange: on(events[1]),
+                onDidDelete: on(events[2]),
+                dispose() {
+                    watcher.disposed = true;
+                    for (const subscription of subscriptions) subscription.dispose();
+                },
             };
             activated.watchers.push(watcher);
             return watcher;
@@ -2138,19 +3477,78 @@ const vscodeStub = {
         get activeTextEditor() {
             return stub.document ? { document: stub.document } : undefined;
         },
-        showErrorMessage: (message) => {
+        showErrorMessage: (message, ...buttons) => {
             stub.errors.push(message);
+            stub.errorButtons.push(buttons);
             return Promise.resolve(stub.answers.shift());
         },
+        showWarningMessage: (message, ...rest) => {
+            stub.warnings.push([message, ...rest]);
+            return Promise.resolve(stub.answers.shift());
+        },
+        // An input box answers stub.inputs' next text. VS Code takes no
+        // answer its validateInput refuses, so neither does this.
+        showInputBox: (options = {}) => {
+            stub.inputBoxes.push(options);
+            const answer = stub.inputs.shift();
+            if (answer !== undefined && options.validateInput) {
+                const refused = options.validateInput(answer);
+                if (refused) assert.fail(`the input box refuses '${answer}': ${refused}`);
+            }
+            return Promise.resolve(answer);
+        },
+        // A quick pick answers the item labelled stub.picks' next label, or
+        // undefined (Escape) when there's none.
+        showQuickPick: (items) => {
+            stub.pickLists.push(items);
+            const label = stub.picks.shift();
+            return Promise.resolve(items.find((item) => item.label === label));
+        },
+        setStatusBarMessage: (text, timeout) => {
+            stub.status = text;
+            stub.statusTimeout = timeout;
+            return { dispose() {} };
+        },
+        // Runs `task` at once, with a token a check cancels through
+        // stub.progress: as when the notification's Cancel is pressed.
+        withProgress: (options, task) => {
+            const cancelled = new EventEmitter();
+            const token = { isCancellationRequested: false, onCancellationRequested: cancelled.event };
+            stub.progress.push({
+                options,
+                cancel() {
+                    token.isCancellationRequested = true;
+                    cancelled.fire();
+                },
+            });
+            return Promise.resolve(task({ report() {} }, token));
+        },
+        // A channel disposed of takes no more lines: VS Code's throws.
         createOutputChannel: (name) => {
+            let closed = false;
             const channel = {
                 name,
-                appendLine: (line) => stub.output.push(line),
-                dispose() {},
+                appendLine: (line) => {
+                    if (closed) throw new Error('Channel has been closed');
+                    stub.output.push(line);
+                },
+                show: () => (stub.outputShown = true),
+                dispose() {
+                    closed = true;
+                },
             };
             activated.channels[name] = channel;
             return channel;
         },
+        // The view's tree data provider is recorded, by the view's id, and
+        // the options it was made with.
+        createTreeView: (id, options) => {
+            activated.treeViews[id] = options.treeDataProvider;
+            activated.treeViewOptions[id] = options;
+            return { dispose() {} };
+        },
+        onDidChangeActiveTextEditor: listen('activeEditor'),
+        onDidChangeWindowState: listen('windowState'),
     },
     commands: {
         registerCommand: (name, fn) => {
@@ -2158,7 +3556,14 @@ const vscodeStub = {
             stub.registered[name] = fn;
             return { dispose() {} };
         },
+        // setContext sets a context key, in stub.contexts; every other
+        // command is recorded in stub.commands, and does what stub.onCommand
+        // does.
         executeCommand: (...args) => {
+            if (args[0] === 'setContext') {
+                stub.contexts[args[1]] = args[2];
+                return Promise.resolve();
+            }
             stub.commands.push(args);
             return Promise.resolve(stub.onCommand(...args));
         },
@@ -2237,6 +3642,16 @@ function withScratch(fn) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rig-vscode-check-'));
     try {
         return fn(dir);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+// withScratch for an async fn: the directory is removed once it's done.
+async function withAsyncScratch(fn) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rig-vscode-check-'));
+    try {
+        return await fn(dir);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -3583,6 +4998,8 @@ check('a check overtaken between two rigs starts no other and searches no more',
 check('disposing of the live check stops a search', async () => {
     const { activate } = loadExtension();
     const collection = activated.collections.rig;
+    const firstView = activated.treeViews.rigLibraries;
+    const commands = { ...stub.registered };
     await withStandIn(async (dir) => {
         fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig";\nmain :: () {}\n');
         stub.document = fakeDocument(path.join(dir, 'helper.rig'), 'putz();\n');
@@ -3593,8 +5010,11 @@ check('disposing of the live check stops a search', async () => {
             await sleep(500);
             assert.deepStrictEqual(calls(dir), []);
         } finally {
-            // The first activation's collection is the one the other checks read.
+            // The first activation's collection, view and commands are the
+            // ones the other checks read and run.
             activated.collections.rig = collection;
+            activated.treeViews.rigLibraries = firstView;
+            stub.registered = commands;
         }
     });
 });
@@ -4073,6 +5493,1632 @@ check('a rig too old for --stdin-for is said once, and the file is checked alone
     });
 });
 
+// --- The Libraries view ----------------------------------------------------
+//
+// The Explorer's view "Rig Libraries" lists a project's libraries from its
+// rig.lock, as libraries.js reads it. These checks drive the view's tree
+// data provider, as activate() made it, with the stand-in: they set the
+// workspace folders, the active editor and RIG_CACHE, and compare the
+// items it gives VS Code.
+
+check('package.json shows Rig Libraries in the Explorer in a Rig workspace', () => {
+    const p = readJson('package.json');
+    assert.deepStrictEqual(p.contributes.views, {
+        explorer: [{ id: 'rigLibraries', name: 'Rig Libraries', when: 'rig.libraries.relevant' }],
+    });
+    // A view with a `when` doesn't start the extension by itself: a Rig
+    // workspace does.
+    for (const event of ['workspaceContains:**/rig.lock', 'workspaceContains:**/*.rig']) {
+        assert.ok(p.activationEvents.includes(event), `no activation event ${event}`);
+    }
+    // What the view says when its tree is empty: a project with no lock,
+    // trusted or not, and no project at all.
+    assert.deepStrictEqual(p.contributes.viewsWelcome, [
+        {
+            view: 'rigLibraries',
+            contents: 'This project has no rig.lock.\n[Add Library](command:rig.addLibrary)',
+            when: 'rig.libraries.state == noLock && isWorkspaceTrusted',
+        },
+        {
+            view: 'rigLibraries',
+            contents: 'This project has no rig.lock. Adding a library runs rig, which needs a trusted workspace.',
+            when: 'rig.libraries.state == noLock && !isWorkspaceTrusted',
+        },
+        {
+            view: 'rigLibraries',
+            contents: 'Open a folder, or a file of a Rig project, to see its libraries.',
+            when: 'rig.libraries.state == noProject',
+        },
+        {
+            view: 'rigLibraries',
+            contents: "This folder holds a library's files, in rig's cache or copied by rig vendor, so it's no project: its rig.lock is the library's own. Open a project that uses it to manage its libraries.",
+            when: 'rig.libraries.state == library',
+        },
+    ]);
+    assert.deepStrictEqual(registered('createTreeView'), ['rigLibraries']);
+    // Its title bar has Collapse All.
+    librariesView();
+    assert.strictEqual(activated.treeViewOptions.rigLibraries.showCollapseAll, true);
+    // The untrusted workspace's description says what the view still does.
+    assert.match(p.capabilities.untrustedWorkspaces.description, /librar/);
+});
+
+// Lets the promises and timers already due run.
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+// The view is shown in a Rig workspace only: one whose folders hold a
+// rig.lock or a .rig file (but under .build, where rig writes), found when
+// the extension starts or a folder is added, or once one is created; or
+// one with a Rig file opened, wherever it is.
+check('the view shows in a workspace with a rig.lock or a .rig file', async () => {
+    loadExtension();
+    const relevant = () => stub.contexts['rig.libraries.relevant'];
+    await withAsyncScratch(async (dir) => {
+        makeTree(dir, { plain: { 'notes.txt': '', '.build': { 'x.rig': '' } }, game: { src: { 'main.rig': '' } } });
+        const folderAdded = async (folder) => {
+            reset();
+            stub.folders = [fakeFolder(path.join(dir, folder))];
+            fire('folders', { added: stub.folders, removed: [] });
+            await until('the search', () => stub.searches.length > 0);
+            await settle();
+            // Every folder at once, for one such file, but for those under
+            // .build.
+            assert.deepStrictEqual(stub.searches, [['**/{rig.lock,*.rig}', '**/.build/**', 1]]);
+        };
+        await folderAdded('plain');
+        assert.strictEqual(relevant(), undefined, 'a folder with no Rig file');
+        await folderAdded('game');
+        assert.strictEqual(relevant(), true, 'a folder with a .rig file');
+
+        reset();
+        fire('fsCreate', fileUri(path.join(dir, 'plain', 'a.rig')));
+        assert.strictEqual(relevant(), true, 'a .rig file created');
+        reset();
+        fire('watch:create:**/rig.lock', fileUri(path.join(dir, 'plain', 'rig.lock')));
+        assert.strictEqual(relevant(), true, 'a rig.lock created');
+        // But not one created under .build.
+        reset();
+        stub.folders = [fakeFolder(path.join(dir, 'plain'))];
+        fire('fsCreate', fileUri(path.join(dir, 'plain', '.build', 'b.rig')));
+        fire('watch:create:**/rig.lock', fileUri(path.join(dir, 'plain', '.build', 'rig.lock')));
+        assert.strictEqual(relevant(), undefined, 'a file created under .build');
+        reset();
+        fire('open', { uri: fileUri(path.join(dir, 'plain', 'rig.lock')), languageId: 'rig-lock' });
+        assert.strictEqual(relevant(), true, 'a rig.lock opened');
+        // A .rig file opened, which the live check would check: with
+        // rig.check off, it runs no rig.
+        reset();
+        stub.check = 'off';
+        const opened = fakeDocument(path.join(dir, 'plain', 'b.rig'), '');
+        fire('open', opened);
+        assert.strictEqual(relevant(), true, 'a .rig file opened');
+        fire('close', opened);
+        reset();
+        fire('open', { uri: fileUri(path.join(dir, 'plain', 'notes.txt')), languageId: 'plaintext' });
+        assert.strictEqual(relevant(), undefined, 'another file opened');
+        // The view reads a lock created again after a pause, and checks the
+        // open files again: that's let pass here, so it doesn't land in the
+        // next check.
+        await sleep(300);
+    });
+});
+
+// And when the extension starts: a workspace whose folders hold a Rig file,
+// or a Rig document open by then, which had no open event, such as the .rig
+// file opened from outside any folder whose opening started the extension.
+// Each is a second activation, on a context of its own, disposed of after.
+check('the view shows when the extension starts in a Rig workspace or with a Rig file open', async () => {
+    const { activate } = loadExtension();
+    const relevant = () => stub.contexts['rig.libraries.relevant'];
+    const collection = activated.collections.rig;
+    const firstView = activated.treeViews.rigLibraries;
+    const channel = activated.channels.Rig;
+    const commands = { ...stub.registered };
+    // Every watcher each activation made, disposed of with it.
+    const made = [];
+    const start = async () => {
+        const context = { subscriptions: [] };
+        const first = activated.watchers.length;
+        try {
+            activate(context);
+            await settle();
+        } finally {
+            for (const subscription of context.subscriptions) subscription.dispose();
+            made.push(...activated.watchers.slice(first));
+            // The first activation's are the ones the other checks read
+            // and run: its view's commands act on its view.
+            activated.collections.rig = collection;
+            activated.treeViews.rigLibraries = firstView;
+            activated.channels.Rig = channel;
+            stub.registered = { ...commands };
+        }
+    };
+    await withAsyncScratch(async (dir) => {
+        makeTree(dir, { game: { 'main.rig': '' }, project: { 'rig.lock': 'rig.lock 1\n', 'main.rig': '' } });
+        reset();
+        stub.folders = [fakeFolder(path.join(dir, 'game'))];
+        await start();
+        assert.deepStrictEqual(stub.searches, [['**/{rig.lock,*.rig}', '**/.build/**', 1]]);
+        assert.strictEqual(relevant(), true, 'a folder with a .rig file');
+        // No folder, and a .rig file open, which with rig.check off the
+        // live check runs no rig for.
+        reset();
+        stub.check = 'off';
+        stub.document = fakeDocument(path.join(dir, 'project', 'main.rig'), '');
+        await start();
+        assert.strictEqual(relevant(), true, 'a .rig file open in no folder');
+        reset();
+        stub.documents = [{ uri: fileUri(path.join(dir, 'project', 'rig.lock')), languageId: 'rig-lock' }];
+        await start();
+        assert.strictEqual(relevant(), true, 'a rig.lock open in no folder');
+        // And no Rig file anywhere: not shown.
+        reset();
+        stub.documents = [{ uri: fileUri(path.join(dir, 'notes.txt')), languageId: 'plaintext' }];
+        await start();
+        assert.strictEqual(relevant(), undefined, 'no Rig file');
+        // The view's watchers among them: of every lock in the folders,
+        // and of the project outside them, the .rig file's.
+        const names = made.map((w) => w.name);
+        assert.ok(names.includes('**/rig.lock'), names.join(', '));
+        assert.ok(names.includes(`${path.join(dir, 'project')}|rig.lock`), names.join(', '));
+        for (const watcher of made) assert.ok(watcher.disposed, `${watcher.name} outlives its activation`);
+    });
+    reset();
+    librariesView().refresh();
+});
+
+// The view activate() made, its tree data provider.
+function librariesView() {
+    loadExtension();
+    const view = activated.treeViews.rigLibraries;
+    assert.ok(view, 'no view rigLibraries');
+    return view;
+}
+
+// The items the view gives VS Code for `elements` (by default its top
+// level), each with its label, description, context value and icon's id
+// where it has them, and its children when it can be expanded.
+function shownItems(view, elements = view.getChildren()) {
+    return elements.map((element) => {
+        const item = view.getTreeItem(element);
+        const shown = {};
+        for (const [key, value] of [
+            ['label', item.label],
+            ['description', item.description],
+            ['contextValue', item.contextValue],
+            ['icon', item.iconPath && item.iconPath.id],
+        ]) {
+            if (value !== undefined) shown[key] = value;
+        }
+        if (item.collapsibleState) shown.children = shownItems(view, view.getChildren(element));
+        return shown;
+    });
+}
+
+// The view's first item labelled `label`, at any depth (a library under
+// another too), and the element it's for.
+function shownItem(view, label, elements = view.getChildren()) {
+    for (const element of elements) {
+        const item = view.getTreeItem(element);
+        if (item.label === label) return { element, item };
+        if (item.collapsibleState) {
+            const found = shownItem(view, label, view.getChildren(element));
+            if (found) return found;
+        }
+    }
+    return undefined;
+}
+
+// A scratch directory with a workspace folder, `folder`, made of `tree`
+// (makeTree), and a cache, `cache`, of its own as RIG_CACHE: the async `fn`
+// gets the two, with the stand-in reset and the folder its only one.
+// RIG_CACHE is put back after, and the view refreshed for the next check.
+async function withLibraries(tree, fn) {
+    const saved = process.env.RIG_CACHE;
+    try {
+        await withAsyncScratch(async (dir) => {
+            const folder = path.join(dir, 'folder');
+            const cache = path.join(dir, 'cache');
+            fs.mkdirSync(folder);
+            fs.mkdirSync(cache);
+            makeTree(folder, tree);
+            process.env.RIG_CACHE = cache;
+            reset();
+            stub.folders = [fakeFolder(folder)];
+            await fn(folder, cache);
+        });
+    } finally {
+        if (saved === undefined) delete process.env.RIG_CACHE;
+        else process.env.RIG_CACHE = saved;
+        reset();
+        librariesView().refresh();
+    }
+}
+
+const VIA_LOCK = path.join(root, 'tests', 'projects', 'via_dependencies', 'rig.lock');
+const NOT_CACHED = ' · not in the cache';
+
+check('the view shows the lock\'s libraries, with via libraries under each that needs them', async () => {
+    const view = librariesView();
+    const text = fs.readFileSync(VIA_LOCK, 'utf8');
+    await withLibraries({ 'rig.lock': text }, async (folder, cache) => {
+        const json = libraries().parseLock(Buffer.from(text)).dependencies.find((d) => d.name === 'json');
+        makeTree(cache, { [json.checksum]: { 'module.rig': '' } });
+        view.refresh();
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
+        // One project: its libraries at the top level.
+        assert.deepStrictEqual(shownItems(view), [
+            {
+                label: 'json',
+                description: 'v0.1.0',
+                contextValue: 'rigLibrary.direct',
+                icon: 'package',
+                children: [
+                    { label: 'bytes', description: `v1.0.0 · via json${NOT_CACHED}`, contextValue: 'rigLibrary.via', icon: 'warning' },
+                    { label: 'utf8', description: `v1.2.0 · via json${NOT_CACHED}`, contextValue: 'rigLibrary.via', icon: 'warning' },
+                ],
+            },
+            { label: 'sneaky', description: `v1.0.0${NOT_CACHED}`, contextValue: 'rigLibrary.direct', icon: 'warning' },
+        ]);
+
+        const lock = path.join(folder, 'rig.lock');
+        const jsonItem = shownItem(view, 'json').item;
+        assert.strictEqual(jsonItem.id, `${lock}#json`);
+        assert.strictEqual(jsonItem.collapsibleState, vscodeStub.TreeItemCollapsibleState.Expanded);
+        // Its tooltip: where it's from, its tag and checksum, and its line.
+        assert.strictEqual(jsonItem.tooltip, `${json.url}\ntag v0.1.0, checksum ${json.checksum}\nrig.lock line 4`);
+        // A via library's names the libraries that need it; one not in the
+        // cache says where it was looked for, and what to do.
+        const dependency = (name) => libraries().parseLock(Buffer.from(text)).dependencies.find((d) => d.name === name);
+        const utf8Line = dependency('utf8');
+        const utf8 = shownItem(view, 'utf8').item;
+        assert.strictEqual(utf8.id, `${lock}#json/utf8`);
+        assert.strictEqual(
+            utf8.tooltip,
+            'utf8 v1.2.0 is needed by json; rig remove takes it out once nothing needs it\n' +
+                `${utf8Line.url}\ntag v1.2.0, checksum ${utf8Line.checksum}\nrig.lock line 6\n` +
+                `'utf8' (v1.2.0) isn't in the cache, at ${path.join(cache, utf8Line.checksum)}: ` +
+                'Fetch Libraries (the view\'s refresh button) puts it there',
+        );
+        const sneakyLine = dependency('sneaky');
+        const sneaky = shownItem(view, 'sneaky').item;
+        assert.strictEqual(
+            sneaky.tooltip,
+            `${sneakyLine.url}\ntag v1.0.0, checksum ${sneakyLine.checksum}\nrig.lock line 5\n` +
+                `'sneaky' (v1.0.0) isn't in the cache, at ${path.join(cache, sneakyLine.checksum)}: ` +
+                'Fetch Libraries (the view\'s refresh button) puts it there',
+        );
+        assert.ok(sneaky.iconPath.color instanceof ThemeColor, 'the warning icon has no colour');
+
+        // The ids are each an item's own, as VS Code needs.
+        const ids = [];
+        const collect = (elements) => elements.forEach((element) => {
+            ids.push(view.getTreeItem(element).id);
+            collect(view.getChildren(element));
+        });
+        collect(view.getChildren());
+        assert.strictEqual(new Set(ids).size, ids.length, ids.join(', '));
+
+        // A link or a file where a tree should be is said as rig says it.
+        fs.rmSync(path.join(cache, json.checksum), { recursive: true });
+        fs.writeFileSync(path.join(cache, json.checksum), '');
+        view.refresh();
+        const file = shownItem(view, 'json').item;
+        assert.strictEqual(file.description, `v0.1.0${NOT_CACHED}`);
+        assert.ok(file.tooltip.includes("'json' (v0.1.0) isn't a directory in the cache, at "), file.tooltip);
+        // And a tree with no module.rig, which Fetch alone wouldn't mend.
+        fs.rmSync(path.join(cache, json.checksum));
+        fs.mkdirSync(path.join(cache, json.checksum));
+        view.refresh();
+        const empty = shownItem(view, 'json').item;
+        assert.strictEqual(empty.description, `v0.1.0${NOT_CACHED}`);
+        assert.strictEqual(empty.iconPath.id, 'warning');
+        assert.ok(
+            empty.tooltip.endsWith(
+                `\n'json' (v0.1.0) has no module.rig in the cache, at ${path.join(cache, json.checksum)}; delete it and run rig fetch`,
+            ),
+            empty.tooltip,
+        );
+        // And no cache at all, with rig's message.
+        process.env.RIG_CACHE = 'relative';
+        view.refresh();
+        assert.ok(
+            shownItem(view, 'json').item.tooltip.includes("'json' (v0.1.0) is in rig.lock, but RIG_CACHE must be an absolute path"),
+            shownItem(view, 'json').item.tooltip,
+        );
+    });
+});
+
+// A library on a Gitea or Forgejo server, which the lock marks gitea, says
+// so after its URL; another doesn't.
+check('a library\'s tooltip says gitea when the lock marks it', async () => {
+    const view = librariesView();
+    await withLibraries({ 'rig.lock': `rig.lock 1\ng https://h/o/rig-g gitea v1 ${sum('a')}\nh https://h/o/rig-h v1 ${sum('b')}\n` }, async () => {
+        view.refresh();
+        const firstLine = (label) => shownItem(view, label).item.tooltip.split('\n')[0];
+        assert.strictEqual(firstLine('g'), 'https://h/o/rig-g (gitea: a Gitea or Forgejo server)');
+        assert.strictEqual(firstLine('h'), 'https://h/o/rig-h');
+    });
+});
+
+// A library several others need is under each of them, with an id of its
+// own under each, and names them all: `a, b` in its description, and `a and
+// b`, or `a, b and c`, in its tooltip.
+check('a library several need is under each, and names them', async () => {
+    const view = librariesView();
+    const line = (name, digit, via) => `${name} https://h/o/rig-${name} v1 ${sum(digit)}${via ? ` via ${via}` : ''}\n`;
+    await withLibraries({ 'rig.lock': 'rig.lock 1\n' + line('chess', 'a') + line('json', 'b') + line('utf8', 'c', 'chess,json') }, async (folder) => {
+        const lock = path.join(folder, 'rig.lock');
+        view.refresh();
+        for (const parent of ['chess', 'json']) {
+            const children = view.getChildren(shownItem(view, parent).element);
+            assert.strictEqual(children.length, 1, `${parent} has ${children.length} libraries under it`);
+            const item = view.getTreeItem(children[0]);
+            assert.strictEqual(item.label, 'utf8');
+            assert.strictEqual(item.id, `${lock}#${parent}/utf8`);
+            assert.strictEqual(item.description, `v1 · via chess, json${NOT_CACHED}`);
+            assert.ok(item.tooltip.includes('utf8 v1 is needed by chess and json; '), item.tooltip);
+        }
+        fs.writeFileSync(lock, 'rig.lock 1\n' + line('a', 'a') + line('b', 'b') + line('c', 'c') + line('d', 'd', 'a,b,c'));
+        view.refresh();
+        const d = shownItem(view, 'd').item;
+        assert.strictEqual(d.description, `v1 · via a, b, c${NOT_CACHED}`);
+        assert.ok(d.tooltip.includes('d v1 is needed by a, b and c; '), d.tooltip);
+    });
+});
+
+check('the view says why a lock is refused, and that a lock has no libraries', async () => {
+    const view = librariesView();
+    const bad = fs.readFileSync(path.join(root, 'tests', 'projects', 'bad_dependency', 'rig.lock'));
+    await withLibraries({ 'rig.lock': bad.toString('latin1') }, async (folder) => {
+        const lock = path.join(folder, 'rig.lock');
+        view.refresh();
+        const message = "'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits";
+        assert.deepStrictEqual(shownItems(view), [{ label: `rig.lock:2: ${message}`, icon: 'error' }]);
+        const [element] = view.getChildren();
+        const item = view.getTreeItem(element);
+        assert.strictEqual(item.tooltip, `${lock}:2: ${message}`);
+        // It opens the lock at the line.
+        assert.strictEqual(item.command.command, 'vscode.open');
+        const [uri, options] = item.command.arguments;
+        assert.strictEqual(uri.fsPath, lock);
+        assert.deepStrictEqual([options.selection.start.line, options.selection.start.character], [1, 0]);
+
+        // A lock that names nothing says so, so the view never looks like
+        // it has none.
+        fs.writeFileSync(lock, 'rig.lock 1\n');
+        view.refresh();
+        assert.deepStrictEqual(shownItems(view), [{ label: 'rig.lock names no libraries', icon: 'info' }]);
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
+        // An empty one (touch rig.lock) is refused at line 1.
+        fs.writeFileSync(lock, '');
+        view.refresh();
+        assert.deepStrictEqual(shownItems(view), [{ label: "rig.lock:1: expected 'rig.lock 1', the lock file's format", icon: 'error' }]);
+        // The own module, by its name.
+        fs.writeFileSync(lock, 'rig.lock 1\nmodule shapes\n');
+        view.refresh();
+        assert.deepStrictEqual(shownItems(view), [{ label: 'shapes', description: "this project's module", icon: 'home' }]);
+        // A lock that can't be read is said, at no line, and opens nothing.
+        const unread = view.getTreeItem({ project: view.projects[0], node: { kind: 'error', line: 0, message: `cannot read '${lock}': x` } });
+        assert.strictEqual(unread.label, `cannot read '${lock}': x`);
+        assert.strictEqual(unread.command, undefined);
+    });
+});
+
+// A library's tree in the cache holds a lock of its own, but it's no
+// project: rig get or rig remove there would change a tree every project
+// shares. A file in it, as when the debugger steps into a library, shows
+// the folders' projects, as a file under no lock does.
+check('a library\'s tree in the cache is no project', async () => {
+    const view = librariesView();
+    await withLibraries({ 'rig.lock': `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n` }, async (folder, cache) => {
+        makeTree(cache, { [sum('a')]: { 'rig.lock': `rig.lock 1\nutf8 https://h/o/rig-utf8 v1 ${sum('b')}\n`, 'module.rig': '' } });
+        stub.check = 'off';
+        stub.document = fakeDocument(path.join(cache, sum('a'), 'module.rig'), '');
+        fire('activeEditor', { document: stub.document });
+        assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json']);
+        // With no folder, VS Code opened on a file alone: no project.
+        stub.folders = [];
+        view.refresh();
+        assert.deepStrictEqual(view.getChildren(), []);
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'noProject');
+        // A folder opened on the tree, or on the cache, to read a library:
+        // no project, and the welcome text says why, with no Add Library.
+        for (const opened of [path.join(cache, sum('a')), cache]) {
+            stub.folders = [fakeFolder(opened)];
+            view.refresh();
+            assert.deepStrictEqual(view.getChildren(), [], opened);
+            assert.strictEqual(stub.contexts['rig.libraries.state'], 'library', opened);
+        }
+    });
+});
+
+// A copy rig vendor made, PROJECT/modules/NAME with its .rig-vendor, holds
+// the library's own lock: an active file there shows the project's.
+check('a library rig vendor copied is no project', async () => {
+    const view = librariesView();
+    const marker = `# made by rig vendor; json https://h/o/rig-json v1 ${sum('a')}\n`;
+    await withLibraries({
+        'rig.lock': `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`,
+        modules: { json: { 'rig.lock': `rig.lock 1\nutf8 https://h/o/rig-utf8 v1 ${sum('b')}\n`, '.rig-vendor': marker, 'module.rig': '' } },
+    }, async (folder) => {
+        stub.check = 'off';
+        stub.document = fakeDocument(path.join(folder, 'modules', 'json', 'module.rig'), '');
+        fire('activeEditor', { document: stub.document });
+        assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json']);
+        assert.strictEqual(view.projects[0].lock, path.join(folder, 'rig.lock'));
+    });
+});
+
+// A lock too big for the view to read is said as one that can't be read,
+// and the extension still starts: activate makes the view before the
+// commands, and the view reads the locks at once.
+check('a lock too big to read is said, and the extension starts', async () => {
+    const { activate } = loadExtension();
+    const saved = { view: activated.treeViews.rigLibraries, channel: activated.channels.Rig, commands: { ...stub.registered } };
+    await withLibraries({ 'rig.lock': 'rig.lock 1\n' }, async (folder) => {
+        const tooLong = Object.assign(new Error('Cannot create a string longer than 0x1fffffe8 characters'), { code: 'ERR_STRING_TOO_LONG' });
+        const context = { subscriptions: [] };
+        try {
+            await withBigLocks(() => tooLong, async () => {
+                activate(context);
+                await settle();
+                const view = activated.treeViews.rigLibraries;
+                assert.notStrictEqual(view, saved.view, 'no view made');
+                assert.deepStrictEqual(shownItems(view), [
+                    { label: `cannot read '${path.join(folder, 'rig.lock')}': it's too big for the Libraries view to read`, icon: 'error' },
+                ]);
+                assert.ok(stub.registered['rig.buildFile'] !== saved.commands['rig.buildFile'], 'the commands weren\'t registered');
+            });
+        } finally {
+            for (const subscription of context.subscriptions) subscription.dispose();
+            activated.treeViews.rigLibraries = saved.view;
+            activated.channels.Rig = saved.channel;
+            stub.registered = saved.commands;
+        }
+    });
+});
+
+// Whatever goes wrong in a refresh, which runs at activation and on VS
+// Code's events, the view says it in the output channel Rig, once while
+// it lasts, and doesn't throw.
+check('a refresh that fails says so once, and throws nothing', async () => {
+    const view = librariesView();
+    await withLibraries({ 'rig.lock': 'rig.lock 1\n' }, async (folder) => {
+        const broken = { uri: { scheme: 'file', get fsPath() { throw new Error('no path'); } }, name: 'broken', index: 0 };
+        stub.folders = [broken];
+        view.refresh();
+        view.refresh();
+        assert.deepStrictEqual(stub.output, ["The Libraries view couldn't be refreshed: no path"]);
+        // Once it works again, a new failure is said again.
+        stub.folders = [fakeFolder(folder)];
+        view.refresh();
+        assert.deepStrictEqual(shownItems(view), [{ label: 'rig.lock names no libraries', icon: 'info' }]);
+        stub.folders = [broken];
+        view.refresh();
+        assert.strictEqual(stub.output.length, 2);
+    });
+});
+
+check('with no rig.lock the view is empty and says so', async () => {
+    const view = librariesView();
+    await withLibraries({ 'main.rig': 'main :: () {}\n' }, async () => {
+        view.refresh();
+        assert.deepStrictEqual(view.getChildren(), []);
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'noLock');
+        // No folder and no active file: no project at all.
+        stub.folders = [];
+        view.refresh();
+        assert.deepStrictEqual(view.getChildren(), []);
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'noProject');
+    });
+});
+
+check('the view follows the active editor and the lock', async () => {
+    const view = librariesView();
+    const firstWatcher = activated.watchers.length;
+    const line = (name, digit) => `${name} https://h/o/rig-${name} v1 ${sum(digit)}\n`;
+    let changes = 0;
+    view.onDidChangeTreeData(() => changes++);
+    await withLibraries({
+        'rig.lock': 'rig.lock 1\n' + line('json', 'a'),
+        src: { 'rig.lock': 'rig.lock 1\n' + line('chess', 'b'), 'main.rig': '' },
+    }, async (folder, cache) => {
+        const labels = () => view.getChildren().map((element) => view.getTreeItem(element).label);
+        view.refresh();
+        assert.deepStrictEqual(labels(), ['json']);
+        // Nothing changed, nothing to redraw.
+        const before = changes;
+        view.refresh();
+        assert.strictEqual(changes, before);
+
+        // The active editor's file in a nested project: that project.
+        stub.document = fakeDocument(path.join(folder, 'src', 'main.rig'), '');
+        fire('activeEditor', { document: stub.document });
+        assert.deepStrictEqual(labels(), ['chess']);
+        assert.strictEqual(changes, before + 1);
+
+        // The window regaining focus looks at the cache again: it may have
+        // been cleared, or filled, meanwhile. Losing it doesn't.
+        const chess = () => view.getTreeItem(view.getChildren()[0]).description;
+        assert.strictEqual(chess(), `v1${NOT_CACHED}`);
+        makeTree(cache, { [sum('b')]: { 'module.rig': '' } });
+        fire('windowState', { focused: false });
+        assert.strictEqual(chess(), `v1${NOT_CACHED}`);
+        fire('windowState', { focused: true });
+        assert.strictEqual(chess(), 'v1');
+
+        // Two folders, two projects, each a node of its own: the one with
+        // no lock says so.
+        stub.document = undefined;
+        const other = path.join(folder, '..', 'other');
+        fs.mkdirSync(other);
+        stub.folders = [fakeFolder(folder), fakeFolder(other)];
+        fire('folders', { added: [stub.folders[1]], removed: [] });
+        assert.deepStrictEqual(shownItems(view), [
+            { label: 'folder', contextValue: 'rigProject', icon: 'root-folder', children: [{ label: 'json', description: `v1${NOT_CACHED}`, contextValue: 'rigLibrary.direct', icon: 'warning' }] },
+            { label: 'other', contextValue: 'rigProject', icon: 'root-folder', children: [{ label: 'no rig.lock: Add Library makes one', icon: 'info' }] },
+        ]);
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
+        // Each is a folder's own, which **/rig.lock watches: no watcher
+        // of its own. (Of those made by this check's view, not another's.)
+        const ownWatchers = () =>
+            activated.watchers.slice(firstWatcher).filter((w) => w.name.endsWith('|rig.lock') && !w.disposed);
+        assert.deepStrictEqual(ownWatchers().map((w) => w.name), []);
+
+        // A project outside every folder, the active file's, is named by
+        // its directory, which its node shows. It's watched by a watcher of
+        // its own, whose events read its lock again, and which is disposed
+        // of once the project isn't shown. (A lock read again checks the
+        // open files again too: with rig.check off, that runs no rig.)
+        stub.check = 'off';
+        stub.folders = [fakeFolder(other)];
+        stub.document = fakeDocument(path.join(folder, 'src', 'main.rig'), '');
+        fire('activeEditor', { document: stub.document });
+        const src = path.join(folder, 'src');
+        const projectNodes = () => shownItems(view).map(({ children, ...node }) => node);
+        assert.deepStrictEqual(projectNodes(), [
+            { label: 'src', description: src, contextValue: 'rigProject', icon: 'root-folder' },
+            { label: 'other', contextValue: 'rigProject', icon: 'root-folder' },
+        ]);
+        const name = `${src}|rig.lock`;
+        const watchers = () => activated.watchers.filter((w) => w.name === name);
+        assert.strictEqual(watchers().length, 1, 'no watcher of the project outside the folders');
+        assert.strictEqual(watchers()[0].disposed, false);
+        assert.ok(watchers()[0].pattern instanceof RelativePattern);
+        fs.writeFileSync(path.join(src, 'rig.lock'), 'rig.lock 1\n' + line('chess', 'b') + line('png', 'c'));
+        fire(`watch:change:${name}`, fileUri(path.join(src, 'rig.lock')));
+        const srcLibraries = () => view.getChildren(view.getChildren()[0]).map((element) => view.getTreeItem(element).label);
+        await until('the outside lock read again', () => srcLibraries().length === 2);
+        assert.deepStrictEqual(srcLibraries(), ['chess', 'png']);
+        // A lock made there, as one deleted and written again is, too.
+        fs.writeFileSync(path.join(src, 'rig.lock'), 'rig.lock 1\n' + line('chess', 'b') + line('png', 'c') + line('zlib', 'd'));
+        fire(`watch:create:${name}`, fileUri(path.join(src, 'rig.lock')));
+        await until('the outside lock made again read', () => srcLibraries().length === 3);
+        view.refresh();
+        assert.strictEqual(watchers().length, 1, 'a second watcher of the same project');
+        stub.document = undefined;
+        fire('activeEditor', undefined);
+        assert.strictEqual(watchers()[0].disposed, true, 'the watcher outlives its project');
+
+        // A folder in a project above it: its node is named by the folder,
+        // and says where the project is from there.
+        fs.mkdirSync(path.join(folder, 'docs'));
+        stub.folders = [fakeFolder(path.join(folder, 'docs')), fakeFolder(other)];
+        fire('folders', { added: [stub.folders[0]], removed: [] });
+        assert.deepStrictEqual(projectNodes(), [
+            { label: 'docs', description: '..', contextValue: 'rigProject', icon: 'root-folder' },
+            { label: 'other', contextValue: 'rigProject', icon: 'root-folder' },
+        ]);
+        assert.strictEqual(view.getTreeItem(view.getChildren()[0]).id, folder);
+        // Its lock is outside the folders, so it has a watcher of its own
+        // too, whose events read it again.
+        const above = `${folder}|rig.lock`;
+        assert.deepStrictEqual(ownWatchers().map((w) => w.name), [above]);
+        fs.writeFileSync(path.join(folder, 'rig.lock'), 'rig.lock 1\n' + line('json', 'a') + line('png', 'c'));
+        fire(`watch:change:${above}`, fileUri(path.join(folder, 'rig.lock')));
+        const docsLibraries = () => view.getChildren(view.getChildren()[0]).map((element) => view.getTreeItem(element).label);
+        await until('the lock above the folder read again', () => docsLibraries().length === 2);
+        assert.deepStrictEqual(docsLibraries(), ['json', 'png']);
+
+        // The locks under .build are left alone, but for a shown project's
+        // own: the active file's, there.
+        const built = path.join(folder, '.build', 'p');
+        fs.mkdirSync(built, { recursive: true });
+        fs.writeFileSync(path.join(built, 'rig.lock'), 'rig.lock 1\n' + line('json', 'a'));
+        stub.folders = [fakeFolder(folder)];
+        stub.document = fakeDocument(path.join(built, 'main.rig'), '');
+        fire('activeEditor', { document: stub.document });
+        assert.deepStrictEqual(labels(), ['json']);
+        fs.writeFileSync(path.join(built, 'rig.lock'), 'rig.lock 1\n' + line('json', 'a') + line('png', 'c'));
+        fire('watch:change:**/rig.lock', fileUri(path.join(built, 'rig.lock')));
+        await until('the lock under .build read again', () => labels().length === 2);
+        assert.deepStrictEqual(labels(), ['json', 'png']);
+    });
+});
+
+// A lock made or changed on disk (rig get in a terminal, git pull) is read again,
+// once its writes have stopped for a moment, and the open files checked
+// again, since what their #imports find may have changed. A burst of
+// changes is read once; a lock under .build, where rig's tests write
+// hundreds in a run, isn't read at all, unless an open file is under it.
+check('the view reads the lock again when it changes, and checks the open files again', async () => {
+    const view = librariesView();
+    const saved = process.env.RIG_CACHE;
+    // How many times the open files were all checked again.
+    let rechecks = 0;
+    const refreshAll = view.live.refreshAll.bind(view.live);
+    view.live.refreshAll = () => {
+        rechecks++;
+        refreshAll();
+    };
+    try {
+        await withStandIn(async (dir) => {
+            process.env.RIG_CACHE = path.join(dir, 'cache');
+            const lock = path.join(dir, 'rig.lock');
+            view.refresh();
+            const labels = () => view.getChildren().map((element) => view.getTreeItem(element).label);
+            assert.deepStrictEqual(labels(), []);
+            assert.strictEqual(stub.contexts['rig.libraries.state'], 'noLock');
+            stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+            fire('watch:change:**/rig.lock', fileUri(path.join(dir, '.build', 'tests', 'rig.lock')));
+            await sleep(300);
+            assert.strictEqual(rechecks, 0, 'a lock under .build checked the open files again');
+            const aRig = [path.join(dir, 'a.rig'), '--stdin'];
+            // A lock made, as rig get in a terminal makes one: read, and the
+            // open file checked again.
+            fs.writeFileSync(lock, 'rig.lock 1\n');
+            fire('watch:create:**/rig.lock', fileUri(lock));
+            await until('the new lock read', () => labels()[0] === 'rig.lock names no libraries');
+            await until('the open file checked for it', () => stub.rigs.length === 1 && stub.rigs.every((rig) => rig.ended));
+            assert.deepStrictEqual(calls(dir), [aRig]);
+            fs.writeFileSync(lock, `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`);
+            for (let i = 0; i < 3; i++) fire('watch:change:**/rig.lock', fileUri(lock));
+            // Not at once: after the pause.
+            assert.deepStrictEqual(labels(), ['rig.lock names no libraries']);
+            assert.deepStrictEqual(calls(dir), [aRig]);
+            await until('the lock read again', () => labels()[0] === 'json');
+            await until('the open file checked again', () => calls(dir).length === 2);
+            assert.deepStrictEqual(calls(dir), [aRig, aRig]);
+            assert.strictEqual(rechecks, 2, 'a burst of changes checked the open files more than once');
+            // A lock deleted: the folder has none, and the open file is
+            // checked once more, which is let end before the folder goes.
+            fs.rmSync(lock);
+            fire('watch:delete:**/rig.lock', fileUri(lock));
+            await until('the lock gone', () => view.getChildren().length === 0);
+            assert.strictEqual(stub.contexts['rig.libraries.state'], 'noLock');
+            await until('the check once more', () => stub.rigs.length === 3 && stub.rigs.every((rig) => rig.ended));
+            assert.deepStrictEqual(calls(dir), [aRig, aRig, aRig]);
+            // But a lock under .build that an open file is under is read:
+            // that file's #imports find what it names. (With rig.check off,
+            // checking it again runs no rig.)
+            stub.check = 'off';
+            stub.documents = [fakeDocument(path.join(dir, '.build', 'tests', 'x', 'b.rig'), '')];
+            fire('watch:change:**/rig.lock', fileUri(path.join(dir, '.build', 'tests', 'rig.lock')));
+            await until('the open file under .build checked again', () => rechecks === 4);
+        });
+    } finally {
+        delete view.live.refreshAll;
+        if (saved === undefined) delete process.env.RIG_CACHE;
+        else process.env.RIG_CACHE = saved;
+        reset();
+        view.refresh();
+    }
+});
+
+// A burst of changes to a lock comes over some milliseconds in VS Code
+// (a git checkout, a save through a temporary file): the view waits until
+// they've stopped for 200 ms, and reads the lock once.
+check('the view reads a lock once its changes have stopped for 200 ms', async () => {
+    const view = librariesView();
+    let refreshes = 0;
+    view.refresh = function () {
+        refreshes++;
+        return Object.getPrototypeOf(this).refresh.call(this);
+    };
+    try {
+        await withLibraries({ 'rig.lock': 'rig.lock 1\n' }, async (folder) => {
+            stub.check = 'off';
+            const lock = fileUri(path.join(folder, 'rig.lock'));
+            refreshes = 0;
+            fire('watch:change:**/rig.lock', lock);
+            await sleep(100);
+            assert.strictEqual(refreshes, 0, 'read before 200 ms had passed');
+            fire('watch:change:**/rig.lock', lock);
+            // 250 ms after the first change, 150 ms after the second.
+            await sleep(150);
+            assert.strictEqual(refreshes, 0, 'read 200 ms after the first change, though another came since');
+            await until('the lock read', () => refreshes === 1);
+            await sleep(300);
+            assert.strictEqual(refreshes, 1, 'read more than once');
+        });
+    } finally {
+        delete view.refresh;
+    }
+});
+
+// The view only reads: it lists the libraries where rig can't run.
+check('the view lists libraries in an untrusted workspace', async () => {
+    const view = librariesView();
+    // How many times the open files were all checked again.
+    let rechecks = 0;
+    const refreshAll = view.live.refreshAll.bind(view.live);
+    view.live.refreshAll = () => {
+        rechecks++;
+        refreshAll();
+    };
+    try {
+        await withLibraries({ 'rig.lock': fs.readFileSync(VIA_LOCK, 'utf8') }, async (folder) => {
+            stub.trusted = false;
+            view.refresh();
+            assert.deepStrictEqual(shownItems(view).map((item) => [item.label, (item.children || []).map((c) => c.label)]), [
+                ['json', ['bytes', 'utf8']],
+                ['sneaky', []],
+            ]);
+            // Trusting the workspace reads the lock again, and checks the
+            // open files again, now that rig may run.
+            fs.writeFileSync(path.join(folder, 'rig.lock'), `rig.lock 1\npng https://h/o/rig-png v1 ${sum('a')}\n`);
+            delete stub.contexts['rig.libraries.state'];
+            stub.trusted = true;
+            fire('trust');
+            assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['png']);
+            assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
+            assert.strictEqual(rechecks, 1);
+        });
+    } finally {
+        delete view.live.refreshAll;
+    }
+});
+
+// --- The Libraries view's actions, with a stand-in rig ---------------------
+//
+// Add, Remove and Fetch run rig get, rig remove and rig fetch in the
+// project's directory. These checks use Node as "the compiler", as the live
+// check's do, so that the extension runs `node get ...`, `node remove ...`
+// and `node fetch`, which Node runs as the scripts get.js, remove.js and
+// fetch.js of the directory (ACTION_STAND_IN, each a copy of it). Each adds
+// its directory and its command line, its own command first, to
+// actions.log there, a line of JSON, and then answers as rig would, its
+// lines ending in \r\n as rig's do on Windows:
+//
+// - for a target holding `nothere`, rig's error that it can't read the
+//   archive, status 1;
+// - for one holding `usage`, rig's usage, status 2;
+// - for one holding `slow`, a line, `starting`, and the start of another,
+//   `partial`, with no line break, which the extension writes once rig's
+//   output ends; then nothing for 5 s, and then it adds the same line to
+//   actions-answered.log, so a check can tell that a rig it ended never
+//   got that far;
+// - for one holding `killed`, it sends itself SIGTERM, which ends it on
+//   Linux as a signal would end rig (the checks use it there only);
+// - for one holding `split`, an error line ending in '…', a character of
+//   three bytes in UTF-8, written in two parts 100 ms apart, split after
+//   its first byte, so that the extension reads it in two; status 1;
+// - otherwise, `added json v0.1.0` from get, `removed NAME v0.1.0` from
+//   remove, and from fetch the text of fetched.txt when there's one, else
+//   nothing, status 0.
+
+const ACTION_STAND_IN = `
+const fs = require('fs');
+const path = require('path');
+const args = [path.basename(__filename, '.js'), ...process.argv.slice(2)];
+fs.appendFileSync('actions.log', JSON.stringify({ cwd: process.cwd(), args }) + '\\n');
+const say = (stream, line) => stream.write(line + '\\r\\n');
+const target = args[1] || '';
+if (target.includes('nothere')) {
+    say(process.stderr, "rig: error: 'nothere' (v1): cannot read 'X': no such file");
+    process.exitCode = 1;
+} else if (target.includes('usage')) {
+    say(process.stderr, 'usage: rig get URL@TAG [as NAME]');
+    say(process.stderr, '       rig remove NAME');
+    process.exitCode = 2;
+} else if (target.includes('slow')) {
+    process.stdout.write('starting\\r\\npartial');
+    setTimeout(() => fs.appendFileSync('actions-answered.log', JSON.stringify({ cwd: process.cwd(), args }) + '\\n'), 5000);
+} else if (target.includes('killed')) {
+    process.kill(process.pid, 'SIGTERM');
+} else if (target.includes('split')) {
+    const text = Buffer.from('rig: error: split\\u2026\\r\\n');
+    const cut = text.indexOf(0xe2) + 1;
+    process.stderr.write(text.subarray(0, cut));
+    setTimeout(() => process.stderr.write(text.subarray(cut)), 100);
+    process.exitCode = 1;
+} else if (args[0] === 'get') {
+    say(process.stdout, 'added json v0.1.0');
+} else if (args[0] === 'remove') {
+    say(process.stdout, 'removed ' + target + ' v0.1.0');
+} else if (fs.existsSync('fetched.txt')) {
+    process.stdout.write(fs.readFileSync('fetched.txt', 'utf8'));
+}
+`;
+
+// Puts the stand-in rig's get.js, remove.js and fetch.js in `dir`.
+function writeActionStandIns(dir) {
+    for (const command of ['get', 'remove', 'fetch']) fs.writeFileSync(path.join(dir, `${command}.js`), ACTION_STAND_IN);
+}
+
+// The command lines the stand-in rig ran in `dir`, in order, each the
+// list of its words, its command first, as `log` there has them:
+// actions.log, or actions-answered.log for the slow ones that answered.
+// Each ran in `dir` itself, which its directory says too.
+function actions(dir, log = 'actions.log') {
+    const file = path.join(dir, log);
+    if (!fs.existsSync(file)) return [];
+    return fs
+        .readFileSync(file, 'utf8')
+        .split('\n')
+        .filter((line) => line)
+        .map((line) => {
+            const { cwd, args } = JSON.parse(line);
+            assert.strictEqual(fs.realpathSync(cwd), fs.realpathSync(dir), `${args.join(' ')} ran in ${cwd}`);
+            return args;
+        });
+}
+
+// withStandIn for the actions: the folder has the stand-in rig's scripts,
+// and a cache of its own as RIG_CACHE, the view showing the folder's
+// project. `fn` gets the folder and the view. RIG_CACHE is put back after,
+// and the view refreshed for the next check.
+async function withActions(fn) {
+    const view = librariesView();
+    const saved = process.env.RIG_CACHE;
+    try {
+        await withStandIn(async (dir) => {
+            process.env.RIG_CACHE = path.join(dir, 'cache');
+            writeActionStandIns(dir);
+            view.refresh();
+            await fn(dir, view);
+        });
+    } finally {
+        if (saved === undefined) delete process.env.RIG_CACHE;
+        else process.env.RIG_CACHE = saved;
+        reset();
+        view.refresh();
+    }
+}
+
+const addLibrary = (element) => stub.registered['rig.addLibrary'](element);
+const removeLibrary = (element) => stub.registered['rig.removeLibrary'](element);
+const fetchLibraries = (element) => stub.registered['rig.fetchLibraries'](element);
+
+// Waits for every rig started so far, the stand-in actions and the live
+// check's, to have ended, so the folder can go.
+const rigsEnded = () => until('every rig ended', () => stub.rigs.every((rig) => rig.ended));
+
+check('Add runs rig get TARGET [as NAME] in the project\'s directory', async () => {
+    await withActions(async (dir) => {
+        // An open .rig file is checked again once the lock may have changed.
+        stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+        stub.inputs = ['file://../a/rig-json@v0.1.0', ''];
+        await addLibrary();
+        assert.deepStrictEqual(actions(dir), [['get', 'file://../a/rig-json@v0.1.0']]);
+        assert.deepStrictEqual(stub.output, [
+            `> ${process.execPath} get file://../a/rig-json@v0.1.0 (in ${dir})`,
+            'added json v0.1.0',
+        ]);
+        assert.strictEqual(stub.status, 'Rig: added json v0.1.0');
+        assert.strictEqual(stub.statusTimeout, 5000, 'the status bar message stays for 5 s');
+        assert.deepStrictEqual(stub.errors, []);
+        assert.deepStrictEqual(stub.progress.map((p) => p.options), [
+            { location: vscodeStub.ProgressLocation.Notification, title: 'Rig: rig get file://../a/rig-json@v0.1.0', cancellable: true },
+        ]);
+        await until('the open file checked again', () => calls(dir).length === 1);
+        assert.deepStrictEqual(calls(dir), [[path.join(dir, 'a.rig'), '--stdin']]);
+        await rigsEnded();
+
+        // A name: `as` and the name, two words, as rig takes them. The
+        // text typed is taken without blanks around it.
+        stub.documents = [];
+        stub.inputs = [' file://../a/rig-json@v0.1.0 ', ' j '];
+        await addLibrary();
+        assert.deepStrictEqual(actions(dir)[1], ['get', 'file://../a/rig-json@v0.1.0', 'as', 'j']);
+
+        // Escape, at either box: nothing runs.
+        stub.inputs = [undefined];
+        await addLibrary();
+        stub.inputs = ['file://x@v1', undefined];
+        await addLibrary();
+        assert.strictEqual(actions(dir).length, 2);
+        await rigsEnded();
+    });
+});
+
+check('Add\'s input boxes check the target and the name', async () => {
+    await withActions(async (dir) => {
+        stub.inputs = ['file://x@v1', undefined];
+        await addLibrary();
+        const [target, name] = stub.inputBoxes;
+        assert.strictEqual(target.placeHolder, 'https://github.com/WoozChucky/rig-json@v0.1.0');
+        const noTag = (text) => `'${text}' names no tag; write URL@TAG, as in rig get file://archives/rig-json@v0.1.0`;
+        assert.strictEqual(target.validateInput('file://vendor/rig-json'), noTag('file://vendor/rig-json'));
+        assert.strictEqual(target.validateInput('file://x@'), noTag('file://x@'));
+        assert.strictEqual(target.validateInput('ftp://x@v1'), "'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs");
+        assert.strictEqual(target.validateInput('file://my dir/rig-x@v1'), undefined);
+        assert.strictEqual(target.validateInput(' https://github.com/o/rig-x@release/1.0 '), undefined);
+        assert.strictEqual(name.validateInput(''), undefined);
+        assert.strictEqual(name.validateInput('json'), undefined);
+        assert.strictEqual(name.validateInput('x-y'), "'x-y' isn't a module's name");
+        assert.strictEqual(name.validateInput('program'), "'program' isn't a module's name: it names the program's own scope");
+        assert.strictEqual(name.validateInput('Preload'), "'Preload' is always rig's; choose another name");
+        assert.deepStrictEqual(actions(dir), []);
+    });
+});
+
+// Two workspace folders, `one` and `two`, each with the stand-in rig's
+// scripts, as the workspace's folders. `fn` gets their directories.
+async function withTwoFolders(dir, fn) {
+    const one = path.join(dir, 'one');
+    const two = path.join(dir, 'two');
+    for (const folder of [one, two]) {
+        fs.mkdirSync(folder);
+        writeActionStandIns(folder);
+    }
+    stub.folders = [fakeFolder(one), fakeFolder(two)];
+    await fn(one, two);
+}
+
+check('Add from a project node runs in that project; from the title with two projects it asks which', async () => {
+    await withActions(async (dir, view) => {
+        await withTwoFolders(dir, async (one, two) => {
+            view.refresh();
+            stub.inputs = ['file://x@v1', ''];
+            await addLibrary(view.getChildren()[1]);
+            assert.deepStrictEqual(stub.pickLists, []);
+            assert.deepStrictEqual([actions(one), actions(two)], [[], [['get', 'file://x@v1']]]);
+
+            // From the title or the Command Palette: which project, first.
+            stub.picks = ['one'];
+            stub.inputs = ['file://y@v1', ''];
+            await addLibrary();
+            assert.deepStrictEqual(stub.pickLists.map((items) => items.map((item) => item.label)), [['one', 'two']]);
+            assert.deepStrictEqual(actions(one), [['get', 'file://y@v1']]);
+            // Escape there asks nothing more.
+            stub.inputBoxes = [];
+            stub.picks = [undefined];
+            await addLibrary();
+            assert.deepStrictEqual(stub.inputBoxes, []);
+            assert.strictEqual(actions(one).length + actions(two).length, 2);
+            await rigsEnded();
+        });
+    });
+});
+
+const ACTIONS_LOCK =
+    'rig.lock 1\n' +
+    `json https://h/o/rig-json v0.1.0 ${sum('a')}\n` +
+    `sneaky https://h/o/rig-sneaky v1.0.0 ${sum('b')}\n` +
+    `utf8 https://h/o/rig-utf8 v1.2.0 ${sum('c')} via json\n`;
+
+check('Remove asks first, and runs rig remove NAME', async () => {
+    await withActions(async (dir, view) => {
+        fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
+        view.refresh();
+        const json = shownItem(view, 'json').element;
+        stub.answers = [undefined];
+        await removeLibrary(json);
+        assert.deepStrictEqual(stub.warnings, [
+            [
+                'Remove json v0.1.0 from rig.lock?',
+                { modal: true, detail: 'rig remove json takes it out, with the libraries only it needed. The cache keeps their files.' },
+                'Remove',
+            ],
+        ]);
+        assert.deepStrictEqual(actions(dir), []);
+        stub.answers = ['Remove'];
+        await removeLibrary(json);
+        assert.deepStrictEqual(actions(dir), [['remove', 'json']]);
+        assert.strictEqual(stub.status, 'Rig: removed json v0.1.0');
+        assert.deepStrictEqual(stub.progress.map((p) => p.options.title), ['Rig: rig remove json']);
+
+        // From the Command Palette: a list of the libraries rig get added,
+        // with no project's directory, as there's one.
+        stub.picks = ['sneaky'];
+        stub.answers = ['Remove'];
+        await removeLibrary();
+        assert.deepStrictEqual(
+            stub.pickLists.map((items) => items.map((item) => [item.label, item.description, item.detail])),
+            [[['json', 'v0.1.0', undefined], ['sneaky', 'v1.0.0', undefined]]],
+        );
+        assert.deepStrictEqual(actions(dir)[1], ['remove', 'sneaky']);
+
+        // A library brought in via another isn't removed by itself: no
+        // menu offers it, and the command says why.
+        stub.warnings = [];
+        await removeLibrary(shownItem(view, 'utf8').element);
+        assert.deepStrictEqual(stub.errors, ['Rig: utf8 v1.2.0 is needed by json; rig remove takes it out once nothing needs it.']);
+        assert.deepStrictEqual(stub.warnings, []);
+        assert.strictEqual(actions(dir).length, 2);
+        await rigsEnded();
+    });
+});
+
+check('Remove from the Command Palette with two projects lists both\'s libraries, with their directories', async () => {
+    await withActions(async (dir, view) => {
+        await withTwoFolders(dir, async (one, two) => {
+            fs.writeFileSync(path.join(one, 'rig.lock'), ACTIONS_LOCK);
+            fs.writeFileSync(path.join(two, 'rig.lock'), `rig.lock 1\npng https://h/o/rig-png v1.0.0 ${sum('d')}\n`);
+            stub.picks = ['png'];
+            stub.answers = ['Remove'];
+            await removeLibrary();
+            assert.deepStrictEqual(
+                stub.pickLists.map((items) => items.map((item) => [item.label, item.description, item.detail])),
+                [[['json', 'v0.1.0', one], ['sneaky', 'v1.0.0', one], ['png', 'v1.0.0', two]]],
+            );
+            assert.deepStrictEqual([actions(one), actions(two)], [[], [['remove', 'png']]]);
+
+            // From a library under the second project's node: in that
+            // project, with nothing asked.
+            stub.answers = ['Remove'];
+            await removeLibrary(shownItem(view, 'png').element);
+            assert.strictEqual(stub.pickLists.length, 1);
+            assert.deepStrictEqual([actions(one), actions(two)], [[], [['remove', 'png'], ['remove', 'png']]]);
+
+            // No lock names a library rig get added: nothing to pick.
+            for (const folder of [one, two]) fs.writeFileSync(path.join(folder, 'rig.lock'), 'rig.lock 1\n');
+            stub.pickLists = [];
+            await removeLibrary();
+            assert.deepStrictEqual(stub.errors, ['Rig: no rig.lock shown names a library rig get added.']);
+            assert.deepStrictEqual(stub.pickLists, []);
+            assert.strictEqual(actions(one).length + actions(two).length, 2);
+            await rigsEnded();
+        });
+    });
+});
+
+check('Fetch runs rig fetch, and says when there was nothing to fetch', async () => {
+    await withActions(async (dir, view) => {
+        fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
+        view.refresh();
+        await fetchLibraries();
+        assert.deepStrictEqual(actions(dir), [['fetch']]);
+        assert.strictEqual(stub.status, 'Rig: every library is in the cache');
+        assert.strictEqual(stub.statusTimeout, 5000);
+        assert.deepStrictEqual(stub.errors, []);
+        assert.deepStrictEqual(stub.progress.map((p) => p.options.title), ['Rig: rig fetch']);
+
+        // What it fetched: its first line, and every line in the output
+        // channel, the last one too, though no line break ends it. The
+        // view looks in the cache again after it: given the project's
+        // node, Fetch reads nothing before rig runs, so the tree put in
+        // the cache meanwhile is seen only then.
+        const json = () => shownItem(view, 'json').item.description;
+        makeTree(dir, { cache: { [sum('a')]: { 'module.rig': '' } } });
+        assert.strictEqual(json(), `v0.1.0${NOT_CACHED}`);
+        fs.writeFileSync(path.join(dir, 'fetched.txt'), 'fetched json v0.1.0\r\nfetched sneaky v1.0.0');
+        stub.output = [];
+        await fetchLibraries({ project: view.projects[0] });
+        assert.strictEqual(stub.status, 'Rig: fetched json v0.1.0');
+        assert.strictEqual(stub.statusTimeout, 5000);
+        assert.deepStrictEqual(stub.output.slice(1), ['fetched json v0.1.0', 'fetched sneaky v1.0.0']);
+        assert.strictEqual(json(), 'v0.1.0');
+        await rigsEnded();
+    });
+});
+
+check('Fetch runs in a project node\'s project, or in the one with a rig.lock, or asks which', async () => {
+    await withActions(async (dir, view) => {
+        await withTwoFolders(dir, async (one, two) => {
+            // Neither has a lock: nothing to fetch, which is said, with
+            // nothing asked and no rig run.
+            await fetchLibraries();
+            assert.deepStrictEqual(stub.errors, ["Rig: no project shown has a rig.lock, so there's nothing to fetch; Add Library makes one."]);
+            assert.deepStrictEqual([stub.pickLists, stub.rigs], [[], []]);
+
+            // Only two has a lock: one has nothing to fetch, so two is
+            // the project, and nothing is asked.
+            fs.writeFileSync(path.join(two, 'rig.lock'), ACTIONS_LOCK);
+            await fetchLibraries();
+            assert.deepStrictEqual(stub.pickLists, []);
+            assert.deepStrictEqual([actions(one), actions(two)], [[], [['fetch']]]);
+
+            // Both have one: which, first.
+            fs.writeFileSync(path.join(one, 'rig.lock'), ACTIONS_LOCK);
+            stub.picks = ['one'];
+            await fetchLibraries();
+            assert.deepStrictEqual(stub.pickLists.map((items) => items.map((item) => [item.label, item.description])), [
+                [['one', one], ['two', two]],
+            ]);
+            assert.deepStrictEqual(actions(one), [['fetch']]);
+
+            // From a project's node: its project, with nothing asked.
+            await fetchLibraries(view.getChildren()[1]);
+            assert.strictEqual(stub.pickLists.length, 1);
+            assert.deepStrictEqual(actions(two), [['fetch'], ['fetch']]);
+            await rigsEnded();
+        });
+    });
+});
+
+// An action finds rig as for a file of its project's workspace folder: that
+// folder's bin/rig before another folder's, and ${workspaceFolder} in
+// rig.compilerPath is that folder. Here each folder has a bin/rig, which
+// starts Node in its place: the stand-in.
+check('an action runs the rig of its project\'s workspace folder', async () => {
+    await withActions(async (dir, view) => {
+        await withTwoFolders(dir, async (one, two) => {
+            const rigs = [one, two].map((folder) => path.join(folder, 'bin', process.platform === 'win32' ? 'rig.exe' : 'rig'));
+            for (const rig of rigs) {
+                fs.mkdirSync(path.dirname(rig));
+                fs.writeFileSync(rig, '', { mode: 0o755 });
+            }
+            const child_process = require('child_process');
+            const spawn = child_process.spawn;
+            const started = [];
+            child_process.spawn = (program, ...rest) => {
+                started.push(program);
+                return spawn.call(child_process, rigs.includes(program) ? process.execPath : program, ...rest);
+            };
+            try {
+                view.refresh();
+                for (const setting of ['', '${workspaceFolder}/bin/rig']) {
+                    stub.compilerPath = setting;
+                    await fetchLibraries(view.getChildren()[1]);
+                }
+            } finally {
+                child_process.spawn = spawn;
+            }
+            assert.deepStrictEqual(stub.errors, []);
+            assert.deepStrictEqual(started, [rigs[1], rigs[1]]);
+            assert.deepStrictEqual([actions(one), actions(two)], [[], [['fetch'], ['fetch']]]);
+            await rigsEnded();
+        });
+    });
+});
+
+// A file of a nested project, whose src has a lock of its own, as
+// tests/build/workspace_project has: the view shows that project, and the
+// actions run there, not in the workspace folder.
+check('the actions run in a nested project\'s directory', async () => {
+    await withActions(async (dir) => {
+        const src = path.join(dir, 'src');
+        fs.mkdirSync(src);
+        writeActionStandIns(src);
+        fs.writeFileSync(path.join(src, 'rig.lock'), ACTIONS_LOCK);
+        stub.document = fakeDocument(path.join(src, 'a.rig'), 'main :: () {}\n');
+        stub.inputs = ['file://x@v1', ''];
+        await addLibrary();
+        await fetchLibraries();
+        assert.deepStrictEqual(stub.pickLists, []);
+        assert.deepStrictEqual([actions(dir), actions(src)], [[], [['get', 'file://x@v1'], ['fetch']]]);
+        await rigsEnded();
+    });
+});
+
+check('with no project, Add and Fetch say what to open', async () => {
+    await withActions(async (dir, view) => {
+        stub.folders = [];
+        view.refresh();
+        await addLibrary();
+        await fetchLibraries();
+        const none = 'Rig: open a folder, or a file of a Rig project, to manage its libraries.';
+        assert.deepStrictEqual(stub.errors, [none, none]);
+        assert.deepStrictEqual([stub.inputBoxes, stub.rigs], [[], []]);
+    });
+});
+
+check('a failing action shows rig\'s error, and Show Output', async () => {
+    await withActions(async (dir, view) => {
+        // After it too, the view is read again, and the open file checked
+        // again. From the project's node, Add reads nothing before rig
+        // runs, so the lock written meanwhile is seen only after.
+        stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+        fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
+        stub.inputs = ['file://../nothere@v1', ''];
+        stub.answers = ['Show Output'];
+        await addLibrary({ project: view.projects[0] });
+        assert.deepStrictEqual(stub.errors, ["Rig: 'nothere' (v1): cannot read 'X': no such file"]);
+        assert.deepStrictEqual(stub.errorButtons, [['Show Output']]);
+        await settle();
+        assert.strictEqual(stub.outputShown, true);
+        assert.deepStrictEqual(stub.output.slice(1), [
+            "rig: error: 'nothere' (v1): cannot read 'X': no such file",
+            'rig exited with status 1',
+        ]);
+        assert.strictEqual(stub.status, undefined);
+        assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json', 'sneaky']);
+        await until('the open file checked again', () => calls(dir).length === 1);
+        await rigsEnded();
+        stub.documents = [];
+
+        // No error line: rig's usage, say.
+        stub.errors = [];
+        stub.inputs = ['file://usage@v1', ''];
+        await addLibrary();
+        assert.deepStrictEqual(stub.errors, ['Rig: rig get failed (status 2); see the output channel Rig.']);
+
+        // A character rig's output has split across two reads is whole.
+        stub.errors = [];
+        stub.inputs = ['file://split@v1', ''];
+        await addLibrary();
+        assert.deepStrictEqual(stub.errors, ['Rig: split…']);
+        assert.ok(stub.output.includes('rig: error: split…'), stub.output.join('\n'));
+
+        // No rig: the button to the setting, and nothing runs.
+        stub.errors = [];
+        stub.compilerPath = path.join(dir, 'no-such-rig');
+        await fetchLibraries();
+        assert.strictEqual(stub.errors.length, 1, stub.errors.join('\n'));
+        assert.match(stub.errors[0], /^Rig: .*rig\.compilerPath/);
+        assert.deepStrictEqual(stub.errorButtons[stub.errorButtons.length - 1], ['Open Settings']);
+        assert.strictEqual(actions(dir).length, 3);
+
+        // A rig Node can't start: said as the other commands say it.
+        await withUnstartable(dir, async (program) => {
+            stub.errors = [];
+            stub.compilerPath = program;
+            await fetchLibraries();
+            assert.strictEqual(stub.errors.length, 1, stub.errors.join('\n'));
+            assert.ok(stub.errors[0].startsWith(`Rig: couldn't run ${program}`), stub.errors[0]);
+        });
+
+        // A rig a signal ended, with no error line: said so. Only Linux
+        // ends a process with a signal.
+        if (process.platform !== 'win32') {
+            stub.errors = [];
+            stub.compilerPath = process.execPath;
+            stub.inputs = ['file://killed@v1', ''];
+            await addLibrary();
+            assert.strictEqual(stub.output[stub.output.length - 1], 'rig was killed by SIGTERM');
+            assert.deepStrictEqual(stub.errors, ['Rig: rig get failed (killed by SIGTERM); see the output channel Rig.']);
+        }
+        await rigsEnded();
+    });
+});
+
+check('cancelling an action ends rig', async () => {
+    await withActions(async (dir, view) => {
+        stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+        stub.inputs = ['file://../slow@v1', ''];
+        const adding = addLibrary();
+        await until('rig started', () => actions(dir).length === 1);
+        // Meanwhile, the lock changed: the view reads it again after, and
+        // the open file is checked again.
+        fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
+        stub.progress[0].cancel();
+        await adding;
+        assert.ok(stub.rigs[0].ended, 'the action ended before rig did');
+        assert.deepStrictEqual(actions(dir, 'actions-answered.log'), []);
+        assert.strictEqual(stub.output[stub.output.length - 1], 'rig get was stopped');
+        assert.deepStrictEqual(stub.errors, []);
+        assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json', 'sneaky']);
+        await until('the open file checked again', () => calls(dir).length === 1);
+        await rigsEnded();
+    });
+});
+
+// rig get and rig remove write the lock, which the watcher then reports, a
+// moment after the action has checked the open files again. The view is
+// read again, but the files aren't checked a second time for a lock as the
+// action left it: only for a change after that.
+check('the lock as an action left it doesn\'t check the open files again', async () => {
+    const view = librariesView();
+    // How many times the open files were all checked again.
+    let rechecks = 0;
+    const refreshAll = view.live.refreshAll.bind(view.live);
+    view.live.refreshAll = () => {
+        rechecks++;
+        refreshAll();
+    };
+    try {
+        await withActions(async (dir) => {
+            const lock = path.join(dir, 'rig.lock');
+            fs.writeFileSync(lock, ACTIONS_LOCK);
+            stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+            const changed = () => fire('watch:change:**/rig.lock', fileUri(lock));
+            // The change reported before the action ends, as it may be,
+            // and after: neither checks the files again.
+            const withProgress = vscodeStub.window.withProgress;
+            vscodeStub.window.withProgress = (options, task) =>
+                withProgress(options, task).then((result) => {
+                    changed();
+                    return result;
+                });
+            try {
+                stub.inputs = ['file://x@v1', ''];
+                await addLibrary();
+            } finally {
+                vscodeStub.window.withProgress = withProgress;
+            }
+            assert.strictEqual(rechecks, 1);
+            changed();
+            await sleep(400);
+            assert.strictEqual(rechecks, 1, 'the open files were checked again for the lock the action left');
+            // Changed after: checked again, and so when it's back as the
+            // action left it, since they were checked against the other.
+            fs.writeFileSync(lock, 'rig.lock 1\n');
+            changed();
+            await until('the open files checked again', () => rechecks === 2);
+            fs.writeFileSync(lock, ACTIONS_LOCK);
+            changed();
+            await until('the open files checked once more', () => rechecks === 3);
+
+            // Another project's lock, changed to the text the action left
+            // in this one, as a terminal's rig remove might: a change, and
+            // so checked again.
+            stub.inputs = ['file://x@v1', ''];
+            await addLibrary();
+            assert.strictEqual(rechecks, 4);
+            const other = path.join(dir, 'other', 'rig.lock');
+            fs.mkdirSync(path.dirname(other));
+            fs.writeFileSync(other, ACTIONS_LOCK);
+            fire('watch:change:**/rig.lock', fileUri(other));
+            await until('the open files checked again for another lock', () => rechecks === 5);
+            await rigsEnded();
+        });
+    } finally {
+        delete view.live.refreshAll;
+    }
+});
+
+check('one action at a time', async () => {
+    await withActions(async (dir) => {
+        fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
+        stub.inputs = ['file://../slow@v1', ''];
+        const adding = addLibrary();
+        await until('rig started', () => actions(dir).length === 1);
+        await fetchLibraries();
+        await addLibrary();
+        assert.deepStrictEqual(stub.warnings, [['Rig: rig get is still running.'], ['Rig: rig get is still running.']]);
+        assert.strictEqual(stub.inputBoxes.length, 2, 'the second Add asked for a library');
+        assert.strictEqual(actions(dir).length, 1);
+        stub.progress[0].cancel();
+        await adding;
+        // Once it's ended, another runs.
+        await fetchLibraries();
+        assert.deepStrictEqual(actions(dir).map((args) => args[0]), ['get', 'fetch']);
+        await rigsEnded();
+
+        // An Add whose input box was open when another action started,
+        // and is answered while that one's rig runs: it was let through
+        // before, so it's refused as it would start its rig.
+        let answer;
+        const answered = new Promise((resolve) => (answer = resolve));
+        const showInputBox = vscodeStub.window.showInputBox;
+        let held = false;
+        vscodeStub.window.showInputBox = () => {
+            vscodeStub.window.showInputBox = showInputBox;
+            held = true;
+            return answered;
+        };
+        stub.warnings = [];
+        let waiting;
+        try {
+            waiting = addLibrary();
+            await until('the input box held', () => held);
+        } finally {
+            vscodeStub.window.showInputBox = showInputBox;
+        }
+        stub.inputs = ['file://../slow@v1', '', ''];
+        const slow = addLibrary();
+        await until('rig started', () => actions(dir).length === 3);
+        answer('file://x@v1');
+        await waiting;
+        assert.deepStrictEqual(stub.warnings, [['Rig: rig get is still running.']]);
+        assert.strictEqual(actions(dir).length, 3);
+        stub.progress[stub.progress.length - 1].cancel();
+        await slow;
+        await rigsEnded();
+    });
+});
+
+// Disposing of the view, with the extension, ends an action's rig, and the
+// action then says and starts nothing: no error, no refresh, no check of
+// the open files, and none of what rig printed last goes to the output
+// channel, which is disposed of first, and so would throw. An action asked
+// for before, whose input box is answered after, starts no rig either. A
+// second activation, on a context of its own, runs a slow Add, and is
+// disposed of while its rig runs, and another Add's input box is open.
+check('disposing of the view ends an action\'s rig, and nothing follows', async () => {
+    const { activate } = loadExtension();
+    const collection = activated.collections.rig;
+    const firstView = activated.treeViews.rigLibraries;
+    const channel = activated.channels.Rig;
+    const commands = { ...stub.registered };
+    await withActions(async (dir) => {
+        const context = { subscriptions: [] };
+        const showInputBox = vscodeStub.window.showInputBox;
+        const first = activated.watchers.length;
+        try {
+            activate(context);
+            // An open file, which a check after the action would check.
+            stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+            // An Add whose first input box is held open.
+            let answer;
+            const answered = new Promise((resolve) => (answer = resolve));
+            let held = false;
+            vscodeStub.window.showInputBox = () => {
+                vscodeStub.window.showInputBox = showInputBox;
+                held = true;
+                return answered;
+            };
+            const waiting = addLibrary();
+            await until('the input box held', () => held);
+            stub.inputs = ['file://../slow@v1', ''];
+            const adding = addLibrary();
+            await until('rig started', () => actions(dir).length === 1);
+            // rig's first line is in; the start of its next one, which has
+            // no line break, is written only once its output ends.
+            await until('rig\'s first line', () => stub.output.includes('starting'));
+            for (const subscription of context.subscriptions) subscription.dispose();
+            for (const watcher of activated.watchers.slice(first)) assert.ok(watcher.disposed, `${watcher.name} outlives the view`);
+            delete stub.contexts['rig.libraries.state'];
+            await adding;
+            stub.inputs = [''];
+            answer('file://x@v1');
+            await waiting;
+            await sleep(500);
+            assert.deepStrictEqual(actions(dir, 'actions-answered.log'), []);
+            assert.strictEqual(stub.rigs.length, 1, 'a rig started after the action');
+            assert.ok(stub.rigs[0].ended, 'the action ended before rig did');
+            assert.ok(!stub.output.includes('partial'), 'rig\'s last line was written after the view was disposed of');
+            assert.deepStrictEqual(stub.errors, []);
+            assert.strictEqual(stub.contexts['rig.libraries.state'], undefined, 'the view was refreshed');
+        } finally {
+            vscodeStub.window.showInputBox = showInputBox;
+            // The first activation's collection, view, channel and commands
+            // are the ones the other checks read and run.
+            activated.collections.rig = collection;
+            activated.treeViews.rigLibraries = firstView;
+            activated.channels.Rig = channel;
+            stub.registered = commands;
+        }
+    });
+});
+
+check('the library commands refuse in an untrusted workspace', async () => {
+    await withActions(async (dir, view) => {
+        fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
+        view.refresh();
+        stub.trusted = false;
+        const json = shownItem(view, 'json').element;
+        stub.answers = ['Manage Workspace Trust', 'Manage Workspace Trust', undefined];
+        await addLibrary();
+        await removeLibrary(json);
+        await fetchLibraries();
+        const refusal = 'Rig: managing libraries runs rig, which needs a trusted workspace. The Libraries view still lists them.';
+        assert.deepStrictEqual(stub.errors, [refusal, refusal, refusal]);
+        assert.deepStrictEqual(stub.errorButtons, [['Manage Workspace Trust'], ['Manage Workspace Trust'], ['Manage Workspace Trust']]);
+        await settle();
+        assert.deepStrictEqual(stub.commands, [['workbench.trust.manage'], ['workbench.trust.manage']]);
+        assert.deepStrictEqual([stub.inputBoxes, stub.warnings, stub.pickLists, stub.rigs], [[], [], [], []]);
+        assert.deepStrictEqual(actions(dir), []);
+    });
+});
+
+// --- The Libraries view's actions, with the real rig -----------------------
+//
+// The stand-in can't tell whether rig takes what the actions give it. This
+// runs the rig this repository built (realRig) against libraries in
+// archives this file writes, behind file:// URLs: no network, and a cache
+// of its own.
+
+// A .tar.gz of `entries`, each [PATH, TEXT], or [PATH, null] for a
+// directory, written as POSIX ustar, which rig reads (spec 10.9, The
+// archive): a 512-byte header for each, its fields octal numbers, its
+// checksum the sum of its bytes with that field's spaces, then the file's
+// bytes padded to 512, and two blocks of zeros at the end.
+function tarGz(entries) {
+    const zlib = require('zlib');
+    const blocks = [];
+    for (const [name, text] of entries) {
+        const body = Buffer.from(text === null ? '' : text);
+        const header = Buffer.alloc(512);
+        const put = (offset, value) => header.write(value, offset, 'latin1');
+        const octal = (n, width) => `${n.toString(8).padStart(width - 1, '0')}\0`;
+        put(0, name);
+        put(100, octal(text === null ? 0o755 : 0o644, 8));
+        put(108, octal(0, 8));
+        put(116, octal(0, 8));
+        put(124, octal(body.length, 12));
+        put(136, octal(0, 12));
+        put(148, ' '.repeat(8));
+        put(156, text === null ? '5' : '0');
+        put(257, 'ustar\0');
+        put(263, '00');
+        put(148, `${header.reduce((total, byte) => total + byte, 0).toString(8).padStart(6, '0')}\0 `);
+        blocks.push(header, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+    }
+    blocks.push(Buffer.alloc(1024));
+    return zlib.gzipSync(Buffer.concat(blocks));
+}
+
+// The checksum of a library whose tree is `files`, { PATH: TEXT }, by spec
+// 10.9's recipe: the SHA-256 of a line for each file, its bytes' SHA-256 in
+// hex, two spaces and its path, the lines sorted by their paths' bytes.
+function treeChecksum(files) {
+    const crypto = require('crypto');
+    const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
+    const lines = Object.keys(files)
+        .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+        .map((file) => `${sha256(files[file])}  ${file}\n`);
+    return `sha256-${sha256(lines.join(''))}`;
+}
+
+// Two libraries' archives, under `dir`: json v0.1.0, DIR/rig-json/v0.1.0.tar.gz,
+// whose lock names utf8 v1.2.0 by file://../rig-utf8 (from json's own
+// directory), and utf8, DIR/rig-utf8/v1.2.0.tar.gz. Each has its module.rig
+// and its rig.lock, naming its module, in one top directory. Gives their
+// checksums.
+function libraryArchives(dir) {
+    const utf8 = {
+        'module.rig': 'utf8_valid :: (s: string) -> bool { return true; }\n',
+        'rig.lock': 'rig.lock 1\nmodule utf8\n',
+    };
+    const json = {
+        'module.rig': '#import "utf8";\n\njson_valid :: (s: string) -> bool { return utf8_valid(s); }\n',
+        'rig.lock': `rig.lock 1\nmodule json\nutf8 file://../rig-utf8 v1.2.0 ${treeChecksum(utf8)}\n`,
+    };
+    for (const [name, tag, files] of [['json', 'v0.1.0', json], ['utf8', 'v1.2.0', utf8]]) {
+        const top = `rig-${name}-${tag}`;
+        const entries = [[`${top}/`, null], ...Object.entries(files).map(([file, text]) => [`${top}/${file}`, text])];
+        fs.mkdirSync(path.join(dir, `rig-${name}`), { recursive: true });
+        fs.writeFileSync(path.join(dir, `rig-${name}`, `${tag}.tar.gz`), tarGz(entries));
+    }
+    return { json: treeChecksum(json), utf8: treeChecksum(utf8) };
+}
+
+check('the actions work with the real rig against file:// archives, offline', async () => {
+    const rig = realRig();
+    const view = librariesView();
+    const saved = process.env.RIG_CACHE;
+    try {
+        await withAsyncScratch(async (dir) => {
+            const project = path.join(dir, 'project');
+            const cache = path.join(dir, 'cache');
+            fs.mkdirSync(project);
+            const sums = libraryArchives(path.join(dir, 'archives'));
+            process.env.RIG_CACHE = cache;
+            reset();
+            stub.folders = [fakeFolder(project)];
+            stub.compilerPath = rig;
+            view.refresh();
+            const lock = path.join(project, 'rig.lock');
+            const tree = () =>
+                shownItems(view).map((item) => [item.label, item.description, (item.children || []).map((c) => [c.label, c.description])]);
+
+            // 1. Add: json, and utf8, which json's lock names.
+            stub.inputs = ['file://../archives/rig-json@v0.1.0', ''];
+            await addLibrary();
+            assert.deepStrictEqual(stub.errors, [], stub.output.join('\n'));
+            assert.ok(stub.output.includes('added json v0.1.0'), stub.output.join('\n'));
+            assert.ok(stub.output.includes('added utf8 v1.2.0 via json'), stub.output.join('\n'));
+            assert.deepStrictEqual(tree(), [['json', 'v0.1.0', [['utf8', 'v1.2.0 · via json']]]]);
+
+            // 2. The cache cleared: both marked.
+            for (const sum of Object.values(sums)) fs.rmSync(path.join(cache, sum), { recursive: true });
+            view.refresh();
+            assert.deepStrictEqual(tree(), [['json', `v0.1.0${NOT_CACHED}`, [['utf8', `v1.2.0 · via json${NOT_CACHED}`]]]]);
+
+            // 3. Fetch puts them back.
+            stub.output = [];
+            await fetchLibraries();
+            assert.deepStrictEqual(stub.errors, [], stub.output.join('\n'));
+            assert.ok(stub.output.includes('fetched json v0.1.0'), stub.output.join('\n'));
+            assert.ok(stub.output.includes('fetched utf8 v1.2.0'), stub.output.join('\n'));
+            assert.deepStrictEqual(tree(), [['json', 'v0.1.0', [['utf8', 'v1.2.0 · via json']]]]);
+
+            // 4. A library that isn't there: rig's error, and the lock as it was.
+            const before = fs.readFileSync(lock);
+            stub.inputs = ['file://../archives/rig-nothere@v1', ''];
+            await addLibrary();
+            assert.strictEqual(stub.errors.length, 1, stub.errors.join('\n'));
+            assert.match(stub.errors[0], /^Rig: .*cannot read/);
+            assert.ok(fs.readFileSync(lock).equals(before), 'the lock changed');
+
+            // 5. Remove json, and utf8 goes with it.
+            stub.answers = ['Remove'];
+            await removeLibrary(shownItem(view, 'json').element);
+            assert.ok(stub.output.includes('removed json v0.1.0'), stub.output.join('\n'));
+            assert.deepStrictEqual(tree(), [['rig.lock names no libraries', undefined, []]]);
+        });
+    } finally {
+        if (saved === undefined) delete process.env.RIG_CACHE;
+        else process.env.RIG_CACHE = saved;
+        reset();
+        view.refresh();
+    }
+});
+
 // --- Debugging, with a stand-in compiler ------------------------------------
 //
 // The `rig` debug type: its provider builds the file with the build task and
@@ -4477,15 +7523,20 @@ check('rig.debugFile starts the rig configuration, which resolves to the platfor
 
 (async () => {
     let failed = 0;
+    let skipped = 0;
     for (const { name, fn } of checks) {
         try {
             await fn();
             console.log(`ok    ${name}`);
         } catch (e) {
-            failed++;
-            console.log(`FAIL  ${name}\n      ${String(e.message).split('\n').join('\n      ')}`);
+            const skip = e instanceof Skipped;
+            if (skip) skipped++;
+            else failed++;
+            console.log(`${skip ? 'skip' : 'FAIL'}  ${name}\n      ${String(e.message).split('\n').join('\n      ')}`);
         }
     }
-    console.log(failed ? `${failed} of ${checks.length} checks failed` : `all ${checks.length} checks passed`);
+    const ran = checks.length - skipped;
+    const summary = failed ? `${failed} of ${ran} checks failed` : `all ${ran} checks passed`;
+    console.log(skipped ? `${summary}, ${skipped} skipped` : summary);
     process.exitCode = failed ? 1 : 0;
 })();
