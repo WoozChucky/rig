@@ -2800,7 +2800,7 @@ check('extension.js requires only vscode, Node\'s built-in modules and its own',
     const builtIn = ['child_process', 'crypto', 'path', 'fs', 'os'];
     const required = requires('extension.js');
     assert.ok(required.includes('vscode'), 'extension.js never requires vscode');
-    assert.deepStrictEqual(ownModules(), ['debug.js', 'diagnostics.js', 'program.js']);
+    assert.deepStrictEqual(ownModules(), ['debug.js', 'diagnostics.js', 'libraries.js', 'program.js']);
     for (const name of required) {
         assert.ok(name === 'vscode' || name.startsWith('./') || builtIn.includes(name), `extension.js requires '${name}'`);
     }
@@ -2912,6 +2912,9 @@ class EventEmitter {
     fire(value) {
         for (const listener of this.listeners) listener(value);
     }
+    dispose() {
+        this.listeners = [];
+    }
 }
 
 const fileUri = (p) => ({ scheme: 'file', fsPath: path.resolve(p), toString: () => `file://${p}` });
@@ -2944,6 +2947,7 @@ function reset() {
         searches: [],            // findFiles' calls: the arguments of each
         rigs: [],                // the stand-in compilers started (withStandIn): { cwd, args, ended }
         output: [],              // the lines written to the output channel Rig
+        contexts: {},            // the context keys set with setContext, by name
     });
 }
 reset();
@@ -2952,8 +2956,10 @@ reset();
 // of VS Code's events, by the event's name, the task provider, the debug
 // configuration providers, by debug type, the diagnostic collections it
 // made, by name, each a Map from a document's uri (as a string) to its
-// diagnostics, the file system watchers it made, the output channels it
-// made, by name (each writes its lines to stub.output), and its context.
+// diagnostics, the file system watchers it made (and those made since),
+// the output channels it made, by name (each writes its lines to
+// stub.output), the tree data providers of the views it made, by the
+// view's id, and its context.
 const activated = {
     listeners: {},
     taskProvider: null,
@@ -2961,6 +2967,7 @@ const activated = {
     collections: {},
     watchers: [],
     channels: {},
+    treeViews: {},
     context: null,
 };
 
@@ -3017,11 +3024,52 @@ function rigFiles(dir) {
     return found.sort().reverse();
 }
 
+// The files that make a workspace a Rig one under `dir`, at any depth but
+// none under a .build directory: each rig.lock and .rig file.
+function rigWorkspaceFiles(dir) {
+    const found = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+            if (entry.name !== '.build') found.push(...rigWorkspaceFiles(file));
+        } else if (entry.name === 'rig.lock' || /\.rig$/i.test(entry.name)) {
+            found.push(file);
+        }
+    }
+    return found;
+}
+
+// A tree view's item, as VS Code's TreeItem holds it: a label and whether
+// it's collapsed, and the rest set on it.
+class TreeItem {
+    constructor(label, collapsibleState = 0) {
+        Object.assign(this, { label, collapsibleState });
+    }
+}
+
+// An icon of the theme's, by its id, in a colour of the theme's (a
+// ThemeColor), if any.
+class ThemeIcon {
+    constructor(id, color) {
+        Object.assign(this, { id, color });
+    }
+}
+
+class ThemeColor {
+    constructor(id) {
+        this.id = id;
+    }
+}
+
 const vscodeStub = {
     EventEmitter,
     Position,
     Range,
     RelativePattern,
+    TreeItem,
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    ThemeIcon,
+    ThemeColor,
     Diagnostic: class {
         constructor(range, message, severity) {
             Object.assign(this, { range, message, severity });
@@ -3086,11 +3134,18 @@ const vscodeStub = {
                 return fallback;
             },
         }),
-        // Each call is recorded in stub.searches. An exclude argument is
-        // recorded but not applied: VS Code would apply it instead of the
-        // setting files.exclude.
+        // Each call is recorded in stub.searches. A RelativePattern finds
+        // the .rig files under its base, and an exclude argument is recorded
+        // but not applied: VS Code would apply it instead of the setting
+        // files.exclude. A glob alone is the Libraries view's search of
+        // every folder for a Rig workspace's files, the one glob it takes,
+        // whose exclude, the .build directories, is applied, and its limit.
         findFiles: async (include, ...rest) => {
             stub.searches.push([include, ...rest]);
+            if (typeof include === 'string') {
+                assert.deepStrictEqual([include, ...rest], ['**/{rig.lock,*.rig}', '**/.build/**', 1]);
+                return stub.folders.flatMap((f) => rigWorkspaceFiles(f.uri.fsPath)).slice(0, rest[1]).map(fileUri);
+            }
             const base = include.base.uri ? include.base.uri.fsPath : include.base.fsPath;
             return rigFiles(base).map(fileUri);
         },
@@ -3098,14 +3153,36 @@ const vscodeStub = {
             readFile: (uri) => fs.promises.readFile(uri.fsPath),
         },
         // Each watcher made is recorded in activated.watchers, with its glob
-        // pattern.
+        // pattern, and its name, by which its events are fired: the live
+        // check's, '**/*.rig', fires fsCreate, fsChange and fsDelete, and
+        // any other fires watch:create:NAME, watch:change:NAME and
+        // watch:delete:NAME, its name the glob, or DIR|GLOB for a
+        // RelativePattern. Disposing of one sets its `disposed`, and takes
+        // its listeners away, as VS Code's watcher sends no more events.
         createFileSystemWatcher: (pattern) => {
+            const name =
+                typeof pattern === 'string' ? pattern : `${(pattern.base.uri || pattern.base).fsPath}|${pattern.pattern}`;
+            const events =
+                name === '**/*.rig'
+                    ? ['fsCreate', 'fsChange', 'fsDelete']
+                    : ['create', 'change', 'delete'].map((event) => `watch:${event}:${name}`);
+            const subscriptions = [];
+            const on = (event) => (listener) => {
+                const subscription = listen(event)(listener);
+                subscriptions.push(subscription);
+                return subscription;
+            };
             const watcher = {
                 pattern,
-                onDidCreate: listen('fsCreate'),
-                onDidChange: listen('fsChange'),
-                onDidDelete: listen('fsDelete'),
-                dispose() {},
+                name,
+                disposed: false,
+                onDidCreate: on(events[0]),
+                onDidChange: on(events[1]),
+                onDidDelete: on(events[2]),
+                dispose() {
+                    watcher.disposed = true;
+                    for (const subscription of subscriptions) subscription.dispose();
+                },
             };
             activated.watchers.push(watcher);
             return watcher;
@@ -3135,6 +3212,13 @@ const vscodeStub = {
             activated.channels[name] = channel;
             return channel;
         },
+        // The view's tree data provider is recorded, by the view's id.
+        createTreeView: (id, options) => {
+            activated.treeViews[id] = options.treeDataProvider;
+            return { dispose() {} };
+        },
+        onDidChangeActiveTextEditor: listen('activeEditor'),
+        onDidChangeWindowState: listen('windowState'),
     },
     commands: {
         registerCommand: (name, fn) => {
@@ -3142,7 +3226,14 @@ const vscodeStub = {
             stub.registered[name] = fn;
             return { dispose() {} };
         },
+        // setContext sets a context key, in stub.contexts; every other
+        // command is recorded in stub.commands, and does what stub.onCommand
+        // does.
         executeCommand: (...args) => {
+            if (args[0] === 'setContext') {
+                stub.contexts[args[1]] = args[2];
+                return Promise.resolve();
+            }
             stub.commands.push(args);
             return Promise.resolve(stub.onCommand(...args));
         },
@@ -3221,6 +3312,16 @@ function withScratch(fn) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rig-vscode-check-'));
     try {
         return fn(dir);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+// withScratch for an async fn: the directory is removed once it's done.
+async function withAsyncScratch(fn) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rig-vscode-check-'));
+    try {
+        return await fn(dir);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -4567,6 +4668,7 @@ check('a check overtaken between two rigs starts no other and searches no more',
 check('disposing of the live check stops a search', async () => {
     const { activate } = loadExtension();
     const collection = activated.collections.rig;
+    const libraries = activated.treeViews.rigLibraries;
     await withStandIn(async (dir) => {
         fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig";\nmain :: () {}\n');
         stub.document = fakeDocument(path.join(dir, 'helper.rig'), 'putz();\n');
@@ -4577,8 +4679,10 @@ check('disposing of the live check stops a search', async () => {
             await sleep(500);
             assert.deepStrictEqual(calls(dir), []);
         } finally {
-            // The first activation's collection is the one the other checks read.
+            // The first activation's collection and view are the ones the
+            // other checks read.
             activated.collections.rig = collection;
+            activated.treeViews.rigLibraries = libraries;
         }
     });
 });
@@ -5054,6 +5158,395 @@ check('a rig too old for --stdin-for is said once, and the file is checked alone
         const compilerChanged = { affectsConfiguration: (section) => section === 'rig.compilerPath' || section === 'rig' };
         assert.deepStrictEqual((await checked(dir, doc, 'configuration', compilerChanged)).calls, old);
         assert.deepStrictEqual(stub.errors, [message, message]);
+    });
+});
+
+// --- The Libraries view -------------------------------------------------------
+//
+// The Explorer's view "Rig Libraries" lists a project's libraries from its
+// rig.lock, as libraries.js reads it. These checks drive the view's tree
+// data provider, as activate() made it, with the stand-in: they set the
+// workspace folders, the active editor and RIG_CACHE, and compare the
+// items it gives VS Code.
+
+check('package.json shows Rig Libraries in the Explorer in a Rig workspace', () => {
+    const p = readJson('package.json');
+    assert.deepStrictEqual(p.contributes.views, {
+        explorer: [{ id: 'rigLibraries', name: 'Rig Libraries', when: 'rig.libraries.relevant' }],
+    });
+    // A view with a `when` doesn't start the extension by itself: a Rig
+    // workspace does.
+    for (const event of ['workspaceContains:**/rig.lock', 'workspaceContains:**/*.rig']) {
+        assert.ok(p.activationEvents.includes(event), `no activation event ${event}`);
+    }
+    // What the view says when its tree is empty: a project with no lock,
+    // trusted or not, and no project at all.
+    assert.deepStrictEqual(p.contributes.viewsWelcome, [
+        {
+            view: 'rigLibraries',
+            contents: 'This project has no rig.lock.\n[Add Library](command:rig.addLibrary)',
+            when: 'rig.libraries.state == noLock && isWorkspaceTrusted',
+        },
+        {
+            view: 'rigLibraries',
+            contents: 'This project has no rig.lock. Adding a library runs rig, which needs a trusted workspace.',
+            when: 'rig.libraries.state == noLock && !isWorkspaceTrusted',
+        },
+        {
+            view: 'rigLibraries',
+            contents: 'Open a folder, or a file of a Rig project, to see its libraries.',
+            when: 'rig.libraries.state == noProject',
+        },
+    ]);
+    assert.deepStrictEqual(registered('createTreeView'), ['rigLibraries']);
+    // The untrusted workspace's description says what the view still does.
+    assert.match(p.capabilities.untrustedWorkspaces.description, /librar/);
+});
+
+// Lets the promises and timers already due run.
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+// The view is shown in a Rig workspace only: one whose folders hold a
+// rig.lock or a .rig file (but under .build, where rig writes), found when
+// the extension starts or a folder is added, or once one is created or
+// opened.
+check('the view shows in a workspace with a rig.lock or a .rig file', async () => {
+    loadExtension();
+    const relevant = () => stub.contexts['rig.libraries.relevant'];
+    await withAsyncScratch(async (dir) => {
+        makeTree(dir, { plain: { 'notes.txt': '', '.build': { 'x.rig': '' } }, game: { src: { 'main.rig': '' } } });
+        const folderAdded = async (folder) => {
+            reset();
+            stub.folders = [fakeFolder(path.join(dir, folder))];
+            fire('folders', { added: stub.folders, removed: [] });
+            await until('the search', () => stub.searches.length > 0);
+            await settle();
+        };
+        await folderAdded('plain');
+        assert.strictEqual(relevant(), undefined, 'a folder with no Rig file');
+        await folderAdded('game');
+        assert.strictEqual(relevant(), true, 'a folder with a .rig file');
+
+        reset();
+        fire('fsCreate', fileUri(path.join(dir, 'plain', 'a.rig')));
+        assert.strictEqual(relevant(), true, 'a .rig file created');
+        reset();
+        fire('watch:create:**/rig.lock', fileUri(path.join(dir, 'plain', 'rig.lock')));
+        assert.strictEqual(relevant(), true, 'a rig.lock created');
+        reset();
+        fire('open', { uri: fileUri(path.join(dir, 'plain', 'rig.lock')), languageId: 'rig-lock' });
+        assert.strictEqual(relevant(), true, 'a rig.lock opened');
+        reset();
+        fire('open', { uri: fileUri(path.join(dir, 'plain', 'notes.txt')), languageId: 'plaintext' });
+        assert.strictEqual(relevant(), undefined, 'another file opened');
+        // The view reads a lock created again after a pause, and checks the
+        // open files again: that's let pass here, so it doesn't land in the
+        // next check.
+        await sleep(300);
+    });
+});
+
+// The view activate() made, its tree data provider.
+function librariesView() {
+    loadExtension();
+    const view = activated.treeViews.rigLibraries;
+    assert.ok(view, 'no view rigLibraries');
+    return view;
+}
+
+// The items the view gives VS Code for `elements` (by default its top
+// level), each with its label, description, context value and icon's id
+// where it has them, and its children when it can be expanded.
+function shownItems(view, elements = view.getChildren()) {
+    return elements.map((element) => {
+        const item = view.getTreeItem(element);
+        const shown = {};
+        for (const [key, value] of [
+            ['label', item.label],
+            ['description', item.description],
+            ['contextValue', item.contextValue],
+            ['icon', item.iconPath && item.iconPath.id],
+        ]) {
+            if (value !== undefined) shown[key] = value;
+        }
+        if (item.collapsibleState) shown.children = shownItems(view, view.getChildren(element));
+        return shown;
+    });
+}
+
+// The view's top-level item labelled `label`, and the element it's for.
+function shownItem(view, label, elements = view.getChildren()) {
+    for (const element of elements) {
+        const item = view.getTreeItem(element);
+        if (item.label === label) return { element, item };
+        if (item.collapsibleState) {
+            const found = shownItem(view, label, view.getChildren(element));
+            if (found) return found;
+        }
+    }
+    return undefined;
+}
+
+// A scratch directory with a workspace folder, `folder`, made of `tree`
+// (makeTree), and a cache, `cache`, of its own as RIG_CACHE: the async `fn`
+// gets the two, with the stand-in reset and the folder its only one.
+// RIG_CACHE is put back after, and the view refreshed for the next check.
+async function withLibraries(tree, fn) {
+    const saved = process.env.RIG_CACHE;
+    try {
+        await withAsyncScratch(async (dir) => {
+            const folder = path.join(dir, 'folder');
+            const cache = path.join(dir, 'cache');
+            fs.mkdirSync(folder);
+            fs.mkdirSync(cache);
+            makeTree(folder, tree);
+            process.env.RIG_CACHE = cache;
+            reset();
+            stub.folders = [fakeFolder(folder)];
+            await fn(folder, cache);
+        });
+    } finally {
+        if (saved === undefined) delete process.env.RIG_CACHE;
+        else process.env.RIG_CACHE = saved;
+        reset();
+        librariesView().refresh();
+    }
+}
+
+const VIA_LOCK = path.join(root, 'tests', 'projects', 'via_dependencies', 'rig.lock');
+const NOT_CACHED = ' · not in the cache';
+
+check('the view shows the lock\'s libraries, with via libraries under each that needs them', async () => {
+    const view = librariesView();
+    const text = fs.readFileSync(VIA_LOCK, 'utf8');
+    await withLibraries({ 'rig.lock': text }, async (folder, cache) => {
+        const json = libraries().parseLock(Buffer.from(text)).dependencies.find((d) => d.name === 'json');
+        fs.mkdirSync(path.join(cache, json.checksum));
+        view.refresh();
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
+        // One project: its libraries at the top level.
+        assert.deepStrictEqual(shownItems(view), [
+            {
+                label: 'json',
+                description: 'v0.1.0',
+                contextValue: 'rigLibrary.direct',
+                icon: 'package',
+                children: [
+                    { label: 'bytes', description: `v1.0.0 · via json${NOT_CACHED}`, contextValue: 'rigLibrary.via', icon: 'warning' },
+                    { label: 'utf8', description: `v1.2.0 · via json${NOT_CACHED}`, contextValue: 'rigLibrary.via', icon: 'warning' },
+                ],
+            },
+            { label: 'sneaky', description: `v1.0.0${NOT_CACHED}`, contextValue: 'rigLibrary.direct', icon: 'warning' },
+        ]);
+
+        const lock = path.join(folder, 'rig.lock');
+        const jsonItem = shownItem(view, 'json').item;
+        assert.strictEqual(jsonItem.id, `${lock}#json`);
+        assert.strictEqual(jsonItem.collapsibleState, vscodeStub.TreeItemCollapsibleState.Expanded);
+        // Its tooltip: where it's from, its tag and checksum, and its line.
+        for (const part of [json.url, 'v0.1.0', json.checksum, 'line 4']) {
+            assert.ok(jsonItem.tooltip.includes(part), `json's tooltip lacks ${part}: ${jsonItem.tooltip}`);
+        }
+        // A via library's names the libraries that need it.
+        const utf8 = shownItem(view, 'utf8').item;
+        assert.strictEqual(utf8.id, `${lock}#json/utf8`);
+        assert.ok(
+            utf8.tooltip.includes('utf8 v1.2.0 is needed by json; rig remove takes it out once nothing needs it'),
+            utf8.tooltip,
+        );
+        // One not in the cache says where it was looked for, and what to do.
+        const sneaky = shownItem(view, 'sneaky').item;
+        assert.match(sneaky.tooltip, /not in the cache, at .*: Fetch Libraries \(the view's refresh button\) puts it there/);
+        assert.ok(sneaky.tooltip.includes(cache), sneaky.tooltip);
+        assert.ok(sneaky.iconPath.color instanceof ThemeColor, 'the warning icon has no colour');
+
+        // The ids are each an item's own, as VS Code needs.
+        const ids = [];
+        const collect = (elements) => elements.forEach((element) => {
+            ids.push(view.getTreeItem(element).id);
+            collect(view.getChildren(element));
+        });
+        collect(view.getChildren());
+        assert.strictEqual(new Set(ids).size, ids.length, ids.join(', '));
+
+        // A link or a file where a tree should be is said as rig says it.
+        fs.rmSync(path.join(cache, json.checksum), { recursive: true });
+        fs.writeFileSync(path.join(cache, json.checksum), '');
+        view.refresh();
+        const file = shownItem(view, 'json').item;
+        assert.strictEqual(file.description, `v0.1.0${NOT_CACHED}`);
+        assert.ok(file.tooltip.includes("'json' (v0.1.0) isn't a directory in the cache, at "), file.tooltip);
+        // And no cache at all, with rig's message.
+        process.env.RIG_CACHE = 'relative';
+        view.refresh();
+        assert.ok(
+            shownItem(view, 'json').item.tooltip.includes("'json' (v0.1.0) is in rig.lock, but RIG_CACHE must be an absolute path"),
+            shownItem(view, 'json').item.tooltip,
+        );
+    });
+});
+
+check('the view says why a lock is refused, and that a lock has no libraries', async () => {
+    const view = librariesView();
+    const bad = fs.readFileSync(path.join(root, 'tests', 'projects', 'bad_dependency', 'rig.lock'));
+    await withLibraries({ 'rig.lock': bad.toString('latin1') }, async (folder) => {
+        const lock = path.join(folder, 'rig.lock');
+        view.refresh();
+        const message = "'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits";
+        assert.deepStrictEqual(shownItems(view), [{ label: `rig.lock:2: ${message}`, icon: 'error' }]);
+        const [element] = view.getChildren();
+        const item = view.getTreeItem(element);
+        assert.strictEqual(item.tooltip, `${lock}:2: ${message}`);
+        // It opens the lock at the line.
+        assert.strictEqual(item.command.command, 'vscode.open');
+        const [uri, options] = item.command.arguments;
+        assert.strictEqual(uri.fsPath, lock);
+        assert.deepStrictEqual([options.selection.start.line, options.selection.start.character], [1, 0]);
+
+        // A lock that names nothing says so, so the view never looks like
+        // it has none.
+        fs.writeFileSync(lock, 'rig.lock 1\n');
+        view.refresh();
+        assert.deepStrictEqual(shownItems(view), [{ label: 'rig.lock names no libraries', icon: 'info' }]);
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
+        // An empty one (touch rig.lock) is refused at line 1.
+        fs.writeFileSync(lock, '');
+        view.refresh();
+        assert.deepStrictEqual(shownItems(view), [{ label: "rig.lock:1: expected 'rig.lock 1', the lock file's format", icon: 'error' }]);
+        // The own module, by its name.
+        fs.writeFileSync(lock, 'rig.lock 1\nmodule shapes\n');
+        view.refresh();
+        assert.deepStrictEqual(shownItems(view), [{ label: 'shapes', description: "this project's module", icon: 'home' }]);
+        // A lock that can't be read is said, at no line, and opens nothing.
+        const unread = view.getTreeItem({ project: view.projects[0], node: { kind: 'error', line: 0, message: `cannot read '${lock}': x` } });
+        assert.strictEqual(unread.label, `cannot read '${lock}': x`);
+        assert.strictEqual(unread.command, undefined);
+    });
+});
+
+check('with no rig.lock the view is empty and says so', async () => {
+    const view = librariesView();
+    await withLibraries({ 'main.rig': 'main :: () {}\n' }, async () => {
+        view.refresh();
+        assert.deepStrictEqual(view.getChildren(), []);
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'noLock');
+        // No folder and no active file: no project at all.
+        stub.folders = [];
+        view.refresh();
+        assert.deepStrictEqual(view.getChildren(), []);
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'noProject');
+    });
+});
+
+check('the view follows the active editor and the lock', async () => {
+    const view = librariesView();
+    const line = (name, digit) => `${name} https://h/o/rig-${name} v1 ${sum(digit)}\n`;
+    let changes = 0;
+    view.onDidChangeTreeData(() => changes++);
+    await withLibraries({
+        'rig.lock': 'rig.lock 1\n' + line('json', 'a'),
+        src: { 'rig.lock': 'rig.lock 1\n' + line('chess', 'b'), 'main.rig': '' },
+    }, async (folder, cache) => {
+        const labels = () => view.getChildren().map((element) => view.getTreeItem(element).label);
+        view.refresh();
+        assert.deepStrictEqual(labels(), ['json']);
+        // Nothing changed, nothing to redraw.
+        const before = changes;
+        view.refresh();
+        assert.strictEqual(changes, before);
+
+        // The active editor's file in a nested project: that project.
+        stub.document = fakeDocument(path.join(folder, 'src', 'main.rig'), '');
+        fire('activeEditor', { document: stub.document });
+        assert.deepStrictEqual(labels(), ['chess']);
+        assert.strictEqual(changes, before + 1);
+
+        // The window regaining focus looks at the cache again: it may have
+        // been cleared, or filled, meanwhile.
+        const chess = () => view.getTreeItem(view.getChildren()[0]).description;
+        assert.strictEqual(chess(), `v1${NOT_CACHED}`);
+        fs.mkdirSync(path.join(cache, sum('b')));
+        fire('windowState', { focused: true });
+        assert.strictEqual(chess(), 'v1');
+
+        // Two folders, two projects, each a node of its own: the one with
+        // no lock says so.
+        stub.document = undefined;
+        const other = path.join(folder, '..', 'other');
+        fs.mkdirSync(other);
+        stub.folders = [fakeFolder(folder), fakeFolder(other)];
+        fire('folders', { added: [stub.folders[1]], removed: [] });
+        assert.deepStrictEqual(shownItems(view), [
+            { label: 'folder', contextValue: 'rigProject', icon: 'root-folder', children: [{ label: 'json', description: `v1${NOT_CACHED}`, contextValue: 'rigLibrary.direct', icon: 'warning' }] },
+            { label: 'other', contextValue: 'rigProject', icon: 'root-folder', children: [{ label: 'no rig.lock: Add Library makes one', icon: 'info' }] },
+        ]);
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
+
+        // A project outside every folder, the active file's, is watched by
+        // a watcher of its own, disposed of once it isn't shown.
+        stub.folders = [fakeFolder(other)];
+        stub.document = fakeDocument(path.join(folder, 'src', 'main.rig'), '');
+        fire('activeEditor', { document: stub.document });
+        const name = `${path.join(folder, 'src')}|rig.lock`;
+        const watchers = () => activated.watchers.filter((w) => w.name === name);
+        assert.strictEqual(watchers().length, 1, 'no watcher of the project outside the folders');
+        assert.strictEqual(watchers()[0].disposed, false);
+        assert.ok(watchers()[0].pattern instanceof RelativePattern);
+        view.refresh();
+        assert.strictEqual(watchers().length, 1, 'a second watcher of the same project');
+        stub.document = undefined;
+        fire('activeEditor', undefined);
+        assert.strictEqual(watchers()[0].disposed, true, 'the watcher outlives its project');
+    });
+});
+
+// A lock changed on disk (rig get in a terminal, git pull) is read again,
+// once its writes have stopped for a moment, and the open files checked
+// again, since what their #imports find may have changed.
+check('the view reads the lock again when it changes, and checks the open files again', async () => {
+    const view = librariesView();
+    const saved = process.env.RIG_CACHE;
+    try {
+        await withStandIn(async (dir) => {
+            process.env.RIG_CACHE = path.join(dir, 'cache');
+            const lock = path.join(dir, 'rig.lock');
+            fs.writeFileSync(lock, 'rig.lock 1\n');
+            view.refresh();
+            const labels = () => view.getChildren().map((element) => view.getTreeItem(element).label);
+            assert.deepStrictEqual(labels(), ['rig.lock names no libraries']);
+            stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+            fs.writeFileSync(lock, `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`);
+            fire('watch:change:**/rig.lock', fileUri(lock));
+            // Not at once: after the pause.
+            assert.deepStrictEqual(labels(), ['rig.lock names no libraries']);
+            assert.deepStrictEqual(calls(dir), []);
+            await until('the lock read again', () => labels()[0] === 'json');
+            await until('the open file checked again', () => calls(dir).length === 1);
+            assert.deepStrictEqual(calls(dir), [[path.join(dir, 'a.rig'), '--stdin']]);
+            // A lock deleted: the folder has none.
+            fs.rmSync(lock);
+            fire('watch:delete:**/rig.lock', fileUri(lock));
+            await until('the lock gone', () => view.getChildren().length === 0);
+            assert.strictEqual(stub.contexts['rig.libraries.state'], 'noLock');
+        });
+    } finally {
+        if (saved === undefined) delete process.env.RIG_CACHE;
+        else process.env.RIG_CACHE = saved;
+        reset();
+        view.refresh();
+    }
+});
+
+// The view only reads: it lists the libraries where rig can't run.
+check('the view lists libraries in an untrusted workspace', async () => {
+    const view = librariesView();
+    await withLibraries({ 'rig.lock': fs.readFileSync(VIA_LOCK, 'utf8') }, async () => {
+        stub.trusted = false;
+        view.refresh();
+        assert.deepStrictEqual(shownItems(view).map((item) => [item.label, (item.children || []).map((c) => c.label)]), [
+            ['json', ['bytes', 'utf8']],
+            ['sneaky', []],
+        ]);
     });
 });
 

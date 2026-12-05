@@ -24,13 +24,18 @@
 // - debugging: the debug type `rig`, which builds the file with the build
 //   task and then debugs the program with Microsoft's C/C++ extension
 //   (Visual Studio's debugger on Windows, gdb on Linux), and the command
-//   "Rig: Debug Current File" (rig.debugFile), which starts it.
+//   "Rig: Debug Current File" (rig.debugFile), which starts it;
+// - the Explorer's view "Rig Libraries", in a workspace with a rig.lock or
+//   a .rig file: the libraries the project's rig.lock names, those brought
+//   in `via` another under each that needs them, and those whose files
+//   aren't in the cache marked, read again whenever the lock changes.
 //
 // It's CommonJS and requires only VS Code's API, Node's built-in modules and
-// three files beside it that need no VS Code: debug.js (the C/C++ extension's
+// four files beside it that need no VS Code: debug.js (the C/C++ extension's
 // launch configuration for a program), diagnostics.js (reading rig's
-// output) and program.js (finding the program a loaded file belongs to).
-// No npm packages, no build step: VS Code loads it as it is.
+// output), libraries.js (reading rig.lock, the project and the cache for the
+// Libraries view) and program.js (finding the program a loaded file belongs
+// to). No npm packages, no build step: VS Code loads it as it is.
 
 'use strict';
 
@@ -48,6 +53,7 @@ const {
 } = require('./debug');
 const { samePath, parseDiagnostics, otherFilesError, characterOfByteColumn } = require('./diagnostics');
 const { declaresMain, pathOrder, searchable, doesntLoad, notTaken, tooOld } = require('./program');
+const { readLock, shownProjects, cacheDirectory, libraryTree } = require('./libraries');
 
 const windows = process.platform === 'win32';
 
@@ -1392,6 +1398,274 @@ class LiveCheck {
     }
 }
 
+// --- The Libraries view -------------------------------------------------------
+
+// How long the view waits after the last change to a rig.lock before reading
+// it again, so a burst of changes (git switching branches, an editor saving
+// through a temporary file) is read once, when it's over.
+const LOCK_DELAY = 200;
+
+// Names as a sentence lists them: `a`, `a and b`, `a, b and c`.
+function namesList(names) {
+    if (names.length < 2) return names.join('');
+    return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+// Why the tree of `dependency` (a lock's line, parsed) can't be used, as
+// treeState found it in `state`: a line for its tooltip, its name and tag
+// first, as rig shows them (locked_module in src/load.cpp), and then rig's
+// words for a link, a file, or no cache at all, or the view's for a tree
+// that isn't there, which names Fetch Libraries rather than rig fetch.
+// Undefined when the tree is there.
+function cacheNote(dependency, state) {
+    const shown = `'${dependency.name}' (${dependency.tag})`;
+    if (state.state === 'present') return undefined;
+    if (state.state === 'missing') return `${shown} is ${state.reason}`;
+    if (state.state === 'noCache') return `${shown} is in rig.lock, but ${state.reason}`;
+    return `${shown} ${state.reason}`;
+}
+
+// The view "Rig Libraries" (rigLibraries in package.json): VS Code's tree
+// data provider for it. Its elements are { project, node }, a node of
+// libraryTree's in one of the projects shown, with `parent`, the name of the
+// library it's under, for a library under another; or { project } for a
+// project's own node, which the view has only when it shows several.
+//
+// The projects are shownProjects': the active editor's file's, then each
+// workspace folder's. With several, the view has a node for each. With
+// one, its libraries are at the top, and with no lock there's nothing: VS
+// Code then shows the view's welcome text (package.json's viewsWelcome),
+// picked by the context key rig.libraries.state, noProject when there's no
+// project at all, noLock for one with no lock, else ok.
+//
+// refresh() works out everything at once: the projects, each lock read
+// (readLock) and each library's tree looked for in the cache (treeState,
+// through libraryTree). VS Code asks for the items as it draws them, and
+// gets what the last refresh found. A refresh asks VS Code to draw the view
+// again (onDidChangeTreeData) only when what it found isn't what's shown.
+// It runs when the active editor changes, when the workspace folders do,
+// when the workspace is trusted, when the window regains the focus (the
+// cache may have been cleared, or filled, meanwhile), and a moment after a
+// rig.lock changes on disk (lockChanged), whoever changed it.
+//
+// The view only reads, so it lists the libraries in an untrusted workspace
+// too: no rig runs.
+class LibrariesView {
+    // `output` is the output channel Rig; `live`, the live check, which
+    // checks the open files again once a lock has changed.
+    constructor(output, live) {
+        this.output = output;
+        this.live = live;
+        this.changes = new vscode.EventEmitter();
+        this.onDidChangeTreeData = this.changes.event;
+        this.projects = [];     // what's shown: shownProjects', each with its `name` and `nodes`
+        this.shown = undefined; // this.projects as JSON, which a refresh compares its own with
+        this.timer = undefined; // the pending refresh of lockChanged
+        // A rig.lock created, changed or deleted in any workspace folder:
+        // a shown project's, or one nearer the active file than its
+        // project's. VS Code watches only the folders' files, so each shown
+        // project outside them has a watcher of its own (watchOutside).
+        this.locks = vscode.workspace.createFileSystemWatcher('**/rig.lock');
+        this.watchLock(this.locks);
+        this.outside = new Map(); // a project's directory, outside every folder -> its lock's watcher
+        this.refresh();
+    }
+
+    // Has `watcher`'s every event refresh the view, after the pause.
+    watchLock(watcher) {
+        const changed = () => this.lockChanged();
+        watcher.onDidCreate(changed);
+        watcher.onDidChange(changed);
+        watcher.onDidDelete(changed);
+    }
+
+    // A lock changed on disk. Once its changes have stopped for LOCK_DELAY
+    // ms, the view is refreshed, and the open .rig files are checked again,
+    // since what their #imports find may have changed with it: a rig get
+    // in a terminal, a git pull, an edit.
+    lockChanged() {
+        clearTimeout(this.timer);
+        this.timer = setTimeout(() => {
+            this.timer = undefined;
+            this.refresh();
+            this.live.refreshAll();
+        }, LOCK_DELAY);
+    }
+
+    refresh() {
+        const workspaceFolders = vscode.workspace.workspaceFolders || [];
+        const folders = workspaceFolders.map((f) => f.uri.fsPath);
+        const document = activeDocument();
+        const activeFile = document && document.uri.scheme === 'file' ? document.uri.fsPath : undefined;
+        // The cache as the rig the actions start sees it: they share this
+        // process's environment.
+        const cache = cacheDirectory(process.env, process.platform);
+        const projects = shownProjects({ folders, activeFile }).map((project) => {
+            // A project node is named by its workspace folder, as the
+            // Explorer names it, or by its directory when it's in none.
+            const folder = workspaceFolders.find((f) => f.uri.fsPath === project.folder);
+            return {
+                ...project,
+                name: folder ? folder.name : path.basename(project.directory),
+                nodes: project.lock ? libraryTree(readLock(project.lock), cache) : [],
+            };
+        });
+        this.watchOutside(projects, folders);
+        let state = 'ok';
+        if (projects.length === 0) state = 'noProject';
+        else if (projects.length === 1 && !projects[0].lock) state = 'noLock';
+        vscode.commands.executeCommand('setContext', 'rig.libraries.state', state);
+        const shown = JSON.stringify(projects);
+        if (shown === this.shown) return;
+        this.shown = shown;
+        this.projects = projects;
+        this.changes.fire(undefined);
+    }
+
+    // Each shown project in no workspace folder, the active file's from
+    // outside the workspace or one above a folder, has a watcher of its
+    // own for its directory's rig.lock, made when it's first shown and
+    // disposed of once it isn't.
+    watchOutside(projects, folders) {
+        const outside = projects
+            .map((project) => project.directory)
+            .filter((directory) => !folders.some((f) => samePath(f, directory) || isInside(directory, f)));
+        for (const [directory, watcher] of this.outside) {
+            if (outside.includes(directory)) continue;
+            watcher.dispose();
+            this.outside.delete(directory);
+        }
+        for (const directory of outside) {
+            if (this.outside.has(directory)) continue;
+            const watcher = vscode.workspace.createFileSystemWatcher(
+                new vscode.RelativePattern(vscode.Uri.file(directory), 'rig.lock'),
+            );
+            this.watchLock(watcher);
+            this.outside.set(directory, watcher);
+        }
+    }
+
+    // A project's nodes, as the view's elements.
+    elementsOf(project) {
+        return project.nodes.map((node) => ({ project, node }));
+    }
+
+    getChildren(element) {
+        if (!element) {
+            if (this.projects.length === 1) return this.elementsOf(this.projects[0]);
+            return this.projects.map((project) => ({ project }));
+        }
+        const { project, node } = element;
+        // A project's node: its libraries, or, with no lock, that there's
+        // none, and what makes one.
+        if (!node) return project.lock ? this.elementsOf(project) : [{ project, node: { kind: 'noLock' } }];
+        if (node.kind !== 'library') return [];
+        return node.children.map((child) => ({ project, node: child, parent: node.dependency.name }));
+    }
+
+    // The item VS Code shows for an element. Each has an id of its own, the
+    // same from one refresh to the next, so VS Code keeps what's expanded
+    // and selected: a project's is its directory, and a lock's items' are
+    // the lock's path, `#`, and a library's name (PARENT/NAME under
+    // another), or for the others ':' and a word, which no library's name
+    // can be (after the directory, for a project with no lock).
+    getTreeItem(element) {
+        const { project, node, parent } = element;
+        const { TreeItem, TreeItemCollapsibleState, ThemeIcon, ThemeColor } = vscode;
+        if (!node) {
+            const item = new TreeItem(project.name, TreeItemCollapsibleState.Expanded);
+            item.id = project.directory;
+            // Where the project is, when that's not the folder itself.
+            const where = project.folder ? path.relative(project.folder, project.directory) : project.directory;
+            if (where) item.description = where;
+            item.tooltip = project.lock || `${project.directory}: no rig.lock`;
+            item.contextValue = 'rigProject';
+            item.iconPath = new ThemeIcon('root-folder');
+            return item;
+        }
+        const lockId = `${project.lock}#`;
+        if (node.kind === 'module') {
+            const item = new TreeItem(node.name);
+            item.id = `${lockId}:module`;
+            item.description = "this project's module";
+            item.tooltip = `module ${node.name}: #import "${node.name}"; finds the module.rig beside rig.lock`;
+            item.iconPath = new ThemeIcon('home');
+            return item;
+        }
+        if (node.kind === 'empty') {
+            const item = new TreeItem('rig.lock names no libraries');
+            item.id = `${lockId}:empty`;
+            item.tooltip = project.lock;
+            item.iconPath = new ThemeIcon('info');
+            return item;
+        }
+        if (node.kind === 'noLock') {
+            const item = new TreeItem('no rig.lock: Add Library makes one');
+            item.id = `${project.directory}#:noLock`;
+            item.tooltip = `${project.directory} has no rig.lock; rig get makes one there`;
+            item.iconPath = new ThemeIcon('info');
+            return item;
+        }
+        if (node.kind === 'error') {
+            // A lock rig refuses, at its line, which the item opens; or
+            // one that can't be read, at none (line 0), said alone.
+            const at = node.line > 0 ? `:${node.line}: ` : '';
+            const item = new TreeItem(at ? `rig.lock${at}${node.message}` : node.message);
+            item.id = `${lockId}:error`;
+            item.tooltip = at ? `${project.lock}${at}${node.message}` : node.message;
+            item.iconPath = new ThemeIcon('error', new ThemeColor('list.errorForeground'));
+            if (at) {
+                const start = new vscode.Position(node.line - 1, 0);
+                item.command = {
+                    command: 'vscode.open',
+                    title: 'Open rig.lock',
+                    arguments: [vscode.Uri.file(project.lock), { selection: new vscode.Range(start, start) }],
+                };
+            }
+            return item;
+        }
+
+        // A library: by its name and tag, those brought in `via` another
+        // saying which, and those whose tree a build can't use marked.
+        const dependency = node.dependency;
+        const item = new TreeItem(
+            dependency.name,
+            node.children.length ? TreeItemCollapsibleState.Expanded : TreeItemCollapsibleState.None,
+        );
+        item.id = `${lockId}${parent ? `${parent}/` : ''}${dependency.name}`;
+        const note = cacheNote(dependency, node.state);
+        let description = dependency.tag;
+        if (!node.direct) description += ` · via ${dependency.via.join(', ')}`;
+        if (note) description += ' · not in the cache';
+        item.description = description;
+        const tooltip = [];
+        if (!node.direct) {
+            tooltip.push(
+                `${dependency.name} ${dependency.tag} is needed by ${namesList(dependency.via)}; ` +
+                    'rig remove takes it out once nothing needs it',
+            );
+        }
+        tooltip.push(`${dependency.url}${dependency.gitea ? ' (gitea: a Gitea or Forgejo server)' : ''}`);
+        tooltip.push(`tag ${dependency.tag}, checksum ${dependency.checksum}`);
+        tooltip.push(`rig.lock line ${dependency.line}`);
+        if (note) tooltip.push(note);
+        item.tooltip = tooltip.join('\n');
+        item.contextValue = node.direct ? 'rigLibrary.direct' : 'rigLibrary.via';
+        item.iconPath = note
+            ? new ThemeIcon('warning', new ThemeColor('list.warningForeground'))
+            : new ThemeIcon('package');
+        return item;
+    }
+
+    dispose() {
+        clearTimeout(this.timer);
+        this.locks.dispose();
+        for (const watcher of this.outside.values()) watcher.dispose();
+        this.outside.clear();
+        this.changes.dispose();
+    }
+}
+
 function activate(context) {
     // Where the extension says what isn't a problem of a document's: made
     // once, and disposed of with the extension.
@@ -1401,12 +1675,41 @@ function activate(context) {
     // may change the program of the documents it concerns. A change may be
     // a save's own, which forgets nothing more (changed).
     const rigFiles = vscode.workspace.createFileSystemWatcher('**/*.rig');
+    const libraries = new LibrariesView(output, live);
+    // The Libraries view is shown in a Rig workspace only (its `when` in
+    // package.json): one with a rig.lock or a .rig file, but for those under
+    // .build, where rig writes. That's looked for when the extension starts
+    // and when workspace folders are added, and seen when such a file is
+    // created or opened. Once shown, the view stays.
+    const relevant = () => vscode.commands.executeCommand('setContext', 'rig.libraries.relevant', true);
+    const lookForRigFiles = () =>
+        vscode.workspace.findFiles('**/{rig.lock,*.rig}', '**/.build/**', 1).then(
+            (found) => {
+                if (found.length) relevant();
+            },
+            () => {}, // VS Code couldn't search: the view shows once a file is opened
+        );
     context.subscriptions.push(
         output,
         rigFiles,
         rigFiles.onDidCreate((uri) => live.forgetPrograms(uri)),
         rigFiles.onDidChange((uri) => live.changed(uri)),
         rigFiles.onDidDelete((uri) => live.forgetPrograms(uri)),
+        libraries,
+        vscode.window.createTreeView('rigLibraries', { treeDataProvider: libraries, showCollapseAll: true }),
+        rigFiles.onDidCreate(relevant),
+        libraries.locks.onDidCreate(relevant),
+        vscode.workspace.onDidOpenTextDocument((document) => {
+            if (document.languageId === 'rig' || document.languageId === 'rig-lock') relevant();
+        }),
+        // The view shows the active file's project first.
+        vscode.window.onDidChangeActiveTextEditor(() => libraries.refresh()),
+        // Its marks of what's in the cache may be out of date by the time
+        // the window has the focus again: rig ran in a terminal meanwhile,
+        // or the cache was cleared.
+        vscode.window.onDidChangeWindowState((state) => {
+            if (state.focused) libraries.refresh();
+        }),
         vscode.tasks.registerTaskProvider('rig', taskProvider),
         vscode.commands.registerCommand('rig.buildFile', (uri) => runFile('build', uri)),
         vscode.commands.registerCommand('rig.runFile', (uri) => runFile('run', uri)),
@@ -1451,18 +1754,25 @@ function activate(context) {
                 live.refreshAll();
             }
         }),
-        vscode.workspace.onDidGrantWorkspaceTrust(() => live.refreshAll()),
+        vscode.workspace.onDidGrantWorkspaceTrust(() => {
+            live.refreshAll();
+            libraries.refresh();
+        }),
         // A folder added or removed changes which folder a document is in,
         // and so where its program is looked for: every program is found
-        // again, at once.
+        // again, at once. It changes the projects the Libraries view shows
+        // too, and a folder added may make the workspace a Rig one.
         vscode.workspace.onDidChangeWorkspaceFolders(() => {
             live.programs.clear();
             live.refreshAll();
+            libraries.refresh();
+            lookForRigFiles();
         }),
     );
     // The documents open before the extension started (the one whose
     // opening started it, among them) had no open event for it.
     live.refreshAll();
+    lookForRigFiles();
 }
 
 function deactivate() {}

@@ -24,7 +24,7 @@
     "capabilities": {
         "untrustedWorkspaces": {
             "supported": "limited",
-            "description": "Building, running, debugging and checking as you type need a trusted workspace: they run rig and the program it builds. The grammar and snippets work everywhere.",
+            "description": "Building, running, debugging, checking as you type and adding, removing or fetching libraries need a trusted workspace: they run rig and the program it builds. The grammar, the snippets and the Libraries view's list work everywhere.",
             "restrictedConfigurations": [
                 "rig.compilerPath"
             ]
@@ -35,9 +35,37 @@
         "onTaskType:rig",
         "onDebugResolve:rig",
         "onDebugInitialConfigurations",
-        "onCommand:rig.debugFile"
+        "onCommand:rig.debugFile",
+        "workspaceContains:**/rig.lock",
+        "workspaceContains:**/*.rig"
     ],
     "contributes": {
+        "views": {
+            "explorer": [
+                {
+                    "id": "rigLibraries",
+                    "name": "Rig Libraries",
+                    "when": "rig.libraries.relevant"
+                }
+            ]
+        },
+        "viewsWelcome": [
+            {
+                "view": "rigLibraries",
+                "contents": "This project has no rig.lock.\n[Add Library](command:rig.addLibrary)",
+                "when": "rig.libraries.state == noLock && isWorkspaceTrusted"
+            },
+            {
+                "view": "rigLibraries",
+                "contents": "This project has no rig.lock. Adding a library runs rig, which needs a trusted workspace.",
+                "when": "rig.libraries.state == noLock && !isWorkspaceTrusted"
+            },
+            {
+                "view": "rigLibraries",
+                "contents": "Open a folder, or a file of a Rig project, to see its libraries.",
+                "when": "rig.libraries.state == noProject"
+            }
+        ],
         "commands": [
             {
                 "command": "rig.buildFile",
