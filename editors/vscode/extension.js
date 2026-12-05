@@ -39,7 +39,8 @@
 // launch configuration for a program), diagnostics.js (reading rig's
 // output), libraries.js (reading rig.lock, the project and the cache for the
 // Libraries view, and its actions' command lines and checks of what's
-// typed) and program.js (finding the program a loaded file belongs to). No npm packages, no build step: VS Code loads it as it is.
+// typed) and program.js (finding the program a loaded file belongs to). No
+// npm packages, no build step: VS Code loads it as it is.
 
 'use strict';
 

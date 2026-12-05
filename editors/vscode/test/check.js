@@ -981,6 +981,7 @@ check('shownProjects shows no project for a folder in the cache', () => {
         }
         if (process.platform === 'win32') {
             assert.deepStrictEqual(shownProjects({ folders: [tree], cache: at('CACHE') }), []);
+            assert.deepStrictEqual(shownProjects({ folders: [cache], cache: at('CACHE') }), []);
         }
         // With no cache, the tree is a project like any other.
         assert.deepStrictEqual(shownProjects({ folders: [tree] }), [{ directory: tree, lock: path.join(tree, 'rig.lock'), folder: tree }]);
@@ -2430,7 +2431,10 @@ const OPTIONS = {
 // Dark+, Light+ and the two High Contrast ones, in its extension
 // theme-defaults) that match these grammars' words, each with a colour in
 // all six. A scope none of them matches, such as constant.other.tag or
-// entity.name.c, is shown in the text's own colour there.
+// entity.name.c, is shown in the text's own colour there. So is
+// keyword.operator, though keyword matches it: each theme gives it the
+// text's own colour, or nearly, and colours only word-like operators
+// (keyword.operator.new, .sizeof, .cast and the like).
 const THEME_COLOURED = [
     'comment',
     'keyword',
@@ -2445,9 +2449,10 @@ const THEME_COLOURED = [
 ];
 
 check('every word the lock and options grammars name is coloured by VS Code\'s default themes', () => {
-    // Punctuation is left plain, and the URL is underlined, which every
-    // theme does.
-    const plain = [LOCK.url, LOCK.comma, OPTIONS.accessor, OPTIONS.punctuation];
+    // Punctuation and a RigType's `*` and `->` are left plain, as the
+    // themes leave every symbol operator, and the URL is underlined, which
+    // every theme does.
+    const plain = [LOCK.url, LOCK.comma, OPTIONS.accessor, OPTIONS.operator, OPTIONS.punctuation];
     for (const scope of [...Object.values(LOCK), ...Object.values(OPTIONS)]) {
         if (plain.includes(scope)) continue;
         assert.ok(THEME_COLOURED.some((selector) => scope.startsWith(`${selector}.`)), `${scope} gets no colour`);
