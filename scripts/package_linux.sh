@@ -169,6 +169,9 @@ strip --strip-all "$stage/pack/$libclang"
 # that it is this rig's. The order matters: the link holds the CRC of
 # rig.debug as written, so it is added last, to the stripped rig.
 objcopy --only-keep-debug "$stage/pack/rig" "$stage/debug/rig.debug"
+# objcopy gives it rig's mode, executable; it is data, which gdb only
+# reads.
+chmod 644 "$stage/debug/rig.debug"
 strip --strip-all "$stage/pack/rig" "$stage/pack/ld.lld"
 objcopy --add-gnu-debuglink="$stage/debug/rig.debug" "$stage/pack/rig"
 cp -R modules bin/clang "$stage/pack/"
