@@ -31,15 +31,20 @@
 #              the licences of LLVM, which rig links statically, of ld.lld,
 #              and of libclang and clang's headers (third_party/README.md)
 #   LICENSE-ZSTD.txt
-#              the licence of zstd 1.4.8, which LLVM's release build of
-#              libclang links statically (third_party/README.md)
+#              the licence of zstd 1.4.8, which LLVM's release builds of
+#              libclang and ld.lld link statically (third_party/README.md)
+#   LICENSE-LIBXML2.txt
+#              the licence of libxml2 2.15.1, which LLVM's release build of
+#              ld.lld links statically, with the notices of its files that
+#              carry their own (third_party/README.md)
 #   LICENSE-MBEDTLS.txt, LICENSE-TF-PSA-CRYPTO.txt
 #              the licences of mbedTLS and TF-PSA-Crypto, rig's TLS on
 #              Linux, which build.sh compiles into it (third_party/README.md);
 #              Windows' archive has neither, since its rig uses WinHTTP
 #
 # Then it checks the archive as someone downloading it would use it: it
-# unpacks it into a temporary directory and, with the rig it holds,
+# unpacks it into a temporary directory, checks that LICENSE-LIBXML2.txt
+# is there and not empty, and, with the rig it holds,
 #   - builds tests/run/hello.rig, runs the program and compares what it
 #     prints with tests/run/hello.out;
 #   - builds a copy of tests/build/load_across_files, a build program,
@@ -108,7 +113,7 @@ for file in bin/libclang.so.*; do
     libclang=${file#bin/}
 done
 [ -f "bin/$libclang" ] || { echo "package_linux.sh: build.sh put no libclang.so.* in bin/" >&2; exit 1; }
-files="rig ld.lld rig_runtime.o $libclang clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-ZSTD.txt LICENSE-MBEDTLS.txt LICENSE-TF-PSA-CRYPTO.txt"
+files="rig ld.lld rig_runtime.o $libclang clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-ZSTD.txt LICENSE-LIBXML2.txt LICENSE-MBEDTLS.txt LICENSE-TF-PSA-CRYPTO.txt"
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -128,6 +133,7 @@ cp third_party/llvm/LICENSE.TXT "$stage/pack/LICENSE-LLVM.txt"
 cp third_party/lld/LICENSE.TXT "$stage/pack/LICENSE-LLD.txt"
 cp third_party/clang/LICENSE.TXT "$stage/pack/LICENSE-CLANG.txt"
 cp third_party/zstd/1.4.8/LICENSE "$stage/pack/LICENSE-ZSTD.txt"
+cp third_party/libxml2/2.15.1/LICENSE "$stage/pack/LICENSE-LIBXML2.txt"
 cp third_party/mbedtls/LICENSE "$stage/pack/LICENSE-MBEDTLS.txt"
 cp third_party/mbedtls/tf-psa-crypto/LICENSE "$stage/pack/LICENSE-TF-PSA-CRYPTO.txt"
 
@@ -138,6 +144,9 @@ rm -f "$archive"
 tar -czf "$archive" --owner=0 --group=0 --numeric-owner -C "$stage/pack" $files
 
 tar -xzf "$archive" -C "$stage/check"
+# libxml2's notice, which ld.lld's static copy asks for: there, and not
+# empty.
+[ -s "$stage/check/LICENSE-LIBXML2.txt" ] || { echo "package_linux.sh: the archive has no LICENSE-LIBXML2.txt" >&2; exit 1; }
 (cd "$stage/check" && ./rig build "$root/tests/run/hello.rig" -o hello && ./hello > hello.txt)
 if ! cmp -s "$stage/check/hello.txt" tests/run/hello.out; then
     echo "package_linux.sh: the packed rig's hello doesn't print tests/run/hello.out" >&2

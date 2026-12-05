@@ -31,11 +31,17 @@ rem                  of lld-link.exe, and of libclang and clang's headers
 rem                  (third_party\README.md)
 rem   LICENSE-ZSTD.txt, LICENSE-ZLIB.txt
 rem                  the licences of zstd 1.5.7 and zlib 1.3.2, which LLVM's
-rem                  release build of libclang.dll links statically
+rem                  release builds of libclang.dll and lld-link.exe link
+rem                  statically (third_party\README.md)
+rem   LICENSE-LIBXML2.txt
+rem                  the licence of libxml2 2.9.12, which LLVM's release
+rem                  build of lld-link.exe links statically, with the
+rem                  notices of its files that carry their own
 rem                  (third_party\README.md)
 rem
 rem Then it checks the archive as someone downloading it would use it: it
-rem unpacks it into a temporary folder and, with the rig.exe it holds, as
+rem unpacks it into a temporary folder, checks that LICENSE-LIBXML2.txt is
+rem there and not empty, and, with the rig.exe it holds, as
 rem package_linux.sh does,
 rem   - builds tests\run\hello.rig, runs the program and compares what it
 rem     prints with tests\run\hello.out;
@@ -93,12 +99,23 @@ copy /y third_party\lld\LICENSE.TXT "%STAGE%\pack\LICENSE-LLD.txt" >nul || goto 
 copy /y third_party\clang\LICENSE.TXT "%STAGE%\pack\LICENSE-CLANG.txt" >nul || goto failed
 copy /y third_party\zstd\1.5.7\LICENSE "%STAGE%\pack\LICENSE-ZSTD.txt" >nul || goto failed
 copy /y third_party\zlib\LICENSE "%STAGE%\pack\LICENSE-ZLIB.txt" >nul || goto failed
+copy /y third_party\libxml2\2.9.12\LICENSE "%STAGE%\pack\LICENSE-LIBXML2.txt" >nul || goto failed
 
 if not exist dist mkdir dist
 if exist "%ARCHIVE%" del "%ARCHIVE%"
-"%TAR%" --format zip -cf "%ARCHIVE%" -C "%STAGE%\pack" rig.exe lld-link.exe rig_runtime.lib ucrtbase.lib kernel32.lib libclang.dll clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-ZSTD.txt LICENSE-ZLIB.txt || goto failed
+"%TAR%" --format zip -cf "%ARCHIVE%" -C "%STAGE%\pack" rig.exe lld-link.exe rig_runtime.lib ucrtbase.lib kernel32.lib libclang.dll clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-ZSTD.txt LICENSE-ZLIB.txt LICENSE-LIBXML2.txt || goto failed
 
 "%TAR%" -xf "%ARCHIVE%" -C "%STAGE%\check" || goto failed
+rem libxml2's notice, which lld-link.exe's static copy asks for: there, and
+rem not empty. if exist alone doesn't see an empty file, so its size is
+rem read too, as for's %%~z gives it, and stays 0 for a file that isn't
+rem there.
+set "SIZE=0"
+for %%A in ("%STAGE%\check\LICENSE-LIBXML2.txt") do if exist "%%~A" set "SIZE=%%~zA"
+if "%SIZE%"=="0" (
+    echo package_windows.bat: the archive has no LICENSE-LIBXML2.txt 1>&2
+    goto failed
+)
 pushd "%STAGE%\check"
 .\rig.exe build "%ROOT%\tests\run\hello.rig" -o hello.exe && .\hello.exe > hello.txt
 set STATUS=%ERRORLEVEL%
