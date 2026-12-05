@@ -1766,6 +1766,11 @@ check('the lock grammar colours a lock\'s words', () => {
     assertScopes(`x https://h/o/r gitea v1 ${SUM} via y`, { gitea: LOCK.gitea, v1: LOCK.tag, y: LOCK.name }, tokenizeLock);
     assertScopes(`x https://h/o/r gitea ${SUM}`, { gitea: LOCK.tag, [SUM]: LOCK.checksum }, tokenizeLock);
     assertScopes(`x file://h/o/r gitea v1 ${SUM}`, { gitea: LOCK.invalid, v1: LOCK.tag, 'file://h/o/r': LOCK.url }, tokenizeLock);
+    // Five words whose fifth isn't a checksum: gitea isn't the marker, so
+    // the line is of no shape, and wrong throughout.
+    for (const line of [`x https://h/o/r gitea v1 sha256-AB`, `x https://h/o/r gitea v1 ${SUM}x`]) {
+        for (const word of line.split(' ')) assertScopes(line, { [word]: LOCK.invalid }, tokenizeLock);
+    }
 
     // A library may be named module: its line is a dependency's.
     assertScopes(`module https://h/o/rig-module v1 ${SUM}`, { module: [LOCK.name, LOCK.url] }, tokenizeLock);
@@ -1784,6 +1789,9 @@ check('the lock grammar colours a lock\'s words', () => {
         assertScopes(`${name} https://h/o/r v1 ${SUM}`, { [name]: LOCK.invalid, v1: LOCK.tag, [SUM]: LOCK.checksum }, tokenizeLock);
     }
     assertScopes(`Basic https://h/o/r v1 ${SUM}`, { Basic: LOCK.name }, tokenizeLock);
+    // A name that only starts with program or Preload is a module's.
+    assertScopes(`programs https://h/o/r v1 ${SUM}`, { programs: LOCK.name }, tokenizeLock);
+    assertScopes('module Preloader', { module: LOCK.module, Preloader: LOCK.name }, tokenizeLock);
 
     // Tags, as lock_tag_is_valid takes them (load.cpp).
     for (const tag of ['release/1.0', 'v1', 'a./b', 'a@b', 'v1.0-rc.1', 'héllo']) {
@@ -1798,10 +1806,12 @@ check('the lock grammar colours a lock\'s words', () => {
         assertScopes(`lib https://h/o/r v1 ${sum}`, { [sum]: LOCK.invalid, v1: LOCK.tag }, tokenizeLock);
     }
 
-    // via's list: module names joined by ','.
-    for (const list of ['a,,b', ',a', 'a,', 'a-b', 'a,program']) {
+    // via's list: module names joined by ','. program is none, first or
+    // later, but programs is, and so is Preload.
+    for (const list of ['a,,b', ',a', 'a,', 'a-b', 'a,program', 'program', 'program,a']) {
         assertScopes(`lib https://h/o/r v1 ${SUM} via ${list}`, { [list]: LOCK.invalid, via: LOCK.via }, tokenizeLock);
     }
+    assertScopes(`lib https://h/o/r v1 ${SUM} via programs,Preload`, { programs: LOCK.name, ',': LOCK.comma, Preload: LOCK.name }, tokenizeLock);
 
     // A line of no dependency's shape is wrong throughout: a URL rig
     // doesn't fetch from, five words, a sixth that isn't via.
@@ -1812,8 +1822,17 @@ check('the lock grammar colours a lock\'s words', () => {
     // The format line: rig.lock and 1.
     assertScopes('rig.lock 2', { 'rig.lock': LOCK.format, 2: LOCK.invalid }, tokenizeLock);
     assertScopes('rig.lock 1 x', { 'rig.lock': LOCK.invalid, 1: LOCK.invalid, x: LOCK.invalid }, tokenizeLock);
+    assertScopes('rig.lock 10', { 'rig.lock': LOCK.format, 10: LOCK.invalid }, tokenizeLock);
 
-    // CRLF line breaks and a byte order mark change nothing.
+    // A comment may start after blanks, as rig skips them.
+    assertScopes('  # x', { x: LOCK.comment }, tokenizeLock);
+
+    // A carriage return between words is a blank, as rig reads it.
+    assertScopes(`lib\rhttps://h/o/r v1 ${SUM}`, { lib: LOCK.name, 'https://h/o/r': LOCK.url, [SUM]: LOCK.checksum }, tokenizeLock);
+
+    // CRLF line breaks and a byte order mark change nothing. This checks
+    // the tokenizer here, which, as VS Code does, takes both off before the
+    // grammar sees a line.
     const lf = fs.readFileSync(path.join(root, 'tests', 'projects', 'via_dependencies', 'rig.lock'), 'utf8');
     assert.ok(!lf.includes('\r') && !lf.startsWith('﻿'));
     const crlf = '﻿' + lf.replace(/\n/g, '\r\n');
@@ -1883,19 +1902,30 @@ check('the options grammar colours the repository\'s options files and the spec\
         '#c_call': OPTIONS.directive,
     }, tokenizeOptions);
     assertScopes('type Image.data [4]u8', { '[': OPTIONS.punctuation, 4: OPTIONS.number, ']': OPTIONS.punctuation, u8: OPTIONS.type }, tokenizeOptions);
-    assertScopes('type Model.meshes *J.Mesh', { J: OPTIONS.type, Mesh: OPTIONS.type, '*': OPTIONS.operator }, tokenizeOptions);
+    assertScopes('type Model.meshes *J.Mesh', {
+        J: OPTIONS.type,
+        Mesh: OPTIONS.type,
+        '*': OPTIONS.operator,
+        '.': [OPTIONS.accessor, OPTIONS.punctuation],
+    }, tokenizeOptions);
     assertScopes('rename struct stat stat_t', { struct: OPTIONS.tag, stat: OPTIONS.cName, stat_t: OPTIONS.rigName }, tokenizeOptions);
     assertScopes('skip union u', { union: OPTIONS.tag, u: OPTIONS.cName }, tokenizeOptions);
     assertScopes('  skip\tenum e  ', { enum: OPTIONS.tag, e: OPTIONS.cName }, tokenizeOptions);
-    // A C name may be a Rig keyword, but never a tag's keyword.
+    // A C name may be a Rig keyword, but never a tag's keyword, on either
+    // side of a member's dot; one that only starts with one is a C name.
     assertScopes('skip context', { skip: OPTIONS.option, context: OPTIONS.cName }, tokenizeOptions);
     assertScopes('skip struct', { struct: OPTIONS.invalid }, tokenizeOptions);
     assertScopes('rename enum x', { enum: OPTIONS.invalid, x: OPTIONS.rigName }, tokenizeOptions);
     assertScopes('type struct.x T', { 'struct.x': OPTIONS.invalid }, tokenizeOptions);
+    assertScopes('type f.struct T', { 'f.struct': OPTIONS.invalid }, tokenizeOptions);
+    assertScopes('skip structure', { structure: OPTIONS.cName }, tokenizeOptions);
+    // A comment may start after blanks, as rig skips them.
+    assertScopes('  # x', { x: OPTIONS.comment }, tokenizeOptions);
 
     // A word that's wrong in a line of an option's shape.
     assertScopes('skip x-y', { 'x-y': OPTIONS.invalid }, tokenizeOptions);
     assertScopes('rename a b-c', { a: OPTIONS.cName, 'b-c': OPTIONS.invalid }, tokenizeOptions);
+    assertScopes('rename a 1b', { a: OPTIONS.cName, '1b': OPTIONS.invalid }, tokenizeOptions);
     for (const member of ['f', 'f.x.y', 'f.', '.x', '1f.x']) {
         assertScopes(`type ${member} T`, { [member]: OPTIONS.invalid, T: OPTIONS.type }, tokenizeOptions);
     }
