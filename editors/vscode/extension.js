@@ -59,6 +59,8 @@ const { samePath, parseDiagnostics, otherFilesError, characterOfByteColumn } = r
 const { declaresMain, pathOrder, searchable, doesntLoad, notTaken, tooOld } = require('./program');
 const {
     readLock,
+    isInside,
+    isFile,
     shownProjects,
     cacheDirectory,
     libraryTree,
@@ -83,19 +85,7 @@ const TASK_NAMES = { build: 'build current file', run: 'run current file' };
 
 // --- Finding the files ------------------------------------------------------
 
-// Whether `file` is inside the directory `dir` (at any depth). Outside, the
-// relative path climbs out: it is `..` or starts with `../` (`..\` on
-// Windows). A directory whose name merely starts with dots, like `..cache`,
-// is inside.
-function isInside(file, dir) {
-    const relative = path.relative(dir, file);
-    return (
-        relative !== '' &&
-        relative !== '..' &&
-        !relative.startsWith(`..${path.sep}`) &&
-        !path.isAbsolute(relative)
-    );
-}
+// isInside(file, dir) and isFile(file) are libraries.js's.
 
 // Whether `file` exists and is a file that can be run.
 function isProgram(file) {
@@ -105,15 +95,6 @@ function isProgram(file) {
         return true;
     } catch {
         return false;
-    }
-}
-
-// Whether `file` exists and is a file, not a directory.
-function isFile(file) {
-    try {
-        return fs.statSync(file).isFile();
-    } catch {
-        return false; // not there, or not to be looked at: no file either way
     }
 }
 
@@ -1479,18 +1460,21 @@ function inBuildDirectory(uri) {
 // workspace folder's. With several, the view has a node for each. With
 // one, its libraries are at the top, and with no lock there's nothing: VS
 // Code then shows the view's welcome text (package.json's viewsWelcome),
-// picked by the context key rig.libraries.state, noProject when there's no
-// project at all, noLock for one with no lock, else ok.
+// picked by the context key rig.libraries.state: noProject when there's no
+// project at all, library when there's none because each workspace folder
+// holds a library's own files (shownProjects), noLock for one project
+// with no lock, else ok.
 //
 // refresh() works out everything at once: the projects, each lock read
 // (readLock) and each library's tree looked for in the cache (treeState,
 // through libraryTree). VS Code asks for the items as it draws them, and
 // gets what the last refresh found. A refresh asks VS Code to draw the view
 // again (onDidChangeTreeData) only when what it found isn't what's shown.
-// It runs when the active editor changes, when the workspace folders do,
-// when the workspace is trusted, when the window regains the focus (the
-// cache may have been cleared, or filled, meanwhile), and a moment after a
-// rig.lock changes on disk (lockChanged), whoever changed it.
+// It runs when the extension starts, when the active editor changes, when
+// the workspace folders do, when the workspace is trusted, when the window
+// regains the focus (the cache may have been cleared, or filled,
+// meanwhile), a moment after a rig.lock changes on disk (lockChanged),
+// whoever changed it, and after each of the view's actions.
 //
 // The view only reads, so it lists the libraries in an untrusted workspace
 // too: no rig runs. Its actions, Add, Remove and Fetch (addLibrary and the
@@ -1512,6 +1496,7 @@ class LibrariesView {
         this.disposed = false;    // whether dispose() has run, after which an action does nothing more
         this.acted = undefined;   // the lock the last action left, { lock, text }, which the open files were checked against
         this.recheck = false;     // whether the pending refresh of lockChanged checks the open files again
+        this.failure = undefined; // what the last refresh that failed said, while refreshes fail
         // A rig.lock created, changed or deleted in any workspace folder:
         // a shown project's, or one nearer the active file than its
         // project's. VS Code watches only the folders' files, so each shown
@@ -1565,7 +1550,25 @@ class LibrariesView {
         }, LOCK_DELAY);
     }
 
+    // Reads the projects again (update), and has VS Code draw the view again
+    // when they've changed. Nothing it reads should throw (readLock says why
+    // a lock can't be read, as one of its items), but whatever does mustn't
+    // stop what called it: activate, which makes the view before it
+    // registers the commands, or the lock's timer, which checks the open
+    // files again after. It's said in the output channel Rig instead, once
+    // while refreshes fail the same way, and the view stays as it was.
     refresh() {
+        try {
+            this.update();
+            this.failure = undefined;
+        } catch (e) {
+            const said = `The Libraries view couldn't be refreshed: ${e && e.message}`;
+            if (said !== this.failure) this.output.appendLine(said);
+            this.failure = said;
+        }
+    }
+
+    update() {
         const workspaceFolders = vscode.workspace.workspaceFolders || [];
         const folders = workspaceFolders.map((f) => f.uri.fsPath);
         const document = activeDocument();
@@ -1585,8 +1588,10 @@ class LibrariesView {
             };
         });
         this.watchOutside(projects, folders);
+        // A folder shows no project only when it holds a library's files:
+        // any other is one, with a lock or none.
         let state = 'ok';
-        if (projects.length === 0) state = 'noProject';
+        if (projects.length === 0) state = folders.length ? 'library' : 'noProject';
         else if (projects.length === 1 && !projects[0].lock) state = 'noLock';
         vscode.commands.executeCommand('setContext', 'rig.libraries.state', state);
         const shown = JSON.stringify(projects);

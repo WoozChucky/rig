@@ -64,6 +64,11 @@
                 "view": "rigLibraries",
                 "contents": "Open a folder, or a file of a Rig project, to see its libraries.",
                 "when": "rig.libraries.state == noProject"
+            },
+            {
+                "view": "rigLibraries",
+                "contents": "This folder holds a library's files, in rig's cache or copied by rig vendor, so it's no project: its rig.lock is the library's own. Open a project that uses it to manage its libraries.",
+                "when": "rig.libraries.state == library"
             }
         ],
         "commands": [

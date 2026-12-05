@@ -798,8 +798,49 @@ check('readLock says why a lock can\'t be read', () => {
             { error: { line: 0, message: `cannot read '${directory}': illegal operation on a directory` } });
         fs.writeFileSync(lock, 'rig.lock 1\nmodule shapes\n');
         assert.deepStrictEqual(readLock(lock), { ownModule: 'shapes', dependencies: [] });
+
+        // One too big for a string, past about 512 MiB, which Node reads
+        // but can't decode, as it would a lock past 2 GiB, which it can't
+        // read: said, never thrown. A stand-in for the bytes throws as
+        // Node's Buffer does, so no such file need be written.
+        const tooLong = Object.assign(new Error('Cannot create a string longer than 0x1fffffe8 characters'), { code: 'ERR_STRING_TOO_LONG' });
+        const tooLarge = Object.assign(new RangeError('File size (2147483648) is greater than 2 GiB'), { code: 'ERR_FS_FILE_TOO_LARGE' });
+        const bigLock = { error: { line: 0, message: `cannot read '${lock}': it's too big for the Libraries view to read` } };
+        withBigLocks(() => tooLong, () => assert.deepStrictEqual(readLock(lock), bigLock));
+        withBigLocks(() => { throw tooLarge; }, () => assert.deepStrictEqual(readLock(lock), bigLock));
     });
 });
+
+// Runs `fn`, and waits for it when it's async, while fs.readFileSync calls
+// `read` for every file named rig.lock: `read` throws what reading such a
+// file throws, or returns the error decoding its bytes throws, which the
+// bytes read then throw from toString, as a Buffer too big for a string
+// does.
+function withBigLocks(read, fn) {
+    const readFileSync = fs.readFileSync;
+    fs.readFileSync = function (file, ...rest) {
+        if (path.basename(String(file)) !== 'rig.lock') return readFileSync.call(this, file, ...rest);
+        const error = read();
+        return {
+            toString() {
+                throw error;
+            },
+        };
+    };
+    const restore = () => {
+        fs.readFileSync = readFileSync;
+    };
+    let result;
+    try {
+        result = fn();
+    } catch (e) {
+        restore();
+        throw e;
+    }
+    if (result && typeof result.then === 'function') return result.finally(restore);
+    restore();
+    return result;
+}
 
 // Makes the directories and files `tree` names under `dir`: a string is a
 // file's text, an object a directory's entries.
@@ -908,6 +949,78 @@ check('shownProjects shows the active file\'s project, then each folder\'s', () 
         // Another cache leaves it a project.
         assert.deepStrictEqual(shownProjects({ folders: [], activeFile: inTree, cache: at('other-cache') }),
             [{ directory: tree, lock: path.join(tree, 'rig.lock') }]);
+    });
+});
+
+// A workspace folder opened on the cache, or on a library's tree there, to
+// read a library's sources, is no project either: not one with the tree's
+// lock, nor one with no lock, where Add Library would make CACHE/rig.lock.
+// Nor is an active file in it, though the folder holds it.
+check('shownProjects shows no project for a folder in the cache', () => {
+    const { shownProjects } = libraries();
+    withScratch((dir) => {
+        const at = (...names) => path.join(dir, ...names);
+        makeTree(dir, {
+            cache: { [sum('a')]: { 'rig.lock': 'rig.lock 1\n', 'module.rig': '', src: {} } },
+            plain: {},
+        });
+        const cache = at('cache');
+        const tree = at('cache', sum('a'));
+        const plain = { directory: at('plain'), lock: null, folder: at('plain') };
+        for (const folder of [tree, cache, path.join(tree, 'src')]) {
+            assert.deepStrictEqual(shownProjects({ folders: [folder], cache }), [], folder);
+            assert.deepStrictEqual(shownProjects({ folders: [folder], activeFile: path.join(tree, 'module.rig'), cache }), [], folder);
+            // The other folders are shown as ever.
+            assert.deepStrictEqual(shownProjects({ folders: [folder, at('plain')], cache }), [plain], folder);
+        }
+        if (process.platform === 'win32') {
+            assert.deepStrictEqual(shownProjects({ folders: [tree], cache: at('CACHE') }), []);
+        }
+        // With no cache, the tree is a project like any other.
+        assert.deepStrictEqual(shownProjects({ folders: [tree] }), [{ directory: tree, lock: path.join(tree, 'rig.lock'), folder: tree }]);
+    });
+});
+
+// rig vendor copies a library's whole tree, its rig.lock too, into
+// PROJECT/modules/NAME, with its marker, .rig-vendor (spec 10.9). Rig takes
+// that lock for the project of a file there; the view doesn't, as rig get
+// or rig remove there would edit the copy, which rig vendor then refuses to
+// replace. The project is the one the copy is in, found from above it.
+check('shownProjects passes over a library rig vendor copied', () => {
+    const { shownProjects } = libraries();
+    withScratch((dir) => {
+        const at = (...names) => path.join(dir, ...names);
+        const marker = `# made by rig vendor; json https://h/o/rig-json v1 ${sum('a')}\n`;
+        makeTree(dir, {
+            p: {
+                'rig.lock': `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`,
+                'main.rig': '',
+                modules: {
+                    json: { 'rig.lock': 'rig.lock 1\n', '.rig-vendor': marker, 'module.rig': '', tests: { 'rig.lock': 'rig.lock 1\n', 't.rig': '' } },
+                    // A module of the project's own, with no marker, which
+                    // may be a project of its own.
+                    mine: { 'rig.lock': 'rig.lock 1\n', 'module.rig': '' },
+                },
+            },
+            // A copy moved out of its project: in no project at all.
+            loose: { 'rig.lock': 'rig.lock 1\n', '.rig-vendor': marker, 'module.rig': '' },
+        });
+        const p = { directory: at('p'), lock: at('p', 'rig.lock') };
+        const json = at('p', 'modules', 'json');
+        // An active file in the copy, or in a project inside it: the project.
+        assert.deepStrictEqual(shownProjects({ folders: [at('p')], activeFile: path.join(json, 'module.rig') }), [{ ...p, folder: at('p') }]);
+        assert.deepStrictEqual(shownProjects({ folders: [at('p')], activeFile: path.join(json, 'tests', 't.rig') }), [{ ...p, folder: at('p') }]);
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: path.join(json, 'module.rig') }), [p]);
+        // A folder opened on the copy: the project it's in.
+        assert.deepStrictEqual(shownProjects({ folders: [json] }), [{ ...p, folder: json }]);
+        // A module of the project's own is no copy.
+        const mine = at('p', 'modules', 'mine');
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: path.join(mine, 'module.rig') }),
+            [{ directory: mine, lock: path.join(mine, 'rig.lock') }]);
+        // A copy in no project: nothing, not even a folder with no lock,
+        // where Add Library would make a lock in the copy.
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: at('loose', 'module.rig') }), []);
+        assert.deepStrictEqual(shownProjects({ folders: [at('loose')] }), []);
     });
 });
 
@@ -5344,6 +5457,11 @@ check('package.json shows Rig Libraries in the Explorer in a Rig workspace', () 
             contents: 'Open a folder, or a file of a Rig project, to see its libraries.',
             when: 'rig.libraries.state == noProject',
         },
+        {
+            view: 'rigLibraries',
+            contents: "This folder holds a library's files, in rig's cache or copied by rig vendor, so it's no project: its rig.lock is the library's own. Open a project that uses it to manage its libraries.",
+            when: 'rig.libraries.state == library',
+        },
     ]);
     assert.deepStrictEqual(registered('createTreeView'), ['rigLibraries']);
     // Its title bar has Collapse All.
@@ -5719,6 +5837,81 @@ check('a library\'s tree in the cache is no project', async () => {
         view.refresh();
         assert.deepStrictEqual(view.getChildren(), []);
         assert.strictEqual(stub.contexts['rig.libraries.state'], 'noProject');
+        // A folder opened on the tree, or on the cache, to read a library:
+        // no project, and the welcome text says why, with no Add Library.
+        for (const opened of [path.join(cache, sum('a')), cache]) {
+            stub.folders = [fakeFolder(opened)];
+            view.refresh();
+            assert.deepStrictEqual(view.getChildren(), [], opened);
+            assert.strictEqual(stub.contexts['rig.libraries.state'], 'library', opened);
+        }
+    });
+});
+
+// A copy rig vendor made, PROJECT/modules/NAME with its .rig-vendor, holds
+// the library's own lock: an active file there shows the project's.
+check('a library rig vendor copied is no project', async () => {
+    const view = librariesView();
+    const marker = `# made by rig vendor; json https://h/o/rig-json v1 ${sum('a')}\n`;
+    await withLibraries({
+        'rig.lock': `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`,
+        modules: { json: { 'rig.lock': `rig.lock 1\nutf8 https://h/o/rig-utf8 v1 ${sum('b')}\n`, '.rig-vendor': marker, 'module.rig': '' } },
+    }, async (folder) => {
+        stub.check = 'off';
+        stub.document = fakeDocument(path.join(folder, 'modules', 'json', 'module.rig'), '');
+        fire('activeEditor', { document: stub.document });
+        assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json']);
+        assert.strictEqual(view.projects[0].lock, path.join(folder, 'rig.lock'));
+    });
+});
+
+// A lock too big for the view to read is said as one that can't be read,
+// and the extension still starts: activate makes the view before the
+// commands, and the view reads the locks at once.
+check('a lock too big to read is said, and the extension starts', async () => {
+    const { activate } = loadExtension();
+    const saved = { view: activated.treeViews.rigLibraries, channel: activated.channels.Rig, commands: { ...stub.registered } };
+    await withLibraries({ 'rig.lock': 'rig.lock 1\n' }, async (folder) => {
+        const tooLong = Object.assign(new Error('Cannot create a string longer than 0x1fffffe8 characters'), { code: 'ERR_STRING_TOO_LONG' });
+        const context = { subscriptions: [] };
+        try {
+            await withBigLocks(() => tooLong, async () => {
+                activate(context);
+                await settle();
+                const view = activated.treeViews.rigLibraries;
+                assert.notStrictEqual(view, saved.view, 'no view made');
+                assert.deepStrictEqual(shownItems(view), [
+                    { label: `cannot read '${path.join(folder, 'rig.lock')}': it's too big for the Libraries view to read`, icon: 'error' },
+                ]);
+                assert.ok(stub.registered['rig.buildFile'] !== saved.commands['rig.buildFile'], 'the commands weren\'t registered');
+            });
+        } finally {
+            for (const subscription of context.subscriptions) subscription.dispose();
+            activated.treeViews.rigLibraries = saved.view;
+            activated.channels.Rig = saved.channel;
+            stub.registered = saved.commands;
+        }
+    });
+});
+
+// Whatever goes wrong in a refresh, which runs at activation and on VS
+// Code's events, the view says it in the output channel Rig, once while
+// it lasts, and doesn't throw.
+check('a refresh that fails says so once, and throws nothing', async () => {
+    const view = librariesView();
+    await withLibraries({ 'rig.lock': 'rig.lock 1\n' }, async (folder) => {
+        const broken = { uri: { scheme: 'file', get fsPath() { throw new Error('no path'); } }, name: 'broken', index: 0 };
+        stub.folders = [broken];
+        view.refresh();
+        view.refresh();
+        assert.deepStrictEqual(stub.output, ["The Libraries view couldn't be refreshed: no path"]);
+        // Once it works again, a new failure is said again.
+        stub.folders = [fakeFolder(folder)];
+        view.refresh();
+        assert.deepStrictEqual(shownItems(view), [{ label: 'rig.lock names no libraries', icon: 'info' }]);
+        stub.folders = [broken];
+        view.refresh();
+        assert.strictEqual(stub.output.length, 2);
     });
 });
 

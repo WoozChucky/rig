@@ -309,32 +309,60 @@ function nodeReason(e) {
 
 // The lock at `lockPath`, read and parsed (parseLock). One that can't be
 // read is an error at line 0, which is no line of it, said as rig says it,
-// with Node's reason.
+// with Node's reason. So is one too big for the view: Node reads no file
+// past 2 GiB, and decodes none past about 512 MiB, its longest string,
+// where rig reads any. Nothing is thrown, so no lock can stop the view, or
+// the extension, which makes the view as it starts.
 function readLock(lockPath) {
+    const unreadable = (e) => {
+        const tooBig = e.code === 'ERR_FS_FILE_TOO_LARGE' || e.code === 'ERR_STRING_TOO_LONG';
+        const reason = tooBig ? "it's too big for the Libraries view to read" : nodeReason(e);
+        return { error: { line: 0, message: `cannot read '${lockPath}': ${reason}` } };
+    };
     let bytes;
     try {
         bytes = fs.readFileSync(lockPath);
     } catch (e) {
-        return { error: { line: 0, message: `cannot read '${lockPath}': ${nodeReason(e)}` } };
+        return unreadable(e);
     }
-    return parseLock(bytes);
+    try {
+        return parseLock(bytes);
+    } catch (e) {
+        return unreadable(e);
+    }
 }
 
 // --- The project ------------------------------------------------------------
 
-// Whether `file` is inside the directory `dir`, at any depth (as
-// extension.js's isInside).
+// Whether `file` is inside the directory `dir` (at any depth). Outside, the
+// relative path climbs out: it is `..` or starts with `../` (`..\` on
+// Windows). A directory whose name merely starts with dots, like `..cache`,
+// is inside. extension.js uses this one too.
 function isInside(file, dir) {
     const relative = path.relative(dir, file);
     return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-// Whether `file` is a regular file, following links as rig does: a
-// directory named rig.lock is no lock.
+// Whether `file` exists and is a regular file, following links as rig
+// does: a directory named rig.lock is no lock. extension.js uses this one
+// too.
 function isFile(file) {
     try {
         return fs.statSync(file).isFile();
-    } catch (e) {
+    } catch {
+        return false; // not there, or not to be looked at: no file either way
+    }
+}
+
+// Whether there's anything at `file`, as rig's os_file_exists tells it:
+// following a link on Linux (stat), and not on Windows, where the link
+// itself is something.
+function exists(file) {
+    try {
+        if (process.platform === 'win32') fs.lstatSync(file);
+        else fs.statSync(file);
+        return true;
+    } catch {
         return false;
     }
 }
@@ -360,54 +388,94 @@ function sameDirectory(a, b) {
     return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
+// The project the view takes `directory` to be in, with `cache` the cache's
+// directory, if there's one: { project }, findProject's answer but for the
+// libraries' own files, which hold a lock of their own that is no
+// project's. Rig takes such a lock for the project of a file there; the
+// view doesn't, as rig get or rig remove there would change a library's
+// files, which only rig fetch and rig vendor write:
+//
+// - a library's tree in the cache, where a change would leave a tree that
+//   every project shares with files no longer matching the checksum it's
+//   named by. A directory in the cache, or the cache itself, is in no
+//   project: { project: null, library: true };
+// - a library's copy that rig vendor made, PROJECT/modules/NAME, which it
+//   marks with its .rig-vendor (spec 10.9; rig takes anything at that name
+//   for the marker, as here), and which it won't replace once edited. A
+//   lock at or under such a directory is passed over, and the project is
+//   the one the copy is in, found from above it; or, with none, there's
+//   none: { project: null, library: true }.
+//
+// So the walk goes up to the root, past the lock it finds, to see whether
+// a copy is above it.
+function viewedProject(directory, cache) {
+    const start = path.resolve(directory);
+    if (cache !== undefined && (sameDirectory(start, cache) || isInside(start, cache))) return { project: null, library: true };
+    let project = null;
+    let library = false;
+    for (let at = start; ;) {
+        if (exists(path.join(at, '.rig-vendor'))) {
+            project = null;  // the copy's own lock, or one inside it
+            library = true;
+        } else if (project === null) {
+            const lock = path.join(at, 'rig.lock');
+            if (isFile(lock)) project = { directory: at, lock };
+        }
+        const parent = path.dirname(at);
+        if (parent === at) break;  // the root is its own parent
+        at = parent;
+    }
+    return { project, library: project === null && library };
+}
+
 // The projects the view shows, for the workspace `folders` (their absolute
 // paths), the file of the active editor, `activeFile`, if any, and the
 // cache's directory, `cache`, if there's one, in order: { directory, lock,
 // folder }, where lock is null when there's none, and folder is the
 // workspace folder the project was found from, absent when none leads to
-// it.
+// it. Each is viewedProject's, which a library's own files are in none of.
 //
 // First the active file's project, when it has one: the file being edited
 // says which project matters most, and a nested project (a folder whose
-// src/ has a lock of its own) is reached no other way. But a library's tree
-// in the cache, which has a lock of its own at its top, is no project: rig
-// get or rig remove there would change a tree every project shares, whose
-// files then no longer match the checksum it's named by. A file there, as
-// when the debugger steps into a library, is as one under no lock. Then
-// each folder's, skipping the folder that holds the active file when its
-// project was shown, since the active file's is the nearer. A folder in no
-// project is shown as one with no lock, which Add Library makes there: rig
-// get makes rig.lock in the directory it runs in. An active file in no
-// project, with no folder of its own, shows nothing: it has no directory
-// rig get should make a lock in. Each project is shown once, though
-// several folders, or a folder and the active file, are in it, even when
-// their paths write it in another case on Windows; an active file outside
-// every folder whose project a folder is in takes that folder.
+// src/ has a lock of its own) is reached no other way. A file in a
+// library's tree in the cache, as when the debugger steps into a library,
+// is as one under no lock. Then each folder's, skipping every folder that
+// holds the active file when its project was shown, since the active
+// file's is the nearer: with one folder inside another, both. A folder in
+// no project is shown as one with no lock, which Add Library makes there:
+// rig get makes rig.lock in the directory it runs in. But a folder of a
+// library's own files isn't, as rig get would make its lock there: a
+// folder opened on the cache, to read a library's sources, shows nothing.
+// An active file in no project, with no folder of its own, shows nothing
+// either: it has no directory rig get should make a lock in. Each project
+// is shown once, though several folders, or a folder and the active file,
+// are in it, even when their paths write it in another case on Windows;
+// an active file outside every folder whose project a folder is in takes
+// that folder.
 function shownProjects({ folders, activeFile, cache }) {
-    const shown = [];
+    const projects = [];
     const add = (project) => {
-        const known = shown.find((other) => sameDirectory(other.directory, project.directory));
-        if (!known) shown.push(project);
+        const known = projects.find((other) => sameDirectory(other.directory, project.directory));
+        if (!known) projects.push(project);
         else if (known.folder === undefined && project.folder !== undefined) known.folder = project.folder;
     };
     // The innermost folder holding `file`, when a folder holds another.
     const folderOf = (file) => folders.filter((f) => isInside(file, f)).sort((a, b) => b.length - a.length)[0];
     let activeFolder;
     if (activeFile) {
-        const project = findProject(path.dirname(activeFile));
-        const inCache =
-            project && cache !== undefined && (sameDirectory(project.directory, cache) || isInside(project.directory, cache));
-        if (project && !inCache) {
+        const { project } = viewedProject(path.dirname(activeFile), cache);
+        if (project) {
             activeFolder = folderOf(activeFile);
             add(activeFolder === undefined ? project : { ...project, folder: activeFolder });
         }
     }
     for (const folder of folders) {
         if (activeFolder !== undefined && isInside(activeFile, folder)) continue;
-        const project = findProject(folder);
-        add(project ? { ...project, folder } : { directory: path.resolve(folder), lock: null, folder });
+        const { project, library } = viewedProject(folder, cache);
+        if (project) add({ ...project, folder });
+        else if (!library) add({ directory: path.resolve(folder), lock: null, folder });
     }
-    return shown;
+    return projects;
 }
 
 // --- The cache --------------------------------------------------------------
@@ -595,6 +663,8 @@ function rigError(stderr) {
 module.exports = {
     parseLock,
     readLock,
+    isInside,
+    isFile,
     findProject,
     shownProjects,
     cacheDirectory,
