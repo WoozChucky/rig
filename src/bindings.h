@@ -131,7 +131,8 @@ Array<String> preload_public_names(Arena *a);
     X(clang_tokenize) X(clang_disposeTokens) X(clang_Cursor_Evaluate) X(clang_EvalResult_getKind)     \
     X(clang_EvalResult_isUnsignedInt) X(clang_EvalResult_getAsUnsigned)                               \
     X(clang_EvalResult_getAsLongLong) X(clang_EvalResult_getAsDouble) X(clang_EvalResult_getAsStr)    \
-    X(clang_EvalResult_dispose) X(clang_getUnqualifiedType) X(clang_getInclusions)
+    X(clang_EvalResult_dispose) X(clang_getUnqualifiedType) X(clang_getInclusions)                    \
+    X(clang_getTranslationUnitTargetInfo) X(clang_TargetInfo_getTriple) X(clang_TargetInfo_dispose)
 
 struct Clang_Api {
 // ::f, the declaration's, whose type the field takes; the field takes its
@@ -405,6 +406,9 @@ struct Bindings {
     Array<Bindings_Option> options;  // the options file's lines (bindings_apply_options), which the
                                      // type_options above point into; empty without one
     String options_shown;            // the options file's name as messages give it, the path as given
+    bool system_v;              // the target clang reads the header for passes records as System V
+                                // does (Linux's), not as Windows' C does: its by-value rules
+                                // (bindings_by_value_reason) follow the target, not the host
 };
 
 // Parses `header` with libclang (spec 10.10: -x c, -resource-dir
@@ -415,7 +419,9 @@ struct Bindings {
 // (spec 10.10). A file is a system header by where clang found it, in a
 // system directory, its own or one of -isystem, as clang marks the file's
 // start; a #pragma system_header in a header found otherwise doesn't make
-// its rest one. False when clang failed: on a diagnostic of severity error
+// its rest one. out->system_v says whether the target clang read it for,
+// the host's or the one --target names, passes records as System V does.
+// False when clang failed: on a diagnostic of severity error
 // or fatal, every one of those is in *clang_errors, formatted as clang
 // prints them, each ending in \n, and *error says `clang couldn't read
 // HEADER (above); no bindings were written`; on a crashed parse,

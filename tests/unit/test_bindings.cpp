@@ -1225,6 +1225,116 @@ TEST(skips_empty_by_value) {
     arena_free(&a);
 }
 
+// The model of skips_unnamed_bitfields_by_value, its target's calling
+// convention System V or not: structs and a union of up to 16 bytes with
+// unnamed bit-fields, in Linux's layouts (an unnamed bit-field doesn't align
+// its record there), and functions passing each by value, in the order the
+// test lists them.
+static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v) {
+    *b = {};
+    b->system_v = system_v;
+    C_Type *int_type = bindings_model_int(a, 4, true);
+    C_Type *long_type = bindings_model_int(a, 8, true);
+    C_Type *float_type = bindings_model_float(a, 4);
+    C_Type *double_type = bindings_model_float(a, 8);
+    // C passes f in a float register, and not the bit-field's bytes.
+    s32 float_u = bindings_model_record(b, DECL_STRUCT, "FloatU", 8, 4);
+    bindings_model_field(b, float_u, "f", float_type, 0);
+    bindings_model_field(b, float_u, "", int_type, 32, 32);
+    // The first eightbyte holds nothing to C; the second a double.
+    s32 lead_u = bindings_model_record(b, DECL_STRUCT, "LeadU", 16, 8);
+    bindings_model_field(b, lead_u, "", long_type, 0, 64);
+    bindings_model_field(b, lead_u, "d", double_type, 64);
+    s32 float_or = bindings_model_record(b, DECL_UNION, "FloatOr", 4, 4);
+    bindings_model_field(b, float_or, "f", float_type, 0);
+    bindings_model_field(b, float_or, "", int_type, 0, 32);
+    // Held by value, and as an array's element: C sees the same float.
+    C_Type *float_u_type = bindings_model_named(a, float_u);
+    s32 holder = bindings_model_record(b, DECL_STRUCT, "FloatHolder", 8, 4);
+    bindings_model_field(b, holder, "inner", float_u_type, 0);
+    s32 arr = bindings_model_record(b, DECL_STRUCT, "FloatArr", 8, 4);
+    bindings_model_field(b, arr, "items", bindings_model_array(a, float_u_type, 1), 0);
+    // A named bit-field shares the eightbyte, so C passes it as an integer
+    // too.
+    s32 named = bindings_model_record(b, DECL_STRUCT, "Named", 8, 4);
+    bindings_model_field(b, named, "f", float_type, 0);
+    bindings_model_field(b, named, "", int_type, 32, 16);
+    bindings_model_field(b, named, "on", int_type, 48, 16);
+    // x shares the bit-field's eightbyte, and d has its own.
+    s32 split = bindings_model_record(b, DECL_STRUCT, "Split", 16, 8);
+    bindings_model_field(b, split, "x", int_type, 0);
+    bindings_model_field(b, split, "", int_type, 32, 32);
+    bindings_model_field(b, split, "d", double_type, 64);
+    // Over 16 bytes: in memory, for C and Rig alike.
+    s32 wide = bindings_model_record(b, DECL_STRUCT, "Wide", 24, 8);
+    bindings_model_field(b, wide, "a", double_type, 0);
+    bindings_model_field(b, wide, "b", double_type, 64);
+    bindings_model_field(b, wide, "", int_type, 128, 32);
+    // Only unnamed bit-fields: the empty struct's reason, as before.
+    s32 b3 = bindings_model_record(b, DECL_STRUCT, "B3", 1, 1);
+    bindings_model_field(b, b3, "", int_type, 0, 3);
+    bindings_model_function_decl(
+        b, "take_float_u", bindings_model_function(a, nullptr, false, {{"v", float_u_type}, {"x", int_type}}));
+    bindings_model_function_decl(
+        b, "take_lead_u", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, lead_u)}}));
+    bindings_model_function_decl(
+        b, "take_float_or", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, float_or)}}));
+    bindings_model_function_decl(
+        b, "take_holder", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, holder)}}));
+    bindings_model_function_decl(
+        b, "take_arr", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, arr)}}));
+    bindings_model_function_decl(b, "make_float_u", bindings_model_function(a, float_u_type, false));
+    bindings_model_function_decl(
+        b, "call_float",
+        bindings_model_function(
+            a, nullptr, false,
+            {{"cb", bindings_model_pointer(a, bindings_model_function(a, nullptr, false, {{"", float_u_type}}))}}));
+    bindings_model_function_decl(
+        b, "take_named", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, named)}}));
+    bindings_model_function_decl(
+        b, "take_split", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, split)}}));
+    bindings_model_function_decl(
+        b, "take_wide", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, wide)}}));
+    bindings_model_function_decl(
+        b, "take_b3", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, b3)}}));
+    bindings_model_function_decl(
+        b, "by_pointer", bindings_model_function(a, nullptr, false, {{"p", bindings_model_pointer(a, float_u_type)}}));
+}
+
+// System V's C passes a struct or union of up to 16 bytes by its
+// eightbytes' classes, ignoring unnamed bit-fields, where Rig counts a run
+// of bit-fields' bytes as an integer's: an eightbyte that holds only floats,
+// or nothing, beside unnamed bit-fields goes in a float register, or not at
+// all, in C, and in an integer one in Rig. With a System V target, a
+// function passing such a record by value, as a parameter or its result,
+// inside a function pointer, held by another or as an array's element, is
+// skipped; one where an integer or a named bit-field shares the eightbyte,
+// or of over 16 bytes, is bound, as is one taking a pointer. A struct of
+// unnamed bit-fields alone keeps the empty struct's reason. With another
+// target, whose C passes by size alone, nothing is skipped.
+TEST(skips_unnamed_bitfields_by_value) {
+    Arena a = arena_make();
+    Bindings b = {};
+    bindings_model_unnamed_by_value(&a, &b, true);
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_skipped(&a, &b),
+              "take_float_u: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value\n"
+              "take_lead_u: it passes 'LeadU', which System V's C passes without its unnamed bit-fields, by value\n"
+              "take_float_or: it passes 'FloatOr', which System V's C passes without its unnamed bit-fields, by "
+              "value\n"
+              "take_holder: it passes 'FloatHolder', which System V's C passes without its unnamed bit-fields, by "
+              "value\n"
+              "take_arr: it passes 'FloatArr', which System V's C passes without its unnamed bit-fields, by value\n"
+              "make_float_u: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value\n"
+              "call_float: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value\n"
+              "take_b3: it passes 'B3', an empty struct, by value\n");
+    Bindings windows = {};
+    bindings_model_unnamed_by_value(&a, &windows, false);
+    bindings_model_name(&a, &windows);
+    CHECK_STR(bindings_model_skipped(&a, &windows), "");
+    arena_free(&a);
+}
+
 // An enum of an integer type Rig has none for, C23's enum E : __int128, is
 // skipped with that type's reason, and so is what uses it by value: by its
 // name when it has one; an enum with no name, which is written as its type,
