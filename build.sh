@@ -188,7 +188,13 @@ fi
 MBEDTLS_OBJECTS=".build/mbedtls/*.o"
 
 mkdir -p bin
-$CXX $FLAGS src/rig.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS -o bin/rig
+# rig carries a GNU build ID (.note.gnu.build-id), which the pinned clang,
+# unlike a distribution's, doesn't ask the linker for. strip and objcopy
+# --only-keep-debug keep it, so a release's rig and its rig.debug
+# (scripts/package_linux.sh) both hold it, and the tools that pair a
+# program with its debug information by it find the pair:
+# systemd-coredump, eu-unstrip, debuginfod and /usr/lib/debug/.build-id/.
+$CXX $FLAGS src/rig.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS -Wl,--build-id -o bin/rig
 # The unit tests: the whole compiler again, with the tests and their own main.
 $CXX $FLAGS tests/unit/unit.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS -o bin/unit-tests
 # The end-to-end tests' runner: no LLVM library, it only runs rig and its

@@ -112,8 +112,17 @@ rem LLVM's release libraries are built against the static C runtime (/MT),
 rem so Rig's compiler is too: mixing the two fails to link (LNK2038).
 set FLAGS=-std=c++23 -fno-exceptions -fno-rtti -g %OPT% -Wall -Wextra -fms-runtime-lib=static -D_CRT_SECURE_NO_WARNINGS -I"%LLVM%\include" %STAMP%
 
+rem A release's rig.exe records its PDB as rig.pdb alone
+rem (/PDBALTPATH:%_PDB%, the PDB's file name), not by the path it was
+rem built at, the runner's, which on another machine leads nowhere: a
+rem debugger looks for rig.pdb beside rig.exe either way. A debug build
+rem keeps the whole path, so a rig.exe copied out of bin\ still finds its
+rem PDB. %% is one % in a batch file, so the linker gets %_PDB% as it is.
+set RIG_LINK=
+if "%1"=="release" set "RIG_LINK=-Wl,/PDBALTPATH:%%_PDB%%"
+
 if not exist bin mkdir bin
-"%CXX%" %FLAGS% src\rig.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% -o bin\rig.exe || exit /b 1
+"%CXX%" %FLAGS% src\rig.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% %RIG_LINK% -o bin\rig.exe || exit /b 1
 rem The unit tests: the whole compiler again, with the tests and their own main.
 "%CXX%" %FLAGS% tests\unit\unit.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% -o bin\unit-tests.exe || exit /b 1
 rem The end-to-end tests' runner: no LLVM library, it only runs rig and its

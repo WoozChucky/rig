@@ -11,11 +11,11 @@ jobs:
   linux:
     # The image must be one whose glibc makes libraylib.so need no newer
     # glibc than rig does: libraylib.so is linked against the runner's
-    # glibc, and raylib's glibc step below fails when it needs a newer one,
-    # as package_linux.sh refuses to pack it. vars.CI_RUNNER names such an
+    # glibc, and package_linux.sh, which the Pack step below runs, refuses
+    # to pack it when it needs a newer one. vars.CI_RUNNER names such an
     # image, noble (24.04) today, where both need 2.38. On the fallback,
-    # ubuntu-26.04, libraylib.so needs glibc 2.43 and rig 2.38, so that step
-    # fails there. release.yml's Linux jobs run on the same image.
+    # ubuntu-26.04, libraylib.so needs glibc 2.43 and rig 2.38, so the Pack
+    # step fails there. release.yml's Linux jobs run on the same image.
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
     # A whole run takes minutes (less with LLVM cached); a hang stops here
     # rather than at GitHub's six hours.
@@ -54,7 +54,10 @@ jobs:
       # development headers, which get_raylib.sh compiles GLFW against;
       # and, for the raylib programs (tests/raylib), libGL and libX11, which
       # they link, Xvfb, the X server the window test opens its window on,
-      # and Mesa's GLX and drivers, whose llvmpipe draws it.
+      # and Mesa's GLX and drivers, whose llvmpipe draws it. Pack (release),
+      # below, needs some of them too: package_linux.sh refuses to pack
+      # without gdb, which checks rig.debug, and its check of the archive
+      # links and runs a raylib program, with libGL and libX11.
       - name: System packages
         run: >-
           sudo apt-get update && sudo apt-get install -y gdb
@@ -121,41 +124,27 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/rig" -w /rig debian:stable-slim
           sh -c 'test ! -e /usr/lib/x86_64-linux-gnu/crt1.o && test ! -e /usr/lib/x86_64-linux-gnu/libc.so && bin/unit-tests && bin/run-tests'
 
-      # The release compiler (-O2), as release.yml builds it, and the same
-      # tests again: an optimiser's surprise shows in the pull request, not
-      # when a release is made. It replaces the debug build's bin/.
-      - name: Build (release)
-        run: ./build.sh release
+      # The release compiler (-O2), built, packed and checked as release.yml
+      # does it: package_linux.sh builds it (./build.sh release, replacing
+      # the debug build's bin/), packs it with rig.debug in the debug
+      # archive, and tries the archive's rig. A broken strip, a missing
+      # notice or an archive that doesn't work then fails the pull request,
+      # not the release. It also refuses a libraylib.so that needs a newer
+      # glibc than the release rig does, so that raylib never raises the
+      # glibc a release needs, on the runner the release is built on,
+      # whether raylib came from the cache or not.
+      - name: Pack (release)
+        run: scripts/package_linux.sh
 
-      # package_linux.sh refuses a libraylib.so that needs a newer glibc
-      # than the release rig does, so that raylib never raises the glibc a
-      # release needs; CI doesn't pack, so this makes the same comparison,
-      # with the same release build, on the runner the release is built on,
-      # whether raylib came from the cache or not. Each file's glibc is the
-      # highest GLIBC_x.y among the versions of the names it takes from
-      # glibc (objdump -T), compared as versions (sort -V). As in the
-      # script, a version not found fails the step with an error rather
-      # than pass it unmeasured. grep finding nothing exits 1, which bash's
-      # pipefail (shell: bash) would turn into the step ending at once with
-      # no message, so that grep's status is dropped and the empty version
-      # reaches the check below; pipefail still fails the step when objdump
-      # does, with objdump's own message.
-      - name: raylib's glibc
-        shell: bash
-        run: |
-          highest() { objdump -T "$1" | { grep -o 'GLIBC_[0-9][0-9.]*' || true; } | sed 's/^GLIBC_//' | sort -uV | tail -1; }
-          rig=$(highest bin/rig)
-          raylib=$(highest modules/raylib/lib/libraylib.so)
-          if [ -z "$rig" ] || [ -z "$raylib" ]; then
-            echo "::error::objdump -T found no glibc version in bin/rig or modules/raylib/lib/libraylib.so"
-            exit 1
-          fi
-          echo "rig needs glibc $rig; libraylib.so needs glibc $raylib"
-          if [ "$(printf '%s\n%s\n' "$rig" "$raylib" | sort -V | tail -1)" != "$rig" ]; then
-            echo "::error::modules/raylib/lib/libraylib.so needs glibc $raylib, newer than rig's $rig"
-            exit 1
-          fi
+      # The archive's stripped rig, ld.lld and libclang over bin/'s, as in
+      # release.yml, so the tests below run on what ships: an optimiser's or
+      # a strip's surprise shows in the pull request, not when a release is
+      # made.
+      - name: The packed files in bin/
+        run: scripts/packed_into_bin.sh
 
+      # The same tests again, of the release build, the end-to-end ones
+      # with the packed rig, ld.lld and libclang (above).
       - name: Unit tests (release)
         run: bin/unit-tests --self-test && bin/unit-tests
 

@@ -1,7 +1,8 @@
 @echo off
 rem package_windows.bat: builds the release rig.exe and packs it for a
-rem release, as dist\rig-windows-x64.zip. The release workflow runs it on a
-rem Windows runner; so can anyone.
+rem release, as dist\rig-windows-x64.zip, with rig.exe's debug information
+rem beside it, as dist\rig-windows-x64-debug.zip. The release workflow runs
+rem it on a Windows runner; so can anyone.
 rem
 rem The archive holds, at its top level (no folder around them):
 rem   rig.exe        the compiler, an optimised build (build.bat release)
@@ -29,14 +30,38 @@ rem   LICENSE-LLVM.txt, LICENSE-LLD.txt, LICENSE-CLANG.txt
 rem                  the licences of LLVM, which rig.exe links statically,
 rem                  of lld-link.exe, and of libclang and clang's headers
 rem                  (third_party\README.md)
+rem   LICENSE-LLVM-THIRD-PARTY.txt
+rem                  the notices of the code by others in LLVM's own source
+rem                  tree that rig.exe, lld-link.exe and libclang.dll are
+rem                  built with, such as its regular expressions and xxHash
+rem                  (third_party\README.md)
 rem   LICENSE-ZSTD.txt, LICENSE-ZLIB.txt
 rem                  the licences of zstd 1.5.7 and zlib 1.3.2, which LLVM's
-rem                  release build of libclang.dll links statically
+rem                  release builds of libclang.dll and lld-link.exe link
+rem                  statically (third_party\README.md)
+rem   LICENSE-LIBXML2.txt
+rem                  the licence of libxml2 2.9.12, which LLVM's release
+rem                  build of lld-link.exe links statically, with the
+rem                  notices of its files that carry their own
 rem                  (third_party\README.md)
+rem rig.exe has nothing to strip: its debug information is in bin\rig.pdb,
+rem which the archive doesn't hold, and lld-link.exe has no symbol table.
+rem
+rem The debug zip holds rig.pdb alone, at its top level: bin\rig.pdb, the
+rem debug information the linker wrote with the packed rig.exe. Unpacked
+rem beside rig.exe, as in %LOCALAPPDATA%\Programs\rig, it is what Visual
+rem Studio, WinDbg and cdb read for rig.exe's source lines and names when
+rem they run rig.exe or attach to it: they look for rig.pdb, the name
+rem rig.exe records (build.bat), in rig.exe's folder, and take it because
+rem its GUID is the one rig.exe holds. For a crash dump, or rig.exe opened
+rem as an image (cdb -z), they don't look there: add the folder to the
+rem symbol path (cdb -y FOLDER, or .sympath+ FOLDER and then .reload).
 rem
 rem Then it checks the archive as someone downloading it would use it: it
-rem unpacks it into a temporary folder and, with the rig.exe it holds, as
-rem package_linux.sh does,
+rem unpacks it into a temporary folder, checks that LICENSE-LIBXML2.txt and
+rem LICENSE-LLVM-THIRD-PARTY.txt are there and not empty, and that the debug
+rem zip's rig.pdb is bin\rig.pdb, byte for byte, and, with the rig.exe it
+rem holds, as package_linux.sh does,
 rem   - builds tests\run\hello.rig, runs the program and compares what it
 rem     prints with tests\run\hello.out;
 rem   - builds a copy of tests\build\load_across_files, a build program,
@@ -69,6 +94,7 @@ setlocal
 cd /d "%~dp0\.."
 set "ROOT=%CD%"
 set "ARCHIVE=dist\rig-windows-x64.zip"
+set "DEBUG_ARCHIVE=dist\rig-windows-x64-debug.zip"
 set "TAR=%SystemRoot%\System32\tar.exe"
 set "STAGE=%TEMP%\rig-package-%RANDOM%%RANDOM%"
 
@@ -84,21 +110,39 @@ for %%f in (raylib.lib raylib.dll) do if not exist "modules\raylib\lib\%%f" (
 call "%ROOT%\build.bat" release || exit /b 1
 bin\rig.exe version || exit /b 1
 
-mkdir "%STAGE%\pack" "%STAGE%\check" || exit /b 1
+mkdir "%STAGE%\pack" "%STAGE%\check" "%STAGE%\debug" || exit /b 1
 for %%f in (bin\rig.exe bin\lld-link.exe bin\rig_runtime.lib bin\ucrtbase.lib bin\kernel32.lib bin\libclang.dll LICENSE README.md) do copy /y "%%f" "%STAGE%\pack\" >nul || goto failed
 xcopy /e /i /q /y modules "%STAGE%\pack\modules" >nul || goto failed
 xcopy /e /i /q /y bin\clang "%STAGE%\pack\clang" >nul || goto failed
 copy /y third_party\llvm\LICENSE.TXT "%STAGE%\pack\LICENSE-LLVM.txt" >nul || goto failed
 copy /y third_party\lld\LICENSE.TXT "%STAGE%\pack\LICENSE-LLD.txt" >nul || goto failed
 copy /y third_party\clang\LICENSE.TXT "%STAGE%\pack\LICENSE-CLANG.txt" >nul || goto failed
+copy /y third_party\llvm\THIRD-PARTY.TXT "%STAGE%\pack\LICENSE-LLVM-THIRD-PARTY.txt" >nul || goto failed
 copy /y third_party\zstd\1.5.7\LICENSE "%STAGE%\pack\LICENSE-ZSTD.txt" >nul || goto failed
 copy /y third_party\zlib\LICENSE "%STAGE%\pack\LICENSE-ZLIB.txt" >nul || goto failed
+copy /y third_party\libxml2\2.9.12\LICENSE "%STAGE%\pack\LICENSE-LIBXML2.txt" >nul || goto failed
 
 if not exist dist mkdir dist
+rem Neither zip is left from an earlier run: both are written anew.
 if exist "%ARCHIVE%" del "%ARCHIVE%"
-"%TAR%" --format zip -cf "%ARCHIVE%" -C "%STAGE%\pack" rig.exe lld-link.exe rig_runtime.lib ucrtbase.lib kernel32.lib libclang.dll clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-ZSTD.txt LICENSE-ZLIB.txt || goto failed
+if exist "%DEBUG_ARCHIVE%" del "%DEBUG_ARCHIVE%"
+"%TAR%" --format zip -cf "%ARCHIVE%" -C "%STAGE%\pack" rig.exe lld-link.exe rig_runtime.lib ucrtbase.lib kernel32.lib libclang.dll clang modules LICENSE README.md LICENSE-LLVM.txt LICENSE-LLD.txt LICENSE-CLANG.txt LICENSE-LLVM-THIRD-PARTY.txt LICENSE-ZSTD.txt LICENSE-ZLIB.txt LICENSE-LIBXML2.txt || goto failed
+"%TAR%" --format zip -cf "%DEBUG_ARCHIVE%" -C bin rig.pdb || goto failed
 
 "%TAR%" -xf "%ARCHIVE%" -C "%STAGE%\check" || goto failed
+rem libxml2's notice, which lld-link.exe's static copy asks for, and those
+rem of the code by others in LLVM's tree: there, and not empty.
+call :notice LICENSE-LIBXML2.txt || goto failed
+call :notice LICENSE-LLVM-THIRD-PARTY.txt || goto failed
+rem The debug zip, unpacked into a folder of its own: its rig.pdb must be
+rem bin\rig.pdb, byte for byte, the one the linker wrote with this rig.exe,
+rem whose name and GUID rig.exe holds. fc /b says why it differs, at
+rem length, so its output is dropped.
+"%TAR%" -xf "%DEBUG_ARCHIVE%" -C "%STAGE%\debug" || goto failed
+"%SystemRoot%\System32\fc.exe" /b bin\rig.pdb "%STAGE%\debug\rig.pdb" >nul || (
+    echo package_windows.bat: the debug zip's rig.pdb isn't bin\rig.pdb 1>&2
+    goto failed
+)
 pushd "%STAGE%\check"
 .\rig.exe build "%ROOT%\tests\run\hello.rig" -o hello.exe && .\hello.exe > hello.txt
 set STATUS=%ERRORLEVEL%
@@ -172,12 +216,26 @@ if not exist "%STAGE%\check\dynamic\raylib.dll" (
 
 rmdir /s /q "%STAGE%"
 echo package_windows.bat: wrote %ARCHIVE%
+echo package_windows.bat: wrote %DEBUG_ARCHIVE%
 exit /b 0
 
 :failed
 rmdir /s /q "%STAGE%" 2>nul
-echo package_windows.bat: packing or checking %ARCHIVE% failed 1>&2
+echo package_windows.bat: packing or checking %ARCHIVE% and %DEBUG_ARCHIVE% failed 1>&2
 exit /b 1
+
+rem :notice NAME: 0 if the check's NAME is there and not empty; else 1,
+rem having said so. if exist alone doesn't see an empty file, so its size
+rem is read too, as for's %%~z gives it, and stays 0 for a file that isn't
+rem there.
+:notice
+set "SIZE=0"
+for %%A in ("%STAGE%\check\%~1") do if exist "%%~A" set "SIZE=%%~zA"
+if "%SIZE%"=="0" (
+    echo package_windows.bat: the archive has no %~1 1>&2
+    exit /b 1
+)
+exit /b 0
 
 rem :colors LINK [OPTIONS]: builds tests\raylib\colors.rig with the packed
 rem rig.exe, and OPTIONS, into the check's LINK folder, runs it and compares

@@ -5,12 +5,15 @@
 #   prepare   computes the version, writes VERSION and makes the commit
 #             "Release X.Y.Z", which it hands to the build jobs as a git
 #             bundle: nothing is pushed yet
-#   linux     builds that commit, tests it, and packs rig-linux-x64.tar.gz
-#             and rig-vscode.vsix
-#   windows   builds that commit, tests it, and packs rig-windows-x64.zip
+#   linux     builds that commit, packs rig-linux-x64.tar.gz, with rig's
+#             debug information as rig-linux-x64-debug.tar.gz, tests the
+#             packed files, and packs rig-vscode.vsix
+#   windows   builds that commit, packs rig-windows-x64.zip, with rig.exe's
+#             debug information as rig-windows-x64-debug.zip, and tests the
+#             build
 #   publish   writes SHA256SUMS, checks both builds name the release commit,
 #             then pushes the commit to main and the tag vX.Y.Z, and drafts
-#             the GitHub release with the four files and generated notes
+#             the GitHub release with the six files and generated notes
 #
 # Every build is of the committed release, so `rig version` names its hash,
 # never "-dirty" (building with VERSION changed but not committed would
@@ -143,8 +146,9 @@ jobs:
         run: scripts/get_llvm.sh
 
       # As ci.yml's: gdb, X11's development headers, Xvfb and Mesa. Before
-      # Get raylib, whose build needs X11's headers, and before Pack, whose
-      # check of the archive links a raylib program with libGL and libX11.
+      # Get raylib, whose build needs X11's headers, and before Pack, which
+      # refuses to pack without gdb, which checks rig.debug, and whose check
+      # of the archive links a raylib program with libGL and libX11.
       - name: System packages
         run: >-
           sudo apt-get update && sudo apt-get install -y gdb
@@ -170,13 +174,20 @@ jobs:
         if: steps.raylib.outputs.cache-hit != 'true'
         run: scripts/get_raylib.sh && git diff --exit-code -- modules/raylib
 
-      # The release build, packed, and the archive's rig tried. It refuses
-      # to pack without raylib's libraries, or with a libraylib.so that
-      # needs a newer glibc than rig.
+      # The release build, packed, with rig.debug in the debug archive, and
+      # the archive's rig tried. It refuses to pack without raylib's
+      # libraries or gdb, or with a libraylib.so that needs a newer glibc
+      # than rig.
       - name: Pack rig-linux-x64.tar.gz
         run: scripts/package_linux.sh
 
-      # The tests, of the same release build (bin/), as ci.yml runs them,
+      # The archive's stripped rig, ld.lld and libclang over bin/'s, as in
+      # ci.yml, so the tests below and rig version run on what ships.
+      - name: The packed files in bin/
+        run: scripts/packed_into_bin.sh
+
+      # The tests, as ci.yml runs them, of the release build, the
+      # end-to-end ones with the packed rig, ld.lld and libclang (above),
       # the raylib programs under Xvfb.
       - name: Unit tests
         run: bin/unit-tests --self-test && bin/unit-tests
@@ -191,7 +202,8 @@ jobs:
       - name: Pack rig-vscode.vsix
         run: node editors/vscode/test/check.js && editors/vscode/install.sh --vsix dist/rig-vscode.vsix
 
-      # What the release's rig says it is, for publish to check.
+      # What the release's rig, the packed one, says it is, for publish to
+      # check.
       - name: rig version
         run: mkdir -p stamp && bin/rig version | tee stamp/linux.txt
 
@@ -200,6 +212,7 @@ jobs:
           name: linux
           path: |
             dist/rig-linux-x64.tar.gz
+            dist/rig-linux-x64-debug.tar.gz
             dist/rig-vscode.vsix
             stamp/linux.txt
           if-no-files-found: error
@@ -277,7 +290,9 @@ jobs:
         if: steps.mesa.outputs.cache-hit != 'true'
         run: call scripts\get_mesa.bat
 
-      # It refuses to pack without raylib's libraries.
+      # The release build, packed, with rig.pdb in the debug zip, and the
+      # archive's rig.exe tried. It refuses to pack without raylib's
+      # libraries.
       - name: Pack rig-windows-x64.zip
         run: call scripts\package_windows.bat
 
@@ -307,6 +322,7 @@ jobs:
           name: windows
           path: |
             dist/rig-windows-x64.zip
+            dist/rig-windows-x64-debug.zip
             stamp/windows.txt
           if-no-files-found: error
 
@@ -338,10 +354,12 @@ jobs:
       - name: SHA256SUMS
         run: |
           mkdir dist
-          cp "$RUNNER_TEMP/artifacts/linux/dist/rig-linux-x64.tar.gz" "$RUNNER_TEMP/artifacts/linux/dist/rig-vscode.vsix" \
-             "$RUNNER_TEMP/artifacts/windows/dist/rig-windows-x64.zip" dist/
+          cp "$RUNNER_TEMP/artifacts/linux/dist/rig-linux-x64.tar.gz" "$RUNNER_TEMP/artifacts/linux/dist/rig-linux-x64-debug.tar.gz" \
+             "$RUNNER_TEMP/artifacts/linux/dist/rig-vscode.vsix" \
+             "$RUNNER_TEMP/artifacts/windows/dist/rig-windows-x64.zip" "$RUNNER_TEMP/artifacts/windows/dist/rig-windows-x64-debug.zip" dist/
           cd dist
-          sha256sum rig-linux-x64.tar.gz rig-windows-x64.zip rig-vscode.vsix > SHA256SUMS
+          sha256sum rig-linux-x64.tar.gz rig-windows-x64.zip rig-vscode.vsix \
+            rig-linux-x64-debug.tar.gz rig-windows-x64-debug.zip > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
@@ -399,4 +417,5 @@ jobs:
         if: ${{ !inputs.dry_run }}
         run: |
           gh release create "v$VERSION_NUMBER" --draft --verify-tag --generate-notes --title "Rig $VERSION_NUMBER" \
-            dist/rig-linux-x64.tar.gz dist/rig-windows-x64.zip dist/rig-vscode.vsix dist/SHA256SUMS
+            dist/rig-linux-x64.tar.gz dist/rig-windows-x64.zip dist/rig-vscode.vsix \
+            dist/rig-linux-x64-debug.tar.gz dist/rig-windows-x64-debug.zip dist/SHA256SUMS
