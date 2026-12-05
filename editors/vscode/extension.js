@@ -1500,6 +1500,7 @@ class LibrariesView {
         this.timer = undefined; // the pending refresh of lockChanged
         this.running = undefined; // the action under way, as `rig get`, while there's one
         this.child = undefined;   // and its rig, once started
+        this.disposed = false;    // whether dispose() has run, after which an action does nothing more
         // A rig.lock created, changed or deleted in any workspace folder:
         // a shown project's, or one nearer the active file than its
         // project's. VS Code watches only the folders' files, so each shown
@@ -1717,8 +1718,9 @@ class LibrariesView {
 
     // Whether an action can't run now, having said why: in Restricted Mode,
     // as runFile says it, with a button to the trust settings; and while
-    // another action runs, as two rigs writing one lock would make one of
-    // them fail.
+    // another action runs: two rigs writing one lock would each write it
+    // from the lock they read, and the later one's rename would drop the
+    // other's change, with no error (spec 10.9).
     async refused() {
         if (!vscode.workspace.isTrusted) {
             const choice = await vscode.window.showErrorMessage(`Rig: ${UNTRUSTED_LIBRARIES}`, 'Manage Workspace Trust');
@@ -1862,7 +1864,9 @@ class LibrariesView {
     //
     // Whatever happened, the view is refreshed, and the open files checked
     // again: rig get and rig remove change the lock, and so what #imports
-    // find, and rig fetch the cache.
+    // find, and rig fetch the cache. But once the view has been disposed
+    // of, with the extension, which ended rig, nothing more is said or
+    // done.
     async runLibraryAction(project, args) {
         const command = `rig ${args[0]}`;
         if (this.running) {
@@ -1882,6 +1886,7 @@ class LibrariesView {
                 { location: vscode.ProgressLocation.Notification, title: `Rig: rig ${args.join(' ')}`, cancellable: true },
                 (progress, token) => this.runAction(found.compiler, args, directory, token),
             );
+            if (this.disposed) return;
             if (result.error) {
                 const failure = compilerFailure(found.compiler, result.error);
                 this.output.appendLine(failure);
@@ -1905,8 +1910,10 @@ class LibrariesView {
             }
         } finally {
             this.running = undefined;
-            this.refresh();
-            this.live.refreshAll();
+            if (!this.disposed) {
+                this.refresh();
+                this.live.refreshAll();
+            }
         }
     }
 
@@ -1971,6 +1978,7 @@ class LibrariesView {
     }
 
     dispose() {
+        this.disposed = true;
         clearTimeout(this.timer);
         // An action's rig ends with the extension, as the live check's do.
         if (this.child) endProcess(this.child);

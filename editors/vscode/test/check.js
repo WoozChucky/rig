@@ -5876,9 +5876,11 @@ check('the view lists libraries in an untrusted workspace', async () => {
 // - for a target holding `nothere`, rig's error that it can't read the
 //   archive, status 1;
 // - for one holding `usage`, rig's usage, status 2;
-// - for one holding `slow`, nothing for 5 s, then it adds its command line
-//   to actions-answered.log, so a check can tell that a rig it ended never
+// - for one holding `slow`, nothing for 5 s, then it adds the same line to
+//   actions-answered.log, so a check can tell that a rig it ended never
 //   got that far;
+// - for one holding `killed`, it sends itself SIGTERM, which ends it on
+//   Linux as a signal would end rig (the checks use it there only);
 // - otherwise, `added json v0.1.0` from get, `removed NAME v0.1.0` from
 //   remove, and from fetch the text of fetched.txt when there's one, else
 //   nothing, status 0.
@@ -5898,7 +5900,9 @@ if (target.includes('nothere')) {
     say(process.stderr, '       rig remove NAME');
     process.exitCode = 2;
 } else if (target.includes('slow')) {
-    setTimeout(() => fs.appendFileSync('actions-answered.log', JSON.stringify(args) + '\\n'), 5000);
+    setTimeout(() => fs.appendFileSync('actions-answered.log', JSON.stringify({ cwd: process.cwd(), args }) + '\\n'), 5000);
+} else if (target.includes('killed')) {
+    process.kill(process.pid, 'SIGTERM');
 } else if (args[0] === 'get') {
     say(process.stdout, 'added json v0.1.0');
 } else if (args[0] === 'remove') {
@@ -6075,14 +6079,17 @@ check('Remove asks first, and runs rig remove NAME', async () => {
         await removeLibrary(json);
         assert.deepStrictEqual(actions(dir), [['remove', 'json']]);
         assert.strictEqual(stub.status, 'Rig: removed json v0.1.0');
+        assert.deepStrictEqual(stub.progress.map((p) => p.options.title), ['Rig: rig remove json']);
 
-        // From the Command Palette: a list of the libraries rig get added.
+        // From the Command Palette: a list of the libraries rig get added,
+        // with no project's directory, as there's one.
         stub.picks = ['sneaky'];
         stub.answers = ['Remove'];
         await removeLibrary();
-        assert.deepStrictEqual(stub.pickLists.map((items) => items.map((item) => [item.label, item.description])), [
-            [['json', 'v0.1.0'], ['sneaky', 'v1.0.0']],
-        ]);
+        assert.deepStrictEqual(
+            stub.pickLists.map((items) => items.map((item) => [item.label, item.description, item.detail])),
+            [[['json', 'v0.1.0', undefined], ['sneaky', 'v1.0.0', undefined]]],
+        );
         assert.deepStrictEqual(actions(dir)[1], ['remove', 'sneaky']);
 
         // A library brought in via another isn't removed by itself: no
@@ -6096,6 +6103,45 @@ check('Remove asks first, and runs rig remove NAME', async () => {
     });
 });
 
+// Two workspace folders, `one` and `two`, each with the stand-in rig's
+// scripts, as the workspace's folders. `fn` gets their directories.
+async function withTwoFolders(dir, fn) {
+    const one = path.join(dir, 'one');
+    const two = path.join(dir, 'two');
+    for (const folder of [one, two]) {
+        fs.mkdirSync(folder);
+        writeActionStandIns(folder);
+    }
+    stub.folders = [fakeFolder(one), fakeFolder(two)];
+    await fn(one, two);
+}
+
+check('Remove from the Command Palette with two projects lists both\'s libraries, with their directories', async () => {
+    await withActions(async (dir) => {
+        await withTwoFolders(dir, async (one, two) => {
+            fs.writeFileSync(path.join(one, 'rig.lock'), ACTIONS_LOCK);
+            fs.writeFileSync(path.join(two, 'rig.lock'), `rig.lock 1\npng https://h/o/rig-png v1.0.0 ${sum('d')}\n`);
+            stub.picks = ['png'];
+            stub.answers = ['Remove'];
+            await removeLibrary();
+            assert.deepStrictEqual(
+                stub.pickLists.map((items) => items.map((item) => [item.label, item.description, item.detail])),
+                [[['json', 'v0.1.0', one], ['sneaky', 'v1.0.0', one], ['png', 'v1.0.0', two]]],
+            );
+            assert.deepStrictEqual([actions(one), actions(two)], [[], [['remove', 'png']]]);
+
+            // No lock names a library rig get added: nothing to pick.
+            for (const folder of [one, two]) fs.writeFileSync(path.join(folder, 'rig.lock'), 'rig.lock 1\n');
+            stub.pickLists = [];
+            await removeLibrary();
+            assert.deepStrictEqual(stub.errors, ['Rig: no rig.lock shown names a library rig get added.']);
+            assert.deepStrictEqual(stub.pickLists, []);
+            assert.strictEqual(actions(one).length + actions(two).length, 1);
+            await rigsEnded();
+        });
+    });
+});
+
 check('Fetch runs rig fetch, and says when there was nothing to fetch', async () => {
     await withActions(async (dir, view) => {
         fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
@@ -6104,19 +6150,82 @@ check('Fetch runs rig fetch, and says when there was nothing to fetch', async ()
         assert.deepStrictEqual(actions(dir), [['fetch']]);
         assert.strictEqual(stub.status, 'Rig: every library is in the cache');
         assert.deepStrictEqual(stub.errors, []);
+        assert.deepStrictEqual(stub.progress.map((p) => p.options.title), ['Rig: rig fetch']);
 
         // What it fetched: its first line, and every line in the output
-        // channel. The view looks in the cache again after it.
+        // channel, the last one too, though no line break ends it. The
+        // view looks in the cache again after it: given the project's
+        // node, Fetch reads nothing before rig runs, so the tree put in
+        // the cache meanwhile is seen only then.
         const json = () => shownItem(view, 'json').item.description;
-        assert.strictEqual(json(), `v0.1.0${NOT_CACHED}`);
         fs.mkdirSync(path.join(dir, 'cache', sum('a')), { recursive: true });
-        fs.writeFileSync(path.join(dir, 'fetched.txt'), 'fetched json v0.1.0\r\nfetched sneaky v1.0.0\r\n');
+        assert.strictEqual(json(), `v0.1.0${NOT_CACHED}`);
+        fs.writeFileSync(path.join(dir, 'fetched.txt'), 'fetched json v0.1.0\r\nfetched sneaky v1.0.0');
         stub.output = [];
-        await fetchLibraries();
+        await fetchLibraries({ project: view.projects[0] });
         assert.strictEqual(stub.status, 'Rig: fetched json v0.1.0');
         assert.deepStrictEqual(stub.output.slice(1), ['fetched json v0.1.0', 'fetched sneaky v1.0.0']);
         assert.strictEqual(json(), 'v0.1.0');
         await rigsEnded();
+    });
+});
+
+check('Fetch runs in a project node\'s project, or in the one with a rig.lock, or asks which', async () => {
+    await withActions(async (dir, view) => {
+        await withTwoFolders(dir, async (one, two) => {
+            // Only two has a lock: one has nothing to fetch, so two is
+            // the project, and nothing is asked.
+            fs.writeFileSync(path.join(two, 'rig.lock'), ACTIONS_LOCK);
+            await fetchLibraries();
+            assert.deepStrictEqual(stub.pickLists, []);
+            assert.deepStrictEqual([actions(one), actions(two)], [[], [['fetch']]]);
+
+            // Both have one: which, first.
+            fs.writeFileSync(path.join(one, 'rig.lock'), ACTIONS_LOCK);
+            stub.picks = ['one'];
+            await fetchLibraries();
+            assert.deepStrictEqual(stub.pickLists.map((items) => items.map((item) => [item.label, item.description])), [
+                [['one', one], ['two', two]],
+            ]);
+            assert.deepStrictEqual(actions(one), [['fetch']]);
+
+            // From a project's node: its project, with nothing asked.
+            await fetchLibraries(view.getChildren()[1]);
+            assert.strictEqual(stub.pickLists.length, 1);
+            assert.deepStrictEqual(actions(two), [['fetch'], ['fetch']]);
+            await rigsEnded();
+        });
+    });
+});
+
+// A file of a nested project, whose src has a lock of its own, as
+// tests/build/workspace_project has: the view shows that project, and the
+// actions run there, not in the workspace folder.
+check('the actions run in a nested project\'s directory', async () => {
+    await withActions(async (dir) => {
+        const src = path.join(dir, 'src');
+        fs.mkdirSync(src);
+        writeActionStandIns(src);
+        fs.writeFileSync(path.join(src, 'rig.lock'), ACTIONS_LOCK);
+        stub.document = fakeDocument(path.join(src, 'a.rig'), 'main :: () {}\n');
+        stub.inputs = ['file://x@v1', ''];
+        await addLibrary();
+        await fetchLibraries();
+        assert.deepStrictEqual(stub.pickLists, []);
+        assert.deepStrictEqual([actions(dir), actions(src)], [[], [['get', 'file://x@v1'], ['fetch']]]);
+        await rigsEnded();
+    });
+});
+
+check('with no project, Add and Fetch say what to open', async () => {
+    await withActions(async (dir, view) => {
+        stub.folders = [];
+        view.refresh();
+        await addLibrary();
+        await fetchLibraries();
+        const none = 'Rig: open a folder, or a file of a Rig project, to manage its libraries.';
+        assert.deepStrictEqual(stub.errors, [none, none]);
+        assert.deepStrictEqual([stub.inputBoxes, stub.rigs], [[], []]);
     });
 });
 
@@ -6158,6 +6267,17 @@ check('a failing action shows rig\'s error, and Show Output', async () => {
             assert.strictEqual(stub.errors.length, 1, stub.errors.join('\n'));
             assert.ok(stub.errors[0].startsWith(`Rig: couldn't run ${program}`), stub.errors[0]);
         });
+
+        // A rig a signal ended, with no error line: said so. Only Linux
+        // ends a process with a signal.
+        if (process.platform !== 'win32') {
+            stub.errors = [];
+            stub.compilerPath = process.execPath;
+            stub.inputs = ['file://killed@v1', ''];
+            await addLibrary();
+            assert.strictEqual(stub.output[stub.output.length - 1], 'rig was killed by SIGTERM');
+            assert.deepStrictEqual(stub.errors, ['Rig: rig get failed (killed by SIGTERM); see the output channel Rig.']);
+        }
         await rigsEnded();
     });
 });
@@ -6195,6 +6315,74 @@ check('one action at a time', async () => {
         await fetchLibraries();
         assert.deepStrictEqual(actions(dir).map((args) => args[0]), ['get', 'fetch']);
         await rigsEnded();
+
+        // An Add whose input box was open when another action started,
+        // and is answered while that one's rig runs: it was let through
+        // before, so it's refused as it would start its rig.
+        let answer;
+        const answered = new Promise((resolve) => (answer = resolve));
+        const showInputBox = vscodeStub.window.showInputBox;
+        let held = false;
+        vscodeStub.window.showInputBox = () => {
+            vscodeStub.window.showInputBox = showInputBox;
+            held = true;
+            return answered;
+        };
+        stub.warnings = [];
+        let waiting;
+        try {
+            waiting = addLibrary();
+            await until('the input box held', () => held);
+        } finally {
+            vscodeStub.window.showInputBox = showInputBox;
+        }
+        stub.inputs = ['file://../slow@v1', '', ''];
+        const slow = addLibrary();
+        await until('rig started', () => actions(dir).length === 3);
+        answer('file://x@v1');
+        await waiting;
+        assert.deepStrictEqual(stub.warnings, [['Rig: rig get is still running.']]);
+        assert.strictEqual(actions(dir).length, 3);
+        stub.progress[stub.progress.length - 1].cancel();
+        await slow;
+        await rigsEnded();
+    });
+});
+
+// Disposing of the view, with the extension, ends an action's rig, and the
+// action then says and starts nothing: no error, no refresh, no check of
+// the open files. A second activation, on a context of its own, runs a
+// slow Add, and is disposed of while its rig runs.
+check('disposing of the view ends an action\'s rig, and nothing follows', async () => {
+    const { activate } = loadExtension();
+    const collection = activated.collections.rig;
+    const libraries = activated.treeViews.rigLibraries;
+    const commands = { ...stub.registered };
+    await withActions(async (dir) => {
+        const context = { subscriptions: [] };
+        try {
+            activate(context);
+            // An open file, which a check after the action would check.
+            stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+            stub.inputs = ['file://../slow@v1', ''];
+            const adding = addLibrary();
+            await until('rig started', () => actions(dir).length === 1);
+            for (const subscription of context.subscriptions) subscription.dispose();
+            delete stub.contexts['rig.libraries.state'];
+            await adding;
+            await sleep(500);
+            assert.deepStrictEqual(actions(dir, 'actions-answered.log'), []);
+            assert.strictEqual(stub.rigs.length, 1, 'a rig started after the action');
+            assert.ok(stub.rigs[0].ended, 'the action ended before rig did');
+            assert.deepStrictEqual(stub.errors, []);
+            assert.strictEqual(stub.contexts['rig.libraries.state'], undefined, 'the view was refreshed');
+        } finally {
+            // The first activation's collection, view and commands are the
+            // ones the other checks read and run.
+            activated.collections.rig = collection;
+            activated.treeViews.rigLibraries = libraries;
+            stub.registered = commands;
+        }
     });
 });
 
