@@ -3118,6 +3118,11 @@ check('extensionKind is workspace first, in package.json and the manifest alike'
     const identity = manifest.match(/<Identity [^>]*Id="([^"]*)" Version="([^"]*)" Publisher="([^"]*)"/);
     assert.ok(identity, 'the manifest has no Identity');
     assert.deepStrictEqual(identity.slice(1), [p.name, p.version, p.publisher]);
+    // And the description, which the Extensions view shows from either.
+    const description = manifest.match(/<Description xml:space="preserve">([^<]*)<\/Description>/);
+    assert.ok(description, 'the manifest has no Description');
+    assert.strictEqual(description[1], p.description);
+    assert.match(p.description, /Libraries view/);
 });
 
 check('package.json says the extension is limited in an untrusted workspace', () => {

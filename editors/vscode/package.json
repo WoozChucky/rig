@@ -1,7 +1,7 @@
 {
     "name": "rig-language",
     "displayName": "Rig",
-    "description": "The Rig programming language: syntax highlighting (rig.lock and options files too), snippets, errors as you type, build and run commands, debugging",
+    "description": "The Rig programming language: syntax highlighting (rig.lock and options files too), snippets, errors as you type, build and run commands, debugging, and a Libraries view (rig get, remove, fetch)",
     "version": "0.16.0",
     "publisher": "woozchucky",
     "license": "MIT",

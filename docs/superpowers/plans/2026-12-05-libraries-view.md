@@ -142,10 +142,11 @@
      - the view works in an untrusted workspace, where rig can't run;
      - a refused lock shows rig's own message;
      - and `check.js` can prove it against the real rig (Decision 11).
-   - An unreadable lock shows `cannot read 'PATH': REASON`, with Node's reason.
+   - An unreadable lock shows `cannot read 'PATH': REASON`, with Node's reason, or, for one too big for Node to read or decode (past 2 GiB, or about 512 MiB), `it's too big for the Libraries view to read`. Nothing the view reads throws: a refresh that fails anyway says so once in the output channel Rig, so it can't stop `activate`.
 2. **The project** (issue Decision, Fact 6). `findProject(dir)` walks up from an absolute directory to the first regular file named `rig.lock`. The projects shown, `shownProjects`, are:
    - the active editor's project, when its document is a `file:` and the walk from its directory finds a lock;
    - then each workspace folder's project, the walk from the folder. When nothing is found, the project is the folder itself, with no lock. A folder that holds the active file is skipped when the active file's project was shown.
+   - A library's own files are no project, though rig takes their lock for a file's project there, since `rig get` or `rig remove` there would change them: a directory in the cache, or the cache itself, is in no project, and a lock at or under a directory holding `.rig-vendor` (a copy `rig vendor` made, `PROJECT/modules/NAME`, spec 10.9) is passed over, the walk going on above it to the project the copy is in (`viewedProject`). A folder of a library's own files is shown as no project, not as one with no lock.
 
    Projects are deduplicated by directory. With one project, the view shows its contents at the top level. With several, it shows one node per project, labelled with the folder's name, and with the project's directory relative to the folder when the two differ. Rig commands run in the project's directory, so a project with no lock is always a workspace folder, and `rig get` makes `rig.lock` there.
 3. **The view is shown only in a Rig workspace** (Question 1). It is `rigLibraries` in `explorer`, named "Rig Libraries", with `when: rig.libraries.relevant`.
@@ -161,8 +162,8 @@
    - under a project node (several projects shown), a project with no lock: one `info` item, `no rig.lock: Add Library makes one`.
 
    Cache state:
-   - Each library's state is `present`, `missing`, `link`, `notDirectory` or `noCache`, from `cacheDirectory(process.env, process.platform)` and `treeState`, which uses `lstat`. The extension and the rig it starts share `process.env`, so they see one cache.
-   - Any state but `present` appends ` · not in the cache` to the description and uses the `warning` icon. The tooltip gives the reason (`missing`: `not in the cache, at PATH: Fetch Libraries (the view's refresh button) puts it there`; `link` and `notDirectory`: rig's wording; `noCache`: rig's message).
+   - Each library's state is `present`, `missing`, `link`, `notDirectory`, `noModule` or `noCache`, from `cacheDirectory(process.env, process.platform)` and `treeState`, which uses `lstat`. The extension and the rig it starts share `process.env`, so they see one cache.
+   - Any state but `present` appends ` · not in the cache` to the description and uses the `warning` icon. The tooltip gives the reason after the library's name and tag, `'json' (v0.1.0) REASON` (`missing`: `isn't in the cache, at PATH: Fetch Libraries (the view's refresh button) puts it there`; `link`, `notDirectory` and `noModule`: rig's wording, `noModule`'s with `; delete it and run rig fetch` added, as rig fetch leaves a directory that's there; `noCache`: `is in rig.lock, but` and rig's message).
    - A `via` item's tooltip names the libraries that need it: `utf8 v1.2.0 is needed by json and chess; rig remove takes it out once nothing needs it`. A direct item's tooltip gives the URL, `gitea` when marked, the tag, the checksum and the lock line.
    - Icons are `ThemeIcon`s: `package` (library), `home` (module), `warning`, `error`, `info` (no libraries) and `root-folder` (project).
 5. **Context values and menus.** Context values are `rigProject`, `rigLibrary.direct` and `rigLibrary.via`, with nothing for the others. Commands:
@@ -177,7 +178,7 @@
    - when `isWorkspaceTrusted`: `This project has no rig.lock.` and `[Add Library](command:rig.addLibrary)`;
    - when `!isWorkspaceTrusted`: `This project has no rig.lock. Adding a library runs rig, which needs a trusted workspace.`
 
-   With no workspace folder and no active project, the tree is empty too. `rig.libraries.state == noProject` then picks a third text: `Open a folder, or a file of a Rig project, to see its libraries.` The key is set on each refresh to `noProject`, `noLock` or `ok`, and the welcome entries test it.
+   With no workspace folder and no active project, the tree is empty too. `rig.libraries.state == noProject` then picks a third text: `Open a folder, or a file of a Rig project, to see its libraries.` With folders but no project, each folder being a library's own files (Decision 2), `rig.libraries.state == library` picks a fourth: `This folder holds a library's files, in rig's cache or copied by rig vendor, so it's no project: its rig.lock is the library's own. Open a project that uses it to manage its libraries.` The key is set on each refresh to `noProject`, `library`, `noLock` or `ok`, and the welcome entries test it.
 6. **The actions** run rig as `findCompiler(path.join(dir, 'rig.lock'), folder)` gives it, `folder` being the `vscode.WorkspaceFolder` whose path is the project's `folder` (`findCompiler` reads `folder.uri.fsPath`; `shownProjects` gives a path), or `undefined`. A missing rig goes to `compilerError`.
    - **Where:** the working directory is the project's. The arguments are `['get', TARGET]` or `['get', TARGET, 'as', NAME]` (Fact 8), `['remove', NAME]` and `['fetch']`.
    - **Output channel:** the `Rig` channel gets `> COMPILER ARGS… (in DIR)`, then rig's stdout and stderr lines as they come, CRLF made LF. When the status isn't 0, a last line says `rig exited with status N`.
@@ -224,8 +225,8 @@
     | a name: dependency, module or `via` | `entity.name.namespace` |
     | URL | `markup.underline.link` |
     | `gitea` marker | `storage.modifier.gitea` |
-    | tag | `constant.other.tag` |
-    | checksum | `constant.other.checksum` |
+    | tag | `string.unquoted.tag` |
+    | checksum | `constant.numeric.checksum` |
     | `via` / `,` | `keyword.other.via` / `punctuation.separator.comma` |
     | any word the line's shape refuses | `invalid.illegal` |
 
@@ -244,12 +245,14 @@
     | comment line | `comment.line.number-sign` |
     | `skip` `type` `rename` | `keyword.other.option` |
     | `struct` `union` `enum` | `storage.type.tag` |
-    | a C name (`CName`, `FUNC` of `FUNC.PARAM`) | `entity.name.c` |
+    | a C name (`CName`, `FUNC` of `FUNC.PARAM`) | `entity.name.function.c` |
     | `.` in `FUNC.PARAM` | `punctuation.accessor` |
     | `PARAM` / `return` | `variable.parameter` / `keyword.other.return` |
     | a RigType's names / `*` `->` / numbers / `#c_call` / brackets and `.` `[](),:.` (A.5) | `entity.name.type` / `keyword.operator` / `constant.numeric` / `keyword.other.directive` / `punctuation` |
-    | the Rig name of `rename` | `entity.name.rig` |
+    | the Rig name of `rename` | `variable.other.rig` |
     | a line of no option's shape (A.5) | `invalid.illegal` |
+
+    Each scope but punctuation's and the URL's (underlined) is one VS Code's default themes colour (Dark Modern, Light Modern, Dark+, Light+, and both High Contrast ones): `comment`, `keyword`, `storage`, `string`, `constant.numeric`, `entity.name.function`, `entity.name.namespace`, `entity.name.type`, `variable` or `invalid`. `constant.other.*` and a bare `entity.name.*` get the text's own colour there.
 
     The options grammar doesn't check a RigType's brackets: rig's message does. A C name may be a Rig keyword (`skip context`). `struct`/`union`/`enum` can't be the C name itself.
 15. **Language contributions:**
@@ -307,10 +310,10 @@
     - `rig.lock 2`: `2` invalid;
     - the whole `tests/projects/via_dependencies/rig.lock` text with CRLF line breaks and a leading BOM: the same scopes as with LF.
   - `the options grammar colours the repository's options files and the spec's example`. Every word of `raylib.options`, `thing.options` and spec 10.10's seven lines is scoped as Decision 14 says, with none invalid. Then `assertScopes` on:
-    - `type IsKeyDown.key KeyboardKey`: `IsKeyDown` `entity.name.c`, `.` accessor, `key` parameter, `KeyboardKey` `entity.name.type`;
+    - `type IsKeyDown.key KeyboardKey`: `IsKeyDown` `entity.name.function.c`, `.` accessor, `key` parameter, `KeyboardKey` `entity.name.type`;
     - `type GetKeyPressed.return KeyboardKey`: `return` is `keyword.other.return`;
     - `type SetTraceLogCallback.callback (level:s32,text:*u8)->bool#c_call`: `->` is an operator, `#c_call` a directive;
-    - `rename struct stat stat_t`: `struct` `storage.type.tag`, `stat_t` `entity.name.rig`;
+    - `rename struct stat stat_t`: `struct` `storage.type.tag`, `stat_t` `variable.other.rig`;
     - `skip context`: `context` is a C name, not invalid;
     - `skp TraceLog`, `skip`, `rename a`: every word invalid.
 
@@ -331,7 +334,7 @@
 - `parseLock(bytes: Buffer) -> { ownModule: string|null, dependencies: Dependency[] } | { error: { line: number, message: string } }`, where `Dependency = { name, url, gitea: boolean, tag, checksum, via: string[], line: number }`. Strings are decoded as UTF-8 for display. The message has no `rig: error:` and no path.
 - `readLock(lockPath) -> parseLock's result`, or `{ error: { line: 0, message: "cannot read 'PATH': REASON" } }`.
 - `findProject(directory: string) -> { directory, lock } | null`, where `lock` is the absolute path of the regular file `rig.lock`.
-- `shownProjects({ folders: string[], activeFile?: string }) -> Array<{ directory, lock: string|null, folder?: string }>` (Decision 2).
+- `shownProjects({ folders: string[], activeFile?: string, cache?: string }) -> Array<{ directory, lock: string|null, folder?: string }>` (Decision 2).
 - `cacheDirectory(env, platform) -> { directory } | { error }`. Only `'win32'` and anything else (Linux) are told apart.
 - `treeState(cache: {directory}|{error}, checksum) -> { state: 'present'|'missing'|'link'|'notDirectory'|'noCache', path?: string, reason?: string }`.
 - `libraryTree(parsed, cache) -> Node[]`. Decision 4's model:
@@ -431,7 +434,7 @@
   - `package.json shows Rig Libraries in the Explorer in a Rig workspace`:
     - `views.explorer` is `[{ id: 'rigLibraries', name: 'Rig Libraries', when: 'rig.libraries.relevant' }]`;
     - `activationEvents` include both `workspaceContains` entries;
-    - `viewsWelcome` has the three entries of Decision 5;
+    - `viewsWelcome` has the four entries of Decision 5;
     - `registered('createTreeView')` is `['rigLibraries']`.
   - `the view shows the lock's libraries, with via libraries under each that needs them`:
     - one folder holding `tests/projects/via_dependencies/rig.lock`'s text, and `RIG_CACHE` a temporary directory with `json`'s tree only (saved and restored around the check);
@@ -507,20 +510,29 @@
 - [ ] **Step 4: Docs** (Files, above). Make `ci.yml`'s change. After the push, check its YAML parses in the WSL worktree: `git -C ~/rig-wt/288 pull -q --ff-only && python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' ~/rig-wt/288/.github/workflows/ci.yml` (or `actionlint`, if installed).
 - [ ] **Step 5: Commit** `Add, remove and fetch a project's libraries from VS Code`. Push. Update `## Changed`: "The Rig Libraries view in VS Code's Explorer lists the project's libraries (those brought in `via` another under each that needs them, and the ones missing from the cache), and adds, removes and fetches them with `rig get`, `rig remove` and `rig fetch`, also from the Command Palette."
 - [ ] **Step 6: Watch CI.** The `linux` job's `VS Code extension` step must run every check with none skipped (the real-rig checks are required there).
-- [ ] **Step 7: Manual verification, on both systems** (the maintainer's, or the main session's; never a subagent's).
-  - **Windows:**
-    1. Run `editors\vscode\install.bat`, then "Developer: Reload Window".
-    2. Make a scratch folder with `archives\` from `.build\tests\archives`, copied after a `bin\run-tests` in the worktree. Open the folder.
-    3. Expected: the view isn't shown until `rig.lock` or a `.rig` file exists. Create `main.rig`. Expected: the view shows the trusted welcome with Add Library.
-    4. Add `file://archives/json@v0.1.0`. Expected: a progress notification, then `json` with `bytes` and `utf8` under it (`via json`). `rig.lock` is coloured; check it with "Developer: Inspect Editor Tokens and Scopes".
-    5. Open `main.rig` with `#import "json";`. Expected: no error. Remove `json` (confirm). Expected: the view empties to "no libraries", and `main.rig` now shows the import error without being edited.
-    6. Delete the `json` tree under `%LOCALAPPDATA%\rig\cache`. Expected: focusing the window marks it. Fetch. Expected: the mark goes.
-    7. Edit `rig.lock` to a bad tag and save. Expected: the error item, which opens the line. Undo.
-    8. Open a `.code-workspace` with this folder and `C:\dev\rig-wt\288`. Expected: one node per project. Open `tests\build\workspace_project\src\…`. Expected: the nested project shows.
-    9. "Manage Workspace Trust" → untrusted. Expected: the list stays, there are no buttons, and the Command Palette doesn't offer the library commands (their menu entries need `isWorkspaceTrusted`, Decision 5; the refusal of a command reached otherwise is Decision 10's, checked in Step 1).
-    10. Open `modules\raylib\raylib.options` and `tests\libraries\bindings_program\modules\thing\thing.options`. Expected: coloured, and `Ctrl+/` toggles `#`.
-  - **Linux** (a WSL window; `code` and `python3` in WSL): `./editors/vscode/install.sh`, reload, and the same steps with the cache at `~/.cache/rig`. Then once with `XDG_CACHE_HOME` exported before starting `code`. Expected: the view looks in `$XDG_CACHE_HOME/rig`, as rig does.
-  - Record the results in the PR body.
+- [ ] **Step 7: Manual verification, on both systems** (the maintainer's, or the main session's; never a subagent's). The steps run in this order, each from where the one before left off, against a cache of their own, never the user's. The same list, unticked, is in the PR body's Tests section as "Manual checks (maintainer)", where the results go.
+  - **Windows** (PowerShell):
+    1. Set up. In the worktree, after a `bin\run-tests` (which writes `.build\tests\archives`): make `C:\scratch\libs\project`, copy `.build\tests\archives` into it as `archives`, and give it `.vscode\settings.json` with `{ "rig.compilerPath": "C:\\dev\\rig-wt\\288\\bin\\rig.exe" }`. Run `editors\vscode\install.bat`. Close every VS Code window, then start one with a scratch cache, which the extension and the rig it starts both see: `$env:RIG_CACHE='C:\scratch\libs\cache'; code C:\scratch\libs\project`. Trust the folder.
+    2. Expected: no Rig Libraries view in the Explorer (no `rig.lock` or `.rig` file). Create `main.rig` with `main :: () {}`. Expected: the view shows, with "This project has no rig.lock." and an Add Library button.
+    3. Add Library. Type `file://archives/json`. Expected: the box says `'file://archives/json' names no tag; write URL@TAG, ...`. Add `@v0.1.0`, Enter. In the name box type `x-y`. Expected: `'x-y' isn't a module's name`. Clear it, Enter. Expected: a notification "Rig: rig get file://archives/json@v0.1.0" while rig runs, then `Rig: added json v0.1.0` in the status bar; the view has `json` (`v0.1.0`) with `bytes` and `utf8` under it (`v1.0.0 · via json`, `v1.2.0 · via json`); the output channel Rig has the command and rig's lines.
+    4. Open `rig.lock`. Expected: the status bar's language is Rig Lock; the names, the URLs (underlined), the tags, the checksums and `via` are coloured, and "Developer: Inspect Editor Tokens and Scopes" gives a tag `string.unquoted.tag.rig-lock` and a checksum `constant.numeric.checksum.rig-lock`; `Ctrl+/` toggles a `#`. Save a copy as `foo.lock` (File > Save As). Expected: `foo.lock` isn't Rig Lock, and isn't coloured. Close it and delete `foo.lock`.
+    5. Hover `utf8`. Expected: no bin button, and its context menu has no Remove Library. Hover `json`. Expected: a bin button, and Remove Library in its context menu (don't click it).
+    6. Make `main.rig` `#import "json";` and `main :: () {}`, and save. Expected: no error.
+    7. Delete `C:\scratch\libs\cache\sha256-…`, the directory named by the checksum in `json`'s tooltip. Switch to another window and back. Expected: `json` is `v0.1.0 · not in the cache`, with a warning icon, and its tooltip ends `'json' (v0.1.0) isn't in the cache, at C:\scratch\libs\cache\sha256-…: Fetch Libraries (the view's refresh button) puts it there`. Click Fetch Libraries (the refresh button in the view's title). Expected: `Rig: fetched json v0.1.0` in the status bar, and the mark goes.
+    8. Delete `module.rig` from that directory, and switch windows again. Expected: `json` is marked, its tooltip ending `has no module.rig in the cache, at ...; delete it and run rig fetch`. Fetch. Expected: `Rig: every library is in the cache`, and the mark stays. Delete the directory, then Fetch. Expected: the mark goes.
+    9. Add `file://archives/nothere@v1`, with no name. Expected: an error notification, `Rig: ` and rig's message (`... cannot read ...`), with a Show Output button, which shows the channel Rig, ending `rig exited with status 1`. `rig.lock` is unchanged.
+    10. Add to `rig.lock` the line `slow https://192.0.2.1/o/rig-slow gitea v1 sha256-` followed by 64 `0`s, and save. Expected: `slow` shows, `· not in the cache`. Fetch. Expected: the notification stays while rig waits for the address (up to 30 seconds); click its Cancel. Expected: it goes at once, the channel says `rig fetch was stopped`, and no error shows. (If rig fails at once instead, the network refuses that address: try another that doesn't answer.) Take the line out and save.
+    11. Add `file://archives/greetings@v0.1.0` with the name `hello`. Expected: `Rig: added hello v0.1.0`, and `hello` in the view.
+    12. In the Command Palette, run "Rig: Remove Library". Expected: a list of `hello` and `json` (not `bytes` or `utf8`). Pick `hello`. Expected: a modal question, "Remove hello v0.1.0 from rig.lock?", which says the cache keeps the files. Answer Remove. Expected: `Rig: removed hello v0.1.0`, and `hello` goes from the view.
+    13. Change `json`'s tag in `rig.lock` to `a..b`, and save. Expected: the view's one item is the error, `rig.lock:N: 'a..b' isn't a tag's name`, and the editor marks `a..b`; clicking the item opens the lock at that line. Undo, and save.
+    14. In the integrated terminal, in the project, run `C:\dev\rig-wt\288\bin\rig.exe vendor`. Open `modules\json\module.rig`. Expected: the view still shows the project's libraries, `json` with `bytes` and `utf8` under it, not the copy's own lock. Close it and delete `modules`.
+    15. From the PowerShell of step 1 (RIG_CACHE set), run `code -n C:\scratch\libs\cache`. Expected: in that window, the view says "This folder holds a library's files, in rig's cache or copied by rig vendor, so it's no project: ...", with no Add Library button. Close that window.
+    16. On `json`, click the bin, and answer Remove. Expected: `Rig: removed json v0.1.0`; the view says `rig.lock names no libraries`, and `main.rig`, unedited, now shows the import's error.
+    17. File > Add Folder to Workspace: `C:\dev\rig-wt\288`. Expected: one node per project, `project` and `288`, the second with `no rig.lock: Add Library makes one`. Open `tests\build\workspace_project\src\main.rig`. Expected: that project's node, named `288`, with `tests\build\workspace_project\src` beside it. Remove the folder from the workspace.
+    18. "Workspaces: Manage Workspace Trust" → Don't Trust. Expected: the list stays, the view has no buttons, and the Command Palette offers no "Rig: Add Library", "Rig: Remove Library" or "Rig: Fetch Libraries". Trust it again.
+    19. Open `C:\dev\rig-wt\288\modules\raylib\raylib.options` and `C:\dev\rig-wt\288\tests\libraries\bindings_program\modules\thing\thing.options`. Expected: `skip`, `type` and `rename` coloured as keywords, the C names as functions, the Rig types as types and a `rename`'s Rig name as a variable; `Ctrl+/` toggles `#`.
+  - **Linux** (a WSL window; `code` and `python3` in WSL): the same steps, in `~/rig-scratch/libs/project` with `rig.compilerPath` `/home/USER/rig-wt/288/bin/rig`, after `./editors/vscode/install.sh`, with every WSL window closed first and `export RIG_CACHE=$HOME/rig-scratch/libs/cache` before `code ~/rig-scratch/libs/project`; `bin/rig vendor` in step 14. If step 7's tooltip names another cache, VS Code's server in WSL was still running from before: close the WSL windows, wait for it to end, and start again. Then once more, without RIG_CACHE and with `XDG_CACHE_HOME=$HOME/rig-scratch/libs/xdg` exported. Expected: a library's tooltip in step 7 names `~/rig-scratch/libs/xdg/rig/sha256-…`, where rig looks too.
+  - Record the results in the PR body's "Manual checks (maintainer)".
 
 ## Not in this plan
 
