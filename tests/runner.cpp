@@ -304,32 +304,36 @@
 //
 // Then raylib (raylib_tests), the module that ships with rig (spec 10.11).
 // Its two committed bindings files, modules/raylib/raylib_windows.rig and
-// raylib_linux.rig, are written again on either host, as the module's
-// README says to, each for its own system with clang's --target
-// (raylib_bindings_test): `RIG bindings RAYLIB_H -o
-// .build/tests/raylib/FILE --library raylib --options OPTIONS --
-// -nostdlibinc --target=TARGET`, the module's raylib.h and raylib.options
-// named by their absolute paths. rig bindings must exit 0, print nothing,
-// and write the committed file byte for byte, but for the version on its
-// first line, which the release commit changes (same_but_bindings_version).
-// Each is reported as `modules/raylib/FILE is what rig bindings writes`,
-// after the check's own check (raylib_bindings_check_test), reported as
-// `the bindings check passes a version alone and fails any other byte`: a
-// copy of raylib_linux.rig with another version passes it, and one with a
-// byte changed in its clang arguments, in its first line before or after
-// the version, or in its bindings fails it. Then
-// examples/'s programs (examples_test), reported as
-// `examples/raylib_window.rig checks`: `RIG check examples/NAME.rig` must
-// print nothing and exit 0 for each. They're checked, never run, as
-// raylib_window's window stays open until it's closed. Then
-// raylib_scope_test, reported as `raylib's system libraries are the
-// module's own`: `RIG check .build/tests/raylib/scope.rig`, a program that
-// imports raylib and names the host's gdi32 or X11, must exit 1 and say
-// the name is unknown. On Linux, system_library_here's own check, reported
-// as `a system library is a file, not a dangling link or a directory`: it
-// finds libplain.so and the link libnumbered.so.6, but not dangling links
-// or directories of those names, nor a libNAME.so.N whose N isn't digits
-// alone; and mesa_unavailable's, reported as `Mesa is libGLX_mesa.so.0 and
+// raylib_linux.rig, are written again on either host, as the module's README
+// says to, each for its own system with clang's --target
+// (raylib_bindings_test): `RIG bindings RAYLIB_H -o .build/tests/raylib/FILE
+// --library raylib --options OPTIONS -- -nostdlibinc --target=TARGET`, the
+// module's raylib.h and raylib.options named by their absolute paths. rig
+// bindings must exit 0, print nothing, and write the committed file byte for
+// byte, but for the version on its first line, which the release commit
+// changes (same_but_bindings_version). Each is reported as
+// `modules/raylib/FILE is what rig bindings writes`, after the check's own
+// check (raylib_bindings_check_test), reported as `the bindings check passes
+// a version alone and fails any other byte`: a copy of raylib_linux.rig with
+// another version passes it, and one with a byte changed in its clang
+// arguments, in its first line before or after the version, or in its
+// bindings fails it. Then examples/'s programs (examples_test), reported as
+// `examples/'s programs check`: `RIG check examples/NAME.rig` must print
+// nothing and exit 0 for each, the message naming the first that doesn't.
+// They're checked, never run, as raylib_window's window stays open until
+// it's closed. Then raylib_scope_test, reported as `raylib's system
+// libraries are the module's own`: `RIG check
+// .build/tests/raylib/scope.rig`, a program that imports raylib and names
+// the host's gdi32 or X11, must exit 1 and say the name is unknown. Then
+// raylib_basic_pi_test, reported as `raylib's PI and Basic's clash, and R.PI
+// names raylib's`: the module's README's programs, checked, one using PI
+// with Basic and raylib imported, which must exit 1 and name both PIs, and
+// its fix, R.PI with raylib imported by name as well, which must check. On
+// Linux, system_library_here's own check, reported as `a system library is a
+// file, not a dangling link or a directory`: it finds libplain.so and the
+// link libnumbered.so.6, but not dangling links or directories of those
+// names, nor a libNAME.so.N whose N isn't digits alone; and
+// mesa_unavailable's, reported as `Mesa is libGLX_mesa.so.0 and
 // dri/swrast_dri.so`: it finds Mesa in .build/tests/mesa_here with both
 // files and not with either alone.
 // Then tests/raylib's programs, raylib called from the module itself, each
@@ -7267,7 +7271,7 @@ static String examples_test(Arena *a, String rig) {
     s64 checked = 0;
     for (s64 i = 0; i < names.count && !why.count; i++) {
         String name = names[i];
-        if (name.count <= 4 || !string_eq(string_slice(name, name.count - 4, 4), str(".rig"))) continue;
+        if (!ends_with(name, ".rig")) continue;
         checked++;
         String file = string_printf(a, "examples/" STR_FMT, STR_ARG(name));
         Process_Result r = {};
@@ -7309,21 +7313,66 @@ static String raylib_scope_test(Arena *a, String rig) {
 // The raylib section: the module's two committed bindings files, each
 // written again for its own system on either host, since one host's clang
 // writes the other's with --target (spec 10.10), and the check's own check;
-// then examples/'s programs, checked (examples_test), and a program naming
-// raylib's system libraries (raylib_scope_test), which need no library's
+// then examples/'s programs, checked (examples_test), a program naming
+// raylib's system libraries (raylib_scope_test), and the README's PI clash
+// with Basic and its fix (raylib_basic_pi_test), which need no library's
 // files, so they're checked whatever raylib_unavailable says; on Linux,
 // system_library_here's and mesa_unavailable's own checks; then
 // tests/raylib's programs (raylib_program_test), each named here with
 // whether it opens a window, and reported as tests/raylib/NAME, or, when
-// raylib_unavailable (or, for a
-// window, display_unavailable) says why it can't be, skipped or failed by
-// raylib_gate. A program whose debugger couldn't be started (and isn't
-// required) is said as SKIP and counted, the rest of it reported, as a
-// tests/libraries case is.
+// raylib_unavailable (or, for a window, display_unavailable) says why it
+// can't be, skipped or failed by raylib_gate. A program whose debugger
+// couldn't be started (and isn't required) is said as SKIP and counted, the
+// rest of it reported, as a tests/libraries case is.
 //
 // Every program started from here on gets a software OpenGL, Mesa's
 // llvmpipe, so a window draws the same on any machine, a GPU or none:
 // GALLIUM_DRIVER=llvmpipe, which on Windows keeps Mesa from taking the GPU
+// The clash modules/raylib/README.md's "With Basic" describes, and its
+// fix, each checked as the README has them, which needs no library's files:
+// `RIG check .build/tests/raylib/pi_clash.rig`, a program importing Basic
+// and raylib that uses PI, must exit 1 and say that PI is both Basic's
+// (modules/Basic/math.rig) and raylib's (the host's bindings file, line 28,
+// as rig bindings writes raylib.h's PI there), and
+// `RIG check .build/tests/raylib/pi_by_name.rig`, the README's program,
+// which imports raylib by name as well and uses R.PI, must exit 0 and print
+// nothing. So a change to either module's PI, or to how a program imports
+// both, that leaves the README wrong fails here. {} when both hold,
+// otherwise why not.
+static String raylib_basic_pi_test(Arena *a, String rig) {
+    String dir = str(".build/tests/raylib");
+    if (!os_make_directories(dir)) {
+        return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
+    }
+    String clash = path_join(a, dir, str("pi_clash.rig"));
+    const char *clash_text = "#import \"Basic\";\n#import \"raylib\";\n\nmain :: () {\n"
+                             "    angle: float32 = PI / 4;\n    print(\"{}\\n\", angle);\n}\n";
+    if (!os_write_file(clash, str(clash_text))) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(clash));
+    const char *bindings = HOST_IS_WINDOWS ? "raylib_windows.rig" : "raylib_linux.rig";
+    String expected = string_printf(a,
+                                    STR_FMT ":5:22: error: 'PI' is both Basic's (at @MODULES@/Basic/math.rig:110:1) "
+                                            "and raylib's (at @MODULES@/raylib/%s:28:1); import one by name, as in "
+                                            "B :: #import \"Basic\";\n"
+                                            "        angle: float32 = PI / 4;\n"
+                                            "                         ^\n",
+                                    STR_ARG(clash), bindings);
+    Process_Result checked = {};
+    String why = {};
+    if (!run_check(a, rig, clash, false, {}, {}, &checked, &why)) return why;
+    checked.err = with_module_placeholders(a, normalise_newlines(a, checked.err), rig_modules, rig_bin_modules, {});
+    why = expect_result(a, "rig check (PI from both)", &checked, 1, {}, expected);
+    if (why.count) return why;
+
+    String by_name = path_join(a, dir, str("pi_by_name.rig"));
+    const char *by_name_text = "#import \"Basic\";\n#import \"raylib\";\nR :: #import \"raylib\";\n\nmain :: () {\n"
+                               "    angle: float32 = R.PI / 4;\n    print(\"{}\\n\", angle);\n}\n";
+    if (!os_write_file(by_name, str(by_name_text))) {
+        return string_printf(a, "couldn't write " STR_FMT, STR_ARG(by_name));
+    }
+    if (!run_check(a, rig, by_name, false, {}, {}, &checked, &why)) return why;
+    return expect_result(a, "rig check (R.PI)", &checked, 0, {}, {});
+}
+
 // through D3D12, on which tests/raylib/window was seen to die with
 // 0x80070057 before it printed anything, and a program that only opened
 // and closed a window to hang in CloseWindow (TIMEOUT bounds each run);
@@ -7350,7 +7399,7 @@ static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s
            raylib_bindings_test(a, rig, "raylib_windows.rig", "x86_64-pc-windows-msvc"), passed, failed);
     report("modules/raylib/raylib_linux.rig is what rig bindings writes",
            raylib_bindings_test(a, rig, "raylib_linux.rig", "x86_64-pc-linux-gnu"), passed, failed);
-    report("examples/raylib_window.rig checks", examples_test(a, rig), passed, failed);
+    report("examples/'s programs check", examples_test(a, rig), passed, failed);
     report("raylib's system libraries are the module's own", raylib_scope_test(a, rig), passed, failed);
 #ifndef _WIN32
     report("a system library is a file, not a dangling link or a directory", system_library_here_test(a), passed,
@@ -7370,6 +7419,7 @@ static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s
         String why = unavailable;
         if (!why.count && program.window) why = display_unavailable(a, &mesa);
         if (why.count) {
+    report("raylib's PI and Basic's clash, and R.PI names raylib's", raylib_basic_pi_test(a, rig), passed, failed);
             raylib_gate(name, why, passed, failed, skipped);
             continue;
         }
