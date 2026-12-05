@@ -50,9 +50,12 @@ rem
 rem The debug zip holds rig.pdb alone, at its top level: bin\rig.pdb, the
 rem debug information the linker wrote with the packed rig.exe. Unpacked
 rem beside rig.exe, as in %LOCALAPPDATA%\Programs\rig, it is what Visual
-rem Studio, WinDbg and cdb read for rig.exe's source lines and names: they
-rem look for rig.pdb in rig.exe's folder (the path rig.exe holds is the
-rem build machine's) and take it because its GUID is the one rig.exe holds.
+rem Studio, WinDbg and cdb read for rig.exe's source lines and names when
+rem they run rig.exe or attach to it: they look for rig.pdb, the name
+rem rig.exe records (build.bat), in rig.exe's folder, and take it because
+rem its GUID is the one rig.exe holds. For a crash dump, or rig.exe opened
+rem as an image (cdb -z), they don't look there: add the folder to the
+rem symbol path (cdb -y FOLDER, or .sympath+ FOLDER and then .reload).
 rem
 rem Then it checks the archive as someone downloading it would use it: it
 rem unpacks it into a temporary folder, checks that LICENSE-LIBXML2.txt and
@@ -133,7 +136,7 @@ call :notice LICENSE-LIBXML2.txt || goto failed
 call :notice LICENSE-LLVM-THIRD-PARTY.txt || goto failed
 rem The debug zip, unpacked into a folder of its own: its rig.pdb must be
 rem bin\rig.pdb, byte for byte, the one the linker wrote with this rig.exe,
-rem whose path and GUID rig.exe holds. fc /b says why it differs, at
+rem whose name and GUID rig.exe holds. fc /b says why it differs, at
 rem length, so its output is dropped.
 "%TAR%" -xf "%DEBUG_ARCHIVE%" -C "%STAGE%\debug" || goto failed
 "%SystemRoot%\System32\fc.exe" /b bin\rig.pdb "%STAGE%\debug\rig.pdb" >nul || (
