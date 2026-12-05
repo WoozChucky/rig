@@ -38,7 +38,24 @@ struct O { int x; struct { short s; char a : 2; int b : 20; }; };
 struct P { short t; struct { short s; char a : 2; int b : 20; }; };
 struct Q { int x; short t; struct { short s; char a : 2; int b : 20; }; };
 
+// The struct or union holding a member is found through anonymous members,
+// and a union puts each of its fields at 0. Deep's member, inside another
+// after t, would be at byte 2 in Rig, as P's: it's split. DeepAligned's x
+// and DeepInner's, in the member between, put it at byte 4 in Rig too: it
+// keeps its one run. UnionHeld would be aligned to 2 in Rig and 4 in C, its
+// member split, while UnionAligned's i aligns it to 4 with the member at 0,
+// and InUnion's union, so aligned, is at byte 4 after t: neither member is
+// split.
+struct Deep { short t; struct { struct { short s; char a : 2; int b : 20; }; }; };
+struct DeepAligned { int x; struct { struct { short s; char a : 2; int b : 20; }; }; };
+struct DeepInner { short t; struct { int x; struct { short s; char a : 2; int b : 20; }; }; };
+union UnionHeld { short t; struct { short s; char a : 2; int b : 20; }; };
+union UnionAligned { struct { short s; char a : 2; int b : 20; }; int i; };
+struct InUnion { short t; union { struct { short s; char a : 2; int b : 20; }; int i; }; };
+
 void use(struct ShortThenInt *short_then_int, struct CharThenShort *char_then_short,
          struct ShortThenLong *short_then_long, struct FloatThenLong *float_then_long, struct ThreeUnits *three_units,
          struct ZeroInSplit *zero_in_split, struct IntShortThenInt *int_short_then_int,
-         struct InsideUnit *inside_unit, struct O *o, struct P *p, struct Q *q);
+         struct InsideUnit *inside_unit, struct O *o, struct P *p, struct Q *q, struct Deep *deep,
+         struct DeepAligned *deep_aligned, struct DeepInner *deep_inner, union UnionHeld *union_held,
+         union UnionAligned *union_aligned, struct InUnion *in_union);

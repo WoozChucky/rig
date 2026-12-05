@@ -565,11 +565,12 @@ static void bindings_choose_names(Bindings_Namer *n) {
 }
 
 // The run of bit-fields from field `first` of a struct or union (spec
-// 10.10): the fields it holds, up to `end`, the next field that isn't a
-// bit-field, or, in a struct whose runs are split (bindings_split_runs),
-// the bit-field the next piece starts at; the byte it starts at, its first
-// bit-field's, a later piece's first bit-field's storage unit's, or the end
-// of the field before it when it keeps the padding C leaves there
+// 10.10): the fields it holds, up to `end`: in a struct, the next field
+// that isn't a bit-field or, where its runs are split (bindings_split_runs),
+// the bit-field the next piece starts at; in a union, the field after its
+// one bit-field; the byte it starts at, its first bit-field's, a later
+// piece's first bit-field's storage unit's, or the end of the field before
+// it when it keeps the padding C leaves there
 // (bindings_bitfield_run), and how many it keeps, as `count` elements of
 // `element_size` bytes, no wider than the widest of its bit-fields' types
 // nor than the record's alignment in C.
@@ -776,13 +777,14 @@ static Bindings_Bitfield_Run bindings_bitfield_run_split(const Bindings *b, cons
 // bit-fields, none split (bindings_bitfield_run_split), its size and
 // alignment in *size and *align, and says whether a field, or a run's
 // field, would be elsewhere than C puts it, `shift` bytes being where Rig
-// puts d's start less where C does, in the record holding it. Each field is
-// at the first multiple of its alignment from the end of the one before it,
-// in a union at 0: a field of its C size and alignment (bindings_c_size,
-// bindings_c_align), a run of its element's, and an anonymous member of
-// this same layout of its record, its fields compared at their offsets
-// from its start; the size is rounded up to the alignment, as Rig's
-// checker lays a struct out. A run that keeps no byte has no field.
+// puts d's start less where C does, in the outermost record the check
+// compares (0 for that record itself). Each field is at the first multiple
+// of its alignment from the end of the one before it, in a union at 0: a
+// field of its C size and alignment (bindings_c_size, bindings_c_align), a
+// run of its element's, and an anonymous member of this same layout of its
+// record, its fields compared at their offsets from its start; the size is
+// rounded up to the alignment, as Rig's checker lays a struct out. A run
+// that keeps no byte has no field.
 static bool bindings_unsplit_layout(const Bindings *b, const Bind_Decl *d, s64 shift, s64 *size, s64 *align) {
     bool differs = false;
     s64 end = 0, most = 1;

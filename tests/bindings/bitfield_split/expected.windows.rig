@@ -99,4 +99,72 @@ Q :: struct {
     };
 }
 
-use :: (short_then_int: *ShortThenInt, char_then_short: *CharThenShort, short_then_long: *ShortThenLong, float_then_long: *FloatThenLong, three_units: *ThreeUnits, zero_in_split: *ZeroInSplit, int_short_then_int: *IntShortThenInt, inside_unit: *InsideUnit, o: *O, p: *P, q: *Q) #foreign bitfield_split;
+Deep :: struct {
+    t: s16;
+    struct {
+        struct {
+            s: s16;
+            // bit-field a (2 bits), which Rig doesn't have
+            _bitfields_0: [2]u8;
+            // bit-field b (20 bits), which Rig doesn't have
+            _bitfields_1: [1]u32;
+        };
+    };
+}
+
+DeepAligned :: struct {
+    x: s32;
+    struct {
+        struct {
+            s: s16;
+            // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have
+            _bitfields_0: [3]u16;
+        };
+    };
+}
+
+DeepInner :: struct {
+    t: s16;
+    struct {
+        x: s32;
+        struct {
+            s: s16;
+            // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have
+            _bitfields_0: [3]u16;
+        };
+    };
+}
+
+UnionHeld :: union {
+    t: s16;
+    struct {
+        s: s16;
+        // bit-field a (2 bits), which Rig doesn't have
+        _bitfields_0: [2]u8;
+        // bit-field b (20 bits), which Rig doesn't have
+        _bitfields_1: [1]u32;
+    };
+}
+
+UnionAligned :: union {
+    struct {
+        s: s16;
+        // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have
+        _bitfields_0: [3]u16;
+    };
+    i: s32;
+}
+
+InUnion :: struct {
+    t: s16;
+    union {
+        struct {
+            s: s16;
+            // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have
+            _bitfields_0: [3]u16;
+        };
+        i: s32;
+    };
+}
+
+use :: (short_then_int: *ShortThenInt, char_then_short: *CharThenShort, short_then_long: *ShortThenLong, float_then_long: *FloatThenLong, three_units: *ThreeUnits, zero_in_split: *ZeroInSplit, int_short_then_int: *IntShortThenInt, inside_unit: *InsideUnit, o: *O, p: *P, q: *Q, deep: *Deep, deep_aligned: *DeepAligned, deep_inner: *DeepInner, union_held: *UnionHeld, union_aligned: *UnionAligned, in_union: *InUnion) #foreign bitfield_split;

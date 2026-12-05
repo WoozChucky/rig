@@ -205,7 +205,7 @@ The probes used the pinned clang (`-Xclang -fdump-record-layouts`, and `-emit-ll
     | `O { int x; struct { short s; char a : 2; int b : 20; }; }` | 12/4, member 8/4 at 4 | same | member **`[6]u8`** | member `[3]u16` | member `[3]u16`: no split, O passes the check (Settled 5) |
     | `P { short t; struct { short s; char a : 2; int b : 20; }; }` | 12/4, member 8/4 at 4 | same | refused, `is 12 bytes in C but 10` | refused | member `s`, `[2]u8`, `[1]u32` |
     | `Q { int x; short t; struct { short s; char a : 2; int b : 20; }; }` | 16/4, member 8/4 at 8 | same | refused, `puts 's' at byte 8 in C but 6` | refused | member `s`, `[2]u8`, `[1]u32` |
-    | `{ short s; char a : 2; int : 0; int b : 20; }` | 8/4, `: 0` and `b` at 4 | same | refused | refused | `s`, `[2]u8` (`a` and the `: 0`), `[1]u32` |
+    | `{ short s; char a : 2; int : 0; int b : 20; }` | 8/4, `: 0` and `b` at 4 | same | refused | refused | `s`, `[1]u16` (`a` and the `: 0`, the `: 0`'s `int` bounding it), `[1]u32` |
 
     The last four rows were added when Settled 5 narrowed Decision 11: their C layouts and `main`'s output were probed with the pinned clang and `main`'s `rig bindings` for both targets, not with the prototype. `Q` is refused only by an offset, its alignment being C's: the member, aligned to 2 in Rig, starts at byte 6.
 

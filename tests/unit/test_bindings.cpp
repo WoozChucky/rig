@@ -1081,6 +1081,17 @@ static void bindings_model_widest_runs(Arena *a, Bindings *b) {
     bindings_model_field(b, int_char_int, "b", int_type, 33, 3);
 }
 
+// A new anonymous member struct { short s; char a : 2; int b : 20; }, as
+// clang lays it out, 8 bytes aligned to 4: its type, to hold it by.
+static C_Type *bindings_model_short_char_int(Arena *a, Bindings *b) {
+    s32 member = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[member].anonymous_member = true;
+    bindings_model_field(b, member, "s", bindings_model_int(a, 2, true), 0);
+    bindings_model_field(b, member, "a", bindings_model_char(a), 16, 2);
+    bindings_model_field(b, member, "b", bindings_model_int(a, 4, true), 32, 20);
+    return bindings_model_named(a, member);
+}
+
 // Runs that no one field lays out as C does, in C's layouts (clang's, the
 // same on Linux and Windows, but InsideUnit's, Linux's), which are split
 // where a bit-field's storage unit starts past the units before it (spec
@@ -1095,7 +1106,13 @@ static void bindings_model_widest_runs(Arena *a, Bindings *b) {
 // is split only when the struct holding it would be refused without it:
 // HeldNoSplit's x puts its member at byte 4 in Rig too, so the member, the
 // same as ShortThenInt, keeps its one run, while HeldSplit's member would be
-// at byte 2 after t, and so is split.
+// at byte 2 after t, and so is split. The struct or union holding it is
+// found through anonymous members, and a union puts each field at 0:
+// HeldDeep's member, inside another after t, is split, while HeldDeepAligned's
+// x and HeldDeepInner's, in the member between, put it at byte 4 in Rig too.
+// UnionHeld would be aligned to 2 in Rig, its member split, while
+// UnionAligned's i aligns it to 4, the member at 0, and HeldInUnion's union,
+// so aligned, is at byte 4 after t: neither member is split.
 static void bindings_model_split_runs(Arena *a, Bindings *b) {
     C_Type *char_type = bindings_model_char(a), *short_type = bindings_model_int(a, 2, true);
     C_Type *int_type = bindings_model_int(a, 4, true);
@@ -1137,6 +1154,38 @@ static void bindings_model_split_runs(Arena *a, Bindings *b) {
     bindings_model_field(b, moved, "b", int_type, 32, 20);
     bindings_model_field(b, held_split, "t", short_type, 0);
     bindings_model_field(b, held_split, "", bindings_model_named(a, moved), 32);
+    s32 held_deep = bindings_model_record(b, DECL_STRUCT, "HeldDeep", 12, 4);
+    s32 deep_between = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[deep_between].anonymous_member = true;
+    bindings_model_field(b, deep_between, "", bindings_model_short_char_int(a, b), 0);
+    bindings_model_field(b, held_deep, "t", short_type, 0);
+    bindings_model_field(b, held_deep, "", bindings_model_named(a, deep_between), 32);
+    s32 held_deep_aligned = bindings_model_record(b, DECL_STRUCT, "HeldDeepAligned", 12, 4);
+    s32 aligned_between = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[aligned_between].anonymous_member = true;
+    bindings_model_field(b, aligned_between, "", bindings_model_short_char_int(a, b), 0);
+    bindings_model_field(b, held_deep_aligned, "x", int_type, 0);
+    bindings_model_field(b, held_deep_aligned, "", bindings_model_named(a, aligned_between), 32);
+    s32 held_deep_inner = bindings_model_record(b, DECL_STRUCT, "HeldDeepInner", 16, 4);
+    s32 inner_between = bindings_model_record(b, DECL_STRUCT, "", 12, 4);
+    b->decls[inner_between].anonymous_member = true;
+    bindings_model_field(b, inner_between, "x", int_type, 0);
+    bindings_model_field(b, inner_between, "", bindings_model_short_char_int(a, b), 32);
+    bindings_model_field(b, held_deep_inner, "t", short_type, 0);
+    bindings_model_field(b, held_deep_inner, "", bindings_model_named(a, inner_between), 32);
+    s32 union_held = bindings_model_record(b, DECL_UNION, "UnionHeld", 8, 4);
+    bindings_model_field(b, union_held, "t", short_type, 0);
+    bindings_model_field(b, union_held, "", bindings_model_short_char_int(a, b), 0);
+    s32 union_aligned = bindings_model_record(b, DECL_UNION, "UnionAligned", 8, 4);
+    bindings_model_field(b, union_aligned, "", bindings_model_short_char_int(a, b), 0);
+    bindings_model_field(b, union_aligned, "i", int_type, 0);
+    s32 held_in_union = bindings_model_record(b, DECL_STRUCT, "HeldInUnion", 12, 4);
+    s32 either = bindings_model_record(b, DECL_UNION, "", 8, 4);
+    b->decls[either].anonymous_member = true;
+    bindings_model_field(b, either, "", bindings_model_short_char_int(a, b), 0);
+    bindings_model_field(b, either, "i", int_type, 0);
+    bindings_model_field(b, held_in_union, "t", short_type, 0);
+    bindings_model_field(b, held_in_union, "", bindings_model_named(a, either), 32);
 }
 
 // Spec 10.10's bit-fields: each run of them one field of their bytes,
@@ -1412,6 +1461,74 @@ TEST(bitfield_runs) {
               "        _bitfields_0: [2]u8;\n"
               "        // bit-field b (20 bits), which Rig doesn't have\n"
               "        _bitfields_1: [1]u32;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldDeep :: struct {\n"
+              "    t: s16;\n"
+              "    struct {\n"
+              "        struct {\n"
+              "            s: s16;\n"
+              "            // bit-field a (2 bits), which Rig doesn't have\n"
+              "            _bitfields_0: [2]u8;\n"
+              "            // bit-field b (20 bits), which Rig doesn't have\n"
+              "            _bitfields_1: [1]u32;\n"
+              "        };\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldDeepAligned :: struct {\n"
+              "    x: s32;\n"
+              "    struct {\n"
+              "        struct {\n"
+              "            s: s16;\n"
+              "            // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "            _bitfields_0: [3]u16;\n"
+              "        };\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldDeepInner :: struct {\n"
+              "    t: s16;\n"
+              "    struct {\n"
+              "        x: s32;\n"
+              "        struct {\n"
+              "            s: s16;\n"
+              "            // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "            _bitfields_0: [3]u16;\n"
+              "        };\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "UnionHeld :: union {\n"
+              "    t: s16;\n"
+              "    struct {\n"
+              "        s: s16;\n"
+              "        // bit-field a (2 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [2]u8;\n"
+              "        // bit-field b (20 bits), which Rig doesn't have\n"
+              "        _bitfields_1: [1]u32;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "UnionAligned :: union {\n"
+              "    struct {\n"
+              "        s: s16;\n"
+              "        // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [3]u16;\n"
+              "    };\n"
+              "    i: s32;\n"
+              "}\n"
+              "\n"
+              "HeldInUnion :: struct {\n"
+              "    t: s16;\n"
+              "    union {\n"
+              "        struct {\n"
+              "            s: s16;\n"
+              "            // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "            _bitfields_0: [3]u16;\n"
+              "        };\n"
+              "        i: s32;\n"
               "    };\n"
               "}\n");
     arena_free(&a);
