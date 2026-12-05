@@ -9,7 +9,8 @@
 #             debug information as rig-linux-x64-debug.tar.gz, tests the
 #             packed files, and packs rig-vscode.vsix
 #   windows   builds that commit, packs rig-windows-x64.zip, with rig.exe's
-#             debug information as rig-windows-x64-debug.zip, and tests it
+#             debug information as rig-windows-x64-debug.zip, and tests the
+#             build
 #   publish   writes SHA256SUMS, checks both builds name the release commit,
 #             then pushes the commit to main and the tag vX.Y.Z, and drafts
 #             the GitHub release with the six files and generated notes
@@ -145,8 +146,9 @@ jobs:
         run: scripts/get_llvm.sh
 
       # As ci.yml's: gdb, X11's development headers, Xvfb and Mesa. Before
-      # Get raylib, whose build needs X11's headers, and before Pack, whose
-      # check of the archive links a raylib program with libGL and libX11.
+      # Get raylib, whose build needs X11's headers, and before Pack, which
+      # refuses to pack without gdb, which checks rig.debug, and whose check
+      # of the archive links a raylib program with libGL and libX11.
       - name: System packages
         run: >-
           sudo apt-get update && sudo apt-get install -y gdb

@@ -54,7 +54,10 @@ jobs:
       # development headers, which get_raylib.sh compiles GLFW against;
       # and, for the raylib programs (tests/raylib), libGL and libX11, which
       # they link, Xvfb, the X server the window test opens its window on,
-      # and Mesa's GLX and drivers, whose llvmpipe draws it.
+      # and Mesa's GLX and drivers, whose llvmpipe draws it. Pack (release),
+      # below, needs some of them too: package_linux.sh refuses to pack
+      # without gdb, which checks rig.debug, and its check of the archive
+      # links and runs a raylib program, with libGL and libX11.
       - name: System packages
         run: >-
           sudo apt-get update && sudo apt-get install -y gdb

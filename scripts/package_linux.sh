@@ -49,6 +49,7 @@
 #              the licences of mbedTLS and TF-PSA-Crypto, rig's TLS on
 #              Linux, which build.sh compiles into it (third_party/README.md);
 #              Windows' archive has neither, since its rig uses WinHTTP
+#
 # Only the copies packed are stripped: bin/'s files are left as they are,
 # so a local build keeps its debug information, and the archive's checks
 # below run with the stripped ones.
@@ -90,13 +91,13 @@
 # It refuses to pack, before building anything, without raylib's two
 # libraries in modules/raylib/lib (run scripts/get_raylib.sh first) or
 # without gdb, which the check of rig.debug runs, and, once rig is built,
-# if libraylib.so needs a newer glibc than rig does:
-# the highest GLIBC_x.y among the versions of the names each takes from
-# glibc (objdump -T). The release would then need that glibc, where rig
-# alone runs on an older one: get_raylib.sh links against the glibc of
-# the system it runs on, so build raylib where rig is built, on the
-# release's runner. CI runs this script too (ci.yml's Pack step), on the
-# same image as the release, so the comparison is made here alone.
+# if libraylib.so needs a newer glibc than rig does: the highest
+# GLIBC_x.y among the versions of the names each takes from glibc
+# (objdump -T). The release would then need that glibc, where rig alone
+# runs on an older one: get_raylib.sh links against the glibc of the
+# system it runs on, so build raylib where rig is built, on the release's
+# runner. CI runs this script too (ci.yml's Pack step), on the same image
+# as the release, so the comparison is made here alone.
 
 set -e
 cd "$(dirname "$0")/.."
@@ -129,7 +130,7 @@ if [ -z "$rig_glibc" ] || [ -z "$raylib_glibc" ]; then
     exit 1
 fi
 if [ "$(printf '%s\n%s\n' "$rig_glibc" "$raylib_glibc" | sort -V | tail -1)" != "$rig_glibc" ]; then
-    echo "package_linux.sh: modules/raylib/lib/libraylib.so needs glibc $raylib_glibc, newer than rig's $rig_glibc, which would raise the glibc a release needs; get_raylib.sh links against the glibc of the system it runs on, so run get_raylib.sh and this script on a system whose glibc is no newer than the release's runner's, or leave packing to the release workflow" >&2
+    echo "package_linux.sh: modules/raylib/lib/libraylib.so needs glibc $raylib_glibc, newer than rig's $rig_glibc, which would raise the glibc a release needs; get_raylib.sh links against the glibc of the system it runs on, so run get_raylib.sh and this script on a system whose glibc is no newer than the release's runner's; in CI and the release workflow, set vars.CI_RUNNER to such an image, noble (24.04) today" >&2
     exit 1
 fi
 # libclang's file, as build.sh names it beside rig: its SONAME,
@@ -157,12 +158,13 @@ cp bin/rig bin/ld.lld bin/rig_runtime.o "bin/$libclang" LICENSE README.md "$stag
 # of it (149 MB); its dynamic symbols, by which rig finds its functions,
 # stay, as --strip-all keeps .dynsym and what loading needs.
 strip --strip-all "$stage/pack/$libclang"
-# rig and ld.lld, as built (-g) and as the LLVM release has it, carry the
-# same: rig its debug information and symbol tables, ld.lld its symbol
-# tables and static relocations. Both are stripped as libclang is: rig
-# finds C functions with dlsym, which reads .dynsym, and installs no crash
-# handler that would print symbol names. --strip-all, as --strip-unneeded
-# keeps ld.lld's static relocations, leaving it 54 MB bigger.
+# rig and ld.lld carry what no one running them needs too: rig, built with
+# -g, its debug information and symbol tables; ld.lld, as the LLVM release
+# has it, its symbol tables and static relocations. Both are stripped as
+# libclang is: rig finds C functions with dlsym, which reads .dynsym, and
+# installs no crash handler that would print symbol names. --strip-all,
+# as --strip-unneeded keeps ld.lld's static relocations, leaving it 54 MB
+# bigger.
 # rig's debug information is kept apart first, as rig.debug, for the debug
 # archive; then rig is stripped, and given a debug link to rig.debug: its
 # name, by which gdb finds it beside rig, and its CRC, by which gdb checks
