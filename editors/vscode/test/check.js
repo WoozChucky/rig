@@ -10,6 +10,13 @@
 // compiler's diagnostics, a command declared in package.json but never
 // registered by extension.js, and the like. It isn't part of the compiler's
 // tests (bin/run-tests); CI runs it as a step of its own.
+//
+// A few checks run the rig this repository built, bin/rig.exe or bin/rig,
+// in temporary directories of their own, with a cache of their own. With
+// no such rig they're skipped, unless RIG_VSCODE_RIG_TESTS is `required`,
+// which makes them fail instead:
+//
+//     RIG_VSCODE_RIG_TESTS=required node editors/vscode/test/check.js
 
 'use strict';
 
@@ -25,6 +32,24 @@ const root = path.join(extension, '..', '..');          // the repository
 const checks = [];
 function check(name, fn) {
     checks.push({ name, fn });
+}
+
+// A check that can't run here, for want of something only a build makes,
+// throws Skipped: it's reported as `skip` and counted apart, neither passed
+// nor failed.
+class Skipped extends Error {}
+
+// The rig this repository's build made, bin/rig.exe or bin/rig, for the
+// checks that run the real one. Without it they're skipped, unless
+// RIG_VSCODE_RIG_TESTS is `required` (CI sets it, after building rig), when
+// they fail instead: a check that should have run never passes by skipping.
+function realRig() {
+    const rig = path.join(root, 'bin', process.platform === 'win32' ? 'rig.exe' : 'rig');
+    if (fs.existsSync(rig)) return rig;
+    if (process.env.RIG_VSCODE_RIG_TESTS === 'required') {
+        assert.fail(`${rig} is missing, and RIG_VSCODE_RIG_TESTS is required: build rig first`);
+    }
+    throw new Skipped(`${rig} is missing: build rig to run this check`);
 }
 
 function read(file) {
@@ -473,6 +498,487 @@ check('program.js: notTaken reads rig\'s answer', () => {
     assert.strictEqual(notTaken(1, `h.rig:1:6: error: x\n    ${line}`), false);
     assert.strictEqual(notTaken(1, "rig: error: 'm.rig' doesn't load 'h.rig'\n"), false);
     assert.strictEqual(doesntLoad(1, line), false);
+});
+
+// --- The libraries: libraries.js -------------------------------------------
+
+// What the Rig Libraries view knows without VS Code: rig.lock read as rig
+// reads it, the project a directory is in, the cache and what's in it, the
+// view's tree, and the command lines the actions run. extension.js requires
+// it; so does this file, with no stand-in needed.
+function libraries() {
+    return require(path.join(extension, 'libraries.js'));
+}
+
+// The repository's locks: every rig.lock the tests use.
+function repositoryLocks() {
+    return trackedFiles((file) => path.basename(file) === 'rig.lock');
+}
+
+// The two of them rig refuses, each with the line and the message it says.
+const REFUSED_LOCKS = {
+    bad_lock: { line: 1, message: "rig.lock format 2 isn't one this rig reads; it reads 1" },
+    bad_dependency: { line: 2, message: "'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits" },
+};
+
+// Which of REFUSED_LOCKS `lock` is, by its project's directory, or undefined.
+function refusedLock(lock) {
+    const project = path.basename(path.dirname(lock));
+    return path.basename(path.dirname(path.dirname(lock))) === 'projects' ? REFUSED_LOCKS[project] : undefined;
+}
+
+// A checksum of 64 `digit`s, so a lock's lines can each have their own.
+const sum = (digit) => `sha256-${digit.repeat(64)}`;
+
+// Locks rig refuses, as [text, line, message]: the text as bytes, one
+// character each (latin1), the message as rig prints it after the lock's
+// path and line, each copied from src/load.cpp. In rig's order of checks,
+// for a line and against the earlier lines.
+function lockRefusals() {
+    const head = '# rig.lock: written by rig get; commit it\nrig.lock 1\n';
+    const line = (name, url, tag, checksum, via) => `${name} ${url} ${tag} ${checksum}${via ? ` via ${via}` : ''}\n`;
+    const json = line('json', 'https://github.com/o/rig-json', 'v0.1.0', sum('a'));
+    const format = "expected 'rig.lock 1', the lock file's format";
+    const shape = "expected a dependency, NAME URL TAG CHECKSUM, as in 'json https://github.com/WoozChucky/rig-json v0.1.0 sha256-…'";
+    return [
+        // The format line.
+        ['', 1, format],
+        ['# only a comment\n\n   \n# and another\n', 1, format],
+        ['rig.lock 1 x\n', 1, format],
+        ['rig.lock\n', 1, format],
+        ['json https://h/o/rig-json v1 ' + sum('a') + '\n', 1, format],
+        ['rig.lock 2\n', 1, "rig.lock format 2 isn't one this rig reads; it reads 1"],
+        // The module line.
+        [head + 'module\n', 3, "expected 'module NAME'"],
+        [head + 'module a b\n', 3, "expected 'module NAME'"],
+        [head + 'module shapes # mine\n', 3, "expected 'module NAME'"],
+        [head + 'module x-y\n', 3, "'x-y' isn't a module's name"],
+        [head + 'module program\n', 3, "'program' isn't a module's name: it names the program's own scope"],
+        [head + 'module Preload\n', 3, "'Preload' isn't a name for the project's own module: Preload is always rig's"],
+        [head + json + 'module shapes\n', 4, "a module line comes right after 'rig.lock 1'"],
+        [head + '# a comment\nmodule shapes\nmodule other\n', 5, "a module line comes right after 'rig.lock 1'"],
+        // A dependency line's shape.
+        [head + `json https://h/o/rig-json v1 ${sum('a')} extra\n`, 3, shape],
+        [head + `json https://h/o/rig-json v1 ${sum('a')} by chess\n`, 3, shape],
+        [head + `json https://h/o/rig-json v1 ${sum('a')} via chess extra\n`, 3, shape],
+        [head + 'a b c d e f g h\n', 3, shape],
+        [head + 'json https://h/o/rig-json v1\n', 3, shape],
+        // Its name.
+        [head + line('x-y', 'https://h/o/r', 'v1', sum('a')), 3, "'x-y' isn't a module's name"],
+        [head + line('a\0b', 'https://h/o/r', 'v1', sum('a')), 3, "'a\\0b' isn't a module's name"],
+        [head + line('program', 'https://h/o/r', 'v1', sum('a')), 3, "'program' isn't a module's name: it names the program's own scope"],
+        [head + line('Preload', 'https://h/o/r', 'v1', sum('a')), 3, "'Preload' is always rig's, so no dependency can be named so"],
+        [head + 'module shapes\n' + line('shapes', 'https://h/o/r', 'v1', sum('a')), 4, "'shapes' is the project's own module, so no dependency can be named so"],
+        // Its URL.
+        [head + line('json', 'ftp://x', 'v1', sum('a')), 3, "'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs"],
+        [head + `json file://x gitea v1 ${sum('a')}\n`, 3, "'gitea' marks a Gitea or Forgejo server's https:// URL, not a file:// one"],
+        [head + line('json', 'https://h/\xff', 'v1', sum('a')), 3, "the line's URL isn't UTF-8"],
+        [head + line('json', 'https://h/\xc0\xaf', 'v1', sum('a')), 3, "the line's URL isn't UTF-8"],      // overlong
+        [head + line('json', 'https://h/\xed\xa0\x80', 'v1', sum('a')), 3, "the line's URL isn't UTF-8"],  // a surrogate
+        // Its tag.
+        [head + line('json', 'https://h/o', 'v\xff', sum('a')), 3, "the line's tag isn't UTF-8"],
+        [head + line('json', 'https://h/o', 'v\xf4\x90\x80\x80', sum('a')), 3, "the line's tag isn't UTF-8"],  // past U+10FFFF
+        [head + line('json', 'https://h/o', 'a..b', sum('a')), 3, "'a..b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'v1.lock', sum('a')), 3, "'v1.lock' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'x/.y', sum('a')), 3, "'x/.y' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a@{b', sum('a')), 3, "'a@{b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', '@', sum('a')), 3, "'@' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'x/', sum('a')), 3, "'x/' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a\0b', sum('a')), 3, "'a\\0b' isn't a tag's name"],
+        // Its checksum.
+        [head + line('json', 'https://h/o', 'v1', sum('A')), 3, `'${sum('A')}' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits`],
+        [head + line('json', 'https://h/o', 'v1', 'sha256-AB'), 3, "'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"],
+        // Its via list.
+        [head + line('json', 'https://h/o', 'v1', sum('a'), 'a,,b'), 3, "via's list 'a,,b' has an empty name; its names are joined by ','"],
+        [head + line('json', 'https://h/o', 'v1', sum('a'), ',a'), 3, "via's list ',a' has an empty name; its names are joined by ','"],
+        [head + line('json', 'https://h/o', 'v1', sum('a'), 'a,'), 3, "via's list 'a,' has an empty name; its names are joined by ','"],
+        [head + line('json', 'https://h/o', 'v1', sum('a'), 'a-b'), 3, "'a-b' isn't a module's name"],
+        [head + line('json', 'https://h/o', 'v1', sum('a'), 'a,program'), 3, "'program' isn't a module's name: it names the program's own scope"],
+        // Against the earlier lines.
+        [head + json + line('json', 'https://h/o/other', 'v2', sum('b')), 4, "'json' is in rig.lock twice; it's first at line 3"],
+        [head + line('lib', 'https://h/o/a', 'v1', sum('a')) + line('LIB', 'https://h/o/b', 'v1', sum('b')), 4,
+            "'LIB' differs from 'lib', at line 3, only in case; names in a lock must differ in more, as Windows holds modules/LIB and modules/lib as one"],
+        [head + line('a', 'https://h/o/r', 'v1', sum('a')) + line('b', 'https://h/o/r', 'v1', sum('b')), 4,
+            "'b' is https://h/o/r at v1, which is 'a' at line 3; a library has one name in a project"],
+        [head + line('a', 'https://h/o/r', 'v1', sum('a')) + line('b', 'https://h/o/s', 'v1', sum('a')), 4,
+            "'b' has the files of 'a', at line 3, its checksum the same; a library has one name in a project"],
+    ];
+}
+
+check('the lock parser reads every lock of the repository as rig does', () => {
+    const { parseLock } = libraries();
+    const locks = repositoryLocks();
+    assert.ok(locks.length >= 20, `only ${locks.length} locks found`);
+    for (const lock of locks) {
+        const parsed = parseLock(fs.readFileSync(lock));
+        const refused = refusedLock(lock);
+        if (refused) assert.deepStrictEqual(parsed, { error: refused }, lock);
+        else assert.ok(!parsed.error, `${lock}:${parsed.error && parsed.error.line}: ${parsed.error && parsed.error.message}`);
+    }
+    const via = parseLock(fs.readFileSync(path.join(root, 'tests', 'projects', 'via_dependencies', 'rig.lock')));
+    assert.strictEqual(via.ownModule, null);
+    assert.deepStrictEqual(via.dependencies.map((d) => [d.name, d.via]), [['bytes', ['json']], ['json', []], ['sneaky', []], ['utf8', ['json']]]);
+    assert.deepStrictEqual(via.dependencies[1], {
+        name: 'json',
+        url: 'file://../../../.build/tests/archives/json',
+        gitea: false,
+        tag: 'v0.1.0',
+        checksum: 'sha256-11aa08ac0df0889aca8a2dcbd2ee06341ef20136cabd5f0bc4c9dd97b3287dcb',
+        via: [],
+        line: 4,
+    });
+    const own = parseLock(fs.readFileSync(path.join(root, 'tests', 'projects', 'own_module', 'rig.lock')));
+    assert.deepStrictEqual(own, { ownModule: 'shapes', dependencies: [] });
+});
+
+check('the lock parser refuses what rig refuses, with rig\'s message', () => {
+    const { parseLock } = libraries();
+    for (const [text, line, message] of lockRefusals()) {
+        assert.deepStrictEqual(parseLock(Buffer.from(text, 'latin1')), { error: { line, message } }, JSON.stringify(text));
+    }
+
+    // And what it reads, as rig reads it: a line's words are separated by
+    // spaces, tabs and CRs, anywhere; a BOM first is skipped; lines may come
+    // in any order.
+    const read = (text) => parseLock(Buffer.from(text, 'latin1'));
+    const json = (more) => ({ name: 'json', url: 'https://h/o/rig-json', gitea: false, tag: 'v1', checksum: sum('a'), via: [], line: 2, ...more });
+    const one = (more) => ({ ownModule: null, dependencies: [json(more)] });
+    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`), one());
+    assert.deepStrictEqual(read(`\xef\xbb\xbfrig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`), one());
+    assert.deepStrictEqual(read(`rig.lock 1\r\njson https://h/o/rig-json v1 ${sum('a')}\r\n`), one());
+    assert.deepStrictEqual(read(`rig.lock\r1\njson\rhttps://h/o/rig-json\rv1\r${sum('a')}\n`), one());
+    assert.deepStrictEqual(read(`\trig.lock\t1\njson\thttps://h/o/rig-json \t v1\t${sum('a')}\t`), one());
+    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}`), one());
+    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')} via a,b`), one({ via: ['a', 'b'] }));
+    // gitea is the marker only when a tag and a checksum follow it.
+    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json gitea ${sum('a')}\n`), one({ tag: 'gitea' }));
+    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json gitea v1 ${sum('a')}\n`), one({ gitea: true }));
+    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json gitea v1 ${sum('a')} via a\n`), one({ gitea: true, via: ['a'] }));
+    // A library may be named module: its line is a dependency's.
+    assert.deepStrictEqual(read(`rig.lock 1\nmodule https://h/o/rig-module v1 ${sum('a')}\n`),
+        { ownModule: null, dependencies: [json({ name: 'module', url: 'https://h/o/rig-module' })] });
+    // Comments and blank lines count as lines; the own module, then the
+    // dependencies in the order they're written.
+    assert.deepStrictEqual(read(`# x\nrig.lock 1\n#y\nmodule shapes\n\nz https://h/o/z v2 ${sum('b')} via a\n# z\n${'a'} https://h/o/a v1 ${sum('a')}\n`), {
+        ownModule: 'shapes',
+        dependencies: [
+            { name: 'z', url: 'https://h/o/z', gitea: false, tag: 'v2', checksum: sum('b'), via: ['a'], line: 6 },
+            { name: 'a', url: 'https://h/o/a', gitea: false, tag: 'v1', checksum: sum('a'), via: [], line: 8 },
+        ],
+    });
+    // A lock with no line but its format's names no library.
+    assert.deepStrictEqual(read('rig.lock 1\n'), { ownModule: null, dependencies: [] });
+    // Its strings are UTF-8, decoded for showing.
+    assert.strictEqual(read(`rig.lock 1\njson https://h/\xc3\xa9 caf\xc3\xa9 ${sum('a')}\n`).dependencies[0].url, 'https://h/é');
+    assert.strictEqual(read(`rig.lock 1\njson https://h/\xc3\xa9 caf\xc3\xa9 ${sum('a')}\n`).dependencies[0].tag, 'café');
+});
+
+// The parser against the real rig: each lock, written into a project of
+// its own, is read by rig check, which reads the project's lock before
+// anything else, with a main file given on standard input that imports
+// nothing, so no library need be in the cache, which is an empty one of
+// the check's own. Where the parser reads the lock, rig says nothing of it;
+// where it refuses it, rig refuses it at the same line with the same
+// message.
+check('the lock parser and rig agree on every lock', () => {
+    const rig = realRig();
+    const { parseLock } = libraries();
+    withScratch((dir) => {
+        const project = path.join(dir, 'project');
+        const cache = path.join(dir, 'cache');
+        fs.mkdirSync(project);
+        fs.mkdirSync(cache);
+        const lock = path.join(project, 'rig.lock');
+        const texts = [
+            ...repositoryLocks().map((file) => [file, fs.readFileSync(file)]),
+            ...lockRefusals().map(([text]) => [JSON.stringify(text), Buffer.from(text, 'latin1')]),
+        ];
+        for (const [what, bytes] of texts) {
+            fs.writeFileSync(lock, bytes);
+            const result = require('child_process').spawnSync(rig, ['check', path.join(project, 'libraries-view.rig'), '--stdin'], {
+                cwd: project,
+                input: 'main :: () {}\n',
+                env: { ...process.env, RIG_CACHE: cache },
+                encoding: 'utf8',
+            });
+            assert.ok(!result.error, `${what}: ${result.error}`);
+            const stderr = result.stderr.replace(/\r\n/g, '\n');
+            const parsed = parseLock(bytes);
+            if (parsed.error) {
+                assert.strictEqual(stderr, `rig: error: ${lock}:${parsed.error.line}: ${parsed.error.message}\n`, what);
+                assert.strictEqual(result.status, 1, what);
+            } else {
+                assert.ok(!stderr.split('\n').some((line) => line.startsWith(`rig: error: ${lock}:`)), `${what}: ${stderr}`);
+            }
+        }
+    });
+});
+
+check('readLock says why a lock can\'t be read', () => {
+    const { readLock } = libraries();
+    withScratch((dir) => {
+        const lock = path.join(dir, 'rig.lock');
+        const missing = readLock(lock);
+        assert.strictEqual(missing.error.line, 0);
+        assert.match(missing.error.message, /^cannot read '.*rig\.lock': ./);
+        assert.ok(missing.error.message.startsWith(`cannot read '${lock}': `));
+        fs.writeFileSync(lock, 'rig.lock 1\nmodule shapes\n');
+        assert.deepStrictEqual(readLock(lock), { ownModule: 'shapes', dependencies: [] });
+    });
+});
+
+// Makes the directories and files `tree` names under `dir`: a string is a
+// file's text, an object a directory's entries.
+function makeTree(dir, tree) {
+    for (const [name, entry] of Object.entries(tree)) {
+        const at = path.join(dir, name);
+        if (typeof entry === 'string') {
+            fs.writeFileSync(at, entry);
+        } else {
+            fs.mkdirSync(at, { recursive: true });
+            makeTree(at, entry);
+        }
+    }
+}
+
+check('findProject finds the nearest rig.lock at or above a directory', () => {
+    const { findProject } = libraries();
+    withScratch((dir) => {
+        makeTree(dir, { p: { 'rig.lock': 'rig.lock 1\n', a: { b: {} }, c: { 'rig.lock': {}, d: {} } }, q: {} });
+        const p = path.join(dir, 'p');
+        const lock = path.join(p, 'rig.lock');
+        assert.deepStrictEqual(findProject(p), { directory: p, lock });
+        assert.deepStrictEqual(findProject(path.join(p, 'a', 'b')), { directory: p, lock });
+        // A directory named rig.lock is no lock.
+        assert.deepStrictEqual(findProject(path.join(p, 'c', 'd')), { directory: p, lock });
+        assert.deepStrictEqual(findProject(path.join(p, 'c')), { directory: p, lock });
+        // None up to the root (unless the temporary directory is in a
+        // project, which it isn't meant to be).
+        assert.strictEqual(findProject(path.join(dir, 'q')), null);
+    });
+});
+
+check('shownProjects shows the active file\'s project, then each folder\'s', () => {
+    const { shownProjects } = libraries();
+    withScratch((dir) => {
+        makeTree(dir, {
+            plain: { 'a.rig': '' },
+            nested: { 'rig.lock': 'rig.lock 1\n', 'top.rig': '', src: { 'rig.lock': 'rig.lock 1\n', 'main.rig': '' }, inner: {} },
+            bare: { 'b.rig': '', other: { 'rig.lock': 'rig.lock 1\n', 'main.rig': '' } },
+            outside: { 'rig.lock': 'rig.lock 1\n', 'o.rig': '' },
+            loose: { 'l.rig': '' },
+        });
+        const at = (...names) => path.join(dir, ...names);
+        const plain = at('plain');
+        const nested = at('nested');
+        const bare = at('bare');
+        // A folder with no lock: the folder itself, with none.
+        assert.deepStrictEqual(shownProjects({ folders: [plain] }), [{ directory: plain, lock: null, folder: plain }]);
+        assert.deepStrictEqual(shownProjects({ folders: [plain], activeFile: at('plain', 'a.rig') }), [{ directory: plain, lock: null, folder: plain }]);
+        // The active file's project, nearer than the folder's: that one alone,
+        // as the folder holds the active file.
+        const src = { directory: at('nested', 'src'), lock: at('nested', 'src', 'rig.lock'), folder: nested };
+        assert.deepStrictEqual(shownProjects({ folders: [nested], activeFile: at('nested', 'src', 'main.rig') }), [src]);
+        // Elsewhere in the folder: the folder's.
+        const top = { directory: nested, lock: at('nested', 'rig.lock'), folder: nested };
+        assert.deepStrictEqual(shownProjects({ folders: [nested], activeFile: at('nested', 'top.rig') }), [top]);
+        assert.deepStrictEqual(shownProjects({ folders: [nested] }), [top]);
+        // A folder with no lock of its own, whose active file is in a
+        // project below it: that project alone, else the folder.
+        const other = { directory: at('bare', 'other'), lock: at('bare', 'other', 'rig.lock'), folder: bare };
+        assert.deepStrictEqual(shownProjects({ folders: [bare], activeFile: at('bare', 'other', 'main.rig') }), [other]);
+        assert.deepStrictEqual(shownProjects({ folders: [bare], activeFile: at('bare', 'b.rig') }), [{ directory: bare, lock: null, folder: bare }]);
+        // Two folders in one project: shown once.
+        assert.deepStrictEqual(shownProjects({ folders: [nested, at('nested', 'inner')] }), [top]);
+        assert.deepStrictEqual(shownProjects({ folders: [at('nested', 'inner'), nested] }), [{ ...top, folder: at('nested', 'inner') }]);
+        // Two folders, two projects.
+        assert.deepStrictEqual(shownProjects({ folders: [plain, nested] }), [{ directory: plain, lock: null, folder: plain }, top]);
+        // An active file outside every folder, under a lock: its project
+        // first, with no folder, then the folders'.
+        assert.deepStrictEqual(shownProjects({ folders: [plain], activeFile: at('outside', 'o.rig') }), [
+            { directory: at('outside'), lock: at('outside', 'rig.lock') },
+            { directory: plain, lock: null, folder: plain },
+        ]);
+        // Under no lock: not shown.
+        assert.deepStrictEqual(shownProjects({ folders: [plain], activeFile: at('loose', 'l.rig') }), [{ directory: plain, lock: null, folder: plain }]);
+        // No folder, no active project: nothing.
+        assert.deepStrictEqual(shownProjects({ folders: [] }), []);
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: at('loose', 'l.rig') }), []);
+    });
+});
+
+// Rig's rules for where the cache is (src/cache.cpp), by each system's,
+// whichever this runs on: the paths are made with that system's path
+// module, as the extension makes them.
+check('cacheDirectory follows rig\'s rules on both systems', () => {
+    const { cacheDirectory } = libraries();
+    const windows = (env) => cacheDirectory(env, 'win32');
+    const linux = (env) => cacheDirectory(env, 'linux');
+    const noWindowsCache = "there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set";
+    const noLinuxCache = "there's no cache directory: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set";
+
+    // RIG_CACHE, which must be absolute, before anything else.
+    assert.deepStrictEqual(windows({ RIG_CACHE: 'C:\\c', LOCALAPPDATA: 'C:\\L' }), { directory: 'C:\\c' });
+    assert.deepStrictEqual(windows({ RIG_CACHE: 'C:/c/' }), { directory: 'C:\\c' });
+    assert.deepStrictEqual(windows({ RIG_CACHE: '\\\\srv\\c' }), { directory: path.win32.resolve('\\\\srv\\c') });
+    assert.deepStrictEqual(windows({ RIG_CACHE: 'c', LOCALAPPDATA: 'C:\\L' }), { error: 'RIG_CACHE must be an absolute path, as in C:\\rig-cache' });
+    assert.deepStrictEqual(windows({ RIG_CACHE: '\\c' }), { error: 'RIG_CACHE must be an absolute path, as in C:\\rig-cache' });
+    assert.deepStrictEqual(windows({ RIG_CACHE: 'C:c' }), { error: 'RIG_CACHE must be an absolute path, as in C:\\rig-cache' });
+    assert.deepStrictEqual(linux({ RIG_CACHE: '/c', XDG_CACHE_HOME: '/x' }), { directory: '/c' });
+    assert.deepStrictEqual(linux({ RIG_CACHE: 'c', HOME: '/h' }), { error: 'RIG_CACHE must be an absolute path, as in /var/tmp/rig-cache' });
+    // Then LOCALAPPDATA's, on Windows; one that isn't absolute isn't set.
+    assert.deepStrictEqual(windows({ LOCALAPPDATA: 'C:\\L' }), { directory: 'C:\\L\\rig\\cache' });
+    assert.deepStrictEqual(windows({ LOCALAPPDATA: 'L' }), { error: noWindowsCache });
+    assert.deepStrictEqual(windows({ XDG_CACHE_HOME: 'C:\\x', HOME: 'C:\\h' }), { error: noWindowsCache });
+    assert.deepStrictEqual(windows({}), { error: noWindowsCache });
+    // Or XDG_CACHE_HOME's, then HOME's, on Linux.
+    assert.deepStrictEqual(linux({ XDG_CACHE_HOME: '/x', HOME: '/h' }), { directory: '/x/rig' });
+    assert.deepStrictEqual(linux({ XDG_CACHE_HOME: 'x', HOME: '/h' }), { directory: '/h/.cache/rig' });
+    assert.deepStrictEqual(linux({ HOME: '/h/' }), { directory: '/h/.cache/rig' });
+    assert.deepStrictEqual(linux({ HOME: 'h', LOCALAPPDATA: 'C:\\L' }), { error: noLinuxCache });
+    assert.deepStrictEqual(linux({}), { error: noLinuxCache });
+    // A variable set to nothing is one that isn't set.
+    assert.deepStrictEqual(windows({ RIG_CACHE: '', LOCALAPPDATA: 'C:\\L' }), { directory: 'C:\\L\\rig\\cache' });
+    assert.deepStrictEqual(linux({ RIG_CACHE: '', XDG_CACHE_HOME: '', HOME: '/h' }), { directory: '/h/.cache/rig' });
+});
+
+// Makes a link at `link` to the directory `target`: a symbolic link, or a
+// junction on Windows, where a symbolic link may need a privilege the user
+// hasn't. False when neither can be made.
+function makeDirectoryLink(target, link) {
+    for (const type of process.platform === 'win32' ? ['dir', 'junction'] : ['dir']) {
+        try {
+            fs.symlinkSync(target, link, type);
+            return true;
+        } catch (e) {
+            // Try the next kind.
+        }
+    }
+    return false;
+}
+
+check('treeState tells a tree from a missing one, a file and a link', () => {
+    const { treeState } = libraries();
+    withScratch((dir) => {
+        const cache = { directory: dir };
+        const at = (digit) => path.join(dir, sum(digit));
+        fs.mkdirSync(at('a'));
+        fs.writeFileSync(path.join(at('a'), 'module.rig'), '');
+        fs.writeFileSync(at('b'), '');
+        assert.deepStrictEqual(treeState(cache, sum('a')), { state: 'present', path: at('a') });
+        assert.deepStrictEqual(treeState(cache, sum('c')), {
+            state: 'missing',
+            path: at('c'),
+            reason: `not in the cache, at ${at('c')}: Fetch Libraries (the view's refresh button) puts it there`,
+        });
+        assert.deepStrictEqual(treeState(cache, sum('b')), {
+            state: 'notDirectory',
+            path: at('b'),
+            reason: `not a directory in the cache, at ${at('b')}; delete it and run rig fetch`,
+        });
+        const cacheError = "there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set";
+        assert.deepStrictEqual(treeState({ error: cacheError }, sum('a')), { state: 'noCache', reason: cacheError });
+        // A link to a tree is never followed, by rig or here.
+        if (makeDirectoryLink(at('a'), at('d'))) {
+            assert.deepStrictEqual(treeState(cache, sum('d')), {
+                state: 'link',
+                path: at('d'),
+                reason: `a link in the cache, at ${at('d')}; delete it and run rig fetch`,
+            });
+        } else {
+            console.log('      (no link could be made here, so a link in the cache went unchecked)');
+        }
+    });
+});
+
+check('libraryTree puts each via library under every direct library that needs it', () => {
+    const { parseLock, libraryTree } = libraries();
+    withScratch((dir) => {
+        const sums = { json: sum('1'), chess: sum('2'), utf8: sum('3'), bytes: sum('4'), orphan: sum('5') };
+        const parsed = parseLock(Buffer.from([
+            'rig.lock 1',
+            'module shapes',
+            `utf8 https://h/o/rig-utf8 v1.2.0 ${sums.utf8} via chess,json`,
+            `json https://h/o/rig-json v0.1.0 ${sums.json}`,
+            `orphan https://h/o/rig-orphan v1 ${sums.orphan} via gone`,
+            `chess https://h/o/rig-chess v1.1.0 ${sums.chess}`,
+            `bytes https://h/o/rig-bytes v1.0.0 ${sums.bytes} via json`,
+            '',
+        ].join('\n')));
+        assert.ok(!parsed.error, parsed.error && parsed.error.message);
+        fs.mkdirSync(path.join(dir, sums.json));
+        const cache = { directory: dir };
+        const named = (name) => parsed.dependencies.find((d) => d.name === name);
+        const library = (name, direct, children = []) => {
+            const state = name === 'json'
+                ? { state: 'present', path: path.join(dir, sums.json) }
+                : {
+                    state: 'missing',
+                    path: path.join(dir, sums[name]),
+                    reason: `not in the cache, at ${path.join(dir, sums[name])}: Fetch Libraries (the view's refresh button) puts it there`,
+                };
+            return { kind: 'library', direct, dependency: named(name), state, children };
+        };
+        assert.deepStrictEqual(libraryTree(parsed, cache), [
+            { kind: 'module', name: 'shapes' },
+            library('chess', true, [library('utf8', false)]),
+            library('json', true, [library('bytes', false), library('utf8', false)]),
+            library('orphan', false),
+        ]);
+
+        // A lock that names nothing, a refused one, and no cache.
+        assert.deepStrictEqual(libraryTree(parseLock(Buffer.from('rig.lock 1\n')), cache), [{ kind: 'empty' }]);
+        assert.deepStrictEqual(libraryTree(parseLock(Buffer.from('rig.lock 1\nmodule shapes\n')), cache), [{ kind: 'module', name: 'shapes' }]);
+        assert.deepStrictEqual(libraryTree(parseLock(Buffer.from('rig.lock 2\n')), cache),
+            [{ kind: 'error', line: 1, message: "rig.lock format 2 isn't one this rig reads; it reads 1" }]);
+        const noCache = libraryTree(parsed, { error: 'no cache' });
+        const states = [];
+        const walk = (nodes) => nodes.forEach((n) => {
+            if (n.kind === 'library') {
+                states.push(n.state);
+                walk(n.children);
+            }
+        });
+        walk(noCache);
+        assert.strictEqual(states.length, 6);
+        for (const state of states) assert.deepStrictEqual(state, { state: 'noCache', reason: 'no cache' });
+    });
+});
+
+check('the actions\' command lines and checks', () => {
+    const { getArgs, removeArgs, fetchArgs, validateTarget, validateName, rigError } = libraries();
+    assert.deepStrictEqual(getArgs('file://x@v1'), ['get', 'file://x@v1']);
+    assert.deepStrictEqual(getArgs('file://x@v1', ''), ['get', 'file://x@v1']);
+    assert.deepStrictEqual(getArgs('file://x@v1', 'j'), ['get', 'file://x@v1', 'as', 'j']);
+    assert.deepStrictEqual(removeArgs('json'), ['remove', 'json']);
+    assert.deepStrictEqual(fetchArgs(), ['fetch']);
+
+    // rig get's own messages, for what it would refuse before anything else.
+    const noTag = (text) => `'${text}' names no tag; write URL@TAG, as in rig get file://archives/rig-json@v0.1.0`;
+    assert.strictEqual(validateTarget('file://vendor/rig-json'), noTag('file://vendor/rig-json'));
+    assert.strictEqual(validateTarget('file://x@'), noTag('file://x@'));
+    assert.strictEqual(validateTarget(''), noTag(''));
+    assert.strictEqual(validateTarget('ftp://x@v1'), "'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs");
+    assert.strictEqual(validateTarget('x@v1'), "'x' isn't a URL rig fetches from; it takes https:// and file:// URLs");
+    assert.strictEqual(validateTarget('file://my dir/rig-x@v1'), undefined);
+    assert.strictEqual(validateTarget('https://github.com/o/rig-x@release/1.0'), undefined);
+    // The last '@' ends the URL, which may hold one too.
+    assert.strictEqual(validateTarget('https://user@host/o/rig-x@v1'), undefined);
+
+    assert.strictEqual(validateName(''), undefined);
+    assert.strictEqual(validateName('json'), undefined);
+    assert.strictEqual(validateName('Basic'), undefined);
+    assert.strictEqual(validateName('x-y'), "'x-y' isn't a module's name");
+    assert.strictEqual(validateName('1x'), "'1x' isn't a module's name");
+    assert.strictEqual(validateName('program'), "'program' isn't a module's name: it names the program's own scope");
+    assert.strictEqual(validateName('Preload'), "'Preload' is always rig's; choose another name");
+
+    assert.strictEqual(rigError("rig: error: first\r\nnote\r\nrig: error: 'x' (v1): cannot read 'X': no such file\r\n"), "'x' (v1): cannot read 'X': no such file");
+    assert.strictEqual(rigError('rig: error: only\n'), 'only');
+    assert.strictEqual(rigError('usage: rig get URL@TAG [as NAME]\n'), undefined);
+    assert.strictEqual(rigError(''), undefined);
+    // A line quoted under another, indented, isn't rig's.
+    assert.strictEqual(rigError('rig: error: mine\n    rig: error: quoted\n'), 'mine');
 });
 
 // --- Snippets --------------------------------------------------------------
@@ -2200,8 +2706,8 @@ function ownModules() {
 }
 
 // No npm packages: VS Code's API, Node's own modules and the extension's own
-// files only. debug.js, diagnostics.js and program.js don't need VS Code at
-// all, so this file can test them as they are.
+// files only. debug.js, diagnostics.js, libraries.js and program.js don't
+// need VS Code at all, so this file can test them as they are.
 check('extension.js requires only vscode, Node\'s built-in modules and its own', () => {
     const builtIn = ['child_process', 'crypto', 'path', 'fs', 'os'];
     const required = requires('extension.js');
@@ -2210,7 +2716,7 @@ check('extension.js requires only vscode, Node\'s built-in modules and its own',
     for (const name of required) {
         assert.ok(name === 'vscode' || name.startsWith('./') || builtIn.includes(name), `extension.js requires '${name}'`);
     }
-    for (const file of ['debug.js', 'diagnostics.js', 'program.js']) {
+    for (const file of ['debug.js', 'diagnostics.js', 'libraries.js', 'program.js']) {
         for (const name of requires(file)) {
             assert.ok(builtIn.includes(name), `${file} requires '${name}'`);
         }
@@ -2219,8 +2725,8 @@ check('extension.js requires only vscode, Node\'s built-in modules and its own',
 
 // Node parses the files without running them: a syntax error shows here
 // rather than when VS Code loads the extension.
-check('node --check extension.js, debug.js, diagnostics.js and program.js', () => {
-    for (const file of ['extension.js', 'debug.js', 'diagnostics.js', 'program.js']) {
+check('node --check extension.js, debug.js, diagnostics.js, libraries.js and program.js', () => {
+    for (const file of ['extension.js', 'debug.js', 'diagnostics.js', 'libraries.js', 'program.js']) {
         const result = require('child_process').spawnSync(process.execPath, ['--check', path.join(extension, file)], {
             encoding: 'utf8',
         });
@@ -4867,15 +5373,20 @@ check('rig.debugFile starts the rig configuration, which resolves to the platfor
 
 (async () => {
     let failed = 0;
+    let skipped = 0;
     for (const { name, fn } of checks) {
         try {
             await fn();
             console.log(`ok    ${name}`);
         } catch (e) {
-            failed++;
-            console.log(`FAIL  ${name}\n      ${String(e.message).split('\n').join('\n      ')}`);
+            const skip = e instanceof Skipped;
+            if (skip) skipped++;
+            else failed++;
+            console.log(`${skip ? 'skip' : 'FAIL'}  ${name}\n      ${String(e.message).split('\n').join('\n      ')}`);
         }
     }
-    console.log(failed ? `${failed} of ${checks.length} checks failed` : `all ${checks.length} checks passed`);
+    const ran = checks.length - skipped;
+    const summary = failed ? `${failed} of ${ran} checks failed` : `all ${ran} checks passed`;
+    console.log(skipped ? `${summary}, ${skipped} skipped` : summary);
     process.exitCode = failed ? 1 : 0;
 })();
