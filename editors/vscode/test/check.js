@@ -694,6 +694,12 @@ function lockAcceptances() {
         [`rig.lock 1\njson https://h/\xc3\xa9 caf\xc3\xa9 ${sum('a')}\n`, one({ url: 'https://h/é', tag: 'café' })],
         [`rig.lock 1\njson https://h/o/rig-json v1-\xe2\x82\xac ${sum('a')}\n`, one({ tag: 'v1-€' })],
         [`rig.lock 1\njson https://h/o/rig-json v1-\xf0\x9f\x9a\x80 ${sum('a')}\n`, one({ tag: 'v1-🚀' })],
+        // A tag may hold a '/' between segments, an '@' not before a '{',
+        // and dots but at the start of a segment or the end of the tag.
+        [`rig.lock 1\njson https://h/o/rig-json release/1.0 ${sum('a')}\n`, one({ tag: 'release/1.0' })],
+        [`rig.lock 1\njson https://h/o/rig-json a@b ${sum('a')}\n`, one({ tag: 'a@b' })],
+        [`rig.lock 1\njson https://h/o/rig-json a./b ${sum('a')}\n`, one({ tag: 'a./b' })],
+        [`rig.lock 1\njson https://h/o/rig-json v1.0-rc.1 ${sum('a')}\n`, one({ tag: 'v1.0-rc.1' })],
     ];
 }
 
@@ -1202,8 +1208,12 @@ check('the actions\' command lines and checks', () => {
     assert.strictEqual(validateTarget('x@v1'), "'x' isn't a URL rig fetches from; it takes https:// and file:// URLs");
     assert.strictEqual(validateTarget('file://my dir/rig-x@v1'), undefined);
     assert.strictEqual(validateTarget('https://github.com/o/rig-x@release/1.0'), undefined);
-    // The last '@' ends the URL, which may hold one too.
+    // The last '@' ends the URL, which may hold one too. Split at the
+    // first '@', the second would name a tag, and the third's URL would
+    // be 'ftp://u'.
     assert.strictEqual(validateTarget('https://user@host/o/rig-x@v1'), undefined);
+    assert.strictEqual(validateTarget('https://u@h/o/rig-x@'), noTag('https://u@h/o/rig-x@'));
+    assert.strictEqual(validateTarget('ftp://u@h/x@v1'), "'ftp://u@h/x' isn't a URL rig fetches from; it takes https:// and file:// URLs");
 
     assert.strictEqual(validateName(''), undefined);
     assert.strictEqual(validateName('json'), undefined);
@@ -6142,6 +6152,37 @@ check('the view reads the lock again when it changes, and checks the open files 
         else process.env.RIG_CACHE = saved;
         reset();
         view.refresh();
+    }
+});
+
+// A burst of changes to a lock comes over some milliseconds in VS Code
+// (a git checkout, a save through a temporary file): the view waits until
+// they've stopped for 200 ms, and reads the lock once.
+check('the view reads a lock once its changes have stopped for 200 ms', async () => {
+    const view = librariesView();
+    let refreshes = 0;
+    view.refresh = function () {
+        refreshes++;
+        return Object.getPrototypeOf(this).refresh.call(this);
+    };
+    try {
+        await withLibraries({ 'rig.lock': 'rig.lock 1\n' }, async (folder) => {
+            stub.check = 'off';
+            const lock = fileUri(path.join(folder, 'rig.lock'));
+            refreshes = 0;
+            fire('watch:change:**/rig.lock', lock);
+            await sleep(100);
+            assert.strictEqual(refreshes, 0, 'read before 200 ms had passed');
+            fire('watch:change:**/rig.lock', lock);
+            // 250 ms after the first change, 150 ms after the second.
+            await sleep(150);
+            assert.strictEqual(refreshes, 0, 'read 200 ms after the first change, though another came since');
+            await until('the lock read', () => refreshes === 1);
+            await sleep(300);
+            assert.strictEqual(refreshes, 1, 'read more than once');
+        });
+    } finally {
+        delete view.refresh;
     }
 });
 
