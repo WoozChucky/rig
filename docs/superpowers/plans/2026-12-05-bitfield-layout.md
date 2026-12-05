@@ -1,0 +1,573 @@
+# rig bindings: unnamed bit-fields laid out and passed as C does, Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** `rig bindings` binds structs and unions with C's layout in two more cases: runs that hold unnamed bit-fields, `long long : 64` on Linux among them, runs whose later bit-field is wider than the first (`{ short on : 16; long long : 64; }` on Windows), and runs that no single field can lay out, which are split into one field per C storage unit (`{ short s; char a : 2; int b : 20; }` on both systems). Functions that System V's C passes such a struct to differently from Rig are skipped with a reason, never bound wrong. Both rules follow the target clang reads the header for, not the host.
+
+**Architecture:**
+- **Layout** (Task 2), all in `bindings_bitfield_run`, from clang's facts only, so it needs no target:
+  - A run's element is never wider than its record's alignment in C. Unnamed bit-fields don't align a record under System V, nor a union under Microsoft's rules, so a run of them becomes `[N]u8`.
+  - A run starts at the end of the field before it when Rig would otherwise put the next thing before C does. Unnamed and zero-width bit-fields leave that padding.
+- **Widest type** (Task 3), also in `bindings_bitfield_run`: the element's bound is the widest bit-field type in the run, not the first's, still capped by the record's alignment. This is the one change to bindings that are written today (Fact 10).
+- **Splitting** (Task 4), also in `bindings_bitfield_run`: only in a struct whose single-field runs would leave Rig less aligned than C. There a run is cut where a bit-field's C storage unit starts past the units before it, and each piece is a run of its own, with its own comment and `_bitfields_N`. A struct that one field per run already lays out isn't touched.
+- **Passing** (Task 1): with a System V target, a struct of up to 16 bytes is skipped when C classes one of its eightbytes otherwise than Rig. That's an eightbyte whose run bytes Rig counts as INTEGER, but which C, ignoring unnamed bit-fields, leaves NO_CLASS or SSE. This already miscompiles on `main` (Fact 5).
+- **System V or not** comes from clang's target triple, `Bindings.system_v`. Today it's `HOST_IS_WINDOWS` (Fact 6).
+
+**Tech Stack:** C++ (unity build), libclang 23 C API, Rig golden tests, `tests/libraries` C cases, Markdown spec.
+
+**Spec:** GitHub issue #283 (`gh issue view 283 --json title,body,comments </dev/null`) and `docs/rig-spec.md` 10.10. Its bit-field paragraph, `:6503-6514`, the skip list, `:6526`, **One file for each system**, `:6533-6562`, and the layout check, `:6643-6651`, change.
+
+## Global Constraints
+
+- **Base:** `main` at `62c7699c`. Every line number below was checked there.
+  - Branch `issue/283-unnamed-bitfields`, worktree `C:\dev\rig-wt\283` (WSL: `~/rig-wt/283`).
+  - This plan is the first commit, as `docs/superpowers/plans/2026-12-05-unnamed-bitfields.md`.
+- **What changes in bindings written today.**
+  - **Tasks 1 and 2:** nothing. Their rules only touch runs that `main`'s layout check refuses, or that it binds wrong on Linux (Fact 7). There's one exception, which Review Focus 5 covers: a run inside an anonymous member that is less aligned in C than the struct holding it.
+  - **Task 3:** a run whose later bit-field's type is wider than its first's gets wider elements where the start, length and record alignment allow. Example: `{ int x; char a : 1; int b : 3; }`, `[4]u8` → `[1]u32` on Linux and `[8]u8` → `[2]u32` on Windows. Layout and calling are the same; only the element type a program indexes changes (Fact 10).
+    Another example is `{ int x; short s; char a : 2; int b : 20; }` on both systems, `[6]u8` → `[3]u16` (Fact 11).
+  - **Task 4:** nothing. It only splits runs in structs that every earlier rule leaves less aligned in Rig than in C, which the layout check refuses (Fact 11).
+  - **Committed files:** no committed binding has such a run (Fact 10), and none needs a split (Fact 11). Every golden file under `tests/bindings` except `unnamed_bitfields_big` stays byte for byte. So do `modules/raylib/raylib_*.rig` and the bindings under `tests/libraries/*/`. Checked on both hosts with a prototype of Tasks 2 to 4's layout rules. Task 1 can't change them either: the only committed struct with an unnamed bit-field passed by value is `unnamed_bitfields`' `BN`, whose eightbyte holds a named one. Its `B3` and `BH` are already skipped as empty on Linux.
+- **Messages** are copied verbatim from here:
+  - The new skip reason: `it passes 'NAME', which System V's C passes without its unnamed bit-fields, by value`, with `NAME` the struct's or union's shown name. It's the same for a struct that holds one.
+  - Existing messages don't change.
+- **Repository rules:**
+  - `docs/rig-spec.md` is the spec. README stays as it is: no feature is added.
+  - `site/features.md` doesn't mention the limit and needs no change.
+  - Comments follow the files' style: what the code does and why, including edge cases.
+- **Release notes:** a list in the PR body under `## Fixed`, kept current by every task. It starts with:
+  - `rig bindings` binds structs whose bit-fields include unnamed ones, such as `long long : 64` on Linux. The layout check used to refuse them. Their bytes are now kept as C aligns them, `[8]u8` where C aligns the struct to 1.
+  - On Linux, a function passing by value a struct of up to 16 bytes is now skipped, with a reason, when System V's C passes it without its unnamed bit-fields. An example is `struct { float f; int : 32; }`, which C passes in a float register and Rig passed in an integer one.
+  - Bindings written with `--target` follow that system's calling convention, not the host's. Linux bindings written on Windows now skip what Linux's own do.
+  - `rig bindings` binds structs whose bit-field runs hold a later bit-field wider than the first, such as `{ short on : 16; long long : 64; }` on Windows or `{ char a : 1; int b : 3; }` on both systems. The layout check used to refuse them.
+
+  - `rig bindings` binds structs whose run of bit-fields no single field can lay out, such as `{ short s; char a : 2; int b : 20; }`, where C keeps `a` in a `char` at byte 2 and `b` in an `int` at byte 4. The run is split into one field per C storage unit, `_bitfields_0: [2]u8;` and `_bitfields_1: [1]u32;`, each after a comment naming its bit-fields.
+
+  and, under `## Changed` (Task 3):
+  - A run of bit-fields' `_bitfields_N` uses the widest element its bit-fields' types allow, not only the first's. So `struct { int x; char a : 1; int b : 3; }` is `_bitfields_0: [1]u32` on Linux, where it was `[4]u8`, and `[2]u32` on Windows, where it was `[8]u8`. The layout is the same. A program indexing those bytes masks them anew after writing its bindings again. raylib's bindings don't change.
+- **Both hosts for every commit.** Run Windows before the push and Linux right after. Point `RIG_CACHE` at a scratch directory every time: `$env:TEMP\rig-cache-283`, or `~/rig-scratch/cache-283`.
+  - **Windows** (PowerShell, cwd `C:\dev\rig-wt\283`):
+    ```powershell
+    $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c C:\dev\rig-wt\283\build.bat
+    $env:RIG_CACHE = "$env:TEMP\rig-cache-283"
+    .\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; .\bin\run-tests.exe
+    ```
+  - **Linux** (WSL, `~/rig-wt/283`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/283 issue/283-unnamed-bitfields`. Then, from Git Bash:
+    ```bash
+    MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
+    set -e
+    cd ~/rig-wt/283 && git pull -q --ff-only
+    export RIG_LLVM_DIR=$HOME/rig/deps/llvm-linux RIG_CACHE=$HOME/rig-scratch/cache-283
+    ./build.sh && bin/unit-tests --self-test && bin/unit-tests && RIG_DEBUGGER_TESTS=required RIG_NETWORK_TESTS=required bin/run-tests
+    EOF
+    ```
+  - **Before the final review:** `build.bat release` and `./build.sh release`, each followed by the three test commands.
+- **Work flow:**
+  - Push and open a draft PR after the first commit. Its body is `Fixes #283` plus the `## Fixed` list.
+  - Labels `bug` and `tooling` (the issue's). Milestone `6: Libraries`.
+  - Push after each commit. If `main` moves, `git merge origin/main` (a merge commit, never a rebase).
+  - **Commits:** a summary of at most 72 characters, in the imperative, then an optional body.
+    - Commit as `Nuno Silva` with the personal address. Check `git config user.email` first: never the work address.
+    - Nothing anywhere mentions an assistant, tool or session: no `Co-Authored-By`, no trailers, no session links, in commits or the PR.
+  - A reviewer checks each task before the next starts. An independent review of the whole branch runs before the PR is marked ready. Every code and test finding gets fixed, minor ones included, and so does any wrong comment. Doc polish never holds the PR: it becomes `documentation` issues.
+  - **Order:** Task 1, then 2, then 3.
+    - Task 1 must come first: Task 2 makes structs bindable whose by-value calls only Task 1 skips (Fact 5).
+    - Task 3 follows Task 2 because it changes the same function, and its output change gets a review gate of its own.
+    - Task 4 follows Task 3: its split test ("would one field per run leave Rig less aligned than C?") uses Task 3's element rule.
+
+## Facts (read and probed at `62c7699c`, 2026-12-05)
+
+The probes used the pinned clang (`-Xclang -fdump-record-layouts`, and `-emit-llvm -O1` for calls). `bin\rig.exe` is built from `62c7699c`. A scratch prototype of Decision 1 was built on both hosts from `git archive` of `62c7699c`.
+
+1. **The run rule today:** `src/bindings.cpp:1056-1108`.
+   - A run covers `[start, end)`. `start` is the byte of its first bit-field's first bit. `end` is the next field's offset, or the record's size after the last run.
+   - A union's bit-field is a run of its own, from 0 to its type's size.
+   - The element `U` is the widest of 8, 4, 2 and 1 that is no wider than the *first* bit-field's type (`bindings_bitfield_size`, `:1068-1074`) and divides both `start` and the length.
+   - The run is used:
+     - by `bindings_name_fields`, `:1117-1145`: a run of 0 bytes gets no `_bitfields_N`;
+     - by `bindings_write_fields`, `:2170-2201`;
+     - by the layout check, `bindings_check.cpp:43-77`, where a run's C offset is `start_byte`;
+     - by the type-line check's parts, `bindings_check.cpp:303-317`.
+   - Nothing in it depends on the target.
+2. **C's layouts.** Linux is `x86_64-unknown-linux-gnu`; Windows is `x86_64-pc-windows-msvc`. Sizes and alignments are in bytes.
+
+   | struct | Linux size/align | Windows size/align | `main` on Linux | `main` on Windows |
+   |---|---|---|---|---|
+   | `{ long long : 64; }` | 8/1 | 8/8 | refused, align 1 vs 8 | `[1]u64` |
+   | `{ int : 32; }`, `{ short : 16; }` | 4/1, 2/1 | 4/4, 2/2 | refused | ok |
+   | `{ long long : 48; }` | 6/1 | 8/8 | refused, `[3]u16` | ok |
+   | `{ long long : 64; long long : 64; }` | 16/1 | 16/8 | refused | ok |
+   | `{ long long : 64; char c; }` | 9/1 | 16/8 | refused, size 9 vs 16 | ok |
+   | `{ long long : 64; int x; }` | 12/4 | 16/8 | refused | ok |
+   | `{ int x; long long : 64; }` | 16/4, bit-field at byte 8 | 16/8 | refused | ok |
+   | `{ char c; int : 32; }` | 8/1, bit-field at byte 4 | 8/4 | refused | ok |
+   | `{ long long : 64; short on : 16; short : 16; int : 32; }` | 16/2 | 16/8 | refused | ok |
+   | `{ char c; int : 0; char d; }` | 5/1, `d` at 4 | 2/1 | refused, size 5 vs 2 | ok |
+   | `{ char c; int : 0; }` | 4/1 | 1/1 | refused | ok |
+   | `{ char c; int : 0; int x; }` | 8/4 | 8/4 | ok | ok |
+   | `{ int : 32; int : 0; }` | 4/1 | 4/4 | refused | ok |
+   | `union { long long : 64; char c; }` | 8/1 | 8/**1** | refused | **refused** |
+   | `{ struct { long long : 64; }; char c; }` | 9/1 | 16/8 | refused | ok |
+   | `{ short on : 16; long long : 64; }` | 16/2 | 16/8 | ok, `[8]u16` | refused, align 8 vs 2 |
+   | `__attribute__((packed)) { long long a : 64; }` | 8/1 | 8/1 | refused | refused |
+
+   - System V's C ignores unnamed bit-fields, zero-width ones included, when it aligns a record. Microsoft's ignores them only in a union.
+   - Under System V, an unnamed bit-field that would straddle its type's unit moves to the next unit boundary. That leaves padding the record's alignment doesn't explain: `{ int x; long long : 64; }` and `{ char c; int : 32; }` above.
+   - `bitfield_shared_unit` (`{ char c; unsigned a : 3; }`, Linux 4/4) is the named case, and stays refused (spec `:6514`).
+3. **The prototype of Decision 1** (element cap plus gap start), built on both hosts and run on a 23-struct probe with `--target` for each system:
+   - Every struct above binds, with C's size, alignment and offsets, but three:
+     - `{ short on : 16; long long : 64; }` on Windows, which Task 3 fixes (Fact 10);
+     - the packed one, which now binds, correctly, as `[8]u8`;
+     - the zero-width cases that the prototype extended unconditionally, where Decision 1 refines the rule.
+   - Linux's native output equals the Windows host's `--target=x86_64-pc-linux-gnu` output, but for the `clang arguments` line.
+   - Every `tests/bindings` golden case still passes on both hosts. Windows gave 18 `.rig` cases equal and 15 `.err` cases equal but for CRLF. Linux gave 19 and 14.
+   - Unit tests: once the model's fields have sizes (Decision 7), only `check_offset` changes. Its `Late` and `Blank` models now bind (Decision 7).
+4. **A C call through the prototype's bindings works on both hosts.** It covered compiled, `#run` and `unit-tests --interpret`, and is the `tests/libraries` case Task 2 adds:
+   - `struct Big { long long : 64; long long : 64; int x; }`: Linux 20/4 as `[4]u32` + `x`; Windows 24/8 as `[2]u64` + `x`. Taken and returned by value, and by pointer.
+   - `struct Small { char c; short : 16; char d; }`: Linux 5/1 as `c`, `[3]u8`, `d` (gap start); Windows 6/2 as `c`, `[1]u16`, `d`. Taken by value.
+   - Both printed `while compiling: 3004`, `sizes 20 20 / 4 4, small 5 5` (Windows `24 24 / 8 8, small 6 6`), `make 7 take 7005 read 7` and `small 123`.
+5. **System V passes some of these structs otherwise than Rig.** From clang's IR at `-O1` for Linux:
+   - It passes:
+     - `{ float f; int : 32; }` as `float`;
+     - `{ double d; long long : 64; }` and `{ long long : 64; double d; }` as `double`;
+     - `union { float f; int : 32; }` as `float`;
+     - `{ long long : 64; int x; }`, `{ int x; long long : 64; }`, and a struct holding the first, as one `i32`;
+     - and returns `{ long long : 64; int x; }` as `i32`.
+   - Rig passes each as its full eightbytes, a run counting as INTEGER (`c_abi.cpp:33-72`).
+   - Bound anyway, the calls are wrong. With the prototype on Linux: `f_u64int 7 (want 7005)`, `f_floatu 1077939128 (want 3005)`, `f_intu64 9000 (want 9005)`, `r_u64int 0 (want 42)`.
+   - **`main` already binds three of them on Linux:** `{ float f; int : 32; }`, `{ double d; long long : 64; }` and `{ long long : 64; double d; }`, with `--target=x86_64-pc-linux-gnu`. Their calls are silently wrong.
+   - Passed alike, since some INTEGER member shares each eightbyte:
+     - `{ char c; int : 32; }` as `i64`;
+     - `{ float f; int : 16; int on : 16; }` as `i64`;
+     - `{ int x; int : 32; double d; }` as `i64, double`;
+     - `{ char c; short : 16; char d; }` as `i40`;
+     - `struct Big` (20 bytes) as `byval`, in memory as Rig does.
+6. **System V is the host today.**
+   - `bindings_by_value_reason` (`bindings.cpp:637-673`) calls `bindings_record_empty(…, !HOST_IS_WINDOWS && d->size <= 16)` (`:657`).
+   - So on Windows, `rig bindings tests/bindings/unnamed_bitfields/header.h … -- -nostdlibinc --target=x86_64-pc-linux-gnu` binds `p_b3` and `p_bh`, which `expected.linux.rig` skips. Spec `:6533-6562` says the output is the target's, the same bytes on either host.
+   - libclang has `clang_getTranslationUnitTargetInfo`, `clang_TargetInfo_getTriple` and `clang_TargetInfo_dispose` (`deps/llvm-windows/include/clang-c/Index.h:1150-1175`). `CLANG_FUNCTIONS` (`bindings.h:110-131`) lacks them.
+7. **Why nothing that binds today changes** (Constraint 2):
+   - A passing record has Rig's alignment equal to C's, so every run element is already no wider than the record's C alignment.
+   - Its run offsets match, so Rig already puts each run, or the field after an empty one, where C does.
+   - So neither new condition fires. Fact 3's goldens confirm it.
+   - The exception is an anonymous member. Its own C alignment can be lower than the struct holding it, `{ double d; struct { long long : 64; }; }` on Linux. There `[1]u64` becomes `[8]u8`, and both lay out alike.
+8. **Tests:**
+   - `tests/bindings` cases: runner.cpp:276-301. Each runs twice and must match byte for byte. `NAME/args`' first line goes after `--`. `expected.windows.rig`/`expected.linux.rig` hold per-host output, and `.err` files work likewise.
+   - `tests/libraries` cases: runner.cpp:211-275.
+     - The `bindings` file holds `windows:`/`linux:` lines, which must rewrite the committed files exactly.
+     - The `libraries` file lists `PATH both SRC.c`, built freestanding with `RIG_TEST_EXPORT`.
+     - The `builds` file runs `:` and `--dynamic NAME : NAME`.
+     - Then `expected.build.out` (`#run`), `expected.out` (one file for both hosts), and an interpreted run.
+     - Model: `tests/libraries/bindings_per_platform`.
+   - Unit models: `tests/unit/test_bindings.cpp`.
+     - `bindings_model_field`, `:358-366`, sets no `C_Field.size`.
+     - `bitfield_runs` is at `:922-993`, `skips_empty_by_value` at `:1179-1225`, and `check_accepts`, `check_offset` and `check_align` at `:2324`, `:2440` and `:2513`.
+   - `tests/unit/test_bindings_clang.cpp:16-31` reads a header with up to two clang args.
+9. **Where #283's limit is written:** only in PR #282's body, under Release notes, Limits: "So are unnamed `long long : 64` bit-fields on Linux (#283)." It's not in the spec, `site/`, README or CONTRIBUTING.
+   - The `tests/bindings/unnamed_bitfields_big/header.h` comment and its `unsigned char : 8` fields work around it.
+   - The maintainer strikes the #282 sentence after #283 merges, so no task does.
+10. **A later, wider bit-field** (Task 3). Probed with pinned clang layouts for both targets, then with a prototype of all three tasks' layout rules, the bound being the widest type of the run's bit-fields. Sizes and alignments are in bytes; "refused" means `main` refuses it.
+
+    | struct | Linux C | `main` | widest rule | Windows C | `main` | widest rule |
+    |---|---|---|---|---|---|---|
+    | `{ short on : 16; long long : 64; }` | 16/2 | `[8]u16` | `[8]u16` | 16/8 | refused | `[2]u64` |
+    | `{ char a : 1; int b : 3; }` | 4/4 | refused | `[1]u32` | 8/4, `b` at 4 | refused | `[2]u32` |
+    | `{ unsigned char lo : 4; unsigned hi : 28; }` | 4/4 | refused | `[1]u32` | 8/4 | refused | `[2]u32` |
+    | `{ _Bool f : 1; long long big : 40; }` | 8/8 | refused | `[1]u64` | 16/8 | refused | `[2]u64` |
+    | `{ char a : 1; long long : 40; }` | 6/1 | `[6]u8` | `[6]u8` | 16/8 | refused | `[2]u64` |
+    | `{ int x; char a : 1; int b : 3; }` | 8/4 | **`[4]u8`** | `[1]u32` | 12/4 | **`[8]u8`** | `[2]u32` |
+    | `{ long long x; _Bool f : 1; long long big : 40; }` | 16/8 | **`[8]u8`** | `[1]u64` | 24/8 | **`[16]u8`** | `[2]u64` |
+    | `{ unsigned a : 3; unsigned b : 5; }` | 4/4 | `[1]u32` | `[1]u32` | 4/4 | `[1]u32` | `[1]u32` |
+    | `union { char a : 1; int b : 3; }` | 4/4 | ok | `[1]u8`, `[1]u32` | 4/**1** | refused | `[1]u8`, `[4]u8` (Task 2's cap) |
+    | `{ short s; char a : 2; int b : 20; }` | 8/4, `a` at 2, `b` at 4 | refused | **still refused**, `[3]u16` | 8/4, same | refused | **still refused** |
+
+    - The bold `main` entries are bindings written today that Task 3 changes. Size, alignment and offsets are equal before and after, and both classify as INTEGER (System V) or pass by size (Windows), so only the Rig element type changes.
+    - The last row stays refused by Task 3: its run starts at byte 2, so no single array element can be 4-aligned, while C aligns it to 4 through `b`. On both hosts the message is `is aligned to 4 bytes in C but 2 in Rig`. Task 4 binds it by splitting (Fact 11).
+    - **Nothing committed changes.** Every committed run was checked: `bitfields`, `anonymous_named`, `anonymous_named_clash`, `bitfield_shared_unit`, `unnamed_bitfields`, `unnamed_bitfields_big` and `bindings_program`'s `thing.rig`. Each has a single bit-field or bit-fields of one type, or a first bit-field that is the widest. raylib.h has no bit-fields. With the prototype on both hosts, every golden passed (Windows 18 + 15, Linux 19 + 14). Both raylib files, `thing.rig` and `sizes_*.rig` came out byte for byte, but for the version line. Unit tests changed nowhere but Task 2's `check_offset`. (Four `interp_*` tests and `clang_api_missing` fail in the scratch tree for lack of `deps/`, as they do without the change.)
+    - **A C call works on both hosts,** compiled, `--dynamic`, `#run` and interpreted. It covered `CharThenInt`, `NibbleWord` and `FlagBig`, each made by C by value, read back by value and by pointer, and `ShortThenLong` by pointer. The sizes and alignments equal C's. (Windows: 8/4, 8/4, 16/8, 16/8; Linux: 4/4, 4/4, 8/8, 16/2.)
+    - **The freestanding C must not use `= {0}` or `memset`:** at `-O0`, clang calls `memset`, which the freestanding DLL can't link. Zero the bytes in a loop.
+
+11. **Splitting a run** (Task 4). Probed with pinned clang layouts for both targets. A prototype of Decision 11 on top of Tasks 2 and 3 was built on both hosts.
+
+    | struct | Linux C | Windows C | `main` | Tasks 2–3 | Task 4 (both systems unless said) |
+    |---|---|---|---|---|---|
+    | `{ short s; char a : 2; int b : 20; }` | 8/4, `a` at 2, `b` at 4 | same | refused | refused | `s`, `[2]u8`, `[1]u32` |
+    | `{ char c; char a : 2; short b : 9; }` | 4/2, `b` at 2 | same | refused | refused | `c`, `[1]u8`, `[1]u16` |
+    | `{ short s; char a : 2; long long b : 63; }` | 16/8, `b` at 8 | same | refused | refused | `s`, `[6]u8`, `[1]u64` |
+    | `{ float f; char : 2; long long b : 60; }` | 16/8, `b` at 8 | same | refused | refused | `f`, `[4]u8`, `[1]u64` |
+    | `{ char c; char a : 3; short b : 12; int d : 20; }` | 8/4, units at 1, 2, 4 | same | refused | refused | `c`, `[1]u8`, `[1]u16`, `[1]u32` |
+    | `{ int x; short s; char a : 2; int b : 20; }` | 12/4 | same | **`[6]u8`** | `[3]u16` | `[3]u16`: no split, `x` aligns it |
+    | `{ int a : 20; char c : 8; }` | 4/4, `c` at byte 3, inside `a`'s unit | 8/4, `c` at 4 | `[1]u32` / `[2]u32` | same | same: no split |
+    | `{ short s; char a : 2; int b : 12; }` | 4/4, `b` in the `int` at byte 0, over `s` | 8/4, `b` at 4 | refused | refused | Linux **still refused**; Windows `s`, `[2]u8`, `[1]u32` |
+    | `bitfield_shared_unit`'s `{ char c; unsigned a : 3; }` | 4/4, `a` in the `unsigned` at 0, over `c` | 8/4 | Linux refused | same | Linux **still refused**; Windows unchanged `[1]u32` |
+
+    - **What stays refused, and why:** a bit-field whose storage unit begins before the run, inside the field before it, is irreducible. Under System V, `a` in `bitfield_shared_unit` lives in the `unsigned` at byte 0, which `c` begins. No Rig field can start inside `c`, so no field holds the unit at its alignment, and Rig's struct stays less aligned than C's. The check still says `is aligned to 4 bytes in C but 1 in Rig` (and `… but 2` for the `int : 12` row), as today.
+    - **Every probe struct but those two binds** with C's size, alignment and offsets on both hosts, and both hosts' outputs are identical but for the `clang arguments` line.
+    - **A C call through the split structs works on both hosts,** compiled, `--dynamic`, `#run` and interpreted:
+      - `ShortThenInt` made by C by value and read by value and by pointer: `sti 32012345 32012345`;
+      - `ThreeUnits` made and read by value: `tu 154000777`;
+      - `FloatThenLong` set and read by pointer: `ftl 2000123456789`;
+      - sizes and alignments equal C's on both: 8/4, 8/4, 16/8.
+      - The prototype had no Task 1. With it, Linux skips `FloatThenLong` by value: clang passes it as `(float, i64)`, and Rig would pass `(i64, i64)`, since `f`'s eightbyte also holds the unnamed bit-field's piece. `ShortThenInt`, `ThreeUnits` and `CharThenShort` pass as one `i64` both ways and are bound.
+    - **Nothing committed changes, and nothing that binds today changes.** With the prototype of Tasks 2–4, every golden passed on both hosts (Windows 18 + 15, Linux 19 + 14). Both raylib files, `thing.rig` and `sizes_*.rig` came out byte for byte. Fact 2's and Fact 10's probe outputs were identical with and without the split. The unit tests changed nowhere beyond Task 2's `check_offset`.
+    - **Freestanding test C with floats** needs `_fltused` on Windows; the runner already links its `c_fltused.obj` into every case's DLL (runner.cpp:1300-1308), so the case's C needn't define it.
+
+## Decisions this plan makes
+
+1. **The run rule** (Task 2, `bindings_bitfield_run`). Two changes, nothing else:
+   - **Cap:** `U` is also no wider than the record's C alignment, `d->align` (8 when it's not positive). That alone fixes every alignment refusal in Fact 2, for both rules and both targets. It needs no target: clang's alignment already says whether the unnamed fields counted.
+   - **Gap start, structs only.** Let `prev_end` be where the field before the run ends in C, `offset_bits / 8 + max(size, 0)` of `fields[first - 1]`, or 0 for the record's first field.
+     - The run starts at `prev_end` instead, with `U` and the count chosen again (`U` then divides `prev_end`), when Rig would put the next thing before C does:
+       - a run that keeps bytes, when `align_up(prev_end, U) < start`;
+       - a run that keeps none (only zero-width bit-fields), when it ends before C's next offset. For the field after it, that means `align_up(prev_end, bindings_c_align(next type)) < end`. For the record's end, it means `align_up(prev_end, d->align) < end`.
+     - That fixes the straddling and zero-width cases of Fact 2.
+     - `{ char c; int : 0; int x; }` keeps its output, with no field for the run.
+     - A run that keeps no byte still has no `_bitfields_N`. One that the gap gives bytes gets one.
+   - **Not changed by Task 2:** the "first bit-field's type" bound, which Task 3 replaces (Decision 10), and unions (no gap; their runs start at 0).
+2. **A gap run's bytes are C's padding plus the bit-fields' storage.** The comment above it still names the bit-fields. A program masking `_bitfields_N` counts from the run's start, as today.
+3. **System V comes from the target.**
+   - `struct Bindings` gains `bool system_v;`: the target's calling convention is System V.
+   - `bindings_read_header` sets it right after the parse succeeds. It's true unless the triple (`clang_TargetInfo_getTriple`) contains `-windows`, which clang's normalised triples have for every Windows target (msvc, gnu, cygnus).
+   - The three functions join `CLANG_FUNCTIONS`.
+   - `bindings.cpp:657` uses `n->b->system_v` in place of `!HOST_IS_WINDOWS`.
+   - Unit-test models default to `false`, today's Windows behaviour.
+4. **The by-value skip** (Task 1).
+   - `bindings_by_value_reason` gains a last check, after `empty_inside`: `system_v`, the record at most 16 bytes and above 0, and `bindings_system_v_differs` true give the Global Constraints' reason.
+   - `bindings_system_v_differs` walks the record. Fields of anonymous members and records held by value count at their offsets; arrays count each element. It builds two masks of the record's two eightbytes:
+     - `c`: eightbytes holding an INTEGER-class C member. That's an integer, `_Bool`, enum or pointer field, by its bytes, or a named bit-field of nonzero width, by the bytes its bits are in.
+     - `rig`: `c` plus each run's bytes, `[start, start + count × U)`, from `bindings_bitfield_run`.
+     - Floats add to neither. It differs when `rig & ~c` is nonzero.
+   - The existing empty rule stays first, with its message, so `B3`/`BH` keep `an empty struct`.
+   - Over 16 bytes, both pass in memory, so nothing differs.
+   - Windows' C passes by size alone, so `system_v` false skips nothing new.
+5. **Order in the file:** `Bindings_Bitfield_Run`, `bindings_bitfield_size` and `bindings_bitfield_run` move up, before `bindings_record_empty` (`:573`), unchanged in Task 1, so the by-value code can call them. `bindings_c_size` and `bindings_c_align` (C size and alignment of a `C_Type`) go there too.
+6. **Goldens:**
+   - `unnamed_bitfields_big` gets `long long : 64` back, as the issue asks: `B16` is two of them, `B17` two and an `unsigned char : 8`.
+   - New per-host `unnamed_bitfields_align` (Task 2).
+   - New cross-target `unnamed_bitfields_by_value` (`args`: `-nostdlibinc --target=x86_64-pc-linux-gnu`, one `expected.rig` for both hosts). Task 1 creates it, and Task 2 adds the structs only it makes bindable.
+   - Windows-target behaviour is covered by the host-native cases on Windows, by the model test with `system_v` false, and by the triple test.
+7. **Unit-test models get sizes.**
+   - `bindings_model_field` gains `s64 size = -1`. -1 means the model type's C size, from a new `bindings_model_size(const Bindings *, const C_Type *)`: an int, `_Bool` or float by its size, a pointer 8, an array count × element, and a named type by its typedef, enum integer or record size.
+   - `check_offset`'s `Late` and `Blank` then bind under the gap rule, correctly. They move to `check_accepts`.
+   - `check_offset` keeps both messages through copies whose `c` has an explicit C size of 3, a C field Rig writes smaller, so the run's C start is past where Rig puts it. The expected strings don't change.
+8. **The C call** (Task 2): a new `tests/libraries/bindings_unnamed_bitfields`, per-platform bindings like `bindings_per_platform`. It has no debugger script: the debug info of a `[N]u8` field isn't new.
+9. **#282's note:** this PR's `## Fixed` list says it. The maintainer strikes the sentence in #282's body after the merge, and no task touches #282.
+10. **The widest bound** (Task 3).
+    - In a struct, `U` is no wider than the widest `bindings_bitfield_size` of the run's bit-fields, `first` to `run.end`, zero-width ones included. They have a type too, and under Microsoft's rules they end a unit of it. A union's run is a single bit-field, so nothing changes there.
+    - The cap (Decision 1) still applies, so the run is never more aligned than the record in C.
+    - A run whose start can't hold the wide element is left to Task 4's split (Decision 11).
+
+11. **Splitting** (Task 4).
+    - **When:** `bindings_split_runs(b, d)` is true for a struct (never a union) when the alignment Rig would give it with one field per run is below `d->align`. That alignment is the largest of each run's element (Tasks 2–3's rule) and each other field's `bindings_c_align`, an anonymous member's by its record's `align`. Packed records (`align` 1) never split. Over-aligned ones may, but stay refused.
+    - **Where:** in such a struct, a run is cut before a nonzero-width bit-field whose storage unit starts at or past the end of every unit before it in the run. The unit is `[u, u + T)`, `T` its type's size and `u = offset_bits / (8T) × T`. Zero-width bit-fields never cut, and stay in the piece before them. A unit that starts inside an earlier one (`{ int a : 20; char c : 8; }` on Linux) never cuts.
+    - **Pieces:** each is a run of its own for every user (naming, writing, the check, the by-value walk), since they all step `k = run.end`.
+      - A piece after a cut starts at its first bit-field's unit start. The piece before it ends there, so the pieces are contiguous and cover what the single run covered.
+      - The gap rule (Decision 1) applies to the first piece only. A later piece's field before it is a bit-field, so its start is already its own.
+      - Each piece's element follows Decisions 1 and 10 over its own bit-fields.
+    - **Names and comments:** each piece gets its own `_bitfields_N` (counting continues through the record) and its own comment naming its bit-fields, so a split run reads as consecutive runs.
+    - **By value:** Task 1's walk needs no change. The pieces cover the same bytes as the single run, so Rig's INTEGER mask is the same. A split struct is skipped on Linux exactly when its eightbytes' classes differ (Fact 11's `FloatThenLong`).
+
+## Review Focus
+
+1. **A struct of up to 16 bytes passed by value on Linux whose eightbyte holds only floats, or nothing, beside unnamed bit-fields.** A wrong call is silent (Fact 5). Expected: skipped with the new reason, as a parameter, a result, inside a function pointer, nested in a struct or an array, and in a union. Task 1's model test and by-value golden cover each.
+2. **Bindings written for the other system.** On Windows with `--target=x86_64-pc-linux-gnu`, or on Linux with the Windows target, the output must equal that system's own. Expected: the System V rules follow the triple. Task 1's golden runs on both hosts with one `expected.rig`, and its triple test reads both targets plus the host default.
+3. **Runs after padding C inserts:** straddling unnamed bit-fields, `: 0` between plain fields, and `: 0` at the end. Expected: offsets and size equal C's, and a run that needs no gap keeps its output (`{ char c; int : 0; int x; }`). Task 2's `bitfield_runs` models and the `unnamed_bitfields_align` golden cover them.
+4. **The cap and the split must not hide a real mismatch.** An over-aligned record of unnamed bit-fields stays refused, `aligned(16)` giving C 16 and Rig 8. So do packed records with plain fields (`layout_packed`), `layout_aligned`, and the shared storage on Linux (`bitfield_shared_unit`). Task 2 adds `Over` to `check_align`, and those goldens must stay byte for byte. A struct whose bit-field's unit begins inside the field before it stays refused on Linux after splitting (Fact 11): Task 4's `bitfield_split_shared` golden and `check_align` model pin it.
+5. **Output stability:** a binding written today stays the same except for Task 3's widening. Expected: every untouched golden, raylib's two files, and every `tests/libraries` binding are unchanged.
+   - The anonymous-member exception (Fact 7) gets a model in `bitfield_runs` that pins its new `[8]u8`, with a comment saying why it changed.
+   - Task 3's change is pinned by `bitfield_widest`'s `IntCharInt` (Linux `[1]u32`, Windows `[2]u32`), with a header comment naming the old output.
+   - The widened structs' by-value passing is unchanged: Task 3's library case passes them both ways on both hosts.
+   - Splitting never touches a struct that binds with one field per run: `bitfield_split`'s `IntShortThenInt` and `LongAfterInt` pin that, unchanged from Task 3.
+
+---
+
+### Task 1: The System V rules follow the target, and unnamed bit-fields' by-value skip
+
+**Files:**
+- Modify:
+  - `src/bindings.h`: `CLANG_FUNCTIONS` `:110-131` (three functions); `struct Bindings` `:402-408` (`system_v`, commented); the `bindings_read_header` comment.
+  - `src/bindings_clang.cpp`: `bindings_read_header` `:1464-1552`, setting `system_v` after the diagnostics check.
+  - `src/bindings.cpp`:
+    - move the run code (Decision 5);
+    - add `bindings_c_size`;
+    - add `bindings_system_v_differs`;
+    - `bindings_by_value_reason` `:637-673`, with its comment, and `:657`;
+    - `bindings_record_empty`'s comment `:588-595` ("with `system_v`" now means the target's).
+  - `docs/rig-spec.md`:
+    - `:6526`: "on Linux" becomes "for a System V target (Linux's, or one `--target` names)". Add the new skip after the empty-struct sentence, its example `struct F { float f; int : 32; };` (C passes `f` in a float register and not the bit-field's bytes, where Rig would pass all 8 in an integer one), and the message.
+    - `:6533` (**One file for each system**): one sentence saying the calling-convention rules (the skips) follow the target too.
+- Create: `tests/bindings/unnamed_bitfields_by_value/{header.h,args,expected.rig}`.
+- Test: `tests/unit/test_bindings.cpp`, `tests/unit/test_bindings_clang.cpp`.
+
+**Interfaces:**
+- Produces:
+  - `bool Bindings::system_v`.
+  - `static s64 bindings_c_size(const Bindings *b, const C_Type *t)`.
+  - `static bool bindings_system_v_differs(const Bindings *b, const Bind_Decl *d)`. It is true when C classes an eightbyte of record `d` (≤ 16 bytes) without INTEGER where Rig's bindings do.
+  - `bindings_bitfield_run` moved above `bindings_record_empty`, signature unchanged.
+
+- [ ] **Step 1: Write the failing unit tests.**
+  - `test_bindings_clang.cpp`: `TEST(read_target_system_v)` reads `struct S { int x; };` three times. With no args, `CHECK(b.system_v == !HOST_IS_WINDOWS)`. With `"-nostdlibinc", "--target=x86_64-pc-linux-gnu"`, `CHECK(b.system_v)`. With `"-nostdlibinc", "--target=x86_64-pc-windows-msvc"`, `CHECK(!b.system_v)`.
+  - `test_bindings.cpp`: `TEST(skips_unnamed_bitfields_by_value)`. A helper builds the model with Linux's layouts (Fact 5):
+    - `FloatU` 8/4: `f` float at 0, unnamed `int : 32` at bit 32.
+    - `LeadU` 16/8: unnamed 8-byte `: 64` at 0, `d` double at 64.
+    - union `FloatOr` 4/4: `f`, unnamed `int : 32` at 0.
+    - `FloatHolder` 8/4 holding a `FloatU` at 0.
+    - `FloatArr` 8/4 holding `FloatU[1]`.
+    - `Named` 8/4: `f`, unnamed `int : 16` at 32, `on` `int : 16` at 48.
+    - `Split` 16/8: `x` int at 0, unnamed `int : 32` at 32, `d` double at 64.
+    - `Wide` 24/8: doubles at 0 and 64, unnamed `int : 32` at 128.
+    - `B3` 1/1: unnamed `int : 3`.
+    - Functions:
+      - `take_float_u(FloatU, int)`, `take_lead_u`, `take_float_or`, `take_holder`, `take_arr`;
+      - `make_float_u() -> FloatU`;
+      - `call_float(cb: (FloatU) #c_call)`;
+      - `take_named`, `take_split`, `take_wide`, `take_b3`;
+      - `by_pointer(*FloatU)`.
+    - With `b.system_v = true`, `bindings_model_skipped` is exactly:
+      ```
+      take_float_u: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value
+      take_lead_u: it passes 'LeadU', which System V's C passes without its unnamed bit-fields, by value
+      take_float_or: it passes 'FloatOr', which System V's C passes without its unnamed bit-fields, by value
+      take_holder: it passes 'FloatHolder', which System V's C passes without its unnamed bit-fields, by value
+      take_arr: it passes 'FloatArr', which System V's C passes without its unnamed bit-fields, by value
+      make_float_u: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value
+      call_float: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value
+      take_b3: it passes 'B3', an empty struct, by value
+      ```
+      Declare the functions in this order, so the skipped list comes out in it.
+    - With `system_v = false`, a fresh model gives an empty skipped list.
+- [ ] **Step 2: Write the failing golden.** `tests/bindings/unnamed_bitfields_by_value/`:
+  - `args` holds `-nostdlibinc --target=x86_64-pc-linux-gnu`.
+  - `header.h` declares the structs of Step 1 as C (`long long : 64` for `LeadU`, plus `struct DoubleU { double d; long long : 64; };` and `B3`), the same functions with `int` results, and a comment in `unnamed_bitfields`' style saying what each shows and that the args make the output Linux's on either host.
+  - Write `expected.rig` by hand from the rules (header comment as `unnamed_bitfields`', `clang arguments: -nostdlibinc --target=x86_64-pc-linux-gnu`): the eight skips of Step 1 plus `take_double_u`, every struct written, and the bound functions.
+- [ ] **Step 3: Build and run the tests to see them fail.** Run `bin/unit-tests` and `bin/run-tests`.
+  - Expected: `read_target_system_v` doesn't compile until `system_v` exists. Add the field alone first; it then fails on the target cases.
+  - `skips_unnamed_bitfields_by_value` lists nothing.
+  - `tests/bindings/unnamed_bitfields_by_value` differs on both hosts: every function bound, and on Linux `take_b3` stays skipped.
+- [ ] **Step 4: Implement** Decisions 3 to 5: the three libclang functions, `system_v` from the triple (disposing the string and the info), the move, `bindings_c_size`, `bindings_system_v_differs`, and the new last check in `bindings_by_value_reason` with its comment.
+- [ ] **Step 5: Run both hosts' full commands** (Global Constraints).
+  - Expected: all pass.
+  - The cross-target golden is the same bytes on both.
+  - `unnamed_bitfields` and raylib are unchanged.
+  - On Windows, `rig bindings tests/bindings/unnamed_bitfields/header.h -o x.rig --library unnamed_bitfields -- -nostdlibinc --target=x86_64-pc-linux-gnu` now skips `p_b3` and `p_bh` (Fact 6). Check by hand.
+- [ ] **Step 6: The spec** (Files). Commit `rig bindings: System V rules follow the target, unnamed bit-fields' skip`. Push, open the draft PR, and update `## Fixed`.
+
+### Task 2: Runs of unnamed bit-fields laid out as C aligns them
+
+**Files:**
+- Modify:
+  - `src/bindings.cpp`:
+    - `bindings_bitfield_run` (moved by Task 1), its struct's comment and its comment: Decision 1;
+    - add `bindings_c_align` beside `bindings_c_size`;
+    - `bindings_name_fields`' comment, `:1110-1116`, on a run that keeps no byte.
+  - `src/bindings_check.cpp:37-42`: the comment, since a run's C offset may be its gap's start.
+  - `tests/bindings/unnamed_bitfields_big/{header.h,expected.linux.rig,expected.windows.rig}`: Decision 6. The header comment drops the workaround and says the bytes are `[16]u8`/`[17]u8` on Linux, where C aligns them to 1, and `[2]u64`/`[3]u64` on Windows.
+  - `tests/bindings/unnamed_bitfields_by_value/{header.h,expected.rig}`: add `TailInt { long long : 64; int x; }`, `GapInt { int x; long long : 64; }`, `TailHolder { struct TailInt inner; }`, `CharGap { char c; int : 32; }`, `Small`, `Big` (Fact 4), with:
+    - `take_*` for each;
+    - `make_tail_int`;
+    - `call_tail(int (*cb)(struct TailInt t))`;
+    - `use_pointers(struct TailInt *, struct GapInt *)`.
+    - Skipped on Linux: `take_tail_int`, `take_gap_int`, `take_holder` for `TailHolder` (named as its struct), `make_tail_int` and `call_tail`. Bound: `take_char_gap`, `take_small`, `take_big` and `use_pointers` (Fact 5).
+  - `docs/rig-spec.md`:
+    - `:6514`: the run covers from the byte of its first bit, or, when Rig would put what comes next before C does, from the end of the field before it. That's the padding an unnamed bit-field moved past its unit's boundary, or a `: 0`, leaves.
+    - `U` is also no wider than the struct's or union's alignment in C. Add one example: under System V an unnamed bit-field doesn't align its struct, nor a union's on Windows, so `struct { long long : 64; }` is `_bitfields_0: [8]u8;` on Linux and `[1]u64` on Windows, and `struct { int x; long long : 64; }` is `x: s32; _bitfields_0: [3]u32;` on Linux.
+    - The `_bitfields_N` sentence gains: a run of only `: 0` bit-fields keeps bytes when it covers padding.
+    - `:6643`: unchanged in substance. Check it still reads true: the check still compares each run at its start.
+- Create:
+  - `tests/bindings/unnamed_bitfields_align/{header.h,expected.linux.rig,expected.windows.rig}`;
+  - `tests/libraries/bindings_unnamed_bitfields/{bindings,builds,libraries,main.rig,bits_linux.rig,bits_windows.rig,expected.build.out,expected.out,lib/bits.h,lib/bits.c}`.
+- Test: `tests/unit/test_bindings.cpp`.
+
+**Interfaces:**
+- Consumes: Task 1's `bindings_c_size`, the moved `bindings_bitfield_run`, `Bindings::system_v`, `bindings_system_v_differs` (which sees the new run bytes without change).
+- Produces:
+  - `static s64 bindings_c_align(const Bindings *b, const C_Type *t)`: an int, `_Bool` or float by its size, a pointer 8, an array by its element, a typedef by its type, an enum by its integer, a record by its `align` (1 when not positive), anything else 1.
+  - The test helper `bindings_model_size` and `bindings_model_field`'s `size` parameter (Decision 7).
+
+- [ ] **Step 1: Give the unit models sizes** (Decision 7) and run `bin/unit-tests`. Expected: all pass, since `main`'s rule ignores field sizes. Commit nothing yet.
+- [ ] **Step 2: Write the failing unit tests.**
+  - **`bitfield_runs`**, new models in C's layouts (Fact 2):
+    - `Only64` 8/1 → `[8]u8`;
+    - `Only64Ms` 8/8 → `[1]u64`;
+    - `ThenShort` 16/2 → `[8]u16`;
+    - `AfterInt` 16/4, `x` then unnamed `: 64` at bit 64 → `x: s32;` and `_bitfields_0: [3]u32;`;
+    - `ZeroWidth` 5/1, `c`, `int : 0` at 32, `d` at 32 → `c`, `// an unnamed bit-field (0 bits), …`, `_bitfields_0: [3]u8;`, `d`;
+    - `ZeroEnd` 4/1 → `c`, `_bitfields_0: [3]u8;`;
+    - `ZeroThenInt` 8/4 → `c`, the comment alone, `x` (unchanged);
+    - union `EitherByte` 8/1 → `_bitfields_0: [8]u8;` and `c: s8;`;
+    - `HeldLow` 16/8: `d` double, then an anonymous member 8/1 at byte 8 holding unnamed `: 64`. Its member's run is `[8]u8`, with a comment that this is Fact 7's one changed output.
+  - **`check_accepts`:** add those models, and `Late` and `Blank` as they were (now with sizes). Expected: the check says nothing.
+  - **`check_offset`:** `Late` and `Blank` become copies whose `c` field has `size` 3 (Decision 7). Expected strings unchanged.
+  - **`check_align`:** add `Over` 16/16, unnamed 8-byte `: 64` at 0. Expected third line `h.h's 'Over' is aligned to 16 bytes in C but 8 in Rig; skip it with the options file, as in skip Over`, in the record order the test declares.
+- [ ] **Step 3: Write the failing goldens.**
+  - `unnamed_bitfields_align/header.h`: Fact 2's structs (the Linux-refused ones, `{ char c; int : 0; int x; }`, `{ char c; int : 0; }`, the union and the anonymous member), each taken by pointer by one `void use(...)`, with a comment per group.
+  - Its expected files come from Fact 3's prototype output (re-derive by hand from Decision 1, not by running the new code).
+  - On `main` it fails on Linux, 12 structs refused, and on Windows, the union.
+  - Also make the `unnamed_bitfields_big` and `unnamed_bitfields_by_value` changes (Files).
+- [ ] **Step 4: Write the failing library case** `tests/libraries/bindings_unnamed_bitfields` (Fact 4, model `bindings_per_platform`):
+  - `lib/bits.h` has `BITS_API` empty unless defined, and declares:
+    - `Big`, `Small`, `GapInt`;
+    - `BITS_API struct Big big_make(int x);`
+    - `int big_take(struct Big b, int y);`
+    - `int big_read(const struct Big *b);`
+    - `int small_take(struct Small s, int y);`
+    - `int gap_read(const struct GapInt *g);`
+    - `int gap_take(struct GapInt g);`, skipped on Linux, never called;
+    - `int bits_size(int which);` and `int bits_align(int which);`, `which` 0 Big, 1 Small, 2 GapInt.
+  - `lib/bits.c` defines `BITS_API` as `RIG_TEST_EXPORT`. `big_make` fills the struct's bytes with 0xAB in a loop over `unsigned char *`: no `memset`, as the runner compiles freestanding. Then it sets `x`.
+  - `bindings`: `windows: lib/bits.h -o bits_windows.rig --library bits` and `linux: lib/bits.h -o bits_linux.rig --library bits`. `libraries`: `lib/bits both lib/bits.c`. `builds`: `:` and `--dynamic bits : bits`.
+  - `main.rig` loads the system's file:
+    - a top-level `#run` printing `while compiling: %d` of `big_take(big_make(3), 4)`;
+    - `main` printing, for each struct, `NAME is as C lays it out` when `size_of` and `type_info(T).alignment` equal `bits_size`/`bits_align`, else both values;
+    - then `make 7, take 7005, read 7` from `big_make(7)`, `big_take(b, 5)` and `big_read(*b)`;
+    - `small 123` from `small_take` of `c` 1, `d` 2 with `y` 3;
+    - `gap 9` from `gap_read` after setting `x` to 9.
+    - Its top comment says why `gap_take` isn't called.
+  - `expected.build.out` is `while compiling: 3004`. `expected.out` is the six lines.
+  - The committed `.rig` files are written by hand from the rules, `gap_take` listed as skipped in `bits_linux.rig` with the new reason.
+  - Expected on `main`: on Linux, `rig bindings` refuses `Big`, `Small` and `GapInt` (alignment and offsets), so the case fails at its bindings step. On Windows, `main` already lays all three out as C does: the case passes there before and after. Windows is the regression guard, and Linux is the red-to-green proof.
+- [ ] **Step 5: Run the unit tests and run-tests on one host to see the new tests fail.** Expected: Step 2's tests, Step 3's goldens and Step 4's case fail as described.
+- [ ] **Step 6: Implement Decision 1** in `bindings_bitfield_run`, with `bindings_c_align`, and update the comments (Files).
+- [ ] **Step 7: Run both hosts' full commands.**
+  - Expected: all pass.
+  - The case prints Fact 4's lines, compiled, `--dynamic` and interpreted.
+  - Every golden other than the three in Files is unchanged (`git status` shows no other `expected*` change).
+  - raylib's files are unchanged.
+- [ ] **Step 8: The spec** (Files). Commit `rig bindings: lay out runs of unnamed bit-fields as C aligns them`. Push, and update `## Fixed`.
+
+### Task 3: The widest bit-field's type bounds a run's elements
+
+**Files:**
+- Modify:
+  - `src/bindings.cpp`: `bindings_bitfield_run` and its comment, and `Bindings_Bitfield_Run`'s comment: Decision 10.
+  - `docs/rig-spec.md:6514`: "no wider than the first bit-field's type" becomes "no wider than the widest of the run's bit-fields' types, nor than the struct's or union's alignment in C". Add one example sentence: `struct { char a : 1; int b : 3; }` is `_bitfields_0: [1]u32;` on Linux and `[2]u32` on Windows, where C puts `b` in an `int` of its own at byte 4. 
+- Create:
+  - `tests/bindings/bitfield_widest/{header.h,expected.linux.rig,expected.windows.rig}`;
+  - `tests/libraries/bindings_wide_bitfields/{bindings,builds,libraries,main.rig,wide_linux.rig,wide_windows.rig,expected.build.out,expected.out,lib/wide.h,lib/wide.c}`.
+- Test: `tests/unit/test_bindings.cpp`.
+
+**Interfaces:**
+- Consumes: Task 2's `bindings_bitfield_run` (with its cap and gap), `bindings_model_field`'s sizes.
+- Produces: no new name. `bindings_bitfield_run`'s element bound changes as Decision 10 says, and every user (naming, writing, the check, the by-value walk) follows.
+
+- [ ] **Step 1: Write the failing unit tests.**
+  - **`bitfield_runs`**, new models with Fact 10's layouts and expected text:
+    - `CharInt` 4/4: unsigned char `a : 1` at 0, `int b : 3` at bit 1 → `_bitfields_0: [1]u32;`;
+    - `CharIntMs` 8/4: `a` at 0, `b` at bit 32 → `[2]u32`;
+    - `ShortLongMs` 16/8: `short on : 16` at 0, unnamed 8-byte `: 64` at 64 → `[2]u64`;
+    - `IntCharInt` 8/4: `x`, `a : 1` at 32, `b : 3` at 33 → `x: s32;` and `_bitfields_0: [1]u32;`. Its comment says this was `[4]u8` before #283.
+  - **`check_accepts`:** add those four. Expected: the check says nothing.
+- [ ] **Step 2: Write the failing goldens.**
+  - `bitfield_widest/header.h` holds Fact 10's rows but the last, each taken by pointer by one `void use(...)`. Its comment says what each shows; it names `IntCharInt`, `FlagThenLongLater` and `{ int x; short s; char a : 2; int b : 20; }` (`IntShortThenInt`, add it) as bindings this change widened, and says why the layout is the same.
+  - The two expected files come from Fact 10's widest-rule column, re-derived by hand from Decisions 1 and 10.
+  - On `main` this case fails on both hosts: refusals on each, and Linux's `IntCharInt` differs.
+- [ ] **Step 3: Write the C call** `tests/libraries/bindings_wide_bitfields` (Fact 10's probe; model `bindings_per_platform` and Task 2's case):
+  - `lib/wide.h` has `WIDE_API` empty unless defined, and declares:
+    - `struct CharThenInt { unsigned char a : 1; unsigned int b : 3; }`;
+    - `struct NibbleWord { unsigned char lo : 4; unsigned int hi : 28; }`;
+    - `struct FlagBig { _Bool f : 1; long long big : 40; }`;
+    - `struct ShortThenLong { short on : 16; long long : 64; }`;
+    - `cti_make(int a, int b)` → `struct CharThenInt`;
+    - `int cti_read(struct CharThenInt s)` and `int cti_read_ptr(const struct CharThenInt *s)`, each `a * 10 + b`;
+    - `nw_make(int lo, int hi)` and `int nw_read(struct NibbleWord s)`, `lo * 1000 + hi`;
+    - `fb_make(int f, long long big)` and `long long fb_read(struct FlagBig s)`, `f * 1000000000000 + big`;
+    - `void stl_set(struct ShortThenLong *s, short on)` and `int stl_read(const struct ShortThenLong *s)`, by pointer only: Task 1 skips `ShortThenLong` by value on Linux, whose second eightbyte holds only the unnamed bit-field;
+    - `int wide_size(int which)` and `int wide_align(int which)`, `which` 0 to 3 in that order.
+  - `lib/wide.c` defines `WIDE_API` as `RIG_TEST_EXPORT` and zeroes each made struct with a byte loop, never `= {0}` or `memset` (Fact 10).
+  - `bindings`: `windows: lib/wide.h -o wide_windows.rig --library wide` and `linux: lib/wide.h -o wide_linux.rig --library wide`. `libraries`: `lib/wide both lib/wide.c`. `builds`: `:` and `--dynamic wide : wide`.
+  - `main.rig` loads the system's file:
+    - a top-level `#run` printing `while compiling: %d` of `cti_read(cti_make(1, 5))`;
+    - `main` printing `NAME is as C lays it out` for each struct when `size_of` and `type_info(T).alignment` equal C's, else both pairs;
+    - then `cti 15 15` (by value and by pointer of one `cti_make(1, 5)`), `nw 21345` (`nw_read(nw_make(9, 12345))`), `fb 1000123456789` (`fb_read(fb_make(1, 123456789))`) and `stl 77`.
+  - `expected.build.out`: `while compiling: 15`. `expected.out`: the four layout lines, then those four.
+  - The committed `.rig` files are written by hand from the rules.
+  - On `main` the case fails at its bindings step on both hosts: `CharThenInt`, `NibbleWord` and `FlagBig` are refused on both, and `ShortThenLong` on Windows.
+- [ ] **Step 4: Run the unit tests and run-tests on one host to see them fail.** Expected: Step 1's two tests, `bitfield_widest` and `bindings_wide_bitfields` fail.
+- [ ] **Step 5: Implement Decision 10** in `bindings_bitfield_run`, with its comments.
+- [ ] **Step 6: Run both hosts' full commands.**
+  - Expected: all pass. The library case prints its lines compiled, `--dynamic` and interpreted.
+  - `git status` shows no `expected*` change outside this task's new cases, and raylib's two files are unchanged. That's Fact 10's claim, now on the real build.
+  - Write `rig bindings` on Fact 10's `IntCharInt` header with `main`'s `C:\dev\rig\bin\rig.exe` and with the branch's, and put the two lines in the PR's `## Changed` entry as evidence.
+- [ ] **Step 7: The spec** (Files). Commit `rig bindings: bound a run's elements by its widest bit-field`. Push, and update `## Fixed` and `## Changed`.
+
+### Task 4: Split a run into one field per C storage unit when one field can't match
+
+**Files:**
+- Modify:
+  - `src/bindings.cpp`:
+    - `bindings_bitfield_run` (cuts, a piece's start, the gap for the first piece only);
+    - new `static s64 bindings_unit_start(const Bindings *b, const C_Field *f)`;
+    - new `static bool bindings_split_runs(const Bindings *b, const Bind_Decl *d)`, which calls the run rule without splitting (an internal `bool split` parameter, or a separate function the public one wraps);
+    - the comments of `Bindings_Bitfield_Run`, `bindings_name_fields` and `bindings_write_fields`: a run may end at a bit-field.
+  - `src/bindings_check.cpp:37-42`, `:293-302`: the comments, now "each run, a split run's pieces each one".
+  - `docs/rig-spec.md:6503-6514`: after the run rule, a paragraph on Decision 11.
+    - When one field per run can't give the struct C's alignment, each run is cut where a bit-field's storage unit (the `T`-byte, `T`-aligned unit of its type that holds it) starts past the units before it. Each piece is a run of its own, with its own comment and `_bitfields_N`.
+    - Example: `struct { short s; char a : 2; int b : 20; }`, written `s: s16;`, `// bit-field a (2 bits), …`, `_bitfields_0: [2]u8;`, `// bit-field b (20 bits), …`, `_bitfields_1: [1]u32;`.
+    - The shared-storage sentence then says such a struct still can't be bound on Linux, as `a`'s unit begins inside `c`.
+    - `:6643`: "or a bit-field that shares its storage with the field before it" stays, as the one bit-field layout still refused.
+- Create:
+  - `tests/bindings/bitfield_split/{header.h,expected.linux.rig,expected.windows.rig}`;
+  - `tests/bindings/bitfield_split_shared/{header.h,expected.linux.err,expected.windows.rig}`;
+  - `tests/libraries/bindings_split_bitfields/{bindings,builds,libraries,main.rig,split_linux.rig,split_windows.rig,expected.build.out,expected.out,lib/split.h,lib/split.c}`.
+- Test: `tests/unit/test_bindings.cpp`. Also extend `tests/bindings/unnamed_bitfields_by_value/{header.h,expected.rig}` with `FloatThenLong` and `ShortThenInt` by value.
+
+**Interfaces:**
+- Consumes: Tasks 2–3's run rule, `bindings_c_align`, Task 1's `bindings_system_v_differs` (unchanged).
+- Produces:
+  - `static s64 bindings_unit_start(const Bindings *b, const C_Field *f)`: `offset_bits / (8T) × T`, `T = bindings_bitfield_size`.
+  - `static bool bindings_split_runs(const Bindings *b, const Bind_Decl *d)`.
+  - `bindings_bitfield_run(b, d, first)` keeps its signature. It now may return a run that ends at a bit-field, and accepts `first` at a piece's start.
+
+- [ ] **Step 1: Write the failing unit tests.**
+  - **`bitfield_runs`**, models with Fact 11's layouts (identical on both systems) and expected text:
+    - `ShortThenInt` 8/4: `s` at 0, `char a : 2` at 16, `int b : 20` at 32. Expected `s: s16;`, `// bit-field a (2 bits), which Rig doesn't have`, `_bitfields_0: [2]u8;`, `// bit-field b (20 bits), which Rig doesn't have`, `_bitfields_1: [1]u32;`.
+    - `ThreeUnits` 8/4: `c`, `char a : 3` at 8, `short b : 12` at 16, `int d : 20` at 32. Expected three pieces, `[1]u8`, `[1]u16`, `[1]u32`, `_bitfields_0` to `_2`.
+    - `ZeroInSplit`: `ShortThenInt` with an `int : 0` between `a` and `b` (at 32, zero width). The zero-width stays in `a`'s piece, and the comment lists it there.
+    - `NoSplit` (`IntShortThenInt` 12/4) → `[3]u16`, one run.
+    - `InsideUnit` (`{ int a : 20; char c : 8; }` Linux, 4/4, `c` at 24) → one run `[1]u32`.
+  - **`check_accepts`:** the three split models pass the check.
+  - **`check_align`:** add `SharedLater` 4/4: `s` at 0, `char a : 2` at 16, `int b : 12` at 18 (Linux). Expected `h.h's 'SharedLater' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as in skip SharedLater`. `Shared` keeps its line.
+  - **`skips_unnamed_bitfields_by_value`** (Task 1's), with `system_v`: add `FloatThenLong` 16/8 (`f` at 0, unnamed `char : 2` at 32, `long long b : 60` at 64) and `take_ftl(FloatThenLong)`, expected `take_ftl: it passes 'FloatThenLong', which System V's C passes without its unnamed bit-fields, by value`. Add `ShortThenInt` and `take_sti(ShortThenInt)`, bound.
+- [ ] **Step 2: Write the failing goldens.**
+  - `bitfield_split/header.h`: Fact 11's first seven rows, each taken by pointer by one `void use(...)`, with a comment per group: split, not split since another field aligns the struct, and not split since the unit is inside another. Its expected files come from Fact 11's Task 4 column, by hand. They're identical but for the clang line, and are per-host only because `{ int a : 20; char c : 8; }` differs.
+  - `bitfield_split_shared/header.h`: `struct SharedLater { short s; char a : 2; int b : 12; };` and `void use(struct SharedLater *p);`, with a comment on why Linux can't bind it and Windows splits it.
+    - `expected.linux.err`: `rig: error: header.h's 'SharedLater' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as in skip SharedLater`.
+    - `expected.windows.rig`: `s`, `_bitfields_0: [2]u8;`, `_bitfields_1: [1]u32;`.
+    - `bitfield_shared_unit` stays as it is: its Linux `.err` and Windows `.rig` don't change.
+  - `unnamed_bitfields_by_value`: add `FloatThenLong` with `take_ftl` (skipped) and `ShortThenInt` with `take_sti` (bound).
+- [ ] **Step 3: Write the C call** `tests/libraries/bindings_split_bitfields` (Fact 11's probe; model Task 3's case).
+  - `lib/split.h` has `SPLIT_API` empty unless defined, and declares:
+    - `struct ShortThenInt { short s; unsigned char a : 2; unsigned int b : 20; }`;
+    - `struct ThreeUnits { char c; unsigned char a : 3; unsigned short b : 12; unsigned int d : 20; }`;
+    - `struct FloatThenLong { float f; char : 2; long long b : 60; }`;
+    - `sti_make(int s, int a, int b)`, `int sti_read(struct ShortThenInt v)` and `int sti_read_ptr(const struct ShortThenInt *v)`, each `s * 10000000 + a * 1000000 + b`;
+    - `tu_make(int c, int a, int b, int d)` and `int tu_read(struct ThreeUnits v)`, `c * 100000000 + a * 10000000 + b * 1000 + d % 1000`;
+    - `void ftl_set(struct FloatThenLong *v, float f, long long b)`, `long long ftl_read(const struct FloatThenLong *v)` and `long long ftl_take(struct FloatThenLong v)`, each `(long long) f * 1000000000000 + b`. `ftl_take` is skipped on Linux (the committed `split_linux.rig` lists it) and never called.
+    - `int split_size(int which)` and `int split_align(int which)`.
+  - `lib/split.c` zeroes made structs with a byte loop (Fact 10).
+  - `bindings`, `libraries` and `builds` follow Task 3's case with `split`.
+  - `main.rig`:
+    - `#run` printing `while compiling: %d` of `sti_read(sti_make(3, 2, 12345))`;
+    - `main` printing the three `NAME is as C lays it out` lines;
+    - then `sti 32012345 32012345`, `tu 154000777` (`tu_make(1, 5, 4000, 777)`) and `ftl 2000123456789` (`ftl_set(*f, 2.0, 123456789)`, read by pointer).
+  - `expected.build.out`: `while compiling: 32012345`. `expected.out`: the six lines.
+  - On `main`, and after Task 3, the case fails at its bindings step on both hosts: all three structs are refused.
+- [ ] **Step 4: Run the unit tests and run-tests on one host to see them fail.** Expected: Step 1's split tests, `bitfield_split`, `bindings_split_bitfields`, Windows' `bitfield_split_shared` and the by-value golden fail. `SharedLater`'s `check_align` line and Linux's `bitfield_split_shared` pass already.
+- [ ] **Step 5: Implement Decision 11,** with the comments (Files).
+- [ ] **Step 6: Run both hosts' full commands.**
+  - Expected: all pass, with the library case's lines compiled, `--dynamic` and interpreted.
+  - `git status` shows no `expected*` change but this task's.
+  - `bitfield_widest`, `unnamed_bitfields_align` and raylib are unchanged: the split touched none of them.
+- [ ] **Step 7: The spec** (Files). Commit `rig bindings: split a run per storage unit when one field can't`. Push, and update `## Fixed`.
+
+## Settled by the maintainer
+
+1. **The by-value skip and the target-from-clang fix ride in this PR** (Task 1), not a separate issue.
+2. **The wider-later-bit-field fix is part of #283** (Task 3), even though it changes bindings written today. The plan says exactly which: no committed file changes; real headers with such runs get wider elements, with the same layout (Fact 10, Global Constraints).
+3. **PR #282's Limits sentence:** the maintainer strikes it after #283 merges. No task here touches #282.
+4. **Run-splitting is part of #283** (Task 4): a run that no single field can lay out is split into one field per C storage unit. The rule is kept narrow: only a struct that one field per run leaves less aligned than C is split, so nothing that binds today changes by it (Fact 11). What stays refused is Linux's shared storage, a bit-field whose unit begins inside the field before it (`bitfield_shared_unit`, `SharedLater`).
+
+## Questions for the maintainer
+
+None.
