@@ -48,7 +48,7 @@
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c C:\dev\rig-wt\259\build.bat
     cmd /c C:\dev\rig-wt\259\scripts\get_raylib.bat   # once Task 1 exists, and whenever the script changes
     $env:RIG_MESA_DIR = 'C:\dev\rig-wt\259\deps\mesa-windows' # filled once by scripts\get_mesa.bat (Task 4); never under C:\dev\rig
-    $env:RIG_CACHE = 'C:\Users\nunol\AppData\Local\Temp\claude\rig259-cache'
+    $env:RIG_CACHE = "$env:TEMP\rig259-cache"
     .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS='required'; $env:RIG_NETWORK_TESTS='required'; $env:RIG_RAYLIB_TESTS='required'; .\bin\run-tests.exe
     node editors/vscode/test/check.js
     ```
