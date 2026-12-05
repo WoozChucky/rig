@@ -1027,6 +1027,18 @@ check('shownProjects passes over a library rig vendor copied', () => {
         // where Add Library would make a lock in the copy.
         assert.deepStrictEqual(shownProjects({ folders: [], activeFile: at('loose', 'module.rig') }), []);
         assert.deepStrictEqual(shownProjects({ folders: [at('loose')] }), []);
+        // Anything at the marker's name is one, as rig takes it: a link to
+        // nothing too, which is looked at, not followed. (Where no link can
+        // be made, Windows without the privilege, that's left unchecked.)
+        makeTree(dir, { p: { modules: { linked: { 'rig.lock': 'rig.lock 1\n', 'module.rig': '' } } } });
+        const linked = at('p', 'modules', 'linked');
+        let made = true;
+        try {
+            fs.symlinkSync(at('nowhere'), path.join(linked, '.rig-vendor'), 'file');
+        } catch {
+            made = false;
+        }
+        if (made) assert.deepStrictEqual(shownProjects({ folders: [], activeFile: path.join(linked, 'module.rig') }), [p]);
     });
 });
 

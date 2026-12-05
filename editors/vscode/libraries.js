@@ -355,6 +355,17 @@ function isFile(file) {
     }
 }
 
+// Whether there's anything at `file`, its own name, a link itself
+// included, not followed: rig's os_file_kind isn't FILE_KIND_NONE.
+function isThere(file) {
+    try {
+        fs.lstatSync(file);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 // Whether there's anything at `file`, as rig's os_file_exists tells it:
 // following a link on Linux (stat), and not on Windows, where the link
 // itself is something.
@@ -415,7 +426,7 @@ function viewedProject(directory, cache) {
     let project = null;
     let library = false;
     for (let at = start; ;) {
-        if (exists(path.join(at, '.rig-vendor'))) {
+        if (isThere(path.join(at, '.rig-vendor'))) {
             project = null;  // the copy's own lock, or one inside it
             library = true;
         } else if (project === null) {
