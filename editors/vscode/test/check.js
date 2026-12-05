@@ -47,6 +47,9 @@ check('every JSON file parses', () => {
         'snippets/rig.json',
         'syntaxes/rig.tmLanguage.json',
         'syntaxes/rig.tmLanguage.template.json',
+        'syntaxes/rig-lock.tmLanguage.json',
+        'syntaxes/rig-options.tmLanguage.json',
+        'language-configuration-hash.json',
     ];
     for (const file of files) {
         assert.doesNotThrow(() => readJson(file), `${file} isn't valid JSON`);
@@ -517,8 +520,9 @@ check('the snippets are the expected ones, written in Rig\'s syntax', () => {
 // --- The grammar: what it colours -------------------------------------------
 
 // VS Code colours a .rig file by running syntaxes/rig.tmLanguage.json over it
-// with vscode-textmate, an npm package this file can't have. tokenize() below
-// applies the grammar as vscode-textmate does, as far as this grammar needs:
+// with vscode-textmate, an npm package this file can't have (and a rig.lock
+// and an options file with their own grammars, below). tokenizeWith() applies
+// a grammar as vscode-textmate does, as far as these grammars need:
 //
 // - One line at a time (without its line break), carrying the begin/end
 //   rules still open from one line to the next.
@@ -581,18 +585,21 @@ function regExp(source) {
     return re;
 }
 
-// The rules a list of patterns stands for, in order: an include is the rule
-// it names (#name, the repository's; $self and $base, the grammar's top
-// level), and a rule with only `patterns` stands for those.
-const flattened = new Map();
-function rulesOf(patterns) {
-    if (flattened.has(patterns)) return flattened.get(patterns);
+// The rules a list of patterns of the grammar `g` stands for, in order: an
+// include is the rule it names (#name, g's repository's; $self and $base,
+// g's top level), and a rule with only `patterns` stands for those. Each
+// grammar has its own map of lists done, as one list's includes mean
+// another grammar's rules there.
+const flattened = new WeakMap();
+function rulesOf(patterns, g) {
+    if (!flattened.has(g)) flattened.set(g, new Map());
+    const done = flattened.get(g);
+    if (done.has(patterns)) return done.get(patterns);
     const rules = [];
     const seen = new Set();
     const add = (rule) => {
         for (const key of Object.keys(rule)) assert.ok(RULE_KEYS.has(key), `tokenize() doesn't know a rule's "${key}"`);
         if (rule.include !== undefined) {
-            const g = grammar();
             let target;
             if (rule.include === '$self' || rule.include === '$base') target = { patterns: g.patterns };
             else if (rule.include.startsWith('#')) target = g.repository[rule.include.slice(1)];
@@ -611,7 +618,7 @@ function rulesOf(patterns) {
         }
     };
     for (const p of patterns) add(p);
-    flattened.set(patterns, rules);
+    done.set(patterns, rules);
     return rules;
 }
 
@@ -621,9 +628,9 @@ function fill(out, from, to, scopes) {
 }
 
 // A match's captures, as `spec` (a rule's captures, beginCaptures or
-// endCaptures) names them: in the order of their numbers, so a group inside
-// another gets its scope inside the other's.
-function applyCaptures(text, m, spec, out, line) {
+// endCaptures, of the grammar `g`) names them: in the order of their
+// numbers, so a group inside another gets its scope inside the other's.
+function applyCaptures(g, text, m, spec, out, line) {
     if (!spec) return;
     for (let i = 0; i < m.length; i++) {
         const capture = spec[i];
@@ -635,15 +642,16 @@ function applyCaptures(text, m, spec, out, line) {
         }
         if (capture.patterns) {
             const base = out[start];
-            const stack = [{ rule: null, end: null, rules: rulesOf(capture.patterns), content: base }];
-            scan(text.slice(0, end), start, stack, out, line);
+            const stack = [{ rule: null, end: null, rules: rulesOf(capture.patterns, g), content: base }];
+            scan(g, text.slice(0, end), start, stack, out, line);
         }
     }
 }
 
-// Tokenizes `text` from `pos` with the open rules `stack` (innermost last),
-// which it updates, writing each character's scopes into `out`.
-function scan(text, pos, stack, out, line) {
+// Tokenizes `text` from `pos` with the open rules `stack` (innermost last)
+// of the grammar `g`, which it updates, writing each character's scopes
+// into `out`.
+function scan(g, text, pos, stack, out, line) {
     for (let steps = 0; ; steps++) {
         assert.ok(steps < 100000, `tokenize() is in a loop on ${JSON.stringify(text)}`);
         const frame = stack[stack.length - 1];
@@ -669,7 +677,7 @@ function scan(text, pos, stack, out, line) {
                 throw new Error(`the rule ${frame.rule.begin} ends where it began, column ${pos + 1} of ${JSON.stringify(text)}`);
             }
             fill(out, start, end, frame.outer);
-            applyCaptures(text, m, frame.rule.endCaptures || frame.rule.captures, out, line);
+            applyCaptures(g, text, m, frame.rule.endCaptures || frame.rule.captures, out, line);
             stack.pop();
             pos = end;
             continue;
@@ -678,16 +686,16 @@ function scan(text, pos, stack, out, line) {
         fill(out, start, end, outer);
         if (rule.match !== undefined) {
             if (end === pos) throw new Error(`the rule ${rule.match} matches nothing, column ${pos + 1} of ${JSON.stringify(text)}`);
-            applyCaptures(text, m, rule.captures, out, line);
+            applyCaptures(g, text, m, rule.captures, out, line);
             pos = end;
             continue;
         }
-        applyCaptures(text, m, rule.beginCaptures || rule.captures, out, line);
+        applyCaptures(g, text, m, rule.beginCaptures || rule.captures, out, line);
         if (end === pos && frame.rule === rule) throw new Error(`the rule ${rule.begin} begins again where it began, column ${pos + 1} of ${JSON.stringify(text)}`);
         stack.push({
             rule,
             end: regExp(rule.end),
-            rules: rulesOf(rule.patterns || []),
+            rules: rulesOf(rule.patterns || [], g),
             outer,
             content: rule.contentName ? [...outer, rule.contentName] : outer,
             // Where the scan that found the begin started, as vscode-textmate
@@ -700,17 +708,67 @@ function scan(text, pos, stack, out, line) {
     }
 }
 
-// Each line of `source` as the scopes of each of its characters, from the
-// file's (source.rig) to the innermost. A byte order mark isn't part of the
-// text, as in VS Code.
-function tokenize(source) {
+// Each line of `source` as the grammar `g` gives the scopes of each of its
+// characters, from the file's (`rootScope`) to the innermost. A byte order
+// mark isn't part of the text, as in VS Code.
+function tokenizeWith(g, rootScope, source) {
     const lines = source.replace(/^﻿/, '').split(/\r?\n/);
-    const stack = [{ rule: null, end: null, rules: rulesOf(grammar().patterns), content: [ROOT_SCOPE] }];
+    const stack = [{ rule: null, end: null, rules: rulesOf(g.patterns, g), content: [rootScope] }];
     return lines.map((text, line) => {
         const out = new Array(text.length);
-        scan(text, 0, stack, out, line);
+        scan(g, text, 0, stack, out, line);
         return { text, scopes: out };
     });
+}
+
+// A .rig file's lines, as the Rig grammar colours them.
+function tokenize(source) {
+    return tokenizeWith(grammar(), ROOT_SCOPE, source);
+}
+
+// The grammars of a rig.lock and of rig bindings' options file, and their
+// lines as those colour them.
+const LOCK_SCOPE = 'source.rig-lock';
+const OPTIONS_SCOPE = 'source.rig-options';
+let theLockGrammar = null;
+function lockGrammar() {
+    if (!theLockGrammar) theLockGrammar = readJson('syntaxes/rig-lock.tmLanguage.json');
+    return theLockGrammar;
+}
+
+let theOptionsGrammar = null;
+function optionsGrammar() {
+    if (!theOptionsGrammar) theOptionsGrammar = readJson('syntaxes/rig-options.tmLanguage.json');
+    return theOptionsGrammar;
+}
+
+function tokenizeLock(source) {
+    return tokenizeWith(lockGrammar(), LOCK_SCOPE, source);
+}
+
+function tokenizeOptions(source) {
+    return tokenizeWith(optionsGrammar(), OPTIONS_SCOPE, source);
+}
+
+// The repository's files under tests/ and modules/ that `test` takes, given
+// each one's absolute path, in path order; what a build or a test run left
+// under a .build directory isn't the repository's.
+function trackedFiles(test) {
+    const found = [];
+    const walk = (dir) => {
+        if (!fs.existsSync(dir)) return;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const file = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                if (entry.name !== '.build') walk(file);
+            } else if (entry.isFile() && test(file)) {
+                found.push(file);
+            }
+        }
+    };
+    walk(path.join(root, 'tests'));
+    walk(path.join(root, 'modules'));
+    return found.sort();
 }
 
 // The scope of the text at columns from..from+length (0-based) of a
@@ -723,43 +781,53 @@ function scopeAt(tokenized, from, length) {
     return scopes.length > 1 ? scopes[scopes.length - 1] : null;
 }
 
-// The scope of each occurrence of `word` in `source`, in order: a name or a
-// number as a whole word, anything else as it's written.
-function scopesOf(source, word) {
+// The scope of each occurrence of `word` in `source`, as `tokenizer` (a
+// grammar's: tokenize, tokenizeLock, tokenizeOptions) colours it, in order:
+// a name or a number as a whole word, anything else as it's written.
+function scopesOf(source, word, tokenizer = tokenize) {
     const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(/^\w+$/.test(word) ? `\\b${escaped}\\b` : escaped, 'g');
     const found = [];
-    for (const tokenized of tokenize(source)) {
+    for (const tokenized of tokenizer(source)) {
         for (const m of tokenized.text.matchAll(re)) found.push(scopeAt(tokenized, m.index, word.length));
     }
     return found;
 }
 
-// Checks the scopes of words in `source`: `expected` gives each word the
-// scope of every occurrence, or a list with each occurrence's, in order
-// (null: none but the file's).
-function assertScopes(source, expected) {
+// Checks the scopes of words in `source`, as `tokenizer` colours it:
+// `expected` gives each word the scope of every occurrence, or a list with
+// each occurrence's, in order (null: none but the file's).
+function assertScopes(source, expected, tokenizer = tokenize) {
     for (const [word, scope] of Object.entries(expected)) {
-        const got = scopesOf(source, word);
+        const got = scopesOf(source, word, tokenizer);
         assert.ok(got.length > 0, `${JSON.stringify(word)} isn't in ${JSON.stringify(source)}`);
         const want = Array.isArray(scope) ? scope : got.map(() => scope);
         assert.deepStrictEqual(got, want, `the scopes of ${JSON.stringify(word)} in ${JSON.stringify(source)}`);
     }
 }
 
-check('every regex of the grammar runs in JavaScript as it does in Oniguruma', () => {
-    const sources = [];
-    const visit = (node) => {
-        if (Array.isArray(node)) return node.forEach(visit);
-        if (!node || typeof node !== 'object') return;
-        for (const key of ['match', 'begin', 'end']) if (typeof node[key] === 'string') sources.push(node[key]);
-        Object.values(node).forEach(visit);
-    };
-    visit(grammar());
-    assert.ok(sources.length > 30, `only ${sources.length} regexes`);
-    for (const source of sources) assert.doesNotThrow(() => regExp(source), source);
-    // And every rule, from the top, is one tokenize() knows.
-    assert.doesNotThrow(() => Object.keys(grammar().repository).forEach((name) => rulesOf([{ include: `#${name}` }])));
+check('every regex of every grammar runs in JavaScript as it does in Oniguruma', () => {
+    // Each grammar, and the fewest regexes it has.
+    const grammars = [
+        ['syntaxes/rig.tmLanguage.json', grammar(), 30],
+        ['syntaxes/rig-lock.tmLanguage.json', lockGrammar(), 10],
+        ['syntaxes/rig-options.tmLanguage.json', optionsGrammar(), 10],
+    ];
+    for (const [file, g, fewest] of grammars) {
+        const sources = [];
+        const visit = (node) => {
+            if (Array.isArray(node)) return node.forEach(visit);
+            if (!node || typeof node !== 'object') return;
+            for (const key of ['match', 'begin', 'end']) if (typeof node[key] === 'string') sources.push(node[key]);
+            Object.values(node).forEach(visit);
+        };
+        visit(g);
+        assert.ok(sources.length > fewest, `${file}: only ${sources.length} regexes`);
+        for (const source of sources) assert.doesNotThrow(() => regExp(source), `${file}: ${source}`);
+        // And every rule, from the top, is one tokenizeWith() knows.
+        assert.doesNotThrow(() => rulesOf(g.patterns, g), file);
+        assert.doesNotThrow(() => Object.keys(g.repository).forEach((name) => rulesOf([{ include: `#${name}` }], g)), file);
+    }
 });
 
 // The type names, wherever a type is written: after a single ':' (a
@@ -1548,6 +1616,298 @@ check('the grammar colours the types in every program of tests/run and tests/bui
         for (const [procedure, n] of Object.entries(procedures)) {
             assert.strictEqual((checked[file] || {})[procedure], n, `${file}: ${procedure}'s parameters and results`);
         }
+    }
+});
+
+// --- The rig.lock and options file grammars ---------------------------------
+
+// A rig.lock (spec 10.9) and rig bindings' options file (spec 10.10,
+// Appendix A.5) are read a line at a time, as these grammars colour them: a
+// word that is wrong by its line's shape alone is invalid.illegal, and what
+// needs other lines (a module line out of place, a name twice) is rig's to
+// say. Their scopes:
+const LOCK = {
+    comment: 'comment.line.number-sign.rig-lock',
+    format: 'keyword.other.format.rig-lock',
+    version: 'constant.numeric.format.rig-lock',
+    module: 'keyword.other.module.rig-lock',
+    name: 'entity.name.namespace.rig-lock',
+    url: 'markup.underline.link.rig-lock',
+    gitea: 'storage.modifier.gitea.rig-lock',
+    tag: 'constant.other.tag.rig-lock',
+    checksum: 'constant.other.checksum.rig-lock',
+    via: 'keyword.other.via.rig-lock',
+    comma: 'punctuation.separator.comma.rig-lock',
+    invalid: 'invalid.illegal.rig-lock',
+};
+const OPTIONS = {
+    comment: 'comment.line.number-sign.rig-options',
+    option: 'keyword.other.option.rig-options',
+    tag: 'storage.type.tag.rig-options',
+    cName: 'entity.name.c.rig-options',
+    accessor: 'punctuation.accessor.rig-options',
+    parameter: 'variable.parameter.rig-options',
+    result: 'keyword.other.return.rig-options',
+    type: 'entity.name.type.rig-options',
+    operator: 'keyword.operator.rig-options',
+    number: 'constant.numeric.rig-options',
+    directive: 'keyword.other.directive.rig-options',
+    punctuation: 'punctuation.rig-options',
+    rigName: 'entity.name.rig.rig-options',
+    invalid: 'invalid.illegal.rig-options',
+};
+
+// The text of each run of characters whose innermost scope is `invalid` in
+// the tokenized `lines`, after checking that every character but a blank has
+// a scope besides the file's: what `where` names is coloured throughout.
+function invalidWords(lines, invalid, where) {
+    const words = [];
+    lines.forEach(({ text, scopes }, n) => {
+        let run = '';
+        for (let i = 0; i <= text.length; i++) {
+            const blank = i === text.length || /[ \t\r]/.test(text[i]);
+            if (!blank) assert.ok(scopes[i].length > 1, `${where}:${n + 1}: ${JSON.stringify(text[i])} at column ${i + 1} of ${JSON.stringify(text)} has no scope`);
+            if (!blank && scopes[i][scopes[i].length - 1] === invalid) {
+                run += text[i];
+            } else if (run) {
+                words.push(run);
+                run = '';
+            }
+        }
+    });
+    return words;
+}
+
+const HEX = '0123456789abcdef'.repeat(4);   // a checksum's 64 digits
+const SUM = `sha256-${HEX}`;
+
+check('package.json contributes rig-lock by name and rig-options by extension, with their grammars and the # comment', () => {
+    const contributes = readJson('package.json').contributes;
+    const language = (id) => contributes.languages.find((l) => l.id === id);
+    const grammarOf = (id) => contributes.grammars.find((g) => g.language === id);
+    assert.deepStrictEqual(language('rig-lock'), {
+        id: 'rig-lock',
+        aliases: ['Rig Lock'],
+        filenames: ['rig.lock'],
+        configuration: './language-configuration-hash.json',
+    });
+    assert.deepStrictEqual(language('rig-options'), {
+        id: 'rig-options',
+        aliases: ['Rig Bindings Options'],
+        extensions: ['.options'],
+        configuration: './language-configuration-hash.json',
+    });
+    assert.deepStrictEqual(grammarOf('rig-lock'), {
+        language: 'rig-lock',
+        scopeName: 'source.rig-lock',
+        path: './syntaxes/rig-lock.tmLanguage.json',
+    });
+    assert.deepStrictEqual(grammarOf('rig-options'), {
+        language: 'rig-options',
+        scopeName: 'source.rig-options',
+        path: './syntaxes/rig-options.tmLanguage.json',
+    });
+    // Each grammar names itself as package.json does.
+    assert.strictEqual(lockGrammar().scopeName, LOCK_SCOPE);
+    assert.strictEqual(optionsGrammar().scopeName, OPTIONS_SCOPE);
+    // Ctrl+/ toggles a # comment, and an options file's types match their
+    // brackets.
+    assert.deepStrictEqual(readJson('language-configuration-hash.json'), {
+        comments: { lineComment: '#' },
+        brackets: [['[', ']'], ['(', ')']],
+    });
+});
+
+check('the lock grammar colours every line of the repository\'s locks', () => {
+    const locks = trackedFiles((file) => path.basename(file) === 'rig.lock');
+    assert.ok(locks.length >= 26, `only ${locks.length} locks`);
+    // The two that rig refuses for a word of their own: a format it doesn't
+    // read, and a checksum too short.
+    const refused = {
+        'tests/projects/bad_lock/rig.lock': ['2'],
+        'tests/projects/bad_dependency/rig.lock': ['sha256-AB'],
+    };
+    for (const file of locks) {
+        const name = path.relative(root, file).replace(/\\/g, '/');
+        const lines = tokenizeLock(fs.readFileSync(file, 'utf8'));
+        assert.deepStrictEqual(invalidWords(lines, LOCK.invalid, name), refused[name] || [], `${name}'s invalid words`);
+    }
+});
+
+check('the lock grammar colours a lock\'s words', () => {
+    const json = `json  https://github.com/WoozChucky/rig-json  v0.1.0  ${SUM}`;
+    // `json` again in the URL's rig-json.
+    assertScopes(json, {
+        json: [LOCK.name, LOCK.url],
+        'https://github.com/WoozChucky/rig-json': LOCK.url,
+        'v0.1.0': LOCK.tag,
+        [SUM]: LOCK.checksum,
+    }, tokenizeLock);
+    assertScopes(`${json}  via chess,json`, {
+        json: [LOCK.name, LOCK.url, LOCK.name],
+        chess: LOCK.name,
+        via: LOCK.via,
+        ',': LOCK.comma,
+        [SUM]: LOCK.checksum,
+    }, tokenizeLock);
+    assertScopes('# rig.lock: written by rig get; commit it\nrig.lock 1\nmodule shapes', {
+        written: LOCK.comment,
+        'rig.lock': [LOCK.comment, LOCK.format],
+        1: LOCK.version,
+        module: LOCK.module,
+        shapes: LOCK.name,
+    }, tokenizeLock);
+    // Leading blanks and tabs are a blank's, as rig reads them.
+    assertScopes(`\t lib\thttps://h/o/r v1 ${SUM}  `, { lib: LOCK.name, v1: LOCK.tag, [SUM]: LOCK.checksum }, tokenizeLock);
+
+    // The gitea marker, taken only with a tag and a checksum after it;
+    // otherwise gitea is the tag. A file:// URL can't have it.
+    assertScopes(`x https://h/o/r gitea v1 ${SUM}`, { gitea: LOCK.gitea, v1: LOCK.tag, x: LOCK.name }, tokenizeLock);
+    assertScopes(`x https://h/o/r gitea v1 ${SUM} via y`, { gitea: LOCK.gitea, v1: LOCK.tag, y: LOCK.name }, tokenizeLock);
+    assertScopes(`x https://h/o/r gitea ${SUM}`, { gitea: LOCK.tag, [SUM]: LOCK.checksum }, tokenizeLock);
+    assertScopes(`x file://h/o/r gitea v1 ${SUM}`, { gitea: LOCK.invalid, v1: LOCK.tag, 'file://h/o/r': LOCK.url }, tokenizeLock);
+
+    // A library may be named module: its line is a dependency's.
+    assertScopes(`module https://h/o/rig-module v1 ${SUM}`, { module: [LOCK.name, LOCK.url] }, tokenizeLock);
+    // A module line with more than its name is wrong throughout; a
+    // module's name is a module's, never program or Preload.
+    for (const word of ['module', 'shapes', '#', 'mine']) {
+        assertScopes('module shapes # mine', { [word]: LOCK.invalid }, tokenizeLock);
+    }
+    assertScopes('module program', { module: LOCK.module, program: LOCK.invalid }, tokenizeLock);
+    assertScopes('module Preload', { module: LOCK.module, Preload: LOCK.invalid }, tokenizeLock);
+    assertScopes('module x-y', { 'x-y': LOCK.invalid }, tokenizeLock);
+    assertScopes('module', { module: LOCK.invalid }, tokenizeLock);
+
+    // A dependency's name likewise.
+    for (const name of ['x-y', 'program', 'Preload', '_x', '1x']) {
+        assertScopes(`${name} https://h/o/r v1 ${SUM}`, { [name]: LOCK.invalid, v1: LOCK.tag, [SUM]: LOCK.checksum }, tokenizeLock);
+    }
+    assertScopes(`Basic https://h/o/r v1 ${SUM}`, { Basic: LOCK.name }, tokenizeLock);
+
+    // Tags, as lock_tag_is_valid takes them (load.cpp).
+    for (const tag of ['release/1.0', 'v1', 'a./b', 'a@b', 'v1.0-rc.1', 'héllo']) {
+        assertScopes(`lib https://h/o/r ${tag} ${SUM}`, { [tag]: LOCK.tag }, tokenizeLock);
+    }
+    for (const tag of ['a..b', 'v1.lock', 'x/y.lock/z', '.x', 'x/.y', 'x.', '/x', 'x/', 'a//b', '@', 'a@{b', 'a~b', 'a^b', 'a:b', 'a?b', 'a*b', 'a[b', 'a\\b', 'a\x01b', 'a\x7fb']) {
+        assertScopes(`lib https://h/o/r ${tag} ${SUM}`, { [tag]: LOCK.invalid, [SUM]: LOCK.checksum }, tokenizeLock);
+    }
+
+    // Checksums: sha256- and 64 lowercase hex digits.
+    for (const sum of ['sha256-AB', `sha256-${HEX.toUpperCase()}`, `sha256-${HEX}0`, `sha256-${HEX.slice(1)}`, `sha512-${HEX}`]) {
+        assertScopes(`lib https://h/o/r v1 ${sum}`, { [sum]: LOCK.invalid, v1: LOCK.tag }, tokenizeLock);
+    }
+
+    // via's list: module names joined by ','.
+    for (const list of ['a,,b', ',a', 'a,', 'a-b', 'a,program']) {
+        assertScopes(`lib https://h/o/r v1 ${SUM} via ${list}`, { [list]: LOCK.invalid, via: LOCK.via }, tokenizeLock);
+    }
+
+    // A line of no dependency's shape is wrong throughout: a URL rig
+    // doesn't fetch from, five words, a sixth that isn't via.
+    for (const line of [`lib ftp://x v1 ${SUM}`, `lib https://h/o/r v1 ${SUM} x`, `lib https://h/o/r v1 ${SUM} by a`, 'lib https://h/o/r v1']) {
+        for (const word of line.split(' ')) assertScopes(line, { [word]: LOCK.invalid }, tokenizeLock);
+    }
+
+    // The format line: rig.lock and 1.
+    assertScopes('rig.lock 2', { 'rig.lock': LOCK.format, 2: LOCK.invalid }, tokenizeLock);
+    assertScopes('rig.lock 1 x', { 'rig.lock': LOCK.invalid, 1: LOCK.invalid, x: LOCK.invalid }, tokenizeLock);
+
+    // CRLF line breaks and a byte order mark change nothing.
+    const lf = fs.readFileSync(path.join(root, 'tests', 'projects', 'via_dependencies', 'rig.lock'), 'utf8');
+    assert.ok(!lf.includes('\r') && !lf.startsWith('﻿'));
+    const crlf = '﻿' + lf.replace(/\n/g, '\r\n');
+    assert.deepStrictEqual(tokenizeLock(crlf), tokenizeLock(lf));
+    assert.deepStrictEqual(invalidWords(tokenizeLock(crlf), LOCK.invalid, 'via_dependencies with CRLF'), []);
+});
+
+check('the options grammar colours the repository\'s options files and the spec\'s example', () => {
+    const files = trackedFiles((file) => file.endsWith('.options')).map((file) => path.relative(root, file).replace(/\\/g, '/'));
+    assert.deepStrictEqual(files, ['modules/raylib/raylib.options', 'tests/libraries/bindings_program/modules/thing/thing.options']);
+    const spec = fs.readFileSync(path.join(root, 'docs', 'rig-spec.md'), 'utf8');
+    const example = /^```text\n(# raylib's options\n[\s\S]*?)^```/m.exec(spec);
+    assert.ok(example, 'docs/rig-spec.md has no options file example');
+    assert.strictEqual(example[1].split('\n').filter((l) => l).length, 7);
+    const sources = { 'docs/rig-spec.md': example[1] };
+    for (const file of files) sources[file] = fs.readFileSync(path.join(root, file), 'utf8');
+    for (const [name, source] of Object.entries(sources)) {
+        assert.deepStrictEqual(invalidWords(tokenizeOptions(source), OPTIONS.invalid, name), [], `${name}'s invalid words`);
+    }
+
+    assertScopes(example[1], {
+        raylib: OPTIONS.comment,
+        skip: OPTIONS.option,
+        type: OPTIONS.option,
+        rename: OPTIONS.option,
+        TraceLog: OPTIONS.cName,
+        struct: [OPTIONS.tag, OPTIONS.tag],
+        rAudioBuffer: OPTIONS.cName,
+        IsKeyDown: OPTIONS.cName,
+        key: OPTIONS.parameter,
+        KeyboardKey: OPTIONS.type,
+        GetKeyPressed: OPTIONS.cName,
+        return: OPTIONS.result,
+        CloseWindow: OPTIONS.cName,
+        close_window: OPTIONS.rigName,
+        stat: OPTIONS.cName,
+        stat_t: OPTIONS.rigName,
+    }, tokenizeOptions);
+    assertScopes(sources['tests/libraries/bindings_program/modules/thing/thing.options'], {
+        thing_skipped: OPTIONS.cName,
+        thing_old_name: OPTIONS.cName,
+        thing_new_name: OPTIONS.rigName,
+        thing_key_typed: OPTIONS.cName,
+        KeyboardKey: OPTIONS.type,
+    }, tokenizeOptions);
+
+    assertScopes('type IsKeyDown.key KeyboardKey', {
+        type: OPTIONS.option,
+        IsKeyDown: OPTIONS.cName,
+        '.': OPTIONS.accessor,
+        key: OPTIONS.parameter,
+        KeyboardKey: OPTIONS.type,
+    }, tokenizeOptions);
+    assertScopes('type GetKeyPressed.return KeyboardKey', { return: OPTIONS.result, GetKeyPressed: OPTIONS.cName }, tokenizeOptions);
+    assertScopes('type SetTraceLogCallback.callback (level:s32,text:*u8)->bool#c_call', {
+        SetTraceLogCallback: OPTIONS.cName,
+        callback: OPTIONS.parameter,
+        '(': OPTIONS.punctuation,
+        ')': OPTIONS.punctuation,
+        ':': [OPTIONS.punctuation, OPTIONS.punctuation],
+        ',': OPTIONS.punctuation,
+        s32: OPTIONS.type,
+        '*': OPTIONS.operator,
+        u8: OPTIONS.type,
+        '->': OPTIONS.operator,
+        bool: OPTIONS.type,
+        '#c_call': OPTIONS.directive,
+    }, tokenizeOptions);
+    assertScopes('type Image.data [4]u8', { '[': OPTIONS.punctuation, 4: OPTIONS.number, ']': OPTIONS.punctuation, u8: OPTIONS.type }, tokenizeOptions);
+    assertScopes('type Model.meshes *J.Mesh', { J: OPTIONS.type, Mesh: OPTIONS.type, '*': OPTIONS.operator }, tokenizeOptions);
+    assertScopes('rename struct stat stat_t', { struct: OPTIONS.tag, stat: OPTIONS.cName, stat_t: OPTIONS.rigName }, tokenizeOptions);
+    assertScopes('skip union u', { union: OPTIONS.tag, u: OPTIONS.cName }, tokenizeOptions);
+    assertScopes('  skip\tenum e  ', { enum: OPTIONS.tag, e: OPTIONS.cName }, tokenizeOptions);
+    // A C name may be a Rig keyword, but never a tag's keyword.
+    assertScopes('skip context', { skip: OPTIONS.option, context: OPTIONS.cName }, tokenizeOptions);
+    assertScopes('skip struct', { struct: OPTIONS.invalid }, tokenizeOptions);
+    assertScopes('rename enum x', { enum: OPTIONS.invalid, x: OPTIONS.rigName }, tokenizeOptions);
+    assertScopes('type struct.x T', { 'struct.x': OPTIONS.invalid }, tokenizeOptions);
+
+    // A word that's wrong in a line of an option's shape.
+    assertScopes('skip x-y', { 'x-y': OPTIONS.invalid }, tokenizeOptions);
+    assertScopes('rename a b-c', { a: OPTIONS.cName, 'b-c': OPTIONS.invalid }, tokenizeOptions);
+    for (const member of ['f', 'f.x.y', 'f.', '.x', '1f.x']) {
+        assertScopes(`type ${member} T`, { [member]: OPTIONS.invalid, T: OPTIONS.type }, tokenizeOptions);
+    }
+    // A Rig type's characters, as bindings_is_type_text takes them; its
+    // brackets' matching, and where its ',' and ':' are, are rig's to judge.
+    for (const rigType of ['s32;', 'a-b', 'a>b', '-', '#run', '#c_callx', '"x"', '{}']) {
+        assertScopes(`type f.x ${rigType}`, { [rigType]: OPTIONS.invalid, f: OPTIONS.cName }, tokenizeOptions);
+    }
+
+    // A line of no option's shape is wrong throughout.
+    for (const line of ['skp TraceLog', 'skip', 'rename a', 'skip a b', 'type f.x', 'type f.x T U', 'rename a b c']) {
+        for (const word of line.split(' ')) assertScopes(line, { [word]: OPTIONS.invalid }, tokenizeOptions);
     }
 });
 

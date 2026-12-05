@@ -1,8 +1,8 @@
 {
     "name": "rig-language",
     "displayName": "Rig",
-    "description": "The Rig programming language: syntax highlighting, snippets, errors as you type, build and run commands, debugging",
-    "version": "0.15.0",
+    "description": "The Rig programming language: syntax highlighting (rig.lock and options files too), snippets, errors as you type, build and run commands, debugging",
+    "version": "0.16.0",
     "publisher": "woozchucky",
     "license": "MIT",
     "homepage": "https://woozchucky.github.io/rig/",
@@ -212,6 +212,26 @@
                     ".rig"
                 ],
                 "configuration": "./language-configuration.json"
+            },
+            {
+                "id": "rig-lock",
+                "aliases": [
+                    "Rig Lock"
+                ],
+                "filenames": [
+                    "rig.lock"
+                ],
+                "configuration": "./language-configuration-hash.json"
+            },
+            {
+                "id": "rig-options",
+                "aliases": [
+                    "Rig Bindings Options"
+                ],
+                "extensions": [
+                    ".options"
+                ],
+                "configuration": "./language-configuration-hash.json"
             }
         ],
         "grammars": [
@@ -219,6 +239,16 @@
                 "language": "rig",
                 "scopeName": "source.rig",
                 "path": "./syntaxes/rig.tmLanguage.json"
+            },
+            {
+                "language": "rig-lock",
+                "scopeName": "source.rig-lock",
+                "path": "./syntaxes/rig-lock.tmLanguage.json"
+            },
+            {
+                "language": "rig-options",
+                "scopeName": "source.rig-options",
+                "path": "./syntaxes/rig-options.tmLanguage.json"
             }
         ],
         "snippets": [
