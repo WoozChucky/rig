@@ -3047,8 +3047,8 @@ reset();
 // made, by name, each a Map from a document's uri (as a string) to its
 // diagnostics, the file system watchers it made (and those made since),
 // the output channels it made, by name (each writes its lines to
-// stub.output), the tree data providers of the views it made, by the
-// view's id, and its context.
+// stub.output), the tree data providers of the views it made, and the
+// options each was made with, by the view's id, and its context.
 const activated = {
     listeners: {},
     taskProvider: null,
@@ -3057,6 +3057,7 @@ const activated = {
     watchers: [],
     channels: {},
     treeViews: {},
+    treeViewOptions: {},
     context: null,
 };
 
@@ -3354,9 +3355,11 @@ const vscodeStub = {
             activated.channels[name] = channel;
             return channel;
         },
-        // The view's tree data provider is recorded, by the view's id.
+        // The view's tree data provider is recorded, by the view's id, and
+        // the options it was made with.
         createTreeView: (id, options) => {
             activated.treeViews[id] = options.treeDataProvider;
+            activated.treeViewOptions[id] = options;
             return { dispose() {} };
         },
         onDidChangeActiveTextEditor: listen('activeEditor'),
@@ -5343,6 +5346,9 @@ check('package.json shows Rig Libraries in the Explorer in a Rig workspace', () 
         },
     ]);
     assert.deepStrictEqual(registered('createTreeView'), ['rigLibraries']);
+    // Its title bar has Collapse All.
+    librariesView();
+    assert.strictEqual(activated.treeViewOptions.rigLibraries.showCollapseAll, true);
     // The untrusted workspace's description says what the view still does.
     assert.match(p.capabilities.untrustedWorkspaces.description, /librar/);
 });
@@ -5418,13 +5424,17 @@ check('the view shows when the extension starts in a Rig workspace or with a Rig
     const libraries = activated.treeViews.rigLibraries;
     const channel = activated.channels.Rig;
     const commands = { ...stub.registered };
+    // Every watcher each activation made, disposed of with it.
+    const made = [];
     const start = async () => {
         const context = { subscriptions: [] };
+        const first = activated.watchers.length;
         try {
             activate(context);
             await settle();
         } finally {
             for (const subscription of context.subscriptions) subscription.dispose();
+            made.push(...activated.watchers.slice(first));
             // The first activation's are the ones the other checks read
             // and run: its view's commands act on its view.
             activated.collections.rig = collection;
@@ -5456,6 +5466,12 @@ check('the view shows when the extension starts in a Rig workspace or with a Rig
         stub.documents = [{ uri: fileUri(path.join(dir, 'notes.txt')), languageId: 'plaintext' }];
         await start();
         assert.strictEqual(relevant(), undefined, 'no Rig file');
+        // The view's watchers among them: of every lock in the folders,
+        // and of the project outside them, the .rig file's.
+        const names = made.map((w) => w.name);
+        assert.ok(names.includes('**/rig.lock'), names.join(', '));
+        assert.ok(names.includes(`${path.join(dir, 'project')}|rig.lock`), names.join(', '));
+        for (const watcher of made) assert.ok(watcher.disposed, `${watcher.name} outlives its activation`);
     });
     reset();
     librariesView().refresh();
@@ -5561,17 +5577,27 @@ check('the view shows the lock\'s libraries, with via libraries under each that 
         assert.strictEqual(jsonItem.collapsibleState, vscodeStub.TreeItemCollapsibleState.Expanded);
         // Its tooltip: where it's from, its tag and checksum, and its line.
         assert.strictEqual(jsonItem.tooltip, `${json.url}\ntag v0.1.0, checksum ${json.checksum}\nrig.lock line 4`);
-        // A via library's names the libraries that need it.
+        // A via library's names the libraries that need it; one not in the
+        // cache says where it was looked for, and what to do.
+        const dependency = (name) => libraries().parseLock(Buffer.from(text)).dependencies.find((d) => d.name === name);
+        const utf8Line = dependency('utf8');
         const utf8 = shownItem(view, 'utf8').item;
         assert.strictEqual(utf8.id, `${lock}#json/utf8`);
-        assert.ok(
-            utf8.tooltip.includes('utf8 v1.2.0 is needed by json; rig remove takes it out once nothing needs it'),
+        assert.strictEqual(
             utf8.tooltip,
+            'utf8 v1.2.0 is needed by json; rig remove takes it out once nothing needs it\n' +
+                `${utf8Line.url}\ntag v1.2.0, checksum ${utf8Line.checksum}\nrig.lock line 6\n` +
+                `'utf8' (v1.2.0) is not in the cache, at ${path.join(cache, utf8Line.checksum)}: ` +
+                'Fetch Libraries (the view\'s refresh button) puts it there',
         );
-        // One not in the cache says where it was looked for, and what to do.
+        const sneakyLine = dependency('sneaky');
         const sneaky = shownItem(view, 'sneaky').item;
-        assert.match(sneaky.tooltip, /not in the cache, at .*: Fetch Libraries \(the view's refresh button\) puts it there/);
-        assert.ok(sneaky.tooltip.includes(cache), sneaky.tooltip);
+        assert.strictEqual(
+            sneaky.tooltip,
+            `${sneakyLine.url}\ntag v1.0.0, checksum ${sneakyLine.checksum}\nrig.lock line 5\n` +
+                `'sneaky' (v1.0.0) is not in the cache, at ${path.join(cache, sneakyLine.checksum)}: ` +
+                'Fetch Libraries (the view\'s refresh button) puts it there',
+        );
         assert.ok(sneaky.iconPath.color instanceof ThemeColor, 'the warning icon has no colour');
 
         // The ids are each an item's own, as VS Code needs.
@@ -5712,6 +5738,7 @@ check('with no rig.lock the view is empty and says so', async () => {
 
 check('the view follows the active editor and the lock', async () => {
     const view = librariesView();
+    const firstWatcher = activated.watchers.length;
     const line = (name, digit) => `${name} https://h/o/rig-${name} v1 ${sum(digit)}\n`;
     let changes = 0;
     view.onDidChangeTreeData(() => changes++);
@@ -5756,8 +5783,9 @@ check('the view follows the active editor and the lock', async () => {
         ]);
         assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
         // Each is a folder's own, which **/rig.lock watches: no watcher
-        // of its own.
-        const ownWatchers = () => activated.watchers.filter((w) => w.name.endsWith('|rig.lock') && !w.disposed);
+        // of its own. (Of those made by this check's view, not another's.)
+        const ownWatchers = () =>
+            activated.watchers.slice(firstWatcher).filter((w) => w.name.endsWith('|rig.lock') && !w.disposed);
         assert.deepStrictEqual(ownWatchers().map((w) => w.name), []);
 
         // A project outside every folder, the active file's, is named by
@@ -5954,6 +5982,9 @@ check('the view lists libraries in an untrusted workspace', async () => {
 //   got that far;
 // - for one holding `killed`, it sends itself SIGTERM, which ends it on
 //   Linux as a signal would end rig (the checks use it there only);
+// - for one holding `split`, an error line ending in '…', a character of
+//   three bytes in UTF-8, written in two parts 100 ms apart, split after
+//   its first byte, so that the extension reads it in two; status 1;
 // - otherwise, `added json v0.1.0` from get, `removed NAME v0.1.0` from
 //   remove, and from fetch the text of fetched.txt when there's one, else
 //   nothing, status 0.
@@ -5977,6 +6008,12 @@ if (target.includes('nothere')) {
     setTimeout(() => fs.appendFileSync('actions-answered.log', JSON.stringify({ cwd: process.cwd(), args }) + '\\n'), 5000);
 } else if (target.includes('killed')) {
     process.kill(process.pid, 'SIGTERM');
+} else if (target.includes('split')) {
+    const text = Buffer.from('rig: error: split\\u2026\\r\\n');
+    const cut = text.indexOf(0xe2) + 1;
+    process.stderr.write(text.subarray(0, cut));
+    setTimeout(() => process.stderr.write(text.subarray(cut)), 100);
+    process.exitCode = 1;
 } else if (args[0] === 'get') {
     say(process.stdout, 'added json v0.1.0');
 } else if (args[0] === 'remove') {
@@ -6385,6 +6422,13 @@ check('a failing action shows rig\'s error, and Show Output', async () => {
         await addLibrary();
         assert.deepStrictEqual(stub.errors, ['Rig: rig get failed (status 2); see the output channel Rig.']);
 
+        // A character rig's output has split across two reads is whole.
+        stub.errors = [];
+        stub.inputs = ['file://split@v1', ''];
+        await addLibrary();
+        assert.deepStrictEqual(stub.errors, ['Rig: split…']);
+        assert.ok(stub.output.includes('rig: error: split…'), stub.output.join('\n'));
+
         // No rig: the button to the setting, and nothing runs.
         stub.errors = [];
         stub.compilerPath = path.join(dir, 'no-such-rig');
@@ -6392,7 +6436,7 @@ check('a failing action shows rig\'s error, and Show Output', async () => {
         assert.strictEqual(stub.errors.length, 1, stub.errors.join('\n'));
         assert.match(stub.errors[0], /^Rig: .*rig\.compilerPath/);
         assert.deepStrictEqual(stub.errorButtons[stub.errorButtons.length - 1], ['Open Settings']);
-        assert.strictEqual(actions(dir).length, 2);
+        assert.strictEqual(actions(dir).length, 3);
 
         // A rig Node can't start: said as the other commands say it.
         await withUnstartable(dir, async (program) => {
@@ -6483,6 +6527,18 @@ check('the lock as an action left it doesn\'t check the open files again', async
             fs.writeFileSync(lock, ACTIONS_LOCK);
             changed();
             await until('the open files checked once more', () => rechecks === 3);
+
+            // Another project's lock, changed to the text the action left
+            // in this one, as a terminal's rig remove might: a change, and
+            // so checked again.
+            stub.inputs = ['file://x@v1', ''];
+            await addLibrary();
+            assert.strictEqual(rechecks, 4);
+            const other = path.join(dir, 'other', 'rig.lock');
+            fs.mkdirSync(path.dirname(other));
+            fs.writeFileSync(other, ACTIONS_LOCK);
+            fire('watch:change:**/rig.lock', fileUri(other));
+            await until('the open files checked again for another lock', () => rechecks === 5);
             await rigsEnded();
         });
     } finally {
@@ -6557,6 +6613,7 @@ check('disposing of the view ends an action\'s rig, and nothing follows', async 
     await withActions(async (dir) => {
         const context = { subscriptions: [] };
         const showInputBox = vscodeStub.window.showInputBox;
+        const first = activated.watchers.length;
         try {
             activate(context);
             // An open file, which a check after the action would check.
@@ -6579,6 +6636,7 @@ check('disposing of the view ends an action\'s rig, and nothing follows', async 
             // no line break, is written only once its output ends.
             await until('rig\'s first line', () => stub.output.includes('starting'));
             for (const subscription of context.subscriptions) subscription.dispose();
+            for (const watcher of activated.watchers.slice(first)) assert.ok(watcher.disposed, `${watcher.name} outlives the view`);
             delete stub.contexts['rig.libraries.state'];
             await adding;
             stub.inputs = [''];

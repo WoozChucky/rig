@@ -50,6 +50,8 @@
 //   there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set                (Windows)
 //   there's no cache directory: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set        (Linux)
 // a relative LOCALAPPDATA, XDG_CACHE_HOME or HOME counting as not set.
+// The VS Code extension repeats these rules and messages (cacheDirectory
+// in editors/vscode/libraries.js): a change here goes there too.
 bool cache_directory_from(Arena *a, bool windows, String rig_cache, String local_app_data, String xdg_cache_home,
                           String home, String *directory, String *why);
 

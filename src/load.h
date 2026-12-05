@@ -408,7 +408,9 @@ bool project_find_in(Arena *a, String directory, Project *project, String *why);
 //   LOCK:LINE: 'j2' is file://x at v1, which is 'json' at line 3; a library has one name in a project
 //   LOCK:LINE: 'j2' has the files of 'json', at line 3, its checksum the same; a library has one name in a project
 // The words are shown as load_shown_name shows a name. own_module and the
-// dependencies are copied into the arena; *why is in it.
+// dependencies are copied into the arena; *why is in it. The VS Code
+// extension's lock reader (editors/vscode/libraries.js) is a copy of this,
+// check by check and message by message: a change here goes there too.
 bool project_read_lock(Arena *a, String lock_path, String text, Project *project, String *why);
 
 // Whether `tag` is a tag's name, by git's rules for a ref's (git
