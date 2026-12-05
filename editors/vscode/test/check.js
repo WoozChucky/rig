@@ -578,6 +578,9 @@ function lockRefusals() {
         // Its tag.
         [head + line('json', 'https://h/o', 'v\xff', sum('a')), 3, "the line's tag isn't UTF-8"],
         [head + line('json', 'https://h/o', 'v\xf4\x90\x80\x80', sum('a')), 3, "the line's tag isn't UTF-8"],  // past U+10FFFF
+        [head + line('json', 'https://h/o', 'v\xc3', sum('a')), 3, "the line's tag isn't UTF-8"],              // cut short
+        [head + line('json', 'https://h/o', 'v\xe0\x80\x80', sum('a')), 3, "the line's tag isn't UTF-8"],      // overlong
+        [head + line('json', 'https://h/o', 'v\xf0\x80\x80\x80', sum('a')), 3, "the line's tag isn't UTF-8"],  // overlong
         [head + line('json', 'https://h/o', 'a..b', sum('a')), 3, "'a..b' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'v1.lock', sum('a')), 3, "'v1.lock' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'x/.y', sum('a')), 3, "'x/.y' isn't a tag's name"],
@@ -602,19 +605,88 @@ function lockRefusals() {
             "'b' is https://h/o/r at v1, which is 'a' at line 3; a library has one name in a project"],
         [head + line('a', 'https://h/o/r', 'v1', sum('a')) + line('b', 'https://h/o/s', 'v1', sum('a')), 4,
             "'b' has the files of 'a', at line 3, its checksum the same; a library has one name in a project"],
+        // Two mistakes: rig names the one it checks first, so these pin its
+        // order.
+        [head + 'x-y https://h/o v1\n', 3, shape],
+        [head + line('x-y', 'ftp://x', 'v1', sum('a')), 3, "'x-y' isn't a module's name"],
+        [head + line('Preload', 'https://h/o', 'v1', 'sha256-AB'), 3, "'Preload' is always rig's, so no dependency can be named so"],
+        [head + 'module shapes\n' + line('shapes', 'ftp://x', 'v1', sum('a')), 4, "'shapes' is the project's own module, so no dependency can be named so"],
+        [head + `json file://\xff gitea v1 ${sum('a')}\n`, 3, "'gitea' marks a Gitea or Forgejo server's https:// URL, not a file:// one"],
+        [head + line('json', 'https://h/\xff', 'v\xff', sum('a')), 3, "the line's URL isn't UTF-8"],
+        [head + line('json', 'https://h/o', '\xff..', sum('a')), 3, "the line's tag isn't UTF-8"],
+        [head + line('json', 'https://h/o', 'v\xff', sum('a'), 'a-b'), 3, "the line's tag isn't UTF-8"],
+        [head + line('json', 'https://h/o', 'a..b', 'sha256-AB'), 3, "'a..b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'v1', 'sha256-AB', 'a,,b'), 3, "'sha256-AB' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"],
+        [head + json + json, 4, "'json' is in rig.lock twice; it's first at line 3"],
+        [head + line('lib', 'https://h/o/a', 'v1', sum('a')) + line('LIB', 'https://h/o/a', 'v1', sum('a')), 4,
+            "'LIB' differs from 'lib', at line 3, only in case; names in a lock must differ in more, as Windows holds modules/LIB and modules/lib as one"],
+        [head + line('a', 'https://h/o/r', 'v1', sum('a')) + line('b', 'https://h/o/r', 'v1', sum('a')), 4,
+            "'b' is https://h/o/r at v1, which is 'a' at line 3; a library has one name in a project"],
+        // The earlier lines in order, each with every check: the first
+        // line's library before the second line's name.
+        [head + line('a', 'https://h/o/r', 'v1', sum('a')) + line('b', 'https://h/o/s', 'v1', sum('b')) +
+            line('b', 'https://h/o/r', 'v1', sum('c')), 5,
+            "'b' is https://h/o/r at v1, which is 'a' at line 3; a library has one name in a project"],
+    ];
+}
+
+// Locks rig reads, as [text, parsed]: the text as bytes, as above, and
+// parseLock's answer. A line's words are separated by spaces, tabs and CRs,
+// anywhere; a BOM first is skipped; lines may come in any order.
+function lockAcceptances() {
+    const json = (more) => ({ name: 'json', url: 'https://h/o/rig-json', gitea: false, tag: 'v1', checksum: sum('a'), via: [], line: 2, ...more });
+    const one = (more) => ({ ownModule: null, dependencies: [json(more)] });
+    return [
+        [`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`, one()],
+        [`\xef\xbb\xbfrig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`, one()],
+        [`rig.lock 1\r\njson https://h/o/rig-json v1 ${sum('a')}\r\n`, one()],
+        [`rig.lock\r1\njson\rhttps://h/o/rig-json\rv1\r${sum('a')}\n`, one()],
+        [`\trig.lock\t1\njson\thttps://h/o/rig-json \t v1\t${sum('a')}\t`, one()],
+        [`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}`, one()],
+        [`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')} via a,b`, one({ via: ['a', 'b'] })],
+        // gitea is the marker only when a tag and a checksum follow it.
+        [`rig.lock 1\njson https://h/o/rig-json gitea ${sum('a')}\n`, one({ tag: 'gitea' })],
+        [`rig.lock 1\njson https://h/o/rig-json gitea v1 ${sum('a')}\n`, one({ gitea: true })],
+        [`rig.lock 1\njson https://h/o/rig-json gitea v1 ${sum('a')} via a\n`, one({ gitea: true, via: ['a'] })],
+        // A library may be named module: its line is a dependency's.
+        [`rig.lock 1\nmodule https://h/o/rig-module v1 ${sum('a')}\n`,
+            { ownModule: null, dependencies: [json({ name: 'module', url: 'https://h/o/rig-module' })] }],
+        // Comments and blank lines count as lines; the own module, then the
+        // dependencies in the order they're written.
+        [`# x\nrig.lock 1\n#y\nmodule shapes\n\nz https://h/o/z v2 ${sum('b')} via a\n# z\na https://h/o/a v1 ${sum('a')}\n`, {
+            ownModule: 'shapes',
+            dependencies: [
+                { name: 'z', url: 'https://h/o/z', gitea: false, tag: 'v2', checksum: sum('b'), via: ['a'], line: 6 },
+                { name: 'a', url: 'https://h/o/a', gitea: false, tag: 'v1', checksum: sum('a'), via: [], line: 8 },
+            ],
+        }],
+        // A lock with no line but its format's names no library.
+        ['rig.lock 1\n', { ownModule: null, dependencies: [] }],
+        // Its strings are UTF-8, of 2, 3 and 4 bytes a character, decoded
+        // for showing.
+        [`rig.lock 1\njson https://h/\xc3\xa9 caf\xc3\xa9 ${sum('a')}\n`, one({ url: 'https://h/é', tag: 'café' })],
+        [`rig.lock 1\njson https://h/o/rig-json v1-\xe2\x82\xac ${sum('a')}\n`, one({ tag: 'v1-€' })],
+        [`rig.lock 1\njson https://h/o/rig-json v1-\xf0\x9f\x9a\x80 ${sum('a')}\n`, one({ tag: 'v1-🚀' })],
     ];
 }
 
 check('the lock parser reads every lock of the repository as rig does', () => {
     const { parseLock } = libraries();
+    // 26 when this was written; more may come, none should go unseen.
     const locks = repositoryLocks();
-    assert.ok(locks.length >= 20, `only ${locks.length} locks found`);
+    assert.ok(locks.length >= 26, `only ${locks.length} locks found`);
+    let refusedCount = 0;
     for (const lock of locks) {
         const parsed = parseLock(fs.readFileSync(lock));
         const refused = refusedLock(lock);
-        if (refused) assert.deepStrictEqual(parsed, { error: refused }, lock);
-        else assert.ok(!parsed.error, `${lock}:${parsed.error && parsed.error.line}: ${parsed.error && parsed.error.message}`);
+        if (refused) {
+            assert.deepStrictEqual(parsed, { error: refused }, lock);
+            refusedCount++;
+        } else {
+            assert.ok(!parsed.error, `${lock}:${parsed.error && parsed.error.line}: ${parsed.error && parsed.error.message}`);
+        }
     }
+    assert.strictEqual(refusedCount, Object.keys(REFUSED_LOCKS).length, 'a lock rig refuses went unfound');
     const via = parseLock(fs.readFileSync(path.join(root, 'tests', 'projects', 'via_dependencies', 'rig.lock')));
     assert.strictEqual(via.ownModule, null);
     assert.deepStrictEqual(via.dependencies.map((d) => [d.name, d.via]), [['bytes', ['json']], ['json', []], ['sneaky', []], ['utf8', ['json']]]);
@@ -637,40 +709,10 @@ check('the lock parser refuses what rig refuses, with rig\'s message', () => {
         assert.deepStrictEqual(parseLock(Buffer.from(text, 'latin1')), { error: { line, message } }, JSON.stringify(text));
     }
 
-    // And what it reads, as rig reads it: a line's words are separated by
-    // spaces, tabs and CRs, anywhere; a BOM first is skipped; lines may come
-    // in any order.
-    const read = (text) => parseLock(Buffer.from(text, 'latin1'));
-    const json = (more) => ({ name: 'json', url: 'https://h/o/rig-json', gitea: false, tag: 'v1', checksum: sum('a'), via: [], line: 2, ...more });
-    const one = (more) => ({ ownModule: null, dependencies: [json(more)] });
-    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`), one());
-    assert.deepStrictEqual(read(`\xef\xbb\xbfrig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`), one());
-    assert.deepStrictEqual(read(`rig.lock 1\r\njson https://h/o/rig-json v1 ${sum('a')}\r\n`), one());
-    assert.deepStrictEqual(read(`rig.lock\r1\njson\rhttps://h/o/rig-json\rv1\r${sum('a')}\n`), one());
-    assert.deepStrictEqual(read(`\trig.lock\t1\njson\thttps://h/o/rig-json \t v1\t${sum('a')}\t`), one());
-    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}`), one());
-    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')} via a,b`), one({ via: ['a', 'b'] }));
-    // gitea is the marker only when a tag and a checksum follow it.
-    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json gitea ${sum('a')}\n`), one({ tag: 'gitea' }));
-    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json gitea v1 ${sum('a')}\n`), one({ gitea: true }));
-    assert.deepStrictEqual(read(`rig.lock 1\njson https://h/o/rig-json gitea v1 ${sum('a')} via a\n`), one({ gitea: true, via: ['a'] }));
-    // A library may be named module: its line is a dependency's.
-    assert.deepStrictEqual(read(`rig.lock 1\nmodule https://h/o/rig-module v1 ${sum('a')}\n`),
-        { ownModule: null, dependencies: [json({ name: 'module', url: 'https://h/o/rig-module' })] });
-    // Comments and blank lines count as lines; the own module, then the
-    // dependencies in the order they're written.
-    assert.deepStrictEqual(read(`# x\nrig.lock 1\n#y\nmodule shapes\n\nz https://h/o/z v2 ${sum('b')} via a\n# z\n${'a'} https://h/o/a v1 ${sum('a')}\n`), {
-        ownModule: 'shapes',
-        dependencies: [
-            { name: 'z', url: 'https://h/o/z', gitea: false, tag: 'v2', checksum: sum('b'), via: ['a'], line: 6 },
-            { name: 'a', url: 'https://h/o/a', gitea: false, tag: 'v1', checksum: sum('a'), via: [], line: 8 },
-        ],
-    });
-    // A lock with no line but its format's names no library.
-    assert.deepStrictEqual(read('rig.lock 1\n'), { ownModule: null, dependencies: [] });
-    // Its strings are UTF-8, decoded for showing.
-    assert.strictEqual(read(`rig.lock 1\njson https://h/\xc3\xa9 caf\xc3\xa9 ${sum('a')}\n`).dependencies[0].url, 'https://h/é');
-    assert.strictEqual(read(`rig.lock 1\njson https://h/\xc3\xa9 caf\xc3\xa9 ${sum('a')}\n`).dependencies[0].tag, 'café');
+    // And what it reads, as rig reads it.
+    for (const [text, parsed] of lockAcceptances()) {
+        assert.deepStrictEqual(parseLock(Buffer.from(text, 'latin1')), parsed, JSON.stringify(text));
+    }
 });
 
 // The parser against the real rig: each lock, written into a project of
@@ -692,6 +734,7 @@ check('the lock parser and rig agree on every lock', () => {
         const texts = [
             ...repositoryLocks().map((file) => [file, fs.readFileSync(file)]),
             ...lockRefusals().map(([text]) => [JSON.stringify(text), Buffer.from(text, 'latin1')]),
+            ...lockAcceptances().map(([text]) => [JSON.stringify(text), Buffer.from(text, 'latin1')]),
         ];
         for (const [what, bytes] of texts) {
             fs.writeFileSync(lock, bytes);
@@ -717,11 +760,14 @@ check('the lock parser and rig agree on every lock', () => {
 check('readLock says why a lock can\'t be read', () => {
     const { readLock } = libraries();
     withScratch((dir) => {
+        // Node's reason alone, which is libuv's and the same on every
+        // system, without the code, the call and the path Node adds.
         const lock = path.join(dir, 'rig.lock');
-        const missing = readLock(lock);
-        assert.strictEqual(missing.error.line, 0);
-        assert.match(missing.error.message, /^cannot read '.*rig\.lock': ./);
-        assert.ok(missing.error.message.startsWith(`cannot read '${lock}': `));
+        assert.deepStrictEqual(readLock(lock), { error: { line: 0, message: `cannot read '${lock}': no such file or directory` } });
+        const directory = path.join(dir, 'directory');
+        fs.mkdirSync(directory);
+        assert.deepStrictEqual(readLock(directory),
+            { error: { line: 0, message: `cannot read '${directory}': illegal operation on a directory` } });
         fs.writeFileSync(lock, 'rig.lock 1\nmodule shapes\n');
         assert.deepStrictEqual(readLock(lock), { ownModule: 'shapes', dependencies: [] });
     });
@@ -791,6 +837,15 @@ check('shownProjects shows the active file\'s project, then each folder\'s', () 
         // Two folders in one project: shown once.
         assert.deepStrictEqual(shownProjects({ folders: [nested, at('nested', 'inner')] }), [top]);
         assert.deepStrictEqual(shownProjects({ folders: [at('nested', 'inner'), nested] }), [{ ...top, folder: at('nested', 'inner') }]);
+        // An active file in two folders, one in the other: its project's
+        // folder is the inner one, whichever comes first.
+        const srcFolder = { ...src, folder: at('nested', 'src') };
+        assert.deepStrictEqual(shownProjects({ folders: [nested, at('nested', 'src')], activeFile: at('nested', 'src', 'main.rig') }), [srcFolder]);
+        assert.deepStrictEqual(shownProjects({ folders: [at('nested', 'src'), nested], activeFile: at('nested', 'src', 'main.rig') }), [srcFolder]);
+        // An active file outside every folder, in a folder's project: that
+        // project once, with the folder that leads to it.
+        assert.deepStrictEqual(shownProjects({ folders: [at('nested', 'inner')], activeFile: at('nested', 'top.rig') }),
+            [{ ...top, folder: at('nested', 'inner') }]);
         // Two folders, two projects.
         assert.deepStrictEqual(shownProjects({ folders: [plain, nested] }), [{ directory: plain, lock: null, folder: plain }, top]);
         // An active file outside every folder, under a lock: its project
@@ -820,7 +875,8 @@ check('cacheDirectory follows rig\'s rules on both systems', () => {
     // RIG_CACHE, which must be absolute, before anything else.
     assert.deepStrictEqual(windows({ RIG_CACHE: 'C:\\c', LOCALAPPDATA: 'C:\\L' }), { directory: 'C:\\c' });
     assert.deepStrictEqual(windows({ RIG_CACHE: 'C:/c/' }), { directory: 'C:\\c' });
-    assert.deepStrictEqual(windows({ RIG_CACHE: '\\\\srv\\c' }), { directory: path.win32.resolve('\\\\srv\\c') });
+    // A share's root keeps its separator, as Node writes one.
+    assert.deepStrictEqual(windows({ RIG_CACHE: '\\\\srv\\c' }), { directory: '\\\\srv\\c\\' });
     assert.deepStrictEqual(windows({ RIG_CACHE: 'c', LOCALAPPDATA: 'C:\\L' }), { error: 'RIG_CACHE must be an absolute path, as in C:\\rig-cache' });
     assert.deepStrictEqual(windows({ RIG_CACHE: '\\c' }), { error: 'RIG_CACHE must be an absolute path, as in C:\\rig-cache' });
     assert.deepStrictEqual(windows({ RIG_CACHE: 'C:c' }), { error: 'RIG_CACHE must be an absolute path, as in C:\\rig-cache' });
@@ -857,7 +913,7 @@ function makeDirectoryLink(target, link) {
     return false;
 }
 
-check('treeState tells a tree from a missing one, a file and a link', () => {
+check('treeState tells a tree from a missing one and a file', () => {
     const { treeState } = libraries();
     withScratch((dir) => {
         const cache = { directory: dir };
@@ -874,27 +930,33 @@ check('treeState tells a tree from a missing one, a file and a link', () => {
         assert.deepStrictEqual(treeState(cache, sum('b')), {
             state: 'notDirectory',
             path: at('b'),
-            reason: `not a directory in the cache, at ${at('b')}; delete it and run rig fetch`,
+            reason: `isn't a directory in the cache, at ${at('b')}; delete it and run rig fetch`,
         });
         const cacheError = "there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set";
         assert.deepStrictEqual(treeState({ error: cacheError }, sum('a')), { state: 'noCache', reason: cacheError });
-        // A link to a tree is never followed, by rig or here.
-        if (makeDirectoryLink(at('a'), at('d'))) {
-            assert.deepStrictEqual(treeState(cache, sum('d')), {
-                state: 'link',
-                path: at('d'),
-                reason: `a link in the cache, at ${at('d')}; delete it and run rig fetch`,
-            });
-        } else {
-            console.log('      (no link could be made here, so a link in the cache went unchecked)');
-        }
+    });
+});
+
+// A link to a tree is never followed, by rig or here.
+check('treeState tells a link in the cache from a tree', () => {
+    const { treeState } = libraries();
+    withScratch((dir) => {
+        const at = (digit) => path.join(dir, sum(digit));
+        fs.mkdirSync(at('a'));
+        fs.writeFileSync(path.join(at('a'), 'module.rig'), '');
+        if (!makeDirectoryLink(at('a'), at('d'))) throw new Skipped('no link could be made here');
+        assert.deepStrictEqual(treeState({ directory: dir }, sum('d')), {
+            state: 'link',
+            path: at('d'),
+            reason: `is a link in the cache, at ${at('d')}; delete it and run rig fetch`,
+        });
     });
 });
 
 check('libraryTree puts each via library under every direct library that needs it', () => {
     const { parseLock, libraryTree } = libraries();
     withScratch((dir) => {
-        const sums = { json: sum('1'), chess: sum('2'), utf8: sum('3'), bytes: sum('4'), orphan: sum('5') };
+        const sums = { json: sum('1'), chess: sum('2'), utf8: sum('3'), bytes: sum('4'), orphan: sum('5'), half: sum('6'), Zed: sum('7') };
         const parsed = parseLock(Buffer.from([
             'rig.lock 1',
             'module shapes',
@@ -903,6 +965,8 @@ check('libraryTree puts each via library under every direct library that needs i
             `orphan https://h/o/rig-orphan v1 ${sums.orphan} via gone`,
             `chess https://h/o/rig-chess v1.1.0 ${sums.chess}`,
             `bytes https://h/o/rig-bytes v1.0.0 ${sums.bytes} via json`,
+            `half https://h/o/rig-half v1 ${sums.half} via json,gone`,
+            `Zed https://h/o/rig-zed v1 ${sums.Zed}`,
             '',
         ].join('\n')));
         assert.ok(!parsed.error, parsed.error && parsed.error.message);
@@ -919,10 +983,13 @@ check('libraryTree puts each via library under every direct library that needs i
                 };
             return { kind: 'library', direct, dependency: named(name), state, children };
         };
+        // By the names' bytes, so Zed before chess; half, which one direct
+        // library needs, is under it and nowhere else.
         assert.deepStrictEqual(libraryTree(parsed, cache), [
             { kind: 'module', name: 'shapes' },
+            library('Zed', true),
             library('chess', true, [library('utf8', false)]),
-            library('json', true, [library('bytes', false), library('utf8', false)]),
+            library('json', true, [library('bytes', false), library('half', false), library('utf8', false)]),
             library('orphan', false),
         ]);
 
@@ -940,7 +1007,7 @@ check('libraryTree puts each via library under every direct library that needs i
             }
         });
         walk(noCache);
-        assert.strictEqual(states.length, 6);
+        assert.strictEqual(states.length, 8);
         for (const state of states) assert.deepStrictEqual(state, { state: 'noCache', reason: 'no cache' });
     });
 });

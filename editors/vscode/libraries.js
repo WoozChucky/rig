@@ -297,19 +297,19 @@ function parseLock(bytes) {
     };
 }
 
-// Node's reason for the failure `e` of a file system call, as the
-// operating system words it: "no such file or directory" of "ENOENT: no
-// such file or directory, open 'X'", which names the call and the file
-// again, or "illegal operation on a directory" of "EISDIR: illegal
-// operation on a directory, read".
+// Node's reason for the failure `e` of a file system call, in libuv's
+// words, which aren't always the system's or rig's: "no such file or
+// directory" of "ENOENT: no such file or directory, open 'X'", which names
+// the call and the file again, or "illegal operation on a directory" of
+// "EISDIR: illegal operation on a directory, read".
 function nodeReason(e) {
     const m = /^[A-Z]+: (.*?), \w+(?: '.*')?$/s.exec(e.message);
     return m ? m[1] : e.message;
 }
 
 // The lock at `lockPath`, read and parsed (parseLock). One that can't be
-// read is an error at line 0, which is no line of it: rig says so as it
-// does, with the operating system's reason.
+// read is an error at line 0, which is no line of it, said as rig says it,
+// with Node's reason.
 function readLock(lockPath) {
     let bytes;
     try {
@@ -358,7 +358,7 @@ function findProject(directory) {
 // paths) and the file of the active editor, `activeFile`, if any, in order:
 // { directory, lock, folder }, where lock is null when there's none, and
 // folder is the workspace folder the project was found from, absent when
-// none holds it.
+// none leads to it.
 //
 // First the active file's project, when it has one: the file being edited
 // says which project matters most, and a nested project (a folder whose
@@ -369,11 +369,14 @@ function findProject(directory) {
 // rig.lock in the directory it runs in. An active file in no project, with
 // no folder of its own, shows nothing: it has no directory rig get should
 // make a lock in. Each project is shown once, though several folders, or
-// a folder and the active file, are in it.
+// a folder and the active file, are in it; an active file outside every
+// folder whose project a folder is in takes that folder.
 function shownProjects({ folders, activeFile }) {
     const shown = [];
     const add = (project) => {
-        if (!shown.some((other) => other.directory === project.directory)) shown.push(project);
+        const known = shown.find((other) => other.directory === project.directory);
+        if (!known) shown.push(project);
+        else if (known.folder === undefined && project.folder !== undefined) known.folder = project.folder;
     };
     // The innermost folder holding `file`, when a folder holds another.
     const folderOf = (file) => folders.filter((f) => isInside(file, f)).sort((a, b) => b.length - a.length)[0];
@@ -441,10 +444,14 @@ function cacheDirectory(env, platform) {
 //   'noCache'       there's no cache (with no path).
 //
 // The reason, for any state but present, says why a build can't use the
-// tree, as rig says it (locked_module in src/load.cpp) after the library's
-// name and tag, and what to do. The tree is looked at, not followed (lstat),
-// as rig does; whether it has a module.rig is left to rig, as rig fetch
-// never installs one without.
+// tree, and what to do. A link's and a file's are rig's words after the
+// library's name and tag (locked_module in src/load.cpp), and noCache's is
+// rig's message of the cache (cache_directory). A missing tree's is the
+// view's own: rig says to run rig fetch, the view names its Fetch
+// Libraries. The tree is looked at, not followed (lstat), as rig does;
+// whether it has a module.rig is left to rig: rig get never adds a library
+// without one, so a tree whose checksum a lock got from rig get has one; a
+// hand-written line's may not, and the build says so.
 function treeState(cache, checksum) {
     if (cache.error !== undefined) return { state: 'noCache', reason: cache.error };
     const tree = path.join(cache.directory, checksum);
@@ -459,10 +466,10 @@ function treeState(cache, checksum) {
         };
     }
     if (stat.isSymbolicLink()) {
-        return { state: 'link', path: tree, reason: `a link in the cache, at ${tree}; delete it and run rig fetch` };
+        return { state: 'link', path: tree, reason: `is a link in the cache, at ${tree}; delete it and run rig fetch` };
     }
     if (!stat.isDirectory()) {
-        return { state: 'notDirectory', path: tree, reason: `not a directory in the cache, at ${tree}; delete it and run rig fetch` };
+        return { state: 'notDirectory', path: tree, reason: `isn't a directory in the cache, at ${tree}; delete it and run rig fetch` };
     }
     return { state: 'present', path: tree };
 }
