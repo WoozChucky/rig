@@ -227,9 +227,13 @@ if ! (cd "$stage/check" && gdb -batch -nx -iex 'set debuginfod enabled off' -ex 
     exit 1
 fi
 # The build ID, by which other tools pair the two: there, and the same in
-# both. readelf runs on its own first, as above.
+# both. readelf runs on its own first, as above. Of what it says on
+# stderr, one line is dropped: for rig.debug it can't find the program
+# interpreter's name, whose section --only-keep-debug emptied, which is
+# no error of the file's.
 build_id() {
-    notes=$(readelf -n "$1")
+    notes=$(readelf -n "$1" 2> "$stage/readelf.txt") || { cat "$stage/readelf.txt" >&2; return 1; }
+    grep -v 'Unable to find program interpreter name' "$stage/readelf.txt" >&2 || true
     printf '%s\n' "$notes" | sed -n 's/^ *Build ID: *//p'
 }
 rig_id=$(build_id "$stage/check/rig")
