@@ -1,8 +1,9 @@
 // extension.js: the part of Rig's VS Code extension that runs code.
 //
-// The rest of this folder is data VS Code reads by itself: the grammar, the
-// language configuration, the snippets, and the problem matcher `$rig` in
-// package.json. This file adds what needs code:
+// The rest of this folder is data VS Code reads by itself: the grammars
+// (Rig's, rig.lock's and options files'), the two language configurations,
+// the snippets, and in package.json the view's declaration and the problem
+// matcher `$rig`. This file adds what needs code:
 //
 // - a task provider for the task type `rig`, with two tasks: "build current
 //   file" runs `rig build FILE`; "run current file" does the same and then,
@@ -1425,11 +1426,22 @@ function cacheNote(dependency, state) {
     return `${shown} ${state.reason}`;
 }
 
+// Whether `uri` is under a .build directory of its workspace folder (or,
+// in none, of its path), where rig writes what it builds, and where this
+// repository's tests write projects of their own, locks and .rig files
+// among them. The search for the main file skips those too (searchable).
+function inBuildDirectory(uri) {
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    return !searchable(folder ? path.relative(folder.uri.fsPath, uri.fsPath) : uri.fsPath);
+}
+
 // The view "Rig Libraries" (rigLibraries in package.json): VS Code's tree
 // data provider for it. Its elements are { project, node }, a node of
 // libraryTree's in one of the projects shown, with `parent`, the name of the
 // library it's under, for a library under another; or { project } for a
-// project's own node, which the view has only when it shows several.
+// project's own node, which the view has only when it shows several; or
+// { project, node: { kind: 'noLock' } }, the view's own, under the node of
+// a project with no lock.
 //
 // The projects are shownProjects': the active editor's file's, then each
 // workspace folder's. With several, the view has a node for each. With
@@ -1473,17 +1485,23 @@ class LibrariesView {
 
     // Has `watcher`'s every event refresh the view, after the pause.
     watchLock(watcher) {
-        const changed = () => this.lockChanged();
+        const changed = (uri) => this.lockChanged(uri);
         watcher.onDidCreate(changed);
         watcher.onDidChange(changed);
         watcher.onDidDelete(changed);
     }
 
-    // A lock changed on disk. Once its changes have stopped for LOCK_DELAY
-    // ms, the view is refreshed, and the open .rig files are checked again,
-    // since what their #imports find may have changed with it: a rig get
-    // in a terminal, a git pull, an edit.
-    lockChanged() {
+    // The lock at `uri` changed on disk. Once the locks' changes have
+    // stopped for LOCK_DELAY ms, the view is refreshed, and the open .rig
+    // files are checked again, since what their #imports find may have
+    // changed with it: a rig get in a terminal, a git pull, an edit. A lock
+    // under a .build directory is left alone, but for a shown project's
+    // own: rig's tests write hundreds there in a run, none of them a lock
+    // the open files use.
+    lockChanged(uri) {
+        if (inBuildDirectory(uri) && !this.projects.some((p) => samePath(path.join(p.directory, 'rig.lock'), uri.fsPath))) {
+            return;
+        }
         clearTimeout(this.timer);
         this.timer = setTimeout(() => {
             this.timer = undefined;
@@ -1680,8 +1698,13 @@ function activate(context) {
     // package.json): one with a rig.lock or a .rig file, but for those under
     // .build, where rig writes. That's looked for when the extension starts
     // and when workspace folders are added, and seen when such a file is
-    // created or opened. Once shown, the view stays.
+    // created or opened, or was open already when the extension started.
+    // Once shown, the view stays.
     const relevant = () => vscode.commands.executeCommand('setContext', 'rig.libraries.relevant', true);
+    const created = (uri) => {
+        if (!inBuildDirectory(uri)) relevant();
+    };
+    const isRigDocument = (document) => document.languageId === 'rig' || document.languageId === 'rig-lock';
     const lookForRigFiles = () =>
         vscode.workspace.findFiles('**/{rig.lock,*.rig}', '**/.build/**', 1).then(
             (found) => {
@@ -1697,10 +1720,10 @@ function activate(context) {
         rigFiles.onDidDelete((uri) => live.forgetPrograms(uri)),
         libraries,
         vscode.window.createTreeView('rigLibraries', { treeDataProvider: libraries, showCollapseAll: true }),
-        rigFiles.onDidCreate(relevant),
-        libraries.locks.onDidCreate(relevant),
+        rigFiles.onDidCreate(created),
+        libraries.locks.onDidCreate(created),
         vscode.workspace.onDidOpenTextDocument((document) => {
-            if (document.languageId === 'rig' || document.languageId === 'rig-lock') relevant();
+            if (isRigDocument(document)) relevant();
         }),
         // The view shows the active file's project first.
         vscode.window.onDidChangeActiveTextEditor(() => libraries.refresh()),
@@ -1770,8 +1793,10 @@ function activate(context) {
         }),
     );
     // The documents open before the extension started (the one whose
-    // opening started it, among them) had no open event for it.
+    // opening started it, among them) had no open event for it: they're
+    // checked, and a Rig one shows the view, as it would have when opened.
     live.refreshAll();
+    if (vscode.workspace.textDocuments.some(isRigDocument)) relevant();
     lookForRigFiles();
 }
 

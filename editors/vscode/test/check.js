@@ -3138,12 +3138,14 @@ const vscodeStub = {
         // the .rig files under its base, and an exclude argument is recorded
         // but not applied: VS Code would apply it instead of the setting
         // files.exclude. A glob alone is the Libraries view's search of
-        // every folder for a Rig workspace's files, the one glob it takes,
-        // whose exclude, the .build directories, is applied, and its limit.
+        // every folder for a Rig workspace's files, whose exclude, the
+        // .build directories, is applied, and its limit: whatever the glob
+        // and exclude, as an assertion here would only reject the promise,
+        // which the extension takes for a search VS Code couldn't make. The
+        // checks compare stub.searches with the arguments it should be given.
         findFiles: async (include, ...rest) => {
             stub.searches.push([include, ...rest]);
             if (typeof include === 'string') {
-                assert.deepStrictEqual([include, ...rest], ['**/{rig.lock,*.rig}', '**/.build/**', 1]);
                 return stub.folders.flatMap((f) => rigWorkspaceFiles(f.uri.fsPath)).slice(0, rest[1]).map(fileUri);
             }
             const base = include.base.uri ? include.base.uri.fsPath : include.base.fsPath;
@@ -5221,6 +5223,9 @@ check('the view shows in a workspace with a rig.lock or a .rig file', async () =
             fire('folders', { added: stub.folders, removed: [] });
             await until('the search', () => stub.searches.length > 0);
             await settle();
+            // Every folder at once, for one such file, but for those under
+            // .build.
+            assert.deepStrictEqual(stub.searches, [['**/{rig.lock,*.rig}', '**/.build/**', 1]]);
         };
         await folderAdded('plain');
         assert.strictEqual(relevant(), undefined, 'a folder with no Rig file');
@@ -5233,9 +5238,23 @@ check('the view shows in a workspace with a rig.lock or a .rig file', async () =
         reset();
         fire('watch:create:**/rig.lock', fileUri(path.join(dir, 'plain', 'rig.lock')));
         assert.strictEqual(relevant(), true, 'a rig.lock created');
+        // But not one created under .build.
+        reset();
+        stub.folders = [fakeFolder(path.join(dir, 'plain'))];
+        fire('fsCreate', fileUri(path.join(dir, 'plain', '.build', 'b.rig')));
+        fire('watch:create:**/rig.lock', fileUri(path.join(dir, 'plain', '.build', 'rig.lock')));
+        assert.strictEqual(relevant(), undefined, 'a file created under .build');
         reset();
         fire('open', { uri: fileUri(path.join(dir, 'plain', 'rig.lock')), languageId: 'rig-lock' });
         assert.strictEqual(relevant(), true, 'a rig.lock opened');
+        // A .rig file opened, which the live check would check: with
+        // rig.check off, it runs no rig.
+        reset();
+        stub.check = 'off';
+        const opened = fakeDocument(path.join(dir, 'plain', 'b.rig'), '');
+        fire('open', opened);
+        assert.strictEqual(relevant(), true, 'a .rig file opened');
+        fire('close', opened);
         reset();
         fire('open', { uri: fileUri(path.join(dir, 'plain', 'notes.txt')), languageId: 'plaintext' });
         assert.strictEqual(relevant(), undefined, 'another file opened');
@@ -5244,6 +5263,57 @@ check('the view shows in a workspace with a rig.lock or a .rig file', async () =
         // next check.
         await sleep(300);
     });
+});
+
+// And when the extension starts: a workspace whose folders hold a Rig file,
+// or a Rig document open by then, which had no open event, such as the .rig
+// file opened from outside any folder whose opening started the extension.
+// Each is a second activation, on a context of its own, disposed of after.
+check('the view shows when the extension starts in a Rig workspace or with a Rig file open', async () => {
+    const { activate } = loadExtension();
+    const relevant = () => stub.contexts['rig.libraries.relevant'];
+    const collection = activated.collections.rig;
+    const libraries = activated.treeViews.rigLibraries;
+    const channel = activated.channels.Rig;
+    const start = async () => {
+        const context = { subscriptions: [] };
+        try {
+            activate(context);
+            await settle();
+        } finally {
+            for (const subscription of context.subscriptions) subscription.dispose();
+            // The first activation's are the ones the other checks read.
+            activated.collections.rig = collection;
+            activated.treeViews.rigLibraries = libraries;
+            activated.channels.Rig = channel;
+        }
+    };
+    await withAsyncScratch(async (dir) => {
+        makeTree(dir, { game: { 'main.rig': '' }, project: { 'rig.lock': 'rig.lock 1\n', 'main.rig': '' } });
+        reset();
+        stub.folders = [fakeFolder(path.join(dir, 'game'))];
+        await start();
+        assert.deepStrictEqual(stub.searches, [['**/{rig.lock,*.rig}', '**/.build/**', 1]]);
+        assert.strictEqual(relevant(), true, 'a folder with a .rig file');
+        // No folder, and a .rig file open, which with rig.check off the
+        // live check runs no rig for.
+        reset();
+        stub.check = 'off';
+        stub.document = fakeDocument(path.join(dir, 'project', 'main.rig'), '');
+        await start();
+        assert.strictEqual(relevant(), true, 'a .rig file open in no folder');
+        reset();
+        stub.documents = [{ uri: fileUri(path.join(dir, 'project', 'rig.lock')), languageId: 'rig-lock' }];
+        await start();
+        assert.strictEqual(relevant(), true, 'a rig.lock open in no folder');
+        // And no Rig file anywhere: not shown.
+        reset();
+        stub.documents = [{ uri: fileUri(path.join(dir, 'notes.txt')), languageId: 'plaintext' }];
+        await start();
+        assert.strictEqual(relevant(), undefined, 'no Rig file');
+    });
+    reset();
+    librariesView().refresh();
 });
 
 // The view activate() made, its tree data provider.
@@ -5386,6 +5456,32 @@ check('the view shows the lock\'s libraries, with via libraries under each that 
     });
 });
 
+// A library several others need is under each of them, with an id of its
+// own under each, and names them all: `a, b` in its description, and `a and
+// b`, or `a, b and c`, in its tooltip.
+check('a library several need is under each, and names them', async () => {
+    const view = librariesView();
+    const line = (name, digit, via) => `${name} https://h/o/rig-${name} v1 ${sum(digit)}${via ? ` via ${via}` : ''}\n`;
+    await withLibraries({ 'rig.lock': 'rig.lock 1\n' + line('chess', 'a') + line('json', 'b') + line('utf8', 'c', 'chess,json') }, async (folder) => {
+        const lock = path.join(folder, 'rig.lock');
+        view.refresh();
+        for (const parent of ['chess', 'json']) {
+            const children = view.getChildren(shownItem(view, parent).element);
+            assert.strictEqual(children.length, 1, `${parent} has ${children.length} libraries under it`);
+            const item = view.getTreeItem(children[0]);
+            assert.strictEqual(item.label, 'utf8');
+            assert.strictEqual(item.id, `${lock}#${parent}/utf8`);
+            assert.strictEqual(item.description, `v1 · via chess, json${NOT_CACHED}`);
+            assert.ok(item.tooltip.includes('utf8 v1 is needed by chess and json; '), item.tooltip);
+        }
+        fs.writeFileSync(lock, 'rig.lock 1\n' + line('a', 'a') + line('b', 'b') + line('c', 'c') + line('d', 'd', 'a,b,c'));
+        view.refresh();
+        const d = shownItem(view, 'd').item;
+        assert.strictEqual(d.description, `v1 · via a, b, c${NOT_CACHED}`);
+        assert.ok(d.tooltip.includes('d v1 is needed by a, b and c; '), d.tooltip);
+    });
+});
+
 check('the view says why a lock is refused, and that a lock has no libraries', async () => {
     const view = librariesView();
     const bad = fs.readFileSync(path.join(root, 'tests', 'projects', 'bad_dependency', 'rig.lock'));
@@ -5482,30 +5578,79 @@ check('the view follows the active editor and the lock', async () => {
         ]);
         assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
 
-        // A project outside every folder, the active file's, is watched by
-        // a watcher of its own, disposed of once it isn't shown.
+        // A project outside every folder, the active file's, is named by
+        // its directory, which its node shows. It's watched by a watcher of
+        // its own, whose events read its lock again, and which is disposed
+        // of once the project isn't shown. (A lock read again checks the
+        // open files again too: with rig.check off, that runs no rig.)
+        stub.check = 'off';
         stub.folders = [fakeFolder(other)];
         stub.document = fakeDocument(path.join(folder, 'src', 'main.rig'), '');
         fire('activeEditor', { document: stub.document });
-        const name = `${path.join(folder, 'src')}|rig.lock`;
+        const src = path.join(folder, 'src');
+        const projectNodes = () => shownItems(view).map(({ children, ...node }) => node);
+        assert.deepStrictEqual(projectNodes(), [
+            { label: 'src', description: src, contextValue: 'rigProject', icon: 'root-folder' },
+            { label: 'other', contextValue: 'rigProject', icon: 'root-folder' },
+        ]);
+        const name = `${src}|rig.lock`;
         const watchers = () => activated.watchers.filter((w) => w.name === name);
         assert.strictEqual(watchers().length, 1, 'no watcher of the project outside the folders');
         assert.strictEqual(watchers()[0].disposed, false);
         assert.ok(watchers()[0].pattern instanceof RelativePattern);
+        fs.writeFileSync(path.join(src, 'rig.lock'), 'rig.lock 1\n' + line('chess', 'b') + line('png', 'c'));
+        fire(`watch:change:${name}`, fileUri(path.join(src, 'rig.lock')));
+        const srcLibraries = () => view.getChildren(view.getChildren()[0]).map((element) => view.getTreeItem(element).label);
+        await until('the outside lock read again', () => srcLibraries().length === 2);
+        assert.deepStrictEqual(srcLibraries(), ['chess', 'png']);
         view.refresh();
         assert.strictEqual(watchers().length, 1, 'a second watcher of the same project');
         stub.document = undefined;
         fire('activeEditor', undefined);
         assert.strictEqual(watchers()[0].disposed, true, 'the watcher outlives its project');
+
+        // A folder in a project above it: its node is named by the folder,
+        // and says where the project is from there.
+        fs.mkdirSync(path.join(folder, 'docs'));
+        stub.folders = [fakeFolder(path.join(folder, 'docs')), fakeFolder(other)];
+        fire('folders', { added: [stub.folders[0]], removed: [] });
+        assert.deepStrictEqual(projectNodes(), [
+            { label: 'docs', description: '..', contextValue: 'rigProject', icon: 'root-folder' },
+            { label: 'other', contextValue: 'rigProject', icon: 'root-folder' },
+        ]);
+        assert.strictEqual(view.getTreeItem(view.getChildren()[0]).id, folder);
+
+        // The locks under .build are left alone, but for a shown project's
+        // own: the active file's, there.
+        const built = path.join(folder, '.build', 'p');
+        fs.mkdirSync(built, { recursive: true });
+        fs.writeFileSync(path.join(built, 'rig.lock'), 'rig.lock 1\n' + line('json', 'a'));
+        stub.folders = [fakeFolder(folder)];
+        stub.document = fakeDocument(path.join(built, 'main.rig'), '');
+        fire('activeEditor', { document: stub.document });
+        assert.deepStrictEqual(labels(), ['json']);
+        fs.writeFileSync(path.join(built, 'rig.lock'), 'rig.lock 1\n' + line('json', 'a') + line('png', 'c'));
+        fire('watch:change:**/rig.lock', fileUri(path.join(built, 'rig.lock')));
+        await until('the lock under .build read again', () => labels().length === 2);
+        assert.deepStrictEqual(labels(), ['json', 'png']);
     });
 });
 
 // A lock changed on disk (rig get in a terminal, git pull) is read again,
 // once its writes have stopped for a moment, and the open files checked
-// again, since what their #imports find may have changed.
+// again, since what their #imports find may have changed. A burst of
+// changes is read once; a lock under .build, where rig's tests write
+// hundreds in a run, isn't read at all.
 check('the view reads the lock again when it changes, and checks the open files again', async () => {
     const view = librariesView();
     const saved = process.env.RIG_CACHE;
+    // How many times the open files were all checked again.
+    let rechecks = 0;
+    const refreshAll = view.live.refreshAll.bind(view.live);
+    view.live.refreshAll = () => {
+        rechecks++;
+        refreshAll();
+    };
     try {
         await withStandIn(async (dir) => {
             process.env.RIG_CACHE = path.join(dir, 'cache');
@@ -5515,21 +5660,32 @@ check('the view reads the lock again when it changes, and checks the open files 
             const labels = () => view.getChildren().map((element) => view.getTreeItem(element).label);
             assert.deepStrictEqual(labels(), ['rig.lock names no libraries']);
             stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+            fire('watch:change:**/rig.lock', fileUri(path.join(dir, '.build', 'tests', 'rig.lock')));
+            await sleep(300);
+            assert.strictEqual(rechecks, 0, 'a lock under .build checked the open files again');
             fs.writeFileSync(lock, `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`);
-            fire('watch:change:**/rig.lock', fileUri(lock));
+            for (let i = 0; i < 3; i++) fire('watch:change:**/rig.lock', fileUri(lock));
             // Not at once: after the pause.
             assert.deepStrictEqual(labels(), ['rig.lock names no libraries']);
             assert.deepStrictEqual(calls(dir), []);
             await until('the lock read again', () => labels()[0] === 'json');
             await until('the open file checked again', () => calls(dir).length === 1);
             assert.deepStrictEqual(calls(dir), [[path.join(dir, 'a.rig'), '--stdin']]);
-            // A lock deleted: the folder has none.
+            assert.strictEqual(rechecks, 1, 'a burst of changes checked the open files more than once');
+            // A lock deleted: the folder has none, and the open file is
+            // checked once more, which is let end before the folder goes.
             fs.rmSync(lock);
             fire('watch:delete:**/rig.lock', fileUri(lock));
             await until('the lock gone', () => view.getChildren().length === 0);
             assert.strictEqual(stub.contexts['rig.libraries.state'], 'noLock');
+            await until('the check once more', () => stub.rigs.length === 2 && stub.rigs.every((rig) => rig.ended));
+            assert.deepStrictEqual(calls(dir), [
+                [path.join(dir, 'a.rig'), '--stdin'],
+                [path.join(dir, 'a.rig'), '--stdin'],
+            ]);
         });
     } finally {
+        delete view.live.refreshAll;
         if (saved === undefined) delete process.env.RIG_CACHE;
         else process.env.RIG_CACHE = saved;
         reset();
