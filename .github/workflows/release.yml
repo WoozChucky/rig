@@ -181,7 +181,8 @@ jobs:
 
       # The archive's stripped rig, ld.lld and libclang over bin/'s, so the
       # tests below and rig version run on what ships, in the repository's
-      # layout, which they need (modules/ and clang/ are bin/'s, copied).
+      # layout, which they need (modules/ is the checkout's and clang/ is
+      # bin/'s, both copied).
       # tar fails when a name matches nothing; readelf's line fails the
       # step if rig or ld.lld still has a symbol table or a debug section,
       # as they would were the unstripped ones still there (package_linux.sh

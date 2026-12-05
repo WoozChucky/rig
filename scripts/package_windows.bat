@@ -46,7 +46,8 @@ rem The debug zip holds rig.pdb alone, at its top level: bin\rig.pdb, the
 rem debug information the linker wrote with the packed rig.exe. Unpacked
 rem beside rig.exe, as in %LOCALAPPDATA%\Programs\rig, it is what Visual
 rem Studio, WinDbg and cdb read for rig.exe's source lines and names: they
-rem find it by the path and GUID rig.exe holds.
+rem look for rig.pdb in rig.exe's folder (the path rig.exe holds is the
+rem build machine's) and take it because its GUID is the one rig.exe holds.
 rem
 rem Then it checks the archive as someone downloading it would use it: it
 rem unpacks it into a temporary folder, checks that LICENSE-LIBXML2.txt is
