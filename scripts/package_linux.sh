@@ -65,7 +65,9 @@
 # empty, that rig, ld.lld and libclang have no symbol table and no debug
 # section left (readelf -S), and that rig's debug link names rig.debug.
 # With the debug archive unpacked there too, gdb must find main's line in
-# src/main.cpp through that link. Then, with the rig it holds, it
+# src/main.cpp through that link, and rig and rig.debug must hold the
+# same GNU build ID (readelf -n), which build.sh links rig with. Then,
+# with the rig it holds, it
 #   - builds tests/run/hello.rig, runs the program and compares what it
 #     prints with tests/run/hello.out;
 #   - builds a copy of tests/build/load_across_files, a build program,
@@ -217,6 +219,18 @@ tar -xzf "$debug_archive" -C "$stage/check"
 if ! (cd "$stage/check" && gdb -batch -nx -iex 'set debuginfod enabled off' -ex 'info line main' ./rig < /dev/null) \
     | grep -q 'of "src/main\.cpp"'; then
     echo "package_linux.sh: gdb finds no source line for main in the packed rig with rig.debug beside it" >&2
+    exit 1
+fi
+# The build ID, by which other tools pair the two: there, and the same in
+# both. readelf runs on its own first, as above.
+build_id() {
+    notes=$(readelf -n "$1")
+    printf '%s\n' "$notes" | sed -n 's/^ *Build ID: *//p'
+}
+rig_id=$(build_id "$stage/check/rig")
+debug_id=$(build_id "$stage/check/rig.debug")
+if [ -z "$rig_id" ] || [ "$rig_id" != "$debug_id" ]; then
+    echo "package_linux.sh: the packed rig and rig.debug don't hold the same build ID (rig: ${rig_id:-none}, rig.debug: ${debug_id:-none})" >&2
     exit 1
 fi
 (cd "$stage/check" && ./rig build "$root/tests/run/hello.rig" -o hello && ./hello > hello.txt)
