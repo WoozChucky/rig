@@ -18,6 +18,11 @@
 //   take_ints_arr: it passes 'IntsArr', which System V's C passes without its unnamed bit-fields, by value
 //   take_long_or_pair: it passes 'LongOrPair', which System V's C passes without its unnamed bit-fields, by value
 //   take_anon_after: it passes 'AnonAfter', which System V's C passes without its unnamed bit-fields, by value
+//   take_tail_int: it passes 'TailInt', which System V's C passes without its unnamed bit-fields, by value
+//   take_gap_int: it passes 'GapInt', which System V's C passes without its unnamed bit-fields, by value
+//   take_tail_holder: it passes 'TailHolder', which System V's C passes without its unnamed bit-fields, by value
+//   make_tail_int: it passes 'TailInt', which System V's C passes without its unnamed bit-fields, by value
+//   call_tail: it passes 'TailInt', which System V's C passes without its unnamed bit-fields, by value
 
 FloatU :: struct {
     f: float32;
@@ -153,6 +158,41 @@ HeldNamed :: struct {
     n: Named;
 }
 
+TailInt :: struct {
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [2]u32;
+    x: s32;
+}
+
+GapInt :: struct {
+    x: s32;
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [3]u32;
+}
+
+TailHolder :: struct {
+    inner: TailInt;
+}
+
+CharGap :: struct {
+    c: s8;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [7]u8;
+}
+
+Small :: struct {
+    c: s8;
+    // an unnamed bit-field (16 bits), which Rig doesn't have
+    _bitfields_0: [3]u8;
+    d: s8;
+}
+
+Big :: struct {
+    // bit-fields an unnamed one (64 bits) and an unnamed one (64 bits), which Rig doesn't have
+    _bitfields_0: [4]u32;
+    x: s32;
+}
+
 take_named :: (v: Named) -> s32 #foreign unnamed_bitfields_by_value;
 take_split :: (v: Split) -> s32 #foreign unnamed_bitfields_by_value;
 take_wide :: (v: Wide) -> s32 #foreign unnamed_bitfields_by_value;
@@ -162,3 +202,7 @@ take_td_u :: (v: TdU) -> s32 #foreign unnamed_bitfields_by_value;
 take_held_int :: (v: HeldInt) -> s32 #foreign unnamed_bitfields_by_value;
 take_held_named :: (v: HeldNamed) -> s32 #foreign unnamed_bitfields_by_value;
 by_pointer :: (v: *FloatU) -> s32 #foreign unnamed_bitfields_by_value;
+take_char_gap :: (v: CharGap) -> s32 #foreign unnamed_bitfields_by_value;
+take_small :: (v: Small) -> s32 #foreign unnamed_bitfields_by_value;
+take_big :: (v: Big) -> s32 #foreign unnamed_bitfields_by_value;
+use_pointers :: (t: *TailInt, g: *GapInt) -> s32 #foreign unnamed_bitfields_by_value;

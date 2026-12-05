@@ -6,13 +6,13 @@
 // skipped: nothing
 
 B16 :: struct {
-    // bit-fields an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits) and an unnamed one (8 bits), which Rig doesn't have
-    _bitfields_0: [16]u8;
+    // bit-fields an unnamed one (64 bits) and an unnamed one (64 bits), which Rig doesn't have
+    _bitfields_0: [2]u64;
 }
 
 B17 :: struct {
-    // bit-fields an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits) and an unnamed one (8 bits), which Rig doesn't have
-    _bitfields_0: [17]u8;
+    // bit-fields an unnamed one (64 bits), an unnamed one (64 bits) and an unnamed one (8 bits), which Rig doesn't have
+    _bitfields_0: [3]u64;
 }
 
 p_b16 :: (s: B16, x: s32) -> s32 #foreign unnamed_bitfields_big;

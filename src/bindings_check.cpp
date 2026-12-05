@@ -35,11 +35,13 @@ static const char *bindings_bytes(s64 count) {
 // `outer`, Rig's struct the top-level record is: `base` is where d starts in
 // it, in C, for an anonymous member's fields, whose offsets clang gives
 // from the member's start. Each named field, and each run of bit-fields at
-// the byte its _bitfields_N starts at (bindings_bitfield_run's), is found
-// in Rig by its Rig name, through the anonymous members as Rig reaches them
-// (type_find_member, type_path_offset). True at the first that differs,
-// with its name as a message gives it, its C name (a run's first
-// bit-field's, or its Rig name when that one has none), and both offsets.
+// the byte its _bitfields_N starts at in C (bindings_bitfield_run's: its
+// first bit-field's, or where the field before it ends when the run keeps
+// the padding C leaves there), is found in Rig by its Rig name, through the
+// anonymous members as Rig reaches them (type_find_member,
+// type_path_offset). True at the first that differs, with its name as a
+// message gives it, its C name (a run's first bit-field's, or its Rig name
+// when that one has none), and both offsets.
 static bool bindings_field_differs(const Bindings *b, const Bind_Decl *d, s64 base, Type *outer, String *field,
                                    s64 *in_c, s64 *in_rig) {
     for (s64 k = 0; k < d->fields.count; k++) {

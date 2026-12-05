@@ -16,8 +16,14 @@
 // as an array's element, a union's second element, or in an anonymous
 // member, is walked at its own offset, and skipped, and an int or a named
 // bit-field held after a double, in HeldInt and HeldNamed, shares the
-// run's eightbyte at its own, so those are bound. The args make clang read
-// the header for Linux, so the output is Linux's on either host.
+// run's eightbyte at its own, so those are bound. TailInt's long long :
+// 64, kept in [2]u32 as C aligns TailInt to 4, has an eightbyte of its
+// own, and GapInt's, after the padding its run keeps, shares none with x,
+// so a function passing either, or TailHolder, by value is skipped;
+// CharGap's and Small's runs, kept from where their char ends, share c's
+// eightbyte, and Big is over 16 bytes: those are bound. The args make
+// clang read the header for Linux, so the output is Linux's on either
+// host.
 struct FloatU { float f; int : 32; };
 struct LeadU { long long : 64; double d; };
 struct DoubleU { double d; long long : 64; };
@@ -41,6 +47,12 @@ struct AnonAfter { long long x; struct { float f; int : 32; }; };
 struct IntU { int i; int : 32; };
 struct HeldInt { double d; struct IntU u; };
 struct HeldNamed { double d; struct Named n; };
+struct TailInt { long long : 64; int x; };
+struct GapInt { int x; long long : 64; };
+struct TailHolder { struct TailInt inner; };
+struct CharGap { char c; int : 32; };
+struct Small { char c; short : 16; char d; };
+struct Big { long long : 64; long long : 64; int x; };
 int take_float_u(struct FloatU v, int x);
 int take_lead_u(struct LeadU v);
 int take_double_u(struct DoubleU v);
@@ -64,3 +76,12 @@ int take_anon_after(struct AnonAfter v);
 int take_held_int(struct HeldInt v);
 int take_held_named(struct HeldNamed v);
 int by_pointer(struct FloatU *v);
+int take_tail_int(struct TailInt v);
+int take_gap_int(struct GapInt v);
+int take_tail_holder(struct TailHolder v);
+int take_char_gap(struct CharGap v);
+int take_small(struct Small v);
+int take_big(struct Big v);
+struct TailInt make_tail_int(void);
+int call_tail(int (*cb)(struct TailInt t));
+int use_pointers(struct TailInt *t, struct GapInt *g);

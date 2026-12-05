@@ -1,0 +1,35 @@
+// Bindings of bits.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: bits
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   BITS_API: an empty macro
+
+Big :: struct {
+    // bit-fields an unnamed one (64 bits) and an unnamed one (64 bits), which Rig doesn't have
+    _bitfields_0: [2]u64;
+    x: s32;
+}
+
+Small :: struct {
+    c: s8;
+    // an unnamed bit-field (16 bits), which Rig doesn't have
+    _bitfields_0: [1]u16;
+    d: s8;
+}
+
+GapInt :: struct {
+    x: s32;
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [1]u64;
+}
+
+big_make :: (x: s32) -> Big #foreign bits;
+big_take :: (b: Big, y: s32) -> s32 #foreign bits;
+big_read :: (b: *Big) -> s32 #foreign bits;
+small_take :: (s: Small, y: s32) -> s32 #foreign bits;
+gap_read :: (g: *GapInt) -> s32 #foreign bits;
+gap_take :: (g: GapInt) -> s32 #foreign bits;
+bits_size :: (which: s32) -> s32 #foreign bits;
+bits_align :: (which: s32) -> s32 #foreign bits;

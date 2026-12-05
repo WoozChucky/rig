@@ -1,0 +1,105 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: unnamed_bitfields_align
+// options: none
+// clang arguments: none
+//
+// skipped: nothing
+
+Only64 :: struct {
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [8]u8;
+}
+
+Only32 :: struct {
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [4]u8;
+}
+
+Only16 :: struct {
+    // an unnamed bit-field (16 bits), which Rig doesn't have
+    _bitfields_0: [2]u8;
+}
+
+Only48 :: struct {
+    // an unnamed bit-field (48 bits), which Rig doesn't have
+    _bitfields_0: [6]u8;
+}
+
+Two64 :: struct {
+    // bit-fields an unnamed one (64 bits) and an unnamed one (64 bits), which Rig doesn't have
+    _bitfields_0: [16]u8;
+}
+
+ThenChar :: struct {
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [8]u8;
+    c: s8;
+}
+
+ThenInt :: struct {
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [2]u32;
+    x: s32;
+}
+
+ThenShort :: struct {
+    // bit-fields an unnamed one (64 bits), on (16 bits), an unnamed one (16 bits) and an unnamed one (32 bits), which Rig doesn't have
+    _bitfields_0: [8]u16;
+}
+
+AfterInt :: struct {
+    x: s32;
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [3]u32;
+}
+
+AfterChar :: struct {
+    c: s8;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [7]u8;
+}
+
+ZeroWidth :: struct {
+    c: s8;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    _bitfields_0: [3]u8;
+    d: s8;
+}
+
+ZeroEnd :: struct {
+    c: s8;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    _bitfields_0: [3]u8;
+}
+
+ZeroThenInt :: struct {
+    c: s8;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    x: s32;
+}
+
+OnlyZero :: struct {
+    // bit-fields an unnamed one (32 bits) and an unnamed one (0 bits), which Rig doesn't have
+    _bitfields_0: [4]u8;
+}
+
+EitherByte :: union {
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [8]u8;
+    c: s8;
+}
+
+HeldOnly64 :: struct {
+    struct {
+        // an unnamed bit-field (64 bits), which Rig doesn't have
+        _bitfields_0: [8]u8;
+    };
+    c: s8;
+}
+
+Packed64 :: struct {
+    // bit-field a (64 bits), which Rig doesn't have
+    _bitfields_0: [8]u8;
+}
+
+use :: (only64: *Only64, only32: *Only32, only16: *Only16, only48: *Only48, two64: *Two64, then_char: *ThenChar, then_int: *ThenInt, then_short: *ThenShort, after_int: *AfterInt, after_char: *AfterChar, zero_width: *ZeroWidth, zero_end: *ZeroEnd, zero_then_int: *ZeroThenInt, only_zero: *OnlyZero, either_byte: *EitherByte, held_only64: *HeldOnly64, packed64: *Packed64) #foreign unnamed_bitfields_align;

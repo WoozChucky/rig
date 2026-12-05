@@ -1,0 +1,56 @@
+// Structs with unnamed bit-fields, bound as C lays them out on each system
+// (spec 10.10): rig bindings writes bits.h's on each, bits_windows.rig on
+// Windows and bits_linux.rig on Linux, whose C aligns no struct by its
+// unnamed bit-fields, so their runs are in narrower elements there, from
+// where the field before them ends when C leaves padding, and the runner
+// makes the host's again and compares it with the one committed here. The
+// program loads the one of the system it's built for (spec 4.9), checks
+// each struct's size and alignment against C's, and passes Big both ways
+// and by pointer, Small by value and GapInt by pointer, while compiling
+// too, through the library's dynamic file (spec 7.6, 10.8).
+//
+// gap_take isn't called: System V's C passes GapInt by value without its
+// unnamed bit-field, in one integer register for x, where Rig would pass
+// both eightbytes, so bits_linux.rig skips it (it's bound on Windows).
+bits :: #library "lib/bits";
+
+#if OS == .WINDOWS {
+    #load "bits_windows.rig";
+} else {
+    #load "bits_linux.rig";
+}
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#run printf("while compiling: %d\n", big_take(big_make(3), 4));
+
+// Says whether the struct `name`, C's bits_size(which) and bits_align(which),
+// is `size` bytes aligned to `alignment` in Rig too.
+check_layout :: (name: *u8, size: s64, alignment: s64, which: s32) {
+    c_size := cast(s64) bits_size(which);
+    c_alignment := cast(s64) bits_align(which);
+    if size == c_size && alignment == c_alignment {
+        printf("%s is as C lays it out\n", name);
+    } else {
+        printf("%s is %lld bytes aligned to %lld in Rig but %lld aligned to %lld in C\n", name, size, alignment,
+               c_size, c_alignment);
+    }
+}
+
+main :: () {
+    check_layout("Big", size_of(Big), type_info(Big).alignment, 0);
+    check_layout("Small", size_of(Small), type_info(Small).alignment, 1);
+    check_layout("GapInt", size_of(GapInt), type_info(GapInt).alignment, 2);
+
+    b := big_make(7);
+    printf("make %d, take %d, read %d\n", b.x, big_take(b, 5), big_read(*b));
+
+    s: Small;
+    s.c = 1;
+    s.d = 2;
+    printf("small %d\n", small_take(s, 3));
+
+    g: GapInt;
+    g.x = 9;
+    printf("gap %d\n", gap_read(*g));
+}

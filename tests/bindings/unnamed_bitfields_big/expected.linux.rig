@@ -7,12 +7,12 @@
 //   p_b16: it passes 'B16', an empty struct, by value
 
 B16 :: struct {
-    // bit-fields an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits) and an unnamed one (8 bits), which Rig doesn't have
+    // bit-fields an unnamed one (64 bits) and an unnamed one (64 bits), which Rig doesn't have
     _bitfields_0: [16]u8;
 }
 
 B17 :: struct {
-    // bit-fields an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits), an unnamed one (8 bits) and an unnamed one (8 bits), which Rig doesn't have
+    // bit-fields an unnamed one (64 bits), an unnamed one (64 bits) and an unnamed one (8 bits), which Rig doesn't have
     _bitfields_0: [17]u8;
 }
 
