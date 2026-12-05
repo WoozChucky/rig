@@ -1226,8 +1226,8 @@ TEST(skips_empty_by_value) {
 }
 
 // The model of skips_unnamed_bitfields_by_value, its target's calling
-// convention System V or not: structs and a union of up to 16 bytes with
-// unnamed bit-fields, in Linux's layouts (an unnamed bit-field doesn't align
+// convention System V or not: structs and unions of up to 16 bytes, and two
+// over, with unnamed bit-fields, in Linux's layouts (an unnamed bit-field doesn't align
 // its record there), and functions passing each by value, in the order the
 // test lists them.
 static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v) {
@@ -1270,9 +1270,67 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
     bindings_model_field(b, wide, "a", double_type, 0);
     bindings_model_field(b, wide, "b", double_type, 64);
     bindings_model_field(b, wide, "", int_type, 128, 32);
+    // Over 16 bytes too, though f and the bit-field share the first
+    // eightbyte, which would differ in one of up to 16.
+    s32 wide_lead = bindings_model_record(b, DECL_STRUCT, "WideLead", 24, 8);
+    bindings_model_field(b, wide_lead, "f", float_type, 0);
+    bindings_model_field(b, wide_lead, "", int_type, 32, 32);
+    bindings_model_field(b, wide_lead, "a", double_type, 64);
+    bindings_model_field(b, wide_lead, "b", double_type, 128);
     // Only unnamed bit-fields: the empty struct's reason, as before.
     s32 b3 = bindings_model_record(b, DECL_STRUCT, "B3", 1, 1);
     bindings_model_field(b, b3, "", int_type, 0, 3);
+    // An enum, and an int through a typedef, share the bit-field's
+    // eightbyte, so C passes it as an integer, as Rig does.
+    const char *const e_names[] = {"E_A"};
+    const s64 e_values[] = {0};
+    s32 e = bindings_model_enum(b, "E", bindings_model_int(a, 4, false), e_names, e_values);
+    s32 enum_u = bindings_model_record(b, DECL_STRUCT, "EnumU", 8, 4);
+    bindings_model_field(b, enum_u, "e", bindings_model_named(a, e), 0);
+    bindings_model_field(b, enum_u, "", int_type, 32, 32);
+    s32 myint = bindings_model_typedef(b, "myint", int_type);
+    s32 td_u = bindings_model_record(b, DECL_STRUCT, "TdU", 8, 4);
+    bindings_model_field(b, td_u, "t", bindings_model_named(a, myint), 0);
+    bindings_model_field(b, td_u, "", int_type, 32, 32);
+    // An anonymous member's float, beside the bit-field, is FloatU's.
+    s32 anon_u = bindings_model_record(b, DECL_STRUCT, "AnonU", 8, 4);
+    s32 anon_u_member = bindings_model_record(b, DECL_STRUCT, "", 4, 4);
+    b->decls[anon_u_member].anonymous_member = true;
+    bindings_model_field(b, anon_u_member, "f", float_type, 0);
+    bindings_model_field(b, anon_u, "", bindings_model_named(a, anon_u_member), 0);
+    bindings_model_field(b, anon_u, "", int_type, 32, 32);
+    // A FloatU after an integer's eightbyte: held, as an array's element,
+    // as a union's second element and in an anonymous member, each walked
+    // at its own offset, so its second eightbyte differs.
+    s32 long_float_u = bindings_model_record(b, DECL_STRUCT, "LongFloatU", 16, 8);
+    bindings_model_field(b, long_float_u, "x", long_type, 0);
+    bindings_model_field(b, long_float_u, "u", float_u_type, 64);
+    s32 ints_arr = bindings_model_record(b, DECL_STRUCT, "IntsArr", 16, 4);
+    bindings_model_field(b, ints_arr, "x", int_type, 0);
+    bindings_model_field(b, ints_arr, "y", int_type, 32);
+    bindings_model_field(b, ints_arr, "items", bindings_model_array(a, float_u_type, 1), 64);
+    s32 long_or_pair = bindings_model_record(b, DECL_UNION, "LongOrPair", 16, 8);
+    bindings_model_field(b, long_or_pair, "x", long_type, 0);
+    bindings_model_field(b, long_or_pair, "items", bindings_model_array(a, float_u_type, 2), 0);
+    s32 anon_after = bindings_model_record(b, DECL_STRUCT, "AnonAfter", 16, 8);
+    s32 anon_after_member = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[anon_after_member].anonymous_member = true;
+    bindings_model_field(b, anon_after_member, "f", float_type, 0);
+    bindings_model_field(b, anon_after_member, "", int_type, 32, 32);
+    bindings_model_field(b, anon_after, "x", long_type, 0);
+    bindings_model_field(b, anon_after, "", bindings_model_named(a, anon_after_member), 64);
+    // Held after a double, an int, or a named bit-field, at its own
+    // offset, shares the second eightbyte with the run, as in Split and
+    // Named.
+    s32 int_u = bindings_model_record(b, DECL_STRUCT, "IntU", 8, 4);
+    bindings_model_field(b, int_u, "i", int_type, 0);
+    bindings_model_field(b, int_u, "", int_type, 32, 32);
+    s32 held_int = bindings_model_record(b, DECL_STRUCT, "HeldInt", 16, 8);
+    bindings_model_field(b, held_int, "d", double_type, 0);
+    bindings_model_field(b, held_int, "u", bindings_model_named(a, int_u), 64);
+    s32 held_named = bindings_model_record(b, DECL_STRUCT, "HeldNamed", 16, 8);
+    bindings_model_field(b, held_named, "d", double_type, 0);
+    bindings_model_field(b, held_named, "n", bindings_model_named(a, named), 64);
     bindings_model_function_decl(
         b, "take_float_u", bindings_model_function(a, nullptr, false, {{"v", float_u_type}, {"x", int_type}}));
     bindings_model_function_decl(
@@ -1296,7 +1354,30 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
     bindings_model_function_decl(
         b, "take_wide", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, wide)}}));
     bindings_model_function_decl(
+        b, "take_wide_lead", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, wide_lead)}}));
+    bindings_model_function_decl(
         b, "take_b3", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, b3)}}));
+    bindings_model_function_decl(
+        b, "take_enum_u", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, enum_u)}}));
+    bindings_model_function_decl(
+        b, "take_td_u", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, td_u)}}));
+    bindings_model_function_decl(
+        b, "take_anon_u", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, anon_u)}}));
+    bindings_model_function_decl(
+        b, "take_long_float_u",
+        bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, long_float_u)}}));
+    bindings_model_function_decl(
+        b, "take_ints_arr", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, ints_arr)}}));
+    bindings_model_function_decl(
+        b, "take_long_or_pair",
+        bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, long_or_pair)}}));
+    bindings_model_function_decl(
+        b, "take_anon_after",
+        bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, anon_after)}}));
+    bindings_model_function_decl(
+        b, "take_held_int", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, held_int)}}));
+    bindings_model_function_decl(
+        b, "take_held_named", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, held_named)}}));
     bindings_model_function_decl(
         b, "by_pointer", bindings_model_function(a, nullptr, false, {{"p", bindings_model_pointer(a, float_u_type)}}));
 }
@@ -1307,9 +1388,10 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
 // or nothing, beside unnamed bit-fields goes in a float register, or not at
 // all, in C, and in an integer one in Rig. With a System V target, a
 // function passing such a record by value, as a parameter or its result,
-// inside a function pointer, held by another or as an array's element, is
-// skipped; one where an integer or a named bit-field shares the eightbyte,
-// or of over 16 bytes, is bound, as is one taking a pointer. A struct of
+// inside a function pointer, held by another, as an array's element or in
+// an anonymous member, at any offset, is skipped; one where an integer, an
+// enum, a typedef's int or a named bit-field shares the eightbyte, or of
+// over 16 bytes, is bound, as is one taking a pointer. A struct of
 // unnamed bit-fields alone keeps the empty struct's reason. With another
 // target, whose C passes by size alone, nothing is skipped.
 TEST(skips_unnamed_bitfields_by_value) {
@@ -1327,7 +1409,16 @@ TEST(skips_unnamed_bitfields_by_value) {
               "take_arr: it passes 'FloatArr', which System V's C passes without its unnamed bit-fields, by value\n"
               "make_float_u: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value\n"
               "call_float: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value\n"
-              "take_b3: it passes 'B3', an empty struct, by value\n");
+              "take_b3: it passes 'B3', an empty struct, by value\n"
+              "take_anon_u: it passes 'AnonU', which System V's C passes without its unnamed bit-fields, by value\n"
+              "take_long_float_u: it passes 'LongFloatU', which System V's C passes without its unnamed bit-fields, "
+              "by value\n"
+              "take_ints_arr: it passes 'IntsArr', which System V's C passes without its unnamed bit-fields, by "
+              "value\n"
+              "take_long_or_pair: it passes 'LongOrPair', which System V's C passes without its unnamed bit-fields, "
+              "by value\n"
+              "take_anon_after: it passes 'AnonAfter', which System V's C passes without its unnamed bit-fields, by "
+              "value\n");
     Bindings windows = {};
     bindings_model_unnamed_by_value(&a, &windows, false);
     bindings_model_name(&a, &windows);

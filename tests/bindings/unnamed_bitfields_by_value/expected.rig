@@ -13,6 +13,11 @@
 //   make_float_u: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value
 //   call_float: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value
 //   take_b3: it passes 'B3', an empty struct, by value
+//   take_anon_u: it passes 'AnonU', which System V's C passes without its unnamed bit-fields, by value
+//   take_long_float_u: it passes 'LongFloatU', which System V's C passes without its unnamed bit-fields, by value
+//   take_ints_arr: it passes 'IntsArr', which System V's C passes without its unnamed bit-fields, by value
+//   take_long_or_pair: it passes 'LongOrPair', which System V's C passes without its unnamed bit-fields, by value
+//   take_anon_after: it passes 'AnonAfter', which System V's C passes without its unnamed bit-fields, by value
 
 FloatU :: struct {
     f: float32;
@@ -66,12 +71,94 @@ Wide :: struct {
     _bitfields_0: [2]u32;
 }
 
+WideLead :: struct {
+    f: float32;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+    a: float64;
+    b: float64;
+}
+
 B3 :: struct {
     // an unnamed bit-field (3 bits), which Rig doesn't have
     _bitfields_0: [1]u8;
 }
 
+E :: enum s32 {
+    E_A :: 0;
+}
+
+E_A :: 0;
+
+EnumU :: struct {
+    e: E;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+myint :: s32;
+
+TdU :: struct {
+    t: myint;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+AnonU :: struct {
+    struct {
+        f: float32;
+    };
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+LongFloatU :: struct {
+    x: s64;
+    u: FloatU;
+}
+
+IntsArr :: struct {
+    x: s32;
+    y: s32;
+    items: [1]FloatU;
+}
+
+LongOrPair :: union {
+    x: s64;
+    items: [2]FloatU;
+}
+
+AnonAfter :: struct {
+    x: s64;
+    struct {
+        f: float32;
+        // an unnamed bit-field (32 bits), which Rig doesn't have
+        _bitfields_0: [1]u32;
+    };
+}
+
+IntU :: struct {
+    i: s32;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+HeldInt :: struct {
+    d: float64;
+    u: IntU;
+}
+
+HeldNamed :: struct {
+    d: float64;
+    n: Named;
+}
+
 take_named :: (v: Named) -> s32 #foreign unnamed_bitfields_by_value;
 take_split :: (v: Split) -> s32 #foreign unnamed_bitfields_by_value;
 take_wide :: (v: Wide) -> s32 #foreign unnamed_bitfields_by_value;
+take_wide_lead :: (v: WideLead) -> s32 #foreign unnamed_bitfields_by_value;
+take_enum_u :: (v: EnumU) -> s32 #foreign unnamed_bitfields_by_value;
+take_td_u :: (v: TdU) -> s32 #foreign unnamed_bitfields_by_value;
+take_held_int :: (v: HeldInt) -> s32 #foreign unnamed_bitfields_by_value;
+take_held_named :: (v: HeldNamed) -> s32 #foreign unnamed_bitfields_by_value;
 by_pointer :: (v: *FloatU) -> s32 #foreign unnamed_bitfields_by_value;

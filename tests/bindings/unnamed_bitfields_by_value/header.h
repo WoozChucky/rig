@@ -1,16 +1,23 @@
-// Structs and a union of up to 16 bytes with unnamed bit-fields, passed by
-// value (spec 10.10). System V's C passes each eightbyte by the class of
-// what it holds, unnamed bit-fields ignored, where Rig counts a run's bytes
-// as an integer's: FloatU's f goes in a float register in C, in an integer
-// one, with the bit-field's bytes, in Rig, so a function passing it, as a
-// parameter or its result, inside a function pointer, held by another
-// struct or as an array's element, is skipped. So is one passing LeadU or
-// DoubleU, whose eightbyte of the unnamed bit-field holds nothing to C, or
-// the union FloatOr. Named's eightbyte holds a named bit-field, and Split's
-// an int, which C passes as an integer too, and Wide is over 16 bytes,
-// which both pass in memory: those are bound, as is a pointer. B3, unnamed
-// bit-fields alone, is an empty struct to System V's C. The args make clang
-// read the header for Linux, so the output is Linux's on either host.
+// Structs and unions with unnamed bit-fields, passed by value (spec 10.10).
+// System V's C passes each eightbyte of one of up to 16 bytes by the class
+// of what it holds, unnamed bit-fields ignored, where Rig counts a run's
+// bytes as an integer's: FloatU's f goes in a float register in C, in an
+// integer one, with the bit-field's bytes, in Rig, so a function passing
+// it, as a parameter or its result, inside a function pointer, held by
+// another struct or as an array's element, is skipped. So is one passing
+// LeadU or DoubleU, whose eightbyte of the unnamed bit-field holds nothing
+// to C, or the union FloatOr. Named's eightbyte holds a named bit-field,
+// and Split's an int, which C passes as an integer too, and Wide and
+// WideLead are over 16 bytes, which both pass in memory: those are bound,
+// as is a pointer. B3, unnamed bit-fields alone, is an empty struct to
+// System V's C. An enum or a typedef's int shares EnumU's and TdU's
+// eightbyte, so they are bound; AnonU's anonymous member holds FloatU's
+// float, so it is skipped. A FloatU after a long long's eightbyte, held,
+// as an array's element, a union's second element, or in an anonymous
+// member, is walked at its own offset, and skipped, and an int or a named
+// bit-field held after a double, in HeldInt and HeldNamed, shares the
+// run's eightbyte at its own, so those are bound. The args make clang read
+// the header for Linux, so the output is Linux's on either host.
 struct FloatU { float f; int : 32; };
 struct LeadU { long long : 64; double d; };
 struct DoubleU { double d; long long : 64; };
@@ -20,7 +27,20 @@ struct FloatArr { struct FloatU items[1]; };
 struct Named { float f; int : 16; int on : 16; };
 struct Split { int x; int : 32; double d; };
 struct Wide { double a; double b; int : 32; };
+struct WideLead { float f; int : 32; double a; double b; };
 struct B3 { int : 3; };
+enum E { E_A };
+struct EnumU { enum E e; int : 32; };
+typedef int myint;
+struct TdU { myint t; int : 32; };
+struct AnonU { struct { float f; }; int : 32; };
+struct LongFloatU { long long x; struct FloatU u; };
+struct IntsArr { int x; int y; struct FloatU items[1]; };
+union LongOrPair { long long x; struct FloatU items[2]; };
+struct AnonAfter { long long x; struct { float f; int : 32; }; };
+struct IntU { int i; int : 32; };
+struct HeldInt { double d; struct IntU u; };
+struct HeldNamed { double d; struct Named n; };
 int take_float_u(struct FloatU v, int x);
 int take_lead_u(struct LeadU v);
 int take_double_u(struct DoubleU v);
@@ -32,5 +52,15 @@ int call_float(int (*cb)(struct FloatU v));
 int take_named(struct Named v);
 int take_split(struct Split v);
 int take_wide(struct Wide v);
+int take_wide_lead(struct WideLead v);
 int take_b3(struct B3 v);
+int take_enum_u(struct EnumU v);
+int take_td_u(struct TdU v);
+int take_anon_u(struct AnonU v);
+int take_long_float_u(struct LongFloatU v);
+int take_ints_arr(struct IntsArr v);
+int take_long_or_pair(union LongOrPair v);
+int take_anon_after(struct AnonAfter v);
+int take_held_int(struct HeldInt v);
+int take_held_named(struct HeldNamed v);
 int by_pointer(struct FloatU *v);
