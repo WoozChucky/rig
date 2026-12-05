@@ -23,8 +23,9 @@
 #              raylib), which rig finds in modules/ beside rig (spec 2.14);
 #              raylib's (spec 10.11) holds its libraries, libraylib.a and
 #              libraylib.so, which scripts/get_raylib.sh builds into
-#              modules/raylib/lib (git-ignored), with raylib.h and raylib's
-#              zlib licence, LICENSE
+#              modules/raylib/lib (git-ignored), with raylib.h, raylib's
+#              zlib licence, LICENSE, and the notices of the code it
+#              bundles, NOTICES
 #   LICENSE, README.md
 #   LICENSE-LLVM.txt, LICENSE-LLD.txt, LICENSE-CLANG.txt
 #              the licences of LLVM, which rig links statically, of ld.lld,

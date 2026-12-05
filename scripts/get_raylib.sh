@@ -63,7 +63,8 @@
 #
 # The version is pinned on purpose: changing it is a deliberate change to
 # this file, its checksum, get_raylib.bat, the SONAME's number, the
-# module's bindings (modules/raylib/README.md) and third_party/README.md.
+# module's bindings (modules/raylib/README.md), modules/raylib/NOTICES and
+# third_party/README.md.
 
 set -e
 cd "$(dirname "$0")/.."

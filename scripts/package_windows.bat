@@ -21,8 +21,9 @@ rem                  Compiler, raylib), which rig finds in modules\ beside
 rem                  rig.exe (spec 2.14); raylib's (spec 10.11) holds its
 rem                  libraries, raylib.lib and raylib.dll, which
 rem                  scripts\get_raylib.bat builds into modules\raylib\lib
-rem                  (git-ignored), with raylib.h and raylib's zlib
-rem                  licence, LICENSE
+rem                  (git-ignored), with raylib.h, raylib's zlib
+rem                  licence, LICENSE, and the notices of the code it
+rem                  bundles, NOTICES
 rem   LICENSE, README.md
 rem   LICENSE-LLVM.txt, LICENSE-LLD.txt, LICENSE-CLANG.txt
 rem                  the licences of LLVM, which rig.exe links statically,

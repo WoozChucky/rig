@@ -316,8 +316,8 @@
 // after the check's own check (raylib_bindings_check_test), reported as
 // `the bindings check passes a version alone and fails any other byte`: a
 // copy of raylib_linux.rig with another version passes it, and one with a
-// byte changed in its clang arguments, in its first line after the
-// version, or in its bindings fails it. Then
+// byte changed in its clang arguments, in its first line before or after
+// the version, or in its bindings fails it. Then
 // examples/'s programs (examples_test), reported as
 // `examples/raylib_window.rig checks`: `RIG check examples/NAME.rig` must
 // print nothing and exit 0 for each. They're checked, never run, as
@@ -6505,10 +6505,11 @@ static String raylib_bindings_test(Arena *a, String rig, const char *file, const
 // The bindings check's own check, which only a release or a stale file
 // would reach otherwise: on copies of the committed raylib_linux.rig, a
 // version alone changed on line 1 passes it, and a byte changed in the
-// `// clang arguments:` line, in line 1 after the version (`make them
-// again`), or in the bindings fails it. With the version
-// changed too, the bindings' change is still the difference the message
-// names, with how to write the files again.
+// `// clang arguments:` line, in line 1 before the version (`Bindings of
+// raylib.h`) or after it (`make them again`), or in the bindings fails it.
+// With the version changed too, the header's name or the bindings' change
+// is still the difference the message names, with how to write the files
+// again.
 static String raylib_bindings_check_test(Arena *a) {
     String path = path_join(a, path_join(a, rig_modules, str("raylib")), str("raylib_linux.rig"));
     String committed = {};
@@ -6531,6 +6532,24 @@ static String raylib_bindings_check_test(Arena *a) {
     String misspelt = replace_all(a, committed, words, str("make them agian"));
     if (string_eq(misspelt, committed)) return string_printf(a, "raylib_linux.rig's first line has no \"%s\"", words);
     if (same_but_bindings_version(misspelt, committed)) return str("a changed byte after line 1's version passes");
+
+    // Line 1 before the version counts too: with the version changed as
+    // well, the header's name changed is the difference named, on line 1.
+    const char *header = "Bindings of raylib.h";
+    String renamed = replace_all(a, versioned, header, str("Bindings of raylib.g"));
+    if (string_eq(renamed, versioned)) return string_printf(a, "raylib_linux.rig's first line has no \"%s\"", header);
+    if (same_but_bindings_version(renamed, committed)) return str("a changed byte before line 1's version passes");
+    bool exists = false;
+    String first = line_of(committed, 0, &exists);
+    String expected_first = string_printf(
+        a, "modules/raylib/raylib_linux.rig line 1: expected \"" STR_FMT "\", got \"" STR_FMT "\"; run the commands in "
+           "modules/raylib/README.md",
+        STR_ARG(replace_all(a, first, header, str("Bindings of raylib.g"))), STR_ARG(first));
+    why = bindings_difference(a, "raylib_linux.rig", renamed, committed);
+    if (!string_eq(why, expected_first)) {
+        return string_printf(a, "a changed header name's message is \"" STR_FMT "\", expected \"" STR_FMT "\"",
+                             STR_ARG(why), STR_ARG(expected_first));
+    }
 
     const char *line ="GetFileModTime :: (fileName: *u8) -> s64 #foreign raylib;";
     s64 at = find_from(committed, 0, str(line));

@@ -78,4 +78,4 @@ rig bindings raylib.h -o raylib_linux.rig   --library raylib --options raylib.op
 
 ## Licence
 
-raylib is under the zlib licence, in `LICENSE` beside this file, which goes wherever the module goes. It lets a program that links raylib, statically or not, be shipped under any licence, on its three conditions: raylib's origin isn't misrepresented, an altered raylib is marked as such, and the notice stays in raylib's source.
+raylib is under the zlib licence, in `LICENSE` beside this file, which goes wherever the module goes. It lets a program that links raylib, statically or not, be shipped under any licence, on its three conditions: raylib's origin isn't misrepresented, an altered raylib is marked as such, and the notice stays in raylib's source. The libraries also hold code raylib bundles under licences of its own, among them cgltf's, qoi's and par_shapes' MIT licence, which asks that its notice go with every copy: `NOTICES`, beside this file, has those notices, so a program that links raylib is shipped with them too.

@@ -6095,7 +6095,7 @@ The libraries are `LIBRARIES...` on the command lines above, in the order they a
 
 When a tool is missing, an import library or a library's copy in `.build/libs/` can't be made, or the linker fails, the compiler prints the reason (rig's own error about a DLL or a file of `.build/imports/` or `.build/libs/`, `rig: error: ...`) or the linker's own output, then `rig: error: linking failed`, and exits with status 1.
 
-A release archive, and an installation made from one, keeps beside `rig` the linker the compiler uses from its own directory (`lld-link.exe` on Windows, `ld.lld` on Linux) and the files it links every program with from there (`rig_runtime.lib`, `ucrtbase.lib` and `kernel32.lib` on Windows, `rig_runtime.o` on Linux), so a program links with nothing installed besides Rig, and beside them the directory `modules`, with the modules that ship with rig, where `#import` finds them (section 2.14). It holds Preload too, which every program imports, so without it rig can't compile any program, and raylib, with its static and dynamic libraries for the archive's system in `modules/raylib/lib`, its `raylib.h` and its zlib licence (section 10.11). Beside them too are libclang (`libclang.dll` on Windows, `libclang.so.23.1` on Linux) and clang's own headers in `clang/include`, which only `rig bindings` loads (section 10.10).
+A release archive, and an installation made from one, keeps beside `rig` the linker the compiler uses from its own directory (`lld-link.exe` on Windows, `ld.lld` on Linux) and the files it links every program with from there (`rig_runtime.lib`, `ucrtbase.lib` and `kernel32.lib` on Windows, `rig_runtime.o` on Linux), so a program links with nothing installed besides Rig, and beside them the directory `modules`, with the modules that ship with rig, where `#import` finds them (section 2.14). It holds Preload too, which every program imports, so without it rig can't compile any program, and raylib, with its static and dynamic libraries for the archive's system in `modules/raylib/lib`, its `raylib.h`, its zlib licence and the notices of the code it bundles (section 10.11). Beside them too are libclang (`libclang.dll` on Windows, `libclang.so.23.1` on Linux) and clang's own headers in `clang/include`, which only `rig bindings` loads (section 10.10).
 
 ### 10.7 Debug information
 
@@ -6660,7 +6660,7 @@ A struct is named as the header comment names it, its typedef's name when it is 
 - `raylib_windows.rig` and `raylib_linux.rig`, the bindings, written by `rig bindings` (section 10.10);
 - `raylib.options`, the bindings' options file, and `raylib.h`, raylib 6.2's own header, byte for byte, which they're written from;
 - `lib/`, the libraries;
-- `LICENSE`, raylib's zlib licence, and `README.md`.
+- `LICENSE`, raylib's zlib licence, `NOTICES`, the notices of the code raylib bundles that asks for them, and `README.md`.
 
 **module.rig** declares, in this order:
 
@@ -6692,7 +6692,7 @@ modified :: (path: *u8) -> s64 {
 
 **Another raylib.** A project's own `modules/raylib`, or a library its lock names `raylib`, takes the place of rig's, as any module of rig's but Preload (section 2.14).
 
-**Licence.** raylib is under the zlib licence, in `LICENSE`, which goes wherever the module goes, the release archives included.
+**Licence.** raylib is under the zlib licence, in `LICENSE`, which goes wherever the module goes, the release archives included. The libraries also hold code raylib bundles under licences of its own, some of which, the MIT licence among them, ask that their notice go with every copy, a program that links raylib included: `NOTICES` has them, and goes with `LICENSE`.
 
 ```rig fragment
 #import "raylib";

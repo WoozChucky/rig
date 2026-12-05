@@ -70,13 +70,19 @@ rem The work is done in .build\raylib, emptied first; the tarball is deleted
 rem when the script ends, whether it succeeds or a step fails (cmd has no
 rem trap, so a run interrupted with Ctrl+C can leave it in .build\raylib,
 rem which the next run empties), and the libraries are moved into
-rem modules\raylib\lib only once both are built, so a failure leaves the
-rem ones there as they were. The pinned clang and lld-link come from
-rem RIG_LLVM_DIR, or else deps\llvm-windows, as the build's do.
+rem modules\raylib\lib only once both are built, so a failure before then
+rem leaves the ones there as they were. The DLL is moved first: a raylib
+rem program, or a rig whose #run loaded it, holds it open, which stops its
+rem move, and then nothing has changed either. Only a failure to move the
+rem static library after it, which a link reading it at that moment would
+rem cause, leaves the new DLL beside the old static library; running this
+rem again mends it. The pinned clang and lld-link come from RIG_LLVM_DIR,
+rem or else deps\llvm-windows, as the build's do.
 rem
 rem The version is pinned on purpose: changing it is a deliberate change to
 rem this file, its checksum, get_raylib.sh, the module's bindings
-rem (modules\raylib\README.md) and third_party\README.md.
+rem (modules\raylib\README.md), modules\raylib\NOTICES and
+rem third_party\README.md.
 rem curl.exe, certutil and tar.exe ship with Windows 10 and later.
 
 setlocal
@@ -130,8 +136,8 @@ for %%d in (ucrtbase kernel32) do call :import_library runtime\%%d.def %%d || go
 "%LLVM%\bin\lld-link.exe" /dll /noentry /nodefaultlib /noimplib /lldignoreenv /nologo /machine:x64 /out:%WORK%\raylib.dll %SHARED_OBJECTS% %WORK%\fltused.obj %IMPORT_LIBRARIES% || goto failed
 
 if not exist %DEST% mkdir %DEST% || goto failed
-move /y %WORK%\raylib.lib %DEST%\raylib.lib >nul || goto failed
 move /y %WORK%\raylib.dll %DEST%\raylib.dll >nul || goto failed
+move /y %WORK%\raylib.lib %DEST%\raylib.lib >nul || goto failed
 copy /y %SRC%\raylib.h modules\raylib\raylib.h >nul || goto failed
 copy /y %WORK%\raylib-%VERSION%\LICENSE modules\raylib\LICENSE >nul || goto failed
 del %WORK%\%ARCHIVE%
