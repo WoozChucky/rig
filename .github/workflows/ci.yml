@@ -134,18 +134,11 @@ jobs:
         run: scripts/package_linux.sh
 
       # The archive's stripped rig, ld.lld and libclang over bin/'s, as in
-      # release.yml, so the tests below run on what ships, in the
-      # repository's layout, which they need (modules/ is the checkout's
-      # and clang/ is bin/'s, both copied): an optimiser's or a strip's
-      # surprise shows in the pull request, not when a release is made.
-      # tar fails when a name matches nothing; readelf's line fails the
-      # step if rig or ld.lld still has a symbol table or a debug section,
-      # as they would were the unstripped ones still there (package_linux.sh
-      # checked libclang's).
+      # release.yml, so the tests below run on what ships: an optimiser's or
+      # a strip's surprise shows in the pull request, not when a release is
+      # made.
       - name: The packed files in bin/
-        run: |
-          tar -xzf dist/rig-linux-x64.tar.gz -C bin --wildcards rig ld.lld 'libclang.so.*'
-          readelf -S -W bin/rig bin/ld.lld | grep -E '\.symtab|\.debug_' && exit 1 || true
+        run: scripts/packed_into_bin.sh
 
       # The same tests again, of the release build, the end-to-end ones
       # with the packed rig, ld.lld and libclang (above).
