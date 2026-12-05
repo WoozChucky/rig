@@ -2935,7 +2935,7 @@ function reset() {
         documents: [],           // the other open documents
         answers: [],             // what showErrorMessage's buttons answer, in turn
         errors: [],              // the messages it showed
-        commands: [],            // executeCommand's calls
+        commands: [],            // executeCommand's calls, but setContext's (in contexts)
         onCommand: () => {},     // what a command does
         executed: [],            // tasks started
         runTasks: false,         // whether executeTask runs them, or only records them
@@ -5210,8 +5210,8 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 // The view is shown in a Rig workspace only: one whose folders hold a
 // rig.lock or a .rig file (but under .build, where rig writes), found when
-// the extension starts or a folder is added, or once one is created or
-// opened.
+// the extension starts or a folder is added, or once one is created; or
+// one with a Rig file opened, wherever it is.
 check('the view shows in a workspace with a rig.lock or a .rig file', async () => {
     loadExtension();
     const relevant = () => stub.contexts['rig.libraries.relevant'];
@@ -5414,9 +5414,7 @@ check('the view shows the lock\'s libraries, with via libraries under each that 
         assert.strictEqual(jsonItem.id, `${lock}#json`);
         assert.strictEqual(jsonItem.collapsibleState, vscodeStub.TreeItemCollapsibleState.Expanded);
         // Its tooltip: where it's from, its tag and checksum, and its line.
-        for (const part of [json.url, 'v0.1.0', json.checksum, 'line 4']) {
-            assert.ok(jsonItem.tooltip.includes(part), `json's tooltip lacks ${part}: ${jsonItem.tooltip}`);
-        }
+        assert.strictEqual(jsonItem.tooltip, `${json.url}\ntag v0.1.0, checksum ${json.checksum}\nrig.lock line 4`);
         // A via library's names the libraries that need it.
         const utf8 = shownItem(view, 'utf8').item;
         assert.strictEqual(utf8.id, `${lock}#json/utf8`);
@@ -5453,6 +5451,18 @@ check('the view shows the lock\'s libraries, with via libraries under each that 
             shownItem(view, 'json').item.tooltip.includes("'json' (v0.1.0) is in rig.lock, but RIG_CACHE must be an absolute path"),
             shownItem(view, 'json').item.tooltip,
         );
+    });
+});
+
+// A library on a Gitea or Forgejo server, which the lock marks gitea, says
+// so after its URL; another doesn't.
+check('a library\'s tooltip says gitea when the lock marks it', async () => {
+    const view = librariesView();
+    await withLibraries({ 'rig.lock': `rig.lock 1\ng https://h/o/rig-g gitea v1 ${sum('a')}\nh https://h/o/rig-h v1 ${sum('b')}\n` }, async () => {
+        view.refresh();
+        const firstLine = (label) => shownItem(view, label).item.tooltip.split('\n')[0];
+        assert.strictEqual(firstLine('g'), 'https://h/o/rig-g (gitea: a Gitea or Forgejo server)');
+        assert.strictEqual(firstLine('h'), 'https://h/o/rig-h');
     });
 });
 
@@ -5558,10 +5568,12 @@ check('the view follows the active editor and the lock', async () => {
         assert.strictEqual(changes, before + 1);
 
         // The window regaining focus looks at the cache again: it may have
-        // been cleared, or filled, meanwhile.
+        // been cleared, or filled, meanwhile. Losing it doesn't.
         const chess = () => view.getTreeItem(view.getChildren()[0]).description;
         assert.strictEqual(chess(), `v1${NOT_CACHED}`);
         fs.mkdirSync(path.join(cache, sum('b')));
+        fire('windowState', { focused: false });
+        assert.strictEqual(chess(), `v1${NOT_CACHED}`);
         fire('windowState', { focused: true });
         assert.strictEqual(chess(), 'v1');
 
@@ -5577,6 +5589,10 @@ check('the view follows the active editor and the lock', async () => {
             { label: 'other', contextValue: 'rigProject', icon: 'root-folder', children: [{ label: 'no rig.lock: Add Library makes one', icon: 'info' }] },
         ]);
         assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
+        // Each is a folder's own, which **/rig.lock watches: no watcher
+        // of its own.
+        const ownWatchers = () => activated.watchers.filter((w) => w.name.endsWith('|rig.lock') && !w.disposed);
+        assert.deepStrictEqual(ownWatchers().map((w) => w.name), []);
 
         // A project outside every folder, the active file's, is named by
         // its directory, which its node shows. It's watched by a watcher of
@@ -5619,6 +5635,15 @@ check('the view follows the active editor and the lock', async () => {
             { label: 'other', contextValue: 'rigProject', icon: 'root-folder' },
         ]);
         assert.strictEqual(view.getTreeItem(view.getChildren()[0]).id, folder);
+        // Its lock is outside the folders, so it has a watcher of its own
+        // too, whose events read it again.
+        const above = `${folder}|rig.lock`;
+        assert.deepStrictEqual(ownWatchers().map((w) => w.name), [above]);
+        fs.writeFileSync(path.join(folder, 'rig.lock'), 'rig.lock 1\n' + line('json', 'a') + line('png', 'c'));
+        fire(`watch:change:${above}`, fileUri(path.join(folder, 'rig.lock')));
+        const docsLibraries = () => view.getChildren(view.getChildren()[0]).map((element) => view.getTreeItem(element).label);
+        await until('the lock above the folder read again', () => docsLibraries().length === 2);
+        assert.deepStrictEqual(docsLibraries(), ['json', 'png']);
 
         // The locks under .build are left alone, but for a shown project's
         // own: the active file's, there.
@@ -5640,7 +5665,7 @@ check('the view follows the active editor and the lock', async () => {
 // once its writes have stopped for a moment, and the open files checked
 // again, since what their #imports find may have changed. A burst of
 // changes is read once; a lock under .build, where rig's tests write
-// hundreds in a run, isn't read at all.
+// hundreds in a run, isn't read at all, unless an open file is under it.
 check('the view reads the lock again when it changes, and checks the open files again', async () => {
     const view = librariesView();
     const saved = process.env.RIG_CACHE;
@@ -5683,6 +5708,13 @@ check('the view reads the lock again when it changes, and checks the open files 
                 [path.join(dir, 'a.rig'), '--stdin'],
                 [path.join(dir, 'a.rig'), '--stdin'],
             ]);
+            // But a lock under .build that an open file is under is read:
+            // that file's #imports find what it names. (With rig.check off,
+            // checking it again runs no rig.)
+            stub.check = 'off';
+            stub.documents = [fakeDocument(path.join(dir, '.build', 'tests', 'x', 'b.rig'), '')];
+            fire('watch:change:**/rig.lock', fileUri(path.join(dir, '.build', 'tests', 'rig.lock')));
+            await until('the open file under .build checked again', () => rechecks === 3);
         });
     } finally {
         delete view.live.refreshAll;
@@ -5696,14 +5728,34 @@ check('the view reads the lock again when it changes, and checks the open files 
 // The view only reads: it lists the libraries where rig can't run.
 check('the view lists libraries in an untrusted workspace', async () => {
     const view = librariesView();
-    await withLibraries({ 'rig.lock': fs.readFileSync(VIA_LOCK, 'utf8') }, async () => {
-        stub.trusted = false;
-        view.refresh();
-        assert.deepStrictEqual(shownItems(view).map((item) => [item.label, (item.children || []).map((c) => c.label)]), [
-            ['json', ['bytes', 'utf8']],
-            ['sneaky', []],
-        ]);
-    });
+    // How many times the open files were all checked again.
+    let rechecks = 0;
+    const refreshAll = view.live.refreshAll.bind(view.live);
+    view.live.refreshAll = () => {
+        rechecks++;
+        refreshAll();
+    };
+    try {
+        await withLibraries({ 'rig.lock': fs.readFileSync(VIA_LOCK, 'utf8') }, async (folder) => {
+            stub.trusted = false;
+            view.refresh();
+            assert.deepStrictEqual(shownItems(view).map((item) => [item.label, (item.children || []).map((c) => c.label)]), [
+                ['json', ['bytes', 'utf8']],
+                ['sneaky', []],
+            ]);
+            // Trusting the workspace reads the lock again, and checks the
+            // open files again, now that rig may run.
+            fs.writeFileSync(path.join(folder, 'rig.lock'), `rig.lock 1\npng https://h/o/rig-png v1 ${sum('a')}\n`);
+            delete stub.contexts['rig.libraries.state'];
+            stub.trusted = true;
+            fire('trust');
+            assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['png']);
+            assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
+            assert.strictEqual(rechecks, 1);
+        });
+    } finally {
+        delete view.live.refreshAll;
+    }
 });
 
 // --- Debugging, with a stand-in compiler ------------------------------------

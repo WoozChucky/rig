@@ -1379,9 +1379,11 @@ class LiveCheck {
         return pathOrder(folder.uri.fsPath, mains);
     }
 
-    // Every open document again, when the extension starts, and after the
-    // settings, the workspace's trust or the workspace folders changed:
-    // checked, or with rig.check off, forgotten.
+    // Every open document again, when the extension starts, after the
+    // settings, the workspace's trust or the workspace folders changed, and
+    // once a rig.lock has changed (LibrariesView.lockChanged), since what
+    // the #imports find may have changed: checked, or with rig.check off,
+    // forgotten.
     refreshAll() {
         for (const document of vscode.workspace.textDocuments) {
             if (!this.wanted(document)) continue;
@@ -1496,10 +1498,15 @@ class LibrariesView {
     // files are checked again, since what their #imports find may have
     // changed with it: a rig get in a terminal, a git pull, an edit. A lock
     // under a .build directory is left alone, but for a shown project's
-    // own: rig's tests write hundreds there in a run, none of them a lock
-    // the open files use.
+    // own, or one an open file is under: rig's tests write hundreds there
+    // in a run, none of them a lock the view or the open files use.
     lockChanged(uri) {
-        if (inBuildDirectory(uri) && !this.projects.some((p) => samePath(path.join(p.directory, 'rig.lock'), uri.fsPath))) {
+        const directory = path.dirname(uri.fsPath);
+        if (
+            inBuildDirectory(uri) &&
+            !this.projects.some((p) => samePath(path.join(p.directory, 'rig.lock'), uri.fsPath)) &&
+            !vscode.workspace.textDocuments.some((d) => d.uri.scheme === 'file' && isInside(d.uri.fsPath, directory))
+        ) {
             return;
         }
         clearTimeout(this.timer);
@@ -1695,11 +1702,12 @@ function activate(context) {
     const rigFiles = vscode.workspace.createFileSystemWatcher('**/*.rig');
     const libraries = new LibrariesView(output, live);
     // The Libraries view is shown in a Rig workspace only (its `when` in
-    // package.json): one with a rig.lock or a .rig file, but for those under
-    // .build, where rig writes. That's looked for when the extension starts
-    // and when workspace folders are added, and seen when such a file is
-    // created or opened, or was open already when the extension started.
-    // Once shown, the view stays.
+    // package.json): one whose folders hold a rig.lock or a .rig file, but
+    // for those under .build, where rig writes, or with a Rig file open,
+    // wherever it is. The folders' files are looked for when the extension
+    // starts and when workspace folders are added, and seen when one is
+    // created; a Rig file is seen when it's opened, or was open already
+    // when the extension started. Once shown, the view stays.
     const relevant = () => vscode.commands.executeCommand('setContext', 'rig.libraries.relevant', true);
     const created = (uri) => {
         if (!inBuildDirectory(uri)) relevant();

@@ -150,9 +150,9 @@ The extension turns the configuration into one of the C/C++ extension's for the 
 
 ## Libraries
 
-In a workspace with a `rig.lock` or a `.rig` file (other than under `.build`, where `rig` writes), the Explorer has a **Rig Libraries** view: the libraries the project's `rig.lock` names (sections 10.1 and 10.9 of [the specification](../../docs/rig-spec.md#101-the-rig-command)), read as `rig` reads it.
+In a workspace whose folders hold a `rig.lock` or a `.rig` file (other than under `.build`, where `rig` writes), or once a Rig file is opened, wherever it is, the Explorer has a **Rig Libraries** view: the libraries the project's `rig.lock` names (sections 10.1 and 10.9 of [the specification](../../docs/rig-spec.md#101-the-rig-command)), read as `rig` reads it.
 
-- Each library `rig get` added is listed by its name, with its tag. The libraries it brought in, whose lines in the lock say `via` it, are under it, with what needs them: `utf8`, `v1.2.0 · via json`. A library that several need is under each of them, and its tooltip names them all. One none of whose `via` names is in the lock any more, as a hand edit can leave it, is listed on its own. A library's tooltip gives its URL (and `gitea`, when the lock marks it), its tag, its checksum and its line in the lock.
+- Each library `rig get` added is listed by its name, with its tag. The libraries it brought in, whose lines in the lock say `via` it, are under it, with what needs them: `utf8`, `v1.2.0 · via json`. A library that several need is under each of them, and its tooltip names them all. One none of whose `via` names is a library `rig get` added (a hand edit can leave it so) is listed on its own. A library's tooltip gives its URL (and `gitea`, when the lock marks it), its tag, its checksum and its line in the lock.
 - The project's own module, when the lock names one (`module shapes`), comes first, as "this project's module".
 - A lock that names no library says `rig.lock names no libraries`. A lock `rig` refuses shows `rig`'s message, `rig.lock:2: 'sha256-AB' isn't a checksum; ...`, and clicking it opens the lock at that line. One that can't be read says why.
 - With no `rig.lock`, the view says so.
