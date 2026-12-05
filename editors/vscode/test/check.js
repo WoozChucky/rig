@@ -2391,8 +2391,8 @@ const LOCK = {
     name: 'entity.name.namespace.rig-lock',
     url: 'markup.underline.link.rig-lock',
     gitea: 'storage.modifier.gitea.rig-lock',
-    tag: 'constant.other.tag.rig-lock',
-    checksum: 'constant.other.checksum.rig-lock',
+    tag: 'string.unquoted.tag.rig-lock',
+    checksum: 'constant.numeric.checksum.rig-lock',
     via: 'keyword.other.via.rig-lock',
     comma: 'punctuation.separator.comma.rig-lock',
     invalid: 'invalid.illegal.rig-lock',
@@ -2401,7 +2401,7 @@ const OPTIONS = {
     comment: 'comment.line.number-sign.rig-options',
     option: 'keyword.other.option.rig-options',
     tag: 'storage.type.tag.rig-options',
-    cName: 'entity.name.c.rig-options',
+    cName: 'entity.name.function.c.rig-options',
     accessor: 'punctuation.accessor.rig-options',
     parameter: 'variable.parameter.rig-options',
     result: 'keyword.other.return.rig-options',
@@ -2410,9 +2410,37 @@ const OPTIONS = {
     number: 'constant.numeric.rig-options',
     directive: 'keyword.other.directive.rig-options',
     punctuation: 'punctuation.rig-options',
-    rigName: 'entity.name.rig.rig-options',
+    rigName: 'variable.other.rig.rig-options',
     invalid: 'invalid.illegal.rig-options',
 };
+
+// The selectors of VS Code's default themes (Dark Modern, Light Modern,
+// Dark+, Light+ and the two High Contrast ones, in its extension
+// theme-defaults) that match these grammars' words, each with a colour in
+// all six. A scope none of them matches, such as constant.other.tag or
+// entity.name.c, is shown in the text's own colour there.
+const THEME_COLOURED = [
+    'comment',
+    'keyword',
+    'storage',
+    'string',
+    'constant.numeric',
+    'entity.name.function',
+    'entity.name.namespace',
+    'entity.name.type',
+    'variable',
+    'invalid',
+];
+
+check('every word the lock and options grammars name is coloured by VS Code\'s default themes', () => {
+    // Punctuation is left plain, and the URL is underlined, which every
+    // theme does.
+    const plain = [LOCK.url, LOCK.comma, OPTIONS.accessor, OPTIONS.punctuation];
+    for (const scope of [...Object.values(LOCK), ...Object.values(OPTIONS)]) {
+        if (plain.includes(scope)) continue;
+        assert.ok(THEME_COLOURED.some((selector) => scope.startsWith(`${selector}.`)), `${scope} gets no colour`);
+    }
+});
 
 // The text of each run of characters whose innermost scope is `invalid` in
 // the tokenized `lines`, after checking that every character but a blank has
