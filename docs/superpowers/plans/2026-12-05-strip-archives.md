@@ -17,11 +17,11 @@
 ## Global Constraints
 
 - **Base:** `main` at `09a4af26` (#259 merged as PR #284). Every line number below was checked there.
-  - Branch `issue/281-strip-linux`, worktree `C:\dev\rig-wt\281` (WSL: `~/rig-wt/281`).
-  - This plan is the first commit, as `docs/superpowers/plans/2026-12-05-strip-linux-archive.md`.
+  - Branch `issue/281-strip-archives`, worktree `C:\dev\rig-wt\281` (WSL: `~/rig-wt/281`).
+  - This plan is the first commit, as `docs/superpowers/plans/2026-12-05-strip-archives.md`.
 - **Fixed names are a contract** (CONTRIBUTING.md:145-151). The existing four assets keep their names. The two new ones are `rig-linux-x64-debug.tar.gz` and `rig-windows-x64-debug.zip`, and they never change after this.
 - **Nothing an installer reads changes.** `site/public/install.sh` and `install.ps1` unpack the archive whole, and neither lists its files, so they don't change.
-- **Tools:** binutils' `strip`, `objcopy` and `readelf`, which `package_linux.sh` already relies on (`strip` `:125`, `objdump` `:89`). The pinned LLVM keeps no `llvm-strip` or `llvm-objcopy` (Fact 3), and `get_llvm.sh` doesn't change. `gdb` becomes required by `package_linux.sh` (Decision 4). Both workflows install it before packing (`release.yml:148-156`, `ci.yml:58-66`).
+- **Tools:** binutils' `strip`, `objcopy` and `readelf`, which `package_linux.sh` already relies on (`strip` `:125`, `objdump` `:89`). The pinned LLVM keeps no `llvm-strip` or `llvm-objcopy` (Fact 3), and `get_llvm.sh` doesn't change. `gdb` becomes required by `package_linux.sh` (Decision 4). Both workflows install it before packing (`release.yml:148-153`, `ci.yml:58-63`).
 - **Repository rules:**
   - `docs/rig-spec.md`: unchanged (Decision 9).
   - `README.md`: unchanged. Its Licence lines (`:184-185`) stay true.
@@ -35,22 +35,23 @@
   - **Windows** (PowerShell, cwd `C:\dev\rig-wt\281`):
     ```powershell
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c C:\dev\rig-wt\281\build.bat
-    .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_RAYLIB_TESTS = 'required'; .\bin\run-tests.exe
+    .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; $env:RIG_RAYLIB_TESTS = 'required'; .\bin\run-tests.exe
     ```
+    The raylib window test needs Mesa first: `scripts\get_mesa.bat` with `RIG_MESA_DIR=C:\dev\rig-wt\281\deps\mesa-windows`.
     Packing (Tasks 1 and 3) needs raylib's libraries first, from `scripts\get_raylib.bat` (with `%SystemRoot%\System32` first on the `PATH`), then `cmd /c C:\dev\rig-wt\281\scripts\package_windows.bat`.
-  - **Linux** (WSL, `~/rig-wt/281`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/281 issue/281-strip-linux`. Then, from Git Bash:
+  - **Linux** (WSL, `~/rig-wt/281`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/281 issue/281-strip-archives`. Then, from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
     set -e
     cd ~/rig-wt/281 && git pull -q --ff-only
     export RIG_LLVM_DIR=$HOME/rig/deps/llvm-linux
-    ./build.sh && bin/unit-tests && RIG_DEBUGGER_TESTS=required bin/run-tests
+    ./build.sh && bin/unit-tests && RIG_DEBUGGER_TESTS=required RIG_NETWORK_TESTS=required RIG_RAYLIB_TESTS=required bin/run-tests
     EOF
     ```
-  - **Packing on Linux locally:** run `scripts/get_raylib.sh` once in the worktree. WSL's glibc is 2.43 and rig needs 2.38, so `package_linux.sh` refuses the local `libraylib.so` (`:97-100`). Pack from a throwaway copy of the script with that one comparison disabled, never committed:
+  - **Packing on Linux locally:** run `scripts/get_raylib.sh` once in the worktree. WSL's glibc is 2.43 and rig needs 2.38, so `package_linux.sh` refuses the local `libraylib.so` (`:97-100`). Pack from a throwaway copy of the script with that one comparison disabled, never committed (scratch files go under `~/rig-scratch`):
     ```bash
-    sed '/!= "\$rig_glibc" \]; then/c\if false; then' scripts/package_linux.sh > /tmp/package_local.sh
-    cp /tmp/package_local.sh scripts/package_local.sh && sh scripts/package_local.sh; rm scripts/package_local.sh
+    mkdir -p ~/rig-scratch && sed '/!= "\$rig_glibc" \]; then/c\if false; then' scripts/package_linux.sh > ~/rig-scratch/package_local.sh
+    cp ~/rig-scratch/package_local.sh scripts/package_local.sh && sh scripts/package_local.sh; rm scripts/package_local.sh
     ```
     The script finds the repository from its own path, so the copy must sit in `scripts/`. CI's Pack step (Task 4) runs the real script on noble, where the comparison passes.
   - **Before the final review:** `build.bat release` and `./build.sh release`, each followed by both test programs, and both package scripts.
@@ -68,18 +69,18 @@
 ## Facts (read and probed at `09a4af26`, 2026-12-05)
 
 1. **What's unstripped today:**
-   - `rig`: `build.sh:132` compiles with `-g` in both kinds of build, and `:191` links `bin/rig`. A release `rig` is 64,178,512 bytes, with 13 MB of DWARF and a 9 MB `.symtab`/`.strtab`. It has no build-id note (`readelf -n` shows only the ABI tag).
+   - `rig`: `build.sh:132` compiles with `-g` in both kinds of build, and `:191` links `bin/rig`. A release `rig` is 64,178,512 bytes, with 2.8 MB of DWARF (`.debug_*`) and 11.8 MB of `.symtab` (2.3 MB) and `.strtab` (9.5 MB): stripping removes 14.7 MB. It has no build-id note (`readelf -n` shows only the ABI tag).
    - `ld.lld`: `build.sh:200` copies LLVM's `bin/lld` as it is: 213,113,960 bytes, not stripped, with `.symtab`, `.strtab` and `.rela.*` sections from `--emit-relocs`.
    - `libclang.so.23.1`: already stripped when packed, `strip --strip-all` (`package_linux.sh:120-125`, #258).
-   - Windows has nothing to strip. `lld-link.exe` has no COFF symbol table, and `rig.exe`'s debug information is in `bin\rig.pdb` (51,027,968 bytes), which isn't packed (`package_windows.bat:85`).
+   - Windows has nothing to strip. `lld-link.exe` has no COFF symbol table, and `rig.exe`'s debug information is in `bin\rig.pdb` (51,027,968 bytes), which isn't packed (`package_windows.bat:88`).
 2. **Stripping is safe for rig.** Probed on a scratch release build in WSL:
    - `rig` exports 5 dynamic symbols and doesn't use `-rdynamic`. It finds C functions with `dlsym` (`os_linux.cpp:6`), which reads `.dynsym`, not `.symtab`. It installs no LLVM crash handler (no `PrintStackTrace` or `InitLLVM` in `src/`), so no symbolised backtrace is lost.
    - `--strip-all` keeps `.dynsym` in both files. `ld.lld` keeps its 0xdffb0-byte `.dynsym`.
-   - The stripped `rig version` prints the same line, `rig 0.5.0 (09a4af262940 2026-12-05) LLVM 23.1.5`. The stamp is compile-time `-D`s (`build.sh:124-125`), so publish's check (`release.yml:351-363`) is unaffected. `strip` and `objcopy` are deterministic.
+   - The stripped `rig version` prints the same line, `rig 0.5.0 (09a4af262940 2026-12-05) LLVM 23.1.5`. The stamp is compile-time `-D`s (`build.sh:124-125`), so publish's check (`release.yml:351-361`) is unaffected. `strip` and `objcopy` are deterministic.
    - `package_linux.sh`'s archive checks pass with `rig` and `ld.lld` stripped: hello, the build program, basic_string, the bindings, and raylib static and `--dynamic`.
-   - With the archive's stripped `rig`, `ld.lld` and `libclang.so.23.1` unpacked over `bin/`, `RIG_DEBUGGER_TESTS=required bin/run-tests` gave `1813 passed, 0 failed, 4 skipped` (no Xvfb or network in WSL).
+   - With the archive's stripped `rig`, `ld.lld` and `libclang.so.23.1` unpacked over `bin/`, `RIG_DEBUGGER_TESTS=required bin/run-tests` gave `1813 passed, 0 failed, 4 skipped` (the four network cases, as `RIG_NETWORK_TESTS` wasn't set; WSL has the network, and WSLg's display ran the raylib programs).
    - `--strip-unneeded` leaves `ld.lld` at 199,101,512 bytes, since it keeps the `.rela.*` sections. `--strip-debug` leaves it at 212 MB. So `--strip-all`, as for libclang.
-3. **Tools.** `deps/llvm-linux/bin` holds only `clang`, `clang++`, `clang-23`, `lld` and `llvm-config` (`get_llvm.sh:62-66`): no `llvm-strip` or `llvm-objcopy`. binutils is on GitHub's Ubuntu images. WSL has GNU strip 2.46, and noble has 2.42.
+3. **Tools.** `deps/llvm-linux/bin` holds only `clang`, `clang++`, `clang-23`, `lld` and `llvm-config` (`get_llvm.sh:58-62`): no `llvm-strip` or `llvm-objcopy`. binutils is on GitHub's Ubuntu images. WSL has GNU strip 2.46, and noble has 2.42.
 4. **The debug link works.** `objcopy --only-keep-debug rig rig.debug`, then `strip --strip-all rig`, then `objcopy --add-gnu-debuglink=rig.debug rig`:
    - The debug link costs 96 bytes. `.gnu_debuglink` names `rig.debug` (the basename) and holds its CRC.
    - With `rig.debug` beside the stripped `rig`, `gdb -batch -ex 'info line main' ./rig` prints `Line 102 of "src/main.cpp" starts at address …`. Without it, gdb prints `Function "main" not defined.`
@@ -123,11 +124,11 @@
 
    v0.5.0's 81 MB, the issue's figure, predates libclang (#258) and raylib (#259). Packing without the build took 14.4 s before and 12.8 s after.
 9. **The workflows:**
-   - **`release.yml`, Linux:** System packages, gdb included (`:148-156`); Get raylib (`:169-170`); Pack (`:176-177`); Unit tests (`:181-182`); End-to-end tests on `bin/` (`:184-189`); rig version from `bin/rig` (`:195-196`); upload (`:198-205`).
+   - **`release.yml`, Linux:** System packages, gdb included (`:148-153`); Get raylib (`:169-170`); Pack (`:176-177`); Unit tests (`:181-182`); End-to-end tests on `bin/` (`:184-189`); rig version from `bin/rig` (`:195-196`); upload (`:198-205`).
    - **`release.yml`, Windows:** Pack (`:281-282`), tests (`:287-298`), upload (`:305-311`).
    - **`release.yml`, publish:** SHA256SUMS (`:338-346`), Keep the files (`:365-370`), Draft the release (`:398-402`).
-   - **`ci.yml`, linux job:** System packages (`:58-66`), Get raylib (`:89-90`), the debug build's tests, then Build (release) (`:127-128`), raylib's glibc (`:130-157`), and the release tests (`:159-169`). CI never packs. The top comment (`:12-18`), `package_linux.sh:66-70` and CONTRIBUTING.md:147 all say so.
-10. **The docs that list the archives' files:** CONTRIBUTING.md:139 (the dry run) and `:145-151` (the fixed names, the contents, what the scripts check); `third_party/README.md:3` (the intro, with "(LLVM's linkers hold zstd too, which issue #281 tracks.)"), `:5-14` (the table) and `:16` (how to update on an LLVM bump); the scripts' headers (`package_linux.sh:1-70`, `package_windows.bat:1-61`).
+   - **`ci.yml`, linux job:** System packages (`:58-63`), Get raylib (`:89-91`), the debug build's tests, then Build (release) (`:127-128`), raylib's glibc (`:130-157`), and the release tests (`:159-167`). The steps run in GitHub's default `bash -e` (no `pipefail`); only `raylib's glibc` sets `shell: bash`. CI never packs. The top comment (`:12-18`), `package_linux.sh:66-70` and CONTRIBUTING.md:147 all say so.
+10. **The docs that list the archives' files:** CONTRIBUTING.md:139 (the dry run) and `:145-151` (the fixed names, the contents, what the scripts check); `third_party/README.md:3` (the intro, with "(LLVM's linkers hold zstd too, which issue #281 tracks.)"), `:5-14` (the table) and `:16` (how to update on an LLVM bump); the scripts' headers (`package_linux.sh:1-70`, `package_windows.bat:1-66`).
 
 ## Decisions this plan makes
 
@@ -191,7 +192,7 @@
 **Interfaces:**
 - Produces: `LICENSE-LIBXML2.txt` at both archives' top level. Task 2 adds its non-empty check to the Linux check list.
 
-- [ ] **Step 1: Write the checks.** In each script, after the unpack, check that `LICENSE-LIBXML2.txt` is there and non-empty. Linux: `[ -s "$stage/check/LICENSE-LIBXML2.txt" ] || { echo "package_linux.sh: the archive has no LICENSE-LIBXML2.txt" >&2; exit 1; }`. Windows: the same, with `if not exist … goto failed` and the script's message style.
+- [ ] **Step 1: Write the checks.** In each script, after the unpack, check that `LICENSE-LIBXML2.txt` is there and non-empty. Linux: `[ -s "$stage/check/LICENSE-LIBXML2.txt" ] || { echo "package_linux.sh: the archive has no LICENSE-LIBXML2.txt" >&2; exit 1; }`. Windows: the same, there and non-empty (`if not exist` alone doesn't see an empty file: also test its size, `%%~zA` in a `for`), with `goto failed` and the script's message style.
 - [ ] **Step 2: Run both package scripts** (Global Constraints: Windows directly, Linux through the local copy). Expected: each fails with the new message.
 - [ ] **Step 3: Write the two `LICENSE` files** per Decision 7, from the pinned release archives (download them into a scratch directory and check each SHA-256 first: Fact 6). Verify each with Decision 7's `head -c … | cmp` command. Expected: no output.
 - [ ] **Step 4: Copy each file in its script** as `LICENSE-LIBXML2.txt` and add it to the archive's list (`files` on Linux, the `tar` arguments on Windows). Update the headers' contents lists.
@@ -215,19 +216,19 @@
   - `dist/rig-linux-x64.tar.gz`, with stripped `rig` (a debug link to `rig.debug`), `ld.lld` and `libclang.so.23.1`;
   - `dist/rig-linux-x64-debug.tar.gz`, holding `rig.debug` alone. Task 3 uploads it.
 
-  Both are written on every successful run. A failed run leaves neither new: remove both before packing, as `:135` removes the archive.
+  Both are written on every successful run, and neither is ever left from an earlier run: remove both before packing, as `:135` removes the archive. (A run whose checks fail leaves what it packed, as today.)
 
 - [ ] **Step 1: Write the checks** (Decision 4), Linux only:
   - for each of `rig`, `ld.lld` and `$libclang` in `$stage/check`, `readelf -S -W` shows no `.symtab` and no `.debug_` section. The message is `package_linux.sh: the packed FILE still has its symbol table or debug information`;
   - `readelf --string-dump=.gnu_debuglink "$stage/check/rig"` contains `rig.debug`. Otherwise: `package_linux.sh: the packed rig has no debug link to rig.debug`;
   - unpack `dist/rig-linux-x64-debug.tar.gz` into `$stage/check`; then gdb (Decision 4) must print `of "src/main.cpp"`. Otherwise: `package_linux.sh: gdb finds no source line for main in the packed rig with rig.debug beside it`.
 
-  Then run the local copy. Expected: the first check fails, on `rig`, with its message. Next, by hand in a throwaway stage, pair a stripped `rig` with a `rig.debug` from another build (`./build.sh release` again after changing a comment in `src/main.cpp`), and run the gdb command. Expected: no `of "src/main.cpp"` line: gdb warns that the CRC doesn't match.
-- [ ] **Step 2: Add the gdb refusal** right after raylib's (`:77-82`), before building, and see it. Up to there the script runs only `dirname` and shell builtins, so a `PATH` holding `dirname` alone hides gdb: `mkdir -p /tmp/nogdb && ln -sf /usr/bin/dirname /tmp/nogdb/ && PATH=/tmp/nogdb /bin/sh scripts/package_local.sh`. (`/bin` is `/usr/bin` on Ubuntu, so it can't be on that `PATH`.) Expected: the refusal message, and no build.
-- [ ] **Step 3: Strip and link** (Decision 2), after the libclang strip `:125`. Comment the order, and why `--strip-all` (Fact 2: `--strip-unneeded` keeps lld's 68 MB of `.rela.*`). Pack the debug archive after the main one.
+  Then run the local copy. Expected: the first check fails, on `rig`, with its message. Next, by hand in a throwaway stage, pair a stripped `rig` with a `rig.debug` from another build (`./build.sh release` again after adding a comment line above `main` in `src/main.cpp`, which moves `main`'s line and so changes the DWARF; a comment changed in place can leave the build byte for byte the same; undo the change after), and run the gdb command. Expected: no `of "src/main.cpp"` line: gdb warns that the CRC doesn't match.
+- [ ] **Step 2: Add the gdb refusal** right after raylib's (`:77-82`), before building, and see it. Up to there the script runs only `dirname` and shell builtins, so a `PATH` holding `dirname` alone hides gdb: `mkdir -p ~/rig-scratch/nogdb && ln -sf /usr/bin/dirname ~/rig-scratch/nogdb/ && PATH=$HOME/rig-scratch/nogdb /bin/sh scripts/package_local.sh`. (`/bin` is `/usr/bin` on Ubuntu, so it can't be on that `PATH`.) Expected: the refusal message, and no build.
+- [ ] **Step 3: Strip and link** (Decision 2), after the libclang strip `:125`. Comment the order, and why `--strip-all` (Fact 2: `--strip-unneeded` keeps lld's `.rela.*`, leaving it 54 MB bigger than `--strip-all` does). Pack the debug archive after the main one.
 - [ ] **Step 4: Run the local copy.** Expected: `wrote` for both archives, and every check passes. Then run it again with `DEBUGINFOD_URLS=https://debuginfod.ubuntu.com` exported. Expected: the same, with no prompt and no delay.
   - Record `ls -l dist/` and each file's size in the archive (`tar -tvzf`). Expected: near Fact 8's.
-  - Unpack the archive's `rig`, `ld.lld` and `libclang.so.*` over a scratch copy of `bin/`. Run `RIG_DEBUGGER_TESTS=required bin/run-tests` there. Expected: no failure (Fact 2: 1813 passed).
+  - Unpack the archive's `rig`, `ld.lld` and `libclang.so.*` over a scratch copy of `bin/`. Run `RIG_DEBUGGER_TESTS=required RIG_NETWORK_TESTS=required RIG_RAYLIB_TESTS=required bin/run-tests` there. Expected: no failure and no skip (Fact 2: 1813 passed, plus the four network cases).
 - [ ] **Step 5:** Commit `Strip rig and ld.lld in the Linux archive, keeping rig.debug`. Push, and update `## Changed` with the measured sizes.
 
 ### Task 3: The Windows debug archive, and the release workflow
@@ -235,18 +236,18 @@
 **Files:**
 - Modify:
   - `scripts/package_windows.bat`:
-    - header `:1-61`: the debug zip;
+    - header `:1-66`: the debug zip;
     - after the zip `:99`, `"%TAR%" --format zip -cf dist\rig-windows-x64-debug.zip -C bin rig.pdb`, after deleting an old one;
     - the `fc /b` check of it (Decision 4);
     - the final `echo` names both;
   - `.github/workflows/release.yml`:
-    - the header comment `:7-10`: the debug archives;
+    - the header comment `:7-13`: the debug archives, and publish drafts the release with six files, not "the four files" (`:13`);
     - Linux: Pack's comment `:173-175`; the new `The packed files in bin/` step after `:177` (Decision 5); the tests' comment `:179-180` (they run on the packed files); the upload `:201-204` adds `dist/rig-linux-x64-debug.tar.gz`;
     - Windows: the upload `:308-310` adds `dist/rig-windows-x64-debug.zip`;
     - publish: SHA256SUMS `:340-346` copies and sums both. Draft the release `:401-402` attaches both. The dry-run summary is unchanged.
   - `CONTRIBUTING.md`:
     - `:139`: "packs the release's files", plus the debug archives, and the tests run on the packed Linux files;
-    - `:145-151`: two new bullets for the debug assets, naming the files and how to use them. Linux: unpack beside `rig` (`~/.local/share/rig`), and gdb finds `rig.debug` by its debug link. Windows: unpack `rig.pdb` beside `rig.exe`, for Visual Studio, WinDbg or cdb. Also: Linux's `rig` and `ld.lld` are stripped like libclang (`strip --strip-all`), and what the scripts check (Decision 4).
+    - `:145-151`: two new bullets for the debug assets, naming the files and how to use them; `SHA256SUMS`'s bullet (`:149`) says "each of the five", not "each of the three". Linux: unpack beside `rig` (`~/.local/share/rig`), and gdb finds `rig.debug` by its debug link. Windows: unpack `rig.pdb` beside `rig.exe`, for Visual Studio, WinDbg or cdb. Also: Linux's `rig` and `ld.lld` are stripped like libclang (`strip --strip-all`), and what the scripts check (Decision 4).
 
 **Interfaces:**
 - Consumes: Task 2's `dist/rig-linux-x64-debug.tar.gz`.
@@ -281,13 +282,13 @@
 - Consumes: Tasks 2 and 3 (`package_linux.sh`; the swap step's two lines, kept identical in both workflows).
 
 - [ ] **Step 1: Edit `ci.yml`** (Files, above). Check the YAML parses (Task 3, Step 3).
-- [ ] **Step 2: Push and watch CI.** The `linux` job must show:
+- [ ] **Step 2: Commit** `Pack in CI, and run the release tests on the packed files`. Push.
+- [ ] **Step 3: Watch CI.** The `linux` job must show:
   - `Pack (release)` printing `rig version`, then `wrote dist/rig-linux-x64.tar.gz` and `wrote dist/rig-linux-x64-debug.tar.gz`, with no `strip:` or `objcopy:` warning (Review Focus 3);
   - `The packed files in bin/` passing;
   - `End-to-end tests (release)` passing with gdb, network and raylib required, now on the stripped files.
 
   If noble's binutils fails on clang 23's output, stop and report it: the fallback (`llvm-objcopy` from the pinned LLVM, which `get_llvm.sh` would have to keep) is a maintainer's choice.
-- [ ] **Step 3: Commit** `Pack in CI, and run the release tests on the packed files`. Push.
 - [ ] **Step 4: The full commands** (Global Constraints, before the final review), both release builds included, and both package scripts.
 - [ ] **Step 5: The PR body.** Give the sizes, measured in Tasks 2 and 3, against `main`'s (Fact 8):
   - both archives, before and after, in bytes and MB;
