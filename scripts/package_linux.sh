@@ -1,11 +1,16 @@
 #!/bin/sh
 # package_linux.sh: builds the release rig and packs it for a release, as
-# dist/rig-linux-x64.tar.gz. The release workflow runs it; so can anyone.
+# dist/rig-linux-x64.tar.gz, with rig's debug information beside it, as
+# dist/rig-linux-x64-debug.tar.gz. The release workflow runs it; so can
+# anyone.
 #
 # The archive holds, at its top level (no directory around them):
-#   rig        the compiler, an optimised build (./build.sh release)
+#   rig        the compiler, an optimised build (./build.sh release),
+#              stripped (strip --strip-all) of its debug information and
+#              symbol tables, with a debug link to rig.debug (below)
 #   ld.lld     LLVM's linker, which rig runs from its own directory (spec
-#              10.6): without it rig can't link a program
+#              10.6): without it rig can't link a program. Stripped as rig
+#              is, of its symbol tables and static relocations
 #   rig_runtime.o
 #              Rig's runtime, which rig links into every program from its
 #              own directory (spec 10.6): the start-up, _start, and the
@@ -13,9 +18,7 @@
 #   libclang.so.23.1
 #              clang's C API, which rig bindings loads from rig's own
 #              directory (spec 10.10), named as its SONAME; no other command
-#              needs it. The copy packed is stripped of its symbol tables
-#              and static relocations (strip --strip-all), bin/'s left as it
-#              is; the archive's checks below run with the stripped one
+#              needs it. Stripped as ld.lld is
 #   clang/include/
 #              clang's own headers (stddef.h, stdarg.h...), which rig
 #              bindings gives libclang
@@ -41,10 +44,23 @@
 #              the licences of mbedTLS and TF-PSA-Crypto, rig's TLS on
 #              Linux, which build.sh compiles into it (third_party/README.md);
 #              Windows' archive has neither, since its rig uses WinHTTP
+# Only the copies packed are stripped: bin/'s files are left as they are,
+# so a local build keeps its debug information, and the archive's checks
+# below run with the stripped ones.
+#
+# The debug archive holds rig.debug alone, at its top level: the packed
+# rig's debug information, kept apart (objcopy --only-keep-debug) before
+# rig was stripped. Unpacked beside rig, as in ~/.local/share/rig, it is
+# what gdb reads for rig's source lines and names: gdb finds it by rig's
+# debug link, which names it and holds its CRC.
 #
 # Then it checks the archive as someone downloading it would use it: it
-# unpacks it into a temporary directory, checks that LICENSE-LIBXML2.txt
-# is there and not empty, and, with the rig it holds,
+# unpacks it into a temporary directory and checks that
+# LICENSE-LIBXML2.txt is there and not empty, that rig, ld.lld and
+# libclang have no symbol table and no debug section left (readelf -S),
+# and that rig's debug link names rig.debug. With the debug archive
+# unpacked there too, gdb must find main's line in src/main.cpp through
+# that link. Then, with the rig it holds, it
 #   - builds tests/run/hello.rig, runs the program and compares what it
 #     prints with tests/run/hello.out;
 #   - builds a copy of tests/build/load_across_files, a build program,
@@ -65,8 +81,9 @@
 # Compiler, Basic and raylib in theirs.
 #
 # It refuses to pack, before building anything, without raylib's two
-# libraries in modules/raylib/lib (run scripts/get_raylib.sh first), and,
-# once rig is built, if libraylib.so needs a newer glibc than rig does:
+# libraries in modules/raylib/lib (run scripts/get_raylib.sh first) or
+# without gdb, which the check of rig.debug runs, and, once rig is built,
+# if libraylib.so needs a newer glibc than rig does:
 # the highest GLIBC_x.y among the versions of the names each takes from
 # glibc (objdump -T). The release would then need that glibc, where rig
 # alone runs on an older one: get_raylib.sh links against the glibc of
@@ -78,6 +95,7 @@ set -e
 cd "$(dirname "$0")/.."
 root=$(pwd)
 archive=dist/rig-linux-x64.tar.gz
+debug_archive=dist/rig-linux-x64-debug.tar.gz
 
 for file in libraylib.a libraylib.so; do
     if [ ! -f "modules/raylib/lib/$file" ]; then
@@ -85,6 +103,10 @@ for file in libraylib.a libraylib.so; do
         exit 1
     fi
 done
+if ! command -v gdb > /dev/null; then
+    echo "package_linux.sh: gdb is needed to check rig.debug; install it (sudo apt install gdb)" >&2
+    exit 1
+fi
 
 ./build.sh release
 bin/rig version
@@ -120,7 +142,7 @@ trap 'rm -rf "$stage"' EXIT
 # dash, Ubuntu's sh, runs the EXIT trap on a signal only if the shell exits
 # through it: Ctrl+C would otherwise leave the directory behind.
 trap 'exit 1' INT TERM HUP
-mkdir "$stage/pack" "$stage/check"
+mkdir "$stage/pack" "$stage/check" "$stage/debug"
 cp bin/rig bin/ld.lld bin/rig_runtime.o "bin/$libclang" LICENSE README.md "$stage/pack/"
 # libclang, 221 MB as the LLVM release has it, carries what no one running
 # it needs: symbol tables, and the static relocations it was linked with
@@ -128,6 +150,20 @@ cp bin/rig bin/ld.lld bin/rig_runtime.o "bin/$libclang" LICENSE README.md "$stag
 # of it (149 MB); its dynamic symbols, by which rig finds its functions,
 # stay, as --strip-all keeps .dynsym and what loading needs.
 strip --strip-all "$stage/pack/$libclang"
+# rig and ld.lld, as built (-g) and as the LLVM release has it, carry the
+# same: rig its debug information and symbol tables, ld.lld its symbol
+# tables and static relocations. Both are stripped as libclang is: rig
+# finds C functions with dlsym, which reads .dynsym, and installs no crash
+# handler that would print symbol names. --strip-all, as --strip-unneeded
+# keeps ld.lld's static relocations, leaving it 54 MB bigger.
+# rig's debug information is kept apart first, as rig.debug, for the debug
+# archive; then rig is stripped, and given a debug link to rig.debug: its
+# name, by which gdb finds it beside rig, and its CRC, by which gdb checks
+# that it is this rig's. The order matters: the link holds the CRC of
+# rig.debug as written, so it is added last, to the stripped rig.
+objcopy --only-keep-debug "$stage/pack/rig" "$stage/debug/rig.debug"
+strip --strip-all "$stage/pack/rig" "$stage/pack/ld.lld"
+objcopy --add-gnu-debuglink="$stage/debug/rig.debug" "$stage/pack/rig"
 cp -R modules bin/clang "$stage/pack/"
 cp third_party/llvm/LICENSE.TXT "$stage/pack/LICENSE-LLVM.txt"
 cp third_party/lld/LICENSE.TXT "$stage/pack/LICENSE-LLD.txt"
@@ -138,15 +174,43 @@ cp third_party/mbedtls/LICENSE "$stage/pack/LICENSE-MBEDTLS.txt"
 cp third_party/mbedtls/tf-psa-crypto/LICENSE "$stage/pack/LICENSE-TF-PSA-CRYPTO.txt"
 
 mkdir -p dist
-rm -f "$archive"
+# Neither archive is left from an earlier run: both are written anew.
+rm -f "$archive" "$debug_archive"
 # Owned by root, as unpacked files usually are, not by whoever packed them.
 # shellcheck disable=SC2086 # $files is a list of names
 tar -czf "$archive" --owner=0 --group=0 --numeric-owner -C "$stage/pack" $files
+tar -czf "$debug_archive" --owner=0 --group=0 --numeric-owner -C "$stage/debug" rig.debug
 
 tar -xzf "$archive" -C "$stage/check"
 # libxml2's notice, which ld.lld's static copy asks for: there, and not
 # empty.
 [ -s "$stage/check/LICENSE-LIBXML2.txt" ] || { echo "package_linux.sh: the archive has no LICENSE-LIBXML2.txt" >&2; exit 1; }
+# The stripped files: no symbol table and no debug section left in any of
+# them. readelf runs on its own first, so that a file it can't read stops
+# the script rather than pass for stripped.
+for file in rig ld.lld "$libclang"; do
+    sections=$(readelf -S -W "$stage/check/$file")
+    if printf '%s\n' "$sections" | grep -qE '\.symtab|\.debug_'; then
+        echo "package_linux.sh: the packed $file still has its symbol table or debug information" >&2
+        exit 1
+    fi
+done
+# rig's debug link names rig.debug, and gdb, with the debug archive
+# unpacked beside rig, finds main's source line through it. gdb checks the
+# CRC the link holds against rig.debug's, so a rig.debug that isn't this
+# rig's shows no line. -nx reads no gdbinit, and debuginfod off keeps gdb
+# from asking for, or fetching, rig.debug over the network
+# (DEBUGINFOD_URLS, which Ubuntu sets).
+if ! readelf --string-dump=.gnu_debuglink "$stage/check/rig" | grep -q ' rig\.debug$'; then
+    echo "package_linux.sh: the packed rig has no debug link to rig.debug" >&2
+    exit 1
+fi
+tar -xzf "$debug_archive" -C "$stage/check"
+if ! (cd "$stage/check" && gdb -batch -nx -iex 'set debuginfod enabled off' -ex 'info line main' ./rig < /dev/null) \
+    | grep -q 'of "src/main\.cpp"'; then
+    echo "package_linux.sh: gdb finds no source line for main in the packed rig with rig.debug beside it" >&2
+    exit 1
+fi
 (cd "$stage/check" && ./rig build "$root/tests/run/hello.rig" -o hello && ./hello > hello.txt)
 if ! cmp -s "$stage/check/hello.txt" tests/run/hello.out; then
     echo "package_linux.sh: the packed rig's hello doesn't print tests/run/hello.out" >&2
@@ -213,3 +277,4 @@ if [ ! -f "$stage/check/dynamic/libraylib.so.620" ]; then
     exit 1
 fi
 echo "package_linux.sh: wrote $archive"
+echo "package_linux.sh: wrote $debug_archive"
