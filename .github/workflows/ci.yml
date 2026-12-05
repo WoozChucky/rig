@@ -156,8 +156,14 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1024x768x24" bin/run-tests
 
       # The VS Code extension's checks (editors/vscode/test/check.js): not
-      # the compiler's, and needing nothing but the Node the runner has.
+      # the compiler's, and needing nothing but the Node the runner has and
+      # the bin/rig built above. Some run that rig, reading locks as the
+      # Libraries view does and adding, removing and fetching libraries
+      # from file:// archives they write, offline, with a cache of their
+      # own: required here, so they fail rather than skip.
       - name: VS Code extension
+        env:
+          RIG_VSCODE_RIG_TESTS: required
         run: node --version && node editors/vscode/test/check.js
 
   # The one-line installers, site/public/install.sh and install.ps1,

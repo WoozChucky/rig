@@ -128,7 +128,7 @@ Open the repository's folder: on Windows, or in WSL through VS Code's WSL extens
 - *Run Test Task* runs the unit tests; *Run Task* also has "unit tests: some" (a name filter), "end-to-end tests" and "build release".
 - `F5` debugs the compiler (`rig version`, or `rig build` of the open `.rig` file) or the unit tests: Visual Studio's debugger on Windows, gdb on Linux. Its list also has "Rig: debug the open .rig file", last, which debugs a Rig program instead: the open `.rig` file, built with `bin/rig` by Rig's extension (below), which must be installed for it.
 
-Rig's own extension, for `.rig` files, is in `editors/vscode`: `editors\vscode\install.bat` (Windows) or `./editors/vscode/install.sh` (Linux) installs it. Its [README](editors/vscode/README.md) says what it does, how to debug a `.rig` file with it, how to check it, and how to change its grammar. A change to the extension runs its checks, `node editors/vscode/test/check.js`, and raises its version.
+Rig's own extension, for `.rig` files, is in `editors/vscode`: `editors\vscode\install.bat` (Windows) or `./editors/vscode/install.sh` (Linux) installs it. Its [README](editors/vscode/README.md) says what it does, how to debug a `.rig` file with it, how to check it, and how to change its grammar. A change to the extension runs its checks, `node editors/vscode/test/check.js`, and raises its version. A few of them run the `rig` the build made, against locks and `file://` archives they write, offline, and skip without one: after a build, `RIG_VSCODE_RIG_TESTS=required node editors/vscode/test/check.js` runs them all, as CI does, and fails rather than skip.
 
 ## Releasing
 

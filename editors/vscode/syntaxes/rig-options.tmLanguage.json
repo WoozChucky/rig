@@ -1,0 +1,196 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "Rig Bindings Options",
+    "scopeName": "source.rig-options",
+    "comment": "rig bindings' options file (spec 10.10, Appendix A.5), read a line at a time as rig reads it (src/bindings.cpp, bindings_read_options): words separated by spaces, tabs and carriage returns; a line whose first word starts with # is a comment. A line of no option's shape is invalid.illegal throughout, and so is a word that is wrong in a line of an option's shape; what needs the header or other lines (a C name the header lacks, a target given twice) is left to rig's message, and so, by choice, are a Rig name that Rig keeps (a keyword, main, __rig_..., Preload's) and whether a type's brackets match and its , and : are inside parentheses (rig-name, rig-type). As in the rig.lock grammar, each word is coloured by a repository rule whose first pattern is its valid form, reaching the word's end ($), and whose second, .+, marks it invalid.",
+    "patterns": [
+        {
+            "include": "#comment"
+        },
+        {
+            "include": "#skip"
+        },
+        {
+            "include": "#type"
+        },
+        {
+            "include": "#rename"
+        },
+        {
+            "include": "#invalid"
+        }
+    ],
+    "repository": {
+        "comment": {
+            "match": "^[ \\t\\r]*(#.*)",
+            "captures": {
+                "1": {
+                    "name": "comment.line.number-sign.rig-options"
+                }
+            }
+        },
+        "skip": {
+            "comment": "skip NAME, or skip struct NAME (union, enum).",
+            "match": "^[ \\t\\r]*(skip)(?:[ \\t\\r]+(struct|union|enum))?[ \\t\\r]+([^ \\t\\r]+)[ \\t\\r]*$",
+            "captures": {
+                "1": {
+                    "name": "keyword.other.option.rig-options"
+                },
+                "2": {
+                    "name": "storage.type.tag.rig-options"
+                },
+                "3": {
+                    "patterns": [
+                        {
+                            "include": "#c-name"
+                        }
+                    ]
+                }
+            }
+        },
+        "type": {
+            "comment": "type FUNC.PARAM TYPE, FUNC.return, or STRUCT.FIELD.",
+            "match": "^[ \\t\\r]*(type)[ \\t\\r]+([^ \\t\\r]+)[ \\t\\r]+([^ \\t\\r]+)[ \\t\\r]*$",
+            "captures": {
+                "1": {
+                    "name": "keyword.other.option.rig-options"
+                },
+                "2": {
+                    "patterns": [
+                        {
+                            "include": "#member"
+                        }
+                    ]
+                },
+                "3": {
+                    "patterns": [
+                        {
+                            "include": "#rig-type"
+                        }
+                    ]
+                }
+            }
+        },
+        "rename": {
+            "comment": "rename NAME RIG_NAME, or rename struct NAME RIG_NAME (union, enum).",
+            "match": "^[ \\t\\r]*(rename)(?:[ \\t\\r]+(struct|union|enum))?[ \\t\\r]+([^ \\t\\r]+)[ \\t\\r]+([^ \\t\\r]+)[ \\t\\r]*$",
+            "captures": {
+                "1": {
+                    "name": "keyword.other.option.rig-options"
+                },
+                "2": {
+                    "name": "storage.type.tag.rig-options"
+                },
+                "3": {
+                    "patterns": [
+                        {
+                            "include": "#c-name"
+                        }
+                    ]
+                },
+                "4": {
+                    "patterns": [
+                        {
+                            "include": "#rig-name"
+                        }
+                    ]
+                }
+            }
+        },
+        "invalid": {
+            "comment": "Every word of a line of no option's shape.",
+            "match": "[^ \\t\\r]+",
+            "name": "invalid.illegal.rig-options"
+        },
+        "c-name": {
+            "comment": "A C name: an identifier (a Rig keyword among them, skip context), but not a tag's keyword, struct, union or enum.",
+            "patterns": [
+                {
+                    "match": "(?!(?:struct|union|enum)$)[A-Za-z_][A-Za-z0-9_]*$",
+                    "name": "entity.name.function.c.rig-options"
+                },
+                {
+                    "match": ".+",
+                    "name": "invalid.illegal.rig-options"
+                }
+            ]
+        },
+        "member": {
+            "comment": "FUNC.PARAM, FUNC.return or STRUCT.FIELD: one word, a C name on each side of one dot.",
+            "patterns": [
+                {
+                    "match": "((?!(?:struct|union|enum)\\.)[A-Za-z_][A-Za-z0-9_]*)(\\.)(?:(return)|((?!(?:struct|union|enum)$)[A-Za-z_][A-Za-z0-9_]*))$",
+                    "captures": {
+                        "1": {
+                            "name": "entity.name.function.c.rig-options"
+                        },
+                        "2": {
+                            "name": "punctuation.accessor.rig-options"
+                        },
+                        "3": {
+                            "name": "keyword.other.return.rig-options"
+                        },
+                        "4": {
+                            "name": "variable.parameter.rig-options"
+                        }
+                    }
+                },
+                {
+                    "match": ".+",
+                    "name": "invalid.illegal.rig-options"
+                }
+            ]
+        },
+        "rig-name": {
+            "comment": "The Rig name a rename gives: an identifier. Whether Rig keeps it for itself (a keyword, main, __rig_...) is rig's to say.",
+            "patterns": [
+                {
+                    "match": "[A-Za-z_][A-Za-z0-9_]*$",
+                    "name": "variable.other.rig.rig-options"
+                },
+                {
+                    "match": ".+",
+                    "name": "invalid.illegal.rig-options"
+                }
+            ]
+        },
+        "rig-type": {
+            "comment": "One Rig type written without white space, of the characters bindings_is_type_text takes: names, numbers, * . [ ] ( ) , :, -> and #c_call. Whether its brackets match, and its , and : are inside parentheses, is rig's to say.",
+            "patterns": [
+                {
+                    "match": "(?:[A-Za-z0-9_*.\\[\\](),:]|->|#c_call(?![A-Za-z0-9_]))+$",
+                    "captures": {
+                        "0": {
+                            "patterns": [
+                                {
+                                    "match": "#c_call",
+                                    "name": "keyword.other.directive.rig-options"
+                                },
+                                {
+                                    "match": "->|\\*",
+                                    "name": "keyword.operator.rig-options"
+                                },
+                                {
+                                    "match": "[0-9][A-Za-z0-9_]*",
+                                    "name": "constant.numeric.rig-options"
+                                },
+                                {
+                                    "match": "[A-Za-z_][A-Za-z0-9_]*",
+                                    "name": "entity.name.type.rig-options"
+                                },
+                                {
+                                    "match": "[\\[\\](),:.]",
+                                    "name": "punctuation.rig-options"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "match": ".+",
+                    "name": "invalid.illegal.rig-options"
+                }
+            ]
+        }
+    }
+}

@@ -1,0 +1,189 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "Rig Lock",
+    "scopeName": "source.rig-lock",
+    "comment": "A rig.lock (spec 10.9), read a line at a time as rig reads it (src/load.cpp, project_read_lock): words separated by spaces, tabs and carriage returns; a line whose first word starts with # is a comment. A word that is wrong by its own line's shape is invalid.illegal; a mistake that needs other lines (a module line out of place, a name twice) is left to rig's message. Each line rule's words are coloured by a repository rule whose first pattern is the word's valid form and whose second, .+, marks it invalid: both are tried from the word's start, and of two matches there the first listed wins, so a valid form, which reaches the word's end ($), is taken only when the whole word has it.",
+    "patterns": [
+        {
+            "include": "#comment"
+        },
+        {
+            "include": "#dependency"
+        },
+        {
+            "include": "#format"
+        },
+        {
+            "include": "#module"
+        },
+        {
+            "include": "#invalid"
+        }
+    ],
+    "repository": {
+        "comment": {
+            "match": "^[ \\t\\r]*(#.*)",
+            "captures": {
+                "1": {
+                    "name": "comment.line.number-sign.rig-lock"
+                }
+            }
+        },
+        "dependency": {
+            "comment": "NAME URL TAG CHECKSUM, then via LIST or nothing, the URL https:// or file://, as load.cpp's dependency shape is. It comes before the module line's rule, so a library named module is a dependency. After the URL, gitea is the marker (lock_gitea_marker) only when a tag and a checksum follow it; otherwise it's the tag. A file:// URL can't have the marker.",
+            "match": "^[ \\t\\r]*([^ \\t\\r]+)[ \\t\\r]+(?:(https://[^ \\t\\r]*)(?:[ \\t\\r]+(gitea)(?=[ \\t\\r]+[^ \\t\\r]+[ \\t\\r]+sha256-[0-9a-f]{64}(?=[ \\t\\r]|$)))?|(file://[^ \\t\\r]*)(?:[ \\t\\r]+(gitea)(?=[ \\t\\r]+[^ \\t\\r]+[ \\t\\r]+sha256-[0-9a-f]{64}(?=[ \\t\\r]|$)))?)[ \\t\\r]+([^ \\t\\r]+)[ \\t\\r]+([^ \\t\\r]+)(?:[ \\t\\r]+(via)[ \\t\\r]+([^ \\t\\r]+))?[ \\t\\r]*$",
+            "captures": {
+                "1": {
+                    "patterns": [
+                        {
+                            "include": "#name"
+                        }
+                    ]
+                },
+                "2": {
+                    "name": "markup.underline.link.rig-lock"
+                },
+                "3": {
+                    "name": "storage.modifier.gitea.rig-lock"
+                },
+                "4": {
+                    "name": "markup.underline.link.rig-lock"
+                },
+                "5": {
+                    "name": "invalid.illegal.rig-lock"
+                },
+                "6": {
+                    "patterns": [
+                        {
+                            "include": "#tag"
+                        }
+                    ]
+                },
+                "7": {
+                    "patterns": [
+                        {
+                            "include": "#checksum"
+                        }
+                    ]
+                },
+                "8": {
+                    "name": "keyword.other.via.rig-lock"
+                },
+                "9": {
+                    "patterns": [
+                        {
+                            "include": "#via-list"
+                        }
+                    ]
+                }
+            }
+        },
+        "format": {
+            "comment": "rig.lock 1: the format line, whose number is 1 in the formats this rig reads.",
+            "match": "^[ \\t\\r]*(rig\\.lock)[ \\t\\r]+([^ \\t\\r]+)[ \\t\\r]*$",
+            "captures": {
+                "1": {
+                    "name": "keyword.other.format.rig-lock"
+                },
+                "2": {
+                    "patterns": [
+                        {
+                            "match": "1$",
+                            "name": "constant.numeric.format.rig-lock"
+                        },
+                        {
+                            "match": ".+",
+                            "name": "invalid.illegal.rig-lock"
+                        }
+                    ]
+                }
+            }
+        },
+        "module": {
+            "comment": "module NAME: the project's own module.",
+            "match": "^[ \\t\\r]*(module)[ \\t\\r]+([^ \\t\\r]+)[ \\t\\r]*$",
+            "captures": {
+                "1": {
+                    "name": "keyword.other.module.rig-lock"
+                },
+                "2": {
+                    "patterns": [
+                        {
+                            "include": "#name"
+                        }
+                    ]
+                }
+            }
+        },
+        "invalid": {
+            "comment": "Every word of a line of no shape above.",
+            "match": "[^ \\t\\r]+",
+            "name": "invalid.illegal.rig-lock"
+        },
+        "name": {
+            "comment": "A dependency's or the own module's name: a module's name (is_module_name: ASCII letters, digits and _, a letter first, not program), and not Preload, which is always rig's.",
+            "patterns": [
+                {
+                    "match": "(?!(?:program|Preload)$)[A-Za-z][A-Za-z0-9_]*$",
+                    "name": "entity.name.namespace.rig-lock"
+                },
+                {
+                    "match": ".+",
+                    "name": "invalid.illegal.rig-lock"
+                }
+            ]
+        },
+        "tag": {
+            "comment": "A tag as lock_tag_is_valid takes it, git's rules for a ref's name: not @; no control character, space or any of ~^:?*[\\; no .., @{ or //; no / at either end and no . at the end; and no segment between the /s that starts with . or ends in .lock.",
+            "patterns": [
+                {
+                    "match": "(?!@$)(?!\\.)(?:[^\\x00-\\x20\\x7f~^:?*\\[\\\\/.@]|\\.(?!\\.)|@(?!\\{))+(?<!\\.lock)(?:/(?!\\.)(?:[^\\x00-\\x20\\x7f~^:?*\\[\\\\/.@]|\\.(?!\\.)|@(?!\\{))+(?<!\\.lock))*(?<!\\.)$",
+                    "name": "string.unquoted.tag.rig-lock"
+                },
+                {
+                    "match": ".+",
+                    "name": "invalid.illegal.rig-lock"
+                }
+            ]
+        },
+        "checksum": {
+            "comment": "sha256- and 64 lowercase hex digits (is_lock_checksum).",
+            "patterns": [
+                {
+                    "match": "sha256-[0-9a-f]{64}$",
+                    "name": "constant.numeric.checksum.rig-lock"
+                },
+                {
+                    "match": ".+",
+                    "name": "invalid.illegal.rig-lock"
+                }
+            ]
+        },
+        "via-list": {
+            "comment": "The names of the libraries that need this one, each a module's name, joined by commas.",
+            "patterns": [
+                {
+                    "match": "(?!program(?![A-Za-z0-9_]))[A-Za-z][A-Za-z0-9_]*(?:,(?!program(?![A-Za-z0-9_]))[A-Za-z][A-Za-z0-9_]*)*$",
+                    "captures": {
+                        "0": {
+                            "patterns": [
+                                {
+                                    "match": "[A-Za-z][A-Za-z0-9_]*",
+                                    "name": "entity.name.namespace.rig-lock"
+                                },
+                                {
+                                    "match": ",",
+                                    "name": "punctuation.separator.comma.rig-lock"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "match": ".+",
+                    "name": "invalid.illegal.rig-lock"
+                }
+            ]
+        }
+    }
+}
