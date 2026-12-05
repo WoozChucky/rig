@@ -291,7 +291,9 @@ struct C_Field {
     s64 offset_bits;    // clang's, in bits from the record's start
     s32 bit_width;      // -1 unless a bit-field
     String spelling;    // its type as C spells it, and its size in bytes, clang's (negative for a
-    s64 size;           //   flexible array member's): for the type option's check (bindings_check)
+    s64 size;           //   flexible array member's): for the type option's check (bindings_check),
+                        //   and, the size, for where a run of bit-fields after it starts
+                        //   (bindings_bitfield_run)
     const Bindings_Option *type_option;  // the options file's type line that gives it its Rig type
                                          // (bindings_apply_options), or null
     String rig_name;    // bindings_name's: its Rig name; for a bit-field, the name of the field that

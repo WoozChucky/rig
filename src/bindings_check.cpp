@@ -53,8 +53,9 @@ static bool bindings_field_differs(const Bindings *b, const Bind_Decl *d, s64 ba
             }
             continue;
         }
-        // A bit-field that doesn't start a run (or one of 0 bits, which
-        // keeps no byte) has no field of its own in Rig.
+        // A bit-field that doesn't start a run, or that starts one keeping
+        // no byte (: 0 bit-fields alone, where C leaves no padding Rig
+        // wouldn't), has no field of its own in Rig.
         if (!f->rig_name.count) continue;
         s64 c_offset = base + f->offset_bits / 8;
         String name = f->name;

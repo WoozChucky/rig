@@ -82,6 +82,27 @@ OnlyZero :: struct {
     _bitfields_0: [1]u32;
 }
 
+ShortGap :: struct {
+    s: s16;
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [1]u64;
+    y: s32;
+}
+
+LongZero :: struct {
+    y: s64;
+    c: s8;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    d: s8;
+}
+
+EndZero :: struct {
+    x: s32;
+    c: s8;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    _bitfields_0: [3]u8;
+}
+
 EitherByte :: union {
     // an unnamed bit-field (64 bits), which Rig doesn't have
     _bitfields_0: [8]u8;
@@ -101,4 +122,4 @@ Packed64 :: struct {
     _bitfields_0: [8]u8;
 }
 
-use :: (only64: *Only64, only32: *Only32, only16: *Only16, only48: *Only48, two64: *Two64, then_char: *ThenChar, then_int: *ThenInt, then_short: *ThenShort, after_int: *AfterInt, after_char: *AfterChar, zero_width: *ZeroWidth, zero_end: *ZeroEnd, zero_then_int: *ZeroThenInt, only_zero: *OnlyZero, either_byte: *EitherByte, held_only64: *HeldOnly64, packed64: *Packed64) #foreign unnamed_bitfields_align;
+use :: (only64: *Only64, only32: *Only32, only16: *Only16, only48: *Only48, two64: *Two64, then_char: *ThenChar, then_int: *ThenInt, then_short: *ThenShort, after_int: *AfterInt, after_char: *AfterChar, zero_width: *ZeroWidth, zero_end: *ZeroEnd, zero_then_int: *ZeroThenInt, only_zero: *OnlyZero, short_gap: *ShortGap, long_zero: *LongZero, end_zero: *EndZero, either_byte: *EitherByte, held_only64: *HeldOnly64, packed64: *Packed64) #foreign unnamed_bitfields_align;

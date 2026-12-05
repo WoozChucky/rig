@@ -37,6 +37,19 @@ struct ZeroEnd { char c; int : 0; };
 struct ZeroThenInt { char c; int : 0; int x; };
 struct OnlyZero { int : 32; int : 0; };
 
+// ShortGap's long long : 64 is at byte 8 on Linux, after s's 2, so its run
+// from byte 2 is [7]u16: u32s, which the struct's alignment allows, can't
+// start there. A run of : 0 alone keeps the padding before what follows it
+// where that one's own alignment in C doesn't explain it: LongZero's char d
+// is at byte 12, so its run keeps the 3 bytes after c, though the struct
+// is aligned to 8, while EndZero's end, at byte 8, is where its alignment
+// of 4 puts it in Rig too. On Windows, ShortGap's run is a u64 at byte 8,
+// and LongZero's and EndZero's int : 0 are right after c, EndZero's run
+// keeping the padding to the struct's end, as ZeroThenInt's keeps x's.
+struct ShortGap { short s; long long : 64; int y; };
+struct LongZero { long long y; char c; int : 0; char d; };
+struct EndZero { int x; char c; int : 0; };
+
 // An unnamed bit-field aligns a union on neither system: EitherByte is
 // aligned to 1, by its char, and its run is in bytes. An anonymous member's
 // run is no wider than the member's alignment in C, 1 on Linux, 8 on
@@ -49,4 +62,5 @@ void use(struct Only64 *only64, struct Only32 *only32, struct Only16 *only16, st
          struct Two64 *two64, struct ThenChar *then_char, struct ThenInt *then_int, struct ThenShort *then_short,
          struct AfterInt *after_int, struct AfterChar *after_char, struct ZeroWidth *zero_width,
          struct ZeroEnd *zero_end, struct ZeroThenInt *zero_then_int, struct OnlyZero *only_zero,
+         struct ShortGap *short_gap, struct LongZero *long_zero, struct EndZero *end_zero,
          union EitherByte *either_byte, struct HeldOnly64 *held_only64, struct Packed64 *packed64);

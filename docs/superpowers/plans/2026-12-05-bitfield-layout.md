@@ -152,7 +152,7 @@ The probes used the pinned clang (`-Xclang -fdump-record-layouts`, and `-emit-ll
    - A passing record has Rig's alignment equal to C's, so every run element is already no wider than the record's C alignment.
    - Its run offsets match, so Rig already puts each run, or the field after an empty one, where C does.
    - So neither new condition fires. Fact 3's goldens confirm it.
-   - The exception is an anonymous member. Its own C alignment can be lower than the struct holding it, `{ double d; struct { long long : 64; }; }` on Linux. There `[1]u64` becomes `[8]u8`, and both lay out alike.
+   - The exception is an anonymous member. Its own C alignment can be lower than the struct holding it, `{ double d; struct { long long : 64; }; }` on Linux. There `[1]u64` becomes `[8]u8`, and both lay out alike. The gap rule changes such a member's run too, by where it starts: `{ long long y; struct { int x; long long : 64; }; }`'s `[1]u64` becomes `[3]u32` from `x`'s end, and `{ int y; struct { char c; int : 0; }; }`'s member, which had no run field, gains `[3]u8`.
 8. **Tests:**
    - `tests/bindings` cases: runner.cpp:276-301. Each runs twice and must match byte for byte. `NAME/args`' first line goes after `--`. `expected.windows.rig`/`expected.linux.rig` hold per-host output, and `.err` files work likewise.
    - `tests/libraries` cases: runner.cpp:211-275.

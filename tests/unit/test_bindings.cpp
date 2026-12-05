@@ -954,11 +954,19 @@ TEST(record_naming) {
 // no wider than the record's alignment; AfterInt's unnamed long long : 64,
 // which would straddle its unit after x, is at byte 8, and ZeroWidth's and
 // ZeroEnd's int : 0 at byte 4, so each run starts where the field before
-// it ends and keeps C's padding; ZeroThenInt's int : 0 leaves none that x's
-// own alignment doesn't. HeldLow's anonymous member, aligned to 1 in C but
-// 8 by HeldLow, kept its long long : 64 in a [1]u64 before #283: its
-// [8]u8 now is the one output of a binding written before then that the
-// rule changes, its layout the same, as HeldLow aligns the member.
+// it ends and keeps C's padding; ShortGap's long long : 64, at byte 8, so
+// its run from s's end, byte 2, is [7]u16, where its u32 from byte 8 would
+// not fit; ZeroThenInt's int : 0 leaves none that x's own alignment
+// doesn't, nor EndZero's that its struct's doesn't, nor ZeroThenFour's
+// that its struct Four's doesn't, while LongZero's, before a char array
+// that C puts at byte 12, keeps the 3 bytes after c, though the struct is
+// aligned to 8. HeldLow's anonymous member, aligned to 1 in C but 8 by
+// HeldLow, kept its long long : 64 in a [1]u64 before #283: a run in an
+// anonymous member that C aligns less than the struct holding it is the
+// one kind of binding written before then that the rule changes, by its
+// cap, as here, or by where it starts, as for HeldGap's, [1]u64 before,
+// and HeldZero's, which had no field; its layout the same, as the holder
+// aligns the member.
 static void bindings_model_unnamed_runs(Arena *a, Bindings *b) {
     C_Type *char_type = bindings_model_char(a), *int_type = bindings_model_int(a, 4, true);
     C_Type *short_type = bindings_model_int(a, 2, true), *long_type = bindings_model_int(a, 8, true);
@@ -985,6 +993,25 @@ static void bindings_model_unnamed_runs(Arena *a, Bindings *b) {
     bindings_model_field(b, zero_then_int, "c", char_type, 0);
     bindings_model_field(b, zero_then_int, "", int_type, 32, 0);
     bindings_model_field(b, zero_then_int, "x", int_type, 32);
+    s32 short_gap = bindings_model_record(b, DECL_STRUCT, "ShortGap", 20, 4);
+    bindings_model_field(b, short_gap, "s", short_type, 0);
+    bindings_model_field(b, short_gap, "", long_type, 64, 64);
+    bindings_model_field(b, short_gap, "y", int_type, 128);
+    s32 end_zero = bindings_model_record(b, DECL_STRUCT, "EndZero", 8, 4);
+    bindings_model_field(b, end_zero, "x", int_type, 0);
+    bindings_model_field(b, end_zero, "c", char_type, 32);
+    bindings_model_field(b, end_zero, "", int_type, 64, 0);
+    s32 four = bindings_model_record(b, DECL_STRUCT, "Four", 4, 4);
+    bindings_model_field(b, four, "i", int_type, 0);
+    s32 zero_then_four = bindings_model_record(b, DECL_STRUCT, "ZeroThenFour", 8, 4);
+    bindings_model_field(b, zero_then_four, "c", char_type, 0);
+    bindings_model_field(b, zero_then_four, "", int_type, 32, 0);
+    bindings_model_field(b, zero_then_four, "t", bindings_model_named(a, four), 32);
+    s32 long_zero = bindings_model_record(b, DECL_STRUCT, "LongZero", 16, 8);
+    bindings_model_field(b, long_zero, "y", long_type, 0);
+    bindings_model_field(b, long_zero, "c", char_type, 64);
+    bindings_model_field(b, long_zero, "", int_type, 96, 0);
+    bindings_model_field(b, long_zero, "d", bindings_model_array(a, char_type, 2), 96);
     s32 either_byte = bindings_model_record(b, DECL_UNION, "EitherByte", 8, 1);
     bindings_model_field(b, either_byte, "", long_type, 0, 64);
     bindings_model_field(b, either_byte, "c", char_type, 0);
@@ -994,6 +1021,20 @@ static void bindings_model_unnamed_runs(Arena *a, Bindings *b) {
     bindings_model_field(b, low, "", long_type, 0, 64);
     bindings_model_field(b, held_low, "d", bindings_model_float(a, 8), 0);
     bindings_model_field(b, held_low, "", bindings_model_named(a, low), 64);
+    s32 held_gap = bindings_model_record(b, DECL_STRUCT, "HeldGap", 24, 8);
+    s32 gap = bindings_model_record(b, DECL_STRUCT, "", 16, 4);
+    b->decls[gap].anonymous_member = true;
+    bindings_model_field(b, gap, "x", int_type, 0);
+    bindings_model_field(b, gap, "", long_type, 64, 64);
+    bindings_model_field(b, held_gap, "y", long_type, 0);
+    bindings_model_field(b, held_gap, "", bindings_model_named(a, gap), 64);
+    s32 held_zero = bindings_model_record(b, DECL_STRUCT, "HeldZero", 8, 4);
+    s32 zero = bindings_model_record(b, DECL_STRUCT, "", 4, 1);
+    b->decls[zero].anonymous_member = true;
+    bindings_model_field(b, zero, "c", char_type, 0);
+    bindings_model_field(b, zero, "", int_type, 32, 0);
+    bindings_model_field(b, held_zero, "y", int_type, 0);
+    bindings_model_field(b, held_zero, "", bindings_model_named(a, zero), 32);
 }
 
 // Spec 10.10's bit-fields: each run of them one field of their bytes,
@@ -1108,6 +1149,37 @@ TEST(bitfield_runs) {
               "    x: s32;\n"
               "}\n"
               "\n"
+              "ShortGap :: struct {\n"
+              "    s: s16;\n"
+              "    // an unnamed bit-field (64 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [7]u16;\n"
+              "    y: s32;\n"
+              "}\n"
+              "\n"
+              "EndZero :: struct {\n"
+              "    x: s32;\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "}\n"
+              "\n"
+              "Four :: struct {\n"
+              "    i: s32;\n"
+              "}\n"
+              "\n"
+              "ZeroThenFour :: struct {\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    t: Four;\n"
+              "}\n"
+              "\n"
+              "LongZero :: struct {\n"
+              "    y: s64;\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u8;\n"
+              "    d: [2]u8;\n"
+              "}\n"
+              "\n"
               "EitherByte :: union {\n"
               "    // an unnamed bit-field (64 bits), which Rig doesn't have\n"
               "    _bitfields_0: [8]u8;\n"
@@ -1119,6 +1191,24 @@ TEST(bitfield_runs) {
               "    struct {\n"
               "        // an unnamed bit-field (64 bits), which Rig doesn't have\n"
               "        _bitfields_0: [8]u8;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldGap :: struct {\n"
+              "    y: s64;\n"
+              "    struct {\n"
+              "        x: s32;\n"
+              "        // an unnamed bit-field (64 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [3]u32;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldZero :: struct {\n"
+              "    y: s32;\n"
+              "    struct {\n"
+              "        c: s8;\n"
+              "        // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [3]u8;\n"
               "    };\n"
               "}\n");
     arena_free(&a);
@@ -2871,8 +2961,8 @@ TEST(check_offset) {
 // sharing its int's storage with a char before it, whose run Rig keeps in
 // bytes, so the struct is aligned to 1 in Rig; a union, checked as a
 // struct is, that #pragma pack(1) aligns to 1 in C; and an unnamed long
-// long : 64 that aligned(16) aligns to 16 in C, whose run of [1]u64 is no
-// wider than its type, so Rig aligns it to 8.
+// long : 64 that aligned(16) aligns to 16 in C, whose run of [2]u64 (its
+// 16 bytes) is no wider than its type, so Rig aligns it to 8.
 TEST(check_align) {
     Arena a = arena_make();
     Bindings b = {};

@@ -673,8 +673,8 @@ static s64 bindings_bitfield_element(s64 start, s64 bytes, s64 widest) {
 // moves when Rig would put it before where it starts; one that keeps none,
 // : 0 bit-fields alone, when Rig would put the next field, at a multiple
 // of its type's alignment in C, or the struct's end, at one of the
-// struct's, before C does (struct { char c; int : 0; int x; } keeps none,
-// x's alignment putting it at byte 4 in Rig too).
+// struct's, before C does (struct { char c; int : 0; int x; } keeps none
+// on Linux, x's alignment putting it at byte 4 in Rig too).
 static Bindings_Bitfield_Run bindings_bitfield_run(const Bindings *b, const Bind_Decl *d, s64 first) {
     Bindings_Bitfield_Run run = {};
     s64 type_size = bindings_bitfield_size(b, d->fields.data[first].type);
