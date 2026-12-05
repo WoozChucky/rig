@@ -1570,10 +1570,11 @@ class LibrariesView {
         const folders = workspaceFolders.map((f) => f.uri.fsPath);
         const document = activeDocument();
         const activeFile = document && document.uri.scheme === 'file' ? document.uri.fsPath : undefined;
-        // The cache as the rig the actions start sees it: they share this
-        // process's environment.
+        // The cache as the rig the actions start sees it, as they share this
+        // process's environment: where each library's tree is looked for,
+        // and whose trees are no projects.
         const cache = cacheDirectory(process.env, process.platform);
-        const projects = shownProjects({ folders, activeFile }).map((project) => {
+        const projects = shownProjects({ folders, activeFile, cache: cache.directory }).map((project) => {
             // A project node is named by its workspace folder, as the
             // Explorer names it, or by its directory when it's in none.
             const folder = workspaceFolders.find((f) => f.uri.fsPath === project.folder);

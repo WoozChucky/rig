@@ -361,24 +361,29 @@ function sameDirectory(a, b) {
 }
 
 // The projects the view shows, for the workspace `folders` (their absolute
-// paths) and the file of the active editor, `activeFile`, if any, in order:
-// { directory, lock, folder }, where lock is null when there's none, and
-// folder is the workspace folder the project was found from, absent when
-// none leads to it.
+// paths), the file of the active editor, `activeFile`, if any, and the
+// cache's directory, `cache`, if there's one, in order: { directory, lock,
+// folder }, where lock is null when there's none, and folder is the
+// workspace folder the project was found from, absent when none leads to
+// it.
 //
 // First the active file's project, when it has one: the file being edited
 // says which project matters most, and a nested project (a folder whose
-// src/ has a lock of its own) is reached no other way. Then each folder's,
-// skipping the folder that holds the active file when its project was
-// shown, since the active file's is the nearer. A folder in no project is
-// shown as one with no lock, which Add Library makes there: rig get makes
-// rig.lock in the directory it runs in. An active file in no project, with
-// no folder of its own, shows nothing: it has no directory rig get should
-// make a lock in. Each project is shown once, though several folders, or
-// a folder and the active file, are in it, even when their paths write it
-// in another case on Windows; an active file outside every folder whose
-// project a folder is in takes that folder.
-function shownProjects({ folders, activeFile }) {
+// src/ has a lock of its own) is reached no other way. But a library's tree
+// in the cache, which has a lock of its own at its top, is no project: rig
+// get or rig remove there would change a tree every project shares, whose
+// files then no longer match the checksum it's named by. A file there, as
+// when the debugger steps into a library, is as one under no lock. Then
+// each folder's, skipping the folder that holds the active file when its
+// project was shown, since the active file's is the nearer. A folder in no
+// project is shown as one with no lock, which Add Library makes there: rig
+// get makes rig.lock in the directory it runs in. An active file in no
+// project, with no folder of its own, shows nothing: it has no directory
+// rig get should make a lock in. Each project is shown once, though
+// several folders, or a folder and the active file, are in it, even when
+// their paths write it in another case on Windows; an active file outside
+// every folder whose project a folder is in takes that folder.
+function shownProjects({ folders, activeFile, cache }) {
     const shown = [];
     const add = (project) => {
         const known = shown.find((other) => sameDirectory(other.directory, project.directory));
@@ -390,7 +395,9 @@ function shownProjects({ folders, activeFile }) {
     let activeFolder;
     if (activeFile) {
         const project = findProject(path.dirname(activeFile));
-        if (project) {
+        const inCache =
+            project && cache !== undefined && (sameDirectory(project.directory, cache) || isInside(project.directory, cache));
+        if (project && !inCache) {
             activeFolder = folderOf(activeFile);
             add(activeFolder === undefined ? project : { ...project, folder: activeFolder });
         }

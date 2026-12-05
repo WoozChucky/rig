@@ -566,6 +566,8 @@ function lockRefusals() {
         [head + 'json https://h/o/rig-json v1\n', 3, shape],
         // Its name.
         [head + line('x-y', 'https://h/o/r', 'v1', sum('a')), 3, "'x-y' isn't a module's name"],
+        [head + line('_x', 'https://h/o/r', 'v1', sum('a')), 3, "'_x' isn't a module's name"],
+        [head + line('1x', 'https://h/o/r', 'v1', sum('a')), 3, "'1x' isn't a module's name"],
         [head + line('a\0b', 'https://h/o/r', 'v1', sum('a')), 3, "'a\\0b' isn't a module's name"],
         [head + line('program', 'https://h/o/r', 'v1', sum('a')), 3, "'program' isn't a module's name: it names the program's own scope"],
         [head + line('Preload', 'https://h/o/r', 'v1', sum('a')), 3, "'Preload' is always rig's, so no dependency can be named so"],
@@ -573,6 +575,10 @@ function lockRefusals() {
         // Its URL.
         [head + line('json', 'ftp://x', 'v1', sum('a')), 3, "'ftp://x' isn't a URL rig fetches from; it takes https:// and file:// URLs"],
         [head + `json file://x gitea v1 ${sum('a')}\n`, 3, "'gitea' marks a Gitea or Forgejo server's https:// URL, not a file:// one"],
+        // gitea third is the marker only when a checksum is fifth: else
+        // it's the tag, and the line is read as one without a marker.
+        [head + 'json https://h/o gitea v1 sha256-AB\n', 3, shape],
+        [head + 'json https://h/o gitea v1 via a\n', 3, "'v1' isn't a checksum; a checksum is sha256- and 64 lowercase hex digits"],
         [head + line('json', 'https://h/\xff', 'v1', sum('a')), 3, "the line's URL isn't UTF-8"],
         [head + line('json', 'https://h/\xc0\xaf', 'v1', sum('a')), 3, "the line's URL isn't UTF-8"],      // overlong
         [head + line('json', 'https://h/\xed\xa0\x80', 'v1', sum('a')), 3, "the line's URL isn't UTF-8"],  // a surrogate
@@ -586,13 +592,21 @@ function lockRefusals() {
         [head + line('json', 'https://h/o', 'v\xf0\x9f\x9aX', sum('a')), 3, "the line's tag isn't UTF-8"],      // a bad fourth byte
         [head + line('json', 'https://h/o', 'a..b', sum('a')), 3, "'a..b' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'v1.lock', sum('a')), 3, "'v1.lock' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'x/y.lock/z', sum('a')), 3, "'x/y.lock/z' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'x/.y', sum('a')), 3, "'x/.y' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'a@{b', sum('a')), 3, "'a@{b' isn't a tag's name"],
         [head + line('json', 'https://h/o', '@', sum('a')), 3, "'@' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'x/', sum('a')), 3, "'x/' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'a\0b', sum('a')), 3, "'a\\0b' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'a\x7fb', sum('a')), 3, "'a\x7fb' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a\x01b', sum('a')), 3, "'a\x01b' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'a~b', sum('a')), 3, "'a~b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a^b', sum('a')), 3, "'a^b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a:b', sum('a')), 3, "'a:b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a?b', sum('a')), 3, "'a?b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a*b', sum('a')), 3, "'a*b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a[b', sum('a')), 3, "'a[b' isn't a tag's name"],
+        [head + line('json', 'https://h/o', 'a\\b', sum('a')), 3, "'a\\b' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'a//b', sum('a')), 3, "'a//b' isn't a tag's name"],
         [head + line('json', 'https://h/o', '/x', sum('a')), 3, "'/x' isn't a tag's name"],
         [head + line('json', 'https://h/o', 'x.', sum('a')), 3, "'x.' isn't a tag's name"],
@@ -880,6 +894,20 @@ check('shownProjects shows the active file\'s project, then each folder\'s', () 
         // No folder, no active project: nothing.
         assert.deepStrictEqual(shownProjects({ folders: [] }), []);
         assert.deepStrictEqual(shownProjects({ folders: [], activeFile: at('loose', 'l.rig') }), []);
+        // A library's tree in the cache has a lock of its own, but is no
+        // project: an active file there is as one under no lock.
+        const tree = at('cache', sum('a'));
+        makeTree(dir, { cache: { [sum('a')]: { 'rig.lock': 'rig.lock 1\n', 'module.rig': '' } } });
+        const inTree = path.join(tree, 'module.rig');
+        assert.deepStrictEqual(shownProjects({ folders: [plain], activeFile: inTree, cache: at('cache') }),
+            [{ directory: plain, lock: null, folder: plain }]);
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: inTree, cache: at('cache') }), []);
+        if (process.platform === 'win32') {
+            assert.deepStrictEqual(shownProjects({ folders: [], activeFile: inTree, cache: at('CACHE') }), []);
+        }
+        // Another cache leaves it a project.
+        assert.deepStrictEqual(shownProjects({ folders: [], activeFile: inTree, cache: at('other-cache') }),
+            [{ directory: tree, lock: path.join(tree, 'rig.lock') }]);
     });
 });
 
@@ -1304,9 +1332,10 @@ function scan(g, text, pos, stack, out, line) {
 
 // Each line of `source` as the grammar `g` gives the scopes of each of its
 // characters, from the file's (`rootScope`) to the innermost. A byte order
-// mark isn't part of the text, as in VS Code.
+// mark isn't part of the text, and lines end at CRLF, LF or a CR alone, as
+// in VS Code.
 function tokenizeWith(g, rootScope, source) {
-    const lines = source.replace(/^﻿/, '').split(/\r?\n/);
+    const lines = source.replace(/^﻿/, '').split(/\r\n|\r|\n/);
     const stack = [{ rule: null, end: null, rules: rulesOf(g.patterns, g), content: [rootScope] }];
     return lines.map((text, line) => {
         const out = new Array(text.length);
@@ -2421,8 +2450,11 @@ check('the lock grammar colours a lock\'s words', () => {
     // A comment may start after blanks, as rig skips them.
     assertScopes('  # x', { x: LOCK.comment }, tokenizeLock);
 
-    // A carriage return between words is a blank, as rig reads it.
-    assertScopes(`lib\rhttps://h/o/r v1 ${SUM}`, { lib: LOCK.name, 'https://h/o/r': LOCK.url, [SUM]: LOCK.checksum }, tokenizeLock);
+    // A carriage return alone between words is a blank to rig, which reads
+    // the line (and so does the view's parser), but a line break to VS
+    // Code: its two lines are each of no shape, every word wrong.
+    const cr = `lib\rhttps://h/o/r v1 ${SUM}`;
+    for (const word of ['lib', 'https://h/o/r', 'v1', SUM]) assertScopes(cr, { [word]: LOCK.invalid }, tokenizeLock);
 
     // CRLF line breaks and a byte order mark change nothing. This checks
     // the tokenizer here, which, as VS Code does, takes both off before the
@@ -5457,7 +5489,8 @@ function shownItems(view, elements = view.getChildren()) {
     });
 }
 
-// The view's top-level item labelled `label`, and the element it's for.
+// The view's first item labelled `label`, at any depth (a library under
+// another too), and the element it's for.
 function shownItem(view, label, elements = view.getChildren()) {
     for (const element of elements) {
         const item = view.getTreeItem(element);
@@ -5643,6 +5676,26 @@ check('the view says why a lock is refused, and that a lock has no libraries', a
     });
 });
 
+// A library's tree in the cache holds a lock of its own, but it's no
+// project: rig get or rig remove there would change a tree every project
+// shares. A file in it, as when the debugger steps into a library, shows
+// the folders' projects, as a file under no lock does.
+check('a library\'s tree in the cache is no project', async () => {
+    const view = librariesView();
+    await withLibraries({ 'rig.lock': `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n` }, async (folder, cache) => {
+        makeTree(cache, { [sum('a')]: { 'rig.lock': `rig.lock 1\nutf8 https://h/o/rig-utf8 v1 ${sum('b')}\n`, 'module.rig': '' } });
+        stub.check = 'off';
+        stub.document = fakeDocument(path.join(cache, sum('a'), 'module.rig'), '');
+        fire('activeEditor', { document: stub.document });
+        assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json']);
+        // With no folder, VS Code opened on a file alone: no project.
+        stub.folders = [];
+        view.refresh();
+        assert.deepStrictEqual(view.getChildren(), []);
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'noProject');
+    });
+});
+
 check('with no rig.lock the view is empty and says so', async () => {
     const view = librariesView();
     await withLibraries({ 'main.rig': 'main :: () {}\n' }, async () => {
@@ -5732,6 +5785,10 @@ check('the view follows the active editor and the lock', async () => {
         const srcLibraries = () => view.getChildren(view.getChildren()[0]).map((element) => view.getTreeItem(element).label);
         await until('the outside lock read again', () => srcLibraries().length === 2);
         assert.deepStrictEqual(srcLibraries(), ['chess', 'png']);
+        // A lock made there, as one deleted and written again is, too.
+        fs.writeFileSync(path.join(src, 'rig.lock'), 'rig.lock 1\n' + line('chess', 'b') + line('png', 'c') + line('zlib', 'd'));
+        fire(`watch:create:${name}`, fileUri(path.join(src, 'rig.lock')));
+        await until('the outside lock made again read', () => srcLibraries().length === 3);
         view.refresh();
         assert.strictEqual(watchers().length, 1, 'a second watcher of the same project');
         stub.document = undefined;
@@ -5774,7 +5831,7 @@ check('the view follows the active editor and the lock', async () => {
     });
 });
 
-// A lock changed on disk (rig get in a terminal, git pull) is read again,
+// A lock made or changed on disk (rig get in a terminal, git pull) is read again,
 // once its writes have stopped for a moment, and the open files checked
 // again, since what their #imports find may have changed. A burst of
 // changes is read once; a lock under .build, where rig's tests write
@@ -5793,41 +5850,46 @@ check('the view reads the lock again when it changes, and checks the open files 
         await withStandIn(async (dir) => {
             process.env.RIG_CACHE = path.join(dir, 'cache');
             const lock = path.join(dir, 'rig.lock');
-            fs.writeFileSync(lock, 'rig.lock 1\n');
             view.refresh();
             const labels = () => view.getChildren().map((element) => view.getTreeItem(element).label);
-            assert.deepStrictEqual(labels(), ['rig.lock names no libraries']);
+            assert.deepStrictEqual(labels(), []);
+            assert.strictEqual(stub.contexts['rig.libraries.state'], 'noLock');
             stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
             fire('watch:change:**/rig.lock', fileUri(path.join(dir, '.build', 'tests', 'rig.lock')));
             await sleep(300);
             assert.strictEqual(rechecks, 0, 'a lock under .build checked the open files again');
+            const aRig = [path.join(dir, 'a.rig'), '--stdin'];
+            // A lock made, as rig get in a terminal makes one: read, and the
+            // open file checked again.
+            fs.writeFileSync(lock, 'rig.lock 1\n');
+            fire('watch:create:**/rig.lock', fileUri(lock));
+            await until('the new lock read', () => labels()[0] === 'rig.lock names no libraries');
+            await until('the open file checked for it', () => stub.rigs.length === 1 && stub.rigs.every((rig) => rig.ended));
+            assert.deepStrictEqual(calls(dir), [aRig]);
             fs.writeFileSync(lock, `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`);
             for (let i = 0; i < 3; i++) fire('watch:change:**/rig.lock', fileUri(lock));
             // Not at once: after the pause.
             assert.deepStrictEqual(labels(), ['rig.lock names no libraries']);
-            assert.deepStrictEqual(calls(dir), []);
+            assert.deepStrictEqual(calls(dir), [aRig]);
             await until('the lock read again', () => labels()[0] === 'json');
-            await until('the open file checked again', () => calls(dir).length === 1);
-            assert.deepStrictEqual(calls(dir), [[path.join(dir, 'a.rig'), '--stdin']]);
-            assert.strictEqual(rechecks, 1, 'a burst of changes checked the open files more than once');
+            await until('the open file checked again', () => calls(dir).length === 2);
+            assert.deepStrictEqual(calls(dir), [aRig, aRig]);
+            assert.strictEqual(rechecks, 2, 'a burst of changes checked the open files more than once');
             // A lock deleted: the folder has none, and the open file is
             // checked once more, which is let end before the folder goes.
             fs.rmSync(lock);
             fire('watch:delete:**/rig.lock', fileUri(lock));
             await until('the lock gone', () => view.getChildren().length === 0);
             assert.strictEqual(stub.contexts['rig.libraries.state'], 'noLock');
-            await until('the check once more', () => stub.rigs.length === 2 && stub.rigs.every((rig) => rig.ended));
-            assert.deepStrictEqual(calls(dir), [
-                [path.join(dir, 'a.rig'), '--stdin'],
-                [path.join(dir, 'a.rig'), '--stdin'],
-            ]);
+            await until('the check once more', () => stub.rigs.length === 3 && stub.rigs.every((rig) => rig.ended));
+            assert.deepStrictEqual(calls(dir), [aRig, aRig, aRig]);
             // But a lock under .build that an open file is under is read:
             // that file's #imports find what it names. (With rig.check off,
             // checking it again runs no rig.)
             stub.check = 'off';
             stub.documents = [fakeDocument(path.join(dir, '.build', 'tests', 'x', 'b.rig'), '')];
             fire('watch:change:**/rig.lock', fileUri(path.join(dir, '.build', 'tests', 'rig.lock')));
-            await until('the open file under .build checked again', () => rechecks === 3);
+            await until('the open file under .build checked again', () => rechecks === 4);
         });
     } finally {
         delete view.live.refreshAll;
