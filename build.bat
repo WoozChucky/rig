@@ -115,7 +115,7 @@ set FLAGS=-std=c++23 -fno-exceptions -fno-rtti -g %OPT% -Wall -Wextra -fms-runti
 rem A release's rig.exe records its PDB as rig.pdb alone
 rem (/PDBALTPATH:%_PDB%, the PDB's file name), not by the path it was
 rem built at, the runner's, which on another machine leads nowhere: a
-rem debugger looks for rig.pdb beside rig.exe either way. A local build
+rem debugger looks for rig.pdb beside rig.exe either way. A debug build
 rem keeps the whole path, so a rig.exe copied out of bin\ still finds its
 rem PDB. %% is one % in a batch file, so the linker gets %_PDB% as it is.
 set RIG_LINK=
