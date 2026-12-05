@@ -1087,7 +1087,7 @@ check('treeState tells a tree from a missing one and a file', () => {
         assert.deepStrictEqual(treeState(cache, sum('c')), {
             state: 'missing',
             path: at('c'),
-            reason: `not in the cache, at ${at('c')}: Fetch Libraries (the view's refresh button) puts it there`,
+            reason: `isn't in the cache, at ${at('c')}: Fetch Libraries (the view's refresh button) puts it there`,
         });
         assert.deepStrictEqual(treeState(cache, sum('b')), {
             state: 'notDirectory',
@@ -1096,6 +1096,17 @@ check('treeState tells a tree from a missing one and a file', () => {
         });
         const cacheError = "there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set";
         assert.deepStrictEqual(treeState({ error: cacheError }, sum('a')), { state: 'noCache', reason: cacheError });
+        // A tree with no module.rig at its top, emptied by hand say, which
+        // a build refuses, and which rig fetch leaves as it is, a directory
+        // being there.
+        fs.mkdirSync(at('e'));
+        fs.mkdirSync(path.join(at('e'), 'src'));
+        fs.writeFileSync(path.join(at('e'), 'src', 'module.rig'), '');
+        assert.deepStrictEqual(treeState(cache, sum('e')), {
+            state: 'noModule',
+            path: at('e'),
+            reason: `has no module.rig in the cache, at ${at('e')}; delete it and run rig fetch`,
+        });
     });
 });
 
@@ -1132,7 +1143,7 @@ check('libraryTree puts each via library under every direct library that needs i
             '',
         ].join('\n')));
         assert.ok(!parsed.error, parsed.error && parsed.error.message);
-        fs.mkdirSync(path.join(dir, sums.json));
+        makeTree(dir, { [sums.json]: { 'module.rig': '' } });
         const cache = { directory: dir };
         const named = (name) => parsed.dependencies.find((d) => d.name === name);
         const library = (name, direct, children = []) => {
@@ -1141,7 +1152,7 @@ check('libraryTree puts each via library under every direct library that needs i
                 : {
                     state: 'missing',
                     path: path.join(dir, sums[name]),
-                    reason: `not in the cache, at ${path.join(dir, sums[name])}: Fetch Libraries (the view's refresh button) puts it there`,
+                    reason: `isn't in the cache, at ${path.join(dir, sums[name])}: Fetch Libraries (the view's refresh button) puts it there`,
                 };
             return { kind: 'library', direct, dependency: named(name), state, children };
         };
@@ -5671,7 +5682,7 @@ check('the view shows the lock\'s libraries, with via libraries under each that 
     const text = fs.readFileSync(VIA_LOCK, 'utf8');
     await withLibraries({ 'rig.lock': text }, async (folder, cache) => {
         const json = libraries().parseLock(Buffer.from(text)).dependencies.find((d) => d.name === 'json');
-        fs.mkdirSync(path.join(cache, json.checksum));
+        makeTree(cache, { [json.checksum]: { 'module.rig': '' } });
         view.refresh();
         assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
         // One project: its libraries at the top level.
@@ -5705,7 +5716,7 @@ check('the view shows the lock\'s libraries, with via libraries under each that 
             utf8.tooltip,
             'utf8 v1.2.0 is needed by json; rig remove takes it out once nothing needs it\n' +
                 `${utf8Line.url}\ntag v1.2.0, checksum ${utf8Line.checksum}\nrig.lock line 6\n` +
-                `'utf8' (v1.2.0) is not in the cache, at ${path.join(cache, utf8Line.checksum)}: ` +
+                `'utf8' (v1.2.0) isn't in the cache, at ${path.join(cache, utf8Line.checksum)}: ` +
                 'Fetch Libraries (the view\'s refresh button) puts it there',
         );
         const sneakyLine = dependency('sneaky');
@@ -5713,7 +5724,7 @@ check('the view shows the lock\'s libraries, with via libraries under each that 
         assert.strictEqual(
             sneaky.tooltip,
             `${sneakyLine.url}\ntag v1.0.0, checksum ${sneakyLine.checksum}\nrig.lock line 5\n` +
-                `'sneaky' (v1.0.0) is not in the cache, at ${path.join(cache, sneakyLine.checksum)}: ` +
+                `'sneaky' (v1.0.0) isn't in the cache, at ${path.join(cache, sneakyLine.checksum)}: ` +
                 'Fetch Libraries (the view\'s refresh button) puts it there',
         );
         assert.ok(sneaky.iconPath.color instanceof ThemeColor, 'the warning icon has no colour');
@@ -5734,6 +5745,19 @@ check('the view shows the lock\'s libraries, with via libraries under each that 
         const file = shownItem(view, 'json').item;
         assert.strictEqual(file.description, `v0.1.0${NOT_CACHED}`);
         assert.ok(file.tooltip.includes("'json' (v0.1.0) isn't a directory in the cache, at "), file.tooltip);
+        // And a tree with no module.rig, which Fetch alone wouldn't mend.
+        fs.rmSync(path.join(cache, json.checksum));
+        fs.mkdirSync(path.join(cache, json.checksum));
+        view.refresh();
+        const empty = shownItem(view, 'json').item;
+        assert.strictEqual(empty.description, `v0.1.0${NOT_CACHED}`);
+        assert.strictEqual(empty.iconPath.id, 'warning');
+        assert.ok(
+            empty.tooltip.endsWith(
+                `\n'json' (v0.1.0) has no module.rig in the cache, at ${path.join(cache, json.checksum)}; delete it and run rig fetch`,
+            ),
+            empty.tooltip,
+        );
         // And no cache at all, with rig's message.
         process.env.RIG_CACHE = 'relative';
         view.refresh();
@@ -5957,7 +5981,7 @@ check('the view follows the active editor and the lock', async () => {
         // been cleared, or filled, meanwhile. Losing it doesn't.
         const chess = () => view.getTreeItem(view.getChildren()[0]).description;
         assert.strictEqual(chess(), `v1${NOT_CACHED}`);
-        fs.mkdirSync(path.join(cache, sum('b')));
+        makeTree(cache, { [sum('b')]: { 'module.rig': '' } });
         fire('windowState', { focused: false });
         assert.strictEqual(chess(), `v1${NOT_CACHED}`);
         fire('windowState', { focused: true });
@@ -6471,7 +6495,7 @@ check('Fetch runs rig fetch, and says when there was nothing to fetch', async ()
         // node, Fetch reads nothing before rig runs, so the tree put in
         // the cache meanwhile is seen only then.
         const json = () => shownItem(view, 'json').item.description;
-        fs.mkdirSync(path.join(dir, 'cache', sum('a')), { recursive: true });
+        makeTree(dir, { cache: { [sum('a')]: { 'module.rig': '' } } });
         assert.strictEqual(json(), `v0.1.0${NOT_CACHED}`);
         fs.writeFileSync(path.join(dir, 'fetched.txt'), 'fetched json v0.1.0\r\nfetched sneaky v1.0.0');
         stub.output = [];

@@ -517,34 +517,37 @@ function cacheDirectory(env, platform) {
 }
 
 // Whether the tree of the library whose checksum is `checksum` is in
-// `cache` (cacheDirectory's answer): { state, path, reason }, where state is
+// `cache` (cacheDirectory's answer), as a build looks for it
+// (locked_module in src/load.cpp): { state, path, reason }, where state is
 //
-//   'present'       a directory is there, the tree;
+//   'present'       a directory is there, the tree, with a module.rig;
 //   'missing'       nothing is, as before rig fetch;
 //   'link'          a link is, which rig never follows;
 //   'notDirectory'  a file is, or anything else but a directory;
+//   'noModule'      a directory with no module.rig at its top is, as one
+//                   emptied by hand leaves it;
 //   'noCache'       there's no cache (with no path).
 //
 // The reason, for any state but present, says why a build can't use the
-// tree, and what to do. A link's and a file's are rig's words after the
-// library's name and tag (locked_module in src/load.cpp), and noCache's is
-// rig's message of the cache (cache_directory). A missing tree's is the
-// view's own: rig says to run rig fetch, the view names its Fetch
-// Libraries. The tree is looked at, not followed (lstat), as rig does;
-// whether it has a module.rig is left to rig: rig get never adds a library
-// without one, so a tree whose checksum a lock got from rig get has one; a
-// hand-written line's may not, and the build says so.
+// tree, and what to do, as it reads after the library's name and tag:
+// `'json' (v0.1.0) REASON`. A link's and a file's are rig's words, and so
+// is noModule's, with what to do added: rig fetch leaves a directory that's
+// there as it is. noCache's is rig's message of the cache
+// (cache_directory), which rig puts after `is in rig.lock, but`. A missing
+// tree's is rig's first words, then the view's own: rig says to run rig
+// fetch, the view names its Fetch Libraries. The tree is looked at, not
+// followed (lstat), as rig does.
 function treeState(cache, checksum) {
     if (cache.error !== undefined) return { state: 'noCache', reason: cache.error };
     const tree = path.join(cache.directory, checksum);
     let stat;
     try {
         stat = fs.lstatSync(tree);
-    } catch (e) {
+    } catch {
         return {
             state: 'missing',
             path: tree,
-            reason: `not in the cache, at ${tree}: Fetch Libraries (the view's refresh button) puts it there`,
+            reason: `isn't in the cache, at ${tree}: Fetch Libraries (the view's refresh button) puts it there`,
         };
     }
     if (stat.isSymbolicLink()) {
@@ -552,6 +555,9 @@ function treeState(cache, checksum) {
     }
     if (!stat.isDirectory()) {
         return { state: 'notDirectory', path: tree, reason: `isn't a directory in the cache, at ${tree}; delete it and run rig fetch` };
+    }
+    if (!exists(path.join(tree, 'module.rig'))) {
+        return { state: 'noModule', path: tree, reason: `has no module.rig in the cache, at ${tree}; delete it and run rig fetch` };
     }
     return { state: 'present', path: tree };
 }

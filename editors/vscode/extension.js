@@ -1427,14 +1427,13 @@ function namesList(names) {
 
 // Why the tree of `dependency` (a lock's line, parsed) can't be used, as
 // treeState found it in `state`: a line for its tooltip, its name and tag
-// first, as rig shows them (locked_module in src/load.cpp), and then rig's
-// words for a link, a file, or no cache at all, or the view's for a tree
-// that isn't there, which names Fetch Libraries rather than rig fetch.
-// Undefined when the tree is there.
+// first, as rig shows them (locked_module in src/load.cpp), and then
+// treeState's reason, which reads after them, or for no cache at all,
+// rig's words before its message of the cache. Undefined when the tree is
+// there.
 function cacheNote(dependency, state) {
     const shown = `'${dependency.name}' (${dependency.tag})`;
     if (state.state === 'present') return undefined;
-    if (state.state === 'missing') return `${shown} is ${state.reason}`;
     if (state.state === 'noCache') return `${shown} is in rig.lock, but ${state.reason}`;
     return `${shown} ${state.reason}`;
 }
