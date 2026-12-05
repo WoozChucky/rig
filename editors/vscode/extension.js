@@ -38,8 +38,8 @@
 // four files beside it that need no VS Code: debug.js (the C/C++ extension's
 // launch configuration for a program), diagnostics.js (reading rig's
 // output), libraries.js (reading rig.lock, the project and the cache for the
-// Libraries view) and program.js (finding the program a loaded file belongs
-// to). No npm packages, no build step: VS Code loads it as it is.
+// Libraries view, and its actions' command lines and checks of what's
+// typed) and program.js (finding the program a loaded file belongs to). No npm packages, no build step: VS Code loads it as it is.
 
 'use strict';
 
@@ -1384,10 +1384,11 @@ class LiveCheck {
     }
 
     // Every open document again, when the extension starts, after the
-    // settings, the workspace's trust or the workspace folders changed, and
-    // once a rig.lock has changed (LibrariesView.lockChanged), since what
-    // the #imports find may have changed: checked, or with rig.check off,
-    // forgotten.
+    // settings, the workspace's trust or the workspace folders changed,
+    // once a rig.lock has changed (LibrariesView.lockChanged), and after
+    // each of the Libraries view's actions (runLibraryAction), rig fetch's
+    // too, which fills the cache: what the #imports find may have changed.
+    // Each is checked, or with rig.check off, forgotten.
     refreshAll() {
         for (const document of vscode.workspace.textDocuments) {
             if (!this.wanted(document)) continue;
@@ -1405,7 +1406,7 @@ class LiveCheck {
     }
 }
 
-// --- The Libraries view -------------------------------------------------------
+// --- The Libraries view -----------------------------------------------------
 
 // How long the view waits after the last change to a rig.lock before reading
 // it again, so a burst of changes (git switching branches, an editor saving
@@ -1481,7 +1482,7 @@ function inBuildDirectory(uri) {
 class LibrariesView {
     // `output` is the output channel Rig, where the actions write what rig
     // says; `live`, the live check, which checks the open files again once
-    // a lock has changed.
+    // a lock has changed, and after each action.
     constructor(output, live) {
         this.output = output;
         this.live = live;
@@ -1740,8 +1741,10 @@ class LibrariesView {
     // rig.addLibrary, rig.removeLibrary and rig.fetchLibraries. Each takes
     // the element it was given (a project's node, or a library's, from the
     // view's menus) or none (the view's title, the Command Palette, the
-    // welcome text's link), and resolves once rig has ended, and the view
-    // and the live check have been refreshed.
+    // welcome text's link). One that runs rig resolves once rig has ended,
+    // the view has been read again, and the live check has started
+    // checking the open files again; one refused, or left at a box, a list
+    // or a question, resolves with nothing run.
 
     // Whether an action can't run now, having said why: in Restricted Mode,
     // as runFile says it, with a button to the trust settings; and while
@@ -1900,6 +1903,9 @@ class LibrariesView {
     async runLibraryAction(project, args) {
         const command = `rig ${args[0]}`;
         if (this.disposed) return;
+        // refused() said this before the boxes and lists, but another
+        // action may have started while they were open: Add's two input
+        // boxes, a quick pick, Remove's question.
         if (this.running) {
             vscode.window.showWarningMessage(`Rig: ${this.running} is still running.`);
             return;

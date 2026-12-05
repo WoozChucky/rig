@@ -1296,15 +1296,15 @@ check('the snippets are the expected ones, written in Rig\'s syntax', () => {
 //   it's an error, so a check fails instead.
 //
 // The regular expressions are JavaScript's RegExp, not Oniguruma, which
-// vscode-textmate uses. They read this grammar's regexes alike, with these
-// differences, which the grammar avoids:
+// vscode-textmate uses. They read the three grammars' regexes alike, with
+// these differences, which the grammars avoid:
 //
 // - \w and \b are ASCII in JavaScript and Unicode in Oniguruma. Rig's names
-//   are ASCII, so the grammar's names are [A-Za-z_][A-Za-z0-9_]*, and \b
+//   are ASCII, so the grammars' names are [A-Za-z_][A-Za-z0-9_]*, and \b
 //   only stands beside one.
 // - $ is the end of the text in JavaScript, and the end of a line in
 //   Oniguruma, before a line break. vscode-textmate adds a "\n" to each line;
-//   tokenize() gives none, so $ is the line's end in both.
+//   tokenizeWith() gives none, so $ is the line's end in both.
 // - Oniguruma's \G, \A, \z, \Z, \h, \H, \R, \X, \K, \p{...} and \x{...}, and
 //   its inline flags (?i) (?m) (?x), mean nothing or something else in
 //   JavaScript, which reads most of them as a plain letter: regExp() refuses
@@ -1313,9 +1313,9 @@ const ROOT_SCOPE = 'source.rig';
 const TYPE = 'entity.name.type.rig';
 const PRIMITIVE = 'support.type.primitive.rig';
 
-// The keys a rule may have, each one tokenize() handles. A rule using
+// The keys a rule may have, each one tokenizeWith() handles. A rule using
 // another of TextMate's (while, applyEndPatternLast, injections...) fails
-// the checks until tokenize() learns it.
+// the checks until tokenizeWith() learns it.
 const RULE_KEYS = new Set([
     'comment', 'name', 'contentName', 'match', 'captures',
     'begin', 'end', 'beginCaptures', 'endCaptures', 'patterns', 'include',
@@ -1354,7 +1354,7 @@ function rulesOf(patterns, g) {
     const rules = [];
     const seen = new Set();
     const add = (rule) => {
-        for (const key of Object.keys(rule)) assert.ok(RULE_KEYS.has(key), `tokenize() doesn't know a rule's "${key}"`);
+        for (const key of Object.keys(rule)) assert.ok(RULE_KEYS.has(key), `tokenizeWith() doesn't know a rule's "${key}"`);
         if (rule.include !== undefined) {
             let target;
             if (rule.include === '$self' || rule.include === '$base') target = { patterns: g.patterns };
@@ -1409,7 +1409,7 @@ function applyCaptures(g, text, m, spec, out, line) {
 // into `out`.
 function scan(g, text, pos, stack, out, line) {
     for (let steps = 0; ; steps++) {
-        assert.ok(steps < 100000, `tokenize() is in a loop on ${JSON.stringify(text)}`);
+        assert.ok(steps < 100000, `tokenizeWith() is in a loop on ${JSON.stringify(text)}`);
         const frame = stack[stack.length - 1];
         let best = null;
         const consider = (re, rule) => {
@@ -2745,6 +2745,9 @@ check('package.json runs extension.js', () => {
     assert.ok(fs.existsSync(path.join(extension, 'extension.js')), 'extension.js is missing');
 });
 
+// The Libraries view's commands, which run rig get, rig remove and rig fetch.
+const LIBRARY_COMMANDS = ['rig.addLibrary', 'rig.removeLibrary', 'rig.fetchLibraries'];
+
 check('every command in package.json is registered by extension.js', () => {
     const contributes = readJson('package.json').contributes;
     const commands = (contributes.commands || []).map((c) => c.command);
@@ -2769,9 +2772,6 @@ check('every command in package.json is registered by extension.js', () => {
         }
     }
 });
-
-// The Libraries view's commands, which run rig get, rig remove and rig fetch.
-const LIBRARY_COMMANDS = ['rig.addLibrary', 'rig.removeLibrary', 'rig.fetchLibraries'];
 
 // Add and Fetch in the view's title, Fetch's the refresh button; both on a
 // project's node, when the view has several; Remove on a library rig get
@@ -3387,15 +3387,16 @@ const vscodeStub = {
                 return fallback;
             },
         }),
-        // Each call is recorded in stub.searches. A RelativePattern finds
+        // Each call is recorded in stub.searches, which the checks compare
+        // with the arguments it should be given. A RelativePattern finds
         // the .rig files under its base, and an exclude argument is recorded
         // but not applied: VS Code would apply it instead of the setting
         // files.exclude. A glob alone is the Libraries view's search of
-        // every folder for a Rig workspace's files, whose exclude, the
-        // .build directories, is applied, and its limit: whatever the glob
-        // and exclude, as an assertion here would only reject the promise,
-        // which the extension takes for a search VS Code couldn't make. The
-        // checks compare stub.searches with the arguments it should be given.
+        // every folder for a Rig workspace's files: it finds each rig.lock
+        // and .rig file not under a .build directory, up to its limit,
+        // whatever glob and exclude it's given. (Checking them here would
+        // only reject the promise, which the extension takes for a search
+        // VS Code couldn't make.)
         findFiles: async (include, ...rest) => {
             stub.searches.push([include, ...rest]);
             if (typeof include === 'string') {
@@ -4975,7 +4976,7 @@ check('a check overtaken between two rigs starts no other and searches no more',
 check('disposing of the live check stops a search', async () => {
     const { activate } = loadExtension();
     const collection = activated.collections.rig;
-    const libraries = activated.treeViews.rigLibraries;
+    const firstView = activated.treeViews.rigLibraries;
     const commands = { ...stub.registered };
     await withStandIn(async (dir) => {
         fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig";\nmain :: () {}\n');
@@ -4990,7 +4991,7 @@ check('disposing of the live check stops a search', async () => {
             // The first activation's collection, view and commands are the
             // ones the other checks read and run.
             activated.collections.rig = collection;
-            activated.treeViews.rigLibraries = libraries;
+            activated.treeViews.rigLibraries = firstView;
             stub.registered = commands;
         }
     });
@@ -5470,7 +5471,7 @@ check('a rig too old for --stdin-for is said once, and the file is checked alone
     });
 });
 
-// --- The Libraries view -------------------------------------------------------
+// --- The Libraries view ----------------------------------------------------
 //
 // The Explorer's view "Rig Libraries" lists a project's libraries from its
 // rig.lock, as libraries.js reads it. These checks drive the view's tree
@@ -5588,7 +5589,7 @@ check('the view shows when the extension starts in a Rig workspace or with a Rig
     const { activate } = loadExtension();
     const relevant = () => stub.contexts['rig.libraries.relevant'];
     const collection = activated.collections.rig;
-    const libraries = activated.treeViews.rigLibraries;
+    const firstView = activated.treeViews.rigLibraries;
     const channel = activated.channels.Rig;
     const commands = { ...stub.registered };
     // Every watcher each activation made, disposed of with it.
@@ -5605,7 +5606,7 @@ check('the view shows when the extension starts in a Rig workspace or with a Rig
             // The first activation's are the ones the other checks read
             // and run: its view's commands act on its view.
             activated.collections.rig = collection;
-            activated.treeViews.rigLibraries = libraries;
+            activated.treeViews.rigLibraries = firstView;
             activated.channels.Rig = channel;
             stub.registered = { ...commands };
         }
@@ -6247,7 +6248,7 @@ check('the view lists libraries in an untrusted workspace', async () => {
     }
 });
 
-// --- The Libraries view's actions, with a stand-in rig ------------------------
+// --- The Libraries view's actions, with a stand-in rig ---------------------
 //
 // Add, Remove and Fetch run rig get, rig remove and rig fetch in the
 // project's directory. These checks use Node as "the compiler", as the live
@@ -6421,34 +6422,42 @@ check('Add\'s input boxes check the target and the name', async () => {
     });
 });
 
+// Two workspace folders, `one` and `two`, each with the stand-in rig's
+// scripts, as the workspace's folders. `fn` gets their directories.
+async function withTwoFolders(dir, fn) {
+    const one = path.join(dir, 'one');
+    const two = path.join(dir, 'two');
+    for (const folder of [one, two]) {
+        fs.mkdirSync(folder);
+        writeActionStandIns(folder);
+    }
+    stub.folders = [fakeFolder(one), fakeFolder(two)];
+    await fn(one, two);
+}
+
 check('Add from a project node runs in that project; from the title with two projects it asks which', async () => {
     await withActions(async (dir, view) => {
-        const one = path.join(dir, 'one');
-        const two = path.join(dir, 'two');
-        for (const folder of [one, two]) {
-            fs.mkdirSync(folder);
-            writeActionStandIns(folder);
-        }
-        stub.folders = [fakeFolder(one), fakeFolder(two)];
-        view.refresh();
-        stub.inputs = ['file://x@v1', ''];
-        await addLibrary(view.getChildren()[1]);
-        assert.deepStrictEqual(stub.pickLists, []);
-        assert.deepStrictEqual([actions(one), actions(two)], [[], [['get', 'file://x@v1']]]);
+        await withTwoFolders(dir, async (one, two) => {
+            view.refresh();
+            stub.inputs = ['file://x@v1', ''];
+            await addLibrary(view.getChildren()[1]);
+            assert.deepStrictEqual(stub.pickLists, []);
+            assert.deepStrictEqual([actions(one), actions(two)], [[], [['get', 'file://x@v1']]]);
 
-        // From the title or the Command Palette: which project, first.
-        stub.picks = ['one'];
-        stub.inputs = ['file://y@v1', ''];
-        await addLibrary();
-        assert.deepStrictEqual(stub.pickLists.map((items) => items.map((item) => item.label)), [['one', 'two']]);
-        assert.deepStrictEqual(actions(one), [['get', 'file://y@v1']]);
-        // Escape there asks nothing more.
-        stub.inputBoxes = [];
-        stub.picks = [undefined];
-        await addLibrary();
-        assert.deepStrictEqual(stub.inputBoxes, []);
-        assert.strictEqual(actions(one).length + actions(two).length, 2);
-        await rigsEnded();
+            // From the title or the Command Palette: which project, first.
+            stub.picks = ['one'];
+            stub.inputs = ['file://y@v1', ''];
+            await addLibrary();
+            assert.deepStrictEqual(stub.pickLists.map((items) => items.map((item) => item.label)), [['one', 'two']]);
+            assert.deepStrictEqual(actions(one), [['get', 'file://y@v1']]);
+            // Escape there asks nothing more.
+            stub.inputBoxes = [];
+            stub.picks = [undefined];
+            await addLibrary();
+            assert.deepStrictEqual(stub.inputBoxes, []);
+            assert.strictEqual(actions(one).length + actions(two).length, 2);
+            await rigsEnded();
+        });
     });
 });
 
@@ -6500,19 +6509,6 @@ check('Remove asks first, and runs rig remove NAME', async () => {
         await rigsEnded();
     });
 });
-
-// Two workspace folders, `one` and `two`, each with the stand-in rig's
-// scripts, as the workspace's folders. `fn` gets their directories.
-async function withTwoFolders(dir, fn) {
-    const one = path.join(dir, 'one');
-    const two = path.join(dir, 'two');
-    for (const folder of [one, two]) {
-        fs.mkdirSync(folder);
-        writeActionStandIns(folder);
-    }
-    stub.folders = [fakeFolder(one), fakeFolder(two)];
-    await fn(one, two);
-}
 
 check('Remove from the Command Palette with two projects lists both\'s libraries, with their directories', async () => {
     await withActions(async (dir, view) => {
@@ -6893,7 +6889,7 @@ check('one action at a time', async () => {
 check('disposing of the view ends an action\'s rig, and nothing follows', async () => {
     const { activate } = loadExtension();
     const collection = activated.collections.rig;
-    const libraries = activated.treeViews.rigLibraries;
+    const firstView = activated.treeViews.rigLibraries;
     const channel = activated.channels.Rig;
     const commands = { ...stub.registered };
     await withActions(async (dir) => {
@@ -6940,7 +6936,7 @@ check('disposing of the view ends an action\'s rig, and nothing follows', async 
             // The first activation's collection, view, channel and commands
             // are the ones the other checks read and run.
             activated.collections.rig = collection;
-            activated.treeViews.rigLibraries = libraries;
+            activated.treeViews.rigLibraries = firstView;
             activated.channels.Rig = channel;
             stub.registered = commands;
         }
@@ -6967,7 +6963,7 @@ check('the library commands refuse in an untrusted workspace', async () => {
     });
 });
 
-// --- The Libraries view's actions, with the real rig ---------------------------
+// --- The Libraries view's actions, with the real rig -----------------------
 //
 // The stand-in can't tell whether rig takes what the actions give it. This
 // runs the rig this repository built (realRig) against libraries in

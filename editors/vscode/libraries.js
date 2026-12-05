@@ -57,10 +57,10 @@ function notAModuleName(name) {
     return `'${shown(name)}' isn't a module's name`;
 }
 
-// The words of a lock's line, separated by spaces, tabs and CRs (a \r\n
-// line break leaves a \r at a line's end, and a \r separates words
-// anywhere else too, as spec 10.9's blank says) (lock_words). Rig keeps
-// seven and counts the rest; every one is kept here, which decides nothing
+// The words of a lock's line, separated by spaces, tabs and CRs, as spec
+// 10.9's blank says: a \r\n line break leaves a \r at a line's end, and a
+// \r separates words anywhere else too (lock_words). Rig keeps seven and
+// counts the rest; every one is kept here, which decides nothing
 // differently, since no check reads past the seventh.
 function lockWords(line) {
     return line.split(/[ \t\r]+/).filter((word) => word !== '');
@@ -124,7 +124,7 @@ function lockTagIsValid(tag) {
         // Control characters, a zero byte among them, space, and git's
         // special characters.
         if (c < 0x20 || c === 0x7f || '~^:?*[\\ '.includes(tag[i])) return false;
-        const pair = tag.substr(i, 2);
+        const pair = tag.slice(i, i + 2);
         if (pair === '..' || pair === '@{' || pair === '//') return false;
     }
     // Each segment between the '/'s: none starts with '.', and none ends in
@@ -133,7 +133,8 @@ function lockTagIsValid(tag) {
 }
 
 // What a malformed dependency line is told: its shape, and an example. As
-// bytes, its last character the three of U+2026, '…'.
+// bytes, as every message is built: its last character, '…' (U+2026), is
+// its three bytes of UTF-8.
 const LOCK_DEPENDENCY_SHAPE =
     "expected a dependency, NAME URL TAG CHECKSUM, as in 'json https://github.com/WoozChucky/rig-json v0.1.0 sha256-\xE2\x80\xA6'";
 
@@ -486,10 +487,11 @@ function shownProjects({ folders, activeFile, cache }) {
 // rest, Linux's rules, are told apart, and a path is made by that system's
 // rules whichever this runs on.
 //
-// RIG_CACHE first, which must be absolute; then LOCALAPPDATA\rig\cache on
-// Windows, or $XDG_CACHE_HOME/rig and then $HOME/.cache/rig elsewhere. One
-// of those that's empty or isn't absolute is taken as not set, so the cache
-// never moves with the directory rig runs in. "Absolute" is judged by the
+// RIG_CACHE first: when it's set, and not empty, it must be absolute, and
+// one that isn't is refused. Then LOCALAPPDATA\rig\cache on Windows, or
+// $XDG_CACHE_HOME/rig and then $HOME/.cache/rig elsewhere, where a variable
+// that's empty or isn't absolute is taken as not set, so the cache never
+// moves with the directory rig runs in. "Absolute" is judged by the
 // text: on Windows a drive and a separator, C:\x, or two separators,
 // \\server\share, but not C:x or \x; elsewhere a leading '/'.
 function cacheDirectory(env, platform) {
@@ -654,10 +656,10 @@ function validateName(text) {
     return undefined;
 }
 
-// The message of rig's last error in its standard error `stderr`, its last
-// line `rig: error: MESSAGE`, without the prefix; undefined when it has
-// none, as when rig printed its usage. Lines may end in \r\n, as rig's do
-// on Windows.
+// The message of rig's last error in its standard error `stderr`: of the
+// lines that start `rig: error: `, the last one, without that prefix,
+// whatever lines come after it; undefined when there's none, as when rig
+// printed its usage. Lines may end in \r\n, as rig's do on Windows.
 function rigError(stderr) {
     let message;
     for (const line of stderr.split(/\r?\n/)) {
