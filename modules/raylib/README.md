@@ -19,7 +19,7 @@ main :: () {
 }
 ```
 
-raylib's window is GLFW's, with OpenGL 3.3: on Windows, Win32's and Windows' own OpenGL; on Linux, X11's, through an X server (XWayland on a Wayland desktop), with the system's `libGL.so.1` and `libX11.so.6`. OpenGL is loaded when the window opens. Sound is loaded when `InitAudioDevice` is called: on Linux it needs ALSA's `libasound.so.2` or PulseAudio's `libpulse.so.0`, which a desktop has, and without either it fails, `IsAudioDeviceReady()` being false.
+raylib's window is GLFW's, with OpenGL 3.3: on Windows, Win32's and Windows' own OpenGL; on Linux, X11's, through an X server (XWayland on a Wayland desktop), with the system's `libGL.so.1` and `libX11.so.6`. OpenGL is loaded when the window opens. Sound is loaded when `InitAudioDevice` is called: on Linux it needs ALSA's `libasound.so.2` or PulseAudio's `libpulse.so.0`, which a desktop has. Without either, raylib plays to a silent device, and `IsAudioDeviceReady()` is still true.
 
 ## Static or dynamic
 
