@@ -142,22 +142,51 @@ jobs:
         if: steps.llvm.outputs.cache-hit != 'true'
         run: scripts/get_llvm.sh
 
-      # The release build, packed, and the archive's rig tried.
+      # As ci.yml's: gdb, X11's development headers, Xvfb and Mesa. Before
+      # Get raylib, whose build needs X11's headers, and before Pack, whose
+      # check of the archive links a raylib program with libGL and libX11.
+      - name: System packages
+        run: >-
+          sudo apt-get update && sudo apt-get install -y gdb
+          libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev
+          xvfb libgl1 libglx-mesa0 libgl1-mesa-dri
+          && gdb --version | head -1
+
+      # raylib's libraries, as ci.yml gets them (the same key, the runner's
+      # glibc in it), into modules/raylib/lib, which the archive carries
+      # with modules/. The image must be one ci.yml's comment allows.
+      - name: glibc
+        id: glibc
+        run: echo "version=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache raylib
+        id: raylib
+        uses: actions/cache@v6
+        with:
+          path: modules/raylib/lib
+          key: raylib-6.2-linux-glibc${{ steps.glibc.outputs.version }}-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
+
+      - name: Get raylib
+        if: steps.raylib.outputs.cache-hit != 'true'
+        run: scripts/get_raylib.sh && git diff --exit-code -- modules/raylib
+
+      # The release build, packed, and the archive's rig tried. It refuses
+      # to pack without raylib's libraries, or with a libraylib.so that
+      # needs a newer glibc than rig.
       - name: Pack rig-linux-x64.tar.gz
         run: scripts/package_linux.sh
 
-      # The tests, of the same release build (bin/), as ci.yml runs them.
+      # The tests, of the same release build (bin/), as ci.yml runs them,
+      # the raylib programs under Xvfb.
       - name: Unit tests
         run: bin/unit-tests --self-test && bin/unit-tests
-
-      - name: gdb
-        run: sudo apt-get update && sudo apt-get install -y gdb && gdb --version | head -1
 
       - name: End-to-end tests
         env:
           RIG_DEBUGGER_TESTS: required
           RIG_NETWORK_TESTS: required
-        run: bin/run-tests
+          RIG_RAYLIB_TESTS: required
+        run: xvfb-run -a -s "-screen 0 1024x768x24" bin/run-tests
 
       - name: Pack rig-vscode.vsix
         run: node editors/vscode/test/check.js && editors/vscode/install.sh --vsix dist/rig-vscode.vsix
@@ -224,6 +253,31 @@ jobs:
           set "PATH=%SystemRoot%\System32;%PATH%"
           call scripts\get_llvm.bat
 
+      # raylib's libraries, built from raylib's source with the pinned
+      # clang into modules\raylib\lib, which the archive carries with
+      # modules\. Not cached: a release is made rarely, and its libraries
+      # are built afresh by the script it ships with.
+      - name: Get raylib
+        run: call scripts\get_raylib.bat
+
+      # Mesa's software OpenGL, llvmpipe, for the tests only: the runner
+      # copies it next to the raylib window test's programs, so the window
+      # opens and draws on the CPU, the image having no GPU. get_mesa.bat
+      # extracts its two DLLs, with the image's 7-Zip, into
+      # deps\mesa-windows, where the runner looks for them; cached, keyed by
+      # the version and the script.
+      - name: Cache Mesa
+        id: mesa
+        uses: actions/cache@v6
+        with:
+          path: deps/mesa-windows
+          key: mesa-26.3.1-${{ hashFiles('scripts/get_mesa.bat') }}
+
+      - name: Get Mesa
+        if: steps.mesa.outputs.cache-hit != 'true'
+        run: call scripts\get_mesa.bat
+
+      # It refuses to pack without raylib's libraries.
       - name: Pack rig-windows-x64.zip
         run: call scripts\package_windows.bat
 
@@ -234,10 +288,13 @@ jobs:
         run: bin\unit-tests.exe --self-test && bin\unit-tests.exe
 
       # The network cases are required: this is the one run on GitHub of
-      # WinHTTP's fetches from github.com.
+      # WinHTTP's fetches from github.com. So are the raylib programs, the
+      # one run of them on GitHub's Windows, the window drawn by Mesa's
+      # llvmpipe (above).
       - name: End-to-end tests
         env:
           RIG_NETWORK_TESTS: required
+          RIG_RAYLIB_TESTS: required
         run: bin\run-tests.exe
 
       - name: rig version

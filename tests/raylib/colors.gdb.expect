@@ -1,0 +1,6 @@
+Breakpoint 1, main () at @ROOT@/tests/raylib/colors.rig:29
+29	    printf("blue: %g %g %g\n", blue.x, blue.y, blue.z);
+$1 = {x = 240, y = 1, z = 1}
+$2 = {r = 0 '\000', g = 255 '\377', b = 0 '\000', a = 255 '\377'}
+#0  main () at @ROOT@/tests/raylib/colors.rig:29
+!No symbol

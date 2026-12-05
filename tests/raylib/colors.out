@@ -1,0 +1,6 @@
+#run: 0 1 1
+blue: 240 1 1
+green: 0 255 0 255
+overlap: 5 5 5 5, collide 1
+7 raylib
+Basic and raylib in one program

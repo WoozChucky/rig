@@ -6,6 +6,12 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\def_from_dll.ps1 -Dll C:\Windows\System32\ucrtbase.dll -Out runtime\ucrtbase.def
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\def_from_dll.ps1 -Dll C:\Windows\System32\kernel32.dll -Out runtime\kernel32.def
 #
+# scripts\get_raylib.bat runs it too, each time, on System32's opengl32,
+# gdi32, winmm, user32 and shell32, into .build\raylib, never committed, and
+# makes from each .def the import library raylib.dll links against; so a
+# change to what this writes (its LIBRARY line, its DATA marks) is a change
+# to that build as well.
+#
 # A program links against an import library, which says, for each name,
 # which DLL the program imports it from when it starts. Visual Studio's
 # Windows SDK ships them; Rig makes its own, so that a user of rig needs

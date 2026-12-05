@@ -17,8 +17,13 @@ rem                  folder (spec 10.10); no other command needs it
 rem   clang\include\ clang's own headers (stddef.h, stdarg.h...), which rig
 rem                  bindings gives libclang
 rem   modules\       the modules that ship with rig (Preload, Basic,
-rem                  Compiler), which rig finds in modules\ beside rig.exe
-rem                  (spec 2.14)
+rem                  Compiler, raylib), which rig finds in modules\ beside
+rem                  rig.exe (spec 2.14); raylib's (spec 10.11) holds its
+rem                  libraries, raylib.lib and raylib.dll, which
+rem                  scripts\get_raylib.bat builds into modules\raylib\lib
+rem                  (git-ignored), with raylib.h, raylib's zlib
+rem                  licence, LICENSE, and the notices of the code it
+rem                  bundles, NOTICES
 rem   LICENSE, README.md
 rem   LICENSE-LLVM.txt, LICENSE-LLD.txt, LICENSE-CLANG.txt
 rem                  the licences of LLVM, which rig.exe links statically,
@@ -41,10 +46,18 @@ rem   - builds tests\run\basic_string.rig, which imports Basic, runs it and
 rem     compares what it prints with basic_string.out;
 rem   - writes the bindings of tests\bindings\resource_headers\header.h with
 rem     rig bindings, which loads the archive's libclang.dll and reads clang's
-rem     headers in its clang\include, and looks for ok's line in them.
-rem Every program imports Preload without asking, hello too, so all three
-rem builds find the archive's modules\, beside its rig.exe: Preload in each,
-rem Compiler and Basic in theirs.
+rem     headers in its clang\include, and looks for ok's line in them;
+rem   - builds tests\raylib\colors.rig, which imports raylib and Basic,
+rem     twice, statically and with --dynamic raylib, the second with
+rem     raylib.dll copied beside it, runs both and compares what each prints
+rem     with colors.out: its #run calls raylib through the archive's
+rem     raylib.dll while compiling, either way.
+rem Every program imports Preload without asking, hello too, so every build
+rem here finds the archive's modules\, beside its rig.exe: Preload in each,
+rem Compiler, Basic and raylib in theirs.
+rem
+rem It refuses to pack, before building anything, without raylib's two
+rem libraries in modules\raylib\lib (run scripts\get_raylib.bat first).
 rem
 rem The zip is written and read with the tar.exe that ships with Windows 10
 rem and later, by its full path (Git's GNU tar, which may come first on the
@@ -61,6 +74,10 @@ set "STAGE=%TEMP%\rig-package-%RANDOM%%RANDOM%"
 
 if not exist "%TAR%" (
     echo package_windows.bat: %TAR% is missing; it ships with Windows 10 version 1803 and later 1>&2
+    exit /b 1
+)
+for %%f in (raylib.lib raylib.dll) do if not exist "modules\raylib\lib\%%f" (
+    echo package_windows.bat: modules\raylib\lib has no %%f; run scripts\get_raylib.bat first 1>&2
     exit /b 1
 )
 
@@ -141,6 +158,18 @@ if not "%STATUS%"=="0" (
     goto failed
 )
 
+rem A raylib program, from the archive's modules\raylib, linked statically
+rem and dynamically, each into a folder of its own, made first, as rig
+rem build writes into an existing one only. The dynamic one's must hold the
+rem copy of raylib.dll, which Windows finds beside the program.
+mkdir "%STAGE%\check\static" "%STAGE%\check\dynamic" || goto failed
+call :colors static || goto failed
+call :colors dynamic "--dynamic raylib" || goto failed
+if not exist "%STAGE%\check\dynamic\raylib.dll" (
+    echo package_windows.bat: the packed rig.exe's --dynamic raylib didn't copy raylib.dll beside colors.exe 1>&2
+    goto failed
+)
+
 rmdir /s /q "%STAGE%"
 echo package_windows.bat: wrote %ARCHIVE%
 exit /b 0
@@ -149,3 +178,21 @@ exit /b 0
 rmdir /s /q "%STAGE%" 2>nul
 echo package_windows.bat: packing or checking %ARCHIVE% failed 1>&2
 exit /b 1
+
+rem :colors LINK [OPTIONS]: builds tests\raylib\colors.rig with the packed
+rem rig.exe, and OPTIONS, into the check's LINK folder, runs it and compares
+rem what it prints with colors.out; 1, having said why, if any of it fails.
+:colors
+pushd "%STAGE%\check"
+.\rig.exe build "%ROOT%\tests\raylib\colors.rig" -o %1\colors.exe %~2 && .\%1\colors.exe > %1\colors.txt
+set STATUS=%ERRORLEVEL%
+popd
+if not "%STATUS%"=="0" (
+    echo package_windows.bat: the packed rig.exe couldn't build and run tests\raylib\colors.rig ^(%1^) 1>&2
+    exit /b 1
+)
+"%SystemRoot%\System32\fc.exe" /l "%ROOT%\tests\raylib\colors.out" "%STAGE%\check\%1\colors.txt" >nul || (
+    echo package_windows.bat: the packed rig.exe's colors ^(%1^) doesn't print tests\raylib\colors.out 1>&2
+    exit /b 1
+)
+exit /b 0

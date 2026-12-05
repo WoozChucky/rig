@@ -1,0 +1,32 @@
+// A window with raylib, the module that ships with rig (spec 10.11): it
+// opens an 800 by 450 window, and draws, 60 times a second, a line of text
+// and a circle that follows the mouse.
+//
+//     rig build examples/raylib_window.rig
+//
+// builds raylib_window (raylib_window.exe on Windows), with raylib linked
+// statically, so it needs nothing beside it: no DLL, and nothing of Visual
+// Studio or the Windows SDK. `--dynamic raylib` links raylib's DLL or .so
+// instead, and copies it next to the program. Escape, or the window's
+// close button, ends it.
+//
+// raylib's functions, structs and colours keep their C names, as
+// `rig bindings` wrote them from raylib.h. A string literal passes as C's
+// `const char *`, and DrawCircleV takes its Vector2 and Color by value, as
+// C does.
+#import "raylib";
+
+main :: () {
+    InitWindow(800, 450, "Rig and raylib");
+    SetTargetFPS(60);
+    // WindowShouldClose is true once Escape is pressed or the window is
+    // closed.
+    while !WindowShouldClose() {
+        BeginDrawing();
+        ClearBackground(RAYWHITE);
+        DrawText("Hello from Rig and raylib. Escape ends it.", 190, 200, 20, DARKGRAY);
+        DrawCircleV(GetMousePosition(), 20, MAROON);
+        EndDrawing();
+    }
+    CloseWindow();
+}
