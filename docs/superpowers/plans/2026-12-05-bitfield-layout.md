@@ -570,6 +570,8 @@ The probes used the pinned clang (`-Xclang -fdump-record-layouts`, and `-emit-ll
 3. **PR #282's Limits sentence:** the maintainer strikes it after #283 merges. No task here touches #282.
 4. **Run-splitting is part of #283** (Task 4): a run that no single field can lay out is split into one field per C storage unit. The rule is kept narrow: only a struct that one field per run leaves less aligned than C is split, so nothing that binds today changes by it (Fact 11). What stays refused is Linux's shared storage, a bit-field whose unit begins inside the field before it (`bitfield_shared_unit`, `SharedLater`).
 
+5. **Split only what would be refused.** Task 4 splits a run only when the layout check would otherwise refuse the struct that holds it. An anonymous member whose own record Rig aligns less than C, inside a struct that passes the check, is not split: `struct O { int x; struct { short s; char a : 2; int b : 20; }; };` keeps Task 3's `_bitfields_0: [3]u16;`. So Settled 4's promise holds: nothing that binds today changes by the split. Decision 11 is narrowed to this; Task 4's tests include `O` (not split) beside a struct whose anonymous member must be split for the whole to pass.
+
 ## Questions for the maintainer
 
-1. **Task 4 and anonymous members.** Decision 11 splits any struct record whose one-field-per-run Rig alignment is below its C alignment, anonymous members' records included. An anonymous member's record can be so while the struct holding it binds today: `struct O { int x; struct { short s; char a : 2; int b : 20; }; };` is `_bitfields_0: [6]u8;` on `main` on both targets, `[3]u16` after Task 3, and `[2]u8` + `[1]u32` after Task 4. Settled 4 says nothing that binds today changes by the split. Keep Decision 11 as written (and add the case to `## Changed`, as Fact 7's), or split only records the layout check would otherwise refuse?
+None.
