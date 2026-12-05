@@ -2,7 +2,8 @@
 # package_linux.sh: builds the release rig and packs it for a release, as
 # dist/rig-linux-x64.tar.gz, with rig's debug information beside it, as
 # dist/rig-linux-x64-debug.tar.gz. The release workflow runs it, and CI
-# on every push, which then tests the packed files; so can anyone.
+# on every pull request and every push to main, which then tests the packed
+# files; so can anyone.
 #
 # The archive holds, at its top level (no directory around them):
 #   rig        the compiler, an optimised build (./build.sh release),
