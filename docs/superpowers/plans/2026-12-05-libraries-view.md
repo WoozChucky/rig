@@ -32,8 +32,8 @@
   - `RelativePattern` with a `Uri` base;
   - `setContext`, and the `isWorkspaceTrusted` context key.
   - A contributed view activates the extension by itself since 1.74, but this view has a `when` (Decision 3), so activation comes from `workspaceContains`.
-- **Version:** `0.15.0` → `0.16.0` in `package.json:5` and `vsix/extension.vsixmanifest:6`, once, in Task 1 (`check.js:1883-1888` compares the two).
-- **Packing:** every new file goes in both lists, `install.sh:24` and `install.bat:25` (`check.js:1851` checks this). All are `.json` or `.js`, which `[Content_Types].xml` covers already.
+- **Version:** `0.15.0` → `0.16.0` in `package.json:5` and `vsix/extension.vsixmanifest:6`, once, in Task 1 (`check.js:1893-1895` compares the two).
+- **Packing:** every new file goes in both lists, `install.sh:26` and `install.bat:26` (`check.js:1851` checks this). All are `.json` or `.js`, which `[Content_Types].xml` covers already.
 - **Docs:**
   - `editors/vscode/README.md` gets the full account: a "Libraries" section, highlighting in its intro, the "Checking it" and "Changing it" lists, and the version note "0.16.0 the Libraries view, and `rig.lock` and options files coloured".
   - `README.md:175` gets at most one line's change.
@@ -46,7 +46,7 @@
     $env:RIG_VSCODE_RIG_TESTS = 'required'; node editors\vscode\test\check.js; Remove-Item Env:RIG_VSCODE_RIG_TESTS
     ```
     `build.bat` is needed only once, for `bin\rig.exe`. No compiler source changes, so `bin\unit-tests` and `bin\run-tests` need not run, except that `test_grammar.cpp`'s `vscode_grammar_is_current` still passes. Run `bin\unit-tests.exe vscode_grammar` once at the end.
-  - **Linux:** WSL has no `node` (probed). Question 2 decides how Linux runs `check.js` before CI. CI's `linux` job runs it with `bin/rig` built (`ci.yml:158-161`).
+  - **Linux:** WSL has no `node` (probed). As settled (Question 2), Node's official tarball, its SHASUMS256 checked, is unpacked under `~/rig-scratch/node` (nothing installed, PATH unchanged), and after `./build.sh` in `~/rig-wt/288`, `RIG_VSCODE_RIG_TESTS=required ~/rig-scratch/node/bin/node editors/vscode/test/check.js` runs there. CI's `linux` job runs it too, with `bin/rig` built (`ci.yml:158-161`).
 - **Work flow:**
   - Push and open a draft PR after the first commit. Its body is `Fixes #288`, then a `## Changed` list kept current by every task.
   - Labels: `editor` and `enhancement` (the issue's). Milestone `6: Libraries`.
@@ -88,11 +88,13 @@
 4. **Rig has no machine-readable listing of a lock.** Its commands are `build`, `check`, `get`, `fetch`, `remove`, `vendor`, `bindings` and `version` (`src/main.cpp:51-100`). The view has to read `rig.lock` itself.
 5. **The lock reader** is `project_read_lock` (`src/load.cpp:341-435`). Its parts:
    - `read_dependency` (`:202-339`) reads a dependency line;
-   - `lock_words` (`:107-124`) splits words on space, tab and CR, keeping 7 and counting more;
+   - `lock_words` (`:110-124`) splits words on space, tab and CR, keeping 7 and counting more;
    - `lock_gitea_marker` (`:187-193`) finds the marker;
    - `is_lock_checksum` (`:130-137`) and `lock_tag_is_valid` (`:139-162`) check those words;
    - `is_module_name` and `not_a_module_name` (`:86-104`) check names;
-   - `lock_names_differ_in_case_alone` (`:520-529`) compares names.
+   - `lock_names_differ_in_case_alone` (`:520-529`) compares names;
+   - `load_shown_name` (`:826-835`) shows a word in a message with each zero byte written `\0`;
+   - `utf8_valid` (`src/base.cpp:644-677`, with `utf8_length`) refuses overlong forms, surrogates and anything past U+10FFFF.
 
    How it reads:
    - It works on bytes and skips a BOM.
@@ -110,7 +112,7 @@
    - Windows: a drive and a separator, or two separators.
    - Linux: a leading `/`.
 
-   An unusable variable counts as unset, with `there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set` on Windows and `…: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set` on Linux. A tree is `CACHE/sha256-HEX`, and a build uses it when it is a directory. A link or a file there is `is a link in the cache` or `isn't a directory in the cache` (`load.cpp:481-517`).
+   An unusable variable counts as unset, with `there's no cache directory: RIG_CACHE and LOCALAPPDATA aren't set` on Windows and `…: RIG_CACHE, XDG_CACHE_HOME and HOME aren't set` on Linux. A tree is `CACHE/sha256-HEX`, and a build uses it when it is a directory with `module.rig` at its top (`load.cpp:512-516`; `rig get` refuses a library without one, `package.cpp:1573`). The view's `treeState` doesn't look for `module.rig`. A link or a file there is `is a link in the cache` or `isn't a directory in the cache` (`load.cpp:481-517`).
 8. **Rig's actions, probed** on Windows with `C:\dev\rig\bin\rig.exe` (`023db6f3`). The probe used a temporary project and `RIG_CACHE`, with archives written by a 30-line Node ustar writer (`zlib.gzipSync`). Rig took them.
    - `rig get file://../archives/rig-bytes@v1.0.0` printed `added bytes v1.0.0` on stdout, status 0, and made `rig.lock` with the header comment.
    - `rig get URL@TAG 'as unicode'` as one argument gave the usage, status 2. `as` and `NAME` must be separate arguments.
@@ -134,7 +136,8 @@
 
 1. **The lock is parsed in JavaScript** (Fact 4), by a faithful port of `project_read_lock` (Fact 5).
    - It works on the file's bytes, holding each word as a `latin1` string so each character is one byte. Comparisons and checks are then bytewise, as rig's are, and only the strings shown are decoded as UTF-8.
-   - It returns rig's first mistake with its message, word for word.
+   - Its UTF-8 check is a port of `utf8_valid` (Fact 5): `Buffer.isUtf8` is newer (Node 18.14) than the Node of VS Code 1.75 (Electron 19, Node 16).
+   - It returns rig's first mistake with its message, word for word, words in it shown as `load_shown_name` shows them.
    - Why this design:
      - the view works in an untrusted workspace, where rig can't run;
      - a refused lock shows rig's own message;
@@ -154,7 +157,8 @@
    - each direct line, sorted by its name's bytes: label `NAME`, description `TAG`. It is expanded, with its children the `via` lines naming it, sorted. A child has description `TAG · via A, B`;
    - any `via` line none of whose `via` names is a direct line, as a hand edit can leave it;
    - a lock with no line at all: one item, `rig.lock names no libraries`, so the welcome view (empty tree) never claims there's no lock;
-   - a refused or unreadable lock: one error item, `rig.lock:LINE: MESSAGE` (the full path in its tooltip), which opens the lock at that line.
+   - a refused or unreadable lock: one error item, `rig.lock:LINE: MESSAGE` (the full path in its tooltip), which opens the lock at that line. An unreadable lock (`readLock`'s line 0) shows its message alone, and opens nothing;
+   - under a project node (several projects shown), a project with no lock: one `info` item, `no rig.lock: Add Library makes one`.
 
    Cache state:
    - Each library's state is `present`, `missing`, `link`, `notDirectory` or `noCache`, from `cacheDirectory(process.env, process.platform)` and `treeState`, which uses `lstat`. The extension and the rig it starts share `process.env`, so they see one cache.
@@ -174,7 +178,7 @@
    - when `!isWorkspaceTrusted`: `This project has no rig.lock. Adding a library runs rig, which needs a trusted workspace.`
 
    With no workspace folder and no active project, the tree is empty too. `rig.libraries.state == noProject` then picks a third text: `Open a folder, or a file of a Rig project, to see its libraries.` The key is set on each refresh to `noProject`, `noLock` or `ok`, and the welcome entries test it.
-6. **The actions** run rig as `findCompiler(path.join(dir, 'rig.lock'), folder)` gives it. A missing rig goes to `compilerError`.
+6. **The actions** run rig as `findCompiler(path.join(dir, 'rig.lock'), folder)` gives it, `folder` being the `vscode.WorkspaceFolder` whose path is the project's `folder` (`findCompiler` reads `folder.uri.fsPath`; `shownProjects` gives a path), or `undefined`. A missing rig goes to `compilerError`.
    - **Where:** the working directory is the project's. The arguments are `['get', TARGET]` or `['get', TARGET, 'as', NAME]` (Fact 8), `['remove', NAME]` and `['fetch']`.
    - **Output channel:** the `Rig` channel gets `> COMPILER ARGS… (in DIR)`, then rig's stdout and stderr lines as they come, CRLF made LF. When the status isn't 0, a last line says `rig exited with status N`.
    - **Progress:** a `ProgressLocation.Notification` titled `Rig: rig get TARGET` (`… remove NAME`, `… fetch`), cancellable. Cancelling ends rig with `endProcess`, which is safe: spec 10.9 says rig writes trees and the lock whole or not at all.
@@ -243,7 +247,7 @@
     | a C name (`CName`, `FUNC` of `FUNC.PARAM`) | `entity.name.c` |
     | `.` in `FUNC.PARAM` | `punctuation.accessor` |
     | `PARAM` / `return` | `variable.parameter` / `keyword.other.return` |
-    | a RigType's names / `*` `->` / numbers / `#c_call` / brackets `[](),:` | `entity.name.type` / `keyword.operator` / `constant.numeric` / `keyword.other.directive` / `punctuation` |
+    | a RigType's names / `*` `->` / numbers / `#c_call` / brackets and `.` `[](),:.` (A.5) | `entity.name.type` / `keyword.operator` / `constant.numeric` / `keyword.other.directive` / `punctuation` |
     | the Rig name of `rename` | `entity.name.rig` |
     | a line of no option's shape (A.5) | `invalid.illegal` |
 
@@ -257,7 +261,7 @@
 ## Review Focus
 
 1. **A lock that rig refuses but the view shows as fine, or the other way round.** The port drifts from `load.cpp` in check order, the via-list rules or the gitea marker. Task 2's cross-check runs the parser and real rig on every repository lock and on the refused-lock table, and compares the verdict and the message.
-2. **A lock in CRLF, with a BOM, or with a CR inside a line** (Git for Windows checks out with CRLF; Fact 9 says none of the tests has it). Expected: read as rig reads it, CR a blank, BOM skipped, and coloured fully. Task 1 (grammar on CRLF and BOM text) and Task 2 (parser table) each get a case.
+2. **A lock in CRLF, with a BOM, or with a CR inside a line** (Git for Windows checks out with CRLF by default, spec 10.9; this repository's `.gitattributes` keeps LF, and Fact 9 says none of the tests has it). Expected: read as rig reads it, CR a blank, BOM skipped, and coloured fully. Task 1 (grammar on CRLF and BOM text) and Task 2 (parser table) each get a case.
 3. **A lock with no libraries, or an empty `rig.lock` (`touch`).** Expected: the view shows `rig.lock names no libraries` or the refusal at line 1, never the "no rig.lock" welcome. Add still works, since `rig get` takes an empty lock as new. Task 3 tests both trees.
 4. **The cache seen differently from rig:** a relative `RIG_CACHE`, `XDG_CACHE_HOME` relative, `LOCALAPPDATA` unset, or a link or file at a tree's name. Expected: every library is marked with rig's reason, never shown present. Task 2 tests `cacheDirectory` for both platforms' rules on any host (`path.win32`/`path.posix`) and `treeState` on a file, a directory and a link (the link skips where symlinks can't be made).
 5. **Several workspace folders or projects:** nested folders resolving to one lock, an active file whose nearer lock is inside a folder (`tests/build/workspace_project/src/rig.lock`), or an active file outside every folder. Expected: one node per project, no duplicates, and actions in the right directory. Task 2 tests `shownProjects`, and Task 4 asserts each stand-in action's working directory.
@@ -271,7 +275,7 @@
 - Modify:
   - `editors/vscode/package.json`: languages and grammars (Decision 15); `version` `0.16.0`; `description` adds "rig.lock and options files";
   - `editors/vscode/vsix/extension.vsixmanifest:6,8`: version and description;
-  - `editors/vscode/install.sh:24`, `editors/vscode/install.bat:25`: the three new files;
+  - `editors/vscode/install.sh:26`, `editors/vscode/install.bat:26`: the three new files;
   - `editors/vscode/README.md`: the intro, a short "rig.lock and options files" paragraph, and the version note;
   - `editors/vscode/test/check.js`.
 
@@ -280,6 +284,7 @@
   - `tokenizeWith(g, rootScope, source)`, with `tokenize(source)` kept as `tokenizeWith(grammar(), ROOT_SCOPE, source)`;
   - `rulesOf(patterns, g)`, whose `$self` and `#name` resolve in `g`;
   - `scopesOf(source, word, tokenizer = tokenize)` and `assertScopes(source, expected, tokenizer = tokenize)`;
+  - `tokenizeLock(source)` and `tokenizeOptions(source)`: `tokenizeWith` with `lockGrammar()` and `source.rig-lock`, or `optionsGrammar()` and `source.rig-options`, the tokenizers Step 2 passes;
   - `lockGrammar()`, `optionsGrammar()`, and `trackedFiles(test)`, a walk of `tests/` and `modules/` skipping `.build` that returns the absolute paths a predicate accepts. Task 2 uses `trackedFiles`.
 
 - [ ] **Step 1: Generalise the tokenizer.** Thread `g` through `rulesOf`, `applyCaptures` and `scan`, with `flattened` keyed per grammar (a `WeakMap` from grammar to its `Map`). Run `node editors/vscode/test/check.js`. Expected: all existing checks pass, the same count as before.
@@ -319,7 +324,7 @@
 **Files:**
 - Create: `editors/vscode/libraries.js`.
 - Modify:
-  - `editors/vscode/install.sh:24` and `install.bat:25` (add `libraries.js`);
+  - `editors/vscode/install.sh:26` and `install.bat:26` (add `libraries.js`);
   - `editors/vscode/test/check.js`: new section `--- The libraries: libraries.js ---`, placed after `program.js`'s (`:362-473`); the skip support (Decision 11); `libraries.js` added to the built-ins-only and `node --check` lists (`:1815-1840`). It isn't yet in `ownModules()`, since `extension.js` doesn't require it until Task 3.
 
 **Interfaces** (all exported from `libraries.js`, none needing VS Code):
@@ -359,7 +364,7 @@
   - Run. Expected: FAIL, `Cannot find module '…/libraries.js'`.
 - [ ] **Step 2: Implement `parseLock` and `readLock`**, following `load.cpp:86-435` check by check, in rig's order (Fact 5). A comment above each function names the `load.cpp` function it mirrors. Run. Expected: the parser checks pass.
 - [ ] **Step 3: Write the cross-check with the real rig** (Decision 11, Review Focus 1): `the lock parser and rig agree on every lock`.
-  - For each repository lock, and each refused-table entry written into a temporary project's `rig.lock`, run `RIG check DIR/libraries-view.rig --stdin` with stdin `main :: () {}\n`, its working directory `DIR`.
+  - For each repository lock and each refused-table entry, written into a temporary project's `rig.lock` (`RIG_CACHE` an empty temporary directory), run `RIG check DIR/libraries-view.rig --stdin` with stdin `main :: () {}\n`, its working directory `DIR`. (Probed on Windows at `023db6f3`: rig accepts the 24 others and refuses the two of Fact 9 this way.)
   - Accepted by the parser: rig's stderr has no line starting `rig: error: LOCK:`.
   - Refused: rig's stderr is exactly `rig: error: LOCK:LINE: MESSAGE` with the parser's line and message, CRLF made LF.
   - It skips without a `bin/rig` unless required. Run it on Windows with `RIG_VSCODE_RIG_TESTS=required`. Expected: pass. When it fails, fix the port, never the table.
@@ -411,7 +416,8 @@
     - `TreeItem`, `TreeItemCollapsibleState`, `ThemeIcon`, `ThemeColor`, `MarkdownString` (if used), and `window.createTreeView`, which records `activated.treeViews[id] = options.treeDataProvider`;
     - `window.onDidChangeActiveTextEditor` (`listen('activeEditor')`) and `window.onDidChangeWindowState` (`listen('windowState')`);
     - `executeCommand('setContext', key, value)` recorded in `stub.contexts[key]`, never in `stub.commands`, so existing comparisons are untouched;
-    - `createFileSystemWatcher` fires per pattern: `**/*.rig` keeps `fsCreate`/`fsChange`/`fsDelete`, and any other pattern gets `watch:EVENT:PATTERN`, with `PATTERN` the glob, or `DIR|GLOB` for a `RelativePattern`. Each watcher records `disposed` too;
+    - `createFileSystemWatcher` fires per pattern: `**/*.rig` keeps `fsCreate`/`fsChange`/`fsDelete`, and any other pattern gets `watch:EVENT:PATTERN`, with `PATTERN` the glob, or `DIR|GLOB` for a `RelativePattern`. Each watcher records `disposed` too. `activate` still makes the `**/*.rig` watcher first: `activate listens to the documents for the live check` (`check.js:2390-2393`) takes `activated.watchers[0]` as it;
+    - `findFiles` (`:2108-2112`) takes a string glob too, Decision 3's `**/{rig.lock,*.rig}` at activation, finding `rig.lock` and `.rig` files in every stub folder (none at activation). Today it reads `include.base` and would throw on a string. `stub.searches` still records the call, which comes before any check's `reset()`, so the live check's search check (`:3116-3125`, every search a `**/*.rig` `RelativePattern` with no exclude) is untouched;
     - `ownModules()` now expects `libraries.js`.
 
 **Interfaces:**
@@ -454,7 +460,7 @@
   - `editors/vscode/test/check.js`:
     - the stand-in gains `showInputBox` (answers from `stub.inputs`, and records each `validateInput`), `showQuickPick` (from `stub.picks`), `showWarningMessage` (records in `stub.warnings`, answers from `stub.answers`), `setStatusBarMessage` (`stub.status`), `withProgress` (a token with `stub.cancel` and `onCancellationRequested`), and `ProgressLocation`;
     - the command check (`:1570-1582`) expects six commands. A menu item passes when its `when` names `rig` files, or names `isWorkspaceTrusted` for the library commands;
-    - a ustar `tarGz(entries)` helper and `libraryArchives(dir)`, which writes `json` v0.1.0 (its lock naming `utf8` by `file://../rig-utf8`) and `utf8` v1.2.0 as `DIR/rig-json/v0.1.0.tar.gz` and `DIR/rig-utf8/v1.2.0.tar.gz`;
+    - a ustar `tarGz(entries)` helper and `libraryArchives(dir)`, which writes `json` v0.1.0 (its lock naming `utf8` by `file://../rig-utf8`, at the checksum of `utf8`'s files by spec 10.9's recipe, computed with Node's `crypto`) and `utf8` v1.2.0 as `DIR/rig-json/v0.1.0.tar.gz` and `DIR/rig-utf8/v1.2.0.tar.gz`, each with `module.rig` and `rig.lock` (`module NAME`) at its top;
   - `.github/workflows/ci.yml:158-161`: `env: RIG_VSCODE_RIG_TESTS: required`, with a comment that the extension's checks run the `bin/rig` built above against `file://` archives they write, offline;
   - `editors/vscode/README.md`: the actions in "Libraries", and "Checking it" (the real-rig checks, the variable);
   - `README.md:175` and `site/features.md` (Decision 12), and `CONTRIBUTING.md:131`: `RIG_VSCODE_RIG_TESTS=required node editors/vscode/test/check.js` after a build, to run the real-rig checks.
@@ -463,7 +469,7 @@
 - Consumes: Task 2's `getArgs`, `removeArgs`, `fetchArgs`, `validateTarget`, `validateName` and `rigError`; Task 3's `LibrariesView` and its elements; `findCompiler`, `startProcess`, `endProcess`, `compilerFailure`, `compilerError`, the `Rig` output channel, and `LiveCheck.refreshAll`.
 - Produces: `rig.addLibrary(element?)`, `rig.removeLibrary(element?)` and `rig.fetchLibraries(element?)`. Each returns a promise that settles when rig has ended and the view and the live check have refreshed, which is what the checks wait for.
 
-- [ ] **Step 1: Write the failing checks with stand-ins.** These are Node scripts `get.js`, `remove.js` and `fetch.js` in a temporary folder, with `rig.compilerPath` set to Node, as `withStandIn` does. Each appends `{ cwd, args }` to `calls.log`, then prints by its arguments: `added json v0.1.0` / status 0; for `nothere`, `rig: error: 'nothere' (v1): cannot read 'X': no such file` / status 1; for `usage`, the usage / status 2; for `slow`, it waits 5 s.
+- [ ] **Step 1: Write the failing checks with stand-ins.** These are Node scripts `get.js`, `remove.js` and `fetch.js` in each project directory of a temporary folder, with `rig.compilerPath` set to Node, as `withStandIn` does (Node runs `node get …` as `get.js` in the working directory, as it runs `check.js`). Each appends `{ cwd, args }` (`args` with its own command first, `['get', …]`) to `actions.log`, apart from the live check stand-in's `calls.log` and `answers.log` (`check.js:2446-2536`), which the re-check after an action writes in the same folder. Then it prints by its arguments: `added json v0.1.0` / status 0; for `nothere`, `rig: error: 'nothere' (v1): cannot read 'X': no such file` / status 1; for `usage`, the usage / status 2; for `slow`, it waits 5 s, then appends to `actions-answered.log`.
   - `Add runs rig get TARGET [as NAME] in the project's directory`:
     - `stub.inputs = ['file://../a/rig-json@v0.1.0', '']` gives `['get', 'file://../a/rig-json@v0.1.0']`. Its `cwd` is the folder;
     - with the name `j`, `['get', …, 'as', 'j']`;
@@ -484,7 +490,7 @@
     - `nothere` gives `stub.errors` `["Rig: 'nothere' (v1): cannot read 'X': no such file"]`. Answering `Show Output` shows the channel;
     - `usage` gives `Rig: rig get failed (status 2); see the output channel Rig.`;
     - a missing compiler goes through `compilerError`.
-  - `cancelling an action ends rig`: `slow` with `stub.cancel` set ends the process (the stand-in's `answers.log` never written), and the view refreshes.
+  - `cancelling an action ends rig`: `slow` with `stub.cancel` set ends the process (the stand-in's `actions-answered.log` never written), and the view refreshes.
   - `one action at a time`: a second action during `slow` gives `Rig: rig get is still running.`
   - `the library commands refuse in an untrusted workspace`: `stub.trusted = false`; each command shows Decision 10's message with `Manage Workspace Trust` and runs nothing.
 
@@ -511,7 +517,7 @@
     6. Delete the `json` tree under `%LOCALAPPDATA%\rig\cache`. Expected: focusing the window marks it. Fetch. Expected: the mark goes.
     7. Edit `rig.lock` to a bad tag and save. Expected: the error item, which opens the line. Undo.
     8. Open a `.code-workspace` with this folder and `C:\dev\rig-wt\288`. Expected: one node per project. Open `tests\build\workspace_project\src\…`. Expected: the nested project shows.
-    9. "Manage Workspace Trust" → untrusted. Expected: the list stays, there are no buttons, and the palette commands refuse.
+    9. "Manage Workspace Trust" → untrusted. Expected: the list stays, there are no buttons, and the Command Palette doesn't offer the library commands (their menu entries need `isWorkspaceTrusted`, Decision 5; the refusal of a command reached otherwise is Decision 10's, checked in Step 1).
     10. Open `modules\raylib\raylib.options` and `tests\libraries\bindings_program\modules\thing\thing.options`. Expected: coloured, and `Ctrl+/` toggles `#`.
   - **Linux** (a WSL window; `code` and `python3` in WSL): `./editors/vscode/install.sh`, reload, and the same steps with the cache at `~/.cache/rig`. Then once with `XDG_CACHE_HOME` exported before starting `code`. Expected: the view looks in `$XDG_CACHE_HOME/rig`, as rig does.
   - Record the results in the PR body.
