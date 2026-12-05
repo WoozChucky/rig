@@ -152,14 +152,19 @@ jobs:
           xvfb libgl1 libglx-mesa0 libgl1-mesa-dri
           && gdb --version | head -1
 
-      # raylib's libraries, as ci.yml gets them (the same key), into
-      # modules/raylib/lib, which the archive carries with modules/.
+      # raylib's libraries, as ci.yml gets them (the same key, the runner's
+      # glibc in it), into modules/raylib/lib, which the archive carries
+      # with modules/. The image must be one ci.yml's comment allows.
+      - name: glibc
+        id: glibc
+        run: echo "version=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
       - name: Cache raylib
         id: raylib
         uses: actions/cache@v6
         with:
           path: modules/raylib/lib
-          key: raylib-6.2-linux-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
+          key: raylib-6.2-linux-glibc${{ steps.glibc.outputs.version }}-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
 
       - name: Get raylib
         if: steps.raylib.outputs.cache-hit != 'true'

@@ -9,6 +9,13 @@ on:
 
 jobs:
   linux:
+    # The image must be one whose glibc makes libraylib.so need no newer
+    # glibc than rig does: libraylib.so is linked against the runner's
+    # glibc, and raylib's glibc step below fails when it needs a newer one,
+    # as package_linux.sh refuses to pack it. vars.CI_RUNNER names such an
+    # image, noble (24.04) today, where both need 2.38. On the fallback,
+    # ubuntu-26.04, libraylib.so needs glibc 2.43 and rig 2.38, so that step
+    # fails there. release.yml's jobs run on the same image.
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
     # A whole run takes minutes (less with LLVM cached); a hang stops here
     # rather than at GitHub's six hours.
@@ -55,18 +62,25 @@ jobs:
           xvfb libgl1 libglx-mesa0 libgl1-mesa-dri
           && gdb --version | head -1
 
+      # The runner's glibc, for raylib's cache key: libraylib.so needs the
+      # glibc it was linked against, so one built on another image must not
+      # be restored here (getconf prints "glibc 2.39"; the key takes 2.39).
+      - name: glibc
+        id: glibc
+        run: echo "version=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
       # raylib's libraries, which get_raylib.sh builds from raylib's source
       # with the pinned clang into modules/raylib/lib (git-ignored); cached,
-      # keyed by the version, the script, LLVM's script, which pins the
-      # clang that compiles them, and the committed raylib.h and LICENSE,
-      # so that an edit to either misses and Get raylib checks them. After
-      # System packages, since the build needs X11's headers.
+      # keyed by the version, the runner's glibc, the script, LLVM's script,
+      # which pins the clang that compiles them, and the committed raylib.h
+      # and LICENSE, so that an edit to either misses and Get raylib checks
+      # them. After System packages, since the build needs X11's headers.
       - name: Cache raylib
         id: raylib
         uses: actions/cache@v6
         with:
           path: modules/raylib/lib
-          key: raylib-6.2-linux-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
+          key: raylib-6.2-linux-glibc${{ steps.glibc.outputs.version }}-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
 
       # The script also copies the release's raylib.h and LICENSE into
       # modules/raylib, where both are committed: git diff fails if they
