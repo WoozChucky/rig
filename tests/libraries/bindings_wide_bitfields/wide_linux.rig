@@ -1,0 +1,39 @@
+// Bindings of wide.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: wide
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   WIDE_API: an empty macro
+
+CharThenInt :: struct {
+    // bit-fields a (1 bit) and b (3 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+NibbleWord :: struct {
+    // bit-fields lo (4 bits) and hi (28 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+FlagBig :: struct {
+    // bit-fields f (1 bit) and big (40 bits), which Rig doesn't have
+    _bitfields_0: [1]u64;
+}
+
+ShortThenLong :: struct {
+    // bit-fields on (16 bits) and an unnamed one (64 bits), which Rig doesn't have
+    _bitfields_0: [8]u16;
+}
+
+cti_make :: (a: s32, b: s32) -> CharThenInt #foreign wide;
+cti_read :: (s: CharThenInt) -> s32 #foreign wide;
+cti_read_ptr :: (s: *CharThenInt) -> s32 #foreign wide;
+nw_make :: (lo: s32, hi: s32) -> NibbleWord #foreign wide;
+nw_read :: (s: NibbleWord) -> s32 #foreign wide;
+fb_make :: (f: s32, big: s64) -> FlagBig #foreign wide;
+fb_read :: (s: FlagBig) -> s64 #foreign wide;
+stl_set :: (s: *ShortThenLong, on: s16) #foreign wide;
+stl_read :: (s: *ShortThenLong) -> s32 #foreign wide;
+wide_size :: (which: s32) -> s32 #foreign wide;
+wide_align :: (which: s32) -> s32 #foreign wide;

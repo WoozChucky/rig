@@ -1037,11 +1037,39 @@ static void bindings_model_unnamed_runs(Arena *a, Bindings *b) {
     bindings_model_field(b, held_zero, "", bindings_model_named(a, zero), 32);
 }
 
+// Runs whose later bit-field's type is wider than the first's, in C's
+// layouts (clang's for Linux, but those named Ms, Windows'), whose elements
+// the widest of their bit-fields' types bounds (spec 10.10): CharInt's
+// unsigned char a : 1 and int b : 3 share an int on Linux, [1]u32, where
+// Microsoft's C puts b in an int of its own at byte 4, [2]u32; ShortLongMs'
+// unnamed long long : 64 makes it [2]u64 on Windows. IntCharInt's run was
+// [4]u8 before #283, bounded by a's char: its layout is the same, only the
+// element a program indexes is wider.
+static void bindings_model_widest_runs(Arena *a, Bindings *b) {
+    C_Type *byte_type = bindings_model_int(a, 1, false), *int_type = bindings_model_int(a, 4, true);
+    C_Type *short_type = bindings_model_int(a, 2, true), *long_type = bindings_model_int(a, 8, true);
+    s32 char_int = bindings_model_record(b, DECL_STRUCT, "CharInt", 4, 4);
+    bindings_model_field(b, char_int, "a", byte_type, 0, 1);
+    bindings_model_field(b, char_int, "b", int_type, 1, 3);
+    s32 char_int_ms = bindings_model_record(b, DECL_STRUCT, "CharIntMs", 8, 4);
+    bindings_model_field(b, char_int_ms, "a", byte_type, 0, 1);
+    bindings_model_field(b, char_int_ms, "b", int_type, 32, 3);
+    s32 short_long_ms = bindings_model_record(b, DECL_STRUCT, "ShortLongMs", 16, 8);
+    bindings_model_field(b, short_long_ms, "on", short_type, 0, 16);
+    bindings_model_field(b, short_long_ms, "", long_type, 64, 64);
+    s32 int_char_int = bindings_model_record(b, DECL_STRUCT, "IntCharInt", 8, 4);
+    bindings_model_field(b, int_char_int, "x", int_type, 0);
+    bindings_model_field(b, int_char_int, "a", byte_type, 32, 1);
+    bindings_model_field(b, int_char_int, "b", int_type, 33, 3);
+}
+
 // Spec 10.10's bit-fields: each run of them one field of their bytes,
-// _bitfields_N, of the widest unsigned integer the first bit-field's type
-// and the record's alignment in C allow that divides where the run starts
-// and how long it is, after a comment naming them; in a union, each its own
-// run; and bindings_model_unnamed_runs' runs of unnamed bit-fields.
+// _bitfields_N, of the widest unsigned integer the widest of its
+// bit-fields' types and the record's alignment in C allow that divides
+// where the run starts and how long it is, after a comment naming them; in
+// a union, each its own run; bindings_model_unnamed_runs' runs of unnamed
+// bit-fields, and bindings_model_widest_runs' runs whose later bit-field is
+// the widest.
 TEST(bitfield_runs) {
     Arena a = arena_make();
     Bindings b = {};
@@ -1072,6 +1100,7 @@ TEST(bitfield_runs) {
     bindings_model_field(&b, zero, "", int_type, 32, 0);
     bindings_model_field(&b, zero, "b", int_type, 32);
     bindings_model_unnamed_runs(&a, &b);
+    bindings_model_widest_runs(&a, &b);
     bindings_model_name(&a, &b);
     CHECK_STR(bindings_model_body(&a, &b),
               "Bits :: struct {\n"
@@ -1210,6 +1239,27 @@ TEST(bitfield_runs) {
               "        // an unnamed bit-field (0 bits), which Rig doesn't have\n"
               "        _bitfields_0: [3]u8;\n"
               "    };\n"
+              "}\n"
+              "\n"
+              "CharInt :: struct {\n"
+              "    // bit-fields a (1 bit) and b (3 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u32;\n"
+              "}\n"
+              "\n"
+              "CharIntMs :: struct {\n"
+              "    // bit-fields a (1 bit) and b (3 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [2]u32;\n"
+              "}\n"
+              "\n"
+              "ShortLongMs :: struct {\n"
+              "    // bit-fields on (16 bits) and an unnamed one (64 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [2]u64;\n"
+              "}\n"
+              "\n"
+              "IntCharInt :: struct {\n"
+              "    x: s32;\n"
+              "    // bit-fields a (1 bit) and b (3 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u32;\n"
               "}\n");
     arena_free(&a);
 }
@@ -2750,9 +2800,10 @@ static bool bindings_model_check(Arena *a, const Bindings *b, String *diagnostic
 // members and one named after its field, the bit-fields of bitfield_runs,
 // a run in an anonymous member that isn't at the struct's start, runs that
 // start where the field before them ends, bindings_model_unnamed_runs'
-// runs of unnamed bit-fields, and an incomplete struct, which only a
-// pointer names: all are laid out by Rig as clang lays them out, and the
-// check says nothing.
+// runs of unnamed bit-fields, bindings_model_widest_runs' runs whose later
+// bit-field is the widest, and an incomplete struct, which only a pointer
+// names: all are laid out by Rig as clang lays them out, and the check says
+// nothing.
 TEST(check_accepts) {
     Arena a = arena_make();
     Bindings b = {};
@@ -2830,6 +2881,7 @@ TEST(check_accepts) {
     bindings_model_field(&b, blank, "b", int_type, 27, 2);
     bindings_model_field(&b, blank, "d", int_type, 32);
     bindings_model_unnamed_runs(&a, &b);
+    bindings_model_widest_runs(&a, &b);
     s32 handle = bindings_model_decl(&b, DECL_STRUCT, "Handle");
     bindings_model_function_decl(
         &b, "use",

@@ -1,0 +1,8 @@
+CharThenInt is as C lays it out
+NibbleWord is as C lays it out
+FlagBig is as C lays it out
+ShortThenLong is as C lays it out
+cti 15 15
+nw 21345
+fb 1000123456789
+stl 77

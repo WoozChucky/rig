@@ -1,0 +1,2 @@
+windows: lib/wide.h -o wide_windows.rig --library wide
+linux: lib/wide.h -o wide_linux.rig --library wide

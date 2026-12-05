@@ -568,7 +568,8 @@ static void bindings_choose_names(Bindings_Namer *n) {
 // 10.10): the fields it holds, up to `end`; the byte it starts at, its
 // first bit-field's, or the end of the field before it when it keeps the
 // padding C leaves there (bindings_bitfield_run), and how many it keeps,
-// as `count` elements of `element_size` bytes.
+// as `count` elements of `element_size` bytes, no wider than the widest of
+// its bit-fields' types nor than the record's alignment in C.
 struct Bindings_Bitfield_Run {
     s64 end;
     s64 start_byte;
@@ -652,13 +653,18 @@ static s64 bindings_bitfield_element(s64 start, s64 bytes, s64 widest) {
 // holding the first one's first bit to the next field's offset, or the
 // struct's size after the last run; in a union, the bit-field alone, from 0
 // to its type's size. Its elements are the widest unsigned integer, of 8,
-// 4, 2 or 1 bytes, no wider than the first bit-field's type nor than the
-// record's alignment in C, that divides both where the run starts and how
-// many bytes it keeps (bindings_bitfield_element). The record's alignment
-// matters where C doesn't align it by its bit-fields: System V's C ignores
-// unnamed ones in aligning a struct, and Microsoft's in aligning a union,
-// so struct { long long : 64; } is aligned to 1 on Linux, its run [8]u8,
-// where a u64 would align it to 8.
+// 4, 2 or 1 bytes, no wider than the widest of the run's bit-fields' types
+// nor than the record's alignment in C, that divides both where the run
+// starts and how many bytes it keeps (bindings_bitfield_element). The
+// widest type, not the first's, since C keeps a wider later bit-field in a
+// unit of its own type, which aligns the struct: struct { char a : 1; int
+// b : 3; } is [1]u32 on Linux, where both share an int, and [2]u32 on
+// Windows, where b's int is at byte 4; a [4]u8 or [8]u8 would leave it
+// aligned to 1. A : 0's type counts too: under Microsoft's rules it ends a
+// unit of it. The record's alignment matters where C doesn't align it by
+// its bit-fields: System V's C ignores unnamed ones in aligning a struct,
+// and Microsoft's in aligning a union, so struct { long long : 64; } is
+// aligned to 1 on Linux, its run [8]u8, where a u64 would align it to 8.
 //
 // A struct's run starts instead where the field before it ends in C (at 0
 // for the struct's first field), when Rig, which puts the run's field
@@ -677,20 +683,26 @@ static s64 bindings_bitfield_element(s64 start, s64 bytes, s64 widest) {
 // on Linux, x's alignment putting it at byte 4 in Rig too).
 static Bindings_Bitfield_Run bindings_bitfield_run(const Bindings *b, const Bind_Decl *d, s64 first) {
     Bindings_Bitfield_Run run = {};
-    s64 type_size = bindings_bitfield_size(b, d->fields.data[first].type);
-    s64 record_align = d->align > 0 ? d->align : 8;
-    s64 widest = type_size < record_align ? type_size : record_align;
+    // The widest of the run's bit-fields' types, : 0 ones' among them: in
+    // a union, its one bit-field's.
+    s64 widest_type = bindings_bitfield_size(b, d->fields.data[first].type);
     s64 end_byte = 0;
     if (d->kind == DECL_UNION) {
         run.end = first + 1;
         run.start_byte = 0;
-        end_byte = type_size;
+        end_byte = widest_type;
     } else {
         run.end = first;
-        while (run.end < d->fields.count && d->fields.data[run.end].bit_width >= 0) run.end++;
+        while (run.end < d->fields.count && d->fields.data[run.end].bit_width >= 0) {
+            s64 size = bindings_bitfield_size(b, d->fields.data[run.end].type);
+            if (size > widest_type) widest_type = size;
+            run.end++;
+        }
         run.start_byte = d->fields.data[first].offset_bits / 8;
         end_byte = run.end < d->fields.count ? d->fields.data[run.end].offset_bits / 8 : d->size;
     }
+    s64 record_align = d->align > 0 ? d->align : 8;
+    s64 widest = widest_type < record_align ? widest_type : record_align;
     s64 bytes = end_byte > run.start_byte ? end_byte - run.start_byte : 0;
     run.element_size = bindings_bitfield_element(run.start_byte, bytes, widest);
     if (d->kind != DECL_UNION) {
