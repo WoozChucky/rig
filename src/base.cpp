@@ -367,7 +367,8 @@ String load_path(Arena *a, String from, String written, bool windows) {
     // absolute with \, gets \ only, "lib/foo" being lib\foo there (issue
     // #285), and a file named src/main.rig keeps '/'. A directory that is a
     // drive alone, "C:", ends in no separator, so there's none to follow,
-    // and the path stays as written.
+    // and the joined part keeps its own: C:main.rig's "lib/foo" is
+    // C:lib/foo.
     u8 separator = from.data[directory - 1];
     if (windows && is_separator(separator, true)) {
         for (s64 i = directory; i < directory + written.count; i++) {

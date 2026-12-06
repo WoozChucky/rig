@@ -391,8 +391,9 @@ String path_absolute(Arena *a, String directory, String path, bool windows);
 // no ".." resolved, so there the joined path is resolved as path_absolute
 // resolves one, with \ only: "\\?\C:\x\main.rig"'s "../sub/a.rig" is
 // "\\?\C:\sub\a.rig". Like path_absolute, it works on the text alone:
-// nothing is opened, and no link is followed. The result is the path messages name the file by. When it's
-// relative, it's read from the directory rig runs in, as `from` is.
+// nothing is opened, and no link is followed. The result is the path
+// messages name the file by. When it's relative, it's read from the
+// directory rig runs in, as `from` is.
 String load_path(Arena *a, String from, String written, bool windows);
 
 // `directory`, then `name` after the host's separator, in the arena; with
