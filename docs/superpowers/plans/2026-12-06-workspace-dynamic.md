@@ -56,7 +56,8 @@ set_build_options(w, o);
     - `'set_build_options' was given a view with a negative count`
     - `'set_build_options' was given a string with a negative count` (an element's; the existing message).
   - **`rig build build.rig --dynamic X`:** `rig: error: --dynamic can't be used with a build program; its build options choose the dynamic libraries`. Status 2, as now.
-  - Nothing else's text changes. In particular, a workspace's copy clash (`two libraries would be copied beside the program as ...`) and its `cannot copy` keep their wording, with no workspace prefix.
+  - A workspace's copy clash and its `cannot copy` get the same prefix, so a build program's workspaces can be told apart (changed after review, see **After review** below): `rig: error: workspace 'game': two libraries would be copied beside the program as 'shared.dll': A and B`, `rig: error: workspace 'game': cannot copy 'A' to 'B': MESSAGE`. rig build's own program keeps the unprefixed text. The SONAME and non-ASCII DLL diagnostics stay as they are: they are at the library's string in the workspace's program, like every other diagnostic of it.
+  - Nothing else's text changes.
 - **Unchanged:**
   - The usage text.
   - Every existing `.err`/`.out`, but `build_program_options_test`'s `--dynamic` expectation (`tests/runner.cpp:2482`).
@@ -477,6 +478,16 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
   - Then the Linux block: all pass, `0 failed`. Check by hand once that `.build/tests/libraries/workspace_dynamic/out/0/` holds `libadder.so` and `libdoubler.so.2`, and no `libstays.so`. The runner checks the same.
 
 - [ ] **Step 7: Release builds on both hosts** (`build.bat release`, `./build.sh release`), with the three test commands each: all pass.
+
+## After review
+
+The independent review of PR #295 found three things, all fixed on the branch:
+
+1. **A workspace's copy clash named no workspace.** `choose_linking` now puts `workspace 'NAME': ` before any `*error` of a workspace's, the clash included (`choose_linking_workspace_words`). `emit_and_link` takes the same prefix for `cannot copy` (`tests/libraries/workspace_copy_fails`). The runner takes a prefixed `cannot copy` as a copy failure too, which leaves the program made.
+2. **Workspaces sharing a directory overwrote each other's copies.** `build_workspaces` keeps the copies of every workspace that built (`Workspace_Copy`: target, file, workspace). After `choose_linking` and before the `#run`s, `workspace_copy_clash` refuses a library whose target is an earlier copy's path (`load_same_file`: the earlier copy is there, so it's known by its id) from a different file (`load_same_file` again: the same file is fine). The later workspace fails, the earlier stays built, rig exits 1: `rig: error: workspace 'main': two libraries would be copied as 'out/0/shared.dll': A, by workspace 'one', and B`, A and B the libraries' absolute files. It is checked before the `#run`s, as the in-program clash is, so the later workspace writes nothing. Tests: `tests/libraries/workspace_copy_clash` (refused; a workspace copying the same file is fine) and `tests/libraries/workspace_shared_copy` (one file reached by two paths, both built).
+3. **Null data with a count crashed rig.** `build_string_at` and `build_strings_at` refuse a string or view whose data is null though its count is above zero: `'set_build_options' was given a string with a count but no data`, `... a view with a count but no data`. This covers every procedure given a string. Tests in `compiler_procedures_fail_like_runtime_errors`.
+
+Release notes for these, under `## Fixed`: workspaces whose executables share a directory no longer silently replace each other's library copies; a string or view with null data and a count no longer crashes `set_build_options` and the other Compiler procedures. Under `## Changed`: a workspace's copy clash and failed copy name the workspace.
 
 ## Settled by the maintainer
 
