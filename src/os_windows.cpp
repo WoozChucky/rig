@@ -1153,9 +1153,10 @@ void *os_find_c_function(String name) {
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 // The image's bounds are read once, the first time: a call outside them is
-// a C runtime's other than the compiler's, or the system's. errno is a
-// call, _errno, that finds the thread's own; its address is taken once
-// for the read and the write, which halves what keeping it costs a call.
+// a library's, a C runtime's other than the compiler's, or the system's.
+// errno is a call, _errno, that finds the thread's own; its address is
+// taken once for the read and the write, which halves what keeping it
+// costs a call.
 bool os_before_c_call(const void *f) {
     static const u8 *image_end =
         (const u8 *)&__ImageBase +

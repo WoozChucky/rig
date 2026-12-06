@@ -4713,8 +4713,9 @@ TEST(interpret_mode_leaves_c_output_buffered) {
     // "a" flushed only at exit. On Windows a call of any other C function,
     // kernel32.dll's GetStdHandle here, has the compiler's stdout flushed
     // first (os_before_c_call), so "a" goes out before WriteFile's "b":
-    // "ab". That printf keeps its buffering is pinned by
-    // os_before_c_call_tells_the_compilers_own_c_from_the_rest too.
+    // "ab". So on Windows "ab" doesn't tell whether printf's call flushed;
+    // the second program, below, is what checks that interp_call_c flushes
+    // nothing before a call of the compiler's own copy, on both hosts.
     Arena a = arena_make();
 #ifdef _WIN32
     const char *text = "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
@@ -4742,6 +4743,22 @@ TEST(interpret_mode_leaves_c_output_buffered) {
     String words[] = {path, str("--c-library"), system};
     Process_Result r = interpret_test_run(&a, words, 3, false);
     CHECK_STR(r.out, expected);
+    CHECK_STR(r.err, "");
+    CHECK_EQ(r.exit_code, 0);
+
+    // printf and _Exit are both the compiler's own copies, and _Exit
+    // flushes no stream, so "a", left in stdout's buffer, is lost: any
+    // flush before a call of an own copy would let it out.
+    String exits = interpret_test_file(&a, "buffered_exit",
+                                       "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                       "_Exit :: (status: s32) #foreign libc;\n"
+                                       "main :: () {\n"
+                                       "    printf(\"a\");\n"
+                                       "    _Exit(0);\n"
+                                       "}\n");
+    String exit_words[] = {exits, str("--c-library"), system};
+    r = interpret_test_run(&a, exit_words, 3, false);
+    CHECK_STR(r.out, "");
     CHECK_STR(r.err, "");
     CHECK_EQ(r.exit_code, 0);
     arena_free(&a);
