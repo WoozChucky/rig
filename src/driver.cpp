@@ -1015,8 +1015,10 @@ struct Workspace_Copy {
 // paths are compared as load_same_file compares them, so the earlier copy,
 // which is there, is known by its file's id however either path is
 // written, and the files too: the same file copied there again is no
-// mistake. The first such copy is said in *error, without "rig: error: "
-// and the workspace's name, A being the earlier workspace's file:
+// mistake. Nor is a library whose file is its copy's target, the earlier
+// copy itself linked where it is, which copy_libraries skips. The first
+// such copy is said in *error, without "rig: error: " and the workspace's
+// name, A being the earlier workspace's file:
 //   two libraries would be copied as 'out/libgreet.so': A, by workspace 'game', and B
 static bool workspace_copy_clash(Arena *a, Array<Workspace_Copy> copies, Array<Link_Library> libraries,
                                  String executable, String *error) {
@@ -1024,6 +1026,7 @@ static bool workspace_copy_clash(Arena *a, Array<Workspace_Copy> copies, Array<L
         const Link_Library *l = &libraries[i];
         if (!l->copy_as.count) continue;
         String target = library_copy_target(a, executable, l->copy_as);
+        if (load_same_file(l->file, target) && os_file_exists(target)) continue;
         for (s64 j = 0; j < copies.count; j++) {
             if (!load_same_file(copies[j].target, target) || load_same_file(copies[j].file, l->file)) continue;
             *error = string_printf(a, "two libraries would be copied as '" STR_FMT "': " STR_FMT
@@ -1122,6 +1125,8 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
         if (!libraries[i].copy_as.count) continue;
         Workspace_Copy copy = {};
         copy.target = library_copy_target(build->arena, executable, libraries[i].copy_as);
+        // A library that is its copy's target wasn't copied (copy_libraries).
+        if (load_same_file(libraries[i].file, copy.target)) continue;
         copy.file = string_copy(build->arena, libraries[i].file);
         copy.workspace = w->name;
         array_add(copies, copy);
