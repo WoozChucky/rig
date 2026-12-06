@@ -609,7 +609,8 @@ static String loaded(Arena *a, const char *from, const char *written, bool windo
 TEST(load_path_joins_and_keeps_absolute) {
     Arena a = arena_make();
     // A relative path is the loading file's directory, as its path names
-    // it, followed by the path as written.
+    // it, followed by the path as written (on Windows its separators then
+    // take the directory's, see load_path_joins_in_its_directorys_separator).
     CHECK_STR(loaded(&a, "src/main.rig", "world/map.rig", false), "src/world/map.rig");
     CHECK_STR(loaded(&a, "main.rig", "a.rig", false), "a.rig");
     CHECK_STR(loaded(&a, "src\\main.rig", "a.rig", true), "src\\a.rig");
@@ -671,12 +672,14 @@ TEST(load_path_joins_in_its_directorys_separator) {
     CHECK_STR(loaded(&a, "src\\sub/main.rig", "x\\a.rig", true), "src\\sub/x/a.rig");
     CHECK_STR(loaded(&a, "src/sub\\main.rig", "x/y\\a.rig", true), "src/sub\\x\\y\\a.rig");
     CHECK_STR(loaded(&a, "\\\\server\\share\\main.rig", "lib/foo", true), "\\\\server\\share\\lib\\foo");
-    // Not joined: as written.
+    // Not joined (no directory, or an absolute path): as written.
     CHECK_STR(loaded(&a, "main.rig", "lib/foo", true), "lib/foo");
     CHECK_STR(loaded(&a, "main.rig", "lib\\foo", true), "lib\\foo");
-    CHECK_STR(loaded(&a, "C:main.rig", "lib/foo", true), "C:lib/foo");
     CHECK_STR(loaded(&a, "src\\main.rig", "C:/x/a.rig", true), "C:/x/a.rig");
     CHECK_STR(loaded(&a, "src\\main.rig", "/x/a.rig", true), "/x/a.rig");
+    // A directory that is a drive alone, C:, ends in no separator: the
+    // joined part keeps its own.
+    CHECK_STR(loaded(&a, "C:main.rig", "lib/foo", true), "C:lib/foo");
     // Linux: unchanged, a backslash is a name's.
     CHECK_STR(loaded(&a, "src/main.rig", "world\\map.rig", false), "src/world\\map.rig");
     CHECK_STR(loaded(&a, "/r/modules/foo/module.rig", "lib/foo", false), "/r/modules/foo/lib/foo");
