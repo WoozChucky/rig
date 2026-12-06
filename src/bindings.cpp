@@ -677,9 +677,10 @@ static s64 bindings_unit_start(const Bindings *b, const C_Field *f) {
 // Windows, where b's int is at byte 4; a [4]u8 or [8]u8 would leave it
 // aligned to 1. A : 0's type counts too: under Microsoft's rules it ends a
 // unit of it. The record's alignment matters where C doesn't align it by
-// its bit-fields: System V's C ignores unnamed ones in aligning a struct,
-// and Microsoft's in aligning a union, so struct { long long : 64; } is
-// aligned to 1 on Linux, its run [8]u8, where a u64 would align it to 8.
+// its bit-fields: System V's C ignores unnamed bit-fields in aligning a
+// struct, and Microsoft's ignores every bit-field in aligning a union, so
+// struct { long long : 64; } is aligned to 1 on Linux, its run [8]u8,
+// where a u64 would align it to 8.
 //
 // A struct's run starts instead where the field before it ends in C (at 0
 // for the struct's first field), when Rig, which puts the run's field

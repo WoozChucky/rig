@@ -24,6 +24,7 @@
 //   make_tail_int: it passes 'TailInt', which System V's C passes without its unnamed bit-fields, by value
 //   call_tail: it passes 'TailInt', which System V's C passes without its unnamed bit-fields, by value
 //   take_ftl: it passes 'FloatThenLong', which System V's C passes without its unnamed bit-fields, by value
+//   take_fzl: it passes 'FZL', which System V's C passes without its unnamed bit-fields, by value
 
 FloatU :: struct {
     f: float32;
@@ -217,6 +218,19 @@ ShortThenInt :: struct {
     _bitfields_1: [1]u32;
 }
 
+FZ :: struct {
+    f: float32;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    g: float32;
+}
+
+FZL :: struct {
+    f: float32;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+    g: float32;
+}
+
 take_named :: (v: Named) -> s32 #foreign unnamed_bitfields_by_value;
 take_split :: (v: Split) -> s32 #foreign unnamed_bitfields_by_value;
 take_wide :: (v: Wide) -> s32 #foreign unnamed_bitfields_by_value;
@@ -232,3 +246,4 @@ take_small :: (v: Small) -> s32 #foreign unnamed_bitfields_by_value;
 take_big :: (v: Big) -> s32 #foreign unnamed_bitfields_by_value;
 use_pointers :: (t: *TailInt, g: *GapInt) -> s32 #foreign unnamed_bitfields_by_value;
 take_sti :: (v: ShortThenInt) -> s32 #foreign unnamed_bitfields_by_value;
+take_fz :: (v: FZ) -> s32 #foreign unnamed_bitfields_by_value;

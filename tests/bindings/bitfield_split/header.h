@@ -19,8 +19,10 @@ struct ThreeUnits { char c; char a : 3; short b : 12; int d : 20; };
 struct ZeroInSplit { short s; char a : 2; int : 0; int b : 20; };
 
 // Not split, since another field aligns the struct as C does:
-// IntShortThenInt's x, so its run stays one [3]u16.
+// IntShortThenInt's x, so its run stays one [3]u16, and AnonAligned's
+// anonymous member, by its struct's alignment in C, holding an int.
 struct IntShortThenInt { int x; short s; char a : 2; int b : 20; };
+struct AnonAligned { struct { int x; }; short s; char a : 2; int b : 20; };
 
 // Not split, since c's unit is inside a's int on Linux, which aligns the
 // struct: [1]u32. Windows' C puts c in a char of its own at byte 4, and a's
@@ -56,6 +58,6 @@ struct InUnion { short t; union { struct { short s; char a : 2; int b : 20; }; i
 void use(struct ShortThenInt *short_then_int, struct CharThenShort *char_then_short,
          struct ShortThenLong *short_then_long, struct FloatThenLong *float_then_long, struct ThreeUnits *three_units,
          struct ZeroInSplit *zero_in_split, struct IntShortThenInt *int_short_then_int,
-         struct InsideUnit *inside_unit, struct O *o, struct P *p, struct Q *q, struct Deep *deep,
-         struct DeepAligned *deep_aligned, struct DeepInner *deep_inner, union UnionHeld *union_held,
-         union UnionAligned *union_aligned, struct InUnion *in_union);
+         struct AnonAligned *anon_aligned, struct InsideUnit *inside_unit, struct O *o, struct P *p, struct Q *q,
+         struct Deep *deep, struct DeepAligned *deep_aligned, struct DeepInner *deep_inner,
+         union UnionHeld *union_held, union UnionAligned *union_aligned, struct InUnion *in_union);

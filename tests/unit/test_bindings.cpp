@@ -950,9 +950,10 @@ TEST(record_naming) {
 // Runs of unnamed bit-fields in C's layouts (clang's for Linux, but
 // Only64Ms, Windows'), which the run rule lays out as C aligns them (spec
 // 10.10): System V's C doesn't align a struct by its unnamed bit-fields,
-// nor Microsoft's a union, so Only64, ThenShort's run and EitherByte's are
-// no wider than the record's alignment; AfterInt's unnamed long long : 64,
-// which would straddle its unit after x, is at byte 8, and ZeroWidth's and
+// nor Microsoft's a union by any of its bit-fields, so Only64, ThenShort's
+// run and EitherByte's are no wider than the record's alignment;
+// AfterInt's unnamed long long : 64, which would straddle its unit after
+// x, is at byte 8, and ZeroWidth's and
 // ZeroEnd's int : 0 at byte 4, so each run starts where the field before
 // it ends and keeps C's padding; ShortGap's long long : 64, at byte 8, so
 // its run from s's end, byte 2, is [7]u16, where its u32 from byte 8 would
@@ -1132,7 +1133,9 @@ static C_Type *bindings_model_short_char_int(Arena *a, Bindings *b) {
 // x and HeldDeepInner's, in the member between, put it at byte 4 in Rig too.
 // UnionHeld would be aligned to 2 in Rig, its member split, while
 // UnionAligned's i aligns it to 4, the member at 0, and HeldInUnion's union,
-// so aligned, is at byte 4 after t: neither member is split.
+// so aligned, is at byte 4 after t: neither member is split. AnonAligned's
+// run, after an anonymous member struct { int x; } and s, isn't split
+// either: the member aligns it to 4, its record's alignment in C.
 static void bindings_model_split_runs(Arena *a, Bindings *b) {
     C_Type *char_type = bindings_model_char(a), *short_type = bindings_model_int(a, 2, true);
     C_Type *int_type = bindings_model_int(a, 4, true);
@@ -1206,6 +1209,14 @@ static void bindings_model_split_runs(Arena *a, Bindings *b) {
     bindings_model_field(b, either, "i", int_type, 0);
     bindings_model_field(b, held_in_union, "t", short_type, 0);
     bindings_model_field(b, held_in_union, "", bindings_model_named(a, either), 32);
+    s32 anon_aligned = bindings_model_record(b, DECL_STRUCT, "AnonAligned", 12, 4);
+    s32 int_member = bindings_model_record(b, DECL_STRUCT, "", 4, 4);
+    b->decls[int_member].anonymous_member = true;
+    bindings_model_field(b, int_member, "x", int_type, 0);
+    bindings_model_field(b, anon_aligned, "", bindings_model_named(a, int_member), 0);
+    bindings_model_field(b, anon_aligned, "s", short_type, 32);
+    bindings_model_field(b, anon_aligned, "a", char_type, 48, 2);
+    bindings_model_field(b, anon_aligned, "b", int_type, 64, 20);
 }
 
 // Spec 10.10's bit-fields: each run of them one field of their bytes,
@@ -1582,6 +1593,15 @@ TEST(bitfield_runs) {
               "        };\n"
               "        i: s32;\n"
               "    };\n"
+              "}\n"
+              "\n"
+              "AnonAligned :: struct {\n"
+              "    struct {\n"
+              "        x: s32;\n"
+              "    };\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u16;\n"
               "}\n");
     arena_free(&a);
 }
@@ -1945,6 +1965,18 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
     bindings_model_field(b, short_then_int, "s", bindings_model_int(a, 2, true), 0);
     bindings_model_field(b, short_then_int, "a", bindings_model_char(a), 16, 2);
     bindings_model_field(b, short_then_int, "b", int_type, 32, 20);
+    // Runs of : 0 bit-fields alone: FZ's int : 0 keeps no byte, so f and g
+    // share the first eightbyte alone, while FZL's long long : 0 moves g to
+    // byte 8, its run keeping bytes 4 to 8 from where f ends, an eightbyte
+    // that holds only f to C.
+    s32 fz = bindings_model_record(b, DECL_STRUCT, "FZ", 8, 4);
+    bindings_model_field(b, fz, "f", float_type, 0);
+    bindings_model_field(b, fz, "", int_type, 32, 0);
+    bindings_model_field(b, fz, "g", float_type, 32);
+    s32 fzl = bindings_model_record(b, DECL_STRUCT, "FZL", 12, 4);
+    bindings_model_field(b, fzl, "f", float_type, 0);
+    bindings_model_field(b, fzl, "", long_type, 64, 0);
+    bindings_model_field(b, fzl, "g", float_type, 64);
     bindings_model_function_decl(
         b, "take_float_u", bindings_model_function(a, nullptr, false, {{"v", float_u_type}, {"x", int_type}}));
     bindings_model_function_decl(
@@ -2001,6 +2033,10 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
         bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, float_then_long)}}));
     bindings_model_function_decl(
         b, "take_sti", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, short_then_int)}}));
+    bindings_model_function_decl(
+        b, "take_fz", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, fz)}}));
+    bindings_model_function_decl(
+        b, "take_fzl", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, fzl)}}));
 }
 
 // System V's C passes a struct or union of up to 16 bytes by its
@@ -2015,8 +2051,10 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
 // eightbyte, or of over 16 bytes, is bound, as is one taking a pointer. A
 // struct of unnamed bit-fields alone keeps the empty struct's reason. A
 // struct whose run is split is skipped exactly when one run would make it
-// so: by FloatThenLong's first eightbyte, not ShortThenInt's. With another
-// target, whose C passes by size alone, nothing is skipped.
+// so: by FloatThenLong's first eightbyte, not ShortThenInt's. A run of : 0
+// bit-fields alone counts by the bytes it keeps: none for FZ, whose
+// function is bound, and from where f ends for FZL, whose isn't. With
+// another target, whose C passes by size alone, nothing is skipped.
 TEST(skips_unnamed_bitfields_by_value) {
     Arena a = arena_make();
     Bindings b = {};
@@ -2043,7 +2081,8 @@ TEST(skips_unnamed_bitfields_by_value) {
               "take_anon_after: it passes 'AnonAfter', which System V's C passes without its unnamed bit-fields, by "
               "value\n"
               "take_ftl: it passes 'FloatThenLong', which System V's C passes without its unnamed bit-fields, by "
-              "value\n");
+              "value\n"
+              "take_fzl: it passes 'FZL', which System V's C passes without its unnamed bit-fields, by value\n");
     Bindings windows = {};
     bindings_model_unnamed_by_value(&a, &windows, false);
     bindings_model_name(&a, &windows);
@@ -3378,7 +3417,10 @@ TEST(check_offset) {
 // char b : 6; short d : 4; }, PackTwo, has b in byte 2, d's unit, on
 // Linux; and #pragma pack(1)'s struct __attribute__((aligned(4))) { short
 // s; char a : 2; int b : 20; int c : 20; }, PackOne and PackOneMs, has b
-// past c's unit at byte 4. Each stays one run, aligned to 2 or 1.
+// past c's unit at byte 4. Each stays one run, aligned to 2 or 1. Nor
+// does it hold a unit that a field after it starts inside: Trailing,
+// struct { short s; char a : 2; int b : 20; char z; } on Linux, has z at
+// byte 7, in b's int, so b's piece is a [3]u8, aligned to 1.
 TEST(check_align) {
     Arena a = arena_make();
     Bindings b = {};
@@ -3423,6 +3465,11 @@ TEST(check_align) {
     bindings_model_field(&b, pack_one_ms, "a", bindings_model_char(&a), 16, 2);
     bindings_model_field(&b, pack_one_ms, "b", bindings_model_int(&a, 4, true), 24, 20);
     bindings_model_field(&b, pack_one_ms, "c", bindings_model_int(&a, 4, true), 56, 20);
+    s32 trailing = bindings_model_record(&b, DECL_STRUCT, "Trailing", 8, 4);
+    bindings_model_field(&b, trailing, "s", short_type, 0);
+    bindings_model_field(&b, trailing, "a", bindings_model_char(&a), 16, 2);
+    bindings_model_field(&b, trailing, "b", bindings_model_int(&a, 4, true), 32, 20);
+    bindings_model_field(&b, trailing, "z", bindings_model_char(&a), 56);
     bindings_model_name(&a, &b);
     String diagnostics = {}, error = {};
     CHECK(!bindings_model_check(&a, &b, &diagnostics, &error));
@@ -3445,7 +3492,9 @@ TEST(check_align) {
                      "h.h's 'PackOne' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as in "
                      "skip PackOne\n"
                      "h.h's 'PackOneMs' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as "
-                     "in skip PackOneMs");
+                     "in skip PackOneMs\n"
+                     "h.h's 'Trailing' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as in "
+                     "skip Trailing");
     arena_free(&a);
 }
 

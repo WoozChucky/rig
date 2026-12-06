@@ -5,9 +5,9 @@
 // where the field before them ends when C leaves padding, and the runner
 // makes the host's again and compares it with the one committed here. The
 // program loads the one of the system it's built for (spec 4.9), checks
-// each struct's size and alignment against C's, and passes Big both ways
-// and by pointer, Small by value and GapInt by pointer, while compiling
-// too, through the library's dynamic file (spec 7.6, 10.8).
+// each struct's size and alignment against C's, and passes Big both ways,
+// by pointer and while compiling too, Small by value and GapInt by pointer,
+// through the library's dynamic file (spec 7.6, 10.8).
 //
 // gap_take isn't called: System V's C passes GapInt by value without its
 // unnamed bit-field, in one integer register for x, where Rig would pass

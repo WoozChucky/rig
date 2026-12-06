@@ -27,9 +27,13 @@
 // together keep the bytes one run would: FloatThenLong's first eightbyte
 // holds f and its unnamed bit-field's piece, nothing of an integer's to C,
 // so a function passing it is skipped, while ShortThenInt's s shares its
-// eightbyte with both pieces, so one passing it is bound. The args make
-// clang read the header for Linux, so the output is Linux's on either
-// host.
+// eightbyte with both pieces, so one passing it is bound. A run of : 0
+// bit-fields alone counts by the bytes it keeps: FZ's int : 0 keeps none,
+// so f and g alone share the first eightbyte, and take_fz is bound, while
+// FZL's long long : 0 moves g to byte 8, its run keeping bytes 4 to 8
+// from where f ends, an eightbyte that holds only f to C, and take_fzl is
+// skipped. The args make clang read the header for Linux, so the output
+// is Linux's on either host.
 struct FloatU { float f; int : 32; };
 struct LeadU { long long : 64; double d; };
 struct DoubleU { double d; long long : 64; };
@@ -62,6 +66,8 @@ struct Small { char c; short : 16; char d; };
 struct Big { long long : 64; long long : 64; int x; };
 struct FloatThenLong { float f; char : 2; long long b : 60; };
 struct ShortThenInt { short s; char a : 2; int b : 20; };
+struct FZ { float f; int : 0; float g; };
+struct FZL { float f; long long : 0; float g; };
 int take_float_u(struct FloatU v, int x);
 int take_lead_u(struct LeadU v);
 int take_double_u(struct DoubleU v);
@@ -97,3 +103,5 @@ int call_tail(int (*cb)(struct TailInt t));
 int use_pointers(struct TailInt *t, struct GapInt *g);
 int take_ftl(struct FloatThenLong v);
 int take_sti(struct ShortThenInt v);
+int take_fz(struct FZ v);
+int take_fzl(struct FZL v);

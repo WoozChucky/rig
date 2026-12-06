@@ -62,6 +62,15 @@ IntShortThenInt :: struct {
     _bitfields_0: [3]u16;
 }
 
+AnonAligned :: struct {
+    struct {
+        x: s32;
+    };
+    s: s16;
+    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have
+    _bitfields_0: [3]u16;
+}
+
 InsideUnit :: struct {
     // bit-fields a (20 bits) and c (8 bits), which Rig doesn't have
     _bitfields_0: [1]u32;
@@ -167,4 +176,4 @@ InUnion :: struct {
     };
 }
 
-use :: (short_then_int: *ShortThenInt, char_then_short: *CharThenShort, short_then_long: *ShortThenLong, float_then_long: *FloatThenLong, three_units: *ThreeUnits, zero_in_split: *ZeroInSplit, int_short_then_int: *IntShortThenInt, inside_unit: *InsideUnit, o: *O, p: *P, q: *Q, deep: *Deep, deep_aligned: *DeepAligned, deep_inner: *DeepInner, union_held: *UnionHeld, union_aligned: *UnionAligned, in_union: *InUnion) #foreign bitfield_split;
+use :: (short_then_int: *ShortThenInt, char_then_short: *CharThenShort, short_then_long: *ShortThenLong, float_then_long: *FloatThenLong, three_units: *ThreeUnits, zero_in_split: *ZeroInSplit, int_short_then_int: *IntShortThenInt, anon_aligned: *AnonAligned, inside_unit: *InsideUnit, o: *O, p: *P, q: *Q, deep: *Deep, deep_aligned: *DeepAligned, deep_inner: *DeepInner, union_held: *UnionHeld, union_aligned: *UnionAligned, in_union: *InUnion) #foreign bitfield_split;
