@@ -294,6 +294,9 @@ struct C_Field {
     s64 size;           //   flexible array member's): for the type option's check (bindings_check),
                         //   and, the size, for where a run of bit-fields after it starts
                         //   (bindings_bitfield_run)
+    s64 align;          // its type's alignment in bytes, clang's (0 or less when clang gives none):
+                        //   with its size, how Rig lays it out in deciding a run's place and split
+                        //   (bindings_field_c_size, bindings_field_c_align)
     const Bindings_Option *type_option;  // the options file's type line that gives it its Rig type
                                          // (bindings_apply_options), or null
     String rig_name;    // bindings_name's: its Rig name; for a bit-field, the name of the field that

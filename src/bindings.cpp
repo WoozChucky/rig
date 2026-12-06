@@ -642,6 +642,23 @@ static s64 bindings_c_align(const Bindings *b, const C_Type *t) {
     }
 }
 
+// A plain field's size and alignment in bytes, as the run rule takes them
+// in deciding where a run of bit-fields starts and whether it is split
+// (bindings_bitfield_run_split, bindings_split_runs): clang's own
+// (C_Field.size, C_Field.align), which a field of a type Rig has none for
+// has too, one that only a type line of its size binds (struct { _Complex
+// float z; ... }'s z, [2]float32 by type S.z [2]float32, is 8 bytes
+// aligned to 4, of which bindings_c_size and bindings_c_align know
+// nothing); its C type's where clang gives none, as for a flexible array
+// member's size, or a unit test's model doesn't say.
+static s64 bindings_field_c_size(const Bindings *b, const C_Field *f) {
+    return f->size >= 0 ? f->size : bindings_c_size(b, f->type);
+}
+
+static s64 bindings_field_c_align(const Bindings *b, const C_Field *f) {
+    return f->align > 0 ? f->align : bindings_c_align(b, f->type);
+}
+
 // The widest unsigned integer, of 8, 4, 2 or 1 bytes, no wider than
 // `widest`, that divides both `start` and `bytes`: a run's element.
 static s64 bindings_bitfield_element(s64 start, s64 bytes, s64 widest) {
@@ -675,17 +692,19 @@ static s64 bindings_unit_start(const Bindings *b, const C_Field *f) {
 // unit of its own type, which aligns the struct: struct { char a : 1; int
 // b : 3; } is [1]u32 on Linux, where both share an int, and [2]u32 on
 // Windows, where b's int is at byte 4; a [4]u8 or [8]u8 would leave it
-// aligned to 1. A : 0's type counts too: under Microsoft's rules it ends a
-// unit of it. The record's alignment matters where C doesn't align it by
+// aligned to 1. A : 0's type counts too, since Microsoft's C aligns what
+// follows it, and the struct, to that type: struct { char a : 1; long long
+// : 0; char b : 1; } is 16 bytes aligned to 8 on Windows, b at byte 8, its
+// run [2]u64. The record's alignment matters where C doesn't align it by
 // its bit-fields: System V's C ignores unnamed bit-fields in aligning a
-// struct, and Microsoft's ignores every bit-field in aligning a union, so
-// struct { long long : 64; } is aligned to 1 on Linux, its run [8]u8,
-// where a u64 would align it to 8.
+// struct or a union, and Microsoft's ignores every bit-field in aligning a
+// union, so struct { long long : 64; } is aligned to 1 on Linux, its run
+// [8]u8, where a u64 would align it to 8.
 //
 // A struct's run starts instead where the field before it ends in C (at 0
-// for the struct's first field), when Rig, which puts the run's field
-// right after that one, at a multiple of its element's size, would put
-// what comes next before C does: C leaves padding there that the struct's
+// for the struct's first field), when Rig, which puts the run's field at
+// the first multiple of its element's size from there, would put what
+// comes next before C does: C leaves padding there that the struct's
 // alignment doesn't explain, after an unnamed bit-field that System V
 // moves to the next unit of its type rather than straddle two (struct {
 // int x; long long : 64; }, whose bit-field is at byte 8 on Linux), or a
@@ -694,9 +713,10 @@ static s64 bindings_unit_start(const Bindings *b, const C_Field *f) {
 // that padding too: x: s32; _bitfields_0: [3]u32;. A run that keeps bytes
 // moves when Rig would put it before where it starts; one that keeps none,
 // : 0 bit-fields alone, when Rig would put the next field, at a multiple
-// of its type's alignment in C, or the struct's end, at one of the
-// struct's, before C does (struct { char c; int : 0; int x; } keeps none
-// on Linux, x's alignment putting it at byte 4 in Rig too).
+// of its alignment (bindings_field_c_align), or the struct's end, at one
+// of the struct's, before C does (struct { char c; int : 0; int x; } keeps
+// none on Linux, x's alignment putting it at byte 4 in Rig too). (align_up
+// is checker.cpp's, which the unity build has before this file.)
 //
 // With `split` (bindings_split_runs), a struct's run is cut into pieces,
 // each a run of its own: before each bit-field of nonzero width whose
@@ -771,7 +791,7 @@ static Bindings_Bitfield_Run bindings_bitfield_run_split(const Bindings *b, cons
             early = align_up(before_end, (s32)run.element_size) < run.start_byte;
         } else {
             s64 next_align =
-                run.end < d->fields.count ? bindings_c_align(b, d->fields.data[run.end].type) : record_align;
+                run.end < d->fields.count ? bindings_field_c_align(b, &d->fields.data[run.end]) : record_align;
             early = align_up(before_end, (s32)next_align) < end_byte;
         }
         if (early) {
@@ -784,18 +804,43 @@ static Bindings_Bitfield_Run bindings_bitfield_run_split(const Bindings *b, cons
     return run;
 }
 
+// The alignment Rig would give record `d` with one field for each run of
+// bit-fields, none split (bindings_bitfield_run_split): the largest of its
+// runs' elements, its plain fields' alignments (bindings_field_c_align),
+// and its anonymous members' alignments in this same layout.
+static s64 bindings_unsplit_align(const Bindings *b, const Bind_Decl *d) {
+    s64 most = 1;
+    for (s64 k = 0; k < d->fields.count;) {
+        const C_Field *f = &d->fields.data[k];
+        s64 field_align = 1;
+        if (f->bit_width >= 0) {
+            Bindings_Bitfield_Run run = bindings_bitfield_run_split(b, d, k, false);
+            k = run.end;
+            if (run.count) field_align = run.element_size;
+        } else {
+            k++;
+            field_align = bindings_is_anonymous_member(b, f) ? bindings_unsplit_align(b, &b->decls.data[f->type->decl])
+                                                              : bindings_field_c_align(b, f);
+        }
+        if (field_align > most) most = field_align;
+    }
+    return most;
+}
+
 // Lays record `d` out as Rig would with one field for each run of
-// bit-fields, none split (bindings_bitfield_run_split), its size and
-// alignment in *size and *align, and says whether a field, or a run's
-// field, would be elsewhere than C puts it, `shift` bytes being where Rig
-// puts d's start less where C does, in the outermost record the check
-// compares (0 for that record itself). Each field is at the first multiple
-// of its alignment from the end of the one before it, in a union at 0: a
-// field of its C size and alignment (bindings_c_size, bindings_c_align), a
-// run of its element's, and an anonymous member of this same layout of its
-// record, its fields compared at their offsets from its start; the size is
-// rounded up to the alignment, as Rig's checker lays a struct out. A run
-// that keeps no byte has no field.
+// bit-fields, none split (bindings_bitfield_run_split), its size in *size
+// and its alignment (bindings_unsplit_align) in *align, and says whether a
+// field, or a run's field, would be elsewhere than C puts it, `shift` bytes
+// being where Rig puts d's start less where C does, in the outermost record
+// the check compares (0 for that record itself). Each field is at the
+// first multiple of its alignment from the end of the one before it, in a
+// union at 0: a plain field of its size and alignment in C
+// (bindings_field_c_size, bindings_field_c_align), a run of its element's,
+// and an anonymous member of this same layout of its record, which its
+// alignment places before it is laid out, once, its fields compared at
+// their offsets from its start; the size is rounded up to the alignment,
+// as Rig's checker lays a struct out. A run that keeps no byte has no
+// field.
 static bool bindings_unsplit_layout(const Bindings *b, const Bind_Decl *d, s64 shift, s64 *size, s64 *align) {
     bool differs = false;
     s64 end = 0, most = 1;
@@ -815,10 +860,10 @@ static bool bindings_unsplit_layout(const Bindings *b, const Bind_Decl *d, s64 s
             c_offset = f->offset_bits / 8;
             if (bindings_is_anonymous_member(b, f)) {
                 member = &b->decls.data[f->type->decl];
-                bindings_unsplit_layout(b, member, 0, &field_size, &field_align);
+                field_align = bindings_unsplit_align(b, member);
             } else {
-                field_size = bindings_c_size(b, f->type);
-                field_align = bindings_c_align(b, f->type);
+                field_size = bindings_field_c_size(b, f);
+                field_align = bindings_field_c_align(b, f);
             }
         }
         s64 rig_offset = d->kind == DECL_UNION ? 0 : align_up(end, (s32)field_align);
@@ -844,7 +889,7 @@ static bool bindings_unsplit_layout(const Bindings *b, const Bind_Decl *d, s64 s
 static bool bindings_holds_member(const Bindings *b, const Bind_Decl *d, s32 member) {
     for (s64 k = 0; k < d->fields.count; k++) {
         const C_Field *f = &d->fields.data[k];
-        if (!bindings_is_anonymous_member(b, f) || !b->decls.data[f->type->decl].anonymous_member) continue;
+        if (!bindings_is_anonymous_member(b, f) || bindings_is_shared_member(b, f)) continue;
         if (f->type->decl == member || bindings_holds_member(b, &b->decls.data[f->type->decl], member)) return true;
     }
     return false;
@@ -854,21 +899,21 @@ static bool bindings_holds_member(const Bindings *b, const Bind_Decl *d, s32 mem
 // storage unit (bindings_bitfield_run_split), which is when one field for
 // each run can't lay it out as C does and the layout check would refuse
 // it (spec 10.10): when Rig would align it less than C with one field for
-// each run, its runs' elements and its other fields' alignments in C (an
-// anonymous member's its record's) all below d's alignment in C, so no
-// field holds the unit that aligns it; and the check would refuse the
-// struct it compares d in, with one field for each run in it
-// (bindings_unsplit_layout), by its size, its alignment or an offset. For
-// a record that isn't an anonymous member, that's d itself, which its
-// alignment already refuses; for an anonymous member, the record holding
-// it, through anonymous members, that isn't one. So struct O { int x;
-// struct { short s; char a : 2; int b : 20; }; }'s member isn't split,
-// though Rig would align it to 2 and C does to 4: x aligns O, which puts
-// the member at byte 4 in Rig too, and the check passes O. A union, whose
-// runs are its bit-fields one by one, and a packed struct, aligned to 1,
-// are never split.
+// each run, its runs' elements and its other fields' alignments in C
+// (bindings_field_c_align, an anonymous member's its record's) all below
+// d's alignment in C, so no field holds the unit that aligns it; and the
+// check would refuse the struct it compares d in, with one field for each
+// run in it (bindings_unsplit_layout), by its size, its alignment or an
+// offset. For a record that isn't an anonymous member, that's d itself,
+// which its alignment already refuses; for an anonymous member, the record
+// holding it, through anonymous members, that isn't one. So struct O {
+// int x; struct { short s; char a : 2; int b : 20; }; }'s member isn't
+// split, though Rig would align it to 2 and C does to 4: x aligns O, which
+// puts the member at byte 4 in Rig too, and the check passes O. A union,
+// whose runs are its bit-fields one by one, is never split, nor a packed
+// struct, aligned to 1, which nothing is aligned less than.
 static bool bindings_split_runs(const Bindings *b, const Bind_Decl *d) {
-    if (d->kind != DECL_STRUCT || d->align <= 1) return false;
+    if (d->kind != DECL_STRUCT) return false;
     s64 align = 1;
     for (s64 k = 0; k < d->fields.count;) {
         const C_Field *f = &d->fields.data[k];
@@ -879,7 +924,7 @@ static bool bindings_split_runs(const Bindings *b, const Bind_Decl *d) {
             if (run.count) field_align = run.element_size;
         } else {
             k++;
-            field_align = bindings_c_align(b, f->type);
+            field_align = bindings_field_c_align(b, f);
         }
         if (field_align > align) align = field_align;
     }

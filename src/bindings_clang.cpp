@@ -936,6 +936,7 @@ static void clang_fill_record(Clang_Reader *r, s32 i) {
         field.type = clang_type(r, field_type, false);
         field.spelling = clang_reason_spelling(r, clang_text(r, api->clang_getTypeSpelling(field_type)));
         field.size = api->clang_Type_getSizeOf(field_type);
+        field.align = api->clang_Type_getAlignOf(field_type);
         field.offset_bits = api->clang_Cursor_getOffsetOfField(f);
         field.bit_width = api->clang_Cursor_isBitField(f) ? api->clang_getFieldDeclBitWidth(f) : -1;
         clang_param_names(r, f, field.type);

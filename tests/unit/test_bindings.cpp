@@ -3705,6 +3705,81 @@ TEST(check_type_option) {
     arena_free(&a);
 }
 
+// A field of a type Rig has none for, _Complex float, that the options file
+// gives a type, [2]float32, is laid out, in deciding where a run of
+// bit-fields starts and whether it is split, as clang gives it, 8 bytes
+// aligned to 4, as the type line's type is, not as one of 0 bytes aligned
+// to 1 (spec 10.10), in Linux's layouts: Rig's struct with one field for
+// each run is as C's then, so nothing is split or moved that one field for
+// each run lays out. S's z aligns it to 4, so its run stays one, [3]u16, as
+// T's, which x aligns too; G's int : 0 leaves no padding that z's
+// alignment doesn't, so its run keeps no byte; and all three check.
+TEST(split_runs_clang_facts) {
+    Arena a = arena_make();
+    Bindings b = {};
+    b.system_v = true;
+    C_Type *char_type = bindings_model_char(&a), *short_type = bindings_model_int(&a, 2, true);
+    C_Type *int_type = bindings_model_int(&a, 4, true);
+    C_Type *complex_type = bindings_model_unsupported(&a, "_Complex float");
+    s32 s = bindings_model_record(&b, DECL_STRUCT, "S", 16, 4);
+    bindings_model_field(&b, s, "z", complex_type, 0, -1, 8);
+    bindings_model_field(&b, s, "s", short_type, 64);
+    bindings_model_field(&b, s, "a", char_type, 80, 2);
+    bindings_model_field(&b, s, "b", int_type, 96, 20);
+    s32 t = bindings_model_record(&b, DECL_STRUCT, "T", 20, 4);
+    bindings_model_field(&b, t, "z", complex_type, 0, -1, 8);
+    bindings_model_field(&b, t, "x", int_type, 64);
+    bindings_model_field(&b, t, "s", short_type, 96);
+    bindings_model_field(&b, t, "a", char_type, 112, 2);
+    bindings_model_field(&b, t, "b", int_type, 128, 20);
+    s32 g = bindings_model_record(&b, DECL_STRUCT, "G", 12, 4);
+    bindings_model_field(&b, g, "c", char_type, 0);
+    bindings_model_field(&b, g, "", int_type, 32, 0);
+    bindings_model_field(&b, g, "z", complex_type, 32, -1, 8);
+    const s32 records[] = {s, t, g};
+    for (s32 i : records) {
+        for (s64 k = 0; k < b.decls[i].fields.count; k++) {
+            C_Field *f = &b.decls[i].fields[k];
+            if (f->type != complex_type) continue;
+            f->spelling = str("_Complex float");
+            f->align = 4;
+        }
+    }
+    Array<Bindings_Option> options = {};
+    String error = {};
+    CHECK(bindings_read_options(&a, str("o.txt"), str("type S.z [2]float32\ntype T.z [2]float32\ntype G.z [2]float32\n"),
+                                preload_public_names(&a), &options, &error));
+    CHECK(bindings_apply_options(&a, &b, str("o.txt"), options, &error));
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_body(&a, &b),
+              "S :: struct {\n"
+              "    z: [2]float32;\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u16;\n"
+              "}\n"
+              "\n"
+              "T :: struct {\n"
+              "    z: [2]float32;\n"
+              "    x: s32;\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u16;\n"
+              "}\n"
+              "\n"
+              "G :: struct {\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    z: [2]float32;\n"
+              "}\n");
+    String diagnostics = {};
+    CHECK(bindings_model_check(&a, &b, &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "");
+    array_free(&options);
+    arena_free(&a);
+}
+
 // A type line can't bind a parameter or a result of a struct that System
 // V's C passes without its unnamed bit-fields (spec 10.10), in Linux's
 // layouts: FloatU, struct { float f; int : 32; }, goes in a float register,
