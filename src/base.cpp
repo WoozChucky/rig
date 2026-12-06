@@ -411,9 +411,19 @@ String path_directory(String path, bool windows) {
     return string_slice(path, 0, kept);
 }
 
+// On Windows, spaces alone don't name a directory: an output of them, with
+// no dot, gets .exe (rig build's executable_path), and " .exe" is a file's
+// name.
 bool path_names_directory(String path, bool windows) {
     String name = path_last_name(path, windows);
-    return name.count == 0 || string_eq(name, str(".")) || string_eq(name, str(".."));
+    if (name.count == 0 || string_eq(name, str(".")) || string_eq(name, str(".."))) return true;
+    if (!windows) return false;
+    bool dot = false;
+    for (s64 i = 0; i < name.count; i++) {
+        if (name.data[i] != '.' && name.data[i] != ' ') return false;
+        if (name.data[i] == '.') dot = true;
+    }
+    return dot;
 }
 
 bool is_rig_file(String path) {

@@ -111,8 +111,9 @@ static String build_get_build_options(Build_State *s, String, Array<u64> args, P
 // address, then the options'. An output name ending in .rig is refused, as
 // rig build's -o refuses one: it's a mistake for the source's name, which
 // the linker would overwrite. So is one that names a directory, its last
-// name none, "." or ".." (path_names_directory: "bin/"), as -o's is: it
-// names no file to write the program to. So is one holding a zero byte,
+// name none, "." or "..", or on Windows dots and spaces alone
+// (path_names_directory: "bin/"), as -o's is: it names no file to write
+// the program to. So is one holding a zero byte,
 // which -o can't be given: the system would take the name as ending there,
 // and "main.rig\0" would be main.rig. A bool is any byte but 0 (ir.h's
 // "Memory").

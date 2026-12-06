@@ -21,12 +21,13 @@
 // (exit 1); a Preload it can't find or read stops it before anything is
 // parsed, said alone ("rig: error: ...", compilation_load), and so does rig
 // check. An ordinary program whose executable's path is a directory
-// already stops there too (exit 1). Then it finds the files of
-// every C library the program declares (#library, #system_library: spec
-// 7.6) and chooses each static or dynamic, --dynamic asking for dynamic
-// ones (choose_linking), and stops when one isn't found or its dynamic
-// file can't be linked as it is (a diagnostic), a --dynamic word is a
-// mistake, or two libraries would be copied as one name (exit 1).
+// already stops there too (exit 1), only a directory itself: a link to one
+// is left to the linker. Then it finds the files of every C library the
+// program declares (#library, #system_library: spec 7.6) and chooses each
+// static or dynamic, --dynamic asking for dynamic ones (choose_linking),
+// and stops when one isn't found or its dynamic file can't be linked as it
+// is (a diagnostic), a --dynamic word is a mistake, or two libraries would
+// be copied as one name (exit 1).
 // Otherwise it lowers the program (without the bounds checks of a[i] with
 // --no-bounds-checks, spec 8.5). Lowering finds errors of its own, a call
 // of a #compiler procedure the program would make (spec 7.9), printed as
@@ -76,10 +77,12 @@
 // (build_workspace): its own globals, #runs and diagnostics, printed when
 // it ends. Its files, its .build and its executable are relative to the
 // build program's directory, not the current one; one whose executable's
-// path is a directory already fails before it is loaded. One that fails
-// doesn't stop the others, but rig exits 1; a workspace whose program is
-// itself a build program is an error in the build program, at the call
-// that made it, after its files' own errors, a #load that failed, say.
+// path is a directory already fails before it is loaded, so that is said
+// even of one whose program would be a build program. One that fails
+// doesn't stop the others, but rig exits 1; any other workspace whose
+// program is itself a build program is an error in the build program, at
+// the call that made it, after its files' own errors, a #load that failed,
+// say.
 //
 // A rig build that succeeds ends with its report (spec 10.1,
 // build_report.h), on stdout, after everything the #runs printed: each
@@ -933,8 +936,11 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
                             ? executable_path(a, load_path(a, program, w->output_name, HOST_IS_WINDOWS), {}, target)
                             : executable_path(a, {}, load_path(a, program, name, HOST_IS_WINDOWS), target);
     // An executable that would be a directory is refused before anything
-    // is loaded, as a program's is once it has checked: the workspace's
-    // program is never a build program, whose own name rig never writes.
+    // is loaded, as a program's is once it has checked, so a workspace
+    // whose program turns out to be a build program gets this refusal, not
+    // the build program's error below. Only a directory itself
+    // (os_file_kind, which doesn't follow links): a link to one at that
+    // path is left to the linker, which says it can't write the program.
     if (os_file_kind(executable) == FILE_KIND_DIRECTORY) {
         // stdout is buffered when it's a pipe: what the #runs printed comes
         // out first, as diag_print has it.
@@ -994,8 +1000,9 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
 // executable whose path is a directory already is refused before its
 // files are loaded ("rig: error: the program would be written to 'PATH',
 // which is a directory"), the path as load_path joins it, and the
-// workspace fails. Its own diagnostics are printed when its compilation
-// ends. A program that is itself a build program is an error in `build`'s
+// workspace fails, whatever its files hold. Its own diagnostics are
+// printed when its compilation ends. A program that is itself a build
+// program, its executable no directory, is an error in `build`'s
 // diagnostics instead, at the create_workspace call that made it, printed
 // right then, after the errors loading its files found, and isn't checked.
 // True when it built. `block` gets its part of rig build's report, titled
@@ -1067,14 +1074,16 @@ static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
 // yet (exit 2, said for the first of them given alone, in that order),
 // before anything runs. An ordinary program whose executable, `output` or
 // by default NAME.exe or NAME (executable_path), is a directory already is
-// refused there too (exit 1), before its #runs run, rather than the linker
-// failing on it once the program has compiled. Its libraries are then
-// found and chosen static or dynamic, by the --dynamic words in `dynamic`
-// (compilation_choose_linking): one not found or whose dynamic file can't
-// be linked as it is, a --dynamic mistake, or two libraries that would be
-// copied as one name, stops the build before its top-level #runs run (exit
-// 1). A failed top-level #run stops the build there (exit 1): no workspace
-// is built.
+// refused there too (exit 1), before its top-level #runs run, rather than
+// the linker failing on it once the program has compiled: only a directory
+// itself (os_file_kind, which doesn't follow links), as a link to one at
+// that path is left to the linker, which says it can't write the program.
+// Its libraries are then found and chosen static or dynamic, by the
+// --dynamic words in `dynamic` (compilation_choose_linking): one not found
+// or whose dynamic file can't be linked as it is, a --dynamic mistake, or
+// two libraries that would be copied as one name, stops the build before
+// its top-level #runs run (exit 1). A failed top-level #run stops the build
+// there (exit 1): no workspace is built.
 // `report` gets the program's block of rig build's report, titled `path`,
 // its total from here to its executable written; or a build program's, its
 // total from here to its #runs' end, and then each workspace's
@@ -1108,7 +1117,8 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
     }
     // An ordinary program's executable, -o's or its default name, once it's
     // known to be one: a build program's default name is never written, so
-    // a build/ directory beside build.rig is no clash.
+    // a build/ directory beside build.rig is no clash. A directory itself,
+    // not a link to one, as above.
     String executable = {};
     if (!build_program) {
         executable = executable_path(c->arena, output, program_name(path), target_host());
@@ -1196,12 +1206,13 @@ static bool source_named_rig(String path) {
 // ending in .rig is refused (source_named_rig), and so is an output ending
 // in .rig: it's a mistake for the source's name, and the linker would
 // overwrite the source with the program. So is an output that names a
-// directory, its last name none, "." or ".." (path_names_directory: out/,
-// out\ on Windows, .): it names no file to write the program to, and
-// isn't taken for "into that directory". Then each --link file must be
-// one rig can read (exit 1 at the first that isn't, said as a main file
-// that can't be read is), before the program is read: a mistyped name is
-// said at once, not after the program has been compiled for nothing.
+// directory, its last name none, "." or "..", or on Windows dots and spaces
+// alone (path_names_directory: out/, out\ and out/... on Windows, .): it
+// names no file to write the program to, and isn't taken for "into that
+// directory". Then each --link file must be one rig can read (exit 1 at
+// the first that isn't, said as a main file that can't be read is), before
+// the program is read: a mistyped name is said at once, not after the
+// program has been compiled for nothing.
 int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
     for (s64 i = 0; i < words.count; i++) {
         if (string_eq(words[i], str("--stdin-for"))) {

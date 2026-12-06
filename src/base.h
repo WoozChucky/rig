@@ -419,8 +419,11 @@ String path_directory(String path, bool windows);
 
 // Whether `path` names a directory, not a file, by its last name
 // (path_last_name): none, as in "out/" ("out\" too with `windows`, and
-// "C:"), or "." or "..". rig build refuses such an output: no program can
-// be written by that name. Nothing is looked at on the disk.
+// "C:"), or "." or "..", and with `windows` any name of dots, "...", or
+// of dots and spaces with a dot among them, ". .": Windows drops the dots
+// and spaces ending a name, so it names the directory it's in. rig build
+// refuses such an output: no program can be written by that name. Nothing
+// is looked at on the disk.
 bool path_names_directory(String path, bool windows);
 
 // Whether the path ends in .rig, in any case: on Windows HELLO.RIG and

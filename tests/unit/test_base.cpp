@@ -621,6 +621,13 @@ TEST(path_names_directory_by_its_last_name) {
     CHECK(!path_names_directory(str(".hidden"), false));
     CHECK(!path_names_directory(str("..."), false));
     CHECK(!path_names_directory(str("out/prog"), true));
+    // Windows drops the dots and spaces that end a name, so one of dots,
+    // and spaces after a dot, is the directory's; spaces alone get .exe.
+    CHECK(path_names_directory(str("out/..."), true));
+    CHECK(path_names_directory(str(". ."), true));
+    CHECK(path_names_directory(str("out\\. "), true));
+    CHECK(!path_names_directory(str("out/ "), true));
+    CHECK(!path_names_directory(str("out/a."), true));
 }
 
 TEST(string_list_joins_for_a_message) {
