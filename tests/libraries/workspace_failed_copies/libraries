@@ -1,0 +1,3 @@
+lib/shared both lib/shared.c
+lib/greet both lib/greet.c
+other/shared both other/shared.c

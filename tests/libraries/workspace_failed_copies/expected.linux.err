@@ -1,0 +1,1 @@
+rig: error: workspace 'one': cannot copy '@PROJECT@/lib/libgreet.so' to 'blocked/libgreet.so': @WRITE_DIRECTORY@
