@@ -10,8 +10,9 @@
 // and Split's an int, which C passes as an integer too, and Wide and
 // WideLead are over 16 bytes, which both pass in memory: those are bound,
 // as is a pointer. B3, unnamed bit-fields alone, is an empty struct to
-// System V's C. An enum or a typedef's int shares EnumU's and TdU's
-// eightbyte, so they are bound; AnonU's anonymous member holds FloatU's
+// System V's C. An enum, a typedef's int or a _Bool shares EnumU's, TdU's
+// and BoolU's eightbyte, so C passes it as an integer, and they are bound;
+// AnonU's anonymous member holds FloatU's
 // float, so it is skipped. A FloatU after a long long's eightbyte, held,
 // as an array's element, a union's second element, or in an anonymous
 // member, is walked at its own offset, and skipped, and an int or a named
@@ -44,6 +45,7 @@ enum E { E_A };
 struct EnumU { enum E e; int : 32; };
 typedef int myint;
 struct TdU { myint t; int : 32; };
+struct BoolU { _Bool b; int : 24; float f; };
 struct AnonU { struct { float f; }; int : 32; };
 struct LongFloatU { long long x; struct FloatU u; };
 struct IntsArr { int x; int y; struct FloatU items[1]; };
@@ -75,6 +77,7 @@ int take_wide_lead(struct WideLead v);
 int take_b3(struct B3 v);
 int take_enum_u(struct EnumU v);
 int take_td_u(struct TdU v);
+int take_bool_u(struct BoolU v);
 int take_anon_u(struct AnonU v);
 int take_long_float_u(struct LongFloatU v);
 int take_ints_arr(struct IntsArr v);

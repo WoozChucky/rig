@@ -83,6 +83,38 @@ OnlyZero :: struct {
     _bitfields_0: [4]u8;
 }
 
+zint :: s32;
+
+Mode :: enum s32 {
+    MODE_A :: 0;
+}
+
+MODE_A :: 0;
+
+ZeroThenFloat :: struct {
+    c: s8;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    f: float32;
+}
+
+ZeroThenPointer :: struct {
+    c: s8;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    p: *void;
+}
+
+ZeroThenTypedef :: struct {
+    c: s8;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    t: zint;
+}
+
+ZeroThenEnum :: struct {
+    c: s8;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    m: Mode;
+}
+
 ShortGap :: struct {
     s: s16;
     // an unnamed bit-field (64 bits), which Rig doesn't have
@@ -123,4 +155,4 @@ Packed64 :: struct {
     _bitfields_0: [8]u8;
 }
 
-use :: (only64: *Only64, only32: *Only32, only16: *Only16, only48: *Only48, two64: *Two64, then_char: *ThenChar, then_int: *ThenInt, then_short: *ThenShort, after_int: *AfterInt, after_char: *AfterChar, zero_width: *ZeroWidth, zero_end: *ZeroEnd, zero_then_int: *ZeroThenInt, only_zero: *OnlyZero, short_gap: *ShortGap, long_zero: *LongZero, end_zero: *EndZero, either_byte: *EitherByte, held_only64: *HeldOnly64, packed64: *Packed64) #foreign unnamed_bitfields_align;
+use :: (only64: *Only64, only32: *Only32, only16: *Only16, only48: *Only48, two64: *Two64, then_char: *ThenChar, then_int: *ThenInt, then_short: *ThenShort, after_int: *AfterInt, after_char: *AfterChar, zero_width: *ZeroWidth, zero_end: *ZeroEnd, zero_then_int: *ZeroThenInt, only_zero: *OnlyZero, zero_then_float: *ZeroThenFloat, zero_then_pointer: *ZeroThenPointer, zero_then_typedef: *ZeroThenTypedef, zero_then_enum: *ZeroThenEnum, short_gap: *ShortGap, long_zero: *LongZero, end_zero: *EndZero, either_byte: *EitherByte, held_only64: *HeldOnly64, packed64: *Packed64) #foreign unnamed_bitfields_align;

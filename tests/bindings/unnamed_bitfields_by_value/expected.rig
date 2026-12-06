@@ -110,6 +110,13 @@ TdU :: struct {
     _bitfields_0: [1]u32;
 }
 
+BoolU :: struct {
+    b: bool;
+    // an unnamed bit-field (24 bits), which Rig doesn't have
+    _bitfields_0: [3]u8;
+    f: float32;
+}
+
 AnonU :: struct {
     struct {
         f: float32;
@@ -216,6 +223,7 @@ take_wide :: (v: Wide) -> s32 #foreign unnamed_bitfields_by_value;
 take_wide_lead :: (v: WideLead) -> s32 #foreign unnamed_bitfields_by_value;
 take_enum_u :: (v: EnumU) -> s32 #foreign unnamed_bitfields_by_value;
 take_td_u :: (v: TdU) -> s32 #foreign unnamed_bitfields_by_value;
+take_bool_u :: (v: BoolU) -> s32 #foreign unnamed_bitfields_by_value;
 take_held_int :: (v: HeldInt) -> s32 #foreign unnamed_bitfields_by_value;
 take_held_named :: (v: HeldNamed) -> s32 #foreign unnamed_bitfields_by_value;
 by_pointer :: (v: *FloatU) -> s32 #foreign unnamed_bitfields_by_value;

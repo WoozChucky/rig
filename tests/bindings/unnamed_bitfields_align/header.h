@@ -37,6 +37,18 @@ struct ZeroEnd { char c; int : 0; };
 struct ZeroThenInt { char c; int : 0; int x; };
 struct OnlyZero { int : 32; int : 0; };
 
+// The same holds for whatever follows a : 0 alone, at its own alignment in
+// C: a float, a pointer after a long long : 0, a typedef's int or an enum
+// is at byte 4 or 8 on Linux, where Rig puts it too, so the : 0 keeps no
+// byte; on Windows each : 0 is at byte 1, its run keeping the padding to
+// what follows, as ZeroThenInt's does.
+typedef int zint;
+enum Mode { MODE_A };
+struct ZeroThenFloat { char c; int : 0; float f; };
+struct ZeroThenPointer { char c; long long : 0; void *p; };
+struct ZeroThenTypedef { char c; int : 0; zint t; };
+struct ZeroThenEnum { char c; int : 0; enum Mode m; };
+
 // ShortGap's long long : 64 is at byte 8 on Linux, after s's 2, so its run
 // from byte 2 is [7]u16: u32s, which the struct's alignment allows, can't
 // start there. A run of : 0 alone keeps the padding before what follows it
@@ -62,5 +74,6 @@ void use(struct Only64 *only64, struct Only32 *only32, struct Only16 *only16, st
          struct Two64 *two64, struct ThenChar *then_char, struct ThenInt *then_int, struct ThenShort *then_short,
          struct AfterInt *after_int, struct AfterChar *after_char, struct ZeroWidth *zero_width,
          struct ZeroEnd *zero_end, struct ZeroThenInt *zero_then_int, struct OnlyZero *only_zero,
-         struct ShortGap *short_gap, struct LongZero *long_zero, struct EndZero *end_zero,
+         struct ZeroThenFloat *zero_then_float, struct ZeroThenPointer *zero_then_pointer,
+         struct ZeroThenTypedef *zero_then_typedef, struct ZeroThenEnum *zero_then_enum, struct ShortGap *short_gap, struct LongZero *long_zero, struct EndZero *end_zero,
          union EitherByte *either_byte, struct HeldOnly64 *held_only64, struct Packed64 *packed64);

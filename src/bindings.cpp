@@ -656,6 +656,8 @@ static s64 bindings_bitfield_element(s64 start, s64 bytes, s64 widest) {
 // type's size, at a multiple of it, that holds its first bit, as C keeps a
 // bit-field in a unit of its type (spec 10.10). struct { short s; char a :
 // 2; int b : 20; }'s b is in the int at byte 4, and a in the char at byte 2.
+// Packing (#pragma pack, packed) lets a bit-field run on past that unit's
+// end, which bindings_bitfield_run_split allows for.
 static s64 bindings_unit_start(const Bindings *b, const C_Field *f) {
     s64 size = bindings_bitfield_size(b, f->type);
     return f->offset_bits / (8 * size) * size;
@@ -698,14 +700,18 @@ static s64 bindings_unit_start(const Bindings *b, const C_Field *f) {
 // With `split` (bindings_split_runs), a struct's run is cut into pieces,
 // each a run of its own: before each bit-field of nonzero width whose
 // storage unit (bindings_unit_start) starts at or past the end of every
-// unit before it in the run. A : 0 has no unit here: it never cuts, and
-// stays in the piece before it. A later piece starts where its first
-// bit-field's unit does, and the piece before it ends there, so the pieces
-// cover the bytes one run would; the field before a later piece being a
-// bit-field, the padding rule above is the first piece's alone. struct {
-// short s; char a : 2; int b : 20; } is s: s16; then a's [2]u8 and b's
-// [1]u32. A unit that starts inside one before it, as Linux's C puts
-// struct { int a : 20; char c : 8; }'s c in a's int, cuts nothing.
+// unit before it in the run, and of every bit-field's bits before it. A : 0
+// has no unit here: it never cuts, and stays in the piece before it. A
+// later piece starts where its first bit-field's unit does, and the piece
+// before it ends there, so the pieces cover the bytes one run would, and
+// each holds all the bits of the bit-fields its comment names; the field
+// before a later piece being a bit-field, the padding rule above is the
+// first piece's alone. struct { short s; char a : 2; int b : 20; } is s:
+// s16; then a's [2]u8 and b's [1]u32. A unit that starts inside one before
+// it, as Linux's C puts struct { int a : 20; char c : 8; }'s c in a's int,
+// cuts nothing; nor does one that starts before an earlier bit-field's bits
+// end, as #pragma pack(2) lets Linux's C put struct { char c; char a : 6;
+// char b : 6; short d : 4; }'s b across bytes 1 and 2, past its char.
 static Bindings_Bitfield_Run bindings_bitfield_run_split(const Bindings *b, const Bind_Decl *d, s64 first,
                                                          bool split) {
     Bindings_Bitfield_Run run = {};
@@ -721,8 +727,10 @@ static Bindings_Bitfield_Run bindings_bitfield_run_split(const Bindings *b, cons
         end_byte = widest_type;
     } else {
         later_piece = split && first > 0 && d->fields.data[first - 1].bit_width >= 0;
-        // Where the units of the piece's bit-fields so far end, -1 before
-        // the first: a cut's units before the piece all end by its start.
+        // Where the units of the piece's bit-fields so far end, or their
+        // bits, past their units where packing lets them run on, -1 before
+        // the first: a cut's units and bits before the piece all end by its
+        // start.
         s64 units_end = -1;
         run.end = first;
         while (run.end < d->fields.count && d->fields.data[run.end].bit_width >= 0) {
@@ -731,7 +739,9 @@ static Bindings_Bitfield_Run bindings_bitfield_run_split(const Bindings *b, cons
             if (split && f->bit_width > 0) {
                 s64 unit = bindings_unit_start(b, f);
                 if (units_end >= 0 && unit >= units_end) break;
+                s64 bits_end = (f->offset_bits + f->bit_width + 7) / 8;
                 if (unit + size > units_end) units_end = unit + size;
+                if (bits_end > units_end) units_end = bits_end;
             }
             if (size > widest_type) widest_type = size;
             run.end++;

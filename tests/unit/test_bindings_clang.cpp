@@ -916,7 +916,9 @@ TEST(read_macros_with_werror) {
 
 // Whether the target passes records as System V does comes from clang's
 // target, not the host: the host's own without --target, Linux's and
-// Windows' with one, and UEFI's, which passes them as Windows' C does.
+// Windows' with one, MinGW's and Cygwin's, whose triples clang normalises
+// to -windows-gnu and -windows-cygnus, and UEFI's, which passes them as
+// Windows' C does.
 TEST(read_target_system_v) {
     Arena a = arena_make();
     Bindings b = {};
@@ -926,6 +928,10 @@ TEST(read_target_system_v) {
     bindings_test_read_ok(&a, "target_linux", header, &b, "-nostdlibinc", "--target=x86_64-pc-linux-gnu");
     CHECK(b.system_v);
     bindings_test_read_ok(&a, "target_windows", header, &b, "-nostdlibinc", "--target=x86_64-pc-windows-msvc");
+    CHECK(!b.system_v);
+    bindings_test_read_ok(&a, "target_mingw", header, &b, "-nostdlibinc", "--target=x86_64-w64-mingw32");
+    CHECK(!b.system_v);
+    bindings_test_read_ok(&a, "target_cygwin", header, &b, "-nostdlibinc", "--target=x86_64-pc-cygwin");
     CHECK(!b.system_v);
     bindings_test_read_ok(&a, "target_uefi", header, &b, "-nostdlibinc", "--target=x86_64-unknown-uefi");
     CHECK(!b.system_v);
