@@ -300,11 +300,11 @@ static int helper_mode(int argc, char **argv) {
         // handle taken before it's closed.
         HMODULE ucrtbase = LoadLibraryW(L"ucrtbase.dll");
         if (!ucrtbase) return 1;
-        auto ucrt_fputs = (int (*)(const char *, FILE *))GetProcAddress(ucrtbase, "fputs");
-        auto ucrt_setvbuf = (int (*)(FILE *, char *, int, size_t))GetProcAddress(ucrtbase, "setvbuf");
-        auto ucrt_ferror = (int (*)(FILE *))GetProcAddress(ucrtbase, "ferror");
-        auto ucrt_iob = (FILE * (*)(unsigned))GetProcAddress(ucrtbase, "__acrt_iob_func");
-        auto ucrt_errno = (int *(*)())GetProcAddress(ucrtbase, "_errno");
+        int (*ucrt_fputs)(const char *, FILE *) = (int (*)(const char *, FILE *))GetProcAddress(ucrtbase, "fputs");
+        int (*ucrt_setvbuf)(FILE *, char *, int, size_t) = (int (*)(FILE *, char *, int, size_t))GetProcAddress(ucrtbase, "setvbuf");
+        int (*ucrt_ferror)(FILE *) = (int (*)(FILE *))GetProcAddress(ucrtbase, "ferror");
+        FILE *(*ucrt_iob)(unsigned) = (FILE * (*)(unsigned))GetProcAddress(ucrtbase, "__acrt_iob_func");
+        int *(*ucrt_errno)() = (int *(*)())GetProcAddress(ucrtbase, "_errno");
         if (!ucrt_fputs || !ucrt_setvbuf || !ucrt_ferror || !ucrt_iob || !ucrt_errno) return 1;
         HANDLE report = nullptr;
         if (!DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_ERROR_HANDLE), GetCurrentProcess(), &report, 0,
