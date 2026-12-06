@@ -587,7 +587,24 @@
 // constant's #run and of a #modify block before its diagnostics, in one pipe
 // (check_run_output_test), a .build/ or an object file rig can't write, a
 // workspace's .build/ that it can't make, said after what the workspace's #run
-// printed when both are in one pipe (workspace_unwritable_test), rig check
+// printed when both are in one pipe (workspace_unwritable_test), paths joined
+// in the separator of the path they're joined to: a missing library's in a
+// module's (library_separators_test), a #load's file as #caller_location names
+// it (caller_location_separators_test) and a workspace's object as rig's
+// message names it (workspace_separators_test), rig build -o, and a
+// workspace's output_name, into directories that aren't there, which rig makes
+// (output_directory_made_test; on Windows "d /e /prog", its spaces kept,
+// output_directory_spaced_test), an output that names a directory (out/, .,
+// out/.., and on Windows out\ and out/...), refused before the program is read
+// (output_names_directory_test), an executable whose path is a directory
+// already, -o's, the default name's or a workspace's output_name's, refused
+// once the program has checked, and a build program beside a directory of its
+// own default name, which builds (output_taken_test; on Windows, -o taken
+// beside a directory taken, which builds taken.exe,
+// output_beside_directory_test), and an output directory that can't be made,
+// under a file or on Linux through a link to nothing, said with nothing
+// written, and none made for a program with errors, a top-level #run that
+// fails or an error lowering finds (output_directory_not_made_test), rig check
 // (alone, and with --stdin-for a file it doesn't load), rig build and
 // bin/unit-tests --interpret of tests/run/hello.rig by copies of rig and
 // bin/unit-tests in .build/tests/no-preload/bin, with no modules/ beside them
@@ -602,12 +619,12 @@
 // 1, and makes no program (no_runtime_test), a copy of rig in
 // .build/tests/no-libclang/bin with all of that beside it but libclang, and
 // none the loader could find instead (PATH on Windows, LD_LIBRARY_PATH on
-// Linux): rig version, build, check and fetch work, and rig bindings names
-// the libclang it can't load, exit 1, while each mistake of its command
-// line and files is said as ever, before libclang is loaded, then the same
-// with a text file in libclang's place (no_libclang_test), the command
-// line's mistakes, and rig version's output, by its shape (version_test: it
-// names the commit rig was built from).
+// Linux): rig version, build, check and fetch work, and rig bindings names the
+// libclang it can't load, exit 1, while each mistake of its command line and
+// files is said as ever, before libclang is loaded, then the same with a text
+// file in libclang's place (no_libclang_test), the command line's mistakes,
+// and rig version's output, by its shape (version_test: it names the commit
+// rig was built from).
 //
 // Then rig check on every program of tests/run and tests/errors (not
 // tests/build's), from a file and from stdin under the file's name, a loaded
