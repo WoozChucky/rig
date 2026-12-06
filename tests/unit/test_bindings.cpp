@@ -1126,11 +1126,13 @@ static C_Type *bindings_model_short_char_int(Arena *a, Bindings *b) {
 // InsideUnit's, whose c is in a's int, which aligns it. An anonymous member
 // is split only when the struct holding it would be refused without it:
 // HeldNoSplit's x puts its member at byte 4 in Rig too, so the member, the
-// same as ShortThenInt, keeps its one run, while HeldSplit's member would be
-// at byte 2 after t, and so is split. The struct or union holding it is
-// found through anonymous members, and a union puts each field at 0:
-// HeldDeep's member, inside another after t, is split, while HeldDeepAligned's
-// x and HeldDeepInner's, in the member between, put it at byte 4 in Rig too.
+// same as ShortThenInt, keeps its one run, and so does HeldTail's, whose z
+// leaves 3 bytes of padding at its end that Rig keeps too, rounding a
+// struct's size up to its alignment; while HeldSplit's member would be at
+// byte 2 after t, and so is split. The struct or union holding it is found
+// through anonymous members, and a union puts each field at 0: HeldDeep's
+// member, inside another after t, is split, while HeldDeepAligned's x and
+// HeldDeepInner's, in the member between, put it at byte 4 in Rig too.
 // UnionHeld would be aligned to 2 in Rig, its member split, while
 // UnionAligned's i aligns it to 4, the member at 0, and HeldInUnion's union,
 // so aligned, is at byte 4 after t: neither member is split. AnonAligned's
@@ -1169,6 +1171,10 @@ static void bindings_model_split_runs(Arena *a, Bindings *b) {
     bindings_model_field(b, aligned, "b", int_type, 32, 20);
     bindings_model_field(b, held_no_split, "x", int_type, 0);
     bindings_model_field(b, held_no_split, "", bindings_model_named(a, aligned), 32);
+    s32 held_tail = bindings_model_record(b, DECL_STRUCT, "HeldTail", 16, 4);
+    bindings_model_field(b, held_tail, "x", int_type, 0);
+    bindings_model_field(b, held_tail, "", bindings_model_short_char_int(a, b), 32);
+    bindings_model_field(b, held_tail, "z", char_type, 96);
     s32 held_split = bindings_model_record(b, DECL_STRUCT, "HeldSplit", 12, 4);
     s32 moved = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
     b->decls[moved].anonymous_member = true;
@@ -1514,6 +1520,16 @@ TEST(bitfield_runs) {
               "        // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
               "        _bitfields_0: [3]u16;\n"
               "    };\n"
+              "}\n"
+              "\n"
+              "HeldTail :: struct {\n"
+              "    x: s32;\n"
+              "    struct {\n"
+              "        s: s16;\n"
+              "        // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [3]u16;\n"
+              "    };\n"
+              "    z: s8;\n"
               "}\n"
               "\n"
               "HeldSplit :: struct {\n"

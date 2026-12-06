@@ -33,10 +33,14 @@ struct InsideUnit { int a : 20; char c : 8; };
 // An anonymous member is split only when the struct holding it would be
 // refused without it. O's x puts its member at byte 4 in Rig too, and
 // aligns O, so the member keeps its one run, [3]u16, though the member
-// alone is aligned to 2 in Rig and 4 in C. P's member would be at byte 2
-// in Rig, after t, and P 10 bytes, not 12; Q's at byte 6, not 8, though Q
-// is as big and as aligned in Rig as in C: both members are split.
+// alone is aligned to 2 in Rig and 4 in C. So does OZ's: its z, at byte
+// 12, leaves 3 bytes of padding at OZ's end, which Rig keeps too, rounding
+// a struct's size up to its alignment, so OZ is 16 bytes in both. P's
+// member would be at byte 2 in Rig, after t, and P 10 bytes, not 12; Q's at
+// byte 6, not 8, though Q is as big and as aligned in Rig as in C: both
+// members are split.
 struct O { int x; struct { short s; char a : 2; int b : 20; }; };
+struct OZ { int x; struct { short s; char a : 2; int b : 20; }; char z; };
 struct P { short t; struct { short s; char a : 2; int b : 20; }; };
 struct Q { int x; short t; struct { short s; char a : 2; int b : 20; }; };
 
@@ -58,6 +62,6 @@ struct InUnion { short t; union { struct { short s; char a : 2; int b : 20; }; i
 void use(struct ShortThenInt *short_then_int, struct CharThenShort *char_then_short,
          struct ShortThenLong *short_then_long, struct FloatThenLong *float_then_long, struct ThreeUnits *three_units,
          struct ZeroInSplit *zero_in_split, struct IntShortThenInt *int_short_then_int,
-         struct AnonAligned *anon_aligned, struct InsideUnit *inside_unit, struct O *o, struct P *p, struct Q *q,
-         struct Deep *deep, struct DeepAligned *deep_aligned, struct DeepInner *deep_inner,
+         struct AnonAligned *anon_aligned, struct InsideUnit *inside_unit, struct O *o, struct OZ *oz, struct P *p,
+         struct Q *q, struct Deep *deep, struct DeepAligned *deep_aligned, struct DeepInner *deep_inner,
          union UnionHeld *union_held, union UnionAligned *union_aligned, struct InUnion *in_union);
