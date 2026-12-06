@@ -487,6 +487,15 @@ The independent review of PR #295 found three things, all fixed on the branch:
 2. **Workspaces sharing a directory overwrote each other's copies.** `build_workspaces` keeps the copies of every workspace that built (`Workspace_Copy`: target, file, workspace). After `choose_linking` and before the `#run`s, `workspace_copy_clash` refuses a library whose target is an earlier copy's path (`load_same_file`: the earlier copy is there, so it's known by its id) from a different file (`load_same_file` again: the same file is fine). The later workspace fails, the earlier stays built, rig exits 1: `rig: error: workspace 'main': two libraries would be copied as 'out/0/shared.dll': A, by workspace 'one', and B`, A and B the libraries' absolute files. It is checked before the `#run`s, as the in-program clash is, so the later workspace writes nothing. Tests: `tests/libraries/workspace_copy_clash` (refused; a workspace copying the same file is fine) and `tests/libraries/workspace_shared_copy` (one file reached by two paths, both built).
 3. **Null data with a count crashed rig.** `build_string_at` and `build_strings_at` refuse a string or view whose data is null though its count is above zero: `'set_build_options' was given a string with a count but no data`, `... a view with a count but no data`. This covers every procedure given a string. Tests in `compiler_procedures_fail_like_runtime_errors`.
 
+The second review found two test gaps and two small things, all fixed on the branch:
+
+4. **Copy paths compared by text would have passed the tests.** `tests/libraries/workspace_copy_clash` writes workspace main's output as `./out/0/main`, so its copy's path, `./out/0/shared.dll`, is one's only by the file it names.
+5. **A workspace that failed after choosing its libraries could have been kept.** `tests/libraries/workspace_failed_copies`: workspace one's second copy fails, so one fails, and a later workspace copying a different file to one's first copy's path builds, as only a workspace that built has its copies kept.
+6. **A workspace linking an earlier workspace's copy where it is was refused.** `workspace_copy_clash` skips a library whose file is its copy's target, as `copy_libraries` does, and such a library isn't kept as the workspace's copy, so the same file copied there again later stays fine. Test: `tests/libraries/workspace_shared_copy`'s workspace `in_place`, between the two that copy.
+7. Three ragged comments in `driver.cpp` rewrapped.
+
+Workspaces' executables and copies replacing each other, and two workspaces with one `output_name`, are left to a follow-up issue: the check covers copies replacing copies only.
+
 Release notes for these, under `## Fixed`: workspaces whose executables share a directory no longer silently replace each other's library copies; a string or view with null data and a count no longer crashes `set_build_options` and the other Compiler procedures. Under `## Changed`: a workspace's copy clash and failed copy name the workspace.
 
 ## Settled by the maintainer
