@@ -1153,7 +1153,9 @@ void *os_find_c_function(String name) {
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 // The image's bounds are read once, the first time: a call outside them is
-// a C runtime's other than the compiler's, or the system's.
+// a C runtime's other than the compiler's, or the system's. errno is a
+// call, _errno, that finds the thread's own; its address is taken once
+// for the read and the write, which halves what keeping it costs a call.
 bool os_before_c_call(const void *f) {
     static const u8 *image_end =
         (const u8 *)&__ImageBase +
@@ -1161,10 +1163,11 @@ bool os_before_c_call(const void *f) {
     const u8 *at = (const u8 *)f;
     if (at >= (const u8 *)&__ImageBase && at < image_end) return false;
     DWORD last_error = GetLastError();
-    int error_number = errno;
+    int *error_number = &errno;
+    int saved = *error_number;
     fflush(stdout);
     fflush(stderr);
-    errno = error_number;
+    *error_number = saved;
     SetLastError(last_error);
     return true;
 }
@@ -1199,15 +1202,17 @@ static Os_Ucrt_Streams os_find_ucrt_streams() {
 }
 
 // The last error is taken before the first call looks ucrtbase.dll's
-// functions up, which may set it.
+// functions up, which may set it. ucrtbase.dll's errno is kept as the
+// compiler's is in os_before_c_call, through one call of its _errno.
 void os_after_c_call() {
     DWORD last_error = GetLastError();
     static Os_Ucrt_Streams ucrt = os_find_ucrt_streams();
     if (ucrt.flush) {
-        int error_number = *ucrt.error_number();
+        int *error_number = ucrt.error_number();
+        int saved = *error_number;
         ucrt.flush(ucrt.out);
         ucrt.flush(ucrt.err);
-        *ucrt.error_number() = error_number;
+        *error_number = saved;
     }
     SetLastError(last_error);
 }
