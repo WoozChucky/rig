@@ -214,8 +214,8 @@ TEST(build_options_keep_their_own_copy_of_the_name) {
 TEST(set_build_options_replaces_the_dynamic_names) {
     // Each set_build_options call's dynamic names replace the ones before,
     // rather than adding to them: get_build_options gives back the two set
-    // (D is 2 * 100 + 5 * 10 + 3), setting what it gave keeps them, and the
-    // last call leaves raylib alone.
+    // (2 * 100 + 5 * 10 + 3), setting what it gave keeps them (the same
+    // again, so D is 253253), and the last call leaves raylib alone.
     Arena a = arena_make();
     Build_State state = {};
     state.is_build_program = true;
@@ -231,6 +231,9 @@ TEST(set_build_options_replaces_the_dynamic_names) {
                                 "    n := again.dynamic.count * 100 + again.dynamic[0].count * 10 + "
                                 "again.dynamic[1].count;\n"
                                 "    set_build_options(w, again);\n"
+                                "    back := get_build_options(w);\n"
+                                "    n = n * 1000 + back.dynamic.count * 100 + back.dynamic[0].count * 10 + "
+                                "back.dynamic[1].count;\n"
                                 "    o.dynamic = string.[\"raylib\"];\n"
                                 "    set_build_options(w, o);\n"
                                 "    return n;\n"
@@ -242,7 +245,7 @@ TEST(set_build_options_replaces_the_dynamic_names) {
     Checked c = {nullptr, tree, true};
     Ast *d = global_named(&c, "D");
     CHECK(d->is_constant);
-    CHECK_EQ(d->constant, 253);
+    CHECK_EQ(d->constant, 253253);
     CHECK_EQ(state.workspaces.count, 1);
     if (state.workspaces.count == 1) {
         CHECK_EQ(state.workspaces[0].dynamic.count, 1);
@@ -251,7 +254,8 @@ TEST(set_build_options_replaces_the_dynamic_names) {
     build_state_free(&state);
 
     // A call that's refused changes nothing: the names set before stay, and
-    // so does the output's name the refused call gave.
+    // so does the output's name, which the refused call would have changed
+    // to "other".
     state = {};
     state.is_build_program = true;
     CHECK_STR(run_build_program(&a, "set_build_options_replaces_the_dynamic_names",
@@ -274,6 +278,34 @@ TEST(set_build_options_replaces_the_dynamic_names) {
         CHECK_STR(state.workspaces[0].output_name, "");
         CHECK_EQ(state.workspaces[0].dynamic.count, 1);
         if (state.workspaces[0].dynamic.count == 1) CHECK_STR(state.workspaces[0].dynamic[0], "greet");
+    }
+    build_state_free(&state);
+    arena_free(&a);
+}
+
+TEST(set_build_options_takes_a_dynamic_name_holding_a_zero_byte) {
+    // Unlike the output's name, a dynamic name holding a zero byte isn't
+    // refused: it's kept whole, its count too, and names no library, a
+    // mistake the driver says once the program has checked.
+    Arena a = arena_make();
+    Build_State state = {};
+    state.is_build_program = true;
+    CHECK_STR(run_build_program(&a, "set_build_options_takes_a_dynamic_name_holding_a_zero_byte",
+                                "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    o.dynamic = string.[\"ray\\0blib\"];\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n",
+                                &state),
+              "");
+    CHECK_EQ(state.workspaces.count, 1);
+    if (state.workspaces.count == 1) {
+        CHECK_EQ(state.workspaces[0].dynamic.count, 1);
+        if (state.workspaces[0].dynamic.count == 1)
+            CHECK(string_eq(state.workspaces[0].dynamic[0], String{(const u8 *)"ray\0blib", 8}));
     }
     build_state_free(&state);
     arena_free(&a);

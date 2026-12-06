@@ -5,7 +5,7 @@
 // named, before its top-level #run runs, and it builds nothing. The fine
 // workspace after it is still built, and rig exits 1. Its names are no
 // mistake: `all`, though its program links no library, and glfw, which
-// only a branch not taken declares, for another system.
+// only a branch not taken (#if false) declares.
 #import "Compiler";
 
 #run {

@@ -49,8 +49,8 @@ Build_Options :: struct {
     bounds_checks: bool;   // true by default
     dynamic: []string;     // the libraries to link dynamically, by the names rig build's --dynamic takes: NAME,
                            // MODULE.NAME or all; judged once the program has checked, as --dynamic's are, and
-                           // each one chosen is copied beside the executable; empty by default: each library
-                           // by the default rule, statically when it has a static file
+                           // each one chosen that isn't the system's is copied beside the executable; empty by
+                           // default: each library by the default rule, statically when it has a static file
 }
 
 // A new workspace named name, with no files and the default options. Two
