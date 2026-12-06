@@ -1554,13 +1554,16 @@ TEST(c_call_flushes_keep_errno_and_the_last_error) {
     // A child leaves a line in each runtime's stderr buffer, the
     // compiler's and ucrtbase.dll's, closes the handle under them, so both
     // flushes fail, which sets errno and the last error (EBADF,
-    // ERROR_INVALID_HANDLE), and sets both to 2 before each: the flushes
-    // around a C call must leave them as they were, since Rig code reads
-    // GetLastError() and errno after a failing C call, with a printf
-    // between. Then the same with each runtime's stdout. It prints, on
-    // stderr, for each stream, that kernel32's function is apart, that each
-    // flush did fail (ferror), so that stream was flushed, and the values
-    // it read after each.
+    // ERROR_INVALID_HANDLE), and sets the last error, the compiler's errno
+    // and ucrtbase's to 2 before the first flush (os_before_c_call), then
+    // the last error to 2 again before the second (os_after_c_call), as
+    // the first flushes only the compiler's streams, leaving ucrtbase's
+    // errno at 2: the flushes around a C call must leave them as they
+    // were, since Rig code reads GetLastError() and errno after a failing
+    // C call, with a printf between. Then the same with each runtime's
+    // stdout. It prints, on stderr, for each stream, that kernel32's
+    // function is apart, that each flush did fail (ferror), so that stream
+    // was flushed, and the values it read after each.
     Arena a = arena_make();
     Array<String> argv = {};
     array_add(&argv, unit_tests_path(&a));
