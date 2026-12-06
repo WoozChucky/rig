@@ -150,8 +150,9 @@ static String bindings_no_size_line(Arena *a, const Bindings *b, const Bind_Decl
 // The line that says a type line's parameter or result is of a struct or
 // union that System V's C passes without its unnamed bit-fields
 // (bindings_system_v_otherwise, bindings.cpp's, which the unity build has
-// before this file), in the arena: no Rig type is passed as C passes it,
-// so only a skip of `d`, the function, by its C name, binds the header.
+// before this file), in the arena: no Rig type that the kind check takes
+// is passed as C passes it (bindings_system_v_otherwise says why), so only
+// a skip of `d`, the function, by its C name, binds the header.
 // `raylib.options:5: 'f.v' is 'struct F' in C, which System V's C passes
 // without its unnamed bit-fields; skip it with the options file, as in
 // skip f`.

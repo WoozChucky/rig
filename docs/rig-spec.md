@@ -6640,7 +6640,7 @@ A parameter or a result of a struct the header declares but doesn't define, pass
 rig: error: raylib.options:6: 'f.s' is 'struct Inc' in C, which has no size; skip it with the options file, as in skip f
 ```
 
-So is one, for a System V target, of a struct or union that System V's C passes without its unnamed bit-fields, which a function passing it by value is skipped for (Functions, above): `struct F { float f; int : 32; }` goes in a float register, where a Rig type with the bit-field's bytes, of `F`'s size and kinds, `struct { f: float32; pad: u32; }`, goes in an integer one, and one without them is too small, so no Rig type is passed as C passes it, whatever its kinds. For a Windows target, whose C passes a struct by its size, as Rig does, the type is compared as any other:
+So is one, for a System V target, of a struct or union that System V's C passes without its unnamed bit-fields, which a function passing it by value is skipped for (Functions, above): `struct F { float f; int : 32; }` goes in a float register. A Rig type with the bit-field's bytes as an integer, of `F`'s size and kinds, `struct { f: float32; pad: u32; }`, goes in an integer one; one with them as a float would go where C passes `F`, but the kind check (below) refuses a float where C has a run of bit-fields; and one without them is too small. For a Windows target, whose C passes a struct by its size, as Rig does, the type is compared as any other:
 
 ```text
 rig: error: raylib.options:6: 'f.v' is 'struct F' in C, which System V's C passes without its unnamed bit-fields; skip it with the options file, as in skip f

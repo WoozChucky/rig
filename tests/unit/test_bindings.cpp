@@ -3887,7 +3887,8 @@ TEST(split_runs_rig_alignment) {
 // layouts: FloatU, struct { float f; int : 32; }, goes in a float register,
 // and B3, struct { int : 3; }, as nothing, where Rig would pass FloatInt,
 // of FloatU's size and kinds, in an integer register, and Byte, of B3's,
-// in one too, so no Rig type is passed as C passes them. For a System V
+// in one too; the kind check refuses a Rig type with a float over the
+// bit-field's bytes, and one without them is too small. For a System V
 // target each is said, with its function's skip; for a Windows one, whose
 // C passes a struct by its size, as Rig does, they bind.
 TEST(check_type_option_system_v) {

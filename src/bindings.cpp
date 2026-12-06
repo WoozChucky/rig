@@ -1113,10 +1113,12 @@ static bool bindings_system_v_differs(const Bindings *b, const Bind_Decl *d) {
 // bit-fields: one of more than 0 bytes and up to 16 that it passes as
 // nothing (bindings_record_empty, struct B { int : 3; }) or otherwise than
 // Rig would pass its bindings (bindings_system_v_differs, struct F { float
-// f; int : 32; }). No Rig type is passed as C passes it: one with those
-// bytes is passed as an integer's, and one without them is too small. So
-// a parameter or a result of it can't be given a type either, which the
-// type line's check says (bindings_check.cpp).
+// f; int : 32; }). A Rig type with those bytes as an integer is passed in
+// an integer register, where C passes F in a float one; one with them as
+// a float would be passed as C passes F, but the kind check refuses a
+// float where C has a run of bit-fields; and one without them is too
+// small. So a parameter or a result of it can't be given a type either,
+// which the type line's check says (bindings_check.cpp).
 static bool bindings_system_v_otherwise(const Bindings *b, const C_Type *t) {
     while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
     if (!b->system_v || !t || t->kind != C_NAMED) return false;
