@@ -633,7 +633,10 @@ static s64 interp_c_results(Ir_Proc *p) {
 // code printed, as in the built program, where both write through
 // ucrtbase.dll's one stdout (spec 10.8). What a system function such as
 // WriteFile writes comes out after what the code printed before it, unlike
-// a built program, where printf's buffer may still hold that.
+// a built program, where printf's buffer may still hold that. A library's
+// function the compiler's own qsort or bsearch calls has nothing flushed
+// around it, so what it writes through ucrtbase.dll can come out after
+// what the code prints after the call.
 // What the program printed survives a fault or an abort in C all the same:
 // the crash hook interp_new installs (os_flush_streams_on_crash) flushes
 // C's streams before the process dies.
