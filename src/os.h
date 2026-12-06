@@ -401,11 +401,12 @@ void *os_find_c_function(String name);
 // are called with nothing flushed (false), so printf in a loop keeps its
 // buffering. A flush can fail, on a closed stdout, and set errno and the
 // thread's last error, which Rig code may read after the call: both are
-// left as they were. The first such call also adds a handler to
-// ucrtbase.dll's exit table, so that a library's C calling ucrtbase.dll's
-// exit does the compiler's exit work first, as the compiler's own exit
-// would: the diagnostics found so far printed (diag_print_at_exit, spec
-// 7.8), the compiler's streams flushed. On Linux the compiler and every
+// left as they were. The first such call, unless os_load_library did it
+// already, also adds a handler to ucrtbase.dll's exit table, so that a
+// library's C calling ucrtbase.dll's exit does the compiler's exit work
+// first, as the compiler's own exit would: the compiler's streams flushed,
+// then ucrtbase.dll's, then the diagnostics found so far printed
+// (diag_print_at_exit, spec 7.8). On Linux the compiler and every
 // library share glibc's one set of streams, and its one exit, so nothing
 // needs doing: always false.
 bool os_before_c_call(const void *f);
@@ -439,7 +440,10 @@ void os_after_c_call();
 // library's dynamic file by its absolute path (interp.cpp's
 // interp_load_library), for bin/unit-tests --interpret's --c-library
 // (interp_add_c_library), and for rig bindings, which loads libclang from
-// beside rig (bindings.h's clang_api_load).
+// beside rig (bindings.h's clang_api_load). On Windows the first call, before
+// it loads anything, adds os_before_c_call's handler to ucrtbase.dll's exit
+// table: a library's C can call its exit with no call of C outside the
+// compiler's own copies, from a comparison the compiler's own qsort calls.
 bool os_load_library(Arena *a, String path, void **library, String *error);
 
 // The function, or other symbol, `name` that `library` (os_load_library's)

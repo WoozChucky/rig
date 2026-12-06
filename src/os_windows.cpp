@@ -1173,15 +1173,22 @@ static const Os_Ucrt_Streams &os_ucrt_streams();
 // table holds the compiler's exit work, diag_print_at_exit's handler
 // among it, and ucrtbase.dll's exit never runs that table: a library's
 // exit would end the compiler without the diagnostics found so far (spec
-// 7.8). So this flushes ucrtbase.dll's stdout and stderr, so that what the
-// library wrote before its exit comes out before what the compiler prints
-// now, then does what the compiler's own exit does before it ends the
-// process: _cexit runs the compiler's table, then flushes and closes its
-// streams, and returns. ucrtbase.dll's exit then ends the process with
-// the library's status. Nothing runs twice: the compiler's exit, its
-// return from main and ExitProcess never run ucrtbase.dll's table, and
-// _cexit empties the compiler's table as it runs it.
+// 7.8). So this flushes the compiler's stdout and stderr, then
+// ucrtbase.dll's, so that what the code printed and then what the library
+// wrote before its exit come out before what the compiler prints now, then
+// does what the compiler's own exit does before it ends the process:
+// _cexit runs the compiler's table, then flushes and closes its streams,
+// and returns. ucrtbase.dll's exit then ends the process with the
+// library's status. When the library was called directly, the compiler's
+// streams are empty already (os_before_c_call flushed them, and C can't
+// call Rig code); when the compiler's own qsort or bsearch called it, they
+// hold what the code printed before that call. Nothing runs twice: the
+// compiler's exit, its return from main and ExitProcess never run
+// ucrtbase.dll's table, and _cexit empties the compiler's table as it runs
+// it.
 static void os_exit_through_ucrtbase() {
+    fflush(stdout);
+    fflush(stderr);
     const Os_Ucrt_Streams &ucrt = os_ucrt_streams();
     ucrt.flush(ucrt.out);
     ucrt.flush(ucrt.err);
@@ -1209,9 +1216,12 @@ static Os_Ucrt_Streams os_find_ucrt_streams() {
     return streams;
 }
 
-// ucrtbase.dll's streams, looked up the first time, by os_before_c_call's
-// first call of C outside the image, so that its exit table has
-// os_exit_through_ucrtbase before any library's C can call its exit.
+// ucrtbase.dll's streams, looked up the first time: by os_load_library,
+// before it loads a library, or by os_before_c_call's first call of C
+// outside the image, whichever comes first. So ucrtbase.dll's exit table
+// has os_exit_through_ucrtbase before any library's code runs, whether
+// the code calls the library's C directly or gives it to the compiler's
+// own qsort or bsearch, which call it with no call outside the image.
 static const Os_Ucrt_Streams &os_ucrt_streams() {
     static Os_Ucrt_Streams streams = os_find_ucrt_streams();
     return streams;
@@ -1262,8 +1272,12 @@ void os_after_c_call() {
 // path, then looks for the libraries it imports in its own directory first,
 // as Windows does for a program's. A name with no directory in it (no
 // slash, and no drive's ':') is the system's to search for, as LoadLibraryW
-// searches.
+// searches. ucrtbase.dll's streams are looked up first, once
+// (os_ucrt_streams), which adds os_exit_through_ucrtbase to its exit table
+// before the library's code can run; nothing when ucrtbase.dll can't be
+// found. That is before the load, whose last error a failure reports.
 bool os_load_library(Arena *a, String path, void **library, String *error) {
+    os_ucrt_streams();
     bool has_directory = false;
     for (s64 i = 0; i < path.count; i++) {
         if (path.data[i] == '/' || path.data[i] == '\\' || path.data[i] == ':') has_directory = true;

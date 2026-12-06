@@ -172,7 +172,7 @@ static Diagnostics *printed_at_exit;
 // exit runs it too: on Linux that exit is glibc's, whose atexit this is;
 // on Windows it is ucrtbase.dll's, which the compiler's static C runtime
 // doesn't share, and whose exit runs it through the compiler's _cexit
-// (os_before_c_call).
+// (os_windows.cpp's os_exit_through_ucrtbase).
 static void print_at_exit() {
     Diagnostics *d = printed_at_exit;
     printed_at_exit = nullptr;
