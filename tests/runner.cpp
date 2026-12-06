@@ -7868,8 +7868,9 @@ enum Taken { TAKEN_OPTION, TAKEN_DEFAULT, TAKEN_ERRORS, TAKEN_WORKSPACE };
 // TAKEN_ERRORS is rig build main.rig -o taken of a program with a type
 // error: the refusal comes once it has checked with no errors, so rig must
 // exit 1 with the type error alone ("main.rig:1:..."), printing nothing on
-// stdout. TAKEN_WORKSPACE has a directory sub/build.exe or sub/build too,
-// the build program's own default name, which it never writes: with
+// stdout. TAKEN_WORKSPACE has a directory build.exe or build in
+// output-taken too, where rig build would write the build program's default
+// name, were it an ordinary program, which a build program never writes: with
 // output_name "game", of main.rig loading nothing, the same build must
 // then exit 0, make sub/game.exe or sub/game, and leave that directory as
 // it was.
@@ -7883,7 +7884,10 @@ static String output_taken_test(Arena *a, String rig, Taken taken) {
     String name = string_printf(a, "%s%s", taken == TAKEN_DEFAULT ? "main" : workspace ? "sub/taken" : "taken", EXE);
     String main_file = string_printf(a, STR_FMT "/main.rig", STR_ARG(home));
     String build_file = string_printf(a, STR_FMT "/build.rig", STR_ARG(home));
-    String own_name = string_printf(a, STR_FMT "/build%s", STR_ARG(home), EXE);
+    // Where rig build would write the build program's default name: an
+    // ordinary program's is relative to where rig runs, output-taken, not
+    // to its file's directory.
+    String own_name = string_printf(a, STR_FMT "/build%s", STR_ARG(dir), EXE);
     String source = str(workspace                ? "#load \"missing.rig\";\n\nmain :: () { }\n"
                         : taken == TAKEN_ERRORS ? "main :: () { x: int = \"s\"; }\n"
                                                 : "puts :: (s: *u8) -> s32 #foreign libc;\n"

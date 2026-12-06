@@ -843,6 +843,14 @@ static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String execu
 // kept: Windows drops the spaces and dots ending a path's last name, not a
 // name's that a separator follows, so the linker writes "d /prog.exe" into
 // "d ", which "d /" names and "d " alone doesn't (it would be "d").
+// A name a separator follows does lose one '.' ending it, "nodir./prog"
+// being "nodir\prog", for rig and the linker alike, but only while the
+// path is shorter than MAX_PATH: a longer one LLVM opens as \\?\ and its
+// absolute path, which keeps the dot, so the linker writes into "lp."
+// where rig, whose paths Windows reads as it reads any, made "lp"; the
+// link then fails, leaving "lp". That corner isn't covered: matching LLVM
+// would mean following its length rule for each file it opens, the
+// program's temporary and then the program, whose paths differ in length.
 static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, String objects, String object,
                          Array<String> links, Array<Link_Library> libraries, String executable) {
     // stdout is buffered when it's a pipe: what the #runs printed comes out

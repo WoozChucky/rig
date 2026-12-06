@@ -605,6 +605,8 @@ TEST(path_directory_is_before_the_last_name) {
     CHECK_STR(path_directory(str("\\\\?\\C:\\prog.exe"), true), "\\\\?\\C:\\");
     // A directory ending in no separator stays as it is.
     CHECK_STR(path_directory(str("C:prog.exe"), true), "C:");
+    // A share's root names the same directory without its separator, so it
+    // drops it, as any directory does, where a drive's root keeps its own.
     CHECK_STR(path_directory(str("\\\\server\\share\\prog.exe"), true), "\\\\server\\share");
 }
 
