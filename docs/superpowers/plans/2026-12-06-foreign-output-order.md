@@ -397,7 +397,7 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
 
 - [ ] **Step 1: The failing test.** `library_exit_test` builds `.build/tests/c-link/leave.dll` (`libleave.so`) from a `rig_test_leave(line, status)` that `puts`es its line and calls the C runtime's `exit`, and checks a program with a type error whose constant's `#run` prints `p` and calls it. stdout and stderr are one pipe (`os_run_merged`), which must hold `p`, `bye`, then the type error, with status 4. On Windows both runs fail before the fix (the error is missing); on Linux both pass. The round-2 review added the comparison: the `#run` prints `p` and gives the library's `rig_test_compare_leave`, which `puts`es `compare bye` and calls `exit(5)`, to `qsort`. The pipe must hold `p`, `compare bye`, then the type error, with status 5. On Windows, with the handler registered only by `os_before_c_call`, both runs print only `compare bye`.
 - [ ] **Step 2: The handler** (Decision 7), then the comments and the spec.
-- [ ] **Step 3:** Mutation: the handler without its `ucrtbase.dll` flushes prints `bye` after the error, which the test catches; without its flushes of the compiler's streams, the comparison case prints `p` after the error. Then both hosts, debug and release.
+- [ ] **Step 3:** Mutation: the handler without its `ucrtbase.dll` flushes prints `bye` after the error, which the test catches; without its flushes of the compiler's streams, the comparison case prints `p` after `compare bye`, and without the registration in `os_load_library` it prints only `compare bye`, which the test catches under both `rig check` and `--interpret`. Then both hosts, debug and release.
 
 ## Questions for the maintainer
 
