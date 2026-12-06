@@ -5,8 +5,11 @@
 // has in the source (Build_Procedure), and given the call's arguments: the
 // addresses of the structs and strings in the interpreter's memory, read and
 // written in place. A string's bytes are read straight from where its data
-// points, as C reads a string passed to it at compile time: data that isn't
-// memory the compiler may read crashes the compiler, as there.
+// points, as C reads a string passed to it at compile time. Null data with
+// a count above zero, as a zeroed string or view whose count was set
+// afterwards has, is refused (build_string_at, build_strings_at); other
+// data that isn't memory the compiler may read crashes the compiler, as
+// there.
 
 #include "compiler_module.h"
 #include "load.h"
@@ -43,13 +46,24 @@ static void build_write_s64(u64 address, s64 x) {
     memcpy((void *)(uintptr_t)address, &x, sizeof x);
 }
 
-// The string whose 16 bytes are at `address`, as it points at its bytes,
-// uncopied; false when its count is below zero, which no string's can be.
-static bool build_string_at(u64 address, String *out) {
+// The failure of `procedure` given `what`, a string or a view that can't
+// be read: "'set_build_options' was given a string with a negative count".
+static String build_given(Arena *a, String procedure, const char *what) {
+    return string_printf(a, "'" STR_FMT "' was given %s", STR_ARG(procedure), what);
+}
+
+// The string whose 16 bytes are at `address`, as `procedure` was given it,
+// into *out, pointing at its bytes, uncopied. Returns the failure, {} when
+// there's none: a count below zero, which no string's can be, or a count
+// above zero with null data, which has no bytes to read, as a zeroed
+// string whose count was set afterwards has.
+static String build_string_at(Arena *a, String procedure, u64 address, String *out) {
     s64 count = build_read_s64(address + VIEW_COUNT_OFFSET);
-    if (count < 0) return false;
-    *out = {(const u8 *)(uintptr_t)build_read_s64(address + VIEW_DATA_OFFSET), count};
-    return true;
+    u64 data = (u64)build_read_s64(address + VIEW_DATA_OFFSET);
+    if (count < 0) return build_given(a, procedure, "a string with a negative count");
+    if (count > 0 && !data) return build_given(a, procedure, "a string with a count but no data");
+    *out = {(const u8 *)(uintptr_t)data, count};
+    return {};
 }
 
 // The string `s` written into the 16 bytes at `address`.
@@ -58,37 +72,33 @@ static void build_write_string(u64 address, String s) {
     build_write_s64(address + VIEW_DATA_OFFSET, (s64)(uintptr_t)s.data);
 }
 
-// The failure of `procedure` given a string whose count is below zero.
-static String build_negative_count(Arena *a, String procedure) {
-    return string_printf(a, "'" STR_FMT "' was given a string with a negative count", STR_ARG(procedure));
-}
-
 // The []string whose 16 bytes are at `address`, as `procedure` was given
 // it, copied into *out: a view in the state's arena, never grown or freed,
 // of copies of its strings, so the program may change or free its own
 // afterwards. Returns the failure, {} when there's none: a view whose count
-// is below zero, which no view's can be; then, string by string, one whose
-// count is (build_negative_count) or that's empty, which names no library,
-// as --dynamic "" is a usage error. Nothing is copied unless every string
-// passes, so a refused call leaves *out as it was. The view's elements are
-// strings one after another, 16 bytes each, read as data points at them,
-// as a string's bytes are.
+// is below zero, which no view's can be, or above zero with null data, as
+// a zeroed view whose count was set afterwards has; then, string by
+// string, one build_string_at refuses, or one that's empty, which names no
+// library, as --dynamic "" is a usage error. Nothing is copied unless
+// every string passes, so a refused call leaves *out as it was. The view's
+// elements are strings one after another, 16 bytes each, read as data
+// points at them, as a string's bytes are.
 static String build_strings_at(Build_State *s, u64 address, String procedure, Arena *a, Array<String> *out) {
     s64 count = build_read_s64(address + VIEW_COUNT_OFFSET);
-    if (count < 0) {
-        return string_printf(a, "'" STR_FMT "' was given a view with a negative count", STR_ARG(procedure));
-    }
     u64 data = (u64)build_read_s64(address + VIEW_DATA_OFFSET);
+    if (count < 0) return build_given(a, procedure, "a view with a negative count");
+    if (count > 0 && !data) return build_given(a, procedure, "a view with a count but no data");
     for (s64 i = 0; i < count; i++) {
         String name = {};
-        if (!build_string_at(data + (u64)i * STRING_SIZE, &name)) return build_negative_count(a, procedure);
+        String message = build_string_at(a, procedure, data + (u64)i * STRING_SIZE, &name);
+        if (message.count) return message;
         if (name.count == 0) return string_printf(a, "a dynamic name can't be empty");
     }
     Array<String> names = {};
     if (count) names = {arena_new_array<String>(&s->arena, count), count, count};
     for (s64 i = 0; i < count; i++) {
         String name = {};
-        build_string_at(data + (u64)i * STRING_SIZE, &name);
+        build_string_at(a, procedure, data + (u64)i * STRING_SIZE, &name);
         names[i] = string_copy(&s->arena, name);
     }
     *out = names;
@@ -128,7 +138,8 @@ static Build_Workspace *build_workspace_at(Build_State *s, u64 address, Arena *a
 static String build_create_workspace(Build_State *s, String procedure, Array<u64> args, Position at, Arena *a) {
     if (!s->is_build_program) return string_printf(a, "a program with 'main' can't create workspaces");
     String name = {};
-    if (!build_string_at(args[1], &name)) return build_negative_count(a, procedure);
+    String message = build_string_at(a, procedure, args[1], &name);
+    if (message.count) return message;
     for (s64 i = 0; i < s->workspaces.count; i++) {
         if (string_eq(s->workspaces[i].name, name)) {
             // load_shown_name: a zero byte would end the message.
@@ -171,7 +182,8 @@ static String build_get_build_options(Build_State *s, String, Array<u64> args, P
 // given: the system would take the name as ending there, and "main.rig\0"
 // would be main.rig. A bool is any byte but 0 (ir.h's "Memory"). The
 // dynamic names are read after the output's checks (build_strings_at): a
-// view or a name with a negative count, or an empty name, is refused too.
+// view or a name with a negative count, or a count but no data, or an
+// empty name, is refused too.
 // Whether a name is a library's is known only once the workspace's program
 // has checked, so the driver judges that, as it does --dynamic's words; a
 // name holding a zero byte reaches no system call, and simply names no
@@ -183,7 +195,8 @@ static String build_set_build_options(Build_State *s, String procedure, Array<u6
     Build_Workspace *w = build_workspace_at(s, args[0], a, &message);
     if (!w) return message;
     String output = {};
-    if (!build_string_at(args[1] + OPTIONS_OUTPUT_NAME_OFFSET, &output)) return build_negative_count(a, procedure);
+    message = build_string_at(a, procedure, args[1] + OPTIONS_OUTPUT_NAME_OFFSET, &output);
+    if (message.count) return message;
     if (output.count && memchr(output.data, 0, (size_t)output.count)) {
         return string_printf(a, "an output name can't contain a zero byte");
     }
@@ -217,7 +230,8 @@ static String build_add_build_file(Build_State *s, String procedure, Array<u64> 
     Build_Workspace *w = build_workspace_at(s, args[0], a, &message);
     if (!w) return message;
     String path = {};
-    if (!build_string_at(args[1], &path)) return build_negative_count(a, procedure);
+    message = build_string_at(a, procedure, args[1], &path);
+    if (message.count) return message;
     if (!is_rig_file(path)) {
         return string_printf(a, "'" STR_FMT "' isn't a .rig file", STR_ARG(load_shown_name(a, path)));
     }

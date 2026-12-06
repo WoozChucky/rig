@@ -505,6 +505,66 @@ TEST(compiler_procedures_fail_like_runtime_errors) {
                                 "main :: () {}\n"),
               "2:1: #run failed: runtime error: the output 'game.rig' ends in .rig; is it the source file?\n"
               "    in #run (PATH:7:5)\n");
+    // A string or a view whose data is null though its count isn't zero,
+    // as a zeroed one whose count was set afterwards is, given to each
+    // procedure taking one: refused, never read.
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    name : string;\n"
+                                "    name.count = 4;\n"
+                                "    o.output_name = name;\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'set_build_options' was given a string with a count but no data\n"
+              "    in #run (PATH:8:5)\n");
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    v : []string;\n"
+                                "    v.count = 2;\n"
+                                "    o.dynamic = v;\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'set_build_options' was given a view with a count but no data\n"
+              "    in #run (PATH:8:5)\n");
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    s : string;\n"
+                                "    s.count = 3;\n"
+                                "    names : [1]string;\n"
+                                "    names[0] = s;\n"
+                                "    o.dynamic = names;\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'set_build_options' was given a string with a count but no data\n"
+              "    in #run (PATH:10:5)\n");
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    name : string;\n"
+                                "    name.count = 4;\n"
+                                "    create_workspace(name);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'create_workspace' was given a string with a count but no data\n"
+              "    in #run (PATH:5:5)\n");
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    path : string;\n"
+                                "    path.count = 12;\n"
+                                "    add_build_file(w, path);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'add_build_file' was given a string with a count but no data\n"
+              "    in #run (PATH:6:5)\n");
     // A string with no bytes to copy, given to each procedure taking one.
     CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
                                 "#run {\n"

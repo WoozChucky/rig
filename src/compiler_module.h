@@ -43,7 +43,9 @@
 //   'src/x.txt' isn't a .rig file                     (add_build_file, before looking for it)
 //   there's no file 'src/x.rig'                       (add_build_file: the path as given)
 //   'create_workspace' was given a string with a negative count   (each procedure given a string)
+//   'create_workspace' was given a string with a count but no data   (null data: a zeroed string's)
 //   'set_build_options' was given a view with a negative count    (dynamic's view)
+//   'set_build_options' was given a view with a count but no data   (dynamic's view, a zeroed one's)
 // and, should a module of rig's places declare a #compiler procedure the
 // compiler doesn't do, or not as it does it:
 //   the compiler has no procedure 'NAME'

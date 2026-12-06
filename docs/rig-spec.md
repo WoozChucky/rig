@@ -4060,7 +4060,8 @@ The strings these procedures are given are copied as they are given, so the prog
 - `the output 'bin/' names a directory, not a file`, from `set_build_options`: an `output_name` whose last part is empty, `.` or `..`, or on Windows only dots and spaces, a dot among them, as with `-o`;
 - `a dynamic name can't be empty`, from `set_build_options`, as `--dynamic` needs a name;
 - `'src/x.txt' isn't a .rig file` and `there's no file 'src/x.rig'`, from `add_build_file`, the first checked before the second, each naming the path as it was given (a path holding a zero byte names no file);
-- `'create_workspace' was given a string with a negative count`, naming the procedure, and `'set_build_options' was given a view with a negative count`, for `dynamic`.
+- `'create_workspace' was given a string with a negative count`, naming the procedure, and `'set_build_options' was given a view with a negative count`, for `dynamic`;
+- `'create_workspace' was given a string with a count but no data`, naming the procedure, and `'set_build_options' was given a view with a count but no data`, for `dynamic`: its data is null though its count isn't zero, as a zeroed string's or view's is once only its count is set.
 
 ```rig error
 #import "Compiler";
@@ -5502,6 +5503,7 @@ The sections defining each construct give its messages. Some of those met most o
 | `#run failed: runtime error: 'src/x.txt' isn't a .rig file` | 7.9 |
 | `#run failed: runtime error: there's no file 'src/x.rig'` | 7.9 |
 | `#run failed: runtime error: 'create_workspace' was given a string with a negative count` | 7.9 |
+| `#run failed: runtime error: 'create_workspace' was given a string with a count but no data` | 7.9 |
 | `#run failed: runtime error: the compiler has no procedure 'NAME'` | 10.8 |
 | `#run failed: runtime error: 'NAME' isn't declared as the compiler implements it` | 10.8 |
 | `the build program created no workspace` | 7.9 |
