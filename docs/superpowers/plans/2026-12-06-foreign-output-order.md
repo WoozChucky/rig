@@ -69,13 +69,13 @@
 
 ## Facts (read and probed at `851648ed`, 2026-12-06)
 
-Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of `851648ed`), `~/rig/bin/rig` and `unit-tests` on Linux, and a test DLL built as the runner builds a case's C: the pinned `clang++ -x c -ffreestanding --target=x86_64-pc-windows-msvc`, linked `lld-link /dll /noentry /nodefaultlib` against `bin\ucrtbase.lib` and `bin\kernel32.lib` (`tests/runner.cpp:1297-1314`, `:5656-5720`). The scratch files are in `probe287plan\` beside this plan.
+Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of `851648ed`), `~/rig/bin/rig` and `unit-tests` on Linux, and a test DLL built as the runner builds a case's C: the pinned `clang++ -x c -ffreestanding --target=x86_64-pc-windows-msvc`, linked `lld-link /dll /noentry /nodefaultlib` against `bin\ucrtbase.lib` and `bin\kernel32.lib` (`tests/runner.cpp:1297-1314`, `:5656-5720`). The probes' scratch files (`probe287plan\...` below) were never committed and aren't in the repository: Task 1's case is written out in full in Step 1, and `calls.rig`, which Step 6 runs again, in Step 6.
 
 1. **Two C runtimes on Windows.**
    - The compiler links the C runtime statically (`build.bat:111-113`, `-fms-runtime-lib=static`): LLVM's release libraries are `/MT`, and mixing the two fails to link (LNK2038).
-   - Compile-time code's standard C functions are the compiler's own copies (`src/interp_c_functions.cpp:9-39`, the table at `:96-170`). So a `#run`'s `printf` writes into the compiler's stdout buffer.
+   - Compile-time code's standard C functions are the compiler's own copies (`src/interp_c_functions.cpp:9-39`, Windows' table at `:96-163`). So a `#run`'s `printf` writes into the compiler's stdout buffer.
    - Anything else is `kernel32.dll`'s, then `ucrtbase.dll`'s (`os_find_c_function`, `src/os_windows.cpp:1139-1147`, which `LoadLibraryW`s `ucrtbase.dll` once).
-   - A library's procedure is found only in its DLL (`interp_library_function`, `src/interp.cpp:455-487`). A DLL built for Rig, raylib's included, imports `ucrtbase.dll` (spec `:6697`).
+   - A library's procedure is found only in its DLL (`interp_library_function`, `src/interp.cpp:455-479`). A DLL built for Rig, raylib's included, imports `ucrtbase.dll` (spec `:6697`).
    - Spec 10.8 says this today (`:6156`): "what it prints is buffered apart from what a `#run`'s `printf` writes".
 2. **Every compile-time call of C goes through `interp_call_c`** (`src/interp.cpp:612-643`):
    - direct calls of foreign procedures (`:862-870`, then `:888`);
@@ -117,12 +117,16 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
    - A flush that succeeds leaves `GetLastError()` and `errno` as they were, in both runtimes.
    - A flush that fails (stdout's handle closed) returns -1 and sets `errno` 9 (EBADF) and last error 6 (ERROR_INVALID_HANDLE).
 9. **Linux** (`~/rig-scratch/p287`, the same program, `libsay.so` linked `ld.lld -shared`): `rig build | cat` and `unit-tests --interpret | cat` print `1 2 3 4 5 6 7`. The compiler and the library share glibc's stdout. The Linux binary may predate a few of main's commits; none touches this path.
+   - **Task 1's case, as Step 1 writes it,** checked again on both hosts with the branch's own build of `851648ed` (its C compiled with the runner's flags, `-Werror` included, static and dynamic): on Linux `rig check` prints nothing and exits 0, both builds print `expected.build.out`, both programs print `expected.out` and exit 3, and `unit-tests --interpret` prints both and exits 3, so it passes before the change. On Windows it gives Fact 4's results.
 10. **Tests and docs today:**
     - **`tests/libraries`:** a case's builds must print `expected.build.out` (the top-level `#run`'s output, compared exactly after `\r\n` → `\n`). Its program must print `expected.out` and exit with `expected.exit` (0 without one). Its interpreted run must print both, in that order, and exit as the program does (`tests/runner.cpp:211-274`, `case_build_test` `:5904`, `case_interpreted_test` `:6042-6081`, `read_exit_file` `:1177-1188`).
     - **`rig check main.rig`** runs before the C is built and must print nothing. So the case's `#run` is a top-level one, which `rig check` never runs.
     - **`--dynamic NAME`** takes the `#library` constant's name (`bindings_per_platform/builds`).
     - **No test notes #287.** `modules/raylib/README.md:41` does: "On Windows, the lines raylib logs while compiling ... can come out of order ... (issue #287); a built program's are in order."
-    - **The helper modes** for `test_os.cpp`'s child processes are in `tests/unit/unit.cpp:125-286` (`helper_mode`, which makes stdout and stderr binary). They're listed in `test_os.cpp:1-5`.
+    - **Two existing tests lean on "nothing is flushed before a C call":**
+      - `TEST(interpret_mode_leaves_c_output_buffered)` (`tests/unit/test_interp.cpp:4705-4741`): on Windows its program `printf("a")`s, then calls `kernel32`'s `GetStdHandle` and `WriteFile` to write `"b"` to the descriptor, and expects `"ba"`. With Decision 2 the `GetStdHandle` call flushes `"a"` first, so it gives `"ab"`: this test fails on Windows unless Task 1 changes it. Its comment ("A C call doesn't flush C's streams first, not even with a library loaded ... A flush before each call would give "ab"") becomes wrong there. Its Linux half (`write`, glibc's) is unchanged.
+      - `c_stack_overflow_test` (`tests/runner.cpp:2001-2014`, its comment): on Windows "kept" comes out because the hook's filter flushes it. Once the `--c-library` DLL's `rig_test_recurse` call is flushed before, "kept" is out before the overflow, so "a filter that faulted again there would lose 'kept'" no longer holds: only the status (0xC00000FD) pins the filter there. The test still passes.
+    - **The helper modes** for `test_os.cpp`'s child processes are in `tests/unit/unit.cpp:125-288` (`helper_mode`, which makes stdout and stderr binary). They're listed in `test_os.cpp:1-5`.
 
 ## Decisions
 
@@ -173,7 +177,8 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
   - `src/os_windows.cpp`: the two functions, after `os_find_c_function` (`:1139-1147`);
   - `src/os_linux.cpp`: the two functions, after `os_find_c_function` (`:880-889`);
   - `src/interp.cpp`: `interp_call_c` (`:631-643`) and its comment (`:612-630`, the paragraph at `:627-630`);
-  - `src/interp.h`: the "C is called for real" paragraph (`:26-77`): one sentence before "A C function that ends the process" (`:75`);
+  - `src/interp.h`: the "C is called for real" paragraph (`:27-76`): one sentence before "A C function that ends the process" (`:75`);
+  - `tests/runner.cpp`: `c_stack_overflow_test`'s comment (`:2001-2014`) only, no code (Step 5);
   - `src/interp_c_functions.cpp`: the header's second paragraph (`:9-19`): one sentence at its end;
   - `modules/raylib/README.md:41`: drop the sentence "On Windows, the lines raylib logs ... a built program's are in order.";
   - `docs/rig-spec.md`: `:3959`, `:6156`, `:6162`.
@@ -182,6 +187,7 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
 - Test:
   - `tests/unit/test_os.cpp`: two `TEST`s after `crash_hook_installed_twice_flushes_and_dies_of_the_fault` (`:1465-1517`); its header list (`:2-5`) gets `--c-call-keeps-errors`.
   - `tests/unit/unit.cpp`: the helper mode `--c-call-keeps-errors`, Windows only, after `--crash-after-two-hooks` (`:263-286`).
+  - `tests/unit/test_interp.cpp`: `TEST(interpret_mode_leaves_c_output_buffered)` (`:4705-4741`), its Windows expectation and its comment (Fact 10).
 
 **Interfaces:**
 - Consumes: `interp_c_library_function(String)` (`src/interp.h`), `os_find_c_function(String)` (`src/os.h:379`).
@@ -268,13 +274,17 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
     7. Write the line the test expects with `fprintf(stderr, ...)`, using `%d` for `apart` and the `ferror` flags, and `%lu`/`%d` for the rest. Return 0.
     - The test's `CHECK_STR` on stderr expects that line.
   - **The test's header list** (`test_os.cpp:2-5`) gets `--c-call-keeps-errors`.
+  - **`tests/unit/test_interp.cpp`, `TEST(interpret_mode_leaves_c_output_buffered)`** (Fact 10). The program and the Linux half stay as they are.
+    - On Windows it expects `"ab"`: `GetStdHandle` is `kernel32`'s, so the call flushes the compiler's stdout first (Decision 2), and `"a"` goes out before `WriteFile`'s `"b"`. On Linux it still expects `"ba"`. So the `CHECK_STR(r.out, ...)` takes the host's string, set in the existing `#ifdef _WIN32` branches.
+    - Its comment says: a call of the compiler's own copy (the `printf`) flushes nothing, so `"a"` stays in stdout's buffer; on Linux `write` is glibc's, the same C library, and nothing is flushed, so `"b"` comes out first, `"ba"`; on Windows a call of any other C function, `kernel32`'s here, has the compiler's stdout flushed first (`os_before_c_call`), so `"ab"`. That printf's own buffering is kept is pinned by `os_before_c_call_tells_the_compilers_own_c_from_the_rest` too.
 
 - [ ] **Step 2: Run them to see them fail**
   - **Windows,** after `build.bat`: the build fails to compile at `os_before_c_call` and `os_after_c_call`, which don't exist yet.
-    - To see the case fail on its own, stash the two unit tests and the helper mode, then build and run `.\bin\run-tests.exe`.
-    - It fails `tests/libraries/foreign_output_order`. `expected.build.out` differs at its first line, which is `2 say`.
+    - To see the case fail on its own, stash the two unit tests and the helper mode, then build and run `.\bin\unit-tests.exe interpret_mode_leaves` and `.\bin\run-tests.exe`.
+    - `interpret_mode_leaves_c_output_buffered` fails: `"ba"` where `"ab"` is expected.
+    - `run-tests` fails `tests/libraries/foreign_output_order`. `expected.build.out` differs at its first line, which is `2 say`.
     - Restore the tests.
-  - **Linux:** the case passes before the code changes (Fact 9 probed the same program), so it fails on Windows only.
+  - **Linux:** the case passes before the code changes (Fact 9 ran it as written), and so does `interpret_mode_leaves_c_output_buffered`, so both fail on Windows only.
 
 - [ ] **Step 3: Implement `os_before_c_call` and `os_after_c_call`**
   - **`src/os.h`:** both declarations, each with a comment in the file's style. Together the comments say:
@@ -300,13 +310,14 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
   - **`src/interp_c_functions.cpp`, end of `:9-19`'s paragraph:** "A library's C writes through ucrtbase.dll's stdout, with a buffer of its own, which the interpreter keeps in order with this one by flushing both around each call of C that isn't in this table (os_before_c_call)."
 
 - [ ] **Step 5: Docs**
-  - **Spec 10.8, `:6156`.** Replace "what it prints is buffered apart from what a `#run`'s `printf` writes" with: "what it prints goes through that runtime's buffer, which the compiler keeps in order with a `#run`'s `printf` (below)". The heap clause stays.
+  - **Spec 10.8, `:6156`.** Replace "what it prints is buffered apart from what a `#run`'s `printf` writes" with: "what it prints goes through that runtime's buffer, which the compiler keeps in order with a `#run`'s `printf` when it is `ucrtbase.dll`'s (below)". The sentence names two runtimes, `ucrtbase.dll`'s "or the one it was built with", and only the first is kept in order (Decision 3), so the replacement says which. The heap clause stays.
   - **Spec 10.8, `:6162`.** After the paragraph's first sentence, add:
 
     > On Windows, a call of any C function that isn't the compiler's own copy (a library's, `kernel32.dll`'s or `ucrtbase.dll`'s, called directly or through its value) is made with the compiler's standard output and error flushed first, and `ucrtbase.dll`'s flushed after, `errno` and the thread's last error left as they were. So what a `#run`'s `printf` writes and what a library writes through `ucrtbase.dll`, as every library built for Rig and raylib does, come out in the order the code wrote them, to a console, a file or a pipe, as in the built program, where both write through `ucrtbase.dll`'s one buffer. A library built with another C runtime, `msvcrt.dll` or its own static copy, keeps its output in its own buffer until it flushes it, as it does in the built program. On Linux the compiler and every library share glibc's streams.
   - **Spec 7.8, `:3959`.** "in order with what the compiler prints" becomes: "in order with what the compiler prints, and with what the C libraries it calls print (section 10.8)".
   - **`modules/raylib/README.md:41`:** drop the sentence beginning "On Windows, the lines raylib logs while compiling".
   - **`tests/runner.cpp`'s header:** no change. The case uses only what the header already describes, `expected.exit` included.
+  - **`tests/runner.cpp`, `c_stack_overflow_test`'s comment (`:2001-2014`), no code change** (Fact 10). On Windows "kept" is now flushed before the call of `rig_test_recurse`, a `--c-library` DLL's function (`os_before_c_call`), so it comes out whatever the filter does. What the Windows half pins is the status: the hook's filter runs in what is left of the stack past its guard page and doesn't fault again there, which would give another status. The Linux half is unchanged.
 
 - [ ] **Step 6: Run everything on Windows**
   - Expected:
@@ -315,11 +326,37 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
     - `run-tests`: `0 failed`, with `tests/libraries/foreign_output_order` passing.
   - `git status` shows only the files above.
   - **The issue's repro,** with the worktree's rig and raylib: `.\bin\rig.exe check order.rig | cat` (Git Bash, or `| Out-String` in PowerShell) prints `1 before`, `WARNING: 2 raylib's line`, `3 after`. `order.rig` is the issue's program, copied into a scratch directory.
-  - **Cost:** run `probe287plan\calls.rig` (Fact 7) with `rig check` on a release build before and after. Put both lines in the PR body. The kernel32 loop is expected to go from about 38 to about 50 ns per iteration, and the `abs` loop (the compiler's own copy) not to move.
+  - **Cost:** run `calls.rig` (Fact 7), below, in a scratch directory, with `rig check` on a release build before and after. Put both lines in the PR body. The kernel32 loop is expected to go from about 38 to about 50 ns per iteration, and the `abs` loop (the compiler's own copy) not to move.
+    ```rig
+    printf :: (format: *u8, ..) -> s32 #foreign libc;
+    GetCurrentProcessId :: () -> u32 #foreign libc;
+    QueryPerformanceCounter :: (c: *s64) -> s32 #foreign libc;
+    QueryPerformanceFrequency :: (c: *s64) -> s32 #foreign libc;
+    abs :: (x: s32) -> s32 #foreign libc;
+    seconds :: () -> float64 { c: s64; f: s64; QueryPerformanceCounter(*c); QueryPerformanceFrequency(*f); return cast(float64) c / cast(float64) f; }
+    bench :: () -> s32 {
+        N :: 2000000;
+        sink: u32 = 0;
+        t := seconds();
+        for 0..N-1 { sink += GetCurrentProcessId(); }
+        a := (seconds() - t) / N * 1e9;
+        t = seconds();
+        for 0..N-1 { sink += cast(u32) abs(cast(s32) it); }
+        b := (seconds() - t) / N * 1e9;
+        t = seconds();
+        for 0..N-1 { sink += 1; }
+        c := (seconds() - t) / N * 1e9;
+        printf("ns per iteration: kernel32 call %.1f, own-copy abs %.1f, empty loop %.1f (%u)\n", a, b, c, sink);
+        return 0;
+    }
+    X :: #run bench();
+    main :: () {}
+    ```
+    Each `seconds()` itself calls `kernel32` twice, so after the change those calls flush too; they are outside the loops and don't count.
 
 - [ ] **Step 7: Commit, push, Linux**
   ```bash
-  git add src/os.h src/os_windows.cpp src/os_linux.cpp src/interp.cpp src/interp.h src/interp_c_functions.cpp tests/unit/test_os.cpp tests/unit/unit.cpp tests/libraries/foreign_output_order modules/raylib/README.md docs/rig-spec.md
+  git add src/os.h src/os_windows.cpp src/os_linux.cpp src/interp.cpp src/interp.h src/interp_c_functions.cpp tests/unit/test_os.cpp tests/unit/unit.cpp tests/unit/test_interp.cpp tests/runner.cpp tests/libraries/foreign_output_order modules/raylib/README.md docs/rig-spec.md
   git commit -m "Keep a library's output in order with a #run's printf on Windows"
   git push
   ```
