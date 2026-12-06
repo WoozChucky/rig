@@ -1,0 +1,32 @@
+// What a library's C prints comes out in the order the code printed it,
+// mixed with the code's own printf lines, in a #run and interpreted as in
+// the built program (spec 10.8, issue #287): a line the library leaves in
+// its C runtime's buffer (say), one it flushes itself (say_flushed), one it
+// prints through a procedure value, and, in main, one it prints before
+// ending the process with exit (leave), which must not lose the lines the
+// code printed before it. The top-level #run's lines are the build's
+// output, which rig check doesn't run.
+talk :: #library "lib/talk";
+
+say :: (line: *u8) #foreign talk;
+say_flushed :: (line: *u8) #foreign talk;
+leave :: (line: *u8, status: s32) #foreign talk;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+show :: (when: *u8) {
+    printf("%s: 1 printf\n", when);
+    say("2 say");
+    printf("%s: 3 printf\n", when);
+    say_flushed("4 say_flushed");
+    printf("%s: 5 printf\n", when);
+    through := say;
+    through("6 say through a procedure value");
+    printf("%s: 7 printf\n", when);
+}
+
+#run show("#run");
+
+main :: () {
+    show("main");
+    leave("8 leave", 3);
+}

@@ -624,10 +624,22 @@ static s64 interp_c_results(Ir_Proc *p) {
 // stored in memory a pointer argument points to, faults when C calls it
 // (spec 10.8).
 //
-// Nothing is flushed before the call, so C's calls, printf's in a loop
-// among them, keep their buffering. What the program printed survives a
-// fault or an abort in C all the same: the crash hook interp_new installs
-// (os_flush_streams_on_crash) flushes C's streams before the process dies.
+// A call of the compiler's own copy of a C function (interp_c_functions.cpp)
+// is made with nothing flushed, so printf's in a loop keep their buffering.
+// On Windows a call of any other C function, a library's, kernel32.dll's or
+// ucrtbase.dll's, has the compiler's stdout and stderr flushed before it and
+// ucrtbase.dll's after it (os_before_c_call, os_after_c_call): so what a
+// library prints through ucrtbase.dll comes out in order with what the
+// code printed, as in the built program, where both write through
+// ucrtbase.dll's one stdout (spec 10.8). What a system function such as
+// WriteFile writes comes out after what the code printed before it, unlike
+// a built program, where printf's buffer may still hold that. A library's
+// function the compiler's own qsort or bsearch calls has nothing flushed
+// around it, so what it writes through ucrtbase.dll can come out after
+// what the code prints after the call.
+// What the program printed survives a fault or an abort in C all the same:
+// the crash hook interp_new installs (os_flush_streams_on_crash) flushes
+// C's streams before the process dies.
 static bool interp_call_c(Interp *in, void *target, const Ir_Param *results, s64 count, u64 *out) {
     if (in->c_given_rig) return false;
     for (s64 k = 0; k < in->c_values.count; k++) {
@@ -637,7 +649,9 @@ static bool interp_call_c(Interp *in, void *target, const Ir_Param *results, s64
     call.target = target;
     thunk_place(&call, in->c_types.data, in->c_exts.data, in->c_byvals.data, in->c_values.data,
                 in->c_values.count, &in->c_stack);
+    bool apart = os_before_c_call(target);
     rig_thunk_call(&call);
+    if (apart) os_after_c_call();
     thunk_results(&call, results, count, out);
     return true;
 }

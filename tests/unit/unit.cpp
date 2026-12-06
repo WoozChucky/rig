@@ -284,6 +284,72 @@ static int helper_mode(int argc, char **argv) {
         printf("survived %d\n", byte);
         return 0;
     }
+#ifdef _WIN32
+    if (strcmp(argv[1], "--c-call-keeps-errors") == 0) {
+        // The flushes around a C call (os_before_c_call, os_after_c_call)
+        // flush each runtime's stdout and stderr, the compiler's and
+        // ucrtbase.dll's, and keep errno and the last error, even when they
+        // fail. Twice, stderr first, then stdout: a line waits in each
+        // runtime's buffer for the stream (stderr is made fully buffered;
+        // stdout is os_run's pipe, so it is already), and the handle under
+        // both, each runtime's fd 2, then fd 1, is closed: each flush of a
+        // stream with a line in it fails on purpose, setting errno and the
+        // last error, so it's the restore that keeps the 2s set before.
+        // ferror says the flush was tried and failed. The lines test_os.cpp
+        // expects are written raw, at the end, through a copy of the stderr
+        // handle taken before it's closed.
+        HMODULE ucrtbase = LoadLibraryW(L"ucrtbase.dll");
+        if (!ucrtbase) return 1;
+        int (*ucrt_fputs)(const char *, FILE *) = (int (*)(const char *, FILE *))GetProcAddress(ucrtbase, "fputs");
+        int (*ucrt_setvbuf)(FILE *, char *, int, size_t) = (int (*)(FILE *, char *, int, size_t))GetProcAddress(ucrtbase, "setvbuf");
+        int (*ucrt_ferror)(FILE *) = (int (*)(FILE *))GetProcAddress(ucrtbase, "ferror");
+        FILE *(*ucrt_iob)(unsigned) = (FILE * (*)(unsigned))GetProcAddress(ucrtbase, "__acrt_iob_func");
+        int *(*ucrt_errno)() = (int *(*)())GetProcAddress(ucrtbase, "_errno");
+        if (!ucrt_fputs || !ucrt_setvbuf || !ucrt_ferror || !ucrt_iob || !ucrt_errno) return 1;
+        HANDLE report = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_ERROR_HANDLE), GetCurrentProcess(), &report, 0,
+                             FALSE, DUPLICATE_SAME_ACCESS)) {
+            return 1;
+        }
+        setvbuf(stderr, nullptr, _IOFBF, 512);
+        ucrt_setvbuf(ucrt_iob(2), nullptr, _IOFBF, 512);
+        void *f = os_find_c_function(str("GetCurrentProcessId"));
+
+        char text[512];
+        int length = 0;
+        for (int round = 0; round < 2; round++) {
+            const char *name = round == 0 ? "stderr" : "stdout";
+            FILE *own = round == 0 ? stderr : stdout;
+            FILE *ucrt = ucrt_iob(round == 0 ? 2 : 1);
+            fputs("own\n", own);
+            ucrt_fputs("ucrtbase\n", ucrt);
+            CloseHandle(GetStdHandle(round == 0 ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE));
+
+            SetLastError(2);
+            errno = 2;
+            *ucrt_errno() = 2;
+            bool apart = os_before_c_call(f);
+            DWORD own_last_error = GetLastError();
+            int own_errno = errno;
+            bool own_failed = ferror(own) != 0;
+
+            SetLastError(2);
+            os_after_c_call();
+            DWORD ucrt_last_error = GetLastError();
+            int ucrt_errno_after = *ucrt_errno();
+            bool ucrt_failed = ucrt_ferror(ucrt) != 0;
+
+            length += snprintf(text + length, sizeof text - length,
+                               "%s: apart %d; own flush failed %d, last error %lu, errno %d; "
+                               "ucrtbase flush failed %d, last error %lu, errno %d\n",
+                               name, apart, own_failed, own_last_error, own_errno, ucrt_failed, ucrt_last_error,
+                               ucrt_errno_after);
+        }
+        DWORD written = 0;
+        WriteFile(report, text, (DWORD)length, &written, nullptr);
+        return 0;
+    }
+#endif
     return -1;
 }
 

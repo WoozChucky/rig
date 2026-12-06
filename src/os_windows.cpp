@@ -7,6 +7,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <corecrt_startup.h>  // _configure_wide_argv
+#include <process.h>          // _cexit, for os_exit_through_ucrtbase
 #include <signal.h>           // signal and SIGABRT, for os_flush_streams_on_crash
 #include <stdlib.h>           // __p___argc, __p___wargv; _set_invalid_parameter_handler, for os_flush_streams_on_crash
 
@@ -1146,6 +1147,124 @@ void *os_find_c_function(String name) {
     return f;
 }
 
+// The start of the executable image the compiler runs from, rig.exe's or
+// bin/unit-tests'; the linker defines it. Its PE header says how far the
+// image goes, every section of it, the compiler's own copies of C's
+// functions (interp_c_functions.cpp) among them.
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+// What os_after_c_call flushes ucrtbase.dll's streams with: its fflush,
+// its stdout and stderr (__acrt_iob_func(1) and (2), which stay the same
+// FILEs for the process's life) and its _errno, which gives the calling
+// thread's errno, so it's called each time. All null when ucrtbase.dll, or
+// any of the four, can't be found.
+struct Os_Ucrt_Streams {
+    int (*flush)(FILE *stream);
+    FILE *out;
+    FILE *err;
+    int *(*error_number)();
+};
+
+static const Os_Ucrt_Streams &os_ucrt_streams();
+
+// The handler os_find_ucrt_streams adds to ucrtbase.dll's own exit table
+// (its _crt_atexit's), which only ucrtbase.dll's exit runs: a library's C
+// ending the process. The compiler's exit is its static C runtime's, whose
+// table holds the compiler's exit work, diag_print_at_exit's handler
+// among it, and ucrtbase.dll's exit never runs that table: a library's
+// exit would end the compiler without the diagnostics found so far (spec
+// 7.8). So this flushes the compiler's stdout and stderr, then
+// ucrtbase.dll's, so that what the code printed and then what the library
+// wrote before its exit come out before what the compiler prints now, then
+// does what the compiler's own exit does before it ends the process:
+// _cexit runs the compiler's table, then flushes and closes its streams,
+// and returns. ucrtbase.dll's exit then ends the process with the
+// library's status. When the library was called directly, the compiler's
+// streams are empty already (os_before_c_call flushed them, and C can't
+// call Rig code); when the compiler's own qsort or bsearch called it, they
+// hold what the code printed before that call. Nothing runs twice: the
+// compiler's exit, its return from main and ExitProcess never run
+// ucrtbase.dll's table, and _cexit empties the compiler's table as it runs
+// it.
+static void os_exit_through_ucrtbase() {
+    fflush(stdout);
+    fflush(stderr);
+    const Os_Ucrt_Streams &ucrt = os_ucrt_streams();
+    ucrt.flush(ucrt.out);
+    ucrt.flush(ucrt.err);
+    _cexit();
+}
+
+// LoadLibraryW as os_find_c_function does it: ucrtbase.dll is usually
+// loaded already, and stays loaded. os_exit_through_ucrtbase is added to
+// its exit table here, when the four are found, which it needs, and its
+// _crt_atexit is too.
+static Os_Ucrt_Streams os_find_ucrt_streams() {
+    Os_Ucrt_Streams streams = {};
+    HMODULE ucrtbase = LoadLibraryW(L"ucrtbase.dll");
+    if (!ucrtbase) return streams;
+    int (*flush)(FILE *) = (int (*)(FILE *))GetProcAddress(ucrtbase, "fflush");
+    FILE *(*iob)(unsigned) = (FILE * (*)(unsigned))GetProcAddress(ucrtbase, "__acrt_iob_func");
+    int *(*error_number)() = (int *(*)())GetProcAddress(ucrtbase, "_errno");
+    int (*at_exit)(void (*)()) = (int (*)(void (*)()))GetProcAddress(ucrtbase, "_crt_atexit");
+    if (!flush || !iob || !error_number) return streams;
+    streams.flush = flush;
+    streams.out = iob(1);
+    streams.err = iob(2);
+    streams.error_number = error_number;
+    if (at_exit) at_exit(os_exit_through_ucrtbase);
+    return streams;
+}
+
+// ucrtbase.dll's streams, looked up the first time: by os_load_library,
+// before it loads a library, or by os_before_c_call's first call of C
+// outside the image, whichever comes first. So ucrtbase.dll's exit table
+// has os_exit_through_ucrtbase before any library's code runs, whether
+// the code calls the library's C directly or gives it to the compiler's
+// own qsort or bsearch, which call it with no call outside the image.
+static const Os_Ucrt_Streams &os_ucrt_streams() {
+    static Os_Ucrt_Streams streams = os_find_ucrt_streams();
+    return streams;
+}
+
+// The image's bounds are read once, the first time: a call outside them is
+// a library's, a C runtime's other than the compiler's, or the system's.
+// The last error is taken before ucrtbase.dll's functions are looked up
+// (os_ucrt_streams), which may set it. errno is a call, _errno, that finds
+// the thread's own; its address is taken once for the read and the write,
+// which halves what keeping it costs a call.
+bool os_before_c_call(const void *f) {
+    static const u8 *image_end =
+        (const u8 *)&__ImageBase +
+        ((const IMAGE_NT_HEADERS *)((const u8 *)&__ImageBase + __ImageBase.e_lfanew))->OptionalHeader.SizeOfImage;
+    const u8 *at = (const u8 *)f;
+    if (at >= (const u8 *)&__ImageBase && at < image_end) return false;
+    DWORD last_error = GetLastError();
+    int *error_number = &errno;
+    int saved = *error_number;
+    os_ucrt_streams();
+    fflush(stdout);
+    fflush(stderr);
+    *error_number = saved;
+    SetLastError(last_error);
+    return true;
+}
+
+// ucrtbase.dll's errno is kept as the compiler's is in os_before_c_call,
+// through one call of its _errno.
+void os_after_c_call() {
+    DWORD last_error = GetLastError();
+    const Os_Ucrt_Streams &ucrt = os_ucrt_streams();
+    if (ucrt.flush) {
+        int *error_number = ucrt.error_number();
+        int saved = *error_number;
+        ucrt.flush(ucrt.out);
+        ucrt.flush(ucrt.err);
+        *error_number = saved;
+    }
+    SetLastError(last_error);
+}
+
 // LoadLibraryW of a relative path with a directory in it searches the
 // standard places for it too, and wants backslashes; GetFullPathNameW makes
 // it the one file the caller means, from the current directory, with every
@@ -1153,8 +1272,12 @@ void *os_find_c_function(String name) {
 // path, then looks for the libraries it imports in its own directory first,
 // as Windows does for a program's. A name with no directory in it (no
 // slash, and no drive's ':') is the system's to search for, as LoadLibraryW
-// searches.
+// searches. ucrtbase.dll's streams are looked up first, once
+// (os_ucrt_streams), which adds os_exit_through_ucrtbase to its exit table
+// before the library's code can run; nothing when ucrtbase.dll can't be
+// found. That is before the load, whose last error a failure reports.
 bool os_load_library(Arena *a, String path, void **library, String *error) {
+    os_ucrt_streams();
     bool has_directory = false;
     for (s64 i = 0; i < path.count; i++) {
         if (path.data[i] == '/' || path.data[i] == '\\' || path.data[i] == ':') has_directory = true;

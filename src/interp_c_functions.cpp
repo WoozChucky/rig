@@ -16,7 +16,10 @@
 // can't find the compiler's copies, which nothing exports, so this table
 // names them, each taken by its address here, which makes the compiler keep
 // one (printf and its family, and much of <time.h>, are inline functions in
-// UCRT's headers, which taking the address instantiates).
+// UCRT's headers, which taking the address instantiates). A library's C
+// writes through ucrtbase.dll's stdout, whose buffer is apart from the
+// compiler's: the interpreter keeps the two in order by flushing both
+// around each call of C that isn't in this table (os_before_c_call).
 //
 // The table is C17's list, written once from the standard, not generated:
 // every function of <stdio.h>, <stdlib.h>, <string.h>, <math.h>, <ctype.h>
@@ -35,9 +38,11 @@
 // stdin, stdout and stderr call (stdout is __acrt_iob_func(1)), _errno,
 // whose result errno reads through, and ___mb_cur_max_func, which
 // MB_CUR_MAX calls. ucrtbase.dll's would give its own: streams the table's
-// fputs would write into a buffer that's flushed only when the process
-// exits, after everything else; an errno the table's strtol never sets;
-// and MB_CUR_MAX of a locale other than the one the table's mblen uses.
+// fputs would write into a buffer other than the one the table's printf
+// writes into, flushed only after the next call of C outside this table
+// (os_after_c_call) or when the process exits, out of order with that
+// printf; an errno the table's strtol never sets; and MB_CUR_MAX of a
+// locale other than the one the table's mblen uses.
 //
 // On Linux the compiler is linked with the system's C library,
 // dynamically, so os_find_c_function finds its functions, the same the

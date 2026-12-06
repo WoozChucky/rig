@@ -888,6 +888,15 @@ void *os_find_c_function(String name) {
     return f;
 }
 
+// The compiler and every library it calls write through glibc's one set
+// of streams, so their output is in order with nothing flushed.
+bool os_before_c_call(const void *) {
+    return false;
+}
+
+// Never called: os_before_c_call is always false here.
+void os_after_c_call() {}
+
 // dlopen takes a name with a slash in it as a path, from the current
 // directory, and searches for any other as the dynamic loader searches
 // (LD_LIBRARY_PATH, the cache, the system's directories). Its failure
