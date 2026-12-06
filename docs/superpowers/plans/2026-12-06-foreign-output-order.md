@@ -40,6 +40,7 @@
     - A library's unflushed `puts` came out after everything else.
     - Output the code printed just before a library called `exit` was lost.
   - Not covered: a library built with another C runtime, `msvcrt.dll` (as MinGW's older toolchains build them) or its own static copy (`/MT`). Its output is still buffered on its own, exactly as in a built program.
+  - On Windows, a library that ends the compiler with `exit` during a `#run` now has the diagnostics found so far printed first, as the compiler's own `exit` does (spec 7.8); before, none were (Task 2).
   - PR #284's release notes say "On Windows, raylib's own log lines printed during a #run can come out of order (#287)". The maintainer strikes that line after the merge. Don't touch it here.
 - **Both hosts for every commit.** Run Windows before the push and Linux right after. Point `RIG_CACHE` at a scratch directory every time: `$env:TEMP\rig-cache-287` on Windows, `~/rig-scratch/cache-287` on Linux.
   - **Windows** (PowerShell, cwd `C:\dev\rig-wt\287`):
@@ -113,6 +114,10 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
    - `GetModuleHandleW` per call: about 2,100 ns. So anything looked up is looked up once.
    - **A flush that has bytes to write** is one `WriteFile`: about 1.1 µs per line to a pipe, 1.9 µs to a file, against about 140-180 ns per buffered line (`lines.cpp`).
    - **In the interpreter** (`probe287plan\calls.rig`, release `rig.exe`): a loop of 2M iterations takes 38 ns per iteration with a `kernel32` call in it, and 31 ns empty.
+   - **Measured again after the change** (release builds of `851648ed` and of the branch, `rig check` of an expression `#run`, three runs each; the review's loop):
+     - a `kernel32` call (`GetCurrentProcessId`) with nothing printed since the last one: 37 → 64-67 ns before the code has printed anything, 37 → 73-78 ns once it has printed to a file or a pipe (the flushes find an empty buffer, but one that's there);
+     - `printf("line %d\n", it)` then `GetCurrentProcessId()`, 200k iterations, ns per iteration: to a file 151-163 → 1893-1987 (about 12x), to a pipe (`findstr`) 147-156 → 1066-1109 (about 7x), to `NUL` 302-308 → 340-347. Each call writes the line the code printed before it;
+     - `printf` alone: unchanged, 135-172 → 139-172.
 8. **Probe: errno and the last error across a flush** (`probe287plan\bench\le.cpp`):
    - A flush that succeeds leaves `GetLastError()` and `errno` as they were, in both runtimes.
    - A flush that fails (stdout's handle closed) returns -1 and sets `errno` 9 (EBADF) and last error 6 (ERROR_INVALID_HANDLE).
@@ -134,12 +139,13 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
    - "Own" means the target address lies in the compiler's executable image, `[&__ImageBase, &__ImageBase + SizeOfImage)`. SizeOfImage is read once from the image's PE header. The table's copies are the only C in the image.
    - The test is on the address, so it also covers calls through a C function's value (`IR_CALL_INDIRECT`), `ucrtbase.dll`'s and `kernel32.dll`'s functions, and the unit tests' `--c-library` DLLs.
    - Before the call, the compiler's `stdout` and `stderr` are flushed. After it, `ucrtbase.dll`'s `stdout` and `stderr` are flushed.
-   - So stdout's bytes come out in program order whether stdout is a console, a file or a pipe (Facts 4-5). The `exit` case is fixed too: nothing of the compiler's is pending when a library ends the process (Fact 4).
+   - So stdout's bytes come out in program order whether stdout is a console, a file or a pipe (Facts 4-5). The `exit` case is fixed too: nothing of the compiler's is pending when a library ends the process (Fact 4). What the compiler would do at its exit, the diagnostics found so far among it, is Decision 7's.
    - stderr is unbuffered in both runtimes by default (Fact 5). It is flushed anyway because a program may `setvbuf` it, and the cost is the same lock and check.
 2. **`kernel32.dll`'s calls are included.**
    - A narrower test, which leaves out `kernel32`/`kernelbase`/`ntdll`, would match a built program just as well: there a raw `WriteFile` is unordered with the buffered `printf` too. But it needs three more ranges.
-   - The cost is about 11 ns per call on empty buffers (Fact 7). That is about +30% for a loop that does nothing but call `kernel32`, and nothing for calls of the compiler's own copies. Basic's hot calls are all the compiler's own (`putchar`, `memmove`, `memset`, `malloc`). Its `kernel32` calls are file, environment and process calls, which cost microseconds themselves.
-   - A flush that has bytes to write costs one `WriteFile` (~1 µs). That happens only on the first such call after the code printed something.
+   - The cost, with nothing printed since the last such call, is 25-40 ns per call (Fact 7, measured again after the change): about +75-100% for a loop that does nothing but call `kernel32`, and nothing for calls of the compiler's own copies. Basic's hot calls are all the compiler's own (`putchar`, `memmove`, `memset`, `malloc`). Its `kernel32` calls are file, environment and process calls, which cost microseconds themselves.
+   - A flush that has bytes to write costs one `WriteFile`: about 1 µs a line to a pipe, 2 µs to a file. That happens on every such call after which the code printed something, so code that prints between system or library calls in a loop writes each line on its own: a `printf` and a `GetCurrentProcessId` per iteration go from about 150 to about 1,100 ns per iteration to a pipe, and to about 1,950 to a file (Fact 7). Walking a directory and printing each name, or logging while writing a file with Basic's `file.rig`, is such a loop.
+   - The maintainer kept this design after the review and asked for the cost to be stated (in `os.h` and the PR). The narrower test, which skips `kernel32`, `kernelbase` and `ntdll`, would also lose a side benefit: a `#run`'s code, or an interpreted program, that `printf`s and then calls `ExitProcess` keeps the line, as the built program does (there `ucrtbase.dll` flushes its streams as it's unloaded), where before the change it was lost.
 3. **Only `ucrtbase.dll`, not `msvcrt.dll` or a DLL's own static runtime.**
    - The goal is the built program's order. In a built program, Rig's `printf` and a library's C share `ucrtbase.dll`'s one stdout, so that is the one stream to keep in step with.
    - A DLL built against `msvcrt.dll` (older MinGW) is buffered on its own in a built program too. So is a DLL with its own static runtime (`/MT`), whose buffer nothing outside it can even reach (its `fflush` isn't exported).
@@ -156,15 +162,22 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
    - **`setvbuf(_IONBF)` on ucrtbase's stdout:** this changes a library's own buffering for its whole life, every `puts` becoming a `WriteFile`, and a library may set its own. It still needs the before-flush.
    - **The dynamic C runtime for the compiler:** LLVM's release libraries are `/MT` (`build.bat:111-112`, LNK2038). `rig.exe` would then need `vcruntime140.dll`, which Windows doesn't ship. Spec 10.8 `:6154` says the compiler links its C runtime statically; 10.6 is about the programs Rig builds.
    - **`fflush(NULL)` in ucrtbase:** 127 ns per call (Fact 7), and it flushes the library's files too.
-   - **A peek at buffered bytes before flushing (`_get_stream_buffer_pointers`):** saves a few ns per call and adds reliance on stream internals. Not worth it at 11 ns.
+   - **A peek at buffered bytes before flushing (`_get_stream_buffer_pointers`):** saves a few ns per call and adds reliance on stream internals. Not worth it at 25-40 ns.
 6. **Not changed:** the crash hook. It still flushes only the compiler's streams. After each returned call ucrtbase's buffers are empty, so only the crashing call's own unflushed output is lost, as it would be in a built program. Flushing ucrtbase from inside a crash in a library could deadlock on the lock the library holds.
+7. **A library's `exit` does the compiler's exit work.** Found by the review, and older than this change: the compiler registers its exit work (`diag_print_at_exit`'s handler, which prints the diagnostics found so far, spec 7.8) with its static C runtime's `atexit`. A library's `exit` is `ucrtbase.dll`'s, which runs only `ucrtbase.dll`'s own table, so a compile with errors ended by a library's `exit` printed none of them, with the library's status.
+   - Probed (a static-runtime program, `-fms-runtime-lib=static`): `ucrtbase.dll` exports `_crt_atexit`, not `atexit`. A handler added there runs on `ucrtbase.dll`'s `exit` only: not on the static runtime's `exit`, a return from `main`, `ExitProcess`, `ucrtbase.dll`'s `_exit` or its `quick_exit`.
+   - So the first call of C outside the image (`os_before_c_call`), which looks `ucrtbase.dll`'s streams up, also adds a handler with its `_crt_atexit`. The handler flushes `ucrtbase.dll`'s stdout and stderr, so what the library wrote before its `exit` comes out before the diagnostics, then calls the compiler's `_cexit`: the static runtime's exit work without the end of the process, its `atexit` table (the diagnostics), then its streams flushed and closed. `ucrtbase.dll`'s `exit` then ends the process with the library's status.
+   - Nothing runs twice: the compiler's own exits never run `ucrtbase.dll`'s table, and `_cexit` empties the static runtime's table as it runs it. `print_at_exit` clears its pointer first too.
+   - `ExitProcess`, `_Exit` and `quick_exit` print no diagnostics, the compiler's own as well as a library's, as spec 7.8 promises them only for `exit`.
+   - Linux needs nothing: the compiler and every library share glibc's `exit`, which runs the compiler's `atexit` handlers.
+   - A library built with `msvcrt.dll`, or its own static runtime, still ends the compiler without the diagnostics (Decision 3). The spec says so.
 
 ## Review Focus
 
 1. **Rig code reading `GetLastError()` or `errno` after a failing C call, with a `printf` between.** Basic does this in its file procedures: `CreateFileW`, then `GetLastError`. A flush must never change what it reads, including when the flush itself fails. Pinned in Step 1 by the `--c-call-keeps-errors` child, whose flushes fail on purpose.
 2. **The compiler's own copies keep their buffering.** `printf` in a loop must not become a `WriteFile` per call. Pinned in Step 1: `os_before_c_call` is false for the table's `printf`, `putchar` and `memcpy`. The reviewer also checks that `interp_call_c` calls it once per call and nothing else flushes.
 3. **A call through a C function's value** (`through := say; through(...)`), not only a direct call. Pinned in Step 1's case, line 6.
-4. **A library that ends the process** (`exit` in a library, or a library calling ucrtbase's `exit`). What the code printed before must come out. Pinned in Step 1's case: `main` ends with `leave("8 leave", 3)`, `expected.exit` 3, and the interpreted run must print every line.
+4. **A library that ends the process** (`exit` in a library, or a library calling ucrtbase's `exit`). What the code printed before must come out. Pinned in Step 1's case: `main` ends with `leave("8 leave", 3)`, `expected.exit` 3, and the interpreted run must print every line. The diagnostics found so far must come out too, after what the library wrote: pinned by Task 2's `library_exit_test`.
 5. **Linux and the console are untouched.** On Linux `os_before_c_call` is false. On a console nothing pends, so the flushes find empty buffers. The reviewer checks that Linux's `os_after_c_call` is never reached. Fact 9 shows Linux in order before the change.
 
 ---
@@ -263,16 +276,26 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
   - **`tests/unit/test_os.cpp`, `TEST(c_call_flushes_keep_errno_and_the_last_error)`,** `#ifdef _WIN32` only. It runs `unit_tests_path(&a)` with `--c-call-keeps-errors` through `os_run`, as `touching_reserved_addresses_faults` does (`:1441-1463`). Expected:
     - `CHECK_EQ(result.exit_code, 0)`;
     - `CHECK_STR(result.out, "")`;
-    - `CHECK_STR(result.err, "apart 1; own flush failed 1, last error 2, errno 2; ucrtbase flush failed 1, last error 2, errno 2\n")`.
+    - `CHECK_STR(result.err, ...)`, two lines, one for each round of the helper:
+      - `"stderr: apart 1; own flush failed 1, last error 2, errno 2; ucrtbase flush failed 1, last error 2, errno 2
+"`;
+      - `"stdout: apart 1; own flush failed 1, last error 2, errno 2; ucrtbase flush failed 1, last error 2, errno 2
+"`.
   - **`tests/unit/unit.cpp`, helper mode `--c-call-keeps-errors`,** inside `#ifdef _WIN32`. Its comment says the flushes fail on purpose, so that a restore is what keeps the values. In order:
-    1. Look up ucrtbase's `puts`, `ferror`, `__acrt_iob_func` and `_errno` with `GetProcAddress(LoadLibraryW(L"ucrtbase.dll"), ...)`.
-    2. `printf("own\n")`, then ucrtbase's `puts("ucrtbase")`. stdout is `os_run`'s pipe, so both lines stay buffered.
-    3. `CloseHandle(GetStdHandle(STD_OUTPUT_HANDLE))`: both runtimes' fd 1 is that handle, so both flushes will fail.
-    4. `SetLastError(2); errno = 2; *ucrt_errno() = 2;`
-    5. `bool apart = os_before_c_call(os_find_c_function(str("GetCurrentProcessId")));` Then record `GetLastError()`, `errno` and `ferror(stdout) != 0`.
-    6. `SetLastError(2);` then `os_after_c_call();` Then record `GetLastError()`, `*ucrt_errno()` and ucrtbase's `ferror(__acrt_iob_func(1)) != 0`.
-    7. Write the line the test expects with `fprintf(stderr, ...)`, using `%d` for `apart` and the `ferror` flags, and `%lu`/`%d` for the rest. Return 0.
-    - The test's `CHECK_STR` on stderr expects that line.
+    1. Look up ucrtbase's `fputs`, `setvbuf`, `ferror`, `__acrt_iob_func` and `_errno` with `GetProcAddress(LoadLibraryW(L"ucrtbase.dll"), ...)`, each into a variable of its function pointer's type.
+    2. `DuplicateHandle` the stderr handle into `report`, which the lines the test expects are written through at the end, as stderr's own handle is about to be closed.
+    3. Make both runtimes' stderr fully buffered (`setvbuf(..., _IOFBF, 512)`). stdout is `os_run`'s pipe, so it is already.
+    4. Two rounds, stderr first, then stdout. In each:
+       - `fputs("own
+", ...)` into the compiler's stream and ucrtbase's `fputs("ucrtbase
+", ...)` into ucrtbase's, so a line waits in each buffer;
+       - `CloseHandle` of the stream's standard handle (`STD_ERROR_HANDLE`, then `STD_OUTPUT_HANDLE`): both runtimes' fd is that handle, so both flushes fail;
+       - `SetLastError(2); errno = 2; *ucrt_errno() = 2;`
+       - `bool apart = os_before_c_call(os_find_c_function(str("GetCurrentProcessId")));` Then record `GetLastError()`, `errno` and `ferror(own) != 0`;
+       - `SetLastError(2);` then `os_after_c_call();` Then record `GetLastError()`, `*ucrt_errno()` and ucrtbase's `ferror(...) != 0`. ucrtbase's `errno` is still 2: the first flush touched only the compiler's streams;
+       - append the round's line, `"NAME: apart %d; own flush failed %d, last error %lu, errno %d; ucrtbase flush failed %d, last error %lu, errno %d
+"`, to a buffer.
+    5. `WriteFile` the buffer to `report`. Return 0.
   - **The test's header list** (`test_os.cpp:2-5`) gets `--c-call-keeps-errors`.
   - **`tests/unit/test_interp.cpp`, `TEST(interpret_mode_leaves_c_output_buffered)`** (Fact 10). The program and the Linux half stay as they are.
     - On Windows it expects `"ab"`: `GetStdHandle` is `kernel32`'s, so the call flushes the compiler's stdout first (Decision 2), and `"a"` goes out before `WriteFile`'s `"b"`. On Linux it still expects `"ba"`. So the `CHECK_STR(r.out, ...)` takes the host's string, set in the existing `#ifdef _WIN32` branches.
@@ -364,6 +387,16 @@ Probes used `C:\dev\rig\bin\rig.exe` and `bin\unit-tests.exe` (release builds of
 
 - [ ] **Step 8: Release builds on both hosts** (`build.bat release`, `./build.sh release`), with the three test commands each: all pass.
 
+### Task 2: A library's `exit` prints the diagnostics found so far (Decision 7)
+
+**Files:**
+- Modify: `src/os_windows.cpp` (`os_before_c_call`, the `ucrtbase.dll` lookup, the handler `os_exit_through_ucrtbase`), `src/os.h`, `src/diag.cpp` (`print_at_exit`'s comment), `src/interp.h`, `docs/rig-spec.md` (7.8's **Ending the compiler**, 10.8's `exit` sentence).
+- Test: `tests/runner.cpp`, `library_exit_test`, run twice, with `rig check` and with `bin/unit-tests --interpret`.
+
+- [ ] **Step 1: The failing test.** `library_exit_test` builds `.build/tests/c-link/leave.dll` (`libleave.so`) from a `rig_test_leave(line, status)` that `puts`es its line and calls the C runtime's `exit`, and checks a program with a type error whose constant's `#run` prints `p` and calls it. stdout and stderr are one pipe (`os_run_merged`), which must hold `p`, `bye`, then the type error, with status 4. On Windows both runs fail before the fix (the error is missing); on Linux both pass.
+- [ ] **Step 2: The handler** (Decision 7), then the comments and the spec.
+- [ ] **Step 3:** Mutation: the handler without its `ucrtbase.dll` flushes prints `bye` after the error, which the test catches. Then both hosts, debug and release.
+
 ## Questions for the maintainer
 
-None. The issue's "Expected" settles the two choices that could have been the maintainer's: the target is the built program's order, so only `ucrtbase.dll` is flushed (Decision 3); and the narrower flush that skips `kernel32` buys about 11 ns per call at the cost of more code (Decision 2). Both are open to a different call in review.
+None. The issue's "Expected" settles the two choices that could have been the maintainer's: the target is the built program's order, so only `ucrtbase.dll` is flushed (Decision 3); and the narrower flush that skips `kernel32` buys 25-40 ns per call, and a write per line for code that prints between system calls, at the cost of more code and of `ExitProcess` keeping what `printf` wrote (Decision 2). After the review the maintainer kept the design, with its cost documented, and asked for Decision 7's fix in this PR.
