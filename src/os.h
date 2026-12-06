@@ -387,22 +387,27 @@ void *os_find_c_function(String name);
 // functions, into ucrtbase.dll's. When f lies outside the compiler's own
 // executable image, where the only C is its own copies
 // (interp_c_functions.cpp's table), this flushes the compiler's stdout,
-// then its stderr, and gives true: the caller then calls
-// os_after_c_call once the call returns. kernel32.dll's functions count as
-// another runtime's too, which costs some 25 ns a call (two flushes of
-// empty buffers in each runtime, errno and the last error kept) and needs
-// no list of the system's DLLs: a raw WriteFile then comes out after what
-// printf wrote before it. The compiler's own copies are called with
-// nothing flushed (false), so printf in a loop keeps its buffering. A
-// flush can fail, on a closed stdout, and set errno and the thread's last
-// error, which Rig code may read after the call: both are left as they
-// were. The first such call also adds a handler to ucrtbase.dll's exit
-// table, so that a library's C calling ucrtbase.dll's exit does the
-// compiler's exit work first, as the compiler's own exit would: the
-// diagnostics found so far printed (diag_print_at_exit, spec 7.8), the
-// compiler's streams flushed. On Linux the compiler and every library
-// share glibc's one set of streams, and its one exit, so nothing needs
-// doing: always false.
+// then its stderr, and gives true: the caller then calls os_after_c_call
+// once the call returns. kernel32.dll's functions count as another
+// runtime's too, which needs no list of the system's DLLs: a raw WriteFile
+// then comes out after what printf wrote before it, and ExitProcess keeps
+// what printf wrote, as in the built program. Each such call pays for it:
+// with nothing printed since the last one, some 25-40 ns (two flushes of
+// empty buffers in each runtime, errno and the last error kept); when the
+// code printed between two of them, the write of what it printed, so code
+// that prints a line and calls a system or library function in a loop
+// writes each line on its own, about 1 us a line to a pipe and 2 us to a
+// file where a buffered line costs some 150 ns. The compiler's own copies
+// are called with nothing flushed (false), so printf in a loop keeps its
+// buffering. A flush can fail, on a closed stdout, and set errno and the
+// thread's last error, which Rig code may read after the call: both are
+// left as they were. The first such call also adds a handler to
+// ucrtbase.dll's exit table, so that a library's C calling ucrtbase.dll's
+// exit does the compiler's exit work first, as the compiler's own exit
+// would: the diagnostics found so far printed (diag_print_at_exit, spec
+// 7.8), the compiler's streams flushed. On Linux the compiler and every
+// library share glibc's one set of streams, and its one exit, so nothing
+// needs doing: always false.
 bool os_before_c_call(const void *f);
 
 // Called after a C call os_before_c_call gave true for: on Windows,
