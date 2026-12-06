@@ -1,0 +1,1 @@
+rig: error: workspace 'program': cannot copy '@PROJECT@/lib/greet.dll' to 'blocked/greet.dll': @WRITE_DIRECTORY@

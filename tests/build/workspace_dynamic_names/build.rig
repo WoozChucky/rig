@@ -1,0 +1,23 @@
+// Workspaces whose build options name libraries to link dynamically (spec
+// 7.9), judged as rig build's --dynamic words are, once each workspace's
+// program has checked. The typo workspace names a library its program
+// doesn't declare: a mistake, said in --dynamic's words with the workspace
+// named, before its top-level #run runs, and it builds nothing. The fine
+// workspace after it is still built, and rig exits 1. Its names are no
+// mistake: `all`, though its program links no library, and glfw, which
+// only a branch not taken (#if false) declares.
+#import "Compiler";
+
+#run {
+    typo := create_workspace("typo");
+    o := get_build_options(typo);
+    o.dynamic = string.["rayblib"];
+    set_build_options(typo, o);
+    add_build_file(typo, "typo.rig");
+
+    fine := create_workspace("fine");
+    f := get_build_options(fine);
+    f.dynamic = string.["all", "glfw"];
+    set_build_options(fine, f);
+    add_build_file(fine, "fine.rig");
+}

@@ -1,0 +1,17 @@
+// A build program whose workspace's dynamic library can't be copied beside
+// its executable (spec 7.9, 10.1): lib/greet, linked dynamically as the
+// build options ask, is copied into blocked/, where a directory has the
+// copy's name (blocked/greet.dll, blocked/libgreet.so). The copy fails
+// once the program is linked, said as rig's own error with the workspace
+// named first, as a build program's workspaces may each have copies, and
+// rig exits with 1.
+#import "Compiler";
+
+#run {
+    w := create_workspace("program");
+    o := get_build_options(w);
+    o.output_name = "blocked/main";
+    o.dynamic = string.["greet"];
+    set_build_options(w, o);
+    add_build_file(w, "program.rig");
+}

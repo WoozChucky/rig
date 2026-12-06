@@ -1,0 +1,1 @@
+rig: error: workspace 'main': two libraries would be copied as './out/0/libshared.so': @PROJECT@/modules/a/lib/libshared.so, by workspace 'one', and @PROJECT@/modules/b/lib/libshared.so

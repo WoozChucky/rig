@@ -1,0 +1,9 @@
+// Workspace first's program: a function of lib/shared.
+shared :: #library "lib/shared";
+
+shared_twice :: (x: s32) -> s32 #foreign shared;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("%d\n", shared_twice(21));
+}

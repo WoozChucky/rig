@@ -1,0 +1,6 @@
+// Module b's library, lib/shared, a file of the name module a's has.
+b_value :: () -> s32 #foreign shared;
+
+#scope_module
+
+shared :: #library "lib/shared";

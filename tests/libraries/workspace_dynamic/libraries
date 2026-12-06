@@ -1,0 +1,3 @@
+lib/adder both lib/adder.c
+lib/stays both lib/stays.c
+modules/doubler/lib/doubler both modules/doubler/lib/doubler.c soname=libdoubler.so.2

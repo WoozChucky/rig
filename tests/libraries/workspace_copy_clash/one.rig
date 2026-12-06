@@ -1,0 +1,8 @@
+// The program of workspaces one and same: module a's library's function.
+#import "a";
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("%d\n", a_value());
+}

@@ -1,0 +1,12 @@
+// Workspace one's program: a function of each of its libraries, lib/shared
+// and lib/greet.
+shared :: #library "lib/shared";
+greet :: #library "lib/greet";
+
+shared_value :: () -> s32 #foreign shared;
+greet_twice :: (x: s32) -> s32 #foreign greet;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("%d %d\n", shared_value(), greet_twice(21));
+}
