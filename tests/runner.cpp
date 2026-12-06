@@ -7971,29 +7971,35 @@ static String output_beside_directory_test(Arena *a, String rig) {
 }
 
 // How output_directory_not_made_test's build fails: its directory can't
-// be made, or the program has a type error, or a top-level #run fails, or
-// it has an error found when it is lowered.
-enum Not_Made { NOT_MADE_BLOCKED, NOT_MADE_CHECK_FAILS, NOT_MADE_RUN_FAILS, NOT_MADE_LOWER_FAILS };
+// be made, under a file or, on Linux, through a link to nothing, or the
+// program has a type error, or a top-level #run fails, or it has an error
+// found when it is lowered.
+enum Not_Made { NOT_MADE_BLOCKED, NOT_MADE_DANGLING, NOT_MADE_CHECK_FAILS, NOT_MADE_RUN_FAILS, NOT_MADE_LOWER_FAILS };
 
 // rig build main.rig -o file.txt/prog --quiet (NOT_MADE_BLOCKED), where
-// file.txt is a file, or rig build main.rig -o later/prog of a program
-// with a type error (NOT_MADE_CHECK_FAILS), whose top-level #run fails
-// once it has checked (NOT_MADE_RUN_FAILS), or that calls create_workspace
-// at run time, an error lowering finds (NOT_MADE_LOWER_FAILS), in
+// file.txt is a file, on Linux rig build main.rig -o dang/prog --quiet
+// (NOT_MADE_DANGLING), where dang is a link to nowhere, or rig build
+// main.rig -o later/prog of a program with a type error
+// (NOT_MADE_CHECK_FAILS), whose top-level #run fails once it has checked
+// (NOT_MADE_RUN_FAILS), or that calls create_workspace at run time, an
+// error lowering finds (NOT_MADE_LOWER_FAILS), in
 // .build/tests/output-not-made (emptied first). Blocked, the program's
 // directory can't be made: rig must exit 1, print nothing on stdout, and
 // on stderr "rig: error: cannot create 'file.txt': " then the system's
 // reason, on no second line; and since that directory is made before
-// anything is written, make no .build. A program with errors must have
-// them said (main.rig:1:..., or main.rig:2:... for the call), exit 1, and
-// make neither later nor .build: its directory is made only once it has
-// compiled, its #runs run and it has lowered.
+// anything is written, make no .build. Through the link, which mkdir
+// doesn't follow and stat can't, stderr must be exactly "rig: error:
+// cannot create 'dang': Not a directory", and dang must still be a link to
+// nowhere. A program with errors must have them said (main.rig:1:..., or
+// main.rig:2:... for the call), exit 1, and make neither later nor .build:
+// its directory is made only once it has compiled, its #runs run and it
+// has lowered.
 static String output_directory_not_made_test(Arena *a, String rig, Not_Made how) {
-    bool blocked = how == NOT_MADE_BLOCKED;
+    bool blocked = how == NOT_MADE_BLOCKED, dangling = how == NOT_MADE_DANGLING;
     String dir = str(".build/tests/output-not-made");
     String why = fresh_test_directory(a, dir);
     if (why.count) return why;
-    String source = str(how == NOT_MADE_BLOCKED       ? "main :: () { }\n"
+    String source = str(blocked || dangling           ? "main :: () { }\n"
                         : how == NOT_MADE_CHECK_FAILS ? "main :: () { x: int = \"s\"; }\n"
                         : how == NOT_MADE_RUN_FAILS   ? "#run { a : [1]int; i := 2; a[i] = 0; }\nmain :: () { }\n"
                                                       : "#import \"Compiler\";\nmain :: () { w := create_workspace(\"g\"); }\n");
@@ -8001,28 +8007,42 @@ static String output_directory_not_made_test(Arena *a, String rig, Not_Made how)
     if (written && blocked) {
         written = write_test_file(string_printf(a, STR_FMT "/file.txt", STR_ARG(dir)), str("a file, not a directory\n"));
     }
+    String link = string_printf(a, STR_FMT "/dang", STR_ARG(dir));
+#ifndef _WIN32
+    if (written && dangling) written = symlink("nowhere", string_cstr(a, link)) == 0;
+#endif
     if (!written) {
         return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
                              STR_ARG(os_error_message(a)));
     }
     Process_Result built = {};
-    bool started = blocked ? build_quietly_into(a, rig, dir, "file.txt/prog", &built, &why)
-                           : run_rig_in(a, rig, dir, &built, &why, "build", "main.rig", "-o", "later/prog");
+    bool started = blocked    ? build_quietly_into(a, rig, dir, "file.txt/prog", &built, &why)
+                   : dangling ? build_quietly_into(a, rig, dir, "dang/prog", &built, &why)
+                              : run_rig_in(a, rig, dir, &built, &why, "build", "main.rig", "-o", "later/prog");
     if (!started) return why;
-    if (built.exit_code != 1) {
-        return with_stderr(
-            a, string_printf(a, "rig build exited with " STR_FMT ", expected 1", STR_ARG(exit_code_text(a, built.exit_code))),
-            built.err);
-    }
-    if (built.out.count) return first_difference(a, "rig build's stdout", {}, built.out);
-    const char *expected = blocked                        ? "rig: error: cannot create 'file.txt': "
-                           : how == NOT_MADE_LOWER_FAILS ? "main.rig:2:"
-                                                         : "main.rig:1:";
-    bool second_line = false;
-    line_of(built.err, 1, &second_line);
-    if (!starts_with(built.err, expected) || (blocked && second_line)) {
-        return string_printf(a, "stderr: expected \"%s...\"%s, got \"" STR_FMT "\"", expected,
-                             blocked ? " and no line after it" : "", STR_ARG(built.err));
+    if (dangling) {
+        why = expect_result(a, "rig build", &built, 1, {}, str("rig: error: cannot create 'dang': Not a directory\n"));
+        if (why.count) return why;
+        if (os_file_kind(link) != FILE_KIND_LINK || os_file_exists(link)) {
+            return str("rig build changed dang, or made what it leads to");
+        }
+    } else {
+        if (built.exit_code != 1) {
+            return with_stderr(a,
+                               string_printf(a, "rig build exited with " STR_FMT ", expected 1",
+                                             STR_ARG(exit_code_text(a, built.exit_code))),
+                               built.err);
+        }
+        if (built.out.count) return first_difference(a, "rig build's stdout", {}, built.out);
+        const char *expected = blocked                        ? "rig: error: cannot create 'file.txt': "
+                               : how == NOT_MADE_LOWER_FAILS ? "main.rig:2:"
+                                                             : "main.rig:1:";
+        bool second_line = false;
+        line_of(built.err, 1, &second_line);
+        if (!starts_with(built.err, expected) || (blocked && second_line)) {
+            return string_printf(a, "stderr: expected \"%s...\"%s, got \"" STR_FMT "\"", expected,
+                                 blocked ? " and no line after it" : "", STR_ARG(built.err));
+        }
     }
     const char *made[] = {"later", ".build"};
     for (const char *name : made) {
@@ -12092,6 +12112,10 @@ int main(int argc, char **argv) {
     }
     report("rig build -o under a file: cannot create, nothing written",
            output_directory_not_made_test(&a, rig, NOT_MADE_BLOCKED), &passed, &failed);
+    if (!HOST_IS_WINDOWS) {
+        report("rig build -o through a link to nothing: cannot create, not a directory",
+               output_directory_not_made_test(&a, rig, NOT_MADE_DANGLING), &passed, &failed);
+    }
     report("rig build -o of a program with errors makes no directory",
            output_directory_not_made_test(&a, rig, NOT_MADE_CHECK_FAILS), &passed, &failed);
     report("rig build -o of a program whose top-level #run fails makes no directory",
