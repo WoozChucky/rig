@@ -2452,10 +2452,10 @@ static String interpreted_build_program_test(Arena *a, String unit_tests) {
 // --link NOT_LINKED (when `link`), then --dynamic NAME (when `dynamic`): its
 // build options decide what -o, --no-bounds-checks and --dynamic would, and
 // a workspace can't be given an object to link yet, so rig refuses them,
-// once the program has checked. PRINTING_BUILD_PROGRAM,
-// which checks clean, must be refused before its top-level #run runs, exit
-// 2: its stdout and stderr in one pipe are the line its expression #run
-// printed while checking, then the first given's refusal: -o's, else
+// once the program has checked. PRINTING_BUILD_PROGRAM, which checks
+// clean, must be refused before its top-level #run runs, exit 2: its
+// stdout and stderr in one pipe are the line its expression #run printed
+// while checking, then the first given's refusal: -o's, else
 // --no-bounds-checks', else --link's, else --dynamic's. With `has_errors`,
 // tests/errors/build_type_error.rig's errors come first, and alone: its
 // .err, exit 1, and no refusal after. Apart, stdout must be what was

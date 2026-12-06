@@ -63,10 +63,11 @@ static void write_build_file(Arena *a, String dir, const char *subdirectory, con
 
 TEST(compiler_procedures_make_workspaces) {
     // Three workspaces, in the order made: the first with its options set,
-    // its dynamic names kept in order, and two files, each the path as given resolved against the build
-    // program's directory, in the order added; the second as
-    // create_workspace leaves it; the third named "", a name as any other.
-    // Each keeps where the call that made it is: the callee's name.
+    // its dynamic names kept in order, and two files, each the path as
+    // given resolved against the build program's directory, in the order
+    // added; the second as create_workspace leaves it; the third named "",
+    // a name as any other. Each keeps where the call that made it is: the
+    // callee's name.
     Arena a = arena_make();
     String dir = compiler_test_directory(&a, "compiler_procedures_make_workspaces");
     write_build_file(&a, dir, "src", "src/main.rig", "main :: () {}\n");

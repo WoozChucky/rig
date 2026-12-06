@@ -406,8 +406,8 @@ static String scope_name(Ast_File *tree, s32 file) {
     return scope < tree->scopes.count ? tree->scopes[scope].name : str("program");
 }
 
-// Whether the --dynamic word `word` names the library `name` declared in
-// the scope `scope`: NAME names a library of that name in any scope, and
+// Whether the word `word`, a --dynamic word or a workspace's dynamic name,
+// names the library `name` declared in the scope `scope`: NAME names a library of that name in any scope, and
 // MODULE.NAME the one in MODULE's, `program` being the program's own.
 static bool dynamic_word_names(String word, String scope, String name) {
     for (s64 i = 0; i < word.count; i++) {
@@ -420,7 +420,8 @@ static bool dynamic_word_names(String word, String scope, String name) {
 
 // Whether a library `word` names is declared in a branch of some top-level
 // #if of the files read, taken or not (a branch not taken declares it for
-// another system), at any depth: so one command line serves every system.
+// another system), at any depth: so one command line, or one build
+// program's dynamic names, serves every system.
 // The branches are walked as checker.cpp's check_in_a_branch walks them,
 // the nested #ifs through a worklist and an else #if chain along a loop. A
 // file only a branch not taken would load isn't read, so what it declares
@@ -569,14 +570,15 @@ static String dynamic_choice_shown(Arena *a, Dynamic_Words dynamic, String scope
 //   there's no dynamic library 'lib/fast': lib/libfast.so isn't an ELF shared library; #library,dynamic links only a dynamic one
 //
 // A library is static when it has a static file, else dynamic; a
-// #library,dynamic or system one is always dynamic. Each --dynamic word,
-// in order, makes dynamic: `all`, every library with a dynamic file (one
-// without stays static); NAME, every library of that name in any scope,
-// unless they're in two scopes or more, which is a mistake; MODULE.NAME,
-// the one in MODULE's scope (program's for the program's own). A word
-// that names nothing is a mistake too, unless some top-level #if's branch
-// of the files read declares such a library (branch_declares_library):
-// then it's taken, for another system's command line, and changes nothing.
+// #library,dynamic or system one is always dynamic. Each word, a --dynamic
+// word or a workspace's dynamic name, in order, makes dynamic: `all`,
+// every library with a dynamic file (one without stays static); NAME,
+// every library of that name in any scope, unless they're in two scopes or
+// more, which is a mistake; MODULE.NAME, the one in MODULE's scope
+// (program's for the program's own). A word that names nothing is a
+// mistake too, unless some top-level #if's branch of the files read
+// declares such a library (branch_declares_library): then it's taken, for
+// another system's command line or build, and changes nothing.
 // The same word twice, or `all` beside others, is no mistake. A library a
 // word names that has no dynamic file is a mistake. A mistake is said in
 // *error, the first word's, alone, without "rig: error: ":
