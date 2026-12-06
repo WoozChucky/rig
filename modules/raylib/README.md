@@ -38,7 +38,7 @@ A `#run` calls raylib's functions while compiling, through the dynamic library, 
 RED_HSV :: #run ColorToHSV(RED);
 ```
 
-A function that needs a window, or the OpenGL context one makes, would open it while compiling: leave those to `main`. `rig check` reads no library file unless a `#run` calls raylib. On Windows, the lines raylib logs while compiling (its `INFO` and `WARNING` lines, from `TraceLog`, `LoadImage` and the like) can come out of order with what the `#run`'s own `printf`s print, as raylib's DLL writes through another C runtime's buffer than the compiler's (issue #287); a built program's are in order.
+A function that needs a window, or the OpenGL context one makes, would open it while compiling: leave those to `main`. `rig check` reads no library file unless a `#run` calls raylib.
 
 ## Its names
 

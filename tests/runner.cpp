@@ -2004,14 +2004,16 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
 // Linux): a volatile local read after each call keeps every frame, so no
 // optimisation makes it a loop. The process dies of the overflow, with the
 // status it has with no crash hook (os_flush_streams_on_crash), and never
-// prints "lost". On Windows the hook's filter flushes C's streams first,
-// in what is left of the stack past its guard page, so "kept" comes out,
-// and the status is the overflow's, 0xC00000FD: a filter that faulted
-// again there would lose "kept", or give another status. On Linux the
-// hook's handler has no stack to run on, so the process dies of SIGSEGV
-// with nothing flushed: stdout is empty (spec 10.8). No core file lands in
-// the repository there: the child inherits a soft core limit of 0, put
-// back once it ends.
+// prints "lost". On Windows "kept" comes out whatever the hook's filter
+// does: rig_test_recurse is a --c-library DLL's function, not the
+// compiler's own copy, so the compiler's stdout is flushed before the call
+// (os_before_c_call). What the Windows half pins is the status, the
+// overflow's, 0xC00000FD: the filter runs in what is left of the stack
+// past its guard page, flushing C's streams, and a filter that faulted
+// again there would give another status. On Linux the hook's handler has
+// no stack to run on, so the process dies of SIGSEGV with nothing flushed:
+// stdout is empty (spec 10.8). No core file lands in the repository there:
+// the child inherits a soft core limit of 0, put back once it ends.
 static String c_stack_overflow_test(Arena *a, String unit_tests) {
     String why = {};
     String recurse_c = c_link_file(a, "recurse.c",

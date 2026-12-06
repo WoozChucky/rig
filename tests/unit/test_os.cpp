@@ -2,7 +2,7 @@
 // this same program, bin/unit-tests, with the helper flags of unit.cpp
 // (--echo-args, --echo-crt-args, --echo-stdin, --cwd, --fail-with,
 // --interleave, --spam, --sleep, --close-and-sleep, --spawn-sleeper,
-// --touch-reserved, --crash-after-two-hooks).
+// --touch-reserved, --crash-after-two-hooks, --c-call-keeps-errors).
 
 #include "test.h"
 
@@ -1515,6 +1515,69 @@ TEST(crash_hook_installed_twice_flushes_and_dies_of_the_fault) {
     array_free(&argv);
     arena_free(&a);
 }
+
+TEST(os_before_c_call_tells_the_compilers_own_c_from_the_rest) {
+    // On Windows, the compiler's own copies of C's functions, the ones
+    // interp_c_functions.cpp's table gives (printf, putchar, memcpy), are
+    // called with nothing flushed, so printf in a loop keeps its buffering:
+    // os_before_c_call is false for them, and for any other code in the
+    // compiler's image, its own. A function of kernel32.dll or of
+    // ucrtbase.dll, another C runtime, is outside that image: the
+    // compiler's streams are flushed before it and true says ucrtbase's
+    // are to be flushed after (os_after_c_call), so what it prints comes
+    // out in order with what the compiler's copies buffered. On Linux the
+    // compiler and every library share glibc's streams, so it's false for
+    // glibc's own functions too.
+#ifdef _WIN32
+    const char *own[] = {"printf", "putchar", "memcpy"};
+    for (const char *name : own) {
+        void *f = interp_c_library_function(str(name));
+        CHECK(f != nullptr);
+        CHECK(!os_before_c_call(f));
+    }
+    const char *apart[] = {"GetCurrentProcessId", "_getpid"};  // kernel32.dll's, ucrtbase.dll's
+    for (const char *name : apart) {
+        void *f = os_find_c_function(str(name));
+        CHECK(f != nullptr);
+        CHECK(os_before_c_call(f));
+        os_after_c_call();
+    }
+    CHECK(!os_before_c_call((const void *)&os_before_c_call));
+#else
+    CHECK(!os_before_c_call(os_find_c_function(str("puts"))));
+    CHECK(!os_before_c_call(os_find_c_function(str("getpid"))));
+#endif
+}
+
+#ifdef _WIN32
+TEST(c_call_flushes_keep_errno_and_the_last_error) {
+    // A child leaves a line in each runtime's stderr buffer, the
+    // compiler's and ucrtbase.dll's, closes the handle under them, so both
+    // flushes fail, which sets errno and the last error (EBADF,
+    // ERROR_INVALID_HANDLE), and sets both to 2 before each: the flushes
+    // around a C call must leave them as they were, since Rig code reads
+    // GetLastError() and errno after a failing C call, with a printf
+    // between. Then the same with each runtime's stdout. It prints, on
+    // stderr, for each stream, that kernel32's function is apart, that each
+    // flush did fail (ferror), so that stream was flushed, and the values
+    // it read after each.
+    Arena a = arena_make();
+    Array<String> argv = {};
+    array_add(&argv, unit_tests_path(&a));
+    array_add(&argv, str("--c-call-keeps-errors"));
+    Process_Result result = {};
+    CHECK(os_run(&a, argv, &result));
+    CHECK_EQ(result.exit_code, 0);
+    CHECK_STR(result.out, "");
+    CHECK_STR(result.err,
+              "stderr: apart 1; own flush failed 1, last error 2, errno 2; "
+              "ucrtbase flush failed 1, last error 2, errno 2\n"
+              "stdout: apart 1; own flush failed 1, last error 2, errno 2; "
+              "ucrtbase flush failed 1, last error 2, errno 2\n");
+    array_free(&argv);
+    arena_free(&a);
+}
+#endif
 
 TEST(os_nanoseconds_goes_forward_finer_than_a_millisecond) {
     // A phase can take 0.05 ms, so the clock must step by less than a
