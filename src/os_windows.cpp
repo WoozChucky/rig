@@ -7,6 +7,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <corecrt_startup.h>  // _configure_wide_argv
+#include <process.h>          // _cexit, for os_exit_through_ucrtbase
 #include <signal.h>           // signal and SIGABRT, for os_flush_streams_on_crash
 #include <stdlib.h>           // __p___argc, __p___wargv; _set_invalid_parameter_handler, for os_flush_streams_on_crash
 
@@ -1152,27 +1153,6 @@ void *os_find_c_function(String name) {
 // functions (interp_c_functions.cpp) among them.
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
-// The image's bounds are read once, the first time: a call outside them is
-// a library's, a C runtime's other than the compiler's, or the system's.
-// errno is a call, _errno, that finds the thread's own; its address is
-// taken once for the read and the write, which halves what keeping it
-// costs a call.
-bool os_before_c_call(const void *f) {
-    static const u8 *image_end =
-        (const u8 *)&__ImageBase +
-        ((const IMAGE_NT_HEADERS *)((const u8 *)&__ImageBase + __ImageBase.e_lfanew))->OptionalHeader.SizeOfImage;
-    const u8 *at = (const u8 *)f;
-    if (at >= (const u8 *)&__ImageBase && at < image_end) return false;
-    DWORD last_error = GetLastError();
-    int *error_number = &errno;
-    int saved = *error_number;
-    fflush(stdout);
-    fflush(stderr);
-    *error_number = saved;
-    SetLastError(last_error);
-    return true;
-}
-
 // What os_after_c_call flushes ucrtbase.dll's streams with: its fflush,
 // its stdout and stderr (__acrt_iob_func(1) and (2), which stay the same
 // FILEs for the process's life) and its _errno, which gives the calling
@@ -1185,29 +1165,86 @@ struct Os_Ucrt_Streams {
     int *(*error_number)();
 };
 
+static const Os_Ucrt_Streams &os_ucrt_streams();
+
+// The handler os_find_ucrt_streams adds to ucrtbase.dll's own exit table
+// (its _crt_atexit's), which only ucrtbase.dll's exit runs: a library's C
+// ending the process. The compiler's exit is its static C runtime's, whose
+// table holds the compiler's exit work, diag_print_at_exit's handler
+// among it, and ucrtbase.dll's exit never runs that table: a library's
+// exit would end the compiler without the diagnostics found so far (spec
+// 7.8). So this flushes ucrtbase.dll's stdout and stderr, so that what the
+// library wrote before its exit comes out before what the compiler prints
+// now, then does what the compiler's own exit does before it ends the
+// process: _cexit runs the compiler's table, then flushes and closes its
+// streams, and returns. ucrtbase.dll's exit then ends the process with
+// the library's status. Nothing runs twice: the compiler's exit, its
+// return from main and ExitProcess never run ucrtbase.dll's table, and
+// _cexit empties the compiler's table as it runs it.
+static void os_exit_through_ucrtbase() {
+    const Os_Ucrt_Streams &ucrt = os_ucrt_streams();
+    ucrt.flush(ucrt.out);
+    ucrt.flush(ucrt.err);
+    _cexit();
+}
+
 // LoadLibraryW as os_find_c_function does it: ucrtbase.dll is usually
-// loaded already, and stays loaded.
+// loaded already, and stays loaded. os_exit_through_ucrtbase is added to
+// its exit table here, when the four are found, which it needs, and its
+// _crt_atexit is too.
 static Os_Ucrt_Streams os_find_ucrt_streams() {
     Os_Ucrt_Streams streams = {};
     HMODULE ucrtbase = LoadLibraryW(L"ucrtbase.dll");
     if (!ucrtbase) return streams;
-    auto flush = (int (*)(FILE *))GetProcAddress(ucrtbase, "fflush");
-    auto iob = (FILE * (*)(unsigned))GetProcAddress(ucrtbase, "__acrt_iob_func");
-    auto error_number = (int *(*)())GetProcAddress(ucrtbase, "_errno");
+    int (*flush)(FILE *) = (int (*)(FILE *))GetProcAddress(ucrtbase, "fflush");
+    FILE *(*iob)(unsigned) = (FILE * (*)(unsigned))GetProcAddress(ucrtbase, "__acrt_iob_func");
+    int *(*error_number)() = (int *(*)())GetProcAddress(ucrtbase, "_errno");
+    int (*at_exit)(void (*)()) = (int (*)(void (*)()))GetProcAddress(ucrtbase, "_crt_atexit");
     if (!flush || !iob || !error_number) return streams;
     streams.flush = flush;
     streams.out = iob(1);
     streams.err = iob(2);
     streams.error_number = error_number;
+    if (at_exit) at_exit(os_exit_through_ucrtbase);
     return streams;
 }
 
-// The last error is taken before the first call looks ucrtbase.dll's
-// functions up, which may set it. ucrtbase.dll's errno is kept as the
-// compiler's is in os_before_c_call, through one call of its _errno.
+// ucrtbase.dll's streams, looked up the first time, by os_before_c_call's
+// first call of C outside the image, so that its exit table has
+// os_exit_through_ucrtbase before any library's C can call its exit.
+static const Os_Ucrt_Streams &os_ucrt_streams() {
+    static Os_Ucrt_Streams streams = os_find_ucrt_streams();
+    return streams;
+}
+
+// The image's bounds are read once, the first time: a call outside them is
+// a library's, a C runtime's other than the compiler's, or the system's.
+// The last error is taken before ucrtbase.dll's functions are looked up
+// (os_ucrt_streams), which may set it. errno is a call, _errno, that finds
+// the thread's own; its address is taken once for the read and the write,
+// which halves what keeping it costs a call.
+bool os_before_c_call(const void *f) {
+    static const u8 *image_end =
+        (const u8 *)&__ImageBase +
+        ((const IMAGE_NT_HEADERS *)((const u8 *)&__ImageBase + __ImageBase.e_lfanew))->OptionalHeader.SizeOfImage;
+    const u8 *at = (const u8 *)f;
+    if (at >= (const u8 *)&__ImageBase && at < image_end) return false;
+    DWORD last_error = GetLastError();
+    int *error_number = &errno;
+    int saved = *error_number;
+    os_ucrt_streams();
+    fflush(stdout);
+    fflush(stderr);
+    *error_number = saved;
+    SetLastError(last_error);
+    return true;
+}
+
+// ucrtbase.dll's errno is kept as the compiler's is in os_before_c_call,
+// through one call of its _errno.
 void os_after_c_call() {
     DWORD last_error = GetLastError();
-    static Os_Ucrt_Streams ucrt = os_find_ucrt_streams();
+    const Os_Ucrt_Streams &ucrt = os_ucrt_streams();
     if (ucrt.flush) {
         int *error_number = ucrt.error_number();
         int saved = *error_number;

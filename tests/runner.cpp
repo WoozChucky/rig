@@ -102,6 +102,11 @@
 // one given two --c-library libraries, searched after the C library, in
 // the order given (c_libraries_test), twice too; and of one whose #run
 // calls a --c-library's C that overflows its stack (c_stack_overflow_test).
+// Then rig check, and bin/unit-tests --interpret, of a program with a type
+// error whose #run calls a library that ends the process with its C
+// runtime's exit: the diagnostics found so far are printed, after what the
+// run and the library printed, and the status is the library's
+// (library_exit_test).
 //
 // Then four fixed cases: rig build without -o from another directory
 // (default_output_test), a runtime error's order after the program's
@@ -2080,6 +2085,76 @@ static String c_stack_overflow_test(Arena *a, String unit_tests) {
                            string_printf(a, "exit code " STR_FMT ", expected " STR_FMT, STR_ARG(code),
                                          STR_ARG(exit_code_text(a, status))),
                            ran.err);
+    }
+    return {};
+}
+
+// rig check, or bin/unit-tests --interpret when `interpreted`, of a program
+// with a type error whose constant's #run prints "p" and then calls a
+// library's rig_test_leave, which puts its line, "bye", and ends the
+// process with the C runtime's exit(4): the library's own exit, not the
+// compiler's copy a `libc` exit would be. The library is
+// .build/tests/c-link/leave.dll (libleave.so on Linux), which the program
+// names with #library "leave", relative to its own directory. Its stdout
+// and stderr are one pipe, which must hold "p", "bye", then the type
+// error, the diagnostics found so far, and the status must be the
+// library's, 4, as with the compiler's own exit (spec 7.8). On Windows the
+// library's exit is ucrtbase.dll's, which the compiler's static C runtime
+// doesn't share: the compiler has its exit work run there too
+// (os_before_c_call); on Linux both are glibc's.
+static String library_exit_test(Arena *a, String program, bool interpreted) {
+    String why = {};
+    String leave_c = c_link_file(a, "leave.c",
+                                 "int puts(const char *line);\n"
+                                 "void exit(int status);\n"
+                                 "RIG_TEST_EXPORT void rig_test_leave(const char *line, int status) {\n"
+                                 "    puts(line);\n"
+                                 "    exit(status);\n"
+                                 "}\n",
+                                 &why);
+    String source = c_link_file(a, "leave.rig",
+                                "leave :: #library \"leave\";\n"
+                                "rig_test_leave :: (line: *u8, status: s32) #foreign leave;\n"
+                                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                "bad: int = \"x\";\n"
+                                "f :: () -> s32 { printf(\"p\\n\"); rig_test_leave(\"bye\", 4); return 0; }\n"
+                                "X :: #run f();\n"
+                                "main :: () {}\n",
+                                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, leave_c, &clang);
+    if (why.count) return why;
+#ifdef _WIN32
+    String library = str(".build/tests/c-link/leave.dll");
+#else
+    String library = str(".build/tests/c-link/libleave.so");
+#endif
+    why = c_library(a, runner_rig, clang, leave_c, string_printf(a, ".build/tests/c-link/leave%s", OBJ), library);
+    if (why.count) return why;
+
+    Array<String> argv = {};
+    array_add(&argv, program);
+    array_add(&argv, str(interpreted ? "--interpret" : "check"));
+    array_add(&argv, source);
+    Process_Result ran = {};
+    bool started = os_run_merged(a, argv, {}, interpreted ? INTERPRETED_TIMEOUT : TIMEOUT, &ran);
+    array_free(&argv);
+    if (!started) {
+        return string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(program), STR_ARG(os_error_message(a)));
+    }
+    if (ran.timed_out) return string_printf(a, STR_FMT " took longer than it may", STR_ARG(program));
+    String expected = string_printf(a,
+                                    "p\n"
+                                    "bye\n" STR_FMT ":4:12: error: a value of type 'string' doesn't convert to "
+                                    "'int' implicitly\n"
+                                    "    bad: int = \"x\";\n"
+                                    "               ^\n",
+                                    STR_ARG(source));
+    String out = normalise_newlines(a, ran.out);
+    if (!string_eq(out, expected)) return first_difference(a, "stdout and stderr", expected, out);
+    if (ran.exit_code != 4) {
+        return string_printf(a, "exit code " STR_FMT ", expected 4", STR_ARG(exit_code_text(a, ran.exit_code)));
     }
     return {};
 }
@@ -11995,6 +12070,10 @@ int main(int argc, char **argv) {
            c_libraries_test(&a, unit_tests, true), &passed, &failed);
     report("interpret mode dies of a C stack overflow, its output kept on Windows",
            c_stack_overflow_test(&a, unit_tests), &passed, &failed);
+    report("rig check prints the diagnostics found so far when a library's #run ends it with exit",
+           library_exit_test(&a, rig, false), &passed, &failed);
+    report("interpret mode prints them too when a library's #run ends it with exit",
+           library_exit_test(&a, unit_tests, true), &passed, &failed);
     report("rig build without -o, from another directory", default_output_test(&a, rig), &passed, &failed);
     report("a runtime error after the program's output, both in one pipe", merged_output_test(&a, rig), &passed,
            &failed);

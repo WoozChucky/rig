@@ -76,7 +76,8 @@
 // own copies has the compiler's streams flushed before it and ucrtbase.dll's
 // after it (os_before_c_call), so what a library prints comes out in order
 // with the code's printf, as in the built program. A C function that ends
-// the process (exit) ends the compiler.
+// the process (exit) ends the compiler, a library's exit after the
+// compiler's own exit work, as the compiler's exit would (os_before_c_call).
 //
 // A #compiler procedure (spec 7.9) has no body and no C function: the
 // compiler does it, in C++ (compiler_module.h does the Compiler module's).

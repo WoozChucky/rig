@@ -168,7 +168,11 @@ static Diagnostics *printed_at_exit;
 // withdraw_at_exit) before they're sorted. It runs too when rig itself
 // exits meanwhile (out of memory, say), and printing allocates, as at_exit
 // may: the pointer is cleared first, so an exit from inside it (out of
-// memory again) prints nothing more.
+// memory again) prints nothing more. A library's C that calls its own
+// exit runs it too: on Linux that exit is glibc's, whose atexit this is;
+// on Windows it is ucrtbase.dll's, which the compiler's static C runtime
+// doesn't share, and whose exit runs it through the compiler's _cexit
+// (os_before_c_call).
 static void print_at_exit() {
     Diagnostics *d = printed_at_exit;
     printed_at_exit = nullptr;

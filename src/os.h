@@ -396,8 +396,13 @@ void *os_find_c_function(String name);
 // nothing flushed (false), so printf in a loop keeps its buffering. A
 // flush can fail, on a closed stdout, and set errno and the thread's last
 // error, which Rig code may read after the call: both are left as they
-// were. On Linux the compiler and every library share glibc's one set of
-// streams, so nothing needs flushing: always false.
+// were. The first such call also adds a handler to ucrtbase.dll's exit
+// table, so that a library's C calling ucrtbase.dll's exit does the
+// compiler's exit work first, as the compiler's own exit would: the
+// diagnostics found so far printed (diag_print_at_exit, spec 7.8), the
+// compiler's streams flushed. On Linux the compiler and every library
+// share glibc's one set of streams, and its one exit, so nothing needs
+// doing: always false.
 bool os_before_c_call(const void *f);
 
 // Called after a C call os_before_c_call gave true for: on Windows,
