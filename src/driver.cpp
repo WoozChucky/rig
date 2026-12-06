@@ -813,6 +813,37 @@ static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String execu
     return true;
 }
 
+// Makes the directory the program `executable` is written into if it
+// isn't there, with every directory above it that's missing, as mkdir -p
+// makes one (spec 10.1, 7.9); true when it's there then, false with the
+// system's reason (os_error_message) when it couldn't be made. The
+// directory is the executable's path up to its last name, the separator
+// after it kept, and nothing when it has no directory. One that's there is
+// never asked for, so a root ("/", "C:\", "\\?\C:\", "\" or
+// "\\server\share\"), which Windows refuses to make ("Access is denied"),
+// isn't. A link to a directory is taken for one: on Linux
+// os_make_directory follows it (stat), and a dangling one can't be made
+// ("Not a directory"); on Windows it reads the link's own attributes, so a
+// dangling directory link or junction counts as a directory too, and the
+// linker then says it can't write the program. The separator is kept for
+// Windows, which drops the spaces and dots ending a path's last name, not
+// a name's that a separator follows: the linker writes "d /prog.exe" into
+// "d ", which "d /" names and "d " alone doesn't (it would be "d"). Linux's
+// mkdir takes a name with a '/' after it as it takes the name.
+// A name a separator follows does lose one '.' ending it on Windows,
+// "nodir./prog" being "nodir\prog", for rig and the linker alike, but only
+// while the path is shorter than MAX_PATH: a longer one LLVM opens as \\?\
+// and its absolute path, which keeps the dot, so the linker writes into
+// "lp." where rig, whose paths Windows reads as it reads any, made "lp";
+// the link then fails, leaving "lp". That corner isn't covered: matching
+// LLVM would mean following its length rule for each file it opens, the
+// program's temporary and then the program, whose paths differ in length.
+static bool make_executable_directory(String executable) {
+    s64 end = executable.count - path_last_name(executable, HOST_IS_WINDOWS).count;
+    String directory = string_slice(executable, 0, end);
+    return !directory.count || os_file_kind(directory) == FILE_KIND_DIRECTORY || os_make_directories(directory);
+}
+
 // c's checked and run program, lowered (compilation_lower) with
 // bounds_checks, written by LLVM, optimised with `optimize` (spec 10.2), to
 // the object file `object` in the directory `objects`, made if it isn't
@@ -827,31 +858,12 @@ static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String execu
 // linking's, the copies' included, added to choosing's, and says it was
 // lowered, and optimised when it was.
 //
-// The executable's directory (path_directory) is made if it isn't there,
-// with every directory above it that's missing, as mkdir -p makes one
-// (spec 10.1, 7.9). That is done once the program has lowered, so a build
-// with errors makes none, and before `objects`, so one that can't be made
-// ("rig: error: cannot create 'DIR': MESSAGE") leaves nothing written;
-// every file written after it, the program, its PDB and the libraries'
-// copies, has its directory then. A directory that's there is never asked
-// for, so a root ("/", "C:\", "\\server\share"), which can't be made,
-// isn't. A link to a directory is taken for one: on Linux os_make_directory
-// follows it (stat), and a dangling one can't be made ("Not a directory");
-// on Windows it reads the link's own attributes, so a dangling directory
-// link or junction counts as a directory too, and the linker then says it
-// can't write the program. On Windows it is looked at and made by the
-// executable's path up to its last name, the separator after the directory
-// kept: Windows drops the spaces and dots ending a path's last name, not a
-// name's that a separator follows, so the linker writes "d /prog.exe" into
-// "d ", which "d /" names and "d " alone doesn't (it would be "d").
-// A name a separator follows does lose one '.' ending it, "nodir./prog"
-// being "nodir\prog", for rig and the linker alike, but only while the
-// path is shorter than MAX_PATH: a longer one LLVM opens as \\?\ and its
-// absolute path, which keeps the dot, so the linker writes into "lp."
-// where rig, whose paths Windows reads as it reads any, made "lp"; the
-// link then fails, leaving "lp". That corner isn't covered: matching LLVM
-// would mean following its length rule for each file it opens, the
-// program's temporary and then the program, whose paths differ in length.
+// The executable's directory is made (make_executable_directory) once the
+// program has lowered, so a build with errors makes none, and before
+// `objects`, so one that can't be made ("rig: error: cannot create 'DIR':
+// MESSAGE", DIR being path_directory's) leaves nothing written; every file
+// written after it, the program, its PDB and the libraries' copies, has
+// its directory then.
 static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, String objects, String object,
                          Array<String> links, Array<Link_Library> libraries, String executable) {
     // stdout is buffered when it's a pipe: what the #runs printed comes out
@@ -864,13 +876,9 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
         return 1;
     }
 
-    String directory = path_directory(executable, HOST_IS_WINDOWS);
-    String made = HOST_IS_WINDOWS
-                      ? string_slice(executable, 0, executable.count - path_last_name(executable, true).count)
-                      : directory;
-    if (directory.count && os_file_kind(made) != FILE_KIND_DIRECTORY && !os_make_directories(made)) {
-        fprintf(stderr, "rig: error: cannot create '" STR_FMT "': " STR_FMT "\n", STR_ARG(directory),
-                STR_ARG(os_error_message(a)));
+    if (!make_executable_directory(executable)) {
+        fprintf(stderr, "rig: error: cannot create '" STR_FMT "': " STR_FMT "\n",
+                STR_ARG(path_directory(executable, HOST_IS_WINDOWS)), STR_ARG(os_error_message(a)));
         return 1;
     }
     Target target = target_host();

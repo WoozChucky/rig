@@ -1,11 +1,12 @@
-// test_driver.cpp: rig build's names for what it writes (issue #12), how
-// it chooses a program's libraries static or dynamic (choose_linking, spec
-// 7.6), copies them next to the program (copy_libraries), and, on Windows,
-// makes their import libraries (link_windows.cpp's make_import_library).
-// The rest of rig build is tested end to end, by bin/run-tests.
-// unit.cpp includes this after test_library.cpp, whose DLLs, import
-// libraries and ELF files made byte by byte these tests write as a
-// library's files.
+// test_driver.cpp: rig build's names for what it writes (issue #12), the
+// program's directory it makes (make_executable_directory: on Windows, a
+// root isn't asked for), how it chooses a program's libraries static or
+// dynamic (choose_linking, spec 7.6), copies them next to the program
+// (copy_libraries), and, on Windows, makes their import libraries
+// (link_windows.cpp's make_import_library). The rest of rig build is tested
+// end to end, by bin/run-tests. unit.cpp includes this after
+// test_library.cpp, whose DLLs, import libraries and ELF files made byte by
+// byte these tests write as a library's files.
 
 #include "test.h"
 
@@ -39,6 +40,31 @@ TEST(executable_path_defaults_and_gets_exe_on_windows) {
     CHECK_STR(executable_path(&a, str("out/game"), str("hello"), TARGET_LINUX_X64), "out/game");
     arena_free(&a);
 }
+
+#ifdef _WIN32
+// A program written at a root, rig build -o C:\prog, has its directory
+// there already, and make_executable_directory must not ask for it:
+// CreateDirectoryW refuses a drive's root, or a share's, with "Access is
+// denied", not ERROR_ALREADY_EXISTS. The roots are the current drive's, by
+// its letter, by "\", and by \\?\, and its administrative share's on this
+// computer when there is one (\\localhost\C$\), which is \\server\share\.
+// Nothing is made: each is there.
+TEST(executable_directory_at_a_root_is_not_made) {
+    Arena a = arena_make();
+    String current = os_current_directory(&a);
+    if (current.count >= 3 && current.data[1] == ':') {
+        String root = string_slice(current, 0, 3);
+        CHECK(make_executable_directory(string_printf(&a, STR_FMT "prog.exe", STR_ARG(root))));
+        CHECK(make_executable_directory(string_printf(&a, "\\\\?\\" STR_FMT "prog.exe", STR_ARG(root))));
+        CHECK(make_executable_directory(str("\\prog.exe")));
+        String share = string_printf(&a, "\\\\localhost\\%c$\\", current.data[0]);
+        if (os_file_kind(share) == FILE_KIND_DIRECTORY) {
+            CHECK(make_executable_directory(string_printf(&a, STR_FMT "prog.exe", STR_ARG(share))));
+        }
+    }
+    arena_free(&a);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Choosing a program's libraries (choose_linking). Each test checks a
