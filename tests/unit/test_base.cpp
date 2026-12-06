@@ -586,6 +586,43 @@ TEST(path_last_name_after_the_last_separator) {
     CHECK_STR(path_last_name(str(""), false), "");
 }
 
+TEST(path_directory_is_before_the_last_name) {
+    // The separators ending it dropped, however many and of either kind on
+    // Windows; on Linux a backslash is part of a name.
+    CHECK_STR(path_directory(str("nodir/prog.exe"), true), "nodir");
+    CHECK_STR(path_directory(str("n1/n2/prog"), false), "n1/n2");
+    CHECK_STR(path_directory(str("with space/prog"), false), "with space");
+    CHECK_STR(path_directory(str("a//prog"), false), "a");
+    CHECK_STR(path_directory(str("a\\/prog"), true), "a");
+    CHECK_STR(path_directory(str("a\\b/prog"), false), "a\\b");  // Linux: one name
+    CHECK_STR(path_directory(str("prog"), true), "");
+    // A root keeps one separator: without it, "" would be no directory, and
+    // "C:" the drive's current directory.
+    CHECK_STR(path_directory(str("/prog"), false), "/");
+    CHECK_STR(path_directory(str("//prog"), false), "/");
+    CHECK_STR(path_directory(str("\\prog.exe"), true), "\\");
+    CHECK_STR(path_directory(str("C:\\prog.exe"), true), "C:\\");
+    CHECK_STR(path_directory(str("\\\\?\\C:\\prog.exe"), true), "\\\\?\\C:\\");
+    // A directory ending in no separator stays as it is.
+    CHECK_STR(path_directory(str("C:prog.exe"), true), "C:");
+    CHECK_STR(path_directory(str("\\\\server\\share\\prog.exe"), true), "\\\\server\\share");
+}
+
+TEST(path_names_directory_by_its_last_name) {
+    CHECK(path_names_directory(str("out/"), false));
+    CHECK(path_names_directory(str("out\\"), true));
+    CHECK(!path_names_directory(str("out\\"), false));  // Linux: a file named out backslash
+    CHECK(path_names_directory(str("."), false));
+    CHECK(path_names_directory(str(".."), true));
+    CHECK(path_names_directory(str("a/."), false));
+    CHECK(path_names_directory(str("bin/.."), false));
+    CHECK(path_names_directory(str("C:"), true));
+    CHECK(!path_names_directory(str("prog"), false));
+    CHECK(!path_names_directory(str(".hidden"), false));
+    CHECK(!path_names_directory(str("..."), false));
+    CHECK(!path_names_directory(str("out/prog"), true));
+}
+
 TEST(string_list_joins_for_a_message) {
     Arena a = arena_make();
     Array<String> items = {};

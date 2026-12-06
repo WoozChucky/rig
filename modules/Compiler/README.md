@@ -37,7 +37,7 @@ Compiler's procedures are declared with `#compiler` after the signature and no b
 
 - `Workspace`: `id: s64`, one program to build. The id is the compiler's; a zeroed `Workspace` names none.
 - `Build_Options`: how a workspace's program is built.
-  - `output_name: string`: the executable's name; `""` means the first file's name without `.rig`, as `rig build` does.
+  - `output_name: string`: the executable's name, relative to the build program's directory; its directory is made if it isn't there. `""` means the first file's name without `.rig`, as `rig build` does.
   - `optimize: bool`: `false`, unoptimised, as `rig build` of a file is; `true`, LLVM's `-O2` pipeline.
   - `bounds_checks: bool`: `true` by default.
 - `create_workspace(name: string) -> Workspace`: a new workspace named `name`, with no files and the default options. Two workspaces can't share a name.

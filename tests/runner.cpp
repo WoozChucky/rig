@@ -236,7 +236,8 @@
 // Then each line I of NAME/builds, `FLAGS... : COPIED...`, counted from 0,
 // is `RIG build main.rig -o out/I/main FLAGS... --quiet` in the copy
 // (case_build_test), or without that -o when FLAGS give one, `-o PROGRAM`,
-// the program's directory then PROGRAM's, made if it isn't there: it must
+// the program's directory then PROGRAM's, which rig makes, as it makes
+// out/I, when it isn't there: it must
 // exit 0, print NAME/expected.build.out and nothing on stderr, and leave
 // next to the program the dynamic libraries COPIED names by their base names
 // (greet: greet.dll on Windows, the soname= of its line or else libgreet.so
@@ -5867,7 +5868,7 @@ static bool read_case_expectation(Arena *a, String source, const char *what, Str
 // Build `index` of a case, its line of `builds`, FLAGS... : COPIED...: rig
 // build main.rig -o out/INDEX/main FLAGS... --quiet in `dir`, the case's
 // copy, without the -o when FLAGS have their own, -o PROGRAM, whose
-// directory is then the program's (made first, as out/INDEX is). With an
+// directory is then the program's (made by rig, as out/INDEX is). With an
 // error file (`has_errors`, `expected_err`), rig must exit 1 with it on
 // stderr, nothing on stdout, and make no program, but for a copy that
 // failed, said once the program is linked. Otherwise it must exit 0, print
@@ -5896,7 +5897,7 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
         return string_printf(a, "the builds line '" STR_FMT "' has no ':'", STR_ARG(line));
     }
     // The program, out/INDEX/main unless FLAGS name it with -o, and its
-    // directory, made here.
+    // directory, which rig makes, where the copied libraries are listed.
     String program = string_printf(a, "out/%lld/main", (long long)index);
     bool named = false;
     for (s64 i = 0; i + 1 < colon; i++) {
@@ -5910,7 +5911,6 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
     if (slash) {
         out_dir = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(string_slice(program, 0, slash - 1)));
     }
-    os_make_directories(out_dir);
     Array<String> argv = {};
     array_add(&argv, rig);
     array_add(&argv, str("build"));
@@ -7690,6 +7690,225 @@ static String workspace_separators_test(Arena *a, String rig, bool backslash) {
     if (!starts_with(built.err, string_cstr(a, expected))) {
         return string_printf(a, "stderr: expected \"" STR_FMT "...\", got \"" STR_FMT "\"", STR_ARG(expected),
                              STR_ARG(built.err));
+    }
+    return {};
+}
+
+// Empties `dir` of the last run's files, making it anew; {} when it did,
+// otherwise why not.
+static String fresh_test_directory(Arena *a, String dir) {
+    os_remove_tree(dir);
+    if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+    if (!os_make_directories(dir)) {
+        return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
+    }
+    return {};
+}
+
+// RIG build main.rig -o `output` --quiet, run in `dir`: one word more than
+// run_rig_in takes, so its argv is built here.
+static bool build_quietly_into(Arena *a, String rig, String dir, const char *output, Process_Result *r, String *why) {
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, str("main.rig"));
+    array_add(&argv, str("-o"));
+    array_add(&argv, str(output));
+    array_add(&argv, str("--quiet"));
+    bool started = run(a, argv, dir, r, why);
+    array_free(&argv);
+    return started;
+}
+
+// A build program, build.rig, making the workspace `name` of main.rig, its
+// output_name `output`.
+static String workspace_build_program(Arena *a, const char *name, const char *output) {
+    return string_printf(a,
+                         "#import \"Compiler\";\n"
+                         "\n"
+                         "#run {\n"
+                         "    w := create_workspace(\"%s\");\n"
+                         "    add_build_file(w, \"main.rig\");\n"
+                         "    o := get_build_options(w);\n"
+                         "    o.output_name = \"%s\";\n"
+                         "    set_build_options(w, o);\n"
+                         "}\n",
+                         name, output);
+}
+
+// The issue's case (#286): rig build main.rig -o "no dir/deeper/prog", or
+// with `workspace` a build program's workspace whose output_name is that,
+// in .build/tests/output-made (emptied first), where neither directory is
+// there. rig makes both, as mkdir -p would, and builds the program into
+// them: it must exit 0 and print nothing (--quiet), the program, and on
+// Windows its PDB, must be in no dir/deeper, and the program, run by its
+// absolute path, must print "made".
+static String output_directory_made_test(Arena *a, String rig, bool workspace) {
+    String dir = str(".build/tests/output-made");
+    String why = fresh_test_directory(a, dir);
+    if (why.count) return why;
+    const char *output = "no dir/deeper/prog";
+    bool written = write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(dir)),
+                                   str("puts :: (s: *u8) -> s32 #foreign libc;\n\nmain :: () { puts(\"made\"); }\n"));
+    if (written && workspace) {
+        written = write_test_file(string_printf(a, STR_FMT "/build.rig", STR_ARG(dir)),
+                                  workspace_build_program(a, "prog", output));
+    }
+    if (!written) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    Process_Result built = {};
+    bool started = workspace ? run_rig_in(a, rig, dir, &built, &why, "build", "build.rig", "--quiet")
+                             : build_quietly_into(a, rig, dir, output, &built, &why);
+    if (!started) return why;
+    why = expect_result(a, "rig build", &built, 0, {}, {});
+    if (why.count) return why;
+    String executable = string_printf(a, STR_FMT "/%s%s", STR_ARG(dir), output, EXE);
+    if (!os_file_exists(executable)) return string_printf(a, "no " STR_FMT " was made", STR_ARG(executable));
+    String pdb = string_printf(a, STR_FMT "/%s.pdb", STR_ARG(dir), output);
+    if (HOST_IS_WINDOWS && !os_file_exists(pdb)) return string_printf(a, "no " STR_FMT " was made", STR_ARG(pdb));
+    Array<String> argv = {};
+    array_add(&argv, path_absolute(a, os_current_directory(a), executable, HOST_IS_WINDOWS));
+    Process_Result ran = {};
+    started = run(a, argv, {}, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    return expect_result(a, "the program", &ran, 0, str("made\n"), {});
+}
+
+// rig build main.rig -o `output`, an output whose last name is none, "."
+// or "..", in .build/tests/output-names-directory (emptied first): it names
+// a directory, not a file to write the program to, and is refused before
+// the program is read. The program has a type error, so stderr, compared
+// exactly, being the refusal alone shows it wasn't read. rig must exit 1,
+// print nothing on stdout, and make neither out nor .build.
+static String output_names_directory_test(Arena *a, String rig, const char *output) {
+    String dir = str(".build/tests/output-names-directory");
+    String why = fresh_test_directory(a, dir);
+    if (why.count) return why;
+    if (!write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(dir)), str("main :: () { x: int = \"s\"; }\n"))) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    Process_Result built = {};
+    if (!run_rig_in(a, rig, dir, &built, &why, "build", "main.rig", "-o", output)) return why;
+    String err = string_printf(a, "rig: error: the output '%s' names a directory, not a file\n", output);
+    why = expect_result(a, "rig build", &built, 1, {}, err);
+    if (why.count) return why;
+    const char *made[] = {"out", ".build"};
+    for (const char *name : made) {
+        String path = string_printf(a, STR_FMT "/%s", STR_ARG(dir), name);
+        if (os_file_exists(path)) return string_printf(a, "rig build made " STR_FMT, STR_ARG(path));
+    }
+    return {};
+}
+
+// What output_taken_test builds whose executable is a directory already:
+// -o's, the default name's, or a workspace's output_name's.
+enum Taken { TAKEN_OPTION, TAKEN_DEFAULT, TAKEN_WORKSPACE };
+
+// rig build, in .build/tests/output-taken (emptied first), of a program
+// whose executable's path is a directory already: rig build main.rig -o
+// taken (TAKEN_OPTION) beside a directory taken.exe on Windows, taken on
+// Linux; rig build main.rig (TAKEN_DEFAULT) beside one named main.exe or
+// main; or rig build build.rig --quiet (TAKEN_WORKSPACE), its workspace's
+// output_name "taken", beside taken.exe or taken. rig must refuse it,
+// exit 1, print nothing on stdout and stderr exactly "rig: error: the
+// program would be written to 'NAME', which is a directory", and make no
+// .build. TAKEN_WORKSPACE has a directory build.exe or build too, the
+// build program's own default name, which it never writes: with
+// output_name "game" the same build must then exit 0, make game.exe or
+// game, and leave that directory as it was.
+static String output_taken_test(Arena *a, String rig, Taken taken) {
+    String dir = str(".build/tests/output-taken");
+    String why = fresh_test_directory(a, dir);
+    if (why.count) return why;
+    String name = string_printf(a, "%s%s", taken == TAKEN_DEFAULT ? "main" : "taken", EXE);
+    String main_file = string_printf(a, STR_FMT "/main.rig", STR_ARG(dir));
+    String build_file = string_printf(a, STR_FMT "/build.rig", STR_ARG(dir));
+    String own_name = string_printf(a, STR_FMT "/build%s", STR_ARG(dir), EXE);
+    bool written = os_make_directories(string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(name))) &&
+                   write_test_file(main_file, str("main :: () { }\n"));
+    if (written && taken == TAKEN_WORKSPACE) {
+        written = write_test_file(build_file, workspace_build_program(a, "w", "taken")) && os_make_directories(own_name);
+    }
+    if (!written) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    Process_Result built = {};
+    bool started = taken == TAKEN_OPTION    ? run_rig_in(a, rig, dir, &built, &why, "build", "main.rig", "-o", "taken")
+                   : taken == TAKEN_DEFAULT ? run_rig_in(a, rig, dir, &built, &why, "build", "main.rig")
+                                            : run_rig_in(a, rig, dir, &built, &why, "build", "build.rig", "--quiet");
+    if (!started) return why;
+    String err = string_printf(a, "rig: error: the program would be written to '" STR_FMT "', which is a directory\n",
+                               STR_ARG(name));
+    why = expect_result(a, "rig build", &built, 1, {}, err);
+    if (why.count) return why;
+    if (os_file_exists(string_printf(a, STR_FMT "/.build", STR_ARG(dir)))) return str("rig build made .build");
+    if (taken != TAKEN_WORKSPACE) return {};
+
+    if (!write_test_file(build_file, workspace_build_program(a, "w", "game"))) {
+        return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(build_file),
+                             STR_ARG(os_error_message(a)));
+    }
+    if (!run_rig_in(a, rig, dir, &built, &why, "build", "build.rig", "--quiet")) return why;
+    why = expect_result(a, "rig build with output_name \"game\"", &built, 0, {}, {});
+    if (why.count) return why;
+    String game = string_printf(a, STR_FMT "/game%s", STR_ARG(dir), EXE);
+    if (os_file_kind(game) != FILE_KIND_FILE) return string_printf(a, "no " STR_FMT " was made", STR_ARG(game));
+    Array<String> names = {};
+    bool listed = os_file_kind(own_name) == FILE_KIND_DIRECTORY && os_list_directory(a, own_name, &names);
+    s64 count = names.count;
+    array_free(&names);
+    if (!listed || count) return string_printf(a, STR_FMT " isn't the empty directory it was", STR_ARG(own_name));
+    return {};
+}
+
+// rig build main.rig -o file.txt/prog --quiet (`blocked`), where file.txt
+// is a file, or rig build main.rig -o later/prog of a program with a type
+// error, in .build/tests/output-not-made (emptied first). Blocked, the
+// program's directory can't be made: rig must exit 1, print nothing on
+// stdout, and on stderr "rig: error: cannot create 'file.txt': " then the
+// system's reason, on no second line; and since that directory is made
+// before anything is written, make no .build. A program with errors must
+// have them said, exit 1, and make neither later nor .build: its
+// directory is made only once it has compiled.
+static String output_directory_not_made_test(Arena *a, String rig, bool blocked) {
+    String dir = str(".build/tests/output-not-made");
+    String why = fresh_test_directory(a, dir);
+    if (why.count) return why;
+    String source = str(blocked ? "main :: () { }\n" : "main :: () { x: int = \"s\"; }\n");
+    bool written = write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(dir)), source);
+    if (written && blocked) {
+        written = write_test_file(string_printf(a, STR_FMT "/file.txt", STR_ARG(dir)), str("a file, not a directory\n"));
+    }
+    if (!written) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    Process_Result built = {};
+    bool started = blocked ? build_quietly_into(a, rig, dir, "file.txt/prog", &built, &why)
+                           : run_rig_in(a, rig, dir, &built, &why, "build", "main.rig", "-o", "later/prog");
+    if (!started) return why;
+    if (built.exit_code != 1) {
+        return with_stderr(
+            a, string_printf(a, "rig build exited with " STR_FMT ", expected 1", STR_ARG(exit_code_text(a, built.exit_code))),
+            built.err);
+    }
+    if (built.out.count) return first_difference(a, "rig build's stdout", {}, built.out);
+    const char *expected = blocked ? "rig: error: cannot create 'file.txt': " : "main.rig:1:";
+    bool second_line = false;
+    line_of(built.err, 1, &second_line);
+    if (!starts_with(built.err, expected) || (blocked && second_line)) {
+        return string_printf(a, "stderr: expected \"%s...\"%s, got \"" STR_FMT "\"", expected,
+                             blocked ? " and no line after it" : "", STR_ARG(built.err));
+    }
+    const char *made[] = {"later", ".build"};
+    for (const char *name : made) {
+        String path = string_printf(a, STR_FMT "/%s", STR_ARG(dir), name);
+        if (os_file_exists(path)) return string_printf(a, "rig build made " STR_FMT, STR_ARG(path));
     }
     return {};
 }
@@ -11725,6 +11944,27 @@ int main(int argc, char **argv) {
         report("a workspace's object of sub\\build.rig named with '\\' throughout",
                workspace_separators_test(&a, rig, true), &passed, &failed);
     }
+    report("rig build -o into directories that aren't there makes them", output_directory_made_test(&a, rig, false),
+           &passed, &failed);
+    report("a workspace's output_name in directories that aren't there makes them",
+           output_directory_made_test(&a, rig, true), &passed, &failed);
+    const char *directory_outputs[] = {"out/", ".", "out/..", "out\\"};
+    for (s64 i = 0; i < (HOST_IS_WINDOWS ? 4 : 3); i++) {
+        String title = string_printf(&a, "rig build -o %s: names a directory, refused before reading",
+                                     directory_outputs[i]);
+        report(string_cstr(&a, title), output_names_directory_test(&a, rig, directory_outputs[i]), &passed, &failed);
+    }
+    report("rig build -o of a directory that's there: refused once checked", output_taken_test(&a, rig, TAKEN_OPTION),
+           &passed, &failed);
+    report("rig build beside a directory of the program's default name: refused once checked",
+           output_taken_test(&a, rig, TAKEN_DEFAULT), &passed, &failed);
+    report("a workspace's output_name of a directory that's there: refused before loading; a build program beside "
+           "its own name's directory builds",
+           output_taken_test(&a, rig, TAKEN_WORKSPACE), &passed, &failed);
+    report("rig build -o under a file: cannot create, nothing written", output_directory_not_made_test(&a, rig, true),
+           &passed, &failed);
+    report("rig build -o of a program with errors makes no directory", output_directory_not_made_test(&a, rig, false),
+           &passed, &failed);
     report("rig check without modules/Preload beside it: said, nothing checked",
            no_preload_test(&a, rig, unit_tests, "check"), &passed, &failed);
     report("rig check --stdin-for without modules/Preload beside it: said, not 'doesn't load'",

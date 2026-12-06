@@ -399,6 +399,23 @@ String path_last_name(String path, bool windows) {
     return string_slice(path, start, path.count - start);
 }
 
+// The separators are dropped from the end of what's before the last name;
+// when that leaves nothing, or a name ending in a drive's ':' ("C:",
+// "\\?\C:"), the first of them is kept, as the root's.
+String path_directory(String path, bool windows) {
+    s64 end = path.count - path_last_name(path, windows).count;
+    s64 kept = end;
+    while (kept > 0 && is_separator(path.data[kept - 1], windows)) kept--;
+    bool root = kept == 0 || (windows && path.data[kept - 1] == ':');
+    if (root && kept < end) kept++;
+    return string_slice(path, 0, kept);
+}
+
+bool path_names_directory(String path, bool windows) {
+    String name = path_last_name(path, windows);
+    return name.count == 0 || string_eq(name, str(".")) || string_eq(name, str(".."));
+}
+
 bool is_rig_file(String path) {
     if (path.count < 4) return false;
     const u8 *end = path.data + path.count - 4;

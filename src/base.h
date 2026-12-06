@@ -408,6 +408,21 @@ String path_join(Arena *a, String directory, String name);
 // alone. Nothing is looked at on the disk.
 String path_last_name(String path, bool windows);
 
+// The directory `path` is in, by the text: what comes before its last name
+// (path_last_name), without the separators that end it, so "nodir/prog"'s
+// is "nodir" and "a//prog"'s "a". A root keeps one, as dropping it would
+// name something else: "/prog"'s is "/", "\prog"'s "\", and "C:\prog"'s
+// "C:\", where "C:" would be the drive's current directory. A directory
+// that ends in no separator stays as it is: "C:prog.exe"'s is "C:". A path
+// that is a name alone has none, "". Nothing is looked at on the disk.
+String path_directory(String path, bool windows);
+
+// Whether `path` names a directory, not a file, by its last name
+// (path_last_name): none, as in "out/" ("out\" too with `windows`, and
+// "C:"), or "." or "..". rig build refuses such an output: no program can
+// be written by that name. Nothing is looked at on the disk.
+bool path_names_directory(String path, bool windows);
+
 // Whether the path ends in .rig, in any case: on Windows HELLO.RIG and
 // hello.rig are the same file, and on Linux .RIG is still plainly meant.
 // rig build and rig check take only such a file, and a #load only names one.
