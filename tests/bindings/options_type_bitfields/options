@@ -1,3 +1,5 @@
 type take_split.v Pieces
 type take_small.v Gap
 type take_one_run.v OneRun
+type take_f.v FInt
+type make_f.return FInt

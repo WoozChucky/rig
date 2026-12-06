@@ -1069,6 +1069,23 @@ static bool bindings_system_v_differs(const Bindings *b, const Bind_Decl *d) {
     return (runs & ~c) != 0;
 }
 
+// Whether `t`, through typedefs, is a struct or union that System V's C
+// passes, for a System V target (Bindings.system_v), without its unnamed
+// bit-fields: one of more than 0 bytes and up to 16 that it passes as
+// nothing (bindings_record_empty, struct B { int : 3; }) or otherwise than
+// Rig would pass its bindings (bindings_system_v_differs, struct F { float
+// f; int : 32; }). No Rig type is passed as C passes it: one with those
+// bytes is passed as an integer's, and one without them is too small. So
+// a parameter or a result of it can't be given a type either, which the
+// type line's check says (bindings_check.cpp).
+static bool bindings_system_v_otherwise(const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
+    if (!b->system_v || !t || t->kind != C_NAMED) return false;
+    const Bind_Decl *d = &b->decls.data[t->decl];
+    if (!bindings_is_record(d) || d->size <= 0 || d->size > 16) return false;
+    return bindings_record_empty(b, d, true) || bindings_system_v_differs(b, d);
+}
+
 // Why a function, or a function pointer, can't pass `t` by value, as a
 // parameter or its result, or {}: `t` is, through typedefs, a struct or
 // union the header declares but doesn't define (struct Inc;), which has no
@@ -1223,7 +1240,10 @@ static String bindings_shared_clash(Bindings_Namer *n, s32 i);
 // name, a field's or a member's that isn't a Rig name, an enum's integer
 // type Rig has none for, and a record's shared members' fields of one name
 // (bindings_shared_clash), but for using what is skipped. A parameter or
-// result the options file gives a type has none of its C type's.
+// result the options file gives a type has none of its C type's: what no
+// type binds, a struct with no size, or one System V's C passes without
+// its unnamed bit-fields (bindings_system_v_otherwise), the type line's
+// check says (bindings_check.cpp).
 static String bindings_own_reason(Bindings_Namer *n, s32 i) {
     Bind_Decl *d = &n->b->decls[i];
     // The reader's, for a macro, or the options file's skip.

@@ -3705,6 +3705,70 @@ TEST(check_type_option) {
     arena_free(&a);
 }
 
+// A type line can't bind a parameter or a result of a struct that System
+// V's C passes without its unnamed bit-fields (spec 10.10), in Linux's
+// layouts: FloatU, struct { float f; int : 32; }, goes in a float register,
+// and B3, struct { int : 3; }, as nothing, where Rig would pass FloatInt,
+// of FloatU's size and kinds, in an integer register, and Byte, of B3's,
+// in one too, so no Rig type is passed as C passes them. For a System V
+// target each is said, with its function's skip; for a Windows one, whose
+// C passes a struct by its size, as Rig does, they bind.
+TEST(check_type_option_system_v) {
+    const bool targets[] = {true, false};
+    for (bool system_v : targets) {
+        Arena a = arena_make();
+        Bindings b = {};
+        b.system_v = system_v;
+        C_Type *int_type = bindings_model_int(&a, 4, true), *float_type = bindings_model_float(&a, 4);
+        s32 float_u = bindings_model_record(&b, DECL_STRUCT, "FloatU", 8, 4);
+        bindings_model_field(&b, float_u, "f", float_type, 0);
+        bindings_model_field(&b, float_u, "", int_type, 32, 32);
+        s32 float_int = bindings_model_record(&b, DECL_STRUCT, "FloatInt", 8, 4);
+        bindings_model_field(&b, float_int, "f", float_type, 0);
+        bindings_model_field(&b, float_int, "pad", bindings_model_int(&a, 4, false), 32);
+        s32 b3 = bindings_model_record(&b, DECL_STRUCT, "B3", 1, 1);
+        bindings_model_field(&b, b3, "", int_type, 0, 3);
+        s32 byte = bindings_model_record(&b, DECL_STRUCT, "Byte", 1, 1);
+        bindings_model_field(&b, byte, "b", bindings_model_int(&a, 1, false), 0);
+        s32 take = bindings_model_function_decl(
+            &b, "take_float_u",
+            bindings_model_function(&a, int_type, false, {{"v", bindings_model_named(&a, float_u)}}));
+        s32 make = bindings_model_function_decl(
+            &b, "make_float_u", bindings_model_function(&a, bindings_model_named(&a, float_u), false));
+        s32 take_b3 = bindings_model_function_decl(
+            &b, "take_b3",
+            bindings_model_function(&a, int_type, false, {{"v", bindings_model_named(&a, b3)}, {"x", int_type}}));
+        b.decls[take].type->params[0].spelling = str("struct FloatU");
+        b.decls[take].type->params[0].size = 8;
+        b.decls[make].result_spelling = str("struct FloatU");
+        b.decls[make].result_size = 8;
+        b.decls[take_b3].type->params[0].spelling = str("struct B3");
+        b.decls[take_b3].type->params[0].size = 1;
+        Array<Bindings_Option> options = {};
+        String error = {};
+        CHECK(bindings_read_options(&a, str("o.txt"),
+                                    str("type take_float_u.v FloatInt\ntype make_float_u.return FloatInt\n"
+                                        "type take_b3.v Byte\n"),
+                                    preload_public_names(&a), &options, &error));
+        CHECK(bindings_apply_options(&a, &b, str("o.txt"), options, &error));
+        bindings_model_name(&a, &b);
+        String diagnostics = {};
+        CHECK(bindings_model_check(&a, &b, &diagnostics, &error) == !system_v);
+        CHECK_STR(diagnostics, "");
+        CHECK_STR(error, system_v ? "o.txt:1: 'take_float_u.v' is 'struct FloatU' in C, which System V's C passes "
+                                    "without its unnamed bit-fields; skip it with the options file, as in skip "
+                                    "take_float_u\n"
+                                    "o.txt:2: 'make_float_u.return' is 'struct FloatU' in C, which System V's C "
+                                    "passes without its unnamed bit-fields; skip it with the options file, as in "
+                                    "skip make_float_u\n"
+                                    "o.txt:3: 'take_b3.v' is 'struct B3' in C, which System V's C passes without "
+                                    "its unnamed bit-fields; skip it with the options file, as in skip take_b3"
+                                  : "");
+        array_free(&options);
+        arena_free(&a);
+    }
+}
+
 // Wherever the output is, and whatever its name, the check sees its text
 // and nothing else: an output named as the check's own main file would be
 // (in another case too, which Windows' names fold), or with a " in its

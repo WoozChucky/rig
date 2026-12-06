@@ -147,6 +147,24 @@ static String bindings_no_size_line(Arena *a, const Bindings *b, const Bind_Decl
                          STR_ARG(spelling), STR_ARG(d->c_name));
 }
 
+// The line that says a type line's parameter or result is of a struct or
+// union that System V's C passes without its unnamed bit-fields
+// (bindings_system_v_otherwise, bindings.cpp's, which the unity build has
+// before this file), in the arena: no Rig type is passed as C passes it,
+// so only a skip of `d`, the function, by its C name, binds the header.
+// `raylib.options:5: 'f.v' is 'struct F' in C, which System V's C passes
+// without its unnamed bit-fields; skip it with the options file, as in
+// skip f`.
+static String bindings_system_v_line(Arena *a, const Bindings *b, const Bind_Decl *d, const Bindings_Option *o,
+                                     String spelling) {
+    return string_printf(a,
+                         STR_FMT ":%d: '" STR_FMT "." STR_FMT "' is '" STR_FMT
+                         "' in C, which System V's C passes without its unnamed bit-fields; skip it with the "
+                         "options file, as in skip " STR_FMT,
+                         STR_ARG(b->options_shown), (int)o->line, STR_ARG(o->name), STR_ARG(o->member),
+                         STR_ARG(spelling), STR_ARG(d->c_name));
+}
+
 // How C passes a value of a type, and holds it in a struct C passes: the
 // kinds the options file's type must keep (spec 10.10). KIND_NONE for a
 // type whose kind isn't told here (va_list, a type Rig has none for), of
@@ -493,8 +511,9 @@ static void bindings_field_types(Arena *a, const Bindings *b, const Bind_Decl *d
 // Every parameter, result and field the options file gives a type,
 // compared with its C type's size and kind, in the header's order (spec
 // 10.10): one line in `lines` for each of another size or kind, or for a
-// parameter or result whose C type has no size. `structs` and `procs` are
-// the output's top-level structs and procedures, by name.
+// parameter or result whose C type has no size, or that System V's C
+// passes without its unnamed bit-fields. `structs` and `procs` are the
+// output's top-level structs and procedures, by name.
 static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *> *structs, Table<Ast_Proc *> *procs,
                                 Array<u8> *lines) {
     for (s32 i = 0; i < (s32)b->decls.count; i++) {
@@ -515,6 +534,8 @@ static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *>
                 if (!p->type_option) continue;
                 if (p->size < 0) {
                     bindings_add_line(lines, bindings_no_size_line(a, b, d, p->type_option, p->spelling));
+                } else if (bindings_system_v_otherwise(b, p->type)) {
+                    bindings_add_line(lines, bindings_system_v_line(a, b, d, p->type_option, p->spelling));
                 } else {
                     bindings_compare_type(a, b, p->type_option, p->type, p->spelling, p->size, t, lines);
                 }
@@ -524,6 +545,9 @@ static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *>
                 Type *t = proc->results[0]->type;
                 if (d->result_size < 0) {
                     bindings_add_line(lines, bindings_no_size_line(a, b, d, d->result_option, d->result_spelling));
+                } else if (bindings_system_v_otherwise(b, d->type->result)) {
+                    bindings_add_line(lines,
+                                      bindings_system_v_line(a, b, d, d->result_option, d->result_spelling));
                 } else {
                     bindings_compare_type(a, b, d->result_option, d->type->result, d->result_spelling,
                                           d->result_size, t, lines);

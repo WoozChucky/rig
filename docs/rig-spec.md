@@ -6640,6 +6640,12 @@ A parameter or a result of a struct the header declares but doesn't define, pass
 rig: error: raylib.options:6: 'f.s' is 'struct Inc' in C, which has no size; skip it with the options file, as in skip f
 ```
 
+So is one, for a System V target, of a struct or union that System V's C passes without its unnamed bit-fields, which a function passing it by value is skipped for (Functions, above): `struct F { float f; int : 32; }` goes in a float register, where a Rig type with the bit-field's bytes, of `F`'s size and kinds, `struct { f: float32; pad: u32; }`, goes in an integer one, and one without them is too small, so no Rig type is passed as C passes it, whatever its kinds. For a Windows target, whose C passes a struct by its size, as Rig does, the type is compared as any other:
+
+```text
+rig: error: raylib.options:6: 'f.v' is 'struct F' in C, which System V's C passes without its unnamed bit-fields; skip it with the options file, as in skip f
+```
+
 A type of its C type's size must also be of its kind, which C passes and holds as its own: an integer, a `bool`, an enum, a pointer or a procedure type where C has an integer, a `_Bool`, an enum or a pointer; a float where C has a float; and an aggregate (a struct, a union, an array, a `string`, a view) where C has a struct or a union, or, for a field, an array. One of another kind, which C passes otherwise (an `int` in an integer register, a `float` in a float one), is said with those of another size, in the header's order, every one, and nothing is written; a type Rig has none for, or a `va_list`, is compared by its size alone:
 
 ```text
