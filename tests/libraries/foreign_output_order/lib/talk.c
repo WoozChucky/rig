@@ -1,8 +1,9 @@
 // talk.c: the C of tests/libraries/foreign_output_order's library, built
 // by the runner both ways. Each function writes its line with the C
-// runtime's puts, the one a library built for Rig imports (ucrtbase.dll's
-// on Windows, glibc's on Linux), not the compiler's, so what it writes at
-// compile time goes through that runtime's stdout buffer:
+// runtime's puts, the one a library built for Rig imports: ucrtbase.dll's
+// on Windows, which isn't the compiler's own copy, so what it writes at
+// compile time goes through that runtime's stdout buffer; glibc's on
+// Linux, the compiler's own, whose one buffer both share.
 // - say leaves its line in that buffer;
 // - say_flushed flushes it after, as raylib's TraceLog does with each line
 //   it logs;

@@ -1551,14 +1551,16 @@ TEST(os_before_c_call_tells_the_compilers_own_c_from_the_rest) {
 
 #ifdef _WIN32
 TEST(c_call_flushes_keep_errno_and_the_last_error) {
-    // A child leaves a line in each runtime's stdout buffer, the
+    // A child leaves a line in each runtime's stderr buffer, the
     // compiler's and ucrtbase.dll's, closes the handle under them, so both
     // flushes fail, which sets errno and the last error (EBADF,
     // ERROR_INVALID_HANDLE), and sets both to 2 before each: the flushes
     // around a C call must leave them as they were, since Rig code reads
     // GetLastError() and errno after a failing C call, with a printf
-    // between. It prints, on stderr, that kernel32's function is apart,
-    // that each flush did fail (ferror), and the values it read after each.
+    // between. Then the same with each runtime's stdout. It prints, on
+    // stderr, for each stream, that kernel32's function is apart, that each
+    // flush did fail (ferror), so that stream was flushed, and the values
+    // it read after each.
     Arena a = arena_make();
     Array<String> argv = {};
     array_add(&argv, unit_tests_path(&a));
@@ -1568,7 +1570,10 @@ TEST(c_call_flushes_keep_errno_and_the_last_error) {
     CHECK_EQ(result.exit_code, 0);
     CHECK_STR(result.out, "");
     CHECK_STR(result.err,
-              "apart 1; own flush failed 1, last error 2, errno 2; ucrtbase flush failed 1, last error 2, errno 2\n");
+              "stderr: apart 1; own flush failed 1, last error 2, errno 2; "
+              "ucrtbase flush failed 1, last error 2, errno 2\n"
+              "stdout: apart 1; own flush failed 1, last error 2, errno 2; "
+              "ucrtbase flush failed 1, last error 2, errno 2\n");
     array_free(&argv);
     arena_free(&a);
 }

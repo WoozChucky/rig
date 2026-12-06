@@ -389,8 +389,9 @@ void *os_find_c_function(String name);
 // (interp_c_functions.cpp's table), this flushes the compiler's stdout,
 // then its stderr, and gives true: the caller then calls
 // os_after_c_call once the call returns. kernel32.dll's functions count as
-// another runtime's too, which costs a few nanoseconds a call and needs no
-// list of the system's DLLs: a raw WriteFile then comes out after what
+// another runtime's too, which costs some 25 ns a call (two flushes of
+// empty buffers in each runtime, errno and the last error kept) and needs
+// no list of the system's DLLs: a raw WriteFile then comes out after what
 // printf wrote before it. The compiler's own copies are called with
 // nothing flushed (false), so printf in a loop keeps its buffering. A
 // flush can fail, on a closed stdout, and set errno and the thread's last

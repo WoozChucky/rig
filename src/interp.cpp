@@ -629,9 +629,11 @@ static s64 interp_c_results(Ir_Proc *p) {
 // On Windows a call of any other C function, a library's, kernel32.dll's or
 // ucrtbase.dll's, has the compiler's stdout and stderr flushed before it and
 // ucrtbase.dll's after it (os_before_c_call, os_after_c_call): so what a
-// library prints through ucrtbase.dll, and what the system's functions
-// write, comes out in order with what the code printed, as in the built
-// program, where both write through ucrtbase.dll's one stdout (spec 10.8).
+// library prints through ucrtbase.dll comes out in order with what the
+// code printed, as in the built program, where both write through
+// ucrtbase.dll's one stdout (spec 10.8). What a system function such as
+// WriteFile writes comes out after what the code printed before it, unlike
+// a built program, where printf's buffer may still hold that.
 // What the program printed survives a fault or an abort in C all the same:
 // the crash hook interp_new installs (os_flush_streams_on_crash) flushes
 // C's streams before the process dies.

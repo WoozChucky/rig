@@ -38,8 +38,10 @@
 // stdin, stdout and stderr call (stdout is __acrt_iob_func(1)), _errno,
 // whose result errno reads through, and ___mb_cur_max_func, which
 // MB_CUR_MAX calls. ucrtbase.dll's would give its own: streams the table's
-// fputs would write into a buffer that's flushed only when the process
-// exits, after everything else; an errno the table's strtol never sets;
+// fputs would write into a buffer other than the one the table's printf
+// writes into, flushed only after the next call of C outside this table
+// (os_after_c_call) or when the process exits, out of order with that
+// printf; an errno the table's strtol never sets;
 // and MB_CUR_MAX of a locale other than the one the table's mblen uses.
 //
 // On Linux the compiler is linked with the system's C library,
