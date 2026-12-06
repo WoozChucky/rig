@@ -37,10 +37,10 @@ Compiler's procedures are declared with `#compiler` after the signature and no b
 
 - `Workspace`: `id: s64`, one program to build. The id is the compiler's; a zeroed `Workspace` names none.
 - `Build_Options`: how a workspace's program is built.
-  - `output_name: string`: the executable's name; `""` means the first file's name without `.rig`, as `rig build` does.
+  - `output_name: string`: the executable's name, relative to the build program's directory; its directory is made if it isn't there. `""` means the first file's name without `.rig`, as `rig build` does.
   - `optimize: bool`: `false`, unoptimised, as `rig build` of a file is; `true`, LLVM's `-O2` pipeline.
   - `bounds_checks: bool`: `true` by default.
 - `create_workspace(name: string) -> Workspace`: a new workspace named `name`, with no files and the default options. Two workspaces can't share a name.
 - `get_build_options(w: Workspace) -> Build_Options`: the options workspace `w`'s program will be built with.
-- `set_build_options(w: Workspace, options: Build_Options)`: builds workspace `w`'s program with `options`. The output's name can't end in `.rig`, since that names a source file, or hold a zero byte, since the system would end the name there.
+- `set_build_options(w: Workspace, options: Build_Options)`: builds workspace `w`'s program with `options`. The output's name can't end in `.rig`, since that names a source file, hold a zero byte, since the system would end the name there, or name a directory (`bin/`, `.`, `..`), since no program can be written by that name.
 - `add_build_file(w: Workspace, path: string)`: adds the `.rig` file at `path` to workspace `w`'s program, which must exist when it's added. The first file added is the program's main file, and the others are loaded right after it, in the order they were added, before the files it `#load`s.

@@ -43,7 +43,8 @@ Workspace :: struct { id: s64; }
 // How a workspace's program is built: create_workspace's defaults until the
 // build program sets others (get_build_options, set_build_options).
 Build_Options :: struct {
-    output_name: string;   // the executable's name; "" means the first file's name without .rig, as rig build does
+    output_name: string;   // the executable's name, relative to the build program's directory; its directory is
+                           // made if it isn't there; "" means the first file's name without .rig, as rig build does
     optimize: bool;        // false by default: unoptimised; true: LLVM's -O2 pipeline
     bounds_checks: bool;   // true by default
 }
@@ -56,8 +57,9 @@ create_workspace  :: (name: string) -> Workspace #compiler;
 get_build_options :: (w: Workspace) -> Build_Options #compiler;
 
 // Builds workspace w's program with options. The output's name can't end
-// in .rig, since that names a source file, or hold a zero byte, since the
-// system would end the name there.
+// in .rig, since that names a source file, hold a zero byte, since the
+// system would end the name there, or name a directory (bin/, ., ..),
+// since no program can be written by that name.
 set_build_options :: (w: Workspace, options: Build_Options) #compiler;
 
 // Adds the .rig file at path to workspace w's program, which must exist

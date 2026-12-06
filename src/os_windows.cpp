@@ -385,10 +385,13 @@ File_Kind os_file_kind(String path) {
 }
 
 // The length of the directory holding `path`'s last name, by the text:
-// what's before its last separator, the separators before that name
-// dropped too, but a root's kept whole ("C:\x" gives "C:\", "\\server\share\x"
-// "\\server\share", "x\y\" "x"). -1 when there's no separator in it, so no
-// parent to make.
+// what's before its last separator, with one separator after it ("x\\y"
+// gives "x\", "x\y\" "x\"), and a root's kept whole ("C:\x" gives "C:\",
+// "\\server\share\x" "\\server\share\"). The separator keeps the name as
+// it is in `path`, where it is followed by one: Windows drops the spaces
+// and dots that end a path's last name ("d " would be "d"), not those of a
+// name a separator follows, so "d \x" is in "d ", which "d \" names. -1
+// when there's no separator in it, so no parent to make.
 static s64 parent_length(String path) {
     s64 end = path.count;
     while (end > 0 && is_separator(path.data[end - 1], true)) end--;  // "x\y\" is "x\y"
@@ -396,10 +399,10 @@ static s64 parent_length(String path) {
     if (end == 0) return -1;
     s64 separator = end;  // just past the last separator
     while (end > 0 && is_separator(path.data[end - 1], true)) end--;
-    // A drive's root, "C:\", keeps its separator: "C:" is the drive's
+    // A drive's root, "C:\", keeps its separators: "C:" is the drive's
     // current directory, not its root; so does a path at "\".
     if (end == 0 || (end == 2 && path.data[1] == ':')) return separator;
-    return end;
+    return end + 1;
 }
 
 // CreateDirectoryW fails with ERROR_PATH_NOT_FOUND when a parent is

@@ -12,37 +12,43 @@
 // (tests/unit/interpret_mode.cpp).
 //
 // rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet]
-// [--link FILE]... [--dynamic NAME]... reads the file (by default
-// build.rig in the current directory), once each --link file is known to
-// be readable, then Preload, the module every program imports (spec
-// 2.14), then the files they #load and the modules they #import, lexes,
-// parses and checks them, and stops there with the diagnostics on stderr
-// if anything was wrong (exit 1); a Preload it can't find or read stops it
-// before anything is parsed, said alone ("rig: error: ...",
-// compilation_load), and so does rig check. Then it finds the files of
-// every C library the program declares (#library, #system_library: spec
-// 7.6) and chooses each static or dynamic, --dynamic asking for dynamic
-// ones (choose_linking), and stops when one isn't found or its dynamic
-// file can't be linked as it is (a diagnostic), a --dynamic word is a
-// mistake, or two libraries would be copied as one name (exit 1).
+// [--link FILE]... [--dynamic NAME]... reads the file (by default build.rig
+// in the current directory), once OUTPUT is known not to name a directory
+// (out/, ., ..) and each --link file to be readable, then Preload, the
+// module every program imports (spec 2.14), then the files they #load and
+// the modules they #import, lexes, parses and checks them, and stops there
+// with the diagnostics on stderr if anything was wrong (exit 1); a Preload
+// it can't find or read stops it before anything is parsed, said alone
+// ("rig: error: ...", compilation_load), and so does rig check. Once an
+// ordinary program has checked with no errors, rig build stops if its
+// executable's path is a directory already (exit 1), only a directory
+// itself: a link to one is left to the linker. Then it finds the files of
+// every C library the program declares (#library, #system_library: spec 7.6)
+// and chooses each static or dynamic, --dynamic asking for dynamic ones
+// (choose_linking), and stops when one isn't found or its dynamic file can't
+// be linked as it is (a diagnostic), a --dynamic word is a mistake, or two
+// libraries would be copied as one name (exit 1).
 // Otherwise it lowers the program (without the bounds checks of a[i] with
 // --no-bounds-checks, spec 8.5). Lowering finds errors of its own, a call
 // of a #compiler procedure the program would make (spec 7.9), printed as
 // the others are, and then rig stops there too, writing no object (exit
 // 1). Preload's __runtime_error is no such error: each call of it is a
-// panic. Otherwise it has LLVM write the object file .build/NAME.obj
-// (Windows) or .build/NAME.o (Linux) in the current directory, and links
-// it, then each --link file in the order given (an object or a static
-// library of the user's: C the program's foreign procedures call, spec
-// 10.1), then the program's libraries in the order declared (on Windows a
-// static library by its path and a DLL through the import library rig
-// makes of it, in .build/imports; on Linux a static library, a shared
-// library whose SONAME isn't its file name and a system library by its
-// path, and any other shared library (no SONAME, or that name) by name, as
-// its copy in .build/libs/K), into OUTPUT, by default NAME.exe or NAME in
-// the current directory, NAME being FILE.rig's name (the main file's)
-// without its directory and .rig, and copies each dynamic library of the
-// program's own next to it (exit 0, or 1 when a copy fails).
+// panic. Otherwise it makes the executable's directory if it isn't there,
+// with every directory above it that's missing, and stops when it can't
+// (exit 1), before anything is written. Then it has LLVM write the object
+// file .build/NAME.obj (Windows) or .build/NAME.o (Linux) in the current
+// directory, and links it, then each --link file in the order given (an
+// object or a static library of the user's: C the program's foreign
+// procedures call, spec 10.1), then the program's libraries in the order
+// declared (on Windows a static library by its path and a DLL through the
+// import library rig makes of it, in .build/imports; on Linux a static
+// library, a shared library whose SONAME isn't its file name and a system
+// library by its path, and any other shared library (no SONAME, or that
+// name) by name, as its copy in .build/libs/K), into OUTPUT, by default
+// NAME.exe or NAME in the current directory, NAME being FILE.rig's name
+// (the main file's) without its directory and .rig, and copies each
+// dynamic library of the program's own next to it (exit 0, or 1 when a
+// copy fails).
 //
 // The checker runs the program's expression #runs while it checks, where it
 // first needs their values (spec 7.8), in rig check too: what they print
@@ -70,10 +76,13 @@
 // its files to its executable, with the build options it was given
 // (build_workspace): its own globals, #runs and diagnostics, printed when
 // it ends. Its files, its .build and its executable are relative to the
-// build program's directory, not the current one. One that fails doesn't
-// stop the others, but rig exits 1; a workspace whose program is itself a
-// build program is an error in the build program, at the call that made
-// it, after its files' own errors, a #load that failed, say.
+// build program's directory, not the current one; one whose executable's
+// path is a directory already fails before it is loaded, so that is said
+// even of one whose program would be a build program. One that fails
+// doesn't stop the others, but rig exits 1; any other workspace whose
+// program is itself a build program is an error in the build program, at
+// the call that made it, after its files' own errors, a #load that failed,
+// say.
 //
 // A rig build that succeeds ends with its report (spec 10.1,
 // build_report.h), on stdout, after everything the #runs printed: each
@@ -775,7 +784,8 @@ static bool write_library_copy(Arena *a, String target, String bytes) {
 
 // Copies each of `libraries` that has a copy_as next to the program
 // `executable`, by that name, its bytes as they are, where the program
-// finds it when it runs (spec 10.6), each as write_library_copy writes it.
+// finds it when it runs (spec 10.6), each as write_library_copy writes it,
+// into the executable's directory, which emit_and_link has made by then.
 // A copy whose target is the library's own file is skipped, as
 // load_same_file knows it: the program built into its library's
 // directory, on Windows, or on Linux when the library is copied as its
@@ -803,6 +813,37 @@ static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String execu
     return true;
 }
 
+// Makes the directory the program `executable` is written into if it
+// isn't there, with every directory above it that's missing, as mkdir -p
+// makes one (spec 10.1, 7.9); true when it's there then, false with the
+// system's reason (os_error_message) when it couldn't be made. The
+// directory is the executable's path up to its last name, the separator
+// after it kept, and nothing when it has no directory. One that's there is
+// never asked for, so a root ("/", "C:\", "\\?\C:\", "\" or
+// "\\server\share\"), which Windows refuses to make ("Access is denied"),
+// isn't. A link to a directory is taken for one: on Linux
+// os_make_directory follows it (stat), and a dangling one can't be made
+// ("Not a directory"); on Windows it reads the link's own attributes, so a
+// dangling directory link or junction counts as a directory too, and the
+// linker then says it can't write the program. The separator is kept for
+// Windows, which drops the spaces and dots ending a path's last name, not
+// a name's that a separator follows: the linker writes "d /prog.exe" into
+// "d ", which "d /" names and "d " alone doesn't (it would be "d"). Linux's
+// mkdir takes a name with a '/' after it as it takes the name.
+// A name a separator follows does lose one '.' ending it on Windows,
+// "nodir./prog" being "nodir\prog", for rig and the linker alike, but only
+// while the path is shorter than MAX_PATH: a longer one LLVM opens as \\?\
+// and its absolute path, which keeps the dot, so the linker writes into
+// "lp." where rig, whose paths Windows reads as it reads any, made "lp";
+// the link then fails, leaving "lp". That corner isn't covered: matching
+// LLVM would mean following its length rule for each file it opens, the
+// program's temporary and then the program, whose paths differ in length.
+static bool make_executable_directory(String executable) {
+    s64 end = executable.count - path_last_name(executable, HOST_IS_WINDOWS).count;
+    String directory = string_slice(executable, 0, end);
+    return !directory.count || os_file_kind(directory) == FILE_KIND_DIRECTORY || os_make_directories(directory);
+}
+
 // c's checked and run program, lowered (compilation_lower) with
 // bounds_checks, written by LLVM, optimised with `optimize` (spec 10.2), to
 // the object file `object` in the directory `objects`, made if it isn't
@@ -816,6 +857,13 @@ static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String execu
 // "rig: error: ...". c->times gets LLVM's parts' times (Llvm_Times) and
 // linking's, the copies' included, added to choosing's, and says it was
 // lowered, and optimised when it was.
+//
+// The executable's directory is made (make_executable_directory) once the
+// program has lowered, so a build with errors makes none, and before
+// `objects`, so one that can't be made ("rig: error: cannot create 'DIR':
+// MESSAGE", DIR being path_directory's) leaves nothing written; every file
+// written after it, the program, its PDB and the libraries' copies, has
+// its directory then.
 static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, String objects, String object,
                          Array<String> links, Array<Link_Library> libraries, String executable) {
     // stdout is buffered when it's a pipe: what the #runs printed comes out
@@ -828,6 +876,11 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
         return 1;
     }
 
+    if (!make_executable_directory(executable)) {
+        fprintf(stderr, "rig: error: cannot create '" STR_FMT "': " STR_FMT "\n",
+                STR_ARG(path_directory(executable, HOST_IS_WINDOWS)), STR_ARG(os_error_message(a)));
+        return 1;
+    }
     Target target = target_host();
     if (!os_make_directory(objects)) {
         fprintf(stderr, "rig: error: cannot create '" STR_FMT "': " STR_FMT "\n", STR_ARG(objects),
@@ -874,23 +927,50 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
 
 // An ordinary program, checked and run, emitted and linked (emit_and_link)
 // in the current directory: its object .build/NAME.obj or .build/NAME.o,
-// then the files of `links`, then its `libraries`, into its executable
-// `output`, by default NAME.exe or NAME (executable_path); returns the exit
-// code. `output` may be {}: the default.
-static int build_executable(Compilation *c, String path, String output, bool bounds_checks, Array<String> links,
+// then the files of `links`, then its `libraries`, into `executable`, the
+// path build_steps gave it (executable_path: -o's OUTPUT, by default
+// NAME.exe or NAME); returns the exit code.
+static int build_executable(Compilation *c, String path, String executable, bool bounds_checks, Array<String> links,
                             Array<Link_Library> libraries) {
     Arena *a = c->arena;
     Target target = target_host();
     String name = program_name(path);
     String object = string_printf(a, ".build/" STR_FMT "%s", STR_ARG(name), object_extension(target));
     // Not optimised: rig build of a file never is (spec 10.2).
-    return emit_and_link(c, bounds_checks, false, str(".build"), object, links, libraries,
-                         executable_path(a, output, name, target));
+    return emit_and_link(c, bounds_checks, false, str(".build"), object, links, libraries, executable);
 }
 
 // Workspace w's steps on c, its own compilation, in order (build_workspace);
 // true when it built, c left for the caller to free.
 static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation *c) {
+    // Its paths are relative to the build program's directory, which
+    // load_path takes from the build program's main file's path, as a #load
+    // in that file would be. load.cpp's HOST_IS_WINDOWS: the files are the
+    // host's.
+    Arena *a = c->arena;
+    Target target = target_host();
+    String program = build->build.program_path;
+    String name = program_name(w->files[0]);
+    String objects = load_path(a, program, str(".build"), HOST_IS_WINDOWS);
+    String object_name = string_printf(a, ".build/" STR_FMT "%s", STR_ARG(name), object_extension(target));
+    String object = load_path(a, program, object_name, HOST_IS_WINDOWS);
+    // An output name is taken as -o takes one, and the first file's name as
+    // rig build takes the main file's: on Windows each gets .exe as there.
+    String executable = w->output_name.count
+                            ? executable_path(a, load_path(a, program, w->output_name, HOST_IS_WINDOWS), {}, target)
+                            : executable_path(a, {}, load_path(a, program, name, HOST_IS_WINDOWS), target);
+    // An executable that would be a directory is refused before anything
+    // is loaded, as a program's is once it has checked, so a workspace
+    // whose program turns out to be a build program gets this refusal, not
+    // the build program's error below. Only a directory itself
+    // (os_file_kind, which doesn't follow links): a link to one at that
+    // path is left to the linker, which says it can't write the program.
+    if (os_file_kind(executable) == FILE_KIND_DIRECTORY) {
+        fprintf(stderr, "rig: error: the program would be written to '" STR_FMT "', which is a directory\n",
+                STR_ARG(executable));
+        return false;
+    }
+
     // The files after the first, a view of w's list that the loader only
     // reads.
     Array<String> more_files = {w->files.data + 1, w->files.count - 1, w->files.count - 1};
@@ -923,23 +1003,6 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
         return false;
     }
     compilation_end_runs(c);
-
-    // Its paths are relative to the build program's directory, which
-    // load_path takes from the build program's main file's path, as a #load
-    // in that file would be. load.cpp's HOST_IS_WINDOWS: the files are the
-    // host's.
-    Arena *a = c->arena;
-    Target target = target_host();
-    String program = build->build.program_path;
-    String name = program_name(w->files[0]);
-    String objects = load_path(a, program, str(".build"), HOST_IS_WINDOWS);
-    String object_name = string_printf(a, ".build/" STR_FMT "%s", STR_ARG(name), object_extension(target));
-    String object = load_path(a, program, object_name, HOST_IS_WINDOWS);
-    // An output name is taken as -o takes one, and the first file's name as
-    // rig build takes the main file's: on Windows each gets .exe as there.
-    String executable = w->output_name.count
-                            ? executable_path(a, load_path(a, program, w->output_name, HOST_IS_WINDOWS), {}, target)
-                            : executable_path(a, {}, load_path(a, program, name, HOST_IS_WINDOWS), target);
     bool built = emit_and_link(c, w->bounds_checks, w->optimize, objects, object, {}, libraries, executable) == 0;
     array_free(&libraries);
     return built;
@@ -954,8 +1017,13 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
 // add_build_file resolved them; its object, in that directory's .build,
 // named after its first file as rig build names one; and its executable,
 // in that directory, named output_name, or after its first file when that's
-// empty. Its own diagnostics are printed when its compilation ends. A
-// program that is itself a build program is an error in `build`'s
+// empty, its directory made if it isn't there (emit_and_link). An
+// executable whose path is a directory already is refused before its
+// files are loaded ("rig: error: the program would be written to 'PATH',
+// which is a directory"), the path as load_path joins it, and the
+// workspace fails, whatever its files hold. Its own diagnostics are
+// printed when its compilation ends. A program that is itself a build
+// program, its executable no directory, is an error in `build`'s
 // diagnostics instead, at the create_workspace call that made it, printed
 // right then, after the errors loading its files found, and isn't checked.
 // True when it built. `block` gets its part of rig build's report, titled
@@ -964,8 +1032,9 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
 static bool build_workspace(Compilation *build, Build_Workspace *w, Report_Block *block) {
     s64 start = os_nanoseconds();
     // stdout is buffered when it's a pipe: what the build program's and the
-    // earlier workspaces' #runs printed comes out before a file of this one
-    // that can't be read is said, as diag_print has it.
+    // earlier workspaces' #runs printed comes out before this one's
+    // executable is refused as a directory or a file of it that can't be
+    // read is said, as diag_print has it.
     fflush(stdout);
     Arena arena = arena_make();
     Compilation c = {};
@@ -1025,13 +1094,18 @@ static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
 // --no-bounds-checks, since its build options decide what they would, and
 // --link and --dynamic, since its workspaces have no way to be given them
 // yet (exit 2, said for the first of them given alone, in that order),
-// before anything runs. An ordinary program's libraries are then found and
-// chosen static or dynamic, by the --dynamic words in `dynamic`
-// (compilation_choose_linking): one not found or whose dynamic file can't
-// be linked as it is, a --dynamic mistake, or two libraries that would be
-// copied as one name, stops the build before its top-level #runs run (exit
-// 1). A failed top-level #run stops the build there (exit 1): no workspace
-// is built.
+// before anything runs. An ordinary program whose executable, `output` or
+// by default NAME.exe or NAME (executable_path), is a directory already is
+// refused there too (exit 1), before its top-level #runs run, rather than
+// the linker failing on it once the program has compiled: only a directory
+// itself (os_file_kind, which doesn't follow links), as a link to one at
+// that path is left to the linker, which says it can't write the program.
+// Its libraries are then found and chosen static or dynamic, by the
+// --dynamic words in `dynamic` (compilation_choose_linking): one not found
+// or whose dynamic file can't be linked as it is, a --dynamic mistake, or
+// two libraries that would be copied as one name, stops the build before
+// its top-level #runs run (exit 1). A failed top-level #run stops the build
+// there (exit 1): no workspace is built.
 // `report` gets the program's block of rig build's report, titled `path`,
 // its total from here to its executable written; or a build program's, its
 // total from here to its #runs' end, and then each workspace's
@@ -1063,6 +1137,22 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         }
         return 2;
     }
+    // An ordinary program's executable, -o's or its default name, once it's
+    // known to be one: a build program's default name is never written, so
+    // a build/ directory beside build.rig is no clash. A directory itself,
+    // not a link to one, as above.
+    String executable = {};
+    if (!build_program) {
+        executable = executable_path(c->arena, output, program_name(path), target_host());
+        if (os_file_kind(executable) == FILE_KIND_DIRECTORY) {
+            compilation_end_runs(c);
+            // As above: what the expression #runs printed comes out first.
+            fflush(stdout);
+            fprintf(stderr, "rig: error: the program would be written to '" STR_FMT "', which is a directory\n",
+                    STR_ARG(executable));
+            return 1;
+        }
+    }
     Array<Link_Library> libraries = {};
     if (!build_program && !compilation_choose_linking(c, dynamic, &libraries)) return 1;
     if (!compilation_run(c)) {
@@ -1076,7 +1166,7 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         array_add(report, {path, c->times});
         return build_workspaces(c, report);
     }
-    int status = build_executable(c, path, output, bounds_checks, links, libraries);
+    int status = build_executable(c, path, executable, bounds_checks, links, libraries);
     array_free(&libraries);
     c->times.total = os_nanoseconds() - start;
     array_add(report, {path, c->times});
@@ -1137,10 +1227,14 @@ static bool source_named_rig(String path) {
 // name (spec 7.9), and says when there's none (exit 1). A source not
 // ending in .rig is refused (source_named_rig), and so is an output ending
 // in .rig: it's a mistake for the source's name, and the linker would
-// overwrite the source with the program. Then each --link file must be
-// one rig can read (exit 1 at the first that isn't, said as a main file
-// that can't be read is), before the program is read: a mistyped name is
-// said at once, not after the program has been compiled for nothing.
+// overwrite the source with the program. So is an output that names a
+// directory, its last name none, "." or "..", or on Windows only dots and
+// spaces, a dot among them (path_names_directory: out/, out\ and out/... on
+// Windows, .): it names no file to write the program to, and isn't taken
+// for "into that directory". Then each --link file must be one rig can
+// read (exit 1 at the first that isn't, said as a main file that can't be
+// read is), before the program is read: a mistyped name is said at once,
+// not after the program has been compiled for nothing.
 int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
     for (s64 i = 0; i < words.count; i++) {
         if (string_eq(words[i], str("--stdin-for"))) {
@@ -1205,6 +1299,10 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
     if (!source_named_rig(path)) return 1;
     if (is_rig_file(output)) {
         fprintf(stderr, "rig: error: the output '" STR_FMT "' ends in .rig; is it the source file?\n", STR_ARG(output));
+        return 1;
+    }
+    if (have_output && path_names_directory(output, HOST_IS_WINDOWS)) {
+        fprintf(stderr, "rig: error: the output '" STR_FMT "' names a directory, not a file\n", STR_ARG(output));
         return 1;
     }
     // Opened, not read: the linker reads it. os_file_readable says why a
