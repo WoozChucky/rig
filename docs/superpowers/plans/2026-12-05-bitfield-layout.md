@@ -227,7 +227,7 @@ The probes used the pinned clang (`-Xclang -fdump-record-layouts`, and `-emit-ll
    - **Gap start, structs only.** Let `prev_end` be where the field before the run ends in C, `offset_bits / 8 + max(size, 0)` of `fields[first - 1]`, or 0 for the record's first field.
      - The run starts at `prev_end` instead, with `U` and the count chosen again (`U` then divides `prev_end`), when Rig would put the next thing before C does:
        - a run that keeps bytes, when `align_up(prev_end, U) < start`;
-       - a run that keeps none (only zero-width bit-fields), when it ends before C's next offset. For the field after it, that means `align_up(prev_end, bindings_c_align(next type)) < end`. For the record's end, it means `align_up(prev_end, d->align) < end`.
+       - a run that keeps none (only zero-width bit-fields), when it ends before C's next offset. For the field after it, that means `align_up(prev_end, A) < end`, `A` that field's alignment in C as clang gives it (`bindings_field_c_align`, Decision 12). For the record's end, it means `align_up(prev_end, d->align) < end`.
      - That fixes the straddling and zero-width cases of Fact 2.
      - `{ char c; int : 0; int x; }` keeps its output: no field for the run on Linux, `_bitfields_0: [3]u8;` on Windows (Fact 2).
      - A run that keeps no byte still has no `_bitfields_N`. One that the gap gives bytes gets one.
@@ -235,7 +235,8 @@ The probes used the pinned clang (`-Xclang -fdump-record-layouts`, and `-emit-ll
 2. **A gap run's bytes are C's padding plus the bit-fields' storage.** The comment above it still names the bit-fields. A program masking `_bitfields_N` counts from the run's start, as today.
 3. **System V comes from the target.**
    - `struct Bindings` gains `bool system_v;`: the target's calling convention is System V.
-   - `bindings_read_header` sets it right after the parse succeeds. It's true unless the triple (`clang_TargetInfo_getTriple`) contains `-windows`, which clang's normalised triples have for every Windows target (msvc, gnu, cygnus).
+   - `bindings_read_header` sets it right after the parse succeeds. It's true unless the triple (`clang_TargetInfo_getTriple`) contains `-windows`, which clang's normalised triples have for every Windows target (`x86_64-pc-windows-msvc`, MinGW's `x86_64-w64-windows-gnu`, Cygwin's `x86_64-pc-windows-cygnus`), or `-uefi` (`x86_64-unknown-uefi`), whose C passes records as Windows' does.
+   - `read_target_system_v` reads the host default, Linux's and Windows' targets, and MinGW's (`--target=x86_64-w64-mingw32`), Cygwin's (`x86_64-pc-cygwin`) and UEFI's (`x86_64-unknown-uefi`), each of the last three not System V.
    - The three functions join `CLANG_FUNCTIONS`.
    - `bindings.cpp:657` uses `n->b->system_v` in place of `!HOST_IS_WINDOWS`.
    - Unit-test models default to `false`, today's Windows behaviour.
@@ -248,6 +249,7 @@ The probes used the pinned clang (`-Xclang -fdump-record-layouts`, and `-emit-ll
    - The existing empty rule stays first, with its message, so `B3`/`BH` keep `an empty struct`.
    - Over 16 bytes, both pass in memory, so nothing differs.
    - Windows' C passes by size alone, so `system_v` false skips nothing new.
+   - A parameter or result the options file gives a type skips none of its C type's reasons, this one included. The type line's check refuses it instead (Decision 13).
 5. **Order in the file:** `Bindings_Bitfield_Run`, `bindings_bitfield_size` and `bindings_bitfield_run` move up, before `bindings_record_empty` (`:573`), unchanged in Task 1, so the by-value code can call them. `bindings_c_size` and `bindings_c_align` (C size and alignment of a `C_Type`) go there too.
 6. **Goldens:**
    - `unnamed_bitfields_big` gets `long long : 64` back, as the issue asks: `B16` is two of them, `B17` two and an `unsigned char : 8`.
@@ -267,16 +269,22 @@ The probes used the pinned clang (`-Xclang -fdump-record-layouts`, and `-emit-ll
 
 11. **Splitting** (Task 4).
     - **When:** `bindings_split_runs(b, d)` is true for a struct (never a union) when both hold (Settled 5):
-      1. The alignment Rig would give it with one field per run is below `d->align`. That alignment is the largest of each run's element (Tasks 2–3's rule) and each other field's `bindings_c_align`, an anonymous member's by its record's `align`. Packed records (`align` 1) never split. Over-aligned ones may, but stay refused.
-      2. The layout check would refuse, with one field per run, the struct it compares `d` in. For a record that isn't an anonymous member (`!d->anonymous_member`: a top-level struct, one named after its field, a shared member's own record), that's `d` itself, and 1 already makes the check refuse it, by its alignment. For an anonymous member it's the nearest record holding it, through anonymous members, that isn't one. `Bind_Decl.outer` isn't that: it is the topmost record, past a record named after its field. Nothing in `Bindings` links an anonymous member's record to its holder, so it's found by walking each record that isn't an anonymous member down through its anonymous members (only when 1 holds, which is rare). The check would refuse that struct when Rig's layout of it with one field per run differs from C's in size, alignment or any offset, an anonymous member's fields' among them. That layout places each field at the first multiple of its alignment from the end of the one before it. A plain field has its `bindings_c_size` and `bindings_c_align`, a run its element and count, and an anonymous member this same layout of its record. A union's fields are all at 0, and the size is rounded up to the alignment.
+      1. The alignment Rig would give it with one field per run is below `d->align`. That alignment is the largest of each run's element (Tasks 2–3's rule) and each other field's alignment in C (`bindings_field_c_align`, Decision 12), an anonymous member's by its record's `align`. Packed records (`align` 1) never split: nothing is aligned less than 1, so they need no early return. Over-aligned ones may, but stay refused.
+      2. The layout check would refuse, with one field per run, the struct it compares `d` in. For a record that isn't an anonymous member (`!d->anonymous_member`: a top-level struct, one named after its field, a shared member's own record), that's `d` itself, and 1 already makes the check refuse it, by its alignment. For an anonymous member it's the nearest record holding it, through anonymous members, that isn't one. `Bind_Decl.outer` isn't that: it is the topmost record, past a record named after its field. Nothing in `Bindings` links an anonymous member's record to its holder, so it's found by walking each record that isn't an anonymous member down through its anonymous members (only when 1 holds, which is rare). The check would refuse that struct when Rig's layout of it with one field per run differs from C's in size, alignment or any offset, an anonymous member's fields' among them. That layout places each field at the first multiple of its alignment from the end of the one before it. A plain field has its size and alignment in C (`bindings_field_c_size`, `bindings_field_c_align`, Decision 12), a run its element and count, and an anonymous member this same layout of its record, its alignment found first (`bindings_unsplit_align`) so that the member is laid out once, at its place. A union's fields are all at 0, and the size is rounded up to the alignment, so a holder with tail padding (`OZ { int x; struct { short s; char a : 2; int b : 20; }; char z; }`, 16 bytes) matches C's size and its member isn't split.
       - So `O` (Fact 11) isn't split: its member starts at byte 4 in Rig too. `P` (refused by its size) and `Q` (refused by an offset) are: their member, aligned to 2, would start at byte 2 or 6, not 4 or 8.
-    - **Where:** in such a struct, a run is cut before a nonzero-width bit-field whose storage unit starts at or past the end of every unit before it in the run. Only nonzero-width bit-fields have units here. The unit is `[u, u + T)`, `T` its type's size and `u = offset_bits / (8T) × T`. Zero-width bit-fields never cut, have no unit that a later bit-field must start past, and stay in the piece before them: in `{ short s; char a : 2; int : 0; int b : 20; }` the cut is before `b`, though the `: 0`'s `int` would be `b`'s own. A unit that starts inside an earlier one (`{ int a : 20; char c : 8; }` on Linux) never cuts.
-    - **Pieces:** each is a run of its own for every user (naming, writing, the check, the by-value walk), since they all step `k = run.end`.
+    - **Where:** in such a struct, a run is cut before a nonzero-width bit-field whose storage unit starts at or past the end of every unit before it in the run, and of every earlier bit-field's bits. Packing (`#pragma pack`, `packed`) lets a bit-field's bits run past its unit: under `#pragma pack(2)` Linux's C puts `{ char c; char a : 6; char b : 6; short d : 4; }`'s `b` across bytes 1 and 2, so `d`'s unit at byte 2 starts before `b`'s bits end and cuts nothing; the run stays one `[3]u8` and the struct stays refused, aligned to 2 in C (`check_align`'s `PackTwo`, `PackFour`, `PackOne` and `Trailing`). Only nonzero-width bit-fields have units here. The unit is `[u, u + T)`, `T` its type's size and `u = offset_bits / (8T) × T`. Zero-width bit-fields never cut, have no unit that a later bit-field must start past, and stay in the piece before them: in `{ short s; char a : 2; int : 0; int b : 20; }` the cut is before `b`, though the `: 0`'s `int` would be `b`'s own. A unit that starts inside an earlier one (`{ int a : 20; char c : 8; }` on Linux) never cuts.
+    - **Pieces:** each is a run of its own for every user (naming, writing, the layout check, the type line's check, whose `bindings_c_parts` compares a type line's struct with each piece, and the by-value walk), since they all step `k = run.end`.
       - A piece after a cut starts at its first bit-field's unit start. The piece before it ends there, so the pieces are contiguous and cover what the single run covered.
       - The gap rule (Decision 1) applies to the first piece only. A later piece's field before it is a bit-field, so its start is already its own.
       - Each piece's element follows Decisions 1 and 10 over its own bit-fields.
     - **Names and comments:** each piece gets its own `_bitfields_N` (counting continues through the record) and its own comment naming its bit-fields, so a split run reads as consecutive runs.
     - **By value:** Task 1's walk needs no change. The pieces cover the same bytes as the single run, so Rig's INTEGER mask is the same. A split struct is skipped on Linux exactly when its eightbytes' classes differ (Fact 11's `FloatThenLong`).
+12. **A plain field's size and alignment are clang's** (after review). `C_Field` gains `align`, clang's `clang_Type_getAlignOf` of its type. The run rule's gap start (Decision 1) and both of Decision 11's conditions take a plain field's size and alignment from `bindings_field_c_size` and `bindings_field_c_align`: `C_Field.size` and `C_Field.align` when clang gives them, else `bindings_c_size` and `bindings_c_align` (a flexible array member's size, a unit model).
+    - Why: `bindings_c_size` and `bindings_c_align` know nothing of a type Rig has none for, which only a type line binds. They give 0 and 1 for `_Complex float`, so `struct S { _Complex float z; short s; char a : 2; int b : 20; }` with `type S.z [2]float32`, which binds on `main` as one run, was split, and `struct G { char c; int : 0; _Complex float z; }` gained a `_bitfields_0: [3]u8;` on Linux that `main` doesn't write. Both now come out as on `main`, but for Task 3's widening (`S`'s run is `[3]u16`).
+    - Pinned by the `options_type_layout` golden (Linux's target, on both hosts) and the `split_runs_clang_facts` unit test.
+13. **A type line can't bind what System V passes without its unnamed bit-fields** (after review). For a System V target, a parameter or result given a type whose C type is a struct or union of 1 to 16 bytes that System V's C passes as nothing (`bindings_record_empty` with System V's rule) or otherwise than Rig (`bindings_system_v_differs`) is refused by the type line's check (`bindings_system_v_otherwise`): `options:4: 'take_f.v' is 'struct F' in C, which System V's C passes without its unnamed bit-fields; skip it with the options file, as in skip take_f`, said with the size and kind lines, in the header's order, status 1.
+    - Why: spec 10.10 says a type-lined parameter has none of its C type's skip reasons, so `type take_int.v FInt` (`FInt { float f; unsigned pad; }`, of `F`'s size and kinds) bound `int take_int(struct F v)`, and the call was silently wrong on Linux. No Rig type passes as System V passes `F`: one with the bit-field's bytes is INTEGER there, one without them is too small. So the line is refused, as one for a struct with no size is, rather than the function skipped behind the line's back. Windows' C passes by size, so for a Windows target the type is compared as any other.
+    - Pinned by the `options_type_bitfields` golden (`take_f`, `make_f`) and the `check_type_option_system_v` unit test, for both targets.
 
 ## Review Focus
 
@@ -520,6 +528,7 @@ The probes used the pinned clang (`-Xclang -fdump-record-layouts`, and `-emit-ll
 - Create:
   - `tests/bindings/bitfield_split/{header.h,expected.linux.rig,expected.windows.rig}`;
   - `tests/bindings/bitfield_split_shared/{header.h,expected.linux.err,expected.windows.rig}`;
+  - `tests/bindings/options_type_bitfields/{header.h,args,options,expected.err}` (cross-target, Linux's): a type line's struct compared with a split run's pieces (`Pieces`) and a gap run (`Gap`), and refused where it covers both pieces (`OneRun`);
   - `tests/libraries/bindings_split_bitfields/{bindings,builds,libraries,main.rig,split_linux.rig,split_windows.rig,expected.build.out,expected.out,lib/split.h,lib/split.c}`.
 - Test: `tests/unit/test_bindings.cpp`. Also extend `tests/bindings/unnamed_bitfields_by_value/{header.h,expected.rig}` with `FloatThenLong` and `ShortThenInt` by value.
 
@@ -573,6 +582,22 @@ The probes used the pinned clang (`-Xclang -fdump-record-layouts`, and `-emit-ll
   - `git status` shows no `expected*` change but this task's.
   - `bitfield_widest`, `unnamed_bitfields_align` and raylib are unchanged: the split touched none of them.
 - [ ] **Step 7: The spec** (Files). Commit `rig bindings: split a run per storage unit when one field can't`. Push, and update `## Fixed`.
+
+### After the branch's independent review
+
+Two reviews of the whole branch found two code bugs (Decisions 12 and 13) and test gaps, fixed here.
+
+**Files:**
+- Modify:
+  - `src/bindings.h`: `C_Field.align`. `src/bindings_clang.cpp`: reads it.
+  - `src/bindings.cpp`: `bindings_field_c_size` and `bindings_field_c_align` (Decision 12), used by the gap start and `bindings_split_runs`; `bindings_unsplit_align`, which `bindings_unsplit_layout` uses to place an anonymous member before laying it out once; `bindings_system_v_otherwise` (Decision 13).
+  - `src/bindings_check.cpp`: `bindings_system_v_line`, said for a type-lined parameter or result (Decision 13).
+  - `docs/rig-spec.md` 10.10: the type line's refusal, with its message; a type-lined field counts at its C alignment in the split.
+  - `tests/bindings/options_type_bitfields`: `F` as a parameter (`take_f`) and a result (`make_f`), each refused.
+  - `tests/bindings/bitfield_split` and `bitfield_runs`' split models: `OZ` / `HeldTail`, a holder with tail padding whose member keeps its one `[3]u16`.
+  - `tests/libraries/bindings_{unnamed,wide,split}_bitfields/main.rig`: each reads the bit-fields C wrote by masking `_bitfields_N` in Rig and writes bits that C reads back. `bindings_unnamed_bitfields` gains `small_pad`, which reads the bytes of `Small`'s unnamed bit-field, so its two committed bindings gain that function.
+- Create: `tests/bindings/options_type_layout/{header.h,args,options,expected.rig}` (Linux's target, on both hosts): `S`, `T` and `G`, each with a `_Complex float` given `[2]float32`.
+- Test: `tests/unit/test_bindings.cpp`, `split_runs_clang_facts` and `check_type_option_system_v`.
 
 ## Settled by the maintainer
 
