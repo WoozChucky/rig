@@ -33,7 +33,7 @@ set_build_options(w, o);
 - 7.9: the `Build_Options` block `:4006-4010`, its bullet `:4019`, the copies paragraph `:4024`, step 2 `:4037`, and the failures list `:4055-4061`;
 - 7.6: **Static or dynamic** `:3793`;
 - 10.1: the build-program paragraph `:5760`;
-- 9.3's table, near `:5485` and `:5499-5510`.
+- 9.3's table, near `:5485` and `:5497-5510`.
 
 10.6 is unchanged: its copy rule is "next to the executable", for any executable.
 
@@ -101,7 +101,7 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
 
 1. **`--dynamic` today** (`src/driver.cpp`):
    - **Parsing:** `command_build` (`:1238-1319`) collects each `--dynamic WORD` into an arena view (`:1247-1264`). A missing or empty word is a usage error (exit 2). Nothing else is checked before the program is read.
-   - **Refused for a build program:** `build_steps` (`:1113-1175`) refuses `--dynamic` after the check, last of `-o`, `--no-bounds-checks` and `--link` (`:1122-1137`), with `rig: error: --dynamic can't be used with a build program, for now`, exit 2.
+   - **Refused for a build program:** `build_steps` (`:1113-1174`) refuses `--dynamic` after the check, last of `-o`, `--no-bounds-checks` and `--link` (`:1122-1137`), with `rig: error: --dynamic can't be used with a build program, for now`, exit 2.
    - **Where it's judged:** for an ordinary program, `compilation_choose_linking(c, dynamic, &libraries)` (`:1157`). That is after the check and the executable-is-a-directory refusal, and before `compilation_run`.
    - **`choose_linking`** (`:578-735`, comment `:524-577`) finds every declared library and judges the words in order (`:631-685`):
      - `all` makes every library with a dynamic file dynamic.
@@ -112,13 +112,13 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
      - Then it builds the link list. A library's `copy_as` comes from `copied_name`. The SONAME check (`:706-711`) and the non-ASCII DLL check (`:712-718`) are diagnostics at the library's string. A copy clash is `*error` (`:719-727`).
      - `dynamic_word_names` (`:406-417`) is NAME / MODULE.NAME matching, `program` naming the program's scope.
    - **`compilation_choose_linking`** (`:738-760`) prints diagnostics if any were added. Otherwise it does `fflush(stdout)` and prints `rig: error: ` + `*error`.
-   - **Copies:** `emit_and_link` (`:850-916`) makes the executable's directory (`make_executable_directory`, `:840-844`, #286) right after lowering. After linking it copies each `copy_as` library beside the executable (`copy_libraries`, `:784-813`). It is shared by programs and workspaces.
-2. **Workspaces** (`workspace_steps`, `:945-1010`):
+   - **Copies:** `emit_and_link` (`:847-926`) makes the executable's directory (`make_executable_directory`, `:841-845`, #286) right after lowering. After linking it copies each `copy_as` library beside the executable (`copy_libraries`, `:785-814`). It is shared by programs and workspaces.
+2. **Workspaces** (`workspace_steps`, `:943-1009`):
    - **Order:** the executable path and its directory refusal come first, then load, the build-program error, check, `compilation_choose_linking(c, {}, &libraries)` (`:996-999`, commented "a build program can't ask for dynamic ones yet"), `#run`s, and `emit_and_link`.
    - **Context:** a workspace's own messages carry no workspace name today. The build program's errors about a workspace (`workspace 'game' has no files`, `... is a build program; ...`) name it with `load_shown_name`.
    - **Driver comments that say "can't yet":** the header (`:64-71`), `build_steps`' (`:1090-1112`), and the comment at `:996-997`.
 3. **The Compiler module:**
-   - `modules/Compiler/module.rig:42-49` declares `Build_Options { output_name: string; optimize: bool; bounds_checks: bool; }`.
+   - `modules/Compiler/module.rig:43-50` declares `Build_Options { output_name: string; optimize: bool; bounds_checks: bool; }`.
    - `src/compiler_module.cpp` reads it at fixed offsets (`:17-21`: 0, 16, 17).
      - `build_string_at` (`:41-48`) reads a 16-byte string, uncopied, false on a negative count. `build_write_string` (`:50-54`) writes one.
      - `get_build_options` (`:96-108`) writes back a copy of `output_name` made in `s->arena`.
@@ -145,9 +145,9 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
      - `compiler_procedures_make_workspaces` (`:64-122`);
      - `build_options_start_as_rig_build_has_them` (`:124-151`), whose constant D is 1;
      - `build_options_keep_their_own_copy_of_the_name` (`:153-189`);
-     - `compiler_procedures_fail_like_runtime_errors` (`:199-396`), where `set_build_options`' failures are at `:276-345`.
+     - `compiler_procedures_fail_like_runtime_errors` (`:199-396`), where `set_build_options`' failures are at `:220-226` and `:284-345`.
    - **Runner:**
-     - `build_program_options_test` (`tests/runner.cpp:2449-2530`, reports `:12172-12190`) pins the `--dynamic` refusal text at `:2482`.
+     - `build_program_options_test` (`tests/runner.cpp:2449-2530`, reports `:12172-12193`) pins the `--dynamic` refusal text at `:2482`.
      - `tests/libraries` cases. A build-program case has `build.rig` and is built with no `-o`; its `output_name` must be `out/INDEX/main` (`case_build_test`, `:5996-6120`). Each `builds` line lists the libraries copied beside it, and the runner fails on any other `.dll`/`.so` there (`:6082-6097`).
      - `workspace_library` covers the default rule for a workspace.
      - `module_library` covers `--dynamic NAME`, `all` and `MODULE.NAME`, and `ambiguous_dynamic` the two-modules mistake.
@@ -156,7 +156,7 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
    - **Library sources:** `tests/libraries` lines are `PATH KIND SOURCE.c [soname=NAME]`, and C exports through `RIG_TEST_EXPORT` (`tests/libraries/workspace_library/lib/adder.c`).
 7. **Docs that mention this:**
    - Spec, as listed under **Spec** above.
-   - `modules/Compiler/module.rig:42-49`, `:55-59`; `modules/Compiler/README.md` ("Its declarations").
+   - `modules/Compiler/module.rig:43-50`, `:59-63`; `modules/Compiler/README.md` ("Its declarations").
    - `CONTRIBUTING.md:61` ("`--link` and `--dynamic`, which no workspace can be given yet").
    - `site/features.md:41`, which lists the build options: "its output's name, optimised ... or not, bounds checks on or off".
    - `modules/raylib/README.md:29` (`--dynamic raylib`).
@@ -226,7 +226,7 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
 
 **Files:**
 - Modify:
-  - `modules/Compiler/module.rig:42-49` (the field and its comment) and `:55-59` (`set_build_options`' comment);
+  - `modules/Compiler/module.rig:43-50` (the field and its comment) and `:59-63` (`set_build_options`' comment);
   - `modules/Compiler/README.md` ("Its declarations": the field's bullet and `set_build_options`');
   - `src/compiler_module.h`: `:20-45` (layout and failures) and `Build_Workspace` `:53-61`;
   - `src/compiler_module.cpp`: offsets `:17-21`, new helpers after `build_negative_count` `:56-59`, `get_build_options` `:96-108`, `set_build_options` `:110-140` and their comments;
@@ -282,6 +282,7 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
   - `game->dynamic.count == 3`;
   - `game->dynamic[0] == "greet"`, `[1] == "m.lib"`, `[2] == "all"`;
   - `tools->dynamic.count == 0`.
+  - The added line moves the calls after it down one: `tools->made_at.line` becomes 12 and `unnamed->made_at.line` 13 (columns unchanged).
 - **`build_options_start_as_rig_build_has_them`:** add `n += o.dynamic.count * 1000;`. D stays 1.
 - **`build_options_keep_their_own_copy_of_the_name`:** extend the program after `o.output_name = name;`:
   ```rig
@@ -336,7 +337,7 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
             "D/modules/b/lib/shared.lib static\n");
   ```
   Also:
-  - a word and a workspace name each holding a zero byte, `String{(const u8 *)"ray\0blib", 8}` in a workspace named `String{(const u8 *)"g\0", 2}`: `error: workspace 'g\0': dynamic 'ray\0blib' names no library of the program`, the `\0` being the two characters;
+  - a word and a workspace name each holding a zero byte, `String{(const u8 *)"ray\0blib", 8}` in a workspace named `String{(const u8 *)"g\0", 2}`: `workspace 'g\0': dynamic 'ray\0blib' names no library of the program`, the `\0` being the two characters. Check it on `choose_linking`'s own `*error`, called directly, not through `choose_words`: its `driver_test_shown` turns every `\` into `/`, which would show `g/0`;
   - a workspace named `""`: `error: workspace '': dynamic 'rayblib' ...`;
   - after the program-and-module rewrite, as in `choose_linking_mistakes`: `error: workspace 'game': dynamic 'shared' names libraries of two scopes, the program and a; write 'program.shared' or 'a.shared'`.
   - The `--dynamic` expectations in `choose_linking_mistakes` stay as they are.
