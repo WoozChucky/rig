@@ -12091,11 +12091,19 @@ int main(int argc, char **argv) {
         report("rig build -o \"d /e /prog\" makes the directories the linker writes into, spaces kept",
                output_directory_spaced_test(&a, rig), &passed, &failed);
     }
-    const char *directory_outputs[] = {"out/", ".", "out/..", "out\\", "out/..."};
-    for (s64 i = 0; i < (HOST_IS_WINDOWS ? 5 : 3); i++) {
-        String title = string_printf(&a, "rig build -o %s: names a directory, refused before reading",
-                                     directory_outputs[i]);
-        report(string_cstr(&a, title), output_names_directory_test(&a, rig, directory_outputs[i]), &passed, &failed);
+    // Each output, and whether it names a directory on Windows alone: on
+    // Linux, out\ and out/... name files, a backslash and three dots being
+    // ordinary in a name there.
+    struct Directory_Output {
+        const char *output;
+        bool windows_only;
+    };
+    const Directory_Output directory_outputs[] = {
+        {"out/", false}, {".", false}, {"out/..", false}, {"out\\", true}, {"out/...", true}};
+    for (const Directory_Output &d : directory_outputs) {
+        if (d.windows_only && !HOST_IS_WINDOWS) continue;
+        String title = string_printf(&a, "rig build -o %s: names a directory, refused before reading", d.output);
+        report(string_cstr(&a, title), output_names_directory_test(&a, rig, d.output), &passed, &failed);
     }
     report("rig build -o of a directory that's there: refused once checked", output_taken_test(&a, rig, TAKEN_OPTION),
            &passed, &failed);
