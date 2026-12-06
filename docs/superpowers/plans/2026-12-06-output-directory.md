@@ -6,7 +6,7 @@
 - an output whose last part names a directory (`-o out/`). On Windows this wrote a file named `out/.exe`.
 - an executable path that is already a directory. On Linux this failed at link time with ld.lld's message.
 
-This plan is written for the recommended option, **create**. Where the other option, **refuse**, would differ, the plan says so ("Under refuse").
+This plan is written for the recommended option, **create**, which the maintainer has chosen (see "Settled by the maintainer"). The "Under refuse" notes record how the other option would have differed; they are not built.
 
 **Architecture:**
 - **Two path helpers** in `src/base.cpp`, next to `path_last_name`:
@@ -47,7 +47,7 @@ This plan is written for the recommended option, **create**. Where the other opt
   - Comments follow the files' style: what the code does and why, edge cases included.
 - **Release notes:** a list in the PR body under `## Fixed`:
   - `rig build -o` into a directory that isn't there makes it, with any missing directory above it, once the program has compiled. Before, it failed at link time with the linker's own `cannot open output file` and `rig: error: linking failed`. A workspace's `output_name` (`"bin/game"`) gets the same, and its dynamic libraries are copied into the new directory as before. A directory that can't be made is `rig: error: cannot create 'DIR': MESSAGE`, with nothing written.
-  - An output that names a directory (`-o out/`, `-o .`; `out\` on Windows) is refused before the program is read: `rig: error: the output 'out/' names a directory, not a file`. Before, on Windows it wrote a program named `.exe` inside `out`.
+  - An output that names a directory (`-o out/`, `-o .`; `out\` and `C:` on Windows) is refused before the program is read: `rig: error: the output 'out/' names a directory, not a file`. Before, on Windows it wrote a program named `.exe` inside `out` when `out` was there (in the current directory for `-o C:`), and otherwise it failed at link time, as it did on Linux.
   - A program whose file would be an existing directory (on Linux, `rig build hello.rig` beside a `hello/` directory) is refused once it has checked: `rig: error: the program would be written to 'hello', which is a directory`. Before, the linker failed after compiling.
 - **Both hosts for every commit.** Run Windows before the push and Linux right after. Point `RIG_CACHE` at a scratch directory every time: `$env:TEMP\rig-cache-286` on Windows, `~/rig-scratch/cache-286` on Linux.
   - **Windows** (PowerShell, cwd `C:\dev\rig-wt\286`):
@@ -92,7 +92,7 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
    - links (`:854-867`), where a linker failure prints the linker's own output, then `rig: error: linking failed`;
    - runs `copy_libraries` (`:869`).
    Nothing makes the executable's directory.
-3. **`copy_libraries`** (`:784-806`) writes each dynamic library as `directory + copy_as`, `directory` being the executable's text before its last name (`path_last_name`). Linux's `.build/libs/K` copies already use `os_make_directories` (`src/link.cpp:162`). Windows' `.build/imports` uses `os_make_directory` under `.build` (`src/link_windows.cpp:94`). The PDB goes beside the executable (`src/link.cpp:71-81,100`).
+3. **`copy_libraries`** (`:776-804`, its comment from `:776`) writes each dynamic library as `directory + copy_as`, `directory` being the executable's text before its last name (`path_last_name`). Linux's `.build/libs/K` copies already use `os_make_directories` (`src/link.cpp:162`). Windows' `.build/imports` uses `os_make_directory` under `.build` (`src/link_windows.cpp:94`). The PDB goes beside the executable (`pdb_path`, `src/link.cpp:70-81`, passed as `/PDB:` at `:98`).
 4. **Workspaces** (`workspace_steps`, `src/driver.cpp:893-947`):
    - `objects` is `load_path(program, ".build")`. It is one level below the build program's directory, which exists.
    - The executable is `executable_path(load_path(program, output_name))`, or the first file's name, computed after load, check and `#run`s (`:931-944`).
@@ -125,8 +125,8 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
    - The cache (`src/cache.cpp:247`).
    - It never makes a directory named by the user.
 10. **The OS helpers** (`src/os.h:80,102,107`):
-    - `os_make_directory` is true when a directory is already there, a link to one too (Linux `stat`; Windows `GetFileAttributesW`).
-    - `os_make_directories` is `mkdir -p`: true when the directory exists, false with the failing directory's reason. On Windows it never asks to make a drive's or share's root (`os_windows.cpp:406-416`), and making a root itself fails, so callers skip one that's there.
+    - `os_make_directory` is true when a directory is already there, a link to one too (Linux `stat`; Windows `GetFileAttributesW`). On Windows `GetFileAttributesW` reads the link itself, not its target, so a directory link or junction whose target is gone counts as a directory too (probed: a dangling junction's attributes are `Directory, ReparsePoint`).
+    - `os_make_directories` is `mkdir -p`: true when the directory exists, false with the failing directory's reason. On Windows it never asks to make a drive's or share's root (`os_windows.cpp:405-416`), and making a root itself fails, so callers skip one that's there.
     - `os_file_kind` doesn't follow links.
     - `is_separator` is static in `base.cpp:231`; `path_last_name` is at `base.cpp:394-400`, declared at `base.h:404-409`.
     - In the unity build, `compiler_module.cpp` comes before `driver.cpp` (`src/all.cpp`), so a helper both use goes in `base.cpp`.
@@ -152,7 +152,7 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
 
 ## Decisions
 
-1. **Create, as `mkdir -p` does** (pending the maintainer: see the questions).
+1. **Create, as `mkdir -p` does** (settled by the maintainer, item 1).
    - `rig build` is the project's build tool too, and rig already makes the directories it writes into (Fact 9). A build program has no way to make one: the Compiler module has no such procedure, and a `#run` would need C's `system`.
    - `go build -o` makes the directory (Fact 12).
 2. **Made late, after lowering, before anything is written.**
@@ -164,7 +164,7 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
    - Anything else goes to `os_make_directories`, whose `os_make_directory` takes a link to a directory as one.
    - The message names `DIR` without its trailing separators: `'nodir'`, not `'nodir/'`.
 4. **An output that names a directory is refused, not taken as "write into it".**
-   - `go build -o dir/` writes the default name into `dir`. That is a feature with its own spec; see the questions.
+   - `go build -o dir/` writes the default name into `dir`. That is a feature with its own spec; the maintainer settled that `-o dir/` doesn't mean "into dir" (item 2).
    - Refused when the last name (`path_last_name`, the host's rule) is empty, `.` or `..`: `out/`, `out\` on Windows, `.`, `..`, `a/.`, `C:` on Windows.
    - Checked on the text, before anything is read, as the `.rig` refusal is. On Linux `out\` is a file's name and is kept.
 5. **An executable path that is already a directory is refused,** whether it came from `-o` or the default name.
@@ -173,7 +173,7 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
    - Only `FILE_KIND_DIRECTORY`: a link to a directory stays the linker's error (Review Focus 3).
    - On Windows `-o existdir` gives `existdir.exe` and is no clash.
 6. **Not changed:**
-   - `rig bindings -o` already refuses with rig's own `cannot write` message before writing (Fact 8). Making its directory too is a question for the maintainer.
+   - `rig bindings -o` already refuses with rig's own `cannot write` message before writing (Fact 8). The maintainer settled that it stays so (item 3).
    - `rig vendor`, `get` and `fetch` write only where rig decides.
    - There is no `rig run`.
    - An existing directory that can't be written (`ro/prog`) stays the linker's `Permission denied`, which names the file. Probing write access first would be a second, racy check.
@@ -185,7 +185,7 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
 2. **A build program beside a directory of its default name** (`build/` next to `build.rig`, common on Linux): it must build. Pinned in Step 2 (`output_taken_test`'s build-program run).
 3. **Links:**
    - A link to a directory as the output's directory is used as it is: `os_make_directory` follows it.
-   - A dangling link there gives `cannot create 'DIR': ...`.
+   - A dangling link there gives `cannot create 'DIR': ...` on Linux (`Not a directory`). On Windows a dangling directory link or junction counts as a directory (Fact 10), so nothing is made and the linker's `cannot open output file` stays.
    - A link to a directory as the output itself stays the linker's message (Decision 5).
    - The reviewer checks the comments say so.
 4. **Two builds making the same directory at once:** `os_make_directory` is true when it's there already (`EEXIST`, `ERROR_ALREADY_EXISTS`), so a race between two `rig build`s gives no error. Nothing to pin. The reviewer checks that no code path calls `os_make_new_directory`.
@@ -220,7 +220,7 @@ Probes used `C:\dev\rig\bin\rig.exe` (built from main) and `~/rig/bin/rig`, in s
 **Interfaces:**
 - Consumes: `path_last_name`, `executable_path`, `program_name`, `load_path`, `os_file_kind`, `os_make_directories`, `load_shown_name`.
 - Produces:
-  - `String path_directory(String path, bool windows)`: what comes before the last name, its trailing separators dropped. If that would leave nothing or a bare drive (`C:`), it keeps one separator: `/`, `C:\`, `\`. A path with no directory gives `""`. Nothing on disk is looked at.
+  - `String path_directory(String path, bool windows)`: what comes before the last name (`path_last_name`), its trailing separators dropped. If dropping them would leave nothing or a bare drive (`C:`), one separator is kept: `/`, `C:\`, `\`. A directory that ends in no separator stays as it is: `C:prog.exe`'s is `C:`. A path with no directory gives `""`. Nothing on disk is looked at.
   - `bool path_names_directory(String path, bool windows)`: the last name is `""`, `.` or `..`.
   - `static int build_executable(Compilation *c, String path, String executable, bool bounds_checks, Array<String> links, Array<Link_Library> libraries)`: `executable` is computed by `build_steps`.
 
@@ -315,14 +315,14 @@ Add one with `"."` too.
       - all three `taken` reports, with lld's own message after compiling (`taken.exe` and `main.exe` are the directories); `TAKEN_WORKSPACE`'s second run (`game`) already passes;
       - `blocked`, with lld's message where `cannot create` is expected, and a `.build` made;
       - `not blocked` passes already (a failed check makes nothing today) and must keep passing;
-      - `tests/libraries/output directory` build 1 (`elsewhere/deeper`) and `workspace_library`.
+      - every `tests/libraries` build into a directory the case doesn't have, now that the runner makes none: each line without its own `-o` (`out/I/main`, `workspace_library`'s `out/0/main` included) of a case with no error file, and `output directory`'s build 1 (`elsewhere/deeper`). Those still passing: the error cases (no link), `output directory`'s build 0 (`lib/`), `copy_fails` (`blocked/`) and `dynamic_only`'s `-o main`.
   - Linux: the same, with ld.lld's words.
 
 - [ ] **Step 4: Implement**
   - **`base.cpp`:** `path_directory` and `path_names_directory` as the Interfaces say, using `path_last_name` and `is_separator`. Document both in `base.h` in the file's style.
   - **`command_build`:** after the `.rig` output refusal, if `have_output && path_names_directory(output, HOST_IS_WINDOWS)`, print the `names a directory` message, naming `output`, and return 1.
   - **`build_steps`:**
-    - After the build-program refusal and only for an ordinary program: `String executable = executable_path(a, output, program_name(path), target_host());`.
+    - After the build-program refusal and only for an ordinary program: `String executable = executable_path(c->arena, output, program_name(path), target_host());` (`build_steps` has no local `a`).
     - If `os_file_kind(executable) == FILE_KIND_DIRECTORY`: `compilation_end_runs(c)`, `fflush(stdout)` (as the refusal above it does), print `the program would be written to ...`, return 1.
     - This comes before `compilation_choose_linking`. Pass `executable` to `build_executable`.
   - **`workspace_steps`:**
@@ -347,10 +347,11 @@ Add one with `"."` too.
   - **10.1 exit status (`:5948`).** After "has a `--dynamic` name that is a mistake (above)," add "has an output that names a directory, is a directory already, or whose directory can't be made,".
   - **7.9, `:4050`.** Append: "Its directory is made if it isn't there, and an executable whose path is a directory already is refused, as for `-o` (section 10.1), that workspace failing before it is loaded."
   - **7.9, `:4058`.** Add `the output 'bin/' names a directory, not a file`, from `set_build_options`: "an `output_name` whose last part is empty, `.` or `..`, as with `-o`".
-  - **9.3's table, after `:5494`.** Add three rows:
-    - `| \`#run failed: runtime error: the output 'bin/' names a directory, not a file\` | 7.9 |`
-    - `| \`rig: error: the output 'out/' names a directory, not a file\` | 10.1 |`
-    - `| \`rig: error: the program would be written to 'hello', which is a directory\` | 10.1 |`
+  - **9.3's table.** Add three rows, each beside its kind (the table keeps a build program's `#run failed` rows together, `:5491-5500`, and `rig build`'s `rig: error:` rows together, `:5504-5506`):
+    - after `:5494` (the `.rig` output row): `| \`#run failed: runtime error: the output 'bin/' names a directory, not a file\` | 7.9 |`
+    - after `:5505` (`-o can't be used with a build program`), the two `rig: error:` rows:
+      - `| \`rig: error: the output 'out/' names a directory, not a file\` | 10.1 |`
+      - `| \`rig: error: the program would be written to 'hello', which is a directory\` | 10.1 |`
   - **CONTRIBUTING `:58`.** "`-o OUTPUT` names it otherwise, its directory made if it isn't there; on Windows ...".
   - **CONTRIBUTING `:107`.** "`-o PROGRAM`, whose directory is made first" becomes "whose directory rig makes, as it makes `out/I`".
   - **`modules/Compiler/module.rig:46` and `README.md:40`.** The executable's name, "relative to the build program's directory; its directory is made if it isn't there".
