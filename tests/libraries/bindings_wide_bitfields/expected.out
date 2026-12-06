@@ -1,0 +1,13 @@
+CharThenInt is as C lays it out
+NibbleWord is as C lays it out
+FlagBig is as C lays it out
+ShortThenLong is as C lays it out
+IntCharInt is as C lays it out
+cti 15 15
+nw 21345
+fb 1000123456789
+ici 4215
+stl 77
+cti 15, ici 15 and fb 1000123456789, read in Rig
+stl's on 77, read in Rig
+cti 16, ici 703 and fb 1000987654321, written in Rig

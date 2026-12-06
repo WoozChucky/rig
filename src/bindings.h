@@ -131,7 +131,8 @@ Array<String> preload_public_names(Arena *a);
     X(clang_tokenize) X(clang_disposeTokens) X(clang_Cursor_Evaluate) X(clang_EvalResult_getKind)     \
     X(clang_EvalResult_isUnsignedInt) X(clang_EvalResult_getAsUnsigned)                               \
     X(clang_EvalResult_getAsLongLong) X(clang_EvalResult_getAsDouble) X(clang_EvalResult_getAsStr)    \
-    X(clang_EvalResult_dispose) X(clang_getUnqualifiedType) X(clang_getInclusions)
+    X(clang_EvalResult_dispose) X(clang_getUnqualifiedType) X(clang_getInclusions)                    \
+    X(clang_getTranslationUnitTargetInfo) X(clang_TargetInfo_getTriple) X(clang_TargetInfo_dispose)
 
 struct Clang_Api {
 // ::f, the declaration's, whose type the field takes; the field takes its
@@ -290,7 +291,13 @@ struct C_Field {
     s64 offset_bits;    // clang's, in bits from the record's start
     s32 bit_width;      // -1 unless a bit-field
     String spelling;    // its type as C spells it, and its size in bytes, clang's (negative for a
-    s64 size;           //   flexible array member's): for the type option's check (bindings_check)
+    s64 size;           //   flexible array member's): for the type option's check (bindings_check),
+                        //   and, the size, for where a run of bit-fields after it starts
+                        //   (bindings_bitfield_run)
+    s64 align;          // its type's alignment in bytes, clang's (0 or less when clang gives none):
+                        //   with its size, how Rig lays out a field the options file gives a type
+                        //   in deciding a run's place and split (bindings_field_size,
+                        //   bindings_field_align)
     const Bindings_Option *type_option;  // the options file's type line that gives it its Rig type
                                          // (bindings_apply_options), or null
     String rig_name;    // bindings_name's: its Rig name; for a bit-field, the name of the field that
@@ -405,6 +412,9 @@ struct Bindings {
     Array<Bindings_Option> options;  // the options file's lines (bindings_apply_options), which the
                                      // type_options above point into; empty without one
     String options_shown;            // the options file's name as messages give it, the path as given
+    bool system_v;              // the target clang reads the header for passes records as System V
+                                // does (Linux's), not as Windows' C does: its by-value rules
+                                // (bindings_by_value_reason) follow the target, not the host
 };
 
 // Parses `header` with libclang (spec 10.10: -x c, -resource-dir
@@ -415,17 +425,18 @@ struct Bindings {
 // (spec 10.10). A file is a system header by where clang found it, in a
 // system directory, its own or one of -isystem, as clang marks the file's
 // start; a #pragma system_header in a header found otherwise doesn't make
-// its rest one. False when clang failed: on a diagnostic of severity error
-// or fatal, every one of those is in *clang_errors, formatted as clang
-// prints them, each ending in \n, and *error says `clang couldn't read
-// HEADER (above); no bindings were written`; on a crashed parse,
-// *clang_errors is empty and *error says `clang crashed reading HEADER`;
-// on a command line clang refuses before it reads anything, with no
-// diagnostic (a second input, a -o without its file), *clang_errors is
-// empty and *error says `clang couldn't read HEADER with the arguments
-// after --; no bindings were written`.
-// HEADER is `header` as given. The macro pass's errors are never given:
-// they only make their macros not constants.
+// its rest one. out->system_v says whether the target clang read it for,
+// the host's or the one --target names, passes records as System V does.
+// False when clang failed: on a diagnostic of severity error or fatal,
+// every one of those is in *clang_errors, formatted as clang prints them,
+// each ending in \n, and *error says `clang couldn't read HEADER (above);
+// no bindings were written`; on a crashed parse, *clang_errors is empty
+// and *error says `clang crashed reading HEADER`; on a command line clang
+// refuses before it reads anything, with no diagnostic (a second input, a
+// -o without its file), *clang_errors is empty and *error says `clang
+// couldn't read HEADER with the arguments after --; no bindings were
+// written`. HEADER is `header` as given. The macro pass's errors are never
+// given: they only make their macros not constants.
 bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<String> args,
                           String resource_dir, Bindings *out, String *clang_errors, String *error);
 

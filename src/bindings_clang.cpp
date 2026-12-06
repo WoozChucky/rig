@@ -936,6 +936,7 @@ static void clang_fill_record(Clang_Reader *r, s32 i) {
         field.type = clang_type(r, field_type, false);
         field.spelling = clang_reason_spelling(r, clang_text(r, api->clang_getTypeSpelling(field_type)));
         field.size = api->clang_Type_getSizeOf(field_type);
+        field.align = api->clang_Type_getAlignOf(field_type);
         field.offset_bits = api->clang_Cursor_getOffsetOfField(f);
         field.bit_width = api->clang_Cursor_isBitField(f) ? api->clang_getFieldDeclBitWidth(f) : -1;
         clang_param_names(r, f, field.type);
@@ -1513,6 +1514,18 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
         api->clang_disposeIndex(index);
         return false;
     }
+    // The target clang read the header for, the host's unless --target
+    // named another, says how its C passes records: every Windows target's
+    // normalised triple has -windows (x86_64-pc-windows-msvc, MinGW's
+    // x86_64-w64-windows-gnu and Cygwin's x86_64-pc-windows-cygnus), and
+    // UEFI's has -uefi, whose C passes them as Windows' does; every other
+    // x86-64 target, Linux's among them, passes them as System V does.
+    CXTargetInfo target = api->clang_getTranslationUnitTargetInfo(tu);
+    CXString triple = api->clang_TargetInfo_getTriple(target);
+    const char *triple_text = api->clang_getCString(triple);
+    out->system_v = !(triple_text && (strstr(triple_text, "-windows") || strstr(triple_text, "-uefi")));
+    api->clang_disposeString(triple);
+    api->clang_TargetInfo_dispose(target);
 
     Clang_Reader r = {};
     r.a = a;

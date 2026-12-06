@@ -34,9 +34,12 @@ static const char *bindings_bytes(s64 count) {
 // Where record `d`'s fields are in C and in Rig, in bytes from the start of
 // `outer`, Rig's struct the top-level record is: `base` is where d starts in
 // it, in C, for an anonymous member's fields, whose offsets clang gives
-// from the member's start. Each named field, and each run of bit-fields at
-// the byte its _bitfields_N starts at (bindings_bitfield_run's), is found
-// in Rig by its Rig name, through the anonymous members as Rig reaches them
+// from the member's start. Each named field, and each run of bit-fields
+// (each piece of a split run is one), at the byte its _bitfields_N starts
+// at in C (bindings_bitfield_run's: its first bit-field's, a later piece's
+// first bit-field's storage unit's, or where the field before it ends when
+// the run keeps the padding C leaves there), is found in Rig by its Rig
+// name, through the anonymous members as Rig reaches them
 // (type_find_member, type_path_offset). True at the first that differs,
 // with its name as a message gives it, its C name (a run's first
 // bit-field's, or its Rig name when that one has none), and both offsets.
@@ -51,8 +54,9 @@ static bool bindings_field_differs(const Bindings *b, const Bind_Decl *d, s64 ba
             }
             continue;
         }
-        // A bit-field that doesn't start a run (or one of 0 bits, which
-        // keeps no byte) has no field of its own in Rig.
+        // A bit-field that doesn't start a run, or that starts one keeping
+        // no byte (: 0 bit-fields alone, where C leaves no padding Rig
+        // wouldn't), has no field of its own in Rig.
         if (!f->rig_name.count) continue;
         s64 c_offset = base + f->offset_bits / 8;
         String name = f->name;
@@ -139,6 +143,25 @@ static String bindings_no_size_line(Arena *a, const Bindings *b, const Bind_Decl
     return string_printf(a,
                          STR_FMT ":%d: '" STR_FMT "." STR_FMT "' is '" STR_FMT
                          "' in C, which has no size; skip it with the options file, as in skip " STR_FMT,
+                         STR_ARG(b->options_shown), (int)o->line, STR_ARG(o->name), STR_ARG(o->member),
+                         STR_ARG(spelling), STR_ARG(d->c_name));
+}
+
+// The line that says a type line's parameter or result is of a struct or
+// union that System V's C passes without its unnamed bit-fields
+// (bindings_system_v_otherwise, bindings.cpp's, which the unity build has
+// before this file), in the arena: no Rig type that the kind check takes
+// is passed as C passes it (bindings_system_v_otherwise says why), so only
+// a skip of `d`, the function, by its C name, binds the header.
+// `raylib.options:5: 'f.v' is 'struct F' in C, which System V's C passes
+// without its unnamed bit-fields; skip it with the options file, as in
+// skip f`.
+static String bindings_system_v_line(Arena *a, const Bindings *b, const Bind_Decl *d, const Bindings_Option *o,
+                                     String spelling) {
+    return string_printf(a,
+                         STR_FMT ":%d: '" STR_FMT "." STR_FMT "' is '" STR_FMT
+                         "' in C, which System V's C passes without its unnamed bit-fields; skip it with the "
+                         "options file, as in skip " STR_FMT,
                          STR_ARG(b->options_shown), (int)o->line, STR_ARG(o->name), STR_ARG(o->member),
                          STR_ARG(spelling), STR_ARG(d->c_name));
 }
@@ -291,16 +314,17 @@ struct Bindings_Kind_Difference {
 
 // One of a C struct's or union's fields as Rig holds it: a field, an
 // anonymous member, or a run of bit-fields' bytes (bindings_bitfield_run),
-// whose type is null.
+// whose type is null; each piece of a split run is a run of its own.
 struct Bindings_C_Part {
     const C_Type *type;
     s64 offset;
     s64 size;
 };
 
-// Record `d`'s fields as Rig holds them (Bindings_C_Part), in order: a run
-// of bit-fields that keeps no byte has none, and a flexible array member,
-// whose C type has no size, is of 0 bytes, as Rig's [0]T is.
+// Record `d`'s fields as Rig holds them (Bindings_C_Part), in order, each
+// piece of a split run as a run of its own: a run of bit-fields that keeps
+// no byte has none, and a flexible array member, whose C type has no size,
+// is of 0 bytes, as Rig's [0]T is.
 static Array<Bindings_C_Part> bindings_c_parts(const Bindings *b, const Bind_Decl *d) {
     Array<Bindings_C_Part> parts = {};
     for (s64 k = 0; k < d->fields.count;) {
@@ -488,8 +512,9 @@ static void bindings_field_types(Arena *a, const Bindings *b, const Bind_Decl *d
 // Every parameter, result and field the options file gives a type,
 // compared with its C type's size and kind, in the header's order (spec
 // 10.10): one line in `lines` for each of another size or kind, or for a
-// parameter or result whose C type has no size. `structs` and `procs` are
-// the output's top-level structs and procedures, by name.
+// parameter or result whose C type has no size, or that System V's C
+// passes without its unnamed bit-fields. `structs` and `procs` are the
+// output's top-level structs and procedures, by name.
 static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *> *structs, Table<Ast_Proc *> *procs,
                                 Array<u8> *lines) {
     for (s32 i = 0; i < (s32)b->decls.count; i++) {
@@ -510,6 +535,8 @@ static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *>
                 if (!p->type_option) continue;
                 if (p->size < 0) {
                     bindings_add_line(lines, bindings_no_size_line(a, b, d, p->type_option, p->spelling));
+                } else if (bindings_system_v_otherwise(b, p->type)) {
+                    bindings_add_line(lines, bindings_system_v_line(a, b, d, p->type_option, p->spelling));
                 } else {
                     bindings_compare_type(a, b, p->type_option, p->type, p->spelling, p->size, t, lines);
                 }
@@ -519,6 +546,9 @@ static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *>
                 Type *t = proc->results[0]->type;
                 if (d->result_size < 0) {
                     bindings_add_line(lines, bindings_no_size_line(a, b, d, d->result_option, d->result_spelling));
+                } else if (bindings_system_v_otherwise(b, d->type->result)) {
+                    bindings_add_line(lines,
+                                      bindings_system_v_line(a, b, d, d->result_option, d->result_spelling));
                 } else {
                     bindings_compare_type(a, b, d->result_option, d->type->result, d->result_spelling,
                                           d->result_size, t, lines);

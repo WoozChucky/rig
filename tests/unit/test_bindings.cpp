@@ -355,13 +355,41 @@ static s32 bindings_model_record(Bindings *b, Decl_Kind kind, const char *name, 
     return i;
 }
 
+// A model type's size in bytes, as clang gives a field's: an integer's,
+// _Bool's or float's own, a pointer's 8, an array's count times its
+// element's, a typedef's type's, an enum's integer's, a struct's or union's
+// (negative for one the model leaves incomplete); anything else's 0.
+static s64 bindings_model_size(const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED) {
+        const Bind_Decl *d = &b->decls.data[t->decl];
+        if (d->kind == DECL_STRUCT || d->kind == DECL_UNION) return d->size;
+        t = d->kind == DECL_ENUM ? d->integer : d->type;
+    }
+    if (!t) return 0;
+    switch (t->kind) {
+    case C_BOOL:
+    case C_INT:
+    case C_FLOAT:
+        return t->size;
+    case C_POINTER:
+        return 8;
+    case C_ARRAY:
+        return t->count * bindings_model_size(b, t->element);
+    default:
+        return 0;
+    }
+}
+
+// A field of `record`, at `offset_bits`, a bit-field when `bit_width` isn't
+// -1, of `size` bytes in C, or, for -1, its type's (bindings_model_size).
 static void bindings_model_field(Bindings *b, s32 record, const char *name, C_Type *type, s64 offset_bits,
-                                 s32 bit_width = -1) {
+                                 s32 bit_width = -1, s64 size = -1) {
     C_Field f = {};
     f.name = str(name);
     f.type = type;
     f.offset_bits = offset_bits;
     f.bit_width = bit_width;
+    f.size = size == -1 ? bindings_model_size(b, type) : size;
     array_add(&b->decls[record].fields, f);
 }
 
@@ -919,10 +947,291 @@ TEST(record_naming) {
     arena_free(&a);
 }
 
+// Runs of unnamed bit-fields in C's layouts (clang's for Linux, but
+// Only64Ms, Windows'), which the run rule lays out as C aligns them (spec
+// 10.10): System V's C doesn't align a struct by its unnamed bit-fields,
+// nor Microsoft's a union by any of its bit-fields, so Only64, ThenShort's
+// run and EitherByte's are no wider than the record's alignment; AfterInt's
+// unnamed long long : 64, which would straddle its unit after x, is at byte
+// 8, and ZeroWidth's and ZeroEnd's int : 0 at byte 4, so each run starts
+// where the field before it ends and keeps C's padding; ShortGap's long
+// long : 64, at byte 8, so its run from s's end, byte 2, is [7]u16, where
+// its u32 from byte 8 would not fit; ZeroThenInt's int : 0 leaves none that
+// x's own alignment doesn't, nor EndZero's that its struct's doesn't, nor
+// ZeroThenFour's that its struct Four's doesn't, nor ZeroThenFloat's,
+// ZeroThenPointer's long long : 0, ZeroThenTypedef's or ZeroThenEnum's that
+// its float's, pointer's, typedef's int's or enum's alignment doesn't,
+// while LongZero's, before a char array that C puts at byte 12, keeps the 3
+// bytes after c, though the struct is aligned to 8. HeldLow's anonymous
+// member, aligned to 1 in C but 8 by HeldLow, kept its long long : 64 in a
+// [1]u64 before #283: a run in an anonymous member that C aligns less than
+// the struct holding it is the one kind of binding written before then that
+// the rule changes, by its cap, as here, or by where it starts, as for
+// HeldGap's, [1]u64 before, and HeldZero's, which had no field; its layout
+// the same, as the holder aligns the member.
+static void bindings_model_unnamed_runs(Arena *a, Bindings *b) {
+    C_Type *char_type = bindings_model_char(a), *int_type = bindings_model_int(a, 4, true);
+    C_Type *short_type = bindings_model_int(a, 2, true), *long_type = bindings_model_int(a, 8, true);
+    s32 only = bindings_model_record(b, DECL_STRUCT, "Only64", 8, 1);
+    bindings_model_field(b, only, "", long_type, 0, 64);
+    s32 only_ms = bindings_model_record(b, DECL_STRUCT, "Only64Ms", 8, 8);
+    bindings_model_field(b, only_ms, "", long_type, 0, 64);
+    s32 then_short = bindings_model_record(b, DECL_STRUCT, "ThenShort", 16, 2);
+    bindings_model_field(b, then_short, "", long_type, 0, 64);
+    bindings_model_field(b, then_short, "on", short_type, 64, 16);
+    bindings_model_field(b, then_short, "", short_type, 80, 16);
+    bindings_model_field(b, then_short, "", int_type, 96, 32);
+    s32 after_int = bindings_model_record(b, DECL_STRUCT, "AfterInt", 16, 4);
+    bindings_model_field(b, after_int, "x", int_type, 0);
+    bindings_model_field(b, after_int, "", long_type, 64, 64);
+    s32 zero_width = bindings_model_record(b, DECL_STRUCT, "ZeroWidth", 5, 1);
+    bindings_model_field(b, zero_width, "c", char_type, 0);
+    bindings_model_field(b, zero_width, "", int_type, 32, 0);
+    bindings_model_field(b, zero_width, "d", char_type, 32);
+    s32 zero_end = bindings_model_record(b, DECL_STRUCT, "ZeroEnd", 4, 1);
+    bindings_model_field(b, zero_end, "c", char_type, 0);
+    bindings_model_field(b, zero_end, "", int_type, 32, 0);
+    s32 zero_then_int = bindings_model_record(b, DECL_STRUCT, "ZeroThenInt", 8, 4);
+    bindings_model_field(b, zero_then_int, "c", char_type, 0);
+    bindings_model_field(b, zero_then_int, "", int_type, 32, 0);
+    bindings_model_field(b, zero_then_int, "x", int_type, 32);
+    s32 short_gap = bindings_model_record(b, DECL_STRUCT, "ShortGap", 20, 4);
+    bindings_model_field(b, short_gap, "s", short_type, 0);
+    bindings_model_field(b, short_gap, "", long_type, 64, 64);
+    bindings_model_field(b, short_gap, "y", int_type, 128);
+    s32 end_zero = bindings_model_record(b, DECL_STRUCT, "EndZero", 8, 4);
+    bindings_model_field(b, end_zero, "x", int_type, 0);
+    bindings_model_field(b, end_zero, "c", char_type, 32);
+    bindings_model_field(b, end_zero, "", int_type, 64, 0);
+    s32 four = bindings_model_record(b, DECL_STRUCT, "Four", 4, 4);
+    bindings_model_field(b, four, "i", int_type, 0);
+    s32 zero_then_four = bindings_model_record(b, DECL_STRUCT, "ZeroThenFour", 8, 4);
+    bindings_model_field(b, zero_then_four, "c", char_type, 0);
+    bindings_model_field(b, zero_then_four, "", int_type, 32, 0);
+    bindings_model_field(b, zero_then_four, "t", bindings_model_named(a, four), 32);
+    s32 long_zero = bindings_model_record(b, DECL_STRUCT, "LongZero", 16, 8);
+    bindings_model_field(b, long_zero, "y", long_type, 0);
+    bindings_model_field(b, long_zero, "c", char_type, 64);
+    bindings_model_field(b, long_zero, "", int_type, 96, 0);
+    bindings_model_field(b, long_zero, "d", bindings_model_array(a, char_type, 2), 96);
+    s32 zint = bindings_model_typedef(b, "zint", int_type);
+    s32 mode = bindings_model_enum(b, "Mode", bindings_model_int(a, 4, false), {"MODE_A"}, {0});
+    s32 zero_then_float = bindings_model_record(b, DECL_STRUCT, "ZeroThenFloat", 8, 4);
+    bindings_model_field(b, zero_then_float, "c", char_type, 0);
+    bindings_model_field(b, zero_then_float, "", int_type, 32, 0);
+    bindings_model_field(b, zero_then_float, "f", bindings_model_float(a, 4), 32);
+    s32 zero_then_pointer = bindings_model_record(b, DECL_STRUCT, "ZeroThenPointer", 16, 8);
+    bindings_model_field(b, zero_then_pointer, "c", char_type, 0);
+    bindings_model_field(b, zero_then_pointer, "", long_type, 64, 0);
+    bindings_model_field(b, zero_then_pointer, "p", bindings_model_pointer(a, bindings_model_type(a, C_VOID)), 64);
+    s32 zero_then_typedef = bindings_model_record(b, DECL_STRUCT, "ZeroThenTypedef", 8, 4);
+    bindings_model_field(b, zero_then_typedef, "c", char_type, 0);
+    bindings_model_field(b, zero_then_typedef, "", int_type, 32, 0);
+    bindings_model_field(b, zero_then_typedef, "t", bindings_model_named(a, zint), 32);
+    s32 zero_then_enum = bindings_model_record(b, DECL_STRUCT, "ZeroThenEnum", 8, 4);
+    bindings_model_field(b, zero_then_enum, "c", char_type, 0);
+    bindings_model_field(b, zero_then_enum, "", int_type, 32, 0);
+    bindings_model_field(b, zero_then_enum, "m", bindings_model_named(a, mode), 32);
+    s32 either_byte = bindings_model_record(b, DECL_UNION, "EitherByte", 8, 1);
+    bindings_model_field(b, either_byte, "", long_type, 0, 64);
+    bindings_model_field(b, either_byte, "c", char_type, 0);
+    s32 held_low = bindings_model_record(b, DECL_STRUCT, "HeldLow", 16, 8);
+    s32 low = bindings_model_record(b, DECL_STRUCT, "", 8, 1);
+    b->decls[low].anonymous_member = true;
+    bindings_model_field(b, low, "", long_type, 0, 64);
+    bindings_model_field(b, held_low, "d", bindings_model_float(a, 8), 0);
+    bindings_model_field(b, held_low, "", bindings_model_named(a, low), 64);
+    s32 held_gap = bindings_model_record(b, DECL_STRUCT, "HeldGap", 24, 8);
+    s32 gap = bindings_model_record(b, DECL_STRUCT, "", 16, 4);
+    b->decls[gap].anonymous_member = true;
+    bindings_model_field(b, gap, "x", int_type, 0);
+    bindings_model_field(b, gap, "", long_type, 64, 64);
+    bindings_model_field(b, held_gap, "y", long_type, 0);
+    bindings_model_field(b, held_gap, "", bindings_model_named(a, gap), 64);
+    s32 held_zero = bindings_model_record(b, DECL_STRUCT, "HeldZero", 8, 4);
+    s32 zero = bindings_model_record(b, DECL_STRUCT, "", 4, 1);
+    b->decls[zero].anonymous_member = true;
+    bindings_model_field(b, zero, "c", char_type, 0);
+    bindings_model_field(b, zero, "", int_type, 32, 0);
+    bindings_model_field(b, held_zero, "y", int_type, 0);
+    bindings_model_field(b, held_zero, "", bindings_model_named(a, zero), 32);
+}
+
+// Runs whose later bit-field's type is wider than the first's, in C's
+// layouts (clang's for Linux, but those named Ms, Windows'), whose elements
+// the widest of their bit-fields' types bounds (spec 10.10): CharInt's
+// unsigned char a : 1 and int b : 3 share an int on Linux, [1]u32, where
+// Microsoft's C puts b in an int of its own at byte 4, [2]u32; ShortLongMs'
+// unnamed long long : 64 makes it [2]u64 on Windows. A : 0's type counts
+// too, since Microsoft's C ends a unit of it there, which aligns the
+// struct: CharZeroIntMs' int : 0 after a char a : 1 makes its run [1]u32,
+// and CharZeroLongMs' and ZeroLongMs' long long : 0, before a char b or a
+// char b : 1 at byte 8, [1]u64 and [2]u64, where a's char would make them
+// [4]u8, [8]u8 and [16]u8, aligned to 1. IntCharInt's run was [4]u8 before
+// #283, bounded by a's char: its layout is the same, only the element a
+// program indexes is wider.
+static void bindings_model_widest_runs(Arena *a, Bindings *b) {
+    C_Type *byte_type = bindings_model_int(a, 1, false), *int_type = bindings_model_int(a, 4, true);
+    C_Type *short_type = bindings_model_int(a, 2, true), *long_type = bindings_model_int(a, 8, true);
+    C_Type *char_type = bindings_model_char(a);
+    s32 char_int = bindings_model_record(b, DECL_STRUCT, "CharInt", 4, 4);
+    bindings_model_field(b, char_int, "a", byte_type, 0, 1);
+    bindings_model_field(b, char_int, "b", int_type, 1, 3);
+    s32 char_int_ms = bindings_model_record(b, DECL_STRUCT, "CharIntMs", 8, 4);
+    bindings_model_field(b, char_int_ms, "a", byte_type, 0, 1);
+    bindings_model_field(b, char_int_ms, "b", int_type, 32, 3);
+    s32 short_long_ms = bindings_model_record(b, DECL_STRUCT, "ShortLongMs", 16, 8);
+    bindings_model_field(b, short_long_ms, "on", short_type, 0, 16);
+    bindings_model_field(b, short_long_ms, "", long_type, 64, 64);
+    s32 char_zero_int_ms = bindings_model_record(b, DECL_STRUCT, "CharZeroIntMs", 8, 4);
+    bindings_model_field(b, char_zero_int_ms, "a", byte_type, 0, 1);
+    bindings_model_field(b, char_zero_int_ms, "", int_type, 32, 0);
+    bindings_model_field(b, char_zero_int_ms, "b", char_type, 32);
+    s32 char_zero_long_ms = bindings_model_record(b, DECL_STRUCT, "CharZeroLongMs", 16, 8);
+    bindings_model_field(b, char_zero_long_ms, "a", byte_type, 0, 1);
+    bindings_model_field(b, char_zero_long_ms, "", long_type, 64, 0);
+    bindings_model_field(b, char_zero_long_ms, "b", char_type, 64);
+    s32 zero_long_ms = bindings_model_record(b, DECL_STRUCT, "ZeroLongMs", 16, 8);
+    bindings_model_field(b, zero_long_ms, "a", byte_type, 0, 1);
+    bindings_model_field(b, zero_long_ms, "", long_type, 64, 0);
+    bindings_model_field(b, zero_long_ms, "b", byte_type, 64, 1);
+    s32 int_char_int = bindings_model_record(b, DECL_STRUCT, "IntCharInt", 8, 4);
+    bindings_model_field(b, int_char_int, "x", int_type, 0);
+    bindings_model_field(b, int_char_int, "a", byte_type, 32, 1);
+    bindings_model_field(b, int_char_int, "b", int_type, 33, 3);
+}
+
+// A new anonymous member struct { short s; char a : 2; int b : 20; }, as
+// clang lays it out, 8 bytes aligned to 4: its type, to hold it by.
+static C_Type *bindings_model_short_char_int(Arena *a, Bindings *b) {
+    s32 member = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[member].anonymous_member = true;
+    bindings_model_field(b, member, "s", bindings_model_int(a, 2, true), 0);
+    bindings_model_field(b, member, "a", bindings_model_char(a), 16, 2);
+    bindings_model_field(b, member, "b", bindings_model_int(a, 4, true), 32, 20);
+    return bindings_model_named(a, member);
+}
+
+// Runs that no one field lays out as C does, in C's layouts (clang's, the
+// same on Linux and Windows, but InsideUnit's, Linux's), which are split
+// where a bit-field's storage unit starts past the units before it (spec
+// 10.10): ShortThenInt's char a : 2 is in the char at byte 2 and its int b :
+// 20 in the int at byte 4, which aligns the struct to 4, where one run
+// from byte 2 could be no wider than u16; ThreeUnits' three bit-fields are
+// each in a unit of its own type, at bytes 1, 2 and 4. ZeroInSplit's int :
+// 0, between a and b, has no unit of its own and stays in a's piece, whose
+// element its int's size bounds, as for a run that isn't split. NoSplit's
+// x already aligns it to 4, so its run stays one, [3]u16, and so does
+// InsideUnit's, whose c is in a's int, which aligns it. An anonymous member
+// is split only when the struct holding it would be refused without it:
+// HeldNoSplit's x puts its member at byte 4 in Rig too, so the member, the
+// same as ShortThenInt, keeps its one run, and so does HeldTail's, whose z
+// leaves 3 bytes of padding at its end that Rig keeps too, rounding a
+// struct's size up to its alignment; while HeldSplit's member would be at
+// byte 2 after t, and so is split. The struct or union holding it is found
+// through anonymous members, and a union puts each field at 0: HeldDeep's
+// member, inside another after t, is split, while HeldDeepAligned's x and
+// HeldDeepInner's, in the member between, put it at byte 4 in Rig too.
+// UnionHeld would be aligned to 2 in Rig, its member split, while
+// UnionAligned's i aligns it to 4, the member at 0, and HeldInUnion's union,
+// so aligned, is at byte 4 after t: neither member is split. AnonAligned's
+// run, after an anonymous member struct { int x; } and s, isn't split
+// either: the member aligns it to 4, its record's alignment in C.
+static void bindings_model_split_runs(Arena *a, Bindings *b) {
+    C_Type *char_type = bindings_model_char(a), *short_type = bindings_model_int(a, 2, true);
+    C_Type *int_type = bindings_model_int(a, 4, true);
+    s32 short_then_int = bindings_model_record(b, DECL_STRUCT, "ShortThenInt", 8, 4);
+    bindings_model_field(b, short_then_int, "s", short_type, 0);
+    bindings_model_field(b, short_then_int, "a", char_type, 16, 2);
+    bindings_model_field(b, short_then_int, "b", int_type, 32, 20);
+    s32 three_units = bindings_model_record(b, DECL_STRUCT, "ThreeUnits", 8, 4);
+    bindings_model_field(b, three_units, "c", char_type, 0);
+    bindings_model_field(b, three_units, "a", char_type, 8, 3);
+    bindings_model_field(b, three_units, "b", short_type, 16, 12);
+    bindings_model_field(b, three_units, "d", int_type, 32, 20);
+    s32 zero_in_split = bindings_model_record(b, DECL_STRUCT, "ZeroInSplit", 8, 4);
+    bindings_model_field(b, zero_in_split, "s", short_type, 0);
+    bindings_model_field(b, zero_in_split, "a", char_type, 16, 2);
+    bindings_model_field(b, zero_in_split, "", int_type, 32, 0);
+    bindings_model_field(b, zero_in_split, "b", int_type, 32, 20);
+    s32 no_split = bindings_model_record(b, DECL_STRUCT, "NoSplit", 12, 4);
+    bindings_model_field(b, no_split, "x", int_type, 0);
+    bindings_model_field(b, no_split, "s", short_type, 32);
+    bindings_model_field(b, no_split, "a", char_type, 48, 2);
+    bindings_model_field(b, no_split, "b", int_type, 64, 20);
+    s32 inside_unit = bindings_model_record(b, DECL_STRUCT, "InsideUnit", 4, 4);
+    bindings_model_field(b, inside_unit, "a", int_type, 0, 20);
+    bindings_model_field(b, inside_unit, "c", char_type, 24, 8);
+    s32 held_no_split = bindings_model_record(b, DECL_STRUCT, "HeldNoSplit", 12, 4);
+    s32 aligned = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[aligned].anonymous_member = true;
+    bindings_model_field(b, aligned, "s", short_type, 0);
+    bindings_model_field(b, aligned, "a", char_type, 16, 2);
+    bindings_model_field(b, aligned, "b", int_type, 32, 20);
+    bindings_model_field(b, held_no_split, "x", int_type, 0);
+    bindings_model_field(b, held_no_split, "", bindings_model_named(a, aligned), 32);
+    s32 held_tail = bindings_model_record(b, DECL_STRUCT, "HeldTail", 16, 4);
+    bindings_model_field(b, held_tail, "x", int_type, 0);
+    bindings_model_field(b, held_tail, "", bindings_model_short_char_int(a, b), 32);
+    bindings_model_field(b, held_tail, "z", char_type, 96);
+    s32 held_split = bindings_model_record(b, DECL_STRUCT, "HeldSplit", 12, 4);
+    s32 moved = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[moved].anonymous_member = true;
+    bindings_model_field(b, moved, "s", short_type, 0);
+    bindings_model_field(b, moved, "a", char_type, 16, 2);
+    bindings_model_field(b, moved, "b", int_type, 32, 20);
+    bindings_model_field(b, held_split, "t", short_type, 0);
+    bindings_model_field(b, held_split, "", bindings_model_named(a, moved), 32);
+    s32 held_deep = bindings_model_record(b, DECL_STRUCT, "HeldDeep", 12, 4);
+    s32 deep_between = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[deep_between].anonymous_member = true;
+    bindings_model_field(b, deep_between, "", bindings_model_short_char_int(a, b), 0);
+    bindings_model_field(b, held_deep, "t", short_type, 0);
+    bindings_model_field(b, held_deep, "", bindings_model_named(a, deep_between), 32);
+    s32 held_deep_aligned = bindings_model_record(b, DECL_STRUCT, "HeldDeepAligned", 12, 4);
+    s32 aligned_between = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[aligned_between].anonymous_member = true;
+    bindings_model_field(b, aligned_between, "", bindings_model_short_char_int(a, b), 0);
+    bindings_model_field(b, held_deep_aligned, "x", int_type, 0);
+    bindings_model_field(b, held_deep_aligned, "", bindings_model_named(a, aligned_between), 32);
+    s32 held_deep_inner = bindings_model_record(b, DECL_STRUCT, "HeldDeepInner", 16, 4);
+    s32 inner_between = bindings_model_record(b, DECL_STRUCT, "", 12, 4);
+    b->decls[inner_between].anonymous_member = true;
+    bindings_model_field(b, inner_between, "x", int_type, 0);
+    bindings_model_field(b, inner_between, "", bindings_model_short_char_int(a, b), 32);
+    bindings_model_field(b, held_deep_inner, "t", short_type, 0);
+    bindings_model_field(b, held_deep_inner, "", bindings_model_named(a, inner_between), 32);
+    s32 union_held = bindings_model_record(b, DECL_UNION, "UnionHeld", 8, 4);
+    bindings_model_field(b, union_held, "t", short_type, 0);
+    bindings_model_field(b, union_held, "", bindings_model_short_char_int(a, b), 0);
+    s32 union_aligned = bindings_model_record(b, DECL_UNION, "UnionAligned", 8, 4);
+    bindings_model_field(b, union_aligned, "", bindings_model_short_char_int(a, b), 0);
+    bindings_model_field(b, union_aligned, "i", int_type, 0);
+    s32 held_in_union = bindings_model_record(b, DECL_STRUCT, "HeldInUnion", 12, 4);
+    s32 either = bindings_model_record(b, DECL_UNION, "", 8, 4);
+    b->decls[either].anonymous_member = true;
+    bindings_model_field(b, either, "", bindings_model_short_char_int(a, b), 0);
+    bindings_model_field(b, either, "i", int_type, 0);
+    bindings_model_field(b, held_in_union, "t", short_type, 0);
+    bindings_model_field(b, held_in_union, "", bindings_model_named(a, either), 32);
+    s32 anon_aligned = bindings_model_record(b, DECL_STRUCT, "AnonAligned", 12, 4);
+    s32 int_member = bindings_model_record(b, DECL_STRUCT, "", 4, 4);
+    b->decls[int_member].anonymous_member = true;
+    bindings_model_field(b, int_member, "x", int_type, 0);
+    bindings_model_field(b, anon_aligned, "", bindings_model_named(a, int_member), 0);
+    bindings_model_field(b, anon_aligned, "s", short_type, 32);
+    bindings_model_field(b, anon_aligned, "a", char_type, 48, 2);
+    bindings_model_field(b, anon_aligned, "b", int_type, 64, 20);
+}
+
 // Spec 10.10's bit-fields: each run of them one field of their bytes,
-// _bitfields_N, of the widest unsigned integer the first bit-field's type
-// allows that divides where the run starts and how long it is, after a
-// comment naming them; in a union, each its own run.
+// _bitfields_N, of the widest unsigned integer the widest of its
+// bit-fields' types and the record's alignment in C allow that divides
+// where the run starts and how long it is, after a comment naming them; in
+// a union, each its own run; bindings_model_unnamed_runs' runs of unnamed
+// bit-fields, bindings_model_widest_runs' runs whose later bit-field is the
+// widest, and bindings_model_split_runs' runs split into one field per C
+// storage unit, each after its own comment.
 TEST(bitfield_runs) {
     Arena a = arena_make();
     Bindings b = {};
@@ -952,6 +1261,9 @@ TEST(bitfield_runs) {
     bindings_model_field(&b, zero, "a", int_type, 0);
     bindings_model_field(&b, zero, "", int_type, 32, 0);
     bindings_model_field(&b, zero, "b", int_type, 32);
+    bindings_model_unnamed_runs(&a, &b);
+    bindings_model_widest_runs(&a, &b);
+    bindings_model_split_runs(&a, &b);
     bindings_model_name(&a, &b);
     CHECK_STR(bindings_model_body(&a, &b),
               "Bits :: struct {\n"
@@ -986,6 +1298,325 @@ TEST(bitfield_runs) {
               "    a: s32;\n"
               "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
               "    b: s32;\n"
+              "}\n"
+              "\n"
+              "Only64 :: struct {\n"
+              "    // an unnamed bit-field (64 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [8]u8;\n"
+              "}\n"
+              "\n"
+              "Only64Ms :: struct {\n"
+              "    // an unnamed bit-field (64 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u64;\n"
+              "}\n"
+              "\n"
+              "ThenShort :: struct {\n"
+              "    // bit-fields an unnamed one (64 bits), on (16 bits), an unnamed one (16 bits) and an unnamed one (32 "
+              "bits), which Rig doesn't have\n"
+              "    _bitfields_0: [8]u16;\n"
+              "}\n"
+              "\n"
+              "AfterInt :: struct {\n"
+              "    x: s32;\n"
+              "    // an unnamed bit-field (64 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u32;\n"
+              "}\n"
+              "\n"
+              "ZeroWidth :: struct {\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u8;\n"
+              "    d: s8;\n"
+              "}\n"
+              "\n"
+              "ZeroEnd :: struct {\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u8;\n"
+              "}\n"
+              "\n"
+              "ZeroThenInt :: struct {\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    x: s32;\n"
+              "}\n"
+              "\n"
+              "ShortGap :: struct {\n"
+              "    s: s16;\n"
+              "    // an unnamed bit-field (64 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [7]u16;\n"
+              "    y: s32;\n"
+              "}\n"
+              "\n"
+              "EndZero :: struct {\n"
+              "    x: s32;\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "}\n"
+              "\n"
+              "Four :: struct {\n"
+              "    i: s32;\n"
+              "}\n"
+              "\n"
+              "ZeroThenFour :: struct {\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    t: Four;\n"
+              "}\n"
+              "\n"
+              "LongZero :: struct {\n"
+              "    y: s64;\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u8;\n"
+              "    d: [2]u8;\n"
+              "}\n"
+              "\n"
+              "zint :: s32;\n"
+              "\n"
+              "Mode :: enum s32 {\n"
+              "    MODE_A :: 0;\n"
+              "}\n"
+              "\n"
+              "MODE_A :: 0;\n"
+              "\n"
+              "ZeroThenFloat :: struct {\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    f: float32;\n"
+              "}\n"
+              "\n"
+              "ZeroThenPointer :: struct {\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    p: *void;\n"
+              "}\n"
+              "\n"
+              "ZeroThenTypedef :: struct {\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    t: zint;\n"
+              "}\n"
+              "\n"
+              "ZeroThenEnum :: struct {\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    m: Mode;\n"
+              "}\n"
+              "\n"
+              "EitherByte :: union {\n"
+              "    // an unnamed bit-field (64 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [8]u8;\n"
+              "    c: s8;\n"
+              "}\n"
+              "\n"
+              "HeldLow :: struct {\n"
+              "    d: float64;\n"
+              "    struct {\n"
+              "        // an unnamed bit-field (64 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [8]u8;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldGap :: struct {\n"
+              "    y: s64;\n"
+              "    struct {\n"
+              "        x: s32;\n"
+              "        // an unnamed bit-field (64 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [3]u32;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldZero :: struct {\n"
+              "    y: s32;\n"
+              "    struct {\n"
+              "        c: s8;\n"
+              "        // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [3]u8;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "CharInt :: struct {\n"
+              "    // bit-fields a (1 bit) and b (3 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u32;\n"
+              "}\n"
+              "\n"
+              "CharIntMs :: struct {\n"
+              "    // bit-fields a (1 bit) and b (3 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [2]u32;\n"
+              "}\n"
+              "\n"
+              "ShortLongMs :: struct {\n"
+              "    // bit-fields on (16 bits) and an unnamed one (64 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [2]u64;\n"
+              "}\n"
+              "\n"
+              "CharZeroIntMs :: struct {\n"
+              "    // bit-fields a (1 bit) and an unnamed one (0 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u32;\n"
+              "    b: s8;\n"
+              "}\n"
+              "\n"
+              "CharZeroLongMs :: struct {\n"
+              "    // bit-fields a (1 bit) and an unnamed one (0 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u64;\n"
+              "    b: s8;\n"
+              "}\n"
+              "\n"
+              "ZeroLongMs :: struct {\n"
+              "    // bit-fields a (1 bit), an unnamed one (0 bits) and b (1 bit), which Rig doesn't have\n"
+              "    _bitfields_0: [2]u64;\n"
+              "}\n"
+              "\n"
+              "IntCharInt :: struct {\n"
+              "    x: s32;\n"
+              "    // bit-fields a (1 bit) and b (3 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u32;\n"
+              "}\n"
+              "\n"
+              "ShortThenInt :: struct {\n"
+              "    s: s16;\n"
+              "    // bit-field a (2 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [2]u8;\n"
+              "    // bit-field b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_1: [1]u32;\n"
+              "}\n"
+              "\n"
+              "ThreeUnits :: struct {\n"
+              "    c: s8;\n"
+              "    // bit-field a (3 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u8;\n"
+              "    // bit-field b (12 bits), which Rig doesn't have\n"
+              "    _bitfields_1: [1]u16;\n"
+              "    // bit-field d (20 bits), which Rig doesn't have\n"
+              "    _bitfields_2: [1]u32;\n"
+              "}\n"
+              "\n"
+              "ZeroInSplit :: struct {\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and an unnamed one (0 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u16;\n"
+              "    // bit-field b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_1: [1]u32;\n"
+              "}\n"
+              "\n"
+              "NoSplit :: struct {\n"
+              "    x: s32;\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u16;\n"
+              "}\n"
+              "\n"
+              "InsideUnit :: struct {\n"
+              "    // bit-fields a (20 bits) and c (8 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [1]u32;\n"
+              "}\n"
+              "\n"
+              "HeldNoSplit :: struct {\n"
+              "    x: s32;\n"
+              "    struct {\n"
+              "        s: s16;\n"
+              "        // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [3]u16;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldTail :: struct {\n"
+              "    x: s32;\n"
+              "    struct {\n"
+              "        s: s16;\n"
+              "        // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [3]u16;\n"
+              "    };\n"
+              "    z: s8;\n"
+              "}\n"
+              "\n"
+              "HeldSplit :: struct {\n"
+              "    t: s16;\n"
+              "    struct {\n"
+              "        s: s16;\n"
+              "        // bit-field a (2 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [2]u8;\n"
+              "        // bit-field b (20 bits), which Rig doesn't have\n"
+              "        _bitfields_1: [1]u32;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldDeep :: struct {\n"
+              "    t: s16;\n"
+              "    struct {\n"
+              "        struct {\n"
+              "            s: s16;\n"
+              "            // bit-field a (2 bits), which Rig doesn't have\n"
+              "            _bitfields_0: [2]u8;\n"
+              "            // bit-field b (20 bits), which Rig doesn't have\n"
+              "            _bitfields_1: [1]u32;\n"
+              "        };\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldDeepAligned :: struct {\n"
+              "    x: s32;\n"
+              "    struct {\n"
+              "        struct {\n"
+              "            s: s16;\n"
+              "            // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "            _bitfields_0: [3]u16;\n"
+              "        };\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "HeldDeepInner :: struct {\n"
+              "    t: s16;\n"
+              "    struct {\n"
+              "        x: s32;\n"
+              "        struct {\n"
+              "            s: s16;\n"
+              "            // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "            _bitfields_0: [3]u16;\n"
+              "        };\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "UnionHeld :: union {\n"
+              "    t: s16;\n"
+              "    struct {\n"
+              "        s: s16;\n"
+              "        // bit-field a (2 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [2]u8;\n"
+              "        // bit-field b (20 bits), which Rig doesn't have\n"
+              "        _bitfields_1: [1]u32;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "UnionAligned :: union {\n"
+              "    struct {\n"
+              "        s: s16;\n"
+              "        // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "        _bitfields_0: [3]u16;\n"
+              "    };\n"
+              "    i: s32;\n"
+              "}\n"
+              "\n"
+              "HeldInUnion :: struct {\n"
+              "    t: s16;\n"
+              "    union {\n"
+              "        struct {\n"
+              "            s: s16;\n"
+              "            // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "            _bitfields_0: [3]u16;\n"
+              "        };\n"
+              "        i: s32;\n"
+              "    };\n"
+              "}\n"
+              "\n"
+              "AnonAligned :: struct {\n"
+              "    struct {\n"
+              "        x: s32;\n"
+              "    };\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u16;\n"
               "}\n");
     arena_free(&a);
 }
@@ -1222,6 +1853,255 @@ TEST(skips_empty_by_value) {
                                            "}\n"
                                            "\n"
                                            "by_pointer :: (p: *E) #foreign lib;\n");
+    arena_free(&a);
+}
+
+// The model of skips_unnamed_bitfields_by_value, its target's calling
+// convention System V or not: structs and unions of up to 16 bytes, and two
+// over, with unnamed bit-fields, in Linux's layouts (an unnamed bit-field
+// doesn't align its record there), and functions passing each by value, in
+// the order the test lists them.
+static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v) {
+    *b = {};
+    b->system_v = system_v;
+    C_Type *int_type = bindings_model_int(a, 4, true);
+    C_Type *long_type = bindings_model_int(a, 8, true);
+    C_Type *float_type = bindings_model_float(a, 4);
+    C_Type *double_type = bindings_model_float(a, 8);
+    // C passes f in a float register, and not the bit-field's bytes.
+    s32 float_u = bindings_model_record(b, DECL_STRUCT, "FloatU", 8, 4);
+    bindings_model_field(b, float_u, "f", float_type, 0);
+    bindings_model_field(b, float_u, "", int_type, 32, 32);
+    // The first eightbyte holds nothing to C; the second a double.
+    s32 lead_u = bindings_model_record(b, DECL_STRUCT, "LeadU", 16, 8);
+    bindings_model_field(b, lead_u, "", long_type, 0, 64);
+    bindings_model_field(b, lead_u, "d", double_type, 64);
+    s32 float_or = bindings_model_record(b, DECL_UNION, "FloatOr", 4, 4);
+    bindings_model_field(b, float_or, "f", float_type, 0);
+    bindings_model_field(b, float_or, "", int_type, 0, 32);
+    // Held by value, and as an array's element: C sees the same float.
+    C_Type *float_u_type = bindings_model_named(a, float_u);
+    s32 holder = bindings_model_record(b, DECL_STRUCT, "FloatHolder", 8, 4);
+    bindings_model_field(b, holder, "inner", float_u_type, 0);
+    s32 arr = bindings_model_record(b, DECL_STRUCT, "FloatArr", 8, 4);
+    bindings_model_field(b, arr, "items", bindings_model_array(a, float_u_type, 1), 0);
+    // A named bit-field shares the eightbyte, so C passes it as an integer
+    // too.
+    s32 named = bindings_model_record(b, DECL_STRUCT, "Named", 8, 4);
+    bindings_model_field(b, named, "f", float_type, 0);
+    bindings_model_field(b, named, "", int_type, 32, 16);
+    bindings_model_field(b, named, "on", int_type, 48, 16);
+    // x shares the bit-field's eightbyte, and d has its own.
+    s32 split = bindings_model_record(b, DECL_STRUCT, "Split", 16, 8);
+    bindings_model_field(b, split, "x", int_type, 0);
+    bindings_model_field(b, split, "", int_type, 32, 32);
+    bindings_model_field(b, split, "d", double_type, 64);
+    // Over 16 bytes: in memory, for C and Rig alike.
+    s32 wide = bindings_model_record(b, DECL_STRUCT, "Wide", 24, 8);
+    bindings_model_field(b, wide, "a", double_type, 0);
+    bindings_model_field(b, wide, "b", double_type, 64);
+    bindings_model_field(b, wide, "", int_type, 128, 32);
+    // Over 16 bytes too, though f and the bit-field share the first
+    // eightbyte, which would differ in one of up to 16.
+    s32 wide_lead = bindings_model_record(b, DECL_STRUCT, "WideLead", 24, 8);
+    bindings_model_field(b, wide_lead, "f", float_type, 0);
+    bindings_model_field(b, wide_lead, "", int_type, 32, 32);
+    bindings_model_field(b, wide_lead, "a", double_type, 64);
+    bindings_model_field(b, wide_lead, "b", double_type, 128);
+    // Only unnamed bit-fields: the empty struct's reason, as before.
+    s32 b3 = bindings_model_record(b, DECL_STRUCT, "B3", 1, 1);
+    bindings_model_field(b, b3, "", int_type, 0, 3);
+    // An enum, and an int through a typedef, share the bit-field's
+    // eightbyte, so C passes it as an integer, as Rig does.
+    const char *const e_names[] = {"E_A"};
+    const s64 e_values[] = {0};
+    s32 e = bindings_model_enum(b, "E", bindings_model_int(a, 4, false), e_names, e_values);
+    s32 enum_u = bindings_model_record(b, DECL_STRUCT, "EnumU", 8, 4);
+    bindings_model_field(b, enum_u, "e", bindings_model_named(a, e), 0);
+    bindings_model_field(b, enum_u, "", int_type, 32, 32);
+    s32 myint = bindings_model_typedef(b, "myint", int_type);
+    s32 td_u = bindings_model_record(b, DECL_STRUCT, "TdU", 8, 4);
+    bindings_model_field(b, td_u, "t", bindings_model_named(a, myint), 0);
+    bindings_model_field(b, td_u, "", int_type, 32, 32);
+    // A _Bool shares the bit-field's and f's eightbyte, so C passes it as
+    // an integer, as Rig does.
+    s32 bool_u = bindings_model_record(b, DECL_STRUCT, "BoolU", 8, 4);
+    bindings_model_field(b, bool_u, "b", bindings_model_bool(a), 0);
+    bindings_model_field(b, bool_u, "", int_type, 8, 24);
+    bindings_model_field(b, bool_u, "f", float_type, 32);
+    // An anonymous member's float, beside the bit-field, is FloatU's.
+    s32 anon_u = bindings_model_record(b, DECL_STRUCT, "AnonU", 8, 4);
+    s32 anon_u_member = bindings_model_record(b, DECL_STRUCT, "", 4, 4);
+    b->decls[anon_u_member].anonymous_member = true;
+    bindings_model_field(b, anon_u_member, "f", float_type, 0);
+    bindings_model_field(b, anon_u, "", bindings_model_named(a, anon_u_member), 0);
+    bindings_model_field(b, anon_u, "", int_type, 32, 32);
+    // A FloatU after an integer's eightbyte: held, as an array's element,
+    // as a union's second element and in an anonymous member, each walked
+    // at its own offset, so its second eightbyte differs.
+    s32 long_float_u = bindings_model_record(b, DECL_STRUCT, "LongFloatU", 16, 8);
+    bindings_model_field(b, long_float_u, "x", long_type, 0);
+    bindings_model_field(b, long_float_u, "u", float_u_type, 64);
+    s32 ints_arr = bindings_model_record(b, DECL_STRUCT, "IntsArr", 16, 4);
+    bindings_model_field(b, ints_arr, "x", int_type, 0);
+    bindings_model_field(b, ints_arr, "y", int_type, 32);
+    bindings_model_field(b, ints_arr, "items", bindings_model_array(a, float_u_type, 1), 64);
+    s32 long_or_pair = bindings_model_record(b, DECL_UNION, "LongOrPair", 16, 8);
+    bindings_model_field(b, long_or_pair, "x", long_type, 0);
+    bindings_model_field(b, long_or_pair, "items", bindings_model_array(a, float_u_type, 2), 0);
+    s32 anon_after = bindings_model_record(b, DECL_STRUCT, "AnonAfter", 16, 8);
+    s32 anon_after_member = bindings_model_record(b, DECL_STRUCT, "", 8, 4);
+    b->decls[anon_after_member].anonymous_member = true;
+    bindings_model_field(b, anon_after_member, "f", float_type, 0);
+    bindings_model_field(b, anon_after_member, "", int_type, 32, 32);
+    bindings_model_field(b, anon_after, "x", long_type, 0);
+    bindings_model_field(b, anon_after, "", bindings_model_named(a, anon_after_member), 64);
+    // Held after a double, an int, or a named bit-field, at its own
+    // offset, shares the second eightbyte with the run, as in Split and
+    // Named.
+    s32 int_u = bindings_model_record(b, DECL_STRUCT, "IntU", 8, 4);
+    bindings_model_field(b, int_u, "i", int_type, 0);
+    bindings_model_field(b, int_u, "", int_type, 32, 32);
+    s32 held_int = bindings_model_record(b, DECL_STRUCT, "HeldInt", 16, 8);
+    bindings_model_field(b, held_int, "d", double_type, 0);
+    bindings_model_field(b, held_int, "u", bindings_model_named(a, int_u), 64);
+    s32 held_named = bindings_model_record(b, DECL_STRUCT, "HeldNamed", 16, 8);
+    bindings_model_field(b, held_named, "d", double_type, 0);
+    bindings_model_field(b, held_named, "n", bindings_model_named(a, named), 64);
+    // Split runs (bindings_model_split_runs) cover the bytes one run would:
+    // FloatThenLong's first eightbyte holds f and its unnamed char : 2's
+    // piece, nothing of an integer's to C, while ShortThenInt's s shares
+    // its eightbyte with both pieces.
+    s32 float_then_long = bindings_model_record(b, DECL_STRUCT, "FloatThenLong", 16, 8);
+    bindings_model_field(b, float_then_long, "f", float_type, 0);
+    bindings_model_field(b, float_then_long, "", bindings_model_char(a), 32, 2);
+    bindings_model_field(b, float_then_long, "b", long_type, 64, 60);
+    s32 short_then_int = bindings_model_record(b, DECL_STRUCT, "ShortThenInt", 8, 4);
+    bindings_model_field(b, short_then_int, "s", bindings_model_int(a, 2, true), 0);
+    bindings_model_field(b, short_then_int, "a", bindings_model_char(a), 16, 2);
+    bindings_model_field(b, short_then_int, "b", int_type, 32, 20);
+    // Runs of : 0 bit-fields alone: FZ's int : 0 keeps no byte, so f and g
+    // share the first eightbyte alone, while FZL's long long : 0 moves g to
+    // byte 8, its run keeping bytes 4 to 8 from where f ends, an eightbyte
+    // that holds only f to C.
+    s32 fz = bindings_model_record(b, DECL_STRUCT, "FZ", 8, 4);
+    bindings_model_field(b, fz, "f", float_type, 0);
+    bindings_model_field(b, fz, "", int_type, 32, 0);
+    bindings_model_field(b, fz, "g", float_type, 32);
+    s32 fzl = bindings_model_record(b, DECL_STRUCT, "FZL", 12, 4);
+    bindings_model_field(b, fzl, "f", float_type, 0);
+    bindings_model_field(b, fzl, "", long_type, 64, 0);
+    bindings_model_field(b, fzl, "g", float_type, 64);
+    bindings_model_function_decl(
+        b, "take_float_u", bindings_model_function(a, nullptr, false, {{"v", float_u_type}, {"x", int_type}}));
+    bindings_model_function_decl(
+        b, "take_lead_u", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, lead_u)}}));
+    bindings_model_function_decl(
+        b, "take_float_or", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, float_or)}}));
+    bindings_model_function_decl(
+        b, "take_holder", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, holder)}}));
+    bindings_model_function_decl(
+        b, "take_arr", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, arr)}}));
+    bindings_model_function_decl(b, "make_float_u", bindings_model_function(a, float_u_type, false));
+    bindings_model_function_decl(
+        b, "call_float",
+        bindings_model_function(
+            a, nullptr, false,
+            {{"cb", bindings_model_pointer(a, bindings_model_function(a, nullptr, false, {{"", float_u_type}}))}}));
+    bindings_model_function_decl(
+        b, "take_named", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, named)}}));
+    bindings_model_function_decl(
+        b, "take_split", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, split)}}));
+    bindings_model_function_decl(
+        b, "take_wide", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, wide)}}));
+    bindings_model_function_decl(
+        b, "take_wide_lead", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, wide_lead)}}));
+    bindings_model_function_decl(
+        b, "take_b3", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, b3)}}));
+    bindings_model_function_decl(
+        b, "take_enum_u", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, enum_u)}}));
+    bindings_model_function_decl(
+        b, "take_td_u", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, td_u)}}));
+    bindings_model_function_decl(
+        b, "take_bool_u", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, bool_u)}}));
+    bindings_model_function_decl(
+        b, "take_anon_u", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, anon_u)}}));
+    bindings_model_function_decl(
+        b, "take_long_float_u",
+        bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, long_float_u)}}));
+    bindings_model_function_decl(
+        b, "take_ints_arr", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, ints_arr)}}));
+    bindings_model_function_decl(
+        b, "take_long_or_pair",
+        bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, long_or_pair)}}));
+    bindings_model_function_decl(
+        b, "take_anon_after",
+        bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, anon_after)}}));
+    bindings_model_function_decl(
+        b, "take_held_int", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, held_int)}}));
+    bindings_model_function_decl(
+        b, "take_held_named", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, held_named)}}));
+    bindings_model_function_decl(
+        b, "by_pointer", bindings_model_function(a, nullptr, false, {{"p", bindings_model_pointer(a, float_u_type)}}));
+    bindings_model_function_decl(
+        b, "take_ftl",
+        bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, float_then_long)}}));
+    bindings_model_function_decl(
+        b, "take_sti", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, short_then_int)}}));
+    bindings_model_function_decl(
+        b, "take_fz", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, fz)}}));
+    bindings_model_function_decl(
+        b, "take_fzl", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, fzl)}}));
+}
+
+// System V's C passes a struct or union of up to 16 bytes by its
+// eightbytes' classes, ignoring unnamed bit-fields, where Rig counts a run
+// of bit-fields' bytes as an integer's: an eightbyte that holds only floats,
+// or nothing, beside unnamed bit-fields goes in a float register, or not at
+// all, in C, and in an integer one in Rig. With a System V target, a
+// function passing such a record by value, as a parameter or its result,
+// inside a function pointer, held by another, as an array's element or in
+// an anonymous member, at any offset, is skipped; one where an integer, a
+// _Bool, an enum, a typedef's int or a named bit-field shares the
+// eightbyte, or of over 16 bytes, is bound, as is one taking a pointer. A
+// struct of unnamed bit-fields alone keeps the empty struct's reason. A
+// struct whose run is split is skipped exactly when one run would make it
+// so: by FloatThenLong's first eightbyte, not ShortThenInt's. A run of : 0
+// bit-fields alone counts by the bytes it keeps: none for FZ, whose
+// function is bound, and from where f ends for FZL, whose isn't. With
+// another target, whose C passes by size alone, nothing is skipped.
+TEST(skips_unnamed_bitfields_by_value) {
+    Arena a = arena_make();
+    Bindings b = {};
+    bindings_model_unnamed_by_value(&a, &b, true);
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_skipped(&a, &b),
+              "take_float_u: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value\n"
+              "take_lead_u: it passes 'LeadU', which System V's C passes without its unnamed bit-fields, by value\n"
+              "take_float_or: it passes 'FloatOr', which System V's C passes without its unnamed bit-fields, by "
+              "value\n"
+              "take_holder: it passes 'FloatHolder', which System V's C passes without its unnamed bit-fields, by "
+              "value\n"
+              "take_arr: it passes 'FloatArr', which System V's C passes without its unnamed bit-fields, by value\n"
+              "make_float_u: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value\n"
+              "call_float: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value\n"
+              "take_b3: it passes 'B3', an empty struct, by value\n"
+              "take_anon_u: it passes 'AnonU', which System V's C passes without its unnamed bit-fields, by value\n"
+              "take_long_float_u: it passes 'LongFloatU', which System V's C passes without its unnamed bit-fields, "
+              "by value\n"
+              "take_ints_arr: it passes 'IntsArr', which System V's C passes without its unnamed bit-fields, by "
+              "value\n"
+              "take_long_or_pair: it passes 'LongOrPair', which System V's C passes without its unnamed bit-fields, "
+              "by value\n"
+              "take_anon_after: it passes 'AnonAfter', which System V's C passes without its unnamed bit-fields, by "
+              "value\n"
+              "take_ftl: it passes 'FloatThenLong', which System V's C passes without its unnamed bit-fields, by "
+              "value\n"
+              "take_fzl: it passes 'FZL', which System V's C passes without its unnamed bit-fields, by value\n");
+    Bindings windows = {};
+    bindings_model_unnamed_by_value(&a, &windows, false);
+    bindings_model_name(&a, &windows);
+    CHECK_STR(bindings_model_skipped(&a, &windows), "");
     arena_free(&a);
 }
 
@@ -2323,9 +3203,12 @@ static bool bindings_model_check(Arena *a, const Bindings *b, String *diagnostic
 
 // raylib's Color, Vector2, Vector3 and Camera3D, a struct with anonymous
 // members and one named after its field, the bit-fields of bitfield_runs,
-// a run in an anonymous member that isn't at the struct's start, and an
-// incomplete struct, which only a pointer names: all are laid out by Rig as
-// clang lays them out, and the check says nothing.
+// a run in an anonymous member that isn't at the struct's start, runs that
+// start where the field before them ends, bindings_model_unnamed_runs'
+// runs of unnamed bit-fields, bindings_model_widest_runs' runs whose later
+// bit-field is the widest, bindings_model_split_runs' runs, split and not,
+// and an incomplete struct, which only a pointer names: all are laid out by
+// Rig as clang lays them out, and the check says nothing.
 TEST(check_accepts) {
     Arena a = arena_make();
     Bindings b = {};
@@ -2388,6 +3271,23 @@ TEST(check_accepts) {
     bindings_model_field(&b, nested, "a", unsigned_type, 32, 3);
     bindings_model_field(&b, nest, "k", int_type, 0);
     bindings_model_field(&b, nest, "", bindings_model_named(&a, nested), 32);
+    // struct Late { char c; unsigned a : 3; int d; } with a at byte 3, and
+    // struct Blank { char c; int : 3; int b : 2; int d; } with its run at
+    // byte 3, as no compiler lays them out: each run starts where c ends,
+    // byte 1, since Rig would put it there anyway, so Rig's [3]u8 holds the
+    // padding before it, and C's run, at Rig's offset.
+    s32 late = bindings_model_record(&b, DECL_STRUCT, "Late", 8, 4);
+    bindings_model_field(&b, late, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, late, "a", unsigned_type, 24, 3);
+    bindings_model_field(&b, late, "d", int_type, 32);
+    s32 blank = bindings_model_record(&b, DECL_STRUCT, "Blank", 8, 4);
+    bindings_model_field(&b, blank, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, blank, "", int_type, 24, 3);
+    bindings_model_field(&b, blank, "b", int_type, 27, 2);
+    bindings_model_field(&b, blank, "d", int_type, 32);
+    bindings_model_unnamed_runs(&a, &b);
+    bindings_model_widest_runs(&a, &b);
+    bindings_model_split_runs(&a, &b);
     s32 handle = bindings_model_decl(&b, DECL_STRUCT, "Handle");
     bindings_model_function_decl(
         &b, "use",
@@ -2439,12 +3339,12 @@ TEST(check_size) {
 // next one): its C name and both offsets, in bytes. In a record named after
 // its field, the skip that leaves it out is its outer struct's; a field in
 // an anonymous member is at its member's offset and its own. A run of
-// bit-fields that C starts at byte 3, after a char, where Rig puts its
-// [1]u8 at byte 1, is named by its first bit-field, or by its Rig name
-// when that one has none. Names Rig keeps for itself are C's in the
-// message, as the options file takes them: struct Context, Rig's
-// Context_, with a field context, context_, and a record named after
-// that field, Context__inner, whose skip is Context.
+// bit-fields that C starts at byte 3, after a field of 3 bytes in C that
+// Rig writes as a char, where Rig puts its [1]u8 at byte 1, is named by its
+// first bit-field, or by its Rig name when that one has none. Names Rig
+// keeps for itself are C's in the message, as the options file takes them:
+// struct Context, Rig's Context_, with a field context, context_, and a
+// record named after that field, Context__inner, whose skip is Context.
 TEST(check_offset) {
     Arena a = arena_make();
     Bindings b = {};
@@ -2469,12 +3369,14 @@ TEST(check_offset) {
     bindings_model_field(&b, member, "y", bindings_model_int(&a, 4, true), 0);
     bindings_model_field(&b, holder, "k", bindings_model_int(&a, 4, true), 0);
     bindings_model_field(&b, holder, "", bindings_model_named(&a, member), 32);
+    // Late's and Blank's c, of 3 bytes in C, as no char is, end where their
+    // run starts, so the run isn't moved to where c ends in Rig.
     s32 late = bindings_model_record(&b, DECL_STRUCT, "Late", 8, 4);
-    bindings_model_field(&b, late, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, late, "c", bindings_model_char(&a), 0, -1, 3);
     bindings_model_field(&b, late, "a", bindings_model_int(&a, 4, false), 24, 3);
     bindings_model_field(&b, late, "d", bindings_model_int(&a, 4, true), 32);
     s32 blank = bindings_model_record(&b, DECL_STRUCT, "Blank", 8, 4);
-    bindings_model_field(&b, blank, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, blank, "c", bindings_model_char(&a), 0, -1, 3);
     bindings_model_field(&b, blank, "", bindings_model_int(&a, 4, true), 24, 3);
     bindings_model_field(&b, blank, "b", bindings_model_int(&a, 4, true), 27, 2);
     bindings_model_field(&b, blank, "d", bindings_model_int(&a, 4, true), 32);
@@ -2515,8 +3417,25 @@ TEST(check_offset) {
 // A struct clang aligns otherwise than Rig, its size and fields alike (a
 // struct of two ints aligned to 8): both alignments; and a bit-field
 // sharing its int's storage with a char before it, whose run Rig keeps in
-// bytes, so the struct is aligned to 1 in Rig; and a union, checked as a
-// struct is, that #pragma pack(1) aligns to 1 in C.
+// bytes, so the struct is aligned to 1 in Rig; a union, checked as a
+// struct is, that #pragma pack(1) aligns to 1 in C; and an unnamed long
+// long : 64 that aligned(16) aligns to 16 in C, whose run of [2]u64 (its
+// 16 bytes) is no wider than its type, so Rig aligns it to 8. Splitting a
+// run doesn't hide a bit-field's storage shared with the field before it:
+// SharedLater's int b : 12 is in the int at byte 0, which s starts, on
+// Linux, a unit that starts before a's char at byte 2 ends, so nothing is
+// cut, and the run from byte 2 is a [1]u16, aligned to 2. Nor does it cut
+// through a bit-field that packing lets run on past its unit: #pragma
+// pack(4)'s struct { short s; char a : 2; long long c : 60; long long d :
+// 4; }, PackFour on Linux and PackFourMs on Windows, has c past byte 8,
+// where d's unit starts; #pragma pack(2)'s struct { char c; char a : 6;
+// char b : 6; short d : 4; }, PackTwo, has b in byte 2, d's unit, on
+// Linux; and #pragma pack(1)'s struct __attribute__((aligned(4))) { short
+// s; char a : 2; int b : 20; int c : 20; }, PackOne and PackOneMs, has b
+// past c's unit at byte 4. Each stays one run, aligned to 2 or 1. Nor
+// does it hold a unit that a field after it starts inside: Trailing,
+// struct { short s; char a : 2; int b : 20; char z; } on Linux, has z at
+// byte 7, in b's int, so b's piece is a [3]u8, aligned to 1.
 TEST(check_align) {
     Arena a = arena_make();
     Bindings b = {};
@@ -2529,6 +3448,43 @@ TEST(check_align) {
     s32 either = bindings_model_record(&b, DECL_UNION, "U", 4, 1);
     bindings_model_field(&b, either, "c", bindings_model_char(&a), 0);
     bindings_model_field(&b, either, "i", bindings_model_int(&a, 4, true), 0);
+    s32 over = bindings_model_record(&b, DECL_STRUCT, "Over", 16, 16);
+    bindings_model_field(&b, over, "", bindings_model_int(&a, 8, true), 0, 64);
+    s32 shared_later = bindings_model_record(&b, DECL_STRUCT, "SharedLater", 4, 4);
+    bindings_model_field(&b, shared_later, "s", bindings_model_int(&a, 2, true), 0);
+    bindings_model_field(&b, shared_later, "a", bindings_model_char(&a), 16, 2);
+    bindings_model_field(&b, shared_later, "b", bindings_model_int(&a, 4, true), 18, 12);
+    C_Type *short_type = bindings_model_int(&a, 2, true), *long_type = bindings_model_int(&a, 8, true);
+    s32 pack_four = bindings_model_record(&b, DECL_STRUCT, "PackFour", 12, 4);
+    bindings_model_field(&b, pack_four, "s", short_type, 0);
+    bindings_model_field(&b, pack_four, "a", bindings_model_char(&a), 16, 2);
+    bindings_model_field(&b, pack_four, "c", long_type, 18, 60);
+    bindings_model_field(&b, pack_four, "d", long_type, 78, 4);
+    s32 pack_four_ms = bindings_model_record(&b, DECL_STRUCT, "PackFourMs", 12, 4);
+    bindings_model_field(&b, pack_four_ms, "s", short_type, 0);
+    bindings_model_field(&b, pack_four_ms, "a", bindings_model_char(&a), 16, 2);
+    bindings_model_field(&b, pack_four_ms, "c", long_type, 32, 60);
+    bindings_model_field(&b, pack_four_ms, "d", long_type, 92, 4);
+    s32 pack_two = bindings_model_record(&b, DECL_STRUCT, "PackTwo", 4, 2);
+    bindings_model_field(&b, pack_two, "c", bindings_model_char(&a), 0);
+    bindings_model_field(&b, pack_two, "a", bindings_model_char(&a), 8, 6);
+    bindings_model_field(&b, pack_two, "b", bindings_model_char(&a), 14, 6);
+    bindings_model_field(&b, pack_two, "d", short_type, 20, 4);
+    s32 pack_one = bindings_model_record(&b, DECL_STRUCT, "PackOne", 8, 4);
+    bindings_model_field(&b, pack_one, "s", short_type, 0);
+    bindings_model_field(&b, pack_one, "a", bindings_model_char(&a), 16, 2);
+    bindings_model_field(&b, pack_one, "b", bindings_model_int(&a, 4, true), 18, 20);
+    bindings_model_field(&b, pack_one, "c", bindings_model_int(&a, 4, true), 38, 20);
+    s32 pack_one_ms = bindings_model_record(&b, DECL_STRUCT, "PackOneMs", 12, 4);
+    bindings_model_field(&b, pack_one_ms, "s", short_type, 0);
+    bindings_model_field(&b, pack_one_ms, "a", bindings_model_char(&a), 16, 2);
+    bindings_model_field(&b, pack_one_ms, "b", bindings_model_int(&a, 4, true), 24, 20);
+    bindings_model_field(&b, pack_one_ms, "c", bindings_model_int(&a, 4, true), 56, 20);
+    s32 trailing = bindings_model_record(&b, DECL_STRUCT, "Trailing", 8, 4);
+    bindings_model_field(&b, trailing, "s", short_type, 0);
+    bindings_model_field(&b, trailing, "a", bindings_model_char(&a), 16, 2);
+    bindings_model_field(&b, trailing, "b", bindings_model_int(&a, 4, true), 32, 20);
+    bindings_model_field(&b, trailing, "z", bindings_model_char(&a), 56);
     bindings_model_name(&a, &b);
     String diagnostics = {}, error = {};
     CHECK(!bindings_model_check(&a, &b, &diagnostics, &error));
@@ -2537,7 +3493,23 @@ TEST(check_align) {
                      "Wide\n"
                      "h.h's 'Shared' is aligned to 4 bytes in C but 1 in Rig; skip it with the options file, as in "
                      "skip Shared\n"
-                     "h.h's 'U' is aligned to 1 byte in C but 4 in Rig; skip it with the options file, as in skip U");
+                     "h.h's 'U' is aligned to 1 byte in C but 4 in Rig; skip it with the options file, as in skip U\n"
+                     "h.h's 'Over' is aligned to 16 bytes in C but 8 in Rig; skip it with the options file, as in "
+                     "skip Over\n"
+                     "h.h's 'SharedLater' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as "
+                     "in skip SharedLater\n"
+                     "h.h's 'PackFour' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as in "
+                     "skip PackFour\n"
+                     "h.h's 'PackFourMs' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as "
+                     "in skip PackFourMs\n"
+                     "h.h's 'PackTwo' is aligned to 2 bytes in C but 1 in Rig; skip it with the options file, as in "
+                     "skip PackTwo\n"
+                     "h.h's 'PackOne' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as in "
+                     "skip PackOne\n"
+                     "h.h's 'PackOneMs' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as "
+                     "in skip PackOneMs\n"
+                     "h.h's 'Trailing' is aligned to 4 bytes in C but 2 in Rig; skip it with the options file, as in "
+                     "skip Trailing");
     arena_free(&a);
 }
 
@@ -2746,6 +3718,233 @@ TEST(check_type_option) {
                      "o.txt:7: 'Odd.d' is an 11000-byte 'char[11000]' in C, but 'u8' is 1 byte");
     array_free(&options);
     arena_free(&a);
+}
+
+// A field of a type Rig has none for, _Complex float, that the options file
+// gives a type, [2]float32, is laid out, in deciding where a run of
+// bit-fields starts and whether it is split, as clang gives it, 8 bytes
+// aligned to 4, as the type line's type is, not as one of 0 bytes aligned
+// to 1 (spec 10.10), in Linux's layouts: Rig's struct with one field for
+// each run is as C's then, so nothing is split or moved that one field for
+// each run lays out. S's z aligns it to 4, so its run stays one, [3]u16, as
+// T's, which x aligns too; G's int : 0 leaves no padding that z's
+// alignment doesn't, so its run keeps no byte; and all three check.
+TEST(split_runs_clang_facts) {
+    Arena a = arena_make();
+    Bindings b = {};
+    b.system_v = true;
+    C_Type *char_type = bindings_model_char(&a), *short_type = bindings_model_int(&a, 2, true);
+    C_Type *int_type = bindings_model_int(&a, 4, true);
+    C_Type *complex_type = bindings_model_unsupported(&a, "_Complex float");
+    s32 s = bindings_model_record(&b, DECL_STRUCT, "S", 16, 4);
+    bindings_model_field(&b, s, "z", complex_type, 0, -1, 8);
+    bindings_model_field(&b, s, "s", short_type, 64);
+    bindings_model_field(&b, s, "a", char_type, 80, 2);
+    bindings_model_field(&b, s, "b", int_type, 96, 20);
+    s32 t = bindings_model_record(&b, DECL_STRUCT, "T", 20, 4);
+    bindings_model_field(&b, t, "z", complex_type, 0, -1, 8);
+    bindings_model_field(&b, t, "x", int_type, 64);
+    bindings_model_field(&b, t, "s", short_type, 96);
+    bindings_model_field(&b, t, "a", char_type, 112, 2);
+    bindings_model_field(&b, t, "b", int_type, 128, 20);
+    s32 g = bindings_model_record(&b, DECL_STRUCT, "G", 12, 4);
+    bindings_model_field(&b, g, "c", char_type, 0);
+    bindings_model_field(&b, g, "", int_type, 32, 0);
+    bindings_model_field(&b, g, "z", complex_type, 32, -1, 8);
+    const s32 records[] = {s, t, g};
+    for (s32 i : records) {
+        for (s64 k = 0; k < b.decls[i].fields.count; k++) {
+            C_Field *f = &b.decls[i].fields[k];
+            if (f->type != complex_type) continue;
+            f->spelling = str("_Complex float");
+            f->align = 4;
+        }
+    }
+    Array<Bindings_Option> options = {};
+    String error = {};
+    CHECK(bindings_read_options(&a, str("o.txt"), str("type S.z [2]float32\ntype T.z [2]float32\ntype G.z [2]float32\n"),
+                                preload_public_names(&a), &options, &error));
+    CHECK(bindings_apply_options(&a, &b, str("o.txt"), options, &error));
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_body(&a, &b),
+              "S :: struct {\n"
+              "    z: [2]float32;\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u16;\n"
+              "}\n"
+              "\n"
+              "T :: struct {\n"
+              "    z: [2]float32;\n"
+              "    x: s32;\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u16;\n"
+              "}\n"
+              "\n"
+              "G :: struct {\n"
+              "    c: s8;\n"
+              "    // an unnamed bit-field (0 bits), which Rig doesn't have\n"
+              "    z: [2]float32;\n"
+              "}\n");
+    String diagnostics = {};
+    CHECK(bindings_model_check(&a, &b, &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "");
+    array_free(&options);
+    arena_free(&a);
+}
+
+// A field of a typedef with an aligned attribute, which Rig writes as the
+// typedef's type, ll4 :: s64; and a8 :: s32;, counts, in deciding whether a
+// run of bit-fields is split, at the alignment of the type Rig writes, not
+// at the one clang gives the typedef (spec 10.10), in Windows' layouts: Y3
+// and Y4, whose y aligns them to 8 in Rig as in C, keep one run each,
+// [3]u32 and [3]u16, though clang aligns ll4 to 4; X, whose x Rig aligns
+// to 4 where clang does a8 to 8, would be aligned to 4 with one run, and is
+// split, a's [4]u8 and b's [1]u64. AY3, Y3 with y in an anonymous member,
+// which Linux's C aligns to 4, as clang does ll4, counts that member at
+// the alignment Rig gives it, y's 8, so its run stays one too. All four
+// check.
+TEST(split_runs_rig_alignment) {
+    Arena a = arena_make();
+    Bindings b = {};
+    C_Type *char_type = bindings_model_char(&a), *short_type = bindings_model_int(&a, 2, true);
+    C_Type *int_type = bindings_model_int(&a, 4, true), *long_type = bindings_model_int(&a, 8, true);
+    C_Type *ll4 = bindings_model_named(&a, bindings_model_typedef(&b, "ll4", long_type));
+    C_Type *a8 = bindings_model_named(&a, bindings_model_typedef(&b, "a8", int_type));
+    s32 y3 = bindings_model_record(&b, DECL_STRUCT, "Y3", 24, 8);
+    bindings_model_field(&b, y3, "y", ll4, 0);
+    bindings_model_field(&b, y3, "i", int_type, 64);
+    bindings_model_field(&b, y3, "a", char_type, 96, 2);
+    bindings_model_field(&b, y3, "b", long_type, 128, 60);
+    s32 y4 = bindings_model_record(&b, DECL_STRUCT, "Y4", 16, 8);
+    bindings_model_field(&b, y4, "y", ll4, 0);
+    bindings_model_field(&b, y4, "s", short_type, 64);
+    bindings_model_field(&b, y4, "a", char_type, 80, 2);
+    bindings_model_field(&b, y4, "b", int_type, 96, 20);
+    s32 x = bindings_model_record(&b, DECL_STRUCT, "X", 16, 8);
+    bindings_model_field(&b, x, "x", a8, 0);
+    bindings_model_field(&b, x, "a", char_type, 32, 2);
+    bindings_model_field(&b, x, "b", long_type, 64, 40);
+    s32 ay3 = bindings_model_record(&b, DECL_STRUCT, "AY3", 24, 8);
+    s32 held = bindings_model_record(&b, DECL_STRUCT, "", 8, 4);
+    b.decls[held].anonymous_member = true;
+    bindings_model_field(&b, held, "y", ll4, 0);
+    bindings_model_field(&b, ay3, "", bindings_model_named(&a, held), 0);
+    bindings_model_field(&b, ay3, "i", int_type, 64);
+    bindings_model_field(&b, ay3, "a", char_type, 96, 2);
+    bindings_model_field(&b, ay3, "b", long_type, 128, 60);
+    // clang's alignments of the typedefs, which a field keeps.
+    b.decls[y3].fields[0].align = 4;
+    b.decls[y4].fields[0].align = 4;
+    b.decls[x].fields[0].align = 8;
+    b.decls[held].fields[0].align = 4;
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_body(&a, &b),
+              "ll4 :: s64;\n"
+              "a8 :: s32;\n"
+              "\n"
+              "Y3 :: struct {\n"
+              "    y: ll4;\n"
+              "    i: s32;\n"
+              "    // bit-fields a (2 bits) and b (60 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u32;\n"
+              "}\n"
+              "\n"
+              "Y4 :: struct {\n"
+              "    y: ll4;\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u16;\n"
+              "}\n"
+              "\n"
+              "X :: struct {\n"
+              "    x: a8;\n"
+              "    // bit-field a (2 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [4]u8;\n"
+              "    // bit-field b (40 bits), which Rig doesn't have\n"
+              "    _bitfields_1: [1]u64;\n"
+              "}\n"
+              "\n"
+              "AY3 :: struct {\n"
+              "    struct {\n"
+              "        y: ll4;\n"
+              "    };\n"
+              "    i: s32;\n"
+              "    // bit-fields a (2 bits) and b (60 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u32;\n"
+              "}\n");
+    String diagnostics = {}, error = {};
+    CHECK(bindings_model_check(&a, &b, &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "");
+    arena_free(&a);
+}
+
+// A type line can't bind a parameter or a result of a struct that System
+// V's C passes without its unnamed bit-fields (spec 10.10), in Linux's
+// layouts: FloatU, struct { float f; int : 32; }, goes in a float register,
+// and B3, struct { int : 3; }, as nothing, where Rig would pass FloatInt,
+// of FloatU's size and kinds, in an integer register, and Byte, of B3's,
+// in one too; the kind check refuses a Rig type with a float over the
+// bit-field's bytes, and one without them is too small. For a System V
+// target each is said, with its function's skip; for a Windows one, whose
+// C passes a struct by its size, as Rig does, they bind.
+TEST(check_type_option_system_v) {
+    const bool targets[] = {true, false};
+    for (bool system_v : targets) {
+        Arena a = arena_make();
+        Bindings b = {};
+        b.system_v = system_v;
+        C_Type *int_type = bindings_model_int(&a, 4, true), *float_type = bindings_model_float(&a, 4);
+        s32 float_u = bindings_model_record(&b, DECL_STRUCT, "FloatU", 8, 4);
+        bindings_model_field(&b, float_u, "f", float_type, 0);
+        bindings_model_field(&b, float_u, "", int_type, 32, 32);
+        s32 float_int = bindings_model_record(&b, DECL_STRUCT, "FloatInt", 8, 4);
+        bindings_model_field(&b, float_int, "f", float_type, 0);
+        bindings_model_field(&b, float_int, "pad", bindings_model_int(&a, 4, false), 32);
+        s32 b3 = bindings_model_record(&b, DECL_STRUCT, "B3", 1, 1);
+        bindings_model_field(&b, b3, "", int_type, 0, 3);
+        s32 byte = bindings_model_record(&b, DECL_STRUCT, "Byte", 1, 1);
+        bindings_model_field(&b, byte, "b", bindings_model_int(&a, 1, false), 0);
+        s32 take = bindings_model_function_decl(
+            &b, "take_float_u",
+            bindings_model_function(&a, int_type, false, {{"v", bindings_model_named(&a, float_u)}}));
+        s32 make = bindings_model_function_decl(
+            &b, "make_float_u", bindings_model_function(&a, bindings_model_named(&a, float_u), false));
+        s32 take_b3 = bindings_model_function_decl(
+            &b, "take_b3",
+            bindings_model_function(&a, int_type, false, {{"v", bindings_model_named(&a, b3)}, {"x", int_type}}));
+        b.decls[take].type->params[0].spelling = str("struct FloatU");
+        b.decls[take].type->params[0].size = 8;
+        b.decls[make].result_spelling = str("struct FloatU");
+        b.decls[make].result_size = 8;
+        b.decls[take_b3].type->params[0].spelling = str("struct B3");
+        b.decls[take_b3].type->params[0].size = 1;
+        Array<Bindings_Option> options = {};
+        String error = {};
+        CHECK(bindings_read_options(&a, str("o.txt"),
+                                    str("type take_float_u.v FloatInt\ntype make_float_u.return FloatInt\n"
+                                        "type take_b3.v Byte\n"),
+                                    preload_public_names(&a), &options, &error));
+        CHECK(bindings_apply_options(&a, &b, str("o.txt"), options, &error));
+        bindings_model_name(&a, &b);
+        String diagnostics = {};
+        CHECK(bindings_model_check(&a, &b, &diagnostics, &error) == !system_v);
+        CHECK_STR(diagnostics, "");
+        CHECK_STR(error, system_v ? "o.txt:1: 'take_float_u.v' is 'struct FloatU' in C, which System V's C passes "
+                                    "without its unnamed bit-fields; skip it with the options file, as in skip "
+                                    "take_float_u\n"
+                                    "o.txt:2: 'make_float_u.return' is 'struct FloatU' in C, which System V's C "
+                                    "passes without its unnamed bit-fields; skip it with the options file, as in "
+                                    "skip make_float_u\n"
+                                    "o.txt:3: 'take_b3.v' is 'struct B3' in C, which System V's C passes without "
+                                    "its unnamed bit-fields; skip it with the options file, as in skip take_b3"
+                                  : "");
+        array_free(&options);
+        arena_free(&a);
+    }
 }
 
 // Wherever the output is, and whatever its name, the check sees its text

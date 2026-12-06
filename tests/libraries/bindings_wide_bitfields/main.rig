@@ -1,0 +1,104 @@
+// Structs whose bit-field runs hold a later bit-field wider than the first,
+// bound as C lays them out on each system (spec 10.10): rig bindings writes
+// wide.h's on each, wide_windows.rig on Windows and wide_linux.rig on
+// Linux, each run's elements bounded by the widest of its bit-fields'
+// types, and the runner makes the host's again and compares it with the
+// one committed here. The program loads the one of the system it's built
+// for (spec 4.9), checks each struct's size and alignment against C's, and
+// passes CharThenInt, NibbleWord, FlagBig and IntCharInt both ways,
+// CharThenInt by pointer and while compiling too, and ShortThenLong by
+// pointer, through the library's dynamic file (spec 7.6, 10.8). It reads
+// the bit-fields C wrote by masking their run's _bitfields_0, as a program
+// does (spec 10.10), and writes CharThenInt's, IntCharInt's and FlagBig's
+// so for C to read.
+wide :: #library "lib/wide";
+
+#if OS == .WINDOWS {
+    #load "wide_windows.rig";
+} else {
+    #load "wide_linux.rig";
+}
+
+// CharThenInt's and IntCharInt's a and b, as a * 10 + b, and FlagBig's f
+// and big, as f * 1000000000000 + big, read from their runs' bits, and
+// set so (the struct zero before). Linux's C keeps a and b in one int, b
+// from its bit 1, and f and big in one long long, big from its bit 1;
+// Windows' starts b, and big, in a unit of its own type, the run's second
+// element.
+#if OS == .WINDOWS {
+    a_and_b :: (bits: [2]u32) -> s32 {
+        return cast(s32) ((bits[0] & 1) * 10 + (bits[1] & 7));
+    }
+    set_a_and_b :: (bits: *[2]u32, a: u32, b: u32) {
+        bits.*[0] = a;
+        bits.*[1] = b;
+    }
+    f_and_big :: (bits: [2]u64) -> s64 {
+        return cast(s64) ((bits[0] & 1) * 1000000000000 + (bits[1] & 0xFFFFFFFFFF));
+    }
+    set_f_and_big :: (bits: *[2]u64, f: u64, big: u64) {
+        bits.*[0] = f;
+        bits.*[1] = big;
+    }
+} else {
+    a_and_b :: (bits: [1]u32) -> s32 {
+        return cast(s32) ((bits[0] & 1) * 10 + ((bits[0] >> 1) & 7));
+    }
+    set_a_and_b :: (bits: *[1]u32, a: u32, b: u32) {
+        bits.*[0] = a | b << 1;
+    }
+    f_and_big :: (bits: [1]u64) -> s64 {
+        return cast(s64) ((bits[0] & 1) * 1000000000000 + ((bits[0] >> 1) & 0xFFFFFFFFFF));
+    }
+    set_f_and_big :: (bits: *[1]u64, f: u64, big: u64) {
+        bits.*[0] = f | big << 1;
+    }
+}
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#run printf("while compiling: %d\n", cti_read(cti_make(1, 5)));
+
+// Says whether the struct `name`, C's wide_size(which) and wide_align(which),
+// is `size` bytes aligned to `alignment` in Rig too.
+check_layout :: (name: *u8, size: s64, alignment: s64, which: s32) {
+    c_size := cast(s64) wide_size(which);
+    c_alignment := cast(s64) wide_align(which);
+    if size == c_size && alignment == c_alignment {
+        printf("%s is as C lays it out\n", name);
+    } else {
+        printf("%s is %lld bytes aligned to %lld in Rig but %lld aligned to %lld in C\n", name, size, alignment,
+               c_size, c_alignment);
+    }
+}
+
+main :: () {
+    check_layout("CharThenInt", size_of(CharThenInt), type_info(CharThenInt).alignment, 0);
+    check_layout("NibbleWord", size_of(NibbleWord), type_info(NibbleWord).alignment, 1);
+    check_layout("FlagBig", size_of(FlagBig), type_info(FlagBig).alignment, 2);
+    check_layout("ShortThenLong", size_of(ShortThenLong), type_info(ShortThenLong).alignment, 3);
+    check_layout("IntCharInt", size_of(IntCharInt), type_info(IntCharInt).alignment, 4);
+
+    c := cti_make(1, 5);
+    printf("cti %d %d\n", cti_read(c), cti_read_ptr(*c));
+    printf("nw %d\n", nw_read(nw_make(9, 12345)));
+    printf("fb %lld\n", fb_read(fb_make(1, 123456789)));
+    printf("ici %d\n", ici_read(ici_make(42, 1, 5)));
+
+    s: ShortThenLong;
+    stl_set(*s, 77);
+    printf("stl %d\n", stl_read(*s));
+
+    printf("cti %d, ici %d and fb %lld, read in Rig\n", a_and_b(c._bitfields_0),
+           a_and_b(ici_make(42, 1, 5)._bitfields_0), f_and_big(fb_make(1, 123456789)._bitfields_0));
+    printf("stl's on %d, read in Rig\n", cast(s32) (s._bitfields_0[0] & 0xFFFF));
+
+    w: CharThenInt;
+    set_a_and_b(*w._bitfields_0, 1, 6);
+    i: IntCharInt;
+    i.x = 7;
+    set_a_and_b(*i._bitfields_0, 0, 3);
+    g: FlagBig;
+    set_f_and_big(*g._bitfields_0, 1, 987654321);
+    printf("cti %d, ici %d and fb %lld, written in Rig\n", cti_read(w), ici_read(i), fb_read(g));
+}

@@ -1,0 +1,11 @@
+ShortThenInt is as C lays it out
+ThreeUnits is as C lays it out
+FloatThenLong is as C lays it out
+sti 32012345 32012345
+tu 154000777
+ftl 2000123456789
+sti's a 2 and b 12345, read in Rig
+tu's a 5, b 4000 and d 777, read in Rig
+ftl's b 123456789, read in Rig
+sti 41054321, written in Rig
+tu 263000999, written in Rig

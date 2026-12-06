@@ -564,6 +564,391 @@ static void bindings_choose_names(Bindings_Namer *n) {
     }
 }
 
+// The run of bit-fields from field `first` of a struct or union (spec
+// 10.10): the fields it holds, up to `end`: in a struct, the next field
+// that isn't a bit-field or, where its runs are split (bindings_split_runs),
+// the bit-field the next piece starts at; in a union, the field after its
+// one bit-field; the byte it starts at, its first bit-field's, a later
+// piece's first bit-field's storage unit's, or the end of the field before
+// it when it keeps the padding C leaves there
+// (bindings_bitfield_run), and how many it keeps, as `count` elements of
+// `element_size` bytes, no wider than the widest of its bit-fields' types
+// nor than the record's alignment in C.
+struct Bindings_Bitfield_Run {
+    s64 end;
+    s64 start_byte;
+    s64 element_size;
+    s64 count;
+};
+
+// A bit-field's type's size in bytes: its integer's, _Bool's, or its
+// enum's integer's, through typedefs.
+static s64 bindings_bitfield_size(const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED) {
+        const Bind_Decl *d = &b->decls.data[t->decl];
+        t = d->kind == DECL_ENUM ? d->integer : d->type;
+    }
+    return t && (t->kind == C_INT || t->kind == C_BOOL) ? t->size : 1;
+}
+
+// A C type's size in bytes, as clang gives it: an integer's, _Bool's or
+// float's own, a pointer's 8, an array's count times its element's, a
+// typedef's type's, an enum's integer's, a struct's or union's (0 for one
+// the header doesn't define); anything else's, which no field Rig binds
+// has, 0.
+static s64 bindings_c_size(const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED) {
+        const Bind_Decl *d = &b->decls.data[t->decl];
+        if (bindings_is_record(d)) return d->size > 0 ? d->size : 0;
+        t = d->kind == DECL_ENUM ? d->integer : d->type;
+    }
+    if (!t) return 0;
+    switch (t->kind) {
+    case C_BOOL:
+    case C_INT:
+    case C_FLOAT:
+        return t->size;
+    case C_POINTER:
+        return 8;
+    case C_ARRAY:
+        return t->count * bindings_c_size(b, t->element);
+    default:
+        return 0;
+    }
+}
+
+// A C type's alignment in bytes, as Rig aligns the type it writes for it,
+// which is clang's for each of C's own types: an integer's, _Bool's or
+// float's size, a pointer's 8, an array's element's, a typedef's type's,
+// whatever C aligns the typedef to (typedef long long ll4
+// __attribute__((aligned(4))); is ll4 :: s64;, aligned to 8 in Rig), an
+// enum's integer's, a struct's or union's (1 for one the header doesn't
+// define); anything else's, which no field Rig binds has, 1.
+static s64 bindings_c_align(const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED) {
+        const Bind_Decl *d = &b->decls.data[t->decl];
+        if (bindings_is_record(d)) return d->align > 0 ? d->align : 1;
+        t = d->kind == DECL_ENUM ? d->integer : d->type;
+    }
+    if (!t) return 1;
+    switch (t->kind) {
+    case C_BOOL:
+    case C_INT:
+    case C_FLOAT:
+        return t->size;
+    case C_POINTER:
+        return 8;
+    case C_ARRAY:
+        return bindings_c_align(b, t->element);
+    default:
+        return 1;
+    }
+}
+
+// A plain field's size and alignment in bytes in Rig's struct, as the run
+// rule takes them in deciding where a run of bit-fields starts and whether
+// it is split (bindings_bitfield_run_split, bindings_split_runs), so that
+// it models what the layout check compares: its C type's
+// (bindings_c_size, bindings_c_align), the type Rig writes for it, so a
+// field of typedef long long ll4 __attribute__((aligned(4))); is aligned
+// to 8, as Rig's ll4 :: s64; is, though clang aligns it to 4; and, for a
+// field the options file gives a type, whose Rig type this file doesn't
+// lay out, clang's (C_Field.size, C_Field.align), which the type line's
+// size matches: a field of a type Rig has none for, which only a type line
+// binds, is one (struct { _Complex float z; ... }'s z, [2]float32 by type
+// S.z [2]float32, is 8 bytes aligned to 4, of which bindings_c_size and
+// bindings_c_align know nothing). Its C type's still where clang gives
+// none, as for a flexible array member's size, or a unit test's model
+// doesn't say.
+static s64 bindings_field_size(const Bindings *b, const C_Field *f) {
+    return f->type_option && f->size >= 0 ? f->size : bindings_c_size(b, f->type);
+}
+
+static s64 bindings_field_align(const Bindings *b, const C_Field *f) {
+    return f->type_option && f->align > 0 ? f->align : bindings_c_align(b, f->type);
+}
+
+// The widest unsigned integer, of 8, 4, 2 or 1 bytes, no wider than
+// `widest`, that divides both `start` and `bytes`: a run's element.
+static s64 bindings_bitfield_element(s64 start, s64 bytes, s64 widest) {
+    const s64 sizes[] = {8, 4, 2, 1};
+    for (s64 size : sizes) {
+        if (size <= widest && start % size == 0 && bytes % size == 0) return size;
+    }
+    return 1;
+}
+
+// Where bit-field `f`'s storage unit starts in C, in bytes: the unit of its
+// type's size, at a multiple of it, that holds its first bit, as C keeps a
+// bit-field in a unit of its type (spec 10.10). struct { short s; char a :
+// 2; int b : 20; }'s b is in the int at byte 4, and a in the char at byte 2.
+// Packing (#pragma pack, packed) lets a bit-field run on past that unit's
+// end, which bindings_bitfield_run_split allows for.
+static s64 bindings_unit_start(const Bindings *b, const C_Field *f) {
+    s64 size = bindings_bitfield_size(b, f->type);
+    return f->offset_bits / (8 * size) * size;
+}
+
+// The run of bit-fields from `first` (spec 10.10): in a struct, the
+// bit-fields from `first` to the next field that isn't one, from the byte
+// holding the first one's first bit to the next field's offset, or the
+// struct's size after the last run; in a union, the bit-field alone, from 0
+// to its type's size. Its elements are the widest unsigned integer, of 8,
+// 4, 2 or 1 bytes, no wider than the widest of the run's bit-fields' types
+// nor than the record's alignment in C, that divides both where the run
+// starts and how many bytes it keeps (bindings_bitfield_element). The
+// widest type, not the first's, since C keeps a wider later bit-field in a
+// unit of its own type, which aligns the struct: struct { char a : 1; int
+// b : 3; } is [1]u32 on Linux, where both share an int, and [2]u32 on
+// Windows, where b's int is at byte 4; a [4]u8 or [8]u8 would leave it
+// aligned to 1. A : 0's type counts too, since Microsoft's C aligns what
+// follows it, and the struct, to that type: struct { char a : 1; long long
+// : 0; char b : 1; } is 16 bytes aligned to 8 on Windows, b at byte 8, its
+// run [2]u64. The record's alignment matters where C doesn't align it by
+// its bit-fields: System V's C ignores unnamed bit-fields in aligning a
+// struct or a union, and Microsoft's ignores every bit-field in aligning a
+// union, so struct { long long : 64; } is aligned to 1 on Linux, its run
+// [8]u8, where a u64 would align it to 8.
+//
+// A struct's run starts instead where the field before it ends in C (at 0
+// for the struct's first field), when Rig, which puts the run's field at
+// the first multiple of its element's size from there, would put what
+// comes next before C does: C leaves padding there that the struct's
+// alignment doesn't explain, after an unnamed bit-field that System V
+// moves to the next unit of its type rather than straddle two (struct {
+// int x; long long : 64; }, whose bit-field is at byte 8 on Linux), or a
+// : 0, which moves what follows it to its type's next unit there (struct {
+// char c; int : 0; char d; }, whose d is at byte 4). The run then keeps
+// that padding too: x: s32; _bitfields_0: [3]u32;. A run that keeps bytes
+// moves when Rig would put it before where it starts; one that keeps none,
+// : 0 bit-fields alone, when Rig would put the next field, at a multiple
+// of its alignment (bindings_field_align), or the struct's end, at one
+// of the struct's, before C does (struct { char c; int : 0; int x; } keeps
+// none on Linux, x's alignment putting it at byte 4 in Rig too). (align_up
+// is checker.cpp's, which the unity build has before this file.)
+//
+// With `split` (bindings_split_runs), a struct's run is cut into pieces,
+// each a run of its own: before each bit-field of nonzero width whose
+// storage unit (bindings_unit_start) starts at or past the end of every
+// unit before it in the run, and of every bit-field's bits before it. A : 0
+// has no unit here: it never cuts, and stays in the piece before it. A
+// later piece starts where its first bit-field's unit does, and the piece
+// before it ends there, so the pieces cover the bytes one run would, and
+// each holds all the bits of the bit-fields its comment names; the field
+// before a later piece being a bit-field, the padding rule above is the
+// first piece's alone. struct { short s; char a : 2; int b : 20; } is s:
+// s16; then a's [2]u8 and b's [1]u32. A unit that starts inside one before
+// it, as Linux's C puts struct { int a : 20; char c : 8; }'s c in a's int,
+// cuts nothing; nor does one that starts before an earlier bit-field's bits
+// end, as #pragma pack(2) lets Linux's C put struct { char c; char a : 6;
+// char b : 6; short d : 4; }'s b across bytes 1 and 2, past its char.
+static Bindings_Bitfield_Run bindings_bitfield_run_split(const Bindings *b, const Bind_Decl *d, s64 first,
+                                                         bool split) {
+    Bindings_Bitfield_Run run = {};
+    // The widest of the run's bit-fields' types, : 0 ones' among them: in
+    // a union, its one bit-field's.
+    s64 widest_type = bindings_bitfield_size(b, d->fields.data[first].type);
+    s64 end_byte = 0;
+    // A piece after a cut: its first bit-field follows another.
+    bool later_piece = false;
+    if (d->kind == DECL_UNION) {
+        run.end = first + 1;
+        run.start_byte = 0;
+        end_byte = widest_type;
+    } else {
+        later_piece = split && first > 0 && d->fields.data[first - 1].bit_width >= 0;
+        // Where the units of the piece's bit-fields so far end, or their
+        // bits, past their units where packing lets them run on, -1 before
+        // the first: a cut's units and bits before the piece all end by its
+        // start.
+        s64 units_end = -1;
+        run.end = first;
+        while (run.end < d->fields.count && d->fields.data[run.end].bit_width >= 0) {
+            const C_Field *f = &d->fields.data[run.end];
+            s64 size = bindings_bitfield_size(b, f->type);
+            if (split && f->bit_width > 0) {
+                s64 unit = bindings_unit_start(b, f);
+                if (units_end >= 0 && unit >= units_end) break;
+                s64 bits_end = (f->offset_bits + f->bit_width + 7) / 8;
+                if (unit + size > units_end) units_end = unit + size;
+                if (bits_end > units_end) units_end = bits_end;
+            }
+            if (size > widest_type) widest_type = size;
+            run.end++;
+        }
+        const C_Field *start = &d->fields.data[first];
+        run.start_byte = later_piece ? bindings_unit_start(b, start) : start->offset_bits / 8;
+        if (run.end == d->fields.count) {
+            end_byte = d->size;
+        } else {
+            const C_Field *next = &d->fields.data[run.end];
+            end_byte = next->bit_width >= 0 ? bindings_unit_start(b, next) : next->offset_bits / 8;
+        }
+    }
+    s64 record_align = d->align > 0 ? d->align : 8;
+    s64 widest = widest_type < record_align ? widest_type : record_align;
+    s64 bytes = end_byte > run.start_byte ? end_byte - run.start_byte : 0;
+    run.element_size = bindings_bitfield_element(run.start_byte, bytes, widest);
+    if (d->kind != DECL_UNION && !later_piece) {
+        s64 before_end = 0;
+        if (first > 0) {
+            const C_Field *before = &d->fields.data[first - 1];
+            before_end = before->offset_bits / 8 + (before->size > 0 ? before->size : 0);
+        }
+        bool early = false;
+        if (bytes > 0) {
+            early = align_up(before_end, (s32)run.element_size) < run.start_byte;
+        } else {
+            s64 next_align =
+                run.end < d->fields.count ? bindings_field_align(b, &d->fields.data[run.end]) : record_align;
+            early = align_up(before_end, (s32)next_align) < end_byte;
+        }
+        if (early) {
+            run.start_byte = before_end;
+            bytes = end_byte - before_end;
+            run.element_size = bindings_bitfield_element(run.start_byte, bytes, widest);
+        }
+    }
+    run.count = bytes / run.element_size;
+    return run;
+}
+
+// The alignment Rig would give record `d` with one field for each run of
+// bit-fields, none split (bindings_bitfield_run_split): the largest of its
+// runs' elements, its plain fields' alignments (bindings_field_align),
+// and its anonymous members' alignments in this same layout.
+static s64 bindings_unsplit_align(const Bindings *b, const Bind_Decl *d) {
+    s64 most = 1;
+    for (s64 k = 0; k < d->fields.count;) {
+        const C_Field *f = &d->fields.data[k];
+        s64 field_align = 1;
+        if (f->bit_width >= 0) {
+            Bindings_Bitfield_Run run = bindings_bitfield_run_split(b, d, k, false);
+            k = run.end;
+            if (run.count) field_align = run.element_size;
+        } else {
+            k++;
+            field_align = bindings_is_anonymous_member(b, f) ? bindings_unsplit_align(b, &b->decls.data[f->type->decl])
+                                                              : bindings_field_align(b, f);
+        }
+        if (field_align > most) most = field_align;
+    }
+    return most;
+}
+
+// Lays record `d` out as Rig would with one field for each run of
+// bit-fields, none split (bindings_bitfield_run_split), its size in *size
+// and its alignment (bindings_unsplit_align) in *align, and says whether a
+// field, or a run's field, would be elsewhere than C puts it, `shift` bytes
+// being where Rig puts d's start less where C does, in the outermost record
+// the check compares (0 for that record itself). Each field is at the
+// first multiple of its alignment from the end of the one before it, in a
+// union at 0: a plain field of its size and alignment in Rig
+// (bindings_field_size, bindings_field_align), a run of its element's,
+// and an anonymous member of this same layout of its record, which its
+// alignment places before it is laid out, once, its fields compared at
+// their offsets from its start; the size is rounded up to the alignment,
+// as Rig's checker lays a struct out. A run that keeps no byte has no
+// field.
+static bool bindings_unsplit_layout(const Bindings *b, const Bind_Decl *d, s64 shift, s64 *size, s64 *align) {
+    bool differs = false;
+    s64 end = 0, most = 1;
+    for (s64 k = 0; k < d->fields.count;) {
+        const C_Field *f = &d->fields.data[k];
+        const Bind_Decl *member = nullptr;
+        s64 c_offset = 0, field_size = 0, field_align = 1;
+        if (f->bit_width >= 0) {
+            Bindings_Bitfield_Run run = bindings_bitfield_run_split(b, d, k, false);
+            k = run.end;
+            if (!run.count) continue;
+            c_offset = run.start_byte;
+            field_size = run.count * run.element_size;
+            field_align = run.element_size;
+        } else {
+            k++;
+            c_offset = f->offset_bits / 8;
+            if (bindings_is_anonymous_member(b, f)) {
+                member = &b->decls.data[f->type->decl];
+                field_align = bindings_unsplit_align(b, member);
+            } else {
+                field_size = bindings_field_size(b, f);
+                field_align = bindings_field_align(b, f);
+            }
+        }
+        s64 rig_offset = d->kind == DECL_UNION ? 0 : align_up(end, (s32)field_align);
+        if (member) {
+            if (bindings_unsplit_layout(b, member, shift + rig_offset - c_offset, &field_size, &field_align)) {
+                differs = true;
+            }
+        } else if (rig_offset + shift != c_offset) {
+            differs = true;
+        }
+        if (rig_offset + field_size > end) end = rig_offset + field_size;
+        if (field_align > most) most = field_align;
+    }
+    *size = align_up(end, (s32)most);
+    *align = most;
+    return differs;
+}
+
+// Whether record `d` holds record `member` as an anonymous member, or in
+// one of its own, at any depth, through anonymous members with no name of
+// their own (a shared member's record, bindings_is_shared_member, holds its
+// own).
+static bool bindings_holds_member(const Bindings *b, const Bind_Decl *d, s32 member) {
+    for (s64 k = 0; k < d->fields.count; k++) {
+        const C_Field *f = &d->fields.data[k];
+        if (!bindings_is_anonymous_member(b, f) || bindings_is_shared_member(b, f)) continue;
+        if (f->type->decl == member || bindings_holds_member(b, &b->decls.data[f->type->decl], member)) return true;
+    }
+    return false;
+}
+
+// Whether struct `d`'s runs of bit-fields are split, one piece for each C
+// storage unit (bindings_bitfield_run_split), which is when one field for
+// each run can't lay it out as C does and the layout check would refuse
+// it (spec 10.10): when Rig would align it less than C with one field for
+// each run (bindings_unsplit_align), its runs' elements and its other
+// fields' alignments in Rig, an anonymous member's in this same layout,
+// all below d's alignment in C, so no field holds the unit that aligns it;
+// and the check would refuse the struct it compares d in, with one field
+// for each run in it (bindings_unsplit_layout), by its size, its alignment
+// or an offset. For a record that isn't an anonymous member, that's d itself,
+// which its alignment already refuses; for an anonymous member, the record
+// holding it, through anonymous members, that isn't one. So struct O {
+// int x; struct { short s; char a : 2; int b : 20; }; }'s member isn't
+// split, though Rig would align it to 2 and C does to 4: x aligns O, which
+// puts the member at byte 4 in Rig too, and the check passes O. A union,
+// whose runs are its bit-fields one by one, is never split, nor a packed
+// struct, aligned to 1, which nothing is aligned less than.
+static bool bindings_split_runs(const Bindings *b, const Bind_Decl *d) {
+    if (d->kind != DECL_STRUCT || bindings_unsplit_align(b, d) >= d->align) return false;
+    if (!d->anonymous_member) return true;
+    // Nothing links an anonymous member's record to the one holding it:
+    // each record that isn't one is searched, which only a record that
+    // Rig would align less than C costs.
+    s32 member = (s32)(d - b->decls.data);
+    for (s64 i = 0; i < b->decls.count; i++) {
+        const Bind_Decl *holder = &b->decls.data[i];
+        if (!bindings_is_record(holder) || holder->anonymous_member || !bindings_holds_member(b, holder, member)) {
+            continue;
+        }
+        s64 size = 0, holder_align = 0;
+        bool differs = bindings_unsplit_layout(b, holder, 0, &size, &holder_align);
+        return differs || size != holder->size || holder_align != holder->align;
+    }
+    return false;
+}
+
+// The run of bit-fields from `first` of record `d`
+// (bindings_bitfield_run_split), split when d's runs are
+// (bindings_split_runs): the run every user of one sees, the namer, the
+// writer, the layout check and the by-value walk, each stepping from a
+// run's `end` to the next, a split run's pieces one by one.
+static Bindings_Bitfield_Run bindings_bitfield_run(const Bindings *b, const Bind_Decl *d, s64 first) {
+    return bindings_bitfield_run_split(b, d, first, bindings_split_runs(b, d));
+}
+
 // Where a type is met, for the reason a va_list in it gives: as a
 // function's parameter (or anywhere inside one, a function pointer's result
 // among them), as its result, in a record's field (anywhere inside it, so a
@@ -587,7 +972,8 @@ static bool bindings_type_empty(const Bindings *b, const C_Type *t, bool system_
 // Whether record `d` holds nothing a function can pass: no field (struct
 // E {};), or only fields that hold nothing, an array of none (int a[0];) or
 // an empty struct, and bit-fields of 0 bits, so Rig writes it as a struct
-// of size 0, whatever C's size; or, with `system_v`, only unnamed
+// of size 0, whatever C's size; or, with `system_v`, for a target whose C
+// passes records as System V does (Bindings.system_v), only unnamed
 // bit-fields besides, which System V's C passes as nothing (clang's empty
 // record) when it's of up to 16 bytes, which the caller checks, where Rig
 // would pass their bytes (struct B { int : 3; }).
@@ -634,16 +1020,128 @@ static s32 bindings_empty_inside(Bindings_Namer *n, s32 i) {
     return held;
 }
 
+// The eightbytes of a record of up to 16 bytes that its bytes [from, to)
+// touch, as bits: 1 the first, 2 the second; 0 for no byte.
+static u32 bindings_eightbytes(s64 from, s64 to) {
+    u32 eightbytes = 0;
+    for (s64 e = 0; e < 2; e++) {
+        if (from < to && from < (e + 1) * 8 && to > e * 8) eightbytes |= 1u << e;
+    }
+    return eightbytes;
+}
+
+static void bindings_system_v_record(const Bindings *b, const Bind_Decl *d, s64 at, u32 *c, u32 *runs);
+
+// What a field of type `t` at byte `at` of a record of up to 16 bytes adds
+// to the eightbytes of bindings_system_v_record: an integer, _Bool, enum or
+// pointer its bytes' to *c; a struct or union its own fields' and runs', at
+// their offsets from `at`; an array each element's. A float adds nothing:
+// C and Rig both pass it in a float register, unless something else in its
+// eightbyte is an integer.
+static void bindings_system_v_field(const Bindings *b, const C_Type *t, s64 at, u32 *c, u32 *runs) {
+    while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
+    if (!t) return;
+    switch (t->kind) {
+    case C_BOOL:
+    case C_INT:
+    case C_POINTER:
+        *c |= bindings_eightbytes(at, at + bindings_c_size(b, t));
+        break;
+    case C_ARRAY: {
+        // An element of no size holds nothing, however many there are.
+        s64 size = bindings_c_size(b, t->element);
+        for (s64 i = 0; size > 0 && i < t->count && at + i * size < 16; i++) {
+            bindings_system_v_field(b, t->element, at + i * size, c, runs);
+        }
+        break;
+    }
+    case C_NAMED: {
+        const Bind_Decl *d = &b->decls.data[t->decl];
+        if (d->kind == DECL_ENUM) *c |= bindings_eightbytes(at, at + bindings_c_size(b, t));
+        if (bindings_is_record(d)) bindings_system_v_record(b, d, at, c, runs);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+// The eightbytes of record `d`, at byte `at` of one of up to 16 bytes, that
+// System V's C classes as INTEGER, in *c: those its fields of an integer,
+// _Bool, enum or pointer touch, and its named bit-fields' bits (C ignores
+// an unnamed one, and so a zero-width one); and those that Rig's bindings
+// keep a run of bit-fields' bytes in (bindings_bitfield_run), as an
+// integer's array, in *runs. Its anonymous members' fields and the records
+// it holds are walked at their offsets (bindings_system_v_field).
+static void bindings_system_v_record(const Bindings *b, const Bind_Decl *d, s64 at, u32 *c, u32 *runs) {
+    for (s64 k = 0; k < d->fields.count;) {
+        const C_Field *f = &d->fields.data[k];
+        if (f->bit_width < 0) {
+            bindings_system_v_field(b, f->type, at + f->offset_bits / 8, c, runs);
+            k++;
+            continue;
+        }
+        Bindings_Bitfield_Run run = bindings_bitfield_run(b, d, k);
+        s64 start = at + run.start_byte;
+        *runs |= bindings_eightbytes(start, start + run.count * run.element_size);
+        for (; k < run.end; k++) {
+            const C_Field *g = &d->fields.data[k];
+            if (!g->name.count || g->bit_width == 0) continue;
+            s64 bit = at * 8 + g->offset_bits;
+            *c |= bindings_eightbytes(bit / 8, (bit + g->bit_width - 1) / 8 + 1);
+        }
+    }
+}
+
+// Whether System V's C passes record `d`, of up to 16 bytes, otherwise
+// than Rig passes its bindings: C classes each eightbyte by what it holds,
+// unnamed bit-fields ignored, where Rig counts a run of bit-fields' bytes
+// as an integer's. So an eightbyte Rig keeps a run's bytes in, but that
+// holds nothing else of an integer's class to C, only floats or nothing,
+// C passes in a float register, or not at all, where Rig passes it in an
+// integer one: struct F { float f; int : 32; } goes as a float. One whose
+// run holds a named bit-field, or that an integer field shares, C passes
+// as an integer too: struct N { float f; int : 16; int on : 16; }.
+static bool bindings_system_v_differs(const Bindings *b, const Bind_Decl *d) {
+    u32 c = 0, runs = 0;
+    bindings_system_v_record(b, d, 0, &c, &runs);
+    return (runs & ~c) != 0;
+}
+
+// Whether `t`, through typedefs, is a struct or union that System V's C
+// passes, for a System V target (Bindings.system_v), without its unnamed
+// bit-fields: one of more than 0 bytes and up to 16 that it passes as
+// nothing (bindings_record_empty, struct B { int : 3; }) or otherwise than
+// Rig would pass its bindings (bindings_system_v_differs, struct F { float
+// f; int : 32; }). A Rig type with those bytes as an integer is passed in
+// an integer register, where C passes F in a float one; one with them as
+// a float would be passed as C passes F, but the kind check refuses a
+// float where C has a run of bit-fields; and one without them is too
+// small. So a parameter or a result of it can't be given a type either,
+// which the type line's check says (bindings_check.cpp).
+static bool bindings_system_v_otherwise(const Bindings *b, const C_Type *t) {
+    while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
+    if (!b->system_v || !t || t->kind != C_NAMED) return false;
+    const Bind_Decl *d = &b->decls.data[t->decl];
+    if (!bindings_is_record(d) || d->size <= 0 || d->size > 16) return false;
+    return bindings_record_empty(b, d, true) || bindings_system_v_differs(b, d);
+}
+
 // Why a function, or a function pointer, can't pass `t` by value, as a
 // parameter or its result, or {}: `t` is, through typedefs, a struct or
 // union the header declares but doesn't define (struct Inc;), which has no
 // size C could pass it with; an empty one (bindings_record_empty, System V's
-// rule on Linux for one of up to 16 bytes, which System V passes in
-// registers, a bigger one in memory, as Rig does): struct E {};, which GNU
-// C makes of size 0 and Windows' C of 4 bytes, and Rig of size 0, which a
-// foreign procedure refuses to pass; or one that holds an empty one at any
-// depth (bindings_empty_inside), which a foreign procedure refuses too:
-// struct HX { struct E e; int x; }.
+// rule for a System V target, Bindings.system_v, for one of up to 16 bytes,
+// which System V passes in registers, a bigger one in memory, as Rig does):
+// struct E {};, which GNU C makes of size 0 and Windows' C of 4 bytes, and
+// Rig of size 0, which a foreign procedure refuses to pass; one that holds
+// an empty one at any depth (bindings_empty_inside), which a foreign
+// procedure refuses too: struct HX { struct E e; int x; }; or, for a
+// System V target, one of up to 16 bytes that System V's C passes without
+// its unnamed bit-fields, otherwise than Rig would
+// (bindings_system_v_differs): struct F { float f; int : 32; }, which C
+// passes in a float register and Rig in an integer one. Windows' C passes
+// a record by its size alone, as Rig does.
 static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
     while (t && t->kind == C_NAMED && n->b->decls[t->decl].kind == DECL_TYPEDEF) t = n->b->decls[t->decl].type;
     if (!t || t->kind != C_NAMED) return {};
@@ -654,7 +1152,7 @@ static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
         return string_printf(n->a, "it passes '" STR_FMT "', a %s the header doesn't define, by value",
                              STR_ARG(d->shown_name), what);
     }
-    if (d->size == 0 || bindings_record_empty(n->b, d, !HOST_IS_WINDOWS && d->size <= 16)) {
+    if (d->size == 0 || bindings_record_empty(n->b, d, n->b->system_v && d->size <= 16)) {
         return string_printf(n->a, "it passes '" STR_FMT "', an empty %s, by value", STR_ARG(d->shown_name), what);
     }
     s32 held = bindings_empty_inside(n, t->decl);
@@ -667,6 +1165,12 @@ static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
         }
         return string_printf(n->a, "it passes '" STR_FMT "', which holds '" STR_FMT "', an empty %s, by value",
                              STR_ARG(d->shown_name), STR_ARG(e->shown_name), kind);
+    }
+    if (n->b->system_v && d->size <= 16 && bindings_system_v_differs(n->b, d)) {
+        return string_printf(n->a,
+                             "it passes '" STR_FMT "', which System V's C passes without its unnamed bit-fields, "
+                             "by value",
+                             STR_ARG(d->shown_name));
     }
     return {};
 }
@@ -777,7 +1281,10 @@ static String bindings_shared_clash(Bindings_Namer *n, s32 i);
 // name, a field's or a member's that isn't a Rig name, an enum's integer
 // type Rig has none for, and a record's shared members' fields of one name
 // (bindings_shared_clash), but for using what is skipped. A parameter or
-// result the options file gives a type has none of its C type's.
+// result the options file gives a type has none of its C type's: what no
+// type binds, a struct with no size, or one System V's C passes without
+// its unnamed bit-fields (bindings_system_v_otherwise), the type line's
+// check says (bindings_check.cpp).
 static String bindings_own_reason(Bindings_Namer *n, s32 i) {
     Bind_Decl *d = &n->b->decls[i];
     // The reader's, for a macro, or the options file's skip.
@@ -1053,67 +1560,15 @@ static void bindings_name_type(Bindings_Namer *n, C_Type *t) {
     if (t->kind == C_FUNCTION) bindings_name_params(n, t, false);
 }
 
-// The run of bit-fields from field `first` of a struct or union (spec
-// 10.10): the fields it holds, up to `end`; the byte it starts at and how
-// many it keeps, as `count` elements of `element_size` bytes.
-struct Bindings_Bitfield_Run {
-    s64 end;
-    s64 start_byte;
-    s64 element_size;
-    s64 count;
-};
-
-// A bit-field's type's size in bytes: its integer's, _Bool's, or its
-// enum's integer's, through typedefs.
-static s64 bindings_bitfield_size(const Bindings *b, const C_Type *t) {
-    while (t && t->kind == C_NAMED) {
-        const Bind_Decl *d = &b->decls.data[t->decl];
-        t = d->kind == DECL_ENUM ? d->integer : d->type;
-    }
-    return t && (t->kind == C_INT || t->kind == C_BOOL) ? t->size : 1;
-}
-
-// The run of bit-fields from `first` (spec 10.10): in a struct, the
-// bit-fields from `first` to the next field that isn't one, from the byte
-// holding the first one's first bit to the next field's offset, or the
-// struct's size after the last run; in a union, the bit-field alone, from 0
-// to its type's size. Its elements are the widest unsigned integer, of 8,
-// 4, 2 or 1 bytes, no wider than the first bit-field's type, that divides
-// both where the run starts and how many bytes it keeps.
-static Bindings_Bitfield_Run bindings_bitfield_run(const Bindings *b, const Bind_Decl *d, s64 first) {
-    Bindings_Bitfield_Run run = {};
-    s64 type_size = bindings_bitfield_size(b, d->fields.data[first].type);
-    s64 end_byte = 0;
-    if (d->kind == DECL_UNION) {
-        run.end = first + 1;
-        run.start_byte = 0;
-        end_byte = type_size;
-    } else {
-        run.end = first;
-        while (run.end < d->fields.count && d->fields.data[run.end].bit_width >= 0) run.end++;
-        run.start_byte = d->fields.data[first].offset_bits / 8;
-        end_byte = run.end < d->fields.count ? d->fields.data[run.end].offset_bits / 8 : d->size;
-    }
-    s64 bytes = end_byte > run.start_byte ? end_byte - run.start_byte : 0;
-    const s64 sizes[] = {8, 4, 2, 1};
-    for (s64 size : sizes) {
-        if (size <= type_size && run.start_byte % size == 0 && bytes % size == 0) {
-            run.element_size = size;
-            break;
-        }
-    }
-    if (!run.element_size) run.element_size = 1;
-    run.count = bytes / run.element_size;
-    return run;
-}
-
 // The Rig names of a record's fields (spec 10.10), those of its anonymous
 // members' records among them, which Rig reaches as the record's own, so
 // all are unique together, in `taken`: C's, a reserved one with a trailing
 // _, and so one that a shared member's record gives its own field, in
 // `shared`, and each run of bit-fields' _bitfields_N, N counting the
-// record's runs from 0, on the run's first bit-field (a run that keeps no
-// byte has none).
+// record's runs from 0, on the run's first bit-field, each piece of a split
+// run its own, so a run may end at a bit-field (a run that keeps no byte
+// has none: one of : 0 bit-fields alone, where C leaves no padding that Rig
+// wouldn't, bindings_bitfield_run).
 static void bindings_name_fields(Bindings_Namer *n, s32 i, Table<s32> *taken, Table<s32> *shared, s64 *runs) {
     Bind_Decl *d = &n->b->decls[i];
     s64 count = d->fields.count;
@@ -2166,7 +2621,9 @@ static String bindings_bitfield_comment(Arena *a, const Bind_Decl *d, s64 first,
 }
 
 // A record's fields, one a line at `depth`, an anonymous member's as a
-// struct { ... }; or union { ... }; of its own (spec 10.10).
+// struct { ... }; or union { ... }; of its own (spec 10.10), and each run
+// of bit-fields' field after its comment, each piece of a split run so, as
+// a run of its own: a run may end at a bit-field (bindings_bitfield_run).
 static void bindings_write_fields(Bindings_Writer *w, const Bind_Decl *d, s64 depth) {
     for (s64 k = 0; k < d->fields.count;) {
         const C_Field *f = &d->fields.data[k];

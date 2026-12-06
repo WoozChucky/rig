@@ -1,0 +1,249 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: unnamed_bitfields_by_value
+// options: none
+// clang arguments: -nostdlibinc --target=x86_64-pc-linux-gnu
+//
+// skipped:
+//   take_float_u: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value
+//   take_lead_u: it passes 'LeadU', which System V's C passes without its unnamed bit-fields, by value
+//   take_double_u: it passes 'DoubleU', which System V's C passes without its unnamed bit-fields, by value
+//   take_float_or: it passes 'FloatOr', which System V's C passes without its unnamed bit-fields, by value
+//   take_holder: it passes 'FloatHolder', which System V's C passes without its unnamed bit-fields, by value
+//   take_arr: it passes 'FloatArr', which System V's C passes without its unnamed bit-fields, by value
+//   make_float_u: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value
+//   call_float: it passes 'FloatU', which System V's C passes without its unnamed bit-fields, by value
+//   take_b3: it passes 'B3', an empty struct, by value
+//   take_anon_u: it passes 'AnonU', which System V's C passes without its unnamed bit-fields, by value
+//   take_long_float_u: it passes 'LongFloatU', which System V's C passes without its unnamed bit-fields, by value
+//   take_ints_arr: it passes 'IntsArr', which System V's C passes without its unnamed bit-fields, by value
+//   take_long_or_pair: it passes 'LongOrPair', which System V's C passes without its unnamed bit-fields, by value
+//   take_anon_after: it passes 'AnonAfter', which System V's C passes without its unnamed bit-fields, by value
+//   take_tail_int: it passes 'TailInt', which System V's C passes without its unnamed bit-fields, by value
+//   take_gap_int: it passes 'GapInt', which System V's C passes without its unnamed bit-fields, by value
+//   take_tail_holder: it passes 'TailHolder', which System V's C passes without its unnamed bit-fields, by value
+//   make_tail_int: it passes 'TailInt', which System V's C passes without its unnamed bit-fields, by value
+//   call_tail: it passes 'TailInt', which System V's C passes without its unnamed bit-fields, by value
+//   take_ftl: it passes 'FloatThenLong', which System V's C passes without its unnamed bit-fields, by value
+//   take_fzl: it passes 'FZL', which System V's C passes without its unnamed bit-fields, by value
+
+FloatU :: struct {
+    f: float32;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+LeadU :: struct {
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [1]u64;
+    d: float64;
+}
+
+DoubleU :: struct {
+    d: float64;
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [1]u64;
+}
+
+FloatOr :: union {
+    f: float32;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+FloatHolder :: struct {
+    inner: FloatU;
+}
+
+FloatArr :: struct {
+    items: [1]FloatU;
+}
+
+Named :: struct {
+    f: float32;
+    // bit-fields an unnamed one (16 bits) and on (16 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+Split :: struct {
+    x: s32;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+    d: float64;
+}
+
+Wide :: struct {
+    a: float64;
+    b: float64;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [2]u32;
+}
+
+WideLead :: struct {
+    f: float32;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+    a: float64;
+    b: float64;
+}
+
+B3 :: struct {
+    // an unnamed bit-field (3 bits), which Rig doesn't have
+    _bitfields_0: [1]u8;
+}
+
+E :: enum s32 {
+    E_A :: 0;
+}
+
+E_A :: 0;
+
+EnumU :: struct {
+    e: E;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+myint :: s32;
+
+TdU :: struct {
+    t: myint;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+BoolU :: struct {
+    b: bool;
+    // an unnamed bit-field (24 bits), which Rig doesn't have
+    _bitfields_0: [3]u8;
+    f: float32;
+}
+
+AnonU :: struct {
+    struct {
+        f: float32;
+    };
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+LongFloatU :: struct {
+    x: s64;
+    u: FloatU;
+}
+
+IntsArr :: struct {
+    x: s32;
+    y: s32;
+    items: [1]FloatU;
+}
+
+LongOrPair :: union {
+    x: s64;
+    items: [2]FloatU;
+}
+
+AnonAfter :: struct {
+    x: s64;
+    struct {
+        f: float32;
+        // an unnamed bit-field (32 bits), which Rig doesn't have
+        _bitfields_0: [1]u32;
+    };
+}
+
+IntU :: struct {
+    i: s32;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+HeldInt :: struct {
+    d: float64;
+    u: IntU;
+}
+
+HeldNamed :: struct {
+    d: float64;
+    n: Named;
+}
+
+TailInt :: struct {
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [2]u32;
+    x: s32;
+}
+
+GapInt :: struct {
+    x: s32;
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [3]u32;
+}
+
+TailHolder :: struct {
+    inner: TailInt;
+}
+
+CharGap :: struct {
+    c: s8;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [7]u8;
+}
+
+Small :: struct {
+    c: s8;
+    // an unnamed bit-field (16 bits), which Rig doesn't have
+    _bitfields_0: [3]u8;
+    d: s8;
+}
+
+Big :: struct {
+    // bit-fields an unnamed one (64 bits) and an unnamed one (64 bits), which Rig doesn't have
+    _bitfields_0: [4]u32;
+    x: s32;
+}
+
+FloatThenLong :: struct {
+    f: float32;
+    // an unnamed bit-field (2 bits), which Rig doesn't have
+    _bitfields_0: [4]u8;
+    // bit-field b (60 bits), which Rig doesn't have
+    _bitfields_1: [1]u64;
+}
+
+ShortThenInt :: struct {
+    s: s16;
+    // bit-field a (2 bits), which Rig doesn't have
+    _bitfields_0: [2]u8;
+    // bit-field b (20 bits), which Rig doesn't have
+    _bitfields_1: [1]u32;
+}
+
+FZ :: struct {
+    f: float32;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    g: float32;
+}
+
+FZL :: struct {
+    f: float32;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+    g: float32;
+}
+
+take_named :: (v: Named) -> s32 #foreign unnamed_bitfields_by_value;
+take_split :: (v: Split) -> s32 #foreign unnamed_bitfields_by_value;
+take_wide :: (v: Wide) -> s32 #foreign unnamed_bitfields_by_value;
+take_wide_lead :: (v: WideLead) -> s32 #foreign unnamed_bitfields_by_value;
+take_enum_u :: (v: EnumU) -> s32 #foreign unnamed_bitfields_by_value;
+take_td_u :: (v: TdU) -> s32 #foreign unnamed_bitfields_by_value;
+take_bool_u :: (v: BoolU) -> s32 #foreign unnamed_bitfields_by_value;
+take_held_int :: (v: HeldInt) -> s32 #foreign unnamed_bitfields_by_value;
+take_held_named :: (v: HeldNamed) -> s32 #foreign unnamed_bitfields_by_value;
+by_pointer :: (v: *FloatU) -> s32 #foreign unnamed_bitfields_by_value;
+take_char_gap :: (v: CharGap) -> s32 #foreign unnamed_bitfields_by_value;
+take_small :: (v: Small) -> s32 #foreign unnamed_bitfields_by_value;
+take_big :: (v: Big) -> s32 #foreign unnamed_bitfields_by_value;
+use_pointers :: (t: *TailInt, g: *GapInt) -> s32 #foreign unnamed_bitfields_by_value;
+take_sti :: (v: ShortThenInt) -> s32 #foreign unnamed_bitfields_by_value;
+take_fz :: (v: FZ) -> s32 #foreign unnamed_bitfields_by_value;

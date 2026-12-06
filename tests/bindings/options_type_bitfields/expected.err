@@ -1,0 +1,4 @@
+rig: error: options:3: 'take_one_run.v' is an 8-byte 'struct ShortThenInt' in C, but 'OneRun' differs from it at byte 2: a 6-byte array of 3 where C has a 2-byte run of bit-fields
+rig: error: options:4: 'take_f.v' is 'struct F' in C, which System V's C passes without its unnamed bit-fields; skip it with the options file, as in skip take_f
+rig: error: options:5: 'make_f.return' is 'struct F' in C, which System V's C passes without its unnamed bit-fields; skip it with the options file, as in skip make_f
+rig: error: options:6: 'take_ft.v' is 'FT' in C, which System V's C passes without its unnamed bit-fields; skip it with the options file, as in skip take_ft

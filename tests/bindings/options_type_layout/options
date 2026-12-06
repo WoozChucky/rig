@@ -1,0 +1,4 @@
+type S.z [2]float32
+type T.z [2]float32
+type G.z [2]float32
+type HZ.z [2]float32

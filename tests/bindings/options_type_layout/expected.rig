@@ -1,0 +1,38 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: options_type_layout
+// options: options
+// clang arguments: -nostdlibinc --target=x86_64-pc-linux-gnu
+//
+// skipped: nothing
+
+S :: struct {
+    z: [2]float32;
+    s: s16;
+    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have
+    _bitfields_0: [3]u16;
+}
+
+T :: struct {
+    z: [2]float32;
+    x: s32;
+    s: s16;
+    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have
+    _bitfields_0: [3]u16;
+}
+
+G :: struct {
+    c: s8;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    z: [2]float32;
+}
+
+HZ :: struct {
+    z: [2]float32;
+    struct {
+        s: s16;
+        // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have
+        _bitfields_0: [3]u16;
+    };
+}
+
+use :: (s: *S, t: *T, g: *G, hz: *HZ) #foreign options_type_layout;

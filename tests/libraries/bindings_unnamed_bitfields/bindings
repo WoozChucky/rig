@@ -1,0 +1,2 @@
+windows: lib/bits.h -o bits_windows.rig --library bits
+linux: lib/bits.h -o bits_linux.rig --library bits

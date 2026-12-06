@@ -1,0 +1,73 @@
+// Structs whose bit-field runs no one field lays out as C does, bound with
+// each run split into one field per C storage unit (spec 10.10): rig
+// bindings writes split.h's on each system, split_windows.rig on Windows
+// and split_linux.rig on Linux, and the runner makes the host's again and
+// compares it with the one committed here. The program loads the one of
+// the system it's built for (spec 4.9), checks each struct's size and
+// alignment against C's, and passes ShortThenInt both ways, by pointer and
+// while compiling too, ThreeUnits both ways, and FloatThenLong by pointer,
+// through the library's dynamic file (spec 7.6, 10.8). It reads the
+// bit-fields C wrote by masking each piece's _bitfields_N, as a program
+// does (spec 10.10), and writes ShortThenInt's and ThreeUnits' so for C to
+// read: each piece starts at its bit-fields' unit in C, so both give C's
+// values. ftl_take isn't called: Linux's bindings skip it, as System V's C
+// passes FloatThenLong's first eightbyte as a float alone, and Rig would
+// pass it as an integer.
+split :: #library "lib/split";
+
+#if OS == .WINDOWS {
+    #load "split_windows.rig";
+} else {
+    #load "split_linux.rig";
+}
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#run printf("while compiling: %d\n", sti_read(sti_make(3, 2, 12345)));
+
+// Says whether the struct `name`, C's split_size(which) and
+// split_align(which), is `size` bytes aligned to `alignment` in Rig too.
+check_layout :: (name: *u8, size: s64, alignment: s64, which: s32) {
+    c_size := cast(s64) split_size(which);
+    c_alignment := cast(s64) split_align(which);
+    if size == c_size && alignment == c_alignment {
+        printf("%s is as C lays it out\n", name);
+    } else {
+        printf("%s is %lld bytes aligned to %lld in Rig but %lld aligned to %lld in C\n", name, size, alignment,
+               c_size, c_alignment);
+    }
+}
+
+main :: () {
+    check_layout("ShortThenInt", size_of(ShortThenInt), type_info(ShortThenInt).alignment, 0);
+    check_layout("ThreeUnits", size_of(ThreeUnits), type_info(ThreeUnits).alignment, 1);
+    check_layout("FloatThenLong", size_of(FloatThenLong), type_info(FloatThenLong).alignment, 2);
+
+    v := sti_make(3, 2, 12345);
+    printf("sti %d %d\n", sti_read(v), sti_read_ptr(*v));
+    t := tu_make(1, 5, 4000, 777);
+    printf("tu %d\n", tu_read(t));
+
+    f: FloatThenLong;
+    ftl_set(*f, 2.0, 123456789);
+    printf("ftl %lld\n", ftl_read(*f));
+
+    // Each bit-field from the low bits of the piece that holds it.
+    printf("sti's a %d and b %d, read in Rig\n", cast(s32) (v._bitfields_0[0] & 3),
+           cast(s32) (v._bitfields_1[0] & 0xFFFFF));
+    printf("tu's a %d, b %d and d %d, read in Rig\n", cast(s32) (t._bitfields_0[0] & 7),
+           cast(s32) (t._bitfields_1[0] & 0xFFF), cast(s32) (t._bitfields_2[0] & 0xFFFFF));
+    printf("ftl's b %lld, read in Rig\n", cast(s64) (f._bitfields_1[0] & 0xFFFFFFFFFFFFFFF));
+
+    w: ShortThenInt;
+    w.s = 4;
+    w._bitfields_0[0] = 1;
+    w._bitfields_1[0] = 54321;
+    printf("sti %d, written in Rig\n", sti_read(w));
+    u: ThreeUnits;
+    u.c = 2;
+    u._bitfields_0[0] = 6;
+    u._bitfields_1[0] = 3000;
+    u._bitfields_2[0] = 999;
+    printf("tu %d, written in Rig\n", tu_read(u));
+}
