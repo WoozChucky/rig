@@ -23,6 +23,7 @@ BITS_API struct Big big_make(int x);
 BITS_API int big_take(struct Big b, int y);
 BITS_API int big_read(const struct Big *b);
 BITS_API int small_take(struct Small s, int y);
+BITS_API int small_pad(const struct Small *s);
 BITS_API int gap_read(const struct GapInt *g);
 BITS_API int gap_take(struct GapInt g);
 BITS_API int bits_size(int which);

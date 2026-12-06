@@ -4,3 +4,5 @@ GapInt is as C lays it out
 make 7, take 7005, read 7
 small 123
 gap 9
+big's bit-fields 0xAB, read in Rig
+small's bit-field 4660, written in Rig

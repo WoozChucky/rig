@@ -6,9 +6,13 @@
 // the system it's built for (spec 4.9), checks each struct's size and
 // alignment against C's, and passes ShortThenInt both ways, by pointer and
 // while compiling too, ThreeUnits both ways, and FloatThenLong by pointer,
-// through the library's dynamic file (spec 7.6, 10.8). ftl_take isn't
-// called: Linux's bindings skip it, as System V's C passes FloatThenLong's
-// first eightbyte as a float alone, and Rig would pass it as an integer.
+// through the library's dynamic file (spec 7.6, 10.8). It reads the
+// bit-fields C wrote by masking each piece's _bitfields_N, as a program
+// does (spec 10.10), and writes ShortThenInt's and ThreeUnits' so for C to
+// read: each piece starts at its bit-fields' unit in C, so both give C's
+// values. ftl_take isn't called: Linux's bindings skip it, as System V's C
+// passes FloatThenLong's first eightbyte as a float alone, and Rig would
+// pass it as an integer.
 split :: #library "lib/split";
 
 #if OS == .WINDOWS {
@@ -41,9 +45,29 @@ main :: () {
 
     v := sti_make(3, 2, 12345);
     printf("sti %d %d\n", sti_read(v), sti_read_ptr(*v));
-    printf("tu %d\n", tu_read(tu_make(1, 5, 4000, 777)));
+    t := tu_make(1, 5, 4000, 777);
+    printf("tu %d\n", tu_read(t));
 
     f: FloatThenLong;
     ftl_set(*f, 2.0, 123456789);
     printf("ftl %lld\n", ftl_read(*f));
+
+    // Each bit-field from the low bits of the piece that holds it.
+    printf("sti's a %d and b %d, read in Rig\n", cast(s32) (v._bitfields_0[0] & 3),
+           cast(s32) (v._bitfields_1[0] & 0xFFFFF));
+    printf("tu's a %d, b %d and d %d, read in Rig\n", cast(s32) (t._bitfields_0[0] & 7),
+           cast(s32) (t._bitfields_1[0] & 0xFFF), cast(s32) (t._bitfields_2[0] & 0xFFFFF));
+    printf("ftl's b %lld, read in Rig\n", cast(s64) (f._bitfields_1[0] & 0xFFFFFFFFFFFFFFF));
+
+    w: ShortThenInt;
+    w.s = 4;
+    w._bitfields_0[0] = 1;
+    w._bitfields_1[0] = 54321;
+    printf("sti %d, written in Rig\n", sti_read(w));
+    u: ThreeUnits;
+    u.c = 2;
+    u._bitfields_0[0] = 6;
+    u._bitfields_1[0] = 3000;
+    u._bitfields_2[0] = 999;
+    printf("tu %d, written in Rig\n", tu_read(u));
 }

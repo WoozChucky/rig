@@ -7,7 +7,10 @@
 // program loads the one of the system it's built for (spec 4.9), checks
 // each struct's size and alignment against C's, and passes Big both ways,
 // by pointer and while compiling too, Small by value and GapInt by pointer,
-// through the library's dynamic file (spec 7.6, 10.8).
+// through the library's dynamic file (spec 7.6, 10.8). It reads, from Big's
+// run, the bytes C filled its unnamed bit-fields with, and writes Small's
+// unnamed short : 16 through its run for C to read: Linux's run starts at
+// byte 1, where c ends, and Windows' at byte 2, both before C's byte 2.
 //
 // gap_take isn't called: System V's C passes GapInt by value without its
 // unnamed bit-field, in one integer register for x, where Rig would pass
@@ -53,4 +56,22 @@ main :: () {
     g: GapInt;
     g.x = 9;
     printf("gap %d\n", gap_read(*g));
+
+    // Big's run ends where x starts, so its first and last elements hold
+    // C's 0xAB bytes alone.
+    filled := false;
+    #if OS == .WINDOWS {
+        filled = b._bitfields_0[0] == 0xABABABABABABABAB && b._bitfields_0[1] == 0xABABABABABABABAB;
+        s._bitfields_0[0] = 0x1234;
+    } else {
+        filled = b._bitfields_0[0] == 0xABABABAB && b._bitfields_0[3] == 0xABABABAB;
+        s._bitfields_0[1] = 0x34;
+        s._bitfields_0[2] = 0x12;
+    }
+    if filled {
+        printf("big's bit-fields 0xAB, read in Rig\n");
+    } else {
+        printf("big's bit-fields not 0xAB, read in Rig\n");
+    }
+    printf("small's bit-field %d, written in Rig\n", small_pad(*s));
 }

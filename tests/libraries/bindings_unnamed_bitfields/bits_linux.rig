@@ -30,6 +30,7 @@ big_make :: (x: s32) -> Big #foreign bits;
 big_take :: (b: Big, y: s32) -> s32 #foreign bits;
 big_read :: (b: *Big) -> s32 #foreign bits;
 small_take :: (s: Small, y: s32) -> s32 #foreign bits;
+small_pad :: (s: *Small) -> s32 #foreign bits;
 gap_read :: (g: *GapInt) -> s32 #foreign bits;
 bits_size :: (which: s32) -> s32 #foreign bits;
 bits_align :: (which: s32) -> s32 #foreign bits;

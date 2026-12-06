@@ -33,6 +33,13 @@ BITS_API int small_take(struct Small s, int y) {
     return s.c * 100 + s.d * 10 + y;
 }
 
+// The bytes of s's unnamed short : 16, which C puts at byte 2 on both
+// systems, as a little-endian short's: what a program wrote there.
+BITS_API int small_pad(const struct Small *s) {
+    const unsigned char *bytes = (const unsigned char *)s;
+    return bytes[2] | bytes[3] << 8;
+}
+
 BITS_API int gap_read(const struct GapInt *g) {
     return g->x;
 }
