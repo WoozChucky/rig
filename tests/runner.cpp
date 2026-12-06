@@ -233,17 +233,16 @@
 // (-soname NAME with soname=, which Windows ignores), both into both, and
 // implib as dynamic but leaving the DLL's import library, PATH.lib, beside
 // it, as Visual Studio's linker does.
-// Then each line I of NAME/builds, `FLAGS... : COPIED...`, counted from 0,
-// is `RIG build main.rig -o out/I/main FLAGS... --quiet` in the copy
-// (case_build_test), or without that -o when FLAGS give one, `-o PROGRAM`,
-// the program's directory then PROGRAM's, which rig makes, as it makes
-// out/I, when it isn't there: it must
-// exit 0, print NAME/expected.build.out and nothing on stderr, and leave
-// next to the program the dynamic libraries COPIED names by their base names
-// (greet: greet.dll on Windows, the soname= of its line or else libgreet.so
-// on Linux) and no other .dll or .so; the program, run by its absolute path
-// from the repository's root, so only its own directory can hold its
-// libraries, must print NAME/expected.out and exit with NAME/expected.exit
+// Then each line I of NAME/builds, `FLAGS... : COPIED...`, counted from 0, is
+// `RIG build main.rig -o out/I/main FLAGS... --quiet` in the copy
+// (case_build_test), or without that -o when FLAGS give one, `-o PROGRAM`. rig
+// makes the program's directory, out/I or PROGRAM's, when it isn't there. The
+// build must exit 0, print NAME/expected.build.out and nothing on stderr, and
+// leave next to the program the dynamic libraries COPIED names by their base
+// names (greet: greet.dll on Windows, the soname= of its line or else
+// libgreet.so on Linux) and no other .dll or .so; the program, run by its
+// absolute path from the repository's root, so only its own directory can hold
+// its libraries, must print NAME/expected.out and exit with NAME/expected.exit
 // (0 without one). A case with a debugger script, NAME/debug.gdb and
 // NAME/debug.cdb (one for each host's debugger, as a tests/debug program's),
 // then has each build's program run under the host's debugger, as the
@@ -7133,9 +7132,9 @@ static String with_failure(Arena *a, String list, String why) {
 // --quiet`, DIR being .build/tests/raylib/NAME/static, then
 // .build/tests/raylib/NAME/dynamic with --dynamic raylib. Each directory is
 // emptied and made first (rig would make it, but a last run's files would
-// stay in it), and
-// each program has its own two, as a window program has Mesa's DLLs beside
-// it, which a directory shared with the next program would leave there.
+// stay in it), and each program has its own two, as a window program has
+// Mesa's DLLs beside it, which a directory shared with the next program
+// would leave there.
 // Each build must exit 0 and print nothing, leave next to the program no
 // dynamic library, or with --dynamic raylib exactly RAYLIB_COPIED, and
 // link as raylib_program_links_test says. Then, given `mesa`, a directory
@@ -7836,14 +7835,13 @@ static String output_directory_spaced_test(Arena *a, String rig) {
     return why;
 }
 
-// rig build main.rig -o `output`, an output whose last name is none, "."
-// or "..", or on Windows "...", which Windows takes as the directory's as
-// it drops the dots ending a name, in .build/tests/output-names-directory
-// (emptied first): it names
-// a directory, not a file to write the program to, and is refused before
-// the program is read. The program has a type error, so stderr, compared
-// exactly, being the refusal alone shows it wasn't read. rig must exit 1,
-// print nothing on stdout, and make neither out nor .build.
+// rig build main.rig -o `output`, an output whose last name is none, "." or
+// "..", or on Windows "...", which Windows takes as the directory's as it
+// drops the dots ending a name, in .build/tests/output-names-directory
+// (emptied first): it names a directory, not a file to write the program to,
+// and is refused before the program is read. The program has a type error,
+// so stderr, compared exactly, being the refusal alone shows it wasn't read.
+// rig must exit 1, print nothing on stdout, and make neither out nor .build.
 static String output_names_directory_test(Arena *a, String rig, const char *output) {
     String dir = str(".build/tests/output-names-directory");
     String why = fresh_test_directory(a, dir);
@@ -7870,27 +7868,26 @@ static String output_names_directory_test(Arena *a, String rig, const char *outp
 // workspace's output_name's.
 enum Taken { TAKEN_OPTION, TAKEN_DEFAULT, TAKEN_ERRORS, TAKEN_WORKSPACE };
 
-// rig build, in .build/tests/output-taken (emptied first), of a program
-// whose executable's path is a directory already: rig build main.rig -o
-// taken (TAKEN_OPTION) beside a directory taken.exe on Windows, taken on
-// Linux; rig build main.rig (TAKEN_DEFAULT) beside one named main.exe or
-// main; or, from output-taken, rig build sub/build.rig --quiet
-// (TAKEN_WORKSPACE), its workspace's output_name "taken", beside
-// sub/taken.exe or sub/taken. rig must refuse it, exit 1, print nothing on
-// stdout and stderr exactly "rig: error: the program would be written to
-// 'NAME', which is a directory", NAME sub/taken.exe or sub/taken for the
-// workspace, joined to the build program's directory, and make no .build.
-// The program's top-level #run prints, so the empty stdout shows it's
-// refused before its top-level #runs run; the workspace's #loads a file
-// that isn't there, so the stderr shows it's refused before it is loaded.
-// TAKEN_ERRORS is rig build main.rig -o taken of a program with a type
-// error: the refusal comes once it has checked with no errors, so rig must
-// exit 1 with the type error alone ("main.rig:1:..."), printing nothing on
-// stdout. TAKEN_WORKSPACE has a directory build.exe or build in
-// output-taken too, where rig build would write the build program's default
-// name, were it an ordinary program, which a build program never writes: with
-// output_name "game", of main.rig loading nothing, the same build must
-// then exit 0, make sub/game.exe or sub/game, and leave that directory as
+// rig build, in .build/tests/output-taken (emptied first), of a program whose
+// executable's path is a directory already: rig build main.rig -o taken
+// (TAKEN_OPTION) beside a directory taken.exe on Windows, taken on Linux; rig
+// build main.rig (TAKEN_DEFAULT) beside one named main.exe or main; or, from
+// output-taken, rig build sub/build.rig --quiet (TAKEN_WORKSPACE), its
+// workspace's output_name "taken", beside sub/taken.exe or sub/taken. rig must
+// refuse it, exit 1, print nothing on stdout and stderr exactly "rig: error:
+// the program would be written to 'NAME', which is a directory", NAME
+// sub/taken.exe or sub/taken for the workspace, joined to the build program's
+// directory, and make no .build. The program's top-level #run prints, so the
+// empty stdout shows it's refused before its top-level #runs run; the
+// workspace's #loads a file that isn't there, so the stderr shows it's refused
+// before it is loaded. TAKEN_ERRORS is rig build main.rig -o taken of a
+// program with a type error: the refusal comes once it has checked with no
+// errors, so rig must exit 1 with the type error alone ("main.rig:1:..."),
+// printing nothing on stdout. TAKEN_WORKSPACE has a directory build.exe or
+// build in output-taken too, where rig build would write the build program's
+// default name, were it an ordinary program, which a build program never
+// writes: with output_name "game", of main.rig loading nothing, the same build
+// must then exit 0, make sub/game.exe or sub/game, and leave that directory as
 // it was.
 static String output_taken_test(Arena *a, String rig, Taken taken) {
     String dir = str(".build/tests/output-taken");

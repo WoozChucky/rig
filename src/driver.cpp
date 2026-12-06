@@ -12,22 +12,22 @@
 // (tests/unit/interpret_mode.cpp).
 //
 // rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet]
-// [--link FILE]... [--dynamic NAME]... reads the file (by default
-// build.rig in the current directory), once OUTPUT is known not to name a
-// directory (out/, ., ..) and each --link file to be readable, then
-// Preload, the module every program imports (spec 2.14), then the files
-// they #load and the modules they #import, lexes, parses and checks them,
-// and stops there with the diagnostics on stderr if anything was wrong
-// (exit 1); a Preload it can't find or read stops it before anything is
-// parsed, said alone ("rig: error: ...", compilation_load), and so does rig
-// check. An ordinary program whose executable's path is a directory
-// already stops there too (exit 1), only a directory itself: a link to one
-// is left to the linker. Then it finds the files of every C library the
-// program declares (#library, #system_library: spec 7.6) and chooses each
-// static or dynamic, --dynamic asking for dynamic ones (choose_linking),
-// and stops when one isn't found or its dynamic file can't be linked as it
-// is (a diagnostic), a --dynamic word is a mistake, or two libraries would
-// be copied as one name (exit 1).
+// [--link FILE]... [--dynamic NAME]... reads the file (by default build.rig
+// in the current directory), once OUTPUT is known not to name a directory
+// (out/, ., ..) and each --link file to be readable, then Preload, the
+// module every program imports (spec 2.14), then the files they #load and
+// the modules they #import, lexes, parses and checks them, and stops there
+// with the diagnostics on stderr if anything was wrong (exit 1); a Preload
+// it can't find or read stops it before anything is parsed, said alone
+// ("rig: error: ...", compilation_load), and so does rig check. Once an
+// ordinary program has checked with no errors, rig build stops if its
+// executable's path is a directory already (exit 1), only a directory
+// itself: a link to one is left to the linker. Then it finds the files of
+// every C library the program declares (#library, #system_library: spec 7.6)
+// and chooses each static or dynamic, --dynamic asking for dynamic ones
+// (choose_linking), and stops when one isn't found or its dynamic file can't
+// be linked as it is (a diagnostic), a --dynamic word is a mistake, or two
+// libraries would be copied as one name (exit 1).
 // Otherwise it lowers the program (without the bounds checks of a[i] with
 // --no-bounds-checks, spec 8.5). Lowering finds errors of its own, a call
 // of a #compiler procedure the program would make (spec 7.9), printed as
