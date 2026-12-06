@@ -3795,6 +3795,93 @@ TEST(split_runs_clang_facts) {
     arena_free(&a);
 }
 
+// A field of a typedef with an aligned attribute, which Rig writes as the
+// typedef's type, ll4 :: s64; and a8 :: s32;, counts, in deciding whether a
+// run of bit-fields is split, at the alignment of the type Rig writes, not
+// at the one clang gives the typedef (spec 10.10), in Windows' layouts: Y3
+// and Y4, whose y aligns them to 8 in Rig as in C, keep one run each,
+// [3]u32 and [3]u16, though clang aligns ll4 to 4; X, whose x Rig aligns
+// to 4 where clang does a8 to 8, would be aligned to 4 with one run, and is
+// split, a's [4]u8 and b's [1]u64. AY3, Y3 with y in an anonymous member,
+// which Linux's C aligns to 4, as clang does ll4, counts that member at
+// the alignment Rig gives it, y's 8, so its run stays one too. All four
+// check.
+TEST(split_runs_rig_alignment) {
+    Arena a = arena_make();
+    Bindings b = {};
+    C_Type *char_type = bindings_model_char(&a), *short_type = bindings_model_int(&a, 2, true);
+    C_Type *int_type = bindings_model_int(&a, 4, true), *long_type = bindings_model_int(&a, 8, true);
+    C_Type *ll4 = bindings_model_named(&a, bindings_model_typedef(&b, "ll4", long_type));
+    C_Type *a8 = bindings_model_named(&a, bindings_model_typedef(&b, "a8", int_type));
+    s32 y3 = bindings_model_record(&b, DECL_STRUCT, "Y3", 24, 8);
+    bindings_model_field(&b, y3, "y", ll4, 0);
+    bindings_model_field(&b, y3, "i", int_type, 64);
+    bindings_model_field(&b, y3, "a", char_type, 96, 2);
+    bindings_model_field(&b, y3, "b", long_type, 128, 60);
+    s32 y4 = bindings_model_record(&b, DECL_STRUCT, "Y4", 16, 8);
+    bindings_model_field(&b, y4, "y", ll4, 0);
+    bindings_model_field(&b, y4, "s", short_type, 64);
+    bindings_model_field(&b, y4, "a", char_type, 80, 2);
+    bindings_model_field(&b, y4, "b", int_type, 96, 20);
+    s32 x = bindings_model_record(&b, DECL_STRUCT, "X", 16, 8);
+    bindings_model_field(&b, x, "x", a8, 0);
+    bindings_model_field(&b, x, "a", char_type, 32, 2);
+    bindings_model_field(&b, x, "b", long_type, 64, 40);
+    s32 ay3 = bindings_model_record(&b, DECL_STRUCT, "AY3", 24, 8);
+    s32 held = bindings_model_record(&b, DECL_STRUCT, "", 8, 4);
+    b.decls[held].anonymous_member = true;
+    bindings_model_field(&b, held, "y", ll4, 0);
+    bindings_model_field(&b, ay3, "", bindings_model_named(&a, held), 0);
+    bindings_model_field(&b, ay3, "i", int_type, 64);
+    bindings_model_field(&b, ay3, "a", char_type, 96, 2);
+    bindings_model_field(&b, ay3, "b", long_type, 128, 60);
+    // clang's alignments of the typedefs, which a field keeps.
+    b.decls[y3].fields[0].align = 4;
+    b.decls[y4].fields[0].align = 4;
+    b.decls[x].fields[0].align = 8;
+    b.decls[held].fields[0].align = 4;
+    bindings_model_name(&a, &b);
+    CHECK_STR(bindings_model_body(&a, &b),
+              "ll4 :: s64;\n"
+              "a8 :: s32;\n"
+              "\n"
+              "Y3 :: struct {\n"
+              "    y: ll4;\n"
+              "    i: s32;\n"
+              "    // bit-fields a (2 bits) and b (60 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u32;\n"
+              "}\n"
+              "\n"
+              "Y4 :: struct {\n"
+              "    y: ll4;\n"
+              "    s: s16;\n"
+              "    // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u16;\n"
+              "}\n"
+              "\n"
+              "X :: struct {\n"
+              "    x: a8;\n"
+              "    // bit-field a (2 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [4]u8;\n"
+              "    // bit-field b (40 bits), which Rig doesn't have\n"
+              "    _bitfields_1: [1]u64;\n"
+              "}\n"
+              "\n"
+              "AY3 :: struct {\n"
+              "    struct {\n"
+              "        y: ll4;\n"
+              "    };\n"
+              "    i: s32;\n"
+              "    // bit-fields a (2 bits) and b (60 bits), which Rig doesn't have\n"
+              "    _bitfields_0: [3]u32;\n"
+              "}\n");
+    String diagnostics = {}, error = {};
+    CHECK(bindings_model_check(&a, &b, &diagnostics, &error));
+    CHECK_STR(diagnostics, "");
+    CHECK_STR(error, "");
+    arena_free(&a);
+}
+
 // A type line can't bind a parameter or a result of a struct that System
 // V's C passes without its unnamed bit-fields (spec 10.10), in Linux's
 // layouts: FloatU, struct { float f; int : 32; }, goes in a float register,
