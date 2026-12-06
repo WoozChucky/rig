@@ -271,6 +271,8 @@ struct Ast_Proc : Ast {
     bool is_foreign;
     Position foreign_pos;       // where #foreign is written
     bool no_bounds_checks;      // #no_abc: its indexing isn't checked against counts (spec 6.5)
+    bool is_test;               // #test: a test `rig test` runs (spec 7.14)
+    Position test_pos;          // where that #test is written
     bool is_c_call;             // #c_call: called the way C calls, so C can call it (spec 7.6); a
                                 // foreign procedure is C's, and isn't marked
     Position c_call_pos;        // where that #c_call is written

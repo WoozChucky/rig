@@ -1765,6 +1765,35 @@ TEST(parses_for_over_a_sequence) {
     arena_free(&a);
 }
 
+TEST(parses_test_directive) {
+    // #test (spec 7.14) marks a procedure a test, among its directives in
+    // any order; it has a body, and an operator is no test.
+    Arena a = arena_make();
+    String errors;
+    CHECK_STR(parse_src(&a, "t :: (s: *Test_State) #test { }\n", &errors),
+              "(proc t (params (s (ptr Test_State))) (test) (block))\n");
+    CHECK_STR(errors, "");
+    CHECK_STR(parse_src(&a, "t :: (s: *S) #no_abc #test { }\nu :: (s: *S) #test #no_abc { }\n", &errors),
+              "(proc t (params (s (ptr S))) (no_abc) (test) (block))\n"
+              "(proc u (params (s (ptr S))) (no_abc) (test) (block))\n");
+    CHECK_STR(errors, "");
+    Token_List *list = src("t :: () #test { }\ng :: () { }\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK(file->procs[0]->is_test);
+    CHECK_EQ(file->procs[0]->test_pos.col, 9);
+    CHECK(!file->procs[1]->is_test);
+    token_list_free(list);
+    parse_src(&a, "t :: (s: *S) #test #test { }\n", &errors);
+    CHECK_STR(errors, "1:20: '#test' is written twice\n");
+    parse_src(&a, "t :: (s: *S) #test #foreign libc;\n", &errors);
+    CHECK_STR(errors, "1:14: a test has a body: it takes no '#foreign'\n");
+    parse_src(&a, "t :: (s: *S) #test #compiler;\n", &errors);
+    CHECK_STR(errors, "1:14: a test has a body: it takes no '#compiler'\n");
+    parse_src(&a, "operator + :: (a: V, b: V) -> V #test { return a; }\n", &errors);
+    CHECK_STR(errors, "1:33: an operator takes no '#test'\n");
+    arena_free(&a);
+}
+
 TEST(parses_no_abc) {
     // #no_abc (Jai's: no array bounds checks) after a procedure's results,
     // before its body.
