@@ -966,9 +966,6 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
     // (os_file_kind, which doesn't follow links): a link to one at that
     // path is left to the linker, which says it can't write the program.
     if (os_file_kind(executable) == FILE_KIND_DIRECTORY) {
-        // stdout is buffered when it's a pipe: what the #runs printed comes
-        // out first, as diag_print has it.
-        fflush(stdout);
         fprintf(stderr, "rig: error: the program would be written to '" STR_FMT "', which is a directory\n",
                 STR_ARG(executable));
         return false;
@@ -1035,8 +1032,9 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
 static bool build_workspace(Compilation *build, Build_Workspace *w, Report_Block *block) {
     s64 start = os_nanoseconds();
     // stdout is buffered when it's a pipe: what the build program's and the
-    // earlier workspaces' #runs printed comes out before a file of this one
-    // that can't be read is said, as diag_print has it.
+    // earlier workspaces' #runs printed comes out before this one's
+    // executable is refused as a directory or a file of it that can't be
+    // read is said, as diag_print has it.
     fflush(stdout);
     Arena arena = arena_make();
     Compilation c = {};
