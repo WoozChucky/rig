@@ -390,10 +390,11 @@ TEST(choose_linking_workspace_words) {
               "D/lib/greet.lib static\n"
               "D/modules/a/lib/shared.dll dynamic as shared.dll\n"
               "D/modules/b/lib/shared.lib static\n");
-    // A clash of the copies the words choose isn't a word's mistake: it's
-    // said as with --dynamic, without the workspace's name.
+    // A clash of the copies the words choose is said as with --dynamic, but
+    // with the workspace named first, as one build program's workspaces may
+    // each have one.
     CHECK_STR(choose_words(&a, dir, tree, &d, &windows, ws(words({"a.shared", "b.shared"}), "game")),
-              "error: two libraries would be copied beside the program as 'shared.dll': "
+              "error: workspace 'game': two libraries would be copied beside the program as 'shared.dll': "
               "D/modules/a/lib/shared.dll and D/modules/b/lib/shared.dll");
     // A workspace named "", a name as any other.
     CHECK_STR(choose_words(&a, dir, tree, &d, &windows, ws(words({"rayblib"}), "")),

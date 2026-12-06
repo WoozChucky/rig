@@ -1,0 +1,28 @@
+// Three workspaces whose executables share the directory out/0 (spec 7.9).
+// Workspace one links module a's lib/shared dynamically, copied beside it
+// as shared.dll, or libshared.so on Linux. Workspace same links that one
+// file too, so its copy is the same and is no mistake. Workspace main
+// links module b's lib/shared, a different file, which would be copied as
+// the same out/0/shared.dll, replacing one's, whose program then wouldn't
+// find its function: a mistake, said once main's program has checked and
+// before its top-level #runs run, naming both workspaces and both files,
+// so main builds nothing, while one and same stay built, and rig exits
+// with 1.
+#import "Compiler";
+
+workspace :: (name: string, output: string, library: string, file: string) {
+    w := create_workspace(name);
+    o := get_build_options(w);
+    o.output_name = output;
+    names : [1]string;
+    names[0] = library;
+    o.dynamic = names;
+    set_build_options(w, o);
+    add_build_file(w, file);
+}
+
+#run {
+    workspace("one", "out/0/one", "a.shared", "one.rig");
+    workspace("same", "out/0/same", "a.shared", "one.rig");
+    workspace("main", "out/0/main", "b.shared", "two.rig");
+}

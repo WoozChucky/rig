@@ -1,0 +1,20 @@
+// Two workspaces whose executables share the directory out/0 (spec 7.9),
+// each linking lib/shared dynamically, one file that the second's program
+// names by another path, ../lib/shared from sub/: each copies it beside
+// its executable as shared.dll, or libshared.so on Linux, the same file
+// twice, which is no mistake, and both build.
+#import "Compiler";
+
+#run {
+    first := create_workspace("first");
+    o := get_build_options(first);
+    o.output_name = "out/0/first";
+    o.dynamic = string.["shared"];
+    set_build_options(first, o);
+    add_build_file(first, "first.rig");
+
+    second := create_workspace("second");
+    o.output_name = "out/0/main";
+    set_build_options(second, o);
+    add_build_file(second, "sub/main.rig");
+}

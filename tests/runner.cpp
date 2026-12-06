@@ -265,7 +265,8 @@
 // @WRITE_DIRECTORY@ the system's reason a directory can't be written as a
 // file, write_directory_message) and nothing on stdout, and make no program,
 // unless the error is a copy beside it that failed ("rig: error: cannot copy
-// ..."), which comes once the program is linked. A case without one is then
+// ...", or a workspace's, "rig: error: workspace 'NAME': cannot copy ..."),
+// which comes once the program is linked. A case without one is then
 // interpreted (case_interpreted_test): `UNIT_TESTS --interpret main.rig` in
 // the copy, its #runs and main calling the libraries' functions through
 // their dynamic files, must print NAME/expected.build.out then
@@ -6063,8 +6064,11 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
         built.err = with_module_placeholders(a, built.err, rig_modules, rig_bin_modules, project);
         why = expect_result(a, string_cstr(a, what), &built, 1, {}, expected_err);
         // A copy beside the program fails once the program is linked: that
-        // one error leaves the program made.
-        bool copy_failed = starts_with(expected_err, "rig: error: cannot copy ");
+        // one error, a workspace's with its name first, leaves the program
+        // made.
+        bool copy_failed = starts_with(expected_err, "rig: error: cannot copy ") ||
+                           (starts_with(expected_err, "rig: error: workspace '") &&
+                            strstr(string_cstr(a, expected_err), "': cannot copy "));
         if (!why.count && !copy_failed && os_file_exists(executable)) {
             why = string_printf(a, STR_FMT " made " STR_FMT, STR_ARG(what), STR_ARG(executable));
         }
