@@ -838,7 +838,11 @@ static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String execu
 // isn't. A link to a directory is taken for one, as os_make_directory
 // follows it; a dangling one can't be made on Linux ("Not a directory"),
 // while on Windows it counts as a directory, and the linker then says it
-// can't write the program.
+// can't write the program. On Windows it is looked at and made by the
+// executable's path up to its last name, the separator after the directory
+// kept: Windows drops the spaces and dots ending a path's last name, not a
+// name's that a separator follows, so the linker writes "d /prog.exe" into
+// "d ", which "d /" names and "d " alone doesn't (it would be "d").
 static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, String objects, String object,
                          Array<String> links, Array<Link_Library> libraries, String executable) {
     // stdout is buffered when it's a pipe: what the #runs printed comes out
@@ -852,7 +856,10 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
     }
 
     String directory = path_directory(executable, HOST_IS_WINDOWS);
-    if (directory.count && os_file_kind(directory) != FILE_KIND_DIRECTORY && !os_make_directories(directory)) {
+    String made = HOST_IS_WINDOWS
+                      ? string_slice(executable, 0, executable.count - path_last_name(executable, true).count)
+                      : directory;
+    if (directory.count && os_file_kind(made) != FILE_KIND_DIRECTORY && !os_make_directories(made)) {
         fprintf(stderr, "rig: error: cannot create '" STR_FMT "': " STR_FMT "\n", STR_ARG(directory),
                 STR_ARG(os_error_message(a)));
         return 1;
@@ -1206,13 +1213,13 @@ static bool source_named_rig(String path) {
 // ending in .rig is refused (source_named_rig), and so is an output ending
 // in .rig: it's a mistake for the source's name, and the linker would
 // overwrite the source with the program. So is an output that names a
-// directory, its last name none, "." or "..", or on Windows dots and spaces
-// alone (path_names_directory: out/, out\ and out/... on Windows, .): it
-// names no file to write the program to, and isn't taken for "into that
-// directory". Then each --link file must be one rig can read (exit 1 at
-// the first that isn't, said as a main file that can't be read is), before
-// the program is read: a mistyped name is said at once, not after the
-// program has been compiled for nothing.
+// directory, its last name none, "." or "..", or on Windows only dots and
+// spaces, a dot among them (path_names_directory: out/, out\ and out/... on
+// Windows, .): it names no file to write the program to, and isn't taken
+// for "into that directory". Then each --link file must be one rig can
+// read (exit 1 at the first that isn't, said as a main file that can't be
+// read is), before the program is read: a mistyped name is said at once,
+// not after the program has been compiled for nothing.
 int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
     for (s64 i = 0; i < words.count; i++) {
         if (string_eq(words[i], str("--stdin-for"))) {
