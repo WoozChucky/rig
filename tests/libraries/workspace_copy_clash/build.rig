@@ -7,7 +7,8 @@
 // find its function: a mistake, said once main's program has checked and
 // before its top-level #runs run, naming both workspaces and both files,
 // so main builds nothing, while one and same stay built, and rig exits
-// with 1.
+// with 1. Main's output is written ./out/0/main, so its copy's path,
+// ./out/0/shared.dll, is one's by the file it names, not by its text.
 #import "Compiler";
 
 workspace :: (name: string, output: string, library: string, file: string) {
@@ -24,5 +25,5 @@ workspace :: (name: string, output: string, library: string, file: string) {
 #run {
     workspace("one", "out/0/one", "a.shared", "one.rig");
     workspace("same", "out/0/same", "a.shared", "one.rig");
-    workspace("main", "out/0/main", "b.shared", "two.rig");
+    workspace("main", "./out/0/main", "b.shared", "two.rig");
 }
