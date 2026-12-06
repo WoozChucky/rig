@@ -284,6 +284,48 @@ static int helper_mode(int argc, char **argv) {
         printf("survived %d\n", byte);
         return 0;
     }
+#ifdef _WIN32
+    if (strcmp(argv[1], "--c-call-keeps-errors") == 0) {
+        // The flushes around a C call (os_before_c_call, os_after_c_call)
+        // keep errno and the last error, even when they fail. A line waits
+        // in each runtime's stdout buffer, the compiler's and
+        // ucrtbase.dll's (stdout is os_run's pipe, so fully buffered), and
+        // the handle under both, each runtime's fd 1, is closed: each flush
+        // fails on purpose, setting errno and the last error, so it's the
+        // restore that keeps the 2s set before. ferror says the flush was
+        // tried and failed. The line test_os.cpp expects goes to stderr.
+        HMODULE ucrtbase = LoadLibraryW(L"ucrtbase.dll");
+        if (!ucrtbase) return 1;
+        auto ucrt_puts = (int (*)(const char *))GetProcAddress(ucrtbase, "puts");
+        auto ucrt_ferror = (int (*)(FILE *))GetProcAddress(ucrtbase, "ferror");
+        auto ucrt_iob = (FILE * (*)(unsigned))GetProcAddress(ucrtbase, "__acrt_iob_func");
+        auto ucrt_errno = (int *(*)())GetProcAddress(ucrtbase, "_errno");
+        if (!ucrt_puts || !ucrt_ferror || !ucrt_iob || !ucrt_errno) return 1;
+        printf("own\n");
+        ucrt_puts("ucrtbase");
+        CloseHandle(GetStdHandle(STD_OUTPUT_HANDLE));
+
+        SetLastError(2);
+        errno = 2;
+        *ucrt_errno() = 2;
+        bool apart = os_before_c_call(os_find_c_function(str("GetCurrentProcessId")));
+        DWORD own_last_error = GetLastError();
+        int own_errno = errno;
+        bool own_failed = ferror(stdout) != 0;
+
+        SetLastError(2);
+        os_after_c_call();
+        DWORD ucrt_last_error = GetLastError();
+        int ucrt_errno_after = *ucrt_errno();
+        bool ucrt_failed = ucrt_ferror(ucrt_iob(1)) != 0;
+
+        fprintf(stderr,
+                "apart %d; own flush failed %d, last error %lu, errno %d; "
+                "ucrtbase flush failed %d, last error %lu, errno %d\n",
+                apart, own_failed, own_last_error, own_errno, ucrt_failed, ucrt_last_error, ucrt_errno_after);
+        return 0;
+    }
+#endif
     return -1;
 }
 

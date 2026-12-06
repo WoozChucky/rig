@@ -16,7 +16,10 @@
 // can't find the compiler's copies, which nothing exports, so this table
 // names them, each taken by its address here, which makes the compiler keep
 // one (printf and its family, and much of <time.h>, are inline functions in
-// UCRT's headers, which taking the address instantiates).
+// UCRT's headers, which taking the address instantiates). A library's C
+// writes through ucrtbase.dll's stdout, with a buffer of its own, which the
+// interpreter keeps in order with this one by flushing both around each
+// call of C that isn't in this table (os_before_c_call).
 //
 // The table is C17's list, written once from the standard, not generated:
 // every function of <stdio.h>, <stdlib.h>, <string.h>, <math.h>, <ctype.h>

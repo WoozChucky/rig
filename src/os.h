@@ -378,6 +378,39 @@ void os_flush_streams_on_crash();
 // nothing has leaves os_error_message as it was.
 void *os_find_c_function(String name);
 
+// Called before a compile-time call of the C function at f, so that what C
+// writes through a C runtime other than the compiler's own comes out in
+// order with what the compiler's own copies of C's functions buffered, as
+// it does in the built program (spec 10.8, issue #287). On Windows the
+// compiler links its C runtime statically, so its printf writes into a
+// stdout buffer of its own, and a library's C, or ucrtbase.dll's own
+// functions, into ucrtbase.dll's. When f lies outside the compiler's own
+// executable image, where the only C is its own copies
+// (interp_c_functions.cpp's table), this flushes the compiler's stdout,
+// then its stderr, and gives true: the caller then calls
+// os_after_c_call once the call returns. kernel32.dll's functions count as
+// another runtime's too, which costs a few nanoseconds a call and needs no
+// list of the system's DLLs: a raw WriteFile then comes out after what
+// printf wrote before it. The compiler's own copies are called with
+// nothing flushed (false), so printf in a loop keeps its buffering. A
+// flush can fail, on a closed stdout, and set errno and the thread's last
+// error, which Rig code may read after the call: both are left as they
+// were. On Linux the compiler and every library share glibc's one set of
+// streams, so nothing needs flushing: always false.
+bool os_before_c_call(const void *f);
+
+// Called after a C call os_before_c_call gave true for: on Windows,
+// flushes ucrtbase.dll's stdout, then its stderr, so that what the C
+// wrote there comes out before anything the code prints next, ucrtbase's
+// errno and the thread's last error left as they were. Only ucrtbase.dll's
+// streams: the one C runtime every library built for Rig, raylib among
+// them, and the built program itself write through. A library built
+// against msvcrt.dll, or with its own static copy of a C runtime, keeps
+// its output in a buffer of its own until it flushes it, as in the built
+// program. Nothing when ucrtbase.dll, or a function it should have, can't
+// be found; never called on Linux.
+void os_after_c_call();
+
 // Loads the dynamic library at `path`, its handle in *library, for the
 // process's life (nothing unloads it). A path with a directory in it (a
 // slash, either kind on Windows, or there a drive's ':', as in C:lib.dll)

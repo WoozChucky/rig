@@ -72,8 +72,11 @@
 // refused, and so is a pointer or a procedure value inside a struct C takes
 // by value, wherever it lies in it (Ir_Param.addresses); one C gets some
 // other way (in memory a pointer argument points to, as an integer) faults
-// when C calls it. A C function that ends the process (exit) ends the
-// compiler.
+// when C calls it. On Windows a call of any C function but the compiler's
+// own copies has the compiler's streams flushed before it and ucrtbase.dll's
+// after it (os_before_c_call), so what a library prints comes out in order
+// with the code's printf, as in the built program. A C function that ends
+// the process (exit) ends the compiler.
 //
 // A #compiler procedure (spec 7.9) has no body and no C function: the
 // compiler does it, in C++ (compiler_module.h does the Compiler module's).

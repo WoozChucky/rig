@@ -1146,6 +1146,72 @@ void *os_find_c_function(String name) {
     return f;
 }
 
+// The start of the executable image the compiler runs from, rig.exe's or
+// bin/unit-tests'; the linker defines it. Its PE header says how far the
+// image goes, every section of it, the compiler's own copies of C's
+// functions (interp_c_functions.cpp) among them.
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+// The image's bounds are read once, the first time: a call outside them is
+// a C runtime's other than the compiler's, or the system's.
+bool os_before_c_call(const void *f) {
+    static const u8 *image_end =
+        (const u8 *)&__ImageBase +
+        ((const IMAGE_NT_HEADERS *)((const u8 *)&__ImageBase + __ImageBase.e_lfanew))->OptionalHeader.SizeOfImage;
+    const u8 *at = (const u8 *)f;
+    if (at >= (const u8 *)&__ImageBase && at < image_end) return false;
+    DWORD last_error = GetLastError();
+    int error_number = errno;
+    fflush(stdout);
+    fflush(stderr);
+    errno = error_number;
+    SetLastError(last_error);
+    return true;
+}
+
+// What os_after_c_call flushes ucrtbase.dll's streams with: its fflush,
+// its stdout and stderr (__acrt_iob_func(1) and (2), which stay the same
+// FILEs for the process's life) and its _errno, which gives the calling
+// thread's errno, so it's called each time. All null when ucrtbase.dll, or
+// any of the four, can't be found.
+struct Os_Ucrt_Streams {
+    int (*flush)(FILE *stream);
+    FILE *out;
+    FILE *err;
+    int *(*error_number)();
+};
+
+// LoadLibraryW as os_find_c_function does it: ucrtbase.dll is usually
+// loaded already, and stays loaded.
+static Os_Ucrt_Streams os_find_ucrt_streams() {
+    Os_Ucrt_Streams streams = {};
+    HMODULE ucrtbase = LoadLibraryW(L"ucrtbase.dll");
+    if (!ucrtbase) return streams;
+    auto flush = (int (*)(FILE *))GetProcAddress(ucrtbase, "fflush");
+    auto iob = (FILE * (*)(unsigned))GetProcAddress(ucrtbase, "__acrt_iob_func");
+    auto error_number = (int *(*)())GetProcAddress(ucrtbase, "_errno");
+    if (!flush || !iob || !error_number) return streams;
+    streams.flush = flush;
+    streams.out = iob(1);
+    streams.err = iob(2);
+    streams.error_number = error_number;
+    return streams;
+}
+
+// The last error is taken before the first call looks ucrtbase.dll's
+// functions up, which may set it.
+void os_after_c_call() {
+    DWORD last_error = GetLastError();
+    static Os_Ucrt_Streams ucrt = os_find_ucrt_streams();
+    if (ucrt.flush) {
+        int error_number = *ucrt.error_number();
+        ucrt.flush(ucrt.out);
+        ucrt.flush(ucrt.err);
+        *ucrt.error_number() = error_number;
+    }
+    SetLastError(last_error);
+}
+
 // LoadLibraryW of a relative path with a directory in it searches the
 // standard places for it too, and wants backslashes; GetFullPathNameW makes
 // it the one file the caller means, from the current directory, with every

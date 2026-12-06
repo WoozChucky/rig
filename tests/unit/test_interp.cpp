@@ -4703,13 +4703,18 @@ TEST(interpret_mode_keeps_output_when_c_crashes) {
 }
 
 TEST(interpret_mode_leaves_c_output_buffered) {
-    // A C call doesn't flush C's streams first, not even with a library
-    // loaded (--c-library), which interp_call_c once did so that output
-    // survived a crash, now the crash hook's work. printf's "a" stays in
-    // stdout's buffer, a pipe's, so fully buffered, while "b", written to
-    // the descriptor itself, past that buffer, comes out at once: "ba",
-    // the "a" flushed only at exit. A flush before each call would give
-    // "ab".
+    // A call of the compiler's own copy of a C function, printf here,
+    // flushes nothing, not even with a library loaded (--c-library), which
+    // interp_call_c once did so that output survived a crash, now the crash
+    // hook's work: printf's "a" stays in stdout's buffer, a pipe's, so
+    // fully buffered. On Linux write is glibc's, the same C library as
+    // printf's, and nothing is flushed before it either, so "b", written to
+    // the descriptor itself, past that buffer, comes out at once: "ba", the
+    // "a" flushed only at exit. On Windows a call of any other C function,
+    // kernel32.dll's GetStdHandle here, has the compiler's stdout flushed
+    // first (os_before_c_call), so "a" goes out before WriteFile's "b":
+    // "ab". That printf keeps its buffering is pinned by
+    // os_before_c_call_tells_the_compilers_own_c_from_the_rest too.
     Arena a = arena_make();
 #ifdef _WIN32
     const char *text = "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
@@ -4722,6 +4727,7 @@ TEST(interpret_mode_leaves_c_output_buffered) {
                        "    r := WriteFile(GetStdHandle(-11), \"b\", 1, *written, null);\n"
                        "}\n";
     String system = str("kernel32.dll");
+    const char *expected = "ab";
 #else
     const char *text = "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
                        "write :: (fd: s32, data: *u8, count: u64) -> s64 #foreign libc;\n"
@@ -4730,11 +4736,12 @@ TEST(interpret_mode_leaves_c_output_buffered) {
                        "    r := write(1, \"b\", 1);\n"
                        "}\n";
     String system = str("libm.so.6");
+    const char *expected = "ba";
 #endif
     String path = interpret_test_file(&a, "buffered", text);
     String words[] = {path, str("--c-library"), system};
     Process_Result r = interpret_test_run(&a, words, 3, false);
-    CHECK_STR(r.out, "ba");
+    CHECK_STR(r.out, expected);
     CHECK_STR(r.err, "");
     CHECK_EQ(r.exit_code, 0);
     arena_free(&a);
