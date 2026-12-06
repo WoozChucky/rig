@@ -1,0 +1,1 @@
+tests/run/testing_crash.rig:8:26: runtime error: index 7 is out of bounds (count 3)

@@ -1,0 +1,26 @@
+// Every check of Testing, passing once.
+#import "Testing";
+
+Point :: struct { x: int; y: int; }
+
+test_all :: (t: *Test_State) {
+    expect(t, true);
+    expect_equal(t, Point.{1, 2}, Point.{1, 2});
+    expect_not_equal(t, 1, 2);
+    expect_near(t, 1.0, 1.05, 0.1);
+    expect_less(t, 1, 2);
+    expect_greater(t, 2, 1);
+    expect_in_range(t, 5, 1, 10);
+    expect_contains(t, "hello", "ell");
+    expect_contains(t, int.[1, 2, 3], 2);
+    expect_not_contains(t, "hello", "xyz");
+    expect_not_contains(t, int.[1, 2, 3], 4);
+    expect_count(t, int.[1, 2, 3], 3);
+    expect_count(t, "abc", 3);
+    expect_starts_with(t, "hello", "he");
+    expect_ends_with(t, "hello", "lo");
+}
+
+main :: () {
+    test_main(Test.[.{"test_all", test_all}]);
+}

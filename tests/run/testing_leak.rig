@@ -1,0 +1,13 @@
+// A test that allocates through the context and doesn't free fails, and the
+// leak's lines follow its line, indented.
+#import "Basic";
+#import "Testing";
+
+test_leaky :: (t: *Test_State) {
+    p := alloc(16);
+    expect(t, p != null, "got memory");
+}
+
+main :: () {
+    test_main(Test.[.{"test_leaky", test_leaky}]);
+}

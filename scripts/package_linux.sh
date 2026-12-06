@@ -24,7 +24,7 @@
 #              clang's own headers (stddef.h, stdarg.h...), which rig
 #              bindings gives libclang
 #   modules/   the modules that ship with rig (Preload, Basic, Compiler,
-#              raylib), which rig finds in modules/ beside rig (spec 2.14);
+#              Testing, raylib), which rig finds in modules/ beside rig (spec 2.14);
 #              raylib's (spec 10.11) holds its libraries, libraylib.a and
 #              libraylib.so, which scripts/get_raylib.sh builds into
 #              modules/raylib/lib (git-ignored), with raylib.h, raylib's

@@ -1,0 +1,27 @@
+// A failed check is reported as PATH:LINE:COL: error: MESSAGE under its
+// test's line, with where two structs differ; a skipped test says why; the
+// program ends with 1, naming the failed tests.
+#import "Testing";
+
+Item :: struct {
+    id: int;
+    tags: [3]string;
+}
+
+test_structs :: (t: *Test_State) {
+    a := Item.{1, string.["x", "y", "z"]};
+    b := Item.{1, string.["x", "q", "z"]};
+    expect_equal(t, a, b);
+    expect_equal(t, 1, 1);
+}
+
+test_later :: (t: *Test_State) {
+    skip(t, "not ready");
+}
+
+main :: () {
+    test_main(Test.[
+        .{"test_structs", test_structs},
+        .{"test_later", test_later},
+    ]);
+}
