@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** On Windows, a `#library`'s path, a `#load`'s path and a file `add_build_file` adds are joined to their file's directory in that directory's separator. So a module's `foo :: #library "lib/foo";` that isn't there is `there's no library 'C:\...\modules\foo\lib\foo' (looked for C:\...\modules\foo\lib\foo.lib and C:\...\modules\foo\lib\foo.dll)`, with `\` throughout, as is `rig build --dynamic foo`'s message. Linux is unchanged.
+**Goal:** On Windows, a `#library`'s path, a `#load`'s path, a file `add_build_file` adds, and a workspace's object and executable (Fact 2) are joined to their file's directory in that directory's separator. So a module's `foo :: #library "lib/foo";` that isn't there is `there's no library 'C:\...\modules\foo\lib\foo' (looked for C:\...\modules\foo\lib\foo.lib and C:\...\modules\foo\lib\foo.dll)`, with `\` throughout, as is `rig build --dynamic foo`'s message. Linux is unchanged.
 
 **Architecture:**
 - **One helper.** Every such path is made by `load_path` (`src/base.cpp:351-372`). It joins `from`'s directory and `written` byte for byte, so `C:\...\modules\foo\` + `lib/foo` gives `...\foo\lib/foo` (Fact 1).
@@ -16,8 +16,8 @@
 ## Global Constraints
 
 - **Base:** `main` at `a502b7b1`. Every line number below was checked there.
-  - Branch `issue/285-library-separators`, worktree `C:\dev\rig-wt\285` (WSL: `~/rig-wt/285`).
-  - This plan is the first commit, as `docs/superpowers/plans/2026-12-06-library-path-separators.md`.
+  - Branch `issue/285-path-separators`, worktree `C:\dev\rig-wt\285` (WSL: `~/rig-wt/285`).
+  - This plan is the first commit, as `docs/superpowers/plans/2026-12-06-path-separators.md`.
 - **Linux is unchanged byte for byte:** `load_path` with `windows` false does exactly what it does today. Linux's `\` is a character of a name.
 - **Unchanged on both hosts:**
   - Every expected-output file, and every `.err`/`.out` under `tests/`.
@@ -29,7 +29,7 @@
   - README and `site/features.md` don't change: neither shows a joined path's separators.
   - Comments follow the files' style: what the code does and why, edge cases included.
 - **Release notes:** a list in the PR body under `## Fixed`:
-  - On Windows, a path written in a file is joined to that file's directory in the directory's own separator. This covers a `#library`'s path in the "there's no library" messages, `#run`'s messages and `--dynamic`'s; a `#load`'s file in diagnostics and runtime errors; and a file `add_build_file` adds. A module's `#library "lib/foo";` that isn't there was `...\modules\foo\lib/foo`, and is now `...\modules\foo\lib\foo`. `src\main.rig`'s `#load "world/map.rig";` is `src\world\map.rig`, and `src/main.rig`'s stays `src/world/map.rig`.
+  - On Windows, a path written in a file is joined to that file's directory in the directory's own separator. This covers a `#library`'s path in the "there's no library" messages, `#run`'s messages and `--dynamic`'s; a `#load`'s file in diagnostics and runtime errors; and a file `add_build_file` adds, and a workspace's object and executable (`rig build sub\build.rig`'s workspace writes `sub\.build\NAME.obj`, was `sub\.build/NAME.obj`). A module's `#library "lib/foo";` that isn't there was `...\modules\foo\lib/foo`, and is now `...\modules\foo\lib\foo`. `src\main.rig`'s `#load "world/map.rig";` is `src\world\map.rig`, and `src/main.rig`'s stays `src/world/map.rig`.
 - **Both hosts for every commit.** Run Windows before the push and Linux right after. Point `RIG_CACHE` at a scratch directory every time: `$env:TEMP\rig-cache-285`, or `~/rig-scratch/cache-285`.
   - **Windows** (PowerShell, cwd `C:\dev\rig-wt\285`):
     ```powershell
@@ -37,7 +37,7 @@
     $env:RIG_CACHE = "$env:TEMP\rig-cache-285"
     .\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; $env:RIG_RAYLIB_TESTS = 'required'; .\bin\run-tests.exe
     ```
-  - **Linux** (WSL, `~/rig-wt/285`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/285 issue/285-library-separators`. Then, from Git Bash:
+  - **Linux** (WSL, `~/rig-wt/285`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/285 issue/285-path-separators`. Then, from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
     set -e
@@ -71,13 +71,15 @@ The probes used `C:\dev\rig\bin\rig.exe` (built from `a502b7b1`) and `~/rig/bin/
    - `#library`: `check_library`, `src/checker.cpp:3902-3904`. It makes `written_base` with `load_path(..., HOST_IS_WINDOWS)`.
    - `#load`: `src/load.cpp:1114`. That gives the file's name in diagnostics, runtime errors, `'PATH' isn't a .rig file` and `cannot read 'PATH'`.
    - `add_build_file`: `src/compiler_module.cpp:153`. That gives the added file's name; the message for a file that isn't there shows the path as given (`:150,155`).
-   - A workspace's `.build`, object and executable: `src/driver.cpp:935-942`.
-   - The runner's `module_places_of`, `tests/runner.cpp:864-868`. Its result is made absolute, so it doesn't change.
+   - A workspace's `.build`, object and executable: `src/driver.cpp:935-942`. The object's `written` is `.build/NAME.obj` (`:936`) and the executable's may be the build program's `output_name` (`:941`), both of which can hold a separator, so these change too: `rig build sub\build.rig`'s workspace object is `sub\.build\NAME.obj`, was `sub\.build/NAME.obj`, as messages such as `cannot write 'X'` name it. `workspace_unwritable_test` runs `sub/build.rig`, so keeps `sub/.build` (Fact 7).
+   - The runner's `module_places_of`, `tests/runner.cpp:865-869`. Its result is made absolute, so it doesn't change.
+   - The rest join a name with no separator, so don't change: the runner's linker and runtime paths (`tests/runner.cpp:1344-1356`, `:1411`, `:5657-5671`) and `tests/unit/test_bindings.cpp:3981`.
 3. **What shows `written_base`:**
-   - `choose_linking`'s five not-found messages (`src/driver.cpp:586-613`).
-   - `--dynamic NAME: NAME has no dynamic library (looked for X)` (`:646-650`).
-   - The copy clash (`:689-693`).
-   - `#run`'s `has no dynamic library here (looked for X)` and `can't be loaded` (`src/interp.cpp:414-433`).
+   - `choose_linking`'s five not-found messages (`src/driver.cpp:589-613`).
+   - `--dynamic NAME: NAME has no dynamic library (looked for X)` (`:666-671`).
+   - The SONAME and the non-ASCII DLL messages, which show `looked` as `shown_file` (`:694-706`).
+   - The copy clash (`:710-714`).
+   - `#run`'s `has no dynamic library here (looked for X)` and `isn't an ELF file` (`interp_no_run_file`, `src/interp.cpp:375-389`), and `can't be loaded` (`interp_load_library`, `:408-`, the message at `:433-435`).
    - All of these take `library_find`'s `looked`, which appends `.lib`/`.dll` to `written_base` (`src/library.cpp:68-80`). Files are opened through `path_absolute`, which gives `\` only on Windows.
    - `lower.cpp:5592` dedups libraries by `written_base`'s text. Both sides come from `load_path`, so they stay consistent.
 4. **Module paths are absolute with `\` on Windows:**
@@ -99,18 +101,18 @@ The probes used `C:\dev\rig\bin\rig.exe` (built from `a502b7b1`) and `~/rig/bin/
      - `rig build sub\lib.rig`, which loads `world/map.rig`, gives `sub\world/map.rig:1:10: error: ...`.
    - Linux, the same module: `/home/.../r1/modules/foo/lib/foo' (looked for .../lib/libfoo.a and .../lib/libfoo.so)`, with `/` throughout.
 6. **Why `tests/libraries` and `tests/projects` can't show the bug:**
-   - `with_module_placeholders` (`tests/runner.cpp:880-915`) replaces `@MODULES@`, `@BIN_MODULES@`, `@PROJECT@` and `@CACHE@`. On Windows it then turns each `\` after them into `/`, up to `:`, `'`, `)`, a space or a line break.
+   - `with_module_placeholders` (`tests/runner.cpp:877-920`) replaces `@MODULES@`, `@BIN_MODULES@`, `@PROJECT@` and `@CACHE@`. On Windows it then turns each `\` after them into `/`, up to `:`, `'`, `)`, a space or a line break.
    - So `@PROJECT@\modules\foo\lib/foo` and `@PROJECT@\modules\foo\lib\foo` read alike.
    - `driver_test_shown` (`tests/unit/test_driver.cpp:82-87`) does the same for the unit tests.
    - A test that sees the separators must compare raw stderr: `expect_result` (`runner.cpp:5428-5443`), or `COMMAND_CASES`' `err_start` prefix (`:3725-3730`, `command_test` `:4007-4040`, run from the repository's root).
 7. **What would break with "`\` for every joined path":**
    - `tests/errors` and `tests/run` are built as `tests/errors/NAME.rig` on Windows too (`runner.cpp:11416`).
    - 17 of their `.err`/`.out` files pin `tests/errors/load/...` and the like. Examples: `load_missing.err`, `load_error_in_loaded_file.err`.
-   - `workspace_unwritable_test` (`:3241-`) expects `sub/.build`.
+   - `workspace_unwritable_test` (`:3237-`) expects `sub/.build`.
    - Decision 1 keeps all of them.
 8. **Existing unit tests:**
-   - `load_path_joins_and_keeps_absolute`, `tests/unit/test_base.cpp:609-656`. Its Windows cases join only `a.rig`, which has no separator, so none of them changes. `src\sub/main.rig` + `a.rig` → `src\sub/a.rig` (`:617-619`): `from`'s own text is kept.
-   - `foreign_names_a_library`, `tests/unit/test_checker.cpp:19953-19980`, pins `written_base` for `main.rig` and `src/main.rig`.
+   - `load_path_joins_and_keeps_absolute`, `tests/unit/test_base.cpp:609-657`. Its Windows cases join only `a.rig`, which has no separator, so none of them changes. `src\sub/main.rig` + `a.rig` → `src\sub/a.rig` (`:617-619`): `from`'s own text is kept.
+   - `foreign_names_a_library`, `tests/unit/test_checker.cpp:19954-19982`, pins `written_base` for `main.rig` and `src/main.rig`.
 9. **Spec:**
    - 9.1, `:5296`: "followed by the path the `#load`'s string gives, its escapes decoded". It pins nothing about Windows separators, except under `\\?\`.
    - 7.6, `:3793`: "The paths are as messages name the declaring file's (section 9.1): relative for a file named relatively, absolute for a module's."
@@ -145,7 +147,7 @@ The probes used `C:\dev\rig\bin\rig.exe` (built from `a502b7b1`) and `~/rig/bin/
    - `lower.cpp:5592` dedups libraries by `written_base`. `lib/foo` and `lib\foo` from one module now give one text, which is one file anyway.
    - Identity of loaded files is by absolute path (`load.cpp:28`, `path_absolute`) and doesn't change.
    - The reviewer checks that no other `string_eq` compares a `load_path` result with a path made another way: grep `load_path(` and follow each result.
-4. **`rig check --stdin-for` and the VS Code extension:** the extension sends absolute `\` paths and resolves diagnostic paths with `path.resolve` (`editors/vscode/extension.js:246-247`). A loaded file named `C:\x\world\map.rig`, where it was `C:\x\world/map.rig`, is still found. `check_stdin_for_a_loaded_file_test` (`runner.cpp:5010-5045`) still passes as it is.
+4. **`rig check --stdin-for` and the VS Code extension:** the extension sends absolute `\` paths (`editors/vscode/extension.js:1168-1176`) and resolves diagnostic paths from cwd with `path.resolve`, comparing them with `samePath` (`editors/vscode/diagnostics.js:38-40`, `:57`). A loaded file named `C:\x\world\map.rig`, where it was `C:\x\world/map.rig`, is still found. `check_stdin_for_a_loaded_file_test` (`runner.cpp:5010-5044`) still passes as it is.
 5. **Linux:** `\` in a written path stays a name's character. Pinned in Step 1: `src/main.rig` + `world\map.rig`, `false`, gives `src/world\map.rig`.
 
 ---
@@ -154,7 +156,7 @@ The probes used `C:\dev\rig\bin\rig.exe` (built from `a502b7b1`) and `~/rig/bin/
 
 **Files:**
 - Modify: `src/base.cpp:351-372` (`load_path`), `src/base.h:376-391` (its comment), `src/checker.cpp:3877-3880` (`check_library`'s comment: "joined ... as a #load's is (load_path)", add "in its directory's separator on Windows").
-- Test: `tests/unit/test_base.cpp` (new `TEST` after `:656`), `tests/unit/test_checker.cpp:19953-19980`, `tests/runner.cpp` (`COMMAND_CASES` near `:3818`, a new test before `unwritable_test` at `:3196`, and its two `report` lines near `:11552`).
+- Test: `tests/unit/test_base.cpp` (new `TEST` after `:657`), `tests/unit/test_checker.cpp:19954-19982`, `tests/runner.cpp` (`COMMAND_CASES` after `:3819`, a new test right after `write_test_file` at `:7519-7524`, and its two `report` lines after `workspace_unwritable_test`'s at `:11541-11542`). The new test can't go earlier: it calls `run_rig_in` (`:5415`), `expect_result` (`:5428`) and `write_test_file` (`:7519`), which are static, defined in that order, and declared nowhere before.
 - Spec: `docs/rig-spec.md:5296`, `:3793`.
 
 **Interfaces:**
@@ -183,7 +185,7 @@ CHECK_STR(loaded(&a, "src\\main.rig", "/x/a.rig", true), "/x/a.rig");
 CHECK_STR(loaded(&a, "src/main.rig", "world\\map.rig", false), "src/world\\map.rig");
 CHECK_STR(loaded(&a, "/r/modules/foo/module.rig", "lib/foo", false), "/r/modules/foo/lib/foo");
 ```
-In `foreign_names_a_library` (`test_checker.cpp:19968-19969`), add a third file and its base, so `check_library` goes through the rule:
+In `foreign_names_a_library` (`test_checker.cpp:19966-19968`: `files`, `bases`, the loop), add a third file and its base, so `check_library` goes through the rule:
 - the file is `"src\\main.rig"`;
 - its base is `HOST_IS_WINDOWS ? "src\\lib\\greet" : "lib/greet"`. On Linux, `src\main.rig` has no directory.
 
@@ -202,8 +204,8 @@ Make the bases array's element type allow the expression: `const char *bases[] =
     - Windows: `M\module.rig:1:17: error: there's no library 'M\lib\foo' (looked for M\lib\foo.lib and M\lib\foo.dll)\n`;
     - Linux: `M/module.rig:1:17: error: there's no library 'M/lib/foo' (looked for M/lib/libfoo.a and M/lib/libfoo.so)\n`;
     - both then `    foo :: #library "lib/foo";\n` and 20 spaces and `^\n`.
-  - On Windows, also fail if `r.err` holds a `/` at all, naming it. That guards the expectation itself.
-- **Report it twice** beside the other build tests (`:11552`):
+  - On Windows, also fail if `r.err`'s first line holds a `/`, naming it. That guards the expectation itself. Only the first line: the source line under it, `foo :: #library "lib/foo";`, has a `/` of its own.
+- **Report it twice** beside the other build tests, after `workspace_unwritable_test`'s report (`:11541-11542`):
   - `"rig build: a module's missing #library named in the host's separators"` (`false`);
   - `"rig build --dynamic foo: a module's missing #library named in the host's separators"` (`true`).
 - **`COMMAND_CASES`** after `"--dynamic of a name of no library"` (`:3816-3819`):
@@ -236,7 +238,7 @@ Make the bases array's element type allow the expression: `const char *bases[] =
   - Expected:
     - `--self-test`: OK.
     - `unit-tests`: all pass.
-    - `run-tests`: `0 failed`, the three new run tests and three `COMMAND_CASES` among the passes, with no `.err`/`.out` file changed (`git status` shows only the files above).
+    - `run-tests`: `0 failed`, the two new `library_separators_test` reports and the three new `COMMAND_CASES` (one on Linux) among the passes, with no `.err`/`.out` file changed (`git status` shows only the files above).
   - Then:
     ```bash
     git add src/base.cpp src/base.h src/checker.cpp tests/unit/test_base.cpp tests/unit/test_checker.cpp tests/runner.cpp docs/rig-spec.md
