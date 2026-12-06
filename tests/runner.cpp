@@ -3817,6 +3817,29 @@ static const Command_Case COMMAND_CASES[] = {
      {"build", "tests/run/hello.rig", "-o", ".build/tests/no_library", "--dynamic", "rayblib"},
      1,
      "rig: error: --dynamic rayblib names no library of the program\n"},
+    // A path written in a file is joined to that file's directory in the
+    // separator that ends the directory (issue #285), so a file named with
+    // '/' names its library and loaded files with '/', and on Windows one
+    // named with '\' names them with '\' only, never "lib/nowhere" after a
+    // '\'. Compared as rig prints them: tests/libraries' placeholders would
+    // read the two alike.
+    {"a missing #library of a file named with '/': its path keeps '/'",
+     {"build", "tests/libraries/missing_library/main.rig", "-o", ".build/tests/missing_library_slashes"},
+     1,
+     "tests/libraries/missing_library/main.rig:4:21: error: there's no library "
+     "'tests/libraries/missing_library/lib/nowhere' (looked for tests/libraries/missing_library/lib/"},
+#ifdef _WIN32
+    {"a missing #library of a file named with '\\': its path has '\\' only",
+     {"build", "tests\\libraries\\missing_library\\main.rig", "-o", ".build/tests/missing_library_backslashes"},
+     1,
+     "tests\\libraries\\missing_library\\main.rig:4:21: error: there's no library "
+     "'tests\\libraries\\missing_library\\lib\\nowhere' (looked for tests\\libraries\\missing_library\\lib\\nowhere.lib "
+     "and tests\\libraries\\missing_library\\lib\\nowhere.dll)\n"},
+    {"a missing #load of a file named with '\\': its path has '\\' only",
+     {"check", "tests\\errors\\load_missing.rig"},
+     1,
+     "tests\\errors\\load_missing.rig:7:7: error: cannot read 'tests\\errors\\load\\nope.rig': "},
+#endif
     // The whole usage, every command's line, as spec 10.1 gives it.
     {"rig fetch with a word after it", {"fetch", "extra"}, 2, WHOLE_USAGE},
     {"rig fetch --verify twice", {"fetch", "--verify", "--verify"}, 2, "usage: "},
@@ -7521,6 +7544,154 @@ static bool write_test_file(String path, String data) {
     while (end > 0 && path.data[end - 1] != '/') end--;
     if (end > 1 && !os_make_directories(string_slice(path, 0, end - 1))) return false;
     return os_write_file(path, data);
+}
+
+// The issue's case (#285): rig build main.rig, or with --dynamic foo when
+// `dynamic`, in .build/tests/library-separators (emptied first), where the
+// module foo's `#library "lib/foo";` has no files. The module's path is
+// absolute, made with the host's separator, so the library's is joined in
+// it: on Windows M\lib\foo, \ throughout, where it was M\lib/foo. stderr is
+// compared byte for byte, since tests/libraries' placeholders turn a
+// Windows path's '\' into '/' and would read the two alike; and on Windows
+// its first line must hold no '/' at all. Only the first: the source line
+// under it has its own "lib/foo".
+static String library_separators_test(Arena *a, String rig, bool dynamic) {
+    String dir = str(".build/tests/library-separators");
+    os_remove_tree(dir);
+    if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+    String module = string_printf(a, STR_FMT "/modules/foo/module.rig", STR_ARG(dir));
+    String program = string_printf(a, STR_FMT "/main.rig", STR_ARG(dir));
+    if (!write_test_file(module, str("foo :: #library \"lib/foo\";\nbar :: () #foreign foo;\n")) ||
+        !write_test_file(program, str("#import \"foo\";\nmain :: () { bar(); }\n"))) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    // M, the module's directory as rig names it, then the files library_find
+    // looks for: foo.lib and foo.dll on Windows, libfoo.a and libfoo.so on
+    // Linux.
+    String m = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+    m = path_join(a, path_join(a, m, str("modules")), str("foo"));
+    char s = HOST_IS_WINDOWS ? '\\' : '/';
+    const char *static_file = HOST_IS_WINDOWS ? "foo.lib" : "libfoo.a";
+    const char *dynamic_file = HOST_IS_WINDOWS ? "foo.dll" : "libfoo.so";
+    String err = string_printf(a,
+                               STR_FMT "%cmodule.rig:1:17: error: there's no library '" STR_FMT "%clib%cfoo' "
+                               "(looked for " STR_FMT "%clib%c%s and " STR_FMT "%clib%c%s)\n"
+                               "    foo :: #library \"lib/foo\";\n"
+                               "%20s^\n",
+                               STR_ARG(m), s, STR_ARG(m), s, s, STR_ARG(m), s, s, static_file, STR_ARG(m), s, s,
+                               dynamic_file, "");
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, dir, &r, &why, "build", "main.rig", dynamic ? "--dynamic" : nullptr,
+                    dynamic ? "foo" : nullptr)) {
+        return why;
+    }
+    if (HOST_IS_WINDOWS) {
+        bool more = false;
+        String first = line_of(r.err, 0, &more);
+        for (s64 i = 0; i < first.count; i++) {
+            if (first.data[i] == '/') {
+                return string_printf(a, "stderr's first line has a '/': \"" STR_FMT "\"", STR_ARG(first));
+            }
+        }
+    }
+    return expect_result(a, "rig build", &r, 1, {}, err);
+}
+
+// #caller_location's file, Source_Code_Location.file, for a call in a
+// loaded file, as the program prints it (issue #285): rig build of
+// src\main.rig (Windows only) when `backslash`, else of src/main.rig, in
+// .build/tests/caller-location-separators (emptied first). The main file
+// has `#load "a/x.rig";`, whose call of here() is named by the path the
+// #load made, joined in the main file's separator: src\a\x.rig, \
+// throughout, where it was src\a/x.rig; and src/a/x.rig for src/main.rig.
+// The program's stdout is compared byte for byte. tests/run can't show
+// this: it names its programs with '/' only.
+static String caller_location_separators_test(Arena *a, String rig, bool backslash) {
+    String dir = str(".build/tests/caller-location-separators");
+    os_remove_tree(dir);
+    if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+    String main_file = string_printf(a, STR_FMT "/src/main.rig", STR_ARG(dir));
+    String loaded = string_printf(a, STR_FMT "/src/a/x.rig", STR_ARG(dir));
+    if (!write_test_file(main_file, str("#import \"Basic\";\n"
+                                        "#load \"a/x.rig\";\n"
+                                        "\n"
+                                        "here :: (loc: Source_Code_Location = #caller_location) -> "
+                                        "Source_Code_Location {\n"
+                                        "    return loc;\n"
+                                        "}\n"
+                                        "\n"
+                                        "main :: () {\n"
+                                        "    print(\"{}\\n\", from_loaded().file);\n"
+                                        "}\n")) ||
+        !write_test_file(loaded, str("from_loaded :: () -> Source_Code_Location {\n"
+                                     "    return here();\n"
+                                     "}\n"))) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    Process_Result built = {};
+    String why = {};
+    if (!run_rig_in(a, rig, dir, &built, &why, "build", backslash ? "src\\main.rig" : "src/main.rig", "-o",
+                    "where")) {
+        return why;
+    }
+    if (built.exit_code != 0) {
+        return with_stderr(a, string_printf(a, "rig build exited with " STR_FMT, STR_ARG(exit_code_text(a, built.exit_code))),
+                           built.err);
+    }
+    Array<String> argv = {};
+    array_add(&argv, string_printf(a, STR_FMT "/where%s", STR_ARG(dir), EXE));
+    Process_Result ran = {};
+    bool started = run(a, argv, {}, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    return expect_result(a, "the program", &ran, 0, str(backslash ? "src\\a\\x.rig\n" : "src/a/x.rig\n"), {});
+}
+
+// A workspace's object, as rig's message names it (issue #285): rig build
+// of sub\build.rig (Windows only) when `backslash`, else of sub/build.rig,
+// in .build/tests/workspace-separators (emptied first), where the object
+// sub/.build/blocked.obj (.o on Linux) is a directory, so it can't be
+// written. The workspace's .build and object are joined to the build
+// program's directory as a #load's path is, the object's ".build/NAME.obj"
+// in its separator: 'sub\.build\blocked.obj', where it was
+// 'sub\.build/blocked.obj'; and 'sub/.build/blocked.obj' (blocked.o on
+// Linux) for sub/build.rig. stderr is compared as rig prints it, with no
+// placeholder, up to the system's reason.
+static String workspace_separators_test(Arena *a, String rig, bool backslash) {
+    String dir = str(".build/tests/workspace-separators");
+    os_remove_tree(dir);
+    if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+    String build_program = string_printf(a, STR_FMT "/sub/build.rig", STR_ARG(dir));
+    String program = string_printf(a, STR_FMT "/sub/blocked.rig", STR_ARG(dir));
+    String object = string_printf(a, STR_FMT "/sub/.build/blocked%s", STR_ARG(dir), OBJ);
+    if (!write_test_file(build_program, str("#import \"Compiler\";\n"
+                                            "\n"
+                                            "#run {\n"
+                                            "    w := create_workspace(\"blocked\");\n"
+                                            "    add_build_file(w, \"blocked.rig\");\n"
+                                            "}\n")) ||
+        !write_test_file(program, str("main :: () { }\n")) || !os_make_directories(object)) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    char s = backslash ? '\\' : '/';
+    String expected = string_printf(a, "rig: error: cannot write 'sub%c.build%cblocked%s': ", s, s, OBJ);
+    Process_Result built = {};
+    String why = {};
+    if (!run_rig_in(a, rig, dir, &built, &why, "build", backslash ? "sub\\build.rig" : "sub/build.rig")) return why;
+    if (built.exit_code != 1) {
+        return with_stderr(
+            a, string_printf(a, "rig build exited with " STR_FMT ", expected 1", STR_ARG(exit_code_text(a, built.exit_code))),
+            built.err);
+    }
+    if (!starts_with(built.err, string_cstr(a, expected))) {
+        return string_printf(a, "stderr: expected \"" STR_FMT "...\", got \"" STR_FMT "\"", STR_ARG(expected),
+                             STR_ARG(built.err));
+    }
+    return {};
 }
 
 // Orders tar entries by their names' bytes, as a tag's archive is packed.
@@ -11540,6 +11711,20 @@ int main(int argc, char **argv) {
     report("rig build where the object file's name is a directory", unwritable_test(&a, rig, true), &passed, &failed);
     report("a workspace's #run output before its .build that can't be made, both in one pipe",
            workspace_unwritable_test(&a, rig), &passed, &failed);
+    report("rig build: a module's missing #library named in the host's separators",
+           library_separators_test(&a, rig, false), &passed, &failed);
+    report("rig build --dynamic foo: a module's missing #library named in the host's separators",
+           library_separators_test(&a, rig, true), &passed, &failed);
+    report("#caller_location's file in a file loaded from src/main.rig: '/' throughout",
+           caller_location_separators_test(&a, rig, false), &passed, &failed);
+    report("a workspace's object of sub/build.rig named with '/' throughout",
+           workspace_separators_test(&a, rig, false), &passed, &failed);
+    if (HOST_IS_WINDOWS) {
+        report("#caller_location's file in a file loaded from src\\main.rig: '\\' throughout",
+               caller_location_separators_test(&a, rig, true), &passed, &failed);
+        report("a workspace's object of sub\\build.rig named with '\\' throughout",
+               workspace_separators_test(&a, rig, true), &passed, &failed);
+    }
     report("rig check without modules/Preload beside it: said, nothing checked",
            no_preload_test(&a, rig, unit_tests, "check"), &passed, &failed);
     report("rig check --stdin-for without modules/Preload beside it: said, not 'doesn't load'",

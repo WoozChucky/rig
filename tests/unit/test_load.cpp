@@ -175,9 +175,10 @@ TEST(load_relative_to_the_loading_file) {
 #ifdef _WIN32
 TEST(load_with_backslashes) {
     // On Windows '\' is a separator, as '/' is: main.rig's #load "sub\b.rig"
-    // is sub\b.rig, in sub, and b.rig's #load "c.rig" is sub\c.rig, next to
-    // it. An absolute path, C:\..., stays as it is: the same c.rig, loaded
-    // once.
+    // is b.rig in sub, and b.rig's #load "c.rig" is c.rig next to it. The
+    // directory, .build/tests/..., ends in '/', so the joined paths are
+    // written with '/' (load_path): sub/b.rig and sub/c.rig. An absolute
+    // path, C:\..., stays as it is: the same c.rig, loaded once.
     Arena a = arena_make();
     Diagnostics d = {};
     String dir = load_test_directory(&a, "load_with_backslashes");
@@ -191,8 +192,8 @@ TEST(load_with_backslashes) {
     CHECK_STR(messages(&a, &d), "");
     CHECK_EQ(d.files.count, 3);
     if (d.files.count == 3) {
-        CHECK_STR(d.files[1].path, in_directory(&a, dir, "sub\\b.rig"));
-        CHECK_STR(d.files[2].path, in_directory(&a, dir, "sub\\c.rig"));
+        CHECK_STR(d.files[1].path, in_directory(&a, dir, "sub/b.rig"));
+        CHECK_STR(d.files[2].path, in_directory(&a, dir, "sub/c.rig"));
     }
     diag_free(&d);
     arena_free(&a);
@@ -3701,13 +3702,14 @@ TEST(module_find_for_a_library) {
     }
     CHECK(has_project_basic);
     CHECK(has_rigs_basic);
-    // The two are named as json's #loads write them, from json's directory.
+    // The two are named as json's #loads write them, from json's directory,
+    // in its separator: absolute, a module's, so '\' on Windows.
     String util_scope = {}, utf8_scope = {};
     for (s64 i = 0; i < d.files.count; i++) {
         String scope = tree->scopes[ast_scope_of(tree, (s32)i)].name;
         const char *path = string_cstr(&a, d.files[i].path);
-        if (ends_with(path, "../util/module.rig")) util_scope = scope;
-        if (ends_with(path, "../utf8/module.rig")) utf8_scope = scope;
+        if (ends_with(path, HOST_IS_WINDOWS ? "..\\util\\module.rig" : "../util/module.rig")) util_scope = scope;
+        if (ends_with(path, HOST_IS_WINDOWS ? "..\\utf8\\module.rig" : "../utf8/module.rig")) utf8_scope = scope;
     }
     CHECK_STR(util_scope, "json");
     CHECK_STR(utf8_scope, "utf8");

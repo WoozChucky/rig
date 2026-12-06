@@ -64,7 +64,8 @@ struct Library_Files {
 // opening. Windows' rules: written_base.lib and written_base.dll, the
 // .lib read whole to tell an import library from a static one. Linux's:
 // DIR/libBASE.a and DIR/libBASE.so, DIR and BASE being written_base's
-// directory, if it has one, and last name. Each is taken when it's a file
+// directory, if it has one, and last name, split at the host's separators,
+// written_base being the host's path. Each is taken when it's a file
 // (os_is_file): a directory of the name isn't one. Under Linux's rules a
 // libBASE.so that isn't an ELF file, a linker script as a development
 // package's libNAME.so may be, is no dynamic file (not_elf): copied alone

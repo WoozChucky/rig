@@ -19955,17 +19955,19 @@ TEST(foreign_names_a_library) {
     // #foreign NAME names the library declared as NAME (spec 7.6): the
     // procedure's library is that declaration. A library's written_base is
     // its path joined to the declaring file's, as a #load's is (load_path):
-    // lib/greet from main.rig, src/lib/greet from src/main.rig; a system
-    // library's is its name. No file is looked for.
+    // lib/greet from main.rig, src/lib/greet from src/main.rig, and on
+    // Windows src\lib\greet from src\main.rig, in its directory's separator
+    // (on Linux src\main.rig is a file in the current directory, so its is
+    // lib/greet); a system library's is its name. No file is looked for.
     Arena a = arena_make();
     const char *text = "greet :: #library \"lib/greet\";\n"
                        "gl :: #system_library \"GL\";\n"
                        "f :: () #foreign greet;\n"
                        "g :: () #foreign gl;\n"
                        "main :: () { f(); g(); }\n";
-    const char *files[] = {"main.rig", "src/main.rig"};
-    const char *bases[] = {"lib/greet", "src/lib/greet"};
-    for (s64 i = 0; i < 2; i++) {
+    const char *files[] = {"main.rig", "src/main.rig", "src\\main.rig"};
+    const char *bases[] = {"lib/greet", "src/lib/greet", HOST_IS_WINDOWS ? "src\\lib\\greet" : "lib/greet"};
+    for (s64 i = 0; i < 3; i++) {
         Token_List *list = src_named(files[i], text);
         Ast_File *file = parse(list->tokens, &a, &list->diag);
         CHECK(check(file, &a, &list->diag));
