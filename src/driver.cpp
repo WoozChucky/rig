@@ -72,20 +72,20 @@
 // options' dynamic names, judged as --dynamic's words are, and one whose
 // dynamic library would be copied where an earlier workspace copied a
 // different file, which its copy would replace, fails before its
-// top-level #runs run. A build program that made none is an error, at its #import "Compiler"
-// (or the #load that reached the module), and so is each workspace with no
-// files, at the call that made it (exit 1). Then each workspace with files
-// is built, in the order they were made, as a compilation of its own, from
-// its files to its executable, with the build options it was given
-// (build_workspace): its own globals, #runs and diagnostics, printed when
-// it ends. Its files, its .build and its executable are relative to the
-// build program's directory, not the current one; one whose executable's
-// path is a directory already fails before it is loaded, so that is said
-// even of one whose program would be a build program. One that fails
-// doesn't stop the others, but rig exits 1; any other workspace whose
-// program is itself a build program is an error in the build program, at
-// the call that made it, after its files' own errors, a #load that failed,
-// say.
+// top-level #runs run. A build program that made none is an error, at its
+// #import "Compiler" (or the #load that reached the module), and so is each
+// workspace with no files, at the call that made it (exit 1). Then each
+// workspace with files is built, in the order they were made, as a
+// compilation of its own, from its files to its executable, with the build
+// options it was given (build_workspace): its own globals, #runs and
+// diagnostics, printed when it ends. Its files, its .build and its
+// executable are relative to the build program's directory, not the current
+// one; one whose executable's path is a directory already fails before it
+// is loaded, so that is said even of one whose program would be a build
+// program. One that fails doesn't stop the others, but rig exits 1; any
+// other workspace whose program is itself a build program is an error in
+// the build program, at the call that made it, after its files' own errors,
+// a #load that failed, say.
 //
 // A rig build that succeeds ends with its report (spec 10.1,
 // build_report.h), on stdout, after everything the #runs printed: each
@@ -407,8 +407,9 @@ static String scope_name(Ast_File *tree, s32 file) {
 }
 
 // Whether the word `word`, a --dynamic word or a workspace's dynamic name,
-// names the library `name` declared in the scope `scope`: NAME names a library of that name in any scope, and
-// MODULE.NAME the one in MODULE's, `program` being the program's own.
+// names the library `name` declared in the scope `scope`: NAME names a
+// library of that name in any scope, and MODULE.NAME the one in MODULE's,
+// `program` being the program's own.
 static bool dynamic_word_names(String word, String scope, String name) {
     for (s64 i = 0; i < word.count; i++) {
         if (word.data[i] != '.') continue;
@@ -843,14 +844,14 @@ static String library_copy_target(Arena *a, String executable, String copy_as) {
 }
 
 // Copies each of `libraries` that has a copy_as next to the program
-// `executable`, by that name (library_copy_target), its bytes as they are, where the program
-// finds it when it runs (spec 10.6), each as write_library_copy writes it,
-// into the executable's directory, which emit_and_link has made by then.
-// A copy whose target is the library's own file is skipped, as
-// load_same_file knows it: the program built into its library's
-// directory, on Windows, or on Linux when the library is copied as its
-// file's name, having no other SONAME. False when a copy fails, said in
-// *error, without "rig: error: ": "cannot copy 'A' to 'B': MESSAGE".
+// `executable`, by that name (library_copy_target), its bytes as they are,
+// where the program finds it when it runs (spec 10.6), each as
+// write_library_copy writes it, into the executable's directory, which
+// emit_and_link has made by then. A copy whose target is the library's own
+// file is skipped, as load_same_file knows it: the program built into its
+// library's directory, on Windows, or on Linux when the library is copied
+// as its file's name, having no other SONAME. False when a copy fails, said
+// in *error, without "rig: error: ": "cannot copy 'A' to 'B': MESSAGE".
 static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String executable, String *error) {
     for (s64 i = 0; i < libraries.count; i++) {
         const Link_Library *l = &libraries[i];
