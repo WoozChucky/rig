@@ -12,28 +12,27 @@
 // as is a pointer. B3, unnamed bit-fields alone, is an empty struct to
 // System V's C. An enum, a typedef's int or a _Bool shares EnumU's, TdU's
 // and BoolU's eightbyte, so C passes it as an integer, and they are bound;
-// AnonU's anonymous member holds FloatU's
-// float, so it is skipped. A FloatU after a long long's eightbyte, held,
-// as an array's element, a union's second element, or in an anonymous
-// member, is walked at its own offset, and skipped, and an int or a named
-// bit-field held after a double, in HeldInt and HeldNamed, shares the
-// run's eightbyte at its own, so those are bound. TailInt's long long :
-// 64, kept in [2]u32 as C aligns TailInt to 4, has an eightbyte of its
-// own, and GapInt's, after the padding its run keeps, shares none with x,
-// so a function passing either, or TailHolder, by value is skipped;
-// CharGap's and Small's runs, kept from where their char ends, share c's
-// eightbyte, and Big is over 16 bytes: those are bound. FloatThenLong's
-// and ShortThenInt's runs are split, one field per C storage unit, which
-// together keep the bytes one run would: FloatThenLong's first eightbyte
-// holds f and its unnamed bit-field's piece, nothing of an integer's to C,
-// so a function passing it is skipped, while ShortThenInt's s shares its
-// eightbyte with both pieces, so one passing it is bound. A run of : 0
-// bit-fields alone counts by the bytes it keeps: FZ's int : 0 keeps none,
-// so f and g alone share the first eightbyte, and take_fz is bound, while
-// FZL's long long : 0 moves g to byte 8, its run keeping bytes 4 to 8
-// from where f ends, an eightbyte that holds only f to C, and take_fzl is
-// skipped. The args make clang read the header for Linux, so the output
-// is Linux's on either host.
+// AnonU's anonymous member holds FloatU's float, so it is skipped. A FloatU
+// after a long long's eightbyte, held, as an array's element, a union's
+// second element, or in an anonymous member, is walked at its own offset,
+// and skipped, and an int or a named bit-field held after a double, in
+// HeldInt and HeldNamed, shares the run's eightbyte at its own, so those
+// are bound. TailInt's long long : 64, kept in [2]u32 as C aligns TailInt
+// to 4, has an eightbyte of its own, and GapInt's, after the padding its
+// run keeps, shares none with x, so a function passing either, or
+// TailHolder, by value is skipped; CharGap's and Small's runs, kept from
+// where their char ends, share c's eightbyte, and Big is over 16 bytes:
+// those are bound. FloatThenLong's and ShortThenInt's runs are split, one
+// field per C storage unit, which together keep the bytes one run would:
+// FloatThenLong's first eightbyte holds f and its unnamed bit-field's
+// piece, nothing of an integer's to C, so a function passing it is skipped,
+// while ShortThenInt's s shares its eightbyte with both pieces, so one
+// passing it is bound. A run of : 0 bit-fields alone counts by the bytes it
+// keeps: FZ's int : 0 keeps none, so f and g alone share the first
+// eightbyte, and take_fz is bound, while FZL's long long : 0 moves g to
+// byte 8, its run keeping bytes 4 to 8 from where f ends, an eightbyte that
+// holds only f to C, and take_fzl is skipped. The args make clang read the
+// header for Linux, so the output is Linux's on either host.
 struct FloatU { float f; int : 32; };
 struct LeadU { long long : 64; double d; };
 struct DoubleU { double d; long long : 64; };

@@ -2626,8 +2626,8 @@ static String bindings_bitfield_comment(Arena *a, const Bind_Decl *d, s64 first,
 
 // A record's fields, one a line at `depth`, an anonymous member's as a
 // struct { ... }; or union { ... }; of its own (spec 10.10), and each run
-// of bit-fields' after its comment, a split run's pieces each so, as runs
-// of their own: a run may end at a bit-field (bindings_bitfield_run).
+// of bit-fields' field after its comment, each piece of a split run so, as
+// a run of its own: a run may end at a bit-field (bindings_bitfield_run).
 static void bindings_write_fields(Bindings_Writer *w, const Bind_Decl *d, s64 depth) {
     for (s64 k = 0; k < d->fields.count;) {
         const C_Field *f = &d->fields.data[k];

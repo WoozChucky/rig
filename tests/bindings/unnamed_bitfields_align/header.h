@@ -75,5 +75,6 @@ void use(struct Only64 *only64, struct Only32 *only32, struct Only16 *only16, st
          struct AfterInt *after_int, struct AfterChar *after_char, struct ZeroWidth *zero_width,
          struct ZeroEnd *zero_end, struct ZeroThenInt *zero_then_int, struct OnlyZero *only_zero,
          struct ZeroThenFloat *zero_then_float, struct ZeroThenPointer *zero_then_pointer,
-         struct ZeroThenTypedef *zero_then_typedef, struct ZeroThenEnum *zero_then_enum, struct ShortGap *short_gap, struct LongZero *long_zero, struct EndZero *end_zero,
+         struct ZeroThenTypedef *zero_then_typedef, struct ZeroThenEnum *zero_then_enum, struct ShortGap *short_gap,
+         struct LongZero *long_zero, struct EndZero *end_zero,
          union EitherByte *either_byte, struct HeldOnly64 *held_only64, struct Packed64 *packed64);

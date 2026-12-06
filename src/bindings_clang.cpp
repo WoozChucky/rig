@@ -1516,10 +1516,10 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
     }
     // The target clang read the header for, the host's unless --target
     // named another, says how its C passes records: every Windows target's
-    // normalised triple has -windows (x86_64-pc-windows-msvc, and -gnu and
-    // -cygnus' too), and UEFI's -uefi, whose C passes them as Windows' does;
-    // every other x86-64 target, Linux's among them, passes them as System V
-    // does.
+    // normalised triple has -windows (x86_64-pc-windows-msvc, MinGW's
+    // x86_64-w64-windows-gnu and Cygwin's x86_64-pc-windows-cygnus), and
+    // UEFI's has -uefi, whose C passes them as Windows' does; every other
+    // x86-64 target, Linux's among them, passes them as System V does.
     CXTargetInfo target = api->clang_getTranslationUnitTargetInfo(tu);
     CXString triple = api->clang_TargetInfo_getTriple(target);
     const char *triple_text = api->clang_getCString(triple);

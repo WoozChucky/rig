@@ -426,17 +426,16 @@ struct Bindings {
 // start; a #pragma system_header in a header found otherwise doesn't make
 // its rest one. out->system_v says whether the target clang read it for,
 // the host's or the one --target names, passes records as System V does.
-// False when clang failed: on a diagnostic of severity error
-// or fatal, every one of those is in *clang_errors, formatted as clang
-// prints them, each ending in \n, and *error says `clang couldn't read
-// HEADER (above); no bindings were written`; on a crashed parse,
-// *clang_errors is empty and *error says `clang crashed reading HEADER`;
-// on a command line clang refuses before it reads anything, with no
-// diagnostic (a second input, a -o without its file), *clang_errors is
-// empty and *error says `clang couldn't read HEADER with the arguments
-// after --; no bindings were written`.
-// HEADER is `header` as given. The macro pass's errors are never given:
-// they only make their macros not constants.
+// False when clang failed: on a diagnostic of severity error or fatal,
+// every one of those is in *clang_errors, formatted as clang prints them,
+// each ending in \n, and *error says `clang couldn't read HEADER (above);
+// no bindings were written`; on a crashed parse, *clang_errors is empty
+// and *error says `clang crashed reading HEADER`; on a command line clang
+// refuses before it reads anything, with no diagnostic (a second input, a
+// -o without its file), *clang_errors is empty and *error says `clang
+// couldn't read HEADER with the arguments after --; no bindings were
+// written`. HEADER is `header` as given. The macro pass's errors are never
+// given: they only make their macros not constants.
 bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<String> args,
                           String resource_dir, Bindings *out, String *clang_errors, String *error);
 

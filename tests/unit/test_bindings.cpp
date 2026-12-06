@@ -951,25 +951,24 @@ TEST(record_naming) {
 // Only64Ms, Windows'), which the run rule lays out as C aligns them (spec
 // 10.10): System V's C doesn't align a struct by its unnamed bit-fields,
 // nor Microsoft's a union by any of its bit-fields, so Only64, ThenShort's
-// run and EitherByte's are no wider than the record's alignment;
-// AfterInt's unnamed long long : 64, which would straddle its unit after
-// x, is at byte 8, and ZeroWidth's and
-// ZeroEnd's int : 0 at byte 4, so each run starts where the field before
-// it ends and keeps C's padding; ShortGap's long long : 64, at byte 8, so
-// its run from s's end, byte 2, is [7]u16, where its u32 from byte 8 would
-// not fit; ZeroThenInt's int : 0 leaves none that x's own alignment
-// doesn't, nor EndZero's that its struct's doesn't, nor ZeroThenFour's
-// that its struct Four's doesn't, nor ZeroThenFloat's, ZeroThenPointer's
-// long long : 0, ZeroThenTypedef's or ZeroThenEnum's that its float's,
-// pointer's, typedef's int's or enum's alignment doesn't, while
-// LongZero's, before a char array that C puts at byte 12, keeps the 3
-// bytes after c, though the struct is aligned to 8. HeldLow's anonymous member, aligned to 1 in C but 8 by
-// HeldLow, kept its long long : 64 in a [1]u64 before #283: a run in an
-// anonymous member that C aligns less than the struct holding it is the
-// one kind of binding written before then that the rule changes, by its
-// cap, as here, or by where it starts, as for HeldGap's, [1]u64 before,
-// and HeldZero's, which had no field; its layout the same, as the holder
-// aligns the member.
+// run and EitherByte's are no wider than the record's alignment; AfterInt's
+// unnamed long long : 64, which would straddle its unit after x, is at byte
+// 8, and ZeroWidth's and ZeroEnd's int : 0 at byte 4, so each run starts
+// where the field before it ends and keeps C's padding; ShortGap's long
+// long : 64, at byte 8, so its run from s's end, byte 2, is [7]u16, where
+// its u32 from byte 8 would not fit; ZeroThenInt's int : 0 leaves none that
+// x's own alignment doesn't, nor EndZero's that its struct's doesn't, nor
+// ZeroThenFour's that its struct Four's doesn't, nor ZeroThenFloat's,
+// ZeroThenPointer's long long : 0, ZeroThenTypedef's or ZeroThenEnum's that
+// its float's, pointer's, typedef's int's or enum's alignment doesn't,
+// while LongZero's, before a char array that C puts at byte 12, keeps the 3
+// bytes after c, though the struct is aligned to 8. HeldLow's anonymous
+// member, aligned to 1 in C but 8 by HeldLow, kept its long long : 64 in a
+// [1]u64 before #283: a run in an anonymous member that C aligns less than
+// the struct holding it is the one kind of binding written before then that
+// the rule changes, by its cap, as here, or by where it starts, as for
+// HeldGap's, [1]u64 before, and HeldZero's, which had no field; its layout
+// the same, as the holder aligns the member.
 static void bindings_model_unnamed_runs(Arena *a, Bindings *b) {
     C_Type *char_type = bindings_model_char(a), *int_type = bindings_model_int(a, 4, true);
     C_Type *short_type = bindings_model_int(a, 2, true), *long_type = bindings_model_int(a, 8, true);
@@ -1859,9 +1858,9 @@ TEST(skips_empty_by_value) {
 
 // The model of skips_unnamed_bitfields_by_value, its target's calling
 // convention System V or not: structs and unions of up to 16 bytes, and two
-// over, with unnamed bit-fields, in Linux's layouts (an unnamed bit-field doesn't align
-// its record there), and functions passing each by value, in the order the
-// test lists them.
+// over, with unnamed bit-fields, in Linux's layouts (an unnamed bit-field
+// doesn't align its record there), and functions passing each by value, in
+// the order the test lists them.
 static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v) {
     *b = {};
     b->system_v = system_v;
@@ -3342,10 +3341,10 @@ TEST(check_size) {
 // an anonymous member is at its member's offset and its own. A run of
 // bit-fields that C starts at byte 3, after a field of 3 bytes in C that
 // Rig writes as a char, where Rig puts its [1]u8 at byte 1, is named by its
-// first bit-field, or by its Rig name when that one has none. Names Rig keeps for itself are C's in the
-// message, as the options file takes them: struct Context, Rig's
-// Context_, with a field context, context_, and a record named after
-// that field, Context__inner, whose skip is Context.
+// first bit-field, or by its Rig name when that one has none. Names Rig
+// keeps for itself are C's in the message, as the options file takes them:
+// struct Context, Rig's Context_, with a field context, context_, and a
+// record named after that field, Context__inner, whose skip is Context.
 TEST(check_offset) {
     Arena a = arena_make();
     Bindings b = {};
