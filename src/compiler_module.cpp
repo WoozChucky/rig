@@ -13,12 +13,17 @@
 #include "os.h"
 
 // Where module.rig's fields lie (compiler_module.h): a Workspace's id, and
-// a Build_Options' three fields. A string's count and data are at
-// VIEW_COUNT_OFFSET and VIEW_DATA_OFFSET within it (types.h).
+// a Build_Options' four fields. A string's count and data, and a view's,
+// are at VIEW_COUNT_OFFSET and VIEW_DATA_OFFSET within it (types.h).
 static const u64 WORKSPACE_ID_OFFSET = 0;
 static const u64 OPTIONS_OUTPUT_NAME_OFFSET = 0;
 static const u64 OPTIONS_OPTIMIZE_OFFSET = 16;
 static const u64 OPTIONS_BOUNDS_CHECKS_OFFSET = 17;
+static const u64 OPTIONS_DYNAMIC_OFFSET = 24;
+
+// The bytes of a string, its count and its data's address, as a []string
+// lays its elements one after another.
+static const u64 STRING_SIZE = 16;
 
 void build_state_free(Build_State *s) {
     for (s64 i = 0; i < s->workspaces.count; i++) array_free(&s->workspaces[i].files);
@@ -58,6 +63,53 @@ static String build_negative_count(Arena *a, String procedure) {
     return string_printf(a, "'" STR_FMT "' was given a string with a negative count", STR_ARG(procedure));
 }
 
+// The []string whose 16 bytes are at `address`, as `procedure` was given
+// it, copied into *out: a view in the state's arena, never grown or freed,
+// of copies of its strings, so the program may change or free its own
+// afterwards. Returns the failure, {} when there's none: a view whose count
+// is below zero, which no view's can be; then, string by string, one whose
+// count is (build_negative_count) or that's empty, which names no library,
+// as --dynamic "" is a usage error. Nothing is copied unless every string
+// passes, so a refused call leaves *out as it was. The view's elements are
+// strings one after another, 16 bytes each, read as data points at them,
+// as a string's bytes are.
+static String build_strings_at(Build_State *s, u64 address, String procedure, Arena *a, Array<String> *out) {
+    s64 count = build_read_s64(address + VIEW_COUNT_OFFSET);
+    if (count < 0) {
+        return string_printf(a, "'" STR_FMT "' was given a view with a negative count", STR_ARG(procedure));
+    }
+    u64 data = (u64)build_read_s64(address + VIEW_DATA_OFFSET);
+    for (s64 i = 0; i < count; i++) {
+        String name = {};
+        if (!build_string_at(data + (u64)i * STRING_SIZE, &name)) return build_negative_count(a, procedure);
+        if (name.count == 0) return string_printf(a, "a dynamic name can't be empty");
+    }
+    Array<String> names = {};
+    if (count) names = {arena_new_array<String>(&s->arena, count), count, count};
+    for (s64 i = 0; i < count; i++) {
+        String name = {};
+        build_string_at(data + (u64)i * STRING_SIZE, &name);
+        names[i] = string_copy(&s->arena, name);
+    }
+    *out = names;
+    return {};
+}
+
+// The strings `names` written into the 16 bytes at `address`, as a
+// []string: a view of fresh copies in the state's arena, the strings laid
+// out 16 bytes each, aligned to 8, and each one's bytes copied too, so the
+// program writing into either changes nothing kept here. An empty list is
+// count 0 and data null, as a zeroed view is.
+static void build_write_strings(Build_State *s, u64 address, Array<String> names) {
+    u8 *elements = nullptr;
+    if (names.count) elements = (u8 *)arena_alloc(&s->arena, (u64)names.count * STRING_SIZE, 8);
+    for (s64 i = 0; i < names.count; i++) {
+        build_write_string((u64)(uintptr_t)elements + (u64)i * STRING_SIZE, string_copy(&s->arena, names[i]));
+    }
+    build_write_s64(address + VIEW_COUNT_OFFSET, names.count);
+    build_write_s64(address + VIEW_DATA_OFFSET, (s64)(uintptr_t)elements);
+}
+
 // The workspace whose Workspace is at `address`; null, with the failure in
 // *message, when there's none of its id (a Workspace zeroed, or made up).
 static Build_Workspace *build_workspace_at(Build_State *s, u64 address, Arena *a, String *message) {
@@ -94,9 +146,10 @@ static String build_create_workspace(Build_State *s, String procedure, Array<u64
 }
 
 // get_build_options :: (w: Workspace) -> Build_Options: args are the
-// result's address, then w's. The output name given is a copy of the
-// workspace's, in the state's arena, so the program writing into its bytes
-// changes nothing kept here.
+// result's address, then w's. The output name and the dynamic names given
+// are copies of the workspace's, in the state's arena (build_write_strings
+// copies the view and each name), so the program writing into their bytes,
+// or into the view's elements, changes nothing kept here.
 static String build_get_build_options(Build_State *s, String, Array<u64> args, Position, Arena *a) {
     String message = {};
     Build_Workspace *w = build_workspace_at(s, args[1], a, &message);
@@ -104,6 +157,7 @@ static String build_get_build_options(Build_State *s, String, Array<u64> args, P
     build_write_string(args[0] + OPTIONS_OUTPUT_NAME_OFFSET, string_copy(&s->arena, w->output_name));
     *(u8 *)(uintptr_t)(args[0] + OPTIONS_OPTIMIZE_OFFSET) = w->optimize ? 1 : 0;
     *(u8 *)(uintptr_t)(args[0] + OPTIONS_BOUNDS_CHECKS_OFFSET) = w->bounds_checks ? 1 : 0;
+    build_write_strings(s, args[0] + OPTIONS_DYNAMIC_OFFSET, w->dynamic);
     return {};
 }
 
@@ -115,7 +169,15 @@ static String build_get_build_options(Build_State *s, String, Array<u64> args, P
 // them (path_names_directory: "bin/"), as -o's is: it names no file to
 // write the program to. So is one holding a zero byte, which -o can't be
 // given: the system would take the name as ending there, and "main.rig\0"
-// would be main.rig. A bool is any byte but 0 (ir.h's "Memory").
+// would be main.rig. A bool is any byte but 0 (ir.h's "Memory"). The
+// dynamic names are read after the output's checks (build_strings_at): a
+// view or a name with a negative count, or an empty name, is refused too.
+// Whether a name is a library's is known only once the workspace's program
+// has checked, so the driver judges that, as it does --dynamic's words; a
+// name holding a zero byte reaches no system call, and simply names no
+// library. Everything is checked before anything is assigned, so a call
+// that's refused changes nothing, and each call's names replace the ones
+// before.
 static String build_set_build_options(Build_State *s, String procedure, Array<u64> args, Position, Arena *a) {
     String message = {};
     Build_Workspace *w = build_workspace_at(s, args[0], a, &message);
@@ -133,9 +195,13 @@ static String build_set_build_options(Build_State *s, String procedure, Array<u6
         return string_printf(a, "the output '" STR_FMT "' names a directory, not a file",
                              STR_ARG(load_shown_name(a, output)));
     }
+    Array<String> dynamic = {};
+    message = build_strings_at(s, args[1] + OPTIONS_DYNAMIC_OFFSET, procedure, a, &dynamic);
+    if (message.count) return message;
     w->output_name = string_copy(&s->arena, output);
     w->optimize = *(const u8 *)(uintptr_t)(args[1] + OPTIONS_OPTIMIZE_OFFSET) != 0;
     w->bounds_checks = *(const u8 *)(uintptr_t)(args[1] + OPTIONS_BOUNDS_CHECKS_OFFSET) != 0;
+    w->dynamic = dynamic;
     return {};
 }
 

@@ -2449,9 +2449,9 @@ static String interpreted_build_program_test(Arena *a, String unit_tests) {
 // rig build of a build program (spec 7.9) with -o .build/tests/output (when
 // `output`), then --no-bounds-checks (when `no_bounds_checks`), then
 // --link NOT_LINKED (when `link`), then --dynamic NAME (when `dynamic`): its
-// build options decide what the first two would, and a workspace can't be
-// given an object to link or a library to link dynamically yet, so rig
-// refuses them, once the program has checked. PRINTING_BUILD_PROGRAM,
+// build options decide what -o, --no-bounds-checks and --dynamic would, and
+// a workspace can't be given an object to link yet, so rig refuses them,
+// once the program has checked. PRINTING_BUILD_PROGRAM,
 // which checks clean, must be refused before its top-level #run runs, exit
 // 2: its stdout and stderr in one pipe are the line its expression #run
 // printed while checking, then the first given's refusal: -o's, else
@@ -2479,7 +2479,8 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
                            : no_bounds_checks ? "rig: error: --no-bounds-checks can't be used with a build program; "
                                                 "its build options set the bounds checks\n"
                            : link             ? "rig: error: --link can't be used with a build program, for now\n"
-                                              : "rig: error: --dynamic can't be used with a build program, for now\n");
+                                              : "rig: error: --dynamic can't be used with a build program; its "
+                                                "build options choose the dynamic libraries\n");
         status = 2;
     }
     String expected = string_printf(a, STR_FMT STR_FMT, STR_ARG(expected_out), STR_ARG(expected_err));

@@ -24,10 +24,13 @@
 // module.rig's, which ships with the compiler: a Workspace is its id, an
 // s64; a string is its count, an s64, then its data's address; a
 // Build_Options is output_name, a string, then optimize and bounds_checks,
-// a byte each. A string's bytes are copied out when it's given, so the
-// program may change or free its own afterwards, and an output_name given
-// back is a copy of the workspace's: what the program writes there changes
-// nothing the compiler keeps.
+// a byte each, then dynamic, a view of strings at offset 24: its count,
+// then the address of its strings, 16 bytes each, one after another. A
+// string's bytes are copied out when it's given, so the program may change
+// or free its own afterwards, and dynamic's names and the view holding them
+// are too. An output_name and a dynamic given back are copies of the
+// workspace's, the view and each name alike: what the program writes there
+// changes nothing the compiler keeps.
 //
 // Each failure is a runtime error, with the frames of the calls that led
 // there, at the call's name:
@@ -36,9 +39,11 @@
 //   there's already a workspace 'game'
 //   the output 'game.rig' ends in .rig; is it the source file?   (set_build_options)
 //   an output name can't contain a zero byte          (set_build_options: the system's names end at one)
+//   a dynamic name can't be empty                     (set_build_options, after the output's checks)
 //   'src/x.txt' isn't a .rig file                     (add_build_file, before looking for it)
 //   there's no file 'src/x.rig'                       (add_build_file: the path as given)
 //   'create_workspace' was given a string with a negative count   (each procedure given a string)
+//   'set_build_options' was given a view with a negative count    (dynamic's view)
 // and, should a module of rig's places declare a #compiler procedure the
 // compiler doesn't do, or not as it does it:
 //   the compiler has no procedure 'NAME'
@@ -58,6 +63,8 @@ struct Build_Workspace {
     String output_name;     // Build_Options.output_name; empty: the first file's name
     bool optimize;          // false at first
     bool bounds_checks;     // true at first
+    Array<String> dynamic;  // Build_Options.dynamic's names, in order, copied into the state's arena: a
+                            // view never grown or freed; empty at first
 };
 
 // What one compilation's calls of the Compiler module work on.
@@ -66,7 +73,8 @@ struct Build_State {
                             // relative to its directory
     bool is_build_program;  // the program is a build program (spec 7.9); otherwise create_workspace fails
     Array<Build_Workspace> workspaces;  // in creation order; a Workspace's id is its index + 1
-    Arena arena;            // names, paths and output names, copied out of the interpreter's memory
+    Arena arena;            // names, paths, output names and dynamic names, copied out of the interpreter's
+                            // memory, and the copies get_build_options gives back
 };
 
 // The workspaces' lists and the arena; program_path isn't the state's.

@@ -1,0 +1,15 @@
+// The workspace's program: a function of each of three libraries, two its
+// own and one its module doubler's, each with a static file and a dynamic
+// one.
+#import "doubler";
+
+adder :: #library "lib/adder";
+stays :: #library "lib/stays";
+
+add :: (a: s32, b: s32) -> s32 #foreign adder;
+stays_put :: () -> s32 #foreign stays;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("%d %d %d\n", add(3, 4), stays_put(), double_it(21));
+}

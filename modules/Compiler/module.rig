@@ -47,6 +47,10 @@ Build_Options :: struct {
                            // made if it isn't there; "" means the first file's name without .rig, as rig build does
     optimize: bool;        // false by default: unoptimised; true: LLVM's -O2 pipeline
     bounds_checks: bool;   // true by default
+    dynamic: []string;     // the libraries to link dynamically, by the names rig build's --dynamic takes: NAME,
+                           // MODULE.NAME or all; judged once the program has checked, as --dynamic's are, and
+                           // each one chosen is copied beside the executable; empty by default: each library
+                           // by the default rule, statically when it has a static file
 }
 
 // A new workspace named name, with no files and the default options. Two
@@ -59,7 +63,8 @@ get_build_options :: (w: Workspace) -> Build_Options #compiler;
 // Builds workspace w's program with options. The output's name can't end
 // in .rig, since that names a source file, hold a zero byte, since the
 // system would end the name there, or name a directory (bin/, ., ..),
-// since no program can be written by that name.
+// since no program can be written by that name. A dynamic name can't be
+// empty.
 set_build_options :: (w: Workspace, options: Build_Options) #compiler;
 
 // Adds the .rig file at path to workspace w's program, which must exist

@@ -64,11 +64,12 @@
 // A build program (spec 7.9) is a program that reaches the Compiler module
 // and declares no procedure called main (ast_is_build_program): it builds
 // others, and is no executable itself. rig build checks it as any program,
-// refuses -o and --no-bounds-checks for it, since its build options decide
-// what they would, and --link and --dynamic, which no workspace can take
+// refuses -o, --no-bounds-checks and --dynamic for it, since its build
+// options decide what they would, and --link, which no workspace can take
 // yet (exit 2), and runs its top-level #runs, which make workspaces
 // through the Compiler module's procedures (compiler_module.h). A
-// workspace's libraries are chosen by the default rule alone.
+// workspace's libraries are chosen by the default rule and its build
+// options' dynamic names, judged as --dynamic's words are.
 // A build program that made none is an error, at its #import "Compiler"
 // (or the #load that reached the module), and so is each workspace with no
 // files, at the call that made it (exit 1). Then each workspace with files
@@ -521,9 +522,34 @@ static String count_word(Arena *a, s64 n) {
     return n >= 0 && n < 10 ? str(words[n]) : string_printf(a, "%lld", (long long)n);
 }
 
-// The program's libraries, chosen static or dynamic by the --dynamic
-// words in `dynamic`. Not static, and in no header, as program_name
-// isn't: the unit tests reach it through the unity build
+// The words choose_linking judges: rig build's --dynamic words, or a
+// workspace's Build_Options.dynamic names (spec 7.9), which only changes
+// how a mistake names them.
+struct Dynamic_Words {
+    Array<String> words;
+    bool of_workspace;  // a workspace's build option, not --dynamic
+    String workspace;   // that workspace's name, as given (shown by load_shown_name)
+};
+
+// The word `word` of `dynamic` as a mistake names it: --dynamic W, as the
+// command line gave it, or a workspace's dynamic 'W', as its build option
+// holds it, shown by load_shown_name, as a zero byte would end the message.
+static String dynamic_word_shown(Arena *a, Dynamic_Words dynamic, String word) {
+    if (!dynamic.of_workspace) return string_printf(a, "--dynamic " STR_FMT, STR_ARG(word));
+    return string_printf(a, "dynamic '" STR_FMT "'", STR_ARG(load_shown_name(a, word)));
+}
+
+// The word SCOPE.WORD a two-scopes mistake suggests: --dynamic SCOPE.WORD,
+// or, for a workspace, 'SCOPE.WORD', a name its build option could hold.
+static String dynamic_choice_shown(Arena *a, Dynamic_Words dynamic, String scope, String word) {
+    if (!dynamic.of_workspace) return string_printf(a, "--dynamic " STR_FMT "." STR_FMT, STR_ARG(scope), STR_ARG(word));
+    return string_printf(a, "'" STR_FMT "." STR_FMT "'", STR_ARG(scope), STR_ARG(load_shown_name(a, word)));
+}
+
+// The program's libraries, chosen static or dynamic by the words in
+// `dynamic`: rig build's --dynamic words, or a workspace's build options'
+// dynamic names, judged alike. Not static, and in no header, as
+// program_name isn't: the unit tests reach it through the unity build
 // (tests/unit/unit.cpp includes src/all.cpp).
 //
 // Every library the checked program declares in the files it read, in
@@ -557,6 +583,14 @@ static String count_word(Arena *a, s64 n) {
 //   --dynamic shared names libraries of two scopes, the program and a; write --dynamic program.shared or --dynamic a.shared
 //   --dynamic greet: greet has no dynamic library (looked for lib/greet.dll)
 //   --dynamic greet: greet has no dynamic library (lib/libgreet.so isn't an ELF shared library)
+// A workspace's are the same, but for the word, shown as its build option
+// holds it (dynamic_word_shown), and the names suggested, with the
+// workspace named first, since the mistake is its build program's, and
+// its own program is where the libraries are. The workspace's name and
+// the word are shown by load_shown_name, a zero byte as \0:
+//   workspace 'game': dynamic 'rayblib' names no library of the program
+//   workspace 'game': dynamic 'shared' names libraries of two modules, a and b; write 'a.shared' or 'b.shared'
+//   workspace 'game': dynamic 'greet': greet has no dynamic library (looked for lib/greet.dll)
 //
 // *libraries gets the libraries in declaration order, file by file in
 // load order (ast_declarations), each file once (load_same_file): two
@@ -575,7 +609,7 @@ static String count_word(Arena *a, s64 n) {
 // False on a diagnostic or a mistake; *libraries, the caller's to free, is
 // then empty. Windows' import libraries aren't made here: link_executable
 // makes them.
-bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host *host, Array<String> dynamic,
+bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host *host, Dynamic_Words dynamic,
                     Array<Link_Library> *libraries, String *error) {
     *libraries = {};
     Array<Declared_Library> declared = {};
@@ -629,8 +663,8 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
     array_free(&declarations);
 
     bool ok = found_all;
-    for (s64 w = 0; ok && w < dynamic.count; w++) {
-        String word = dynamic[w];
+    for (s64 w = 0; ok && w < dynamic.words.count; w++) {
+        String word = dynamic.words[w];
         if (string_eq(word, str("all"))) {
             for (s64 i = 0; i < declared.count; i++) {
                 if (declared[i].files.dynamic_file.count) declared[i].dynamic = true;
@@ -645,8 +679,9 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
             for (s64 j = 0; j < scopes.count; j++) known = known || string_eq(scopes[j], declared[i].scope);
             if (!known) array_add(&scopes, declared[i].scope);
         }
+        String word_shown = dynamic_word_shown(a, dynamic, word);
         if (!scopes.count && !branch_declares_library(tree, word)) {
-            *error = string_printf(a, "--dynamic " STR_FMT " names no library of the program", STR_ARG(word));
+            *error = string_printf(a, STR_FMT " names no library of the program", STR_ARG(word_shown));
             ok = false;
         } else if (scopes.count > 1) {
             // Modules', or scopes' when the program, which is no module,
@@ -657,12 +692,10 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
                 bool program = string_eq(scopes[j], str("program"));
                 if (program) kind = "scopes";
                 array_add(&names, program ? str("the program") : scopes[j]);
-                array_add(&choices,
-                          string_printf(a, "--dynamic " STR_FMT "." STR_FMT, STR_ARG(scopes[j]), STR_ARG(word)));
+                array_add(&choices, dynamic_choice_shown(a, dynamic, scopes[j], word));
             }
-            *error = string_printf(a, "--dynamic " STR_FMT " names libraries of " STR_FMT " %s, " STR_FMT
-                                      "; write " STR_FMT,
-                                   STR_ARG(word), STR_ARG(count_word(a, scopes.count)), kind,
+            *error = string_printf(a, STR_FMT " names libraries of " STR_FMT " %s, " STR_FMT "; write " STR_FMT,
+                                   STR_ARG(word_shown), STR_ARG(count_word(a, scopes.count)), kind,
                                    STR_ARG(string_list(a, names, " and ")), STR_ARG(string_list(a, choices, " or ")));
             array_free(&names);
             array_free(&choices);
@@ -674,12 +707,18 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
             if (!dynamic_word_names(word, l->scope, l->decl->name)) continue;
             if (!l->files.dynamic_file.count) {
                 const char *why = l->files.not_elf ? " isn't an ELF shared library" : "";
-                *error = string_printf(a, "--dynamic " STR_FMT ": " STR_FMT " has no dynamic library (%s" STR_FMT "%s)",
-                                       STR_ARG(word), STR_ARG(l->decl->name), l->files.not_elf ? "" : "looked for ",
-                                       STR_ARG(l->files.looked[1]), why);
+                *error = string_printf(a, STR_FMT ": " STR_FMT " has no dynamic library (%s" STR_FMT "%s)",
+                                       STR_ARG(word_shown), STR_ARG(l->decl->name),
+                                       l->files.not_elf ? "" : "looked for ", STR_ARG(l->files.looked[1]), why);
                 ok = false;
             }
             l->dynamic = true;
+        }
+        // A workspace's mistake names the workspace first: the mistake is
+        // its build program's, not its program's.
+        if (!ok && dynamic.of_workspace) {
+            *error = string_printf(a, "workspace '" STR_FMT "': " STR_FMT,
+                                   STR_ARG(load_shown_name(a, dynamic.workspace)), STR_ARG(*error));
         }
     }
 
@@ -736,12 +775,13 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
 }
 
 // Chooses c's libraries, its checked program's, as rig build links them
-// (choose_linking, with the --dynamic words `dynamic`), into *libraries,
-// the caller's to free, and its time is linking's (rig build's report). A
-// library not found is printed as the diagnostics are, and a --dynamic
-// mistake or a copy clash as "rig: error: ...", after what the expression
-// #runs printed; false then.
-static bool compilation_choose_linking(Compilation *c, Array<String> dynamic, Array<Link_Library> *libraries) {
+// (choose_linking, with the words `dynamic`: rig build's --dynamic words or
+// a workspace's dynamic names), into *libraries, the caller's to free, and
+// its time is linking's (rig build's report). A library not found is
+// printed as the diagnostics are, and a mistake in the words or a copy
+// clash as "rig: error: ...", after what the expression #runs printed;
+// false then.
+static bool compilation_choose_linking(Compilation *c, Dynamic_Words dynamic, Array<Link_Library> *libraries) {
     s64 start = os_nanoseconds();
     s64 errors = c->d.error_count;
     Library_Host host = library_host_rules(c->arena);
@@ -993,10 +1033,13 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
         compilation_print(c);
         return false;
     }
-    // Its libraries are chosen by the default rule: a build program can't
-    // ask for dynamic ones yet, as rig build's --dynamic does.
+    // Its libraries are chosen as rig build's are, its build options'
+    // dynamic naming those to link dynamically, judged here as --dynamic's
+    // words are: a mistake fails the workspace before its top-level #runs
+    // run, said with its name. Its dynamic libraries are copied beside its
+    // executable (emit_and_link), as a program's are.
     Array<Link_Library> libraries = {};
-    if (!compilation_choose_linking(c, {}, &libraries)) return false;
+    if (!compilation_choose_linking(c, {w->dynamic, true, w->name}, &libraries)) return false;
     if (!compilation_run(c)) {
         compilation_print(c);
         array_free(&libraries);
@@ -1090,11 +1133,13 @@ static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
 
 // rig build's steps on c, in order; returns the exit code, c left for the
 // caller to free. A program with errors has them printed, exit 1, whatever
-// the command line says. A build program (spec 7.9) then refuses -o and
-// --no-bounds-checks, since its build options decide what they would, and
-// --link and --dynamic, since its workspaces have no way to be given them
-// yet (exit 2, said for the first of them given alone, in that order),
-// before anything runs. An ordinary program whose executable, `output` or
+// the command line says. A build program (spec 7.9) then refuses -o,
+// --no-bounds-checks and --dynamic, since its build options decide what
+// they would (a workspace's libraries are chosen by the default rule and
+// its build options' dynamic names), and --link, since its workspaces have
+// no way to be given one yet (exit 2, said for the first of them given
+// alone, in the order -o, --no-bounds-checks, --link, --dynamic), before
+// anything runs. An ordinary program whose executable, `output` or
 // by default NAME.exe or NAME (executable_path), is a directory already is
 // refused there too (exit 1), before its top-level #runs run, rather than
 // the linker failing on it once the program has compiled: only a directory
@@ -1133,7 +1178,8 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         } else if (links.count) {
             fprintf(stderr, "rig: error: --link can't be used with a build program, for now\n");
         } else {
-            fprintf(stderr, "rig: error: --dynamic can't be used with a build program, for now\n");
+            fprintf(stderr, "rig: error: --dynamic can't be used with a build program; its build options choose "
+                            "the dynamic libraries\n");
         }
         return 2;
     }
@@ -1154,7 +1200,7 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         }
     }
     Array<Link_Library> libraries = {};
-    if (!build_program && !compilation_choose_linking(c, dynamic, &libraries)) return 1;
+    if (!build_program && !compilation_choose_linking(c, {dynamic, false, {}}, &libraries)) return 1;
     if (!compilation_run(c)) {
         compilation_print(c);
         array_free(&libraries);

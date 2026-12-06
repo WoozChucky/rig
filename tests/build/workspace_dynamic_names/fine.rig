@@ -1,0 +1,13 @@
+// The fine workspace's program (build.rig): glfw is declared only in a
+// branch not taken, so its build options' glfw is taken and changes
+// nothing, and `all` finds no library to make dynamic. Its #run prints
+// while it compiles.
+#if false {
+    glfw :: #system_library "glfw";
+}
+
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#run printf("fine's #run ran\n");
+
+main :: () { printf("fine\n"); }

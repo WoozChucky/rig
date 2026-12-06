@@ -1,0 +1,19 @@
+// A build program whose workspace's build options name libraries to link
+// dynamically (spec 7.9), by the names rig build's --dynamic takes: lib/adder
+// by its name, given twice, which is no mistake, and module doubler's
+// lib/doubler as MODULE.NAME. Each has a static file and a dynamic one, so
+// it's linked dynamically and copied next to the executable, out/0/main,
+// into the directory rig makes for it: adder.dll and doubler.dll on Windows,
+// libadder.so and, on Linux, libdoubler.so.2, its SONAME. lib/stays, which
+// the options don't name, is linked statically by the default rule, and
+// isn't copied.
+#import "Compiler";
+
+#run {
+    w := create_workspace("program");
+    o := get_build_options(w);
+    o.output_name = "out/0/main";
+    o.dynamic = string.["adder", "doubler.doubler", "adder"];
+    set_build_options(w, o);
+    add_build_file(w, "program.rig");
+}
