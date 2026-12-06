@@ -26,4 +26,13 @@ G :: struct {
     z: [2]float32;
 }
 
-use :: (s: *S, t: *T, g: *G) #foreign options_type_layout;
+HZ :: struct {
+    z: [2]float32;
+    struct {
+        s: s16;
+        // bit-fields a (2 bits) and b (20 bits), which Rig doesn't have
+        _bitfields_0: [3]u16;
+    };
+}
+
+use :: (s: *S, t: *T, g: *G, hz: *HZ) #foreign options_type_layout;
