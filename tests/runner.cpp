@@ -7115,7 +7115,8 @@ static String with_failure(Arena *a, String list, String why) {
 // Then it's built twice, `RIG build tests/raylib/NAME.rig -o DIR/NAME
 // --quiet`, DIR being .build/tests/raylib/NAME/static, then
 // .build/tests/raylib/NAME/dynamic with --dynamic raylib. Each directory is
-// emptied and made first (rig build makes no program's directory), and
+// emptied and made first (rig would make it, but a last run's files would
+// stay in it), and
 // each program has its own two, as a window program has Mesa's DLLs beside
 // it, which a directory shared with the next program would leave there.
 // Each build must exit 0 and print nothing, leave next to the program no

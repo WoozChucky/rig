@@ -410,9 +410,11 @@ String path_last_name(String path, bool windows);
 
 // The directory `path` is in, by the text: what comes before its last name
 // (path_last_name), without the separators that end it, so "nodir/prog"'s
-// is "nodir" and "a//prog"'s "a". A root keeps one, as dropping it would
-// name something else: "/prog"'s is "/", "\prog"'s "\", and "C:\prog"'s
-// "C:\", where "C:" would be the drive's current directory. A directory
+// is "nodir" and "a//prog"'s "a". A root that would name something else
+// without its separator keeps one: "/prog"'s is "/", "\prog"'s "\", and
+// "C:\prog"'s "C:\", where "C:" would be the drive's current directory. A
+// share's root, which names the same directory without it, drops it as any
+// directory does: "\\server\share\prog"'s is "\\server\share". A directory
 // that ends in no separator stays as it is: "C:prog.exe"'s is "C:". A path
 // that is a name alone has none, "". Nothing is looked at on the disk.
 String path_directory(String path, bool windows);

@@ -835,9 +835,10 @@ static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String execu
 // every file written after it, the program, its PDB and the libraries'
 // copies, has its directory then. A directory that's there is never asked
 // for, so a root ("/", "C:\", "\\server\share"), which can't be made,
-// isn't. A link to a directory is taken for one, as os_make_directory
-// follows it; a dangling one can't be made on Linux ("Not a directory"),
-// while on Windows it counts as a directory, and the linker then says it
+// isn't. A link to a directory is taken for one: on Linux os_make_directory
+// follows it (stat), and a dangling one can't be made ("Not a directory");
+// on Windows it reads the link's own attributes, so a dangling directory
+// link or junction counts as a directory too, and the linker then says it
 // can't write the program. On Windows it is looked at and made by the
 // executable's path up to its last name, the separator after the directory
 // kept: Windows drops the spaces and dots ending a path's last name, not a

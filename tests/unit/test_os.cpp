@@ -904,6 +904,18 @@ TEST(os_make_directories_makes_parents) {
                                     HOST_IS_WINDOWS);
     CHECK(os_make_directories(absolute));
     CHECK_EQ(os_file_kind(absolute), FILE_KIND_DIRECTORY);
+#ifdef _WIN32
+    // Windows drops the spaces ending a path's last name, not those of a
+    // name a separator follows, so the parents of "s /t /u" are "s " and
+    // "s \t ", made by their names with a separator after them, and no "s".
+    // They're removed so too, the inner one first, as os_remove_tree goes
+    // into a directory by the names it lists, which would lose the spaces.
+    CHECK(os_make_directories(str(".build/tests/make_directories/s /t /u")));
+    CHECK_EQ(os_file_kind(str(".build/tests/make_directories/s /t /")), FILE_KIND_DIRECTORY);
+    CHECK_EQ(os_file_kind(str(".build/tests/make_directories/s")), FILE_KIND_NONE);
+    CHECK(os_remove_tree(str(".build/tests/make_directories/s /t /")));
+    CHECK(os_remove_tree(str(".build/tests/make_directories/s /")));
+#endif
     // A file on the way is no directory, and stays the file it is.
     CHECK(os_write_file(str(".build/tests/make_directories/f"), str("")));
     CHECK(!os_make_directories(str(".build/tests/make_directories/f/g/h")));
