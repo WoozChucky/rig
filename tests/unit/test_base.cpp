@@ -656,6 +656,33 @@ TEST(load_path_joins_and_keeps_absolute) {
     arena_free(&a);
 }
 
+TEST(load_path_joins_in_its_directorys_separator) {
+    // On Windows a joined path is written in the separator that ends from's
+    // directory, each '/' and '\' of `written` made that one, so a module's
+    // paths, absolute with \, have \ only (issue #285), and a file named
+    // src/main.rig keeps '/'. Only the last separator of from decides, and
+    // from's own text is kept.
+    Arena a = arena_make();
+    // Windows: the joined part takes the separator that ends from's directory.
+    CHECK_STR(loaded(&a, "C:\\r\\modules\\foo\\module.rig", "lib/foo", true), "C:\\r\\modules\\foo\\lib\\foo");
+    CHECK_STR(loaded(&a, "src\\main.rig", "world/map.rig", true), "src\\world\\map.rig");
+    CHECK_STR(loaded(&a, "src/main.rig", "world\\map.rig", true), "src/world/map.rig");
+    CHECK_STR(loaded(&a, "src/main.rig", "world/map.rig", true), "src/world/map.rig");
+    CHECK_STR(loaded(&a, "src\\sub/main.rig", "x\\a.rig", true), "src\\sub/x/a.rig");
+    CHECK_STR(loaded(&a, "src/sub\\main.rig", "x/y\\a.rig", true), "src/sub\\x\\y\\a.rig");
+    CHECK_STR(loaded(&a, "\\\\server\\share\\main.rig", "lib/foo", true), "\\\\server\\share\\lib\\foo");
+    // Not joined: as written.
+    CHECK_STR(loaded(&a, "main.rig", "lib/foo", true), "lib/foo");
+    CHECK_STR(loaded(&a, "main.rig", "lib\\foo", true), "lib\\foo");
+    CHECK_STR(loaded(&a, "C:main.rig", "lib/foo", true), "C:lib/foo");
+    CHECK_STR(loaded(&a, "src\\main.rig", "C:/x/a.rig", true), "C:/x/a.rig");
+    CHECK_STR(loaded(&a, "src\\main.rig", "/x/a.rig", true), "/x/a.rig");
+    // Linux: unchanged, a backslash is a name's.
+    CHECK_STR(loaded(&a, "src/main.rig", "world\\map.rig", false), "src/world\\map.rig");
+    CHECK_STR(loaded(&a, "/r/modules/foo/module.rig", "lib/foo", false), "/r/modules/foo/lib/foo");
+    arena_free(&a);
+}
+
 TEST(only_rig_files_end_in_rig) {
     CHECK(is_rig_file(str("hello.rig")));
     CHECK(is_rig_file(str("out/HELLO.RIG")));

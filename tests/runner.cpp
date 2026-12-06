@@ -3817,6 +3817,29 @@ static const Command_Case COMMAND_CASES[] = {
      {"build", "tests/run/hello.rig", "-o", ".build/tests/no_library", "--dynamic", "rayblib"},
      1,
      "rig: error: --dynamic rayblib names no library of the program\n"},
+    // A path written in a file is joined to that file's directory in the
+    // separator that ends the directory (issue #285), so a file named with
+    // '/' names its library and loaded files with '/', and on Windows one
+    // named with '\' names them with '\' only, never "lib/nowhere" after a
+    // '\'. Compared as rig prints them: tests/libraries' placeholders would
+    // read the two alike.
+    {"a missing #library of a file named with '/': its path keeps '/'",
+     {"build", "tests/libraries/missing_library/main.rig", "-o", ".build/tests/missing_library_slashes"},
+     1,
+     "tests/libraries/missing_library/main.rig:4:21: error: there's no library "
+     "'tests/libraries/missing_library/lib/nowhere' (looked for tests/libraries/missing_library/lib/"},
+#ifdef _WIN32
+    {"a missing #library of a file named with '\\': its path has '\\' only",
+     {"build", "tests\\libraries\\missing_library\\main.rig", "-o", ".build/tests/missing_library_backslashes"},
+     1,
+     "tests\\libraries\\missing_library\\main.rig:4:21: error: there's no library "
+     "'tests\\libraries\\missing_library\\lib\\nowhere' (looked for tests\\libraries\\missing_library\\lib\\nowhere.lib "
+     "and tests\\libraries\\missing_library\\lib\\nowhere.dll)\n"},
+    {"a missing #load of a file named with '\\': its path has '\\' only",
+     {"check", "tests\\errors\\load_missing.rig"},
+     1,
+     "tests\\errors\\load_missing.rig:7:7: error: cannot read 'tests\\errors\\load\\nope.rig': "},
+#endif
     // The whole usage, every command's line, as spec 10.1 gives it.
     {"rig fetch with a word after it", {"fetch", "extra"}, 2, WHOLE_USAGE},
     {"rig fetch --verify twice", {"fetch", "--verify", "--verify"}, 2, "usage: "},
@@ -7521,6 +7544,59 @@ static bool write_test_file(String path, String data) {
     while (end > 0 && path.data[end - 1] != '/') end--;
     if (end > 1 && !os_make_directories(string_slice(path, 0, end - 1))) return false;
     return os_write_file(path, data);
+}
+
+// The issue's case (#285): rig build main.rig, or with --dynamic foo when
+// `dynamic`, in .build/tests/library-separators (emptied first), where the
+// module foo's `#library "lib/foo";` has no files. The module's path is
+// absolute, made with the host's separator, so the library's is joined in
+// it: on Windows M\lib\foo, \ throughout, where it was M\lib/foo. stderr is
+// compared byte for byte, since tests/libraries' placeholders turn a
+// Windows path's '\' into '/' and would read the two alike; and on Windows
+// its first line must hold no '/' at all. Only the first: the source line
+// under it has its own "lib/foo".
+static String library_separators_test(Arena *a, String rig, bool dynamic) {
+    String dir = str(".build/tests/library-separators");
+    os_remove_tree(dir);
+    if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+    String module = string_printf(a, STR_FMT "/modules/foo/module.rig", STR_ARG(dir));
+    String program = string_printf(a, STR_FMT "/main.rig", STR_ARG(dir));
+    if (!write_test_file(module, str("foo :: #library \"lib/foo\";\nbar :: () #foreign foo;\n")) ||
+        !write_test_file(program, str("#import \"foo\";\nmain :: () { bar(); }\n"))) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    // M, the module's directory as rig names it, then the files library_find
+    // looks for: foo.lib and foo.dll on Windows, libfoo.a and libfoo.so on
+    // Linux.
+    String m = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+    m = path_join(a, path_join(a, m, str("modules")), str("foo"));
+    char s = HOST_IS_WINDOWS ? '\\' : '/';
+    const char *static_file = HOST_IS_WINDOWS ? "foo.lib" : "libfoo.a";
+    const char *dynamic_file = HOST_IS_WINDOWS ? "foo.dll" : "libfoo.so";
+    String err = string_printf(a,
+                               STR_FMT "%cmodule.rig:1:17: error: there's no library '" STR_FMT "%clib%cfoo' "
+                               "(looked for " STR_FMT "%clib%c%s and " STR_FMT "%clib%c%s)\n"
+                               "    foo :: #library \"lib/foo\";\n"
+                               "%20s^\n",
+                               STR_ARG(m), s, STR_ARG(m), s, s, STR_ARG(m), s, s, static_file, STR_ARG(m), s, s,
+                               dynamic_file, "");
+    Process_Result r = {};
+    String why = {};
+    if (!run_rig_in(a, rig, dir, &r, &why, "build", "main.rig", dynamic ? "--dynamic" : nullptr,
+                    dynamic ? "foo" : nullptr)) {
+        return why;
+    }
+    if (HOST_IS_WINDOWS) {
+        bool more = false;
+        String first = line_of(r.err, 0, &more);
+        for (s64 i = 0; i < first.count; i++) {
+            if (first.data[i] == '/') {
+                return string_printf(a, "stderr's first line has a '/': \"" STR_FMT "\"", STR_ARG(first));
+            }
+        }
+    }
+    return expect_result(a, "rig build", &r, 1, {}, err);
 }
 
 // Orders tar entries by their names' bytes, as a tag's archive is packed.
@@ -11540,6 +11616,10 @@ int main(int argc, char **argv) {
     report("rig build where the object file's name is a directory", unwritable_test(&a, rig, true), &passed, &failed);
     report("a workspace's #run output before its .build that can't be made, both in one pipe",
            workspace_unwritable_test(&a, rig), &passed, &failed);
+    report("rig build: a module's missing #library named in the host's separators",
+           library_separators_test(&a, rig, false), &passed, &failed);
+    report("rig build --dynamic foo: a module's missing #library named in the host's separators",
+           library_separators_test(&a, rig, true), &passed, &failed);
     report("rig check without modules/Preload beside it: said, nothing checked",
            no_preload_test(&a, rig, unit_tests, "check"), &passed, &failed);
     report("rig check --stdin-for without modules/Preload beside it: said, not 'doesn't load'",

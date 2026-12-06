@@ -74,8 +74,12 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
         dynamic_name = string_printf(a, STR_FMT ".dll", STR_ARG(written_base));
     } else {
         // Linux's names put lib before the last name: lib/raylib's are
-        // lib/libraylib.a and lib/libraylib.so. Only '/' separates there.
-        String base = path_last_name(written_base, false);
+        // lib/libraylib.a and lib/libraylib.so. written_base is the host's
+        // path, as load_path made it, so its last name is split at the
+        // host's separators: on Linux only '/', and on Windows, where Linux's
+        // rules are only tested, '\' too, as a module's library there is
+        // ...\modules\foo\lib\foo with no '/' at all.
+        String base = path_last_name(written_base, HOST_IS_WINDOWS);
         String directory = string_slice(written_base, 0, written_base.count - base.count);
         static_name = string_printf(a, STR_FMT "lib" STR_FMT ".a", STR_ARG(directory), STR_ARG(base));
         dynamic_name = string_printf(a, STR_FMT "lib" STR_FMT ".so", STR_ARG(directory), STR_ARG(base));

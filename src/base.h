@@ -379,14 +379,19 @@ String path_absolute(Arena *a, String directory, String path, bool windows);
 // either separator); otherwise from's text up to and including its last
 // separator (\ counts only on Windows), followed by `written`, so a file
 // loaded from src/main.rig as "world/map.rig" is src/world/map.rig. On
-// Windows a `from` with a drive and no separator, "C:main.rig", is in that
-// drive's current directory, so "C:" is its directory: its "a.rig" is
-// "C:a.rig". A `from` with the \\?\ prefix is a path Windows opens as it
-// is, with no '/' taken for a separator and no ".." resolved, so there the
-// joined path is resolved as path_absolute resolves one, with \ only:
-// "\\?\C:\x\main.rig"'s "../sub/a.rig" is "\\?\C:\sub\a.rig". Like
-// path_absolute, it works on the text alone: nothing is opened, and no link
-// is followed. The result is the path messages name the file by. When it's
+// Windows each separator of `written`, '/' or '\', is written there as the
+// one that ends from's directory, so the path isn't mixed by the join:
+// src\main.rig's "world/map.rig" is src\world\map.rig, a module's paths,
+// absolute with \, have \ only, and src/main.rig's keep '/'; from's own
+// text is kept as it is. On Windows a `from` with a drive and no
+// separator, "C:main.rig", is in that drive's current directory, so "C:"
+// is its directory, which ends in no separator to follow: its "a.rig" is
+// "C:a.rig", and its "lib/foo" "C:lib/foo". A `from` with the \\?\ prefix
+// is a path Windows opens as it is, with no '/' taken for a separator and
+// no ".." resolved, so there the joined path is resolved as path_absolute
+// resolves one, with \ only: "\\?\C:\x\main.rig"'s "../sub/a.rig" is
+// "\\?\C:\sub\a.rig". Like path_absolute, it works on the text alone:
+// nothing is opened, and no link is followed. The result is the path messages name the file by. When it's
 // relative, it's read from the directory rig runs in, as `from` is.
 String load_path(Arena *a, String from, String written, bool windows);
 

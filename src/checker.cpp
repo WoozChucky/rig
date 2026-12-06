@@ -3876,8 +3876,10 @@ static void find_foreign_library(Checker *c, Ast_Proc *proc) {
 // zero byte saying only that. Any other path is taken, an absolute one too.
 // Its written_base is what messages about its files show: PATH joined to the
 // declaring file's path, as a #load's is (load_path), relative when that
-// file's is, so lib/greet from main.rig and src/lib/greet from src/main.rig;
-// a system library's NAME as it is.
+// file's is, and on Windows in its directory's separator, so lib/greet from
+// main.rig, src/lib/greet from src/main.rig, src\lib\greet from
+// src\main.rig, and a module's lib/foo ...\modules\foo\lib\foo, with a
+// backslash throughout; a system library's NAME as it is.
 static void check_library(Checker *c, Ast_Library *library) {
     if (string_eq(library->name, str("libc"))) {
         diag_error(c->diag, library->pos, "'libc' is the C library's name; a library needs another");
