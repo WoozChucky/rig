@@ -1,10 +1,10 @@
-// Workspaces whose files would replace an earlier workspace's or their own
-// program's link (spec 7.9), each the same program, linking lib/shared.
-// Workspace a links it statically, by the default rule, and writes its
-// program as out/0/shared.dll (out/0/libshared.so on Linux), the name of
-// the library's copy. Workspace b links it dynamically into out/0, so its
-// copy would replace a's program: a mistake (issue #298's), said once b's
-// program has checked, before its top-level #runs run, naming both
+// Workspaces whose files would replace an earlier workspace's (spec 7.9) or
+// a file their program links (10.1), each the same program, linking
+// lib/shared. Workspace a links it statically, by the default rule, and
+// writes its program as out/0/shared.dll (out/0/libshared.so on Linux), the
+// name of the library's copy. Workspace b links it dynamically into out/0,
+// so its copy would replace a's program: a mistake (issue #298's), said once
+// b's program has checked, before its top-level #runs run, naming both
 // workspaces. Workspace c links it dynamically into out/1 and builds,
 // copying it there. Workspace d's program would be written over c's copy,
 // and workspace e's over lib/shared's own dynamic file, which it links.

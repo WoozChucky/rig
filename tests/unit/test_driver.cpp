@@ -4,11 +4,10 @@
 // dynamic (choose_linking, spec 7.6), copies them next to the program
 // (copy_libraries) and, on Windows, makes their import libraries
 // (link_windows.cpp's make_import_library), and how it refuses a file it
-// would write over another (program_writes, written_clash, spec 7.9). The
-// rest of rig build is tested end to end, by bin/run-tests. unit.cpp
-// includes this after
-// test_library.cpp, whose DLLs, import libraries and ELF files made byte by
-// byte these tests write as a library's files.
+// would write over another (program_writes, written_clash, spec 7.9, 10.1).
+// The rest of rig build is tested end to end, by bin/run-tests. unit.cpp
+// includes this after test_library.cpp, whose DLLs, import libraries and ELF
+// files made byte by byte these tests write as a library's files.
 
 #include "test.h"
 
