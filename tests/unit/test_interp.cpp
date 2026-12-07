@@ -3905,6 +3905,15 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
     CHECK(strtod("1.5", nullptr) == 1.5);
     CHECK_EQ(MB_CUR_MAX, 1);
 
+    // So does a C function run by itself, whose run returns before any Rig
+    // procedure's would.
+    r = {};
+    interp_run(in, interp_test_proc(m, "localeconv"), {}, &a, &r);
+    CHECK(r.ok);
+    interp_test_free(&r);
+    CHECK(strtod("1.5", nullptr) == 1.5);
+    CHECK_EQ(MB_CUR_MAX, 1);
+
     // Freeing the interpreter puts the global locale back to "C" (on
     // Windows ucrtbase.dll's, as the compiler's thread answers a query with
     // its own), so the next interpreter starts there.

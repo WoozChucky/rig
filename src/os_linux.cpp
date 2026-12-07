@@ -1005,8 +1005,10 @@ void os_c_locale_for_run() {
     uselocale(LC_GLOBAL_LOCALE);
 }
 
-// The thread's own "C", made once and kept for the process's life:
-// newlocale of "C" fails only when it can't allocate.
+// The thread's own "C", made once and kept for the process's life. For
+// "C" glibc's newlocale gives its own static locale object, allocating
+// nothing, so it never fails; the null check only guards a C library that
+// would.
 void os_c_locale_for_compiler() {
     static locale_t c_locale = newlocale(LC_ALL_MASK, "C", (locale_t)0);
     if (c_locale) uselocale(c_locale);
