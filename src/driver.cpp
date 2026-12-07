@@ -73,14 +73,14 @@
 // workspace's libraries are chosen by the default rule and its build
 // options' dynamic names, judged as --dynamic's words are, and one whose
 // program, PDB or library copy would replace a file an earlier workspace
-// wrote, its program, PDB or a library copy (but the same library copied
-// there again), fails before its top-level #runs run; so does one whose
-// program would be written over a file it links, or a copy over its own
-// program, as rig build's program would. A build program that made none
-// is an error, at its #import "Compiler" (or the #load that reached the
-// module), and so is each workspace with no files, at the call that made
-// it (exit 1). Then each workspace with files is built, in the order they
-// were made, as a compilation of its own, from its files to its
+// that built wrote, its program, PDB or a library copy (but the same
+// library copied there again), fails before its top-level #runs run; so
+// does one whose program would be written over a file it links, or a copy
+// over its own program, as rig build's program would. A build program that
+// made none is an error, at its #import "Compiler" (or the #load that
+// reached the module), and so is each workspace with no files, at the call
+// that made it (exit 1). Then each workspace with files is built, in the
+// order they were made, as a compilation of its own, from its files to its
 // executable, with the build options it was given (build_workspace): its
 // own globals, #runs and diagnostics, printed when it ends. Its files, its
 // .build and its executable are relative to the build program's
@@ -1062,9 +1062,11 @@ static Array<Written_File> program_writes(Arena *a, String executable, Array<Lin
 // longest leading part that is there is followed by the system
 // (os_real_path); the names after it, which make_executable_directory
 // makes as directories, are added by their text, each ".." taking away the
-// name before it. So on Linux, with alias a link to out, alias/new/../x is
-// out/x before alias/new is made, as the system takes it once it is, and
-// with inner a link to out/in, inner/../x is out/x, not x.
+// name before it, and the path so far followed again wherever it is there,
+// as after a ".." the names can be ones that are, a link too. So on Linux,
+// with alias a link to out, alias/new/../x is out/x before alias/new is
+// made, as the system takes it once it is, new/../alias/x is out/x too,
+// and with inner a link to out/in, inner/../x is out/x, not x.
 static String written_place(Arena *a, String path) {
     u64 id[3];
     if (os_file_id(path, id)) return os_real_path(a, path);
@@ -1072,9 +1074,10 @@ static String written_place(Arena *a, String path) {
     if (!directory.count || string_eq(directory, path)) return path;
     String name = path_last_name(path, HOST_IS_WINDOWS);
     String place = written_place(a, directory);
-    if (string_eq(name, str(".."))) return path_directory(place, HOST_IS_WINDOWS);
     if (!name.count || string_eq(name, str("."))) return place;
-    return path_join(a, place, name);
+    if (string_eq(name, str(".."))) place = path_directory(place, HOST_IS_WINDOWS);
+    else place = path_join(a, place, name);
+    return os_file_id(place, id) ? os_real_path(a, place) : place;
 }
 
 // Whether paths x and y, each from the directory rig runs in, would be

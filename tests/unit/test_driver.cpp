@@ -15,7 +15,7 @@
 #ifdef _WIN32
 #include <io.h>  // _chmod, for copy_libraries_onto_itself; _dup and _dup2, for test_line_said
 #else
-#include <unistd.h>  // dup and dup2, for test_line_said; symlink, for written_clash_follows_links
+#include <unistd.h>  // dup and dup2, for test_line_said; symlink and link, for written_clash_*
 #endif
 #include <sys/stat.h>  // chmod, _S_IREAD
 
@@ -1125,6 +1125,27 @@ TEST(written_clash_compares_files) {
 #endif
     CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/x2", nullptr}}), {}), "none");
     CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "x", nullptr}}), {}), "none");
+    // A hard link to D/out/x is a name no path's text can know it by, as a
+    // #run might make one: only the file ids do.
+    String hard = string_printf(&a, STR_FMT "/out/hard", STR_ARG(dir));
+    String target = string_printf(&a, STR_FMT "/out/x", STR_ARG(dir));
+#ifdef _WIN32
+    CHECK(CreateHardLinkA(string_cstr(&a, hard), string_cstr(&a, target), nullptr));
+#else
+    CHECK(link(string_cstr(&a, target), string_cstr(&a, hard)) == 0);
+#endif
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/hard", nullptr}}), {}),
+              "its program 'D/out/hard' would replace the program of workspace 'one'");
+    // On Linux, whose absolute paths keep their ".", a "." after a
+    // directory that isn't there yet is that directory: D/out/new/./q is
+    // D/out/new/q, and D/out/new/./../x is D/out/x.
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "out/new/./q", nullptr}, {WRITTEN_COPY, "out/new/q", "lib/a.so"}}),
+                    {}),
+              "the library copy 'D/out/new/q' would replace the program");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/new/./../x", nullptr}}), {}),
+              "its program 'D/out/new/./../x' would replace the program of workspace 'one'");
     // A program over a file it links, however that is written.
     Array<String> linked = {};
     array_add(&linked, string_printf(&a, STR_FMT "/lib/./k.obj", STR_ARG(dir)));
@@ -1169,6 +1190,10 @@ TEST(written_clash_follows_links) {
     CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "inner/../y", nullptr}}), {}), "none");
     CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "inner/../../y", nullptr}}), {}),
               "its program 'D/inner/../../y' would replace the PDB of workspace 'one'");
+    // After a "..", the names that follow can be there, a link too: with
+    // new not there, new/../alias/x is alias/x, which is out/x.
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "new/../alias/x", nullptr}}), {}),
+              "its program 'D/new/../alias/x' would replace the program of workspace 'one'");
     // A program's own files, neither there yet, one through the link.
     CHECK_STR(clash(&a, dir, {},
                     written(&a, dir, {},
