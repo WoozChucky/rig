@@ -154,27 +154,59 @@ TEST(skips_library_tests) {
 
 TEST(same_name_in_two_files) {
     // Two #scope_file tests of one name, in two files: each named by its
-    // file's path as the loader recorded it, so the runner tells them
-    // apart. A name alone keeps its name.
+    // file's path relative to the project's directory, with '/' on every
+    // system, so the runner tells them apart. A name alone keeps its name.
     Arena a = arena_make();
     Diagnostics d = {};
     String dir = test_build_directory(&a, "same_name_in_two_files");
+    MAKE_DIRECTORIES(&a, dir, "sub");
     const char *scoped = "#scope_file\ntest_a :: (t: *Test_State) #test {}\n";
     write_source(&a, dir, "a.rig", scoped);
-    write_source(&a, dir, "b.rig", scoped);
+    write_source(&a, dir, "sub/b.rig", scoped);
     write_source(&a, dir, "main.rig",
                  "#import \"Testing\";\n"
                  "#load \"a.rig\";\n"
-                 "#load \"b.rig\";\n"
+                 "#load \"sub/b.rig\";\n"
                  "test_b :: (t: *Test_State) #test {}\n"
                  "main :: () {}\n");
     Project project = {};
     Ast_File *tree = load_test_program(&a, &d, dir, "main.rig", &project);
     CHECK_STR(messages(&a, &d), "");
     Array<Test_Entry> tests = test_collect(tree, &project, &d, &a);
-    String expected = string_printf(&a, "test_b\n%s:test_a\n%s:test_a\n", in_directory(&a, dir, "a.rig"),
-                                    in_directory(&a, dir, "b.rig"));
-    CHECK_STR(entry_names(&a, tests), string_cstr(&a, expected));
+    CHECK_STR(entry_names(&a, tests), "test_b\na.rig:test_a\nsub/b.rig:test_a\n");
+    array_free(&tests);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(same_name_in_two_files_of_a_module) {
+    // A module's two tests of one name keep the module's name first, then
+    // their files' paths relative to the module's directory, with '/' on
+    // every system, though a module's paths are absolute, with '\\' on
+    // Windows.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = test_build_directory(&a, "same_name_in_two_files_of_a_module");
+    MAKE_DIRECTORIES(&a, dir, "modules", "modules/geo", "modules/geo/parts");
+    const char *scoped = "#scope_file\ntest_hidden :: (t: *Test_State) #test {}\n";
+    write_source(&a, dir, "modules/geo/module.rig",
+                 "#import \"Testing\";\n"
+                 "#load \"parts/extra.rig\";\n"
+                 "test_area :: (t: *Test_State) #test {}\n"
+                 "#scope_file\n"
+                 "test_hidden :: (t: *Test_State) #test {}\n");
+    write_source(&a, dir, "modules/geo/parts/extra.rig", scoped);
+    write_source(&a, dir, "main.rig",
+                 "#import \"Testing\";\n"
+                 "#import \"geo\";\n"
+                 "test_hidden :: (t: *Test_State) #test {}\n"
+                 "main :: () {}\n");
+    Project project = {};
+    Ast_File *tree = load_test_program(&a, &d, dir, "main.rig", &project);
+    CHECK_STR(messages(&a, &d), "");
+    Array<Test_Entry> tests = test_collect(tree, &project, &d, &a);
+    CHECK_STR(entry_names(&a, tests),
+              "test_hidden\ngeo.test_area\ngeo.module.rig:test_hidden\ngeo.parts/extra.rig:test_hidden\n");
     array_free(&tests);
     diag_free(&d);
     arena_free(&a);

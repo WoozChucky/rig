@@ -3,6 +3,8 @@
 
 #include "test_build.h"
 
+#include "os.h"
+
 // Whether scope `scope`'s module is one of the project's own (D3): its
 // module.rig is PROJECT/module.rig, the lock naming the project's own
 // module, or PROJECT/modules/NAME/module.rig, NAME the module's and no
@@ -30,6 +32,53 @@ static void add_tests_of(Ast_File *tree, s32 scope, String prefix, Arena *a, Arr
     }
 }
 
+// Adds `path`'s names, split at its separators ('/', and '\' on Windows),
+// to *names, each a view of path's text. Only the first may be empty, a
+// root's ("/a" is "", "a"), so a root's own separator, "C:\"'s, adds none.
+static void add_path_names(String path, Array<String> *names) {
+    s64 start = 0;
+    for (s64 i = 0; i <= path.count; i++) {
+        if (i < path.count && path.data[i] != '/' && !(HOST_IS_WINDOWS && path.data[i] == '\\')) continue;
+        if (i > start || !names->count) array_add(names, String{path.data + start, i - start});
+        start = i + 1;
+    }
+}
+
+// `path` relative to `directory`, both made absolute from the directory rig
+// runs in (path_absolute), its names separated by '/' on every system:
+// "sub/a.rig", or "../x.rig" for a file beside the directory. Names are
+// compared as the system compares them (os_fold_case). A path on another
+// root than the directory's (another drive) has nothing in common with it,
+// and is absolute, with '/' too. In the arena.
+static String relative_path(Arena *a, String directory, String path) {
+    String here = os_current_directory(a);
+    Array<String> from = {}, to = {};
+    add_path_names(path_absolute(a, here, directory, HOST_IS_WINDOWS), &from);
+    add_path_names(path_absolute(a, here, path, HOST_IS_WINDOWS), &to);
+    s64 common = 0;
+    while (common < from.count && common < to.count &&
+           string_eq(os_fold_case(a, from[common]), os_fold_case(a, to[common]))) {
+        common++;
+    }
+    String relative = {};
+    if (!common) {
+        relative = to.count ? to[0] : String{};
+        for (s64 i = 1; i < to.count; i++) {
+            relative = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(relative), STR_ARG(to[i]));
+        }
+    } else {
+        for (s64 i = common; i < from.count; i++) {
+            relative = relative.count ? string_printf(a, STR_FMT "/..", STR_ARG(relative)) : str("..");
+        }
+        for (s64 i = common; i < to.count; i++) {
+            relative = relative.count ? string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(relative), STR_ARG(to[i])) : to[i];
+        }
+    }
+    array_free(&from);
+    array_free(&to);
+    return string_copy(a, relative);
+}
+
 Array<Test_Entry> test_collect(Ast_File *tree, const Project *project, Diagnostics *d, Arena *a, s32 only_scope) {
     Array<Test_Entry> tests = {};
     if (only_scope < 0) add_tests_of(tree, 0, {}, a, &tests);
@@ -39,7 +88,9 @@ Array<Test_Entry> test_collect(Ast_File *tree, const Project *project, Diagnosti
     }
     // Two of one name (#scope_file tests in two files, say) are each named
     // by their file's path too, so the runner's names, and its filter, tell
-    // them apart.
+    // them apart: relative, with '/' on every system, to the project's
+    // directory for the program's (the main file's when there's none), to
+    // the module's directory for a module's, after the module's name.
     Table<s64> named = {};
     for (s64 i = 0; i < tests.count; i++) {
         s64 *count = table_get(&named, tests[i].name);
@@ -48,7 +99,18 @@ Array<Test_Entry> test_collect(Ast_File *tree, const Project *project, Diagnosti
     for (s64 i = 0; i < tests.count; i++) {
         if (*table_get(&named, tests[i].name) < 2) continue;
         String path = d->files[tests[i].proc->pos.file].path;
-        tests[i].name = string_printf(a, STR_FMT ":" STR_FMT, STR_ARG(path), STR_ARG(tests[i].proc->name));
+        const Ast_Scope *s = &tree->scopes[ast_scope_of(tree, tests[i].proc->pos.file)];
+        String prefix = {}, directory = {};
+        if (s->module_file >= 0 && s->module_file < d->files.count) {
+            prefix = string_printf(a, STR_FMT ".", STR_ARG(s->name));
+            directory = path_directory(d->files[s->module_file].path, HOST_IS_WINDOWS);
+        } else if (project && project->directory.count) {
+            directory = project->directory;
+        } else if (d->files.count) {
+            directory = path_directory(d->files[0].path, HOST_IS_WINDOWS);
+        }
+        tests[i].name = string_printf(a, STR_FMT STR_FMT ":" STR_FMT, STR_ARG(prefix),
+                                      STR_ARG(relative_path(a, directory, path)), STR_ARG(tests[i].proc->name));
     }
     table_free(&named);
     return tests;

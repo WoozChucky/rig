@@ -7,8 +7,9 @@
 // program reaches, never a library's or one of rig's modules' (the
 // design's D3). The program's are named by their names alone, a module's
 // with its name first, geo.test_area; two that would have one name are
-// each named by its file's path too, as the loader recorded it, so the
-// runner, and its filter, tell them apart: a.rig:test_a, b.rig:test_a.
+// each named by its file's path too, relative and with '/', so the runner,
+// and its filter, tell them apart: a.rig:test_a, sub/b.rig:test_a,
+// geo.extra.rig:test_hidden.
 //
 // The made main is `main :: () { test_main(.[.{"NAME", proc}, ...]); }`:
 // one call of Testing's test_main, which reads the filter, runs the tests
@@ -33,14 +34,17 @@ struct Test_Entry { String name; Ast_Proc *proc; };
 // The tests of D3, in load order: the program scope's, then each of the
 // project's own modules' (PROJECT/module.rig when project->own_module names
 // it; PROJECT/modules/NAME when NAME has no line in project->dependencies),
-// named NAME for the program's, MODULE.NAME for a module's, and PATH:NAME
-// when another entry has the same name.
+// named NAME for the program's, MODULE.NAME for a module's, and PATH:NAME,
+// or MODULE.PATH:NAME, when another entry has the same name.
 //
 // The modules are taken in the order the program first reached them
 // (Ast_File.scopes), each module's tests in load order; a module's
 // module.rig is compared with those two paths by the loader's rules
-// (load_same_file). PATH is d's path of the test's file. The names are in
-// the arena; the array is the caller's to free (array_free).
+// (load_same_file). PATH is the path of the test's file, as d has it,
+// relative to the project's directory (the main file's, with no project)
+// for the program's, and to the module's directory for a module's, its
+// names separated by '/' on every system. The names are in the arena; the
+// array is the caller's to free (array_free).
 //
 // only_scope, when it isn't negative, is rig test's module mode: the tests
 // of that scope alone, whoever's module it is, named MODULE.NAME.
