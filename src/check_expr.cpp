@@ -105,6 +105,12 @@ static String written_proc_name(Checker *c, Ast_Name *name, Ast_Proc *proc) {
     return ast_written_as(c->file, c->arena, name, proc, proc->name);
 }
 
+// A test (spec 7.14) used as a value or called, anywhere: only rig test runs it.
+static void report_test_used(Checker *c, Ast_Name *name, Ast_Proc *proc) {
+    diag_error(c->diag, name->pos, "'" STR_FMT "' is a test (#test): only rig test runs it",
+               STR_ARG(written_proc_name(c, name, proc)));
+}
+
 Ast *check_named_decl(Checker *c, Ast *e) {
     name_module_member(c, e);
     return e->kind == AST_NAME ? lookup_name(c, (Ast_Name *)e, nullptr) : nullptr;
@@ -1225,6 +1231,11 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
             diag_error(c->diag, name->pos, "'main' can't be a value: it's where the program starts");
             return nullptr;
         }
+        // A test (spec 7.14) is run by rig test alone, never by a program.
+        if (proc->is_test) {
+            report_test_used(c, name, proc);
+            return nullptr;
+        }
         // A #compiler procedure (spec 7.9) has no code in any module, so it
         // has no address: only a direct call, which the compiler does, can
         // name it. Preload's __runtime_error is one the compiler doesn't do,
@@ -1521,6 +1532,7 @@ static bool check_callee(Checker *c, Ast_Call *call) {
         if (decl->kind == AST_PROC) {
             name->decl = decl;
             call->proc = (Ast_Proc *)decl;
+            if (call->proc->is_test) report_test_used(c, name, call->proc);
             return true;
         }
         if (decl->kind == AST_BUILTIN) {
@@ -1533,6 +1545,7 @@ static bool check_callee(Checker *c, Ast_Call *call) {
         t = name->type = check_named(c, name, decl, &through);
         if (decl->kind == AST_CONST && ((Ast_Const *)decl)->proc) {
             call->proc = ((Ast_Const *)decl)->proc;
+            if (call->proc->is_test) report_test_used(c, name, call->proc);
             return true;
         }
         if (t && t->kind != TYPE_PROC) {

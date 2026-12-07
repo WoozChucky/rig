@@ -1,0 +1,6 @@
+tests/errors/test_parameter_type.rig:7:22: error: a test's parameter is a *Test_State, Testing's, not a '*int'
+    wrong_pointee :: (t: *int) #test { }
+                         ^
+tests/errors/test_parameter_type.rig:9:18: error: a test's parameter is a *Test_State, Testing's, not a '*Test_State'
+    own_state :: (t: *Test_State) #test { }
+                     ^

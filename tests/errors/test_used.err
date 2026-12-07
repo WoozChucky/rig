@@ -1,0 +1,12 @@
+tests/errors/test_used.rig:7:6: error: 'test_a' is a test (#test): only rig test runs it
+    X :: test_a;
+         ^
+tests/errors/test_used.rig:9:6: error: 'test_a' is a test (#test): only rig test runs it
+    #run test_a(null);
+         ^
+tests/errors/test_used.rig:12:5: error: 'test_a' is a test (#test): only rig test runs it
+        test_a(null);
+        ^
+tests/errors/test_used.rig:13:10: error: 'test_a' is a test (#test): only rig test runs it
+        f := test_a;
+             ^

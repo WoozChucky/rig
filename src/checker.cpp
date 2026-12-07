@@ -4249,6 +4249,42 @@ static void check_signature_params(Checker *c, Ast_Proc *proc, s32 base) {
     }
 }
 
+// Whether t is a *Test_State of a module named Testing, the one a test's own
+// scope sees (spec 7.14): a pointer to a struct so named, declared in a file
+// of a scope so named.
+static bool is_testing_state_pointer(Checker *c, Type *t) {
+    if (!t || t->kind != TYPE_POINTER || !t->pointee || t->pointee->kind != TYPE_STRUCT) return false;
+    Ast_Struct *decl = t->pointee->decl;
+    if (!decl || !string_eq(t->pointee->name, str("Test_State"))) return false;
+    s32 scope = ast_scope_of(c->file, decl->pos.file);
+    return scope > 0 && scope < c->file->scopes.count && string_eq(c->file->scopes[scope].name, str("Testing"));
+}
+
+// What a #test procedure may be (spec 7.14): Rig's own, not C's, not generic,
+// not the program's main, taking one *Test_State, Testing's, and returning
+// nothing. Each refusal is said once, at the #test unless it says otherwise;
+// the signature's, at the name, leaves the parameter's type unsaid.
+static void check_test_signature(Checker *c, Ast_Proc *proc) {
+    if (proc->is_generic) {
+        diag_error(c->diag, proc->test_pos, "a test can't be generic");
+        return;
+    }
+    if (proc->is_c_call) diag_error(c->diag, proc->test_pos, "a test is Rig's own: it takes no '#c_call'");
+    if (proc->is_program_main) {
+        diag_error(c->diag, proc->test_pos, "'main' can't be a test: it's where the program starts");
+        return;
+    }
+    if (proc->params.count != 1 || proc->results.count != 0 || proc->params[0]->is_variadic) {
+        diag_error(c->diag, proc->pos, "a test takes one parameter, a *Test_State, and returns nothing");
+        return;
+    }
+    Ast_Param *param = proc->params[0];
+    if (param->type && !is_testing_state_pointer(c, param->type)) {
+        diag_error(c->diag, param->type_expr->pos, "a test's parameter is a *Test_State, Testing's, not a '" STR_FMT "'",
+                   STR_ARG(type_name(c->arena, param->type)));
+    }
+}
+
 // A signature's check (resolve_signature): its parameters' types
 // (check_signature_params), unless an operator's were checked ahead of the
 // rest (check_operator_params), then its results' and the rest.
@@ -4355,6 +4391,7 @@ static bool resolve_signature(Checker *c, Ast_Proc *proc) {
     } else {
         check_signature(c, proc, outer);
     }
+    if (proc->is_test && !proc->instance) check_test_signature(c, proc);
     proc->had_errors |= c->diag->error_count != errors;
     // An operator's declaration (spec 7.13) has rules of its own, which
     // read what the signature's check said (had_errors), and then its name

@@ -1,0 +1,6 @@
+// A test can't be generic (spec 7.14).
+#import "Testing";
+
+generic_test :: (t: *Test_State, x: $T) #test { }
+
+main :: () { }

@@ -1,0 +1,11 @@
+// A test's parameter is Testing's *Test_State (spec 7.14): not another
+// pointer, and not a struct of that name the program declares itself.
+#import "Testing";
+
+Test_State :: struct {}
+
+wrong_pointee :: (t: *int) #test { }
+
+own_state :: (t: *Test_State) #test { }
+
+main :: () { }

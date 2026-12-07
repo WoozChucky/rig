@@ -1,0 +1,14 @@
+// A test is run by rig test alone (spec 7.14): calling it, taking it as a
+// value, a constant naming it and a #run calling it are each refused.
+#import "Testing";
+
+test_a :: (t: *Test_State) #test { }
+
+X :: test_a;
+
+#run test_a(null);
+
+main :: () {
+    test_a(null);
+    f := test_a;
+}
