@@ -1234,7 +1234,7 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
         // code and, with Preload, taking C's argc and argv (lower.cpp, spec
         // 7.4), none of which its type, (), says: a call through a value of
         // it would call it as the wrong function. A direct call knows.
-        if (proc->is_program_main) {
+        if (proc->is_program_main || proc->is_displaced_main) {
             diag_error(c->diag, name->pos, "'main' can't be a value: it's where the program starts");
             return nullptr;
         }
@@ -1583,11 +1583,13 @@ static bool check_callee(Checker *c, Ast_Call *call) {
 static const char *PUSH_A_CONTEXT = "as in push_context default_context { ... }";
 
 // Whether a direct call of proc passes the context (spec 7.10): it has a
-// body and is neither #c_call nor main (lower.cpp's takes_context says the
-// same). A foreign or #compiler procedure takes none. False without Preload,
-// whose programs have no context.
+// body and is neither #c_call nor main, rig test's displaced one included
+// (Ast_Proc.is_displaced_main; lower.cpp's takes_context says the same). A
+// foreign or #compiler procedure takes none. False without Preload, whose
+// programs have no context.
 static bool needs_a_context(Checker *c, Ast_Proc *proc) {
-    return c->file->context_type && proc->body && !proc->is_c_call && !proc->is_program_main;
+    return c->file->context_type && proc->body && !proc->is_c_call && !proc->is_program_main &&
+           !proc->is_displaced_main;
 }
 
 // Whether a call through a value of procedure type t does: t isn't #c_call.

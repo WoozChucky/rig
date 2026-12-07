@@ -1,0 +1,18 @@
+#import "Basic";
+#import "Testing";
+
+// rig test's main takes the place of this one, which keeps main's rules:
+// it starts with the default context, whatever it's marked (spec 7.6), so
+// it may print, as it may in rig build's program, and a test may call it.
+test_a :: (t: *Test_State) #test {
+    expect(t, true);
+}
+
+test_calls_main :: (t: *Test_State) #test {
+    main();
+    expect(t, true);
+}
+
+main :: () #c_call {
+    print("main\n");
+}

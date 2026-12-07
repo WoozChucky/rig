@@ -1,0 +1,9 @@
+#import "Testing";
+
+// rig test's main takes the place of this one, but what rig build says of
+// it, rig test says too.
+test_a :: (t: *Test_State) #test {
+    expect(t, true);
+}
+
+main :: (n: int) {}

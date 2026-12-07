@@ -1,0 +1,3 @@
+main.rig:9:1: error: 'main' must take no arguments and return nothing
+    main :: (n: int) {}
+    ^

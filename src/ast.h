@@ -313,6 +313,12 @@ struct Ast_Proc : Ast {
                                       // where the program starts, set by the checker (checker.cpp's
                                       // declare_top_level) on the one that has the name; a module's main is
                                       // an ordinary procedure
+    bool is_displaced_main;           // in rig test's program (Ast_File.made_main), the program scope's own
+                                      // main, which the made main takes the place of: never where the program
+                                      // starts, nor C's main, but main's rules on context still hold for it, as
+                                      // in rig build's program (spec 7.6, 7.14): it starts with the default
+                                      // context whatever it's marked, takes none from its callers, and can't be a
+                                      // value or be called by a #run. Set by the checker with is_program_main
     bool is_generic;                  // a parameter declares a type parameter, $T, or is baked, $T: Type or
                                       // $N: int (spec 7.11): set by the parser; cleared on an instance's
                                       // copy, whose T and N are bound

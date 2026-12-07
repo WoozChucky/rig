@@ -304,7 +304,7 @@ static bool walk_expression(Reach *r, Ast *e) {
             return true;
         }
         if (!call->proc) break;  // through a procedure value: its callee is walked as any value
-        if (call->proc->is_program_main) {
+        if (call->proc->is_program_main || call->proc->is_displaced_main) {
             diag_error(r->c->diag, r->at, "main is where the program starts; %s can't call it", r->who);
             return false;
         }

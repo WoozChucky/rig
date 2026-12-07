@@ -1253,11 +1253,12 @@ enum Context_Source : u8 {
 // body, and is neither #c_call (C calls it with none) nor main (C's entry
 // point, which starts with the default context). False without Preload.
 // main is the program scope's (Ast_Proc.is_program_main), as declare_proc
-// decides; a module's main is an ordinary procedure. (The checker's
-// needs_a_context says the same.)
+// decides, or rig test's displaced one (Ast_Proc.is_displaced_main); a
+// module's main is an ordinary procedure. (The checker's needs_a_context
+// says the same.)
 static bool takes_context(Lowering *l, Ast_Proc *proc) {
     return l->context_type && !proc->is_foreign && !proc->is_compiler && !proc->is_c_call &&
-           !proc->is_program_main;
+           !proc->is_program_main && !proc->is_displaced_main;
 }
 
 // Whether procedure `proc`'s IR takes C's argc and argv, an i32 and a ptr
@@ -5770,12 +5771,15 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
     String outer_context = l->diag->context;
     l->diag->context = source->instance ? source->instance->context : String{};
     // Where the body's context comes from (spec 7.10): main and a run's
-    // procedure start with the default one, even a main marked #c_call; a
-    // procedure that takes it (takes_context) is given its caller's; a
-    // #c_call procedure, which C calls with none, and every procedure of a
-    // program without Preload, have none.
+    // procedure start with the default one, even a main marked #c_call, and
+    // so does rig test's displaced main (Ast_Proc.is_displaced_main), which
+    // saves no command line, as it isn't C's main; a procedure that takes it
+    // (takes_context) is given its caller's; a #c_call procedure, which C
+    // calls with none, and every procedure of a program without Preload,
+    // have none.
+    bool starts_context = is_run || l->is_entry || source->is_displaced_main;
     Context_Source from = !l->context_type          ? CONTEXT_NONE
-                          : is_run || l->is_entry   ? CONTEXT_STARTUP
+                          : starts_context           ? CONTEXT_STARTUP
                           : takes_context(l, source) ? CONTEXT_PARAM
                                                      : CONTEXT_NONE;
     l->context = -1;

@@ -3664,8 +3664,9 @@ static void check_body(Checker *c, Ast_Proc *proc) {
     // A body is code that runs, so context is in it (spec 7.10); but C
     // calls a #c_call procedure with no context, so outside its pushes its
     // body has none (spec 7.6). main starts with Preload's
-    // default_context, whatever it's marked.
-    bool is_main = proc->is_program_main;
+    // default_context, whatever it's marked, and so does the program's own
+    // main in rig test's program (Ast_Proc.is_displaced_main).
+    bool is_main = proc->is_program_main || proc->is_displaced_main;
     c->in_code = true;
     c->contextless = proc->is_c_call && !is_main;
     // An instance's body sees its bindings (spec 7.11), declared in its
@@ -5593,6 +5594,7 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         // may have set it before the main was made).
         if (decl->kind == AST_PROC && scope == 0 && string_eq(name, str("main"))) {
             ((Ast_Proc *)decl)->is_program_main = !c->file->made_main;
+            ((Ast_Proc *)decl)->is_displaced_main = c->file->made_main != nullptr;
         }
         // Preload's Type_Info and Any (spec 3.16), which type_info(T) and
         // the conversion to Any need: a struct of that name in Preload's
@@ -6218,16 +6220,18 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // that. A #compiler refused in another module, or in the program, says
     // nothing of what the program meant, so main is still needed there.
     // rig test's program starts at the main it made (Ast_File.made_main),
-    // right by construction: the program's own main, if any, is an ordinary
-    // procedure there, and none is needed. So too when rig test couldn't
-    // make it (Ast_File.test_program), with no Testing on the program's
-    // side, say: what's wrong is said otherwise, never that main is needed.
+    // right by construction, so none is needed: the program's own main, if
+    // any, is no longer where the program starts there, though it keeps
+    // main's rules on context (Ast_Proc.is_displaced_main) and is told what
+    // rig build would tell it, so rig test accepts what rig build does. So
+    // too when rig test couldn't make it, or made none, the program having
+    // no tests (Ast_File.test_program): what's wrong is said otherwise,
+    // never that main is needed.
     bool meant_to_build = c.refused_compiler;
     Ast *main_decl = declared_in_scope(&c, 0, 0, str("main"), VISIBILITY_EXPORT);
-    if (file->made_main || file->test_program) {
-        // Nothing to say: see above.
-    } else if (!main_decl || main_decl->kind != AST_PROC) {
-        if (!lost_a_name && !c.lost_a_file && !ast_is_build_program(file) && !meant_to_build) {
+    if (!main_decl || main_decl->kind != AST_PROC) {
+        if (!file->made_main && !file->test_program && !lost_a_name && !c.lost_a_file &&
+            !ast_is_build_program(file) && !meant_to_build) {
             diag_error(d, {0, 1, 1}, "a procedure called 'main' is needed");
         }
     } else if (!((Ast_Proc *)main_decl)->is_broken) {
