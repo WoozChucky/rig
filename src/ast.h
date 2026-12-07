@@ -434,6 +434,15 @@ struct Ast_Instance {
     String context;            // the chain an error inside it is followed by (check_generic.cpp's
                                // instance_context), made the first time it's entered (enter_instance);
                                // empty until then
+    // A procedure's, for `rig build` to leave out what only tests reach (spec
+    // 7.14): users holds each procedure whose body made or reused it through
+    // a call (check_instance), a #test, another instance's procedure or any
+    // other, each once, and a null where the call was in no body (a global's
+    // value, a default); test_only is worked out once the program is checked
+    // (checker.cpp's mark_test_only): it has users, and every one is a #test
+    // or the procedure of a test_only instance.
+    Array<Ast_Proc *> users;
+    bool test_only;
 };
 
 // A variable: `x : T = e;`, `x := e;` (its type is e's), `x : T;` (zeroed)
@@ -1166,6 +1175,8 @@ struct Ast_File {
     Array<Ast_If_Directive *> ifs;  // the #ifs written at a file's top level (not nested in a branch),
                                     // in source order, file by file in load order
     bool lost_a_file;
+    bool testing;           // the program is `rig test`'s (spec 7.14): lowering keeps the #test procedures, and
+                            // the instances only they reach, that `rig build` leaves out; false by default
     bool reaches_compiler;  // the loader added the Compiler module's module.rig (by #import or #load, or as the
                             // main file or a workspace's further file)
     Position compiler_pos;  // the #import or #load that first named it; its own 1:1 when it is the main file or a

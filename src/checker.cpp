@@ -6000,6 +6000,33 @@ static void withdraw_at_exit(void *checker) {
     withdraw_repeated_not_a_type((Checker *)checker, 0);
 }
 
+// Which instances only tests reach (Ast_Instance.test_only, spec 7.14): those
+// with users, all of them #tests or procedures of instances found so, a
+// fixpoint, since an instance a test_only one calls is only reached by tests
+// too, but one `main` also calls, or a global's value, or no call at all
+// (no users), is kept. Starts from every instance with users and drops the
+// ones with another kind of user until none is dropped.
+static void mark_test_only(Ast_File *file) {
+    Array<Ast_Instance *> &instances = file->instances;
+    for (s64 i = 0; i < instances.count; i++) instances[i]->test_only = instances[i]->users.count > 0;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (s64 i = 0; i < instances.count; i++) {
+            Ast_Instance *inst = instances[i];
+            if (!inst->test_only) continue;
+            for (s64 u = 0; u < inst->users.count && inst->test_only; u++) {
+                Ast_Proc *user = inst->users[u];
+                bool from_tests = user && (user->is_test || (user->instance && user->instance->test_only));
+                if (!from_tests) {
+                    inst->test_only = false;
+                    changed = true;
+                }
+            }
+        }
+    }
+}
+
 bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     s64 errors_before = d->error_count;
     s64 said_before = d->messages.count;  // the messages said before, a decider's among them
@@ -6152,6 +6179,7 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             if (proc->body && proc->body_resolve == RESOLVE_NOT_YET) check_body(&c, proc);
         }
     }
+    mark_test_only(file);
     // The C parts named before their layouts were known, every struct now
     // laid out: one of size 0, or holding one, is refused, as it would have
     // been then.

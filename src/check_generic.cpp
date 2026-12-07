@@ -2091,6 +2091,15 @@ Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *
     if (inferred) {
         Ast_Instance *inst = find_instance(generic->instances, bindings);
         if (!inst) inst = make_instance(c, generic, bindings, called_at);
+        // Who calls it, for `rig build` to leave out what only tests reach
+        // (ast.h's Ast_Instance.users): the procedure whose body this call
+        // is in, null outside any body.
+        if (inst) {
+            Ast_Proc *user = c->in_code ? c->proc : nullptr;
+            bool known = false;
+            for (s64 i = 0; i < inst->users.count && !known; i++) known = inst->users[i] == user;
+            if (!known) array_add(&inst->users, user);
+        }
         // An instance whose signature had errors, said where it was made,
         // stays cached, so they're said once; the calls with its bindings
         // get no type, the first one's too, and say nothing more. One

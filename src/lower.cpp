@@ -5980,11 +5980,16 @@ Ir_Module *ir_lower(Ast_File *f, Diagnostics *d, Arena *a, bool bounds_checks, T
     // numbered first (proc_index), so a relocation can name one.
     // A generic procedure has none (spec 7.11): its instances do, after
     // the program's own procedures, in the order the checker made them.
+    // `rig build` leaves out each #test and each instance only tests reach
+    // (spec 7.14); nothing else names them, since no call or use of a test is
+    // allowed, so they get no symbol either.
     Array<Ast_Proc *> procs = {};
     for (s64 i = 0; i < f->procs.count; i++) {
-        if (!f->procs[i]->is_generic) array_add(&procs, f->procs[i]);
+        if (!f->procs[i]->is_generic && (f->testing || !f->procs[i]->is_test)) array_add(&procs, f->procs[i]);
     }
-    for (s64 i = 0; i < f->instances.count; i++) array_add(&procs, f->instances[i]->proc);
+    for (s64 i = 0; i < f->instances.count; i++) {
+        if (f->testing || !f->instances[i]->test_only) array_add(&procs, f->instances[i]->proc);
+    }
     // Every symbol first (symbol_of), so a base two declarations share is
     // numbered in load order, a global's and a procedure's alike: the
     // declarations, file by file, then the instances, in the order made.
@@ -5993,10 +5998,15 @@ Ir_Module *ir_lower(Ast_File *f, Diagnostics *d, Arena *a, bool bounds_checks, T
     Array<Ast *> declarations = ast_declarations(f);
     for (s64 i = 0; i < declarations.count; i++) {
         Ast *decl = declarations[i];
-        if ((decl->kind == AST_PROC && !((Ast_Proc *)decl)->is_generic) || decl->kind == AST_VAR) symbol_of(&l, decl);
+        if (decl->kind == AST_PROC && (((Ast_Proc *)decl)->is_generic || (!f->testing && ((Ast_Proc *)decl)->is_test))) {
+            continue;
+        }
+        if (decl->kind == AST_PROC || decl->kind == AST_VAR) symbol_of(&l, decl);
     }
     array_free(&declarations);
-    for (s64 i = 0; i < f->instances.count; i++) symbol_of(&l, f->instances[i]->proc);
+    for (s64 i = 0; i < f->instances.count; i++) {
+        if (f->testing || !f->instances[i]->test_only) symbol_of(&l, f->instances[i]->proc);
+    }
     for (s64 i = 0; i < procs.count; i++) {
         Ast *node = procs[i];
         table_put(&l.proc_index, declaration_key(&l, &node, true), (s32)i);

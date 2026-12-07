@@ -3774,6 +3774,65 @@ static Ir_Module *lower_program(Arena *a, String path, Ast_File **tree, bool pre
     return m;
 }
 
+// The IR rig build makes of `text`, a program importing rig's own Testing
+// (for the *Test_State a #test takes), written under `name` in the loader's
+// test directory; empty when it doesn't check.
+static String build_ir(Arena *a, const char *name, const char *text) {
+    String dir = load_test_directory(a, name);
+    write_source(a, dir, "main.rig", text);
+    Ast_File *tree = nullptr;
+    Ir_Module *m = lower_program(a, str(in_directory(a, dir, "main.rig")), &tree);
+    CHECK(m != nullptr);
+    return m ? ir_print(a, m) : String{};
+}
+
+TEST(build_lowers_no_test) {
+    // spec 7.14: rig build leaves out each #test, and the instance only a
+    // test calls.
+    Arena a = arena_make();
+    String ir = build_ir(&a, "build_lowers_no_test",
+                         "#import \"Testing\";\n"
+                         "twice :: (x: $T) -> T { return x + x; }\n"
+                         "test_a :: (t: *Test_State) #test { y := twice(1.5); }\n"
+                         "main :: () { }\n");
+    CHECK(ir.count > 0);
+    CHECK(contains(ir, "@main"));
+    CHECK(!contains(ir, "test_a"));
+    CHECK(!contains(ir, "twice"));
+    arena_free(&a);
+}
+
+TEST(build_keeps_an_instance_main_uses) {
+    Arena a = arena_make();
+    String ir = build_ir(&a, "build_keeps_an_instance_main_uses",
+                         "#import \"Testing\";\n"
+                         "twice :: (x: $T) -> T { return x + x; }\n"
+                         "test_a :: (t: *Test_State) #test { y := twice(1.5); }\n"
+                         "main :: () { z := twice(2.5); }\n");
+    CHECK(ir.count > 0);
+    CHECK(!contains(ir, "test_a"));
+    CHECK(contains(ir, "@twice"));
+    arena_free(&a);
+}
+
+TEST(build_keeps_an_instance_reused_after_a_test) {
+    // The test makes outer(float) and so inner(float) first, both only from
+    // the test as yet; main, checked after it, calls outer(float) again, so
+    // both stay.
+    Arena a = arena_make();
+    String ir = build_ir(&a, "build_keeps_an_instance_reused_after_a_test",
+                         "#import \"Testing\";\n"
+                         "inner :: (x: $T) -> T { return x; }\n"
+                         "outer :: (x: $T) -> T { return inner(x); }\n"
+                         "test_a :: (t: *Test_State) #test { y := outer(1.5); }\n"
+                         "main :: () { z := outer(2.5); }\n");
+    CHECK(ir.count > 0);
+    CHECK(!contains(ir, "test_a"));
+    CHECK(contains(ir, "@outer"));
+    CHECK(contains(ir, "@inner"));
+    arena_free(&a);
+}
+
 TEST(lower_records_every_source) {
     // Issue #112: a program of several files has a source for each, in
     // load order, Position.file's numbering: its absolute path and the MD5
@@ -3871,12 +3930,15 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
         if (!m) continue;
         lowered++;
         // The program's procedures as lowering numbers them: the tree's but
-        // the generic ones, then the instances of those (spec 7.11).
+        // the generic ones, then the instances of those (spec 7.11), but
+        // the #tests and the instances only they reach (spec 7.14).
         Array<Ast_Proc *> sources = {};
         for (s64 k = 0; k < tree->procs.count; k++) {
-            if (!tree->procs[k]->is_generic) array_add(&sources, tree->procs[k]);
+            if (!tree->procs[k]->is_generic && !tree->procs[k]->is_test) array_add(&sources, tree->procs[k]);
         }
-        for (s64 k = 0; k < tree->instances.count; k++) array_add(&sources, tree->instances[k]->proc);
+        for (s64 k = 0; k < tree->instances.count; k++) {
+            if (!tree->instances[k]->test_only) array_add(&sources, tree->instances[k]->proc);
+        }
         for (s64 k = 0; k < m->procs.count; k++) {
             Ir_Proc *p = m->procs[k];
             bool from_source = p->source_name.count > 0;
