@@ -908,6 +908,20 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     return true;
 }
 
+// The console control handler while os_run_attached waits. Ctrl+C and
+// Ctrl+Break reach every process on the console, the program included, which
+// decides what they do to it; this process, if it ended at once (the
+// default), would end the program with it (the job's
+// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), before a handler of the program's
+// own could finish. So they're left to the program, and rig ends when it
+// does, with its status, as on Linux. Closing the console, logging off and
+// shutting down aren't: the default ends this process, and the job the
+// program. A handler routine rather than SetConsoleCtrlHandler(nullptr,
+// TRUE), which the program would inherit.
+static BOOL WINAPI leave_stop_to_program(DWORD event) {
+    return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT;
+}
+
 bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
     RIG_ASSERT(argv.count > 0);
     fflush(stdout);
@@ -976,7 +990,9 @@ bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
         ResumeThread(process.hThread);
     }
     CloseHandle(process.hThread);
+    SetConsoleCtrlHandler(leave_stop_to_program, TRUE);
     WaitForSingleObject(process.hProcess, INFINITE);
+    SetConsoleCtrlHandler(leave_stop_to_program, FALSE);
     DWORD code = 0;
     GetExitCodeProcess(process.hProcess, &code);
     CloseHandle(process.hProcess);

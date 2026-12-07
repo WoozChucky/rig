@@ -213,10 +213,12 @@ bool os_run(Arena *a, Array<String> argv, Process_Result *result);
 // on Linux, 128 plus the signal that ended it, as a shell does. This
 // process's own stdout and stderr are flushed first. The program doesn't
 // outlive this process: on Windows it runs in a job that ends it, and what
-// it started, when this process ends, however it ends; on Linux SIGINT,
-// SIGTERM and SIGHUP are passed on to it while it runs (a SIGKILL can't be:
-// an editor ends this process's group, which the program is in). False
-// only when the program couldn't be started.
+// it started, when this process ends, however it ends, while a Ctrl+C or a
+// Ctrl+Break at the console, which reaches the program too, is left to it
+// (this process ends when it does); on Linux SIGINT, SIGTERM and SIGHUP are
+// passed on to it while it runs (a SIGKILL can't be: an editor ends this
+// process's group, which the program is in). False only when the program
+// couldn't be started.
 bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code);
 
 // The program's arguments, argv[0] included, as UTF-8. On Linux that's

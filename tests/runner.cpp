@@ -199,8 +199,9 @@
 // (expect_no_lock_above), which rig would take for its project's. Each is
 // reported as tests/test/NAME. Then rig test of a test that never ends,
 // stopped once it runs, whose test program must end too
-// (rig_test_stopped_test), and `rig test modules/Testing`, Testing's own
-// tests (testing_own_tests_test).
+// (rig_test_stopped_test); on Windows one whose test program handles a
+// Ctrl+Break sent to rig and to it (rig_test_break_test); and `rig test
+// modules/Testing`, Testing's own tests (testing_own_tests_test).
 //
 // After tests/test, tests/projects: each subdirectory NAME is a project,
 // with its rig.lock, and the modules it needs, its own module.rig when the
@@ -5210,6 +5211,113 @@ static String rig_test_stopped_test(Arena *a, String rig) {
 #endif
     return why;
 }
+
+#ifdef _WIN32
+// A test that ends with Ctrl+Break, which it sends to every process on its
+// console, rig included, as Ctrl+Break or Ctrl+C at a terminal is sent;
+// its own handler takes its time, then writes a line and ends the program
+// with status 3: rig_test_break_test's.
+static const char *BREAK_TEST =
+    "#import \"Testing\";\n"
+    "\n"
+    "SetConsoleCtrlHandler :: (handler: (u32) -> s32 #c_call, add: s32) -> s32 #foreign libc;\n"
+    "GenerateConsoleCtrlEvent :: (event: u32, group: u32) -> s32 #foreign libc;\n"
+    "Sleep :: (milliseconds: u32) #foreign libc;\n"
+    "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+    "fflush :: (file: *void) -> s32 #foreign libc;\n"
+    "exit :: (status: s32) #foreign libc;\n"
+    "\n"
+    "on_break :: (event: u32) -> s32 #c_call {\n"
+    "    Sleep(300);\n"
+    "    printf(\"handler ran\\n\");\n"
+    "    fflush(null);\n"
+    "    exit(3);\n"
+    "    return 1;\n"
+    "}\n"
+    "\n"
+    "test_break :: (t: *Test_State) #test {\n"
+    "    SetConsoleCtrlHandler(on_break, 1);\n"
+    "    GenerateConsoleCtrlEvent(1, 0);  // CTRL_BREAK_EVENT, to the whole console\n"
+    "    x := 0;\n"
+    "    while true { x += 1; }\n"
+    "}\n";
+
+// `rig test` of BREAK_TEST, in .build/tests/test_break, in a console of its
+// own, hidden, its output going to out.txt and err.txt there. The Ctrl+Break
+// is the program's to handle: its handler must run to its end, and rig end
+// when the program does, with its status, 3 (spec 10.1), rather than end at
+// once, ending the program with it. Within TIMEOUT seconds, or rig is ended
+// (and the program with it: it's in rig's job). {} when it holds,
+// otherwise why not.
+static String rig_test_break_test(Arena *a, String rig) {
+    String dir = str(".build/tests/test_break");
+    os_remove_tree(dir);
+    if (!os_make_directories(dir)) return string_printf(a, "couldn't make " STR_FMT, STR_ARG(dir));
+    if (!os_write_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(dir)), str(BREAK_TEST))) {
+        return string_printf(a, "couldn't write " STR_FMT "/main.rig", STR_ARG(dir));
+    }
+    String out_path = string_printf(a, STR_FMT "/out.txt", STR_ARG(dir));
+    String err_path = string_printf(a, STR_FMT "/err.txt", STR_ARG(dir));
+    SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
+    HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0,
+                               nullptr);
+    HANDLE out = CreateFileW(to_wide(a, out_path), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, 0, nullptr);
+    HANDLE err = CreateFileW(to_wide(a, err_path), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, 0, nullptr);
+    auto close_files = [&]() {
+        HANDLE files[3] = {input, out, err};
+        for (HANDLE h : files) {
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        }
+    };
+    if (input == INVALID_HANDLE_VALUE || out == INVALID_HANDLE_VALUE || err == INVALID_HANDLE_VALUE) {
+        close_files();
+        return string_printf(a, "couldn't open NUL, or make " STR_FMT "'s out.txt and err.txt", STR_ARG(dir));
+    }
+    String rig_path = os_absolute_path(a, rig);
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    startup.hStdInput = input;
+    startup.hStdOutput = out;
+    startup.hStdError = err;
+    Array<u8> line = {};
+    append_quoted(&line, rig_path);
+    for (const char *c = " test main.rig"; *c; c++) array_add(&line, (u8)*c);
+    wchar_t *command_line = to_wide(a, {line.data, line.count});
+    array_free(&line);
+    PROCESS_INFORMATION process = {};
+    BOOL started = CreateProcessW(to_wide(a, rig_path), command_line, nullptr, nullptr, TRUE, CREATE_NEW_CONSOLE,
+                                  nullptr, to_wide(a, dir), &startup, &process);
+    close_files();
+    if (!started) return string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(rig), STR_ARG(os_error_message(a)));
+    CloseHandle(process.hThread);
+    String why = {};
+    if (WaitForSingleObject(process.hProcess, (DWORD)TIMEOUT * 1000) == WAIT_TIMEOUT) {
+        TerminateProcess(process.hProcess, 1);
+        WaitForSingleObject(process.hProcess, INFINITE);
+        why = string_printf(a, "rig test didn't end within %d seconds", TIMEOUT);
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hProcess);
+    String got_out = {}, got_err = {};
+    os_read_file(a, out_path, &got_out);
+    os_read_file(a, err_path, &got_err);
+    String expected = str("test_break ... handler ran\n");
+    if (why.count) return with_stderr(a, why, got_err);
+    if (code != 3) {
+        return with_stderr(a,
+                           string_printf(a, "rig test exited with " STR_FMT ", not the program's 3; its stdout: " STR_FMT,
+                                         STR_ARG(exit_code_text(a, (s32)code)), STR_ARG(got_out)),
+                           got_err);
+    }
+    if (got_err.count) return with_stderr(a, str("rig test wrote to stderr"), got_err);
+    got_out = normalise_newlines(a, got_out);  // its C runtime writes \r\n
+    if (!string_eq(got_out, expected)) return first_difference(a, "stdout", expected, got_out);
+    return {};
+}
+#endif
 
 // tests/build/optimised_c's programs, NAME.rig and NAME.out (but its
 // build.rig), are copies of tests/run's, built optimised there: each must
@@ -12500,6 +12608,9 @@ int main(int argc, char **argv) {
     build_directory_tests(&a, rig, &passed, &failed);
     rig_test_cases(&a, rig, &passed, &failed);
     report("rig test, stopped, stops its test program", rig_test_stopped_test(&a, rig), &passed, &failed);
+#ifdef _WIN32
+    report("rig test leaves Ctrl+Break to its test program", rig_test_break_test(&a, rig), &passed, &failed);
+#endif
     report("rig test modules/Testing runs Testing's own tests", testing_own_tests_test(&a, rig), &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
