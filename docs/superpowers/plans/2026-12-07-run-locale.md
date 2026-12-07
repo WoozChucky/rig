@@ -421,6 +421,21 @@ Small C++ probes were built with the pinned `clang++ -O2 -fms-runtime-lib=static
 
 - [ ] **Step 8: Release builds on both hosts** (`build.bat release`, `./build.sh release`), with the three test commands each: all pass.
 
+## After review
+
+The independent review of PR #299 found one regression and three nits, all fixed on the branch:
+
+1. **A run's `exit` printed the diagnostics in the run's locale.** `exit` inside a run ends the process before `interp_run` switches back, so `print_at_exit` (and `os_exit_through_ucrtbase`, which reaches it through `_cexit`) ran in the program's locale. On a Windows console UCRT converts what it writes from the locale's code page to the console's whenever `LC_CTYPE` isn't `"C"` (`write_requires_double_translation_nolock`, `ucrt/lowio/write.cpp`, which reads the thread's locale, not the global one), so `// café` in a diagnostic came out `// cafÃ©` after `setlocale(0, "de-DE")`; pipes and files were unaffected. `print_at_exit` now calls `os_c_locale_for_compiler()` first. Test: `interpret_mode_prints_exit_diagnostics_outside_the_runs_locale` (Windows) runs `--interpret` in a console of its own, without a window, under the new helper `unit-tests --console-capture`, which reads back what the console shows; it fails without the fix with `cafÃ©`. Decision 4's last bullet no longer holds for the exit path.
+2. **Every run cost about 0.6 µs on Windows, with or without `setlocale`.** The compiler's global locale changes only through `interp_setlocale`: a run's `_wsetlocale` and a library's own `setlocale` are `ucrtbase.dll`'s, which the thread switches don't touch. So a flag, set by the wrapper's first change (`os_c_locale_will_change`, which also turns the thread's own locale off right then, as `os_c_locale_for_run` skipped it) and cleared by `os_c_locale_reset`, gates both switches. `os_c_locale_reset` still resets `ucrtbase.dll`'s locale every time. Linux keeps switching always: its `setlocale` is glibc's, unwrapped, which a library's C shares, and the switch costs a few ns. The unit test now also sets the locale in a fresh interpreter, whose runs start unswitched; without the wrapper's switch, it, `tests/run/locale_while_compiling` and the console test fail. Measured, release builds, `rig build` of 20,000 `C_i :: #run f(i);` (the report's `#run` line, four builds each): 37.3-38.5 ms before, 24.3-27.1 ms after; `rig check` 112-114 ms before, 101-106 ms after. With a first `#run` that sets `LC_NUMERIC` to `"de-DE"`, 45.1-47.0 ms: about 1 µs a run once switching.
+3. Two comment lines rewrapped (`modules/Basic/wide.rig`, `interp_setlocale`'s comment).
+4. The missing-copy note in the unit test says the checks fail, or the process fails fast, at either optimisation level.
+
+From the polish list:
+
+5. **On Linux, the C library's reasons during a run were translated by the run's `LC_MESSAGES`** (`strerror`, `dlerror`), contradicting spec 10.8's "never sees that locale". `os_error_message` now uses `strerror_l` with the compiler's `"C"` `locale_t`, and `os_load_library` reads `dlerror` under `uselocale` of it (`dlopen` itself stays in the thread's locale: it runs the library's constructors). Not testable here: no host has glibc's translations installed. Spec 10.8 says so, and that the exit diagnostics are written in `"C"`.
+6. `interp_test_value` is `interp_test_value_in` in an interpreter of its own; the two sit together at the top of `test_interp.cpp`.
+7. Comments: `interp_run`'s sentence, `interp_setlocale`'s ("made before the compiler's setlocale is called", "each accepts the composite string the other returns"), and `interp.h`'s short line.
+
 ## Settled by the maintainer
 
 1. **Option (a) made safe:** `setlocale` and `localeconv` go to the compiler's own copies (with `setlocale` also setting ucrtbase.dll's on Windows), and the compiler's thread is switched to the program's locale only while its compile-time code runs, and back to its own "C" locale after, on both hosts.
