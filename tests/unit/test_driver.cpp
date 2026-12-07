@@ -15,7 +15,7 @@
 #ifdef _WIN32
 #include <io.h>  // _chmod, for copy_libraries_onto_itself; _dup and _dup2, for test_line_said
 #else
-#include <unistd.h>  // dup and dup2, for test_line_said
+#include <unistd.h>  // dup and dup2, for test_line_said; symlink, for written_clash_follows_links
 #endif
 #include <sys/stat.h>  // chmod, _S_IREAD
 
@@ -1029,7 +1029,7 @@ TEST(written_clash_says_each_pair) {
     // Each kind of file over each kind an earlier workspace wrote, said
     // with both kinds; copy over copy of a different file in #270's words,
     // and of the same file no clash. The paths don't exist, so they are
-    // compared by their text made absolute.
+    // compared by where they would be written (written_place).
     Arena a = arena_make();
     String dir = driver_test_directory(&a, "written_clash_says_each_pair");
     Array<Written_File> earlier = written(
@@ -1104,8 +1104,8 @@ TEST(written_clash_compares_files) {
     // One file is one however its path is written; distinct files are
     // distinct. D/out/x is there, as an earlier workspace's program is
     // once it has built, and D/out/sub isn't, so on Linux, where the
-    // system walks each name, D/out/sub/../x has no file id, and only the
-    // paths' text made absolute knows it as D/out/x.
+    // system walks each name, D/out/sub/../x has no file id, and only
+    // where it would be written (written_place) knows it as D/out/x.
     Arena a = arena_make();
     String dir = driver_test_directory(&a, "written_clash_compares_files");
     driver_test_write(&a, dir, "out/x", str("one's program"));
@@ -1146,6 +1146,39 @@ TEST(written_clash_compares_files) {
     array_free(&earlier);
     arena_free(&a);
 }
+
+#ifndef _WIN32
+TEST(written_clash_follows_links) {
+    // A path through a link reaches the link's target, its part that isn't
+    // there yet too. With alias a link to out, alias/new/../x has no file
+    // id while alias/new isn't made, though make_executable_directory makes
+    // it, which is out/new, before the linker writes alias/new/../x, which
+    // is out/x. And on Linux .. after a link is its target's parent, not
+    // the link's: with inner a link to out/in, inner/../y is out/y, not y,
+    // and inner/../../y is y.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "written_clash_follows_links");
+    driver_test_write(&a, dir, "out/x", str("one's program"));
+    driver_test_write(&a, dir, "out/in/z", str("a file"));
+    CHECK(symlink("out", string_cstr(&a, string_printf(&a, STR_FMT "/alias", STR_ARG(dir)))) == 0);
+    CHECK(symlink("out/in", string_cstr(&a, string_printf(&a, STR_FMT "/inner", STR_ARG(dir)))) == 0);
+    Array<Written_File> earlier =
+        written(&a, dir, str("one"), {{WRITTEN_PROGRAM, "out/x", nullptr}, {WRITTEN_PDB, "y", nullptr}});
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "alias/new/../x", nullptr}}), {}),
+              "its program 'D/alias/new/../x' would replace the program of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "inner/../y", nullptr}}), {}), "none");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "inner/../../y", nullptr}}), {}),
+              "its program 'D/inner/../../y' would replace the PDB of workspace 'one'");
+    // A program's own files, neither there yet, one through the link.
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "out/new/q", nullptr}, {WRITTEN_COPY, "alias/new/q", "lib/a.so"}}),
+                    {}),
+              "the library copy 'D/alias/new/q' would replace the program");
+    array_free(&earlier);
+    arena_free(&a);
+}
+#endif
 
 #ifdef _WIN32
 // ---------------------------------------------------------------------------

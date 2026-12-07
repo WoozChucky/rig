@@ -1056,27 +1056,44 @@ static Array<Written_File> program_writes(Arena *a, String executable, Array<Lin
     return list;
 }
 
+// Where the system would write the file at `path`, an absolute path in its
+// own form (os_absolute_path: on Linux with its ".." left in), as the path
+// that reaches it with every link on the way followed, in the arena. Its
+// longest leading part that is there is followed by the system
+// (os_real_path); the names after it, which make_executable_directory
+// makes as directories, are added by their text, each ".." taking away the
+// name before it. So on Linux, with alias a link to out, alias/new/../x is
+// out/x before alias/new is made, as the system takes it once it is, and
+// with inner a link to out/in, inner/../x is out/x, not x.
+static String written_place(Arena *a, String path) {
+    u64 id[3];
+    if (os_file_id(path, id)) return os_real_path(a, path);
+    String directory = path_directory(path, HOST_IS_WINDOWS);
+    if (!directory.count || string_eq(directory, path)) return path;
+    String name = path_last_name(path, HOST_IS_WINDOWS);
+    String place = written_place(a, directory);
+    if (string_eq(name, str(".."))) return path_directory(place, HOST_IS_WINDOWS);
+    if (!name.count || string_eq(name, str("."))) return place;
+    return path_join(a, place, name);
+}
+
 // Whether paths x and y, each from the directory rig runs in, would be
 // written as one file. First as load_same_file knows a file: by its id
 // (os_file_id) when both are there, so an earlier workspace's file, which
 // is there, is known however either path is written (./out/x, a link to
 // it, on Windows OUT\X); else by its path made absolute with its case
-// folded. Failing that, by both paths made absolute (path_absolute) and
-// folded (os_fold_case), their text alone: a path the system can't follow
-// as written names no file there yet, though its text names one that is.
-// On Linux, which walks every name of a path, out/new/../x has no id while
-// out/new isn't made, though out/x is there, and
-// make_executable_directory makes out/new before the linker writes
-// out/new/../x, which is out/x. Its one false match is a link to a
-// directory followed by .., link/../x, which the system takes to the
-// link's target's parent: that refuses a build, never writes over a file,
-// and it is how the loader takes a file with no id too.
+// folded. Failing that, by where each would be written (written_place),
+// its case folded (os_fold_case): a path the system can't follow as
+// written names no file there yet, though it reaches one that is once its
+// directories are made. On Linux, which walks every name of a path,
+// out/new/../x has no id while out/new isn't made, though out/x is there,
+// and make_executable_directory makes out/new before the linker writes
+// out/new/../x, which is out/x.
 static bool same_written_path(Arena *a, String x, String y) {
     if (load_same_file(x, y)) return true;
-    String directory = os_current_directory(a);
-    String absolute_x = os_fold_case(a, path_absolute(a, directory, x, HOST_IS_WINDOWS));
-    String absolute_y = os_fold_case(a, path_absolute(a, directory, y, HOST_IS_WINDOWS));
-    return string_eq(absolute_x, absolute_y);
+    String place_x = os_fold_case(a, written_place(a, os_absolute_path(a, x)));
+    String place_y = os_fold_case(a, written_place(a, os_absolute_path(a, y)));
+    return string_eq(place_x, place_y);
 }
 
 // Whether a file of `own`, those a program will write (program_writes),
