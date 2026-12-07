@@ -108,10 +108,6 @@
 // (a/hello.rig, b/hello.rig) share .build/hello.o: one at a time, they're
 // fine; at the same time, one could link the other's object.
 
-#ifdef _WIN32
-#include <fcntl.h>  // _O_BINARY, write_bytes
-#include <io.h>     // _setmode
-#endif
 #include "build_report.h"
 #include "compiler_module.h"
 #include "library.h"
@@ -1495,29 +1491,15 @@ static bool test_module_is_given(Compilation *c, const Test_Target *target, Stri
     return true;  // not found: the loader's error is the one to say
 }
 
-// `bytes` to `file` as they are: the program already wrote its own line
-// breaks, which a text-mode stream on Windows would write twice over.
-static void write_bytes(FILE *file, String bytes) {
-    fflush(file);
-#ifdef _WIN32
-    int mode = _setmode(_fileno(file), _O_BINARY);
-#endif
-    fwrite(bytes.data, 1, (size_t)bytes.count, file);
-    fflush(file);
-#ifdef _WIN32
-    _setmode(_fileno(file), mode);
-#endif
-}
-
 // rig test's steps on c, in order, for `target`, its tests filtered by
 // `filter` (when given): the program is loaded as rig build loads it, the
 // tests collected (test_collect), and, when there are any, the made main
 // added (test_add_main) and the program checked, built to
 // .build/NAME-test (NAME the main file's, or the module's), and run in the
 // current directory with the filter as its only argument; its status is
-// rig test's (0, 1, 101). Its output is passed on as it wrote it, stdout
-// and then stderr. A load error stops it as rig build's does, and so does
-// a program with errors (1). No tests: said, nothing is built, status 0.
+// rig test's (0, 1, 101). It writes to rig's own stdout and
+// stderr as it goes (os_run_attached). A load error stops it as rig build's
+// does, and so does a program with errors (1). No tests: said, nothing is built, status 0.
 // A Testing that test_add_main couldn't use leaves the checker's error,
 // or, if it finds none, status 1.
 static int test_steps(Compilation *c, const Test_Target *target, String given, String filter, bool have_filter,
@@ -1567,17 +1549,17 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
     Array<String> argv = {};
     array_add(&argv, os_absolute_path(a, executable));
     if (have_filter) array_add(&argv, filter);
-    Process_Result ran = {};
-    bool started = os_run(a, argv, &ran);
+    // Attached to rig's own stdout and stderr, so each test's name is seen
+    // as it's written: the one a hang or a crash stops at (spec 10.1).
+    s32 exit_code = 0;
+    bool started = os_run_attached(a, argv, &exit_code);
     array_free(&argv);
     if (!started) {
         fprintf(stderr, "rig: error: cannot run '" STR_FMT "': " STR_FMT "\n", STR_ARG(executable),
                 STR_ARG(os_error_message(a)));
         return 1;
     }
-    write_bytes(stdout, ran.out);
-    write_bytes(stderr, ran.err);
-    return ran.exit_code;
+    return exit_code;
 }
 
 // rig test's command line: the words after "test", TARGET [FILTER]

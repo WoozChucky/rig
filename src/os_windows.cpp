@@ -908,6 +908,49 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     return true;
 }
 
+bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
+    RIG_ASSERT(argv.count > 0);
+    fflush(stdout);
+    fflush(stderr);
+    Array<u8> line = {};
+    for (s64 i = 0; i < argv.count; i++) {
+        if (i) array_add(&line, (u8)' ');
+        append_quoted(&line, argv[i]);
+    }
+    wchar_t *command_line = to_wide(a, {line.data, line.count});
+    array_free(&line);
+    // The program's standard handles are ours, which CreateProcessW passes
+    // on only when they're inheritable.
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    HANDLE handles[3] = {startup.hStdInput, startup.hStdOutput, startup.hStdError};
+    for (HANDLE h : handles) {
+        if (h && h != INVALID_HANDLE_VALUE) SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    }
+    // A path (either slash) is the application name as it is; a bare name
+    // is searched for in the PATH, as run_process has it.
+    bool is_path = false;
+    for (s64 i = 0; i < argv[0].count; i++) {
+        if (argv[0].data[i] == '/' || argv[0].data[i] == '\\') is_path = true;
+    }
+    wchar_t *application = is_path ? to_wide(a, argv[0]) : nullptr;
+    PROCESS_INFORMATION process = {};
+    if (!CreateProcessW(application, command_line, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) {
+        return os_fail();
+    }
+    CloseHandle(process.hThread);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hProcess);
+    *exit_code = (s32)code;
+    return true;
+}
+
 bool os_run_with_input(Arena *a, Array<String> argv, String directory, s32 seconds, String input,
                        Process_Result *result) {
     return run_process(a, argv, directory, seconds, input, false, false, result);

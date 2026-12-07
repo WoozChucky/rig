@@ -678,6 +678,28 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     return true;
 }
 
+bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
+    RIG_ASSERT(argv.count > 0);
+    fflush(stdout);
+    fflush(stderr);
+    char **cargv = arena_new_array<char *>(a, argv.count + 1);
+    for (s64 i = 0; i < argv.count; i++) cargv[i] = (char *)string_cstr(a, argv[i]);
+    // No file actions: the program keeps our descriptors 0, 1 and 2, and
+    // stays in our process group, so Ctrl-C in the terminal reaches it too.
+    pid_t pid;
+    int spawn_error = posix_spawnp(&pid, cargv[0], nullptr, nullptr, cargv, environ);
+    if (spawn_error) {
+        os_last_error = spawn_error;
+        return false;
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return os_fail();
+    }
+    *exit_code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
+    return true;
+}
+
 bool os_run_with_input(Arena *a, Array<String> argv, String directory, s32 seconds, String input,
                        Process_Result *result) {
     return run_process(a, argv, directory, seconds, input, false, false, result);
