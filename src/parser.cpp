@@ -2456,7 +2456,7 @@ static bool parse_generic_modify(Parser *p, Ast_Modify **modify) {
 }
 
 // procedure = '(' [params] ')' ['->' (type {',' type} | '(' type {',' type} ')')]
-//               ({'#c_call' | '#no_abc' | '#symmetric'} [modify] block | '#foreign' IDENT [STRING] ';'
+//               ({'#c_call' | '#no_abc' | '#symmetric' | '#test'} [modify] block | '#foreign' IDENT [STRING] ';'
 //                | '#compiler' ';')
 // params    = param {',' param} [',' '..']
 //
@@ -2523,7 +2523,13 @@ static bool parse_generic_modify(Parser *p, Ast_Modify **modify) {
 // float) -> Vec2 #symmetric { ... }", at it. And it is Rig's own, a
 // procedure a use of the operator calls: #foreign, #compiler or #c_call
 // after its signature is "an operator takes no '#foreign'" (or
-// '#compiler', '#c_call'), at the directive.
+// '#compiler', '#c_call', '#test'), at the directive.
+//
+// #test (spec 7.14) marks a procedure a test, `t :: (s: *Test_State) #test {
+// ... }`, written once, among #c_call and #no_abc in any order ("'#test' is
+// written twice"). A test has a body, so #foreign or #compiler after it is "a
+// test has a body: it takes no '#foreign'" (or '#compiler'), at the #test
+// (Ast_Proc.test_pos). What a test's signature may be is the checker's to say.
 //
 // proc is the procedure being declared, its name and place set, at its
 // signature's '('.
@@ -2567,7 +2573,8 @@ static Ast_Proc *parse_procedure_rest(Parser *p, Ast_Proc *proc) {
 
     for (Token *t = peek(p); t->kind == TOKEN_DIRECTIVE; t = peek(p)) {
         bool c_call = is_directive(t, "c_call");
-        if (proc->op != TOKEN_EOF && (c_call || is_directive(t, "foreign") || is_directive(t, "compiler"))) {
+        if (proc->op != TOKEN_EOF &&
+            (c_call || is_directive(t, "foreign") || is_directive(t, "compiler") || is_directive(t, "test"))) {
             diag_error(p->diag, t->pos, "an operator takes no '#" STR_FMT "'", STR_ARG(t->text));
             return nullptr;
         }
@@ -2587,14 +2594,16 @@ static Ast_Proc *parse_procedure_rest(Parser *p, Ast_Proc *proc) {
             advance(p);
             continue;
         }
-        if (c_call || is_directive(t, "no_abc")) {
-            bool *marked = c_call ? &proc->is_c_call : &proc->no_bounds_checks;
+        if (c_call || is_directive(t, "no_abc") || is_directive(t, "test")) {
+            bool test = is_directive(t, "test");
+            bool *marked = c_call ? &proc->is_c_call : test ? &proc->is_test : &proc->no_bounds_checks;
             if (*marked) {
                 diag_error(p->diag, t->pos, "'#" STR_FMT "' is written twice", STR_ARG(t->text));
                 return nullptr;
             }
             *marked = true;
             if (c_call) proc->c_call_pos = t->pos;
+            if (test) proc->test_pos = t->pos;
             advance(p);
             continue;
         }
@@ -2621,6 +2630,10 @@ static Ast_Proc *parse_procedure_rest(Parser *p, Ast_Proc *proc) {
         bool compiler = is_directive(t, "compiler");
         if (!compiler && !string_eq(t->text, str("foreign"))) {
             diag_error(p->diag, t->pos, "unknown directive '#" STR_FMT "'", STR_ARG(t->text));
+            return nullptr;
+        }
+        if (proc->is_test) {
+            diag_error(p->diag, proc->test_pos, "a test has a body: it takes no '#" STR_FMT "'", STR_ARG(t->text));
             return nullptr;
         }
         if (proc->no_bounds_checks) {

@@ -82,6 +82,128 @@ check('every JSON file parses', () => {
     }
 });
 
+// `test` is a task command too: `rig test FILE`, where FILE is a .rig file or
+// a module's folder; it builds the tests and runs them, with no run of the
+// program after it.
+check('a rig task with command test runs `rig test FILE`, for a file and for a module folder', async () => {
+    loadExtension();
+    await withDebugging(async (dir, folder, file) => {
+        for (const target of ['sort.rig', 'modules/geo']) {
+            stub.taskOutput = '';
+            let ended = false;
+            const listener = vscodeStub.tasks.onDidEndTask(() => (ended = true));
+            const given = { definition: { type: 'rig', command: 'test', file: target }, scope: folder, name: 'mine' };
+            await vscodeStub.tasks.executeTask(activated.taskProvider.resolveTask(given));
+            await until('rig test to end', () => ended);
+            listener.dispose();
+            assert.ok(stub.taskOutput.includes(`${process.execPath} test ${target.split('/').join(path.sep)}`), `the task said:\n${stub.taskOutput}`);
+            assert.ok(!stub.taskOutput.includes(' build '), `the task built:\n${stub.taskOutput}`);
+        }
+    });
+});
+
+// A test that writes its program's process id to pid.txt, a line, and then
+// never ends.
+const HUNG_TEST = `#import "Basic";
+#import "Testing";
+
+#if OS == .WINDOWS {
+    process_id :: () -> u32 #foreign libc "GetCurrentProcessId";
+} else {
+    process_id :: () -> s32 #foreign libc "getpid";
+}
+
+test_hangs :: (t: *Test_State) #test {
+    write_entire_file("pid.txt", tprint("{}\\n", process_id()));
+    x := 0;
+    while true { x += 1; }
+}
+
+main :: () {}
+`;
+
+// Whether the process `pid` is running: signal 0 asks without sending one.
+function running(pid) {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (e) {
+        return e.code === 'EPERM';
+    }
+}
+
+// A test task whose test hangs, stopped by Ctrl+C in its terminal or by
+// closing it, ends, and so does the program rig test runs, rather than run
+// on holding the output, and the task with it, forever. With the real rig:
+// on Windows the extension ends rig alone, and rig, ended, ends the program
+// it runs; elsewhere rig.compilerPath names a script that starts rig
+// without exec, as it may, so the extension must end the process group it
+// started (endProcess), the script, rig and the program.
+check('stopping a test task ends the test program too, and the task', async () => {
+    const rig = realRig();
+    loadExtension();
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'rig-vscode-check-'));
+    let pid = 0;
+    let terminal = null;
+    try {
+        for (const how of ['Ctrl+C', 'closing the terminal']) {
+            const dir = path.join(scratch, how === 'Ctrl+C' ? 'interrupted' : 'closed');
+            fs.mkdirSync(dir);
+            const file = path.join(dir, 'hang.rig');
+            fs.writeFileSync(file, HUNG_TEST);
+            reset();
+            stub.compilerPath = rig;
+            if (process.platform !== 'win32') {
+                stub.compilerPath = path.join(dir, 'rig');
+                fs.writeFileSync(stub.compilerPath, `#!/bin/sh\n'${rig}' "$@"\nexit $?\n`, { mode: 0o755 });
+            }
+            const folder = fakeFolder(dir);
+            stub.folders = [folder];
+            stub.document = savedDocument(file);
+            terminal = null;
+            let status = null;
+            stub.taskRunner = async (task, execution) => {
+                terminal = await task.execution.callback(task.definition);
+                terminal.onDidWrite((text) => (stub.taskOutput += text));
+                terminal.onDidClose((code) => (status = code));
+                terminal.open();
+                return execution;
+            };
+            const given = { definition: { type: 'rig', command: 'test', file: 'hang.rig' }, scope: folder, name: 'hang' };
+            await vscodeStub.tasks.executeTask(activated.taskProvider.resolveTask(given));
+            // rig builds the test program first, which takes a few seconds.
+            const pidFile = path.join(dir, 'pid.txt');
+            const started = () => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').endsWith('\n');
+            for (let waited = 0; !started(); waited += 50) {
+                if (waited > 60000 || (terminal && status !== null)) assert.fail(`${how}: the test didn't start:\n${stub.taskOutput}`);
+                await sleep(50);
+            }
+            pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+            assert.ok(pid > 0 && running(pid), `${how}: pid.txt says ${pid}`);
+            if (how === 'Ctrl+C') terminal.handleInput('\x03');
+            else terminal.close();
+            // The task's process ends once nothing holds its output open: a
+            // closed terminal says nothing more, an interrupted one its status.
+            await until(`${how}: the task to end`, () => terminal.child === null);
+            if (how === 'Ctrl+C') await until(`${how}: the task's status`, () => status !== null);
+            await until(`${how}: the test program to end`, () => !running(pid));
+            pid = 0;
+        }
+    } finally {
+        // After a failure, nothing is left running, nor the scratch
+        // directory, whose removal (on Windows a program just ended may hold
+        // its file a moment longer) hides no failure.
+        if (terminal) terminal.close();
+        if (pid && running(pid)) process.kill(pid);
+        for (let waited = 0; pid && running(pid) && waited < 5000; waited += 50) await sleep(50);
+        try {
+            fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+        } catch (e) {
+            console.log(`      couldn't remove ${scratch}: ${e.message}`);
+        }
+    }
+});
+
 // --- The problem matcher ---------------------------------------------------
 
 // The `$rig` problem matcher's one pattern, as package.json declares it.
@@ -197,6 +319,17 @@ check('the problem matcher reads every diagnostic of tests/errors', () => {
     }
 });
 
+// A failed check of a #test (`rig test`) is printed as a compile error is.
+check('the problem matcher reads the line of a failed test check', () => {
+    assert.deepStrictEqual(match('main.rig:53:5: error: expected 8, got 9'), {
+        file: 'main.rig',
+        line: 53,
+        column: 5,
+        severity: 'error',
+        message: 'expected 8, got 9',
+    });
+});
+
 check('the problem matcher reads a Windows path with a drive letter', () => {
     assert.deepStrictEqual(match('C:\\x\\y.rig:3:5: error: unknown identifier \'putz\''), {
         file: 'C:\\x\\y.rig',
@@ -218,6 +351,34 @@ check('the problem matcher reads a runtime error', () => {
         severity: 'error',
         message: 'division by zero',
     });
+});
+
+// Under rig test, Testing writes a test's name, `NAME ... `, to stdout before
+// the test runs, and a runtime error that ends it goes to stderr: a task's
+// terminal shows the two as one line, whose file is what follows the name,
+// a relative path or a Windows one, for a program's test or a module's
+// (geo.test_area), or one named by its file (sub/a.rig:test_x). The line
+// tests/test/crash expects, its stdout's last line and stderr's first, is
+// read too.
+check('the problem matcher reads a test\'s runtime error after the test\'s name', () => {
+    assert.deepStrictEqual(match('test_null ... main.rig:12:6: runtime error: null pointer dereference'), {
+        file: 'main.rig',
+        line: 12,
+        column: 6,
+        severity: 'error',
+        message: 'null pointer dereference',
+    });
+    assert.strictEqual(match('test_x ... C:\\p\\main.rig:12:6: runtime error: division by zero').file, 'C:\\p\\main.rig');
+    assert.strictEqual(match('geo.test_area ... C:\\p\\modules\\geo\\module.rig:3:5: runtime error: x').file,
+        'C:\\p\\modules\\geo\\module.rig');
+    assert.strictEqual(match('sub/a.rig:test_x ... sub/a.rig:7:2: runtime error: x').file, 'sub/a.rig');
+    assert.strictEqual(matchRuntime('test_null ... main.rig:12:6: runtime error: overflow').file, 'main.rig');
+    const crash = path.join(root, 'tests', 'test', 'crash');
+    const out = fs.readFileSync(path.join(crash, 'expected.out'), 'utf8').replace(/\r\n/g, '\n').split('\n');
+    const err = fs.readFileSync(path.join(crash, 'expected.err'), 'utf8').replace(/\r\n/g, '\n').split('\n');
+    const line = out[out.length - 1] + err[0];
+    assert.match(line, /^test_crashes \.\.\. main\.rig:/);
+    assert.deepStrictEqual(match(line), { file: 'main.rig', line: 10, column: 12, severity: 'error', message: 'index 3 is out of bounds (count 3)' });
 });
 
 check('the problem matcher reads a warning, and not rig\'s own errors', () => {
@@ -1272,6 +1433,7 @@ check('the snippets are the expected ones, written in Rig\'s syntax', () => {
         var: '${1:name} : ${2:int} = ${3:0};',
         let: '${1:name} := $0;',
         const: '${1:NAME} :: $0;',
+        test: 'test_${1:name} :: (t: *Test_State) #test {\n\t$0\n}',
     };
     const byPrefix = {};
     for (const s of Object.values(readJson('snippets/rig.json'))) {
@@ -2829,7 +2991,7 @@ check('every task type in package.json has a provider in extension.js', () => {
     assert.deepStrictEqual(registered('registerTaskProvider'), ['rig']);
     // The values tasks.json may give `command`; extension.js handles each.
     const source = read('extension.js');
-    assert.deepStrictEqual(definitions[0].properties.command.enum, ['build', 'run']);
+    assert.deepStrictEqual(definitions[0].properties.command.enum, ['build', 'run', 'test']);
     for (const command of definitions[0].properties.command.enum) {
         assert.ok(source.includes(`'${command}'`), `extension.js never mentions the task command '${command}'`);
     }
@@ -3823,6 +3985,28 @@ check('the tasks use $rig-runtime while rig.check is on, $rig when it is off', (
             assert.strictEqual(task.problemMatchers, expected, `rig.check ${setting}: ${task.name}`);
         }
     }
+});
+
+// A test task's failed checks are `PATH:LINE:COL: error: MESSAGE` lines,
+// which the live check never shows: its matcher is $rig, which reads them,
+// whatever rig.check says.
+check('a test task uses $rig, which reads a failed check, with rig.check on or off', () => {
+    loadExtension();
+    reset();
+    for (const setting of ['onType', 'onSave', 'off']) {
+        stub.check = setting;
+        const given = { definition: { type: 'rig', command: 'test', file: 'main.rig' }, scope: undefined, name: 'tests' };
+        const task = activated.taskProvider.resolveTask(given);
+        assert.strictEqual(task.problemMatchers, '$rig', `rig.check ${setting}`);
+    }
+    assert.deepStrictEqual(match('main.rig:16:40: error: expected 3, got 2'), {
+        file: 'main.rig',
+        line: 16,
+        column: 40,
+        severity: 'error',
+        message: 'expected 3, got 2',
+    });
+    assert.strictEqual(matchRuntime('main.rig:16:40: error: expected 3, got 2'), null);
 });
 
 // --- The live check, with a stand-in compiler -------------------------------

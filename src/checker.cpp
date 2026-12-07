@@ -3664,8 +3664,9 @@ static void check_body(Checker *c, Ast_Proc *proc) {
     // A body is code that runs, so context is in it (spec 7.10); but C
     // calls a #c_call procedure with no context, so outside its pushes its
     // body has none (spec 7.6). main starts with Preload's
-    // default_context, whatever it's marked.
-    bool is_main = proc->is_program_main;
+    // default_context, whatever it's marked, and so does the program's own
+    // main in rig test's program (Ast_Proc.is_displaced_main).
+    bool is_main = proc->is_program_main || proc->is_displaced_main;
     c->in_code = true;
     c->contextless = proc->is_c_call && !is_main;
     // An instance's body sees its bindings (spec 7.11), declared in its
@@ -4249,6 +4250,52 @@ static void check_signature_params(Checker *c, Ast_Proc *proc, s32 base) {
     }
 }
 
+// Whether t is a *Test_State of a module named Testing, the one a test's own
+// scope sees (spec 7.14): a pointer to a struct so named, declared in a file
+// of a scope so named.
+static bool is_testing_state_pointer(Checker *c, Type *t) {
+    if (!t || t->kind != TYPE_POINTER || !t->pointee || t->pointee->kind != TYPE_STRUCT) return false;
+    Ast_Struct *decl = t->pointee->decl;
+    if (!decl || !string_eq(t->pointee->name, str("Test_State"))) return false;
+    s32 scope = ast_scope_of(c->file, decl->pos.file);
+    return scope > 0 && scope < c->file->scopes.count && string_eq(c->file->scopes[scope].name, str("Testing"));
+}
+
+// Whether `proc` is the program scope's main (spec 7.4): where the program
+// starts (Ast_Proc.is_program_main), or, in rig test's program, the
+// program's own main, which the made main (Ast_File.made_main) takes the
+// place of, and which, as in rig build, can't be a test.
+static bool is_programs_main(Checker *c, Ast_Proc *proc) {
+    if (proc->is_program_main) return true;
+    return c->file->made_main && proc != c->file->made_main && string_eq(proc->name, str("main")) &&
+           check_scope_of(c, proc->pos.file) == 0;
+}
+
+// What a #test procedure may be (spec 7.14): Rig's own, not C's, not generic,
+// not the program's main, taking one *Test_State, Testing's, and returning
+// nothing. Each refusal is said once, at the #test unless it says otherwise;
+// the signature's, at the name, leaves the parameter's type unsaid.
+static void check_test_signature(Checker *c, Ast_Proc *proc) {
+    if (proc->is_generic) {
+        diag_error(c->diag, proc->test_pos, "a test can't be generic");
+        return;
+    }
+    if (proc->is_c_call) diag_error(c->diag, proc->test_pos, "a test is Rig's own: it takes no '#c_call'");
+    if (is_programs_main(c, proc)) {
+        diag_error(c->diag, proc->test_pos, "'main' can't be a test: it's where the program starts");
+        return;
+    }
+    if (proc->params.count != 1 || proc->results.count != 0 || proc->params[0]->is_variadic) {
+        diag_error(c->diag, proc->pos, "a test takes one parameter, a *Test_State, and returns nothing");
+        return;
+    }
+    Ast_Param *param = proc->params[0];
+    if (param->type && !is_testing_state_pointer(c, param->type)) {
+        diag_error(c->diag, param->type_expr->pos, "a test's parameter is a *Test_State, Testing's, not a '" STR_FMT "'",
+                   STR_ARG(type_name(c->arena, param->type)));
+    }
+}
+
 // A signature's check (resolve_signature): its parameters' types
 // (check_signature_params), unless an operator's were checked ahead of the
 // rest (check_operator_params), then its results' and the rest.
@@ -4355,6 +4402,7 @@ static bool resolve_signature(Checker *c, Ast_Proc *proc) {
     } else {
         check_signature(c, proc, outer);
     }
+    if (proc->is_test && !proc->instance) check_test_signature(c, proc);
     proc->had_errors |= c->diag->error_count != errors;
     // An operator's declaration (spec 7.13) has rules of its own, which
     // read what the signature's check said (had_errors), and then its name
@@ -5462,6 +5510,12 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
     Array<Ast *> named = with_named_imports(c, declarations);
     for (s64 i = 0; i < named.count; i++) {
         Ast *decl = named[i];
+        // rig test's made main (Ast_File.made_main) declares no name: it's
+        // where the program starts, in place of the program's own main.
+        if (decl == c->file->made_main) {
+            c->file->made_main->is_program_main = true;
+            continue;
+        }
         // A broken operator's token is noted, for the uses it might have
         // served to say nothing more (spec 9.2).
         if (decl->kind == AST_PROC && ((Ast_Proc *)decl)->is_broken) {
@@ -5536,8 +5590,11 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
             continue;
         }
         put_top_level(c, decl, name, scope, v);
+        // Not with rig test's made main, which takes its place (a decider
+        // may have set it before the main was made).
         if (decl->kind == AST_PROC && scope == 0 && string_eq(name, str("main"))) {
-            ((Ast_Proc *)decl)->is_program_main = true;
+            ((Ast_Proc *)decl)->is_program_main = !c->file->made_main;
+            ((Ast_Proc *)decl)->is_displaced_main = c->file->made_main != nullptr;
         }
         // Preload's Type_Info and Any (spec 3.16), which type_info(T) and
         // the conversion to Any need: a struct of that name in Preload's
@@ -5963,6 +6020,33 @@ static void withdraw_at_exit(void *checker) {
     withdraw_repeated_not_a_type((Checker *)checker, 0);
 }
 
+// Which instances only tests reach (Ast_Instance.test_only, spec 7.14): those
+// with users, all of them #tests or procedures of instances found so, a
+// fixpoint, since an instance a test_only one calls is only reached by tests
+// too, but one `main` also calls, or a global's value, or no call at all
+// (no users), is kept. Starts from every instance with users and drops the
+// ones with another kind of user until none is dropped.
+static void mark_test_only(Ast_File *file) {
+    Array<Ast_Instance *> &instances = file->instances;
+    for (s64 i = 0; i < instances.count; i++) instances[i]->test_only = instances[i]->users.count > 0;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (s64 i = 0; i < instances.count; i++) {
+            Ast_Instance *inst = instances[i];
+            if (!inst->test_only) continue;
+            for (s64 u = 0; u < inst->users.count && inst->test_only; u++) {
+                Ast_Proc *user = inst->users[u];
+                bool from_tests = user && (user->is_test || (user->instance && user->instance->test_only));
+                if (!from_tests) {
+                    inst->test_only = false;
+                    changed = true;
+                }
+            }
+        }
+    }
+}
+
 bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     s64 errors_before = d->error_count;
     s64 said_before = d->messages.count;  // the messages said before, a decider's among them
@@ -6115,6 +6199,7 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             if (proc->body && proc->body_resolve == RESOLVE_NOT_YET) check_body(&c, proc);
         }
     }
+    mark_test_only(file);
     // The C parts named before their layouts were known, every struct now
     // laid out: one of size 0, or holding one, is refused, as it would have
     // been then.
@@ -6134,10 +6219,19 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // (ast_is_build_program), but saying main is missing would only repeat
     // that. A #compiler refused in another module, or in the program, says
     // nothing of what the program meant, so main is still needed there.
+    // rig test's program starts at the main it made (Ast_File.made_main),
+    // right by construction, so none is needed: the program's own main, if
+    // any, is no longer where the program starts there, though it keeps
+    // main's rules on context (Ast_Proc.is_displaced_main) and is told what
+    // rig build would tell it, so rig test accepts what rig build does. So
+    // too when rig test couldn't make it, or made none, the program having
+    // no tests (Ast_File.test_program): what's wrong is said otherwise,
+    // never that main is needed.
     bool meant_to_build = c.refused_compiler;
     Ast *main_decl = declared_in_scope(&c, 0, 0, str("main"), VISIBILITY_EXPORT);
     if (!main_decl || main_decl->kind != AST_PROC) {
-        if (!lost_a_name && !c.lost_a_file && !ast_is_build_program(file) && !meant_to_build) {
+        if (!file->made_main && !file->test_program && !lost_a_name && !c.lost_a_file &&
+            !ast_is_build_program(file) && !meant_to_build) {
             diag_error(d, {0, 1, 1}, "a procedure called 'main' is needed");
         }
     } else if (!((Ast_Proc *)main_decl)->is_broken) {

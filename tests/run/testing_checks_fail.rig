@@ -1,0 +1,87 @@
+// Every check of Testing, failing once, so that each one's failure, its
+// message and its place, is pinned: a check that never failed would pass
+// every test. expect_equal's deep comparison fails on a tagged union whose
+// member differs under the same tag, a view's element and a resizable
+// array's count, each saying where; a NaN is near nothing; a test that frees
+// what it shouldn't fails as a leaking one does; a skip with no reason is a
+// bare SKIP. The program ends with 1.
+#import "Basic";
+#import "Testing";
+
+Circle :: struct { r: int; }
+Shape :: union #tagged { circle: Circle; side: int; }
+
+test_ordering :: (t: *Test_State) {
+    expect_less(t, 2, 1);
+    expect_less(t, 1.5, 1.5);
+    expect_greater(t, 1, 2);
+    expect_in_range(t, 11, 1, 10);
+    expect_in_range(t, 0, 1, 10);
+    expect_less(t, 1, 2);
+}
+
+test_equality :: (t: *Test_State) {
+    expect_not_equal(t, 3, 3);
+    expect_not_equal(t, "x", "x");
+    expect_equal(t, Shape.{circle = .{1}}, Shape.{circle = .{2}});
+    expect_equal(t, Shape.{side = 1}, Shape.{circle = .{1}});
+    a := int.[1, 2, 3];
+    b := int.[1, 5, 3];
+    va: []int = a;
+    vb: []int = b;
+    expect_equal(t, va, vb);
+    expect_not_equal(t, va, va);
+    r: [..]int;
+    defer array_free(*r);
+    array_add(*r, 1);
+    s: [..]int;
+    defer array_free(*s);
+    array_add(*s, 1);
+    array_add(*s, 2);
+    expect_equal(t, r, s);
+    expect(t, values_equal(va, va), "a view equals itself");
+    expect(t, !values_equal(va, vb), "views with an element apart aren't equal");
+}
+
+test_near :: (t: *Test_State) {
+    zero := 0.0;
+    nan := zero / zero;
+    expect_near(t, nan, 1.0, 0.5);
+    expect_near(t, 1.0, nan, 0.5);
+    expect_near(t, 1.0, 2.0, 0.5);
+}
+
+test_containing :: (t: *Test_State) {
+    expect_contains(t, "hello", "xyz");
+    expect_contains(t, int.[1, 2, 3], 4);
+    expect_not_contains(t, "hello", "ll");
+    expect_not_contains(t, int.[1, 2, 3], 3);
+    expect_count(t, int.[1, 2, 3], 2);
+    expect_count(t, "abc", 1);
+    expect_starts_with(t, "hello", "lo");
+    expect_ends_with(t, "hello", "he");
+    expect(t, false);
+    expect(t, false, "said so");
+    fail(t, "failed on purpose");
+}
+
+test_bad_free :: (t: *Test_State) {
+    p := alloc(8);
+    free(p);
+    free(p);
+}
+
+test_skipped :: (t: *Test_State) {
+    skip(t);
+}
+
+main :: () {
+    test_main(Test.[
+        .{"test_ordering", test_ordering},
+        .{"test_equality", test_equality},
+        .{"test_near", test_near},
+        .{"test_containing", test_containing},
+        .{"test_bad_free", test_bad_free},
+        .{"test_skipped", test_skipped},
+    ]);
+}

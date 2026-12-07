@@ -266,6 +266,7 @@ static void dump_bare(Array<u8> *buffer, Ast *node) {
         dump_results(buffer, proc->results);
         if (proc->is_c_call) out(buffer, " (c_call)");
         if (proc->no_bounds_checks) out(buffer, " (no_abc)");
+        if (proc->is_test) out(buffer, " (test)");            // a test's (spec 7.14)
         if (proc->is_symmetric) out(buffer, " (symmetric)");  // an operator's (spec 7.13)
         if (proc->is_compiler) out(buffer, " (compiler)");
         if (proc->is_foreign) {

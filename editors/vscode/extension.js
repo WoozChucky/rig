@@ -9,7 +9,8 @@
 //   file" runs `rig build FILE`; "run current file" does the same and then,
 //   if the build worked, starts the program. Their output goes through the
 //   problem matcher `$rig`, which puts the compiler's diagnostics in the
-//   Problems panel;
+//   Problems panel; a task of tasks.json may also be "test", which runs
+//   `rig test FILE`;
 // - the commands "Rig: Build Current File" and "Rig: Run Current File"
 //   (rig.buildFile, rig.runFile), which start those same tasks, so a build
 //   shows its output and errors in one place however it was started;
@@ -374,6 +375,7 @@ class RigTerminal {
         this.onDidWrite = this.writeEmitter.event;
         this.onDidClose = this.closeEmitter.event;
         this.child = null;   // the process running now, if any
+        this.grouped = false; // whether it leads a process group (startProcess), rig's do
         this.closed = false; // the user closed the terminal
         this.line = '';      // what's typed for the program, before Enter
     }
@@ -404,13 +406,24 @@ class RigTerminal {
 
     close() {
         this.closed = true;
-        if (this.child) this.child.kill();
+        this.stop();
+    }
+
+    // Ends the running process: rig with its process group (endProcess),
+    // so the program rig test runs, or a rig that rig.compilerPath's script
+    // started, ends with it, and doesn't hold the output open, the task
+    // running on, a hung test's forever (on Windows rig ends the program it
+    // runs itself when it's ended); a program the run task started, alone.
+    stop() {
+        if (!this.child) return;
+        if (this.grouped) endProcess(this.child);
+        else this.child.kill();
     }
 
     async run() {
         const command = this.definition.command;
-        if (command !== 'build' && command !== 'run') {
-            return this.fail(`A rig task's command is 'build' or 'run', not '${command}'.`);
+        if (command !== 'build' && command !== 'run' && command !== 'test') {
+            return this.fail(`A rig task's command is 'build', 'run' or 'test', not '${command}'.`);
         }
         // VS Code runs no task in Restricted Mode; this is in case it ever
         // does, since a build runs rig and a run runs the program.
@@ -460,8 +473,15 @@ class RigTerminal {
         const relative = this.scope && samePath(this.scope.uri.fsPath, cwd) && isInside(file, cwd);
         const argument = relative ? path.relative(cwd, file) : file;
 
+        // rig test builds the file's tests (or a module folder's) and runs
+        // them, in cwd; its failures name a file and a line as a build's do.
+        if (command === 'test') {
+            this.note(`> ${found.compiler} test ${argument}`);
+            return this.finish(await this.spawn(found.compiler, ['test', argument], cwd, true));
+        }
+
         this.note(`> ${found.compiler} build ${argument}`);
-        const built = await this.spawn(found.compiler, ['build', argument], cwd);
+        const built = await this.spawn(found.compiler, ['build', argument], cwd, true);
         if (built !== 0 || command === 'build') return this.finish(built);
 
         const program = programPath(process.platform, file, cwd);
@@ -473,8 +493,9 @@ class RigTerminal {
 
     // Starts a process and copies what it writes, stdout and stderr, to the
     // terminal. Resolves with its exit status, or 1 if it couldn't start or
-    // was killed by a signal (Linux), after saying so.
-    spawn(program, args, cwd) {
+    // was killed by a signal (Linux), after saying so. With `group`, rig's,
+    // it leads a process group of its own (startProcess), which stop() ends.
+    spawn(program, args, cwd, group = false) {
         return new Promise((resolve) => {
             let done = false;
             const end = (status) => {
@@ -490,9 +511,10 @@ class RigTerminal {
                 this.write(`\x1b[31mCouldn't run ${program}: ${e.message}\x1b[0m\n`);
                 end(1);
             };
-            const child = startProcess(program, args, cwd);
+            const child = startProcess(program, args, cwd, group);
             if (child instanceof Error) return couldntRun(child);
             this.child = child;
+            this.grouped = group;
             this.line = '';
             child.stdout.setEncoding('utf8'); // whole UTF-8 characters, even split across reads
             child.stderr.setEncoding('utf8');
@@ -531,7 +553,7 @@ class RigTerminal {
                 child.stdin.end();
             } else if (ch === '\x03') {
                 this.write('^C\n');
-                child.kill();
+                this.stop();
             } else if (ch >= ' ' || ch === '\t') {
                 this.line += ch;
                 this.write(ch);
@@ -543,7 +565,7 @@ class RigTerminal {
 // --- Tasks and commands -----------------------------------------------------
 
 // A task of type rig: `definition` is { type: 'rig', command: 'build' or
-// 'run', file? }. Its terminal is made when it runs, from the definition
+// 'run' or 'test', file? }. Its terminal is made when it runs, from the definition
 // with VS Code's variables replaced. `directory` is where rig runs for a
 // build to debug (debugBuildDirectory), which only the debug provider
 // gives: it's the task's execution's, not part of the definition, which
@@ -553,10 +575,13 @@ class RigTerminal {
 // (the build is the only place the compile errors come from); otherwise
 // `$rig-runtime`, a program's runtime errors alone, since the live check
 // already shows the compile errors and the Problems panel would list each
-// one twice. The setting is the task's workspace folder's.
+// one twice. The setting is the task's workspace folder's. A test task's is
+// `$rig` whatever the setting: a failed check of a test is printed as a
+// compile error is, `PATH:LINE:COL: error: MESSAGE`, which no live check
+// shows, and `$rig-runtime` would miss it.
 function makeTask(definition, scope, name, directory) {
     const execution = new vscode.CustomExecution(async (resolved) => new RigTerminal(resolved, scope, directory));
-    const matcher = checkSetting(scope && scope.uri) === 'off' ? '$rig' : '$rig-runtime';
+    const matcher = definition.command === 'test' || checkSetting(scope && scope.uri) === 'off' ? '$rig' : '$rig-runtime';
     const task = new vscode.Task(definition, scope, name, 'rig', execution, matcher);
     if (definition.command === 'build') task.group = vscode.TaskGroup.Build;
     // Each run starts on a clean terminal, so the output is this run's.

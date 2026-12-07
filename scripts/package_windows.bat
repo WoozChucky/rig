@@ -18,7 +18,7 @@ rem                  folder (spec 10.10); no other command needs it
 rem   clang\include\ clang's own headers (stddef.h, stdarg.h...), which rig
 rem                  bindings gives libclang
 rem   modules\       the modules that ship with rig (Preload, Basic,
-rem                  Compiler, raylib), which rig finds in modules\ beside
+rem                  Compiler, Testing, raylib), which rig finds in modules\ beside
 rem                  rig.exe (spec 2.14); raylib's (spec 10.11) holds its
 rem                  libraries, raylib.lib and raylib.dll, which
 rem                  scripts\get_raylib.bat builds into modules\raylib\lib
@@ -69,6 +69,8 @@ rem     which imports the Compiler module, as rig build try\build.rig, runs
 rem     the game it makes and compares what it prints with game.out;
 rem   - builds tests\run\basic_string.rig, which imports Basic, runs it and
 rem     compares what it prints with basic_string.out;
+rem   - runs rig test on tests\test\pass\main.rig, whose tests import
+rem     Testing and Basic, and compares what it prints with expected.out;
 rem   - writes the bindings of tests\bindings\resource_headers\header.h with
 rem     rig bindings, which loads the archive's libclang.dll and reads clang's
 rem     headers in its clang\include, and looks for ok's line in them;
@@ -79,7 +81,7 @@ rem     with colors.out: its #run calls raylib through the archive's
 rem     raylib.dll while compiling, either way.
 rem Every program imports Preload without asking, hello too, so every build
 rem here finds the archive's modules\, beside its rig.exe: Preload in each,
-rem Compiler, Basic and raylib in theirs.
+rem Compiler, Basic, Testing and raylib in theirs.
 rem
 rem It refuses to pack, before building anything, without raylib's two
 rem libraries in modules\raylib\lib (run scripts\get_raylib.bat first).
@@ -181,6 +183,21 @@ if not "%STATUS%"=="0" (
 )
 "%SystemRoot%\System32\fc.exe" /l "%ROOT%\tests\run\basic_string.out" "%STAGE%\check\basic.txt" >nul || (
     echo package_windows.bat: the packed rig.exe's basic_string doesn't print tests\run\basic_string.out 1>&2
+    goto failed
+)
+
+rem rig test, with the archive's Testing: the test program is built into
+rem .build and run there.
+pushd "%STAGE%\check"
+.\rig.exe test "%ROOT%\tests\test\pass\main.rig" > tested.txt
+set STATUS=%ERRORLEVEL%
+popd
+if not "%STATUS%"=="0" (
+    echo package_windows.bat: the packed rig.exe couldn't test tests\test\pass\main.rig 1>&2
+    goto failed
+)
+"%SystemRoot%\System32\fc.exe" /l "%ROOT%\tests\test\pass\expected.out" "%STAGE%\check\tested.txt" >nul || (
+    echo package_windows.bat: the packed rig.exe's rig test of tests\test\pass\main.rig doesn't print its expected.out 1>&2
     goto failed
 )
 

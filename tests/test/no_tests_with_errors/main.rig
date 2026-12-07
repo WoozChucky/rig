@@ -1,0 +1,5 @@
+// No tests, but an error: rig test says the error, as rig build would,
+// not that there are no tests.
+main :: () {
+    x: int = "s";
+}

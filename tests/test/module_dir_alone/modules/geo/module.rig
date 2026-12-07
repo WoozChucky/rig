@@ -1,0 +1,10 @@
+#import "Testing";
+#import "shapes";
+
+area :: (w: int, h: int) -> int {
+    return w * h + side(0);
+}
+
+test_area :: (t: *Test_State) #test {
+    expect_equal(t, area(3, 4), 12);
+}

@@ -271,6 +271,8 @@ struct Ast_Proc : Ast {
     bool is_foreign;
     Position foreign_pos;       // where #foreign is written
     bool no_bounds_checks;      // #no_abc: its indexing isn't checked against counts (spec 6.5)
+    bool is_test;               // #test: a test `rig test` runs (spec 7.14)
+    Position test_pos;          // where that #test is written
     bool is_c_call;             // #c_call: called the way C calls, so C can call it (spec 7.6); a
                                 // foreign procedure is C's, and isn't marked
     Position c_call_pos;        // where that #c_call is written
@@ -311,6 +313,12 @@ struct Ast_Proc : Ast {
                                       // where the program starts, set by the checker (checker.cpp's
                                       // declare_top_level) on the one that has the name; a module's main is
                                       // an ordinary procedure
+    bool is_displaced_main;           // in rig test's program (Ast_File.made_main), the program scope's own
+                                      // main, which the made main takes the place of: never where the program
+                                      // starts, nor C's main, but main's rules on context still hold for it, as
+                                      // in rig build's program (spec 7.6, 7.14): it starts with the default
+                                      // context whatever it's marked, takes none from its callers, and can't be a
+                                      // value or be called by a #run. Set by the checker with is_program_main
     bool is_generic;                  // a parameter declares a type parameter, $T, or is baked, $T: Type or
                                       // $N: int (spec 7.11): set by the parser; cleared on an instance's
                                       // copy, whose T and N are bound
@@ -432,6 +440,15 @@ struct Ast_Instance {
     String context;            // the chain an error inside it is followed by (check_generic.cpp's
                                // instance_context), made the first time it's entered (enter_instance);
                                // empty until then
+    // A procedure's, for `rig build` to leave out what only tests reach (spec
+    // 7.14): users holds each procedure whose body made or reused it through
+    // a call (check_instance), a #test, another instance's procedure or any
+    // other, each once, and a null where the call was in no body (a global's
+    // value, a default); test_only is worked out once the program is checked
+    // (checker.cpp's mark_test_only): it has users, and every one is a #test
+    // or the procedure of a test_only instance.
+    Array<Ast_Proc *> users;
+    bool test_only;
 };
 
 // A variable: `x : T = e;`, `x := e;` (its type is e's), `x : T;` (zeroed)
@@ -842,6 +859,11 @@ struct Ast_Name : Ast {
     Ast_Load *module;     // J.x: the named import J it's reached through, whose module's public names
                           // alone it's looked up in; null for a name written alone
     Position module_pos;  // J.x: where J is written
+    bool bound;           // decl was set where the name was made, and is what it means wherever it is, never
+                          // looked up (check_expr.cpp's lookup_name): the names of rig test's made main
+                          // (test_build.h's test_add_main), which reach declarations no scope of the main
+                          // file sees. A flag beside decl, not a pointer of its own, so an Ast_Member still
+                          // has room for an Ast_Name
 };
 
 struct Ast_String : Ast {
@@ -1088,6 +1110,9 @@ struct Ast_Scope {
     String name;         // "program", or the module's name
     String imported_as;  // the program's, when a load imports it as a module's (spec 2.14): that module's name
     s32 module_file;     // its module.rig's file index; -1 for the program
+    bool library;        // its module.rig is a locked library's, its tree in the cache or its copy in the
+                         // project's modules/ (load.cpp's module_find), so its files' #imports are that
+                         // library's; false for the program's side's
 };
 
 // A "'X' is not a type" said of constant X where a type is written: X, and
@@ -1164,6 +1189,15 @@ struct Ast_File {
     Array<Ast_If_Directive *> ifs;  // the #ifs written at a file's top level (not nested in a branch),
                                     // in source order, file by file in load order
     bool lost_a_file;
+    bool testing;           // the program is `rig test`'s (spec 7.14): lowering keeps the #test procedures, and
+                            // the instances only they reach, that `rig build` leaves out; false by default.
+                            // Set by test_build.h's test_add_main, with made_main
+    Ast_Proc *made_main;    // rig test's main (test_add_main), in procs but declared in no scope: the
+                            // program's main (Ast_Proc.is_program_main) in place of the program's own,
+                            // which is then an ordinary procedure; null otherwise
+    bool test_program;      // the program is rig test's, which makes a main of its own (spec 7.4, 7.14),
+                            // whether test_add_main could make it or not: the checker never asks it for a
+                            // main. Set by the driver before checking; lowering doesn't read it
     bool reaches_compiler;  // the loader added the Compiler module's module.rig (by #import or #load, or as the
                             // main file or a workspace's further file)
     Position compiler_pos;  // the #import or #load that first named it; its own 1:1 when it is the main file or a

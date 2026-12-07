@@ -1,0 +1,13 @@
+// A test that crashes: its name is already written when the runtime error
+// ends the program (status 101).
+#import "Testing";
+
+test_crash :: (t: *Test_State) {
+    items := int.[1, 2, 3];
+    i := 7;
+    expect_equal(t, items[i], 0);
+}
+
+main :: () {
+    test_main(Test.[.{"test_crash", test_crash}]);
+}

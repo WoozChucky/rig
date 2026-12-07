@@ -1,0 +1,3 @@
+tests/errors/test_generic.rig:4:41: error: a test can't be generic
+    generic_test :: (t: *Test_State, x: $T) #test { }
+                                            ^

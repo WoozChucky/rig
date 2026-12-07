@@ -1,0 +1,5 @@
+test_a ... PASS (1 check)
+test_calls_main ... main
+PASS (1 check)
+
+2 passed, 0 failed, 0 skipped

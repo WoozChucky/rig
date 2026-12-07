@@ -678,6 +678,107 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     return true;
 }
 
+// The program os_run_attached waits for (0 when none), and the last signal
+// asking this process to stop that pass_on_stop was given, which it passes
+// on to the program. Each is written by one side and read by the other in
+// the order that makes sure one of them sends the signal (pass_on_stop and
+// os_run_attached), with sequentially consistent atomics: the handler may
+// run on another thread than the one waiting.
+static int attached_program = 0;
+static int stop_signal = 0;
+
+// SIGINT, SIGTERM and SIGHUP's handler while os_run_attached waits: the
+// signal is passed on to the program, so the program stops when rig is
+// stopped (by an editor ending its task, a CI's timeout, the terminal
+// closing), rather than running on, a hung test forever, holding the
+// output rig was given. rig then ends when the program does: by the
+// signal, when that ended the program, otherwise with its status.
+// Async-signal-safe: atomics and kill.
+static void pass_on_stop(int signal) {
+    __atomic_store_n(&stop_signal, signal, __ATOMIC_SEQ_CST);
+    int program = __atomic_load_n(&attached_program, __ATOMIC_SEQ_CST);
+    if (program > 0) kill(program, signal);
+}
+
+bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
+    RIG_ASSERT(argv.count > 0);
+    fflush(stdout);
+    fflush(stderr);
+    char **cargv = arena_new_array<char *>(a, argv.count + 1);
+    for (s64 i = 0; i < argv.count; i++) cargv[i] = (char *)string_cstr(a, argv[i]);
+    // A stop signal is passed on (pass_on_stop) from before the program
+    // starts until it has ended. One this process ignores (nohup's SIGHUP)
+    // stays ignored, so the program inherits that as it would have:
+    // posix_spawn gives the program the default action for each signal
+    // this process handles, and keeps those it ignores.
+    const int stops[3] = {SIGINT, SIGTERM, SIGHUP};
+    struct sigaction pass = {}, before[3] = {};
+    pass.sa_handler = pass_on_stop;
+    sigemptyset(&pass.sa_mask);
+    pass.sa_flags = SA_RESTART;
+    bool handled[3] = {};
+    __atomic_store_n(&attached_program, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&stop_signal, 0, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < 3; i++) {
+        if (sigaction(stops[i], nullptr, &before[i]) == 0 && before[i].sa_handler != SIG_IGN) {
+            handled[i] = sigaction(stops[i], &pass, nullptr) == 0;
+        }
+    }
+    // No file actions: the program keeps our descriptors 0, 1 and 2, and
+    // stays in our process group, so Ctrl-C in the terminal reaches it too.
+    pid_t pid;
+    int spawn_error = posix_spawnp(&pid, cargv[0], nullptr, nullptr, cargv, environ);
+    if (!spawn_error) {
+        // A signal that came before the program was known is sent now; one
+        // that comes after is sent by the handler (both, at worst: the same
+        // signal twice).
+        __atomic_store_n(&attached_program, (int)pid, __ATOMIC_SEQ_CST);
+        int early = __atomic_load_n(&stop_signal, __ATOMIC_SEQ_CST);
+        if (early) kill(pid, early);
+    }
+    // The program is waited for without being reaped (WNOWAIT), and only
+    // reaped once the handler can no longer pass a signal on to it: until
+    // then its process id is its own, never another process's.
+    int status = 0;
+    bool waited = true;
+    siginfo_t ended;
+    while (!spawn_error && waitid(P_PID, (id_t)pid, &ended, WEXITED | WNOWAIT) < 0) {
+        if (errno != EINTR) {
+            waited = os_fail();
+            break;
+        }
+    }
+    __atomic_store_n(&attached_program, 0, __ATOMIC_SEQ_CST);
+    while (!spawn_error && waited && waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            waited = os_fail();
+            break;
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        if (handled[i]) sigaction(stops[i], &before[i], nullptr);
+    }
+    if (spawn_error) {
+        os_last_error = spawn_error;
+        return false;
+    }
+    if (!waited) return false;
+    // The program ended by the signal that stopped this process, passed
+    // on: this process ends by it too, as it would have with no program to
+    // pass it on to, so what started it sees it stopped, not ended with a
+    // status of its own (a shell running rig test in a loop stops at
+    // Ctrl-C, rather than going on with the next).
+    int stop = __atomic_load_n(&stop_signal, __ATOMIC_SEQ_CST);
+    if (stop && WIFSIGNALED(status) && WTERMSIG(status) == stop) {
+        fflush(stdout);
+        fflush(stderr);
+        signal(stop, SIG_DFL);
+        raise(stop);
+    }
+    *exit_code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
+    return true;
+}
+
 bool os_run_with_input(Arena *a, Array<String> argv, String directory, s32 seconds, String input,
                        Process_Result *result) {
     return run_process(a, argv, directory, seconds, input, false, false, result);

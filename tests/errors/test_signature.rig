@@ -1,0 +1,11 @@
+// A test takes one parameter and returns nothing (spec 7.14): two results,
+// no parameter and a second parameter are each refused at the name.
+#import "Testing";
+
+two_results :: (t: *Test_State) -> int, int #test { return 1, 2; }
+
+no_parameter :: () #test { }
+
+two_parameters :: (t: *Test_State, n: int) #test { }
+
+main :: () { }

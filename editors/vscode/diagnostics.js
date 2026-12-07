@@ -32,7 +32,11 @@ const windows = process.platform === 'win32';
 // ends at the first `:LINE:COLUMN: `, after any drive letter's colon
 // (C:\x\hello.rig:2:14: ...). A program's runtime errors have `runtime `
 // before the severity; rig check never prints one, but $rig reads both.
-const DIAGNOSTIC = /^(.+?):(\d+):(\d+): (?:runtime )?(error|warning): (.*)$/;
+// Under rig test, a test's runtime error comes on the line the runner
+// began with the test's name, `NAME ... ` (Testing writes it to stdout, the
+// error goes to stderr, and a task's terminal shows both as one), so that
+// is skipped: the file is what follows it.
+const DIAGNOSTIC = /^(?:\S+ \.\.\. )?(.+?):(\d+):(\d+): (?:runtime )?(error|warning): (.*)$/;
 
 // Whether two paths name the same file: Windows' file names ignore case.
 function samePath(a, b) {

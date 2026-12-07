@@ -954,9 +954,10 @@ static s32 add_file(Loading *l, String path, String text, File_Key key, const Po
 // copy or tree its module.rig is (module_find's *library), or
 // IMPORTER_PROGRAM. It's the file found that says, not the name: rig's
 // Basic, which a library whose lock has a Basic of its own doesn't see,
-// is on the program's side, beside that library's Basic.
+// is on the program's side, beside that library's Basic. The tree's scope
+// keeps whether it's a library's (Ast_Scope.library), for rig test.
 static s32 new_scope(Loading *l, String name, s64 library) {
-    Ast_Scope scope = {string_copy(l->a, name), {}, -1};
+    Ast_Scope scope = {string_copy(l->a, name), {}, -1, library != IMPORTER_PROGRAM};
     array_add(&l->tree->scopes, scope);
     array_add(&l->scope_library, library);
     return (s32)(l->tree->scopes.count - 1);

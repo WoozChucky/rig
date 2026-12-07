@@ -11,7 +11,9 @@
 #include "test.h"
 
 #ifdef _WIN32
-#include <io.h>  // _chmod, for copy_libraries_onto_itself
+#include <io.h>  // _chmod, for copy_libraries_onto_itself; _dup and _dup2, for test_line_said
+#else
+#include <unistd.h>  // dup and dup2, for test_line_said
 #endif
 #include <sys/stat.h>  // chmod, _S_IREAD
 
@@ -1050,3 +1052,80 @@ TEST(link_executable_makes_import_libraries_in_objects_imports) {
     arena_free(&a);
 }
 #endif
+
+static int usage_calls;
+static void count_usage() { usage_calls++; }
+
+// A line that rig test refuses before it reads anything: its usage, or, for
+// -o and --quiet, which a test has no use for, its own message; status 2.
+static int test_line_status(const char **words, s64 count) {
+    Arena a = arena_make();
+    Array<String> line = {};
+    for (s64 i = 0; i < count; i++) array_add(&line, str(words[i]));
+    usage_calls = 0;
+    int status = command_test(&a, line, count_usage);
+    array_free(&line);
+    arena_free(&a);
+    return status;
+}
+
+#define TEST_LINE_STATUS(...) ([]() { const char *words[] = {__VA_ARGS__}; return test_line_status(words, sizeof words / sizeof *words); }())
+
+// What test_line_status(words) writes to stderr, read back from a file that
+// stands in for it while it runs, so none of it reaches bin/unit-tests' own
+// output; its status in *status.
+static String test_line_said(Arena *a, const char **words, s64 count, int *status) {
+    String dir = driver_test_directory(a, "rig_test_line");
+    String path = string_printf(a, STR_FMT "/stderr.txt", STR_ARG(dir));
+    fflush(stderr);
+#ifdef _WIN32
+    int saved = _dup(_fileno(stderr));
+    FILE *file = fopen(string_cstr(a, path), "wb");
+    CHECK(saved >= 0 && file);
+    _dup2(_fileno(file), _fileno(stderr));
+    *status = test_line_status(words, count);
+    fflush(stderr);
+    _dup2(saved, _fileno(stderr));
+    _close(saved);
+#else
+    int saved = dup(fileno(stderr));
+    FILE *file = fopen(string_cstr(a, path), "wb");
+    CHECK(saved >= 0 && file);
+    dup2(fileno(file), fileno(stderr));
+    *status = test_line_status(words, count);
+    fflush(stderr);
+    dup2(saved, fileno(stderr));
+    close(saved);
+#endif
+    fclose(file);
+    String text = {};
+    CHECK(os_read_file(a, path, &text));
+    return text;
+}
+
+TEST(rig_test_usage) {
+    // No target, a second filter, --no-bounds-checks twice, --link or
+    // --dynamic with no name, rig check's --stdin-for, and any other word
+    // that starts with '-': no target or filter, but an option rig test
+    // doesn't have.
+    CHECK(test_line_status(nullptr, 0) == 2 && usage_calls == 1);
+    CHECK(TEST_LINE_STATUS("main.rig", "min", "max") == 2 && usage_calls == 1);
+    CHECK(TEST_LINE_STATUS("main.rig", "--no-bounds-checks", "--no-bounds-checks") == 2 && usage_calls == 1);
+    CHECK(TEST_LINE_STATUS("main.rig", "--link") == 2 && usage_calls == 1);
+    CHECK(TEST_LINE_STATUS("main.rig", "--dynamic", "") == 2 && usage_calls == 1);
+    CHECK(TEST_LINE_STATUS("main.rig", "--stdin-for", "a.rig") == 2 && usage_calls == 1);
+    CHECK(TEST_LINE_STATUS("--stdin") == 2 && usage_calls == 1);
+    CHECK(TEST_LINE_STATUS("main.rig", "--verbose") == 2 && usage_calls == 1);
+    CHECK(TEST_LINE_STATUS("main.rig", "add", "-v") == 2 && usage_calls == 1);
+    CHECK(TEST_LINE_STATUS("-", "main.rig") == 2 && usage_calls == 1);
+    // -o and --quiet are said, not the usage.
+    Arena a = arena_make();
+    int status = 0;
+    const char *output[] = {"main.rig", "-o", "out"};
+    CHECK_STR(test_line_said(&a, output, 3, &status), "rig: error: rig test takes no -o\n");
+    CHECK(status == 2 && usage_calls == 0);
+    const char *quiet[] = {"--quiet", "main.rig"};
+    CHECK_STR(test_line_said(&a, quiet, 2, &status), "rig: error: rig test takes no --quiet\n");
+    CHECK(status == 2 && usage_calls == 0);
+    arena_free(&a);
+}

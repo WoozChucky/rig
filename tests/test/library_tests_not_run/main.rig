@@ -1,0 +1,8 @@
+#import "Testing";
+#import "lib";
+
+test_twice :: (t: *Test_State) #test {
+    expect_equal(t, twice(4), 8);
+}
+
+main :: () {}

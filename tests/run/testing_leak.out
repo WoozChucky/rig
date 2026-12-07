@@ -1,0 +1,7 @@
+test_leaky ... FAIL (1 of 2 checks failed)
+    the test didn't free what it allocated, or freed what it shouldn't:
+      tests/run/testing_leak.rig:7:10: memory debugger: allocation 1 (16 bytes) isn't freed
+      memory debugger: 1 allocation, 1 not freed (16 bytes), 0 bad calls
+
+0 passed, 1 failed, 0 skipped
+failed: test_leaky

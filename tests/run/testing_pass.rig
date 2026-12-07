@@ -1,0 +1,19 @@
+// Testing's test_main runs the tests it is given, writes each one's name
+// and result, a summary, and ends the program with 0 when none failed.
+#import "Testing";
+
+test_add :: (t: *Test_State) {
+    expect_equal(t, 2 + 2, 4);
+    expect(t, -1 + 1 == 0, "add cancels out");
+}
+
+test_one_check :: (t: *Test_State) {
+    expect_equal(t, "a", "a");
+}
+
+main :: () {
+    test_main(Test.[
+        .{"test_add", test_add},
+        .{"test_one_check", test_one_check},
+    ]);
+}

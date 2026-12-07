@@ -1,8 +1,8 @@
 {
     "name": "rig-language",
     "displayName": "Rig",
-    "description": "The Rig programming language: syntax highlighting (rig.lock and options files too), snippets, errors as you type, build and run commands, debugging, and a Libraries view (rig get, remove, fetch)",
-    "version": "0.16.0",
+    "description": "The Rig programming language: syntax highlighting (rig.lock and options files too), snippets, errors as you type, build, run and test commands, debugging, and a Libraries view (rig get, remove, fetch)",
+    "version": "0.17.0",
     "publisher": "woozchucky",
     "license": "MIT",
     "homepage": "https://woozchucky.github.io/rig/",
@@ -244,17 +244,19 @@
                         "type": "string",
                         "enum": [
                             "build",
-                            "run"
+                            "run",
+                            "test"
                         ],
                         "enumDescriptions": [
                             "rig build FILE",
-                            "rig build FILE, then run the program if the build worked"
+                            "rig build FILE, then run the program if the build worked",
+                            "rig test FILE: build the file's tests and run them"
                         ],
                         "description": "What the task does with the file."
                     },
                     "file": {
                         "type": "string",
-                        "description": "The .rig file, relative to the workspace folder (variables like ${file} work). By default, the active editor's file."
+                        "description": "The .rig file (for test, a module folder too), relative to the workspace folder (variables like ${file} work). By default, the active editor's file."
                     }
                 }
             }
@@ -365,7 +367,7 @@
                     "${workspaceFolder}"
                 ],
                 "pattern": {
-                    "regexp": "^(.+?):(\\d+):(\\d+): (?:runtime )?(error|warning): (.*)$",
+                    "regexp": "^(?:\\S+ \\.\\.\\. )?(.+?):(\\d+):(\\d+): (?:runtime )?(error|warning): (.*)$",
                     "file": 1,
                     "line": 2,
                     "column": 3,
@@ -383,7 +385,7 @@
                     "${workspaceFolder}"
                 ],
                 "pattern": {
-                    "regexp": "^(.+?):(\\d+):(\\d+): runtime (error|warning): (.*)$",
+                    "regexp": "^(?:\\S+ \\.\\.\\. )?(.+?):(\\d+):(\\d+): runtime (error|warning): (.*)$",
                     "file": 1,
                     "line": 2,
                     "column": 3,

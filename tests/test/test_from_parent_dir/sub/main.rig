@@ -1,0 +1,13 @@
+#import "Basic";
+#import "Testing";
+
+// rig test runs the program in the current directory, which is the case's
+// root, not sub/ where main.rig is.
+test_reads_data :: (t: *Test_State) #test {
+    text, ok := read_entire_file("data.txt");
+    defer free(text.data);
+    expect(t, ok, "data.txt is read");
+    expect_equal(t, text, "hello from the root\n");
+}
+
+main :: () {}

@@ -91,13 +91,15 @@
 // in the order given, an object's name starting with '-', '@' or '/'
 // (link_order_test), twice, the libraries in either order; rig build of a
 // program whose #run calls a --link file's function, which the interpreter
-// can't find (link_not_at_compile_time_test); on Windows, rig build of a
-// program given C compiled hosted against the Windows SDK's headers, not
-// as a NAME.c is (sdk_compile_command), which defines the functions of
-// the printf family it calls and the options functions as COMDATs, as the
-// runtime's are: it links though the program calls functions of the
-// family the C doesn't define, and C and the program share one set of
-// options, which the start-up sets (sdk_stdio_test), twice, the C as an
+// can't find (link_not_at_compile_time_test); rig test of a program whose
+// test calls a --link file's function (link_for_rig_test_test); on
+// Windows, rig build of a program given C compiled hosted against the
+// Windows SDK's headers, not as a NAME.c is (sdk_compile_command), which
+// defines the functions of the printf family it calls and the options
+// functions as COMDATs, as the runtime's are: it links though the program
+// calls functions of the family the C doesn't define, and C and the
+// program share one set of options, which the start-up sets
+// (sdk_stdio_test), twice, the C as an
 // object and inside a static library; and bin/unit-tests --interpret of
 // one given two --c-library libraries, searched after the C library, in
 // the order given (c_libraries_test), twice too; and of one whose #run
@@ -183,7 +185,25 @@
 // rig is never given -o there, and none of it is interpreted:
 // bin/unit-tests --interpret refuses a build program.
 //
-// After tests/build, tests/projects: each subdirectory NAME is a project,
+// After tests/build, tests/test: each subdirectory NAME is a project, a
+// case of rig test (spec 10.1), copied to .build/tests/test/NAME (emptied
+// first), where `RIG test WORDS...` runs, WORDS the line in NAME/args split
+// as a shell splits it (spaces, and double quotes holding a word with spaces
+// in it; rig_test_case). Its exit code, stdout and stderr must be those of
+// NAME/expected.exit (0 when there's none), expected.out and expected.err
+// (empty when there's none; @MODULES@ and @PROJECT@ as in a .err, @PROJECT@
+// being the copy). NAME/expected.built names executables rig test must have
+// written in the copy's .build, one a line, without the host's suffix; a
+// case without one must leave no .build in the copy. A case with no
+// rig.lock of its own runs only when no directory above the copy has one
+// (expect_no_lock_above), which rig would take for its project's. Each is
+// reported as tests/test/NAME. Then rig test of a test that never ends,
+// stopped once it runs, whose test program must end too
+// (rig_test_stopped_test); on Windows one whose test program handles a
+// Ctrl+Break sent to rig and to it (rig_test_break_test); and `rig test
+// modules/Testing`, Testing's own tests (testing_own_tests_test).
+//
+// After tests/test, tests/projects: each subdirectory NAME is a project,
 // with its rig.lock, and the modules it needs, its own module.rig when the
 // lock names one and those in NAME/modules (spec 10.1, 2.14); a test that
 // shadows rig's own Basic lives there. NAME/tests/P.rig
@@ -1576,8 +1596,9 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
 }
 
 // `text` written to .build/tests/c-link/NAME, for link_order_test,
-// link_not_at_compile_time_test, sdk_stdio_test, c_libraries_test and
-// c_stack_overflow_test: its path, or {} with *why set.
+// link_not_at_compile_time_test, link_for_rig_test_test, sdk_stdio_test,
+// c_libraries_test and c_stack_overflow_test: its path, or {} with *why
+// set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
     os_make_directory(str(".build/tests/c-link"));
     String path = string_printf(a, ".build/tests/c-link/%s", name);
@@ -1744,6 +1765,47 @@ static String link_not_at_compile_time_test(Arena *a, String rig) {
         return string_printf(a, "exit code " STR_FMT " and %lld bytes on stdout, expected 1 and none",
                              STR_ARG(exit_code_text(a, ran.exit_code)), (long long)ran.out.count);
     }
+    return {};
+}
+
+// rig test, in .build/tests/c-link, of a program whose test calls
+// rig_test_link_for_test, from the object for_test.obj (.o on Linux) given
+// with --link: the test program links it, as rig build's program would
+// (spec 10.1), and the test passes. {} when it does, otherwise why not.
+static String link_for_rig_test_test(Arena *a, String rig) {
+    String why = {};
+    String c = c_link_file(a, "for_test.c", "int rig_test_link_for_test(int x) { return x * 3; }\n", &why);
+    c_link_file(a, "linked_test.rig",
+                "#import \"Testing\";\n"
+                "rig_test_link_for_test :: (x: s32) -> s32 #foreign libc;\n"
+                "test_linked :: (t: *Test_State) #test { expect_equal(t, rig_test_link_for_test(14), 42); }\n"
+                "main :: () { }\n",
+                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, c, &clang);
+    if (why.count) return why;
+    String object = string_printf(a, "for_test%s", OBJ);
+    why = c_build_step(a, "clang",
+                       c_compile_command(a, clang, c, "", false, string_printf(a, ".build/tests/c-link/" STR_FMT,
+                                                                                STR_ARG(object))));
+    if (why.count) return why;
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("test"));
+    array_add(&argv, str("linked_test.rig"));
+    array_add(&argv, str("--link"));
+    array_add(&argv, object);
+    Process_Result ran = {};
+    bool started = run(a, argv, str(".build/tests/c-link"), &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    if (ran.exit_code != 0 || ran.err.count) {
+        return with_stderr(a, string_printf(a, "rig test exited with " STR_FMT, STR_ARG(exit_code_text(a, ran.exit_code))),
+                           ran.err);
+    }
+    String expected = str("test_linked ... PASS (1 check)\n\n1 passed, 0 failed, 0 skipped\n");
+    if (!string_eq(ran.out, expected)) return first_difference(a, "stdout", expected, ran.out);
     return {};
 }
 
@@ -2693,6 +2755,100 @@ static String build_directory_test(Arena *a, String rig, String name) {
                                  dir, string_printf(a, STR_FMT "/" STR_FMT ".out", STR_ARG(source), STR_ARG(program)));
     }
     array_free(&program_names);
+    return why;
+}
+
+// The words of `line` as a shell splits them: at spaces and tabs, a double
+// quote starting a word, or in one, holding spaces up to the next quote.
+// The array is the caller's to free.
+static Array<String> shell_words(Arena *a, String line) {
+    Array<String> words = {};
+    Array<u8> word = {};
+    bool in_word = false, quoted = false;
+    for (s64 i = 0; i < line.count; i++) {
+        u8 c = line.data[i];
+        if (c == '"') {
+            quoted = !quoted;
+            in_word = true;
+        } else if (!quoted && (c == ' ' || c == '\t' || c == '\r' || c == '\n')) {
+            if (in_word) array_add(&words, string_copy(a, {word.data, word.count}));
+            word.count = 0;
+            in_word = false;
+        } else {
+            array_add(&word, c);
+            in_word = true;
+        }
+    }
+    if (in_word) array_add(&words, string_copy(a, {word.data, word.count}));
+    array_free(&word);
+    return words;
+}
+
+static String expect_no_lock_above(Arena *a, String dir);
+
+// A case of tests/test: the directory tests/test/NAME, copied to
+// .build/tests/test/NAME (emptied first), where `RIG test` runs with the
+// words of NAME/args. Its exit code, stdout and stderr must be NAME's
+// expected.exit, expected.out and expected.err, and each executable
+// expected.built names, one a line, with the host's suffix added, must be in
+// the copy's .build; with no expected.built, the copy must have no .build. A case with no rig.lock of its own, a module's
+// directory tested without one say, isn't run when a directory above the
+// copy has one (expect_no_lock_above): rig would find that one, and the
+// case would test another project. {} when it all holds, otherwise why not.
+static String rig_test_case(Arena *a, String rig, String name) {
+    String source = string_printf(a, "tests/test/" STR_FMT, STR_ARG(name));
+    String dir = string_printf(a, ".build/tests/test/" STR_FMT, STR_ARG(name));
+    s32 expected_exit = 0;
+    String why = read_exit_file(a, string_printf(a, STR_FMT "/expected.exit", STR_ARG(source)), &expected_exit);
+    if (why.count) return why;
+    String words = {}, expected_out = {}, expected_err = {}, built = {};
+    if (!os_read_file(a, string_printf(a, STR_FMT "/args", STR_ARG(source)), &words)) return str("no args file");
+    os_read_file(a, string_printf(a, STR_FMT "/expected.out", STR_ARG(source)), &expected_out);
+    os_read_file(a, string_printf(a, STR_FMT "/expected.err", STR_ARG(source)), &expected_err);
+    os_read_file(a, string_printf(a, STR_FMT "/expected.built", STR_ARG(source)), &built);
+    os_remove_tree(dir);
+    if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+    if (!copy_tree(a, source, dir)) {
+        return string_printf(a, "couldn't copy " STR_FMT " to " STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    if (!os_file_exists(string_printf(a, STR_FMT "/rig.lock", STR_ARG(source)))) {
+        why = expect_no_lock_above(a, dir);
+        if (why.count) return why;
+    }
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("test"));
+    Array<String> case_words = shell_words(a, words);
+    for (s64 i = 0; i < case_words.count; i++) array_add(&argv, case_words[i]);
+    array_free(&case_words);
+    Process_Result ran = {};
+    bool started = run(a, argv, dir, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String project = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+    ran.out = with_module_placeholders(a, ran.out, rig_modules, rig_bin_modules, project);
+    ran.err = with_module_placeholders(a, ran.err, rig_modules, rig_bin_modules, project);
+    if (ran.exit_code != expected_exit) {
+        return with_stderr(a,
+                           string_printf(a, "rig test exited with " STR_FMT ", expected %d",
+                                         STR_ARG(exit_code_text(a, ran.exit_code)), expected_exit),
+                           ran.err);
+    }
+    if (!string_eq(ran.err, expected_err)) return first_difference(a, "stderr", expected_err, ran.err);
+    if (!string_eq(ran.out, expected_out)) return first_difference(a, "stdout", expected_out, ran.out);
+    Array<String> executables = names_in(built);
+    for (s64 i = 0; i < executables.count && !why.count; i++) {
+        String path = string_printf(a, STR_FMT "/.build/" STR_FMT "%s", STR_ARG(dir), STR_ARG(executables[i]), EXE);
+        if (!os_file_exists(path)) why = string_printf(a, "rig test didn't write " STR_FMT, STR_ARG(path));
+    }
+    // With nothing expected built, nothing is: no tests, a refused target
+    // or a program with errors leaves no .build (spec 10.1).
+    String build = string_printf(a, STR_FMT "/.build", STR_ARG(dir));
+    if (!why.count && !executables.count && os_file_exists(build)) {
+        why = string_printf(a, "rig test made " STR_FMT ", and the case has no expected.built", STR_ARG(build));
+    }
+    array_free(&executables);
     return why;
 }
 
@@ -3864,6 +4020,7 @@ struct Command_Case {
 // malformed command line prints.
 #define WHOLE_USAGE                                                                                                   \
     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n" \
+    "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"                \
     "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"                                                     \
     "       rig get [--gitea] URL@TAG [as NAME]\n"                                                                     \
     "       rig fetch [--verify]\n"                                                                                    \
@@ -3973,6 +4130,23 @@ static const Command_Case COMMAND_CASES[] = {
 #endif
     // The whole usage, every command's line, as spec 10.1 gives it.
     {"rig fetch with a word after it", {"fetch", "extra"}, 2, WHOLE_USAGE},
+    // rig test's command line is judged before anything is loaded, so none
+    // of these builds or runs a test program.
+    {"rig test with no target", {"test"}, 2, WHOLE_USAGE},
+    {"rig test with a second filter", {"test", "tests/test/pass/main.rig", "add", "min"}, 2, WHOLE_USAGE},
+    {"rig test with -o", {"test", "tests/test/pass/main.rig", "-o", ".build/tests/test_o"}, 2,
+     "rig: error: rig test takes no -o\n"},
+    {"rig test with --quiet", {"test", "tests/test/pass/main.rig", "--quiet"}, 2,
+     "rig: error: rig test takes no --quiet\n"},
+    // A word starting with '-' that is no option of rig test's is neither
+    // the target nor the filter.
+    {"rig test with rig check's --stdin", {"test", "--stdin"}, 2, WHOLE_USAGE},
+    {"rig test with an unknown option for the filter", {"test", "tests/test/pass/main.rig", "--verbose"}, 2,
+     WHOLE_USAGE},
+    {"rig test of a target that is neither a .rig file nor a directory",
+     {"test", "VERSION"},
+     1,
+     "rig: error: 'VERSION' isn't a .rig file or a directory\n"},
     {"rig fetch --verify twice", {"fetch", "--verify", "--verify"}, 2, "usage: "},
     {"rig fetch with an unknown option", {"fetch", "--frob"}, 2, "usage: "},
     // rig remove takes one name, judged before any lock is read.
@@ -4850,6 +5024,311 @@ static void build_directory_tests(Arena *a, String rig, s64 *passed, s64 *failed
     array_free(&names);
 }
 
+// Every case of tests/test (rig_test_case): each of its subdirectories,
+// reported as tests/test/NAME.
+static void rig_test_cases(Arena *a, String rig, s64 *passed, s64 *failed) {
+    Array<String> names = {};
+    if (!os_list_directory(a, str("tests/test"), &names)) {
+        report("tests/test", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
+        return;
+    }
+    os_make_directory(str(".build/tests/test"));
+    for (s64 i = 0; i < names.count; i++) {
+        String why = rig_test_case(a, rig, names[i]);
+        report(string_cstr(a, string_printf(a, "tests/test/" STR_FMT, STR_ARG(names[i]))), why, passed, failed);
+    }
+    array_free(&names);
+}
+
+// `rig test modules/Testing`, from the repository's root: Testing's own
+// tests, which make its checks fail on states of their own, run and pass.
+// {} when they do, otherwise why not.
+static String testing_own_tests_test(Arena *a, String rig) {
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("test"));
+    array_add(&argv, str("modules/Testing"));
+    Process_Result ran = {};
+    String why = {};
+    bool started = run(a, argv, {}, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    if (ran.exit_code != 0 || ran.err.count) {
+        return with_stderr(a, string_printf(a, "rig test exited with " STR_FMT, STR_ARG(exit_code_text(a, ran.exit_code))),
+                           ran.err);
+    }
+    String expected = str("Testing.test_failing_checks ... PASS (12 checks)\n"
+                          "Testing.test_values_differ ... PASS (11 checks)\n"
+                          "\n"
+                          "2 passed, 0 failed, 0 skipped\n");
+    if (!string_eq(ran.out, expected)) return first_difference(a, "stdout", expected, ran.out);
+    return {};
+}
+
+// A test that writes its program's process id to pid.txt, a line, and then
+// never ends: rig_test_stopped_test's.
+static const char *HUNG_TEST =
+    "#import \"Basic\";\n"
+    "#import \"Testing\";\n"
+    "\n"
+    "#if OS == .WINDOWS {\n"
+    "    process_id :: () -> u32 #foreign libc \"GetCurrentProcessId\";\n"
+    "} else {\n"
+    "    process_id :: () -> s32 #foreign libc \"getpid\";\n"
+    "}\n"
+    "\n"
+    "test_hangs :: (t: *Test_State) #test {\n"
+    "    write_entire_file(\"pid.txt\", tprint(\"{}\\n\", process_id()));\n"
+    "    x := 0;\n"
+    "    while true { x += 1; }\n"
+    "}\n"
+    "\n"
+    "main :: () {}\n";
+
+// Pauses for `milliseconds`.
+static void pause_for(int milliseconds) {
+#ifdef _WIN32
+    Sleep((DWORD)milliseconds);
+#else
+    struct timespec pause = {milliseconds / 1000, (long)(milliseconds % 1000) * 1000000};
+    nanosleep(&pause, nullptr);
+#endif
+}
+
+// `rig test` of HUNG_TEST, in .build/tests/test_stopped, stopped once its
+// test is running, as an editor stops a task or a CI its job: on Windows
+// rig alone is ended (TerminateProcess), on Linux it's sent SIGTERM. The
+// test program must end with it, within 10 seconds (spec 10.1), not run on
+// forever, and rig must end too; on Linux by SIGTERM, which it passed on
+// and which ended the program, so what started it sees it stopped (spec
+// 10.1). rig's output goes to the null device. Whatever is left running
+// when it fails is ended here, so a failure leaves nothing behind. {} when
+// it holds, otherwise why not.
+static String rig_test_stopped_test(Arena *a, String rig) {
+    String dir = str(".build/tests/test_stopped");
+    os_remove_tree(dir);
+    if (!os_make_directories(dir)) return string_printf(a, "couldn't make " STR_FMT, STR_ARG(dir));
+    String pid_file = string_printf(a, STR_FMT "/pid.txt", STR_ARG(dir));
+    if (!os_write_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(dir)), str(HUNG_TEST))) {
+        return string_printf(a, "couldn't write " STR_FMT "/main.rig", STR_ARG(dir));
+    }
+    String rig_path = os_absolute_path(a, rig);
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
+    HANDLE null_device = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                                     OPEN_EXISTING, 0, nullptr);
+    if (null_device == INVALID_HANDLE_VALUE) return str("couldn't open NUL");
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = startup.hStdOutput = startup.hStdError = null_device;
+    Array<u8> line = {};
+    append_quoted(&line, rig_path);
+    for (const char *c = " test main.rig"; *c; c++) array_add(&line, (u8)*c);
+    wchar_t *command_line = to_wide(a, {line.data, line.count});
+    array_free(&line);
+    PROCESS_INFORMATION process = {};
+    BOOL started = CreateProcessW(to_wide(a, rig_path), command_line, nullptr, nullptr, TRUE, 0, nullptr,
+                                  to_wide(a, dir), &startup, &process);
+    CloseHandle(null_device);
+    if (!started) return string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(rig), STR_ARG(os_error_message(a)));
+    CloseHandle(process.hThread);
+    auto rig_running = [&]() { return WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT; };
+    auto stop_rig = [&]() { TerminateProcess(process.hProcess, 1); };
+    auto end_all = [&](u64 program) {
+        TerminateProcess(process.hProcess, 1);
+        HANDLE p = program ? OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)program) : nullptr;
+        if (p) {
+            TerminateProcess(p, 1);
+            CloseHandle(p);
+        }
+    };
+#else
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", O_RDWR, 0);
+    posix_spawn_file_actions_addchdir_np(&actions, string_cstr(a, dir));
+    // A process group of rig's own, which the test program joins, so that
+    // end_all can end both.
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attributes, 0);
+    const char *cargv[] = {string_cstr(a, rig_path), "test", "main.rig", nullptr};
+    pid_t rig_pid = 0;
+    int spawn_error = posix_spawn(&rig_pid, cargv[0], &actions, &attributes, (char **)cargv, environ);
+    posix_spawnattr_destroy(&attributes);
+    posix_spawn_file_actions_destroy(&actions);
+    if (spawn_error) return string_printf(a, "couldn't run " STR_FMT ": %s", STR_ARG(rig), strerror(spawn_error));
+    int rig_status = 0;
+    bool rig_ended = false;
+    auto rig_running = [&]() {
+        if (!rig_ended && waitpid(rig_pid, &rig_status, WNOHANG) == rig_pid) rig_ended = true;
+        return !rig_ended;
+    };
+    auto stop_rig = [&]() { kill(rig_pid, SIGTERM); };
+    auto end_all = [&](u64 program) {
+        kill(-rig_pid, SIGKILL);
+        if (program) kill((pid_t)program, SIGKILL);
+        if (!rig_ended) waitpid(rig_pid, &rig_status, 0);
+        rig_ended = true;
+    };
+#endif
+    // The test program's id, once its test runs: rig has built it by then,
+    // which takes a few seconds.
+    u64 program = 0;
+    String why = {};
+    for (int waited = 0; !program && !why.count; waited += 50) {
+        String text = {};
+        if (os_read_file(a, pid_file, &text) && text.count && text.data[text.count - 1] == '\n') {
+            for (s64 i = 0; i < text.count && text.data[i] >= '0' && text.data[i] <= '9'; i++) {
+                program = program * 10 + (u64)(text.data[i] - '0');
+            }
+            if (!program) why = string_printf(a, "pid.txt holds no process id: " STR_FMT, STR_ARG(text));
+        } else if (!rig_running()) {
+            why = str("rig test ended before its test ran");
+        } else if (waited >= TIMEOUT * 1000) {
+            why = string_printf(a, "the test didn't run within %d seconds", TIMEOUT);
+        } else {
+            pause_for(50);
+        }
+    }
+    if (!why.count) {
+        stop_rig();
+        // rig ends, and the program with it.
+        int waited = 0;
+        for (; waited < 10000 && (rig_running() || os_process_alive(program)); waited += 50) pause_for(50);
+        if (os_process_alive(program)) {
+            why = str("the test program ran on when rig test was stopped");
+        } else if (rig_running()) {
+            why = str("rig test ran on when it was stopped, though its test program had ended");
+        }
+#ifndef _WIN32
+        else if (WIFEXITED(rig_status)) {
+            why = string_printf(a, "rig test exited with %d, rather than end by the SIGTERM that ended its program",
+                                WEXITSTATUS(rig_status));
+        } else if (WIFSIGNALED(rig_status) && WTERMSIG(rig_status) != SIGTERM) {
+            why = string_printf(a, "rig test ended by signal %d, rather than by the SIGTERM that ended its program",
+                                WTERMSIG(rig_status));
+        }
+#endif
+    }
+    // Only after a failure, so a process id that has ended is never
+    // used.
+    if (why.count) end_all(program && os_process_alive(program) ? program : 0);
+#ifdef _WIN32
+    CloseHandle(process.hProcess);
+#endif
+    return why;
+}
+
+#ifdef _WIN32
+// A test that ends with Ctrl+Break, which it sends to every process on its
+// console, rig included, as Ctrl+Break or Ctrl+C at a terminal is sent;
+// its own handler takes its time, then writes a line and ends the program
+// with status 3: rig_test_break_test's.
+static const char *BREAK_TEST =
+    "#import \"Testing\";\n"
+    "\n"
+    "SetConsoleCtrlHandler :: (handler: (u32) -> s32 #c_call, add: s32) -> s32 #foreign libc;\n"
+    "GenerateConsoleCtrlEvent :: (event: u32, group: u32) -> s32 #foreign libc;\n"
+    "Sleep :: (milliseconds: u32) #foreign libc;\n"
+    "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+    "fflush :: (file: *void) -> s32 #foreign libc;\n"
+    "exit :: (status: s32) #foreign libc;\n"
+    "\n"
+    "on_break :: (event: u32) -> s32 #c_call {\n"
+    "    Sleep(300);\n"
+    "    printf(\"handler ran\\n\");\n"
+    "    fflush(null);\n"
+    "    exit(3);\n"
+    "    return 1;\n"
+    "}\n"
+    "\n"
+    "test_break :: (t: *Test_State) #test {\n"
+    "    SetConsoleCtrlHandler(on_break, 1);\n"
+    "    GenerateConsoleCtrlEvent(1, 0);  // CTRL_BREAK_EVENT, to the whole console\n"
+    "    x := 0;\n"
+    "    while true { x += 1; }\n"
+    "}\n";
+
+// `rig test` of BREAK_TEST, in .build/tests/test_break, in a console of its
+// own, hidden, its output going to out.txt and err.txt there. The Ctrl+Break
+// is the program's to handle: its handler must run to its end, and rig end
+// when the program does, with its status, 3 (spec 10.1), rather than end at
+// once, ending the program with it. Within TIMEOUT seconds, or rig is ended
+// (and the program with it: it's in rig's job). {} when it holds,
+// otherwise why not.
+static String rig_test_break_test(Arena *a, String rig) {
+    String dir = str(".build/tests/test_break");
+    os_remove_tree(dir);
+    if (!os_make_directories(dir)) return string_printf(a, "couldn't make " STR_FMT, STR_ARG(dir));
+    if (!os_write_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(dir)), str(BREAK_TEST))) {
+        return string_printf(a, "couldn't write " STR_FMT "/main.rig", STR_ARG(dir));
+    }
+    String out_path = string_printf(a, STR_FMT "/out.txt", STR_ARG(dir));
+    String err_path = string_printf(a, STR_FMT "/err.txt", STR_ARG(dir));
+    SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
+    HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0,
+                               nullptr);
+    HANDLE out = CreateFileW(to_wide(a, out_path), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, 0, nullptr);
+    HANDLE err = CreateFileW(to_wide(a, err_path), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, 0, nullptr);
+    auto close_files = [&]() {
+        HANDLE files[3] = {input, out, err};
+        for (HANDLE h : files) {
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        }
+    };
+    if (input == INVALID_HANDLE_VALUE || out == INVALID_HANDLE_VALUE || err == INVALID_HANDLE_VALUE) {
+        close_files();
+        return string_printf(a, "couldn't open NUL, or make " STR_FMT "'s out.txt and err.txt", STR_ARG(dir));
+    }
+    String rig_path = os_absolute_path(a, rig);
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    startup.hStdInput = input;
+    startup.hStdOutput = out;
+    startup.hStdError = err;
+    Array<u8> line = {};
+    append_quoted(&line, rig_path);
+    for (const char *c = " test main.rig"; *c; c++) array_add(&line, (u8)*c);
+    wchar_t *command_line = to_wide(a, {line.data, line.count});
+    array_free(&line);
+    PROCESS_INFORMATION process = {};
+    BOOL started = CreateProcessW(to_wide(a, rig_path), command_line, nullptr, nullptr, TRUE, CREATE_NEW_CONSOLE,
+                                  nullptr, to_wide(a, dir), &startup, &process);
+    close_files();
+    if (!started) return string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(rig), STR_ARG(os_error_message(a)));
+    CloseHandle(process.hThread);
+    String why = {};
+    if (WaitForSingleObject(process.hProcess, (DWORD)TIMEOUT * 1000) == WAIT_TIMEOUT) {
+        TerminateProcess(process.hProcess, 1);
+        WaitForSingleObject(process.hProcess, INFINITE);
+        why = string_printf(a, "rig test didn't end within %d seconds", TIMEOUT);
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hProcess);
+    String got_out = {}, got_err = {};
+    os_read_file(a, out_path, &got_out);
+    os_read_file(a, err_path, &got_err);
+    String expected = str("test_break ... handler ran\n");
+    if (why.count) return with_stderr(a, why, got_err);
+    if (code != 3) {
+        return with_stderr(a,
+                           string_printf(a, "rig test exited with " STR_FMT ", not the program's 3; its stdout: " STR_FMT,
+                                         STR_ARG(exit_code_text(a, (s32)code)), STR_ARG(got_out)),
+                           got_err);
+    }
+    if (got_err.count) return with_stderr(a, str("rig test wrote to stderr"), got_err);
+    got_out = normalise_newlines(a, got_out);  // its C runtime writes \r\n
+    if (!string_eq(got_out, expected)) return first_difference(a, "stdout", expected, got_out);
+    return {};
+}
+#endif
+
 // tests/build/optimised_c's programs, NAME.rig and NAME.out (but its
 // build.rig), are copies of tests/run's, built optimised there: each must
 // be the tests/run file of its name, byte for byte, so the two can't drift
@@ -5391,6 +5870,7 @@ static const Command_Case CHECK_CASES[] = {
      {"check"},
      2,
      "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"
+     "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"
      "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"},
     {"rig check with two files", {"check", "tests/run/hello.rig", "tests/run/hello.rig"}, 2, "usage: "},
     {"rig check with -o", {"check", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"}, 2, "usage: "},
@@ -12099,6 +12579,7 @@ int main(int argc, char **argv) {
     report("rig build links two static libraries in the other order", link_order_test(&a, rig, true), &passed,
            &failed);
     report("a #run can't call a function of a --link file", link_not_at_compile_time_test(&a, rig), &passed, &failed);
+    report("rig test links a --link file into the test program", link_for_rig_test_test(&a, rig), &passed, &failed);
 #ifdef _WIN32
     report("a C object built with the Windows SDK's headers shares printf and its options with the program",
            sdk_stdio_test(&a, rig, false), &passed, &failed);
@@ -12135,6 +12616,12 @@ int main(int argc, char **argv) {
 #endif
     run_directory(&a, rig, "", &ERROR_PROGRAMS, error_test, &passed, &failed);
     build_directory_tests(&a, rig, &passed, &failed);
+    rig_test_cases(&a, rig, &passed, &failed);
+    report("rig test, stopped, stops its test program", rig_test_stopped_test(&a, rig), &passed, &failed);
+#ifdef _WIN32
+    report("rig test leaves Ctrl+Break to its test program", rig_test_break_test(&a, rig), &passed, &failed);
+#endif
+    report("rig test modules/Testing runs Testing's own tests", testing_own_tests_test(&a, rig), &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     bindings_case_tests(&a, rig, &passed, &failed, &skipped);

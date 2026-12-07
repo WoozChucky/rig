@@ -92,6 +92,7 @@ total 20, dearest: cheese
 - **Operators for your own types:** `operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }` on structs, unions and enums, generic ones too, with `#symmetric` for either order.
 - **Code run while compiling:** `#run` runs Rig code in the compiler, and a `build.rig` written in Rig takes the place of a build script.
 - **Checked by default:** bounds, null pointers, division by zero and checked casts stop the program with its file, line and column. Integers wrap and variables start zeroed: no undefined behaviour.
+- **Tests:** a procedure marked `#test` is run by `rig test FILE|DIR [FILTER]`, which builds the tests of a program or a module into a program of their own and reports them, with Testing, a module of checks that ships with Rig; `rig build` leaves them out.
 - **Programs and modules:** several files with `#load`, modules with `#import` and scopes of their own, a project's own `modules/`, conditional compilation with `#if`.
 - **Libraries:** `rig get https://github.com/OWNER/REPO@TAG` locks a library and its own dependencies in `rig.lock` by their files' checksums, `rig fetch` fills the cache over HTTPS, `rig vendor` copies them into the project, and builds stay offline. The first libraries in repositories of their own are [rig-json](https://github.com/WoozChucky/rig-json), for JSON, and [rig-utf8](https://github.com/WoozChucky/rig-utf8), which it uses.
 - **Memory under control:** allocators, an implicit context, temporary storage, resizable arrays, and a memory debugger in Basic.

@@ -1,0 +1,4 @@
+// The program's main is where it starts (spec 7.14), so it can't be a test.
+#import "Testing";
+
+main :: () #test { }

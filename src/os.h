@@ -206,6 +206,22 @@ struct Process_Result {
 // program that runs and fails gives true and its exit code.
 bool os_run(Arena *a, Array<String> argv, Process_Result *result);
 
+// Runs argv[0] with the other arguments exactly as given (as os_run), in the
+// current directory, with the program using this process's own stdin, stdout
+// and stderr: what it writes appears as it writes it, and it reads what this
+// process would. Waits for it and gives its exit status in *exit_code, or,
+// on Linux, 128 plus the signal that ended it, as a shell does. This
+// process's own stdout and stderr are flushed first. The program doesn't
+// outlive this process: on Windows it runs in a job that ends it, and what
+// it started, when this process ends, however it ends, while a Ctrl+C or a
+// Ctrl+Break at the console, which reaches the program too, is left to it
+// (this process ends when it does); on Linux SIGINT, SIGTERM and SIGHUP are
+// passed on to it while it runs (a SIGKILL can't be: an editor ends this
+// process's group, which the program is in), and when the one passed on
+// ends it, this process ends by that signal too, and doesn't return. False
+// only when the program couldn't be started.
+bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code);
+
 // The program's arguments, argv[0] included, as UTF-8. On Linux that's
 // argv; on Windows main's argv is in the ANSI code page (a path like
 // C:\Users\João wouldn't survive), so they're the C runtime's wide ones

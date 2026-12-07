@@ -1,0 +1,6 @@
+main.rig:11:6: error: main is where the program starts; #run can't call it
+    N :: #run helper();
+         ^
+main.rig:13:19: error: main is where the program starts; #modify can't call it
+    starts :: (v: $T) #modify { main(); return true; } { }
+                      ^

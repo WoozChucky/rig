@@ -1,0 +1,9 @@
+tests/errors/test_signature.rig:5:1: error: a test takes one parameter, a *Test_State, and returns nothing
+    two_results :: (t: *Test_State) -> int, int #test { return 1, 2; }
+    ^
+tests/errors/test_signature.rig:7:1: error: a test takes one parameter, a *Test_State, and returns nothing
+    no_parameter :: () #test { }
+    ^
+tests/errors/test_signature.rig:9:1: error: a test takes one parameter, a *Test_State, and returns nothing
+    two_parameters :: (t: *Test_State, n: int) #test { }
+    ^

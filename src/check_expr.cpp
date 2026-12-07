@@ -85,8 +85,13 @@ static bool name_module_member(Checker *c, Ast *e) {
 // The declaration `name` means where it's used: check_lookup's, or for a
 // module's name, J.x, its module's public one (checker.cpp's
 // check_module_name), which no using parameter's field hides: *through,
-// when given, then holds nothing to free.
+// when given, then holds nothing to free. A bound name (Ast_Name.bound,
+// rig test's made main's) means its decl, never looked up.
 static Ast *lookup_name(Checker *c, Ast_Name *name, Using_Name *through) {
+    if (name->bound) {
+        if (through) *through = {};
+        return name->decl;
+    }
     if (!name->module) return check_lookup(c, name->name, name->pos, through);
     if (through) *through = {};
     return check_module_name(c, name->module, name->name, false);
@@ -103,6 +108,14 @@ static String written_name(Checker *c, Ast_Name *name) {
 // any other.
 static String written_proc_name(Checker *c, Ast_Name *name, Ast_Proc *proc) {
     return ast_written_as(c->file, c->arena, name, proc, proc->name);
+}
+
+// A test (spec 7.14) used as a value or called, anywhere: only rig test runs it.
+// Its callers pass over a bound name (Ast_Name.bound): rig test's made main
+// is the one use of a test there is.
+static void report_test_used(Checker *c, Ast_Name *name, Ast_Proc *proc) {
+    diag_error(c->diag, name->pos, "'" STR_FMT "' is a test (#test): only rig test runs it",
+               STR_ARG(written_proc_name(c, name, proc)));
 }
 
 Ast *check_named_decl(Checker *c, Ast *e) {
@@ -1220,11 +1233,25 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
         // main is C's main, returning C's int to the program's start-up
         // code and, with Preload, taking C's argc and argv (lower.cpp, spec
         // 7.4), none of which its type, (), says: a call through a value of
-        // it would call it as the wrong function. A direct call knows.
-        if (proc->is_program_main) {
+        // it would call it as the wrong function. A direct call knows. So
+        // too rig test's displaced main (Ast_Proc.is_displaced_main), as in
+        // rig build's program, but where the made main names it (bound): a
+        // main marked #test, which the test's own refusal says.
+        if (proc->is_program_main || (proc->is_displaced_main && !name->bound)) {
             diag_error(c->diag, name->pos, "'main' can't be a value: it's where the program starts");
             return nullptr;
         }
+        // A test (spec 7.14) is run by rig test alone, never by a program:
+        // its made main names each (bound) to pass it to the runner.
+        if (proc->is_test && !name->bound) {
+            report_test_used(c, name, proc);
+            return nullptr;
+        }
+        // One whose own check said a mistake (a test's signature refused,
+        // check_test_signature) is passed over there: converting it to
+        // Testing's Test.body would only say it again, at the main file's
+        // 1:1, where nothing of it is written.
+        if (name->bound && proc->had_errors) return nullptr;
         // A #compiler procedure (spec 7.9) has no code in any module, so it
         // has no address: only a direct call, which the compiler does, can
         // name it. Preload's __runtime_error is one the compiler doesn't do,
@@ -1521,6 +1548,7 @@ static bool check_callee(Checker *c, Ast_Call *call) {
         if (decl->kind == AST_PROC) {
             name->decl = decl;
             call->proc = (Ast_Proc *)decl;
+            if (call->proc->is_test && !name->bound) report_test_used(c, name, call->proc);
             return true;
         }
         if (decl->kind == AST_BUILTIN) {
@@ -1533,6 +1561,7 @@ static bool check_callee(Checker *c, Ast_Call *call) {
         t = name->type = check_named(c, name, decl, &through);
         if (decl->kind == AST_CONST && ((Ast_Const *)decl)->proc) {
             call->proc = ((Ast_Const *)decl)->proc;
+            if (call->proc->is_test && !name->bound) report_test_used(c, name, call->proc);
             return true;
         }
         if (t && t->kind != TYPE_PROC) {
@@ -1557,11 +1586,13 @@ static bool check_callee(Checker *c, Ast_Call *call) {
 static const char *PUSH_A_CONTEXT = "as in push_context default_context { ... }";
 
 // Whether a direct call of proc passes the context (spec 7.10): it has a
-// body and is neither #c_call nor main (lower.cpp's takes_context says the
-// same). A foreign or #compiler procedure takes none. False without Preload,
-// whose programs have no context.
+// body and is neither #c_call nor main, rig test's displaced one included
+// (Ast_Proc.is_displaced_main; lower.cpp's takes_context says the same). A
+// foreign or #compiler procedure takes none. False without Preload, whose
+// programs have no context.
 static bool needs_a_context(Checker *c, Ast_Proc *proc) {
-    return c->file->context_type && proc->body && !proc->is_c_call && !proc->is_program_main;
+    return c->file->context_type && proc->body && !proc->is_c_call && !proc->is_program_main &&
+           !proc->is_displaced_main;
 }
 
 // Whether a call through a value of procedure type t does: t isn't #c_call.

@@ -1,0 +1,9 @@
+#import "Testing";
+
+// rig test's main takes the place of this one, which still can't be a
+// value, as in rig build's program.
+test_a :: (t: *Test_State) #test {
+    f := main;
+}
+
+main :: () {}

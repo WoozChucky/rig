@@ -1,0 +1,38 @@
+test_ordering ... FAIL (5 of 6 checks failed)
+tests/run/testing_checks_fail.rig:15:5: error: expected 2 < 1
+tests/run/testing_checks_fail.rig:16:5: error: expected 1.5 < 1.5
+tests/run/testing_checks_fail.rig:17:5: error: expected 1 > 2
+tests/run/testing_checks_fail.rig:18:5: error: expected 11 in [1, 10]
+tests/run/testing_checks_fail.rig:19:5: error: expected 0 in [1, 10]
+test_equality ... FAIL (7 of 9 checks failed)
+tests/run/testing_checks_fail.rig:24:5: error: expected a value other than 3
+tests/run/testing_checks_fail.rig:25:5: error: expected a value other than "x"
+tests/run/testing_checks_fail.rig:26:5: error: expected .circle({r = 2}), got .circle({r = 1}): they differ at .circle.r
+tests/run/testing_checks_fail.rig:27:5: error: expected .circle({r = 1}), got .side(1)
+tests/run/testing_checks_fail.rig:32:5: error: expected [1, 5, 3], got [1, 2, 3]: they differ at [1]
+tests/run/testing_checks_fail.rig:33:5: error: expected a value other than [1, 2, 3]
+tests/run/testing_checks_fail.rig:41:5: error: expected [1, 2], got [1]: they differ at .count
+test_near ... FAIL (3 of 3 checks failed)
+tests/run/testing_checks_fail.rig:49:5: error: expected nan within 0.5 of 1.0, but it's nan away
+tests/run/testing_checks_fail.rig:50:5: error: expected 1.0 within 0.5 of nan, but it's nan away
+tests/run/testing_checks_fail.rig:51:5: error: expected 1.0 within 0.5 of 2.0, but it's 1.0 away
+test_containing ... FAIL (11 of 11 checks failed)
+tests/run/testing_checks_fail.rig:55:5: error: expected "hello" to contain "xyz"
+tests/run/testing_checks_fail.rig:56:5: error: expected [1, 2, 3] to contain 4
+tests/run/testing_checks_fail.rig:57:5: error: expected "hello" not to contain "ll", found at 2
+tests/run/testing_checks_fail.rig:58:5: error: expected [1, 2, 3] not to contain 3, found at 2
+tests/run/testing_checks_fail.rig:59:5: error: expected 2 elements, got 3: [1, 2, 3]
+tests/run/testing_checks_fail.rig:60:5: error: expected 1 element, got 3: "abc"
+tests/run/testing_checks_fail.rig:61:5: error: expected "hello" to start with "lo"
+tests/run/testing_checks_fail.rig:62:5: error: expected "hello" to end with "he"
+tests/run/testing_checks_fail.rig:63:5: error: expectation failed
+tests/run/testing_checks_fail.rig:64:5: error: said so
+tests/run/testing_checks_fail.rig:65:5: error: failed on purpose
+test_bad_free ... FAIL (1 of 1 checks failed)
+    the test didn't free what it allocated, or freed what it shouldn't:
+      tests/run/testing_checks_fail.rig:71:5: memory debugger: free of allocation 1 (8 bytes), which is already freed
+      memory debugger: 1 allocation, 0 not freed (0 bytes), 1 bad call
+test_skipped ... SKIP
+
+0 passed, 5 failed, 1 skipped
+failed: test_ordering test_equality test_near test_containing test_bad_free

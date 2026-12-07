@@ -1,0 +1,561 @@
+// Testing: a small test runner.
+//
+// Rig has no closures, so a test is a top-level procedure that takes the
+// test's state, through which its checks record failures:
+//
+//     test_add :: (t: *Test_State) {
+//         expect_equal(t, add(2, 2), 4);
+//         expect(t, add(-1, 1) == 0, "add cancels out");
+//     }
+//
+//     TESTS :: Test.[
+//         .{"add", test_add},
+//     ];
+//
+//     main :: () {
+//         test_main(TESTS);
+//     }
+//
+// The checks:
+//
+//     expect(t, cond, message)              a condition
+//     expect_equal(t, actual, expected)     deep equality, any type
+//     expect_not_equal(t, actual, other)
+//     expect_near(t, actual, expected, tolerance)   floats
+//     expect_less(t, a, b), expect_greater(t, a, b), expect_in_range(t, v, low, high)
+//     expect_contains(t, haystack, needle)  an array's element, or a string's substring
+//     expect_not_contains(t, haystack, needle)
+//     expect_count(t, items, count)         an array's or a string's count
+//     expect_starts_with(t, s, prefix), expect_ends_with(t, s, suffix)
+//     fail(t, message)                      a failure, unconditionally
+//     skip(t, reason)                       marks the test skipped; return after it
+//
+// A failed check doesn't stop its test: every check runs, and each failure
+// is reported with the place of the check's call (#caller_location). Every
+// check gives whether it passed, so a test can stop at one:
+//
+//     if !expect(t, p != null, "p is set") { return; }
+//
+// expect_equal compares values as print shows them, through their type
+// information: numbers, strings, enums and pointers by value, structs
+// field by field, arrays, views and resizable arrays element by element,
+// tagged unions by tag then member. A difference is reported with where
+// it is: "expected ..., got ...: they differ at .items[2].name". A union
+// is compared byte by byte, since which member is meant isn't known.
+//
+// The runner:
+//
+// - runs each test with a memory debugger as the context's allocator, so a
+//   test that doesn't free what it allocated through the context fails,
+//   with the place of each allocation not freed;
+// - takes a filter from the command line: `main.exe min` runs only the
+//   tests whose names contain "min";
+// - writes each test's name and " ... " before running it, then PASS, FAIL
+//   or SKIP and a count or a reason on the same line, a failed test's
+//   failures under it, and a summary naming the failed tests:
+//
+//       test_add ... PASS (2 checks)
+//       test_min_max ... FAIL (1 of 5 checks failed)
+//       main.rig:53:5: error: expected 8, got 9
+//       test_later ... SKIP (not ready)
+//
+//       1 passed, 1 failed, 1 skipped
+//       failed: test_min_max
+//
+//   The output has no times, so it is the same from one run to the next. A
+//   failure's line is PATH:LINE:COL: error: MESSAGE, which an editor's
+//   problem matcher reads. The name is written, and flushed, before the
+//   test runs, and its result after it, so when a test ends the program,
+//   by a runtime error (spec 8.1, whose line follows) or by a crash, the
+//   output names that test.
+//
+// test_main(TESTS) is a program's main: it takes the filter from the command
+// line, runs the tests and ends the program through C's exit, with 0 when no
+// test failed and 1 when one did, or when a filter is given and no test's
+// name contains it (then only "no test's name contains 'FILTER'" is
+// printed). rig test calls it for the tests of a program's #test
+// procedures.
+//
+// The same tests run while compiling from a top-level #run, where
+// assert_all_passed's failure is a failed #run, which fails the build:
+//
+//     #run assert_all_passed(run_tests(TESTS));
+#import "Basic";
+
+// One test's state, passed to the test.
+Test_State :: struct {
+    name: string;
+    checks: int;          // the checks made
+    failures: int;        // the checks that failed
+    skipped: bool;
+    skip_reason: string;
+    log: String_Builder;  // the failures' lines, printed under the test's
+}
+
+// A test: its name and its procedure.
+Test :: struct {
+    name: string;
+    body: (*Test_State);
+}
+
+// What a run of tests gave.
+Test_Results :: struct {
+    passed: int;
+    failed: int;
+    skipped: int;
+    filtered: int;   // left out by the command line's filter
+}
+
+// ---------------------------------------------------------------------------
+// Checks
+
+// Records a failure of t at loc with message.
+fail :: (t: *Test_State, message: string, loc: Source_Code_Location = #caller_location) {
+    t.checks += 1;
+    t.failures += 1;
+    append_string(*t.log, tprint("{}:{}:{}: error: {}\n", loc.file, loc.line, loc.column, message));
+}
+
+// Marks t skipped, with reason. The test should return after it: its
+// checks after it still count, but the test is reported as skipped.
+skip :: (t: *Test_State, reason: string = "") {
+    t.skipped = true;
+    t.skip_reason = reason;
+}
+
+// Checks that condition holds.
+expect :: (t: *Test_State, condition: bool, message: string = "expectation failed", loc: Source_Code_Location = #caller_location) -> bool {
+    return check(t, condition, message, loc);
+}
+
+// Checks that actual is expected, deeply (see the top of this file).
+expect_equal :: (t: *Test_State, actual: $V, expected: V, loc: Source_Code_Location = #caller_location) -> bool {
+    a := actual;
+    e := expected;
+    differs, where := values_differ(type_info(V), cast(*u8) *a, cast(*u8) *e);
+    if !differs { return check(t, true, "", loc); }
+    if where.count > 0 {
+        return check(t, false, tprint("expected {}, got {}: they differ at {}", quoted(expected), quoted(actual), where), loc);
+    }
+    return check(t, false, tprint("expected {}, got {}", quoted(expected), quoted(actual)), loc);
+}
+
+// Checks that actual isn't other, deeply.
+expect_not_equal :: (t: *Test_State, actual: $V, other: V, loc: Source_Code_Location = #caller_location) -> bool {
+    a := actual;
+    o := other;
+    differs, where := values_differ(type_info(V), cast(*u8) *a, cast(*u8) *o);
+    return check(t, differs, tprint("expected a value other than {}", quoted(other)), loc);
+}
+
+// Checks that the float actual is within tolerance of expected. A NaN is
+// near nothing.
+expect_near :: (t: *Test_State, actual: $F, expected: F, tolerance: F, loc: Source_Code_Location = #caller_location) -> bool #modify {
+    return type_info(F).tag == .FLOAT, "expect_near takes floats";
+} {
+    difference := abs(actual - expected);
+    return check(t, difference <= tolerance, tprint("expected {} within {} of {}, but it's {} away", actual, tolerance, expected, difference), loc);
+}
+
+// Checks that a < b.
+expect_less :: (t: *Test_State, a: $N, b: N, loc: Source_Code_Location = #caller_location) -> bool #modify {
+    tag := type_info(N).tag;
+    return tag == .INTEGER || tag == .FLOAT, "expect_less takes numbers";
+} {
+    return check(t, a < b, tprint("expected {} < {}", a, b), loc);
+}
+
+// Checks that a > b.
+expect_greater :: (t: *Test_State, a: $N, b: N, loc: Source_Code_Location = #caller_location) -> bool #modify {
+    tag := type_info(N).tag;
+    return tag == .INTEGER || tag == .FLOAT, "expect_greater takes numbers";
+} {
+    return check(t, a > b, tprint("expected {} > {}", a, b), loc);
+}
+
+// Checks that low <= value <= high.
+expect_in_range :: (t: *Test_State, value: $N, low: N, high: N, loc: Source_Code_Location = #caller_location) -> bool #modify {
+    tag := type_info(N).tag;
+    return tag == .INTEGER || tag == .FLOAT, "expect_in_range takes numbers";
+} {
+    return check(t, low <= value && value <= high, tprint("expected {} in [{}, {}]", value, low, high), loc);
+}
+
+// Checks that haystack holds needle: a string a substring, an array, a
+// view or a resizable array an element equal to it (deeply).
+expect_contains :: (t: *Test_State, haystack: $H, needle: $N, loc: Source_Code_Location = #caller_location) -> bool #modify {
+    if H == string { return N == string, "expect_contains of a string takes a string to look for"; }
+    return type_info(H).tag == .ARRAY, "expect_contains takes a string, an array, a view or a resizable array";
+} {
+    found := find_in(haystack, needle) >= 0;
+    return check(t, found, tprint("expected {} to contain {}", quoted(haystack), quoted(needle)), loc);
+}
+
+// Checks that haystack doesn't hold needle (as expect_contains looks).
+expect_not_contains :: (t: *Test_State, haystack: $H, needle: $N, loc: Source_Code_Location = #caller_location) -> bool #modify {
+    if H == string { return N == string, "expect_not_contains of a string takes a string to look for"; }
+    return type_info(H).tag == .ARRAY, "expect_not_contains takes a string, an array, a view or a resizable array";
+} {
+    at := find_in(haystack, needle);
+    return check(t, at < 0, tprint("expected {} not to contain {}, found at {}", quoted(haystack), quoted(needle), at), loc);
+}
+
+// Checks that items, a string, an array, a view or a resizable array, has
+// count elements (bytes, for a string).
+expect_count :: (t: *Test_State, items: $H, count: int, loc: Source_Code_Location = #caller_location) -> bool #modify {
+    return H == string || type_info(H).tag == .ARRAY, "expect_count takes a string, an array, a view or a resizable array";
+} {
+    return check(t, items.count == count, tprint("expected {} element{}, got {}: {}", count, plural(count), items.count, quoted(items)), loc);
+}
+
+// Checks that s starts with prefix.
+expect_starts_with :: (t: *Test_State, s: string, prefix: string, loc: Source_Code_Location = #caller_location) -> bool {
+    return check(t, starts_with(s, prefix), tprint("expected \"{}\" to start with \"{}\"", s, prefix), loc);
+}
+
+// Checks that s ends with suffix.
+expect_ends_with :: (t: *Test_State, s: string, suffix: string, loc: Source_Code_Location = #caller_location) -> bool {
+    return check(t, ends_with(s, suffix), tprint("expected \"{}\" to end with \"{}\"", s, suffix), loc);
+}
+
+// Whether a and b are equal, deeply, as expect_equal compares them.
+values_equal :: (a: $V, b: V) -> bool {
+    x := a;
+    y := b;
+    differs, where := values_differ(type_info(V), cast(*u8) *x, cast(*u8) *y);
+    return !differs;
+}
+
+// ---------------------------------------------------------------------------
+// Running
+
+// Runs the tests in order (those the command line's filter leaves in, its
+// first argument: a test runs when its name contains it), each with its
+// own memory debugger, prints each one's line and a summary, and gives the
+// counts. Nothing is printed for a test the filter leaves out.
+run_tests :: (tests: []Test) -> Test_Results {
+    results: Test_Results;
+    filter := command_line_filter();
+
+    failed_names: [..]string;
+    failed_names.allocator = HEAP_ALLOCATOR;
+    defer array_free(*failed_names);
+
+    for tests {
+        if filter.count > 0 && !contains(it.name, filter) {
+            results.filtered += 1;
+            continue;
+        }
+        if run_one(it, *results) == .FAILED { array_add(*failed_names, it.name); }
+    }
+
+    print("\n{} passed, {} failed, {} skipped", results.passed, results.failed, results.skipped);
+    if results.filtered > 0 { print(", {} filtered out by \"{}\"", results.filtered, filter); }
+    print("\n");
+    if failed_names.count > 0 {
+        print("failed:");
+        for failed_names { print(" {}", it); }
+        print("\n");
+    }
+    return results;
+}
+
+// A program's main for its tests: runs them as run_tests does and ends the
+// program through C's exit, not by returning, so a test's status is the
+// program's: 0 when no test failed, 1 when one did, or when the filter, the
+// command line's first argument, is in no test's name, which is told in a
+// line of its own with nothing run.
+test_main :: (tests: []Test) {
+    filter := command_line_filter();
+    if filter.count > 0 {
+        matches := false;
+        for tests { if contains(it.name, filter) { matches = true; } }
+        if !matches {
+            print("no test's name contains '{}'\n", filter);
+            exit(1);
+        }
+    }
+    results := run_tests(tests);
+    if results.failed > 0 { exit(1); }
+    exit(0);
+}
+
+// Stops the program, or fails the #run it's called from (and so the build),
+// with a runtime error at the caller's place, when a test failed.
+assert_all_passed :: (results: Test_Results, loc: Source_Code_Location = #caller_location) {
+    assert(results.failed == 0, "some tests failed", loc);
+}
+
+// ---------------------------------------------------------------------------
+// The module's own.
+#scope_module
+
+// C's exit, which ends the program at once, flushing what it wrote.
+exit :: (status: s32) #foreign libc;
+
+// The command line's first argument, the filter, or "" when there is none.
+command_line_filter :: () -> string {
+    args := get_command_line_arguments();
+    if args.count > 1 { return args[1]; }
+    return "";
+}
+
+Outcome :: enum { PASSED; FAILED; SKIPPED; }
+
+// Runs one test with a memory debugger as the context's allocator, prints
+// its line and its failures' lines, and counts it in results.
+run_one :: (test: Test, results: *Test_Results) -> Outcome {
+    t: Test_State;
+    t.name = test.name;
+    // The log's memory is the heap's, not the context's, so the debugger
+    // doesn't count it as the test's.
+    builder_init(*t.log, HEAP_ALLOCATOR);
+    defer builder_free(*t.log);
+
+    // The debugger writes what isn't freed into leaks, shown only when
+    // there is something to show.
+    leaks: String_Builder;
+    builder_init(*leaks, HEAP_ALLOCATOR);
+    defer builder_free(*leaks);
+    debugger: Memory_Debugger;
+    memory_debugger_init(*debugger, context.allocator);
+    debugger.output = *leaks;
+    defer memory_debugger_free(*debugger);
+
+    // The name first, flushed, so that a test that ends the program, even
+    // without Rig's runtime error (a stack overflow, say), shows which:
+    // print goes through C's stdout, which holds what it's given when it's
+    // a pipe or a file.
+    print("{} ... ", t.name);
+    c_fflush(null);
+    test_context := context;
+    test_context.allocator = memory_debugger_allocator(*debugger);
+    push_context test_context {
+        test.body(*t);
+    }
+
+    if !memory_debugger_report(*debugger) {
+        t.checks += 1;
+        t.failures += 1;
+        append_string(*t.log, "    the test didn't free what it allocated, or freed what it shouldn't:\n");
+        append_indented(*t.log, builder_view(*leaks), "      ");
+    }
+
+    outcome: Outcome;
+    if t.failures > 0 {
+        outcome = .FAILED;
+        results.failed += 1;
+        print("FAIL ({} of {} checks failed)\n", t.failures, t.checks);
+    } else if t.skipped {
+        outcome = .SKIPPED;
+        results.skipped += 1;
+        if t.skip_reason.count > 0 { print("SKIP ({})\n", t.skip_reason); }
+        else                      { print("SKIP\n"); }
+    } else {
+        outcome = .PASSED;
+        results.passed += 1;
+        print("PASS ({} check{})\n", t.checks, plural(t.checks));
+    }
+    print("{}", builder_view(*t.log));
+    c_fflush(null);
+    return outcome;
+}
+
+// Counts a check of t, failed with message at loc unless passed. Gives passed.
+check :: (t: *Test_State, passed: bool, message: string, loc: Source_Code_Location) -> bool {
+    if !passed {
+        fail(t, message, loc);
+        return false;
+    }
+    t.checks += 1;
+    return true;
+}
+
+// The index of needle in haystack, a string's byte or an array's element,
+// or -1.
+find_in :: (haystack: $H, needle: $N) -> int {
+    #if H == string {
+        return find_string(haystack, needle);
+    } else {
+        n: N = needle;
+        for haystack {
+            element: N = it;
+            differs, where := values_differ(type_info(N), cast(*u8) *element, cast(*u8) *n);
+            if !differs { return it_index; }
+        }
+        return -1;
+    }
+}
+
+// value as an Any for print, a string in quotes, so "" and " " show.
+quoted :: (value: $V) -> string {
+    #if V == string { return tprint("\"{}\"", value); }
+    else            { return tprint("{}", value); }
+}
+
+plural :: (n: int) -> string {
+    if n == 1 { return ""; }
+    return "s";
+}
+
+// Appends text to builder, each of its lines after indent.
+append_indented :: (builder: *String_Builder, text: string, indent: string) {
+    at_line_start := true;
+    for 0..text.count - 1 {
+        if at_line_start { append_string(builder, indent); }
+        append_byte(builder, text[it]);
+        at_line_start = text[it] == 10;   // a line feed
+    }
+}
+
+// What the builder holds, without copying it.
+builder_view :: (builder: *String_Builder) -> string {
+    s: string;
+    s.data = builder.data;
+    s.count = builder.count;
+    return s;
+}
+
+// Whether the values at a and b, both of the type info describes, differ,
+// and if so where: "" for the values themselves, else a path into them,
+// ".field", "[index]", ".count", built on the temporary storage.
+values_differ :: (info: *Type_Info, a: *u8, b: *u8) -> bool, string {
+    if info.tag == {
+        case .VOID;
+            return false, "";
+
+        case .FLOAT;
+            if info.size == 4 { return (cast(*float32) a).* != (cast(*float32) b).*, ""; }
+            return (cast(*float64) a).* != (cast(*float64) b).*, "";
+
+        case .STRING;
+            return !strings_equal((cast(*string) a).*, (cast(*string) b).*), "";
+
+        case .STRUCT;
+            s := cast(*Type_Info_Struct) info;
+            if s.is_union { return compare_memory(a, b, info.size) != 0, ""; }
+            for s.members {
+                differs, where := values_differ(it.type, a + it.offset, b + it.offset);
+                if differs {
+                    if it.name.count == 0 { return true, where; }
+                    return true, tprint(".{}{}", it.name, where);
+                }
+            }
+            return false, "";
+
+        case .TAGGED_UNION;
+            u := cast(*Type_Info_Tagged_Union) info;
+            signed := (cast(*Type_Info_Integer) u.tag_type).signed;
+            tag_a := print_read_integer(a + u.tag_offset, u.tag_type.size, signed);
+            tag_b := print_read_integer(b + u.tag_offset, u.tag_type.size, signed);
+            if tag_a != tag_b { return true, ""; }
+            if tag_a < 0 || tag_a >= u.members.count { return compare_memory(a, b, info.size) != 0, ""; }
+            member := u.members[tag_a];
+            differs, where := values_differ(member.type, a + member.offset, b + member.offset);
+            if differs { return true, tprint(".{}{}", member.name, where); }
+            return false, "";
+
+        case .ARRAY;
+            arr := cast(*Type_Info_Array) info;
+            data_a := a;
+            data_b := b;
+            count_a := arr.count;
+            count_b := arr.count;
+            if arr.array_kind != .FIXED {
+                // A view, and a resizable array, which starts as one does,
+                // is a count and a data pointer, whatever its elements.
+                view_a := (cast(*[]u8) a).*;
+                view_b := (cast(*[]u8) b).*;
+                count_a = view_a.count;
+                count_b = view_b.count;
+                data_a = view_a.data;
+                data_b = view_b.data;
+            }
+            if count_a != count_b { return true, ".count"; }
+            size := arr.element_type.size;
+            for 0..count_a - 1 {
+                differs, where := values_differ(arr.element_type, data_a + it * size, data_b + it * size);
+                if differs { return true, tprint("[{}]{}", it, where); }
+            }
+            return false, "";
+
+        case;
+            // Integers, bools, enums, pointers and procedures: their bytes.
+            return compare_memory(a, b, info.size) != 0, "";
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Testing's own tests, which `rig test modules/Testing` runs and rig build
+// leaves out (spec 7.14). A check whose failure is the point is made on a
+// state of its own, whose failures the test counts, so its lines are never
+// printed.
+
+Testing_Circle :: struct { r: int; }
+Testing_Shape :: union #tagged { circle: Testing_Circle; side: int; }
+
+// A test's state, for checks made to fail: its log on the heap, which
+// free_state gives back.
+new_state :: () -> Test_State {
+    s: Test_State;
+    builder_init(*s.log, HEAP_ALLOCATOR);
+    return s;
+}
+
+free_state :: (s: *Test_State) {
+    builder_free(*s.log);
+}
+
+test_failing_checks :: (t: *Test_State) #test {
+    inner := new_state();
+    defer free_state(*inner);
+    zero := 0.0;
+    nan := zero / zero;
+    expect(t, !expect_less(*inner, 2, 1), "2 < 1 fails");
+    expect(t, !expect_less(*inner, 1, 1), "1 < 1 fails");
+    expect(t, !expect_greater(*inner, 1, 2), "1 > 2 fails");
+    expect(t, !expect_not_equal(*inner, 3, 3), "3 != 3 fails");
+    expect(t, !expect_near(*inner, nan, 1.0, 0.5), "a NaN is near nothing");
+    expect(t, !expect_near(*inner, 1.0, nan, 0.5), "nothing is near a NaN");
+    expect(t, !expect_near(*inner, nan, nan, 0.5), "a NaN isn't near itself");
+    expect_equal(t, inner.failures, 7);
+    expect_equal(t, inner.checks, 7);
+    expect(t, expect_less(*inner, 1, 2), "1 < 2 passes");
+    expect_equal(t, inner.failures, 7);
+    expect_equal(t, inner.checks, 8);
+}
+
+test_values_differ :: (t: *Test_State) #test {
+    a := Testing_Shape.{circle = .{1}};
+    b := Testing_Shape.{circle = .{2}};
+    differs, where := values_differ(type_info(Testing_Shape), cast(*u8) *a, cast(*u8) *b);
+    expect(t, differs, "a member apart under one tag");
+    expect_equal(t, where, ".circle.r");
+    c := Testing_Shape.{side = 1};
+    differs, where = values_differ(type_info(Testing_Shape), cast(*u8) *a, cast(*u8) *c);
+    expect(t, differs, "two tags");
+    expect_equal(t, where, "");
+    expect(t, values_equal(a, Testing_Shape.{circle = .{1}}), "one tag, one member");
+
+    x := int.[1, 2, 3];
+    y := int.[1, 5, 3];
+    vx: []int = x;
+    vy: []int = y;
+    differs, where = values_differ(type_info([]int), cast(*u8) *vx, cast(*u8) *vy);
+    expect(t, differs, "views with an element apart");
+    expect_equal(t, where, "[1]");
+    expect(t, values_equal(vx, vx), "a view and itself");
+
+    r: [..]int;
+    defer array_free(*r);
+    s: [..]int;
+    defer array_free(*s);
+    array_add(*r, 1);
+    array_add(*s, 2);
+    differs, where = values_differ(type_info([..]int), cast(*u8) *r, cast(*u8) *s);
+    expect(t, differs, "resizable arrays with an element apart");
+    expect_equal(t, where, "[0]");
+    array_add(*s, 3);
+    differs, where = values_differ(type_info([..]int), cast(*u8) *r, cast(*u8) *s);
+    expect_equal(t, where, ".count");
+}

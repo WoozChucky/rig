@@ -8,6 +8,15 @@
             "}"
         ]
     },
+    "Test": {
+        "prefix": "test",
+        "description": "A test: run by rig test",
+        "body": [
+            "test_${1:name} :: (t: *Test_State) #test {",
+            "\t$0",
+            "}"
+        ]
+    },
     "Main": {
         "prefix": "main",
         "description": "The procedure the program starts at",

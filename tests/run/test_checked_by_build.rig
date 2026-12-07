@@ -1,0 +1,11 @@
+// rig build checks a #test and accepts a correct one (spec 7.14).
+#import "Basic";
+#import "Testing";
+
+test_ok :: (t: *Test_State) #test {
+    expect(t, true);
+}
+
+main :: () {
+    print("built\n");
+}

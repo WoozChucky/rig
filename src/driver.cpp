@@ -236,6 +236,9 @@ static void compilation_load_text(Compilation *c, String path, String text, cons
 // decided, so the file may well be the program's, and the condition's
 // error is what's to be said (exit 1, as for any error).
 //
+// text, when given, is the main file's text, which isn't read: a main file
+// that isn't on disk (rig test of a module, command_test).
+//
 // more_files, when given, are a workspace's further files (spec 7.9),
 // named as add_build_file resolved them: each is read as the main file is,
 // after it, and one that can't be read is said in the same words. The
@@ -245,11 +248,12 @@ static void compilation_load_text(Compilation *c, String path, String text, cons
 // workspace's), else the one its main file's path finds; the one used is
 // kept in c->project (Load_Options.project, project_found).
 static bool compilation_load(Compilation *c, String path, bool from_stdin, String stdin_for,
-                             Array<String> more_files = {}) {
+                             Array<String> more_files = {}, const String *given_text = nullptr) {
     s64 start = os_nanoseconds();
     Arena *a = c->arena;
     String text = {};
-    bool read = from_stdin ? os_read_stdin(a, &text) : os_read_file(a, path, &text);
+    if (given_text) text = *given_text;
+    bool read = given_text || (from_stdin ? os_read_stdin(a, &text) : os_read_file(a, path, &text));
     if (!read) {
         if (from_stdin) {
             fprintf(stderr, "rig: error: cannot read standard input: " STR_FMT "\n", STR_ARG(os_error_message(a)));
@@ -990,12 +994,12 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
 // in the current directory: its object .build/NAME.obj or .build/NAME.o,
 // then the files of `links`, then its `libraries`, into `executable`, the
 // path build_steps gave it (executable_path: -o's OUTPUT, by default
-// NAME.exe or NAME); returns the exit code.
-static int build_executable(Compilation *c, String path, String executable, bool bounds_checks, Array<String> links,
-                            Array<Link_Library> libraries) {
+// NAME.exe or NAME); returns the exit code. The object is named after
+// `name`, the program's.
+static int build_executable(Compilation *c, String name, String executable, bool bounds_checks,
+                            Array<String> links, Array<Link_Library> libraries) {
     Arena *a = c->arena;
     Target target = target_host();
-    String name = program_name(path);
     String object = string_printf(a, ".build/" STR_FMT "%s", STR_ARG(name), object_extension(target));
     // Not optimised: rig build of a file never is (spec 10.2).
     return emit_and_link(c, bounds_checks, false, str(".build"), object, links, libraries, executable, {});
@@ -1303,7 +1307,7 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         array_add(report, {path, c->times});
         return build_workspaces(c, report);
     }
-    int status = build_executable(c, path, executable, bounds_checks, links, libraries);
+    int status = build_executable(c, program_name(path), executable, bounds_checks, links, libraries);
     array_free(&libraries);
     c->times.total = os_nanoseconds() - start;
     array_add(report, {path, c->times});
@@ -1343,6 +1347,19 @@ static bool source_named_rig(String path) {
     if (is_rig_file(path)) return true;
     fprintf(stderr, "rig: error: '" STR_FMT "' isn't a .rig file\n", STR_ARG(path));
     return false;
+}
+
+// Whether each --link file can be read, as rig build and rig test ask before
+// the program is read; says the first that can't.
+static bool links_readable(Arena *a, Array<String> links) {
+    for (s64 i = 0; i < links.count; i++) {
+        if (!os_file_readable(links[i])) {
+            fprintf(stderr, "rig: error: cannot read '" STR_FMT "': " STR_FMT "\n", STR_ARG(links[i]),
+                    STR_ARG(os_error_message(a)));
+            return false;
+        }
+    }
+    return true;
 }
 
 // rig build's command line: the words after "build", [FILE.rig] [-o OUTPUT]
@@ -1445,13 +1462,7 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
     // Opened, not read: the linker reads it. os_file_readable says why a
     // file can't be read as os_read_file does, a directory's included, as
     // for the main file.
-    for (s64 i = 0; i < links.count; i++) {
-        if (!os_file_readable(links[i])) {
-            fprintf(stderr, "rig: error: cannot read '" STR_FMT "': " STR_FMT "\n", STR_ARG(links[i]),
-                    STR_ARG(os_error_message(a)));
-            return 1;
-        }
-    }
+    if (!links_readable(a, links)) return 1;
     return build(a, path, output, bounds_checks, quiet, links, dynamic);
 }
 
@@ -1542,4 +1553,266 @@ int command_check(Arena *a, Array<String> words, void (*print_usage)()) {
     }
     compilation_free(&c);
     return ok ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------
+// rig test (spec 10.1, 7.14): the tests of a program or a module, built into
+// a program of their own, run, and its status given.
+
+// What rig test is asked to test: a main file on disk (`path`), or a
+// module, whose main file `path` isn't on disk but holds `text`, an import
+// of the module.
+struct Test_Target {
+    String path;         // the main file's, as given; a module's, PROJECT/rig-test-NAME.rig
+    String text;         // a module's main file's
+    bool is_module;
+    String module_name;  // NAME
+    String module_file;  // the module.rig given, as given
+    Project project;     // a module's, which loads the program too
+};
+
+// The module the directory `dir` names, tested as the program `#import
+// "NAME";` (spec 10.1), in *target. NAME is the lock's `module` line when
+// `dir` is the project's own module's, else the directory's own name; the
+// project is the one around dir's module.rig (project_find), so its own
+// #imports find what they would. False when dir has no module.rig, or is a
+// project root whose lock names no module (said, "rig: error: ...").
+static bool test_target_of_module(Arena *a, String given, String dir, Test_Target *target) {
+    String file = path_join(a, dir, str("module.rig"));
+    if (!os_is_file(file)) {
+        fprintf(stderr, "rig: error: '" STR_FMT "' has no module.rig\n", STR_ARG(given));
+        return false;
+    }
+    String why = {};
+    if (!project_find(a, file, &target->project, &why)) {
+        fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(why));
+        return false;
+    }
+    String name = {};
+    if (!target->project.lock_path.count) {
+        // No rig.lock on the way: the directory's own name is the module's,
+        // and a directory in a `modules` directory (rig's own, say) is found
+        // from the project around that, as an import of it would find it.
+        String full = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+        while (full.count > 1 && (full.data[full.count - 1] == '/' || full.data[full.count - 1] == '\\')) full.count--;
+        name = path_last_name(full, HOST_IS_WINDOWS);
+        String parent = path_directory(full, HOST_IS_WINDOWS);
+        while (parent.count > 1 && (parent.data[parent.count - 1] == '/' || parent.data[parent.count - 1] == '\\')) {
+            parent.count--;
+        }
+        if (parent.count && string_eq(path_last_name(parent, HOST_IS_WINDOWS), str("modules"))) {
+            String root = path_directory(parent, HOST_IS_WINDOWS);
+            while (root.count > 1 && (root.data[root.count - 1] == '/' || root.data[root.count - 1] == '\\')) root.count--;
+            if (root.count) target->project.directory = root;
+        }
+    } else if (load_same_file(file, path_join(a, target->project.directory, str("module.rig")))) {
+        if (!target->project.own_module.count) {
+            fprintf(stderr, "rig: error: " STR_FMT "'s rig.lock names no module: add a 'module NAME' line to test it\n",
+                    STR_ARG(given));
+            return false;
+        }
+        name = target->project.own_module;
+    } else {
+        String full = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+        while (full.count > 1 && (full.data[full.count - 1] == '/' || full.data[full.count - 1] == '\\')) full.count--;
+        name = path_last_name(full, HOST_IS_WINDOWS);
+    }
+    target->is_module = true;
+    target->module_name = name;
+    target->module_file = file;
+    target->path = path_join(a, target->project.directory, string_printf(a, "rig-test-" STR_FMT ".rig", STR_ARG(name)));
+    target->text = string_printf(a, "#import \"" STR_FMT "\";\n", STR_ARG(name));
+    return true;
+}
+
+// Whether the module that `#import "NAME";` found in c's program is the
+// module.rig `target` was given, by the loader's rules (load_same_file): a
+// name finds one module (spec 2.14), so a directory that another place
+// shadows, or a vendored copy, isn't what the name tests. Said when it isn't
+// ("rig: error: ..."), with where the name's module is.
+static bool test_module_is_given(Compilation *c, const Test_Target *target, String given, s32 *scope) {
+    Ast_File *tree = c->tree;
+    for (s64 i = 1; i < tree->scopes.count; i++) {
+        const Ast_Scope *s = &tree->scopes[i];
+        if (!string_eq(s->name, target->module_name) || s->module_file < 0) continue;
+        String found = c->d.files[s->module_file].path;
+        if (load_same_file(found, target->module_file)) {
+            if (s->library) {
+                fprintf(stderr, "rig: error: '" STR_FMT "' is the library '" STR_FMT "' (rig.lock): rig test tests the project's own modules\n",
+                        STR_ARG(given), STR_ARG(target->module_name));
+                return false;
+            }
+            *scope = (s32)i;
+            return true;
+        }
+        fprintf(stderr, "rig: error: '" STR_FMT "' isn't the module '" STR_FMT "' this project finds; that is '" STR_FMT "'\n",
+                STR_ARG(given), STR_ARG(target->module_name), STR_ARG(path_directory(found, HOST_IS_WINDOWS)));
+        return false;
+    }
+    return true;  // not found: the loader's error is the one to say
+}
+
+// rig test's steps on c, in order, for `target`, its tests filtered by
+// `filter` (when given): the program is loaded as rig build loads it, a
+// build program refused, the tests collected (test_collect), and, when
+// there are any, the made main added (test_add_main); the program checked,
+// and, with tests, built to .build/NAME-test (NAME the main file's, or the
+// module's), and run in the current directory with the filter as its only
+// argument; its status is rig test's (0, 1, 101). It writes to rig's own
+// stdout and stderr as it goes (os_run_attached). A load error stops it as
+// rig build's does, and so does a program with errors (1), tests or not.
+// No tests: said once it has checked, nothing is built, status 0. A
+// Testing that test_add_main couldn't use leaves the checker's error, or,
+// if it finds none, status 1.
+static int test_steps(Compilation *c, const Test_Target *target, String given, String filter, bool have_filter,
+                      bool bounds_checks, Array<String> links, Array<String> dynamic) {
+    Arena *a = c->arena;
+    if (target->is_module) c->given_project = &target->project;
+    if (!compilation_load(c, target->path, false, {}, {}, target->is_module ? &target->text : nullptr)) return 1;
+    s32 only_scope = -1;  // a module's: its tests alone
+    if (target->is_module && !test_module_is_given(c, target, given, &only_scope)) return 1;
+    // A build program (spec 7.9) builds other programs and is none itself:
+    // made into a test program, its #runs couldn't make its workspaces, and
+    // nothing would build them. Asked before the made main is added, which
+    // would make it an ordinary program (ast_is_build_program); not when
+    // the loader found errors, which may be why it has no main, and which
+    // the check below says instead.
+    if (!target->is_module && !c->d.error_count && ast_is_build_program(c->tree)) {
+        fprintf(stderr, "rig: error: '" STR_FMT "' is a build program; rig test tests programs and modules\n",
+                STR_ARG(given));
+        return 1;
+    }
+    Array<Test_Entry> tests = test_collect(c->tree, &c->project, &c->d, a, only_scope);
+    bool any = tests.count > 0;
+    // The checker asks rig test's program for no main, made or not (spec
+    // 7.4). With no tests it is checked as rig build checks it, its own main
+    // where it starts, so that a program with errors is said to have them
+    // (1), not to have no tests.
+    c->tree->test_program = true;
+    bool made = any && test_add_main(c->tree, tests, &c->d, a);
+    array_free(&tests);
+    if (!compilation_check(c)) {
+        compilation_print(c);
+        return 1;
+    }
+    if (!any) {
+        if (target->is_module) {
+            printf("rig test: no tests in module " STR_FMT "\n", STR_ARG(target->module_name));
+        } else {
+            printf("rig test: no tests in " STR_FMT "'s program\n", STR_ARG(target->path));
+        }
+        fflush(stdout);
+        return 0;
+    }
+    if (!made) return 1;
+    String name = target->is_module ? target->module_name : program_name(target->path);
+    String executable = executable_path(a, {}, string_printf(a, ".build/" STR_FMT "-test", STR_ARG(name)), target_host());
+    Array<Link_Library> libraries = {};
+    if (!compilation_choose_linking(c, {dynamic, false, {}}, &libraries)) return 1;
+    if (!compilation_run(c)) {
+        compilation_print(c);
+        array_free(&libraries);
+        return 1;
+    }
+    compilation_end_runs(c);
+    int status = build_executable(c, string_printf(a, STR_FMT "-test", STR_ARG(name)), executable, bounds_checks, links,
+                                  libraries);
+    array_free(&libraries);
+    if (status != 0) return status;
+
+    Array<String> argv = {};
+    array_add(&argv, os_absolute_path(a, executable));
+    if (have_filter) array_add(&argv, filter);
+    // Attached to rig's own stdout and stderr, so each test's name is seen
+    // as it's written: the one a hang or a crash stops at (spec 10.1).
+    s32 exit_code = 0;
+    bool started = os_run_attached(a, argv, &exit_code);
+    array_free(&argv);
+    if (!started) {
+        fprintf(stderr, "rig: error: cannot run '" STR_FMT "': " STR_FMT "\n", STR_ARG(executable),
+                STR_ARG(os_error_message(a)));
+        return 1;
+    }
+    return exit_code;
+}
+
+// rig test's command line: the words after "test", TARGET [FILTER]
+// [--no-bounds-checks] [--link FILE]... [--dynamic NAME]..., as rig build
+// takes the last three. TARGET is a .rig file, a program's main file, or a
+// directory with a module.rig, or such a module.rig: that module, tested
+// through an import of it (test_target_of_module). The filter is any other
+// word not starting with '-', once, and goes to the test program as it is.
+// Returns the exit code; 2 with the usage for a malformed line (no target,
+// a second filter, --no-bounds-checks twice, --link or --dynamic with no
+// name or an empty one, or any other word starting with '-', --stdin-for or
+// --verbose say, which no target or filter does), and 2 with a message of
+// its own for -o and --quiet, which a test has no use for: the program is
+// written to .build, and rig test prints no report. Then each --link file
+// must be readable (exit 1). A target that is neither a .rig file nor a
+// directory is refused (1). The rest is test_steps.
+int command_test(Arena *a, Array<String> words, void (*print_usage)()) {
+    String target_word = {}, filter = {};
+    bool have_target = false, have_filter = false, bounds_checks = true;
+    Array<String> links = {}, dynamic = {};
+    int status = 0;
+    for (s64 i = 0; i < words.count && !status; i++) {
+        String word = words[i];
+        if (string_eq(word, str("-o")) || string_eq(word, str("--quiet"))) {
+            fprintf(stderr, "rig: error: rig test takes no " STR_FMT "\n", STR_ARG(word));
+            status = 2;
+        } else if (string_eq(word, str("--link")) || string_eq(word, str("--dynamic"))) {
+            if (i + 1 >= words.count || words[i + 1].count == 0) {
+                print_usage();
+                status = 2;
+            } else {
+                array_add(string_eq(word, str("--link")) ? &links : &dynamic, words[++i]);
+            }
+        } else if (string_eq(word, str("--no-bounds-checks")) && bounds_checks) {
+            bounds_checks = false;
+        } else if (word.count && word.data[0] == '-') {
+            // --no-bounds-checks twice, or a word that is no option of rig
+            // test's, rig check's --stdin-for, say, or a misspelt one: never
+            // a target or a filter, which would only hide the mistake.
+            print_usage();
+            status = 2;
+        } else if (!have_target) {
+            target_word = word;
+            have_target = true;
+        } else if (!have_filter) {
+            filter = word;
+            have_filter = true;
+        } else {
+            print_usage();
+            status = 2;
+        }
+    }
+    if (!status && !have_target) {
+        print_usage();
+        status = 2;
+    }
+    if (!status && !links_readable(a, links)) status = 1;
+    Test_Target target = {};
+    if (!status) {
+        String name = path_last_name(target_word, HOST_IS_WINDOWS);
+        if (is_rig_file(target_word) && !string_eq(name, str("module.rig"))) {
+            target.path = target_word;
+        } else if (string_eq(name, str("module.rig"))) {
+            String dir = path_directory(target_word, HOST_IS_WINDOWS);
+            if (!test_target_of_module(a, target_word, dir.count ? dir : str("."), &target)) status = 1;
+        } else if (os_file_kind(target_word) == FILE_KIND_DIRECTORY) {
+            if (!test_target_of_module(a, target_word, target_word, &target)) status = 1;
+        } else {
+            fprintf(stderr, "rig: error: '" STR_FMT "' isn't a .rig file or a directory\n", STR_ARG(target_word));
+            status = 1;
+        }
+    }
+    if (!status) {
+        Compilation c = {};
+        c.arena = a;
+        status = test_steps(&c, &target, target_word, filter, have_filter, bounds_checks, links, dynamic);
+        compilation_free(&c);
+    }
+    array_free(&links);
+    array_free(&dynamic);
+    return status;
 }

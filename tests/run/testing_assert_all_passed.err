@@ -1,0 +1,1 @@
+tests/run/testing_assert_all_passed.rig:13:5: runtime error: assertion failed: some tests failed

@@ -840,7 +840,15 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
             CloseHandle(job);
             job = nullptr;
         }
-        ResumeThread(process.hThread);
+        // Left suspended, the program would never run: it's ended, and
+        // couldn't be started.
+        if (ResumeThread(process.hThread) == (DWORD)-1) {
+            os_fail();
+            TerminateProcess(process.hProcess, 1);
+            CloseHandle(process.hProcess);
+            CloseHandle(process.hThread);
+            started = FALSE;
+        }
     }
     // The parent's copies of the write ends must close, or the read ends
     // never see the end of the stream. Likewise its copy of the stdin
@@ -905,6 +913,110 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     result->err = string_copy(a, {err.buffer.data, err.buffer.count});
     array_free(&out.buffer);
     array_free(&err.buffer);
+    return true;
+}
+
+// The console control handler while os_run_attached waits. Ctrl+C and
+// Ctrl+Break reach every process on the console, the program included, which
+// decides what they do to it; this process, if it ended at once (the
+// default), would end the program with it (the job's
+// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), before a handler of the program's
+// own could finish. So they're left to the program, and rig ends when it
+// does, with its status, as on Linux. Closing the console, logging off and
+// shutting down aren't: the default ends this process, and the job the
+// program. A handler routine rather than SetConsoleCtrlHandler(nullptr,
+// TRUE), which the program would inherit.
+static BOOL WINAPI leave_stop_to_program(DWORD event) {
+    return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT;
+}
+
+bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
+    RIG_ASSERT(argv.count > 0);
+    fflush(stdout);
+    fflush(stderr);
+    Array<u8> line = {};
+    for (s64 i = 0; i < argv.count; i++) {
+        if (i) array_add(&line, (u8)' ');
+        append_quoted(&line, argv[i]);
+    }
+    wchar_t *command_line = to_wide(a, {line.data, line.count});
+    array_free(&line);
+    // The program's standard handles are ours, which CreateProcessW passes
+    // on only when they're inheritable.
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    HANDLE handles[3] = {startup.hStdInput, startup.hStdOutput, startup.hStdError};
+    for (HANDLE h : handles) {
+        if (h && h != INVALID_HANDLE_VALUE) SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    }
+    // A path (either slash) is the application name as it is; a bare name
+    // is searched for in the PATH, as run_process has it.
+    bool is_path = false;
+    for (s64 i = 0; i < argv[0].count; i++) {
+        if (argv[0].data[i] == '/' || argv[0].data[i] == '\\') is_path = true;
+    }
+    wchar_t *application = is_path ? to_wide(a, argv[0]) : nullptr;
+    // The program's life is tied to this process's: it goes into a job
+    // that ends whatever is in it when its last handle closes
+    // (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), and the only handle, which
+    // isn't inheritable, is ours, closed when this process ends however it
+    // ends, TerminateProcess included. So a rig test that is stopped (an
+    // editor ending its task, a CI's timeout) stops the program too,
+    // rather than leaving it to run, a hung test forever, holding the
+    // output rig was given. What the program starts is in the job too,
+    // unless it breaks away (JOB_OBJECT_LIMIT_BREAKAWAY_OK). The program
+    // starts suspended and joins the job before it runs. This process may
+    // be in a job itself (a terminal's, an editor's, the test runner's):
+    // since Windows 8 a job can be within another, which is what this one
+    // then is. If it can't be made or joined, the program runs untied, as
+    // it would have.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
+            CloseHandle(job);
+            job = nullptr;
+        }
+    }
+    PROCESS_INFORMATION process = {};
+    if (!CreateProcessW(application, command_line, nullptr, nullptr, TRUE, job ? CREATE_SUSPENDED : 0, nullptr,
+                        nullptr, &startup, &process)) {
+        os_fail();
+        if (job) CloseHandle(job);
+        return false;
+    }
+    if (job) {
+        if (!AssignProcessToJobObject(job, process.hProcess)) {
+            CloseHandle(job);
+            job = nullptr;
+        }
+        // Left suspended, the program would never run, nor end: it's
+        // ended, and couldn't be run.
+        if (ResumeThread(process.hThread) == (DWORD)-1) {
+            os_fail();
+            TerminateProcess(process.hProcess, 1);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            if (job) CloseHandle(job);
+            return false;
+        }
+    }
+    CloseHandle(process.hThread);
+    SetConsoleCtrlHandler(leave_stop_to_program, TRUE);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    SetConsoleCtrlHandler(leave_stop_to_program, FALSE);
+    DWORD code = 0;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hProcess);
+    // The program has ended; closing the job ends what it started and left
+    // running, as stopping rig would have.
+    if (job) CloseHandle(job);
+    *exit_code = (s32)code;
     return true;
 }
 

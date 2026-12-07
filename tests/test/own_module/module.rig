@@ -1,0 +1,11 @@
+// The project's own module, named by its lock's module line, not by its
+// directory's name.
+#import "Testing";
+
+square :: (x: int) -> int {
+    return x * x;
+}
+
+test_square :: (t: *Test_State) #test {
+    expect_equal(t, square(3), 9);
+}

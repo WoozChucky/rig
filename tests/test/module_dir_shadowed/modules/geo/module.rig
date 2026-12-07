@@ -1,0 +1,5 @@
+#import "Testing";
+
+test_found :: (t: *Test_State) #test {
+    expect(t, true);
+}

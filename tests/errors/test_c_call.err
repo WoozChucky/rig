@@ -1,0 +1,3 @@
+tests/errors/test_c_call.rig:5:36: error: a test is Rig's own: it takes no '#c_call'
+    c_test :: (t: *Test_State) #c_call #test { }
+                                       ^

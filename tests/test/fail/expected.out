@@ -1,0 +1,5 @@
+test_adds ... FAIL (1 of 1 checks failed)
+main.rig:4:5: error: expected 5, got 4
+
+0 passed, 1 failed, 0 skipped
+failed: test_adds
