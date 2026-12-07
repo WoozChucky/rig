@@ -3904,12 +3904,12 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
     // run's restoring call does. ucrtbase.dll's LC_NUMERIC is put to "C"
     // here, as a library's own setlocale would, so that only that call makes
     // it "," again: this pins that the restoring call reaches ucrtbase.dll.
-    // It doesn't pin the copy of the name the wrapper makes before the
-    // compiler's setlocale frees the string: without it, ucrtbase.dll would
-    // read freed memory, but a freed block keeps its bytes and nothing is
-    // allocated between the two calls, so it would still read "de-DE" and
-    // these checks would still pass. Only review, or a run under page heap
-    // or AddressSanitizer, guards that copy.
+    // The restoring call passes back the string the compiler's setlocale
+    // frees as it sets the locale, so without the copy of the name the
+    // wrapper makes first, ucrtbase.dll would read freed memory: in practice
+    // these checks then fail (-O0) or the process fails fast (-O2). So they
+    // catch a missing copy too, though only through undefined behaviour, not
+    // by a guarantee.
     char *(*ucrt_setlocale)(int, const char *) =
         (char *(*)(int, const char *))os_find_c_function(str("setlocale"));
     CHECK(ucrt_setlocale != nullptr);

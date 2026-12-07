@@ -39,13 +39,15 @@
 // But setlocale isn't the compiler's alone: it is interp_setlocale, which
 // sets ucrtbase.dll's locale as well, so that ucrtbase.dll's own
 // functions, which aren't in the table (<wchar.h>'s mbrtowc and wcstod,
-// <wctype.h>'s), and a library's C follow the same locale, as they all do
-// in the built program, whose one C runtime is ucrtbase.dll. Microsoft's
-// own, _wsetlocale, _configthreadlocale, _create_locale and the functions
-// that take a _locale_t, aren't C17's and stay ucrtbase.dll's alone: a
-// locale _wsetlocale sets reaches only ucrtbase.dll's functions. The
-// compiler's own work never sees the locale a run sets: it runs in a "C"
-// of its thread's own between runs (os_c_locale_for_compiler).
+// <wctype.h>'s), and a library's C that uses ucrtbase.dll follow the same
+// locale, while a library built with another C runtime keeps that
+// runtime's, as in the built program, whose own C runtime is ucrtbase.dll.
+// Microsoft's own, _wsetlocale, _configthreadlocale, _create_locale and
+// the functions that take a _locale_t, aren't C17's and stay
+// ucrtbase.dll's alone: a locale _wsetlocale sets reaches only
+// ucrtbase.dll's functions. The compiler's own work never sees the locale
+// a run sets: it runs in a "C" of its thread's own between runs
+// (os_c_locale_for_compiler).
 //
 // Three more aren't C17's functions but UCRT's behind C17's macros, which
 // a Rig program can only reach by calling them: __acrt_iob_func, which

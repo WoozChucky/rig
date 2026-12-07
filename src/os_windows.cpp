@@ -1385,9 +1385,12 @@ void os_c_locale_for_run() {
     _configthreadlocale(_DISABLE_PER_THREAD_LOCALE);
 }
 
-// _ENABLE_PER_THREAD_LOCALE gives the thread a locale of its own, from
-// then on apart from the global one, but starting as a copy of it: the
-// run's locale. setlocale, on the thread now, makes that copy "C".
+// _ENABLE_PER_THREAD_LOCALE turns the thread's own locale back on, from
+// then on apart from the global one. It holds whatever the thread last
+// read: the run's global locale, or its earlier "C" if the run called
+// nothing that reads the locale, as UCRT catches a thread up with the
+// global locale only when a C function reads it. setlocale, on the thread
+// now, makes it "C" either way.
 void os_c_locale_for_compiler() {
     _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
     setlocale(LC_ALL, "C");
