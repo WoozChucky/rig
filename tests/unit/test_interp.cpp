@@ -3845,6 +3845,11 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
                        "    if strcmp(setlocale(LC_ALL, null), \"C\") == 0 { return 1; }\n"
                        "    return 0;\n"
                        "}\n"
+                       "restore_numeric :: () -> s32 {\n"
+                       "    now := setlocale(LC_NUMERIC, null);\n"
+                       "    if setlocale(LC_NUMERIC, now) == null { return 0; }\n"
+                       "    return 1;\n"
+                       "}\n"
                        "set_and_fail :: () -> s32 {\n"
                        "    setlocale(LC_NUMERIC, COMMA);\n"
                        "    t : [2]s32;\n"
@@ -3894,6 +3899,21 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
     lconv *(*ucrt_localeconv)() = (lconv * (*)())os_find_c_function(str("localeconv"));
     CHECK(ucrt_localeconv != nullptr);
     if (ucrt_localeconv) CHECK_STR(ucrt_localeconv()->decimal_point, ",");
+
+    // C lets the string a query returns be passed back to setlocale, which
+    // frees it as it sets the locale: the wrapper hands ucrtbase.dll a copy
+    // made first. ucrtbase.dll's LC_NUMERIC is put to "C" here, as a
+    // library's own setlocale would, so that only the run's restoring call
+    // makes it "," again.
+    char *(*ucrt_setlocale)(int, const char *) =
+        (char *(*)(int, const char *))os_find_c_function(str("setlocale"));
+    CHECK(ucrt_setlocale != nullptr);
+    if (comma && ucrt_setlocale && ucrt_localeconv) {
+        CHECK(ucrt_setlocale(LC_NUMERIC, "C") != nullptr);
+        CHECK_EQ(interp_test_value_in(in, m, "restore_numeric", &a), 1);
+        CHECK_STR(ucrt_localeconv()->decimal_point, ",");
+        CHECK_STR(ucrt_setlocale(LC_NUMERIC, nullptr), "de-DE");
+    }
 #endif
 
     // A run that fails still hands the compiler back its "C". Run directly:
@@ -3919,9 +3939,6 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
     // its own), so the next interpreter starts there.
     interp_free(in);
 #ifdef _WIN32
-    char *(*ucrt_setlocale)(int, const char *) =
-        (char *(*)(int, const char *))os_find_c_function(str("setlocale"));
-    CHECK(ucrt_setlocale != nullptr);
     if (ucrt_setlocale) CHECK_STR(ucrt_setlocale(LC_ALL, nullptr), "C");
 #else
     CHECK_STR(setlocale(LC_ALL, nullptr), "C");

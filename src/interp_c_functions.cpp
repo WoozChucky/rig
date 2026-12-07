@@ -92,7 +92,11 @@ struct Interp_C_Function {
 // own, which sets the locale the table's functions read, then, when that
 // worked and it was a change, not a query (a null locale), ucrtbase.dll's,
 // with the same arguments, so that ucrtbase.dll's functions and a
-// library's C follow it too. Both runtimes take the same names and give
+// library's C follow it too. ucrtbase.dll's is given a copy of the name,
+// made before the compiler's runs: C lets the string a query returned be
+// passed back to setlocale, as `setlocale(LC_NUMERIC, setlocale(LC_NUMERIC,
+// null))` does, and that string is the compiler's, which its setlocale
+// frees as it sets the locale. Both runtimes take the same names and give
 // each other's composite strings back, so the second call fails only when
 // the first did, and then isn't made; should ucrtbase.dll alone refuse a
 // name, its locale stays as it was. The compiler's result is returned: it
@@ -102,8 +106,15 @@ struct Interp_C_Function {
 static char *interp_setlocale(int category, const char *locale) {
     static char *(*ucrt_setlocale)(int, const char *) =
         (char *(*)(int, const char *))os_find_c_function(str("setlocale"));
+    char *name = nullptr;
+    if (locale && ucrt_setlocale) {
+        size_t size = strlen(locale) + 1;
+        name = (char *)malloc(size);
+        if (name) memcpy(name, locale, size);
+    }
     char *result = setlocale(category, locale);
-    if (result && locale && ucrt_setlocale) ucrt_setlocale(category, locale);
+    if (result && name) ucrt_setlocale(category, name);
+    free(name);
     return result;
 }
 
