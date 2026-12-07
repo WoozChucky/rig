@@ -1158,33 +1158,35 @@ static bool same_place(const Written_Place &p, const Written_Place &q) {
 // Whether the file x, each path from the directory rig runs in, would be
 // written over the file y, written through x's path when `through`
 // (written_through) and otherwise as a new file renamed over that name. With
-// `kept`, y is a file that is there and must stay, an earlier workspace's or
-// one the program links, the file its path leads to, a link at its last name
-// followed (written_place_of); without, it is one of the program's own,
-// written by rename before x is, so the name y itself. x is written over y
-// when x's own name is y's place; or, written through, when the file x leads
-// to is y's place, or, y kept, has y's file id (os_file_id), as another name
-// of y's file, a hard link, does, which no path's text knows. So a program
-// written at out/latest, a link to out/one, replaces the link and leaves
-// out/one as it was, while an object written there writes out/one; and a
-// program written at another name of a file it links, a hard link, leaves
-// that file as it was, while an object written there writes into it. A link
-// at x's last name that leads nowhere is no file's name, and a file written
-// through it lands where nothing is: on no kept file, but it could on one of
-// the program's own written before it, a Windows copy written through a link
-// to where the program will be, which isn't covered. Where a path's
-// directories aren't there yet, its place is where it will be once they are
-// made (written_place): on Linux, which walks every name of a path, out/new/../x
-// has no id while out/new isn't made, though out/x is there, and
-// make_executable_directory makes out/new before the linker writes
+// `followed`, y's place is the file its path leads to, a link at its last name
+// followed (written_place_of), as a reader opens it: y is a file that is there
+// and must stay, one the program links, or the bytes an earlier workspace
+// wrote. Without, it is y's name itself, a link there not followed: one of the
+// program's own, written by rename before x is, or the name by which an earlier
+// workspace's program is run or loads a library copy (written_clash asks both
+// of an earlier workspace's files). x is written over y when x's own name is
+// y's place; or, written through, when the file x leads to is y's place, or,
+// `followed`, has y's file id (os_file_id), as another name of y's file, a hard
+// link, does, which no path's text knows. So a program written at out/latest, a
+// link to out/one, replaces the link and leaves out/one as it was, while an
+// object written there writes out/one; and a program written at another name of
+// a file it links, a hard link, leaves that file as it was, while an object
+// written there writes into it. A link at x's last name that leads nowhere is
+// no file's name, and a file written through it lands where nothing is: on no
+// kept file, but it could on one of the program's own written before it, a
+// Windows copy written through a link to where the program will be, which isn't
+// covered. Where a path's directories aren't there yet, its place is where it
+// will be once they are made (written_place): on Linux, which walks every name
+// of a path, out/new/../x has no id while out/new isn't made, though out/x is
+// there, and make_executable_directory makes out/new before the linker writes
 // out/new/../x, which is out/x.
-static bool same_written_path(Arena *a, String x, bool through, String y, bool kept) {
-    Written_Place there = written_place_of(a, y, kept);
+static bool same_written_path(Arena *a, String x, bool through, String y, bool followed) {
+    Written_Place there = written_place_of(a, y, followed);
     if (same_place(written_place_of(a, x, false), there)) return true;
     if (!through) return false;
     if (same_place(written_place_of(a, x, true), there)) return true;
     u64 id_x[3], id_y[3];
-    return kept && os_file_id(x, id_x) && os_file_id(y, id_y) && memcmp(id_x, id_y, sizeof id_x) == 0;
+    return followed && os_file_id(x, id_x) && os_file_id(y, id_y) && memcmp(id_x, id_y, sizeof id_x) == 0;
 }
 
 // Whether a file of `own`, those a program will write (program_writes),
@@ -1212,6 +1214,16 @@ static bool same_written_path(Arena *a, String x, bool through, String y, bool k
 //     then being gone or loading the wrong library, said with both kinds
 //     (written_kind_name), E being the earlier workspace's name:
 //       its library copy 'out/libshared.so' would replace the program of workspace 'E'
+//     An earlier file is both its name, by which its program is run or
+//     loads it, and the file that name leads to, which holds its bytes:
+//     two places when it was written through a link at its name, a
+//     Windows copy at out/shared.dll, a link to out/real.dll, say. A file
+//     over either is a clash: its name (for one written by rename) or the
+//     file it is written into (for one written through) being either
+//     place. So a program at out/shared.dll is refused, though it would
+//     replace only the link, and so is one at out/real.dll. A file the
+//     program links is only the file its name leads to: a program written
+//     at a --link file's link, which it replaces, harms nothing.
 //     A program over a program is a clash even when the two would be the
 //     same, two workspaces of one first file and no output name: two
 //     workspaces making one output is a mistake. A copy over a copy is
@@ -1248,7 +1260,11 @@ static bool written_clash(Arena *a, Array<Written_File> earlier, Array<Written_F
         const Written_File *mine = &own[i];
         for (s64 j = 0; j < earlier.count; j++) {
             const Written_File *theirs = &earlier[j];
-            if (!same_written_path(a, mine->path, written_through(mine->kind), theirs->path, true)) continue;
+            bool through = written_through(mine->kind);
+            if (!same_written_path(a, mine->path, through, theirs->path, true) &&
+                !same_written_path(a, mine->path, through, theirs->path, false)) {
+                continue;
+            }
             bool copies = mine->kind == WRITTEN_COPY && theirs->kind == WRITTEN_COPY;
             if (copies && load_same_file(mine->file, theirs->file)) continue;
             // load_shown_name: a zero byte would end the message.

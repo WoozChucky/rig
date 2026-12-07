@@ -1356,6 +1356,60 @@ TEST(written_clash_replaces_a_link) {
     CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/new/../latest", nullptr}}), {}),
               "none");
     array_free(&earlier);
+    // An earlier workspace's library copy written through a link at its
+    // name, as on Windows, out/s1.dll to out/game.exe: its program loads
+    // the copy by that name, and its bytes are in out/game.exe. A file
+    // over either is a clash, though a program at out/s1.dll replaces
+    // only the link. A copy of the same library there is none, as ever,
+    // and one written elsewhere, through out/latest to out/x, is none.
+    earlier = written(&a, dir, str("one"), {{WRITTEN_COPY, "out/s1.dll", "lib/s1.dll"}});
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/s1.dll", nullptr}}), {}),
+              "its program 'D/out/s1.dll' would replace the library copy of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/new/../s1.dll", nullptr}}), {}),
+              "its program 'D/out/new/../s1.dll' would replace the library copy of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_PDB, "out/s1.dll", nullptr}}), {}),
+              "its PDB 'D/out/s1.dll' would replace the library copy of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/game.exe", nullptr}}), {}),
+              "its program 'D/out/game.exe' would replace the library copy of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "out/s1.dll", nullptr}}),
+                    {}),
+              "its object 'D/out/s1.dll' would replace the library copy of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/s1.dll", "lib/b.dll"}}),
+                    {}),
+              "two libraries would be copied as 'D/out/s1.dll': D/lib/s1.dll, by workspace 'one', and D/lib/b.dll");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/s1.dll", "lib/s1.dll"}}),
+                    {}),
+              "none");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/latest", "lib/a.dll"}}),
+                    {}),
+              "none");
+    array_free(&earlier);
+    // An earlier program, and a later file at a link to it: a program
+    // replaces the link alone, an object writes into the program, and so,
+    // on Windows, does a library copy.
+    earlier = written(&a, dir, str("one"), {{WRITTEN_PROGRAM, "out/game.exe", nullptr}});
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/s1.dll", nullptr}}), {}), "none");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "out/s1.dll", nullptr}}),
+                    {}),
+              "its object 'D/out/s1.dll' would replace the program of workspace 'one'");
+#ifdef _WIN32
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/s1.dll", "lib/a.dll"}}),
+                    {}),
+              "its library copy 'D/out/s1.dll' would replace the program of workspace 'one'");
+#else
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/s1.dll", "lib/a.so"}}),
+                    {}),
+              "none");
+#endif
+    array_free(&earlier);
     // A link that leads nowhere is replaced too, and its target is another
     // name: a program written at out/dangling and a copy at out/nowhere are
     // two files.
