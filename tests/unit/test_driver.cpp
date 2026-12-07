@@ -925,9 +925,9 @@ static String written_text(Arena *a, String dir, Written_File f) {
 
 TEST(program_writes_lists_program_pdb_and_copies) {
     // The program, its PDB on Windows, and each library's copy beside it,
-    // in that order: a static library and a system one have none, and a
-    // library whose copy would be its own file, the program built into its
-    // directory, isn't copied.
+    // in that order, then its object: a static library and a system one
+    // have no copy, and a library whose copy would be its own file, the
+    // program built into its directory, isn't copied.
     Arena a = arena_make();
     String dir = driver_test_directory(&a, "program_writes");
     driver_test_write(&a, dir, "lib/shared.dll", str("shared's bytes"));
@@ -946,39 +946,47 @@ TEST(program_writes_lists_program_pdb_and_copies) {
     l.copy_as = str("shared.dll");
     array_add(&libraries, l);
     String executable = string_printf(&a, STR_FMT "/out/game.exe", STR_ARG(dir));
-    Array<Written_File> list = program_writes(&a, executable, libraries, TARGET_WINDOWS_X64);
-    CHECK_EQ(list.count, 3);
-    if (list.count == 3) {
+    String object = string_printf(&a, STR_FMT "/.build/game.obj", STR_ARG(dir));
+    Array<Written_File> list = program_writes(&a, executable, object, libraries, TARGET_WINDOWS_X64);
+    CHECK_EQ(list.count, 4);
+    if (list.count == 4) {
         CHECK(list[0].kind == WRITTEN_PROGRAM);
         CHECK_STR(written_text(&a, dir, list[0]), "program D/out/game.exe");
         CHECK(list[1].kind == WRITTEN_PDB);
         CHECK_STR(written_text(&a, dir, list[1]), "PDB D/out/game.pdb");
         CHECK(list[2].kind == WRITTEN_COPY);
         CHECK_STR(written_text(&a, dir, list[2]), "library copy D/out/shared.dll of D/lib/shared.dll");
+        CHECK(list[3].kind == WRITTEN_OBJECT);
+        CHECK_STR(written_text(&a, dir, list[3]), "object D/.build/game.obj");
     }
     array_free(&list);
     // Linux writes no PDB.
-    list = program_writes(&a, executable, libraries, TARGET_LINUX_X64);
-    CHECK_EQ(list.count, 2);
-    if (list.count == 2) {
+    list = program_writes(&a, executable, object, libraries, TARGET_LINUX_X64);
+    CHECK_EQ(list.count, 3);
+    if (list.count == 3) {
         CHECK(list[0].kind == WRITTEN_PROGRAM);
         CHECK_STR(written_text(&a, dir, list[0]), "program D/out/game.exe");
         CHECK(list[1].kind == WRITTEN_COPY);
         CHECK_STR(written_text(&a, dir, list[1]), "library copy D/out/shared.dll of D/lib/shared.dll");
+        CHECK(list[2].kind == WRITTEN_OBJECT);
+        CHECK_STR(written_text(&a, dir, list[2]), "object D/.build/game.obj");
     }
     array_free(&list);
     // The PDB is named as the linker names it (link_pdb_path): .exe in any
     // case gives way to .pdb.
-    list = program_writes(&a, string_printf(&a, STR_FMT "/out/GAME.EXE", STR_ARG(dir)), libraries, TARGET_WINDOWS_X64);
-    CHECK_EQ(list.count, 3);
-    if (list.count == 3) CHECK_STR(written_text(&a, dir, list[1]), "PDB D/out/GAME.pdb");
+    list = program_writes(&a, string_printf(&a, STR_FMT "/out/GAME.EXE", STR_ARG(dir)), object, libraries,
+                          TARGET_WINDOWS_X64);
+    CHECK_EQ(list.count, 4);
+    if (list.count == 4) CHECK_STR(written_text(&a, dir, list[1]), "PDB D/out/GAME.pdb");
     array_free(&list);
     // Built into the library's directory: its copy would be its own file.
-    list = program_writes(&a, string_printf(&a, STR_FMT "/lib/game.exe", STR_ARG(dir)), libraries, TARGET_WINDOWS_X64);
-    CHECK_EQ(list.count, 2);
-    if (list.count == 2) {
+    list = program_writes(&a, string_printf(&a, STR_FMT "/lib/game.exe", STR_ARG(dir)), object, libraries,
+                          TARGET_WINDOWS_X64);
+    CHECK_EQ(list.count, 3);
+    if (list.count == 3) {
         CHECK_STR(written_text(&a, dir, list[0]), "program D/lib/game.exe");
         CHECK_STR(written_text(&a, dir, list[1]), "PDB D/lib/game.pdb");
+        CHECK_STR(written_text(&a, dir, list[2]), "object D/.build/game.obj");
     }
     array_free(&list);
     array_free(&libraries);
@@ -1178,9 +1186,36 @@ TEST(written_clash_compares_files) {
                             {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}, {WRITTEN_COPY, "lib/k.obj", "lib/b.dll"}}),
                     linked),
               "the program would be written to 'D/lib/k.obj', which is a file it links");
+    // Its object over a file it links, rig build's own in .build named as
+    // a --link file: after the program's, which is said first.
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "lib/k.obj", nullptr}}),
+                    linked),
+              "the program's object would be written to 'D/lib/k.obj', which is a file it links");
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}, {WRITTEN_OBJECT, "lib/k.obj", nullptr}}),
+                    linked),
+              "the program would be written to 'D/lib/k.obj', which is a file it links");
     linked[0] = string_printf(&a, STR_FMT "/out/x", STR_ARG(dir));
     CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}}), linked), "none");
     array_free(&linked);
+    // Its object over an earlier workspace's program, one whose output
+    // name is in .build; but over its own program, PDB or copies, which
+    // are written after it and replace only rig's scratch file, none.
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "out/x", nullptr}}), {}),
+              "its object 'D/out/x' would replace the program of workspace 'one'");
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "q", nullptr},
+                             {WRITTEN_PDB, "q.pdb", nullptr},
+                             {WRITTEN_COPY, "c.dll", "lib/a.dll"},
+                             {WRITTEN_OBJECT, "q", nullptr},
+                             {WRITTEN_OBJECT, "q.pdb", nullptr},
+                             {WRITTEN_OBJECT, "c.dll", nullptr}}),
+                    {}),
+              "none");
     // Nothing earlier and nothing linked: an ordinary program's first
     // build.
     CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/x", nullptr}}), {}), "none");
