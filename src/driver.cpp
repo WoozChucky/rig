@@ -1452,7 +1452,23 @@ static bool test_target_of_module(Arena *a, String given, String dir, Test_Targe
         return false;
     }
     String name = {};
-    if (load_same_file(file, path_join(a, target->project.directory, str("module.rig")))) {
+    if (!target->project.lock_path.count) {
+        // No rig.lock on the way: the directory's own name is the module's,
+        // and a directory in a `modules` directory (rig's own, say) is found
+        // from the project around that, as an import of it would find it.
+        String full = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+        while (full.count > 1 && (full.data[full.count - 1] == '/' || full.data[full.count - 1] == '\\')) full.count--;
+        name = path_last_name(full, HOST_IS_WINDOWS);
+        String parent = path_directory(full, HOST_IS_WINDOWS);
+        while (parent.count > 1 && (parent.data[parent.count - 1] == '/' || parent.data[parent.count - 1] == '\\')) {
+            parent.count--;
+        }
+        if (parent.count && string_eq(path_last_name(parent, HOST_IS_WINDOWS), str("modules"))) {
+            String root = path_directory(parent, HOST_IS_WINDOWS);
+            while (root.count > 1 && (root.data[root.count - 1] == '/' || root.data[root.count - 1] == '\\')) root.count--;
+            if (root.count) target->project.directory = root;
+        }
+    } else if (load_same_file(file, path_join(a, target->project.directory, str("module.rig")))) {
         if (!target->project.own_module.count) {
             fprintf(stderr, "rig: error: " STR_FMT "'s rig.lock names no module: add a 'module NAME' line to test it\n",
                     STR_ARG(given));
@@ -1477,13 +1493,16 @@ static bool test_target_of_module(Arena *a, String given, String dir, Test_Targe
 // name finds one module (spec 2.14), so a directory that another place
 // shadows, or a vendored copy, isn't what the name tests. Said when it isn't
 // ("rig: error: ..."), with where the name's module is.
-static bool test_module_is_given(Compilation *c, const Test_Target *target, String given) {
+static bool test_module_is_given(Compilation *c, const Test_Target *target, String given, s32 *scope) {
     Ast_File *tree = c->tree;
     for (s64 i = 1; i < tree->scopes.count; i++) {
         const Ast_Scope *s = &tree->scopes[i];
         if (!string_eq(s->name, target->module_name) || s->module_file < 0) continue;
         String found = c->d.files[s->module_file].path;
-        if (load_same_file(found, target->module_file)) return true;
+        if (load_same_file(found, target->module_file)) {
+            *scope = (s32)i;
+            return true;
+        }
         fprintf(stderr, "rig: error: '" STR_FMT "' isn't the module '" STR_FMT "' this project finds; that is '" STR_FMT "'\n",
                 STR_ARG(given), STR_ARG(target->module_name), STR_ARG(path_directory(found, HOST_IS_WINDOWS)));
         return false;
@@ -1507,8 +1526,9 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
     Arena *a = c->arena;
     if (target->is_module) c->given_project = &target->project;
     if (!compilation_load(c, target->path, false, {}, {}, target->is_module ? &target->text : nullptr)) return 1;
-    if (target->is_module && !test_module_is_given(c, target, given)) return 1;
-    Array<Test_Entry> tests = test_collect(c->tree, &c->project, &c->d, a);
+    s32 only_scope = -1;  // a module's: its tests alone
+    if (target->is_module && !test_module_is_given(c, target, given, &only_scope)) return 1;
+    Array<Test_Entry> tests = test_collect(c->tree, &c->project, &c->d, a, only_scope);
     if (!tests.count) {
         array_free(&tests);
         // Errors in what was loaded may be why there are none.

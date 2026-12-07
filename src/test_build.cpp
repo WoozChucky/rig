@@ -30,11 +30,11 @@ static void add_tests_of(Ast_File *tree, s32 scope, String prefix, Arena *a, Arr
     }
 }
 
-Array<Test_Entry> test_collect(Ast_File *tree, const Project *project, Diagnostics *d, Arena *a) {
+Array<Test_Entry> test_collect(Ast_File *tree, const Project *project, Diagnostics *d, Arena *a, s32 only_scope) {
     Array<Test_Entry> tests = {};
-    add_tests_of(tree, 0, {}, a, &tests);
+    if (only_scope < 0) add_tests_of(tree, 0, {}, a, &tests);
     for (s32 scope = 1; scope < tree->scopes.count; scope++) {
-        if (!project_module(tree, project, d, a, scope)) continue;
+        if (only_scope >= 0 ? scope != only_scope : !project_module(tree, project, d, a, scope)) continue;
         add_tests_of(tree, scope, string_printf(a, STR_FMT ".", STR_ARG(tree->scopes[scope].name)), a, &tests);
     }
     // Two of one name (#scope_file tests in two files, say) are each named

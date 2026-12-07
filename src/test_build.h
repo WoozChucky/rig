@@ -41,7 +41,10 @@ struct Test_Entry { String name; Ast_Proc *proc; };
 // module.rig is compared with those two paths by the loader's rules
 // (load_same_file). PATH is d's path of the test's file. The names are in
 // the arena; the array is the caller's to free (array_free).
-Array<Test_Entry> test_collect(Ast_File *tree, const Project *project, Diagnostics *d, Arena *a);
+//
+// only_scope, when it isn't negative, is rig test's module mode: the tests
+// of that scope alone, whoever's module it is, named MODULE.NAME.
+Array<Test_Entry> test_collect(Ast_File *tree, const Project *project, Diagnostics *d, Arena *a, s32 only_scope = -1);
 
 // Adds to tree, for rig test, `main :: () { test_main(.[.{"NAME", proc}, ...]); }`,
 // at the main file's 1:1, every name bound (Ast_Name::bound) to its

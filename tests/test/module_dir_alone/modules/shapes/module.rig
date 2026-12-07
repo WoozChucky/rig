@@ -1,0 +1,7 @@
+#import "Testing";
+
+side :: (n: int) -> int { return n; }
+
+test_side :: (t: *Test_State) #test {
+    expect_equal(t, side(3), 3);
+}
