@@ -81,6 +81,12 @@ struct Link_Library {
                      // else its file name on Linux; empty when it isn't copied (a static or system one)
 };
 
+// The PDB beside a program: its name with .pdb for its .exe (in any case),
+// hello.exe's hello.pdb, or .pdb added to a name with another extension.
+// link_command_windows names it so, and rig build checks that no other
+// file it writes would replace it (driver.cpp's program_writes).
+String link_pdb_path(Arena *a, String output);
+
 // lld-link's arguments, argv[0] included:
 //   LLD_LINK /NOLOGO /INCREMENTAL:NO /SUBSYSTEM:CONSOLE /MACHINE:X64
 //            /OUT:OUTPUT /DEBUG:FULL /PDB:OUTPUT_WITHOUT_EXE.pdb

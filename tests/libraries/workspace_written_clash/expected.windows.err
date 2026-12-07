@@ -1,0 +1,3 @@
+rig: error: workspace 'b': its library copy 'out/0/shared.dll' would replace the program of workspace 'a'
+rig: error: workspace 'd': its program 'out/1/shared.dll' would replace the library copy of workspace 'c'
+rig: error: workspace 'e': the program would be written to 'lib/shared.dll', which is a file it links

@@ -68,9 +68,7 @@ bool check_rig_files(Arena *a, Array<String> paths, const char *build_script, St
     return true;
 }
 
-// The PDB beside a program: its name with .pdb for its .exe (in any case),
-// hello.exe's hello.pdb, or .pdb added to a name with another extension.
-static String pdb_path(Arena *a, String output) {
+String link_pdb_path(Arena *a, String output) {
     String stem = output;
     if (output.count >= 4) {
         String tail = string_slice(output, output.count - 4, 4);
@@ -97,7 +95,7 @@ Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<Stri
     // copies every record into the PDB, so it's complete without the
     // objects.
     array_add(&argv, str("/DEBUG:FULL"));
-    array_add(&argv, string_printf(a, "/PDB:" STR_FMT, STR_ARG(pdb_path(a, output))));
+    array_add(&argv, string_printf(a, "/PDB:" STR_FMT, STR_ARG(link_pdb_path(a, output))));
     // No library but those given by path below. lld-link, like
     // Microsoft's link.exe, also reads the libraries an object names as its
     // defaults; and lld-link, unlike link.exe, finds a library named

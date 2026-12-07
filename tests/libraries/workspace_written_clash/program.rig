@@ -1,0 +1,11 @@
+// The program of every workspace of build.rig: lib/shared's function. It
+// has no #run, so the build prints nothing on stdout, whichever
+// workspaces are refused.
+shared :: #library "lib/shared";
+
+shared_value :: () -> s32 #foreign shared;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("%d\n", shared_value());
+}
