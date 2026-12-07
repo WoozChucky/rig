@@ -1,0 +1,19 @@
+#import "Testing";
+
+// rig test's main takes the place of this one, which code run while
+// compiling still can't call, as in rig build's program: neither a #run
+// (spec 7.8) nor a #modify (spec 7.12).
+helper :: () -> int {
+    main();
+    return 1;
+}
+
+N :: #run helper();
+
+starts :: (v: $T) #modify { main(); return true; } { }
+
+test_a :: (t: *Test_State) #test {
+    starts(N);
+}
+
+main :: () {}
