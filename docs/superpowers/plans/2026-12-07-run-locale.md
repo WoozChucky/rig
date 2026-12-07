@@ -76,7 +76,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `unit-tests.exe` (main's build) and
 
 Small C++ probes were built with the pinned `clang++ -O2 -fms-runtime-lib=static` (as `build.bat` builds rig) and, on Linux, the pinned `clang`. None of the probe files is in the repository: Task 1 writes out in full what it needs.
 
-1. **What a `#run` reaches on Windows** (`src/interp.cpp:500-522` `interp_c_function`; `src/interp_c_functions.cpp:9-55`, table `:96-167`; `src/os_windows.cpp:1252-1260` `os_find_c_function`):
+1. **What a `#run` reaches on Windows** (`src/interp.cpp:500-522` `interp_c_function`; `src/interp_c_functions.cpp:9-55`, table `:102-168`; `src/os_windows.cpp:1252-1260` `os_find_c_function`):
    - **The compiler's own copies:** C17's `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<math.h>`, `<ctype.h>` and `<time.h>`, plus `__acrt_iob_func`, `_errno` and `___mb_cur_max_func`. All of them share the static runtime's one locale. The locale-dependent ones among them:
      - `strtod`, `strtof`, `strtold` and `atof` (`LC_NUMERIC`);
      - `strtol` and the rest (`isspace`, `LC_CTYPE`);
@@ -144,16 +144,18 @@ Small C++ probes were built with the pinned `clang++ -O2 -fms-runtime-lib=static
    - **Fact 4's workspace:** its `#run` starts in `C`.
    - **`mbrtowc`** stays 2, so the wrapper reaches `ucrtbase.dll`.
    - **`unit-tests`:** 1635 passed, 0 failed.
-   - **Task 1's three cases, as written below,** pass. With main's builds:
+   - **Task 1's three cases, as written below,** pass. (The probe ran their builds and interpreted runs. `rig check`'s rule, Fact 10, was not probed: the `tests/run` program below was corrected for it after the probe, and with main's builds it still prints the same failing lines.) With main's builds:
      - `tests/run/locale_while_compiling` fails on Windows (`#run: ... no`, `mblen ... 1 bytes`, and the interpreted `main` too) and on Linux (the interpreted `main: starts with MB_CUR_MAX 6`);
      - `tests/build/locale_build_program` fails on Windows (`decimal point ','`) and on Linux (`MB_CUR_MAX 6`);
      - `tests/errors/locale_run_float_message` passes before the change (it guards against option (a) alone, Fact 6).
 10. **Tests and docs today:**
-    - **`tests/run/NAME.rig`** is built and interpreted. The top-level `#run`s' output must equal `NAME.build.out`, and `main`'s must equal `NAME.out`, the same on both hosts (`tests/runner.cpp:1-90`). `#if OS == .WINDOWS { } else { }` picks per-host declarations (`tests/run/os_constants.rig`).
+    - **`tests/run/NAME.rig`** is built and interpreted. The top-level `#run`s' output must equal `NAME.build.out`, and `main`'s must equal `NAME.out`, the same on both hosts (`tests/runner.cpp:1-90`). `#if OS == .WINDOWS { } else { }` picks per-host declarations (`tests/run/basic_directory.rig:82`).
+    - **`rig check` of every `tests/run` program must print nothing on stdout** (`check_tests`, `tests/runner.cpp:655-666`; `check_result`, `:5474`). `rig check` runs expression `#run`s but never top-level ones, so a `tests/run` program prints at compile time only from a top-level `#run`.
     - **`tests/build/NAME/`:** `build.rig`, `expected.build.out`, `expected.programs`, then `PROGRAM.out` for each program (`tests/runner.cpp:166-186`; `tests/build/two_workspaces`).
     - **`tests/errors/NAME.rig`** must fail with stderr `NAME.err` and print nothing on stdout (`tests/runner.cpp:127-136`).
     - **Unit tests:**
-      - `lower_source`, `interp_new`, `interp_test_run` and `interp_test_free` are at `tests/unit/test_interp.cpp:36-66`;
+      - `lower_source` is at `tests/unit/helpers.cpp:195` (bounds-checked, no Preload); `interp_test_proc`, `interp_test_global`, `interp_test_run` and `interp_test_free` are at `tests/unit/test_interp.cpp:36-66`, `interp_test_value` at `:70`; `interp_new` and `interp_free` are `src/interp.h:135-136`;
+      - `interp_test_run` prints the message of a run that fails, as unexpected: the file's tests that expect a failure call `interp_run` with `interp_test_proc` directly (`interp_panic_gives_message_and_frames`, `:1040`);
       - Windows' own interpreter tests are in the `#ifdef _WIN32` block at `:3720-3795`, among them `interp_windows_shares_the_compilers_streams_and_errno` (`:3728`);
       - `test_skip(const char *why)` is at `tests/unit/test.h:23-25`.
     - **The spec never says "locale".**
@@ -179,7 +181,7 @@ Small C++ probes were built with the pinned `clang++ -O2 -fms-runtime-lib=static
    - Interpreters never overlap today:
      - the world's interpreter is freed in `compilation_end_runs` (`src/driver.cpp:350-356`), before workspaces build and before `--interpret` makes `main`'s (`tests/unit/interpret_mode.cpp:200-230`);
      - unit tests free each one.
-   - So a workspace's `#run`s and an interpreted `main` start in `"C"`, as their programs do (Facts 3, 4). This is the spec's "share nothing" between workspaces (7.9), and "the same results interpreted as compiled" (10.8).
+   - So a workspace's `#run`s and an interpreted `main` start in `"C"`, as their programs do (Facts 3, 4). This is 7.9's workspace built "as a separate compilation", with "its own `#run`s ... and none of the build program's", and "the same results interpreted as compiled" (10.8).
 4. **What stays out, and the spec says so:**
    - **`_wsetlocale`, `_configthreadlocale`, `_create_locale` and the `*_l` functions** stay `ucrtbase.dll`'s. The table is C17's list (`interp_c_functions.cpp:24-35`), and `<locale.h>` is C17's (7.11). A locale set through `_wsetlocale` reaches only `ucrtbase.dll`'s functions. A `*_l` function takes its locale explicitly, so it agrees anyway.
    - **A thread's own locale** that a `#run` sets (Linux `uselocale`) lasts until the run ends.
@@ -222,7 +224,8 @@ Small C++ probes were built with the pinned `clang++ -O2 -fms-runtime-lib=static
   - `src/interp.h`:
     - `interp_new`/`interp_free`'s comment (`:128-135`): one sentence on the reset;
     - `interp_run`'s comment (`:137-149`): one sentence on the locale switch;
-    - the "C is called for real" paragraph (`:74-78`): one sentence on `setlocale`;
+    - the "C is called for real" paragraph (`:26-80`), its Windows bullet (`:44-49`): one sentence on `setlocale`;
+    - `interp_c_library_function`'s comment (`:205-211`), which lists the table's headers: `<locale.h>` joins them, `setlocale` as a wrapper;
   - `src/lexer.cpp:294-298`: the comment's reason becomes "the compiler's own code always runs in the "C" locale, whatever a #run sets (os_c_locale_for_compiler, spec 10.8)";
   - `docs/rig-spec.md`: `:3901`, `:6274`, the new paragraph after `:6282`.
 - Create:
@@ -249,7 +252,7 @@ Small C++ probes were built with the pinned `clang++ -O2 -fms-runtime-lib=static
   - `static char *interp_setlocale(int category, const char *locale)` (Windows, `interp_c_functions.cpp`): Decision 1. `ucrtbase.dll`'s `setlocale` is looked up once, in a function-local `static`. The table entry is `{"setlocale", (void *)&interp_setlocale}`.
 
 - [ ] **Step 1: Write the failing tests**
-  - **`tests/unit/test_interp.cpp`, `TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers)`,** both hosts, after `:3795`. Its comment says what each check pins (Decisions 1-3, issue #273). It needs `#include <locale.h>`, with the file's includes at `:20-33`, giving the test's name.
+  - **`tests/unit/test_interp.cpp`, `TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers)`,** both hosts, after `:3795`. Its comment says what each check pins (Decisions 1-3, issue #273). It needs `#include <locale.h>`, with the file's includes both hosts share (`:17-18`), giving the test's name.
     - **Source** (`lower_source`), the names per host through C++ `#ifdef`. Windows: `LC_ALL` 0, `LC_CTYPE` 2, `LC_NUMERIC` 4, `"de-DE"`, `".UTF-8"`. Linux: 6, 0, 1, `"de_DE.UTF-8"`, `"C.UTF-8"`. It declares `setlocale`, `localeconv` (through `Lconv :: struct { decimal_point: *u8; }`), `strtod` and `mblen` as `#foreign libc`, and these procedures:
       - `set_locale :: () -> s32`: `setlocale(LC_CTYPE, UTF8)`, then `setlocale(LC_NUMERIC, COMMA)`. It gives 0 when the first fails, 2 when both succeed, and 1 when only `LC_CTYPE` did.
       - `point :: () -> u8`: `localeconv().decimal_point[0]`.
@@ -266,7 +269,7 @@ Small C++ probes were built with the pinned `clang++ -O2 -fms-runtime-lib=static
          - `interp_c_library_function(str("localeconv")) == (void *)&localeconv`;
          - `interp_c_library_function(str("setlocale"))` is neither `(void *)&setlocale` nor `os_find_c_function(str("setlocale"))`: it is the wrapper;
          - `ucrtbase.dll`'s `localeconv` (`os_find_c_function(str("localeconv"))`, called through a `lconv *(*)()`) has `decimal_point` `","`: the wrapper set `ucrtbase.dll` too.
-      5. **A failed run hands back `"C"`:** `set_and_fail` gives `!r.ok`. Then the compiler's `strtod("1.5", nullptr)` is still 1.5.
+      5. **A failed run hands back `"C"`:** `set_and_fail`, run with `interp_run` directly (Fact 10: `interp_test_run` would print the expected failure), gives `!r.ok`. Then the compiler's `strtod("1.5", nullptr)` is still 1.5.
       6. **`interp_free(in)`.** Then:
          - the global locale is `"C"`: on Linux `setlocale(LC_ALL, nullptr)`; on Windows `ucrtbase.dll`'s `setlocale(LC_ALL, nullptr)`;
          - a new interpreter's `is_c` gives 1: the next interpreter starts in `"C"`.
@@ -321,9 +324,11 @@ Small C++ probes were built with the pinned `clang++ -O2 -fms-runtime-lib=static
         printf("%s: mbrtowc reads é as %d bytes\n", when, cast(s32) mbrtowc(wide.data, "é", 2, state.data));
     }
 
-    started :: () -> int { agree("#run"); return 1; }
+    comma :: () -> int { setlocale(LC_NUMERIC, COMMA); return 1; }
 
-    STARTED :: #run started();
+    COMMA_SET :: #run comma();
+
+    #run agree("#run");
 
     Scaled :: struct (S: float64) { n: int; }
 
@@ -333,7 +338,8 @@ Small C++ probes were built with the pinned `clang++ -O2 -fms-runtime-lib=static
     }
     ```
     Add a comment at each part saying why it is there:
-    - `STARTED` is a `#run` expression, so it runs while the program is checked, before `Scaled(2.5)` is named;
+    - `COMMA_SET` is a `#run` expression, so it runs while the program is checked, before `Scaled(2.5)` is named; it prints nothing, since `rig check` runs it and must print nothing (Fact 10), and it sets only `LC_NUMERIC`, so the top-level `#run` still starts with `MB_CUR_MAX` 1;
+    - the top-level `#run agree("#run")` prints the `.build.out` lines, after the whole program has checked; `rig check` never runs it;
     - `mbrtowc` is `ucrtbase.dll`'s on Windows;
     - the `wide` and `state` buffers are as large as either system's `wchar_t` and `mbstate_t`.
 
@@ -381,7 +387,7 @@ Small C++ probes were built with the pinned `clang++ -O2 -fms-runtime-lib=static
     - that a name only `ucrtbase.dll` refuses leaves `ucrtbase.dll` as it was.
   - **`interp_run`:** the current body becomes `static void interp_run_steps(...)` with the same parameters. `interp_run` is then `os_c_locale_for_run(); interp_run_steps(...); os_c_locale_for_compiler();`.
   - **`interp_free`:** `os_c_locale_reset()` first.
-  - **The comments:** `interp.h` (three places), `interp_c_functions.cpp`'s header and `lexer.cpp:294-298`, as in **Files**.
+  - **The comments:** `interp.h` (four places), `interp_c_functions.cpp`'s header and `lexer.cpp:294-298`, as in **Files**.
 
 - [ ] **Step 5: The spec**
   - **10.8's Windows bullet (`:6274`):**
@@ -401,7 +407,7 @@ Small C++ probes were built with the pinned `clang++ -O2 -fms-runtime-lib=static
   - `git status` shows only the files above.
   - **The issue's repro** (Fact 3's program, in a scratch directory): `rig build` prints the `#run`'s `strtod("1,5") 1,50` and `snprintf %g 1.5 = 1,5`, the same as the built program.
   - **Mutation checks,** each made, built and run, then undone:
-    - **`os_c_locale_for_compiler()` taken out of `interp_run`:** the unit test's step 2 fails. `tests/build/locale_build_program` prints `1 0` (Fact 6), `tests/errors/locale_run_float_message` gives `3,5e+38`, and `tests/run/locale_while_compiling` prints `Scaled(2,5)`.
+    - **`os_c_locale_for_compiler()` taken out of `interp_run`:** the unit test's step 2 fails. `tests/errors/locale_run_float_message` gives `3,5e+38`, and `tests/run/locale_while_compiling` prints `Scaled(2,5)`. `tests/build/locale_build_program` still passes: the build program's world is freed (`compilation_end_runs`, `src/driver.cpp:1304`) before its workspace is loaded, so `interp_free`'s reset has put the global locale back to `"C"` by then; Fact 6's `1 0` needs the reset taken out too.
     - **`os_c_locale_reset()` taken out of `interp_free`:** the unit test's step 6 fails, as do `tests/build`'s `decimal point ','` and the interpreted `main`'s `MB_CUR_MAX 4`.
     - **`interp_setlocale` without its `ucrtbase.dll` call:** the unit test's step 4 fails, as does `tests/run`'s `mbrtowc reads é as 1 bytes`.
 
