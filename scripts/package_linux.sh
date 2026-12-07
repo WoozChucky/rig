@@ -76,6 +76,8 @@
 #     the game it makes and compares what it prints with game.out;
 #   - builds tests/run/basic_string.rig, which imports Basic, runs it and
 #     compares what it prints with basic_string.out;
+#   - runs rig test on tests/test/pass/main.rig, whose tests import
+#     Testing and Basic, and compares what it prints with expected.out;
 #   - writes the bindings of tests/bindings/resource_headers/header.h with
 #     rig bindings, which loads the archive's stripped libclang and reads
 #     clang's headers in its clang/include, and looks for ok's line in them;
@@ -86,7 +88,7 @@
 #     libraylib.so while compiling, either way.
 # Every program imports Preload without asking, hello too, so every build
 # here finds the archive's modules/, beside its rig: Preload in each,
-# Compiler, Basic and raylib in theirs.
+# Compiler, Basic, Testing and raylib in theirs.
 #
 # It refuses to pack, before building anything, without raylib's two
 # libraries in modules/raylib/lib (run scripts/get_raylib.sh first) or
@@ -267,6 +269,17 @@ if ! (cd "$stage/check" && ./rig build "$root/tests/run/basic_string.rig" -o bas
 fi
 if ! cmp -s "$stage/check/basic.txt" tests/run/basic_string.out; then
     echo "package_linux.sh: the packed rig's basic_string doesn't print tests/run/basic_string.out" >&2
+    exit 1
+fi
+
+# rig test, with the archive's Testing: the test program is built into
+# .build and run there.
+if ! (cd "$stage/check" && ./rig test "$root/tests/test/pass/main.rig" > tested.txt); then
+    echo "package_linux.sh: the packed rig couldn't test tests/test/pass/main.rig" >&2
+    exit 1
+fi
+if ! cmp -s "$stage/check/tested.txt" tests/test/pass/expected.out; then
+    echo "package_linux.sh: the packed rig's rig test of tests/test/pass/main.rig doesn't print its expected.out" >&2
     exit 1
 fi
 
