@@ -1386,7 +1386,7 @@ void os_after_c_call() {
 // the compiler's thread switches don't touch. While it's clear, the
 // global locale and the thread's own are both "C", so the switches around
 // a run would change nothing a run can see, and are skipped: each run then
-// costs nothing, where the switches cost some 0.6 to 1 us (os.h).
+// costs nothing, where the switches cost about 0.5 us (os.h).
 static bool os_c_locale_changed;
 
 // _DISABLE_PER_THREAD_LOCALE makes the thread follow the global locale
@@ -1402,7 +1402,7 @@ void os_c_locale_for_run() {
 // nothing that reads the locale, as UCRT catches a thread up with the
 // global locale only when a C function reads it. setlocale, on the thread
 // now, makes it "C" either way. Skipped while the global locale is "C":
-// the thread's own was never turned off then.
+// the thread has no locale of its own then, and follows the global "C".
 void os_c_locale_for_compiler() {
     if (!os_c_locale_changed) return;
     _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
