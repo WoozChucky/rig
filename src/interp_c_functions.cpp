@@ -96,7 +96,9 @@ struct Interp_C_Function {
 // made before the compiler's runs: C lets the string a query returned be
 // passed back to setlocale, as `setlocale(LC_NUMERIC, setlocale(LC_NUMERIC,
 // null))` does, and that string is the compiler's, which its setlocale
-// frees as it sets the locale. Both runtimes take the same names and give
+// frees as it sets the locale. The copy is made with heap_realloc, which
+// stops the compiler when memory runs out (out_of_memory) rather than let
+// the compiler's locale change without ucrtbase.dll's. Both runtimes take the same names and give
 // each other's composite strings back, so the second call fails only when
 // the first did, and then isn't made; should ucrtbase.dll alone refuse a
 // name, its locale stays as it was. The compiler's result is returned: it
@@ -109,8 +111,8 @@ static char *interp_setlocale(int category, const char *locale) {
     char *name = nullptr;
     if (locale && ucrt_setlocale) {
         size_t size = strlen(locale) + 1;
-        name = (char *)malloc(size);
-        if (name) memcpy(name, locale, size);
+        name = (char *)heap_realloc(nullptr, size);
+        memcpy(name, locale, size);
     }
     char *result = setlocale(category, locale);
     if (result && name) ucrt_setlocale(category, name);
