@@ -449,11 +449,11 @@ void os_after_c_call();
 // global one, which lasts from one run to the next, and the compiler's
 // thread keeps a "C" locale of its own between runs, which nothing a run
 // sets reaches. Windows: _configthreadlocale turns the thread's own locale
-// off and on, about 0.5 us a run with the "C" set again each time, only
-// once a run has called setlocale (os_c_locale_will_change), and nothing
-// before; Linux: uselocale, a few ns, always. Other threads always use the
-// global locale; the compiler's other threads only move bytes through
-// pipes.
+// off and on, with the "C" set again each time, about 0.6 us a run while
+// the program's locale is "C" and 1 us under "de-DE", only once a run has
+// called setlocale (os_c_locale_will_change), and nothing before; Linux:
+// uselocale, a few ns, always. Other threads always use the global
+// locale; the compiler's other threads only move bytes through pipes.
 
 // From here on, the calling thread's C functions use the global locale,
 // the one setlocale sets: the program's. Called as a run starts. On

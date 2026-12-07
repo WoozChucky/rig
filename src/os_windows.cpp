@@ -1386,7 +1386,7 @@ void os_after_c_call() {
 // the compiler's thread switches don't touch. While it's clear, the
 // global locale and the thread's own are both "C", so the switches around
 // a run would change nothing a run can see, and are skipped: each run then
-// costs nothing, where the switches cost some 0.5 us.
+// costs nothing, where the switches cost some 0.6 to 1 us (os.h).
 static bool os_c_locale_changed;
 
 // _DISABLE_PER_THREAD_LOCALE makes the thread follow the global locale
