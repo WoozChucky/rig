@@ -5053,3 +5053,61 @@ TEST(interpret_mode_reports_a_failed_top_level_run) {
     CHECK_EQ(r.exit_code, 3);
     arena_free(&a);
 }
+
+#ifdef _WIN32
+TEST(interpret_mode_prints_exit_diagnostics_outside_the_runs_locale) {
+    // Issue #273, spec 10.8: the compiler's own work never sees the C
+    // locale a run sets, the diagnostics a run's exit prints included
+    // (diag_print_at_exit). The run sets "de-DE", whose code page is 1252,
+    // then calls exit on the compiler's thread, still in the run's locale.
+    // On a console, the C runtime converts what is written in a locale
+    // other than "C" from the locale's code page to the console's, UTF-8
+    // here, so the é of the diagnostic's source line, two UTF-8 bytes, came
+    // out as the two characters 1252 gives them, "Ã©". A pipe or a file
+    // gets the bytes as they are, so only a console shows it: the mode runs
+    // in one of its own, without a window, under --console-capture
+    // (unit.cpp), which writes back what the console shows.
+    Arena a = arena_make();
+    String path = interpret_test_file(&a, "exit_in_a_locale",
+                                      "setlocale :: (category: s32, locale: *u8) -> *u8 #foreign libc;\n"
+                                      "exit :: (status: s32) #foreign libc;\n"
+                                      "bad : u8 = 300; // caf\xC3\xA9\n"
+                                      "stop :: () -> int { setlocale(0, \"de-DE\"); exit(3); return 0; }\n"
+                                      "Y :: #run stop();\n"
+                                      "main :: () {}\n");
+    String shown_path = str(".build/tests/interp/exit_in_a_locale.console");
+    os_remove_tree(shown_path);
+    const wchar_t *line = program_command_line(
+        &a, unit_tests_path(&a),
+        to_wide(&a, string_printf(&a, " --console-capture " STR_FMT, STR_ARG(shown_path))),
+        to_wide(&a, string_printf(&a, " --interpret " STR_FMT, STR_ARG(path))));
+    // CreateProcessW may write into the command line it's given.
+    s64 length = (s64)wcslen(line);
+    wchar_t *writable = arena_new_array<wchar_t>(&a, length + 1);
+    memcpy(writable, line, (size_t)(length + 1) * sizeof(wchar_t));
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION process = {};
+    BOOL started = CreateProcessW(nullptr, writable, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                                  &startup, &process);
+    CHECK(started);
+    if (started) {
+        if (WaitForSingleObject(process.hProcess, 120000) != WAIT_OBJECT_0) {
+            TerminateProcess(process.hProcess, 1);
+            WaitForSingleObject(process.hProcess, INFINITE);
+        }
+        DWORD code = 1;
+        GetExitCodeProcess(process.hProcess, &code);
+        CHECK_EQ(code, 0);
+        CloseHandle(process.hProcess);
+        CloseHandle(process.hThread);
+    }
+    String shown = {};
+    CHECK(os_read_file(&a, shown_path, &shown));
+    CHECK_STR(shown, ".build/tests/interp/exit_in_a_locale.rig:3:12: error: 300 doesn't fit in 'u8'\n"
+                     "    bad : u8 = 300; // caf\xC3\xA9\n"
+                     "               ^\n"
+                     "exit 3\n");
+    arena_free(&a);
+}
+#endif

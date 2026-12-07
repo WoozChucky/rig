@@ -172,11 +172,18 @@ static Diagnostics *printed_at_exit;
 // exit runs it too: on Linux that exit is glibc's, whose atexit this is;
 // on Windows it is ucrtbase.dll's, which the compiler's static C runtime
 // doesn't share, and whose exit runs it through the compiler's _cexit
-// (os_windows.cpp's os_exit_through_ucrtbase).
+// (os_windows.cpp's os_exit_through_ucrtbase). An exit inside a run ends
+// the process before interp_run puts the compiler's thread back in its own
+// "C" locale, so that is done here first (spec 10.8): on Windows, when the
+// locale isn't "C", the C runtime converts what it writes to a console
+// from the locale's code page to the console's, which would garble the
+// UTF-8 of a source line or a path, as a run's "de-DE" (code page 1252)
+// makes é "Ã©".
 static void print_at_exit() {
     Diagnostics *d = printed_at_exit;
     printed_at_exit = nullptr;
     if (!d) return;
+    os_c_locale_for_compiler();
     if (d->at_exit) d->at_exit(d->at_exit_data);
     diag_sort(d);
     diag_print(d);

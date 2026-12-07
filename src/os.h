@@ -459,7 +459,9 @@ void os_c_locale_for_run();
 
 // From here on, the calling thread's C functions use "C", a locale of the
 // thread's own, and the global locale stays as the run left it, for the
-// next run. Called as a run ends, however it ends. On Linux, nothing when
+// next run. Called as a run ends, however it ends, and before the
+// diagnostics a run's exit ends the process with are printed (diag.cpp's
+// print_at_exit), as that ends it inside the run. On Linux, nothing when
 // glibc couldn't make the "C" locale_t, which it always can.
 void os_c_locale_for_compiler();
 
