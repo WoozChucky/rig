@@ -1,0 +1,2 @@
+modules/a/lib/shared both modules/a/lib/shared.c
+modules/b/lib/shared both modules/b/lib/shared.c

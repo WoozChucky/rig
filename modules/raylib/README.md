@@ -27,6 +27,7 @@ The library is `raylib :: #library "lib/raylib";` (spec 7.6), the files in `lib/
 
 - `rig build game.rig` links raylib statically, so the program needs nothing beside it. On Windows it imports only system DLLs (`user32`, `gdi32`, `winmm`, `shell32`, and the C runtime's `ucrtbase` and `kernel32`), nothing of Visual Studio or the Windows SDK.
 - `rig build game.rig --dynamic raylib` links the dynamic library instead, and copies it next to the program: `raylib.dll` on Windows, `libraylib.so.620` on Linux, the name the program asks the loader for (its SONAME, raylib's API version), where the program finds it by its `RUNPATH` of `$ORIGIN` (spec 10.6). Ship the program with that file beside it.
+- A build program's workspace does the same with its build options: `o.dynamic = string.["raylib"];` (spec 7.9).
 
 ## `#run`
 

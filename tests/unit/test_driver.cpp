@@ -147,17 +147,17 @@ static Array<String> words(const char *const (&list)[N]) {
     return out;
 }
 
-// choose_linking of `tree` by `host`'s rules with the --dynamic words
-// `dynamic`, which it frees: the libraries chosen (chosen_text), or, when
-// it says false, the diagnostics it added (messages, taken off d again) or
+// choose_linking of `tree` by `host`'s rules with the words `dynamic`,
+// whose list it frees: the libraries chosen (chosen_text), or, when it
+// says false, the diagnostics it added (messages, taken off d again) or
 // else "error: " and its *error, each shown by driver_test_shown.
-static String choose(Arena *a, String dir, Ast_File *tree, Diagnostics *d, const Library_Host *host,
-                     Array<String> dynamic) {
+static String choose_words(Arena *a, String dir, Ast_File *tree, Diagnostics *d, const Library_Host *host,
+                           Dynamic_Words dynamic) {
     Array<Link_Library> libraries = {};
     String error = {};
     s64 before = d->messages.count;
     bool ok = choose_linking(a, tree, d, host, dynamic, &libraries, &error);
-    array_free(&dynamic);
+    array_free(&dynamic.words);
     String text = {};
     if (ok) {
         CHECK_EQ(d->messages.count, before);
@@ -174,6 +174,12 @@ static String choose(Arena *a, String dir, Ast_File *tree, Diagnostics *d, const
     }
     array_free(&libraries);
     return text;
+}
+
+// choose_words with rig build's --dynamic words `dynamic`, which it frees.
+static String choose(Arena *a, String dir, Ast_File *tree, Diagnostics *d, const Library_Host *host,
+                     Array<String> dynamic) {
+    return choose_words(a, dir, tree, d, host, {dynamic, false, {}});
 }
 
 // A static library's bytes by Windows' rules or Linux's: an archive with
@@ -337,6 +343,84 @@ TEST(choose_linking_mistakes) {
     CHECK_STR(choose(&a, dir, tree, &d, &windows, words({"shared"})),
               "error: --dynamic shared names libraries of two scopes, the program and a; write --dynamic "
               "program.shared or --dynamic a.shared");
+    array_free(&windows.linux_directories);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+// A workspace's Build_Options.dynamic names, `list`, of the workspace
+// `workspace`, as workspace_steps gives them to choose_linking.
+static Dynamic_Words ws(Array<String> list, const char *workspace) {
+    return {list, true, str(workspace)};
+}
+
+TEST(choose_linking_workspace_words) {
+    // A workspace's dynamic names are judged as --dynamic's words are, and
+    // each mistake is said in --dynamic's words, but for the name, shown
+    // as the build option holds it, and the suggested names, with the
+    // workspace named first, the mistake being its build program's.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_workspace_words");
+    const char *modules[] = {"a", "b"};
+    for (const char *m : modules) {
+        driver_test_write(&a, dir, string_cstr(&a, string_printf(&a, "modules/%s/module.rig", m)),
+                          str("#scope_module\nshared :: #library \"lib/shared\";\n"));
+        driver_test_write(&a, dir, string_cstr(&a, string_printf(&a, "modules/%s/lib/shared.lib", m)),
+                          static_lib_bytes());
+        driver_test_write(&a, dir, string_cstr(&a, string_printf(&a, "modules/%s/lib/shared.dll", m)), test_dll(&a));
+    }
+    driver_test_write(&a, dir, "lib/greet.lib", static_lib_bytes());
+    Diagnostics d = {};
+    Ast_File *tree = driver_test_program(&a, dir,
+                                         "#import \"a\";\n"
+                                         "#import \"b\";\n"
+                                         "greet :: #library \"lib/greet\";\n"
+                                         "main :: () {}\n",
+                                         &d);
+    Library_Host windows = driver_test_host(&a, dir, true);
+    CHECK_STR(choose_words(&a, dir, tree, &d, &windows, ws(words({"rayblib"}), "game")),
+              "error: workspace 'game': dynamic 'rayblib' names no library of the program");
+    CHECK_STR(choose_words(&a, dir, tree, &d, &windows, ws(words({"shared"}), "game")),
+              "error: workspace 'game': dynamic 'shared' names libraries of two modules, a and b; write 'a.shared' or "
+              "'b.shared'");
+    CHECK_STR(choose_words(&a, dir, tree, &d, &windows, ws(words({"greet"}), "game")),
+              "error: workspace 'game': dynamic 'greet': greet has no dynamic library (looked for D/lib/greet.dll)");
+    // The same word twice is no mistake, as with --dynamic.
+    CHECK_STR(choose_words(&a, dir, tree, &d, &windows, ws(words({"a.shared", "a.shared"}), "game")),
+              "D/lib/greet.lib static\n"
+              "D/modules/a/lib/shared.dll dynamic as shared.dll\n"
+              "D/modules/b/lib/shared.lib static\n");
+    // A clash of the copies the words choose is said as with --dynamic, but
+    // with the workspace named first, as one build program's workspaces may
+    // each have one.
+    CHECK_STR(choose_words(&a, dir, tree, &d, &windows, ws(words({"a.shared", "b.shared"}), "game")),
+              "error: workspace 'game': two libraries would be copied beside the program as 'shared.dll': "
+              "D/modules/a/lib/shared.dll and D/modules/b/lib/shared.dll");
+    // A workspace named "", a name as any other.
+    CHECK_STR(choose_words(&a, dir, tree, &d, &windows, ws(words({"rayblib"}), "")),
+              "error: workspace '': dynamic 'rayblib' names no library of the program");
+    // A name and a workspace's name holding a zero byte, each said whole,
+    // the zero written \0 (load_shown_name). On choose_linking's own
+    // *error: driver_test_shown would turn the \ into /.
+    Array<String> list = {};
+    array_add(&list, String{(const u8 *)"ray\0blib", 8});
+    Array<Link_Library> libraries = {};
+    String error = {};
+    CHECK(!choose_linking(&a, tree, &d, &windows, {list, true, String{(const u8 *)"g\0", 2}}, &libraries, &error));
+    CHECK_STR(error, "workspace 'g\\0': dynamic 'ray\\0blib' names no library of the program");
+    CHECK_EQ(libraries.count, 0);
+    array_free(&list);
+    // The program and a module sharing the name: scopes, as with --dynamic.
+    diag_free(&d);
+    driver_test_write(&a, dir, "lib/shared.lib", static_lib_bytes());
+    tree = driver_test_program(&a, dir,
+                               "#import \"a\";\n"
+                               "shared :: #library \"lib/shared\";\n"
+                               "main :: () {}\n",
+                               &d);
+    CHECK_STR(choose_words(&a, dir, tree, &d, &windows, ws(words({"shared"}), "game")),
+              "error: workspace 'game': dynamic 'shared' names libraries of two scopes, the program and a; write "
+              "'program.shared' or 'a.shared'");
     array_free(&windows.linux_directories);
     diag_free(&d);
     arena_free(&a);

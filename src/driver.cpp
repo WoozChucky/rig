@@ -64,25 +64,28 @@
 // A build program (spec 7.9) is a program that reaches the Compiler module
 // and declares no procedure called main (ast_is_build_program): it builds
 // others, and is no executable itself. rig build checks it as any program,
-// refuses -o and --no-bounds-checks for it, since its build options decide
-// what they would, and --link and --dynamic, which no workspace can take
+// refuses -o, --no-bounds-checks and --dynamic for it, since its build
+// options decide what they would, and --link, which no workspace can take
 // yet (exit 2), and runs its top-level #runs, which make workspaces
 // through the Compiler module's procedures (compiler_module.h). A
-// workspace's libraries are chosen by the default rule alone.
-// A build program that made none is an error, at its #import "Compiler"
-// (or the #load that reached the module), and so is each workspace with no
-// files, at the call that made it (exit 1). Then each workspace with files
-// is built, in the order they were made, as a compilation of its own, from
-// its files to its executable, with the build options it was given
-// (build_workspace): its own globals, #runs and diagnostics, printed when
-// it ends. Its files, its .build and its executable are relative to the
-// build program's directory, not the current one; one whose executable's
-// path is a directory already fails before it is loaded, so that is said
-// even of one whose program would be a build program. One that fails
-// doesn't stop the others, but rig exits 1; any other workspace whose
-// program is itself a build program is an error in the build program, at
-// the call that made it, after its files' own errors, a #load that failed,
-// say.
+// workspace's libraries are chosen by the default rule and its build
+// options' dynamic names, judged as --dynamic's words are, and one whose
+// dynamic library would be copied where an earlier workspace copied a
+// different file, which its copy would replace, fails before its
+// top-level #runs run. A build program that made none is an error, at its
+// #import "Compiler" (or the #load that reached the module), and so is each
+// workspace with no files, at the call that made it (exit 1). Then each
+// workspace with files is built, in the order they were made, as a
+// compilation of its own, from its files to its executable, with the build
+// options it was given (build_workspace): its own globals, #runs and
+// diagnostics, printed when it ends. Its files, its .build and its
+// executable are relative to the build program's directory, not the current
+// one; one whose executable's path is a directory already fails before it
+// is loaded, so that is said even of one whose program would be a build
+// program. One that fails doesn't stop the others, but rig exits 1; any
+// other workspace whose program is itself a build program is an error in
+// the build program, at the call that made it, after its files' own errors,
+// a #load that failed, say.
 //
 // A rig build that succeeds ends with its report (spec 10.1,
 // build_report.h), on stdout, after everything the #runs printed: each
@@ -407,9 +410,10 @@ static String scope_name(Ast_File *tree, s32 file) {
     return scope < tree->scopes.count ? tree->scopes[scope].name : str("program");
 }
 
-// Whether the --dynamic word `word` names the library `name` declared in
-// the scope `scope`: NAME names a library of that name in any scope, and
-// MODULE.NAME the one in MODULE's, `program` being the program's own.
+// Whether the word `word`, a --dynamic word or a workspace's dynamic name,
+// names the library `name` declared in the scope `scope`: NAME names a
+// library of that name in any scope, and MODULE.NAME the one in MODULE's,
+// `program` being the program's own.
 static bool dynamic_word_names(String word, String scope, String name) {
     for (s64 i = 0; i < word.count; i++) {
         if (word.data[i] != '.') continue;
@@ -421,7 +425,8 @@ static bool dynamic_word_names(String word, String scope, String name) {
 
 // Whether a library `word` names is declared in a branch of some top-level
 // #if of the files read, taken or not (a branch not taken declares it for
-// another system), at any depth: so one command line serves every system.
+// another system), at any depth: so one command line, or one build
+// program's dynamic names, serves every system.
 // The branches are walked as checker.cpp's check_in_a_branch walks them,
 // the nested #ifs through a worklist and an else #if chain along a loop. A
 // file only a branch not taken would load isn't read, so what it declares
@@ -525,9 +530,34 @@ static String count_word(Arena *a, s64 n) {
     return n >= 0 && n < 10 ? str(words[n]) : string_printf(a, "%lld", (long long)n);
 }
 
-// The program's libraries, chosen static or dynamic by the --dynamic
-// words in `dynamic`. Not static, and in no header, as program_name
-// isn't: the unit tests reach it through the unity build
+// The words choose_linking judges: rig build's --dynamic words, or a
+// workspace's Build_Options.dynamic names (spec 7.9), which only changes
+// how a mistake names them and names the workspace before a mistake.
+struct Dynamic_Words {
+    Array<String> words;
+    bool of_workspace;  // a workspace's build option, not --dynamic
+    String workspace;   // that workspace's name, as given (shown by load_shown_name)
+};
+
+// The word `word` of `dynamic` as a mistake names it: --dynamic W, as the
+// command line gave it, or a workspace's dynamic 'W', as its build option
+// holds it, shown by load_shown_name, as a zero byte would end the message.
+static String dynamic_word_shown(Arena *a, Dynamic_Words dynamic, String word) {
+    if (!dynamic.of_workspace) return string_printf(a, "--dynamic " STR_FMT, STR_ARG(word));
+    return string_printf(a, "dynamic '" STR_FMT "'", STR_ARG(load_shown_name(a, word)));
+}
+
+// The word SCOPE.WORD a two-scopes mistake suggests: --dynamic SCOPE.WORD,
+// or, for a workspace, 'SCOPE.WORD', a name its build option could hold.
+static String dynamic_choice_shown(Arena *a, Dynamic_Words dynamic, String scope, String word) {
+    if (!dynamic.of_workspace) return string_printf(a, "--dynamic " STR_FMT "." STR_FMT, STR_ARG(scope), STR_ARG(word));
+    return string_printf(a, "'" STR_FMT "." STR_FMT "'", STR_ARG(scope), STR_ARG(load_shown_name(a, word)));
+}
+
+// The program's libraries, chosen static or dynamic by the words in
+// `dynamic`: rig build's --dynamic words, or a workspace's build options'
+// dynamic names, judged alike. Not static, and in no header, as
+// program_name isn't: the unit tests reach it through the unity build
 // (tests/unit/unit.cpp includes src/all.cpp).
 //
 // Every library the checked program declares in the files it read, in
@@ -545,14 +575,15 @@ static String count_word(Arena *a, s64 n) {
 //   there's no dynamic library 'lib/fast': lib/libfast.so isn't an ELF shared library; #library,dynamic links only a dynamic one
 //
 // A library is static when it has a static file, else dynamic; a
-// #library,dynamic or system one is always dynamic. Each --dynamic word,
-// in order, makes dynamic: `all`, every library with a dynamic file (one
-// without stays static); NAME, every library of that name in any scope,
-// unless they're in two scopes or more, which is a mistake; MODULE.NAME,
-// the one in MODULE's scope (program's for the program's own). A word
-// that names nothing is a mistake too, unless some top-level #if's branch
-// of the files read declares such a library (branch_declares_library):
-// then it's taken, for another system's command line, and changes nothing.
+// #library,dynamic or system one is always dynamic. Each word, a --dynamic
+// word or a workspace's dynamic name, in order, makes dynamic: `all`,
+// every library with a dynamic file (one without stays static); NAME,
+// every library of that name in any scope, unless they're in two scopes or
+// more, which is a mistake; MODULE.NAME, the one in MODULE's scope
+// (program's for the program's own). A word that names nothing is a
+// mistake too, unless some top-level #if's branch of the files read
+// declares such a library (branch_declares_library): then it's taken, for
+// another system's command line or build, and changes nothing.
 // The same word twice, or `all` beside others, is no mistake. A library a
 // word names that has no dynamic file is a mistake. A mistake is said in
 // *error, the first word's, alone, without "rig: error: ":
@@ -561,6 +592,14 @@ static String count_word(Arena *a, s64 n) {
 //   --dynamic shared names libraries of two scopes, the program and a; write --dynamic program.shared or --dynamic a.shared
 //   --dynamic greet: greet has no dynamic library (looked for lib/greet.dll)
 //   --dynamic greet: greet has no dynamic library (lib/libgreet.so isn't an ELF shared library)
+// A workspace's are the same, but for the word, shown as its build option
+// holds it (dynamic_word_shown), and the names suggested, with the
+// workspace named first, since the mistake is its build program's, and
+// its own program is where the libraries are. The workspace's name and
+// the word are shown by load_shown_name, a zero byte as \0:
+//   workspace 'game': dynamic 'rayblib' names no library of the program
+//   workspace 'game': dynamic 'shared' names libraries of two modules, a and b; write 'a.shared' or 'b.shared'
+//   workspace 'game': dynamic 'greet': greet has no dynamic library (looked for lib/greet.dll)
 //
 // *libraries gets the libraries in declaration order, file by file in
 // load order (ast_declarations), each file once (load_same_file): two
@@ -569,19 +608,25 @@ static String count_word(Arena *a, s64 n) {
 // the program, as copied_name names it; two different files that would
 // be copied as one name are a mistake too:
 //   two libraries would be copied beside the program as 'libgreet.so': A and B
-// A and B named as messages name their files. Two more are diagnostics
-// at the library's string, as they're the file's: under Linux's rules a
-// SONAME that isn't a file's name (is_file_name), and under Windows' a
-// dynamic library's DLL, the system's too, whose name isn't ASCII
-// (is_ascii), each such library's said:
+// A and B named as messages name their files. A workspace's clash names
+// the workspace first, as its words' mistakes do, since a build program's
+// workspaces may each have one:
+//   workspace 'game': two libraries would be copied beside the program as 'libgreet.so': A and B
+// Two more are diagnostics at the library's string, as they're the file's,
+// a workspace's like every other diagnostic of its program, with no
+// workspace named, as the string says where: under Linux's rules a SONAME
+// that isn't a file's name (is_file_name), and under Windows' a dynamic
+// library's DLL, the system's too, whose name isn't ASCII (is_ascii), each
+// such library's said:
 //   lib/libgreet.so has the SONAME '../escaped.so', which isn't a file's name
 //   lib/ärger.dll can't be linked dynamically: Windows finds a program's DLLs by ASCII names only
 // False on a diagnostic or a mistake; *libraries, the caller's to free, is
 // then empty. Windows' import libraries aren't made here: link_executable
 // makes them.
-bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host *host, Array<String> dynamic,
+bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host *host, Dynamic_Words dynamic,
                     Array<Link_Library> *libraries, String *error) {
     *libraries = {};
+    *error = {};
     Array<Declared_Library> declared = {};
     String current = os_current_directory(a);
     Array<Ast *> declarations = ast_declarations(tree);
@@ -633,8 +678,8 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
     array_free(&declarations);
 
     bool ok = found_all;
-    for (s64 w = 0; ok && w < dynamic.count; w++) {
-        String word = dynamic[w];
+    for (s64 w = 0; ok && w < dynamic.words.count; w++) {
+        String word = dynamic.words[w];
         if (string_eq(word, str("all"))) {
             for (s64 i = 0; i < declared.count; i++) {
                 if (declared[i].files.dynamic_file.count) declared[i].dynamic = true;
@@ -649,8 +694,9 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
             for (s64 j = 0; j < scopes.count; j++) known = known || string_eq(scopes[j], declared[i].scope);
             if (!known) array_add(&scopes, declared[i].scope);
         }
+        String word_shown = dynamic_word_shown(a, dynamic, word);
         if (!scopes.count && !branch_declares_library(tree, word)) {
-            *error = string_printf(a, "--dynamic " STR_FMT " names no library of the program", STR_ARG(word));
+            *error = string_printf(a, STR_FMT " names no library of the program", STR_ARG(word_shown));
             ok = false;
         } else if (scopes.count > 1) {
             // Modules', or scopes' when the program, which is no module,
@@ -661,12 +707,10 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
                 bool program = string_eq(scopes[j], str("program"));
                 if (program) kind = "scopes";
                 array_add(&names, program ? str("the program") : scopes[j]);
-                array_add(&choices,
-                          string_printf(a, "--dynamic " STR_FMT "." STR_FMT, STR_ARG(scopes[j]), STR_ARG(word)));
+                array_add(&choices, dynamic_choice_shown(a, dynamic, scopes[j], word));
             }
-            *error = string_printf(a, "--dynamic " STR_FMT " names libraries of " STR_FMT " %s, " STR_FMT
-                                      "; write " STR_FMT,
-                                   STR_ARG(word), STR_ARG(count_word(a, scopes.count)), kind,
+            *error = string_printf(a, STR_FMT " names libraries of " STR_FMT " %s, " STR_FMT "; write " STR_FMT,
+                                   STR_ARG(word_shown), STR_ARG(count_word(a, scopes.count)), kind,
                                    STR_ARG(string_list(a, names, " and ")), STR_ARG(string_list(a, choices, " or ")));
             array_free(&names);
             array_free(&choices);
@@ -678,9 +722,9 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
             if (!dynamic_word_names(word, l->scope, l->decl->name)) continue;
             if (!l->files.dynamic_file.count) {
                 const char *why = l->files.not_elf ? " isn't an ELF shared library" : "";
-                *error = string_printf(a, "--dynamic " STR_FMT ": " STR_FMT " has no dynamic library (%s" STR_FMT "%s)",
-                                       STR_ARG(word), STR_ARG(l->decl->name), l->files.not_elf ? "" : "looked for ",
-                                       STR_ARG(l->files.looked[1]), why);
+                *error = string_printf(a, STR_FMT ": " STR_FMT " has no dynamic library (%s" STR_FMT "%s)",
+                                       STR_ARG(word_shown), STR_ARG(l->decl->name),
+                                       l->files.not_elf ? "" : "looked for ", STR_ARG(l->files.looked[1]), why);
                 ok = false;
             }
             l->dynamic = true;
@@ -736,16 +780,24 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
     for (s64 i = 0; i < declared.count; i++) array_free(&declared[i].files.looked);
     array_free(&declared);
     if (!ok) array_free(libraries);
+    // A workspace's mistake, a word's or a copy clash, names the workspace
+    // first: a word's mistake is its build program's, not its program's,
+    // and a build program's workspaces may each have a clash.
+    if (error->count && dynamic.of_workspace) {
+        *error = string_printf(a, "workspace '" STR_FMT "': " STR_FMT, STR_ARG(load_shown_name(a, dynamic.workspace)),
+                               STR_ARG(*error));
+    }
     return ok;
 }
 
 // Chooses c's libraries, its checked program's, as rig build links them
-// (choose_linking, with the --dynamic words `dynamic`), into *libraries,
-// the caller's to free, and its time is linking's (rig build's report). A
-// library not found is printed as the diagnostics are, and a --dynamic
-// mistake or a copy clash as "rig: error: ...", after what the expression
-// #runs printed; false then.
-static bool compilation_choose_linking(Compilation *c, Array<String> dynamic, Array<Link_Library> *libraries) {
+// (choose_linking, with the words `dynamic`: rig build's --dynamic words or
+// a workspace's dynamic names), into *libraries, the caller's to free, and
+// its time is linking's (rig build's report). A library not found is
+// printed as the diagnostics are, and a mistake in the words or a copy
+// clash as "rig: error: ...", after what the expression #runs printed;
+// false then.
+static bool compilation_choose_linking(Compilation *c, Dynamic_Words dynamic, Array<Link_Library> *libraries) {
     s64 start = os_nanoseconds();
     s64 errors = c->d.error_count;
     Library_Host host = library_host_rules(c->arena);
@@ -786,22 +838,29 @@ static bool write_library_copy(Arena *a, String target, String bytes) {
     return false;
 }
 
-// Copies each of `libraries` that has a copy_as next to the program
-// `executable`, by that name, its bytes as they are, where the program
-// finds it when it runs (spec 10.6), each as write_library_copy writes it,
-// into the executable's directory, which emit_and_link has made by then.
-// A copy whose target is the library's own file is skipped, as
-// load_same_file knows it: the program built into its library's
-// directory, on Windows, or on Linux when the library is copied as its
-// file's name, having no other SONAME. False when a copy fails, said in
-// *error, without "rig: error: ": "cannot copy 'A' to 'B': MESSAGE".
-static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String executable, String *error) {
+// The path a library is copied to as `copy_as` beside the program
+// `executable`: the executable's path up to its last name, the separator
+// after it kept, then copy_as.
+static String library_copy_target(Arena *a, String executable, String copy_as) {
     String name = path_last_name(executable, HOST_IS_WINDOWS);
     String directory = string_slice(executable, 0, executable.count - name.count);
+    return string_printf(a, STR_FMT STR_FMT, STR_ARG(directory), STR_ARG(copy_as));
+}
+
+// Copies each of `libraries` that has a copy_as next to the program
+// `executable`, by that name (library_copy_target), its bytes as they are,
+// where the program finds it when it runs (spec 10.6), each as
+// write_library_copy writes it, into the executable's directory, which
+// emit_and_link has made by then. A copy whose target is the library's own
+// file is skipped, as load_same_file knows it: the program built into its
+// library's directory, on Windows, or on Linux when the library is copied
+// as its file's name, having no other SONAME. False when a copy fails, said
+// in *error, without "rig: error: ": "cannot copy 'A' to 'B': MESSAGE".
+static bool copy_libraries(Arena *a, Array<Link_Library> libraries, String executable, String *error) {
     for (s64 i = 0; i < libraries.count; i++) {
         const Link_Library *l = &libraries[i];
         if (!l->copy_as.count) continue;
-        String target = string_printf(a, STR_FMT STR_FMT, STR_ARG(directory), STR_ARG(l->copy_as));
+        String target = library_copy_target(a, executable, l->copy_as);
         if (load_same_file(l->file, target) && os_file_exists(target)) continue;
         // Read into an arena of its own, freed once written, as copied_name's.
         Arena scratch = arena_make();
@@ -858,9 +917,11 @@ static bool make_executable_directory(String executable) {
 // objects/imports; the dynamic ones it ships are then copied next to the
 // executable (copy_libraries). Returns the exit code. Lowering's errors are
 // printed as diagnostics, and nothing is written; the rest are said as
-// "rig: error: ...". c->times gets LLVM's parts' times (Llvm_Times) and
-// linking's, the copies' included, added to choosing's, and says it was
-// lowered, and optimised when it was.
+// "rig: error: ...", a copy that failed with `workspace` before it, empty
+// for rig build's program, "workspace 'NAME': " for a workspace's, as a
+// build program's workspaces may each copy libraries. c->times gets LLVM's
+// parts' times (Llvm_Times) and linking's, the copies' included, added to
+// choosing's, and says it was lowered, and optimised when it was.
 //
 // The executable's directory is made (make_executable_directory) once the
 // program has lowered, so a build with errors makes none, and before
@@ -869,7 +930,7 @@ static bool make_executable_directory(String executable) {
 // written after it, the program, its PDB and the libraries' copies, has
 // its directory then.
 static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, String objects, String object,
-                         Array<String> links, Array<Link_Library> libraries, String executable) {
+                         Array<String> links, Array<Link_Library> libraries, String executable, String workspace) {
     // stdout is buffered when it's a pipe: what the #runs printed comes out
     // before any error said here, as diag_print has it.
     fflush(stdout);
@@ -925,7 +986,7 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
     }
     bool copied = copy_libraries(a, libraries, executable, &error);
     c->times.phases[PHASE_LINKING] += os_nanoseconds() - start;
-    if (!copied) fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
+    if (!copied) fprintf(stderr, "rig: error: " STR_FMT STR_FMT "\n", STR_ARG(workspace), STR_ARG(error));
     return copied ? 0 : 1;
 }
 
@@ -941,12 +1002,53 @@ static int build_executable(Compilation *c, String name, String executable, bool
     Target target = target_host();
     String object = string_printf(a, ".build/" STR_FMT "%s", STR_ARG(name), object_extension(target));
     // Not optimised: rig build of a file never is (spec 10.2).
-    return emit_and_link(c, bounds_checks, false, str(".build"), object, links, libraries, executable);
+    return emit_and_link(c, bounds_checks, false, str(".build"), object, links, libraries, executable, {});
+}
+
+// A library a workspace that built copied beside its executable (spec
+// 7.9), kept in the build program's arena while the workspaces are built.
+struct Workspace_Copy {
+    String target;     // the copy's path (library_copy_target)
+    String file;       // the library's file, absolute, which it's a copy of
+    String workspace;  // the workspace's name, as given
+};
+
+// Whether a library of `libraries`, a workspace's, would be copied beside
+// its executable `executable` to the path of an earlier workspace's copy,
+// in `copies`, from a different file: the copy would replace the earlier
+// one, whose program would then load the wrong library when it runs. The
+// paths are compared as load_same_file compares them, so the earlier copy,
+// which is there, is known by its file's id however either path is
+// written, and the files too: the same file copied there again is no
+// mistake. Nor is a library whose file is its copy's target, the earlier
+// copy itself linked where it is, which copy_libraries skips. The first
+// such copy is said in *error, without "rig: error: " and the workspace's
+// name, A being the earlier workspace's file:
+//   two libraries would be copied as 'out/libgreet.so': A, by workspace 'game', and B
+static bool workspace_copy_clash(Arena *a, Array<Workspace_Copy> copies, Array<Link_Library> libraries,
+                                 String executable, String *error) {
+    for (s64 i = 0; i < libraries.count; i++) {
+        const Link_Library *l = &libraries[i];
+        if (!l->copy_as.count) continue;
+        String target = library_copy_target(a, executable, l->copy_as);
+        if (load_same_file(l->file, target) && os_file_exists(target)) continue;
+        for (s64 j = 0; j < copies.count; j++) {
+            if (!load_same_file(copies[j].target, target) || load_same_file(copies[j].file, l->file)) continue;
+            *error = string_printf(a, "two libraries would be copied as '" STR_FMT "': " STR_FMT
+                                      ", by workspace '" STR_FMT "', and " STR_FMT,
+                                   STR_ARG(target), STR_ARG(copies[j].file),
+                                   STR_ARG(load_shown_name(a, copies[j].workspace)), STR_ARG(l->file));
+            return true;
+        }
+    }
+    return false;
 }
 
 // Workspace w's steps on c, its own compilation, in order (build_workspace);
-// true when it built, c left for the caller to free.
-static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation *c) {
+// true when it built, c left for the caller to free. `copies` holds the
+// libraries the workspaces built before it copied (workspace_copy_clash),
+// and gets its own once it has built, in the build program's arena.
+static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation *c, Array<Workspace_Copy> *copies) {
     // Its paths are relative to the build program's directory, which
     // load_path takes from the build program's main file's path, as a #load
     // in that file would be. load.cpp's HOST_IS_WINDOWS: the files are the
@@ -997,17 +1099,43 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
         compilation_print(c);
         return false;
     }
-    // Its libraries are chosen by the default rule: a build program can't
-    // ask for dynamic ones yet, as rig build's --dynamic does.
+    // Its libraries are chosen as rig build's are, its build options'
+    // dynamic naming those to link dynamically, judged here as --dynamic's
+    // words are: a mistake fails the workspace before its top-level #runs
+    // run, said with its name. Its dynamic libraries are copied beside its
+    // executable (emit_and_link), as a program's are. A copy that would
+    // replace an earlier workspace's, of another file, fails it here too
+    // (workspace_copy_clash), before its #runs, so nothing of it is
+    // written.
     Array<Link_Library> libraries = {};
-    if (!compilation_choose_linking(c, {}, &libraries)) return false;
+    if (!compilation_choose_linking(c, {w->dynamic, true, w->name}, &libraries)) return false;
+    String shown = load_shown_name(a, w->name);
+    String error = {};
+    if (workspace_copy_clash(a, *copies, libraries, executable, &error)) {
+        fflush(stdout);
+        fprintf(stderr, "rig: error: workspace '" STR_FMT "': " STR_FMT "\n", STR_ARG(shown), STR_ARG(error));
+        array_free(&libraries);
+        return false;
+    }
     if (!compilation_run(c)) {
         compilation_print(c);
         array_free(&libraries);
         return false;
     }
     compilation_end_runs(c);
-    bool built = emit_and_link(c, w->bounds_checks, w->optimize, objects, object, {}, libraries, executable) == 0;
+    String workspace = string_printf(a, "workspace '" STR_FMT "': ", STR_ARG(shown));
+    bool built =
+        emit_and_link(c, w->bounds_checks, w->optimize, objects, object, {}, libraries, executable, workspace) == 0;
+    for (s64 i = 0; built && i < libraries.count; i++) {
+        if (!libraries[i].copy_as.count) continue;
+        Workspace_Copy copy = {};
+        copy.target = library_copy_target(build->arena, executable, libraries[i].copy_as);
+        // A library that is its copy's target wasn't copied (copy_libraries).
+        if (load_same_file(libraries[i].file, copy.target)) continue;
+        copy.file = string_copy(build->arena, libraries[i].file);
+        copy.workspace = w->name;
+        array_add(copies, copy);
+    }
     array_free(&libraries);
     return built;
 }
@@ -1030,10 +1158,12 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
 // program, its executable no directory, is an error in `build`'s
 // diagnostics instead, at the create_workspace call that made it, printed
 // right then, after the errors loading its files found, and isn't checked.
-// True when it built. `block` gets its part of rig build's report, titled
-// "workspace 'NAME'" in `build`'s arena: its compilation's times, and its
-// total, from here to its end.
-static bool build_workspace(Compilation *build, Build_Workspace *w, Report_Block *block) {
+// `copies` holds the libraries the workspaces built before it copied, and
+// gets its own (workspace_steps). True when it built. `block` gets its
+// part of rig build's report, titled "workspace 'NAME'" in `build`'s
+// arena: its compilation's times, and its total, from here to its end.
+static bool build_workspace(Compilation *build, Build_Workspace *w, Array<Workspace_Copy> *copies,
+                            Report_Block *block) {
     s64 start = os_nanoseconds();
     // stdout is buffered when it's a pipe: what the build program's and the
     // earlier workspaces' #runs printed comes out before this one's
@@ -1043,7 +1173,7 @@ static bool build_workspace(Compilation *build, Build_Workspace *w, Report_Block
     Arena arena = arena_make();
     Compilation c = {};
     c.arena = &arena;
-    bool built = workspace_steps(build, w, &c);
+    bool built = workspace_steps(build, w, &c, copies);
     compilation_free(&c);
     arena_free(&arena);
     // load_shown_name, as the build program's messages show a name.
@@ -1060,8 +1190,10 @@ static bool build_workspace(Compilation *build, Build_Workspace *w, Report_Block
 // module. Each workspace with no files gets its error, at the
 // create_workspace call that made it, and these are printed together. Then
 // each workspace with files is built (build_workspace), in the order they
-// were made, whether one before it failed or not; the exit code is 1 when
-// anything failed. `report` gets a block for each workspace built.
+// were made, whether one before it failed or not, one whose library's copy
+// would replace a different file an earlier one copied failing
+// (workspace_copy_clash); the exit code is 1 when anything failed.
+// `report` gets a block for each workspace built.
 static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
     Build_State *s = &c->build;
     if (!s->workspaces.count) {
@@ -1079,26 +1211,30 @@ static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
     }
     compilation_print(c);
     bool failed = c->d.error_count > 0;
+    Array<Workspace_Copy> copies = {};
     for (s64 i = 0; i < s->workspaces.count; i++) {
         Build_Workspace *w = &s->workspaces[i];
         if (!w->files.count) continue;
         Report_Block block = {};
-        if (build_workspace(c, w, &block)) {
+        if (build_workspace(c, w, &copies, &block)) {
             array_add(report, block);
         } else {
             failed = true;
         }
     }
+    array_free(&copies);
     return failed ? 1 : 0;
 }
 
 // rig build's steps on c, in order; returns the exit code, c left for the
 // caller to free. A program with errors has them printed, exit 1, whatever
-// the command line says. A build program (spec 7.9) then refuses -o and
-// --no-bounds-checks, since its build options decide what they would, and
-// --link and --dynamic, since its workspaces have no way to be given them
-// yet (exit 2, said for the first of them given alone, in that order),
-// before anything runs. An ordinary program whose executable, `output` or
+// the command line says. A build program (spec 7.9) then refuses -o,
+// --no-bounds-checks and --dynamic, since its build options decide what
+// they would (a workspace's libraries are chosen by the default rule and
+// its build options' dynamic names), and --link, since its workspaces have
+// no way to be given one yet (exit 2, said for the first of them given
+// alone, in the order -o, --no-bounds-checks, --link, --dynamic), before
+// anything runs. An ordinary program whose executable, `output` or
 // by default NAME.exe or NAME (executable_path), is a directory already is
 // refused there too (exit 1), before its top-level #runs run, rather than
 // the linker failing on it once the program has compiled: only a directory
@@ -1137,7 +1273,8 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         } else if (links.count) {
             fprintf(stderr, "rig: error: --link can't be used with a build program, for now\n");
         } else {
-            fprintf(stderr, "rig: error: --dynamic can't be used with a build program, for now\n");
+            fprintf(stderr, "rig: error: --dynamic can't be used with a build program; its build options choose "
+                            "the dynamic libraries\n");
         }
         return 2;
     }
@@ -1158,7 +1295,7 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         }
     }
     Array<Link_Library> libraries = {};
-    if (!build_program && !compilation_choose_linking(c, dynamic, &libraries)) return 1;
+    if (!build_program && !compilation_choose_linking(c, {dynamic, false, {}}, &libraries)) return 1;
     if (!compilation_run(c)) {
         compilation_print(c);
         array_free(&libraries);
@@ -1561,7 +1698,7 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
     String name = target->is_module ? target->module_name : program_name(target->path);
     String executable = executable_path(a, {}, string_printf(a, ".build/" STR_FMT "-test", STR_ARG(name)), target_host());
     Array<Link_Library> libraries = {};
-    if (!compilation_choose_linking(c, dynamic, &libraries)) return 1;
+    if (!compilation_choose_linking(c, {dynamic, false, {}}, &libraries)) return 1;
     if (!compilation_run(c)) {
         compilation_print(c);
         array_free(&libraries);

@@ -1,0 +1,11 @@
+// Workspace in_place's program: a function of the copy of lib/shared that
+// workspace first made beside its executable, out/0/shared, linked where it
+// is.
+shared :: #library "out/0/shared";
+
+shared_twice :: (x: s32) -> s32 #foreign shared;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("%d\n", shared_twice(21));
+}

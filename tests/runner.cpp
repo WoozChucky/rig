@@ -278,7 +278,8 @@
 // @WRITE_DIRECTORY@ the system's reason a directory can't be written as a
 // file, write_directory_message) and nothing on stdout, and make no program,
 // unless the error is a copy beside it that failed ("rig: error: cannot copy
-// ..."), which comes once the program is linked. A case without one is then
+// ...", or a workspace's, "rig: error: workspace 'NAME': cannot copy ..."),
+// which comes once the program is linked. A case without one is then
 // interpreted (case_interpreted_test): `UNIT_TESTS --interpret main.rig` in
 // the copy, its #runs and main calling the libraries' functions through
 // their dynamic files, must print NAME/expected.build.out then
@@ -2462,12 +2463,12 @@ static String interpreted_build_program_test(Arena *a, String unit_tests) {
 // rig build of a build program (spec 7.9) with -o .build/tests/output (when
 // `output`), then --no-bounds-checks (when `no_bounds_checks`), then
 // --link NOT_LINKED (when `link`), then --dynamic NAME (when `dynamic`): its
-// build options decide what the first two would, and a workspace can't be
-// given an object to link or a library to link dynamically yet, so rig
-// refuses them, once the program has checked. PRINTING_BUILD_PROGRAM,
-// which checks clean, must be refused before its top-level #run runs, exit
-// 2: its stdout and stderr in one pipe are the line its expression #run
-// printed while checking, then the first given's refusal: -o's, else
+// build options decide what -o, --no-bounds-checks and --dynamic would, and
+// a workspace can't be given an object to link yet, so rig refuses them,
+// once the program has checked. PRINTING_BUILD_PROGRAM, which checks
+// clean, must be refused before its top-level #run runs, exit 2: its
+// stdout and stderr in one pipe are the line its expression #run printed
+// while checking, then the first given's refusal: -o's, else
 // --no-bounds-checks', else --link's, else --dynamic's. With `has_errors`,
 // tests/errors/build_type_error.rig's errors come first, and alone: its
 // .err, exit 1, and no refusal after. Apart, stdout must be what was
@@ -2492,7 +2493,8 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
                            : no_bounds_checks ? "rig: error: --no-bounds-checks can't be used with a build program; "
                                                 "its build options set the bounds checks\n"
                            : link             ? "rig: error: --link can't be used with a build program, for now\n"
-                                              : "rig: error: --dynamic can't be used with a build program, for now\n");
+                                              : "rig: error: --dynamic can't be used with a build program; its "
+                                                "build options choose the dynamic libraries\n");
         status = 2;
     }
     String expected = string_printf(a, STR_FMT STR_FMT, STR_ARG(expected_out), STR_ARG(expected_err));
@@ -6193,8 +6195,11 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
         built.err = with_module_placeholders(a, built.err, rig_modules, rig_bin_modules, project);
         why = expect_result(a, string_cstr(a, what), &built, 1, {}, expected_err);
         // A copy beside the program fails once the program is linked: that
-        // one error leaves the program made.
-        bool copy_failed = starts_with(expected_err, "rig: error: cannot copy ");
+        // one error, a workspace's with its name first, leaves the program
+        // made.
+        bool copy_failed = starts_with(expected_err, "rig: error: cannot copy ") ||
+                           (starts_with(expected_err, "rig: error: workspace '") &&
+                            strstr(string_cstr(a, expected_err), "': cannot copy "));
         if (!why.count && !copy_failed && os_file_exists(executable)) {
             why = string_printf(a, STR_FMT " made " STR_FMT, STR_ARG(what), STR_ARG(executable));
         }

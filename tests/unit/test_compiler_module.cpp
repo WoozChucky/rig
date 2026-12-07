@@ -62,11 +62,12 @@ static void write_build_file(Arena *a, String dir, const char *subdirectory, con
 }
 
 TEST(compiler_procedures_make_workspaces) {
-    // Three workspaces, in the order made: the first with its options set
-    // and two files, each the path as given resolved against the build
-    // program's directory, in the order added; the second as
-    // create_workspace leaves it; the third named "", a name as any other.
-    // Each keeps where the call that made it is: the callee's name.
+    // Three workspaces, in the order made: the first with its options set,
+    // its dynamic names kept in order, and two files, each the path as
+    // given resolved against the build program's directory, in the order
+    // added; the second as create_workspace leaves it; the third named "",
+    // a name as any other. Each keeps where the call that made it is: the
+    // callee's name.
     Arena a = arena_make();
     String dir = compiler_test_directory(&a, "compiler_procedures_make_workspaces");
     write_build_file(&a, dir, "src", "src/main.rig", "main :: () {}\n");
@@ -81,6 +82,7 @@ TEST(compiler_procedures_make_workspaces) {
                                 "    o.output_name = \"game\";\n"
                                 "    o.optimize = true;\n"
                                 "    o.bounds_checks = false;\n"
+                                "    o.dynamic = string.[\"greet\", \"m.lib\", \"all\"];\n"
                                 "    set_build_options(w, o);\n"
                                 "    add_build_file(w, \"src/main.rig\");\n"
                                 "    add_build_file(w, \"src/more.rig\");\n"
@@ -104,17 +106,24 @@ TEST(compiler_procedures_make_workspaces) {
         CHECK_STR(game->output_name, "game");
         CHECK(game->optimize);
         CHECK(!game->bounds_checks);
+        CHECK_EQ(game->dynamic.count, 3);
+        if (game->dynamic.count == 3) {
+            CHECK_STR(game->dynamic[0], "greet");
+            CHECK_STR(game->dynamic[1], "m.lib");
+            CHECK_STR(game->dynamic[2], "all");
+        }
         Build_Workspace *tools = &state.workspaces[1];
         CHECK_STR(tools->name, "tools");
-        CHECK_EQ(tools->made_at.line, 11);
+        CHECK_EQ(tools->made_at.line, 12);
         CHECK_EQ(tools->made_at.col, 5);
         CHECK_EQ(tools->files.count, 0);
         CHECK_STR(tools->output_name, "");
         CHECK(!tools->optimize);
         CHECK(tools->bounds_checks);
+        CHECK_EQ(tools->dynamic.count, 0);
         Build_Workspace *unnamed = &state.workspaces[2];
         CHECK_STR(unnamed->name, "");
-        CHECK_EQ(unnamed->made_at.line, 12);
+        CHECK_EQ(unnamed->made_at.line, 13);
         CHECK_EQ(unnamed->made_at.col, 5);
     }
     build_state_free(&state);
@@ -123,8 +132,9 @@ TEST(compiler_procedures_make_workspaces) {
 
 TEST(build_options_start_as_rig_build_has_them) {
     // A new workspace's options are rig build's: no output name of its own
-    // (the first file's then), unoptimised, bounds-checked. An expression
-    // #run reads them, as the checker runs it, so D is 0 * 100 + 0 + 1.
+    // (the first file's then), unoptimised, bounds-checked, no library
+    // named dynamic. An expression #run reads them, as the checker runs it,
+    // so D is 0 * 1000 + 0 * 100 + 0 + 1.
     Arena a = arena_make();
     Build_State state = {};
     state.is_build_program = true;
@@ -136,6 +146,7 @@ TEST(build_options_start_as_rig_build_has_them) {
                                 "    n := o.output_name.count * 100;\n"
                                 "    if o.optimize { n += 10; }\n"
                                 "    if o.bounds_checks { n += 1; }\n"
+                                "    n += o.dynamic.count * 1000;\n"
                                 "    return n;\n"
                                 "}\n"
                                 "D :: #run defaults();\n"
@@ -153,8 +164,11 @@ TEST(build_options_start_as_rig_build_has_them) {
 TEST(build_options_keep_their_own_copy_of_the_name) {
     // A workspace's name and its output's are copied out of the program's
     // memory when they're given: bytes the program changes afterwards
-    // change neither. The output name get_build_options gives is a copy of
-    // its own too, so writing into it changes nothing the compiler keeps.
+    // change neither. So are its dynamic names, the view and each name's
+    // bytes: changing an element of the array given, or a name's bytes,
+    // changes none. The output name and the dynamic names get_build_options
+    // gives are copies of its own too, so writing into them changes
+    // nothing the compiler keeps.
     Arena a = arena_make();
     Build_State state = {};
     state.is_build_program = true;
@@ -169,10 +183,17 @@ TEST(build_options_keep_their_own_copy_of_the_name) {
                                 "    w := create_workspace(name);\n"
                                 "    o := get_build_options(w);\n"
                                 "    o.output_name = name;\n"
+                                "    names : [2]string;\n"
+                                "    names[0] = name;\n"
+                                "    names[1] = \"all\";\n"
+                                "    o.dynamic = names;\n"
                                 "    set_build_options(w, o);\n"
                                 "    bytes[0] = 120;\n"
+                                "    names[1] = \"none\";\n"
                                 "    again := get_build_options(w);\n"
                                 "    again.output_name.data.* = 120;\n"
+                                "    again.dynamic[0].data.* = 120;\n"
+                                "    again.dynamic[1] = \"x\";\n"
                                 "}\n"
                                 "main :: () {}\n",
                                 &state),
@@ -181,6 +202,111 @@ TEST(build_options_keep_their_own_copy_of_the_name) {
     if (state.workspaces.count == 1) {
         CHECK_STR(state.workspaces[0].name, "game");
         CHECK_STR(state.workspaces[0].output_name, "game");
+        CHECK_EQ(state.workspaces[0].dynamic.count, 2);
+        if (state.workspaces[0].dynamic.count == 2) {
+            CHECK_STR(state.workspaces[0].dynamic[0], "game");
+            CHECK_STR(state.workspaces[0].dynamic[1], "all");
+        }
+    }
+    build_state_free(&state);
+    arena_free(&a);
+}
+
+TEST(set_build_options_replaces_the_dynamic_names) {
+    // Each set_build_options call's dynamic names replace the ones before,
+    // rather than adding to them: get_build_options gives back the two set
+    // (2 * 100 + 5 * 10 + 3), setting what it gave keeps them (the same
+    // again, so D is 253253), and the last call leaves raylib alone.
+    Arena a = arena_make();
+    Build_State state = {};
+    state.is_build_program = true;
+    Ast_File *tree = nullptr;
+    CHECK_STR(run_build_program(&a, "set_build_options_replaces_the_dynamic_names",
+                                "#import \"Compiler\";\n"
+                                "names :: () -> int {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    o.dynamic = string.[\"greet\", \"all\"];\n"
+                                "    set_build_options(w, o);\n"
+                                "    again := get_build_options(w);\n"
+                                "    n := again.dynamic.count * 100 + again.dynamic[0].count * 10 + "
+                                "again.dynamic[1].count;\n"
+                                "    set_build_options(w, again);\n"
+                                "    back := get_build_options(w);\n"
+                                "    n = n * 1000 + back.dynamic.count * 100 + back.dynamic[0].count * 10 + "
+                                "back.dynamic[1].count;\n"
+                                "    o.dynamic = string.[\"raylib\"];\n"
+                                "    set_build_options(w, o);\n"
+                                "    return n;\n"
+                                "}\n"
+                                "D :: #run names();\n"
+                                "main :: () {}\n",
+                                &state, nullptr, &tree),
+              "");
+    Checked c = {nullptr, tree, true};
+    Ast *d = global_named(&c, "D");
+    CHECK(d->is_constant);
+    CHECK_EQ(d->constant, 253253);
+    CHECK_EQ(state.workspaces.count, 1);
+    if (state.workspaces.count == 1) {
+        CHECK_EQ(state.workspaces[0].dynamic.count, 1);
+        if (state.workspaces[0].dynamic.count == 1) CHECK_STR(state.workspaces[0].dynamic[0], "raylib");
+    }
+    build_state_free(&state);
+
+    // A call that's refused changes nothing: the names set before stay, and
+    // so does the output's name, which the refused call would have changed
+    // to "other".
+    state = {};
+    state.is_build_program = true;
+    CHECK_STR(run_build_program(&a, "set_build_options_replaces_the_dynamic_names",
+                                "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    o.dynamic = string.[\"greet\"];\n"
+                                "    set_build_options(w, o);\n"
+                                "    o.output_name = \"other\";\n"
+                                "    o.dynamic = string.[\"\"];\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n",
+                                &state),
+              "2:1: #run failed: runtime error: a dynamic name can't be empty\n"
+              "    in #run (PATH:9:5)\n");
+    CHECK_EQ(state.workspaces.count, 1);
+    if (state.workspaces.count == 1) {
+        CHECK_STR(state.workspaces[0].output_name, "");
+        CHECK_EQ(state.workspaces[0].dynamic.count, 1);
+        if (state.workspaces[0].dynamic.count == 1) CHECK_STR(state.workspaces[0].dynamic[0], "greet");
+    }
+    build_state_free(&state);
+    arena_free(&a);
+}
+
+TEST(set_build_options_takes_a_dynamic_name_holding_a_zero_byte) {
+    // Unlike the output's name, a dynamic name holding a zero byte isn't
+    // refused: it's kept whole, its count too, and names no library, a
+    // mistake the driver says once the program has checked.
+    Arena a = arena_make();
+    Build_State state = {};
+    state.is_build_program = true;
+    CHECK_STR(run_build_program(&a, "set_build_options_takes_a_dynamic_name_holding_a_zero_byte",
+                                "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    o.dynamic = string.[\"ray\\0blib\"];\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n",
+                                &state),
+              "");
+    CHECK_EQ(state.workspaces.count, 1);
+    if (state.workspaces.count == 1) {
+        CHECK_EQ(state.workspaces[0].dynamic.count, 1);
+        if (state.workspaces[0].dynamic.count == 1)
+            CHECK(string_eq(state.workspaces[0].dynamic[0], String{(const u8 *)"ray\0blib", 8}));
     }
     build_state_free(&state);
     arena_free(&a);
@@ -326,6 +452,119 @@ TEST(compiler_procedures_fail_like_runtime_errors) {
                                 "}\n"
                                 "main :: () {}\n"),
               "2:1: #run failed: runtime error: an output name can't contain a zero byte\n"
+              "    in #run (PATH:6:5)\n");
+    // An empty dynamic name, which names no library, as --dynamic "" is a
+    // usage error: refused when it's set, whatever comes before it.
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    o.dynamic = string.[\"greet\", \"\"];\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: a dynamic name can't be empty\n"
+              "    in #run (PATH:6:5)\n");
+    // A view of names whose count is below zero, and a name in it whose
+    // count is, as any string given with one.
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    names := string.[\"greet\"];\n"
+                                "    v : []string = names;\n"
+                                "    v.count = -1;\n"
+                                "    o.dynamic = v;\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'set_build_options' was given a view with a negative count\n"
+              "    in #run (PATH:9:5)\n");
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    s := \"greet\";\n"
+                                "    s.count = -1;\n"
+                                "    names : [1]string;\n"
+                                "    names[0] = s;\n"
+                                "    o.dynamic = names;\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'set_build_options' was given a string with a negative count\n"
+              "    in #run (PATH:10:5)\n");
+    // The output's name is checked before the dynamic names.
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    o.output_name = \"game.rig\";\n"
+                                "    o.dynamic = string.[\"\"];\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: the output 'game.rig' ends in .rig; is it the source file?\n"
+              "    in #run (PATH:7:5)\n");
+    // A string or a view whose data is null though its count isn't zero,
+    // as a zeroed one whose count was set afterwards is, given to each
+    // procedure taking one: refused, never read.
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    name : string;\n"
+                                "    name.count = 4;\n"
+                                "    o.output_name = name;\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'set_build_options' was given a string with a count but no data\n"
+              "    in #run (PATH:8:5)\n");
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    v : []string;\n"
+                                "    v.count = 2;\n"
+                                "    o.dynamic = v;\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'set_build_options' was given a view with a count but no data\n"
+              "    in #run (PATH:8:5)\n");
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    o := get_build_options(w);\n"
+                                "    s : string;\n"
+                                "    s.count = 3;\n"
+                                "    names : [1]string;\n"
+                                "    names[0] = s;\n"
+                                "    o.dynamic = names;\n"
+                                "    set_build_options(w, o);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'set_build_options' was given a string with a count but no data\n"
+              "    in #run (PATH:10:5)\n");
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    name : string;\n"
+                                "    name.count = 4;\n"
+                                "    create_workspace(name);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'create_workspace' was given a string with a count but no data\n"
+              "    in #run (PATH:5:5)\n");
+    CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"
+                                "#run {\n"
+                                "    w := create_workspace(\"game\");\n"
+                                "    path : string;\n"
+                                "    path.count = 12;\n"
+                                "    add_build_file(w, path);\n"
+                                "}\n"
+                                "main :: () {}\n"),
+              "2:1: #run failed: runtime error: 'add_build_file' was given a string with a count but no data\n"
               "    in #run (PATH:6:5)\n");
     // A string with no bytes to copy, given to each procedure taking one.
     CHECK_STR(build_failure(&a, "#import \"Compiler\";\n"

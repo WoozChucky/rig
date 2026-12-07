@@ -1,0 +1,25 @@
+// Two workspaces whose executables share the directory blocked/ (spec
+// 7.9). Workspace one links lib/shared and lib/greet dynamically, each
+// copied beside its executable, but greet's copy fails, as a directory
+// has its name (blocked/greet.dll, blocked/libgreet.so): one fails, so
+// its copies aren't kept as an earlier workspace's. Workspace main then
+// links other/shared, a different file copied as the same
+// blocked/shared.dll, or libshared.so on Linux, which is no mistake, as
+// no workspace that built copied anything there: main builds, and rig
+// exits with 1 for one's copy alone.
+#import "Compiler";
+
+#run {
+    one := create_workspace("one");
+    o := get_build_options(one);
+    o.output_name = "blocked/one";
+    o.dynamic = string.["shared", "greet"];
+    set_build_options(one, o);
+    add_build_file(one, "one.rig");
+
+    main := create_workspace("main");
+    o.output_name = "blocked/main";
+    o.dynamic = string.["shared"];
+    set_build_options(main, o);
+    add_build_file(main, "two.rig");
+}
