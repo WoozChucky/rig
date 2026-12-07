@@ -8,8 +8,10 @@
 // where it builds. Pdb's program y.pdb would be debugged's PDB on Windows;
 // Linux writes no PDB, and it builds there. Other's sub/same is a file of
 // its own. Broken passes the check, its output z being nobody's yet, and
-// then its top-level #run fails, so it wrote nothing, and after, writing
-// z, builds.
+// then its top-level #run fails, so it wrote nothing. Unlinked passes it
+// too, and gets past its #runs, but its link fails, as it calls a C
+// function no library has: a workspace that failed keeps no files, however
+// far it got, so after, writing z, builds.
 #import "Compiler";
 
 ws :: (name: string, output: string, file: string) {
@@ -30,5 +32,6 @@ ws :: (name: string, output: string, file: string) {
     ws("pdb", "y.pdb", "two.rig");
     ws("other", "sub/same", "two.rig");
     ws("broken", "z", "broken.rig");
+    ws("unlinked", "z", "unlinked.rig");
     ws("after", "z", "one.rig");
 }
