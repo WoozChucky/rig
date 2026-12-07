@@ -1,0 +1,4 @@
+// No #import "Testing": the test's Test_State is an unknown type, which is
+// all rig test says, though the program has no main.
+test_add :: (t: *Test_State) #test {
+}

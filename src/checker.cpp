@@ -6219,10 +6219,12 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // nothing of what the program meant, so main is still needed there.
     // rig test's program starts at the main it made (Ast_File.made_main),
     // right by construction: the program's own main, if any, is an ordinary
-    // procedure there, and none is needed.
+    // procedure there, and none is needed. So too when rig test couldn't
+    // make it (Ast_File.test_program), with no Testing on the program's
+    // side, say: what's wrong is said otherwise, never that main is needed.
     bool meant_to_build = c.refused_compiler;
     Ast *main_decl = declared_in_scope(&c, 0, 0, str("main"), VISIBILITY_EXPORT);
-    if (file->made_main) {
+    if (file->made_main || file->test_program) {
         // Nothing to say: see above.
     } else if (!main_decl || main_decl->kind != AST_PROC) {
         if (!lost_a_name && !c.lost_a_file && !ast_is_build_program(file) && !meant_to_build) {

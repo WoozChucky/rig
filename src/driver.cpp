@@ -1549,6 +1549,8 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
         fflush(stdout);
         return 0;
     }
+    // The checker asks rig test's program for no main, made or not (spec 7.4).
+    c->tree->test_program = true;
     bool made = test_add_main(c->tree, tests, &c->d, a);
     array_free(&tests);
     if (!compilation_check(c)) {

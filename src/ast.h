@@ -1189,6 +1189,9 @@ struct Ast_File {
     Ast_Proc *made_main;    // rig test's main (test_add_main), in procs but declared in no scope: the
                             // program's main (Ast_Proc.is_program_main) in place of the program's own,
                             // which is then an ordinary procedure; null otherwise
+    bool test_program;      // the program is rig test's, which makes a main of its own (spec 7.4, 7.14),
+                            // whether test_add_main could make it or not: the checker never asks it for a
+                            // main. Set by the driver before checking; lowering doesn't read it
     bool reaches_compiler;  // the loader added the Compiler module's module.rig (by #import or #load, or as the
                             // main file or a workspace's further file)
     Position compiler_pos;  // the #import or #load that first named it; its own 1:1 when it is the main file or a

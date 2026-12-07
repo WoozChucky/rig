@@ -1,0 +1,3 @@
+main.rig:3:18: error: unknown type 'Test_State'
+    test_add :: (t: *Test_State) #test {
+                     ^
