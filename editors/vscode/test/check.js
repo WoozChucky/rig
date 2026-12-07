@@ -3857,6 +3857,28 @@ check('the tasks use $rig-runtime while rig.check is on, $rig when it is off', (
     }
 });
 
+// A test task's failed checks are `PATH:LINE:COL: error: MESSAGE` lines,
+// which the live check never shows: its matcher is $rig, which reads them,
+// whatever rig.check says.
+check('a test task uses $rig, which reads a failed check, with rig.check on or off', () => {
+    loadExtension();
+    reset();
+    for (const setting of ['onType', 'onSave', 'off']) {
+        stub.check = setting;
+        const given = { definition: { type: 'rig', command: 'test', file: 'main.rig' }, scope: undefined, name: 'tests' };
+        const task = activated.taskProvider.resolveTask(given);
+        assert.strictEqual(task.problemMatchers, '$rig', `rig.check ${setting}`);
+    }
+    assert.deepStrictEqual(match('main.rig:16:40: error: expected 3, got 2'), {
+        file: 'main.rig',
+        line: 16,
+        column: 40,
+        severity: 'error',
+        message: 'expected 3, got 2',
+    });
+    assert.strictEqual(matchRuntime('main.rig:16:40: error: expected 3, got 2'), null);
+});
+
 // --- The live check, with a stand-in compiler -------------------------------
 //
 // A real check needs rig; these use Node itself as "the compiler" instead.

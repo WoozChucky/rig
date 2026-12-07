@@ -561,10 +561,13 @@ class RigTerminal {
 // (the build is the only place the compile errors come from); otherwise
 // `$rig-runtime`, a program's runtime errors alone, since the live check
 // already shows the compile errors and the Problems panel would list each
-// one twice. The setting is the task's workspace folder's.
+// one twice. The setting is the task's workspace folder's. A test task's is
+// `$rig` whatever the setting: a failed check of a test is printed as a
+// compile error is, `PATH:LINE:COL: error: MESSAGE`, which no live check
+// shows, and `$rig-runtime` would miss it.
 function makeTask(definition, scope, name, directory) {
     const execution = new vscode.CustomExecution(async (resolved) => new RigTerminal(resolved, scope, directory));
-    const matcher = checkSetting(scope && scope.uri) === 'off' ? '$rig' : '$rig-runtime';
+    const matcher = definition.command === 'test' || checkSetting(scope && scope.uri) === 'off' ? '$rig' : '$rig-runtime';
     const task = new vscode.Task(definition, scope, name, 'rig', execution, matcher);
     if (definition.command === 'build') task.group = vscode.TaskGroup.Build;
     // Each run starts on a clean terminal, so the output is this run's.
