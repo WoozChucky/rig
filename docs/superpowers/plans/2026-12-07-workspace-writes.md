@@ -43,13 +43,14 @@ rig: error: workspace 'two': its library copy 'out/libshared.so' would replace t
   - Branch `issue/298-workspace-writes`, worktree `C:\dev\rig-wt\298` (WSL: `~/rig-wt/298`).
   - This plan is the first commit, as `docs/superpowers/plans/2026-12-07-workspace-writes.md`.
 - **Messages,** exact. Each is printed as `rig: error: ` + the text on stderr, after `fflush(stdout)`. A workspace's gets `workspace 'NAME': ` after `rig: error: `, with the name from `load_shown_name`. Paths are shown as the program writes them: the executable path as `workspace_steps` or `build_steps` computed it, with `.exe` on Windows, and the copy path from `library_copy_target`.
-  - **Against an earlier workspace,** `KIND` and `EARLIER` each one of `program`, `PDB`, `library copy`:
+  - **Against an earlier workspace,** `KIND` and `EARLIER` each one of `program`, `PDB`, `library copy`, and `KIND` also `object` (added after review):
     - `its KIND 'PATH' would replace the EARLIER of workspace 'E'`, E through `load_shown_name`;
     - except copy over copy of a different file, which keeps #270's text: `two libraries would be copied as 'PATH': A, by workspace 'E', and B`.
   - **Against the program's own files:**
     - `the program would be written to 'PATH', which is a file it links`;
     - `the library copy 'PATH' would replace the program`;
-    - `the library copy 'PATH' would replace the program's PDB` (no real library can reach it, see Facts 6, but the code is generic).
+    - `the library copy 'PATH' would replace the program's PDB` (no library is copied by a PDB's name, see Facts 6; found after review to be reachable on Windows, where a copy is written through a link at its path to the PDB);
+    - `the program's object would be written to 'PATH', which is a file it links` (added after review).
   - Nothing else's text changes.
 - **Unchanged:**
   - Every existing `.err`/`.out` and every existing case passes as it is (Facts 8).
@@ -171,9 +172,8 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
        String workspace;  // the workspace's name, as given; {} until it is kept
    };
    ```
-   It replaces `Workspace_Copy`. The object and `.build` aren't in it: they are rig's scratch files.
-   - **Objects:** two workspaces whose first files have one name share `.build/NAME.obj` one after the other (driver.cpp `:109-112` says so for programs), which harms nothing (Facts 5).
-   - **A contrived corner** stays out: an `output_name` inside `.build` that a later workspace's object overwrites.
+   It replaces `Workspace_Copy`. `.build` isn't in it: it is rig's scratch directory.
+   - **Objects** (revised after review): the object is a fourth kind, `WRITTEN_OBJECT`, listed last. It is checked against the files the program links and against the earlier workspaces' files: rig build's object over a `--link` file in `.build` destroyed that file. It is never kept: two workspaces whose first files have one name share `.build/NAME.obj` one after the other (driver.cpp `:109-112` says so for programs), which harms nothing (Facts 5), and a program, PDB or copy written over an object replaces only scratch. So an `output_name` inside `.build` that a later workspace's object would overwrite is now refused too.
 2. **When the check runs:** where #270's does, right after `compilation_choose_linking` and before `compilation_run`, for workspaces and for rig build's program alike.
    - That is the first point where the copies are known, and the issue asks for "before its top-level `#run`s".
    - The program and PDB could be checked before loading, as the directory refusal is. Keeping all of it in one place gives one function and one order of messages.
@@ -185,9 +185,14 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
    - **Then the earlier workspaces' files:** each own file in order (program, PDB, copies) against each earlier file in the order kept (workspace by workspace; each workspace's program, PDB, copies).
    - So two workspaces with one output report the program, not the PDB.
 4. **What counts as a clash against an earlier file.** `same_written_path(own.path, earlier.path)` is true, and it isn't copy over copy of one file (`load_same_file(own.file, earlier.file)`), which stays fine as in #270.
-   - **`same_written_path`** is `load_same_file`, or else the two paths made absolute and case-folded (`os_fold_case(path_absolute(cwd, p, HOST_IS_WINDOWS))`) being equal. That closes Facts 4's gap.
-     - **Its one false match:** a link to a directory followed by `..` (`link/../x`), which the text resolves differently from the system. That would refuse a build, never overwrite a file. It is the rule the loader already uses for a file with no id.
-     - The program-against-linked-file check uses it too.
+   - **`same_written_path`** (revised during the work and after review) compares where the files are, as the system resolves the paths, not their text:
+     - **Where a path leads** (`written_place`): its longest leading part that exists by `os_real_path`, the rest joined by text, `..` taking away a name, and the path followed again wherever it exists. So links among the directories are followed, `link/../x` included, and a directory that isn't made yet is where `make_executable_directory` will make it. That closes Facts 4's gap.
+     - **A place** (`written_place_of`) is the directory, by its file id when it exists, and the last name, both case-folded on Windows (`os_fold_case`).
+     - **How each file is written decides whether a link at its last name is followed** (`written_through`). The linkers write the program and the PDB to a temporary file and rename it over the path, as `write_library_copy` does on Linux: a link there, symbolic or hard, is replaced, and its target is untouched. The object (LLVM) and a Windows copy (`os_write_file`) are written into whatever the path leads to, through a symbolic link and into a hard-linked file. Checked on both hosts with main's rig before the change.
+     - So `x` is over `y` when `x`'s own name is `y`'s place; or, `x` written through, when the file `x` leads to is `y`'s place or, for a file that is there and stays, has `y`'s file id.
+     - **`y`'s place:** a file that is there and must stay (an earlier workspace's, a linked one) is where its path leads, a final link followed, as a reader opens it. A file of the program's own, written before `x` (its program or PDB, against its copies), is its own name, since by then the rename has replaced any link there.
+     - **Not covered:** a link at `x`'s name that leads nowhere is not followed. A file written through it can land on no kept file, but a Windows copy through such a link to where the program will be would replace the program.
+     - The program-against-linked-file check uses it too, and so does the object's.
    - Program over program is always a clash, even when the two programs would be identical, as from one first file: two workspaces making one output is a mistake.
    - A copy skipped because its target is its library's own file isn't written. It is never in the list, as #270 had it, so linking an earlier copy in place stays fine.
 5. **Only workspaces that built are kept** (as #270). After `emit_and_link` succeeds, the list is appended to `*written`, in `build->arena`, with `workspace = w->name`.
@@ -200,7 +205,7 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
 7. **The program's own files, for every program.**
    - The same `written_clash` runs in `build_steps` with no earlier files, so `rig build` gets the own-file refusals (exit 1, before the `#run`s).
    - **"A file it links":** a library's `file` (static, dynamic, or system) or a `--link` path. A workspace has no `--link`.
-   - `rig test` is left as it is: no `-o`, and its executable is `.build/NAME-test`.
+   - `rig test` (revised after review) runs the same own-file check, its object `.build/NAME-test.obj` (`.o`) included, since it takes `--link`: `rig: error: the program's object would be written to '.build/main-test.obj', which is a file it links`.
 8. **What isn't covered**, so that a reviewer knows it was weighed:
    - a later workspace writing over a library file an earlier workspace links in place, which no workspace wrote;
    - a program written over a file it neither writes nor links (a `.rig` is already refused by name).
@@ -208,7 +213,7 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
 ## Review Focus
 
 1. **Paths spelled differently but one file:** `./same` against `same`, `out/y/../x` against `out/x`, and on Windows `SAME.exe` against `same.exe` or `\` against `/`. These must clash. Distinct ones must not: `sub/same` against `same`, and on Linux `SAME` against `same`. Pinned in Step 1 (`tests/build/workspace_same_output`) and Step 2 (`written_clash_compares_files`).
-2. **A failed workspace's files don't count:** a workspace that passes the clash check and then fails at its top-level `#run`, with output `z`, followed by one that writes `z`, which builds. (One that fails checking never gets as far as `program_writes`, so it couldn't show that its files are dropped.) #270's `workspace_failed_copies` covers a failure after linking. Pinned in Step 1 (`tests/build/workspace_same_output`, workspaces `broken` and `after`).
+2. **A failed workspace's files don't count:** a workspace that passes the clash check and then fails at its top-level `#run`, with output `z`, followed by one that writes `z`, which builds. (One that fails checking never gets as far as `program_writes`, so it couldn't show that its files are dropped.) #270's `workspace_failed_copies` covers a failure after linking. Pinned in Step 1 (`tests/build/workspace_same_output`, workspaces `broken` and `after`). `broken` returns before the files are kept, so it shows the order, not the `built &&` guard; after review `unlinked` was added between them, which passes its `#run`s and fails at its link, so the guard alone keeps its `z` from `after`.
 3. **The PDB on Windows, both ways:**
    - a program over an earlier PDB: end to end, Step 1;
    - a PDB over an earlier program: Step 2, with `TARGET_WINDOWS_X64`;
@@ -241,19 +246,20 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
 **Interfaces:**
 - **Consumes:**
   - `library_copy_target`, `executable_path`, `load_same_file`, `os_file_exists`, `load_shown_name`;
-  - for `same_written_path`: `os_current_directory`, `path_absolute` (`base.h`), `os_fold_case` (`os.h`);
+  - for `same_written_path`: `os_absolute_path`, `os_real_path`, `os_file_id`, `os_file_kind`, `os_fold_case` (`os.h`);
   - `Link_Library {file, dynamic, system, copy_as}`, `compilation_choose_linking`.
 - **Produces, in `link.h`:** `String link_pdb_path(Arena *a, String output);`, the old `pdb_path`, renamed and declared. `link_command_windows` uses it.
 - **Produces, in `driver.cpp`:**
   - `Written_Kind`, `Written_File` (Decision 1).
-  - `static Array<Written_File> program_writes(Arena *a, String executable, Array<Link_Library> libraries, Target t);` lists the files in this order:
+  - `static Array<Written_File> program_writes(Arena *a, String executable, String object, Array<Link_Library> libraries, Target t);` lists the files in this order (the object added after review):
     - the program, `executable`;
     - on `TARGET_WINDOWS_X64` the PDB, `link_pdb_path(a, executable)`;
-    - each library with a `copy_as`, in order, as `{WRITTEN_COPY, library_copy_target(...), l.file, {}}`. A library whose target is its own file (`load_same_file(l.file, target) && os_file_exists(target)`) is left out.
+    - each library with a `copy_as`, in order, as `{WRITTEN_COPY, library_copy_target(...), l.file, {}}`. A library whose target is its own file (`load_same_file(l.file, target) && os_file_exists(target)`) is left out;
+    - the object, `{WRITTEN_OBJECT, object, {}, {}}`.
     The array and its strings are in `a`; the caller frees the array.
   - `static bool written_clash(Arena *a, Array<Written_File> earlier, Array<Written_File> own, Array<String> linked, String *error);` is true when a file of `own` clashes (Decisions 3 and 4). The first clash goes in `*error`, without `rig: error: ` and the workspace prefix (Global Constraints). `linked` holds the files the program links.
-  - `static const char *written_kind_name(Written_Kind k);` gives `"program"`, `"PDB"` or `"library copy"`.
-  - `static bool same_written_path(Arena *a, String x, String y);` (Decision 4).
+  - `static const char *written_kind_name(Written_Kind k);` gives `"program"`, `"PDB"`, `"library copy"` or `"object"`.
+  - `static bool same_written_path(Arena *a, String x, bool through, String y, bool kept);` (Decision 4).
   - `workspace_steps`, `build_workspace` and `build_workspaces` take `Array<Written_File> *written` where they took `Array<Workspace_Copy> *copies`.
 
 - [ ] **Step 1: Write the failing run tests**
