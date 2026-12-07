@@ -26,9 +26,9 @@
 // other C calls go to, and interpreted a second one, sharing no state (its
 // streams, heap, errno) with the compiler's own copy of C, which the program's
 // calls of C17's stdio.h, stdlib.h, string.h, math.h, ctype.h, time.h and
-// locale.h go to there (spec 10.8). kernel32's calls are the same functions, with the same
-// state, both ways: every program links kernel32, and the interpreter looks
-// them up in kernel32.dll (spec 10.6 and 10.8).
+// locale.h go to there (spec 10.8). kernel32's calls are the same
+// functions, with the same state, both ways: every program links kernel32,
+// and the interpreter looks them up in kernel32.dll (spec 10.6 and 10.8).
 //
 // Each copy comes from the allocator the caller gives, at loc, the place
 // of the call unless given (#caller_location, spec 7.2), and the caller

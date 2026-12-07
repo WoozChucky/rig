@@ -66,16 +66,22 @@ static void interp_test_free(Interp_Result *r) {
     array_free(&r->frames);
 }
 
-// m's procedure `name`, run in an interpreter of its own, which must
+// m's procedure `name`, which takes no arguments, run in `in`, which must
 // succeed and give one result: that result, or all ones when it fails.
-static u64 interp_test_value(Arena *a, Ir_Module *m, const char *name) {
-    Interp *in = interp_new(m);
+static u64 interp_test_value_in(Arena *a, Interp *in, Ir_Module *m, const char *name) {
     Interp_Result r = {};
     interp_test_run(in, m, name, a, &r);
     CHECK(r.ok);
     CHECK_EQ(r.results.count, 1);
     u64 value = r.ok && r.results.count == 1 ? r.results[0] : ~(u64)0;
     interp_test_free(&r);
+    return value;
+}
+
+// interp_test_value_in in an interpreter of its own.
+static u64 interp_test_value(Arena *a, Ir_Module *m, const char *name) {
+    Interp *in = interp_new(m);
+    u64 value = interp_test_value_in(a, in, m, name);
     interp_free(in);
     return value;
 }
@@ -3795,18 +3801,6 @@ TEST(interp_windows_finds_the_64_bit_time_functions) {
 }
 #endif
 
-// m's procedure `name`, which takes no arguments, run in `in`, which must
-// succeed and give one result: that result, or all ones when it fails.
-static u64 interp_test_value_in(Interp *in, Ir_Module *m, const char *name, Arena *a) {
-    Interp_Result r = {};
-    interp_test_run(in, m, name, a, &r);
-    CHECK(r.ok);
-    CHECK_EQ(r.results.count, 1);
-    u64 value = r.ok && r.results.count == 1 ? r.results[0] : ~(u64)0;
-    interp_test_free(&r);
-    return value;
-}
-
 TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
     // Issue #273, spec 10.8. A run's setlocale sets the locale every C
     // function it calls follows, as in the built program: on Windows the
@@ -3862,7 +3856,7 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
     Interp *in = interp_new(m);
 
     // The run sets the program's locale.
-    u64 set = interp_test_value_in(in, m, "set_locale", &a);
+    u64 set = interp_test_value_in(&a, in, m, "set_locale");
     if (set == 0) {
         interp_free(in);
         arena_free(&a);
@@ -3881,10 +3875,10 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
     CHECK_STR(localeconv()->decimal_point, ".");
 
     // The next run sees the program's locale, in every function it calls.
-    CHECK_EQ(interp_test_value_in(in, m, "utf8_bytes", &a), 2);
+    CHECK_EQ(interp_test_value_in(&a, in, m, "utf8_bytes"), 2);
     if (comma) {
-        CHECK_EQ(interp_test_value_in(in, m, "point", &a), ',');
-        CHECK_EQ(interp_test_value_in(in, m, "tenths", &a), 15);
+        CHECK_EQ(interp_test_value_in(&a, in, m, "point"), ',');
+        CHECK_EQ(interp_test_value_in(&a, in, m, "tenths"), 15);
     }
 
 #ifdef _WIN32
@@ -3907,15 +3901,15 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
     // The restoring call passes back the string the compiler's setlocale
     // frees as it sets the locale, so without the copy of the name the
     // wrapper makes first, ucrtbase.dll would read freed memory: in practice
-    // these checks then fail (-O0) or the process fails fast (-O2). So they
-    // catch a missing copy too, though only through undefined behaviour, not
-    // by a guarantee.
+    // these checks then fail, or the process fails fast. So they catch a
+    // missing copy too, though only through undefined behaviour, not by a
+    // guarantee.
     char *(*ucrt_setlocale)(int, const char *) =
         (char *(*)(int, const char *))os_find_c_function(str("setlocale"));
     CHECK(ucrt_setlocale != nullptr);
     if (comma && ucrt_setlocale && ucrt_localeconv) {
         CHECK(ucrt_setlocale(LC_NUMERIC, "C") != nullptr);
-        CHECK_EQ(interp_test_value_in(in, m, "restore_numeric", &a), 1);
+        CHECK_EQ(interp_test_value_in(&a, in, m, "restore_numeric"), 1);
         CHECK_STR(ucrt_localeconv()->decimal_point, ",");
         CHECK_STR(ucrt_setlocale(LC_NUMERIC, nullptr), "de-DE");
     }
@@ -3949,15 +3943,15 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
     CHECK_STR(setlocale(LC_ALL, nullptr), "C");
 #endif
     in = interp_new(m);
-    CHECK_EQ(interp_test_value_in(in, m, "is_c", &a), 1);
+    CHECK_EQ(interp_test_value_in(&a, in, m, "is_c"), 1);
 
     // Its runs start with nothing switched on Windows, as the locale is
     // "C" (os_c_locale_for_run), until one calls setlocale: that first
     // change reaches the global locale all the same, so a later run sees
     // it, and the compiler doesn't.
-    CHECK_EQ(interp_test_value_in(in, m, "set_locale", &a), set);
+    CHECK_EQ(interp_test_value_in(&a, in, m, "set_locale"), set);
     CHECK_EQ(MB_CUR_MAX, 1);
-    CHECK_EQ(interp_test_value_in(in, m, "utf8_bytes", &a), 2);
+    CHECK_EQ(interp_test_value_in(&a, in, m, "utf8_bytes"), 2);
     interp_free(in);
     arena_free(&a);
 }

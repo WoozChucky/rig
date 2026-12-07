@@ -48,8 +48,8 @@
 //   memory malloc gives must be the heap free takes back; setlocale is a
 //   wrapper of the compiler's that sets ucrtbase.dll's locale too, so
 //   ucrtbase.dll's functions and a library's C follow the locale the
-//   compiler's copies read (spec 10.8, issue #273); on Linux, only
-//   what libc_nonshared.a links in statically is (atexit, at_quick_exit,
+//   compiler's copies read (spec 10.8, issue #273); on Linux, only what
+//   libc_nonshared.a links in statically is (atexit, at_quick_exit,
 //   pthread_atfork), which libc.so.6 doesn't export;
 // - anything else is the system's (os_find_c_function): kernel32.dll's or
 //   ucrtbase.dll's on Windows (a time function of a time_t by its 64-bit

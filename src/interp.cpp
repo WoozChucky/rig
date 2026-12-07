@@ -1264,9 +1264,10 @@ static void interp_run_steps(Interp *in, s32 proc, Array<u64> args, Arena *a, In
     interp_loop(in, frame, a, result);
 }
 
-// The run's C functions use the program's locale, the global one, and the
-// compiler's own work after it a "C" of its thread's own, whether the run
-// ended, failed or never started (os_c_locale_for_run, spec 10.8).
+// The run's C functions use the program's locale, the global one. After
+// the run, whether it ended, failed or never started, the compiler's own
+// work uses a "C" locale of its thread's own (os_c_locale_for_run, spec
+// 10.8).
 void interp_run(Interp *in, s32 proc, Array<u64> args, Arena *a, Interp_Result *result) {
     os_c_locale_for_run();
     interp_run_steps(in, proc, args, a, result);
