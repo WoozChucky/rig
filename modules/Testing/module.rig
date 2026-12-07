@@ -64,9 +64,10 @@
 //
 //   The output has no times, so it is the same from one run to the next. A
 //   failure's line is PATH:LINE:COL: error: MESSAGE, which an editor's
-//   problem matcher reads. The name is written before the test runs, so
-//   when a runtime error ends the program in a test, its line (spec 8.1,
-//   written after stdout is flushed) follows that test's name.
+//   problem matcher reads. The name is written, and flushed, before the
+//   test runs, and its result after it, so when a test ends the program,
+//   by a runtime error (spec 8.1, whose line follows) or by a crash, the
+//   output names that test.
 //
 // test_main(TESTS) is a program's main: it takes the filter from the command
 // line, runs the tests and ends the program through C's exit, with 0 when no
@@ -321,8 +322,12 @@ run_one :: (test: Test, results: *Test_Results) -> Outcome {
     debugger.output = *leaks;
     defer memory_debugger_free(*debugger);
 
-    // The name first, so that a test that ends the program shows which.
+    // The name first, flushed, so that a test that ends the program, even
+    // without Rig's runtime error (a stack overflow, say), shows which:
+    // print goes through C's stdout, which holds what it's given when it's
+    // a pipe or a file.
     print("{} ... ", t.name);
+    c_fflush(null);
     test_context := context;
     test_context.allocator = memory_debugger_allocator(*debugger);
     push_context test_context {
@@ -352,6 +357,7 @@ run_one :: (test: Test, results: *Test_Results) -> Outcome {
         print("PASS ({} check{})\n", t.checks, plural(t.checks));
     }
     print("{}", builder_view(*t.log));
+    c_fflush(null);
     return outcome;
 }
 

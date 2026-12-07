@@ -40,7 +40,7 @@ Each gives whether it passed, so a test can stop at a failure: `if !expect(t, p 
 - `test_main(tests: []Test)` is what a program's `main` calls: it reads the filter, the command line's first argument, runs the tests, and ends the program through C's `exit`, with 0 when no test failed, 1 when one did, or when a filter is given and no test's name contains it.
 - `assert_all_passed(results)` fails a `#run` (so the build) when a test failed: `#run assert_all_passed(run_tests(TESTS));`.
 
-The output has no times, so it is the same from one run to the next. The name is written before the test runs, then its result on the same line, so a runtime error that ends the program in a test follows that test's name:
+The output has no times, so it is the same from one run to the next. The name is written, and flushed, before the test runs, then its result on the same line, so a test that ends the program, by a runtime error or a crash, leaves its name as the output's last, a runtime error's line after it:
 
 ```text
 test_add ... PASS (2 checks)
@@ -56,4 +56,4 @@ A failure's line is `PATH:LINE:COL: error: MESSAGE`, unindented, which an editor
 
 ## Its contract with the compiler
 
-`Test_State` (`name`, `checks`, `failures`, `skipped`, `skip_reason`, `log`), `Test` (`name: string`, `body: (*Test_State)`), `test_main`, `run_tests` and `assert_all_passed` are the names the compiler relies on when it builds a program's `#test` procedures into a runner; keep them.
+`rig test` relies on three names when it builds a program's `#test` procedures into a runner (spec 7.14): `Test_State`, the type a test takes; `Test`, a struct of a `name: string` and a `body: (*Test_State)`; and `test_main :: (tests: []Test)`, which its `main` calls. Keep them. Nothing else is the compiler's: not `Test_State`'s fields, nor `run_tests` and `assert_all_passed`, which serve a program's own `main` or `#run`.

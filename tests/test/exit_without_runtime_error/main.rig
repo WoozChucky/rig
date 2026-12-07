@@ -1,0 +1,16 @@
+#import "Testing";
+
+// C's _exit, which ends the process at once, flushing none of C's streams.
+c_exit_at_once :: (status: s32) #foreign libc "_exit";
+
+test_first :: (t: *Test_State) #test {
+    expect(t, true);
+}
+
+test_ends_the_process :: (t: *Test_State) #test {
+    c_exit_at_once(3);
+}
+
+test_after :: (t: *Test_State) #test {
+    expect(t, true);
+}
