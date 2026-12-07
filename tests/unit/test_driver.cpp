@@ -1085,6 +1085,26 @@ TEST(written_clash_says_each_pair) {
                     {}),
               "the library copy 'D/c.dll' would replace the program");
     array_free(&earlier);
+    // Paths whose directories aren't there yet differ in case: on Windows
+    // one file all the same (os_fold_case), on Linux two.
+    earlier = written(&a, dir, str("one"), {{WRITTEN_PROGRAM, "p.exe", nullptr}});
+#ifdef _WIN32
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "new/Q.EXE", nullptr}, {WRITTEN_COPY, "new/q.exe", "lib/a.dll"}}),
+                    {}),
+              "the library copy 'D/new/q.exe' would replace the program");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "P.EXE", nullptr}}), {}),
+              "its program 'D/P.EXE' would replace the program of workspace 'one'");
+#else
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "new/Q.EXE", nullptr}, {WRITTEN_COPY, "new/q.exe", "lib/a.dll"}}),
+                    {}),
+              "none");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "P.EXE", nullptr}}), {}), "none");
+#endif
+    array_free(&earlier);
     // A workspace's name with a zero byte is said whole (load_shown_name).
     // On written_clash's own *error: driver_test_shown would turn the \
     // into /.

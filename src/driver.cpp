@@ -1106,7 +1106,8 @@ static bool same_written_path(Arena *a, String x, String y) {
 // "rig: error: " and, for a workspace, its name, the checks in this order:
 //   - its program over a file of `linked`, the files it links (its
 //     libraries' files and, for rig build, its --link files), which the
-//     linker would destroy as it reads it:
+//     linker would replace with the program once it has read it, leaving
+//     the file destroyed:
 //       the program would be written to 'lib/shared.dll', which is a file it links
 //   - one of its copies over its own program or PDB, which copy_libraries
 //     would replace once the linker had written them:

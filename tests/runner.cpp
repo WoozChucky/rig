@@ -8586,10 +8586,11 @@ static String output_beside_directory_test(Arena *a, String rig) {
 
 // rig build, in .build/tests/output-linked (emptied first), of a program
 // whose executable would be written over a file it links, which the linker
-// would destroy as it reads it: with `library`, main.rig declaring the
-// library "s", whose static file is s.lib (libs.a on Linux), and rig build
-// main.rig -o s.lib (-o libs.a); without it, rig build main.rig --link
-// ./k.obj -o k.obj, the --link file spelled another way. Neither file is
+// would replace with the program once it has read it, leaving the file
+// destroyed: with `library`, main.rig declaring the library "s", whose
+// static file is s.lib (libs.a on Linux), and rig build main.rig -o s.lib
+// (-o libs.a); without it, rig build main.rig --link ./k.obj -o k.obj,
+// the --link file spelled another way. Neither file is
 // one a linker could read, nor need be: rig must refuse the build before
 // it links, exit 1, print nothing on stdout and on stderr exactly "rig:
 // error: the program would be written to 'NAME', which is a file it
