@@ -21,6 +21,8 @@
 #include "parser.cpp"
 #include "cache.cpp"
 #include "load.cpp"
+// rig test's program, made from a loaded one before it's checked.
+#include "test_build.cpp"
 #include "types.cpp"
 #include "checker.cpp"
 #include "check_expr.cpp"

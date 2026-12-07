@@ -4260,6 +4260,16 @@ static bool is_testing_state_pointer(Checker *c, Type *t) {
     return scope > 0 && scope < c->file->scopes.count && string_eq(c->file->scopes[scope].name, str("Testing"));
 }
 
+// Whether `proc` is the program scope's main (spec 7.4): where the program
+// starts (Ast_Proc.is_program_main), or, in rig test's program, the
+// program's own main, which the made main (Ast_File.made_main) takes the
+// place of, and which, as in rig build, can't be a test.
+static bool is_programs_main(Checker *c, Ast_Proc *proc) {
+    if (proc->is_program_main) return true;
+    return c->file->made_main && proc != c->file->made_main && string_eq(proc->name, str("main")) &&
+           check_scope_of(c, proc->pos.file) == 0;
+}
+
 // What a #test procedure may be (spec 7.14): Rig's own, not C's, not generic,
 // not the program's main, taking one *Test_State, Testing's, and returning
 // nothing. Each refusal is said once, at the #test unless it says otherwise;
@@ -4270,7 +4280,7 @@ static void check_test_signature(Checker *c, Ast_Proc *proc) {
         return;
     }
     if (proc->is_c_call) diag_error(c->diag, proc->test_pos, "a test is Rig's own: it takes no '#c_call'");
-    if (proc->is_program_main) {
+    if (is_programs_main(c, proc)) {
         diag_error(c->diag, proc->test_pos, "'main' can't be a test: it's where the program starts");
         return;
     }
@@ -5499,6 +5509,12 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
     Array<Ast *> named = with_named_imports(c, declarations);
     for (s64 i = 0; i < named.count; i++) {
         Ast *decl = named[i];
+        // rig test's made main (Ast_File.made_main) declares no name: it's
+        // where the program starts, in place of the program's own main.
+        if (decl == c->file->made_main) {
+            c->file->made_main->is_program_main = true;
+            continue;
+        }
         // A broken operator's token is noted, for the uses it might have
         // served to say nothing more (spec 9.2).
         if (decl->kind == AST_PROC && ((Ast_Proc *)decl)->is_broken) {
@@ -5573,8 +5589,10 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
             continue;
         }
         put_top_level(c, decl, name, scope, v);
+        // Not with rig test's made main, which takes its place (a decider
+        // may have set it before the main was made).
         if (decl->kind == AST_PROC && scope == 0 && string_eq(name, str("main"))) {
-            ((Ast_Proc *)decl)->is_program_main = true;
+            ((Ast_Proc *)decl)->is_program_main = !c->file->made_main;
         }
         // Preload's Type_Info and Any (spec 3.16), which type_info(T) and
         // the conversion to Any need: a struct of that name in Preload's
@@ -6199,9 +6217,14 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // (ast_is_build_program), but saying main is missing would only repeat
     // that. A #compiler refused in another module, or in the program, says
     // nothing of what the program meant, so main is still needed there.
+    // rig test's program starts at the main it made (Ast_File.made_main),
+    // right by construction: the program's own main, if any, is an ordinary
+    // procedure there, and none is needed.
     bool meant_to_build = c.refused_compiler;
     Ast *main_decl = declared_in_scope(&c, 0, 0, str("main"), VISIBILITY_EXPORT);
-    if (!main_decl || main_decl->kind != AST_PROC) {
+    if (file->made_main) {
+        // Nothing to say: see above.
+    } else if (!main_decl || main_decl->kind != AST_PROC) {
         if (!lost_a_name && !c.lost_a_file && !ast_is_build_program(file) && !meant_to_build) {
             diag_error(d, {0, 1, 1}, "a procedure called 'main' is needed");
         }

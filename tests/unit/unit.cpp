@@ -447,6 +447,8 @@ int main(int argc, char **argv) {
 #include "test_load.cpp"
 #include "test_checker.cpp"
 #include "test_ir.cpp"
+// After test_load.cpp, for its project helpers.
+#include "test_test_build.cpp"
 #include "test_c_abi.cpp"
 #include "test_llvm.cpp"
 #include "test_link.cpp"
