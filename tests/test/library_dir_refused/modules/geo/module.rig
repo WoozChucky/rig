@@ -1,0 +1,3 @@
+#import "Testing";
+
+test_x :: (t: *Test_State) #test { expect(t, true, "x"); }

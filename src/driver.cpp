@@ -1500,6 +1500,11 @@ static bool test_module_is_given(Compilation *c, const Test_Target *target, Stri
         if (!string_eq(s->name, target->module_name) || s->module_file < 0) continue;
         String found = c->d.files[s->module_file].path;
         if (load_same_file(found, target->module_file)) {
+            if (s->library) {
+                fprintf(stderr, "rig: error: '" STR_FMT "' is the library '" STR_FMT "' (rig.lock): rig test tests the project's own modules\n",
+                        STR_ARG(given), STR_ARG(target->module_name));
+                return false;
+            }
             *scope = (s32)i;
             return true;
         }
