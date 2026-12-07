@@ -1041,6 +1041,18 @@ static const char *written_kind_name(Written_Kind k) {
     return "library copy";
 }
 
+// Whether a file of kind k is written into whatever file is at its path,
+// through a link there, and into a file that has other names too (a hard
+// link), rather than as a new file put at that name: LLVM opens the object
+// and writes it in place (LLVMTargetMachineEmitToFile), and so does
+// write_library_copy on Windows (os_write_file). The linkers write the
+// program, and lld-link the PDB, beside the path and rename that over it,
+// as write_library_copy does on Linux, so a link at the path is replaced,
+// and the file it led to, or the file another name has, is left as it was.
+static bool written_through(Written_Kind k) {
+    return k == WRITTEN_OBJECT || (k == WRITTEN_COPY && HOST_IS_WINDOWS);
+}
+
 // The files a program written as `executable` for target t, linking
 // `libraries` as choose_linking chose them, with its object at `object`,
 // writes, in this order: the executable; on Windows its PDB, named as the
@@ -1069,17 +1081,18 @@ static Array<Written_File> program_writes(Arena *a, String executable, String ob
     return list;
 }
 
-// Where the system would write the file at `path`, an absolute path in its
-// own form (os_absolute_path: on Linux with its ".." left in), as the path
-// that reaches it with every link on the way followed, in the arena. Its
-// longest leading part that is there is followed by the system
-// (os_real_path); the names after it, which make_executable_directory
-// makes as directories, are added by their text, each ".." taking away the
-// name before it, and the path so far followed again wherever it is there,
-// as after a ".." the names can be ones that are, a link too. So on Linux,
-// with alias a link to out, alias/new/../x is out/x before alias/new is
-// made, as the system takes it once it is, new/../alias/x is out/x too,
-// and with inner a link to out/in, inner/../x is out/x, not x.
+// The file `path` leads to, an absolute path in its own form
+// (os_absolute_path: on Linux with its ".." left in), as the path that
+// reaches it with every link on the way followed, its last name's too, in
+// the arena; or, while it isn't there, where it would be. Its longest
+// leading part that is there is followed by the system (os_real_path); the
+// names after it, which make_executable_directory makes as directories,
+// are added by their text, each ".." taking away the name before it, and
+// the path so far followed again wherever it is there, as after a ".." the
+// names can be ones that are, a link too. So on Linux, with alias a link
+// to out, alias/new/../x is out/x before alias/new is made, as the system
+// takes it once it is, new/../alias/x is out/x too, and with inner a link
+// to out/in, inner/../x is out/x, not x.
 static String written_place(Arena *a, String path) {
     u64 id[3];
     if (os_file_id(path, id)) return os_real_path(a, path);
@@ -1093,30 +1106,87 @@ static String written_place(Arena *a, String path) {
     return os_file_id(place, id) ? os_real_path(a, place) : place;
 }
 
-// Whether paths x and y, each from the directory rig runs in, would be
-// written as one file. First by their ids (os_file_id) when both are
-// there, so an earlier workspace's file, which is there, is known however
-// either path is written (./out/x, a link to it, on Windows OUT\X). Else
-// by where each would be written (written_place), its case folded
-// (os_fold_case), not by its text alone, as load_same_file knows a file
-// with no id: a path the system can't follow as written names no file
-// there yet, though it reaches one that is once its directories are made.
-// On Linux, which walks every name of a path, out/new/../x has no id while
-// out/new isn't made, though out/x is there, and
+// A name in a directory, as same_written_path compares two: the directory
+// with every link on the way to it followed (written_place), and by its
+// id when it's there (os_file_id), and the name, both case folded
+// (os_fold_case). By the id, a directory that two spellings the system
+// takes for two paths reach is one: on Windows a share's,
+// \\localhost\C$\out, and C:\out.
+struct Written_Place {
+    String directory;
+    String name;
+    u64 id[3];
+    bool has_id;
+};
+
+// The place of the file at `path`, from the directory rig runs in: with
+// `follow`, of the file it leads to (written_place), a link at its last
+// name followed too, as a reader opens it; without, of that name itself, a
+// link there being what a file renamed over it replaces. A name that is
+// there and is no link is the same either way, found as the system finds
+// it (os_real_path), on Windows by its long name for an 8.3 one, say.
+static Written_Place written_place_of(Arena *a, String path, bool follow) {
+    String absolute = os_absolute_path(a, path);
+    String place = absolute;
+    if (!follow && os_file_kind(absolute) == FILE_KIND_LINK) {
+        String directory = written_place(a, path_directory(absolute, HOST_IS_WINDOWS));
+        place = path_join(a, directory, path_last_name(absolute, HOST_IS_WINDOWS));
+    } else {
+        place = written_place(a, absolute);
+    }
+    Written_Place p = {};
+    String directory = path_directory(place, HOST_IS_WINDOWS);
+    p.has_id = os_file_id(directory, p.id);
+    p.directory = os_fold_case(a, directory);
+    p.name = os_fold_case(a, path_last_name(place, HOST_IS_WINDOWS));
+    return p;
+}
+
+// Whether places p and q are one: one name, in directories of one id, or,
+// when either has none, of one path.
+static bool same_place(const Written_Place &p, const Written_Place &q) {
+    if (!string_eq(p.name, q.name)) return false;
+    if (p.has_id && q.has_id) return memcmp(p.id, q.id, sizeof p.id) == 0;
+    return string_eq(p.directory, q.directory);
+}
+
+// Whether the file x, each path from the directory rig runs in, would be
+// written over the file y, written through x's path when `through`
+// (written_through) and otherwise as a new file renamed over that name. With
+// `kept`, y is a file that is there and must stay, an earlier workspace's or
+// one the program links, the file its path leads to, a link at its last name
+// followed (written_place_of); without, it is one of the program's own,
+// written by rename before x is, so the name y itself. x is written over y
+// when x's own name is y's place; or, written through, when the file x leads
+// to is y's place, or, y kept, has y's file id (os_file_id), as another name
+// of y's file, a hard link, does, which no path's text knows. So a program
+// written at out/latest, a link to out/one, replaces the link and leaves
+// out/one as it was, while an object written there writes out/one; and a
+// program written at another name of a file it links, a hard link, leaves
+// that file as it was, while an object written there writes into it. A link
+// at x's last name that leads nowhere is no file's name, and a file written
+// through it lands where nothing is: on no kept file, but it could on one of
+// the program's own written before it, a Windows copy written through a link
+// to where the program will be, which isn't covered. Where a path's
+// directories aren't there yet, its place is where it will be once they are
+// made (written_place): on Linux, which walks every name of a path, out/new/../x
+// has no id while out/new isn't made, though out/x is there, and
 // make_executable_directory makes out/new before the linker writes
 // out/new/../x, which is out/x.
-static bool same_written_path(Arena *a, String x, String y) {
+static bool same_written_path(Arena *a, String x, bool through, String y, bool kept) {
+    Written_Place there = written_place_of(a, y, kept);
+    if (same_place(written_place_of(a, x, false), there)) return true;
+    if (!through) return false;
+    if (same_place(written_place_of(a, x, true), there)) return true;
     u64 id_x[3], id_y[3];
-    if (os_file_id(x, id_x) && os_file_id(y, id_y) && memcmp(id_x, id_y, sizeof id_x) == 0) return true;
-    String place_x = os_fold_case(a, written_place(a, os_absolute_path(a, x)));
-    String place_y = os_fold_case(a, written_place(a, os_absolute_path(a, y)));
-    return string_eq(place_x, place_y);
+    return kept && os_file_id(x, id_x) && os_file_id(y, id_y) && memcmp(id_x, id_y, sizeof id_x) == 0;
 }
 
 // Whether a file of `own`, those a program will write (program_writes),
-// would be written over a file it mustn't, its paths compared as files
-// (same_written_path). The first such is said in *error, without
-// "rig: error: " and, for a workspace, its name, the checks in this order:
+// would be written over a file it mustn't (same_written_path, each file
+// written as written_through says). The first such is said in *error,
+// without "rig: error: " and, for a workspace, its name, the checks in
+// this order:
 //   - its program or its object over a file of `linked`, the files it
 //     links (its libraries' files and, for rig build and rig test, its
 //     --link files): the object, written first, would write over the
@@ -1128,8 +1198,10 @@ static bool same_written_path(Arena *a, String x, String y) {
 //   - one of its copies over its own program or PDB, which copy_libraries
 //     would replace once the linker had written them:
 //       the library copy 'out/shared.dll' would replace the program
-//       the library copy 'out/game.pdb' would replace the program's PDB
-//     (no library is copied as a .pdb, but nothing here depends on it);
+//       the library copy 'out/shared.dll' would replace the program's PDB
+//     (no library is copied by a PDB's name, so only on Windows, where a
+//     copy is written through a link, out/shared.dll being one to
+//     game.pdb, say);
 //   - any of its files, in their order, over one of `earlier`, the files
 //     the workspaces built before it wrote, in theirs, an earlier program
 //     then being gone or loading the wrong library, said with both kinds
@@ -1151,7 +1223,7 @@ static bool written_clash(Arena *a, Array<Written_File> earlier, Array<Written_F
         Written_Kind kind = own[i].kind;
         if (kind != WRITTEN_PROGRAM && kind != WRITTEN_OBJECT) continue;
         for (s64 j = 0; j < linked.count; j++) {
-            if (!same_written_path(a, own[i].path, linked[j])) continue;
+            if (!same_written_path(a, own[i].path, written_through(kind), linked[j], true)) continue;
             *error = string_printf(a, "the program%s would be written to '" STR_FMT "', which is a file it links",
                                    kind == WRITTEN_OBJECT ? "'s object" : "", STR_ARG(own[i].path));
             return true;
@@ -1161,7 +1233,7 @@ static bool written_clash(Arena *a, Array<Written_File> earlier, Array<Written_F
         if (own[i].kind != WRITTEN_COPY) continue;
         for (s64 j = 0; j < own.count; j++) {
             if (own[j].kind != WRITTEN_PROGRAM && own[j].kind != WRITTEN_PDB) continue;
-            if (!same_written_path(a, own[i].path, own[j].path)) continue;
+            if (!same_written_path(a, own[i].path, written_through(WRITTEN_COPY), own[j].path, false)) continue;
             *error = string_printf(a, "the library copy '" STR_FMT "' would replace the program%s",
                                    STR_ARG(own[i].path), own[j].kind == WRITTEN_PDB ? "'s PDB" : "");
             return true;
@@ -1171,7 +1243,7 @@ static bool written_clash(Arena *a, Array<Written_File> earlier, Array<Written_F
         const Written_File *mine = &own[i];
         for (s64 j = 0; j < earlier.count; j++) {
             const Written_File *theirs = &earlier[j];
-            if (!same_written_path(a, mine->path, theirs->path)) continue;
+            if (!same_written_path(a, mine->path, written_through(mine->kind), theirs->path, true)) continue;
             bool copies = mine->kind == WRITTEN_COPY && theirs->kind == WRITTEN_COPY;
             if (copies && load_same_file(mine->file, theirs->file)) continue;
             // load_shown_name: a zero byte would end the message.

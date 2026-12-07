@@ -630,22 +630,24 @@
 // output_beside_directory_test), an executable that would be written over a
 // file it links, a --link file or its library's, and rig build's or rig test's
 // object over a --link file, refused before its top-level #runs run, the file
-// kept (output_linked_test), and an output directory that can't be made, under
-// a file or on Linux through a link to nothing, said with nothing written, and
-// none made for a program with errors, a top-level #run that fails or an error
-// lowering finds (output_directory_not_made_test), rig check (alone, and with
-// --stdin-for a file it doesn't load), rig build and bin/unit-tests
-// --interpret of tests/run/hello.rig by copies of rig and bin/unit-tests in
-// .build/tests/no-preload/bin, with no modules/ beside them or above: each
-// says there's no module 'Preload', alone on stderr (not that the program
-// doesn't load the --stdin-for file), exit 1, and the build makes nothing, and
-// rig check by such a copy of a main file that isn't there says that file
-// can't be read instead, and rig bindings by one with libclang beside it says
-// there's no Preload, writing nothing (no_preload_test), rig build of
-// tests/run/hello.rig by a copy of rig in .build/tests/no-runtime/bin with
-// Preload beside it but not the linker nor Rig's runtime: it names the missing
-// linker and says how to get it back, then that linking failed, exit 1, and
-// makes no program (no_runtime_test), a copy of rig in
+// kept (output_linked_test), an executable written at a link to a --link file,
+// a hard link or on Linux a symbolic one, which replaces the link and builds,
+// the file kept (output_link_replaced_test), and an output directory that
+// can't be made, under a file or on Linux through a link to nothing, said with
+// nothing written, and none made for a program with errors, a top-level #run
+// that fails or an error lowering finds (output_directory_not_made_test), rig
+// check (alone, and with --stdin-for a file it doesn't load), rig build and
+// bin/unit-tests --interpret of tests/run/hello.rig by copies of rig and
+// bin/unit-tests in .build/tests/no-preload/bin, with no modules/ beside them
+// or above: each says there's no module 'Preload', alone on stderr (not that
+// the program doesn't load the --stdin-for file), exit 1, and the build makes
+// nothing, and rig check by such a copy of a main file that isn't there says
+// that file can't be read instead, and rig bindings by one with libclang
+// beside it says there's no Preload, writing nothing (no_preload_test), rig
+// build of tests/run/hello.rig by a copy of rig in .build/tests/no-runtime/bin
+// with Preload beside it but not the linker nor Rig's runtime: it names the
+// missing linker and says how to get it back, then that linking failed, exit
+// 1, and makes no program (no_runtime_test), a copy of rig in
 // .build/tests/no-libclang/bin with all of that beside it but libclang, and
 // none the loader could find instead (PATH on Windows, LD_LIBRARY_PATH on
 // Linux): rig version, build, check and fetch work, and rig bindings names the
@@ -8667,6 +8669,71 @@ static String output_linked_test(Arena *a, String rig, Linked_By by) {
     return {};
 }
 
+// rig build main.rig --link k.lib -o h.exe --quiet (on Linux libk.a and
+// h), in .build/tests/output-link-replaced (emptied first), where k.lib is
+// an empty static library, one the linker reads, and h.exe a link to it, a
+// hard link, or with `symbolic` a symbolic one (on Linux only: Windows
+// makes one only with a privilege). The linker writes the program beside
+// h.exe and renames it over that name, which replaces the link and leaves
+// k.lib as it was, so this is no program written over a file it links:
+// rig must exit 0 and print nothing, h.exe must be a file of its own that
+// prints "built", and k.lib must still hold its bytes.
+static String output_link_replaced_test(Arena *a, String rig, [[maybe_unused]] bool symbolic) {
+    String dir = str(".build/tests/output-link-replaced");
+    String why = fresh_test_directory(a, dir);
+    if (why.count) return why;
+    const char *library = HOST_IS_WINDOWS ? "k.lib" : "libk.a";
+    const char *output = HOST_IS_WINDOWS ? "h.exe" : "h";
+    String library_path = string_printf(a, STR_FMT "/%s", STR_ARG(dir), library);
+    String output_path = string_printf(a, STR_FMT "/%s", STR_ARG(dir), output);
+    String bytes = str("!<arch>\n");
+    bool written = write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(dir)),
+                                   str("puts :: (s: *u8) -> s32 #foreign libc;\n"
+                                       "main :: () { puts(\"built\"); }\n")) &&
+                   write_test_file(library_path, bytes);
+#ifdef _WIN32
+    if (written) written = CreateHardLinkA(string_cstr(a, output_path), string_cstr(a, library_path), nullptr) != 0;
+#else
+    if (written && symbolic) written = symlink(library, string_cstr(a, output_path)) == 0;
+    else if (written) written = link(string_cstr(a, library_path), string_cstr(a, output_path)) == 0;
+#endif
+    if (!written) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, str("main.rig"));
+    array_add(&argv, str("--link"));
+    array_add(&argv, str(library));
+    array_add(&argv, str("-o"));
+    array_add(&argv, str(output));
+    array_add(&argv, str("--quiet"));
+    Process_Result built = {};
+    bool started = run(a, argv, dir, &built, &why);
+    array_free(&argv);
+    if (!started) return why;
+    why = expect_result(a, "rig build", &built, 0, {}, {});
+    if (why.count) return why;
+    String now = {};
+    if (!os_read_file(a, library_path, &now)) {
+        return string_printf(a, "couldn't read " STR_FMT ": " STR_FMT, STR_ARG(library_path),
+                             STR_ARG(os_error_message(a)));
+    }
+    if (!string_eq(now, bytes)) return string_printf(a, "rig build wrote over " STR_FMT, STR_ARG(library_path));
+    if (os_file_kind(output_path) != FILE_KIND_FILE) {
+        return string_printf(a, STR_FMT " isn't a file of its own", STR_ARG(output_path));
+    }
+    argv = {};
+    array_add(&argv, os_absolute_path(a, output_path));
+    Process_Result ran = {};
+    started = run(a, argv, dir, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    return expect_result(a, output, &ran, 0, str("built\n"), {});
+}
+
 // How output_directory_not_made_test's build fails: its directory can't
 // be made, under a file or, on Linux, through a link to nothing, or the
 // program has a type error, or a top-level #run fails, or it has an error
@@ -12838,6 +12905,12 @@ int main(int argc, char **argv) {
            output_linked_test(&a, rig, LINKED_BY_OBJECT), &passed, &failed);
     report("rig test --link of its test program's object: refused before its #runs, the file kept",
            output_linked_test(&a, rig, LINKED_BY_TEST_OBJECT), &passed, &failed);
+    report("rig build -o of a hard link to a --link file: the link replaced, the file kept",
+           output_link_replaced_test(&a, rig, false), &passed, &failed);
+    if (!HOST_IS_WINDOWS) {
+        report("rig build -o of a symbolic link to a --link file: the link replaced, the file kept",
+               output_link_replaced_test(&a, rig, true), &passed, &failed);
+    }
     report("rig build -o under a file: cannot create, nothing written",
            output_directory_not_made_test(&a, rig, NOT_MADE_BLOCKED), &passed, &failed);
     if (!HOST_IS_WINDOWS) {
