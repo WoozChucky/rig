@@ -102,6 +102,108 @@ check('a rig task with command test runs `rig test FILE`, for a file and for a m
     });
 });
 
+// A test that writes its program's process id to pid.txt, a line, and then
+// never ends.
+const HUNG_TEST = `#import "Basic";
+#import "Testing";
+
+#if OS == .WINDOWS {
+    process_id :: () -> u32 #foreign libc "GetCurrentProcessId";
+} else {
+    process_id :: () -> s32 #foreign libc "getpid";
+}
+
+test_hangs :: (t: *Test_State) #test {
+    write_entire_file("pid.txt", tprint("{}\\n", process_id()));
+    x := 0;
+    while true { x += 1; }
+}
+
+main :: () {}
+`;
+
+// Whether the process `pid` is running: signal 0 asks without sending one.
+function running(pid) {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (e) {
+        return e.code === 'EPERM';
+    }
+}
+
+// A test task whose test hangs, stopped by Ctrl+C in its terminal or by
+// closing it, ends, and so does the program rig test runs, rather than run
+// on holding the output, and the task with it, forever. With the real rig:
+// on Windows the extension ends rig alone, and rig, ended, ends the program
+// it runs; elsewhere rig.compilerPath names a script that starts rig
+// without exec, as it may, so the extension must end the process group it
+// started (endProcess), the script, rig and the program.
+check('stopping a test task ends the test program too, and the task', async () => {
+    const rig = realRig();
+    loadExtension();
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'rig-vscode-check-'));
+    let pid = 0;
+    let terminal = null;
+    try {
+        for (const how of ['Ctrl+C', 'closing the terminal']) {
+            const dir = path.join(scratch, how === 'Ctrl+C' ? 'interrupted' : 'closed');
+            fs.mkdirSync(dir);
+            const file = path.join(dir, 'hang.rig');
+            fs.writeFileSync(file, HUNG_TEST);
+            reset();
+            stub.compilerPath = rig;
+            if (process.platform !== 'win32') {
+                stub.compilerPath = path.join(dir, 'rig');
+                fs.writeFileSync(stub.compilerPath, `#!/bin/sh\n'${rig}' "$@"\nexit $?\n`, { mode: 0o755 });
+            }
+            const folder = fakeFolder(dir);
+            stub.folders = [folder];
+            stub.document = savedDocument(file);
+            terminal = null;
+            let status = null;
+            stub.taskRunner = async (task, execution) => {
+                terminal = await task.execution.callback(task.definition);
+                terminal.onDidWrite((text) => (stub.taskOutput += text));
+                terminal.onDidClose((code) => (status = code));
+                terminal.open();
+                return execution;
+            };
+            const given = { definition: { type: 'rig', command: 'test', file: 'hang.rig' }, scope: folder, name: 'hang' };
+            await vscodeStub.tasks.executeTask(activated.taskProvider.resolveTask(given));
+            // rig builds the test program first, which takes a few seconds.
+            const pidFile = path.join(dir, 'pid.txt');
+            const started = () => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').endsWith('\n');
+            for (let waited = 0; !started(); waited += 50) {
+                if (waited > 60000 || (terminal && status !== null)) assert.fail(`${how}: the test didn't start:\n${stub.taskOutput}`);
+                await sleep(50);
+            }
+            pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+            assert.ok(pid > 0 && running(pid), `${how}: pid.txt says ${pid}`);
+            if (how === 'Ctrl+C') terminal.handleInput('\x03');
+            else terminal.close();
+            // The task's process ends once nothing holds its output open: a
+            // closed terminal says nothing more, an interrupted one its status.
+            await until(`${how}: the task to end`, () => terminal.child === null);
+            if (how === 'Ctrl+C') await until(`${how}: the task's status`, () => status !== null);
+            await until(`${how}: the test program to end`, () => !running(pid));
+            pid = 0;
+        }
+    } finally {
+        // After a failure, nothing is left running, nor the scratch
+        // directory, whose removal (on Windows a program just ended may hold
+        // its file a moment longer) hides no failure.
+        if (terminal) terminal.close();
+        if (pid && running(pid)) process.kill(pid);
+        for (let waited = 0; pid && running(pid) && waited < 5000; waited += 50) await sleep(50);
+        try {
+            fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+        } catch (e) {
+            console.log(`      couldn't remove ${scratch}: ${e.message}`);
+        }
+    }
+});
+
 // --- The problem matcher ---------------------------------------------------
 
 // The `$rig` problem matcher's one pattern, as package.json declares it.

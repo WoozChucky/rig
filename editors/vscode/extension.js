@@ -375,6 +375,7 @@ class RigTerminal {
         this.onDidWrite = this.writeEmitter.event;
         this.onDidClose = this.closeEmitter.event;
         this.child = null;   // the process running now, if any
+        this.grouped = false; // whether it leads a process group (startProcess), rig's do
         this.closed = false; // the user closed the terminal
         this.line = '';      // what's typed for the program, before Enter
     }
@@ -405,7 +406,18 @@ class RigTerminal {
 
     close() {
         this.closed = true;
-        if (this.child) this.child.kill();
+        this.stop();
+    }
+
+    // Ends the running process: rig with its process group (endProcess),
+    // so the program rig test runs, or a rig that rig.compilerPath's script
+    // started, ends with it, and doesn't hold the output open, the task
+    // running on, a hung test's forever (on Windows rig ends the program it
+    // runs itself when it's ended); a program the run task started, alone.
+    stop() {
+        if (!this.child) return;
+        if (this.grouped) endProcess(this.child);
+        else this.child.kill();
     }
 
     async run() {
@@ -465,11 +477,11 @@ class RigTerminal {
         // them, in cwd; its failures name a file and a line as a build's do.
         if (command === 'test') {
             this.note(`> ${found.compiler} test ${argument}`);
-            return this.finish(await this.spawn(found.compiler, ['test', argument], cwd));
+            return this.finish(await this.spawn(found.compiler, ['test', argument], cwd, true));
         }
 
         this.note(`> ${found.compiler} build ${argument}`);
-        const built = await this.spawn(found.compiler, ['build', argument], cwd);
+        const built = await this.spawn(found.compiler, ['build', argument], cwd, true);
         if (built !== 0 || command === 'build') return this.finish(built);
 
         const program = programPath(process.platform, file, cwd);
@@ -481,8 +493,9 @@ class RigTerminal {
 
     // Starts a process and copies what it writes, stdout and stderr, to the
     // terminal. Resolves with its exit status, or 1 if it couldn't start or
-    // was killed by a signal (Linux), after saying so.
-    spawn(program, args, cwd) {
+    // was killed by a signal (Linux), after saying so. With `group`, rig's,
+    // it leads a process group of its own (startProcess), which stop() ends.
+    spawn(program, args, cwd, group = false) {
         return new Promise((resolve) => {
             let done = false;
             const end = (status) => {
@@ -498,9 +511,10 @@ class RigTerminal {
                 this.write(`\x1b[31mCouldn't run ${program}: ${e.message}\x1b[0m\n`);
                 end(1);
             };
-            const child = startProcess(program, args, cwd);
+            const child = startProcess(program, args, cwd, group);
             if (child instanceof Error) return couldntRun(child);
             this.child = child;
+            this.grouped = group;
             this.line = '';
             child.stdout.setEncoding('utf8'); // whole UTF-8 characters, even split across reads
             child.stderr.setEncoding('utf8');
@@ -539,7 +553,7 @@ class RigTerminal {
                 child.stdin.end();
             } else if (ch === '\x03') {
                 this.write('^C\n');
-                child.kill();
+                this.stop();
             } else if (ch >= ' ' || ch === '\t') {
                 this.line += ch;
                 this.write(ch);

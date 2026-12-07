@@ -938,15 +938,51 @@ bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
         if (argv[0].data[i] == '/' || argv[0].data[i] == '\\') is_path = true;
     }
     wchar_t *application = is_path ? to_wide(a, argv[0]) : nullptr;
+    // The program's life is tied to this process's: it goes into a job
+    // that ends whatever is in it when its last handle closes
+    // (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), and the only handle, which
+    // isn't inheritable, is ours, closed when this process ends however it
+    // ends, TerminateProcess included. So a rig test that is stopped (an
+    // editor ending its task, a CI's timeout) stops the program too,
+    // rather than leaving it to run, a hung test forever, holding the
+    // output rig was given. What the program starts is in the job too,
+    // unless it breaks away (JOB_OBJECT_LIMIT_BREAKAWAY_OK). The program
+    // starts suspended and joins the job before it runs. This process may
+    // be in a job itself (a terminal's, an editor's, the test runner's):
+    // since Windows 8 a job can be within another, which is what this one
+    // then is. If it can't be made or joined, the program runs untied, as
+    // it would have.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
+            CloseHandle(job);
+            job = nullptr;
+        }
+    }
     PROCESS_INFORMATION process = {};
-    if (!CreateProcessW(application, command_line, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) {
-        return os_fail();
+    if (!CreateProcessW(application, command_line, nullptr, nullptr, TRUE, job ? CREATE_SUSPENDED : 0, nullptr,
+                        nullptr, &startup, &process)) {
+        os_fail();
+        if (job) CloseHandle(job);
+        return false;
+    }
+    if (job) {
+        if (!AssignProcessToJobObject(job, process.hProcess)) {
+            CloseHandle(job);
+            job = nullptr;
+        }
+        ResumeThread(process.hThread);
     }
     CloseHandle(process.hThread);
     WaitForSingleObject(process.hProcess, INFINITE);
     DWORD code = 0;
     GetExitCodeProcess(process.hProcess, &code);
     CloseHandle(process.hProcess);
+    // The program has ended; closing the job ends what it started and left
+    // running, as stopping rig would have.
+    if (job) CloseHandle(job);
     *exit_code = (s32)code;
     return true;
 }

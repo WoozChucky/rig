@@ -4985,6 +4985,153 @@ static void rig_test_cases(Arena *a, String rig, s64 *passed, s64 *failed) {
     array_free(&names);
 }
 
+// A test that writes its program's process id to pid.txt, a line, and then
+// never ends: rig_test_stopped_test's.
+static const char *HUNG_TEST =
+    "#import \"Basic\";\n"
+    "#import \"Testing\";\n"
+    "\n"
+    "#if OS == .WINDOWS {\n"
+    "    process_id :: () -> u32 #foreign libc \"GetCurrentProcessId\";\n"
+    "} else {\n"
+    "    process_id :: () -> s32 #foreign libc \"getpid\";\n"
+    "}\n"
+    "\n"
+    "test_hangs :: (t: *Test_State) #test {\n"
+    "    write_entire_file(\"pid.txt\", tprint(\"{}\\n\", process_id()));\n"
+    "    x := 0;\n"
+    "    while true { x += 1; }\n"
+    "}\n"
+    "\n"
+    "main :: () {}\n";
+
+// Pauses for `milliseconds`.
+static void pause_for(int milliseconds) {
+#ifdef _WIN32
+    Sleep((DWORD)milliseconds);
+#else
+    struct timespec pause = {milliseconds / 1000, (long)(milliseconds % 1000) * 1000000};
+    nanosleep(&pause, nullptr);
+#endif
+}
+
+// `rig test` of HUNG_TEST, in .build/tests/test_stopped, stopped once its
+// test is running, as an editor stops a task or a CI its job: on Windows
+// rig alone is ended (TerminateProcess), on Linux it's sent SIGTERM. The
+// test program must end with it, within 10 seconds (spec 10.1), not run on
+// forever, and rig must end too. rig's output goes to the null device.
+// Whatever is left running when it fails is ended here, so a failure
+// leaves nothing behind. {} when
+// it holds, otherwise why not.
+static String rig_test_stopped_test(Arena *a, String rig) {
+    String dir = str(".build/tests/test_stopped");
+    os_remove_tree(dir);
+    if (!os_make_directories(dir)) return string_printf(a, "couldn't make " STR_FMT, STR_ARG(dir));
+    String pid_file = string_printf(a, STR_FMT "/pid.txt", STR_ARG(dir));
+    if (!os_write_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(dir)), str(HUNG_TEST))) {
+        return string_printf(a, "couldn't write " STR_FMT "/main.rig", STR_ARG(dir));
+    }
+    String rig_path = os_absolute_path(a, rig);
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
+    HANDLE null_device = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                                     OPEN_EXISTING, 0, nullptr);
+    if (null_device == INVALID_HANDLE_VALUE) return str("couldn't open NUL");
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = startup.hStdOutput = startup.hStdError = null_device;
+    Array<u8> line = {};
+    append_quoted(&line, rig_path);
+    for (const char *c = " test main.rig"; *c; c++) array_add(&line, (u8)*c);
+    wchar_t *command_line = to_wide(a, {line.data, line.count});
+    array_free(&line);
+    PROCESS_INFORMATION process = {};
+    BOOL started = CreateProcessW(to_wide(a, rig_path), command_line, nullptr, nullptr, TRUE, 0, nullptr,
+                                  to_wide(a, dir), &startup, &process);
+    CloseHandle(null_device);
+    if (!started) return string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(rig), STR_ARG(os_error_message(a)));
+    CloseHandle(process.hThread);
+    auto rig_running = [&]() { return WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT; };
+    auto stop_rig = [&]() { TerminateProcess(process.hProcess, 1); };
+    auto end_all = [&](u64 program) {
+        TerminateProcess(process.hProcess, 1);
+        HANDLE p = program ? OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)program) : nullptr;
+        if (p) {
+            TerminateProcess(p, 1);
+            CloseHandle(p);
+        }
+    };
+#else
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", O_RDWR, 0);
+    posix_spawn_file_actions_addchdir_np(&actions, string_cstr(a, dir));
+    // A process group of rig's own, which the test program joins, so that
+    // end_all can end both.
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attributes, 0);
+    const char *cargv[] = {string_cstr(a, rig_path), "test", "main.rig", nullptr};
+    pid_t rig_pid = 0;
+    int spawn_error = posix_spawn(&rig_pid, cargv[0], &actions, &attributes, (char **)cargv, environ);
+    posix_spawnattr_destroy(&attributes);
+    posix_spawn_file_actions_destroy(&actions);
+    if (spawn_error) return string_printf(a, "couldn't run " STR_FMT ": %s", STR_ARG(rig), strerror(spawn_error));
+    int rig_status = 0;
+    bool rig_ended = false;
+    auto rig_running = [&]() {
+        if (!rig_ended && waitpid(rig_pid, &rig_status, WNOHANG) == rig_pid) rig_ended = true;
+        return !rig_ended;
+    };
+    auto stop_rig = [&]() { kill(rig_pid, SIGTERM); };
+    auto end_all = [&](u64 program) {
+        kill(-rig_pid, SIGKILL);
+        if (program) kill((pid_t)program, SIGKILL);
+        if (!rig_ended) waitpid(rig_pid, &rig_status, 0);
+        rig_ended = true;
+    };
+#endif
+    // The test program's id, once its test runs: rig has built it by then,
+    // which takes a few seconds.
+    u64 program = 0;
+    String why = {};
+    for (int waited = 0; !program && !why.count; waited += 50) {
+        String text = {};
+        if (os_read_file(a, pid_file, &text) && text.count && text.data[text.count - 1] == '\n') {
+            for (s64 i = 0; i < text.count && text.data[i] >= '0' && text.data[i] <= '9'; i++) {
+                program = program * 10 + (u64)(text.data[i] - '0');
+            }
+            if (!program) why = string_printf(a, "pid.txt holds no process id: " STR_FMT, STR_ARG(text));
+        } else if (!rig_running()) {
+            why = str("rig test ended before its test ran");
+        } else if (waited >= TIMEOUT * 1000) {
+            why = string_printf(a, "the test didn't run within %d seconds", TIMEOUT);
+        } else {
+            pause_for(50);
+        }
+    }
+    if (!why.count) {
+        stop_rig();
+        // rig ends, and the program with it.
+        int waited = 0;
+        for (; waited < 10000 && (rig_running() || os_process_alive(program)); waited += 50) pause_for(50);
+        if (os_process_alive(program)) {
+            why = str("the test program ran on when rig test was stopped");
+        } else if (rig_running()) {
+            why = str("rig test ran on when it was stopped, though its test program had ended");
+        }
+    }
+    // Only after a failure, so a process id that has ended is never
+    // used.
+    if (why.count) end_all(program && os_process_alive(program) ? program : 0);
+#ifdef _WIN32
+    CloseHandle(process.hProcess);
+#endif
+    return why;
+}
+
 // tests/build/optimised_c's programs, NAME.rig and NAME.out (but its
 // build.rig), are copies of tests/run's, built optimised there: each must
 // be the tests/run file of its name, byte for byte, so the two can't drift
@@ -12272,6 +12419,7 @@ int main(int argc, char **argv) {
     run_directory(&a, rig, "", &ERROR_PROGRAMS, error_test, &passed, &failed);
     build_directory_tests(&a, rig, &passed, &failed);
     rig_test_cases(&a, rig, &passed, &failed);
+    report("rig test, stopped, stops its test program", rig_test_stopped_test(&a, rig), &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     bindings_case_tests(&a, rig, &passed, &failed, &skipped);
