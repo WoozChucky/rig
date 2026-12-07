@@ -40,8 +40,8 @@ rig: error: workspace 'two': its library copy 'out/libshared.so' would replace t
 ## Global Constraints
 
 - **Base:** `main` at `b94503fe`. Every line number below was checked there.
-  - Branch `issue/298-written-paths`, worktree `C:\dev\rig-wt\298` (WSL: `~/rig-wt/298`).
-  - This plan is the first commit, as `docs/superpowers/plans/2026-12-07-written-paths.md`.
+  - Branch `issue/298-workspace-writes`, worktree `C:\dev\rig-wt\298` (WSL: `~/rig-wt/298`).
+  - This plan is the first commit, as `docs/superpowers/plans/2026-12-07-workspace-writes.md`.
 - **Messages,** exact. Each is printed as `rig: error: ` + the text on stderr, after `fflush(stdout)`. A workspace's gets `workspace 'NAME': ` after `rig: error: `, with the name from `load_shown_name`. Paths are shown as the program writes them: the executable path as `workspace_steps` or `build_steps` computed it, with `.exe` on Windows, and the copy path from `library_copy_target`.
   - **Against an earlier workspace,** `KIND` and `EARLIER` each one of `program`, `PDB`, `library copy`:
     - `its KIND 'PATH' would replace the EARLIER of workspace 'E'`, E through `load_shown_name`;
@@ -70,7 +70,7 @@ rig: error: workspace 'two': its library copy 'out/libshared.so' would replace t
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c C:\dev\rig-wt\298\build.bat
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:RIG_CACHE = "$env:TEMP\rig-cache-298"; .\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; $env:RIG_RAYLIB_TESTS = 'required'; .\bin\run-tests.exe
     ```
-  - **Linux** (WSL, `~/rig-wt/298`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/298 issue/298-written-paths`. Then, from Git Bash:
+  - **Linux** (WSL, `~/rig-wt/298`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/298 issue/298-workspace-writes`. Then, from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
     set -e
@@ -98,7 +98,7 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
    - `workspace_steps` (`:1051-1142`) computes the executable before anything is loaded: `executable_path(load_path(program, w->output_name))`, or the first file's `program_name` (`:1065-1067`).
    - The object is `.build/NAME.obj` (or `.o`) in the build program's directory, NAME from the first file (`:1060-1062`).
    - The order after that:
-     1. the directory refusal (`:1073-1077`);
+     1. the directory refusal (`:1074-1078`);
      2. load and check;
      3. `compilation_choose_linking` (`:1111`);
      4. `workspace_copy_clash` (`:1114-1119`);
@@ -108,14 +108,14 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
    - **The PDB:** `pdb_path` (`src/link.cpp:71-82`, static) gives `X.pdb` for `X.exe` in any case, else the output + `.pdb`. `link_command_windows` passes it as `/PDB:` (`:100`).
    - Nothing else is written beside the program: `/INCREMENTAL:NO`, no import library.
 2. **Nothing can change a workspace's paths once workspaces are built:**
-   - Options come only from the build program's `#run`s, which have all run by then (`build_steps` `:1306-1312`).
+   - Options come only from the build program's `#run`s, which have all run by then (`build_steps` `:1299-1308`).
    - A workspace's own program can't make or reach workspaces: `create_workspace` in a program with `main` fails (`src/compiler_module.cpp:139`), and the handles belong to the build program's state.
    - So the executable, the PDB and the copies (once the libraries are chosen) are final before the workspace's `#run`s.
 3. **#270's check** (`:1008-1045`):
    - `Workspace_Copy {target, file, workspace}`.
    - `workspace_copy_clash` builds each target with `library_copy_target` and skips a library whose file is its own target (`load_same_file && os_file_exists`, as `copy_libraries` `:864` does). It refuses a target that `load_same_file` matches to an earlier copy's target when the files differ.
    - The text is `two libraries would be copied as 'T': A, by workspace 'E', and B`, A and B the absolute library files.
-   - `build_workspaces` (`:1197-1222`) owns the array, and `build_workspace` (`:1165-1185`) passes it through.
+   - `build_workspaces` (`:1197-1227`) owns the array, and `build_workspace` (`:1165-1185`) passes it through.
 4. **How files are compared:** `load_same_file` (`src/load.cpp:35-41`). Each path is keyed by its file id (`os_file_id`) when the file exists, else by its absolute path (`path_absolute`, which drops `.` and `..` and on Windows takes `\` and `/` alike), with its case folded on Windows (`os_fold_case`). An id key never equals a path key.
    - Every earlier workspace's file exists when a later workspace is checked, unless a `#run` deleted it. So an earlier file is matched by id however either path is spelled: `./out/x`, `out/y/../x`, through a link, `OUT\X.EXE` on Windows.
    - A deleted earlier file and a not-yet-written target both get path keys, so the same spelled path still matches.
@@ -138,8 +138,8 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
    - **What can collide on each host:**
      - Windows copies are always `*.dll` (`copied_name`) and PDBs `*.pdb`, so a copy can never meet a PDB. A program can meet anything, since `output_name` may have any extension.
      - Linux writes no PDB.
-7. **rig build's program** (`build_steps` `:1253-1319`):
-   - The order: the executable is computed and refused if it's a directory (`:1287-1295`), then `compilation_choose_linking` (`:1297`), then `compilation_run`.
+7. **rig build's program** (`build_steps` `:1253-1315`):
+   - The order: the executable is computed and refused if it's a directory (`:1287-1295`), then `compilation_choose_linking` (`:1298`), then `compilation_run`.
    - `links` holds the `--link` paths as given. `emit_and_link` passes them absolute to the linker.
    - `rig test` (`:1709`) writes `.build/NAME-test` and takes no `-o`. It is left alone.
 8. **Tests today:**
@@ -150,12 +150,12 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
      - `workspace_copy_fails`.
    - `tests/build`: no case has two workspaces with one output path (checked every `build.rig`), so no existing case changes.
    - **How the runner checks a case:**
-     - `tests/build` (`tests/runner.cpp:166-185`, `build_directory_test` `:2686-2760`) compares exit, stdout and stderr (host `.err` variants). `expected.programs` (no host variant) names programs to run, which must print `PROGRAM.out`. `expected.absent` lists files that must not exist.
+     - `tests/build` (`tests/runner.cpp:166-185`, `build_directory_test` `:2686-2759`) compares exit, stdout and stderr (host `.err` variants). `expected.programs` (no host variant) names programs to run, which must print `PROGRAM.out`. `expected.absent` lists files that must not exist.
      - A `tests/libraries` error case (`:282-290`, `case_build_test` `:6498-6560`) must exit 1 with the `.err`, print nothing on stdout, and leave no `out/I/main` (or `-o` program).
      - `builds` lines are host-agnostic. A `soname=` on a `libraries` line is used on Linux only.
-   - **Unit:** `test_driver.cpp` has `driver_test_directory`/`driver_test_write` (`:78-95`). It tests `copy_libraries` but nothing of `workspace_copy_clash`.
+   - **Unit:** `test_driver.cpp` has `driver_test_directory`/`driver_test_write` (`:78-92`). It tests `copy_libraries` but nothing of `workspace_copy_clash`.
 9. **Docs that state #270's narrower rule:**
-   - spec 7.9 `:4021` (last two sentences) and the 9.3 row `:5582`;
+   - spec 7.9 `:4021` (its last sentence) and the 9.3 row `:5582`;
    - `modules/Compiler/README.md:43` (last sentence);
    - the driver's header comment `:64-77` and `build_workspaces`' comment `:1187-1196`.
 
@@ -208,7 +208,7 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
 ## Review Focus
 
 1. **Paths spelled differently but one file:** `./same` against `same`, `out/y/../x` against `out/x`, and on Windows `SAME.exe` against `same.exe` or `\` against `/`. These must clash. Distinct ones must not: `sub/same` against `same`, and on Linux `SAME` against `same`. Pinned in Step 1 (`tests/build/workspace_same_output`) and Step 2 (`written_clash_compares_files`).
-2. **A failed workspace's files don't count:** a workspace that fails checking, with output `z`, followed by one that writes `z`, which builds. #270's `workspace_failed_copies` covers a failure after linking. Pinned in Step 1 (`tests/build/workspace_same_output`, workspaces `broken` and `after`).
+2. **A failed workspace's files don't count:** a workspace that passes the clash check and then fails at its top-level `#run`, with output `z`, followed by one that writes `z`, which builds. (One that fails checking never gets as far as `program_writes`, so it couldn't show that its files are dropped.) #270's `workspace_failed_copies` covers a failure after linking. Pinned in Step 1 (`tests/build/workspace_same_output`, workspaces `broken` and `after`).
 3. **The PDB on Windows, both ways:**
    - a program over an earlier PDB: end to end, Step 1;
    - a PDB over an earlier program: Step 2, with `TARGET_WINDOWS_X64`;
@@ -226,10 +226,10 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
     - the header comment `:20-30` and `:64-77`;
     - `Workspace_Copy`/`workspace_copy_clash` `:1008-1045` (replaced);
     - `workspace_steps` `:1047-1142`;
-    - `build_workspace` `:1144-1185`;
-    - `build_workspaces` `:1187-1222`;
-    - `build_steps` `:1224-1319` (comment and body).
-  - `src/link.cpp:71-82,100` and `src/link.h` (near `link_command_windows`' declaration, `:90-97`): `link_pdb_path`.
+    - `build_workspace` `:1143-1185`;
+    - `build_workspaces` `:1187-1227`;
+    - `build_steps` `:1229-1315` (comment and body).
+  - `src/link.cpp:71-82,100` and `src/link.h` (near `link_command_windows`' declaration and its comment, `:84-97`): `link_pdb_path`.
   - `docs/rig-spec.md`: `:4021`, `:4043`, `:4052`, `:5880`, the 9.3 rows.
   - `modules/Compiler/README.md:40,43`; `modules/Compiler/module.rig:46-47` (the `output_name` comment).
 - Create:
@@ -241,6 +241,7 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
 **Interfaces:**
 - **Consumes:**
   - `library_copy_target`, `executable_path`, `load_same_file`, `os_file_exists`, `load_shown_name`;
+  - for `same_written_path`: `os_current_directory`, `path_absolute` (`base.h`), `os_fold_case` (`os.h`);
   - `Link_Library {file, dynamic, system, copy_as}`, `compilation_choose_linking`.
 - **Produces, in `link.h`:** `String link_pdb_path(Arena *a, String output);`, the old `pdb_path`, renamed and declared. `link_command_windows` uses it.
 - **Produces, in `driver.cpp`:**
@@ -269,7 +270,7 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
 | `debugged` | `y` | `one.rig` | builds `y.exe`, `y.pdb` | builds |
 | `pdb` | `y.pdb` | `two.rig` | program over debugged's PDB | builds |
 | `other` | `sub/same` | `two.rig` | builds | builds |
-| `broken` | `z` | `broken.rig` | check error | same |
+| `broken` | `z` | `broken.rig` | its top-level `#run` fails (after the clash check) | same |
 | `after` | `z` | `one.rig` | builds (broken counts for nothing) | builds |
 
 - **The programs:**
@@ -277,22 +278,23 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
   - `two.rig`: no `#run`, so the host differences don't reach stdout. `main` prints `two\n`.
   - `second.rig`: `#run printf("second's #run ran\n");`, and `main` prints `second\n`.
   - `sub/one.rig`: `#run printf("sub/one's #run ran\n");`, and `main` prints `sub one\n`.
-  - `broken.rig`: `puts` and `main :: () { putz("hi"); }`, as `workspace_failures/broken.rig`.
+  - `broken.rig`: as `tests/build/workspace_errors/failing.rig`: a three-line header comment, then `#run { a : [1]int; i := 2; a[i] = 0; }` on line 4 and `main :: () { }`. It checks, so `program_writes` lists `z` and the clash check passes, and only then does it fail. That is what makes the "keeping a failed workspace's files" mutation (Step 5) fail on `after`.
 - `expected.exit`: `1`.
 - `expected.build.out`: `one's #run ran\n` four times (first, third, debugged, after). second's and fourth's `#run` lines must not appear.
 - `expected.programs`: `same`, `one`, `y`, `sub/same`, `z`. `same.out`, `one.out`, `y.out` and `z.out` hold `one\n`; `sub/same.out` holds `two\n`.
-- `expected.absent`: `.build/second` (second never wrote its object).
+- `expected.absent`: `.build/second` and `.build/broken` (neither wrote its object).
 - `expected.windows.err`:
   ```text
   rig: error: workspace 'second': its program './same.exe' would replace the program of workspace 'first'
   rig: error: workspace 'fourth': its program 'one.exe' would replace the program of workspace 'third'
   rig: error: workspace 'upper': its program 'SAME.exe' would replace the program of workspace 'first'
   rig: error: workspace 'pdb': its program 'y.pdb' would replace the PDB of workspace 'debugged'
-  broken.rig:4:14: error: unknown identifier 'putz'
-      main :: () { putz("hi"); }
-                   ^
+  broken.rig:4:1: error: #run failed: runtime error: index 2 is out of bounds (count 1)
+      #run { a : [1]int; i := 2; a[i] = 0; }
+      ^
+      in #run (broken.rig:4:29)
   ```
-- `expected.linux.err`: the first two lines without `.exe`, then broken's three lines.
+- `expected.linux.err`: the first two lines without `.exe`, then broken's four lines.
 
 **`tests/libraries/workspace_written_clash/`**, a build program's error case:
 - `libraries`: `lib/shared both lib/shared.c`. The C is `RIG_TEST_EXPORT int shared_value(void) { return 42; }`, with the usual header comment.
@@ -322,9 +324,9 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
 - `libraries`: `lib/shared both lib/shared.c soname=shared.dll`. On Linux the SONAME makes the copy `shared.dll` too, so one `builds` line and one `.err` serve both hosts. Say so in `main.rig`'s comment.
 - `main.rig`: as `program.rig` above.
 - `builds`: `-o out/0/shared.dll --dynamic shared :`.
-- `expected.err`: `rig: error: the library copy 'out/0/shared.dll' would replace the program\n`. The runner also checks that `out/0/shared.dll` (with the host's suffix) wasn't made.
+- `expected.err`: `rig: error: the library copy 'out/0/shared.dll' would replace the program\n`. The runner also checks that `out/0/shared.dll` plus the host's suffix wasn't made. On Linux that is the program's path. On Windows it is `out/0/shared.dll.exe`, which rig would never write (`executable_path` keeps the `.dll`), so there the `.err` alone pins the refusal.
 
-- [ ] **Step 2: Write the failing unit tests** (`tests/unit/test_driver.cpp`, after `copy_libraries_replaces_a_copy`)
+- [ ] **Step 2: Write the failing unit tests** (`tests/unit/test_driver.cpp`, after `copy_libraries_replaces_a_copy`'s `#endif` at `:907`: that test is inside `#ifndef _WIN32`, and these must run on both hosts)
   - **`TEST(program_writes_lists_program_pdb_and_copies)`:**
     - **Setup:** `driver_test_directory(&a, "program_writes")` as D, `D/lib/shared.dll` written.
     - **Windows** (`TARGET_WINDOWS_X64`), libraries: a static `{file "D/lib/s.lib"}`, a system one with no `copy_as`, and `{file "D/lib/shared.dll", dynamic, copy_as "shared.dll"}`. For executable `D/out/game.exe`, the list is `[PROGRAM D/out/game.exe, PDB D/out/game.pdb, COPY D/out/shared.dll (file D/lib/shared.dll)]`. Check kind, path and file of each.
@@ -357,10 +359,9 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
 - [ ] **Step 3: Run them to see them fail**
   - Windows, after `build.bat`:
     - `unit-tests.exe` doesn't compile until `Written_File`, `program_writes`, `written_clash` and `link_pdb_path` exist. Add stubs that return an empty list and false, and watch every new assertion with a clash fail.
-    - `run-tests.exe` fails these three cases, each because rig exits 0:
-      - `tests/build/workspace_same_output`;
-      - `tests/libraries/workspace_written_clash`;
-      - `tests/libraries/copy_over_program`.
+    - `run-tests.exe` fails these three cases:
+      - `tests/build/workspace_same_output`, on its stderr: rig already exits 1 there, for `broken` alone, so the exit code matches;
+      - `tests/libraries/workspace_written_clash` and `tests/libraries/copy_over_program`, because rig exits 0.
     - Every other case passes.
   - Linux: the same.
 
@@ -389,7 +390,7 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
       - Its comment (`:1243-1248`) adds: "an executable that would be written over a file it links, or a library copy that would be written over the executable, stops it there too".
     - **The header comment:**
       - `:20-30`: the own-file refusals beside "two libraries would be copied as one name";
-      - `:68-73`: a workspace whose program, PDB or library copy would replace a file an earlier workspace wrote fails before its top-level #runs run.
+      - `:70-75`: a workspace whose program, PDB or library copy would replace a file an earlier workspace wrote fails before its top-level #runs run.
 
 - [ ] **Step 5: Run the tests to see them pass**
   - Windows: `unit-tests.exe` and `run-tests.exe` pass in full. That includes the three new cases and the #270 cases `workspace_copy_clash`, `workspace_shared_copy`, `workspace_failed_copies` and `workspace_copy_fails`, whose expectations are unchanged.
@@ -400,7 +401,7 @@ The Windows probes used `C:\dev\rig\bin\rig.exe` (main). The Linux probes used a
     - dropping the own-file loops fails both libraries cases.
 
 - [ ] **Step 6: Spec and docs**
-  - **7.9 `:4021`:** replace the last two sentences, from "Workspaces whose executables share a directory share the copies there: ..." to "... the same file copied there again is no mistake.", with "What a workspace writes may not replace what an earlier one wrote (see **What a workspace writes** below)."
+  - **7.9 `:4021`:** replace the last sentence, from "Workspaces whose executables share a directory share the copies there: ..." to "... the same file copied there again is no mistake.", with "What a workspace writes may not replace what an earlier one wrote (see **What a workspace writes** below)."
   - **7.9, a new paragraph after the Paths list (`:4053`):**
     > **What a workspace writes** is its executable, on Windows its PDB beside it, and its library copies (a copy whose target is the library's own file is no copy). A workspace that would write one of these where an earlier workspace of the build wrote one fails once its program has checked and its libraries are chosen, before its top-level `#run`s run, and writes nothing. The earlier one stays built. The message names both: `rig: error: workspace 'tools': its program 'out/game.exe' would replace the program of workspace 'game'`, with `program`, `PDB` or `library copy` on either side, as in `rig: error: workspace 'two': its library copy 'out/libshared.so' would replace the program of workspace 'one'`. Two workspaces with one `output_name`, or with first files of one name and no `output_name`, are such a clash. The same library file copied to one path by two workspaces is no mistake; two different files are `rig: error: workspace 'tools': two libraries would be copied as 'out/shared.dll': A, by workspace 'game', and B`. Paths are compared as files: the same file however its path is written (`./out/game`, `out/x/../game`, through a link, and on Windows in another case or with `\`). Only the workspaces that built count, and only in this build. The object files in `.build` are rig's own: two workspaces whose first files have one name share one, one after the other. A workspace's own files are checked as a program's are (section 10.1): `rig: error: workspace 'game': the library copy 'out/shared.dll' would replace the program`.
   - **7.9 step 6 `:4043`:** after "A workspace that fails doesn't stop the ones after it.", add "One whose executable, PDB or library copy would replace a file an earlier workspace wrote fails before its top-level `#run`s run (see **What a workspace writes** below)."
