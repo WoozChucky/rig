@@ -1,0 +1,6 @@
+Scaled(2.5)
+main: starts with MB_CUR_MAX 1
+main: strtod reads localeconv's decimal point: yes
+main: snprintf writes it: yes
+main: mblen reads é as 2 bytes
+main: mbrtowc reads é as 2 bytes

@@ -349,6 +349,83 @@ static int helper_mode(int argc, char **argv) {
         WriteFile(report, text, (DWORD)length, &written, nullptr);
         return 0;
     }
+    if (strcmp(argv[1], "--console-capture") == 0 && argc >= 4) {
+        // --console-capture OUT WORDS...: runs this program again with the
+        // WORDS, its stdout and stderr this process's console, then writes
+        // to OUT what the console shows, as UTF-8, a line for each row the
+        // output reached (trailing spaces dropped), and "exit N", the
+        // child's status (or "exit timeout" after a minute, when it is
+        // ended). The console is the one test_interp.cpp starts this with,
+        // without a window; its output code page is made UTF-8 first, as
+        // rig makes it (main.cpp). What a pipe or a file can't show: the C
+        // runtime's conversion of what is written to a console.
+        Arena a = arena_make();
+        Array<String> args = os_arguments(&a, argc, argv);
+        SetConsoleOutputCP(CP_UTF8);
+        SECURITY_ATTRIBUTES inherited = {sizeof inherited, nullptr, TRUE};
+        HANDLE console = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                     &inherited, OPEN_EXISTING, 0, nullptr);
+        HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherited,
+                                   OPEN_EXISTING, 0, nullptr);
+        if (console == INVALID_HANDLE_VALUE || input == INVALID_HANDLE_VALUE) return 1;
+        wchar_t self[MAX_PATH];
+        DWORD self_length = GetModuleFileNameW(nullptr, self, MAX_PATH);
+        if (self_length == 0 || self_length >= MAX_PATH) return 1;
+        // Each word in quotes: the tests' words have none in them.
+        Array<wchar_t> line = {};
+        array_add(&line, L'"');
+        for (DWORD i = 0; i < self_length; i++) array_add(&line, self[i]);
+        array_add(&line, L'"');
+        for (s64 i = 3; i < args.count; i++) {
+            array_add(&line, L' ');
+            array_add(&line, L'"');
+            for (wchar_t *c = to_wide(&a, args[i]); *c; c++) array_add(&line, *c);
+            array_add(&line, L'"');
+        }
+        array_add(&line, L'\0');
+        STARTUPINFOW startup = {};
+        startup.cb = sizeof startup;
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = input;
+        startup.hStdOutput = console;
+        startup.hStdError = console;
+        PROCESS_INFORMATION process = {};
+        if (!CreateProcessW(nullptr, line.data, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) {
+            return 1;
+        }
+        array_free(&line);
+        CloseHandle(process.hThread);
+        String status = {};
+        if (WaitForSingleObject(process.hProcess, 60000) == WAIT_OBJECT_0) {
+            DWORD code = 0;
+            GetExitCodeProcess(process.hProcess, &code);
+            status = string_printf(&a, "exit %lu\n", code);
+        } else {
+            TerminateProcess(process.hProcess, 1);
+            WaitForSingleObject(process.hProcess, INFINITE);
+            status = str("exit timeout\n");
+        }
+        CloseHandle(process.hProcess);
+        CONSOLE_SCREEN_BUFFER_INFO info = {};
+        if (!GetConsoleScreenBufferInfo(console, &info)) return 1;
+        wchar_t *row = arena_new_array<wchar_t>(&a, info.dwSize.X);
+        Array<u8> shown = {};
+        // The cursor's row only when something was written on it.
+        SHORT rows = info.dwCursorPosition.X > 0 ? info.dwCursorPosition.Y + 1 : info.dwCursorPosition.Y;
+        for (SHORT y = 0; y < rows; y++) {
+            DWORD n = 0;
+            ReadConsoleOutputCharacterW(console, row, (DWORD)info.dwSize.X, {0, y}, &n);
+            while (n > 0 && row[n - 1] == L' ') n--;
+            String text = from_wide(&a, row, (int)n);
+            for (s64 i = 0; i < text.count; i++) array_add(&shown, text.data[i]);
+            array_add(&shown, (u8)'\n');
+        }
+        for (s64 i = 0; i < status.count; i++) array_add(&shown, status.data[i]);
+        bool written = os_write_file(args[2], {shown.data, shown.count});
+        array_free(&shown);
+        arena_free(&a);
+        return written ? 0 : 1;
+    }
 #endif
     return -1;
 }

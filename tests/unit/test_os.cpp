@@ -2,7 +2,8 @@
 // this same program, bin/unit-tests, with the helper flags of unit.cpp
 // (--echo-args, --echo-crt-args, --echo-stdin, --cwd, --fail-with,
 // --interleave, --spam, --sleep, --close-and-sleep, --spawn-sleeper,
-// --touch-reserved, --crash-after-two-hooks, --c-call-keeps-errors).
+// --touch-reserved, --crash-after-two-hooks, --c-call-keeps-errors;
+// test_interp.cpp runs --console-capture).
 
 #include "test.h"
 

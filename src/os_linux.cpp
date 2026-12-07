@@ -6,6 +6,7 @@
 #include <dlfcn.h>  // dlopen, dlsym, dlinfo, dladdr1: os_find_c_function, os_load_library, os_library_function
 #include <errno.h>
 #include <fcntl.h>
+#include <locale.h>  // setlocale, newlocale and uselocale, for os_c_locale_for_run and the others
 #include <poll.h>
 #include <pthread.h>
 #include <spawn.h>
@@ -849,8 +850,22 @@ String os_absolute_path(Arena *a, String path) {
     return string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(os_current_directory(a)), STR_ARG(path));
 }
 
+// The compiler's own "C" locale, made once and kept for the process's
+// life. For "C" glibc's newlocale gives its own static locale object,
+// allocating nothing, so it never fails; the null check where it's used
+// only guards a C library that would.
+static locale_t os_compiler_c_locale() {
+    static locale_t c_locale = newlocale(LC_ALL_MASK, "C", (locale_t)0);
+    return c_locale;
+}
+
+// In the "C" locale's words, whatever locale the thread is in: during a
+// run it is the program's (os_c_locale_for_run), whose LC_MESSAGES would
+// translate strerror's (spec 10.8).
 String os_error_message(Arena *a) {
-    return string_copy(a, str(strerror(os_last_error)));
+    locale_t c_locale = os_compiler_c_locale();
+    const char *message = c_locale ? strerror_l(os_last_error, c_locale) : strerror(os_last_error);
+    return string_copy(a, str(message));
 }
 
 struct Thread_Start {
@@ -998,17 +1013,48 @@ bool os_before_c_call(const void *) {
 // Never called: os_before_c_call is always false here.
 void os_after_c_call() {}
 
+// LC_GLOBAL_LOCALE makes the thread follow the global locale again, the
+// one setlocale sets.
+void os_c_locale_for_run() {
+    uselocale(LC_GLOBAL_LOCALE);
+}
+
+// The thread's own "C" is os_compiler_c_locale.
+void os_c_locale_for_compiler() {
+    locale_t c_locale = os_compiler_c_locale();
+    if (c_locale) uselocale(c_locale);
+}
+
+// Never called: a run's setlocale is glibc's own here, not a wrapper, and
+// the switches around a run, a few ns, are always made, as a library's
+// setlocale changes the global locale the compiler's thread reads too.
+void os_c_locale_will_change() {}
+
+// setlocale changes the global locale whatever the thread uses, and a
+// thread with a locale of its own keeps it. The query is the global
+// locale's name too.
+void os_c_locale_reset() {
+    const char *now = setlocale(LC_ALL, nullptr);
+    if (!now || strcmp(now, "C") != 0) setlocale(LC_ALL, "C");
+}
+
 // dlopen takes a name with a slash in it as a path, from the current
 // directory, and searches for any other as the dynamic loader searches
 // (LD_LIBRARY_PATH, the cache, the system's directories). Its failure
 // isn't in errno but in dlerror's sentence, "PATH: cannot open shared
 // object file: No such file or directory", whose PATH, which the caller
-// says already, is left out.
+// says already, is left out. The sentence is made in the "C" locale's
+// words: dlerror translates it by the thread's LC_MESSAGES, the program's
+// during a run (spec 10.8). dlopen itself runs in the thread's locale, as
+// it runs the library's constructors, the program's code.
 bool os_load_library(Arena *a, String path, void **library, String *error) {
     *library = dlopen(string_cstr(a, path), RTLD_NOW | RTLD_LOCAL);
     if (!*library) {
+        locale_t c_locale = os_compiler_c_locale();
+        locale_t was = c_locale ? uselocale(c_locale) : (locale_t)0;
         const char *message = dlerror();
         String reason = string_copy(a, str(message ? message : "dlopen failed"));
+        if (c_locale) uselocale(was);
         if (reason.count > path.count + 2 && memcmp(reason.data, path.data, (size_t)path.count) == 0 &&
             reason.data[path.count] == ':' && reason.data[path.count + 1] == ' ') {
             reason = string_slice(reason, path.count + 2, reason.count - path.count - 2);

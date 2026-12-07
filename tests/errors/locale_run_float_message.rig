@@ -1,0 +1,21 @@
+// A message made after a #run expression set a comma locale writes its
+// float as the compiler always does, with a point (spec 10.8, issue #273):
+// the #run's locale is the program's, and the compiler's own work stays in
+// "C". COMMA_SET runs while the program is checked, before late's body.
+setlocale :: (category: s32, locale: *u8) -> *u8 #foreign libc;
+
+#if OS == .WINDOWS {
+    LC_ALL :: 0;
+    COMMA :: "de-DE";
+} else {
+    LC_ALL :: 6;
+    COMMA :: "de_DE.UTF-8";
+}
+
+comma :: () -> int { setlocale(LC_ALL, COMMA); return 1; }
+
+COMMA_SET :: #run comma();
+
+late :: () -> float32 { x : float32 = 3.5e38; return x; }
+
+main :: () {}

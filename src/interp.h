@@ -45,8 +45,11 @@
 // - on Windows, a standard C function is the compiler's own copy
 //   (interp_c_library_function): the compiler's C runtime is linked in
 //   statically, and compile-time printf must write into its stdout buffer,
-//   memory malloc gives must be the heap free takes back; on Linux, only
-//   what libc_nonshared.a links in statically is (atexit, at_quick_exit,
+//   memory malloc gives must be the heap free takes back; setlocale is a
+//   wrapper of the compiler's that sets ucrtbase.dll's locale too, so
+//   ucrtbase.dll's functions and a library's C follow the locale the
+//   compiler's copies read (spec 10.8, issue #273); on Linux, only what
+//   libc_nonshared.a links in statically is (atexit, at_quick_exit,
 //   pthread_atfork), which libc.so.6 doesn't export;
 // - anything else is the system's (os_find_c_function): kernel32.dll's or
 //   ucrtbase.dll's on Windows (a time function of a time_t by its 64-bit
@@ -131,7 +134,9 @@ struct Interp;
 // until a run. Also installs, once per process, the crash hook that flushes
 // C's streams when C crashes the compiler (os_flush_streams_on_crash): its
 // signal handlers, and on Windows its exception filter and invalid-parameter
-// handler, are process-wide.
+// handler, are process-wide. interp_free puts the global C locale back to
+// "C" (os_c_locale_reset), so the next interpreter's runs start in "C", as
+// a program does, whatever this one's set.
 Interp *interp_new(Ir_Module *m);
 void interp_free(Interp *in);
 
@@ -142,7 +147,11 @@ void interp_free(Interp *in);
 // until the next run, which starts it empty again; the globals until
 // interp_free, every run seeing what earlier ones left there. The Strings
 // of *result live in `a`; its Arrays are on the heap, as every Array is
-// (base.h), and the caller frees them with array_free.
+// (base.h), and the caller frees them with array_free. The run's C
+// functions use the program's C locale, the global one, which lasts from
+// run to run; after it, however it ended, the calling thread's are back in
+// a "C" of their own, for the compiler's work (os_c_locale_for_run, spec
+// 10.8).
 //
 // Values, arguments and results alike, are canonical: a u64 holding the
 // type's bits zero-extended from its width, an i1 0 or 1, an f32's bits in
@@ -203,9 +212,10 @@ void interp_add_c_library(void *library);
 String interp_frames_text(Arena *a, Array<Interp_Frame> frames, Array<String> paths);
 
 // interp_c_functions.cpp: on Windows, the C17 functions of <stdio.h>,
-// <stdlib.h>, <string.h>, <math.h>, <ctype.h>, <time.h> that are functions
-// (not macros), each as the compiler's own, overloads cast to C's
-// signature, aligned_alloc left out; on Linux, the compiler's own copies
+// <stdlib.h>, <string.h>, <math.h>, <ctype.h>, <time.h>, <locale.h> that
+// are functions (not macros), each as the compiler's own, overloads cast
+// to C's signature, aligned_alloc left out, setlocale a wrapper that sets
+// ucrtbase.dll's locale too; on Linux, the compiler's own copies
 // of what libc_nonshared.a links in statically (atexit, at_quick_exit,
 // pthread_atfork), which libc.so.6 doesn't export. Null for any other
 // name.

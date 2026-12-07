@@ -439,6 +439,52 @@ bool os_before_c_call(const void *f);
 // be found; never called on Linux.
 void os_after_c_call();
 
+// The C locale of compile-time code and the compiler's own (spec 10.8,
+// issue #273). A #run's setlocale sets the program's locale, which every C
+// function the run calls follows, as in the built program; but the
+// compiler's own C needs "C" whatever a run set: strtod reads float
+// literals with a '.', snprintf writes the floats in messages and in
+// instances' names, and LLVM, linked in with the same C runtime, writes
+// floats with snprintf too. So the program's locale is the process's
+// global one, which lasts from one run to the next, and the compiler's
+// thread keeps a "C" locale of its own between runs, which nothing a run
+// sets reaches. Windows: _configthreadlocale turns the thread's own locale
+// off and on, with the "C" set again each time, about 0.5 us a run
+// whatever the program's locale, only once a run has called setlocale
+// (os_c_locale_will_change), and nothing before; Linux:
+// uselocale, a few ns, always. Other threads always use the global
+// locale; the compiler's other threads only move bytes through pipes.
+
+// From here on, the calling thread's C functions use the global locale,
+// the one setlocale sets: the program's. Called as a run starts. On
+// Windows nothing is switched until a run has changed the locale: until
+// then the global locale is "C", and the thread, with no locale of its
+// own, follows it.
+void os_c_locale_for_run();
+
+// From here on, the calling thread's C functions use "C", a locale of the
+// thread's own, and the global locale stays as the run left it, for the
+// next run. Called as a run ends, however it ends, and before the
+// diagnostics a run's exit ends the process with are printed (diag.cpp's
+// print_at_exit), as that ends it inside the run. On Linux, nothing when
+// glibc couldn't make the "C" locale_t, which it always can.
+void os_c_locale_for_compiler();
+
+// Called by a run's setlocale before it changes the locale (Windows'
+// interp_setlocale): from then on, until os_c_locale_reset, runs switch to
+// the global locale and back, and the calling thread, inside the run,
+// follows the global locale from now on. Until then they don't need to:
+// only this setlocale changes the compiler's global locale. Never called
+// on Linux, whose setlocale is glibc's own, with the switches always made.
+void os_c_locale_will_change();
+
+// Puts the global locale back to "C", as a program starts in (on Windows
+// both C runtimes': the compiler's own and ucrtbase.dll's, which a #run's
+// setlocale sets too), the calling thread left in "C": the next
+// interpreter's runs start there. Called as an interpreter is freed. A
+// global locale that is "C" already is left alone.
+void os_c_locale_reset();
+
 // Loads the dynamic library at `path`, its handle in *library, for the
 // process's life (nothing unloads it). A path with a directory in it (a
 // slash, either kind on Windows, or there a drive's ':', as in C:lib.dll)

@@ -15,8 +15,9 @@
 
 #include "test.h"
 
-#include <math.h>  // copysignf, hypotf, ldexp, sqrt, sqrtf and sqrtl, for thunk_float_results and interp_finds_c_functions_by_name
-#include <time.h>  // time, for interp_recursion_to_the_limit; time, localtime and difftime, for interp_finds_c_functions_by_name
+#include <locale.h>  // setlocale and localeconv, for interp_keeps_a_runs_c_locale_apart_from_the_compilers
+#include <math.h>    // copysignf, hypotf, ldexp, sqrt, sqrtf and sqrtl, for thunk_float_results and interp_finds_c_functions_by_name
+#include <time.h>    // time, for interp_recursion_to_the_limit; time, localtime and difftime, for interp_finds_c_functions_by_name
 #ifdef _WIN32
 #include <ctype.h>    // toupper, isalpha, for interp_finds_c_functions_by_name
 #include <errno.h>    // ERANGE, for interp_windows_shares_the_compilers_streams_and_errno
@@ -65,16 +66,22 @@ static void interp_test_free(Interp_Result *r) {
     array_free(&r->frames);
 }
 
-// m's procedure `name`, run in an interpreter of its own, which must
+// m's procedure `name`, which takes no arguments, run in `in`, which must
 // succeed and give one result: that result, or all ones when it fails.
-static u64 interp_test_value(Arena *a, Ir_Module *m, const char *name) {
-    Interp *in = interp_new(m);
+static u64 interp_test_value_in(Arena *a, Interp *in, Ir_Module *m, const char *name) {
     Interp_Result r = {};
     interp_test_run(in, m, name, a, &r);
     CHECK(r.ok);
     CHECK_EQ(r.results.count, 1);
     u64 value = r.ok && r.results.count == 1 ? r.results[0] : ~(u64)0;
     interp_test_free(&r);
+    return value;
+}
+
+// interp_test_value_in in an interpreter of its own.
+static u64 interp_test_value(Arena *a, Ir_Module *m, const char *name) {
+    Interp *in = interp_new(m);
+    u64 value = interp_test_value_in(a, in, m, name);
     interp_free(in);
     return value;
 }
@@ -3794,6 +3801,161 @@ TEST(interp_windows_finds_the_64_bit_time_functions) {
 }
 #endif
 
+TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
+    // Issue #273, spec 10.8. A run's setlocale sets the locale every C
+    // function it calls follows, as in the built program: on Windows the
+    // compiler's own copies (localeconv, strtod, mblen) and ucrtbase.dll's
+    // alike, as setlocale is a wrapper that sets both runtimes'. That
+    // locale is the program's: it lasts from one run to the next in the
+    // same interpreter, but the compiler's own C, between runs, stays in
+    // "C" (its strtod reads float literals, its snprintf writes messages
+    // and instances' names), even after a run that failed; and a new
+    // interpreter starts in "C" again, as a program does. Linux has only
+    // C, C.utf8 and POSIX installed on many machines: C.UTF-8, whose
+    // MB_CUR_MAX is 6, shows the locale there, and the comma checks need
+    // de_DE.UTF-8, which they're skipped without.
+#ifdef _WIN32
+    const char *names = "LC_ALL :: 0;\nLC_CTYPE :: 2;\nLC_NUMERIC :: 4;\nCOMMA :: \"de-DE\";\nUTF8 :: \".UTF-8\";\n";
+#else
+    const char *names = "LC_ALL :: 6;\nLC_CTYPE :: 0;\nLC_NUMERIC :: 1;\nCOMMA :: \"de_DE.UTF-8\";\n"
+                        "UTF8 :: \"C.UTF-8\";\n";
+#endif
+    // é is written as its two UTF-8 bytes, which Rig has no escape for.
+    const char *body = "setlocale :: (category: s32, locale: *u8) -> *u8 #foreign libc;\n"
+                       "Lconv :: struct { decimal_point: *u8; }\n"
+                       "localeconv :: () -> *Lconv #foreign libc;\n"
+                       "strtod :: (s: *u8, end: **u8) -> float64 #foreign libc;\n"
+                       "mblen :: (s: *u8, n: u64) -> s32 #foreign libc;\n"
+                       "strcmp :: (a: *u8, b: *u8) -> s32 #foreign libc;\n"
+                       "set_locale :: () -> s32 {\n"
+                       "    if setlocale(LC_CTYPE, UTF8) == null { return 0; }\n"
+                       "    if setlocale(LC_NUMERIC, COMMA) == null { return 1; }\n"
+                       "    return 2;\n"
+                       "}\n"
+                       "point :: () -> u8 { return localeconv().decimal_point[0]; }\n"
+                       "tenths :: () -> s64 { return cast(s64) (strtod(\"1,5\", null) * 10.0); }\n"
+                       "utf8_bytes :: () -> s32 { return mblen(\"\xC3\xA9\", 2); }\n"
+                       "is_c :: () -> s32 {\n"
+                       "    if strcmp(setlocale(LC_ALL, null), \"C\") == 0 { return 1; }\n"
+                       "    return 0;\n"
+                       "}\n"
+                       "restore_numeric :: () -> s32 {\n"
+                       "    now := setlocale(LC_NUMERIC, null);\n"
+                       "    if setlocale(LC_NUMERIC, now) == null { return 0; }\n"
+                       "    return 1;\n"
+                       "}\n"
+                       "set_and_fail :: () -> s32 {\n"
+                       "    setlocale(LC_NUMERIC, COMMA);\n"
+                       "    t : [2]s32;\n"
+                       "    i := 2;\n"
+                       "    return t[i];\n"
+                       "}\n"
+                       "main :: () {}\n";
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a, string_cstr(&a, string_printf(&a, "%s%s", names, body)));
+    Interp *in = interp_new(m);
+
+    // The run sets the program's locale.
+    u64 set = interp_test_value_in(&a, in, m, "set_locale");
+    if (set == 0) {
+        interp_free(in);
+        arena_free(&a);
+        test_skip("no UTF-8 locale (C.UTF-8 or .UTF-8)");
+        return;
+    }
+    if (HOST_IS_WINDOWS) CHECK_EQ(set, 2);
+    bool comma = set == 2;
+
+    // The compiler, after the run, is in "C".
+    CHECK(strtod("1.5", nullptr) == 1.5);
+    char written[16];
+    snprintf(written, sizeof written, "%g", 1.5);
+    CHECK_STR(written, "1.5");
+    CHECK_EQ(MB_CUR_MAX, 1);
+    CHECK_STR(localeconv()->decimal_point, ".");
+
+    // The next run sees the program's locale, in every function it calls.
+    CHECK_EQ(interp_test_value_in(&a, in, m, "utf8_bytes"), 2);
+    if (comma) {
+        CHECK_EQ(interp_test_value_in(&a, in, m, "point"), ',');
+        CHECK_EQ(interp_test_value_in(&a, in, m, "tenths"), 15);
+    }
+
+#ifdef _WIN32
+    // localeconv is the compiler's own; setlocale is neither the compiler's
+    // nor ucrtbase.dll's, but the wrapper, which set ucrtbase.dll's locale
+    // too.
+    CHECK(interp_c_library_function(str("localeconv")) == (void *)&localeconv);
+    void *wrapper = interp_c_library_function(str("setlocale"));
+    CHECK(wrapper != nullptr);
+    CHECK(wrapper != (void *)&setlocale);
+    CHECK(wrapper != os_find_c_function(str("setlocale")));
+    lconv *(*ucrt_localeconv)() = (lconv * (*)())os_find_c_function(str("localeconv"));
+    CHECK(ucrt_localeconv != nullptr);
+    if (ucrt_localeconv) CHECK_STR(ucrt_localeconv()->decimal_point, ",");
+
+    // C lets the string a query returns be passed back to setlocale, as the
+    // run's restoring call does. ucrtbase.dll's LC_NUMERIC is put to "C"
+    // here, as a library's own setlocale would, so that only that call makes
+    // it "," again: this pins that the restoring call reaches ucrtbase.dll.
+    // The restoring call passes back the string the compiler's setlocale
+    // frees as it sets the locale, so without the copy of the name the
+    // wrapper makes first, ucrtbase.dll would read freed memory: in practice
+    // these checks then fail, or the process fails fast. So they catch a
+    // missing copy too, though only through undefined behaviour, not by a
+    // guarantee.
+    char *(*ucrt_setlocale)(int, const char *) =
+        (char *(*)(int, const char *))os_find_c_function(str("setlocale"));
+    CHECK(ucrt_setlocale != nullptr);
+    if (comma && ucrt_setlocale && ucrt_localeconv) {
+        CHECK(ucrt_setlocale(LC_NUMERIC, "C") != nullptr);
+        CHECK_EQ(interp_test_value_in(&a, in, m, "restore_numeric"), 1);
+        CHECK_STR(ucrt_localeconv()->decimal_point, ",");
+        CHECK_STR(ucrt_setlocale(LC_NUMERIC, nullptr), "de-DE");
+    }
+#endif
+
+    // A run that fails still hands the compiler back its "C". Run directly:
+    // interp_test_run would print the failure, which is expected here.
+    Interp_Result r = {};
+    interp_run(in, interp_test_proc(m, "set_and_fail"), {}, &a, &r);
+    CHECK(!r.ok);
+    interp_test_free(&r);
+    CHECK(strtod("1.5", nullptr) == 1.5);
+    CHECK_EQ(MB_CUR_MAX, 1);
+
+    // So does a C function run by itself, whose run returns before any Rig
+    // procedure's would.
+    r = {};
+    interp_run(in, interp_test_proc(m, "localeconv"), {}, &a, &r);
+    CHECK(r.ok);
+    interp_test_free(&r);
+    CHECK(strtod("1.5", nullptr) == 1.5);
+    CHECK_EQ(MB_CUR_MAX, 1);
+
+    // Freeing the interpreter puts the global locale back to "C" (on
+    // Windows ucrtbase.dll's, as the compiler's thread answers a query with
+    // its own), so the next interpreter starts there.
+    interp_free(in);
+#ifdef _WIN32
+    if (ucrt_setlocale) CHECK_STR(ucrt_setlocale(LC_ALL, nullptr), "C");
+#else
+    CHECK_STR(setlocale(LC_ALL, nullptr), "C");
+#endif
+    in = interp_new(m);
+    CHECK_EQ(interp_test_value_in(&a, in, m, "is_c"), 1);
+
+    // Its runs start with nothing switched on Windows, as the locale is
+    // "C" (os_c_locale_for_run), until one calls setlocale: that first
+    // change reaches the global locale all the same, so a later run sees
+    // it, and the compiler doesn't.
+    CHECK_EQ(interp_test_value_in(&a, in, m, "set_locale"), set);
+    CHECK_EQ(MB_CUR_MAX, 1);
+    CHECK_EQ(interp_test_value_in(&a, in, m, "utf8_bytes"), 2);
+    interp_free(in);
+    arena_free(&a);
+}
+
 // ---------------------------------------------------------------------------
 // A library's functions (spec 7.6, 10.8): a #run calls them through the
 // library's dynamic file, which the test writes, or builds from C, in
@@ -4893,3 +5055,61 @@ TEST(interpret_mode_reports_a_failed_top_level_run) {
     CHECK_EQ(r.exit_code, 3);
     arena_free(&a);
 }
+
+#ifdef _WIN32
+TEST(interpret_mode_prints_exit_diagnostics_outside_the_runs_locale) {
+    // Issue #273, spec 10.8: the compiler's own work never sees the C
+    // locale a run sets, the diagnostics a run's exit prints included
+    // (diag_print_at_exit). The run sets "de-DE", whose code page is 1252,
+    // then calls exit on the compiler's thread, still in the run's locale.
+    // On a console, the C runtime converts what is written in a locale
+    // other than "C" from the locale's code page to the console's, UTF-8
+    // here, so the é of the diagnostic's source line, two UTF-8 bytes, came
+    // out as the two characters 1252 gives them, "Ã©". A pipe or a file
+    // gets the bytes as they are, so only a console shows it: the mode runs
+    // in one of its own, without a window, under --console-capture
+    // (unit.cpp), which writes back what the console shows.
+    Arena a = arena_make();
+    String path = interpret_test_file(&a, "exit_in_a_locale",
+                                      "setlocale :: (category: s32, locale: *u8) -> *u8 #foreign libc;\n"
+                                      "exit :: (status: s32) #foreign libc;\n"
+                                      "bad : u8 = 300; // caf\xC3\xA9\n"
+                                      "stop :: () -> int { setlocale(0, \"de-DE\"); exit(3); return 0; }\n"
+                                      "Y :: #run stop();\n"
+                                      "main :: () {}\n");
+    String shown_path = str(".build/tests/interp/exit_in_a_locale.console");
+    os_remove_tree(shown_path);
+    const wchar_t *line = program_command_line(
+        &a, unit_tests_path(&a),
+        to_wide(&a, string_printf(&a, " --console-capture " STR_FMT, STR_ARG(shown_path))),
+        to_wide(&a, string_printf(&a, " --interpret " STR_FMT, STR_ARG(path))));
+    // CreateProcessW may write into the command line it's given.
+    s64 length = (s64)wcslen(line);
+    wchar_t *writable = arena_new_array<wchar_t>(&a, length + 1);
+    memcpy(writable, line, (size_t)(length + 1) * sizeof(wchar_t));
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION process = {};
+    BOOL started = CreateProcessW(nullptr, writable, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                                  &startup, &process);
+    CHECK(started);
+    if (started) {
+        if (WaitForSingleObject(process.hProcess, 120000) != WAIT_OBJECT_0) {
+            TerminateProcess(process.hProcess, 1);
+            WaitForSingleObject(process.hProcess, INFINITE);
+        }
+        DWORD code = 1;
+        GetExitCodeProcess(process.hProcess, &code);
+        CHECK_EQ(code, 0);
+        CloseHandle(process.hProcess);
+        CloseHandle(process.hThread);
+    }
+    String shown = {};
+    CHECK(os_read_file(&a, shown_path, &shown));
+    CHECK_STR(shown, ".build/tests/interp/exit_in_a_locale.rig:3:12: error: 300 doesn't fit in 'u8'\n"
+                     "    bad : u8 = 300; // caf\xC3\xA9\n"
+                     "               ^\n"
+                     "exit 3\n");
+    arena_free(&a);
+}
+#endif

@@ -1,0 +1,81 @@
+// The C locale while compiling (spec 10.8, issue #273). After a #run's
+// setlocale, every C function it calls follows the one locale, as in the
+// built program: strtod reads the decimal point localeconv gives, snprintf
+// writes it, and mblen and mbrtowc read é as UTF-8's two bytes (on Windows
+// the compiler's own copies and ucrtbase.dll's alike). The compiler's own
+// work doesn't follow it: an instance's name made after a #run expression
+// set a comma locale still writes 2.5 with a point (spec 7.11). And main,
+// compiled or interpreted, starts in "C", as a program does, whatever the
+// #runs set. The lines are the same on both hosts: on Linux without
+// de_DE.UTF-8 installed, the decimal point is '.', and the checks still
+// hold.
+#import "Basic";
+
+setlocale :: (category: s32, locale: *u8) -> *u8 #foreign libc;
+Lconv :: struct { decimal_point: *u8; }
+localeconv :: () -> *Lconv #foreign libc;
+strtod :: (s: *u8, end: **u8) -> float64 #foreign libc;
+snprintf :: (buffer: *u8, size: u64, format: *u8, ..) -> s32 #foreign libc;
+strcmp :: (a: *u8, b: *u8) -> s32 #foreign libc;
+mblen :: (s: *u8, n: u64) -> s32 #foreign libc;
+// ucrtbase.dll's on Windows, not one of the compiler's own copies: it
+// follows the #run's setlocale only because that sets ucrtbase.dll's
+// locale too.
+mbrtowc :: (wide: *void, s: *u8, n: u64, state: *void) -> s64 #foreign libc;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#if OS == .WINDOWS {
+    LC_CTYPE :: 2;
+    LC_NUMERIC :: 4;
+    COMMA :: "de-DE";
+    UTF8 :: ".UTF-8";
+    mb_cur_max :: () -> s32 #foreign libc "___mb_cur_max_func";
+} else {
+    LC_CTYPE :: 0;
+    LC_NUMERIC :: 1;
+    COMMA :: "de_DE.UTF-8";
+    UTF8 :: "C.UTF-8";
+    mb_cur_max :: () -> u64 #foreign libc "__ctype_get_mb_cur_max";
+}
+
+yes :: (b: bool) -> *u8 { if b { return "yes"; } return "no"; }
+
+// Says what locale `when` starts in, sets a comma one and a UTF-8 one, and
+// checks that C's functions agree on them.
+agree :: (when: *u8) {
+    printf("%s: starts with MB_CUR_MAX %d\n", when, cast(s32) mb_cur_max());
+    setlocale(LC_NUMERIC, COMMA);
+    setlocale(LC_CTYPE, UTF8);
+    number : [16]u8;
+    snprintf(number.data, 16, "1%s5", localeconv().decimal_point);
+    printf("%s: strtod reads localeconv's decimal point: %s\n", when, yes(strtod(number.data, null) == 1.5));
+    written : [16]u8;
+    snprintf(written.data, 16, "%g", 1.5);
+    printf("%s: snprintf writes it: %s\n", when, yes(strcmp(written.data, number.data) == 0));
+    printf("%s: mblen reads é as %d bytes\n", when, mblen("é", 2));
+    // At least as large as either system's wchar_t (2 bytes on Windows, 4
+    // on Linux) and mbstate_t (8 bytes on both), zeroed: the initial shift
+    // state.
+    wide : [2]u32;
+    state : [2]u64;
+    printf("%s: mbrtowc reads é as %d bytes\n", when, cast(s32) mbrtowc(wide.data, "é", 2, state.data));
+}
+
+comma :: () -> int { setlocale(LC_NUMERIC, COMMA); return 1; }
+
+// A #run expression, which runs while the program is checked, before
+// Scaled(2.5) below is named. It prints nothing, since rig check runs it
+// too and must print nothing, and sets only LC_NUMERIC, so the top-level
+// #run below still starts with MB_CUR_MAX 1.
+COMMA_SET :: #run comma();
+
+// A top-level #run: it runs once the whole program has checked, in
+// rig build only (rig check never runs it), and prints the build's lines.
+#run agree("#run");
+
+Scaled :: struct (S: float64) { n: int; }
+
+main :: () {
+    print("{}\n", (cast(*Type_Info_Struct) type_info(Scaled(2.5))).name);
+    agree("main");
+}

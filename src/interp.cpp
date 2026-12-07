@@ -1197,7 +1197,10 @@ Interp *interp_new(Ir_Module *m) {
     return in;
 }
 
+// The global C locale back to "C" first, so the next interpreter's runs
+// start there (os_c_locale_reset).
 void interp_free(Interp *in) {
+    os_c_locale_reset();
     arena_free(&in->memory);
     array_free(&in->globals);
     array_free(&in->procs);
@@ -1213,7 +1216,9 @@ void interp_free(Interp *in) {
     free(in);
 }
 
-void interp_run(Interp *in, s32 proc, Array<u64> args, Arena *a, Interp_Result *result) {
+// interp_run's work, between the switches of the C locale: each of its
+// returns, a failure's included, goes back to interp_run.
+static void interp_run_steps(Interp *in, s32 proc, Array<u64> args, Arena *a, Interp_Result *result) {
     *result = {};
     Ir_Module *m = in->module;
     RIG_ASSERT(proc >= 0 && proc < m->procs.count);
@@ -1257,6 +1262,16 @@ void interp_run(Interp *in, s32 proc, Array<u64> args, Arena *a, Interp_Result *
     }
     for (s64 k = 0; k < args.count; k++) frame->values[k] = interp_truncate(args[k], p->params[k].type);
     interp_loop(in, frame, a, result);
+}
+
+// The run's C functions use the program's locale, the global one. After
+// the run, whether it ended, failed or never started, the compiler's own
+// work uses a "C" locale of its thread's own (os_c_locale_for_run, spec
+// 10.8).
+void interp_run(Interp *in, s32 proc, Array<u64> args, Arena *a, Interp_Result *result) {
+    os_c_locale_for_run();
+    interp_run_steps(in, proc, args, a, result);
+    os_c_locale_for_compiler();
 }
 
 void interp_set_compiler(Interp *in, Interp_Compiler_Call *call, void *context) {
