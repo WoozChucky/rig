@@ -367,7 +367,7 @@
                     "${workspaceFolder}"
                 ],
                 "pattern": {
-                    "regexp": "^(.+?):(\\d+):(\\d+): (?:runtime )?(error|warning): (.*)$",
+                    "regexp": "^(?:\\S+ \\.\\.\\. )?(.+?):(\\d+):(\\d+): (?:runtime )?(error|warning): (.*)$",
                     "file": 1,
                     "line": 2,
                     "column": 3,
@@ -385,7 +385,7 @@
                     "${workspaceFolder}"
                 ],
                 "pattern": {
-                    "regexp": "^(.+?):(\\d+):(\\d+): runtime (error|warning): (.*)$",
+                    "regexp": "^(?:\\S+ \\.\\.\\. )?(.+?):(\\d+):(\\d+): runtime (error|warning): (.*)$",
                     "file": 1,
                     "line": 2,
                     "column": 3,

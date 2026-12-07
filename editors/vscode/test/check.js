@@ -353,6 +353,34 @@ check('the problem matcher reads a runtime error', () => {
     });
 });
 
+// Under rig test, Testing writes a test's name, `NAME ... `, to stdout before
+// the test runs, and a runtime error that ends it goes to stderr: a task's
+// terminal shows the two as one line, whose file is what follows the name,
+// a relative path or a Windows one, for a program's test or a module's
+// (geo.test_area), or one named by its file (sub/a.rig:test_x). The line
+// tests/test/crash expects, its stdout's last line and stderr's first, is
+// read too.
+check('the problem matcher reads a test\'s runtime error after the test\'s name', () => {
+    assert.deepStrictEqual(match('test_null ... main.rig:12:6: runtime error: null pointer dereference'), {
+        file: 'main.rig',
+        line: 12,
+        column: 6,
+        severity: 'error',
+        message: 'null pointer dereference',
+    });
+    assert.strictEqual(match('test_x ... C:\\p\\main.rig:12:6: runtime error: division by zero').file, 'C:\\p\\main.rig');
+    assert.strictEqual(match('geo.test_area ... C:\\p\\modules\\geo\\module.rig:3:5: runtime error: x').file,
+        'C:\\p\\modules\\geo\\module.rig');
+    assert.strictEqual(match('sub/a.rig:test_x ... sub/a.rig:7:2: runtime error: x').file, 'sub/a.rig');
+    assert.strictEqual(matchRuntime('test_null ... main.rig:12:6: runtime error: overflow').file, 'main.rig');
+    const crash = path.join(root, 'tests', 'test', 'crash');
+    const out = fs.readFileSync(path.join(crash, 'expected.out'), 'utf8').replace(/\r\n/g, '\n').split('\n');
+    const err = fs.readFileSync(path.join(crash, 'expected.err'), 'utf8').replace(/\r\n/g, '\n').split('\n');
+    const line = out[out.length - 1] + err[0];
+    assert.match(line, /^test_crashes \.\.\. main\.rig:/);
+    assert.deepStrictEqual(match(line), { file: 'main.rig', line: 10, column: 12, severity: 'error', message: 'index 3 is out of bounds (count 3)' });
+});
+
 check('the problem matcher reads a warning, and not rig\'s own errors', () => {
     assert.strictEqual(match('a.rig:1:2: warning: unused').severity, 'warning');
     // No line or column: nothing to put in the Problems panel.
