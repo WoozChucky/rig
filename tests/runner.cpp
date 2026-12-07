@@ -191,8 +191,10 @@
 // NAME/expected.exit (0 when there's none), expected.out and expected.err
 // (empty when there's none; @MODULES@ and @PROJECT@ as in a .err, @PROJECT@
 // being the copy). NAME/expected.built names executables rig test must have
-// written in the copy's .build, one a line, without the host's suffix. Each
-// is reported as tests/test/NAME.
+// written in the copy's .build, one a line, without the host's suffix. A
+// case with no rig.lock of its own runs only when no directory above the
+// copy has one (expect_no_lock_above), which rig would take for its
+// project's. Each is reported as tests/test/NAME.
 //
 // After tests/test, tests/projects: each subdirectory NAME is a project,
 // with its rig.lock, and the modules it needs, its own module.rig when the
@@ -2731,12 +2733,17 @@ static Array<String> shell_words(Arena *a, String line) {
     return words;
 }
 
+static String expect_no_lock_above(Arena *a, String dir);
+
 // A case of tests/test: the directory tests/test/NAME, copied to
 // .build/tests/test/NAME (emptied first), where `RIG test` runs with the
 // words of NAME/args. Its exit code, stdout and stderr must be NAME's
 // expected.exit, expected.out and expected.err, and each executable
 // expected.built names, one a line, with the host's suffix added, must be in
-// the copy's .build. {} when it all holds, otherwise why not.
+// the copy's .build. A case with no rig.lock of its own, a module's
+// directory tested without one say, isn't run when a directory above the
+// copy has one (expect_no_lock_above): rig would find that one, and the
+// case would test another project. {} when it all holds, otherwise why not.
 static String rig_test_case(Arena *a, String rig, String name) {
     String source = string_printf(a, "tests/test/" STR_FMT, STR_ARG(name));
     String dir = string_printf(a, ".build/tests/test/" STR_FMT, STR_ARG(name));
@@ -2753,6 +2760,10 @@ static String rig_test_case(Arena *a, String rig, String name) {
     if (!copy_tree(a, source, dir)) {
         return string_printf(a, "couldn't copy " STR_FMT " to " STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(dir),
                              STR_ARG(os_error_message(a)));
+    }
+    if (!os_file_exists(string_printf(a, STR_FMT "/rig.lock", STR_ARG(source)))) {
+        why = expect_no_lock_above(a, dir);
+        if (why.count) return why;
     }
     Array<String> argv = {};
     array_add(&argv, rig);
@@ -4062,6 +4073,18 @@ static const Command_Case COMMAND_CASES[] = {
 #endif
     // The whole usage, every command's line, as spec 10.1 gives it.
     {"rig fetch with a word after it", {"fetch", "extra"}, 2, WHOLE_USAGE},
+    // rig test's command line is judged before anything is loaded, so none
+    // of these builds or runs a test program.
+    {"rig test with no target", {"test"}, 2, WHOLE_USAGE},
+    {"rig test with a second filter", {"test", "tests/test/pass/main.rig", "add", "min"}, 2, WHOLE_USAGE},
+    {"rig test with -o", {"test", "tests/test/pass/main.rig", "-o", ".build/tests/test_o"}, 2,
+     "rig: error: rig test takes no -o\n"},
+    {"rig test with --quiet", {"test", "tests/test/pass/main.rig", "--quiet"}, 2,
+     "rig: error: rig test takes no --quiet\n"},
+    {"rig test of a target that is neither a .rig file nor a directory",
+     {"test", "VERSION"},
+     1,
+     "rig: error: 'VERSION' isn't a .rig file or a directory\n"},
     {"rig fetch --verify twice", {"fetch", "--verify", "--verify"}, 2, "usage: "},
     {"rig fetch with an unknown option", {"fetch", "--frob"}, 2, "usage: "},
     // rig remove takes one name, judged before any lock is read.

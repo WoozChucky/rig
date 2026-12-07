@@ -157,7 +157,7 @@ test_add :: (t: *Test_State) #test {
 }
 ```
 
-Then `rig test add.rig` builds the program's tests into `.build/add-test` and runs them, one line each and a summary, with exit status 0 when every test passed, 1 when one failed, and 101 when one crashed. A second word, `rig test add.rig add`, runs only the tests whose names contain it, and `rig test modules/geo` tests one module of a project. `rig build` checks the tests and leaves them out of the executable, and the program needs no `main`. Sections 7.14 and 10.1 of [the specification](docs/rig-spec.md) have the rest.
+Then `rig test add.rig` builds the program's tests into `.build/add-test` and runs them, one line each and a summary, with exit status 0 when every test passed, 1 when one failed, and 101 when one crashed. A second word, `rig test add.rig add`, runs only the tests whose names contain it, and `rig test modules/geo` tests one module of a project. `rig build` checks the tests and leaves them out of the executable; `rig test` makes a `main` of its own, so a program needs none to be tested. Sections 7.14 and 10.1 of [the specification](docs/rig-spec.md) have the rest.
 
 ### Building the compiler
 
