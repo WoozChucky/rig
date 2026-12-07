@@ -83,8 +83,9 @@ struct Link_Library {
 
 // The PDB beside a program: its name with .pdb for its .exe (in any case),
 // hello.exe's hello.pdb, or .pdb added to a name with another extension.
-// link_command_windows names it so, and rig build checks that no other
-// file it writes would replace it (driver.cpp's program_writes).
+// link_command_windows names it so, and the driver lists it among the
+// files a program writes (driver.cpp's program_writes), so that no other
+// file rig writes replaces it (written_clash).
 String link_pdb_path(Arena *a, String output);
 
 // lld-link's arguments, argv[0] included:

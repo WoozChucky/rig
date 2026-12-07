@@ -915,7 +915,7 @@ TEST(copy_libraries_replaces_a_copy) {
 
 // One entry of program_writes' list, its path, and a copy's file, under the
 // test's directory (driver_test_shown), with its kind's name: "program
-// D/out/game.exe", "copy D/out/shared.dll of D/lib/shared.dll".
+// D/out/game.exe", "library copy D/out/shared.dll of D/lib/shared.dll".
 static String written_text(Arena *a, String dir, Written_File f) {
     String text = string_printf(a, "%s " STR_FMT, written_kind_name(f.kind), STR_ARG(f.path));
     if (f.file.count) text = string_printf(a, STR_FMT " of " STR_FMT, STR_ARG(text), STR_ARG(f.file));
@@ -1078,6 +1078,12 @@ TEST(written_clash_says_each_pair) {
     CHECK_STR(clash(&a, dir, earlier,
                     written(&a, dir, {}, {{WRITTEN_PROGRAM, "p.exe", nullptr}, {WRITTEN_PDB, "p.pdb", nullptr}}), {}),
               "its program 'D/p.exe' would replace the program of workspace 'one'");
+    // And its own files come before the earlier ones: a program whose copy
+    // would replace it, both over workspace one's copy, is said by its copy.
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "c.dll", nullptr}, {WRITTEN_COPY, "c.dll", "lib/a.dll"}}),
+                    {}),
+              "the library copy 'D/c.dll' would replace the program");
     array_free(&earlier);
     // A workspace's name with a zero byte is said whole (load_shown_name).
     // On written_clash's own *error: driver_test_shown would turn the \
@@ -1123,6 +1129,13 @@ TEST(written_clash_compares_files) {
     Array<String> linked = {};
     array_add(&linked, string_printf(&a, STR_FMT "/lib/./k.obj", STR_ARG(dir)));
     CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}}), linked),
+              "the program would be written to 'D/lib/k.obj', which is a file it links");
+    // A file it links comes before its own copies: a program over a file
+    // it links, with a copy over the program too, is said by the file.
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}, {WRITTEN_COPY, "lib/k.obj", "lib/b.dll"}}),
+                    linked),
               "the program would be written to 'D/lib/k.obj', which is a file it links");
     linked[0] = string_printf(&a, STR_FMT "/out/x", STR_ARG(dir));
     CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}}), linked), "none");

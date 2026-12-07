@@ -627,7 +627,10 @@
 // once the program has checked, and a build program beside a directory of its
 // own default name, which builds (output_taken_test; on Windows, -o taken
 // beside a directory taken, which builds taken.exe,
-// output_beside_directory_test), and an output directory that can't be made,
+// output_beside_directory_test), an executable that would be written over a
+// file it links, a --link file or its library's, refused before its
+// top-level #runs run, the file kept (output_linked_test), and an output
+// directory that can't be made,
 // under a file or on Linux through a link to nothing, said with nothing
 // written, and none made for a program with errors, a top-level #run that
 // fails or an error lowering finds (output_directory_not_made_test), rig check
@@ -8581,6 +8584,63 @@ static String output_beside_directory_test(Arena *a, String rig) {
     return {};
 }
 
+// rig build, in .build/tests/output-linked (emptied first), of a program
+// whose executable would be written over a file it links, which the linker
+// would destroy as it reads it: with `library`, main.rig declaring the
+// library "s", whose static file is s.lib (libs.a on Linux), and rig build
+// main.rig -o s.lib (-o libs.a); without it, rig build main.rig --link
+// ./k.obj -o k.obj, the --link file spelled another way. Neither file is
+// one a linker could read, nor need be: rig must refuse the build before
+// it links, exit 1, print nothing on stdout and on stderr exactly "rig:
+// error: the program would be written to 'NAME', which is a file it
+// links", NAME being -o's, and leave the file's bytes as they were.
+// main.rig's top-level #run prints, so the empty stdout shows it's
+// refused before its top-level #runs run.
+static String output_linked_test(Arena *a, String rig, bool library) {
+    String dir = str(".build/tests/output-linked");
+    String why = fresh_test_directory(a, dir);
+    if (why.count) return why;
+    const char *file = library ? (HOST_IS_WINDOWS ? "s.lib" : "libs.a") : "k.obj";
+    String path = string_printf(a, STR_FMT "/%s", STR_ARG(dir), file);
+    String bytes = str("not a file a linker reads\n");
+    String source = str(library ? "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                                  "s :: #library \"s\";\n"
+                                  "#run { puts(\"ran\"); }\n"
+                                  "main :: () { }\n"
+                                : "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                                  "#run { puts(\"ran\"); }\n"
+                                  "main :: () { }\n");
+    if (!write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(dir)), source) ||
+        !write_test_file(path, bytes)) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, str("main.rig"));
+    if (!library) {
+        array_add(&argv, str("--link"));
+        array_add(&argv, str("./k.obj"));
+    }
+    array_add(&argv, str("-o"));
+    array_add(&argv, str(file));
+    array_add(&argv, str("--quiet"));
+    Process_Result built = {};
+    bool started = run(a, argv, dir, &built, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String err = string_printf(a, "rig: error: the program would be written to '%s', which is a file it links\n", file);
+    why = expect_result(a, "rig build", &built, 1, {}, err);
+    if (why.count) return why;
+    String now = {};
+    if (!os_read_file(a, path, &now)) {
+        return string_printf(a, "couldn't read " STR_FMT ": " STR_FMT, STR_ARG(path), STR_ARG(os_error_message(a)));
+    }
+    if (!string_eq(now, bytes)) return string_printf(a, "rig build wrote over " STR_FMT, STR_ARG(path));
+    return {};
+}
+
 // How output_directory_not_made_test's build fails: its directory can't
 // be made, under a file or, on Linux, through a link to nothing, or the
 // program has a type error, or a top-level #run fails, or it has an error
@@ -12744,6 +12804,10 @@ int main(int argc, char **argv) {
         report("rig build -o beside a directory of that name without .exe builds",
                output_beside_directory_test(&a, rig), &passed, &failed);
     }
+    report("rig build -o of a --link file, spelled another way: refused before its #runs, the file kept",
+           output_linked_test(&a, rig, false), &passed, &failed);
+    report("rig build -o of its library's static file: refused before its #runs, the file kept",
+           output_linked_test(&a, rig, true), &passed, &failed);
     report("rig build -o under a file: cannot create, nothing written",
            output_directory_not_made_test(&a, rig, NOT_MADE_BLOCKED), &passed, &failed);
     if (!HOST_IS_WINDOWS) {
