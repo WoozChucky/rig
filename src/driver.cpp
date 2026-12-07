@@ -1078,19 +1078,20 @@ static String written_place(Arena *a, String path) {
 }
 
 // Whether paths x and y, each from the directory rig runs in, would be
-// written as one file. First as load_same_file knows a file: by its id
-// (os_file_id) when both are there, so an earlier workspace's file, which
-// is there, is known however either path is written (./out/x, a link to
-// it, on Windows OUT\X); else by its path made absolute with its case
-// folded. Failing that, by where each would be written (written_place),
-// its case folded (os_fold_case): a path the system can't follow as
-// written names no file there yet, though it reaches one that is once its
-// directories are made. On Linux, which walks every name of a path,
-// out/new/../x has no id while out/new isn't made, though out/x is there,
-// and make_executable_directory makes out/new before the linker writes
+// written as one file. First by their ids (os_file_id) when both are
+// there, so an earlier workspace's file, which is there, is known however
+// either path is written (./out/x, a link to it, on Windows OUT\X). Else
+// by where each would be written (written_place), its case folded
+// (os_fold_case), not by its text alone, as load_same_file knows a file
+// with no id: a path the system can't follow as written names no file
+// there yet, though it reaches one that is once its directories are made.
+// On Linux, which walks every name of a path, out/new/../x has no id while
+// out/new isn't made, though out/x is there, and
+// make_executable_directory makes out/new before the linker writes
 // out/new/../x, which is out/x.
 static bool same_written_path(Arena *a, String x, String y) {
-    if (load_same_file(x, y)) return true;
+    u64 id_x[3], id_y[3];
+    if (os_file_id(x, id_x) && os_file_id(y, id_y) && memcmp(id_x, id_y, sizeof id_x) == 0) return true;
     String place_x = os_fold_case(a, written_place(a, os_absolute_path(a, x)));
     String place_y = os_fold_case(a, written_place(a, os_absolute_path(a, y)));
     return string_eq(place_x, place_y);
