@@ -631,8 +631,9 @@
 // file it links, a --link file or its library's, and rig build's or rig test's
 // object over a --link file, refused before its top-level #runs run, the file
 // kept (output_linked_test), an executable written at a link to a --link file,
-// a hard link or on Linux a symbolic one, which replaces the link and builds,
-// the file kept (output_link_replaced_test), and an output directory that
+// a hard link or on Linux a symbolic one, also spelled through a directory not
+// made yet, which replaces the link and builds, the file kept
+// (output_link_replaced_test), and an output directory that
 // can't be made, under a file or on Linux through a link to nothing, said with
 // nothing written, and none made for a program with errors, a top-level #run
 // that fails or an error lowering finds (output_directory_not_made_test), rig
@@ -8673,12 +8674,15 @@ static String output_linked_test(Arena *a, String rig, Linked_By by) {
 // h), in .build/tests/output-link-replaced (emptied first), where k.lib is
 // an empty static library, one the linker reads, and h.exe a link to it, a
 // hard link, or with `symbolic` a symbolic one (on Linux only: Windows
-// makes one only with a privilege). The linker writes the program beside
-// h.exe and renames it over that name, which replaces the link and leaves
-// k.lib as it was, so this is no program written over a file it links:
-// rig must exit 0 and print nothing, h.exe must be a file of its own that
-// prints "built", and k.lib must still hold its bytes.
-static String output_link_replaced_test(Arena *a, String rig, [[maybe_unused]] bool symbolic) {
+// makes one only with a privilege). With `beyond`, -o names it
+// new/../h.exe, new not made yet: on Linux a path that can't be looked at
+// until make_executable_directory makes new, though its last name is the
+// link. The linker writes the program beside h.exe and renames it over
+// that name, which replaces the link and leaves k.lib as it was, so this
+// is no program written over a file it links: rig must exit 0 and print
+// nothing, h.exe must be a file of its own that prints "built", and k.lib
+// must still hold its bytes.
+static String output_link_replaced_test(Arena *a, String rig, [[maybe_unused]] bool symbolic, bool beyond) {
     String dir = str(".build/tests/output-link-replaced");
     String why = fresh_test_directory(a, dir);
     if (why.count) return why;
@@ -8708,7 +8712,7 @@ static String output_link_replaced_test(Arena *a, String rig, [[maybe_unused]] b
     array_add(&argv, str("--link"));
     array_add(&argv, str(library));
     array_add(&argv, str("-o"));
-    array_add(&argv, str(output));
+    array_add(&argv, beyond ? string_printf(a, "new/../%s", output) : str(output));
     array_add(&argv, str("--quiet"));
     Process_Result built = {};
     bool started = run(a, argv, dir, &built, &why);
@@ -12906,10 +12910,13 @@ int main(int argc, char **argv) {
     report("rig test --link of its test program's object: refused before its #runs, the file kept",
            output_linked_test(&a, rig, LINKED_BY_TEST_OBJECT), &passed, &failed);
     report("rig build -o of a hard link to a --link file: the link replaced, the file kept",
-           output_link_replaced_test(&a, rig, false), &passed, &failed);
+           output_link_replaced_test(&a, rig, false, false), &passed, &failed);
     if (!HOST_IS_WINDOWS) {
         report("rig build -o of a symbolic link to a --link file: the link replaced, the file kept",
-               output_link_replaced_test(&a, rig, true), &passed, &failed);
+               output_link_replaced_test(&a, rig, true, false), &passed, &failed);
+        report("rig build -o of a symbolic link to a --link file, through a directory not made yet: the link "
+               "replaced, the file kept",
+               output_link_replaced_test(&a, rig, true, true), &passed, &failed);
     }
     report("rig build -o under a file: cannot create, nothing written",
            output_directory_not_made_test(&a, rig, NOT_MADE_BLOCKED), &passed, &failed);

@@ -1125,15 +1125,20 @@ struct Written_Place {
 // link there being what a file renamed over it replaces. A name that is
 // there and is no link is the same either way, found as the system finds
 // it (os_real_path), on Windows by its long name for an 8.3 one, say.
+// Whether the last name is a link is asked of it in its directory, the
+// directory found first (written_place), made or not: on Linux
+// out/new/../latest can't be looked at while out/new isn't made, though
+// latest, a link, is there, and make_executable_directory makes out/new
+// before the path is written.
 static Written_Place written_place_of(Arena *a, String path, bool follow) {
     String absolute = os_absolute_path(a, path);
-    String place = absolute;
-    if (!follow && os_file_kind(absolute) == FILE_KIND_LINK) {
+    String place = {};
+    if (!follow && !path_names_directory(absolute, HOST_IS_WINDOWS)) {
         String directory = written_place(a, path_directory(absolute, HOST_IS_WINDOWS));
-        place = path_join(a, directory, path_last_name(absolute, HOST_IS_WINDOWS));
-    } else {
-        place = written_place(a, absolute);
+        String named = path_join(a, directory, path_last_name(absolute, HOST_IS_WINDOWS));
+        if (os_file_kind(named) == FILE_KIND_LINK) place = named;
     }
+    if (!place.count) place = written_place(a, absolute);
     Written_Place p = {};
     String directory = path_directory(place, HOST_IS_WINDOWS);
     p.has_id = os_file_id(directory, p.id);

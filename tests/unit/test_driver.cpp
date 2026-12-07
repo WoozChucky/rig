@@ -1350,6 +1350,11 @@ TEST(written_clash_replaces_a_link) {
                     {}),
               "none");
 #endif
+    // A program at out/latest spelled through a directory that isn't made
+    // yet replaces the link too: on Linux out/new/../latest can't be looked
+    // at before out/new is made, but its last name is still the link.
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/new/../latest", nullptr}}), {}),
+              "none");
     array_free(&earlier);
     // A link that leads nowhere is replaced too, and its target is another
     // name: a program written at out/dangling and a copy at out/nowhere are
@@ -1369,6 +1374,8 @@ TEST(written_clash_replaces_a_link) {
     CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}}), linked),
               "the program would be written to 'D/lib/k.obj', which is a file it links");
     CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/alias.obj", nullptr}}), linked),
+              "none");
+    CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/new/../alias.obj", nullptr}}), linked),
               "none");
     linked[0] = string_printf(&a, STR_FMT "/lib/k.obj", STR_ARG(dir));
     CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/alias.obj", nullptr}}), linked),
