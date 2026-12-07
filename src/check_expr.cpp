@@ -1233,8 +1233,11 @@ static Type *check_named(Checker *c, Ast_Name *name, Ast *decl, Using_Name *thro
         // main is C's main, returning C's int to the program's start-up
         // code and, with Preload, taking C's argc and argv (lower.cpp, spec
         // 7.4), none of which its type, (), says: a call through a value of
-        // it would call it as the wrong function. A direct call knows.
-        if (proc->is_program_main || proc->is_displaced_main) {
+        // it would call it as the wrong function. A direct call knows. So
+        // too rig test's displaced main (Ast_Proc.is_displaced_main), as in
+        // rig build's program, but where the made main names it (bound): a
+        // main marked #test, which the test's own refusal says.
+        if (proc->is_program_main || (proc->is_displaced_main && !name->bound)) {
             diag_error(c->diag, name->pos, "'main' can't be a value: it's where the program starts");
             return nullptr;
         }

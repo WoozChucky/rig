@@ -336,8 +336,10 @@ TEST(wrong_test_said_once) {
 }
 
 TEST(main_is_no_test_in_rig_test_either) {
-    // The program's own main, an ordinary procedure in rig test's program,
-    // still can't be a test, as in rig build's: said once, at its #test.
+    // The program's own main, no longer where rig test's program starts,
+    // still can't be a test, as in rig build's: said once, at its #test,
+    // and not again where the made main names it. What rig build says of
+    // its parameter is said too.
     Arena a = arena_make();
     Diagnostics d = {};
     String dir = test_build_directory(&a, "main_is_no_test_in_rig_test_either");
@@ -349,7 +351,8 @@ TEST(main_is_no_test_in_rig_test_either) {
     Array<Test_Entry> tests = test_collect(tree, &project, &d, &a);
     CHECK(test_add_main(tree, tests, &d, &a));
     CHECK(!check(tree, &a, &d));
-    CHECK_STR(messages(&a, &d), "2:26: 'main' can't be a test: it's where the program starts\n");
+    CHECK_STR(messages(&a, &d), "2:26: 'main' can't be a test: it's where the program starts\n"
+                                "2:1: 'main' must take no arguments and return nothing\n");
     array_free(&tests);
     diag_free(&d);
     arena_free(&a);
