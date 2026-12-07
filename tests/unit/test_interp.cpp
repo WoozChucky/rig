@@ -3950,6 +3950,14 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
 #endif
     in = interp_new(m);
     CHECK_EQ(interp_test_value_in(in, m, "is_c", &a), 1);
+
+    // Its runs start with nothing switched on Windows, as the locale is
+    // "C" (os_c_locale_for_run), until one calls setlocale: that first
+    // change reaches the global locale all the same, so a later run sees
+    // it, and the compiler doesn't.
+    CHECK_EQ(interp_test_value_in(in, m, "set_locale", &a), set);
+    CHECK_EQ(MB_CUR_MAX, 1);
+    CHECK_EQ(interp_test_value_in(in, m, "utf8_bytes", &a), 2);
     interp_free(in);
     arena_free(&a);
 }

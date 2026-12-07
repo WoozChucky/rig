@@ -1014,6 +1014,11 @@ void os_c_locale_for_compiler() {
     if (c_locale) uselocale(c_locale);
 }
 
+// Never called: a run's setlocale is glibc's own here, not a wrapper, and
+// the switches around a run, a few ns, are always made, as a library's
+// setlocale changes the global locale the compiler's thread reads too.
+void os_c_locale_will_change() {}
+
 // setlocale changes the global locale whatever the thread uses, and a
 // thread with a locale of its own keeps it. The query is the global
 // locale's name too.

@@ -1378,11 +1378,22 @@ void os_after_c_call() {
     SetLastError(last_error);
 }
 
+// Whether the compiler's global locale may be other than "C": set by a
+// run's first change of it (os_c_locale_will_change), cleared by
+// os_c_locale_reset. Nothing else changes it: the compiler never calls
+// setlocale but here, and a run's other ways to change a locale reach
+// only ucrtbase.dll's (_wsetlocale, a library's own setlocale), which
+// the compiler's thread switches don't touch. While it's clear, the
+// global locale and the thread's own are both "C", so the switches around
+// a run would change nothing a run can see, and are skipped: each run then
+// costs nothing, where the switches cost some 0.5 us.
+static bool os_c_locale_changed;
+
 // _DISABLE_PER_THREAD_LOCALE makes the thread follow the global locale
 // again, which the thread's C functions read from then on, and which
 // setlocale on the thread then changes.
 void os_c_locale_for_run() {
-    _configthreadlocale(_DISABLE_PER_THREAD_LOCALE);
+    if (os_c_locale_changed) _configthreadlocale(_DISABLE_PER_THREAD_LOCALE);
 }
 
 // _ENABLE_PER_THREAD_LOCALE turns the thread's own locale back on, from
@@ -1390,30 +1401,45 @@ void os_c_locale_for_run() {
 // read: the run's global locale, or its earlier "C" if the run called
 // nothing that reads the locale, as UCRT catches a thread up with the
 // global locale only when a C function reads it. setlocale, on the thread
-// now, makes it "C" either way.
+// now, makes it "C" either way. Skipped while the global locale is "C":
+// the thread's own was never turned off then.
 void os_c_locale_for_compiler() {
+    if (!os_c_locale_changed) return;
     _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
     setlocale(LC_ALL, "C");
 }
 
+// The run's first change: os_c_locale_for_run left the thread in its own
+// "C", so it is made to follow the global locale now, still "C", for the
+// change to reach the global one, as the switch would have done.
+void os_c_locale_will_change() {
+    if (os_c_locale_changed) return;
+    os_c_locale_changed = true;
+    _configthreadlocale(_DISABLE_PER_THREAD_LOCALE);
+}
+
 // The global locale is reached by turning the thread's own off for a
-// moment. ucrtbase.dll's setlocale is looked up once (os_find_c_function),
-// and skipped when it can't be found; its locale there is the global one,
-// as nothing but a run's own call of ucrtbase.dll's _configthreadlocale
-// gives the thread one of its own there. A query comes before each change,
-// so an interpreter whose runs left the locale "C", as most do, changes
-// nothing.
+// moment, only when a run changed it. ucrtbase.dll's is reset whatever
+// the flag says, as a run can change it alone; its setlocale is looked up
+// once (os_find_c_function), and skipped when it can't be found; its
+// locale there is the global one, as nothing but a run's own call of
+// ucrtbase.dll's _configthreadlocale gives the thread one of its own
+// there. A query comes before each change, so an interpreter whose runs
+// left the locale "C", as most do, changes nothing.
 void os_c_locale_reset() {
     static char *(*ucrt_setlocale)(int, const char *) =
         (char *(*)(int, const char *))os_find_c_function(str("setlocale"));
-    _configthreadlocale(_DISABLE_PER_THREAD_LOCALE);
-    const char *now = setlocale(LC_ALL, nullptr);
-    if (!now || strcmp(now, "C") != 0) setlocale(LC_ALL, "C");
+    if (os_c_locale_changed) {
+        _configthreadlocale(_DISABLE_PER_THREAD_LOCALE);
+        const char *now = setlocale(LC_ALL, nullptr);
+        if (!now || strcmp(now, "C") != 0) setlocale(LC_ALL, "C");
+        _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
+        os_c_locale_changed = false;
+    }
     if (ucrt_setlocale) {
-        now = ucrt_setlocale(LC_ALL, nullptr);
+        const char *now = ucrt_setlocale(LC_ALL, nullptr);
         if (!now || strcmp(now, "C") != 0) ucrt_setlocale(LC_ALL, "C");
     }
-    _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
 }
 
 // LoadLibraryW of a relative path with a directory in it searches the

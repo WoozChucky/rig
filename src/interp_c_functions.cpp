@@ -94,19 +94,23 @@ struct Interp_C_Function {
 // own, which sets the locale the table's functions read, then, when that
 // worked and it was a change, not a query (a null locale), ucrtbase.dll's,
 // with the same arguments, so that ucrtbase.dll's functions and a
-// library's C follow it too. ucrtbase.dll's is given a copy of the name,
-// made before the compiler's runs: C lets the string a query returned be
-// passed back to setlocale, as `setlocale(LC_NUMERIC, setlocale(LC_NUMERIC,
-// null))` does, and that string is the compiler's, which its setlocale
-// frees as it sets the locale. The copy is made with heap_realloc, which
-// stops the compiler when memory runs out (out_of_memory) rather than let
-// the compiler's locale change without ucrtbase.dll's. Both runtimes take the same names and give
-// each other's composite strings back, so the second call fails only when
-// the first did, and then isn't made; should ucrtbase.dll alone refuse a
-// name, its locale stays as it was. The compiler's result is returned: it
-// names the locale the table's functions read, as a later query, which
-// only the compiler's answers, does. ucrtbase.dll's setlocale is looked up
-// once (os_find_c_function), and skipped when it can't be found.
+// library's C follow it too. A change first tells the switches around runs
+// that the global locale may no longer be "C" (os_c_locale_will_change),
+// which until then are skipped. ucrtbase.dll's setlocale is given a copy
+// of the name, made before the compiler's setlocale is called: C lets the
+// string a query returned be passed back to setlocale, as
+// `setlocale(LC_NUMERIC, setlocale(LC_NUMERIC, null))` does, and that
+// string is the compiler's, which its setlocale frees as it sets the
+// locale. The copy is made with heap_realloc, which stops the compiler
+// when memory runs out (out_of_memory) rather than let the compiler's
+// locale change without ucrtbase.dll's. Both runtimes take the same names,
+// and each accepts the composite string the other returns, so the second
+// call fails only when the first did, and then isn't made; should
+// ucrtbase.dll alone refuse a name, its locale stays as it was. The
+// compiler's result is returned: it names the locale the table's functions
+// read, as a later query, which only the compiler's answers, does.
+// ucrtbase.dll's setlocale is looked up once (os_find_c_function), and
+// skipped when it can't be found.
 static char *interp_setlocale(int category, const char *locale) {
     static char *(*ucrt_setlocale)(int, const char *) =
         (char *(*)(int, const char *))os_find_c_function(str("setlocale"));
@@ -116,6 +120,7 @@ static char *interp_setlocale(int category, const char *locale) {
         name = (char *)heap_realloc(nullptr, size);
         memcpy(name, locale, size);
     }
+    if (locale) os_c_locale_will_change();
     char *result = setlocale(category, locale);
     if (result && name) ucrt_setlocale(category, name);
     free(name);
