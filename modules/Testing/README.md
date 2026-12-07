@@ -6,6 +6,8 @@ Testing is Rig's test library, written in Rig: the checks a test makes, and the 
 #import "Basic";
 #import "Testing";
 
+add :: (a: int, b: int) -> int { return a + b; }
+
 test_add :: (t: *Test_State) {
     expect_equal(t, add(2, 2), 4);
     expect(t, add(-1, 1) == 0, "add cancels out");
@@ -34,6 +36,14 @@ Each gives whether it passed, so a test can stop at a failure: `if !expect(t, p 
 - `fail(t, message)`: a failure, unconditionally.
 - `skip(t, reason)`: marks the test skipped; return after it.
 
+`values_equal(a, b)` is no check: it gives whether two values are equal, deeply, as `expect_equal` compares them, and records nothing.
+
+## Its types
+
+- `Test_State`: the state of the test that is running, which a test takes as `t: *Test_State`: its `name`, the `checks` made and the `failures` among them, whether it is `skipped` and its `skip_reason`, and the `log` of its failures' lines.
+- `Test`: a test, its `name: string` and its `body: (*Test_State)`.
+- `Test_Results`: what a run gave, the tests `passed`, `failed` and `skipped`, and those `filtered` out by the filter.
+
 ## The runner
 
 - `run_tests(tests: []Test) -> Test_Results` runs the tests in order, each with a memory debugger as the context's allocator, so a test that doesn't free what it allocated through the context fails, with the place of each allocation not freed (under the test's line, indented six spaces). It prints each test's line and a summary, and gives the counts (`passed`, `failed`, `skipped`, `filtered`).
@@ -57,3 +67,5 @@ A failure's line is `PATH:LINE:COL: error: MESSAGE`, unindented, which an editor
 ## Its contract with the compiler
 
 `rig test` relies on three names when it builds a program's `#test` procedures into a runner (spec 7.14): `Test_State`, the type a test takes; `Test`, a struct of a `name: string` and a `body: (*Test_State)`; and `test_main :: (tests: []Test)`, which its `main` calls. Keep them. Nothing else is the compiler's: not `Test_State`'s fields, nor `run_tests` and `assert_all_passed`, which serve a program's own `main` or `#run`.
+
+Everything above is public. The runner's helpers (`run_one`, `check`, `find_in`, `values_differ`, `quoted`, its binding of C's `exit` and the rest) are `#scope_module`, the module's own, and so are its own tests, which `rig test modules/Testing` runs and `rig build` leaves out.
