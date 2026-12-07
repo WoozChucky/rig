@@ -244,17 +244,19 @@
                         "type": "string",
                         "enum": [
                             "build",
-                            "run"
+                            "run",
+                            "test"
                         ],
                         "enumDescriptions": [
                             "rig build FILE",
-                            "rig build FILE, then run the program if the build worked"
+                            "rig build FILE, then run the program if the build worked",
+                            "rig test FILE: build the file's tests and run them"
                         ],
                         "description": "What the task does with the file."
                     },
                     "file": {
                         "type": "string",
-                        "description": "The .rig file, relative to the workspace folder (variables like ${file} work). By default, the active editor's file."
+                        "description": "The .rig file (for test, a module folder too), relative to the workspace folder (variables like ${file} work). By default, the active editor's file."
                     }
                 }
             }

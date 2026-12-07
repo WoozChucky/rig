@@ -79,6 +79,7 @@ Type the prefix and press `Tab` (or pick it from the suggestions); `Tab` then mo
 |---|---|
 | `proc` | `name :: () -> int { }` |
 | `main` | `main :: () { }` |
+| `test` | `test_name :: (t: *Test_State) #test { }` |
 | `foreign` | `name :: () -> s32 #foreign libc;` |
 | `if`, `ife` | `if condition { }`, and with `else { }` |
 | `while` | `while condition { }` |
@@ -109,7 +110,7 @@ Both are tasks too, of type `rig`: **Terminal > Run Task... > rig** lists "build
 }
 ```
 
-`command` is `build` or `run`; `file`, relative to the workspace folder, is optional (by default, the active editor's file). A task with no workspace folder (one in a `.code-workspace` file) needs a full path there, such as `${workspaceFolder:NAME}/hello.rig`.
+`command` is `build`, `run` or `test`; `test` runs `rig test FILE`, which builds the file's tests and runs them, and `file` may be a module's folder too (`rig test modules/geo`); a failed check shows in the Problems panel at its line. `file`, relative to the workspace folder, is optional (by default, the active editor's file). A task with no workspace folder (one in a `.code-workspace` file) needs a full path there, such as `${workspaceFolder:NAME}/hello.rig`.
 
 An untitled file (`Ctrl+N`) has to be saved before `rig` can build it: the commands offer Save As, then go on. In Restricted Mode, when VS Code doesn't trust the folder, the grammar and snippets work but nothing builds or runs, since that runs `rig` and the program it builds; VS Code also ignores the folder's own `rig.compilerPath` then.
 

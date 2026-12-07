@@ -9,7 +9,8 @@
 //   file" runs `rig build FILE`; "run current file" does the same and then,
 //   if the build worked, starts the program. Their output goes through the
 //   problem matcher `$rig`, which puts the compiler's diagnostics in the
-//   Problems panel;
+//   Problems panel; a task of tasks.json may also be "test", which runs
+//   `rig test FILE`;
 // - the commands "Rig: Build Current File" and "Rig: Run Current File"
 //   (rig.buildFile, rig.runFile), which start those same tasks, so a build
 //   shows its output and errors in one place however it was started;
@@ -409,8 +410,8 @@ class RigTerminal {
 
     async run() {
         const command = this.definition.command;
-        if (command !== 'build' && command !== 'run') {
-            return this.fail(`A rig task's command is 'build' or 'run', not '${command}'.`);
+        if (command !== 'build' && command !== 'run' && command !== 'test') {
+            return this.fail(`A rig task's command is 'build', 'run' or 'test', not '${command}'.`);
         }
         // VS Code runs no task in Restricted Mode; this is in case it ever
         // does, since a build runs rig and a run runs the program.
@@ -459,6 +460,13 @@ class RigTerminal {
         }
         const relative = this.scope && samePath(this.scope.uri.fsPath, cwd) && isInside(file, cwd);
         const argument = relative ? path.relative(cwd, file) : file;
+
+        // rig test builds the file's tests (or a module folder's) and runs
+        // them, in cwd; its failures name a file and a line as a build's do.
+        if (command === 'test') {
+            this.note(`> ${found.compiler} test ${argument}`);
+            return this.finish(await this.spawn(found.compiler, ['test', argument], cwd));
+        }
 
         this.note(`> ${found.compiler} build ${argument}`);
         const built = await this.spawn(found.compiler, ['build', argument], cwd);
@@ -543,7 +551,7 @@ class RigTerminal {
 // --- Tasks and commands -----------------------------------------------------
 
 // A task of type rig: `definition` is { type: 'rig', command: 'build' or
-// 'run', file? }. Its terminal is made when it runs, from the definition
+// 'run' or 'test', file? }. Its terminal is made when it runs, from the definition
 // with VS Code's variables replaced. `directory` is where rig runs for a
 // build to debug (debugBuildDirectory), which only the debug provider
 // gives: it's the task's execution's, not part of the definition, which

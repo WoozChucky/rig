@@ -82,6 +82,26 @@ check('every JSON file parses', () => {
     }
 });
 
+// `test` is a task command too: `rig test FILE`, where FILE is a .rig file or
+// a module's folder; it builds the tests and runs them, with no run of the
+// program after it.
+check('a rig task with command test runs `rig test FILE`, for a file and for a module folder', async () => {
+    loadExtension();
+    await withDebugging(async (dir, folder, file) => {
+        for (const target of ['sort.rig', 'modules/geo']) {
+            stub.taskOutput = '';
+            let ended = false;
+            const listener = vscodeStub.tasks.onDidEndTask(() => (ended = true));
+            const given = { definition: { type: 'rig', command: 'test', file: target }, scope: folder, name: 'mine' };
+            await vscodeStub.tasks.executeTask(activated.taskProvider.resolveTask(given));
+            await until('rig test to end', () => ended);
+            listener.dispose();
+            assert.ok(stub.taskOutput.includes(`${process.execPath} test ${target.split('/').join(path.sep)}`), `the task said:\n${stub.taskOutput}`);
+            assert.ok(!stub.taskOutput.includes(' build '), `the task built:\n${stub.taskOutput}`);
+        }
+    });
+});
+
 // --- The problem matcher ---------------------------------------------------
 
 // The `$rig` problem matcher's one pattern, as package.json declares it.
@@ -195,6 +215,17 @@ check('the problem matcher reads every diagnostic of tests/errors', () => {
         }
         assert.ok(diagnostics > 0, `${name} has no diagnostic`);
     }
+});
+
+// A failed check of a #test (`rig test`) is printed as a compile error is.
+check('the problem matcher reads the line of a failed test check', () => {
+    assert.deepStrictEqual(match('main.rig:53:5: error: expected 8, got 9'), {
+        file: 'main.rig',
+        line: 53,
+        column: 5,
+        severity: 'error',
+        message: 'expected 8, got 9',
+    });
 });
 
 check('the problem matcher reads a Windows path with a drive letter', () => {
@@ -1272,6 +1303,7 @@ check('the snippets are the expected ones, written in Rig\'s syntax', () => {
         var: '${1:name} : ${2:int} = ${3:0};',
         let: '${1:name} := $0;',
         const: '${1:NAME} :: $0;',
+        test: 'test_${1:name} :: (t: *Test_State) #test {\n\t$0\n}',
     };
     const byPrefix = {};
     for (const s of Object.values(readJson('snippets/rig.json'))) {
@@ -2829,7 +2861,7 @@ check('every task type in package.json has a provider in extension.js', () => {
     assert.deepStrictEqual(registered('registerTaskProvider'), ['rig']);
     // The values tasks.json may give `command`; extension.js handles each.
     const source = read('extension.js');
-    assert.deepStrictEqual(definitions[0].properties.command.enum, ['build', 'run']);
+    assert.deepStrictEqual(definitions[0].properties.command.enum, ['build', 'run', 'test']);
     for (const command of definitions[0].properties.command.enum) {
         assert.ok(source.includes(`'${command}'`), `extension.js never mentions the task command '${command}'`);
     }
