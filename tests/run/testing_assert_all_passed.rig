@@ -1,0 +1,15 @@
+// assert_all_passed passes results with no failed test, and stops the
+// program with a runtime error at its caller's place when a test failed, as
+// it fails a #run (so the build) there.
+#import "Testing";
+
+test_fails :: (t: *Test_State) {
+    expect(t, false, "fails on purpose");
+}
+
+main :: () {
+    assert_all_passed(Test_Results.{passed = 2, skipped = 1});
+    results := run_tests(Test.[.{"test_fails", test_fails}]);
+    assert_all_passed(results);
+    run_tests(Test.[.{"not_reached", test_fails}]);
+}

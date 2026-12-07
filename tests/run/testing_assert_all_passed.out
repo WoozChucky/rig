@@ -1,0 +1,5 @@
+test_fails ... FAIL (1 of 1 checks failed)
+tests/run/testing_assert_all_passed.rig:7:5: error: fails on purpose
+
+0 passed, 1 failed, 0 skipped
+failed: test_fails

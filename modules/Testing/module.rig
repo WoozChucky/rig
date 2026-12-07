@@ -484,3 +484,78 @@ values_differ :: (info: *Type_Info, a: *u8, b: *u8) -> bool, string {
             return compare_memory(a, b, info.size) != 0, "";
     }
 }
+
+// ---------------------------------------------------------------------------
+// Testing's own tests, which `rig test modules/Testing` runs and rig build
+// leaves out (spec 7.14). A check whose failure is the point is made on a
+// state of its own, whose failures the test counts, so its lines are never
+// printed.
+
+Testing_Circle :: struct { r: int; }
+Testing_Shape :: union #tagged { circle: Testing_Circle; side: int; }
+
+// A test's state, for checks made to fail: its log on the heap, which
+// free_state gives back.
+new_state :: () -> Test_State {
+    s: Test_State;
+    builder_init(*s.log, HEAP_ALLOCATOR);
+    return s;
+}
+
+free_state :: (s: *Test_State) {
+    builder_free(*s.log);
+}
+
+test_failing_checks :: (t: *Test_State) #test {
+    inner := new_state();
+    defer free_state(*inner);
+    zero := 0.0;
+    nan := zero / zero;
+    expect(t, !expect_less(*inner, 2, 1), "2 < 1 fails");
+    expect(t, !expect_less(*inner, 1, 1), "1 < 1 fails");
+    expect(t, !expect_greater(*inner, 1, 2), "1 > 2 fails");
+    expect(t, !expect_not_equal(*inner, 3, 3), "3 != 3 fails");
+    expect(t, !expect_near(*inner, nan, 1.0, 0.5), "a NaN is near nothing");
+    expect(t, !expect_near(*inner, 1.0, nan, 0.5), "nothing is near a NaN");
+    expect(t, !expect_near(*inner, nan, nan, 0.5), "a NaN isn't near itself");
+    expect_equal(t, inner.failures, 7);
+    expect_equal(t, inner.checks, 7);
+    expect(t, expect_less(*inner, 1, 2), "1 < 2 passes");
+    expect_equal(t, inner.failures, 7);
+    expect_equal(t, inner.checks, 8);
+}
+
+test_values_differ :: (t: *Test_State) #test {
+    a := Testing_Shape.{circle = .{1}};
+    b := Testing_Shape.{circle = .{2}};
+    differs, where := values_differ(type_info(Testing_Shape), cast(*u8) *a, cast(*u8) *b);
+    expect(t, differs, "a member apart under one tag");
+    expect_equal(t, where, ".circle.r");
+    c := Testing_Shape.{side = 1};
+    differs, where = values_differ(type_info(Testing_Shape), cast(*u8) *a, cast(*u8) *c);
+    expect(t, differs, "two tags");
+    expect_equal(t, where, "");
+    expect(t, values_equal(a, Testing_Shape.{circle = .{1}}), "one tag, one member");
+
+    x := int.[1, 2, 3];
+    y := int.[1, 5, 3];
+    vx: []int = x;
+    vy: []int = y;
+    differs, where = values_differ(type_info([]int), cast(*u8) *vx, cast(*u8) *vy);
+    expect(t, differs, "views with an element apart");
+    expect_equal(t, where, "[1]");
+    expect(t, values_equal(vx, vx), "a view and itself");
+
+    r: [..]int;
+    defer array_free(*r);
+    s: [..]int;
+    defer array_free(*s);
+    array_add(*r, 1);
+    array_add(*s, 2);
+    differs, where = values_differ(type_info([..]int), cast(*u8) *r, cast(*u8) *s);
+    expect(t, differs, "resizable arrays with an element apart");
+    expect_equal(t, where, "[0]");
+    array_add(*s, 3);
+    differs, where = values_differ(type_info([..]int), cast(*u8) *r, cast(*u8) *s);
+    expect_equal(t, where, ".count");
+}

@@ -193,10 +193,14 @@
 // NAME/expected.exit (0 when there's none), expected.out and expected.err
 // (empty when there's none; @MODULES@ and @PROJECT@ as in a .err, @PROJECT@
 // being the copy). NAME/expected.built names executables rig test must have
-// written in the copy's .build, one a line, without the host's suffix. A
-// case with no rig.lock of its own runs only when no directory above the
-// copy has one (expect_no_lock_above), which rig would take for its
-// project's. Each is reported as tests/test/NAME.
+// written in the copy's .build, one a line, without the host's suffix; a
+// case without one must leave no .build in the copy. A case with no
+// rig.lock of its own runs only when no directory above the copy has one
+// (expect_no_lock_above), which rig would take for its project's. Each is
+// reported as tests/test/NAME. Then rig test of a test that never ends,
+// stopped once it runs, whose test program must end too
+// (rig_test_stopped_test), and `rig test modules/Testing`, Testing's own
+// tests (testing_own_tests_test).
 //
 // After tests/test, tests/projects: each subdirectory NAME is a project,
 // with its rig.lock, and the modules it needs, its own module.rig when the
@@ -5033,6 +5037,31 @@ static void rig_test_cases(Arena *a, String rig, s64 *passed, s64 *failed) {
         report(string_cstr(a, string_printf(a, "tests/test/" STR_FMT, STR_ARG(names[i]))), why, passed, failed);
     }
     array_free(&names);
+}
+
+// `rig test modules/Testing`, from the repository's root: Testing's own
+// tests, which make its checks fail on states of their own, run and pass.
+// {} when they do, otherwise why not.
+static String testing_own_tests_test(Arena *a, String rig) {
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("test"));
+    array_add(&argv, str("modules/Testing"));
+    Process_Result ran = {};
+    String why = {};
+    bool started = run(a, argv, {}, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    if (ran.exit_code != 0 || ran.err.count) {
+        return with_stderr(a, string_printf(a, "rig test exited with " STR_FMT, STR_ARG(exit_code_text(a, ran.exit_code))),
+                           ran.err);
+    }
+    String expected = str("Testing.test_failing_checks ... PASS (12 checks)\n"
+                          "Testing.test_values_differ ... PASS (11 checks)\n"
+                          "\n"
+                          "2 passed, 0 failed, 0 skipped\n");
+    if (!string_eq(ran.out, expected)) return first_difference(a, "stdout", expected, ran.out);
+    return {};
 }
 
 // A test that writes its program's process id to pid.txt, a line, and then
@@ -12471,6 +12500,7 @@ int main(int argc, char **argv) {
     build_directory_tests(&a, rig, &passed, &failed);
     rig_test_cases(&a, rig, &passed, &failed);
     report("rig test, stopped, stops its test program", rig_test_stopped_test(&a, rig), &passed, &failed);
+    report("rig test modules/Testing runs Testing's own tests", testing_own_tests_test(&a, rig), &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     bindings_case_tests(&a, rig, &passed, &failed, &skipped);
