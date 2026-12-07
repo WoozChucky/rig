@@ -7,6 +7,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <corecrt_startup.h>  // _configure_wide_argv
+#include <locale.h>           // setlocale, _configthreadlocale, for os_c_locale_for_run and the others
 #include <process.h>          // _cexit, for os_exit_through_ucrtbase
 #include <signal.h>           // signal and SIGABRT, for os_flush_streams_on_crash
 #include <stdlib.h>           // __p___argc, __p___wargv; _set_invalid_parameter_handler, for os_flush_streams_on_crash
@@ -1375,6 +1376,41 @@ void os_after_c_call() {
         *error_number = saved;
     }
     SetLastError(last_error);
+}
+
+// _DISABLE_PER_THREAD_LOCALE makes the thread follow the global locale
+// again, which the thread's C functions read from then on, and which
+// setlocale on the thread then changes.
+void os_c_locale_for_run() {
+    _configthreadlocale(_DISABLE_PER_THREAD_LOCALE);
+}
+
+// _ENABLE_PER_THREAD_LOCALE gives the thread a locale of its own, from
+// then on apart from the global one, but starting as a copy of it: the
+// run's locale. setlocale, on the thread now, makes that copy "C".
+void os_c_locale_for_compiler() {
+    _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
+    setlocale(LC_ALL, "C");
+}
+
+// The global locale is reached by turning the thread's own off for a
+// moment. ucrtbase.dll's setlocale is looked up once (os_find_c_function),
+// and skipped when it can't be found; its locale there is the global one,
+// as nothing but a run's own call of ucrtbase.dll's _configthreadlocale
+// gives the thread one of its own there. A query comes before each change,
+// so an interpreter whose runs left the locale "C", as most do, changes
+// nothing.
+void os_c_locale_reset() {
+    static char *(*ucrt_setlocale)(int, const char *) =
+        (char *(*)(int, const char *))os_find_c_function(str("setlocale"));
+    _configthreadlocale(_DISABLE_PER_THREAD_LOCALE);
+    const char *now = setlocale(LC_ALL, nullptr);
+    if (!now || strcmp(now, "C") != 0) setlocale(LC_ALL, "C");
+    if (ucrt_setlocale) {
+        now = ucrt_setlocale(LC_ALL, nullptr);
+        if (!now || strcmp(now, "C") != 0) ucrt_setlocale(LC_ALL, "C");
+    }
+    _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
 }
 
 // LoadLibraryW of a relative path with a directory in it searches the

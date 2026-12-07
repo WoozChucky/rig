@@ -295,7 +295,9 @@ static void lex_number(Lexer *l, Position pos, s64 start) {
     // (rounding to the nearest double). It needs a zero-terminated copy
     // without the '_'s; the arena's memory is zeroed, so the zero after the
     // copy is already there. strtod takes '.' as the decimal point because
-    // Rig never changes the C locale (in a Portuguese one it would be ',').
+    // the compiler's own code always runs in the "C" locale, whatever a
+    // #run sets (os_c_locale_for_compiler, spec 10.8); in a Portuguese one
+    // it would be ','.
     String text = string_slice(l->text, start, l->at - start);
     char *copy = (char *)arena_alloc(l->arena, (u64)text.count + 1, 1);
     s64 n = 0;

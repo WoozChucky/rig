@@ -1,0 +1,5 @@
+#run: starts with MB_CUR_MAX 1
+#run: strtod reads localeconv's decimal point: yes
+#run: snprintf writes it: yes
+#run: mblen reads é as 2 bytes
+#run: mbrtowc reads é as 2 bytes

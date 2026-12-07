@@ -1,0 +1,29 @@
+// A build program's C locale stays its own (spec 7.9, 10.8, issue #273).
+// Its #run sets a comma locale and a UTF-8 one, then makes a workspace:
+// the workspace is a separate compilation, read in "C" (its float
+// literals, 1.5 and 0.25, are read with a point), and its own #runs start
+// in "C", as its program does, whatever the build program set.
+#import "Compiler";
+
+setlocale :: (category: s32, locale: *u8) -> *u8 #foreign libc;
+
+#if OS == .WINDOWS {
+    LC_ALL :: 0;
+    LC_CTYPE :: 2;
+    COMMA :: "de-DE";
+    UTF8 :: ".UTF-8";
+} else {
+    LC_ALL :: 6;
+    LC_CTYPE :: 0;
+    COMMA :: "de_DE.UTF-8";
+    UTF8 :: "C.UTF-8";
+}
+
+#run {
+    // On Linux without de_DE.UTF-8 installed the first fails, and the
+    // second still shows a leak, as MB_CUR_MAX 6.
+    setlocale(LC_ALL, COMMA);
+    setlocale(LC_CTYPE, UTF8);
+    w := create_workspace("half");
+    add_build_file(w, "half.rig");
+}

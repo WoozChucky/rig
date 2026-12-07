@@ -22,16 +22,30 @@
 // around each call of C that isn't in this table (os_before_c_call).
 //
 // The table is C17's list, written once from the standard, not generated:
-// every function of <stdio.h>, <stdlib.h>, <string.h>, <math.h>, <ctype.h>
-// and <time.h> (7.21, 7.22, 7.24, 7.12, 7.4, 7.27), but the ones C defines
-// only as macros (math.h's isnan and signbit, ...), which have no address,
-// and aligned_alloc, which UCRT doesn't have. gets is gone since C11. div,
-// ldiv and lldiv return a struct, which a foreign procedure takes back by
-// value as C does (Rig's spec, 7.6): on Windows, the 8-byte div_t and
-// ldiv_t in rax (a long is 32 bits there), the 16-byte lldiv_t through a
-// pointer the caller passes, as the thunk calls them (thunk.h). The v...
-// functions can be called from Rig too: their va_list is, on Windows, a
-// pointer to 8-byte argument slots, which a Rig program can build itself.
+// every function of <stdio.h>, <stdlib.h>, <string.h>, <math.h>, <ctype.h>,
+// <time.h> and <locale.h> (7.21, 7.22, 7.24, 7.12, 7.4, 7.27, 7.11), but
+// the ones C defines only as macros (math.h's isnan and signbit, ...),
+// which have no address, and aligned_alloc, which UCRT doesn't have. gets
+// is gone since C11. div, ldiv and lldiv return a struct, which a foreign
+// procedure takes back by value as C does (Rig's spec, 7.6): on Windows,
+// the 8-byte div_t and ldiv_t in rax (a long is 32 bits there), the
+// 16-byte lldiv_t through a pointer the caller passes, as the thunk calls
+// them (thunk.h). The v... functions can be called from Rig too: their
+// va_list is, on Windows, a pointer to 8-byte argument slots, which a Rig
+// program can build itself.
+//
+// <locale.h> is the compiler's own too, as its locale is the one the
+// table's strtod, printf, isalpha and mblen read (spec 10.8, issue #273).
+// But setlocale isn't the compiler's alone: it is interp_setlocale, which
+// sets ucrtbase.dll's locale as well, so that ucrtbase.dll's own
+// functions, which aren't in the table (<wchar.h>'s mbrtowc and wcstod,
+// <wctype.h>'s), and a library's C follow the same locale, as they all do
+// in the built program, whose one C runtime is ucrtbase.dll. Microsoft's
+// own, _wsetlocale, _configthreadlocale, _create_locale and the functions
+// that take a _locale_t, aren't C17's and stay ucrtbase.dll's alone: a
+// locale _wsetlocale sets reaches only ucrtbase.dll's functions. The
+// compiler's own work never sees the locale a run sets: it runs in a "C"
+// of its thread's own between runs (os_c_locale_for_compiler).
 //
 // Three more aren't C17's functions but UCRT's behind C17's macros, which
 // a Rig program can only reach by calling them: __acrt_iob_func, which
@@ -68,8 +82,28 @@ struct Interp_C_Function {
 #ifdef _WIN32
 
 #include <ctype.h>
+#include <locale.h>
 #include <math.h>
 #include <time.h>
+
+// setlocale as interpreted code calls it (see the top): the compiler's
+// own, which sets the locale the table's functions read, then, when that
+// worked and it was a change, not a query (a null locale), ucrtbase.dll's,
+// with the same arguments, so that ucrtbase.dll's functions and a
+// library's C follow it too. Both runtimes take the same names and give
+// each other's composite strings back, so the second call fails only when
+// the first did, and then isn't made; should ucrtbase.dll alone refuse a
+// name, its locale stays as it was. The compiler's result is returned: it
+// names the locale the table's functions read, as a later query, which
+// only the compiler's answers, does. ucrtbase.dll's setlocale is looked up
+// once (os_find_c_function), and skipped when it can't be found.
+static char *interp_setlocale(int category, const char *locale) {
+    static char *(*ucrt_setlocale)(int, const char *) =
+        (char *(*)(int, const char *))os_find_c_function(str("setlocale"));
+    char *result = setlocale(category, locale);
+    if (result && locale && ucrt_setlocale) ucrt_setlocale(category, locale);
+    return result;
+}
 
 // A function C++ overloads (<math.h>'s for float and long double; abs and
 // div for long; memchr and strchr, ..., for const), taken with C's own
@@ -157,6 +191,10 @@ static const Interp_C_Function INTERP_C_FUNCTIONS[] = {
     INTERP_C(isalnum), INTERP_C(isalpha), INTERP_C(isblank), INTERP_C(iscntrl), INTERP_C(isdigit), INTERP_C(isgraph),
     INTERP_C(islower), INTERP_C(isprint), INTERP_C(ispunct), INTERP_C(isspace), INTERP_C(isupper),
     INTERP_C(isxdigit), INTERP_C(tolower), INTERP_C(toupper),
+
+    // <locale.h> (7.11): setlocale is a wrapper that sets ucrtbase.dll's
+    // locale too (interp_setlocale).
+    {"setlocale", (void *)&interp_setlocale}, INTERP_C(localeconv),
 
     // <time.h> (7.27)
     INTERP_C(clock), INTERP_C(difftime), INTERP_C(mktime), INTERP_C(time), INTERP_C(timespec_get), INTERP_C(asctime),

@@ -6,6 +6,7 @@
 #include <dlfcn.h>  // dlopen, dlsym, dlinfo, dladdr1: os_find_c_function, os_load_library, os_library_function
 #include <errno.h>
 #include <fcntl.h>
+#include <locale.h>  // setlocale, newlocale and uselocale, for os_c_locale_for_run and the others
 #include <poll.h>
 #include <pthread.h>
 #include <spawn.h>
@@ -997,6 +998,27 @@ bool os_before_c_call(const void *) {
 
 // Never called: os_before_c_call is always false here.
 void os_after_c_call() {}
+
+// LC_GLOBAL_LOCALE makes the thread follow the global locale again, the
+// one setlocale sets.
+void os_c_locale_for_run() {
+    uselocale(LC_GLOBAL_LOCALE);
+}
+
+// The thread's own "C", made once and kept for the process's life:
+// newlocale of "C" fails only when it can't allocate.
+void os_c_locale_for_compiler() {
+    static locale_t c_locale = newlocale(LC_ALL_MASK, "C", (locale_t)0);
+    if (c_locale) uselocale(c_locale);
+}
+
+// setlocale changes the global locale whatever the thread uses, and a
+// thread with a locale of its own keeps it. The query is the global
+// locale's name too.
+void os_c_locale_reset() {
+    const char *now = setlocale(LC_ALL, nullptr);
+    if (!now || strcmp(now, "C") != 0) setlocale(LC_ALL, "C");
+}
 
 // dlopen takes a name with a slash in it as a path, from the current
 // directory, and searches for any other as the dynamic loader searches

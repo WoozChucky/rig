@@ -1,0 +1,18 @@
+// The workspace's program (build.rig): its #run says the locale it starts
+// in, and main prints the float literals the compiler read.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+Lconv :: struct { decimal_point: *u8; }
+localeconv :: () -> *Lconv #foreign libc;
+
+#if OS == .WINDOWS {
+    mb_cur_max :: () -> s32 #foreign libc "___mb_cur_max_func";
+} else {
+    mb_cur_max :: () -> u64 #foreign libc "__ctype_get_mb_cur_max";
+}
+
+HALF :: 1.5;
+QUARTER :: cast(float32) 0.25;
+
+#run printf("half's #run: decimal point '%s', MB_CUR_MAX %d\n", localeconv().decimal_point, cast(s32) mb_cur_max());
+
+main :: () { printf("%g %g\n", HALF, cast(float64) QUARTER); }
