@@ -1653,16 +1653,17 @@ static bool test_module_is_given(Compilation *c, const Test_Target *target, Stri
 }
 
 // rig test's steps on c, in order, for `target`, its tests filtered by
-// `filter` (when given): the program is loaded as rig build loads it, the
-// tests collected (test_collect), and, when there are any, the made main
-// added (test_add_main) and the program checked, built to
-// .build/NAME-test (NAME the main file's, or the module's), and run in the
-// current directory with the filter as its only argument; its status is
-// rig test's (0, 1, 101). It writes to rig's own stdout and
-// stderr as it goes (os_run_attached). A load error stops it as rig build's
-// does, and so does a program with errors (1). No tests: said, nothing is built, status 0.
-// A Testing that test_add_main couldn't use leaves the checker's error,
-// or, if it finds none, status 1.
+// `filter` (when given): the program is loaded as rig build loads it, a
+// build program refused, the tests collected (test_collect), and, when
+// there are any, the made main added (test_add_main); the program checked,
+// and, with tests, built to .build/NAME-test (NAME the main file's, or the
+// module's), and run in the current directory with the filter as its only
+// argument; its status is rig test's (0, 1, 101). It writes to rig's own
+// stdout and stderr as it goes (os_run_attached). A load error stops it as
+// rig build's does, and so does a program with errors (1), tests or not.
+// No tests: said once it has checked, nothing is built, status 0. A
+// Testing that test_add_main couldn't use leaves the checker's error, or,
+// if it finds none, status 1.
 static int test_steps(Compilation *c, const Test_Target *target, String given, String filter, bool have_filter,
                       bool bounds_checks, Array<String> links, Array<String> dynamic) {
     Arena *a = c->arena;
@@ -1670,14 +1671,31 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
     if (!compilation_load(c, target->path, false, {}, {}, target->is_module ? &target->text : nullptr)) return 1;
     s32 only_scope = -1;  // a module's: its tests alone
     if (target->is_module && !test_module_is_given(c, target, given, &only_scope)) return 1;
+    // A build program (spec 7.9) builds other programs and is none itself:
+    // made into a test program, its #runs couldn't make its workspaces, and
+    // nothing would build them. Asked before the made main is added, which
+    // would make it an ordinary program (ast_is_build_program); not when
+    // the loader found errors, which may be why it has no main, and which
+    // the check below says instead.
+    if (!target->is_module && !c->d.error_count && ast_is_build_program(c->tree)) {
+        fprintf(stderr, "rig: error: '" STR_FMT "' is a build program; rig test tests programs and modules\n",
+                STR_ARG(given));
+        return 1;
+    }
     Array<Test_Entry> tests = test_collect(c->tree, &c->project, &c->d, a, only_scope);
-    if (!tests.count) {
-        array_free(&tests);
-        // Errors in what was loaded may be why there are none.
-        if (c->d.error_count) {
-            compilation_print(c);
-            return 1;
-        }
+    bool any = tests.count > 0;
+    // The checker asks rig test's program for no main, made or not (spec
+    // 7.4). With no tests it is checked as rig build checks it, its own main
+    // where it starts, so that a program with errors is said to have them
+    // (1), not to have no tests.
+    c->tree->test_program = true;
+    bool made = any && test_add_main(c->tree, tests, &c->d, a);
+    array_free(&tests);
+    if (!compilation_check(c)) {
+        compilation_print(c);
+        return 1;
+    }
+    if (!any) {
         if (target->is_module) {
             printf("rig test: no tests in module " STR_FMT "\n", STR_ARG(target->module_name));
         } else {
@@ -1685,14 +1703,6 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
         }
         fflush(stdout);
         return 0;
-    }
-    // The checker asks rig test's program for no main, made or not (spec 7.4).
-    c->tree->test_program = true;
-    bool made = test_add_main(c->tree, tests, &c->d, a);
-    array_free(&tests);
-    if (!compilation_check(c)) {
-        compilation_print(c);
-        return 1;
     }
     if (!made) return 1;
     String name = target->is_module ? target->module_name : program_name(target->path);
@@ -1731,14 +1741,15 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
 // takes the last three. TARGET is a .rig file, a program's main file, or a
 // directory with a module.rig, or such a module.rig: that module, tested
 // through an import of it (test_target_of_module). The filter is any other
-// word, once, and goes to the test program as it is. Returns the exit code;
-// 2 with the usage for a malformed line (no target, a second filter,
-// --no-bounds-checks twice, --link or --dynamic with no name or an empty
-// one, or --stdin-for), and 2 with a message of its own for -o and --quiet,
-// which a test has no use for: the program is written to .build, and rig
-// test prints no report. Then each --link file must be readable (exit 1).
-// A target that is neither a .rig file nor a directory is refused (1). The
-// rest is test_steps.
+// word not starting with '-', once, and goes to the test program as it is.
+// Returns the exit code; 2 with the usage for a malformed line (no target,
+// a second filter, --no-bounds-checks twice, --link or --dynamic with no
+// name or an empty one, or any other word starting with '-', --stdin-for or
+// --verbose say, which no target or filter does), and 2 with a message of
+// its own for -o and --quiet, which a test has no use for: the program is
+// written to .build, and rig test prints no report. Then each --link file
+// must be readable (exit 1). A target that is neither a .rig file nor a
+// directory is refused (1). The rest is test_steps.
 int command_test(Arena *a, Array<String> words, void (*print_usage)()) {
     String target_word = {}, filter = {};
     bool have_target = false, have_filter = false, bounds_checks = true;
@@ -1758,7 +1769,10 @@ int command_test(Arena *a, Array<String> words, void (*print_usage)()) {
             }
         } else if (string_eq(word, str("--no-bounds-checks")) && bounds_checks) {
             bounds_checks = false;
-        } else if (string_eq(word, str("--no-bounds-checks")) || string_eq(word, str("--stdin-for"))) {
+        } else if (word.count && word.data[0] == '-') {
+            // --no-bounds-checks twice, or a word that is no option of rig
+            // test's, rig check's --stdin-for, say, or a misspelt one: never
+            // a target or a filter, which would only hide the mistake.
             print_usage();
             status = 2;
         } else if (!have_target) {

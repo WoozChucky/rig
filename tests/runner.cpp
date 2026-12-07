@@ -4083,6 +4083,11 @@ static const Command_Case COMMAND_CASES[] = {
      "rig: error: rig test takes no -o\n"},
     {"rig test with --quiet", {"test", "tests/test/pass/main.rig", "--quiet"}, 2,
      "rig: error: rig test takes no --quiet\n"},
+    // A word starting with '-' that is no option of rig test's is neither
+    // the target nor the filter.
+    {"rig test with rig check's --stdin", {"test", "--stdin"}, 2, WHOLE_USAGE},
+    {"rig test with an unknown option for the filter", {"test", "tests/test/pass/main.rig", "--verbose"}, 2,
+     WHOLE_USAGE},
     {"rig test of a target that is neither a .rig file nor a directory",
      {"test", "VERSION"},
      1,

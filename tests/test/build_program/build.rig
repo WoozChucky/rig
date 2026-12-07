@@ -1,0 +1,20 @@
+// A build program (spec 7.9) with a test: rig test refuses it, as it
+// builds other programs and is none itself.
+#import "Compiler";
+#import "Testing";
+
+output_name :: () -> string {
+    return "hello";
+}
+
+test_output_name :: (t: *Test_State) #test {
+    expect_equal(t, output_name(), "hello");
+}
+
+#run {
+    w := create_workspace("hello");
+    o := get_build_options(w);
+    o.output_name = output_name();
+    set_build_options(w, o);
+    add_build_file(w, "hello.rig");
+}
