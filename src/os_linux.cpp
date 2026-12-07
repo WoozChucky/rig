@@ -691,8 +691,9 @@ static int stop_signal = 0;
 // signal is passed on to the program, so the program stops when rig is
 // stopped (by an editor ending its task, a CI's timeout, the terminal
 // closing), rather than running on, a hung test forever, holding the
-// output rig was given. rig then ends when the program does, with its
-// status. Async-signal-safe: atomics and kill.
+// output rig was given. rig then ends when the program does: by the
+// signal, when that ended the program, otherwise with its status.
+// Async-signal-safe: atomics and kill.
 static void pass_on_stop(int signal) {
     __atomic_store_n(&stop_signal, signal, __ATOMIC_SEQ_CST);
     int program = __atomic_load_n(&attached_program, __ATOMIC_SEQ_CST);
@@ -735,15 +736,25 @@ bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
         int early = __atomic_load_n(&stop_signal, __ATOMIC_SEQ_CST);
         if (early) kill(pid, early);
     }
+    // The program is waited for without being reaped (WNOWAIT), and only
+    // reaped once the handler can no longer pass a signal on to it: until
+    // then its process id is its own, never another process's.
     int status = 0;
     bool waited = true;
-    while (!spawn_error && waitpid(pid, &status, 0) < 0) {
+    siginfo_t ended;
+    while (!spawn_error && waitid(P_PID, (id_t)pid, &ended, WEXITED | WNOWAIT) < 0) {
         if (errno != EINTR) {
             waited = os_fail();
             break;
         }
     }
     __atomic_store_n(&attached_program, 0, __ATOMIC_SEQ_CST);
+    while (!spawn_error && waited && waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            waited = os_fail();
+            break;
+        }
+    }
     for (int i = 0; i < 3; i++) {
         if (handled[i]) sigaction(stops[i], &before[i], nullptr);
     }
@@ -752,6 +763,18 @@ bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
         return false;
     }
     if (!waited) return false;
+    // The program ended by the signal that stopped this process, passed
+    // on: this process ends by it too, as it would have with no program to
+    // pass it on to, so what started it sees it stopped, not ended with a
+    // status of its own (a shell running rig test in a loop stops at
+    // Ctrl-C, rather than going on with the next).
+    int stop = __atomic_load_n(&stop_signal, __ATOMIC_SEQ_CST);
+    if (stop && WIFSIGNALED(status) && WTERMSIG(status) == stop) {
+        fflush(stdout);
+        fflush(stderr);
+        signal(stop, SIG_DFL);
+        raise(stop);
+    }
     *exit_code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
     return true;
 }

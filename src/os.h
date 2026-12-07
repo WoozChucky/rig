@@ -217,8 +217,9 @@ bool os_run(Arena *a, Array<String> argv, Process_Result *result);
 // Ctrl+Break at the console, which reaches the program too, is left to it
 // (this process ends when it does); on Linux SIGINT, SIGTERM and SIGHUP are
 // passed on to it while it runs (a SIGKILL can't be: an editor ends this
-// process's group, which the program is in). False only when the program
-// couldn't be started.
+// process's group, which the program is in), and when the one passed on
+// ends it, this process ends by that signal too, and doesn't return. False
+// only when the program couldn't be started.
 bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code);
 
 // The program's arguments, argv[0] included, as UTF-8. On Linux that's

@@ -5099,9 +5099,10 @@ static void pause_for(int milliseconds) {
 // test is running, as an editor stops a task or a CI its job: on Windows
 // rig alone is ended (TerminateProcess), on Linux it's sent SIGTERM. The
 // test program must end with it, within 10 seconds (spec 10.1), not run on
-// forever, and rig must end too. rig's output goes to the null device.
-// Whatever is left running when it fails is ended here, so a failure
-// leaves nothing behind. {} when
+// forever, and rig must end too; on Linux by SIGTERM, which it passed on
+// and which ended the program, so what started it sees it stopped (spec
+// 10.1). rig's output goes to the null device. Whatever is left running
+// when it fails is ended here, so a failure leaves nothing behind. {} when
 // it holds, otherwise why not.
 static String rig_test_stopped_test(Arena *a, String rig) {
     String dir = str(".build/tests/test_stopped");
@@ -5202,6 +5203,15 @@ static String rig_test_stopped_test(Arena *a, String rig) {
         } else if (rig_running()) {
             why = str("rig test ran on when it was stopped, though its test program had ended");
         }
+#ifndef _WIN32
+        else if (WIFEXITED(rig_status)) {
+            why = string_printf(a, "rig test exited with %d, rather than end by the SIGTERM that ended its program",
+                                WEXITSTATUS(rig_status));
+        } else if (WIFSIGNALED(rig_status) && WTERMSIG(rig_status) != SIGTERM) {
+            why = string_printf(a, "rig test ended by signal %d, rather than by the SIGTERM that ended its program",
+                                WTERMSIG(rig_status));
+        }
+#endif
     }
     // Only after a failure, so a process id that has ended is never
     // used.
