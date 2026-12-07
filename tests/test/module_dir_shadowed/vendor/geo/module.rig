@@ -1,0 +1,6 @@
+// Not the module 'geo' this project finds: modules/geo is.
+#import "Testing";
+
+test_vendored :: (t: *Test_State) #test {
+    expect(t, true);
+}

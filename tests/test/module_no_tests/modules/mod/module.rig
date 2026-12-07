@@ -1,0 +1,4 @@
+// A module with no tests.
+double :: (x: int) -> int {
+    return 2 * x;
+}

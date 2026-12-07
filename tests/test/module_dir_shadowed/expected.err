@@ -1,0 +1,1 @@
+rig: error: 'vendor/geo' isn't the module 'geo' this project finds; that is '@PROJECT@/modules/geo'

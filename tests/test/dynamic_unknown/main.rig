@@ -1,0 +1,9 @@
+#import "Testing";
+
+// --dynamic means what it means to rig build: a name that is no library of
+// the program is refused.
+test_x :: (t: *Test_State) #test {
+    expect(t, true);
+}
+
+main :: () {}

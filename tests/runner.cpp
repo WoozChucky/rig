@@ -91,13 +91,15 @@
 // in the order given, an object's name starting with '-', '@' or '/'
 // (link_order_test), twice, the libraries in either order; rig build of a
 // program whose #run calls a --link file's function, which the interpreter
-// can't find (link_not_at_compile_time_test); on Windows, rig build of a
-// program given C compiled hosted against the Windows SDK's headers, not
-// as a NAME.c is (sdk_compile_command), which defines the functions of
-// the printf family it calls and the options functions as COMDATs, as the
-// runtime's are: it links though the program calls functions of the
-// family the C doesn't define, and C and the program share one set of
-// options, which the start-up sets (sdk_stdio_test), twice, the C as an
+// can't find (link_not_at_compile_time_test); rig test of a program whose
+// test calls a --link file's function (link_for_rig_test_test); on
+// Windows, rig build of a program given C compiled hosted against the
+// Windows SDK's headers, not as a NAME.c is (sdk_compile_command), which
+// defines the functions of the printf family it calls and the options
+// functions as COMDATs, as the runtime's are: it links though the program
+// calls functions of the family the C doesn't define, and C and the
+// program share one set of options, which the start-up sets
+// (sdk_stdio_test), twice, the C as an
 // object and inside a static library; and bin/unit-tests --interpret of
 // one given two --c-library libraries, searched after the C library, in
 // the order given (c_libraries_test), twice too; and of one whose #run
@@ -1589,8 +1591,9 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
 }
 
 // `text` written to .build/tests/c-link/NAME, for link_order_test,
-// link_not_at_compile_time_test, sdk_stdio_test, c_libraries_test and
-// c_stack_overflow_test: its path, or {} with *why set.
+// link_not_at_compile_time_test, link_for_rig_test_test, sdk_stdio_test,
+// c_libraries_test and c_stack_overflow_test: its path, or {} with *why
+// set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
     os_make_directory(str(".build/tests/c-link"));
     String path = string_printf(a, ".build/tests/c-link/%s", name);
@@ -1757,6 +1760,47 @@ static String link_not_at_compile_time_test(Arena *a, String rig) {
         return string_printf(a, "exit code " STR_FMT " and %lld bytes on stdout, expected 1 and none",
                              STR_ARG(exit_code_text(a, ran.exit_code)), (long long)ran.out.count);
     }
+    return {};
+}
+
+// rig test, in .build/tests/c-link, of a program whose test calls
+// rig_test_link_for_test, from the object for_test.obj (.o on Linux) given
+// with --link: the test program links it, as rig build's program would
+// (spec 10.1), and the test passes. {} when it does, otherwise why not.
+static String link_for_rig_test_test(Arena *a, String rig) {
+    String why = {};
+    String c = c_link_file(a, "for_test.c", "int rig_test_link_for_test(int x) { return x * 3; }\n", &why);
+    c_link_file(a, "linked_test.rig",
+                "#import \"Testing\";\n"
+                "rig_test_link_for_test :: (x: s32) -> s32 #foreign libc;\n"
+                "test_linked :: (t: *Test_State) #test { expect_equal(t, rig_test_link_for_test(14), 42); }\n"
+                "main :: () { }\n",
+                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, c, &clang);
+    if (why.count) return why;
+    String object = string_printf(a, "for_test%s", OBJ);
+    why = c_build_step(a, "clang",
+                       c_compile_command(a, clang, c, "", false, string_printf(a, ".build/tests/c-link/" STR_FMT,
+                                                                                STR_ARG(object))));
+    if (why.count) return why;
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("test"));
+    array_add(&argv, str("linked_test.rig"));
+    array_add(&argv, str("--link"));
+    array_add(&argv, object);
+    Process_Result ran = {};
+    bool started = run(a, argv, str(".build/tests/c-link"), &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    if (ran.exit_code != 0 || ran.err.count) {
+        return with_stderr(a, string_printf(a, "rig test exited with " STR_FMT, STR_ARG(exit_code_text(a, ran.exit_code))),
+                           ran.err);
+    }
+    String expected = str("test_linked ... PASS (1 check)\n\n1 passed, 0 failed, 0 skipped\n");
+    if (!string_eq(ran.out, expected)) return first_difference(a, "stdout", expected, ran.out);
     return {};
 }
 
@@ -2742,7 +2786,7 @@ static String expect_no_lock_above(Arena *a, String dir);
 // words of NAME/args. Its exit code, stdout and stderr must be NAME's
 // expected.exit, expected.out and expected.err, and each executable
 // expected.built names, one a line, with the host's suffix added, must be in
-// the copy's .build. A case with no rig.lock of its own, a module's
+// the copy's .build; with no expected.built, the copy must have no .build. A case with no rig.lock of its own, a module's
 // directory tested without one say, isn't run when a directory above the
 // copy has one (expect_no_lock_above): rig would find that one, and the
 // case would test another project. {} when it all holds, otherwise why not.
@@ -2792,6 +2836,12 @@ static String rig_test_case(Arena *a, String rig, String name) {
     for (s64 i = 0; i < executables.count && !why.count; i++) {
         String path = string_printf(a, STR_FMT "/.build/" STR_FMT "%s", STR_ARG(dir), STR_ARG(executables[i]), EXE);
         if (!os_file_exists(path)) why = string_printf(a, "rig test didn't write " STR_FMT, STR_ARG(path));
+    }
+    // With nothing expected built, nothing is: no tests, a refused target
+    // or a program with errors leaves no .build (spec 10.1).
+    String build = string_printf(a, STR_FMT "/.build", STR_ARG(dir));
+    if (!why.count && !executables.count && os_file_exists(build)) {
+        why = string_printf(a, "rig test made " STR_FMT ", and the case has no expected.built", STR_ARG(build));
     }
     array_free(&executables);
     return why;
@@ -12382,6 +12432,7 @@ int main(int argc, char **argv) {
     report("rig build links two static libraries in the other order", link_order_test(&a, rig, true), &passed,
            &failed);
     report("a #run can't call a function of a --link file", link_not_at_compile_time_test(&a, rig), &passed, &failed);
+    report("rig test links a --link file into the test program", link_for_rig_test_test(&a, rig), &passed, &failed);
 #ifdef _WIN32
     report("a C object built with the Windows SDK's headers shares printf and its options with the program",
            sdk_stdio_test(&a, rig, false), &passed, &failed);

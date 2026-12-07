@@ -1,0 +1,17 @@
+#import "Testing";
+
+// With --no-bounds-checks the test program indexes unchecked, as rig build
+// --no-bounds-checks would: a[3] reads the field after the array.
+Pair :: struct {
+    a: [3]int;
+    b: int;
+}
+
+test_past_the_end :: (t: *Test_State) #test {
+    p: Pair;
+    p.b = 7;
+    i := 3;
+    expect_equal(t, p.a[i], 7);
+}
+
+main :: () {}
