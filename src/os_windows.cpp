@@ -840,7 +840,15 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
             CloseHandle(job);
             job = nullptr;
         }
-        ResumeThread(process.hThread);
+        // Left suspended, the program would never run: it's ended, and
+        // couldn't be started.
+        if (ResumeThread(process.hThread) == (DWORD)-1) {
+            os_fail();
+            TerminateProcess(process.hProcess, 1);
+            CloseHandle(process.hProcess);
+            CloseHandle(process.hThread);
+            started = FALSE;
+        }
     }
     // The parent's copies of the write ends must close, or the read ends
     // never see the end of the stream. Likewise its copy of the stdin
@@ -987,7 +995,16 @@ bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
             CloseHandle(job);
             job = nullptr;
         }
-        ResumeThread(process.hThread);
+        // Left suspended, the program would never run, nor end: it's
+        // ended, and couldn't be run.
+        if (ResumeThread(process.hThread) == (DWORD)-1) {
+            os_fail();
+            TerminateProcess(process.hProcess, 1);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            if (job) CloseHandle(job);
+            return false;
+        }
     }
     CloseHandle(process.hThread);
     SetConsoleCtrlHandler(leave_stop_to_program, TRUE);
