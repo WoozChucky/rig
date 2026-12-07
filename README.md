@@ -92,6 +92,7 @@ total 20, dearest: cheese
 - **Operators for your own types:** `operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }` on structs, unions and enums, generic ones too, with `#symmetric` for either order.
 - **Code run while compiling:** `#run` runs Rig code in the compiler, and a `build.rig` written in Rig takes the place of a build script.
 - **Checked by default:** bounds, null pointers, division by zero and checked casts stop the program with its file, line and column. Integers wrap and variables start zeroed: no undefined behaviour.
+- **Tests:** a procedure marked `#test` is run by `rig test`, which builds the tests of a program or a module into a program of their own and reports them, with a `Testing` module of checks that ships with Rig. `rig build` leaves them out of the executable.
 - **Programs and modules:** several files with `#load`, modules with `#import` and scopes of their own, a project's own `modules/`, conditional compilation with `#if`.
 - **Libraries:** `rig get https://github.com/OWNER/REPO@TAG` locks a library and its own dependencies in `rig.lock` by their files' checksums, `rig fetch` fills the cache over HTTPS, `rig vendor` copies them into the project, and builds stay offline. The first libraries in repositories of their own are [rig-json](https://github.com/WoozChucky/rig-json), for JSON, and [rig-utf8](https://github.com/WoozChucky/rig-utf8), which it uses.
 - **Memory under control:** allocators, an implicit context, temporary storage, resizable arrays, and a memory debugger in Basic.
@@ -141,6 +142,22 @@ build :: () {
 ```
 
 Then run `rig build` with no file, in that folder. It runs `build.rig`'s `#run`, which makes a workspace, a program to build, with `hello.rig` as its file, and then builds it, optimised, as `greeter` (`greeter.exe` on Windows). Since `build.rig` is ordinary Rig, it can build several programs, call C to copy files, or fail the build with `exit(1)`. Section 7.9 of [the specification](docs/rig-spec.md) has the rest.
+
+### Testing
+
+A procedure that takes a `*Test_State` and is marked `#test` is a test. Save this as `add.rig`:
+
+```rig
+#import "Testing";
+
+add :: (a: int, b: int) -> int { return a + b; }
+
+test_add :: (t: *Test_State) #test {
+    expect_equal(t, add(2, 2), 4);
+}
+```
+
+Then `rig test add.rig` builds the program's tests into `.build/add-test` and runs them, one line each and a summary, with exit status 0 when every test passed, 1 when one failed, and 101 when one crashed. A second word, `rig test add.rig add`, runs only the tests whose names contain it, and `rig test modules/geo` tests one module of a project. `rig build` checks the tests and leaves them out of the executable, and the program needs no `main`. Sections 7.14 and 10.1 of [the specification](docs/rig-spec.md) have the rest.
 
 ### Building the compiler
 
