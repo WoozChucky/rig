@@ -1,0 +1,37 @@
+// Workspaces that would write where an earlier one wrote (spec 7.9): each
+// fails once its program has checked, before its top-level #runs run,
+// naming the earlier workspace, which stays built; rig exits 1. Second's
+// output, ./same, is first's same by another spelling. Fourth's first
+// file, sub/one.rig, has the name of third's, one.rig, and neither has an
+// output name, so both would be one. Upper's SAME is first's same on
+// Windows, where a name's case doesn't matter, and another file on Linux,
+// where it builds. Pdb's program y.pdb would be debugged's PDB on Windows;
+// Linux writes no PDB, and it builds there. Other's sub/same is a file of
+// its own. Broken passes the check, its output z being nobody's yet, and
+// then its top-level #run fails, so it wrote nothing. Unlinked passes it
+// too, and gets past its #runs, but its link fails, as it calls a C
+// function no library has: a workspace that failed keeps no files, however
+// far it got, so after, writing z, builds.
+#import "Compiler";
+
+ws :: (name: string, output: string, file: string) {
+    w := create_workspace(name);
+    o := get_build_options(w);
+    o.output_name = output;
+    set_build_options(w, o);
+    add_build_file(w, file);
+}
+
+#run {
+    ws("first", "same", "one.rig");
+    ws("second", "./same", "second.rig");
+    ws("third", "", "one.rig");
+    ws("fourth", "", "sub/one.rig");
+    ws("upper", "SAME", "two.rig");
+    ws("debugged", "y", "one.rig");
+    ws("pdb", "y.pdb", "two.rig");
+    ws("other", "sub/same", "two.rig");
+    ws("broken", "z", "broken.rig");
+    ws("unlinked", "z", "unlinked.rig");
+    ws("after", "z", "one.rig");
+}

@@ -1,0 +1,9 @@
+// Workspace unlinked's program (build.rig): it checks, so its files pass
+// the check against the earlier workspaces', and it has no top-level #run
+// to fail, but no library has rig_test_nowhere, so its link fails, and its
+// output z is free for after.
+rig_test_nowhere :: () -> s32 #foreign libc;
+
+main :: () {
+    rig_test_nowhere();
+}

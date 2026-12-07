@@ -27,16 +27,19 @@
 // and chooses each static or dynamic, --dynamic asking for dynamic ones
 // (choose_linking), and stops when one isn't found or its dynamic file can't
 // be linked as it is (a diagnostic), a --dynamic word is a mistake, or two
-// libraries would be copied as one name (exit 1).
+// libraries would be copied as one name (exit 1). It stops there too when a
+// file it would write would destroy another (written_clash): the executable
+// or the object written over a file the program links, a library's or a
+// --link file, or a library's copy over the executable or its PDB (exit 1).
 // Otherwise it lowers the program (without the bounds checks of a[i] with
-// --no-bounds-checks, spec 8.5). Lowering finds errors of its own, a call
-// of a #compiler procedure the program would make (spec 7.9), printed as
-// the others are, and then rig stops there too, writing no object (exit
-// 1). Preload's __runtime_error is no such error: each call of it is a
-// panic. Otherwise it makes the executable's directory if it isn't there,
-// with every directory above it that's missing, and stops when it can't
-// (exit 1), before anything is written. Then it has LLVM write the object
-// file .build/NAME.obj (Windows) or .build/NAME.o (Linux) in the current
+// --no-bounds-checks, spec 8.5). Lowering finds errors of its own, a call of
+// a #compiler procedure the program would make (spec 7.9), printed as the
+// others are, and then rig stops there too, writing no object (exit 1).
+// Preload's __runtime_error is no such error: each call of it is a panic.
+// Otherwise it makes the executable's directory if it isn't there, with
+// every directory above it that's missing, and stops when it can't (exit 1),
+// before anything is written. Then it has LLVM write the object file
+// .build/NAME.obj (Windows) or .build/NAME.o (Linux) in the current
 // directory, and links it, then each --link file in the order given (an
 // object or a static library of the user's: C the program's foreign
 // procedures call, spec 10.1), then the program's libraries in the order
@@ -45,10 +48,9 @@
 // library, a shared library whose SONAME isn't its file name and a system
 // library by its path, and any other shared library (no SONAME, or that
 // name) by name, as its copy in .build/libs/K), into OUTPUT, by default
-// NAME.exe or NAME in the current directory, NAME being FILE.rig's name
-// (the main file's) without its directory and .rig, and copies each
-// dynamic library of the program's own next to it (exit 0, or 1 when a
-// copy fails).
+// NAME.exe or NAME in the current directory, NAME being FILE.rig's name (the
+// main file's) without its directory and .rig, and copies each dynamic
+// library of the program's own next to it (exit 0, or 1 when a copy fails).
 //
 // The checker runs the program's expression #runs while it checks, where it
 // first needs their values (spec 7.8), in rig check too: what they print
@@ -70,22 +72,24 @@
 // through the Compiler module's procedures (compiler_module.h). A
 // workspace's libraries are chosen by the default rule and its build
 // options' dynamic names, judged as --dynamic's words are, and one whose
-// dynamic library would be copied where an earlier workspace copied a
-// different file, which its copy would replace, fails before its
-// top-level #runs run. A build program that made none is an error, at its
-// #import "Compiler" (or the #load that reached the module), and so is each
-// workspace with no files, at the call that made it (exit 1). Then each
-// workspace with files is built, in the order they were made, as a
-// compilation of its own, from its files to its executable, with the build
-// options it was given (build_workspace): its own globals, #runs and
-// diagnostics, printed when it ends. Its files, its .build and its
-// executable are relative to the build program's directory, not the current
-// one; one whose executable's path is a directory already fails before it
-// is loaded, so that is said even of one whose program would be a build
-// program. One that fails doesn't stop the others, but rig exits 1; any
-// other workspace whose program is itself a build program is an error in
-// the build program, at the call that made it, after its files' own errors,
-// a #load that failed, say.
+// program, PDB, library copy or object would replace a file an earlier
+// workspace that built wrote, its program, PDB or a library copy (but the
+// same library copied there again), fails before its top-level #runs run; so
+// does one whose program or object would be written over a file it links, or
+// a copy over its own program or PDB, as rig build's program would. A build
+// program that made none is an error, at its #import "Compiler" (or the
+// #load that reached the module), and so is each workspace with no files, at
+// the call that made it (exit 1). Then each workspace with files is built,
+// in the order they were made, as a compilation of its own, from its files
+// to its executable, with the build options it was given (build_workspace):
+// its own globals, #runs and diagnostics, printed when it ends. Its files,
+// its .build and its executable are relative to the build program's
+// directory, not the current one; one whose executable's path is a directory
+// already fails before it is loaded, so that is said even of one whose
+// program would be a build program. One that fails doesn't stop the others,
+// but rig exits 1; any other workspace whose program is itself a build
+// program is an error in the build program, at the call that made it, after
+// its files' own errors, a #load that failed, say.
 //
 // A rig build that succeeds ends with its report (spec 10.1,
 // build_report.h), on stdout, after everything the #runs printed: each
@@ -821,6 +825,13 @@ static const char *object_extension(Target t) {
     return t == TARGET_WINDOWS_X64 ? ".obj" : ".o";
 }
 
+// The object file rig writes for the program named `name`
+// (program_name's; for rig test's, with -test after it): .build/NAME.obj
+// on Windows, .build/NAME.o on Linux, from the current directory.
+static String object_path(Arena *a, String name) {
+    return string_printf(a, ".build/" STR_FMT "%s", STR_ARG(name), object_extension(target_host()));
+}
+
 // Writes `bytes` as the file `target`, a library's copy next to the
 // program. On Linux they're written beside it first and then renamed over
 // it (os_replace_file), as ld.lld writes the executable, so a copy an
@@ -991,64 +1002,317 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
 }
 
 // An ordinary program, checked and run, emitted and linked (emit_and_link)
-// in the current directory: its object .build/NAME.obj or .build/NAME.o,
-// then the files of `links`, then its `libraries`, into `executable`, the
-// path build_steps gave it (executable_path: -o's OUTPUT, by default
-// NAME.exe or NAME); returns the exit code. The object is named after
-// `name`, the program's.
+// in the current directory: its object .build/NAME.obj or .build/NAME.o
+// (object_path), then the files of `links`, then its `libraries`, into
+// `executable`, the path build_steps gave it (executable_path: -o's OUTPUT,
+// by default NAME.exe or NAME); returns the exit code. The object is named
+// after `name`, the program's.
 static int build_executable(Compilation *c, String name, String executable, bool bounds_checks,
                             Array<String> links, Array<Link_Library> libraries) {
-    Arena *a = c->arena;
-    Target target = target_host();
-    String object = string_printf(a, ".build/" STR_FMT "%s", STR_ARG(name), object_extension(target));
+    String object = object_path(c->arena, name);
     // Not optimised: rig build of a file never is (spec 10.2).
     return emit_and_link(c, bounds_checks, false, str(".build"), object, links, libraries, executable, {});
 }
 
-// A library a workspace that built copied beside its executable (spec
-// 7.9), kept in the build program's arena while the workspaces are built.
-struct Workspace_Copy {
-    String target;     // the copy's path (library_copy_target)
-    String file;       // the library's file, absolute, which it's a copy of
-    String workspace;  // the workspace's name, as given
+// What a file a program writes is (spec 7.9, 10.1): its executable, its
+// PDB beside it on Windows, a copy of one of its libraries beside it, or
+// its object in .build.
+enum Written_Kind { WRITTEN_PROGRAM, WRITTEN_PDB, WRITTEN_COPY, WRITTEN_OBJECT };
+
+// A file a program writes (program_writes). A workspace's are kept once it
+// has built, in the build program's arena while the workspaces are built,
+// so that no later workspace writes over them (written_clash), all but its
+// object: that is rig's own scratch file, which harms nothing replaced,
+// and two workspaces whose first files have one name share one object, one
+// after the other.
+struct Written_File {
+    Written_Kind kind;
+    String path;       // as the program writes it: the executable, link_pdb_path's, library_copy_target's, the object
+    String file;       // a copy's library file, absolute; {} for the others
+    String workspace;  // the workspace's name, as given; {} until it is kept
 };
 
-// Whether a library of `libraries`, a workspace's, would be copied beside
-// its executable `executable` to the path of an earlier workspace's copy,
-// in `copies`, from a different file: the copy would replace the earlier
-// one, whose program would then load the wrong library when it runs. The
-// paths are compared as load_same_file compares them, so the earlier copy,
-// which is there, is known by its file's id however either path is
-// written, and the files too: the same file copied there again is no
-// mistake. Nor is a library whose file is its copy's target, the earlier
-// copy itself linked where it is, which copy_libraries skips. The first
-// such copy is said in *error, without "rig: error: " and the workspace's
-// name, A being the earlier workspace's file:
-//   two libraries would be copied as 'out/libgreet.so': A, by workspace 'game', and B
-static bool workspace_copy_clash(Arena *a, Array<Workspace_Copy> copies, Array<Link_Library> libraries,
-                                 String executable, String *error) {
+// Kind k as a message says it: "program", "PDB", "library copy" or
+// "object".
+static const char *written_kind_name(Written_Kind k) {
+    if (k == WRITTEN_PROGRAM) return "program";
+    if (k == WRITTEN_PDB) return "PDB";
+    if (k == WRITTEN_OBJECT) return "object";
+    return "library copy";
+}
+
+// Whether a file of kind k is written into whatever file is at its path,
+// through a link there, and into a file that has other names too (a hard
+// link), rather than as a new file put at that name: LLVM opens the object
+// and writes it in place (LLVMTargetMachineEmitToFile), and so does
+// write_library_copy on Windows (os_write_file). The linkers write the
+// program, and lld-link the PDB, beside the path and rename that over it,
+// as write_library_copy does on Linux, so a link at the path is replaced,
+// and the file it led to, or the file another name has, is left as it was.
+static bool written_through(Written_Kind k) {
+    return k == WRITTEN_OBJECT || (k == WRITTEN_COPY && HOST_IS_WINDOWS);
+}
+
+// The files a program written as `executable` for target t, linking
+// `libraries` as choose_linking chose them, with its object at `object`,
+// writes, in this order: the executable; on Windows its PDB, named as the
+// linker names it (link_pdb_path); each library's copy beside it
+// (library_copy_target), in the libraries' order, leaving out those that
+// copy_libraries skips, by the same test, a copy whose target is its
+// library's own file (load_same_file, the file being there): the program
+// built into the library's directory, or linking an earlier workspace's
+// copy where it is; and the object, written before the rest but listed
+// last, so that a clash of the program's is said before one of the
+// object's (written_clash). The array is the caller's to free; the paths
+// it makes are in `a`.
+static Array<Written_File> program_writes(Arena *a, String executable, String object, Array<Link_Library> libraries,
+                                          Target t) {
+    Array<Written_File> list = {};
+    array_add(&list, {WRITTEN_PROGRAM, executable, {}, {}});
+    if (t == TARGET_WINDOWS_X64) array_add(&list, {WRITTEN_PDB, link_pdb_path(a, executable), {}, {}});
     for (s64 i = 0; i < libraries.count; i++) {
         const Link_Library *l = &libraries[i];
         if (!l->copy_as.count) continue;
         String target = library_copy_target(a, executable, l->copy_as);
         if (load_same_file(l->file, target) && os_file_exists(target)) continue;
-        for (s64 j = 0; j < copies.count; j++) {
-            if (!load_same_file(copies[j].target, target) || load_same_file(copies[j].file, l->file)) continue;
-            *error = string_printf(a, "two libraries would be copied as '" STR_FMT "': " STR_FMT
-                                      ", by workspace '" STR_FMT "', and " STR_FMT,
-                                   STR_ARG(target), STR_ARG(copies[j].file),
-                                   STR_ARG(load_shown_name(a, copies[j].workspace)), STR_ARG(l->file));
+        array_add(&list, {WRITTEN_COPY, target, l->file, {}});
+    }
+    array_add(&list, {WRITTEN_OBJECT, object, {}, {}});
+    return list;
+}
+
+// The file `path` leads to, an absolute path in its own form
+// (os_absolute_path: on Linux with its ".." left in), as the path that
+// reaches it with every link on the way followed, its last name's too, in
+// the arena; or, while it isn't there, where it would be. Its longest
+// leading part that is there is followed by the system (os_real_path); the
+// names after it, which make_executable_directory makes as directories,
+// are added by their text, each ".." taking away the name before it, and
+// the path so far followed again wherever it is there, as after a ".." the
+// names can be ones that are, a link too. So on Linux, with alias a link
+// to out, alias/new/../x is out/x before alias/new is made, as the system
+// takes it once it is, new/../alias/x is out/x too, and with inner a link
+// to out/in, inner/../x is out/x, not x.
+static String written_place(Arena *a, String path) {
+    u64 id[3];
+    if (os_file_id(path, id)) return os_real_path(a, path);
+    String directory = path_directory(path, HOST_IS_WINDOWS);
+    if (!directory.count || string_eq(directory, path)) return path;
+    String name = path_last_name(path, HOST_IS_WINDOWS);
+    String place = written_place(a, directory);
+    if (!name.count || string_eq(name, str("."))) return place;
+    if (string_eq(name, str(".."))) place = path_directory(place, HOST_IS_WINDOWS);
+    else place = path_join(a, place, name);
+    return os_file_id(place, id) ? os_real_path(a, place) : place;
+}
+
+// A name in a directory, as same_written_path compares two: the directory
+// with every link on the way to it followed (written_place), and by its
+// id when it's there (os_file_id), and the name, both case folded
+// (os_fold_case). By the id, a directory that two spellings the system
+// takes for two paths reach is one: on Windows a share's,
+// \\localhost\C$\out, and C:\out.
+struct Written_Place {
+    String directory;
+    String name;
+    u64 id[3];
+    bool has_id;
+};
+
+// The place of the file at `path`, from the directory rig runs in: with
+// `follow`, of the file it leads to (written_place), a link at its last
+// name followed too, as a reader opens it; without, of that name itself, a
+// link there being what a file renamed over it replaces. A name that is
+// there and is no link is the same either way, found as the system finds
+// it (os_real_path), on Windows by its long name for an 8.3 one, say.
+// Whether the last name is a link is asked of it in its directory, the
+// directory found first (written_place), made or not: on Linux
+// out/new/../latest can't be looked at while out/new isn't made, though
+// latest, a link, is there, and make_executable_directory makes out/new
+// before the path is written.
+static Written_Place written_place_of(Arena *a, String path, bool follow) {
+    String absolute = os_absolute_path(a, path);
+    String place = {};
+    if (!follow && !path_names_directory(absolute, HOST_IS_WINDOWS)) {
+        String directory = written_place(a, path_directory(absolute, HOST_IS_WINDOWS));
+        String named = path_join(a, directory, path_last_name(absolute, HOST_IS_WINDOWS));
+        if (os_file_kind(named) == FILE_KIND_LINK) place = named;
+    }
+    if (!place.count) place = written_place(a, absolute);
+    Written_Place p = {};
+    String directory = path_directory(place, HOST_IS_WINDOWS);
+    p.has_id = os_file_id(directory, p.id);
+    p.directory = os_fold_case(a, directory);
+    p.name = os_fold_case(a, path_last_name(place, HOST_IS_WINDOWS));
+    return p;
+}
+
+// Whether places p and q are one: one name, in directories of one id, or,
+// when either has none, of one path.
+static bool same_place(const Written_Place &p, const Written_Place &q) {
+    if (!string_eq(p.name, q.name)) return false;
+    if (p.has_id && q.has_id) return memcmp(p.id, q.id, sizeof p.id) == 0;
+    return string_eq(p.directory, q.directory);
+}
+
+// Whether the file x, each path from the directory rig runs in, would be
+// written over the file y, written through x's path when `through`
+// (written_through) and otherwise as a new file renamed over that name. With
+// `followed`, y's place is the file its path leads to, a link at its last name
+// followed (written_place_of), as a reader opens it: y is a file that is there
+// and must stay, one the program links, or the bytes an earlier workspace
+// wrote. Without, it is y's name itself, a link there not followed: one of the
+// program's own, written by rename before x is, or the name by which an earlier
+// workspace's program is run or loads a library copy (written_clash asks both
+// of an earlier workspace's files). x is written over y when x's own name is
+// y's place; or, written through, when the file x leads to is y's place, or,
+// `followed`, has y's file id (os_file_id), as another name of y's file, a hard
+// link, does, which no path's text knows. So a program written at out/latest, a
+// link to out/one, replaces the link and leaves out/one as it was, while an
+// object written there writes out/one; and a program written at another name of
+// a file it links, a hard link, leaves that file as it was, while an object
+// written there writes into it. A link at x's last name that leads nowhere is
+// no file's name, and a file written through it lands where nothing is: on no
+// kept file, but it could on one of the program's own written before it, a
+// Windows copy written through a link to where the program will be, which isn't
+// covered. Where a path's directories aren't there yet, its place is where it
+// will be once they are made (written_place): on Linux, which walks every name
+// of a path, out/new/../x has no id while out/new isn't made, though out/x is
+// there, and make_executable_directory makes out/new before the linker writes
+// out/new/../x, which is out/x.
+static bool same_written_path(Arena *a, String x, bool through, String y, bool followed) {
+    Written_Place there = written_place_of(a, y, followed);
+    if (same_place(written_place_of(a, x, false), there)) return true;
+    if (!through) return false;
+    if (same_place(written_place_of(a, x, true), there)) return true;
+    u64 id_x[3], id_y[3];
+    return followed && os_file_id(x, id_x) && os_file_id(y, id_y) && memcmp(id_x, id_y, sizeof id_x) == 0;
+}
+
+// Whether a file of `own`, those a program will write (program_writes),
+// would be written over a file it mustn't (same_written_path, each file
+// written as written_through says). The first such is said in *error,
+// without "rig: error: " and, for a workspace, its name, the checks in
+// this order:
+//   - its program or its object over a file of `linked`, the files it
+//     links (its libraries' files and, for rig build and rig test, its
+//     --link files): the object, written first, would write over the
+//     file before the linker reads it, and the linker would replace it
+//     with the program once it has read it, the file destroyed either
+//     way:
+//       the program would be written to 'lib/shared.dll', which is a file it links
+//       the program's object would be written to '.build/helper.o', which is a file it links
+//   - one of its copies over its own program or PDB, which copy_libraries
+//     would replace once the linker had written them:
+//       the library copy 'out/shared.dll' would replace the program
+//       the library copy 'out/shared.dll' would replace the program's PDB
+//     (no library is copied by a PDB's name, so only on Windows, where a
+//     copy is written through a link, out/shared.dll being one to
+//     game.pdb, say);
+//   - any of its files, in their order, over one of `earlier`, the files
+//     the workspaces built before it wrote, in theirs, an earlier program
+//     then being gone or loading the wrong library, said with both kinds
+//     (written_kind_name), E being the earlier workspace's name:
+//       its library copy 'out/libshared.so' would replace the program of workspace 'E'
+//     An earlier file is both its name, by which its program is run or
+//     loads it, and the file that name leads to, which holds its bytes:
+//     two places when it was written through a link at its name, a
+//     Windows copy at out/shared.dll, a link to out/real.dll, say. A file
+//     over either is a clash: its name (for one written by rename) or the
+//     file it is written into (for one written through) being either
+//     place. So a program at out/shared.dll is refused, though it would
+//     replace only the link, and so is one at out/real.dll. A file the
+//     program links is only the file its name leads to: a program written
+//     at a --link file's link, which it replaces, harms nothing.
+//     A program over a program is a clash even when the two would be the
+//     same, two workspaces of one first file and no output name: two
+//     workspaces making one output is a mistake. A copy over a copy is
+//     none when both are of one library file (load_same_file), its copy
+//     there being the one the earlier program loads; of different files
+//     it is said naming both, A being the earlier workspace's:
+//       two libraries would be copied as 'out/libgreet.so': A, by workspace 'E', and B
+// So two workspaces with one output name are said by their programs, not
+// their PDBs. Its object over its own other files isn't asked about: they
+// are written after it, and replace only rig's scratch file.
+static bool written_clash(Arena *a, Array<Written_File> earlier, Array<Written_File> own, Array<String> linked,
+                          String *error) {
+    for (s64 i = 0; i < own.count; i++) {
+        Written_Kind kind = own[i].kind;
+        if (kind != WRITTEN_PROGRAM && kind != WRITTEN_OBJECT) continue;
+        for (s64 j = 0; j < linked.count; j++) {
+            if (!same_written_path(a, own[i].path, written_through(kind), linked[j], true)) continue;
+            *error = string_printf(a, "the program%s would be written to '" STR_FMT "', which is a file it links",
+                                   kind == WRITTEN_OBJECT ? "'s object" : "", STR_ARG(own[i].path));
+            return true;
+        }
+    }
+    for (s64 i = 0; i < own.count; i++) {
+        if (own[i].kind != WRITTEN_COPY) continue;
+        for (s64 j = 0; j < own.count; j++) {
+            if (own[j].kind != WRITTEN_PROGRAM && own[j].kind != WRITTEN_PDB) continue;
+            if (!same_written_path(a, own[i].path, written_through(WRITTEN_COPY), own[j].path, false)) continue;
+            *error = string_printf(a, "the library copy '" STR_FMT "' would replace the program%s",
+                                   STR_ARG(own[i].path), own[j].kind == WRITTEN_PDB ? "'s PDB" : "");
+            return true;
+        }
+    }
+    for (s64 i = 0; i < own.count; i++) {
+        const Written_File *mine = &own[i];
+        for (s64 j = 0; j < earlier.count; j++) {
+            const Written_File *theirs = &earlier[j];
+            bool through = written_through(mine->kind);
+            if (!same_written_path(a, mine->path, through, theirs->path, true) &&
+                !same_written_path(a, mine->path, through, theirs->path, false)) {
+                continue;
+            }
+            bool copies = mine->kind == WRITTEN_COPY && theirs->kind == WRITTEN_COPY;
+            if (copies && load_same_file(mine->file, theirs->file)) continue;
+            // load_shown_name: a zero byte would end the message.
+            String workspace = load_shown_name(a, theirs->workspace);
+            if (copies) {
+                *error = string_printf(a, "two libraries would be copied as '" STR_FMT "': " STR_FMT
+                                          ", by workspace '" STR_FMT "', and " STR_FMT,
+                                       STR_ARG(mine->path), STR_ARG(theirs->file), STR_ARG(workspace),
+                                       STR_ARG(mine->file));
+            } else {
+                *error = string_printf(a, "its %s '" STR_FMT "' would replace the %s of workspace '" STR_FMT "'",
+                                       written_kind_name(mine->kind), STR_ARG(mine->path),
+                                       written_kind_name(theirs->kind), STR_ARG(workspace));
+            }
             return true;
         }
     }
     return false;
 }
 
+// Whether a program of rig build's or rig test's, written as `executable`
+// with its object `object`, linking `libraries` and the --link files
+// `links` as given, would write one of its files over another or over a
+// file it links (written_clash; no workspace came before it). When it
+// would, it is said, "rig: error: " before written_clash's words, after
+// what the expression #runs printed: stdout is buffered when it's a pipe.
+static bool program_clash(Arena *a, String executable, String object, Array<Link_Library> libraries,
+                          Array<String> links) {
+    Array<Written_File> own = program_writes(a, executable, object, libraries, target_host());
+    Array<String> linked = {};
+    for (s64 i = 0; i < libraries.count; i++) array_add(&linked, libraries[i].file);
+    for (s64 i = 0; i < links.count; i++) array_add(&linked, links[i]);
+    String error = {};
+    bool clash = written_clash(a, {}, own, linked, &error);
+    array_free(&linked);
+    array_free(&own);
+    if (clash) {
+        fflush(stdout);
+        fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
+    }
+    return clash;
+}
+
 // Workspace w's steps on c, its own compilation, in order (build_workspace);
-// true when it built, c left for the caller to free. `copies` holds the
-// libraries the workspaces built before it copied (workspace_copy_clash),
-// and gets its own once it has built, in the build program's arena.
-static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation *c, Array<Workspace_Copy> *copies) {
+// true when it built, c left for the caller to free. `written` holds the
+// files the workspaces built before it wrote (written_clash), and gets its
+// own once it has built, in the build program's arena.
+static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation *c, Array<Written_File> *written) {
     // Its paths are relative to the build program's directory, which
     // load_path takes from the build program's main file's path, as a #load
     // in that file would be. load.cpp's HOST_IS_WINDOWS: the files are the
@@ -1058,8 +1322,7 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
     String program = build->build.program_path;
     String name = program_name(w->files[0]);
     String objects = load_path(a, program, str(".build"), HOST_IS_WINDOWS);
-    String object_name = string_printf(a, ".build/" STR_FMT "%s", STR_ARG(name), object_extension(target));
-    String object = load_path(a, program, object_name, HOST_IS_WINDOWS);
+    String object = load_path(a, program, object_path(a, name), HOST_IS_WINDOWS);
     // An output name is taken as -o takes one, and the first file's name as
     // rig build takes the main file's: on Windows each gets .exe as there.
     String executable = w->output_name.count
@@ -1103,22 +1366,31 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
     // dynamic naming those to link dynamically, judged here as --dynamic's
     // words are: a mistake fails the workspace before its top-level #runs
     // run, said with its name. Its dynamic libraries are copied beside its
-    // executable (emit_and_link), as a program's are. A copy that would
-    // replace an earlier workspace's, of another file, fails it here too
-    // (workspace_copy_clash), before its #runs, so nothing of it is
-    // written.
+    // executable (emit_and_link), as a program's are. Then the files it
+    // will write, its program, its PDB, its copies and its object
+    // (program_writes), are checked against the files it links, against
+    // each other, and against those the workspaces built before it wrote
+    // (written_clash): one that would be written over another fails it
+    // here too, before its #runs, so nothing of it is written.
     Array<Link_Library> libraries = {};
     if (!compilation_choose_linking(c, {w->dynamic, true, w->name}, &libraries)) return false;
     String shown = load_shown_name(a, w->name);
+    Array<Written_File> own = program_writes(a, executable, object, libraries, target);
+    Array<String> linked = {};
+    for (s64 i = 0; i < libraries.count; i++) array_add(&linked, libraries[i].file);
     String error = {};
-    if (workspace_copy_clash(a, *copies, libraries, executable, &error)) {
+    bool clash = written_clash(a, *written, own, linked, &error);
+    array_free(&linked);
+    if (clash) {
         fflush(stdout);
         fprintf(stderr, "rig: error: workspace '" STR_FMT "': " STR_FMT "\n", STR_ARG(shown), STR_ARG(error));
+        array_free(&own);
         array_free(&libraries);
         return false;
     }
     if (!compilation_run(c)) {
         compilation_print(c);
+        array_free(&own);
         array_free(&libraries);
         return false;
     }
@@ -1126,16 +1398,18 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
     String workspace = string_printf(a, "workspace '" STR_FMT "': ", STR_ARG(shown));
     bool built =
         emit_and_link(c, w->bounds_checks, w->optimize, objects, object, {}, libraries, executable, workspace) == 0;
-    for (s64 i = 0; built && i < libraries.count; i++) {
-        if (!libraries[i].copy_as.count) continue;
-        Workspace_Copy copy = {};
-        copy.target = library_copy_target(build->arena, executable, libraries[i].copy_as);
-        // A library that is its copy's target wasn't copied (copy_libraries).
-        if (load_same_file(libraries[i].file, copy.target)) continue;
-        copy.file = string_copy(build->arena, libraries[i].file);
-        copy.workspace = w->name;
-        array_add(copies, copy);
+    // Its files are kept only once it has built, all but its object (rig's
+    // scratch file): those of a workspace that failed, at its link or its
+    // copy after the link included, may be replaced by a later one's.
+    for (s64 i = 0; built && i < own.count; i++) {
+        if (own[i].kind == WRITTEN_OBJECT) continue;
+        Written_File kept = own[i];
+        kept.path = string_copy(build->arena, own[i].path);
+        kept.file = string_copy(build->arena, own[i].file);
+        kept.workspace = w->name;
+        array_add(written, kept);
     }
+    array_free(&own);
     array_free(&libraries);
     return built;
 }
@@ -1158,11 +1432,11 @@ static bool workspace_steps(Compilation *build, Build_Workspace *w, Compilation 
 // program, its executable no directory, is an error in `build`'s
 // diagnostics instead, at the create_workspace call that made it, printed
 // right then, after the errors loading its files found, and isn't checked.
-// `copies` holds the libraries the workspaces built before it copied, and
-// gets its own (workspace_steps). True when it built. `block` gets its
+// `written` holds the files the workspaces built before it wrote, and gets
+// its own (workspace_steps). True when it built. `block` gets its
 // part of rig build's report, titled "workspace 'NAME'" in `build`'s
 // arena: its compilation's times, and its total, from here to its end.
-static bool build_workspace(Compilation *build, Build_Workspace *w, Array<Workspace_Copy> *copies,
+static bool build_workspace(Compilation *build, Build_Workspace *w, Array<Written_File> *written,
                             Report_Block *block) {
     s64 start = os_nanoseconds();
     // stdout is buffered when it's a pipe: what the build program's and the
@@ -1173,7 +1447,7 @@ static bool build_workspace(Compilation *build, Build_Workspace *w, Array<Worksp
     Arena arena = arena_make();
     Compilation c = {};
     c.arena = &arena;
-    bool built = workspace_steps(build, w, &c, copies);
+    bool built = workspace_steps(build, w, &c, written);
     compilation_free(&c);
     arena_free(&arena);
     // load_shown_name, as the build program's messages show a name.
@@ -1190,9 +1464,9 @@ static bool build_workspace(Compilation *build, Build_Workspace *w, Array<Worksp
 // module. Each workspace with no files gets its error, at the
 // create_workspace call that made it, and these are printed together. Then
 // each workspace with files is built (build_workspace), in the order they
-// were made, whether one before it failed or not, one whose library's copy
-// would replace a different file an earlier one copied failing
-// (workspace_copy_clash); the exit code is 1 when anything failed.
+// were made, whether one before it failed or not, one whose program, PDB,
+// library copy or object would replace a file the workspaces built before
+// it wrote failing (written_clash); the exit code is 1 when anything failed.
 // `report` gets a block for each workspace built.
 static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
     Build_State *s = &c->build;
@@ -1211,18 +1485,18 @@ static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
     }
     compilation_print(c);
     bool failed = c->d.error_count > 0;
-    Array<Workspace_Copy> copies = {};
+    Array<Written_File> written = {};
     for (s64 i = 0; i < s->workspaces.count; i++) {
         Build_Workspace *w = &s->workspaces[i];
         if (!w->files.count) continue;
         Report_Block block = {};
-        if (build_workspace(c, w, &copies, &block)) {
+        if (build_workspace(c, w, &written, &block)) {
             array_add(report, block);
         } else {
             failed = true;
         }
     }
-    array_free(&copies);
+    array_free(&written);
     return failed ? 1 : 0;
 }
 
@@ -1244,12 +1518,14 @@ static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
 // --dynamic words in `dynamic` (compilation_choose_linking): one not found
 // or whose dynamic file can't be linked as it is, a --dynamic mistake, or
 // two libraries that would be copied as one name, stops the build before
-// its top-level #runs run (exit 1). A failed top-level #run stops the build
-// there (exit 1): no workspace is built.
-// `report` gets the program's block of rig build's report, titled `path`,
-// its total from here to its executable written; or a build program's, its
-// total from here to its #runs' end, and then each workspace's
-// (build_workspaces).
+// its top-level #runs run (exit 1); an executable or an object that would
+// be written over a file it links, or a library copy that would be written
+// over the executable or its PDB, stops it there too (program_clash). A
+// failed top-level #run stops the build there (exit 1): no workspace is
+// built. `report` gets the program's block of rig build's report, titled
+// `path`, its total from here to its executable written; or a build
+// program's, its total from here to its #runs' end, and then each
+// workspace's (build_workspaces).
 static int build_steps(Compilation *c, String path, String output, bool bounds_checks, Array<String> links,
                        Array<String> dynamic, Array<Report_Block> *report) {
     s64 start = os_nanoseconds();
@@ -1296,6 +1572,12 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
     }
     Array<Link_Library> libraries = {};
     if (!build_program && !compilation_choose_linking(c, {dynamic, false, {}}, &libraries)) return 1;
+    // The files it will write against those it links and each other.
+    if (!build_program &&
+        program_clash(c->arena, executable, object_path(c->arena, program_name(path)), libraries, links)) {
+        array_free(&libraries);
+        return 1;
+    }
     if (!compilation_run(c)) {
         compilation_print(c);
         array_free(&libraries);
@@ -1663,7 +1945,9 @@ static bool test_module_is_given(Compilation *c, const Test_Target *target, Stri
 // rig build's does, and so does a program with errors (1), tests or not.
 // No tests: said once it has checked, nothing is built, status 0. A
 // Testing that test_add_main couldn't use leaves the checker's error, or,
-// if it finds none, status 1.
+// if it finds none, status 1. A file it would write over one it mustn't,
+// its object over a --link file, say, stops it before its top-level #runs
+// run (program_clash), status 1.
 static int test_steps(Compilation *c, const Test_Target *target, String given, String filter, bool have_filter,
                       bool bounds_checks, Array<String> links, Array<String> dynamic) {
     Arena *a = c->arena;
@@ -1706,17 +1990,23 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
     }
     if (!made) return 1;
     String name = target->is_module ? target->module_name : program_name(target->path);
-    String executable = executable_path(a, {}, string_printf(a, ".build/" STR_FMT "-test", STR_ARG(name)), target_host());
+    String test_name = string_printf(a, STR_FMT "-test", STR_ARG(name));
+    String executable = executable_path(a, {}, string_printf(a, ".build/" STR_FMT, STR_ARG(test_name)), target_host());
     Array<Link_Library> libraries = {};
     if (!compilation_choose_linking(c, {dynamic, false, {}}, &libraries)) return 1;
+    // Its files against those it links and each other, as rig build's: a
+    // --link file in .build, the object's name, say.
+    if (program_clash(a, executable, object_path(a, test_name), libraries, links)) {
+        array_free(&libraries);
+        return 1;
+    }
     if (!compilation_run(c)) {
         compilation_print(c);
         array_free(&libraries);
         return 1;
     }
     compilation_end_runs(c);
-    int status = build_executable(c, string_printf(a, STR_FMT "-test", STR_ARG(name)), executable, bounds_checks, links,
-                                  libraries);
+    int status = build_executable(c, test_name, executable, bounds_checks, links, libraries);
     array_free(&libraries);
     if (status != 0) return status;
 

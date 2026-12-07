@@ -1,0 +1,12 @@
+rig: error: workspace 'second': its program './same.exe' would replace the program of workspace 'first'
+rig: error: workspace 'fourth': its program 'one.exe' would replace the program of workspace 'third'
+rig: error: workspace 'upper': its program 'SAME.exe' would replace the program of workspace 'first'
+rig: error: workspace 'pdb': its program 'y.pdb' would replace the PDB of workspace 'debugged'
+broken.rig:4:1: error: #run failed: runtime error: index 2 is out of bounds (count 1)
+    #run { a : [1]int; i := 2; a[i] = 0; }
+    ^
+    in #run (broken.rig:4:29)
+lld-link: error: undefined symbol: rig_test_nowhere
+>>> referenced by @PROJECT@/unlinked.rig:8
+>>>               .build/unlinked.obj:(main)
+rig: error: linking failed

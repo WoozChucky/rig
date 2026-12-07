@@ -1,0 +1,1 @@
+-o out/0/shared.dll --dynamic shared :

@@ -1,0 +1,14 @@
+// A program built as out/0/shared.dll, linking lib/shared dynamically
+// (--dynamic shared), whose copy beside it would be out/0/shared.dll too,
+// replacing the program: refused before its top-level #runs run, exit 1,
+// writing nothing (spec 10.1). On Linux the library's SONAME is shared.dll
+// (its libraries line), so it's copied by that name there too, and one
+// builds line and one expected.err serve both hosts.
+shared :: #library "lib/shared";
+
+shared_value :: () -> s32 #foreign shared;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("%d\n", shared_value());
+}

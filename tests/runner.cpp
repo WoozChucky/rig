@@ -627,11 +627,17 @@
 // once the program has checked, and a build program beside a directory of its
 // own default name, which builds (output_taken_test; on Windows, -o taken
 // beside a directory taken, which builds taken.exe,
-// output_beside_directory_test), and an output directory that can't be made,
-// under a file or on Linux through a link to nothing, said with nothing
-// written, and none made for a program with errors, a top-level #run that
-// fails or an error lowering finds (output_directory_not_made_test), rig check
-// (alone, and with --stdin-for a file it doesn't load), rig build and
+// output_beside_directory_test), an executable that would be written over a
+// file it links, a --link file or its library's, and rig build's or rig test's
+// object over a --link file, refused before its top-level #runs run, the file
+// kept (output_linked_test), an executable written at a link to a --link file,
+// a hard link or on Linux a symbolic one, also spelled through a directory not
+// made yet, which replaces the link and builds, the file kept
+// (output_link_replaced_test), and an output directory that
+// can't be made, under a file or on Linux through a link to nothing, said with
+// nothing written, and none made for a program with errors, a top-level #run
+// that fails or an error lowering finds (output_directory_not_made_test), rig
+// check (alone, and with --stdin-for a file it doesn't load), rig build and
 // bin/unit-tests --interpret of tests/run/hello.rig by copies of rig and
 // bin/unit-tests in .build/tests/no-preload/bin, with no modules/ beside them
 // or above: each says there's no module 'Preload', alone on stderr (not that
@@ -8581,6 +8587,157 @@ static String output_beside_directory_test(Arena *a, String rig) {
     return {};
 }
 
+// What output_linked_test's program would write over a file it links: its
+// executable over a --link file or over its library's static file, or rig
+// build's or rig test's object over a --link file.
+enum Linked_By { LINKED_BY_PROGRAM, LINKED_BY_LIBRARY, LINKED_BY_OBJECT, LINKED_BY_TEST_OBJECT };
+
+// rig build, or rig test, in .build/tests/output-linked (emptied first),
+// of a program that would write over a file it links, which the object,
+// written first, would write over before the linker reads it, and the
+// linker would replace with the program once it has read it, leaving the
+// file destroyed either way: by LINKED_BY_LIBRARY, main.rig declaring the
+// library "s", whose static file is s.lib (libs.a on Linux), and rig build
+// main.rig -o s.lib (-o libs.a); by LINKED_BY_PROGRAM, rig build main.rig
+// --link ./k.obj -o k.obj, the --link file spelled another way; by
+// LINKED_BY_OBJECT, rig build main.rig --link ./.build/main.obj
+// (main.o on Linux), rig build's own object's name spelled another way;
+// and by LINKED_BY_TEST_OBJECT, rig test main.rig --link
+// .build/main-test.obj (.o), main.rig having a test. No file is one a
+// linker could read, nor need be: rig must refuse before it links, exit 1,
+// print nothing on stdout and on stderr exactly "rig: error: the program
+// would be written to 'NAME', which is a file it links", NAME being -o's,
+// or for an object "the program's object would be written to
+// '.build/NAME', which is a file it links", NAME the object's, and leave
+// the file's bytes as they were. main.rig's top-level #run prints, so the
+// empty stdout shows it's refused before its top-level #runs run.
+static String output_linked_test(Arena *a, String rig, Linked_By by) {
+    String dir = str(".build/tests/output-linked");
+    String why = fresh_test_directory(a, dir);
+    if (why.count) return why;
+    const char *object = HOST_IS_WINDOWS ? ".obj" : ".o";
+    String file = by == LINKED_BY_LIBRARY        ? str(HOST_IS_WINDOWS ? "s.lib" : "libs.a")
+                  : by == LINKED_BY_PROGRAM      ? str("k.obj")
+                  : by == LINKED_BY_OBJECT       ? string_printf(a, ".build/main%s", object)
+                                                 : string_printf(a, ".build/main-test%s", object);
+    String path = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(file));
+    String bytes = str("not a file a linker reads\n");
+    String source = str(by == LINKED_BY_LIBRARY       ? "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                                                        "s :: #library \"s\";\n"
+                                                        "#run { puts(\"ran\"); }\n"
+                                                        "main :: () { }\n"
+                        : by == LINKED_BY_TEST_OBJECT ? "#import \"Testing\";\n"
+                                                        "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                                                        "#run { puts(\"ran\"); }\n"
+                                                        "test_a :: (t: *Test_State) #test { expect(t, true); }\n"
+                                                        "main :: () { }\n"
+                                                      : "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                                                        "#run { puts(\"ran\"); }\n"
+                                                        "main :: () { }\n");
+    if (!write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(dir)), source) ||
+        !write_test_file(path, bytes)) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str(by == LINKED_BY_TEST_OBJECT ? "test" : "build"));
+    array_add(&argv, str("main.rig"));
+    if (by != LINKED_BY_LIBRARY) {
+        array_add(&argv, str("--link"));
+        array_add(&argv, by == LINKED_BY_TEST_OBJECT ? file : string_printf(a, "./" STR_FMT, STR_ARG(file)));
+    }
+    if (by == LINKED_BY_PROGRAM || by == LINKED_BY_LIBRARY) {
+        array_add(&argv, str("-o"));
+        array_add(&argv, file);
+    }
+    if (by != LINKED_BY_TEST_OBJECT) array_add(&argv, str("--quiet"));
+    Process_Result built = {};
+    bool started = run(a, argv, dir, &built, &why);
+    array_free(&argv);
+    if (!started) return why;
+    bool object_file = by == LINKED_BY_OBJECT || by == LINKED_BY_TEST_OBJECT;
+    String err = string_printf(a, "rig: error: the program%s would be written to '" STR_FMT "', which is a file it "
+                                  "links\n",
+                               object_file ? "'s object" : "", STR_ARG(file));
+    why = expect_result(a, by == LINKED_BY_TEST_OBJECT ? "rig test" : "rig build", &built, 1, {}, err);
+    if (why.count) return why;
+    String now = {};
+    if (!os_read_file(a, path, &now)) {
+        return string_printf(a, "couldn't read " STR_FMT ": " STR_FMT, STR_ARG(path), STR_ARG(os_error_message(a)));
+    }
+    if (!string_eq(now, bytes)) return string_printf(a, "rig wrote over " STR_FMT, STR_ARG(path));
+    return {};
+}
+
+// rig build main.rig --link k.lib -o h.exe --quiet (on Linux libk.a and
+// h), in .build/tests/output-link-replaced (emptied first), where k.lib is
+// an empty static library, one the linker reads, and h.exe a link to it, a
+// hard link, or with `symbolic` a symbolic one (on Linux only: Windows
+// makes one only with a privilege). With `beyond`, -o names it
+// new/../h.exe, new not made yet: on Linux a path that can't be looked at
+// until make_executable_directory makes new, though its last name is the
+// link. The linker writes the program beside h.exe and renames it over
+// that name, which replaces the link and leaves k.lib as it was, so this
+// is no program written over a file it links: rig must exit 0 and print
+// nothing, h.exe must be a file of its own that prints "built", and k.lib
+// must still hold its bytes.
+static String output_link_replaced_test(Arena *a, String rig, [[maybe_unused]] bool symbolic, bool beyond) {
+    String dir = str(".build/tests/output-link-replaced");
+    String why = fresh_test_directory(a, dir);
+    if (why.count) return why;
+    const char *library = HOST_IS_WINDOWS ? "k.lib" : "libk.a";
+    const char *output = HOST_IS_WINDOWS ? "h.exe" : "h";
+    String library_path = string_printf(a, STR_FMT "/%s", STR_ARG(dir), library);
+    String output_path = string_printf(a, STR_FMT "/%s", STR_ARG(dir), output);
+    String bytes = str("!<arch>\n");
+    bool written = write_test_file(string_printf(a, STR_FMT "/main.rig", STR_ARG(dir)),
+                                   str("puts :: (s: *u8) -> s32 #foreign libc;\n"
+                                       "main :: () { puts(\"built\"); }\n")) &&
+                   write_test_file(library_path, bytes);
+#ifdef _WIN32
+    if (written) written = CreateHardLinkA(string_cstr(a, output_path), string_cstr(a, library_path), nullptr) != 0;
+#else
+    if (written && symbolic) written = symlink(library, string_cstr(a, output_path)) == 0;
+    else if (written) written = link(string_cstr(a, library_path), string_cstr(a, output_path)) == 0;
+#endif
+    if (!written) {
+        return string_printf(a, "couldn't write the files in " STR_FMT ": " STR_FMT, STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, str("main.rig"));
+    array_add(&argv, str("--link"));
+    array_add(&argv, str(library));
+    array_add(&argv, str("-o"));
+    array_add(&argv, beyond ? string_printf(a, "new/../%s", output) : str(output));
+    array_add(&argv, str("--quiet"));
+    Process_Result built = {};
+    bool started = run(a, argv, dir, &built, &why);
+    array_free(&argv);
+    if (!started) return why;
+    why = expect_result(a, "rig build", &built, 0, {}, {});
+    if (why.count) return why;
+    String now = {};
+    if (!os_read_file(a, library_path, &now)) {
+        return string_printf(a, "couldn't read " STR_FMT ": " STR_FMT, STR_ARG(library_path),
+                             STR_ARG(os_error_message(a)));
+    }
+    if (!string_eq(now, bytes)) return string_printf(a, "rig build wrote over " STR_FMT, STR_ARG(library_path));
+    if (os_file_kind(output_path) != FILE_KIND_FILE) {
+        return string_printf(a, STR_FMT " isn't a file of its own", STR_ARG(output_path));
+    }
+    argv = {};
+    array_add(&argv, os_absolute_path(a, output_path));
+    Process_Result ran = {};
+    started = run(a, argv, dir, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    return expect_result(a, output, &ran, 0, str("built\n"), {});
+}
+
 // How output_directory_not_made_test's build fails: its directory can't
 // be made, under a file or, on Linux, through a link to nothing, or the
 // program has a type error, or a top-level #run fails, or it has an error
@@ -12743,6 +12900,23 @@ int main(int argc, char **argv) {
     if (HOST_IS_WINDOWS) {
         report("rig build -o beside a directory of that name without .exe builds",
                output_beside_directory_test(&a, rig), &passed, &failed);
+    }
+    report("rig build -o of a --link file, spelled another way: refused before its #runs, the file kept",
+           output_linked_test(&a, rig, LINKED_BY_PROGRAM), &passed, &failed);
+    report("rig build -o of its library's static file: refused before its #runs, the file kept",
+           output_linked_test(&a, rig, LINKED_BY_LIBRARY), &passed, &failed);
+    report("rig build --link of its own object, spelled another way: refused before its #runs, the file kept",
+           output_linked_test(&a, rig, LINKED_BY_OBJECT), &passed, &failed);
+    report("rig test --link of its test program's object: refused before its #runs, the file kept",
+           output_linked_test(&a, rig, LINKED_BY_TEST_OBJECT), &passed, &failed);
+    report("rig build -o of a hard link to a --link file: the link replaced, the file kept",
+           output_link_replaced_test(&a, rig, false, false), &passed, &failed);
+    if (!HOST_IS_WINDOWS) {
+        report("rig build -o of a symbolic link to a --link file: the link replaced, the file kept",
+               output_link_replaced_test(&a, rig, true, false), &passed, &failed);
+        report("rig build -o of a symbolic link to a --link file, through a directory not made yet: the link "
+               "replaced, the file kept",
+               output_link_replaced_test(&a, rig, true, true), &passed, &failed);
     }
     report("rig build -o under a file: cannot create, nothing written",
            output_directory_not_made_test(&a, rig, NOT_MADE_BLOCKED), &passed, &failed);

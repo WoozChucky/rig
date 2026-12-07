@@ -1,0 +1,6 @@
+// Workspace broken's program (build.rig): it checks, so its files pass the
+// check against the earlier workspaces', and then its top-level #run
+// fails, so it writes nothing, and its output z is free for after.
+#run { a : [1]int; i := 2; a[i] = 0; }
+
+main :: () { }

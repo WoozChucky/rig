@@ -2,18 +2,19 @@
 // program's directory it makes (make_executable_directory: on Windows, a
 // root isn't asked for), how it chooses a program's libraries static or
 // dynamic (choose_linking, spec 7.6), copies them next to the program
-// (copy_libraries), and, on Windows, makes their import libraries
-// (link_windows.cpp's make_import_library). The rest of rig build is tested
-// end to end, by bin/run-tests. unit.cpp includes this after
-// test_library.cpp, whose DLLs, import libraries and ELF files made byte by
-// byte these tests write as a library's files.
+// (copy_libraries) and, on Windows, makes their import libraries
+// (link_windows.cpp's make_import_library), and how it refuses a file it
+// would write over another (program_writes, written_clash, spec 7.9, 10.1).
+// The rest of rig build is tested end to end, by bin/run-tests. unit.cpp
+// includes this after test_library.cpp, whose DLLs, import libraries and ELF
+// files made byte by byte these tests write as a library's files.
 
 #include "test.h"
 
 #ifdef _WIN32
 #include <io.h>  // _chmod, for copy_libraries_onto_itself; _dup and _dup2, for test_line_said
 #else
-#include <unistd.h>  // dup and dup2, for test_line_said
+#include <unistd.h>  // dup and dup2, for test_line_said; symlink and link, for written_clash_*
 #endif
 #include <sys/stat.h>  // chmod, _S_IREAD
 
@@ -905,6 +906,570 @@ TEST(copy_libraries_replaces_a_copy) {
     arena_free(&a);
 }
 #endif
+
+// ---------------------------------------------------------------------------
+// The files a program writes (program_writes) and whether they would
+// replace each other's (written_clash): an earlier workspace's, or the
+// program's own and the files it links (spec 7.9, 10.1).
+
+// One entry of program_writes' list, its path, and a copy's file, under the
+// test's directory (driver_test_shown), with its kind's name: "program
+// D/out/game.exe", "library copy D/out/shared.dll of D/lib/shared.dll".
+static String written_text(Arena *a, String dir, Written_File f) {
+    String text = string_printf(a, "%s " STR_FMT, written_kind_name(f.kind), STR_ARG(f.path));
+    if (f.file.count) text = string_printf(a, STR_FMT " of " STR_FMT, STR_ARG(text), STR_ARG(f.file));
+    CHECK_STR(f.workspace, "");
+    return driver_test_shown(a, dir, text);
+}
+
+TEST(program_writes_lists_program_pdb_and_copies) {
+    // The program, its PDB on Windows, and each library's copy beside it,
+    // in that order, then its object: a static library and a system one
+    // have no copy, and a library whose copy would be its own file, the
+    // program built into its directory, isn't copied.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "program_writes");
+    driver_test_write(&a, dir, "lib/shared.dll", str("shared's bytes"));
+    Array<Link_Library> libraries = {};
+    Link_Library l = {};
+    l.file = string_printf(&a, STR_FMT "/lib/s.lib", STR_ARG(dir));
+    array_add(&libraries, l);
+    l = {};
+    l.file = str("C:/Windows/System32/user32.dll");
+    l.dynamic = true;
+    l.system = true;
+    array_add(&libraries, l);
+    l = {};
+    l.file = string_printf(&a, STR_FMT "/lib/shared.dll", STR_ARG(dir));
+    l.dynamic = true;
+    l.copy_as = str("shared.dll");
+    array_add(&libraries, l);
+    String executable = string_printf(&a, STR_FMT "/out/game.exe", STR_ARG(dir));
+    String object = string_printf(&a, STR_FMT "/.build/game.obj", STR_ARG(dir));
+    Array<Written_File> list = program_writes(&a, executable, object, libraries, TARGET_WINDOWS_X64);
+    CHECK_EQ(list.count, 4);
+    if (list.count == 4) {
+        CHECK(list[0].kind == WRITTEN_PROGRAM);
+        CHECK_STR(written_text(&a, dir, list[0]), "program D/out/game.exe");
+        CHECK(list[1].kind == WRITTEN_PDB);
+        CHECK_STR(written_text(&a, dir, list[1]), "PDB D/out/game.pdb");
+        CHECK(list[2].kind == WRITTEN_COPY);
+        CHECK_STR(written_text(&a, dir, list[2]), "library copy D/out/shared.dll of D/lib/shared.dll");
+        CHECK(list[3].kind == WRITTEN_OBJECT);
+        CHECK_STR(written_text(&a, dir, list[3]), "object D/.build/game.obj");
+    }
+    array_free(&list);
+    // Linux writes no PDB.
+    list = program_writes(&a, executable, object, libraries, TARGET_LINUX_X64);
+    CHECK_EQ(list.count, 3);
+    if (list.count == 3) {
+        CHECK(list[0].kind == WRITTEN_PROGRAM);
+        CHECK_STR(written_text(&a, dir, list[0]), "program D/out/game.exe");
+        CHECK(list[1].kind == WRITTEN_COPY);
+        CHECK_STR(written_text(&a, dir, list[1]), "library copy D/out/shared.dll of D/lib/shared.dll");
+        CHECK(list[2].kind == WRITTEN_OBJECT);
+        CHECK_STR(written_text(&a, dir, list[2]), "object D/.build/game.obj");
+    }
+    array_free(&list);
+    // The PDB is named as the linker names it (link_pdb_path): .exe in any
+    // case gives way to .pdb.
+    list = program_writes(&a, string_printf(&a, STR_FMT "/out/GAME.EXE", STR_ARG(dir)), object, libraries,
+                          TARGET_WINDOWS_X64);
+    CHECK_EQ(list.count, 4);
+    if (list.count == 4) CHECK_STR(written_text(&a, dir, list[1]), "PDB D/out/GAME.pdb");
+    array_free(&list);
+    // Built into the library's directory: its copy would be its own file.
+    list = program_writes(&a, string_printf(&a, STR_FMT "/lib/game.exe", STR_ARG(dir)), object, libraries,
+                          TARGET_WINDOWS_X64);
+    CHECK_EQ(list.count, 3);
+    if (list.count == 3) {
+        CHECK_STR(written_text(&a, dir, list[0]), "program D/lib/game.exe");
+        CHECK_STR(written_text(&a, dir, list[1]), "PDB D/lib/game.pdb");
+        CHECK_STR(written_text(&a, dir, list[2]), "object D/.build/game.obj");
+    }
+    array_free(&list);
+    array_free(&libraries);
+    arena_free(&a);
+}
+
+// A file of a list written_clash takes: its kind, its path under the
+// test's directory, and a copy's library file there too (null for the
+// others).
+struct Written_Test {
+    Written_Kind kind;
+    const char *path;
+    const char *file;
+};
+
+// The list of `files`, each path "D/" then the one given, D being `dir`,
+// all of them written by the workspace `workspace` ({} for a program's own
+// files, not yet kept).
+template<s64 N>
+static Array<Written_File> written(Arena *a, String dir, String workspace, const Written_Test (&files)[N]) {
+    Array<Written_File> list = {};
+    for (s64 i = 0; i < N; i++) {
+        Written_File f = {};
+        f.kind = files[i].kind;
+        f.path = string_printf(a, STR_FMT "/%s", STR_ARG(dir), files[i].path);
+        if (files[i].file) f.file = string_printf(a, STR_FMT "/%s", STR_ARG(dir), files[i].file);
+        f.workspace = workspace;
+        array_add(&list, f);
+    }
+    return list;
+}
+
+// written_clash of `own`, which it frees, against `earlier` and `linked`:
+// its *error (driver_test_shown), or "none" when it finds no clash.
+static String clash(Arena *a, String dir, Array<Written_File> earlier, Array<Written_File> own,
+                    Array<String> linked) {
+    String error = {};
+    bool clashed = written_clash(a, earlier, own, linked, &error);
+    array_free(&own);
+    if (!clashed) {
+        CHECK_STR(error, "");
+        return str("none");
+    }
+    return driver_test_shown(a, dir, error);
+}
+
+TEST(written_clash_says_each_pair) {
+    // Each kind of file over each kind an earlier workspace wrote, said
+    // with both kinds; copy over copy of a different file in #270's words,
+    // and of the same file no clash. The paths don't exist, so they are
+    // compared by where they would be written (written_place).
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "written_clash_says_each_pair");
+    Array<Written_File> earlier = written(
+        &a, dir, str("one"),
+        {{WRITTEN_PROGRAM, "p.exe", nullptr}, {WRITTEN_PDB, "p.pdb", nullptr}, {WRITTEN_COPY, "c.dll", "lib/a.dll"}});
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "p.exe", nullptr}}), {}),
+              "its program 'D/p.exe' would replace the program of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "./x/../p.pdb", nullptr}}), {}),
+              "its program 'D/./x/../p.pdb' would replace the PDB of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "c.dll", nullptr}}), {}),
+              "its program 'D/c.dll' would replace the library copy of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q.exe", nullptr}, {WRITTEN_PDB, "p.exe", nullptr}}), {}),
+              "its PDB 'D/p.exe' would replace the program of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q.exe", nullptr}, {WRITTEN_COPY, "p.pdb", "lib/b.dll"}}),
+                    {}),
+              "its library copy 'D/p.pdb' would replace the PDB of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q.exe", nullptr}, {WRITTEN_COPY, "c.dll", "lib/b.dll"}}),
+                    {}),
+              "two libraries would be copied as 'D/c.dll': D/lib/a.dll, by workspace 'one', and D/lib/b.dll");
+    // The same library copied there again is no mistake, as in #270.
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q.exe", nullptr}, {WRITTEN_COPY, "c.dll", "lib/a.dll"}}),
+                    {}),
+              "none");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q.exe", nullptr}, {WRITTEN_PDB, "q.pdb", nullptr}}), {}),
+              "none");
+    // The program's own files: a copy over its program, or over its PDB,
+    // whatever was written before.
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "c.dll", nullptr}, {WRITTEN_COPY, "c.dll", "lib/a.dll"}}),
+                    {}),
+              "the library copy 'D/c.dll' would replace the program");
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "q.exe", nullptr},
+                             {WRITTEN_PDB, "q.pdb", nullptr},
+                             {WRITTEN_COPY, "q.pdb", "lib/a.dll"}}),
+                    {}),
+              "the library copy 'D/q.pdb' would replace the program's PDB");
+    // Only the first clash is said: a program and its PDB over another
+    // program and its PDB name the program.
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "p.exe", nullptr}, {WRITTEN_PDB, "p.pdb", nullptr}}), {}),
+              "its program 'D/p.exe' would replace the program of workspace 'one'");
+    // And its own files come before the earlier ones: a program whose copy
+    // would replace it, both over workspace one's copy, is said by its copy.
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "c.dll", nullptr}, {WRITTEN_COPY, "c.dll", "lib/a.dll"}}),
+                    {}),
+              "the library copy 'D/c.dll' would replace the program");
+    array_free(&earlier);
+    // Paths whose directories aren't there yet differ in case: on Windows
+    // one file all the same (os_fold_case), on Linux two.
+    earlier = written(&a, dir, str("one"), {{WRITTEN_PROGRAM, "p.exe", nullptr}});
+#ifdef _WIN32
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "new/Q.EXE", nullptr}, {WRITTEN_COPY, "new/q.exe", "lib/a.dll"}}),
+                    {}),
+              "the library copy 'D/new/q.exe' would replace the program");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "P.EXE", nullptr}}), {}),
+              "its program 'D/P.EXE' would replace the program of workspace 'one'");
+#else
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "new/Q.EXE", nullptr}, {WRITTEN_COPY, "new/q.exe", "lib/a.dll"}}),
+                    {}),
+              "none");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "P.EXE", nullptr}}), {}), "none");
+#endif
+    array_free(&earlier);
+    // A workspace's name with a zero byte is said whole (load_shown_name).
+    // On written_clash's own *error: driver_test_shown would turn the \
+    // into /.
+    earlier = written(&a, dir, String{(const u8 *)"o\0", 2}, {{WRITTEN_PROGRAM, "p.exe", nullptr}});
+    Array<Written_File> mine = written(&a, dir, {}, {{WRITTEN_PROGRAM, "p.exe", nullptr}});
+    String error = {};
+    CHECK(written_clash(&a, earlier, mine, {}, &error));
+    CHECK_STR(error, string_cstr(&a, string_printf(&a, "its program '" STR_FMT "/p.exe' would replace the program of "
+                                                      "workspace 'o\\0'",
+                                                   STR_ARG(dir))));
+    array_free(&mine);
+    array_free(&earlier);
+    arena_free(&a);
+}
+
+TEST(written_clash_compares_files) {
+    // One file is one however its path is written; distinct files are
+    // distinct. D/out/x is there, as an earlier workspace's program is
+    // once it has built, and D/out/sub isn't, so on Linux, where the
+    // system walks each name, D/out/sub/../x has no file id, and only
+    // where it would be written (written_place) knows it as D/out/x.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "written_clash_compares_files");
+    driver_test_write(&a, dir, "out/x", str("one's program"));
+    driver_test_write(&a, dir, "lib/k.obj", str("an object"));
+    Array<Written_File> earlier = written(&a, dir, str("one"), {{WRITTEN_PROGRAM, "out/x", nullptr}});
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/sub/../x", nullptr}}), {}),
+              "its program 'D/out/sub/../x' would replace the program of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "./out/x", nullptr}}), {}),
+              "its program 'D/./out/x' would replace the program of workspace 'one'");
+#ifdef _WIN32
+    // A name's case doesn't matter on Windows, and \ is /.
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "OUT\\X", nullptr}}), {}),
+              "its program 'D/OUT/X' would replace the program of workspace 'one'");
+#else
+    // On Linux it does: another file.
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "OUT/X", nullptr}}), {}), "none");
+#endif
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/x2", nullptr}}), {}), "none");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "x", nullptr}}), {}), "none");
+    // A hard link to D/out/x, as a #run might make one, is another name of
+    // its file, which no path's text knows: only the file ids do. The
+    // linker puts the program there as a new file, renamed over the name,
+    // leaving D/out/x as it was, but the object is written into the file
+    // itself, and so, on Windows, is a library copy (written_through).
+    String hard = string_printf(&a, STR_FMT "/out/hard", STR_ARG(dir));
+    String target = string_printf(&a, STR_FMT "/out/x", STR_ARG(dir));
+#ifdef _WIN32
+    CHECK(CreateHardLinkA(string_cstr(&a, hard), string_cstr(&a, target), nullptr));
+#else
+    CHECK(link(string_cstr(&a, target), string_cstr(&a, hard)) == 0);
+#endif
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/hard", nullptr}}), {}), "none");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_PDB, "out/hard", nullptr}}), {}),
+              "none");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "out/hard", nullptr}}),
+                    {}),
+              "its object 'D/out/hard' would replace the program of workspace 'one'");
+#ifdef _WIN32
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/hard", "lib/a.dll"}}),
+                    {}),
+              "its library copy 'D/out/hard' would replace the program of workspace 'one'");
+#else
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/hard", "lib/a.so"}}),
+                    {}),
+              "none");
+#endif
+    // So too for a file it links: the linker has read it before the
+    // program is renamed over its other name, which leaves it as it was,
+    // while the object, written first, would be in it.
+    Array<String> hard_linked = {};
+    array_add(&hard_linked, target);
+    CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/hard", nullptr}}), hard_linked),
+              "none");
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "out/hard", nullptr}}),
+                    hard_linked),
+              "the program's object would be written to 'D/out/hard', which is a file it links");
+    array_free(&hard_linked);
+    // On Linux, whose absolute paths keep their ".", a "." after a
+    // directory that isn't there yet is that directory: D/out/new/./q is
+    // D/out/new/q, and D/out/new/./../x is D/out/x.
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "out/new/./q", nullptr}, {WRITTEN_COPY, "out/new/q", "lib/a.so"}}),
+                    {}),
+              "the library copy 'D/out/new/q' would replace the program");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/new/./../x", nullptr}}), {}),
+              "its program 'D/out/new/./../x' would replace the program of workspace 'one'");
+    // A program over a file it links, however that is written.
+    Array<String> linked = {};
+    array_add(&linked, string_printf(&a, STR_FMT "/lib/./k.obj", STR_ARG(dir)));
+    CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}}), linked),
+              "the program would be written to 'D/lib/k.obj', which is a file it links");
+    // A file it links comes before its own copies: a program over a file
+    // it links, with a copy over the program too, is said by the file.
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}, {WRITTEN_COPY, "lib/k.obj", "lib/b.dll"}}),
+                    linked),
+              "the program would be written to 'D/lib/k.obj', which is a file it links");
+    // Its object over a file it links, rig build's own in .build named as
+    // a --link file: after the program's, which is said first.
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "lib/k.obj", nullptr}}),
+                    linked),
+              "the program's object would be written to 'D/lib/k.obj', which is a file it links");
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}, {WRITTEN_OBJECT, "lib/k.obj", nullptr}}),
+                    linked),
+              "the program would be written to 'D/lib/k.obj', which is a file it links");
+    linked[0] = string_printf(&a, STR_FMT "/out/x", STR_ARG(dir));
+    CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}}), linked), "none");
+    array_free(&linked);
+    // Its object over an earlier workspace's program, one whose output
+    // name is in .build; but over its own program, PDB or copies, which
+    // are written after it and replace only rig's scratch file, none.
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "out/x", nullptr}}), {}),
+              "its object 'D/out/x' would replace the program of workspace 'one'");
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "q", nullptr},
+                             {WRITTEN_PDB, "q.pdb", nullptr},
+                             {WRITTEN_COPY, "c.dll", "lib/a.dll"},
+                             {WRITTEN_OBJECT, "q", nullptr},
+                             {WRITTEN_OBJECT, "q.pdb", nullptr},
+                             {WRITTEN_OBJECT, "c.dll", nullptr}}),
+                    {}),
+              "none");
+    // Nothing earlier and nothing linked: an ordinary program's first
+    // build.
+    CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/x", nullptr}}), {}), "none");
+    array_free(&earlier);
+    arena_free(&a);
+}
+
+#ifndef _WIN32
+TEST(written_clash_follows_links) {
+    // A path through a link reaches the link's target, its part that isn't
+    // there yet too. With alias a link to out, alias/new/../x has no file
+    // id while alias/new isn't made, though make_executable_directory makes
+    // it, which is out/new, before the linker writes alias/new/../x, which
+    // is out/x. And on Linux .. after a link is its target's parent, not
+    // the link's: with inner a link to out/in, inner/../y is out/y, not y,
+    // and inner/../../y is y.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "written_clash_follows_links");
+    driver_test_write(&a, dir, "out/x", str("one's program"));
+    driver_test_write(&a, dir, "out/in/z", str("a file"));
+    CHECK(symlink("out", string_cstr(&a, string_printf(&a, STR_FMT "/alias", STR_ARG(dir)))) == 0);
+    CHECK(symlink("out/in", string_cstr(&a, string_printf(&a, STR_FMT "/inner", STR_ARG(dir)))) == 0);
+    Array<Written_File> earlier =
+        written(&a, dir, str("one"), {{WRITTEN_PROGRAM, "out/x", nullptr}, {WRITTEN_PDB, "y", nullptr}});
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "alias/new/../x", nullptr}}), {}),
+              "its program 'D/alias/new/../x' would replace the program of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "inner/../y", nullptr}}), {}), "none");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "inner/../../y", nullptr}}), {}),
+              "its program 'D/inner/../../y' would replace the PDB of workspace 'one'");
+    // After a "..", the names that follow can be there, a link too: with
+    // new not there, new/../alias/x is alias/x, which is out/x.
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "new/../alias/x", nullptr}}), {}),
+              "its program 'D/new/../alias/x' would replace the program of workspace 'one'");
+    // A program's own files, neither there yet, one through the link.
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "out/new/q", nullptr}, {WRITTEN_COPY, "alias/new/q", "lib/a.so"}}),
+                    {}),
+              "the library copy 'D/alias/new/q' would replace the program");
+    array_free(&earlier);
+    arena_free(&a);
+}
+#endif
+
+// A symbolic link at `relative` under dir, leading to `target`, a name in
+// the same directory. False when the system won't make one: Windows makes
+// them only with the privilege, or in developer mode.
+static bool driver_test_link(Arena *a, String dir, const char *relative, const char *target) {
+    String path = string_printf(a, STR_FMT "/%s", STR_ARG(dir), relative);
+#ifdef _WIN32
+    return CreateSymbolicLinkA(string_cstr(a, path), target, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0;
+#else
+    bool made = symlink(target, string_cstr(a, path)) == 0;
+    CHECK(made);
+    return made;
+#endif
+}
+
+TEST(written_clash_replaces_a_link) {
+    // A link at the last name of a path a program writes, out/latest to
+    // out/x say, is replaced by a file renamed over it, as the linkers
+    // write the program and its PDB, and rig a library copy on Linux:
+    // what the link leads to is left as it was, and that's no clash. A
+    // file written through the link, the object, and a library copy on
+    // Windows (written_through), would be written into what it leads to.
+    // Without the privilege to make a link on Windows, there's nothing to
+    // check there.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "written_clash_replaces_a_link");
+    driver_test_write(&a, dir, "out/x", str("one's program"));
+    driver_test_write(&a, dir, "out/game.exe", str("an earlier build's program"));
+    driver_test_write(&a, dir, "out/game.pdb", str("an earlier build's PDB"));
+    driver_test_write(&a, dir, "lib/k.obj", str("an object"));
+    bool links = driver_test_link(&a, dir, "out/latest", "x") && driver_test_link(&a, dir, "out/dangling", "nowhere") &&
+                 driver_test_link(&a, dir, "lib/alias.obj", "k.obj") &&
+                 driver_test_link(&a, dir, "out/s1.dll", "game.exe") &&
+                 driver_test_link(&a, dir, "out/s2.dll", "game.pdb");
+    if (!links) {
+        arena_free(&a);
+        return;
+    }
+    // An earlier workspace's program at out/x, and a link to it,
+    // out/latest, where a later one writes.
+    Array<Written_File> earlier = written(&a, dir, str("one"), {{WRITTEN_PROGRAM, "out/x", nullptr}});
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/latest", nullptr}}), {}), "none");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_PDB, "out/latest", nullptr}}), {}),
+              "none");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "out/latest", nullptr}}),
+                    {}),
+              "its object 'D/out/latest' would replace the program of workspace 'one'");
+#ifdef _WIN32
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/latest", "lib/a.dll"}}),
+                    {}),
+              "its library copy 'D/out/latest' would replace the program of workspace 'one'");
+#else
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/latest", "lib/a.so"}}),
+                    {}),
+              "none");
+#endif
+    // A program at out/latest spelled through a directory that isn't made
+    // yet replaces the link too: on Linux out/new/../latest can't be looked
+    // at before out/new is made, but its last name is still the link.
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/new/../latest", nullptr}}), {}),
+              "none");
+    array_free(&earlier);
+    // An earlier workspace's library copy written through a link at its
+    // name, as on Windows, out/s1.dll to out/game.exe: its program loads
+    // the copy by that name, and its bytes are in out/game.exe. A file
+    // over either is a clash, though a program at out/s1.dll replaces
+    // only the link. A copy of the same library there is none, as ever,
+    // and one written elsewhere, through out/latest to out/x, is none.
+    earlier = written(&a, dir, str("one"), {{WRITTEN_COPY, "out/s1.dll", "lib/s1.dll"}});
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/s1.dll", nullptr}}), {}),
+              "its program 'D/out/s1.dll' would replace the library copy of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/new/../s1.dll", nullptr}}), {}),
+              "its program 'D/out/new/../s1.dll' would replace the library copy of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_PDB, "out/s1.dll", nullptr}}), {}),
+              "its PDB 'D/out/s1.dll' would replace the library copy of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/game.exe", nullptr}}), {}),
+              "its program 'D/out/game.exe' would replace the library copy of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "out/s1.dll", nullptr}}),
+                    {}),
+              "its object 'D/out/s1.dll' would replace the library copy of workspace 'one'");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/s1.dll", "lib/b.dll"}}),
+                    {}),
+              "two libraries would be copied as 'D/out/s1.dll': D/lib/s1.dll, by workspace 'one', and D/lib/b.dll");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/s1.dll", "lib/s1.dll"}}),
+                    {}),
+              "none");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/latest", "lib/a.dll"}}),
+                    {}),
+              "none");
+    array_free(&earlier);
+    // An earlier program, and a later file at a link to it: a program
+    // replaces the link alone, an object writes into the program, and so,
+    // on Windows, does a library copy.
+    earlier = written(&a, dir, str("one"), {{WRITTEN_PROGRAM, "out/game.exe", nullptr}});
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/s1.dll", nullptr}}), {}), "none");
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "out/s1.dll", nullptr}}),
+                    {}),
+              "its object 'D/out/s1.dll' would replace the program of workspace 'one'");
+#ifdef _WIN32
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/s1.dll", "lib/a.dll"}}),
+                    {}),
+              "its library copy 'D/out/s1.dll' would replace the program of workspace 'one'");
+#else
+    CHECK_STR(clash(&a, dir, earlier,
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_COPY, "out/s1.dll", "lib/a.so"}}),
+                    {}),
+              "none");
+#endif
+    array_free(&earlier);
+    // A link that leads nowhere is replaced too, and its target is another
+    // name: a program written at out/dangling and a copy at out/nowhere are
+    // two files.
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "out/dangling", nullptr}, {WRITTEN_COPY, "out/nowhere", "lib/a.so"}}),
+                    {}),
+              "none");
+    // A file it links through a link is the file the link leads to, which
+    // the linker reads: the program over that file destroys it, while the
+    // program over the link itself replaces the link alone, though it is
+    // the --link file's very name. The object, written through, reaches
+    // the file either way.
+    Array<String> linked = {};
+    array_add(&linked, string_printf(&a, STR_FMT "/lib/alias.obj", STR_ARG(dir)));
+    CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/k.obj", nullptr}}), linked),
+              "the program would be written to 'D/lib/k.obj', which is a file it links");
+    CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/alias.obj", nullptr}}), linked),
+              "none");
+    CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/new/../alias.obj", nullptr}}), linked),
+              "none");
+    linked[0] = string_printf(&a, STR_FMT "/lib/k.obj", STR_ARG(dir));
+    CHECK_STR(clash(&a, dir, {}, written(&a, dir, {}, {{WRITTEN_PROGRAM, "lib/alias.obj", nullptr}}), linked),
+              "none");
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "q", nullptr}, {WRITTEN_OBJECT, "lib/alias.obj", nullptr}}),
+                    linked),
+              "the program's object would be written to 'D/lib/alias.obj', which is a file it links");
+    array_free(&linked);
+    // The program's own files. A copy at a link to where the program, or
+    // its PDB, will be: on Windows written through it, into the program
+    // the linker has just put there; on Linux it replaces the link.
+    Array<Written_File> own = written(&a, dir, {},
+                                      {{WRITTEN_PROGRAM, "out/game.exe", nullptr},
+                                       {WRITTEN_PDB, "out/game.pdb", nullptr},
+                                       {WRITTEN_COPY, "out/s1.dll", "lib/s1.dll"}});
+#ifdef _WIN32
+    CHECK_STR(clash(&a, dir, {}, own, {}), "the library copy 'D/out/s1.dll' would replace the program");
+#else
+    CHECK_STR(clash(&a, dir, {}, own, {}), "none");
+#endif
+    own = written(&a, dir, {},
+                  {{WRITTEN_PROGRAM, "out/game.exe", nullptr},
+                   {WRITTEN_PDB, "out/game.pdb", nullptr},
+                   {WRITTEN_COPY, "out/s2.dll", "lib/s2.dll"}});
+#ifdef _WIN32
+    CHECK_STR(clash(&a, dir, {}, own, {}), "the library copy 'D/out/s2.dll' would replace the program's PDB");
+#else
+    CHECK_STR(clash(&a, dir, {}, own, {}), "none");
+#endif
+    // A program written at a link, and a copy at that name: the copy
+    // comes after the link is gone, so over the program on either system.
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "out/latest", nullptr}, {WRITTEN_COPY, "out/latest", "lib/a.so"}}),
+                    {}),
+              "the library copy 'D/out/latest' would replace the program");
+    arena_free(&a);
+}
 
 #ifdef _WIN32
 // ---------------------------------------------------------------------------

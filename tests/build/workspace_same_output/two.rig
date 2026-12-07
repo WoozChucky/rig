@@ -1,0 +1,8 @@
+// The program of workspaces upper, pdb and other (build.rig). It has no
+// #run, so the build's output is the same whether upper and pdb build, as
+// on Linux, or are refused, as on Windows.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+main :: () {
+    printf("two\n");
+}
