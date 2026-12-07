@@ -1,0 +1,8 @@
+#import "Testing";
+#import "geo";
+
+test_program :: (t: *Test_State) #test {
+    expect_equal(t, area(2, 5), 10);
+}
+
+main :: () {}

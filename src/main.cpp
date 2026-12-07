@@ -8,6 +8,7 @@ static void print_usage() {
     fprintf(stderr,
             "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... "
             "[--dynamic NAME]...\n"
+            "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"
             "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
             "       rig get [--gitea] URL@TAG [as NAME]\n"
             "       rig fetch [--verify]\n"
@@ -60,6 +61,11 @@ static void run_command(void *data) {
         // A view of args, not an array of its own: never grown or freed.
         Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
         status = command_build(&a, words, print_usage);
+    } else if (args.count >= 2 && string_eq(args[1], str("test"))) {
+        // rig test: the tests of a program or a module, built and run
+        // (driver.cpp).
+        Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
+        status = command_test(&a, words, print_usage);
     } else if (args.count >= 2 && string_eq(args[1], str("check"))) {
         // rig check: rig build without the build, only the diagnostics
         // (driver.cpp).

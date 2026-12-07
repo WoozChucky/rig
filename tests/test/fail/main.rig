@@ -1,0 +1,7 @@
+#import "Testing";
+
+test_adds :: (t: *Test_State) #test {
+    expect_equal(t, 2 + 2, 5);
+}
+
+main :: () {}

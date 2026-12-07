@@ -183,7 +183,18 @@
 // rig is never given -o there, and none of it is interpreted:
 // bin/unit-tests --interpret refuses a build program.
 //
-// After tests/build, tests/projects: each subdirectory NAME is a project,
+// After tests/build, tests/test: each subdirectory NAME is a project, a
+// case of rig test (spec 10.1), copied to .build/tests/test/NAME (emptied
+// first), where `RIG test WORDS...` runs, WORDS the line in NAME/args split
+// as a shell splits it (spaces, and double quotes holding a word with spaces
+// in it; rig_test_case). Its exit code, stdout and stderr must be those of
+// NAME/expected.exit (0 when there's none), expected.out and expected.err
+// (empty when there's none; @MODULES@ and @PROJECT@ as in a .err, @PROJECT@
+// being the copy). NAME/expected.built names executables rig test must have
+// written in the copy's .build, one a line, without the host's suffix. Each
+// is reported as tests/test/NAME.
+//
+// After tests/test, tests/projects: each subdirectory NAME is a project,
 // with its rig.lock, and the modules it needs, its own module.rig when the
 // lock names one and those in NAME/modules (spec 10.1, 2.14); a test that
 // shadows rig's own Basic lives there. NAME/tests/P.rig
@@ -2694,6 +2705,85 @@ static String build_directory_test(Arena *a, String rig, String name) {
     return why;
 }
 
+// The words of `line` as a shell splits them: at spaces and tabs, a double
+// quote starting a word, or in one, holding spaces up to the next quote.
+// The array is the caller's to free.
+static Array<String> shell_words(Arena *a, String line) {
+    Array<String> words = {};
+    Array<u8> word = {};
+    bool in_word = false, quoted = false;
+    for (s64 i = 0; i < line.count; i++) {
+        u8 c = line.data[i];
+        if (c == '"') {
+            quoted = !quoted;
+            in_word = true;
+        } else if (!quoted && (c == ' ' || c == '\t' || c == '\r' || c == '\n')) {
+            if (in_word) array_add(&words, string_copy(a, {word.data, word.count}));
+            word.count = 0;
+            in_word = false;
+        } else {
+            array_add(&word, c);
+            in_word = true;
+        }
+    }
+    if (in_word) array_add(&words, string_copy(a, {word.data, word.count}));
+    array_free(&word);
+    return words;
+}
+
+// A case of tests/test: the directory tests/test/NAME, copied to
+// .build/tests/test/NAME (emptied first), where `RIG test` runs with the
+// words of NAME/args. Its exit code, stdout and stderr must be NAME's
+// expected.exit, expected.out and expected.err, and each executable
+// expected.built names, one a line, with the host's suffix added, must be in
+// the copy's .build. {} when it all holds, otherwise why not.
+static String rig_test_case(Arena *a, String rig, String name) {
+    String source = string_printf(a, "tests/test/" STR_FMT, STR_ARG(name));
+    String dir = string_printf(a, ".build/tests/test/" STR_FMT, STR_ARG(name));
+    s32 expected_exit = 0;
+    String why = read_exit_file(a, string_printf(a, STR_FMT "/expected.exit", STR_ARG(source)), &expected_exit);
+    if (why.count) return why;
+    String words = {}, expected_out = {}, expected_err = {}, built = {};
+    if (!os_read_file(a, string_printf(a, STR_FMT "/args", STR_ARG(source)), &words)) return str("no args file");
+    os_read_file(a, string_printf(a, STR_FMT "/expected.out", STR_ARG(source)), &expected_out);
+    os_read_file(a, string_printf(a, STR_FMT "/expected.err", STR_ARG(source)), &expected_err);
+    os_read_file(a, string_printf(a, STR_FMT "/expected.built", STR_ARG(source)), &built);
+    os_remove_tree(dir);
+    if (os_file_exists(dir)) return string_printf(a, "couldn't remove the last run's " STR_FMT, STR_ARG(dir));
+    if (!copy_tree(a, source, dir)) {
+        return string_printf(a, "couldn't copy " STR_FMT " to " STR_FMT ": " STR_FMT, STR_ARG(source), STR_ARG(dir),
+                             STR_ARG(os_error_message(a)));
+    }
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("test"));
+    Array<String> case_words = shell_words(a, words);
+    for (s64 i = 0; i < case_words.count; i++) array_add(&argv, case_words[i]);
+    array_free(&case_words);
+    Process_Result ran = {};
+    bool started = run(a, argv, dir, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String project = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
+    ran.out = with_module_placeholders(a, ran.out, rig_modules, rig_bin_modules, project);
+    ran.err = with_module_placeholders(a, ran.err, rig_modules, rig_bin_modules, project);
+    if (ran.exit_code != expected_exit) {
+        return with_stderr(a,
+                           string_printf(a, "rig test exited with " STR_FMT ", expected %d",
+                                         STR_ARG(exit_code_text(a, ran.exit_code)), expected_exit),
+                           ran.err);
+    }
+    if (!string_eq(ran.err, expected_err)) return first_difference(a, "stderr", expected_err, ran.err);
+    if (!string_eq(ran.out, expected_out)) return first_difference(a, "stdout", expected_out, ran.out);
+    Array<String> executables = names_in(built);
+    for (s64 i = 0; i < executables.count && !why.count; i++) {
+        String path = string_printf(a, STR_FMT "/.build/" STR_FMT "%s", STR_ARG(dir), STR_ARG(executables[i]), EXE);
+        if (!os_file_exists(path)) why = string_printf(a, "rig test didn't write " STR_FMT, STR_ARG(path));
+    }
+    array_free(&executables);
+    return why;
+}
+
 // `RIG build SUB/build.rig --quiet` run in `dir`, SUB a copy of
 // tests/build/NAME made there: rig must exit 0, write nothing to stderr,
 // and print NAME's expected.build.out (nothing when there's none). {} when
@@ -3862,6 +3952,7 @@ struct Command_Case {
 // malformed command line prints.
 #define WHOLE_USAGE                                                                                                   \
     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n" \
+    "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"                \
     "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"                                                     \
     "       rig get [--gitea] URL@TAG [as NAME]\n"                                                                     \
     "       rig fetch [--verify]\n"                                                                                    \
@@ -4848,6 +4939,22 @@ static void build_directory_tests(Arena *a, String rig, s64 *passed, s64 *failed
     array_free(&names);
 }
 
+// Every case of tests/test (rig_test_case): each of its subdirectories,
+// reported as tests/test/NAME.
+static void rig_test_cases(Arena *a, String rig, s64 *passed, s64 *failed) {
+    Array<String> names = {};
+    if (!os_list_directory(a, str("tests/test"), &names)) {
+        report("tests/test", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
+        return;
+    }
+    os_make_directory(str(".build/tests/test"));
+    for (s64 i = 0; i < names.count; i++) {
+        String why = rig_test_case(a, rig, names[i]);
+        report(string_cstr(a, string_printf(a, "tests/test/" STR_FMT, STR_ARG(names[i]))), why, passed, failed);
+    }
+    array_free(&names);
+}
+
 // tests/build/optimised_c's programs, NAME.rig and NAME.out (but its
 // build.rig), are copies of tests/run's, built optimised there: each must
 // be the tests/run file of its name, byte for byte, so the two can't drift
@@ -5389,6 +5496,7 @@ static const Command_Case CHECK_CASES[] = {
      {"check"},
      2,
      "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"
+     "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"
      "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"},
     {"rig check with two files", {"check", "tests/run/hello.rig", "tests/run/hello.rig"}, 2, "usage: "},
     {"rig check with -o", {"check", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"}, 2, "usage: "},
@@ -12130,6 +12238,7 @@ int main(int argc, char **argv) {
 #endif
     run_directory(&a, rig, "", &ERROR_PROGRAMS, error_test, &passed, &failed);
     build_directory_tests(&a, rig, &passed, &failed);
+    rig_test_cases(&a, rig, &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     bindings_case_tests(&a, rig, &passed, &failed, &skipped);

@@ -1,0 +1,15 @@
+#import "Basic";
+#import "Testing";
+
+test_min :: (t: *Test_State) #test {
+    expect_equal(t, min(3, 5), 3);
+}
+
+test_max :: (t: *Test_State) #test {
+    expect_equal(t, max(3, 5), 5);
+}
+
+// A program's own main is not what rig test runs.
+main :: () {
+    print("NOT CALLED\n");
+}

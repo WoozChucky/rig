@@ -5746,6 +5746,7 @@ This section describes the compiler in this repository: how it compiles a Rig pr
 
 ```text
 rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...
+rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...
 rig check FILE.rig [--stdin | --stdin-for FILE.rig]
 rig get [--gitea] URL@TAG [as NAME]
 rig fetch [--verify]

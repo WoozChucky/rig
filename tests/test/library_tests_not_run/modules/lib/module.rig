@@ -1,0 +1,10 @@
+#import "Testing";
+
+twice :: (n: int) -> int {
+    return n * 2;
+}
+
+// A library's tests are its author's: rig test never runs them.
+test_library_fails :: (t: *Test_State) #test {
+    fail(t, "a library's test ran");
+}

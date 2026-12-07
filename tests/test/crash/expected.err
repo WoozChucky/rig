@@ -1,0 +1,1 @@
+main.rig:10:12: runtime error: index 3 is out of bounds (count 3)
