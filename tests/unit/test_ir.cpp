@@ -2772,8 +2772,8 @@ TEST(a_local_some_return_in_its_scope_doesnt_give_keeps_its_slot) {
 
 TEST(a_local_some_return_in_a_block_in_its_scope_doesnt_give_keeps_its_slot) {
     // Issue #274: r's scope is every block inside the statements after its
-    // declaration too: an else's, a loop's body, a switch's case, a
-    // push_context's and a block statement. A return there building a
+    // declaration too: an else's, an else if's, a loop's body, any of a
+    // switch's cases, a push_context's and a block statement. A return there building a
     // literal that reads r, or a defer there, keeps r in a slot of its own.
     // A local declared in an if's or a loop's body is considered in its
     // own block's scope, and lives in the result.
@@ -2796,7 +2796,7 @@ TEST(a_local_some_return_in_a_block_in_its_scope_doesnt_give_keeps_its_slot) {
                                                           "}\n"
                                                           "in_case :: (k: int) -> Vec2 {\n"
                                                           "    r: Vec2;\n"
-                                                          "    if k == { case 1; return .{r.y, r.x}; case; }\n"
+                                                          "    if k == { case 1; case 2; return .{r.y, r.x}; case; }\n"
                                                           "    return r;\n"
                                                           "}\n"
                                                           "in_push :: () -> Vec2 {\n"
@@ -2822,9 +2822,15 @@ TEST(a_local_some_return_in_a_block_in_its_scope_doesnt_give_keeps_its_slot) {
                                                           "    while c { r: Vec2; return r; }\n"
                                                           "    return .{1, 1};\n"
                                                           "}\n"
+                                                          "in_else_if :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    if c { } else if !c { return .{r.y, r.x}; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
                                                           "main :: () { }\n"));
-    const char *kept[] = {"in_else", "in_while", "in_for", "in_case", "in_push", "in_block", "in_defer"};
-    for (s64 i = 0; i < 7; i++) {
+    const char *kept[] = {"in_else", "in_else_if", "in_while", "in_for",
+                          "in_case", "in_push",    "in_block", "in_defer"};
+    for (s64 i = 0; i < (s64)(sizeof(kept) / sizeof(kept[0])); i++) {
         String p = proc_ir(ir, kept[i]);
         CHECK(contains(p, "  ; var r Vec2 slot %"));
         CHECK(contains(p, " = local 8 align 4  ; "));

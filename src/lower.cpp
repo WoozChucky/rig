@@ -28,7 +28,8 @@
 //   union, not a slot holding a value of its own; its slot holds that
 //   address, for a debugger (lower_tagged_case). And a local the procedure
 //   returns may live in its result's memory, the caller's, its slot that
-//   result's hidden pointer (the "Structs" below, find_returned_locals).
+//   result's hidden pointer ("A struct parameter" below,
+//   find_returned_locals).
 // - Temporaries (issue #274). What a statement works out in memory along
 //   the way, a call's result, a literal, an argument's copy, a view, an
 //   Any, a call's gathered '..' arguments, is a stack slot too, an IR_LOCAL
@@ -529,7 +530,7 @@ struct Temporary {
 // which no code of the procedure reaches any other way, a temporary of the
 // caller's, a variable whose address the caller never takes, or the
 // caller's own result memory passed on, in turn one of those (the header's
-// "Structs"). So the procedure sees the local change only through its
+// "A struct parameter"). So the procedure sees the local change only through its
 // name, as in a slot of its own, and the caller looks at that memory only
 // once the procedure has returned; only a debugger, stopped in the
 // procedure, sees the caller's variable change as the local does.
@@ -4838,18 +4839,19 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
     case AST_RETURN: {
         // Each aggregate value is written into its hidden parameter as it's
         // worked out (lower_value_into): memory of the caller's, which
-        // nothing else can reach, so a literal is built there and a call
-        // whose result is returned is given it as its own result pointer;
-        // anything else is copied there. The scalar ones are the ret's
-        // values. Then every defer registered runs (spec 6.12), after the
-        // values: what they change is no longer what's returned. The ret
-        // stays at the return. A #c_call procedure's aggregate result that
-        // C takes in registers (its IR results are its pieces) is copied
-        // into a piece slot instead (emit_piece_temporary, held while the
-        // defers' copies are lowered, as this statement's), and its pieces
-        // loaded from there after the defers, the ret's values; one C takes
-        // in memory is written into the sret pointer, parameter 0, as a Rig
-        // procedure's is.
+        // nothing else reaches but a local the procedure returns that lives
+        // there (find_returned_locals). A literal is built there, a call
+        // whose result is returned is given it as its own result pointer,
+        // such a local is there already, and anything else is copied there.
+        // The scalar ones are the ret's values. Then every defer registered
+        // runs (spec 6.12), after the values: what they change is no longer
+        // what's returned. The ret stays at the return. A #c_call
+        // procedure's aggregate result that C takes in registers (its IR
+        // results are its pieces) is copied into a piece slot instead
+        // (emit_piece_temporary, held while the defers' copies are lowered,
+        // as this statement's), and its pieces loaded from there after the
+        // defers, the ret's values; one C takes in memory is written into
+        // the sret pointer, parameter 0, as a Rig procedure's is.
         Ast_Return *ret = (Ast_Return *)s;
         if (l->is_entry) {
             lower_defers(l, 0, source);
