@@ -70,7 +70,8 @@ literals :: (depth: int) -> Json_Value, bool {
 }
 
 // A statement's temporaries: each say passes a string literal's view, a
-// temporary that lasts only to the end of its statement, eight of them.
+// temporary that lasts only to the end of its statement, eight of them,
+// which share one slot.
 said := 0;
 say :: (s: string) { said += s.count; }
 chatty :: (depth: int) -> int {
@@ -139,7 +140,7 @@ main :: () {
     literals(OUTER);
     report("literals", 272);
     chatty(OUTER);
-    report("chatty", 240);
+    report("chatty", 128);
     b: String_Builder;
     builder_init(*b);
     for 0..OUTER { append_string(*b, "["); }
@@ -148,5 +149,5 @@ main :: () {
     p: Parser;
     p.text = builder_to_string(*b);
     parse_value(*p);
-    report("parse_value", 560);
+    report("parse_value", 496);
 }

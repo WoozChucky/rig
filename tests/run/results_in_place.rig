@@ -10,6 +10,10 @@
 // that take the other ways in: a C function's result, which C returns in
 // registers or through a hidden pointer of its own, a declared operator's,
 // the first of two results, and a value converted on its way into an item.
+// Last, the temporaries no later statement may take as its own (issue
+// #274's shared ones): the array a view of a call's result sees, the copy
+// an Any of a value points at, and a switched call's result, while its
+// case's statements make temporaries of their own.
 #import "Basic";
 
 Pair :: struct { a: int; b: int; }
@@ -44,6 +48,11 @@ both :: (n: int) -> Pair, Pair { return .{n, n + 1}, .{n + 2, n + 3}; }
 first_of :: (n: int) -> Pair { return both(n); }
 total :: (p: Pair) -> int { return p.a + p.b; }
 two :: () -> [2]int { return .[7, 8]; }
+
+pair :: (n: int) -> [2]int { return .[n, n + 1]; }
+Circle :: struct { r: int; }
+Shape :: union #tagged { circle: Circle; empty: void; }
+shape :: (r: int) -> Shape { return .{circle = .{r}}; }
 
 main :: () {
     // A pointer to the previous turn's result, which the next call reads
@@ -165,4 +174,27 @@ main :: () {
     array_add(*views, two());
     print("views: {} {} {} {} {} {}\n", views[0].count, views[0][0], views[0][1],
           views[1].count, views[1][0], views[1][1]);
+
+    // Two views of call results, each still seeing its own array after the
+    // statement that made it: the arrays never join the temporaries the
+    // statements after share (spec 5.17).
+    s : []int = pair(1);
+    t : []int = pair(2);
+    print("view kept: {} {} {} {}\n", s[0], s[1], t[0], t[1]);
+
+    // Two Anys of values, each still pointing at its own copy after the
+    // statement that made it. Spec 3.16 promises a copy only to the end of
+    // that statement (issue #301), but each keeps a slot of its own.
+    any_a : Any = 7;
+    any_b : Any = "x";
+    print("any kept: {} {}\n", any_a, any_b);
+
+    // A switch on a call's result: the result's temporary holds the circle
+    // while the case's own statements make temporaries of the same size.
+    if shape(2) == {
+    case .circle;
+        step(*first);
+        print("switched: {}\n", it.r);
+    case;
+    }
 }

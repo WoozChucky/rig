@@ -16,7 +16,11 @@
 // back into registers when it optimises. A value used outside its own block
 // must come from a block that runs before it on every path (one that
 // dominates it), and from a lower-numbered block: the backend translates the
-// blocks in order.
+// blocks in order. But an IR_LOCAL's value, its slot's address, is the
+// frame's from the call's start (the backend's allocas are all in the entry
+// block, the interpreter lays the slots out at the call), so lowering may
+// use one slot again in a later statement, in any block (lower.cpp's
+// temporaries).
 //
 // Types are sizes only: i1 (a bool, or a comparison's result), i8 i16 i32
 // i64, ptr, and the floats f32 and f64 (IEEE 754's single and double, C's
