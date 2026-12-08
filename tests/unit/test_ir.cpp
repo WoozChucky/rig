@@ -2674,6 +2674,184 @@ TEST(array_add_passes_a_local_item_where_it_is) {
     arena_free(&a);
 }
 
+TEST(a_returned_local_lives_in_the_result) {
+    // Issue #274: a local that every return in its scope gives as the
+    // result lives in the result's memory, the caller's, %0: no slot of its
+    // own, zeroed there, written there, and returned with no copy. A
+    // debugger finds it there, a result variable at %0.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_source(&a,
+                                                "Vec2 :: struct { x: float; y: float; }\n"
+                                                "make :: (x: int) -> Vec2 {\n"
+                                                "    p: Vec2;\n"
+                                                "    p.x = cast(float) x;\n"
+                                                "    return p;\n"
+                                                "}\n"
+                                                "main :: () { }\n"));
+    String make = proc_ir(ir, "make");
+    CHECK(!contains(make, "local 8 align 4"));
+    CHECK(!contains(make, "copy"));
+    CHECK(contains(make, "  ; var p Vec2 result %0 in 0 at 3:5\n"));
+    CHECK(contains(make, "b0:\n"
+                         "  %2 = local i64\n"
+                         "  store i64 %1, %2\n"
+                         "  zero %0, 8  ; 3:5 s0\n"
+                         "  %3 = load i64 %2  ; 4:5 s0\n"
+                         "  %4 = sitofp i64 %3 to f32  ; 4:5 s0\n"
+                         "  store f32 %4, %0  ; 4:5 s0\n"
+                         "  ret  ; 5:5 s0\n"
+                         "}\n"));
+    arena_free(&a);
+}
+
+TEST(a_returned_local_takes_its_own_result) {
+    // Issue #274: each local lives in the result its returns give it as,
+    // two's a in the first Vec2's, %0, and b in the second's, %1. A local
+    // given as two results takes the first, and is copied into the second.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_source(&a,
+                                                "Vec2 :: struct { x: float; y: float; }\n"
+                                                "two :: () -> bool, Vec2, Vec2 {\n"
+                                                "    a: Vec2;\n"
+                                                "    b: Vec2;\n"
+                                                "    return true, a, b;\n"
+                                                "}\n"
+                                                "same :: () -> Vec2, Vec2 {\n"
+                                                "    a: Vec2;\n"
+                                                "    return a, a;\n"
+                                                "}\n"
+                                                "main :: () { }\n"));
+    String two = proc_ir(ir, "two");
+    CHECK(contains(two, "  ; var a Vec2 result %0 in 0 at 3:5\n"));
+    CHECK(contains(two, "  ; var b Vec2 result %1 in 0 at 4:5\n"));
+    CHECK(!contains(two, "local 8 align 4"));
+    CHECK(!contains(two, "copy"));
+    String same = proc_ir(ir, "same");
+    CHECK(contains(same, "  ; var a Vec2 result %0 in 0 at 8:5\n"));
+    CHECK(!contains(same, "local 8 align 4"));
+    CHECK(contains(same, "  copy %1, %0, 8  ; 9:5 s0\n"));
+    arena_free(&a);
+}
+
+TEST(a_return_before_a_locals_declaration_doesnt_count) {
+    // Issue #274: r isn't alive at a return before its declaration, so the
+    // literal that return builds in the result doesn't keep r out of it.
+    Arena a = arena_make();
+    String either = proc_ir(ir_print_debug(&a, lower_source(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                                "either :: (c: bool) -> Vec2 {\n"
+                                                                "    if c { return .{9, 9}; }\n"
+                                                                "    r: Vec2;\n"
+                                                                "    return r;\n"
+                                                                "}\n"
+                                                                "main :: () { }\n")),
+                            "either");
+    CHECK(contains(either, "  ; var r Vec2 result %0 in 0 at 4:5\n"));
+    CHECK(!contains(either, "local 8 align 4"));
+    CHECK(!contains(either, "copy"));
+    arena_free(&a);
+}
+
+TEST(a_local_some_return_in_its_scope_doesnt_give_keeps_its_slot) {
+    // Issue #274: a return in r's scope builds a literal in the result
+    // while r is alive, so r keeps a slot of its own, copied into the
+    // result by the return that gives it.
+    Arena a = arena_make();
+    String keeps = proc_ir(ir_print_debug(&a, lower_source(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                               "keeps :: (c: bool) -> Vec2 {\n"
+                                                               "    r: Vec2;\n"
+                                                               "    if c { return .{1, 1}; }\n"
+                                                               "    return r;\n"
+                                                               "}\n"
+                                                               "main :: () { }\n")),
+                           "keeps");
+    CHECK(contains(keeps, "  ; var r Vec2 slot %3 in 0 at 3:5\n"));
+    CHECK(contains(keeps, "  %3 = local 8 align 4  ; 3:5 s0\n"));
+    CHECK(contains(keeps, "  copy %0, %3, 8  ; 5:5 s0\n"));
+    arena_free(&a);
+}
+
+TEST(a_returned_local_with_a_defer_or_its_address_taken_keeps_its_slot) {
+    // Issue #274: a defer in r's scope runs after the return has given r,
+    // and may change it, which mustn't change what was returned; a pointer
+    // to r may outlive r's block, and read it while a later return writes
+    // the result. Either keeps r in a slot of its own. A defer before r's
+    // declaration is outside its scope, and can't name it.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_source(&a,
+                                                "Vec2 :: struct { x: float; y: float; }\n"
+                                                "g: int;\n"
+                                                "deferred :: () -> Vec2 {\n"
+                                                "    r: Vec2;\n"
+                                                "    defer r.x = 2;\n"
+                                                "    return r;\n"
+                                                "}\n"
+                                                "pointed :: () -> Vec2 {\n"
+                                                "    r: Vec2;\n"
+                                                "    p := *r;\n"
+                                                "    return r;\n"
+                                                "}\n"
+                                                "early :: () -> Vec2 {\n"
+                                                "    defer g = 1;\n"
+                                                "    r: Vec2;\n"
+                                                "    return r;\n"
+                                                "}\n"
+                                                "main :: () { }\n"));
+    String deferred = proc_ir(ir, "deferred");
+    CHECK(contains(deferred, "  ; var r Vec2 slot %1 in 0 at 4:5\n"));
+    CHECK(contains(deferred, "  copy %0, %1, 8  ; 6:5 s0\n"));
+    String pointed = proc_ir(ir, "pointed");
+    CHECK(contains(pointed, "  ; var r Vec2 slot %1 in 0 at 9:5\n"));
+    CHECK(contains(pointed, "  copy %0, %1, 8  ; 11:5 s0\n"));
+    String early = proc_ir(ir, "early");
+    CHECK(contains(early, "  ; var r Vec2 result %0 in 0 at 15:5\n"));
+    CHECK(!contains(early, "local 8 align 4"));
+    CHECK(!contains(early, "copy"));
+    arena_free(&a);
+}
+
+TEST(a_taken_if_branchs_local_is_in_scope_after_it) {
+    // Issue #274: a taken #if branch makes no block of its own (spec 4.9),
+    // so r, declared in it, is alive until the body ends: the literal
+    // returned after the #if is in its scope, and keeps r out of the result.
+    // Without that return, r lives in the result.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_source(&a,
+                                                "Vec2 :: struct { x: float; y: float; }\n"
+                                                "kept :: (c: bool) -> Vec2 {\n"
+                                                "    #if true { r: Vec2; }\n"
+                                                "    if c { return .{1, 1}; }\n"
+                                                "    return r;\n"
+                                                "}\n"
+                                                "placed :: () -> Vec2 {\n"
+                                                "    #if true { r: Vec2; }\n"
+                                                "    return r;\n"
+                                                "}\n"
+                                                "main :: () { }\n"));
+    CHECK(contains(proc_ir(ir, "kept"), "  ; var r Vec2 slot %3 in 0 at 3:16\n"));
+    CHECK(contains(proc_ir(ir, "placed"), "  ; var r Vec2 result %0 in 0 at 8:16\n"));
+    arena_free(&a);
+}
+
+TEST(a_returned_local_passes_its_result_pointer_down) {
+    // Issue #274, the issue's shape: v lives in forward's result memory, so
+    // the call declaring it is given forward's own result pointer, %0, and
+    // the frame has no Vec2 of its own, neither v nor a temporary.
+    Arena a = arena_make();
+    String forward = proc_ir(ir_print_debug(&a, lower_source(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                                 "forward :: (d: int) -> Vec2, bool {\n"
+                                                                 "    if d == 0 { return .{1, 1}, true; }\n"
+                                                                 "    v, ok := forward(d - 1);\n"
+                                                                 "    return v, ok;\n"
+                                                                 "}\n"
+                                                                 "main :: () { }\n")),
+                             "forward");
+    CHECK(contains(forward, "  ; var v Vec2 result %0 in 0 at 4:5\n"));
+    CHECK(contains(forward, "call @forward(%0, "));
+    CHECK(!contains(forward, "local 8 align 4"));
+    CHECK(!contains(forward, "copy"));
+    arena_free(&a);
+}
+
 // The procedures the temporaries' tests below call (issue #274).
 #define USES_VEC2                                                \
     "Vec2 :: struct { x: float; y: float; }\n"                   \

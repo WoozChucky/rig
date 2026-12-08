@@ -15,3 +15,11 @@ views: 2 5 6 2 7 8
 view kept: 1 2 2 3
 any kept: 7 x
 switched: 2
+nrvo assigned: 7 3
+nrvo kept: 3 10 17 24 31 38
+nrvo swapped: 3 1
+nrvo defer: 1
+nrvo other return: 9 5
+nrvo literal in scope: 0 5 5 0
+nrvo outlive: 2 1 1 2
+nrvo recursion: 4 10 true

@@ -1,0 +1,12 @@
+l+t
+l+s
+l+l
+bp `returned_variable.rig:18`
+g
+dv /t
+?? p->b
+?? p == result$
+?? p->c = 42
+gu
+?? q
+q

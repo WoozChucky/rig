@@ -183,7 +183,11 @@
 //   on entry, and every use reads it, so a debugger that changes it changes
 //   what the program reads), an aggregate parameter as the pointer it's
 //   passed as, but a #c_call procedure's, which C passes by value, in a
-//   slot of its own its prologue fills (lower.cpp's lower_body); a tagged
+//   slot of its own its prologue fills (lower.cpp's lower_body); a local
+//   the procedure returns, when it lives in an aggregate result's memory,
+//   the caller's (issue #274), as that result's hidden pointer, with no
+//   IR_LOCAL of its own (IR_VAR_RESULT, lower.cpp's find_returned_locals),
+//   which the backend describes through result$; a tagged
 //   union's case's it as a slot holding the member's address, a *M, as an
 //   aggregate parameter is described as its pointer (lower.cpp's
 //   lower_tagged_case). And the context (spec 7.10), which the source
@@ -537,6 +541,9 @@ enum Ir_Var_Kind : u8 {
                       // Ir_Var.constant; value is unused (-1)
     IR_VAR_GLOBAL,    // a constant in read-only data (data, or a pointer to a literal): value
                       // is its const.N's index in Ir_Module.globals
+    IR_VAR_RESULT,    // a local the procedure returns, living in an aggregate result's memory, the
+                      // caller's (issue #274, lower.cpp's find_returned_locals), with no IR_LOCAL
+                      // of its own: value is that result's hidden pointer, a ptr parameter, %k
 };
 
 // A variable a debugger shows: a parameter, a local, a for's iterator or

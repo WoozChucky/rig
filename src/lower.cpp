@@ -23,10 +23,12 @@
 // - Every local variable (Ast_Var) is a stack slot, an IR_LOCAL, in its
 //   procedure, stored to where it's declared: its value, or zero (spec 6.4:
 //   variables start zeroed), or nothing at all for ---. Reading it is an
-//   IR_LOAD, assigning it an IR_STORE. A tagged union's case's it (spec
-//   3.20) is the one exception: it is the member's address in the
-//   switched union, not a slot holding a value of its own; its slot holds
-//   that address, for a debugger (lower_tagged_case).
+//   IR_LOAD, assigning it an IR_STORE. There are two exceptions. A tagged
+//   union's case's it (spec 3.20) is the member's address in the switched
+//   union, not a slot holding a value of its own; its slot holds that
+//   address, for a debugger (lower_tagged_case). And a local the procedure
+//   returns may live in its result's memory, the caller's, its slot that
+//   result's hidden pointer (the "Structs" below, find_returned_locals).
 // - Temporaries (issue #274). What a statement works out in memory along
 //   the way, a call's result, a literal, an argument's copy, a view, an
 //   Any, a call's gathered '..' arguments, is a stack slot too, an IR_LOCAL
@@ -199,7 +201,13 @@
 //   later call's argument, which that callee only reads. A literal put
 //   into a place the program can name, an assignment's target, is built in
 //   a temporary too, and copied: `v = Vec2.{v.y, v.x};` reads v whole
-//   before writing it.
+//   before writing it. And a local the procedure returns lives in the
+//   memory its result pointer points at, with no slot of its own, when
+//   every return in its scope gives it as that result, no defer is in its
+//   scope and its address is never taken (find_returned_locals, C
+//   compilers' "named return value optimisation"): `return v;` then copies
+//   nothing, and `v, ok := forward(d - 1);` passes the caller's memory
+//   down as forward's own result pointer.
 // - Structs to and from C (issue #236, spec 7.6). A foreign procedure, a
 //   #c_call one and a call through a #c_call value have C's signature
 //   (Ir_Proc.c_abi), not Rig's: a struct, a union or a tagged union
@@ -513,6 +521,23 @@ struct Temporary {
     bool held;  // a statement being lowered took it, and it's not free until that statement ends
 };
 
+// A local the procedure being lowered returns that lives in an aggregate
+// result's memory, with no slot of its own (issue #274, NRVO): its
+// declaration, and that result's hidden pointer, the parameter %pointer,
+// which is the variable's slot wherever lowering uses it
+// (find_returned_locals). That memory is safe for it: it's the caller's,
+// which no code of the procedure reaches any other way, a temporary of the
+// caller's, a variable whose address the caller never takes, or the
+// caller's own result memory passed on, in turn one of those (the header's
+// "Structs"). So the procedure sees the local change only through its
+// name, as in a slot of its own, and the caller looks at that memory only
+// once the procedure has returned; only a debugger, stopped in the
+// procedure, sees the caller's variable change as the local does.
+struct Returned_Local {
+    Ast_Var *var;
+    s32 pointer;
+};
+
 struct Lowering {
     Arena *arena;
     Diagnostics *diag;        // the source files' paths, which runtime errors name, and the one error
@@ -586,6 +611,11 @@ struct Lowering {
     // until the next set-up.
     Array<Temporary> temporaries;  // every shared slot of the procedure being lowered, in the order made
     Array<s32> held;               // indexes into temporaries of those held, in the order taken
+    // The locals the procedure being lowered returns that live in its
+    // results' memory (Returned_Local), found before its body is lowered
+    // (lower_body's find_returned_locals); none in a #run e's procedure
+    // (ir_lower_run).
+    Array<Returned_Local> returned_locals;
     bool repeating;           // lowering deferred code again, a copy after its first (lower_deferred):
                               // lowering's one error was reported at the first, so it isn't again
     bool bounds_checks;       // whether a[i] is checked against a's count: rig build's
@@ -800,10 +830,23 @@ static s32 new_scope(Lowering *l, Position pos) {
     return (s32)(l->proc->scopes.count - 1);
 }
 
+// The hidden result pointer local `var` lives at, when it's one the
+// procedure being lowered returns in a result's memory (Returned_Local);
+// -1 for any other.
+static s32 returned_local_pointer(Lowering *l, Ast_Var *var) {
+    for (s64 i = 0; i < l->returned_locals.count; i++) {
+        if (l->returned_locals[i].var == var) return l->returned_locals[i].pointer;
+    }
+    return -1;
+}
+
 // Records the variable `decl` (an Ast_Var: a local, an iterator, it_index)
-// living in the stack slot %slot, declared in `scope`.
+// living in the stack slot %slot, declared in `scope`; or, for a local the
+// procedure returns in a result's memory, at that result's pointer, %slot
+// too (IR_VAR_RESULT, returned_local_pointer).
 static void add_local_var(Lowering *l, Ast_Var *decl, s32 slot, s32 scope) {
-    array_add(&l->proc->vars, Ir_Var{decl->name, decl->type, decl->pos, scope, IR_VAR_SLOT, slot, 0, 0, false, {}});
+    Ir_Var_Kind kind = returned_local_pointer(l, decl) >= 0 ? IR_VAR_RESULT : IR_VAR_SLOT;
+    array_add(&l->proc->vars, Ir_Var{decl->name, decl->type, decl->pos, scope, kind, slot, 0, 0, false, {}});
 }
 
 // Records the variable context (spec 7.10), a *Context the compiler made,
@@ -3733,11 +3776,14 @@ static bool is_fresh_value(Ast *e, Type *t) {
 // copied there only when it came back elsewhere, a C result in registers,
 // in its piece slot. Anything else is worked out as it is and put there
 // (emit_put): a scalar stored, an aggregate copied, a string literal's
-// view too, fresh as it is, from the temporary emit_view builds it in.
+// view too, fresh as it is, from the temporary emit_view builds it in;
+// but a local that lives at %at already, one the procedure returns in that
+// result's memory (find_returned_locals), is there, and isn't copied.
 //
 //     return Vec2.{x, 2};        zero %0, 8                (built in the result pointer, %0)
 //                                ...
 //     return make(x);            call @make(%0, %3)        (its result pointer passed on)
+//     return p;                                            (p, living at %0: nothing)
 static void lower_value_into(Lowering *l, Ast *e, Type *t, s32 at) {
     if (is_fresh_value(e, t)) {
         if (Ast_Literal *literal = made_literal(e)) {
@@ -3752,7 +3798,8 @@ static void lower_value_into(Lowering *l, Ast *e, Type *t, s32 at) {
             return;
         }
     }
-    emit_put(l, t, lower_value(l, e, t), at);
+    s32 value = lower_value(l, e, t);
+    if (value != at) emit_put(l, t, value, at);
 }
 
 static void lower_block(Lowering *l, Ast_Block *block, Ast_Proc *source);
@@ -4552,6 +4599,10 @@ static void lower_jump(Lowering *l, Ast_Jump *jump, Ast_Proc *source) {
 // result pointer for it (lower_call_results' `into`), and nothing is
 // copied after the call; one whose address is taken gets its result
 // through a temporary, as a single declaration does (lower_statement_body).
+// A name the procedure returns in a result's memory (find_returned_locals)
+// has no slot of its own: its slot is that result's pointer, %k, which
+// the call is given in turn, so `v, ok := forward(d - 1);` passes
+// forward's own result pointer down.
 //
 //     %q = local i64
 //     %r = local i64
@@ -4576,7 +4627,8 @@ static void lower_multi_var(Lowering *l, Ast_Multi_Var *multi) {
     Array<s32> slots = {}, into = {};
     for (s64 i = 0; i < multi->vars.count; i++) {
         Ast_Var *var = multi->vars[i];
-        s32 slot = emit_slot(l, var->type);
+        s32 pointer = returned_local_pointer(l, var);
+        s32 slot = pointer >= 0 ? pointer : emit_slot(l, var->type);
         array_add(&l->locals, {var, slot});
         array_add(&slots, slot);
         array_add(&into, type_is_aggregate(var->type) && !var->address_taken ? slot : -1);
@@ -4682,7 +4734,12 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
         Ast_Var *var = (Ast_Var *)s;
         Position at = l->pos;
         bool hides = hides_a_name(l, var->name);
-        s32 slot = emit_slot(l, var->type);
+        // A local the procedure returns in a result's memory
+        // (find_returned_locals) has no slot of its own: its slot is that
+        // result's pointer, %k, zeroed, or given its value or its call's
+        // result, there as in any slot (issue #274).
+        s32 pointer = returned_local_pointer(l, var);
+        s32 slot = pointer >= 0 ? pointer : emit_slot(l, var->type);
         array_add(&l->locals, {var, slot});
         // A fresh value (is_fresh_value), a literal or a call's result, goes
         // straight into the slot (lower_value_into: the literal built there,
@@ -6085,6 +6142,202 @@ static void emit_startup_context(Lowering *l, bool saves_command_line, Position 
     add_context_var(l, pos, 0, slot, 0);
 }
 
+// The statements of `block` in the order they run, each a statement of the
+// block itself: a taken #if branch's in its place, as the #if makes no
+// block of its own (spec 4.9; lower_statement_body's AST_IF_DIRECTIVE), so
+// a variable the branch declares is in scope after the #if too, until the
+// block ends, and so is what it holds.
+static void block_statements(Ast_Block *block, Array<Ast *> *out) {
+    for (s64 i = 0; i < block->statements.count; i++) {
+        Ast *s = block->statements[i];
+        if (s->kind != AST_IF_DIRECTIVE) {
+            array_add(out, s);
+        } else if (Ast_Block *taken = ((Ast_If_Directive *)s)->taken) {
+            block_statements(taken, out);
+        }
+    }
+}
+
+// The blocks statement s holds, each a scope of its own: a block
+// statement, an if's and its elses', a loop's body, a switch's cases', a
+// push_context's. A defer's isn't among them: deferred code holds no
+// return (check_return), and declares nothing a return names.
+static void inner_blocks(Ast *s, Array<Ast_Block *> *out) {
+    switch (s->kind) {
+    case AST_BLOCK: array_add(out, (Ast_Block *)s); break;
+    case AST_IF: {
+        Ast_If *branch = (Ast_If *)s;
+        array_add(out, branch->then_block);
+        if (branch->else_part) inner_blocks(branch->else_part, out);  // a block, or the next if
+        break;
+    }
+    case AST_WHILE: array_add(out, ((Ast_While *)s)->body); break;
+    case AST_FOR: array_add(out, ((Ast_For *)s)->body); break;
+    case AST_SWITCH: {
+        Ast_Switch *sw = (Ast_Switch *)s;
+        for (s64 i = 0; i < sw->cases.count; i++) array_add(out, sw->cases[i]->block);
+        break;
+    }
+    case AST_PUSH_CONTEXT: array_add(out, ((Ast_Push_Context *)s)->block); break;
+    default: break;
+    }
+}
+
+// What statements[first..] hold, and every block inside them: their
+// returns, and whether a defer is among them.
+struct Scope_Contents {
+    Array<Ast_Return *> returns;
+    bool defers;
+};
+
+static void scope_contents(Array<Ast *> statements, s64 first, Scope_Contents *out) {
+    for (s64 i = first; i < statements.count; i++) {
+        Ast *s = statements[i];
+        if (s->kind == AST_RETURN) array_add(&out->returns, (Ast_Return *)s);
+        if (s->kind == AST_DEFER) out->defers = true;
+        Array<Ast_Block *> blocks = {};
+        inner_blocks(s, &blocks);
+        for (s64 k = 0; k < blocks.count; k++) {
+            Array<Ast *> inner = {};
+            block_statements(blocks[k], &inner);
+            scope_contents(inner, 0, out);
+            array_free(&inner);
+        }
+        array_free(&blocks);
+    }
+}
+
+// The local e names by itself, of type t, as a return's value: its name
+// alone (not a using parameter's field, Ast_Name.through), held by no Any;
+// null for any other value.
+static Ast_Var *returned_name(Ast *e, Type *t) {
+    if (e->kind != AST_NAME || e->type != t || e->to_any != ANY_NONE) return nullptr;
+    Ast_Name *name = (Ast_Name *)e;
+    if (name->through || !name->decl || name->decl->kind != AST_VAR) return nullptr;
+    Ast_Var *var = (Ast_Var *)name->decl;
+    return var->is_global ? nullptr : var;
+}
+
+// Whether local `var`, declared just before statements[first] in their
+// block, lives in a result's memory (find_returned_locals' rule), and
+// which: the first aggregate result that every return in its scope,
+// statements[first..] and every block inside them, gives it as. It's
+// recorded with that result's hidden pointer (Lowering.returned_locals).
+static void consider_returned_local(Lowering *l, Ast_Proc *source, Ast_Var *var, Array<Ast *> statements,
+                                    s64 first) {
+    if (var->address_taken) return;
+    Scope_Contents scope = {};
+    scope_contents(statements, first, &scope);
+    if (!scope.defers && scope.returns.count > 0) {
+        s32 pointer = 0;  // the k-th aggregate result's hidden pointer, %k
+        for (s64 k = 0; k < source->results.count; k++) {
+            Type *t = source->results[k]->type;
+            if (!type_is_aggregate(t)) continue;
+            bool gives = var->type == t;
+            for (s64 i = 0; gives && i < scope.returns.count; i++) {
+                Ast_Return *ret = scope.returns[i];
+                gives = k < ret->values.count && returned_name(ret->values[k], t) == var;
+            }
+            if (gives) {
+                array_add(&l->returned_locals, Returned_Local{var, pointer});
+                break;
+            }
+            pointer++;
+        }
+    }
+    array_free(&scope.returns);
+}
+
+// The declarations among `statements`, and in every block inside them,
+// of the locals in `named`, each considered (consider_returned_local) with
+// the statements after it in its block, its scope.
+static void consider_declarations(Lowering *l, Ast_Proc *source, Array<Ast *> statements, Array<Ast_Var *> *named) {
+    for (s64 i = 0; i < statements.count; i++) {
+        Ast *s = statements[i];
+        Array<Ast_Var *> declared = {};
+        if (s->kind == AST_VAR) array_add(&declared, (Ast_Var *)s);
+        if (s->kind == AST_MULTI_VAR) {
+            Array<Ast_Var *> &vars = ((Ast_Multi_Var *)s)->vars;
+            for (s64 k = 0; k < vars.count; k++) array_add(&declared, vars[k]);
+        }
+        for (s64 k = 0; k < declared.count; k++) {
+            for (s64 n = 0; n < named->count; n++) {
+                if ((*named)[n] != declared[k]) continue;
+                consider_returned_local(l, source, declared[k], statements, i + 1);
+                break;
+            }
+        }
+        array_free(&declared);
+        Array<Ast_Block *> blocks = {};
+        inner_blocks(s, &blocks);
+        for (s64 k = 0; k < blocks.count; k++) {
+            Array<Ast *> inner = {};
+            block_statements(blocks[k], &inner);
+            consider_declarations(l, source, inner, named);
+            array_free(&inner);
+        }
+        array_free(&blocks);
+    }
+}
+
+// The locals of procedure `source` that live in its results' memory
+// (issue #274, as C compilers' "named return value optimisation"), into
+// Lowering.returned_locals: a local `v` lives in the memory of the k-th
+// aggregate result, the caller's, the one its hidden pointer %k points at,
+// with no slot of its own, so `return v;` copies nothing, and a call
+// declaring it is given %k as its result pointer, `v, ok := forward(d -
+// 1);` passing the caller's memory down. When all of these hold:
+// - The procedure is a Rig one. A C signature's sret pointer (Ir_Proc.c_abi)
+//   is C's, with no result$ for a debugger to find the local through.
+// - v is a local declared with :=, : or a multiple declaration, of the
+//   k-th aggregate result's type (an iterator, a case's it or a global
+//   never is).
+// - Every return in v's scope gives v itself, by its name, as the k-th
+//   result, and there is at least one. v's scope is the statements after
+//   its declaration in its block, a taken #if branch's among them
+//   (block_statements), and every block inside them. So no return writes
+//   the result while v is alive but with v already there: `r: Vec2; if c
+//   { return .{1, 1}; } return r;` keeps r out, as the literal would
+//   overwrite r. A return outside the scope, before the declaration or
+//   after v's block, may give anything: v isn't alive there (`if c {
+//   return .{9, 9}; } r: Vec2; return r;` puts r in the result). This is
+//   clang's rule.
+// - No defer is in v's scope. A return works its values out and then runs
+//   the defers (spec 6.12), so `defer r.x = 2;` must not change what was
+//   returned, and with r in the result's memory it would.
+// - v's address is never taken (Ast_Var.address_taken). A pointer kept
+//   past v's block is valid until the procedure returns (spec 8.6), and a
+//   return outside the scope writing the result would change what it
+//   reads: `{ r := Pair.{1, 2}; keep = *r; if c { return r; } } return
+//   .{keep.b, keep.a};` would build the literal over r and read zeroes.
+// - With `return v, v;`, v takes the first result only; the second is
+//   copied from it.
+// Two locals living in one result have scopes that don't overlap: when one
+// holds the other's returns, those don't give it. A first walk keeps only
+// the locals some return names, so the second, which looks at each one's
+// scope, looks at few.
+static void find_returned_locals(Lowering *l, Ast_Proc *source) {
+    l->returned_locals.count = 0;
+    if (l->proc->c_abi || result_pointers(l->proc, source) == 0) return;
+    Array<Ast *> body = {};
+    block_statements(source->body, &body);
+    Scope_Contents all = {};
+    scope_contents(body, 0, &all);
+    Array<Ast_Var *> named = {};
+    for (s64 i = 0; i < all.returns.count; i++) {
+        Ast_Return *ret = all.returns[i];
+        for (s64 k = 0; k < ret->values.count && k < source->results.count; k++) {
+            Type *t = source->results[k]->type;
+            Ast_Var *var = type_is_aggregate(t) ? returned_name(ret->values[k], t) : nullptr;
+            if (var) array_add(&named, var);
+        }
+    }
+    if (named.count > 0) consider_declarations(l, source, body, &named);
+    array_free(&named);
+    array_free(&all.returns);
+    array_free(&body);
+}
+
 // The body of procedure `source` (not a foreign or #compiler one), lowered
 // into module->procs[index]: the procedure declare_proc made for it, the
 // run.N of a #run { } (ir_lower_run, `is_run`), or the modify.N of a
@@ -6205,6 +6458,7 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
         }
     }
     if (from == CONTEXT_STARTUP) emit_startup_context(l, !is_run && takes_command_line(l, source), source->pos);
+    find_returned_locals(l, source);
     place(l, source->body->pos, body_scope);
     lower_block(l, source->body, source);
     if (!ir_block_has_ended(l->proc, l->block)) {
@@ -6250,6 +6504,7 @@ static void release_lowering(Lowering *l) {
     array_free(&l->locals);
     array_free(&l->temporaries);
     array_free(&l->held);
+    array_free(&l->returned_locals);
     array_free(&l->loops);
     array_free(&l->defers);
     array_free(&l->path_globals);
@@ -6497,6 +6752,7 @@ s32 ir_lower_run(Lowering *l, Ast_Run *run) {
         // (Lowering.temporaries).
         l->temporaries.count = 0;
         l->held.count = 0;
+        l->returned_locals.count = 0;
         l->checking_bounds = true;
         l->is_entry = false;
         l->scope = -1;

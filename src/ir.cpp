@@ -473,13 +473,14 @@ static const char *ir_var_kind_name(Ir_Var_Kind k) {
     case IR_VAR_ADDRESS: return "address";
     case IR_VAR_CONSTANT: return "constant";
     case IR_VAR_GLOBAL: return "global";
+    case IR_VAR_RESULT: return "result";
     }
     return "?";
 }
 
-// Where variable or constant v is, after its kind's name: a slot's or an
-// address's value (%N), a constant's bits in decimal, a global's name
-// (@const.N).
+// Where variable or constant v is, after its kind's name: a slot's, an
+// address's or a result's value (%N), a constant's bits in decimal, a
+// global's name (@const.N).
 static void out_var_place(Printer *p, Ir_Module *m, Ir_Var *v) {
     out(p, " %s ", ir_var_kind_name(v->kind));
     switch (v->kind) {

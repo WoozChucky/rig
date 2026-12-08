@@ -38,7 +38,9 @@ report :: (name: string, bound: int) {
 
 // The issue's shape: a literal returned at the bottom, and a call's two
 // results declared, then returned. It pins the literal's temporary, the
-// call's result temporary and the copies into the variables.
+// call's result temporary and the copies into the variables, and v's own
+// slot: v lives in forward's result memory, so the call is given forward's
+// own result pointer.
 forward :: (depth: int) -> Json_Value, bool {
     marker: u8;
     note(depth, cast(s64) *marker);
@@ -48,7 +50,8 @@ forward :: (depth: int) -> Json_Value, bool {
 }
 
 // One aggregate result, the hidden result pointer alone (C's sret): it
-// pins the same temporaries, with no scalar result beside them.
+// pins the same temporaries and v's slot, with no scalar result beside
+// them.
 single :: (depth: int) -> Json_Value {
     marker: u8;
     note(depth, cast(s64) *marker);
@@ -134,9 +137,9 @@ parse_value :: (p: *Parser) -> Json_Value, bool {
 
 main :: () {
     forward(OUTER);
-    report("forward", 224);
+    report("forward", 128);
     single(OUTER);
-    report("single", 224);
+    report("single", 144);
     literals(OUTER);
     report("literals", 272);
     chatty(OUTER);

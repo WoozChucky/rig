@@ -13,7 +13,12 @@
 // Last, the temporaries no later statement may take as its own (issue
 // #274's shared ones): the array a view of a call's result sees, the copy
 // an Any of a value points at, and a switched call's result, while its
-// case's statements make temporaries of their own.
+// case's statements make temporaries of their own. Then the locals a
+// procedure returns, which live in the memory its result goes to (issue
+// #274), each part a way that memory could hold the wrong value: a callee
+// reading the place its result goes to, a defer changing the local after
+// the return, another return writing the result, a pointer to the local
+// kept past its block, and the result pointer passed down a recursion.
 #import "Basic";
 
 Pair :: struct { a: int; b: int; }
@@ -53,6 +58,27 @@ pair :: (n: int) -> [2]int { return .[n, n + 1]; }
 Circle :: struct { r: int; }
 Shape :: union #tagged { circle: Circle; empty: void; }
 shape :: (r: int) -> Shape { return .{circle = .{r}}; }
+
+// Each returns a local, which lives in its result's memory when every
+// return in its scope gives it, no defer is in its scope and its address
+// is never taken.
+build :: (p: *Pair) -> Pair { r: Pair; r.a = 7; r.b = p.a + p.b; return r; }
+build_two :: (p: *Pair, q: *Pair) -> Pair, Pair { x: Pair; y: Pair; x.a = q.a; y.a = p.a; return x, y; }
+deferred :: () -> Pair { r: Pair; r.a = 1; defer r.a = 2; return r; }
+either :: (c: bool) -> Pair { if c { return .{9, 9}; } r: Pair; r.a = 5; return r; }
+swapped_out :: (c: bool) -> Pair { r: Pair; r.a = 5; if c { return .{r.b, r.a}; } return r; }
+outlive :: (c: bool) -> Pair {
+    keep: *Pair;
+    { r := Pair.{1, 2}; keep = *r; if c { return r; } }
+    return .{keep.b, keep.a};
+}
+count_down :: (n: int) -> Pair, bool {
+    if n == 0 { return .{0, 0}, true; }
+    v, ok := count_down(n - 1);
+    v.a += 1;
+    v.b += n;
+    return v, ok;
+}
 
 main :: () {
     // A pointer to the previous turn's result, which the next call reads
@@ -197,4 +223,50 @@ main :: () {
         print("switched: {}\n", it.r);
     case;
     }
+
+    // An assignment's target, which build reads through p after r, in the
+    // result's memory, is written: the target gets a temporary, so r isn't
+    // it.
+    built := Pair.{1, 2};
+    built = build(*built);
+    print("nrvo assigned: {} {}\n", built.a, built.b);
+
+    // A pointer to the previous turn's result, read by the next call while
+    // its r is being written.
+    seed := Pair.{1, 2};
+    last := *seed;
+    print("nrvo kept:");
+    for 1..6 {
+        made := build(last);
+        last = *made;
+        print(" {}", made.b);
+    }
+    print("\n");
+
+    // Two targets build_two reads, each written only after the call.
+    left := Pair.{1, 2};
+    right := Pair.{3, 4};
+    left, right = build_two(*left, *right);
+    print("nrvo swapped: {} {}\n", left.a, right.a);
+
+    // A defer in r's scope, which changes r after the return gave it.
+    print("nrvo defer: {}\n", deferred().a);
+
+    // A literal returned before r is declared, in the same result.
+    print("nrvo other return: {} {}\n", either(true).a, either(false).a);
+
+    // A literal returned in r's scope, which reads r while it's built in
+    // the result: r keeps a slot of its own.
+    out_true := swapped_out(true);
+    out_false := swapped_out(false);
+    print("nrvo literal in scope: {} {} {} {}\n", out_true.a, out_true.b, out_false.a, out_false.b);
+
+    // A pointer to r kept past its block, read by the return after it.
+    kept_false := outlive(false);
+    kept_true := outlive(true);
+    print("nrvo outlive: {} {} {} {}\n", kept_false.a, kept_false.b, kept_true.a, kept_true.b);
+
+    // The result pointer passed down a recursion, v in each level's.
+    counted, counted_ok := count_down(4);
+    print("nrvo recursion: {} {} {}\n", counted.a, counted.b, counted_ok);
 }
