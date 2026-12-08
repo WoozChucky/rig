@@ -6229,7 +6229,7 @@ static void consider_returned_local(Lowering *l, Ast_Proc *source, Ast_Var *var,
     Scope_Contents scope = {};
     scope_contents(statements, first, &scope);
     if (!scope.defers && scope.returns.count > 0) {
-        s32 pointer = 0;  // the k-th aggregate result's hidden pointer, %k
+        s32 pointer = 0;  // results[k]'s hidden pointer, counting the aggregate results before it
         for (s64 k = 0; k < source->results.count; k++) {
             Type *t = source->results[k]->type;
             if (!type_is_aggregate(t)) continue;
@@ -6282,18 +6282,19 @@ static void consider_declarations(Lowering *l, Ast_Proc *source, Array<Ast *> st
 
 // The locals of procedure `source` that live in its results' memory
 // (issue #274, as C compilers' "named return value optimisation"), into
-// Lowering.returned_locals: a local `v` lives in the memory of the k-th
-// aggregate result, the caller's, the one its hidden pointer %k points at,
-// with no slot of its own, so `return v;` copies nothing, and a call
-// declaring it is given %k as its result pointer, `v, ok := forward(d -
-// 1);` passing the caller's memory down. When all of these hold:
+// Lowering.returned_locals: a local `v` lives in the memory of the result
+// at position k, an aggregate one, the caller's, the one its hidden pointer
+// points at (%0 for the first aggregate result, %1 for the second, counting
+// the aggregate ones only), with no slot of its own, so `return v;` copies nothing, and a
+// call declaring it is given that pointer as its result pointer, `v, ok :=
+// forward(d - 1);` passing the caller's memory down. When all of these
+// hold:
 // - The procedure is a Rig one. A C signature's sret pointer (Ir_Proc.c_abi)
 //   is C's, with no result$ for a debugger to find the local through.
-// - v is a local declared with :=, : or a multiple declaration, of the
-//   k-th aggregate result's type (an iterator, a case's it or a global
-//   never is).
-// - Every return in v's scope gives v itself, by its name, as the k-th
-//   result, and there is at least one. v's scope is the statements after
+// - v is a local declared with :=, : or a multiple declaration, of result
+//   k's type (an iterator, a case's it or a global never is).
+// - Every return in v's scope gives v itself, by its name, as result k,
+//   and there is at least one. v's scope is the statements after
 //   its declaration in its block, a taken #if branch's among them
 //   (block_statements), and every block inside them. So no return writes
 //   the result while v is alive but with v already there: `r: Vec2; if c

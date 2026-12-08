@@ -896,7 +896,7 @@ String ir_print(Arena *a, Ir_Module *m);
 //   proc @sum(i64, ptr) -> i64 {
 //     ; source sum at 1:2:1, body 1:2:34           (in sums.rig, the second: F:L:C)
 //     ; scope 1 in 0 at 1:4:5                      (a scope from 1, in its parent)
-//     ; var n int slot %2 arg 1 in 0 at 1:2:9      (KIND: slot, address, constant or global)
+//     ; var n int slot %2 arg 1 in 0 at 1:2:9      (KIND: slot, address, result, constant or global)
 //     ; var a []int address %1 arg 2 in 0 at 1:2:17
 //     ; var x int slot %3 in 0 at 1:3:5
 //     ; var STEP int constant 2 in 1 at 1:5:9

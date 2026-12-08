@@ -67,6 +67,8 @@ build_two :: (p: *Pair, q: *Pair) -> Pair, Pair { x: Pair; y: Pair; x.a = q.a; y
 deferred :: () -> Pair { r: Pair; r.a = 1; defer r.a = 2; return r; }
 either :: (c: bool) -> Pair { if c { return .{9, 9}; } r: Pair; r.a = 5; return r; }
 swapped_out :: (c: bool) -> Pair { r: Pair; r.a = 5; if c { return .{r.b, r.a}; } return r; }
+looped :: (c: bool) -> Pair { r: Pair; r.a = 5; while c { return .{r.b, r.a}; } return r; }
+deferred_inside :: (c: bool) -> Pair { r: Pair; r.a = 1; while c { defer r.a = 2; return r; } return r; }
 outlive :: (c: bool) -> Pair {
     keep: *Pair;
     { r := Pair.{1, 2}; keep = *r; if c { return r; } }
@@ -260,6 +262,11 @@ main :: () {
     out_true := swapped_out(true);
     out_false := swapped_out(false);
     print("nrvo literal in scope: {} {} {} {}\n", out_true.a, out_true.b, out_false.a, out_false.b);
+
+    // The same, and a defer, in a loop's body in r's scope.
+    in_loop := looped(true);
+    print("nrvo literal in a loop: {} {}\n", in_loop.a, in_loop.b);
+    print("nrvo nested defer: {}\n", deferred_inside(true).a);
 
     // A pointer to r kept past its block, read by the return after it.
     kept_false := outlive(false);

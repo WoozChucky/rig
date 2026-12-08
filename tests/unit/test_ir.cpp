@@ -2770,6 +2770,70 @@ TEST(a_local_some_return_in_its_scope_doesnt_give_keeps_its_slot) {
     arena_free(&a);
 }
 
+TEST(a_local_some_return_in_a_block_in_its_scope_doesnt_give_keeps_its_slot) {
+    // Issue #274: r's scope is every block inside the statements after its
+    // declaration too: an else's, a loop's body, a switch's case, a
+    // push_context's and a block statement. A return there building a
+    // literal that reads r, or a defer there, keeps r in a slot of its own.
+    // A local declared in an if's or a loop's body is considered in its
+    // own block's scope, and lives in the result.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                          "in_else :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    if c { } else { return .{r.y, r.x}; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_while :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    while c { return .{r.y, r.x}; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_for :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    for 0..1 { if c { return .{r.y, r.x}; } }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_case :: (k: int) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    if k == { case 1; return .{r.y, r.x}; case; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_push :: () -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    push_context context { return .{r.y, r.x}; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_block :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    { if c { return .{r.y, r.x}; } }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_defer :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    while c { defer r.x = 2; return r; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "if_body :: (c: bool) -> Vec2 {\n"
+                                                          "    if c { r: Vec2; return r; }\n"
+                                                          "    return .{1, 1};\n"
+                                                          "}\n"
+                                                          "loop_body :: (c: bool) -> Vec2 {\n"
+                                                          "    while c { r: Vec2; return r; }\n"
+                                                          "    return .{1, 1};\n"
+                                                          "}\n"
+                                                          "main :: () { }\n"));
+    const char *kept[] = {"in_else", "in_while", "in_for", "in_case", "in_push", "in_block", "in_defer"};
+    for (s64 i = 0; i < 7; i++) {
+        String p = proc_ir(ir, kept[i]);
+        CHECK(contains(p, "  ; var r Vec2 slot %"));
+        CHECK(contains(p, " = local 8 align 4  ; "));
+    }
+    CHECK(contains(proc_ir(ir, "if_body"), "  ; var r Vec2 result %0 in 1 at 38:12\n"));
+    CHECK(contains(proc_ir(ir, "loop_body"), "  ; var r Vec2 result %0 in 1 at 42:15\n"));
+    arena_free(&a);
+}
+
 TEST(a_returned_local_with_a_defer_or_its_address_taken_keeps_its_slot) {
     // Issue #274: a defer in r's scope runs after the return has given r,
     // and may change it, which mustn't change what was returned; a pointer

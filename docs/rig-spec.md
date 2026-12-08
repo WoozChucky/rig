@@ -2954,7 +2954,7 @@ ReturnStmt = "return" [ Expression { "," Expression } ] ";" .
 
 A call in a `return` is one value, its first result, even when it returns as many results as the procedure: `return divmod(a, b);` in a procedure with two results gives one value.
 
-A `return` works out its values in order and writes each aggregate one into the caller's temporary (section 10.4); then it runs the deferred statements of every block of the procedure around it (section 6.12), and then the procedure returns. So the values are the ones worked out before the deferred statements ran.
+A `return` works out its values in order and puts each aggregate one in the caller's memory for it (section 10.4: a local living there is there already); then it runs the deferred statements of every block of the procedure around it (section 6.12), and then the procedure returns. So the values are the ones worked out before the deferred statements ran.
 
 ### 6.11 Reaching the end of a procedure
 
@@ -2998,7 +2998,7 @@ DeferStmt = "defer" Statement .
 
 **What it sees.** The deferred statement is worked out when it runs, not when the `defer` is reached: `defer print_int(n);` prints `n` as it is when the block ends. It names what is in scope at the `defer` (section 4.7), all of which is still there when it runs, since the `defer` is in the block being left, and it runs with the context current where the `defer` is written (section 6.13).
 
-**Return values first.** `return e1, e2;` works out its values in order and writes each aggregate one into the caller's temporary (section 10.4); then the deferred statements run, then the procedure returns (section 6.10). So a deferred statement that changes a local the `return` named doesn't change what is returned: in `x := 1; defer x = 2; return x;` the result is 1. Returning a view of memory a deferred statement frees is a dangling view, a memory error no check catches (section 8.6).
+**Return values first.** `return e1, e2;` works out its values in order and puts each aggregate one in the caller's memory for it (section 10.4); then the deferred statements run, then the procedure returns (section 6.10). So a deferred statement that changes a local the `return` named doesn't change what is returned: in `x := 1; defer x = 2; return x;` the result is 1. Returning a view of memory a deferred statement frees is a dangling view, a memory error no check catches (section 8.6).
 
 **What deferred code may not do.** It leaves itself only by its end. A `return` anywhere in it is `can't return from a deferred statement`, and a `break` or `continue` whose loop is outside it is `'break' can't leave a deferred statement` (`'continue' can't leave a deferred statement`), each at its keyword. A loop inside deferred code may `break` and `continue` as any loop, and a `break` or `continue` with no loop around it at all is `'break' is only allowed inside a loop`, as anywhere (section 6.9). A procedure that deferred code calls, or that a `#run` in it reaches, is a body of its own, whose `return`s are its own. A `defer` inside deferred code is allowed, and runs when the deferred statement's block ends: `defer { defer b(); a(); }` runs `a`, then `b`.
 
