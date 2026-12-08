@@ -1,0 +1,62 @@
+// Results and literals written straight where they go, whatever the callee
+// reads (issue #274, spec 10.4). A result pointer points only at memory the
+// callee's code can't reach any other way, so each part here, whose callee
+// reads the place its result is going to, or a place a pointer or a view
+// keeps from the loop's previous turn, gets the same numbers as when every
+// result went through a temporary of its own.
+#import "Basic";
+
+Pair :: struct { a: int; b: int; }
+
+step :: (p: *Pair) -> Pair { return .{p.b, p.a + p.b}; }
+step_view :: (v: []int) -> [2]int { return .[v[1], v[0] + v[1]]; }
+rot :: (p: *Pair, q: *Pair) -> Pair, Pair { return .{q.a, q.b}, .{p.a, p.b}; }
+again :: (p: *Pair) -> Pair { return step(p); }
+flip :: (p: *Pair) -> Pair, bool { return .{p.b, p.a}, true; }
+
+main :: () {
+    // A pointer to the previous turn's result, which the next call reads
+    // while its own result is being built.
+    first := Pair.{0, 1};
+    prev := *first;
+    print("pointer:");
+    for 1..6 {
+        cur := step(prev);
+        prev = *cur;
+        print(" {}", cur.b);
+    }
+    print("\n");
+
+    // A view of the previous turn's result, the same way.
+    start : [2]int = .[0, 1];
+    seen : []int = start;
+    print("view:");
+    for 1..6 {
+        next := step_view(seen);
+        seen = next;
+        print(" {}", next[1]);
+    }
+    print("\n");
+
+    // An assignment's target, which the callee reads while it builds the
+    // result.
+    cur := Pair.{0, 1};
+    print("assigned:");
+    for 1..6 {
+        cur = step(*cur);
+        print(" {}", cur.b);
+    }
+    print("\n");
+
+    // Two targets the callee reads, each written only after the call.
+    a := Pair.{1, 2};
+    b := Pair.{3, 4};
+    a, b = rot(*a, *b);
+    print("swapped: {} {}\n", a.a, b.a);
+
+    // A call's result returned (its result pointer passed on), and a
+    // literal returned beside a scalar result.
+    stepped := again(*first);
+    flipped, ok := flip(*first);
+    print("returned: {} {} {} {} {}\n", stepped.a, stepped.b, flipped.a, flipped.b, ok);
+}

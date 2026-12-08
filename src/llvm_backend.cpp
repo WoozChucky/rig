@@ -1270,7 +1270,7 @@ static Debug_Type debug_enum(Backend *b, Type *t) {
 // array or string parameter is a pointer to the caller's copy, so its type
 // here is a pointer to the aggregate. An aggregate result isn't returned
 // at all: the caller passes a pointer to a temporary, which `return`
-// copies the value into, a hidden parameter before the visible ones (one
+// writes the value into, a hidden parameter before the visible ones (one
 // per aggregate result, in order).
 // So the list is the result's type first, the one scalar result when
 // there's exactly one, and none (null) otherwise: no scalar result, or

@@ -158,16 +158,22 @@
 //   scalar; p.x through a pointer checks p first, as p.* does.
 // - A struct parameter is a ptr to a copy the caller makes in a temporary
 //   of its own, so the callee only reads it and nothing the callee does
-//   changes it. A struct result is a hidden ptr parameter, one per struct
-//   result in result order, before the visible ones; return copies the
-//   value into it, and the IR's results are the scalar results only. The
-//   caller passes a temporary for each, never the place the result is
-//   going, and copies it there after the call (lower_call_results): so
-//   `g1, g2 = f();` gives the right answer even when f returns g2, g1. The
-//   temporary stays fresh: it's copied out wherever its value goes, even
-//   into a view (view_of_copy), so nothing the callee reads points at it. A
-//   literal is built in a temporary too, and copied: `v = Vec2.{v.y, v.x};`
-//   reads v whole before writing it.
+//   changes it. A literal, a call's result or a string literal passed as an
+//   argument is the caller's copy already: the temporary it was built in,
+//   which nothing else sees (is_fresh_value). A struct result is a hidden
+//   ptr parameter, one per struct result in result order, before the
+//   visible ones, and the IR's results are the scalar results only. It
+//   points at memory of the caller's that the callee can't reach
+//   otherwise: return writes there, building a literal there or passing it
+//   on as a returned call's own result pointer, and copies anything else
+//   there (lower_value_into). The caller passes a temporary for each, never
+//   the place the result is going, and copies it there after the call
+//   (lower_call_results): so `g1, g2 = f();` gives the right answer even
+//   when f returns g2, g1. The temporary stays fresh: it's copied out
+//   wherever its value goes, even into a view (view_of_copy), so nothing
+//   the callee reads points at it. Anywhere else a literal is built in a
+//   temporary too, and copied: `v = Vec2.{v.y, v.x};` reads v whole before
+//   writing it.
 // - Structs to and from C (issue #236, spec 7.6). A foreign procedure, a
 //   #c_call one and a call through a #c_call value have C's signature
 //   (Ir_Proc.c_abi), not Rig's: a struct, a union or a tagged union
@@ -289,7 +295,7 @@
 //   block it leaves (lower_defers): at a block's end its own, down to its
 //   mark, if control gets there (leave_block); at a return all of them,
 //   down to mark 0, after its values are worked out and its aggregates
-//   copied into the caller's temporaries; and at a break or a continue
+//   written into the caller's result memory; and at a break or a continue
 //   those since its loop's body began, down to the body's mark. Then the
 //   block drops its registrations. So the code grows by a copy per way out,
 //   with no flag tested at run time, and the interpreter, which runs the
@@ -2249,16 +2255,15 @@ static void literal_parts(Ast_Literal *literal, Array<Literal_Part> *parts) {
     }
 }
 
-// A struct literal, T.{a, b} or T.{y = b}, built in a temporary of its
-// own: zeroed first (the fields not given are zero, and so is the padding
+// A struct literal, T.{a, b} or T.{y = b}, built in the memory at %at:
+// zeroed first (the fields not given are zero, and so is the padding
 // between fields, which a copy then carries along), then each value given
-// put into its field, in the order written. Its value is the temporary's
-// address, copied from wherever it's used, a view's own temporary included
-// (view_of_copy). Never built in the place it's going, nor where anything
-// else can read it: `v = Vec2.{v.y, v.x};` reads v's fields before the copy
-// writes v.
+// put into its field, in the order written. Returns at. The memory is a
+// temporary of the literal's own (lower_literal), or memory of the
+// caller's that nothing the values read can reach (lower_value_into: a
+// result pointer, an item's temporary), never a place the values may read:
+// `v = Vec2.{v.y, v.x};` reads v's fields before the copy writes v.
 //
-//     %t = local 8 align 4
 //     zero %t, 8
 //     store f32 %a, %t           (x, at 0)
 //     %4 = const i64 4
@@ -2276,8 +2281,7 @@ static void literal_parts(Ast_Literal *literal, Array<Literal_Part> *parts) {
 // index of the member it holds (Ast_Literal.tag), stored at 0 as the tag's
 // type, then that member's value, if it has one, at the members' offset:
 //
-//     %t = local 12 align 4      (Shape.{circle = c})
-//     zero %t, 12
+//     zero %t, 12                (Shape.{circle = c})
 //     %0 = const i8 0
 //     store i8 %0, %t            (the tag)
 //     %4 = const i64 4
@@ -2286,42 +2290,52 @@ static void literal_parts(Ast_Literal *literal, Array<Literal_Part> *parts) {
 //
 // A literal whose names reach through anonymous members holds the
 // checker's groups, literals of the members' anonymous types
-// (Ast_Literal.written): it's still built in one temporary, zeroed once,
-// its values stored through the groups at their whole paths' offsets
+// (Ast_Literal.written): it's still built in one place, zeroed once, its
+// values stored through the groups at their whole paths' offsets
 // (literal_parts), in the order the program wrote them, not the groups'.
-static s32 lower_literal(Lowering *l, Ast_Literal *literal) {
+static s32 lower_literal_into(Lowering *l, Ast_Literal *literal, s32 at) {
     Type *t = literal->type;  // the checker gave an untyped literal the type it met
     if (literal->is_array) {
-        s32 temporary = emit_slot(l, t);
         for (s64 i = 0; i < literal->values.count; i++) {
-            s32 address = emit_field_address(l, temporary, i * t->element->size);
+            s32 address = emit_field_address(l, at, i * t->element->size);
             emit_put(l, t->element, lower_value(l, literal->values[i], t->element), address);
         }
-        return temporary;
+        return at;
     }
-    s32 temporary = emit_slot(l, t);
-    emit_zero(l, t, temporary);
+    emit_zero(l, t, at);
     if (t->is_tagged) {
         Ir_Type tag = ir_type_of(t->tag_type);
-        emit_store(l, tag, emit_constant(l, tag, (u64)literal->tag), temporary);
+        emit_store(l, tag, emit_constant(l, tag, (u64)literal->tag), at);
     }
     if (literal->written.count) {
         Array<Literal_Part> parts = {};
         literal_parts(literal, &parts);
         for (s64 i = 0; i < parts.count; i++) {
             Literal_Part *part = &parts[i];
-            s32 address = emit_field_address(l, temporary, part->offset);
+            s32 address = emit_field_address(l, at, part->offset);
             emit_put(l, part->type, lower_value(l, part->value, part->type), address);
         }
         array_free(&parts);
-        return temporary;
+        return at;
     }
     for (s64 i = 0; i < literal->values.count; i++) {
         Type_Field *field = &t->fields[literal->fields[i]];
-        s32 address = emit_field_address(l, temporary, field->offset);
+        s32 address = emit_field_address(l, at, field->offset);
         emit_put(l, field->type, lower_value(l, literal->values[i], field->type), address);
     }
-    return temporary;
+    return at;
+}
+
+// A literal built in a temporary of its own, a slot of its type
+// (lower_literal_into); its value, as every aggregate's, is the
+// temporary's address, copied from wherever it's used, a view's own
+// temporary included (view_of_copy):
+//
+//     %t = local 8 align 4       (a Vec2)
+//     zero %t, 8
+//     ...
+static s32 lower_literal(Lowering *l, Ast_Literal *literal) {
+    return lower_literal_into(l, literal, emit_slot(l, literal->type));
 }
 
 // A Type value (spec 7.12), which only a #modify block's code has, held as
@@ -2826,6 +2840,9 @@ static s32 lower_variadic_argument(Lowering *l, Ast_Call *call, s64 fixed, Type 
     return emit_view(l, view, array->count, temporary);
 }
 
+static bool is_fresh_value(Ast *e, Type *t);
+static void lower_value_into(Lowering *l, Ast *e, Type *t, s32 at);
+
 // A built-in procedure's call (spec 3.17): a call of the helper of
 // Preload's it stands for (Lowering.array_procs), which does the work in
 // Rig, with the checks that need the call's T or its place around it. What
@@ -2834,11 +2851,13 @@ static s32 lower_variadic_argument(Lowering *l, Ast_Call *call, s64 fixed, Type 
 // - The caller's current context, which the helper takes as any Rig
 //   procedure does; then the arguments, left to right, as a call's: the
 //   array's pointer, then an index or a count, an int, then an item,
-//   converted to T and put into a temporary of its own, whose address goes.
-//   The item is always a copy, so one that is the array's own element is
-//   read before the helper grows the array or moves its elements, and the
-//   helper takes any T by its address and size. array_pop's result gets a
-//   temporary of T, whose address goes where an item's would.
+//   converted to T and put into a temporary of its own, whose address goes
+//   (a literal built there, a call given it as its result pointer:
+//   lower_value_into). The item is always a copy, so one that is the
+//   array's own element is read before the helper grows the array or moves
+//   its elements, and the helper takes any T by its address and size.
+//   array_pop's result gets a temporary of T, whose address goes where an
+//   item's would.
 // - The checks, each at the built-in's name, the place its message names
 //   (emit_runtime_check, emit_bounds_check): the pointer, for null, always.
 //   When bounds are checked (not under #no_abc or --no-bounds-checks, spec
@@ -2943,7 +2962,7 @@ static void lower_builtin_call(Lowering *l, Ast_Call *call, Array<s32> *results)
     for (s64 i = 1; i < call->args.count; i++) {
         if (entry->takes_item && i == call->args.count - 1) {
             s32 copy = emit_slot(l, element);
-            emit_put(l, element, lower_value(l, call->args[i], element), copy);
+            lower_value_into(l, call->args[i], element, copy);
             array_add(&args, copy);
         } else {
             index = lower_value(l, call->args[i], signature->params[i]);
@@ -3137,10 +3156,16 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 // - A call through a procedure value works the value out first, the
 //   procedure called.
 // - Then a temporary for each aggregate result, passed as the hidden
-//   parameters, before the arguments: the callee's return copies the result
+//   parameters, before the arguments: the callee's return writes the result
 //   there. Never the place the result is going, which the callee might read
 //   (f returning g2, g1 for `g1, g2 = f();`): the caller copies the
-//   temporaries there once the call is done.
+//   temporaries there once the call is done. `into`, when given, has an
+//   entry for each result: an address there is passed for that aggregate
+//   result in place of a temporary (a Rig result's pointer, or a C sret's),
+//   and is its value in `results`; -1 asks for a temporary. Its caller
+//   makes sure nothing the callee reads can reach that memory
+//   (lower_value_into: the returning procedure's own result pointer, or a
+//   temporary of the caller's own).
 // - Then, when the callee takes the context (spec 7.10: a procedure with a
 //   body but a #c_call one or main, takes_context; through a value, one of
 //   a type that isn't #c_call, type_takes_context), the caller's current
@@ -3152,15 +3177,18 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //   an aggregate one is copied into a temporary as soon as it's worked
 //   out, and the temporary's address passed. So the callee's parameter is
 //   the value as it was then, whatever happens to the variable it came
-//   from (the callee may change the global it was given). A #symmetric
-//   operator's swapped use (Ast_Call.reversed, spec 7.13) works its
-//   args[1], the left operand as written, out before its args[0], and
-//   passes the two in the parameters' order. With `first` >= 0, the left
-//   operand of x = x op e (Ast_Assign.derived, spec 7.13), args[0] or a
-//   reversed call's args[1], isn't lowered from the tree: `first` is x's
-//   value, read at the place the store goes to, and passed as an argument
-//   worked out first is, an aggregate copied before the other is worked
-//   out. Any other call passes -1.
+//   from (the callee may change the global it was given). A literal, a
+//   call's result or a string literal given to a Rig procedure
+//   (is_fresh_value) is passed as the temporary it was built in, which
+//   nothing else sees: the caller's copy already. A #symmetric operator's
+//   swapped use (Ast_Call.reversed, spec 7.13) works its args[1], the left
+//   operand as written, out before its args[0], and passes the two in the
+//   parameters' order. With `first` >= 0, the left operand of x = x op e
+//   (Ast_Assign.derived, spec 7.13), args[0] or a reversed call's args[1],
+//   isn't lowered from the tree: `first` is x's value, read at the place
+//   the store goes to, and passed as an argument worked out first is, an
+//   aggregate copied before the other is worked out. Any other call passes
+//   -1.
 // - A '..T' parameter (spec 5.10) is a []T one, passed after the fixed
 //   arguments, those of the parameters before it: a spread's view, copied
 //   as any view argument is, or the view of a [N]T temporary the other
@@ -3169,20 +3197,21 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //   procedure value, whose '..T' parameter is its type's last (spec 3.15).
 // - Then, in a direct call that leaves parameters out (spec 5.10, 7.2),
 //   each one's default value, in parameter order, passed as an argument
-//   is: its code is the caller's, worked out again at each call, after the
-//   arguments given, its context the caller's current one. The parameters
-//   after a '..T' one (issue #197) are always left out, and passed after
-//   the view, the gathered arguments worked out before them. All of it, the
-//   defaults its own calls fill in too, is at the statement holding the
-//   outermost such call (Lowering.filling, emitted_at), whatever file the
-//   default is written in; a runtime check in it still names its own place
-//   in its message (runtime_error_prefix), and while compiling its failure
-//   is there too (fail_in_place). Its bounds checks follow the #no_abc of
-//   the procedure declaring it. A default that is #caller_location is the
-//   place of the call leaving it out, its callee's name, in a temporary
-//   Source_Code_Location of its own (lower_source_location); so in another
-//   default, `= here()`, it's that inner call's place, where the default
-//   is written, whichever call leaves the outer default out.
+//   is (a fresh one as it is): its code is the caller's, worked out again
+//   at each call, after the arguments given, its context the caller's
+//   current one. The parameters after a '..T' one (issue #197) are always
+//   left out, and passed after the view, the gathered arguments worked out
+//   before them. All of it, the defaults its own calls fill in too, is at
+//   the statement holding the outermost such call (Lowering.filling,
+//   emitted_at), whatever file the default is written in; a runtime check
+//   in it still names its own place in its message (runtime_error_prefix),
+//   and while compiling its failure is there too (fail_in_place). Its
+//   bounds checks follow the #no_abc of the procedure declaring it. A
+//   default that is #caller_location is the place of the call leaving it
+//   out, its callee's name, in a temporary Source_Code_Location of its own
+//   (lower_source_location); so in another default, `= here()`, it's that
+//   inner call's place, where the default is written, whichever call
+//   leaves the outer default out.
 // - Through a procedure value, right before the call, a null value is a
 //   runtime error at the call's '(' (spec 8.4: "null procedure call"); then
 //   the call of the value, as the procedure it holds expects to be called
@@ -3236,6 +3265,15 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //                                call @make(%1, %2)
 //                                copy %0, %1, 8
 //
+//     return make(x);            %3 = load i64 %2          (in again :: (x: int) -> Vec2, x in
+//                                call @make(%0, %3)        the slot %2: again's own result
+//                                ret                       pointer, %0, passed on)
+//
+//     length(Vec2.{3, 4});       %0 = local 8 align 4      (the literal, passed as it is)
+//                                zero %0, 8
+//                                ...
+//                                %5 = call @length(%0)
+//
 //     sum(1, 2, 3);              %0 = const i64 1          (sum :: (first: int, rest: ..int) -> int)
 //                                %1 = local 16 align 8     (the [2]int)
 //                                %2 = const i64 2
@@ -3287,7 +3325,7 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //                                branch %4, fail, ok       (emit_runtime_check)
 //                              ok:
 //                                call %1(%2)
-static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results, s32 first) {
+static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results, s32 first, const s32 *into = nullptr) {
     if (call->builtin) {
         lower_builtin_call(l, call, results);
         return;
@@ -3315,7 +3353,7 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
     Array<s32> args = {};  // the call instruction keeps it
     for (s64 i = 0; i < count; i++) {
         Type *t = call_result_type(call, i);
-        if (c ? c->sret : type_is_aggregate(t)) array_add(&args, emit_slot(l, t));
+        if (c ? c->sret : type_is_aggregate(t)) array_add(&args, into && into[i] >= 0 ? into[i] : emit_slot(l, t));
     }
     s32 hidden = (s32)args.count;
     // The caller's current context, when the callee takes it: loaded once,
@@ -3354,7 +3392,13 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
                 continue;
             }
             Type *t = proc ? proc->params[i]->type : callee->params[i];
-            add_argument(l, c_params, i, i == 0 && first >= 0 ? first : lower_value(l, call->args[i], t), t, &args);
+            if (i == 0 && first >= 0) {
+                add_argument(l, c_params, i, first, t, &args);
+            } else if (!c_params && is_fresh_value(call->args[i], t)) {
+                array_add(&args, lower_value(l, call->args[i], t));
+            } else {
+                add_argument(l, c_params, i, lower_value(l, call->args[i], t), t, &args);
+            }
         }
     }
     if (view) array_add(&args, lower_variadic_argument(l, call, fixed, view));
@@ -3387,6 +3431,8 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
                 array_add(&args, lower_source_location(l, call->callee->pos));
             } else if (value->kind == AST_CALLER_LOCATION) {
                 pass_c_argument(l, lower_source_location(l, call->callee->pos), t, c_params[i], &args);
+            } else if (!c && is_fresh_value(value, t)) {
+                array_add(&args, lower_value(l, value, t));
             } else {
                 add_argument(l, c_params, i, lower_value(l, value, t), t, &args);
             }
@@ -3466,6 +3512,87 @@ static s32 lower_call(Lowering *l, Ast_Call *call) {
     s32 first = results.count ? results[0] : -1;
     array_free(&results);
     return first;
+}
+
+// The literal e is, if it is one: one written (AST_LITERAL), or the one
+// the checker made for a tagged union's member that holds nothing, written
+// as a value, Shape.empty (Ast_Member.made), or .empty meeting a tagged
+// union (Ast_Dot_Name.made). Null for anything else.
+static Ast_Literal *made_literal(Ast *e) {
+    if (e->kind == AST_LITERAL) return (Ast_Literal *)e;
+    if (e->kind == AST_MEMBER) return ((Ast_Member *)e)->made;
+    if (e->kind == AST_DOT_NAME) return ((Ast_Dot_Name *)e)->made;
+    return nullptr;
+}
+
+// The call e is, if its value is that call's one result: a call written,
+// or the one the checker made for a declared operator (spec 7.13), a unary
+// one's or a binary one's, but a != worked out from == (Ast_Binary.negated),
+// whose value is the result flipped. Null for anything else, a call with
+// no result or more than one, and a built-in's, whose result is array_pop's
+// own temporary (lower_builtin_call).
+static Ast_Call *aggregate_call(Ast *e) {
+    Ast_Call *call = nullptr;
+    if (e->kind == AST_CALL) {
+        call = (Ast_Call *)e;
+    } else if (e->kind == AST_UNARY) {
+        call = ((Ast_Unary *)e)->call;
+    } else if (e->kind == AST_BINARY && !((Ast_Binary *)e)->negated) {
+        call = ((Ast_Binary *)e)->call;
+    }
+    if (!call || call->builtin || call_result_count(call) != 1) return nullptr;
+    return call;
+}
+
+// Whether e's value, lowered at type t, is fresh: a temporary of e's own,
+// made for it as it's worked out, which nothing else has seen and nothing
+// else will (issue #274). That is an aggregate of e's own type, not a
+// constant's read-only global, nor an Any's copy, built where e is
+// lowered: a literal (made_literal) in its temporary, a call's result
+// (aggregate_call) in the temporary the call is given, a string literal's
+// view (emit_view). Such a value needs no copy to be the caller's own: an
+// argument is passed as it is (lower_call_results), and lower_value_into
+// builds a literal, or has a call put its result, straight where the
+// value is going. Anything else, a variable, a parameter (the caller's
+// copy, which the callee only reads), a field or an element, is memory
+// something else may read or write, and is copied.
+static bool is_fresh_value(Ast *e, Type *t) {
+    if (!type_is_aggregate(t) || e->type != t || e->is_constant || e->to_any != ANY_NONE) return false;
+    return made_literal(e) || aggregate_call(e) || e->kind == AST_STRING;
+}
+
+// e's value, of type t, put into the memory at %at, which the caller makes
+// sure nothing e reads can reach (issue #274): a result pointer, memory of
+// the caller's that the procedure's code can't reach any other way, or an
+// item's temporary. Never an assignment's target, which e may read while
+// it's worked out: `v = Vec2.{v.y, v.x};`, or `cur = step(*cur);`, whose
+// callee reads cur while it builds its result. So when e is fresh
+// (is_fresh_value) it's worked out there, its temporary and copy left out,
+// and the value is the same: a literal is built there
+// (lower_literal_into), and a call given it as its result pointer
+// (lower_call_results' `into`), the call's result copied there only when
+// it came back elsewhere, a C result in registers, in its piece slot.
+// Anything else is worked out as it is and put there (emit_put): a
+// scalar stored, an aggregate copied.
+//
+//     return Vec2.{x, 2};        zero %0, 8                (built in the result pointer, %0)
+//                                ...
+//     return make(x);            call @make(%0, %3)        (its result pointer passed on)
+static void lower_value_into(Lowering *l, Ast *e, Type *t, s32 at) {
+    if (is_fresh_value(e, t)) {
+        if (Ast_Literal *literal = made_literal(e)) {
+            lower_literal_into(l, literal, at);
+            return;
+        }
+        if (Ast_Call *call = aggregate_call(e)) {
+            Array<s32> results = {};
+            lower_call_results(l, call, &results, -1, &at);
+            if (results[0] != at) emit_put(l, t, results[0], at);
+            array_free(&results);
+            return;
+        }
+    }
+    emit_put(l, t, lower_value(l, e, t), at);
 }
 
 static void lower_block(Lowering *l, Ast_Block *block, Ast_Proc *source);
@@ -4463,16 +4590,19 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
         break;
     }
     case AST_RETURN: {
-        // Each aggregate value is copied into its hidden parameter as soon
-        // as it's worked out (the caller's temporary, which nothing else can
-        // reach); the scalar ones are the ret's values. Then every defer
-        // registered runs (spec 6.12), after the values: what they change is
-        // no longer what's returned. The ret stays at the return. A #c_call
-        // procedure's aggregate result that C takes in registers (its IR
-        // results are its pieces) is copied into a piece slot instead
-        // (emit_piece_slot), and its pieces loaded from there after the
-        // defers, the ret's values; one C takes in memory is copied into the
-        // sret pointer, parameter 0, as a Rig procedure's is.
+        // Each aggregate value is written into its hidden parameter as it's
+        // worked out (lower_value_into): memory of the caller's, which
+        // nothing else can reach, so a literal is built there and a call
+        // whose result is returned is given it as its own result pointer;
+        // anything else is copied there. The scalar ones are the ret's
+        // values. Then every defer registered runs (spec 6.12), after the
+        // values: what they change is no longer what's returned. The ret
+        // stays at the return. A #c_call procedure's aggregate result that
+        // C takes in registers (its IR results are its pieces) is copied
+        // into a piece slot instead (emit_piece_slot), and its pieces loaded
+        // from there after the defers, the ret's values; one C takes in
+        // memory is written into the sret pointer, parameter 0, as a Rig
+        // procedure's is.
         Ast_Return *ret = (Ast_Return *)s;
         if (l->is_entry) {
             lower_defers(l, 0, source);
@@ -4483,12 +4613,12 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
         s32 hidden = 0, pieces = -1;
         for (s64 i = 0; i < ret->values.count; i++) {
             Type *t = source->results[i]->type;
-            s32 value = lower_value(l, ret->values[i], t);
             if (!type_is_aggregate(t)) {
-                array_add(&values, value);
+                array_add(&values, lower_value(l, ret->values[i], t));
             } else if (!l->proc->c_abi || l->proc->sret) {
-                emit_put(l, t, value, hidden++);
+                lower_value_into(l, ret->values[i], t, hidden++);
             } else {
+                s32 value = lower_value(l, ret->values[i], t);
                 pieces = emit_piece_slot(l, t);
                 emit_put(l, t, value, pieces);
             }

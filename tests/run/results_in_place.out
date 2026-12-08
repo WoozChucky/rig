@@ -1,0 +1,5 @@
+pointer: 1 2 3 5 8 13
+view: 1 2 3 5 8 13
+assigned: 1 2 3 5 8 13
+swapped: 3 1
+returned: 1 1 1 0 true
