@@ -220,7 +220,7 @@
 //   aggregate parameter C passes into a slot of its own in its prologue,
 //   which a debugger shows by value (receive_c_parameter), and its return
 //   copies an aggregate result C takes in registers into a temporary and
-//   loads the pieces from it after the defers (lower_statement's
+//   loads the pieces from it after the defers (lower_statement_body's
 //   AST_RETURN). Every such temporary, and the prologue's slot, is a piece
 //   slot, its size rounded up to 8 on Linux, aligned to 8
 //   (emit_piece_temporary, emit_piece_slot), so a piece's load or store
@@ -359,24 +359,24 @@
 // - What a debugger needs (ir.h's "Debug information") is kept as the code
 //   is lowered: each instruction is stamped with the position and scope of
 //   the statement being lowered (Lowering.pos and scope, emit_in);
-//   lower_statement moves to each statement's first token, a loop or an if
-//   back to its keyword for its own code (but the jumps out of an if's
+//   lower_statement_body moves to each statement's first token, a loop or an
+//   if back to its keyword for its own code (but the jumps out of an if's
 //   blocks, at their '}'), a switch to its `if` (but the jumps out of its
-//   cases, at its '}', and a #through's, at the #through), a failing check
-//   to the check. A call's default values are all at the statement holding
-//   the call, their failing checks too (emitted_at): a default may be
-//   written in another file. While compiling, a failure in them is at its
-//   own place still (fail_in_place). Each block that's a scope adds an
-//   Ir_Scope (lower_scoped_block, lower_push_context, the loops, which are
-//   one, and a switch's cases), and so does a declaration that hides a
-//   name a debugger shows, for the rest of its block (lower_statement).
+//   cases, at its '}', and a #through's, at the #through), a failing check to
+//   the check. A call's default values are all at the statement holding the
+//   call, their failing checks too (emitted_at): a default may be written in
+//   another file. While compiling, a failure in them is at its own place
+//   still (fail_in_place). Each block that's a scope adds an Ir_Scope
+//   (lower_scoped_block, lower_push_context, the loops, which are one, and a
+//   switch's cases), and so does a declaration that hides a name a debugger
+//   shows, for the rest of its block (lower_statement_body).
 //   Each local variable (an iterator and it_index too) and parameter adds
 //   an Ir_Var (add_local_var, and the parameters in lower_body; a global
 //   is an Ir_Global instead), and so does each constant a debugger shows
 //   (add_constant), a top-level one in the module's constants (ir_lower):
 //   not one naming a procedure, unless it hides a name a debugger shows,
 //   nor one in a block no debugger can stop in, or hiding a name after
-//   code that can't go on (lower_statements, lower_statement).
+//   code that can't go on (lower_statements, lower_statement_body).
 //   So does the context, an artificial one: the hidden parameter, arg 1, or
 //   main's and a run's slot, a local (lower_body), or a push_context's
 //   slot, a local of its block's scope at its keyword (lower_push_context).
@@ -572,13 +572,14 @@ struct Lowering {
     // alignment (emit_temporary_bytes): unoptimised, nothing else shares
     // stack slots, and a frame holding one slot per temporary lowered grew
     // with every statement. What may be read after its statement keeps a
-    // slot of its own (emit_slot): a variable, the array a view of a
-    // temporary sees (spec 5.17, view_of_copy), the copy an Any of a value
-    // points at (lower_value_address), a loop's, a switch's and a
-    // push_context's slots. A statement holds what it takes until it ends,
-    // what its header takes included (an if's or a while's condition, a
-    // for's range, a switch's value), so the statements inside it never take
-    // those (lower_statement). `temporaries` are the procedure's, emptied
+    // slot of its own, never one of these (emit_slot, emit_piece_slot or a
+    // plain IR_LOCAL): a variable, the array a view of a temporary sees
+    // (spec 5.17, view_of_copy), the copy an Any of a value points at
+    // (lower_value_address), a loop's, a switch's and a push_context's
+    // slots. A statement holds what it takes until it ends, what its header
+    // takes included (an if's or a while's condition, a for's range, a
+    // switch's value), so the statements inside it never take those
+    // (lower_statement). `temporaries` are the procedure's, emptied
     // where a procedure's lowering is set up (lower_body, ir_lower_run); a
     // body ends with nothing held, as every statement frees what it took,
     // but #run e's operand, lowered outside any statement, holds its own
@@ -613,11 +614,11 @@ struct Lowering {
     s64 described;                          // describing's next to fill
     s32 type_info_count;                    // the type_info.N made so far
     // Where the instructions being emitted come from (ir.h's "Debug
-    // information"): every one emitted gets them. lower_statement sets pos
-    // to each statement's; a loop, an if and a failing check set it to the
-    // place that stands for their own code, a block that's a scope sets
-    // scope while its statements are lowered, and a declaration that hides
-    // a name a debugger shows (lower_statement's AST_VAR and AST_CONST,
+    // information"): every one emitted gets them. lower_statement_body sets
+    // pos to each statement's; a loop, an if and a failing check set it to
+    // the place that stands for their own code, a block that's a scope sets
+    // scope while its statements are lowered, and a declaration that hides a
+    // name a debugger shows (lower_statement_body's AST_VAR and AST_CONST,
     // lower_multi_var) sets it to the scope it starts, until the end of its
     // block. While a call's default values are lowered, filled_at stands in
     // for pos (emitted_at), but for a failure on demand (fail_in_place).
@@ -630,7 +631,7 @@ struct Lowering {
     s32 scope;                // an index in proc->scopes; -1 in the procedures the compiler makes
     s32 block_scope;          // the scope of the block whose statements are being lowered (lower_block),
                               // which a hiding declaration's doesn't replace: where a constant that
-                              // hides nothing is recorded (lower_statement's AST_CONST)
+                              // hides nothing is recorded (lower_statement_body's AST_CONST)
     bool is_entry;            // the procedure being lowered is Rig's main, C's main: its returns
                               // give C's int, 0
     // The context (spec 7.10): Preload's declarations of it, from the tree
@@ -828,7 +829,7 @@ static Type *debug_constant_type(Type *t) {
 // Whether a debugger shows constant `c` (ir.h's "Constants"): a number, a
 // bool, null or data, but not one naming a procedure, which a debugger
 // knows by the procedure's own name (unless it hides a name a debugger
-// shows: lower_statement), nor an alias (spec 3.22), which is a type, no
+// shows: lower_statement_body), nor an alias (spec 3.22), which is a type, no
 // value, and adds no debug type of its own: the type is its own.
 static bool is_shown_constant(Ast_Const *c) { return !c->alias && !c->proc && (c->is_constant || c->is_data); }
 
@@ -837,10 +838,10 @@ static String debug_scope_at(Lowering *l, Position pos);
 // Records constant `c` for a debugger (ir.h's "Constants"), declared in
 // `scope` of the procedure being lowered, or at the top level when scope is
 // -1: a number, a bool or null as its bits; data, a pointer to a literal,
-// or a procedure (one that hides a name: lower_statement), as its read-only
-// const.N, which resolve_constant_globals finds once every body is lowered
-// (a use later in the body may make it, and it then keeps the number such a
-// use gives it). Nothing on demand: a compile-time module is never
+// or a procedure (one that hides a name: lower_statement_body), as its
+// read-only const.N, which resolve_constant_globals finds once every body is
+// lowered (a use later in the body may make it, and it then keeps the number
+// such a use gives it). Nothing on demand: a compile-time module is never
 // compiled, so nothing describes it.
 static void add_constant(Lowering *l, Ast_Const *c, s32 scope) {
     if (l->on_demand) return;
@@ -863,13 +864,13 @@ static void add_constant(Lowering *l, Ast_Const *c, s32 scope) {
 // a debugger shows here: a global variable, a top-level constant, a
 // procedure, a parameter, or a local or a constant of the current scope or
 // of one around it (one of a block that has ended is visible no more).
-// Such a declaration starts a scope of its own (lower_statement says why).
-// Any procedure's name counts, though a debugger knows some by no such
+// Such a declaration starts a scope of its own (lower_statement_body says
+// why). Any procedure's name counts, though a debugger knows some by no such
 // name (a #compiler one has no code, a foreign one may have another C name:
-// Preload's __free is C's free): a scope that hides nothing is harmless.
-// On demand, a global or a procedure no body has used yet isn't seen, nor
-// any constant, which that lowering doesn't record; that changes only the
-// scopes, which a compile-time module, never compiled, gives no debugger.
+// Preload's __free is C's free): a scope that hides nothing is harmless. On
+// demand, a global or a procedure no body has used yet isn't seen, nor any
+// constant, which that lowering doesn't record; that changes only the scopes,
+// which a compile-time module, never compiled, gives no debugger.
 static bool hides_a_name(Lowering *l, String name) {
     if (table_get(&l->shown_names, name)) return true;
     for (s64 i = 0; i < l->proc->vars.count; i++) {
@@ -1210,8 +1211,9 @@ static s32 emit_temporary_bytes(Lowering *l, Ir_Type type, s64 size, u32 align) 
 // A temporary for a value of type t, a slot as emit_slot makes one, but
 // shared with the statements after this one (emit_temporary_bytes): only
 // for what the language promises until the end of its statement. What
-// lasts longer is emit_slot's: a variable's slot, the array a view of a
-// temporary sees (view_of_copy), the copy an Any of a value points at
+// lasts longer never comes from here but has a slot of its own (emit_slot,
+// emit_piece_slot or a plain IR_LOCAL): a variable's slot, the array a view
+// of a temporary sees (view_of_copy), the copy an Any of a value points at
 // (lower_value_address), a loop's, a switch's and a push_context's slots,
 // and a #c_call parameter's (receive_c_parameter).
 static s32 emit_temporary(Lowering *l, Type *t) {
@@ -3316,7 +3318,7 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //   (lower_value_into: the returning procedure's own result pointer, a
 //   temporary of the caller's own, or the slot of a variable the call's
 //   declaration declares, whose address the program never takes:
-//   lower_statement's AST_VAR, lower_multi_var).
+//   lower_statement_body's AST_VAR, lower_multi_var).
 // - Then, when the callee takes the context (spec 7.10: a procedure with a
 //   body but a #c_call one or main, takes_context; through a value, one of
 //   a type that isn't #c_call, type_takes_context), the caller's current
@@ -3842,7 +3844,7 @@ static void leave_block(Lowering *l, s64 mark, Ast_Proc *source) {
 // statement, an if's or an else's, or a switch's case. Its statements run
 // in a new scope inside the current one, starting at its '{', a case's at
 // its `case` (and in those its hiding declarations start inside it:
-// lower_statement); then its defers, if control gets to its end
+// lower_statement_body); then its defers, if control gets to its end
 // (leave_block); then the current scope is the one around it again.
 static void lower_scoped_block(Lowering *l, Ast_Block *block, Ast_Proc *source) {
     s32 outer = l->scope;
@@ -4045,8 +4047,8 @@ static s32 emit_no_case(Lowering *l, Ast_Switch *s, Type *t, s32 value) {
 
 // Where the first of a block's statements that has code of its own is
 // (statement_position), into `at`: a defer, a constant and an #if add none
-// (lower_statement), but an #if's taken branch may. False, `at` untouched,
-// when none has.
+// (lower_statement_body), but an #if's taken branch may. False, `at`
+// untouched, when none has.
 static bool first_code_position(Ast_Block *block, Position *at) {
     for (s64 i = 0; i < block->statements.count; i++) {
         Ast *s = block->statements[i];
@@ -4549,7 +4551,7 @@ static void lower_jump(Lowering *l, Ast_Jump *jump, Ast_Proc *source) {
 // memory nothing the callee reads can reach, so its slot is the call's
 // result pointer for it (lower_call_results' `into`), and nothing is
 // copied after the call; one whose address is taken gets its result
-// through a temporary, as a single declaration does (lower_statement).
+// through a temporary, as a single declaration does (lower_statement_body).
 //
 //     %q = local i64
 //     %r = local i64
@@ -4566,7 +4568,7 @@ static void lower_jump(Lowering *l, Ast_Jump *jump, Ast_Proc *source) {
 //
 // When one of the names hides a name a debugger shows (hides_a_name),
 // they're all in a scope of their own from the stores on, as a single
-// declaration is (lower_statement).
+// declaration is (lower_statement_body).
 static void lower_multi_var(Lowering *l, Ast_Multi_Var *multi) {
     Position at = l->pos;
     bool hides = false;
@@ -4628,7 +4630,7 @@ static void lower_multi_assign(Lowering *l, Ast_Assign *assign) {
 // its (first) name, which is its pos; an assignment's is its first target's
 // start (its pos is the operator), an expression statement's (a call) its
 // start (its pos is the '('); every other statement's pos is its keyword
-// (an #if's, its '#if', though nothing is ever at it: lower_statement).
+// (an #if's, its '#if', though nothing is ever at it: lower_statement_body).
 static Position statement_position(Ast *s) {
     switch (s->kind) {
     case AST_ASSIGN: return ((Ast_Assign *)s)->targets[0]->start;
@@ -4867,17 +4869,16 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
 // The block's statements in order. Once the IR block has ended (as after a
 // return, a break or a continue, or after a block, an if or a push_context
 // that always ends in one: lower_scoped_block, lower_if and
-// lower_push_context leave the IR block they end in current), the rest
-// can't run: they aren't lowered, and couldn't be, since nothing may follow
-// a terminator. Only their constants are, a taken #if branch's too, since
-// they need no code: the block's scope has code before them, where a
-// debugger shows them as it shows any of the block's names (ir.h's
-// "Constants"). One that hides a name isn't recorded (lower_statement): its
-// own scope would have no code, so a debugger shows the name it hides over
-// the whole block. A nested block's constants aren't lowered: that block's
-// scope has no code for a debugger to stop in. A taken #if branch's
-// statements are lowered this way alone, in the block around it
-// (lower_statement).
+// lower_push_context leave the IR block they end in current), the rest can't
+// run: they aren't lowered, and couldn't be, since nothing may follow a
+// terminator. Only their constants are, a taken #if branch's too, since they
+// need no code: the block's scope has code before them, where a debugger
+// shows them as it shows any of the block's names (ir.h's "Constants"). One
+// that hides a name isn't recorded (lower_statement_body): its own scope
+// would have no code, so a debugger shows the name it hides over the whole
+// block. A nested block's constants aren't lowered: that block's scope has no
+// code for a debugger to stop in. A taken #if branch's statements are lowered
+// this way alone, in the block around it (lower_statement_body).
 static void lower_statements(Lowering *l, Ast_Block *block, Ast_Proc *source) {
     for (s64 i = 0; i < block->statements.count; i++) {
         Ast *s = block->statements[i];

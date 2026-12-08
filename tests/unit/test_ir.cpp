@@ -2699,6 +2699,35 @@ TEST(temporaries_are_shared_between_statements) {
     arena_free(&a);
 }
 
+TEST(only_a_temporary_made_the_same_way_is_taken_again) {
+    // Issue #274: a later statement takes a free slot again only for a
+    // temporary of the same IR type, size and alignment. Every scalar
+    // temporary has a size and an alignment of 0, so the && slot, %6, an i1,
+    // is no slot for the int array_pop gives back, %15, an i64 of its own
+    // beside x's and n's slots; nor is the Vec2 literal's, aligned to 4, one
+    // for the W literal's, 8 bytes too but aligned to 8.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_with_preload(&a, USES_VEC2 "yes :: () -> bool { return true; }\n"
+                                                                        "W :: struct { n: int; }\n"
+                                                                        "wide :: (w: W) -> int { return w.n; }\n"
+                                                                        "main :: () {\n"
+                                                                        "    a: [..]int;\n"
+                                                                        "    x := yes() && yes();\n"
+                                                                        "    n := array_pop(*a);\n"
+                                                                        "    use(Vec2.{1, 2}, \"a\");\n"
+                                                                        "    wide(W.{1});\n"
+                                                                        "}\n")),
+                          "main");
+    CHECK(contains(main, "  %6 = local i1\n"));
+    CHECK(contains(main, "  %15 = local i64\n"));
+    CHECK(contains(main, "  call @__array_pop(%13, %4, %14, %15)\n"));
+    CHECK_EQ(count_of(main, "local i1"), 2);
+    CHECK_EQ(count_of(main, "local i64"), 2);
+    CHECK_EQ(count_of(main, "local 8 align 4"), 1);
+    CHECK_EQ(count_of(main, "local 8 align 8"), 1);
+    arena_free(&a);
+}
+
 TEST(a_statements_temporaries_are_its_own) {
     // Issue #274: two temporaries of one statement are never the same slot,
     // however alike: both literals are alive until the call of both.
