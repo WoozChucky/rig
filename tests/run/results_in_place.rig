@@ -3,7 +3,10 @@
 // callee's code can't reach any other way, so each part here, whose callee
 // reads the place its result is going to, or a place a pointer or a view
 // keeps from the loop's previous turn, gets the same numbers as when every
-// result went through a temporary of its own.
+// result went through a temporary of its own. Then the values that take
+// the other ways in: a C function's result, which C returns in registers
+// or through a hidden pointer of its own, a declared operator's, the first
+// of two results, and a value converted on its way into an item.
 #import "Basic";
 
 Pair :: struct { a: int; b: int; }
@@ -13,6 +16,28 @@ step_view :: (v: []int) -> [2]int { return .[v[1], v[0] + v[1]]; }
 rot :: (p: *Pair, q: *Pair) -> Pair, Pair { return .{q.a, q.b}, .{p.a, p.b}; }
 again :: (p: *Pair) -> Pair { return step(p); }
 flip :: (p: *Pair) -> Pair, bool { return .{p.b, p.a}, true; }
+
+// C's div returns its 8 bytes in a register on both targets, lldiv its 16
+// in two on Linux and through a hidden pointer on Windows, which a Rig
+// procedure returning its result passes its own result pointer as, and a
+// #c_call procedure its own hidden pointer.
+Div :: struct { quot: s32; rem: s32; }
+Lldiv :: struct { quot: s64; rem: s64; }
+div :: (numerator: s32, denominator: s32) -> Div #foreign libc;
+lldiv :: (numerator: s64, denominator: s64) -> Lldiv #foreign libc;
+by_div :: (a: s32, b: s32) -> Div { return div(a, b); }
+by_lldiv :: (a: s64, b: s64) -> Lldiv { return lldiv(a, b); }
+c_lldiv :: (a: s64, b: s64) -> Lldiv #c_call { return lldiv(a, b); }
+
+operator + :: (p: Pair, q: Pair) -> Pair { return .{p.a + q.a, p.b + q.b}; }
+operator - :: (p: Pair) -> Pair { return .{-p.a, -p.b}; }
+added :: (p: Pair, q: Pair) -> Pair { return p + q; }
+negated :: (p: Pair) -> Pair { return -p; }
+
+both :: (n: int) -> Pair, Pair { return .{n, n + 1}, .{n + 2, n + 3}; }
+first_of :: (n: int) -> Pair { return both(n); }
+total :: (p: Pair) -> int { return p.a + p.b; }
+two :: () -> [2]int { return .[7, 8]; }
 
 main :: () {
     // A pointer to the previous turn's result, which the next call reads
@@ -59,4 +84,28 @@ main :: () {
     stepped := again(*first);
     flipped, ok := flip(*first);
     print("returned: {} {} {} {} {}\n", stepped.a, stepped.b, flipped.a, flipped.b, ok);
+
+    // C's results returned, from a Rig procedure and a #c_call one.
+    d := by_div(17, 5);
+    q := by_lldiv(17, 5);
+    c := c_lldiv(23, 4);
+    print("from C: {} {} {} {} {} {}\n", d.quot, d.rem, q.quot, q.rem, c.quot, c.rem);
+
+    // A declared operator's result returned, and passed as an argument.
+    sum := added(.{1, 2}, .{10, 20});
+    neg := negated(.{1, 2});
+    print("operators: {} {} {} {} {}\n", sum.a, sum.b, neg.a, neg.b, total(sum + neg));
+
+    // The first of two results, returned and passed as an argument.
+    one := first_of(5);
+    print("first: {} {} {}\n", one.a, one.b, total(both(5)));
+
+    // An item that is a view of an array literal, and of a call's array:
+    // each array copied into a temporary the view points at, never built
+    // in the item's own 16 bytes.
+    views: [..][]int;
+    array_add(*views, .[5, 6]);
+    array_add(*views, two());
+    print("views: {} {} {} {} {} {}\n", views[0].count, views[0][0], views[0][1],
+          views[1].count, views[1][0], views[1][1]);
 }

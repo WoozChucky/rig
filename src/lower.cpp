@@ -166,14 +166,19 @@
 //   points at memory of the caller's that the callee can't reach
 //   otherwise: return writes there, building a literal there or passing it
 //   on as a returned call's own result pointer, and copies anything else
-//   there (lower_value_into). The caller passes a temporary for each, never
-//   the place the result is going, and copies it there after the call
+//   there (lower_value_into). The caller passes a temporary of its own for
+//   each, never a variable or any other place the callee may read, and
+//   copies it to where the result is going after the call
 //   (lower_call_results): so `g1, g2 = f();` gives the right answer even
-//   when f returns g2, g1. The temporary stays fresh: it's copied out
-//   wherever its value goes, even into a view (view_of_copy), so nothing
-//   the callee reads points at it. Anywhere else a literal is built in a
-//   temporary too, and copied: `v = Vec2.{v.y, v.x};` reads v whole before
-//   writing it.
+//   when f returns g2, g1. Only memory nothing the callee reads can reach
+//   is passed instead (lower_value_into): a returned call is given the
+//   returning procedure's own result pointer, and a call that is
+//   array_add's item the item's temporary. The temporary stays fresh, as
+//   nothing else ever points at it: it's copied out into any variable or
+//   view (view_of_copy), and passed as it is only as a later call's
+//   argument, which that callee only reads. A literal put into a place the
+//   program can name, an assignment's target, is built in a temporary too,
+//   and copied: `v = Vec2.{v.y, v.x};` reads v whole before writing it.
 // - Structs to and from C (issue #236, spec 7.6). A foreign procedure, a
 //   #c_call one and a call through a #c_call value have C's signature
 //   (Ir_Proc.c_abi), not Rig's: a struct, a union or a tagged union
@@ -3566,14 +3571,15 @@ static bool is_fresh_value(Ast *e, Type *t) {
 // the caller's that the procedure's code can't reach any other way, or an
 // item's temporary. Never an assignment's target, which e may read while
 // it's worked out: `v = Vec2.{v.y, v.x};`, or `cur = step(*cur);`, whose
-// callee reads cur while it builds its result. So when e is fresh
-// (is_fresh_value) it's worked out there, its temporary and copy left out,
-// and the value is the same: a literal is built there
-// (lower_literal_into), and a call given it as its result pointer
-// (lower_call_results' `into`), the call's result copied there only when
-// it came back elsewhere, a C result in registers, in its piece slot.
-// Anything else is worked out as it is and put there (emit_put): a
-// scalar stored, an aggregate copied.
+// callee reads cur while it builds its result. So when e is a fresh
+// (is_fresh_value) literal or call (made_literal, aggregate_call) it's
+// worked out there, its temporary and copy left out, and the value is the
+// same: a literal is built there (lower_literal_into), and a call given it
+// as its result pointer (lower_call_results' `into`), the call's result
+// copied there only when it came back elsewhere, a C result in registers,
+// in its piece slot. Anything else is worked out as it is and put there
+// (emit_put): a scalar stored, an aggregate copied, a string literal's
+// view too, fresh as it is, from the temporary emit_view builds it in.
 //
 //     return Vec2.{x, 2};        zero %0, 8                (built in the result pointer, %0)
 //                                ...

@@ -2343,6 +2343,83 @@ TEST(a_fresh_argument_is_passed_as_its_own_copy) {
     arena_free(&a);
 }
 
+TEST(made_literals_and_operator_results_go_in_place) {
+    // Issue #274: a literal the checker made, Shape.empty, is built in the
+    // result pointer as a written one is, with no 48-byte temporary of its
+    // own and no copy; a declared operator's call is a call too, given the
+    // result pointer, %0, when returned, and passed in its own temporary,
+    // one Vec2 slot and no copy, as an argument: a binary one's and a unary
+    // one's.
+    Arena a = arena_make();
+    String ir = ir_print(&a, lower_source(&a,
+                                          "Vec2 :: struct { x: float; y: float; }\n"
+                                          "Shape :: union #tagged { empty: void; cells: [5]s64; }\n"
+                                          "operator + :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x + b.x, a.y + b.y}; }\n"
+                                          "operator - :: (v: Vec2) -> Vec2 { return .{-v.x, -v.y}; }\n"
+                                          "use :: (v: Vec2) -> float { return v.x; }\n"
+                                          "nothing :: () -> Shape { return Shape.empty; }\n"
+                                          "add :: (a: Vec2, b: Vec2) -> Vec2 { return a + b; }\n"
+                                          "neg :: (v: Vec2) -> Vec2 { return -v; }\n"
+                                          "use_add :: (a: Vec2, b: Vec2) -> float { return use(a + b); }\n"
+                                          "use_neg :: (v: Vec2) -> float { return use(-v); }\n"
+                                          "main :: () { }\n"));
+    String nothing = proc_ir(ir, "nothing");
+    CHECK(contains(nothing, "  zero %0, 48\n"));
+    CHECK(!contains(nothing, "local 48"));
+    CHECK(!contains(nothing, "copy"));
+    // a's and b's copies are the operator's arguments; its result goes
+    // straight into add's own.
+    String add = proc_ir(ir, "add");
+    CHECK(contains(add, "call @operator$add$Vec2$Vec2(%0, "));
+    CHECK_EQ(count_of(add, "local 8 align 4"), 2);
+    CHECK(!contains(add, "copy %0"));
+    String neg = proc_ir(ir, "neg");
+    CHECK(contains(neg, "call @operator$sub$Vec2(%0, "));
+    CHECK_EQ(count_of(neg, "local 8 align 4"), 1);
+    CHECK(!contains(neg, "copy %0"));
+    // The result's temporary, %2, is use's argument as it is.
+    String use_add = proc_ir(ir, "use_add");
+    CHECK(contains(use_add, "  call @operator$add$Vec2$Vec2(%2, %3, %4)\n"
+                            "  %5 = call @use(%2)\n"));
+    CHECK_EQ(count_of(use_add, "local 8 align 4"), 3);
+    CHECK(!contains(use_add, "copy %2"));
+    String use_neg = proc_ir(ir, "use_neg");
+    CHECK(contains(use_neg, "  call @operator$sub$Vec2(%1, %2)\n"
+                            "  %3 = call @use(%1)\n"));
+    CHECK_EQ(count_of(use_neg, "local 8 align 4"), 2);
+    CHECK(!contains(use_neg, "copy %1"));
+    arena_free(&a);
+}
+
+TEST(a_returned_c_result_goes_in_place) {
+    // Issue #274: a Rig procedure returning a C function's result. Big's
+    // 64 bytes C returns through a hidden pointer (sret) on both targets:
+    // the procedure's own result pointer, %0, is passed as it, with no
+    // temporary and no copy. Div's 8 C returns in a register, stored into
+    // a piece slot, which is then copied into %0.
+    const char *source = "Big :: struct { a: s64; b: s64; c: s64; d: s64; e: s64; f: s64; g: s64; h: s64; }\n"
+                         "Div :: struct { quot: s32; rem: s32; }\n"
+                         "big :: (x: s64) -> Big #foreign libc;\n"
+                         "div :: (a: s32, b: s32) -> Div #foreign libc;\n"
+                         "by_big :: (x: s64) -> Big { return big(x); }\n"
+                         "by_div :: (a: s32, b: s32) -> Div { return div(a, b); }\n"
+                         "main :: () { }\n";
+    Target targets[] = {TARGET_WINDOWS_X64, TARGET_LINUX_X64};
+    for (Target target : targets) {
+        Arena a = arena_make();
+        String ir = ir_print(&a, lower_source(&a, source, target));
+        String by_big = proc_ir(ir, "by_big");
+        CHECK(contains(by_big, "  call @big(%0, %3)\n"));
+        CHECK(!contains(by_big, "local 64"));
+        CHECK(!contains(by_big, "copy"));
+        CHECK(contains(proc_ir(ir, "by_div"), "  %7 = call @div(%5, %6)\n"
+                                              "  %8 = local 8 align 8\n"
+                                              "  store i64 %7, %8\n"
+                                              "  copy %0, %8, 8\n"));
+        arena_free(&a);
+    }
+}
+
 TEST(a_c_call_procedure_builds_its_memory_result_in_place) {
     // Issue #274: a #c_call procedure's 64-byte result, which C returns in
     // memory on both targets, is built straight into C's sret pointer, %0,
