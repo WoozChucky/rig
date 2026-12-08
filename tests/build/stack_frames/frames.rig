@@ -2,7 +2,7 @@
 // (issue #274): procedures that return aggregates, in the shapes whose
 // frames grew, each measured as the distance between a local's address
 // at two depths of the same recursion. Each line says the frame is within
-// its bound, or how big it is. A bound is Windows' frame (Linux's is
+// its bound, how big it is, or that it wasn't measured. A bound is Windows' frame (Linux's is
 // smaller) and some room, so a frame that grows past it is a regression.
 #import "Basic";
 
@@ -27,13 +27,20 @@ note :: (depth: int, at: s64) {
     if depth == INNER { inner_at = at; }
 }
 
+// A shape's line, from the addresses its own recursion noted: both are
+// cleared once it's reported, so a shape that never reaches a depth, or
+// counts its depth some other way, can't be reported with the last one's.
 report :: (name: string, bound: int) {
     bytes := (outer_at - inner_at) / (OUTER - INNER);
-    if bytes <= bound {
+    if outer_at == 0 || inner_at == 0 || bytes <= 0 {
+        print("{}: not measured\n", name);
+    } else if bytes <= bound {
         print("{}: at most {} bytes a level\n", name, bound);
     } else {
         print("{}: {} bytes a level, more than {}\n", name, bytes, bound);
     }
+    outer_at = 0;
+    inner_at = 0;
 }
 
 // The issue's shape: a literal returned at the bottom, and a call's two

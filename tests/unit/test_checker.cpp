@@ -9344,8 +9344,10 @@ TEST(a_variables_address_is_taken_by_each_way_it_escapes) {
     // array, a switch on a tagged union (its cases' it is the member in
     // it), an array's .data and a declared op=, which is given *o. Reading
     // a variable, assigning it, passing it by value, reading its element or
-    // its field, iterating over it by value, switching through a pointer
-    // and an Any of a value worked out from it take no address.
+    // its field, iterating over it by value, switching through a pointer,
+    // the address of a view's element or of a field through a pointer
+    // (memory the variable only points at) and an Any of a value worked out
+    // from it take no address.
     Arena a = arena_make();
     Ast_File *tree = nullptr;
     CHECK_STR(check_with_preload(&a,
@@ -9395,6 +9397,10 @@ TEST(a_variables_address_is_taken_by_each_way_it_escapes) {
                                  "    for t { }\n"
                                  "    u: *Shape;\n"
                                  "    if u.* == { case .a; case; }\n"
+                                 "    vw: []int;\n"
+                                 "    e2 := *vw[0];\n"
+                                 "    pp: *Pair;\n"
+                                 "    f2 := *pp.x;\n"
                                  "    show(s.x + 1);\n"
                                  "}\n",
                                  &tree),

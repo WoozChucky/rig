@@ -3352,9 +3352,9 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //   procedure called.
 // - Then a temporary for each aggregate result, passed as the hidden
 //   parameters, before the arguments: the callee's return writes the result
-//   there. Never the place the result is going, which the callee might read
-//   (f returning g2, g1 for `g1, g2 = f();`): the caller copies the
-//   temporaries there once the call is done. `into`, when given, has an
+//   there. Never a place the callee might read (f returning g2, g1 for
+//   `g1, g2 = f();`): the caller copies the temporaries there once the
+//   call is done. `into`, when given, has an
 //   entry for each result: an address there is passed for that aggregate
 //   result in place of a temporary (a Rig result's pointer, or a C sret's),
 //   and is its value in `results`; -1 asks for a temporary. Its caller

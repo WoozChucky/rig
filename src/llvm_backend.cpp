@@ -1269,9 +1269,10 @@ static Debug_Type debug_enum(Backend *b, Type *t) {
 // never passed or returned in registers. A struct, array, view, resizable
 // array or string parameter is a pointer to the caller's copy, so its type
 // here is a pointer to the aggregate. An aggregate result isn't returned
-// at all: the caller passes a pointer to a temporary, which `return`
-// writes the value into, a hidden parameter before the visible ones (one
-// per aggregate result, in order).
+// at all: the caller passes a pointer to its memory for the result (a
+// temporary, or the variable the call declares: spec 10.4), which
+// `return` writes the value into, a hidden parameter before the visible
+// ones (one per aggregate result, in order).
 // So the list is the result's type first, the one scalar result when
 // there's exactly one, and none (null) otherwise: no scalar result, or
 // several, which LLVM returns together in a way no C type describes; then
