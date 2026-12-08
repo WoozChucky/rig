@@ -28,8 +28,8 @@ Nothing else in the spec changes. 3.16 (`:954`) still says an `Any`'s copy lasts
 ## Global Constraints
 
 - **Base:** `main` at `9c2aa8cd`. Every line number below was checked there.
-  - Branch `issue/274-smaller-frames`, worktree `C:\dev\rig-wt\274` (WSL: `~/rig-wt/274`).
-  - This plan is the first commit, as `docs/superpowers/plans/2026-12-07-smaller-frames.md`.
+  - Branch `issue/274-stack-frames`, worktree `C:\dev\rig-wt\274` (WSL: `~/rig-wt/274`), draft PR #302.
+  - This plan is the first commit, as `docs/superpowers/plans/2026-12-08-stack-frames.md`.
 - **Unchanged:**
   - How Rig and C pass arguments and results across C's boundary: the registers and memory C reads (spec 7.6, 10.4).
   - The debug information of every parameter, of `result$`, and of every local but Task 4's, which lives in the caller's memory and is described there (Decision 3).
@@ -55,7 +55,7 @@ Nothing else in the spec changes. 3.16 (`:954`) still says an `Any`'s copy lasts
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c C:\dev\rig-wt\274\build.bat
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:RIG_CACHE = "$env:TEMP\rig-cache-274"; .\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; $env:RIG_RAYLIB_TESTS = 'required'; .\bin\run-tests.exe
     ```
-  - **Linux** (WSL, `~/rig-wt/274`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/274 issue/274-smaller-frames`. Then, from Git Bash:
+  - **Linux** (WSL, `~/rig-wt/274`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/274 issue/274-stack-frames`. Then, from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
     set -e
@@ -108,7 +108,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
 3. **Lowering makes a temporary for each of these:**
    - **The literal:** `lower_literal` (`src/lower.cpp:2292`) builds in `emit_slot` (`:1106`).
    - **The return:** `AST_RETURN` (`:4465-4505`) works the value out with `lower_value`, then `emit_put` copies it into the hidden pointer, `hidden++`.
-   - **The call:** `lower_call_results` (`:3290`) gives every aggregate result an `emit_slot` (`:3321`, "never the place the result is going", header `:159-172`). `lower_multi_var` (`:4274-4300`) and `AST_VAR` (`:4367-4392`) then copy it into the variable.
+   - **The call:** `lower_call_results` (`:3290`) gives every aggregate result an `emit_slot` (`:3318`, "never the place the result is going", header `:159-172`). `lower_multi_var` (`:4274-4300`) and `AST_VAR` (`:4367-4392`) then copy it into the variable.
    - **The argument:** `pass_argument` (`:2717`) copies every aggregate argument into a temporary of its own, a literal's or a call's temporary included.
    - **The item:** `lower_builtin_call` (`:2944-2948`) copies an item into a temporary of its own, a local variable included (comment `:2836-2840`: so that one of the array's own elements is read before the helper grows the array).
    - **Everything else:**
@@ -119,11 +119,12 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
      - `lower_source_location` (`:1564-1572`);
      - `lower_logical`'s `i1` (`:1921`);
      - `lower_variadic_argument` (`:2812-2826`);
-     - `emit_piece_slot` (`:1213`) and `pass_c_argument`'s memory copy (`:2770-2776`);
+     - `emit_piece_slot` (`:1213`) where a call or a return uses it (`pass_c_argument`, `lower_call_results`' C result in registers, `AST_RETURN`'s pieces), and `pass_c_argument`'s memory copy (`:2770-2776`);
      - `emit_no_case`'s message buffer (`:3742`).
    - **The ones that must last longer:**
      - `view_of_copy` (`:1359`): the array a view of a temporary sees, which spec 5.17 keeps until the procedure returns;
-     - the variables (`:4325`, `:4429`), the loops' iterators and indexes (`:4192-4248`), the switch's `it` slot (`:3937`), and `push_context`'s slot (`:3640`).
+     - the variables (`:4281`, `:4382`), the loops' iterators and indexes (`:4148-4149`, `:4202-4204`), the switch's `it` slot (`:3893`), and `push_context`'s slot (`:3596`);
+     - `receive_c_parameter`'s slot (`:1228-1241`, an `emit_piece_slot` or an `emit_slot`): a `#c_call` procedure's aggregate parameter, which lives in it for the whole body and a debugger shows there.
 4. **The backend** (`src/llvm_backend.cpp`):
    - It makes every `IR_LOCAL`'s alloca at the top of the entry block, whatever block the `IR_LOCAL` is in, and `build_instr` skips it (`:2026-2061`, `:1644`). So an `IR_LOCAL`'s value can be used in any block of its procedure.
    - The interpreter does the same: every `IR_LOCAL` is a slot of the frame, laid out at the call (`src/interp.cpp:19`, `:238-310`, `:964`).
@@ -142,7 +143,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
    - **Why:** each such call is now its statement's last instruction, so its return address is the next statement's first. cdb's `k` names the line of the return address, and gdb's `finish` stops there.
    - **clang's C does the same** (`kline/kc.c`): `Pair p = make();`, with a 32-byte `Pair` returned in memory, shows the next line in cdb's `k` and after gdb's `finish`. So does a call of a `void` function, in Rig today (`noisy();` shows line 7 for line 6) and in C.
    - **Everything else in `tests/debug` passes unchanged:** locals, `result$`, `print make(&q, context, 7)`, `ptype`, the `#c_call` and C by-value cases.
-   - **Unit tests:** 17 fail, all on expected IR text that changes shape (Task 1's to Task 3's): `struct_result_goes_through_a_hidden_pointer`, `view_of_a_literal_or_a_result_sees_a_copy`, `variadic_arguments_are_gathered_into_a_temporary`, `a_default_after_the_dots_is_passed_after_the_view`, `an_any_holds_a_places_address_or_a_copys`, `the_context_comes_after_the_result_pointers`, `an_array_procedure_calls_its_preload_helper`, `a_call_fills_in_its_own_place`, `a_builtin_passes_its_place`, `baked_arguments_have_no_code`, `symmetric_operands_are_worked_out_left_to_right`, `and_evaluates_its_right_side_only_when_needed`, `compiler_made_procedures_have_no_source`, `ir_passes_structs_to_c_on_linux`, `ir_passes_structs_to_c_on_windows`, `ir_lowers_c_call_bodies_by_value` and `ir_calls_c_call_values_with_their_own_signature`.
+   - **Unit tests:** 17 fail, all on expected IR text that changes shape (Task 1's to Task 3's). (Read against the code, Task 1 also changes `a_runtime_error_call_is_a_panic`: its string literal argument is fresh, so its copy, `%5`, goes. Fact 11 counts it.) `struct_result_goes_through_a_hidden_pointer`, `view_of_a_literal_or_a_result_sees_a_copy`, `variadic_arguments_are_gathered_into_a_temporary`, `a_default_after_the_dots_is_passed_after_the_view`, `an_any_holds_a_places_address_or_a_copys`, `the_context_comes_after_the_result_pointers`, `an_array_procedure_calls_its_preload_helper`, `a_call_fills_in_its_own_place`, `a_builtin_passes_its_place`, `baked_arguments_have_no_code`, `symmetric_operands_are_worked_out_left_to_right`, `and_evaluates_its_right_side_only_when_needed`, `compiler_made_procedures_have_no_source`, `ir_passes_structs_to_c_on_linux`, `ir_passes_structs_to_c_on_windows`, `ir_lowers_c_call_bodies_by_value` and `ir_calls_c_call_values_with_their_own_signature`.
 7. **Why Task 2 needs `address_taken`** (`alias/alias.rig`). The first loop does `cur := step(prev); prev = *cur;` with `step :: (p: *Pair) -> Pair { return .{p.b, p.a + p.b}; }`. The second does `next := step_view(seen); seen = next;`, with `seen : []int`.
    - Main prints `1 2 3 5 8 13` twice.
    - With the result written into `cur` (and `next`) directly, the first loop prints `1 0 0 0 0 0`: the literal zeroes `cur` while `p` still points at it. The second prints `1 2 4 8 16 32`.
@@ -155,18 +156,19 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
 10. **Tests and helpers:**
     - **`tests/build/NAME/`:** `build.rig`, `expected.programs`, and `PROGRAM.out` for each program. A workspace's executable takes its first file's name, and nothing there is interpreted (`tests/runner.cpp:166-186`; `tests/build/options/build.rig`).
     - **`tests/run/NAME.rig`:** built and interpreted, with the same `.out` (`tests/runner.cpp:1-90`).
-    - **IR tests:** `lower_source` (`tests/unit/helpers.cpp:195`) and `proc_ir` (`tests/unit/test_ir.cpp:172`).
-    - **Checker tests:** `check_src` (`tests/unit/test_checker.cpp:312`) and `local_named` (`:378`), which finds an `Ast_Var` by name.
+    - **IR tests:** `lower_source` (`tests/unit/helpers.cpp:195`) and `proc_ir` (`tests/unit/test_ir.cpp:172`). `lower_source` checks one file without Preload: a program using `array_add` or `Any` needs `lower_with_preload` (`helpers.cpp:220`), as `a_builtin_passes_its_place` does.
+    - **Checker tests:** `check_src` (`tests/unit/test_checker.cpp:311`) and `local_named` (`:378`), which finds an `Ast_Var` by name in the last procedure. `check_src` has no Preload either: a program using `Any` or `push_context` (Preload's `Context`) needs `check_with_preload(&a, text, &tree)` (`helpers.cpp:205`), its `main` found with `top_level_named(tree, "main")` (`helpers.cpp:234`) and its locals with `find_local(main->body, name)` (`test_checker.cpp:369`).
     - **`Ast_Var`** is at `src/ast.h:457-472`. Generic instances get their own copies of it (`ast_clone`, `src/check_generic.cpp:1856`).
     - **The checker's places:**
       - `check_unary`'s `*` (`src/check_expr.cpp:2555`);
       - `convert_to_any` (`:649`);
       - `check_convert` (`:880`), with the array to view conversion in `type_converts` (`:1034`);
       - `expr_is_place` (`:3910`);
-      - `check_push_context` (`src/checker.cpp:3068`);
-      - the `for` by pointer (`:2938`);
-      - `check_tagged_switch` (`:3160`);
-      - an array's `.data` (`check_expr.cpp:4270`, `:4783`).
+      - a declared `op=`'s `*x`, which `choose_assign_operator` (`:2485`) makes at `:2505-2511` and never checks again, so `check_unary` never sees it;
+      - `check_push_context` (`src/checker.cpp:3058`, its place at `:3068`);
+      - the `for` by pointer over a sequence: `check_sequence` (`checker.cpp:2966`), its place check at `:2978` (`:2938` is `check_range`'s refusal of `for *` over a range);
+      - `check_tagged_switch` (`:3159`, its place at `:3160`);
+      - an array's `.data`: `check_sequence_member` (`check_expr.cpp:4260`), its place check at `:4291` (`:4783` refuses `.data` through a pointer, and takes no address).
 11. **Task 4, probed** (the scratch clone, NRVO roughly written in `lower_body`, `AST_VAR`, `lower_multi_var` and `declare_variables`; the rule of Decision 3 but for the address, which the clone has no mark for). Its numbers are Fact 1's last column.
     - **The full runs, all four tasks:**
       - Windows: `run-tests` 1951 passed, 2 failed, the same two cdb lines as Fact 6, with the local described either way (by value, and as a pointer: Fact 12).
@@ -233,21 +235,21 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
 
    Only a debugger sees the difference: stopped in `P`, it sees the caller's variable change as `v` does.
 
-   **Its debugger description,** the one decision the maintainer's answer settles (the question below):
+   **Its debugger description,** the one decision the maintainer settled (Settled by the maintainer, 2):
    - `v` is described on `result$`'s own slot, the one the backend already keeps (`llvm_backend.cpp:1921-1953`).
    - **On Linux** it is by value, with `DW_OP_deref`, and gdb is right in every way (Fact 12).
    - **On Windows** it is a pointer to its type, plain, as an aggregate parameter is: every Windows debugger reads that right (Fact 12). By value it would be wrong in cdb's `??` and, as recorded, missing in Visual Studio's.
 4. **`array_add`'s item may be passed where it is** when it is a local variable whose address the program never takes. The comment's hazard (`lower.cpp:2836-2840`) is an item inside the array's own memory, and such a variable never is. The allocator the helper calls can't reach it either.
 5. **The pool takes only what lasts to the end of its statement**, as 5.10 and 3.16 put it:
    - argument copies, call results, literals, views (a string literal's, an array place's, a resizable array's), `Any` slots, the gathered `..` arrays and their views, `#caller_location`'s temporaries, piece slots and C's memory copies, `lower_logical`'s `i1`, and `emit_no_case`'s buffer.
-   - Not in it: variables, `view_of_copy`'s array (5.17: until the procedure returns), the loops' and the switch's slots, `push_context`'s slot, and `lower_value_address`'s copy, the one an `Any` points at and `push_context`'s copy (Fact 8).
+   - Not in it: variables, `view_of_copy`'s array (5.17: until the procedure returns), the loops' and the switch's slots, `push_context`'s slot, `receive_c_parameter`'s slot (a `#c_call` parameter's, for the whole body: so `emit_piece_slot` itself stays as it is, and its callers that make a temporary take one from the pool), and `lower_value_address`'s copy, the one an `Any` points at and `push_context`'s copy (Fact 8).
    - A temporary made by a compound statement's header (an `if`'s or `while`'s condition, a `for`'s range, a switch's value, a `push_context`'s copy) is held until the whole statement ends, so the statements inside it never take it.
-   - `tests/run/basic_print_values.rig:146-147` relies on an `Any`'s copy past its statement, so the test and 3.16 disagree. The code here changes nothing about it, and the plan files no issue: the Notes hold the issue's text, for the coordinator to file.
+   - `tests/run/basic_print_values.rig:146-147` relies on an `Any`'s copy past its statement, so the test and 3.16 disagree. The code here changes nothing about it. The documentation issue is filed as #301 (Notes); the plan files none.
 6. **Debugger lines** (Fact 6): the four expectations change to what clang's C gives. Nothing is added after the call, such as a `nop` at its line. A `void` call already behaves this way, and gdb's `bt` and `up`, which look up the address before the return address, still show the call's own line.
 
 ## Review Focus
 
-1. **A variable's address escaping in a way the checker doesn't mark.** Then Task 2 writes into memory the callee reads (Fact 7). The ways are `*v` and `*v.f`/`*v[i]`, a view of `v` or of an array inside it, an `Any` of it as a place, `push_context v`, `for *` over it, a switch on it (its `it`), and an array's `.data`. Pinned by Task 2's checker test, one check for each, and by `tests/run/results_in_place.rig`'s loops.
+1. **A variable's address escaping in a way the checker doesn't mark.** Then Task 2 writes into memory the callee reads (Fact 7). The ways are `*v` and `*v.f`/`*v[i]`, a view of `v` or of an array inside it, an `Any` of it as a place, `push_context v`, `for *` over it, a switch on it (its `it`), an array's `.data`, and `v op= e` calling a declared `op=`, which is given `*v` (the checker makes that `*v` itself, `choose_assign_operator`, and `check_unary` never sees it). Pinned by Task 2's checker test, one check for each, and by `tests/run/results_in_place.rig`'s loops.
 2. **Writing results in place.**
    - **Assignments keep their temporaries.** `cur = step(*cur)` and `a, b = rot(*a, *b)` read the target while the result is being built. Pinned by `results_in_place.rig`.
    - **C's boundary.** A C function returning in memory now writes straight into a variable: raylib's `Matrix`, and `tests/debug/c_by_value`'s `twice`. A `#c_call` procedure returning in memory builds its literal in C's `sret` memory. A result C returns in registers still goes through its piece slot. Pinned by `tests/run/c_by_value`, `c_call_by_value`, `tests/build/optimised_c` and the raylib tests, unchanged, and by Task 1's IR test of a `#c_call` return.
@@ -273,7 +275,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
 **Files:**
 - Modify `src/lower.cpp`:
   - `lower_literal` (`:2292-2330`) becomes `lower_literal_into` plus a wrapper;
-  - the new helpers go after `lower_call` (`:3463-3470`), with `is_fresh_value` declared before `lower_call_results`, which uses it;
+  - the new helpers go after `lower_call` (`:3463-3470`), with `is_fresh_value` and `lower_value_into` declared before `lower_builtin_call` (`:2930`), which uses both for its item, as `lower_call_results` uses `is_fresh_value`;
   - `lower_call_results` (`:3290-3460`) takes destinations and passes fresh arguments uncopied;
   - `lower_builtin_call`'s item (`:2944-2948`);
   - `AST_RETURN` (`:4465-4505`);
@@ -459,14 +461,14 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
     - Task 2 and Task 3 add lines (below).
   - **`tests/unit/test_ir.cpp`:**
     - **`TEST(a_return_builds_its_literal_in_the_result)`.** Source: `Vec2`, `make :: (x: int) -> Vec2 { return Vec2.{cast(float) x, 2}; }`, `pair :: (x: int) -> bool, Vec2 { return true, .{1, 2}; }` and `main`.
-      - `proc_ir(ir, "make")` has no `local 8 align 4` and no `copy %0`, and has `zero %0, 8` and `store f32 %5, %0`. Write its whole text with `CHECK_STR`, as `:2198` does.
+      - `proc_ir(ir, "make")` has no `local 8 align 4` and no `copy %0`, and has `zero %0, 8` and `store f32 %4, %0` (the values renumbered: `%3` the load of `x`, `%4` its `sitofp`). Write its whole text with `CHECK_STR`, as `:2198` does.
       - `pair`'s literal is built at `%0` the same way.
     - **`TEST(a_return_passes_its_result_pointer_on)`.** `again :: (x: int) -> Vec2 { return make(x); }`: `proc_ir(ir, "again")` contains `call @make(%0, ` and no `local` and no `copy`.
     - **`TEST(a_fresh_argument_is_passed_as_its_own_copy)`.** With `use :: (v: Vec2, s: string) -> float { return v.x; }`:
       - `use(Vec2.{1, 2}, "hi")` and `use(make(1), "hi")` each make exactly one `local 8 align 4` (counted in `main`'s IR) and one `local 16 align 8`, with no `copy` between the literal or the call and the call of `use`;
       - `use(v, s)` with variables still copies each, `copy %` twice.
     - **`TEST(a_c_call_procedure_builds_its_memory_result_in_place)`.** A `#c_call` procedure returning a 64-byte struct, which C returns in memory on both targets (`lower_source(&a, ..., TARGET_WINDOWS_X64)` and `TARGET_LINUX_X64`): its `return .{...}` stores at `%0`, with no `copy %0`.
-    - **`TEST(an_array_add_builds_a_literal_item_in_its_temporary)`.** `array_add(*a, Vec2.{1, 2});` makes one `local 8 align 4` for the item, and no `copy` into it.
+    - **`TEST(an_array_add_builds_a_literal_item_in_its_temporary)`.** `array_add(*a, Vec2.{1, 2});` makes one `local 8 align 4` for the item, and no `copy` into it. `array_add` is Preload's: lowered with `lower_with_preload` (Fact 10).
 
 - [ ] **Step 2: Run them to see them fail**
   - `run-tests` fails `tests/build/stack_frames`: `forward: 400 bytes a level, more than 336`, and the other four the same way. On Linux the numbers are 368, 368, 592, 304 and 1184.
@@ -494,7 +496,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
   - "each pointing at a temporary of the caller's that `return` copies the value into, and that the caller copies to its destination after the call" becomes: "each pointing at memory of the caller's that the callee's code can't reach any other way, a temporary that the caller copies to its destination after the call: `return` writes the value there, a literal built there, and a call whose result it returns given that pointer as its own."
 
 - [ ] **Step 6: Update the expected IR, and run everything on Windows**
-  - **The unit tests** of Fact 6 that fail now fail only on the literal or argument temporaries that went away. Update each expected text, and check that each change is only that.
+  - **The unit tests** of Fact 6 that fail now, and `a_runtime_error_call_is_a_panic` (its string argument's copy), fail only on the literal or argument temporaries that went away. Update each expected text, and check that each change is only that.
   - **Expected:**
     - `--self-test`: OK;
     - `unit-tests`: all pass;
@@ -516,8 +518,8 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
 - Modify:
   - `src/ast.h:457-472`: `Ast_Var.address_taken`;
   - `src/checker.h`: `mark_address_taken`'s declaration, beside `expr_is_place`'s (`:2068`);
-  - `src/check_expr.cpp`: `mark_address_taken` after `expr_is_place` (`:3910`), and its calls at `:2555`, `:649`, `:880-1040` (the array-to-view conversion of a place) and the `.data` member (`:4270`/`:4783`);
-  - `src/checker.cpp`: its calls at `:3068`, `:2938` and `:3160`;
+  - `src/check_expr.cpp`: `mark_address_taken` after `expr_is_place` (`:3910`), and its calls at `:2555`, `:649`, `:880-1040` (the array-to-view conversion of a place), the `.data` member (`check_sequence_member`, `:4291`) and a declared `op=`'s `*x` (`choose_assign_operator`, `:2505-2511`);
+  - `src/checker.cpp`: its calls at `:3068`, `:2978` (`check_sequence`'s `for *`) and `:3160`;
   - `src/lower.cpp`:
     - `AST_VAR` (`:4367-4392`) and `lower_multi_var` (`:4274-4300`) and their comments;
     - `lower_builtin_call`'s item (`:2944-2948`) and its comment (`:2836-2840`);
@@ -540,22 +542,23 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
     2. an array place converted to a view, implicitly (`check_convert`, wherever `type_converts`' array-to-view rule applies to an `e` that is `expr_is_place`) or by a cast, and a spread `..e`;
     3. `convert_to_any`, when `to_any` is `ANY_PLACE` (`:649`);
     4. `check_push_context`, when `is_place` (`checker.cpp:3068`);
-    5. a `for` by pointer over a place (`checker.cpp:2938`);
+    5. a `for` by pointer over a place (`check_sequence`, `checker.cpp:2978`);
     6. `check_tagged_switch` on a place (`checker.cpp:3160`): its cases' `it` is the member's address;
-    7. an array place's `.data` (`check_expr.cpp:4270`, `:4783`).
+    7. an array place's `.data` (`check_sequence_member`, `check_expr.cpp:4291`);
+    8. `x op= e` calling a declared `op=`, which is given `*x`: `choose_assign_operator` makes that `*x` itself (`check_expr.cpp:2505-2511`) and never checks it, so `check_unary` never marks it. The `op=` may keep the pointer, as any procedure given one may.
 
 - [ ] **Step 1: Write the failing tests**
-  - **`tests/unit/test_checker.cpp`, `TEST(a_variables_address_is_taken_by_each_way_it_escapes)`.** One program, checked with `check_src`, `local_named` for each variable:
-    - **true for:** `p := *a;`; `q := *b.x;` (`b` a struct); `r := *c[1];` (`c` an `[2]int`); `v : []int = d;` (`d` an `[2]int`); `sum(e)` (`sum :: (xs: []int) -> int`); `x : Any = f;`; `push_context g { }` (`g` a `Context` copy); `for * h { }`; `if k == { case .a; }` (`k` a tagged union); `ptr := m.data;` (`m` an `[2]int`);
+  - **`tests/unit/test_checker.cpp`, `TEST(a_variables_address_is_taken_by_each_way_it_escapes)`.** One program, which uses Preload's `Any` and `Context`, so checked with `check_with_preload` (Fact 10), each variable found in `main` (`top_level_named`, `find_local`):
+    - **true for:** `p := *a;`; `q := *b.x;` (`b` a struct); `r := *c[1];` (`c` an `[2]int`); `v : []int = d;` (`d` an `[2]int`); `sum(e)` (`sum :: (xs: []int) -> int`); `x : Any = f;`; `push_context g { }` (`g` a `Context` copy); `for * h { }`; `if k == { case .a; case; }` (`k` a tagged union); `ptr := m.data;` (`m` an `[2]int`); `o += 1;` (`o` a struct with `operator += :: (p: *T, n: int)` declared);
     - **false for:** `n` read, assigned, passed by value (`use(n)`), indexed (`n[0]` of an array read), its field read (`s.x`), iterated by value (`for t { }`), switched on through a pointer (`if u.* == ...` with `u` a pointer: `u` itself isn't a struct), and given an `Any` of a copy (`show(n.x + 1)`).
   - **`tests/unit/test_ir.cpp`:**
     - **`TEST(a_declaration_takes_its_calls_result_in_place)`.** Source as `struct_result_goes_through_a_hidden_pointer`'s (`:2185-2196`).
       - `main`'s `v := make(3);` is `call @make(%0, ...)`, `%0` being `v`'s `local 8 align 4`, with no other `local 8 align 4` before the next statement and no `copy %0`.
       - `ok, w := split(v);` passes `w`'s slot as `split`'s result pointer.
-      - `v := Vec2.{1, 2};` builds at `v`'s slot.
+      - A third declaration, `u := Vec2.{1, 2};`, builds at `u`'s slot.
     - **`TEST(a_variable_whose_address_is_taken_gets_its_result_through_a_temporary)`.** `v := make(3); p := *v;`: a temporary, `call @make(%t, ...)`, then `copy %v, %t, 8`.
     - **`TEST(an_assignment_gets_its_result_through_a_temporary)`.** `v = make(3);` and `a, b = swap(b, a);` keep their temporaries and copies, as today.
-    - **`TEST(array_add_passes_a_local_item_where_it_is)`.**
+    - **`TEST(array_add_passes_a_local_item_where_it_is)`,** with `lower_with_preload`.
       - `array_add(*a, v);` passes `v`'s slot, with no `local 8 align 4` for the item;
       - `array_add(*a, a[0]);` and `array_add(*a, w)` with `w`'s address taken (`q := *w;`) still copy.
   - **`tests/build/stack_frames`:** the bounds become `forward` 224, `single` 224, `literals` 272 and `parse_value` 560, in `frames.rig` and `frames.out`. `chatty` keeps 240.
@@ -574,16 +577,16 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
 - [ ] **Step 4: Lowering**
   - **`AST_VAR`:** with a value, `!var->address_taken` and `is_fresh_value(var->value, var->type)`, the value is `lower_value_into(l, var->value, var->type, slot)`, at the same point the value is worked out today (before the hiding scope), and no `emit_put` follows.
   - **`lower_multi_var`:** `into[i]` is `slots[i]` for each aggregate variable whose address isn't taken (the checker made each name's type its result's), and -1 otherwise. A result that came back in its own slot isn't copied.
-  - **`lower_builtin_call`'s item:** an `AST_NAME` whose `decl` is a local `Ast_Var` (not `is_global`), not `address_taken`, of the element's type and with no `to_any`, is passed as `lower_address`. Its comment says why that is safe (Decision 4).
+  - **`lower_builtin_call`'s item:** an `AST_NAME` with no `through` whose `decl` is a local `Ast_Var` (not `is_global`, not a case's `it`, `is_case_member`, which is the member inside the switched union, not memory of its own), not `address_taken`, of the element's type and with no `to_any`, is passed as `lower_address`. Its comment says why that is safe (Decision 4).
   - **The header's `:159-172`:** "or the variable a declaration gives it to, when the program never takes that variable's address (Ast_Var.address_taken)".
 
 - [ ] **Step 5: The spec, 10.4 (`:6127`).** After the result-pointer sentence of Task 1, add:
 
-  > A declaration that takes the call's result, `v := f();` or `n, v := g();`, gives the variable's own memory instead, and nothing is copied after the call, when the program never takes the variable's address (with `*`, as a view, as an `Any`, by `push_context`, `for *`, a switch's `it` or `.data`), so the callee's code still can't reach it; a declaration of a literal, `v := Vec2.{1, 2};`, builds it there.
+  > A declaration that takes the call's result, `v := f();` or `n, v := g();`, gives the variable's own memory instead, and nothing is copied after the call, when the program never takes the variable's address (with `*`, as a view, as an `Any`, by `push_context`, `for *`, a switch's `it`, `.data` or a declared `op=`), so the callee's code still can't reach it; a declaration of a literal, `v := Vec2.{1, 2};`, builds it there.
 
 - [ ] **Step 6: The debugger expectations** (Fact 6, Decision 6). On each host, run `run-tests` and change only these lines:
-  - `aggregates.gdb.expect`: the four `finish` locations of `make`, `little`, `name` and `both` each move one line on (`aggregates.rig:47` with `l := little(7);`, and so on);
-  - `c_by_value.gdb.expect`: `twice`'s `finish` at `c_by_value.rig:51`;
+  - `aggregates.gdb.expect`: the four `finish` locations of `make`, `little`, `name` and `both` each move one line on (`aggregates.rig:47` with `l := little(7);`, and so on, the last `aggregates.rig:50` with `s := sum(q);`);
+  - `c_by_value.gdb.expect`: `twice`'s `finish` at `c_by_value.rig:51`, and the source line gdb prints under it, `u := UIF.{i = 41};`;
   - `operators.cdb.expect`: `operators.rig @ 55]`;
   - `break_at_allocation.cdb.expect`: `break_at_allocation.rig @ 22]`.
 
@@ -594,7 +597,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
   - **Expected:** all pass, with `tests/build/stack_frames` within the new bounds (Windows 192, 192, 240, 208 and 512).
   - **Mutation checks,** each made, built and run, then undone:
     - **`AST_VAR` and `lower_multi_var` ignoring `address_taken`:** `results_in_place`'s "pointer" line prints `1 0 0 0 0 0`, and "view" prints `1 2 4 8 16 32` (Fact 7).
-    - **Each of the seven `mark_address_taken` calls taken out in turn:** the checker test fails at that way's check. The mark that guards it fails a `results_in_place` line too: `*` "pointer", the view "view", `Any` "any", `.data` "data" and `for *` "by pointer".
+    - **Each of the eight `mark_address_taken` calls taken out in turn:** the checker test fails at that way's check. The mark that guards it fails a `results_in_place` line too: `*` "pointer", the view "view", `Any` "any", `.data` "data" and `for *` "by pointer".
 
 - [ ] **Step 8: Commit, push, Linux**
   ```bash
@@ -612,7 +615,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
     - `Lowering` (`:466-611`): the pool;
     - `emit_temporary` and `emit_temporary_bytes` after `emit_slot` (`:1100-1112`);
     - `lower_statement` (`:4364`): marks and releases;
-    - `lower_body` (`:5760-5765`, which `ir_lower_modify` uses too) and `ir_lower_run`'s own set-up (`:6155`), beside `l->locals.count = 0`: the pool emptied, with nothing held;
+    - `lower_body` (`:5760-5765`, which `ir_lower_modify` uses too) and `ir_lower_run`'s own set-up (`:6155`), beside `l->locals.count = 0`: the pool emptied, `temporaries` and `held` both. `lower_body` asserts `held.count == 0` once its body is lowered. The set-up can't assert it: `#run e`'s operand, which `ir_lower_run` lowers outside any statement (`:6165-6176`), keeps what it took held, and `lower_waiting` then lowers other bodies;
     - every site of Decision 5's list (Fact 3) moved to `emit_temporary` or `emit_temporary_bytes`;
     - the header: `:23-29`, `:215-225` (a literal's temporary and `..`'s arrays: "one per call lowered"), and `:250-266` (`Any`: "Both slots are the procedure's, one per conversion lowered");
   - `src/ir.h:13-19`: an `IR_LOCAL`'s value is the frame's from the call's start, usable in any block;
@@ -641,14 +644,14 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
     - **`TEST(temporaries_are_shared_between_statements)`.** `use(Vec2.{1, 2}, "a"); use(Vec2.{3, 4}, "b");` in `main`: one `local 8 align 4` and one `local 16 align 8` in `main`'s IR, each used by both calls.
     - **`TEST(a_statements_temporaries_are_its_own)`.** `both(Vec2.{1, 2}, Vec2.{3, 4});` makes two `local 8 align 4`.
     - **`TEST(a_compound_statements_header_keeps_its_temporaries)`.** `if near(Vec2.{1, 2}) { use(Vec2.{3, 4}, "a"); }` and `for xs(Vec2.{5, 6}) { use(Vec2.{7, 8}, "b"); }`: the header's literal and the body's are different slots. The two statements may share theirs with each other.
-    - **`TEST(a_view_or_an_anys_copy_keeps_its_own_slot)`.**
+    - **`TEST(a_view_or_an_anys_copy_keeps_its_own_slot)`,** with `lower_with_preload` (`Any` is Preload's).
       - `s : []int = pair(); t : []int = pair();` (`pair :: () -> [2]int`): two `local 16 align 8` arrays that each view sees (`view_of_copy`), different;
       - `a : Any = 1; b : Any = 2;`: two `local i64` copies.
   - **`tests/build/stack_frames`:** `chatty` 128 and `parse_value` 496, in `frames.rig` and `frames.out`.
   - **`tests/run/results_in_place.rig`,** lines that pass on `main` and pin Review Focus 3:
     - **`view kept: 1 2 2 3`:** `pair :: (n: int) -> [2]int { return .[n, n + 1]; }`; `s : []int = pair(1); t : []int = pair(2);`, printing both views' elements: each still sees its own array;
     - **`any kept: 7 x`:** `a : Any = 7; b : Any = "x";`, then printing both (Fact 8);
-    - **`switched: 2`:** `Circle :: struct { r: int; }`, `Shape :: union #tagged { circle: Circle; empty: void; }`, `shape :: (r: int) -> Shape { return .{circle = .{r}}; }`; `if shape(2) == { case .circle; step(*first); print(..., it.r); }`: the switched call's temporary still holds the circle while the case's statement makes temporaries of its own.
+    - **`switched: 2`:** `Circle :: struct { r: int; }`, `Shape :: union #tagged { circle: Circle; empty: void; }`, `shape :: (r: int) -> Shape { return .{circle = .{r}}; }`; `if shape(2) == { case .circle; step(*first); print(..., it.r); case; }` (a tagged union's switch must handle every member, so `case;` takes `.empty`): the switched call's temporary still holds the circle while the case's statement makes temporaries of its own.
 
 - [ ] **Step 2: Run them to see them fail**
   - The IR tests fail on the counts.
@@ -659,7 +662,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
   - The fields' comment says:
     - what a statement's temporaries are and why they can be shared (5.10, 3.16, 5.17's exceptions);
     - that a header's are held by its statement;
-    - that slots are per procedure, emptied by the set-up, which asserts `held.count == 0`.
+    - that slots are per procedure, emptied by the set-up, and that every statement frees what it took, so a body ends with nothing held (asserted), while `#run e`'s operand, lowered outside any statement, holds its own until the next set-up.
   - `emit_temporary`'s comment says which temporaries never come from it (Decision 5).
 
 - [ ] **Step 4: Move the sites** of Decision 5 to `emit_temporary`/`emit_temporary_bytes`: the list in Fact 3, minus the ones it says must last longer. `lower_value_address`'s copy stays `emit_slot`, with a sentence saying why (Fact 8).
@@ -727,6 +730,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
   - **In `Lowering`:** `struct Returned_Local { Ast_Var *var; s32 pointer; };` and `Array<Returned_Local> returned_locals;`, emptied and filled by `find_returned_locals` at each `lower_body`.
   - **`static void find_returned_locals(Lowering *l, Ast_Proc *source)`:** Decision 3's rule, for a Rig procedure (`!l->proc->c_abi`) with aggregate results.
     - It walks `source->body`'s statements and the blocks inside them: a block, an `if`'s and an `else`'s, a loop's body, a switch's cases, a `push_context`'s block and a taken `#if` branch.
+    - A taken `#if` branch makes no block of its own (spec 4.9; `lower_statement`'s `AST_IF_DIRECTIVE`): a variable it declares is in scope until the enclosing block ends, so that variable's scope takes in the statements after the `#if` too, their returns and defers included.
     - At each `AST_VAR`, and each name of an `AST_MULTI_VAR`, of an aggregate type, it collects the `return`s and finds any `defer` in the statements after it in its block, and in the blocks inside them.
     - Before that, a first walk keeps only the variables some `return` names, so the second walk looks at few.
   - **`static s32 returned_local_pointer(Lowering *l, Ast_Var *var)`:** the result pointer `var` lives at, or -1.
@@ -734,7 +738,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
   - **`add_local_var`:** gives `IR_VAR_RESULT` for such a variable.
   - **`declare_variables`:** for an `IR_VAR_RESULT` variable, the storage is `pointer_slots[v->value]`, `result$`'s slot.
     - On `TARGET_LINUX_X64` it is declared with its type and the expression `DW_OP_deref`, built with `LLVMDIBuilderCreateExpression` of the one operation `0x06`.
-    - On `TARGET_WINDOWS_X64` it is declared as `debug_pointer` of its type, with the plain expression (Decision 3). This is the one line the maintainer's answer to the question below may change.
+    - On `TARGET_WINDOWS_X64` it is declared as `debug_pointer` of its type, with the plain expression (Decision 3, as the maintainer settled).
 
 - [ ] **Step 1: Write the failing tests**
   - **`tests/unit/test_ir.cpp`:** with `Vec2` and `lower_source`, each test checks `proc_ir` of the procedure, and `ir_print_debug`'s variable line where it says where the local is.
@@ -809,7 +813,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
     - Add: "Such a local is described where it lives, through `result$`. On Linux it is by value, so gdb's `info locals` and `print p.b` show it as any local's. On Windows it is a pointer to its type, as a struct parameter is, so cdb's `dv /t` is `struct Pair * p = 0x...` and `?? p->b` its field: described by value, cdb's `??` would misplace its fields, and Visual Studio's debugger would leave it out. On both, `&p` is `result$`, and what a debugger writes into it is the caller's variable."
 
 - [ ] **Step 6: Update the expected IR, and run everything on Windows**
-  - **The unit tests** that fail on a returned local's slot (`struct_result_goes_through_a_hidden_pointer`'s `split`, `a_runtime_error_call_is_a_panic`): update each expected text, and check that each change is only that.
+  - **The unit tests** that fail on a returned local's slot, if any: update each expected text, and check that each change is only that. (Neither of the two this step once named is one: `struct_result_goes_through_a_hidden_pointer`'s `split` returns a parameter, which Task 4 leaves alone, and `a_runtime_error_call_is_a_panic` changes in Task 1.)
   - **Expected:**
     - all pass;
     - `tests/build/stack_frames` at 96 and 112 for `forward` and `single`;
