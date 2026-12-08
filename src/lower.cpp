@@ -255,8 +255,9 @@
 //   array's view (view_of_copy) nothing more is copied. A call of a
 //   built-in procedure (array_add, ...) is a call of Preload's helper
 //   (__array_add, ...), given the element's size and an item by the address
-//   of a copy, with the checks that need the call's T or place around it,
-//   at the built-in's name (lower_builtin_call).
+//   of a copy, or of a local variable whose address the program never takes
+//   (item_in_place), with the checks that need the call's T or place around
+//   it, at the built-in's name (lower_builtin_call).
 // - A string (spec 3.8) is a view of bytes, laid out as one: s[i], .count,
 //   .data and for are a view's. A literal's bytes are a constant global of
 //   their own, str.N, one per literal however often it's reached
@@ -2272,7 +2273,9 @@ static void literal_parts(Ast_Literal *literal, Array<Literal_Part> *parts) {
 // put into its field, in the order written. Returns at. The memory is a
 // temporary of the literal's own (lower_literal), or memory of the
 // caller's that nothing the values read can reach (lower_value_into: a
-// result pointer, an item's temporary), never a place the values may read:
+// result pointer, an item's temporary, or the slot of the variable a
+// declaration declares, whose address the program never takes), never a
+// place the values may read:
 // `v = Vec2.{v.y, v.x};` reads v's fields before the copy writes v.
 //
 //     zero %t, 8

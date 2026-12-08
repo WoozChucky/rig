@@ -21,6 +21,7 @@ step_data :: (p: *int) -> [2]int { return .[p[1], p[0] + p[1]]; }
 rot :: (p: *Pair, q: *Pair) -> Pair, Pair { return .{q.a, q.b}, .{p.a, p.b}; }
 again :: (p: *Pair) -> Pair { return step(p); }
 flip :: (p: *Pair) -> Pair, bool { return .{p.b, p.a}, true; }
+step2 :: (p: *Pair) -> Pair, bool { return .{p.b, p.a + p.b}, true; }
 
 // C's div returns its 8 bytes in a register on both targets, lldiv its 16
 // in two on Linux and through a hidden pointer on Windows, which a Rig
@@ -52,6 +53,26 @@ main :: () {
     print("pointer:");
     for 1..6 {
         cur := step(prev);
+        prev = *cur;
+        print(" {}", prev.b);
+    }
+    print("\n");
+
+    // The same pointer, to the first of two results a declaration takes.
+    prev = *first;
+    print("two results:");
+    for 1..6 {
+        cur, ok := step2(prev);
+        prev = *cur;
+        print(" {}", prev.b);
+    }
+    print("\n");
+
+    // The same pointer, to a literal whose values read it.
+    prev = *first;
+    print("literal:");
+    for 1..6 {
+        cur := Pair.{prev.b, prev.a + prev.b};
         prev = *cur;
         print(" {}", prev.b);
     }

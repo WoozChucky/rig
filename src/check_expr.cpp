@@ -3954,7 +3954,8 @@ bool expr_is_place(Ast *e) {
 // not reached through a pointer, an array's element, a using parameter's
 // field's chain. A field through a pointer, a view's element and p.* lie
 // elsewhere, in memory no variable's address is taken for, so they mark
-// nothing; nor does a global, which lowering never gives a result in place.
+// nothing. A global is marked too, harmlessly: lowering never gives one a
+// result in place, nor passes one as an item where it is.
 void mark_address_taken(Ast *place) {
     for (;;) {
         switch (place->kind) {

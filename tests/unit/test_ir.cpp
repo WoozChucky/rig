@@ -2528,6 +2528,71 @@ TEST(a_variable_whose_address_is_taken_gets_its_result_through_a_temporary) {
     arena_free(&a);
 }
 
+TEST(a_name_whose_address_is_taken_gets_its_result_through_a_temporary) {
+    // Issue #274: the same holds for a multiple declaration's name: once
+    // the program takes w's address, split's result for it goes into a
+    // temporary, %4, copied into w's slot, %3, after the call.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_source(&a, MAKES_VEC2 "main :: () {\n"
+                                                                   "    v := make(3);\n"
+                                                                   "    ok, w := split(v);\n"
+                                                                   "    q := *w;\n"
+                                                                   "}\n")),
+                          "main");
+    CHECK_STR(main,
+              "proc @main() -> i32 {\n"
+              "b0:\n"
+              "  %0 = local 8 align 4\n"
+              "  %1 = const i64 3\n"
+              "  call @make(%0, %1)\n"
+              "  %2 = local i1\n"
+              "  %3 = local 8 align 4\n"
+              "  %4 = local 8 align 4\n"
+              "  %5 = local 8 align 4\n"
+              "  copy %5, %0, 8\n"
+              "  %6 = call @split(%4, %5)\n"
+              "  store i1 %6, %2\n"
+              "  copy %3, %4, 8\n"
+              "  %7 = local ptr\n"
+              "  store ptr %3, %7\n"
+              "  %8 = const i32 0\n"
+              "  ret %8\n"
+              "}\n");
+    arena_free(&a);
+}
+
+TEST(a_literal_declared_into_a_variable_whose_address_is_taken_gets_a_temporary) {
+    // Issue #274: a literal's values may read what a pointer from the
+    // block's last run points at, the variable itself (`cur := Pair.{prev.b,
+    // ...}; prev = *cur;` in a loop), so once the program takes u's address
+    // the literal is built in a temporary, %1, and copied into u's slot, %0.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_source(&a, MAKES_VEC2 "main :: () {\n"
+                                                                   "    u := Vec2.{1, 2};\n"
+                                                                   "    p := *u;\n"
+                                                                   "}\n")),
+                          "main");
+    CHECK_STR(main,
+              "proc @main() -> i32 {\n"
+              "b0:\n"
+              "  %0 = local 8 align 4\n"
+              "  %1 = local 8 align 4\n"
+              "  zero %1, 8\n"
+              "  %2 = const f32 1\n"
+              "  store f32 %2, %1\n"
+              "  %3 = const i64 4\n"
+              "  %4 = ptradd %1, %3\n"
+              "  %5 = const f32 2\n"
+              "  store f32 %5, %4\n"
+              "  copy %0, %1, 8\n"
+              "  %6 = local ptr\n"
+              "  store ptr %0, %6\n"
+              "  %7 = const i32 0\n"
+              "  ret %7\n"
+              "}\n");
+    arena_free(&a);
+}
+
 TEST(an_assignment_gets_its_result_through_a_temporary) {
     // Issue #274: an assignment's target may be what the callee reads
     // (cur = step(*cur), a, b = swap(b, a)), so its results still go into
@@ -2585,6 +2650,26 @@ TEST(array_add_passes_a_local_item_where_it_is) {
                             "main");
     CHECK_EQ(count_of(copied, "local 8 align 4"), 3);
     CHECK_EQ(count_of(copied, "copy %"), 2);
+    // A global, which any procedure the helper calls may change, a case's
+    // it, which is the member inside the switched union, and a using
+    // parameter's field, which lies where the pointer points, are copied
+    // too, so each item keeps its value from the call.
+    String ir = ir_print(&a, lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                    "Shape :: union #tagged { v: Vec2; n: int; }\n"
+                                                    "Holder :: struct { v: Vec2; }\n"
+                                                    "g: Vec2;\n"
+                                                    "global :: (a: *[..]Vec2) { array_add(a, g); }\n"
+                                                    "member :: (s: *Shape, a: *[..]Vec2) {\n"
+                                                    "    if s.* == { case .v; array_add(a, it); case; }\n"
+                                                    "}\n"
+                                                    "field :: (using h: *Holder, a: *[..]Vec2) { array_add(a, v); }\n"
+                                                    "main :: () {}\n"));
+    const char *procs[] = {"global", "member", "field"};
+    for (s64 i = 0; i < 3; i++) {
+        String proc = proc_ir(ir, procs[i]);
+        CHECK_EQ(count_of(proc, "local 8 align 4"), 1);
+        CHECK_EQ(count_of(proc, "copy %"), 1);
+    }
     arena_free(&a);
 }
 
