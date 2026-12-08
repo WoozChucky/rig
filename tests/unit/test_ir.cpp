@@ -3574,6 +3574,43 @@ TEST(a_declaration_that_hides_a_name_starts_a_scope) {
     arena_free(&a);
 }
 
+TEST(a_hiding_declaration_built_in_place_works_out_its_value_in_the_outer_scope) {
+    // Issue #274: a call's result or a literal declared into a variable goes
+    // straight into its slot, but where the declaration hides a name, the
+    // call and the literal's code are still in the scope around it, as a
+    // scalar's initializer is (a_declaration_that_hides_a_name_starts_a_scope):
+    // they read the outer p and q, which a debugger shows there, not the
+    // inner ones, half written. Only the variables are in the new scopes.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print_debug(&a, lower_source(&a, MAKES_VEC2 "main :: () {\n"
+                                                                         "    p := make(1);\n"
+                                                                         "    {\n"
+                                                                         "        p := make(cast(int) p.x);\n"
+                                                                         "    }\n"
+                                                                         "    q := Vec2.{1, 2};\n"
+                                                                         "    {\n"
+                                                                         "        q := Vec2.{q.y, q.x};\n"
+                                                                         "    }\n"
+                                                                         "}\n")),
+                          "main");
+    CHECK(contains(main, "  ; var p Vec2 slot %0 in 0 at 12:5\n"
+                         "  ; var p Vec2 slot %2 in 2 at 14:9\n"
+                         "  ; var q Vec2 slot %5 in 0 at 16:5\n"
+                         "  ; var q Vec2 slot %10 in 4 at 18:9\n"));
+    // The inner p's call, given its slot, %2, reads the outer p, %0, in
+    // scope 1, around p's scope, 2.
+    CHECK(contains(main, "  %3 = load f32 %0  ; 14:9 s1\n"
+                         "  %4 = fptosi.sat f32 %3 to i64  ; 14:9 s1\n"
+                         "  call @make(%2, %4)  ; 14:9 s1\n"));
+    // The inner q's literal is zeroed and built in its slot, %10, from the
+    // outer q, %5, in scope 3, around q's scope, 4.
+    CHECK(contains(main, "  zero %10, 8  ; 18:9 s3\n"));
+    CHECK(contains(main, "  store f32 %16, %15  ; 18:9 s3\n"));
+    CHECK(!contains(main, " s2\n"));
+    CHECK(!contains(main, " s4\n"));
+    arena_free(&a);
+}
+
 TEST(ir_records_every_constant) {
     // Issue #172: every constant but one naming a procedure, for a debugger.
     // A number, a bool or null is its bits; data, or a pointer to a literal,
