@@ -647,6 +647,7 @@ static void convert_to_any(Checker *c, Ast *e) {
         return;
     }
     e->to_any = expr_is_place(e) ? ANY_PLACE : ANY_COPY;
+    if (e->to_any == ANY_PLACE) mark_address_taken(e);  // the Any holds the place's address
 }
 
 // Enums (spec 3.18, checker.h's "Enums").
@@ -967,7 +968,11 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
         e->type = nullptr;
         return true;
     }
-    return type_converts(from, to);
+    // An array place seen as a view is seen where it is (lowering's
+    // lower_view_of): the view holds its address.
+    bool converts = type_converts(from, to);
+    if (converts && from->kind == TYPE_ARRAY && to->kind == TYPE_VIEW && expr_is_place(e)) mark_address_taken(e);
+    return converts;
 }
 
 static String member_path_text(Checker *c, Type *t, Array<s32> path, String root);
@@ -1496,7 +1501,12 @@ static void check_variadic_arguments(Checker *c, Ast_Call *call, s64 fixed, s64 
             diag_error(c->diag, last->pos, "'..' spreads a '" STR_FMT "' into '" STR_FMT "', which needs a '" STR_FMT "'",
                        STR_ARG(from_name), STR_ARG(into), STR_ARG(view_name));
             last->type = nullptr;
+            return;
         }
+        // An array place spread is passed as a view of it where it is
+        // (lowering's lower_view_of), which holds its address.
+        Ast *operand = ((Ast_Spread *)last)->operand;
+        if (from->kind == TYPE_ARRAY && expr_is_place(operand)) mark_address_taken(operand);
         return;
     }
     if (!view) return;
@@ -2509,6 +2519,8 @@ bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to) {
         address->type = type_pointer_to(to);
         Ast *pointed[2] = {address, value};
         assign->call = use_operator(c, assign->op, assign->op, pointed, 2, assign->pos, &said);
+        // The op= may keep the pointer, as any procedure given one may.
+        if (assign->call) mark_address_taken(target);
         if (assign->call || said) return true;
     }
     // x = x op e, x read once (lowering's): op's call, a #symmetric one's
@@ -2564,6 +2576,7 @@ static Type *check_unary(Checker *c, Ast_Unary *u) {
                        STR_ARG(((Ast_Name *)u->operand)->name));
             return nullptr;
         }
+        mark_address_taken(u->operand);
         return type_pointer_to(u->operand->type);
     }
     // A declared - or ~ (spec 7.13) takes an operand of a type of the
@@ -3936,6 +3949,42 @@ bool expr_is_place(Ast *e) {
     }
 }
 
+// The walk from a place down to the variable whose own memory it is part
+// of: a struct's (or a view's, a string's or a resizable array's) field
+// not reached through a pointer, an array's element, a using parameter's
+// field's chain. A field through a pointer, a view's element and p.* lie
+// elsewhere, in memory no variable's address is taken for, so they mark
+// nothing; nor does a global, which lowering never gives a result in place.
+void mark_address_taken(Ast *place) {
+    for (;;) {
+        switch (place->kind) {
+        case AST_NAME: {
+            Ast_Name *name = (Ast_Name *)place;
+            if (name->through) {
+                place = name->through;
+                break;
+            }
+            if (name->decl && name->decl->kind == AST_VAR) ((Ast_Var *)name->decl)->address_taken = true;
+            return;
+        }
+        case AST_MEMBER: {
+            Ast_Member *m = (Ast_Member *)place;
+            Type *t = m->operand->type;
+            if (m->of_enum || m->of_tagged || !t || type_is_pointer(t)) return;
+            place = m->operand;
+            break;
+        }
+        case AST_INDEX: {
+            Ast *operand = ((Ast_Index *)place)->operand;
+            if (!operand->type || operand->type->kind != TYPE_ARRAY) return;
+            place = operand;
+            break;
+        }
+        default: return;
+        }
+    }
+}
+
 Ast_Name *constant_root(Ast *e) {
     for (;;) {
         switch (e->kind) {
@@ -4288,7 +4337,9 @@ static Type *check_sequence_member(Checker *c, Ast_Member *m, Type *t) {
         m->constant = (u64)t->count;
         return &type_untyped_int;
     }
-    return is_place(c, m->operand, false) ? type_pointer_to(t->element) : nullptr;
+    if (!is_place(c, m->operand, false)) return nullptr;
+    mark_address_taken(m->operand);  // the array's own address
+    return type_pointer_to(t->element);
 }
 
 // Whether byte b is white space between tokens.

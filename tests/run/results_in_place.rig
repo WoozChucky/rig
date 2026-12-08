@@ -1,18 +1,23 @@
 // Results and literals written straight where they go, whatever the callee
 // reads (issue #274, spec 10.4). A result pointer points only at memory the
 // callee's code can't reach any other way, so each part here, whose callee
-// reads the place its result is going to, or a place a pointer or a view
-// keeps from the loop's previous turn, gets the same numbers as when every
-// result went through a temporary of its own. Then the values that take
-// the other ways in: a C function's result, which C returns in registers
-// or through a hidden pointer of its own, a declared operator's, the first
-// of two results, and a value converted on its way into an item.
+// reads the place its result is going to, or a place a pointer, a view or
+// an Any keeps from the loop's previous turn, gets the same numbers as when
+// every result went through a temporary of its own: a declaration's
+// variable takes its result in place only when the program never takes
+// its address. Each loop prints through what it keeps, so that the one way
+// it takes the address is all that marks its variable. Then the values
+// that take the other ways in: a C function's result, which C returns in
+// registers or through a hidden pointer of its own, a declared operator's,
+// the first of two results, and a value converted on its way into an item.
 #import "Basic";
 
 Pair :: struct { a: int; b: int; }
 
 step :: (p: *Pair) -> Pair { return .{p.b, p.a + p.b}; }
 step_view :: (v: []int) -> [2]int { return .[v[1], v[0] + v[1]]; }
+step_any :: (a: Any) -> Pair { p := cast(*Pair) a.value_pointer; return .{p.b, p.a + p.b}; }
+step_data :: (p: *int) -> [2]int { return .[p[1], p[0] + p[1]]; }
 rot :: (p: *Pair, q: *Pair) -> Pair, Pair { return .{q.a, q.b}, .{p.a, p.b}; }
 again :: (p: *Pair) -> Pair { return step(p); }
 flip :: (p: *Pair) -> Pair, bool { return .{p.b, p.a}, true; }
@@ -48,7 +53,7 @@ main :: () {
     for 1..6 {
         cur := step(prev);
         prev = *cur;
-        print(" {}", cur.b);
+        print(" {}", prev.b);
     }
     print("\n");
 
@@ -59,7 +64,38 @@ main :: () {
     for 1..6 {
         next := step_view(seen);
         seen = next;
-        print(" {}", next[1]);
+        print(" {}", seen[1]);
+    }
+    print("\n");
+
+    // An Any holding the previous turn's result where it is, the same way.
+    kept : Any = first;
+    print("any:");
+    for 1..6 {
+        cur := step_any(kept);
+        kept = cur;
+        p := cast(*Pair) kept.value_pointer;
+        print(" {}", p.b);
+    }
+    print("\n");
+
+    // A pointer to the previous turn's array's elements, its .data.
+    held := start.data;
+    print("data:");
+    for 1..6 {
+        next := step_data(held);
+        held = next.data;
+        print(" {}", held[1]);
+    }
+    print("\n");
+
+    // The same pointer, from a loop over the array by pointer.
+    found := start.data;
+    print("by pointer:");
+    for 1..6 {
+        next := step_data(found);
+        for * next { if it_index == 0 { found = it; } }
+        print(" {}", found[1]);
     }
     print("\n");
 

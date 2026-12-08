@@ -43,7 +43,7 @@ twice :: (n: int) -> int {
 }
 
 main :: () {
-    q := make(5);
+    q := make(5);  // make writes q itself: the call is the line's last code, so finish stops at the next line, as in C
     l := little(7);
     w := name(1);
     b := both(3);

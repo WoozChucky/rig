@@ -783,9 +783,11 @@
 // never uses `.lines`, which with -lines turns the line information off.
 // cdb's `k` names a caller's line by its return address, the code after
 // the call, where gdb names the call's own line: after a call whose result
-// isn't used, that is the next line's code, so break_at_allocation's
-// .cdb.expect has `@ 24` and `@ 27` where its .gdb.expect has the calls at
-// 23 and 26.
+// isn't used, or goes straight into the variable its line declares (issue
+// #274), that is the next line's code, so break_at_allocation's
+// .cdb.expect has `@ 22`, `@ 24` and `@ 27` where its .gdb.expect has the
+// calls at 21, 23 and 26. gdb's `finish` stops at that return address too,
+// so it shows such a call's caller at the next line (aggregates.gdb.expect).
 //
 // Every program, rig included, gets TIMEOUT seconds, an interpreted one
 // INTERPRETED_TIMEOUT; one that takes longer is killed and its test fails,

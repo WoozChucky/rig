@@ -5,30 +5,30 @@ aggregates.rig:16
 p := Pair.{n, n + 1};
 $1 = (struct Pair *) 0x
 main () at
-aggregates.rig:46
-q := make(5);
+aggregates.rig:47
+l := little(7);
 $2 = {a = 5, b = 6}
 little (result$=0x
 context=0x
 n=7) at
 aggregates.rig:21
 main () at
-aggregates.rig:47
-l := little(7);
+aggregates.rig:48
+w := name(1);
 name (result$=0x
 context=0x
 n=1) at
 aggregates.rig:26
 main () at
-aggregates.rig:48
-w := name(1);
+aggregates.rig:49
+b := both(3);
 both (result$=0x
 context=0x
 n=3) at
 aggregates.rig:31
 main () at
-aggregates.rig:49
-b := both(3);
+aggregates.rig:50
+s := sum(q);
 sum (context=0x
 p=0x
 aggregates.rig:36

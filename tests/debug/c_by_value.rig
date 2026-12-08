@@ -47,7 +47,7 @@ main :: () {
     m := Matrix.{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 16};
     s := scale(v, 3);
     g := grow(r);
-    t := twice(m);
+    t := twice(m);  // twice writes t itself: the call is the line's last code, so finish stops at the next line, as in C
     u := UIF.{i = 41};
     sh := Tagged16.{i = -7};
     n := pick(u, sh);

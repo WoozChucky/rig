@@ -51,7 +51,7 @@ operator - :: (a: Vec($N), b: Vec(N)) -> Vec(N) {
 main :: () {
     a := Vec2.{1, 2};
     b := a + Vec2.{3, 4};
-    c := 2 * b;
+    c := 2 * b;  // operator* writes c itself: the call is the line's last code, so cdb's k names the next line, as in C
     less := a < c;
     p: Vec(2) = .{.[5, 6]};
     d := p - p;

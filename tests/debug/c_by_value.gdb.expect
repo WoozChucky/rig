@@ -14,8 +14,8 @@ c_by_value.rig:38
 m15 = 16}
 = 16
 main () at
-c_by_value.rig:50
-t := twice(m);
+c_by_value.rig:51
+u := UIF.{i = 41};
 Value returned is
 m0 = 2,
 m15 = 32}

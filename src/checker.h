@@ -2067,6 +2067,21 @@ void check_decider_free(Checker *c);
 // view is seen through (lower_view_of): the array itself, or a copy of it.
 bool expr_is_place(Ast *e);
 
+// Marks the local variable `place` (a place, expr_is_place) is part of as
+// one whose address becomes a value of the program (Ast_Var.address_taken,
+// issue #274), so lowering never writes a call's result straight into it:
+// the callee might reach it through that value. Called at each way an
+// address escapes: *e (check_unary); an array place seen as a view,
+// converted (check_convert, a cast too) or spread (..e); an Any of a place
+// (convert_to_any); push_context of a place; 'for *' over an array place
+// (check_sequence); a switch on a tagged union place, whose cases' it is
+// the member in it (check_tagged_switch); an array place's .data
+// (check_sequence_member); and x op= e calling a declared op=, which is
+// given *x (choose_assign_operator), a *x check_unary never sees. A place
+// through a pointer or in a view's elements is no variable's own memory,
+// and marks nothing.
+void mark_address_taken(Ast *place);
+
 // The name of the constant holding data that e, checked, is part of: e
 // itself naming one (Ast_Const.is_data), or a field (a struct's, not through
 // a pointer) or an element (an array's or a string's) of such a part, any

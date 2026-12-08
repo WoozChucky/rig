@@ -1,5 +1,5 @@
-forward: at most 336 bytes a level
-single: at most 336 bytes a level
-literals: at most 368 bytes a level
+forward: at most 224 bytes a level
+single: at most 224 bytes a level
+literals: at most 272 bytes a level
 chatty: at most 240 bytes a level
-parse_value: at most 768 bytes a level
+parse_value: at most 560 bytes a level

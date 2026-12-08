@@ -167,18 +167,24 @@
 //   otherwise: return writes there, building a literal there or passing it
 //   on as a returned call's own result pointer, and copies anything else
 //   there (lower_value_into). The caller passes a temporary of its own for
-//   each, never a variable or any other place the callee may read, and
-//   copies it to where the result is going after the call
-//   (lower_call_results): so `g1, g2 = f();` gives the right answer even
-//   when f returns g2, g1. Only memory nothing the callee reads can reach
-//   is passed instead (lower_value_into): a returned call is given the
-//   returning procedure's own result pointer, and a call that is
-//   array_add's item the item's temporary. The temporary stays fresh, as
-//   nothing else ever points at it: it's copied out into any variable or
-//   view (view_of_copy), and passed as it is only as a later call's
-//   argument, which that callee only reads. A literal put into a place the
-//   program can name, an assignment's target, is built in a temporary too,
-//   and copied: `v = Vec2.{v.y, v.x};` reads v whole before writing it.
+//   each, never a place the callee may read, and copies it to where the
+//   result is going after the call (lower_call_results): so `g1, g2 =
+//   f();` gives the right answer even when f returns g2, g1. Only memory
+//   nothing the callee reads can reach is passed instead
+//   (lower_value_into): a returned call is given the returning
+//   procedure's own result pointer, a call that is array_add's item the
+//   item's temporary, and a call a declaration takes, `v := make(3);` or
+//   `ok, w := split(v);`, the variable a declaration gives it to, when the
+//   program never takes that variable's address (Ast_Var.address_taken):
+//   no pointer to it then exists for the callee to read it through, a
+//   pointer kept from a loop's previous turn included. A literal such a
+//   declaration takes is built in the variable too. The temporary stays
+//   fresh, as nothing else ever points at it: it's copied out into any
+//   other variable or view (view_of_copy), and passed as it is only as a
+//   later call's argument, which that callee only reads. A literal put
+//   into a place the program can name, an assignment's target, is built in
+//   a temporary too, and copied: `v = Vec2.{v.y, v.x};` reads v whole
+//   before writing it.
 // - Structs to and from C (issue #236, spec 7.6). A foreign procedure, a
 //   #c_call one and a call through a #c_call value have C's signature
 //   (Ir_Proc.c_abi), not Rig's: a struct, a union or a tagged union
@@ -2848,6 +2854,23 @@ static s32 lower_variadic_argument(Lowering *l, Ast_Call *call, s64 fixed, Type 
 static bool is_fresh_value(Ast *e, Type *t);
 static void lower_value_into(Lowering *l, Ast *e, Type *t, s32 at);
 
+// Whether a built-in's item e, of the element type `element`, can be passed
+// where it is (issue #274): a local variable's name, no using parameter's
+// field (Ast_Name.through), of exactly that type, held by no Any
+// (Ast.to_any), whose address the program never takes
+// (Ast_Var.address_taken). Its slot is then memory nothing but its name
+// reaches: never inside the array, nor where the allocator writes. Not a
+// global, which any procedure may change, nor a case's it
+// (Ast_Var.is_case_member), which is the member inside the switched union,
+// memory of another variable's.
+static bool item_in_place(Ast *e, Type *element) {
+    if (e->kind != AST_NAME || e->type != element || e->to_any != ANY_NONE) return false;
+    Ast_Name *name = (Ast_Name *)e;
+    if (name->through || name->decl->kind != AST_VAR) return false;
+    Ast_Var *var = (Ast_Var *)name->decl;
+    return !var->is_global && !var->is_case_member && !var->address_taken;
+}
+
 // A built-in procedure's call (spec 3.17): a call of the helper of
 // Preload's it stands for (Lowering.array_procs), which does the work in
 // Rig, with the checks that need the call's T or its place around it. What
@@ -2858,9 +2881,13 @@ static void lower_value_into(Lowering *l, Ast *e, Type *t, s32 at);
 //   array's pointer, then an index or a count, an int, then an item,
 //   converted to T and put into a temporary of its own, whose address goes
 //   (a literal built there, a call given it as its result pointer:
-//   lower_value_into). The item is always a copy, so one that is the
-//   array's own element is read before the helper grows the array or moves
-//   its elements, and the helper takes any T by its address and size.
+//   lower_value_into). The item is a copy, so one that is the array's own
+//   element is read before the helper grows the array or moves its
+//   elements, and the helper takes any T by its address and size. But a
+//   local variable of type T whose address the program never takes
+//   (item_in_place) is passed where it is (issue #274): it's never one of
+//   the array's elements, nor can the allocator the helper calls reach it,
+//   and the helper only reads it.
 //   array_pop's result gets a temporary of T, whose address goes where an
 //   item's would.
 // - The checks, each at the built-in's name, the place its message names
@@ -2965,7 +2992,9 @@ static void lower_builtin_call(Lowering *l, Ast_Call *call, Array<s32> *results)
     array_add(&args, emit_constant(l, IR_I64, (u64)element->size));
     s32 index = -1;  // the index or the count, an i64
     for (s64 i = 1; i < call->args.count; i++) {
-        if (entry->takes_item && i == call->args.count - 1) {
+        if (entry->takes_item && i == call->args.count - 1 && item_in_place(call->args[i], element)) {
+            array_add(&args, lower_address(l, call->args[i]));
+        } else if (entry->takes_item && i == call->args.count - 1) {
             s32 copy = emit_slot(l, element);
             lower_value_into(l, call->args[i], element, copy);
             array_add(&args, copy);
@@ -3169,8 +3198,10 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //   result in place of a temporary (a Rig result's pointer, or a C sret's),
 //   and is its value in `results`; -1 asks for a temporary. Its caller
 //   makes sure nothing the callee reads can reach that memory
-//   (lower_value_into: the returning procedure's own result pointer, or a
-//   temporary of the caller's own).
+//   (lower_value_into: the returning procedure's own result pointer, a
+//   temporary of the caller's own, or the slot of a variable the call's
+//   declaration declares, whose address the program never takes:
+//   lower_statement's AST_VAR, lower_multi_var).
 // - Then, when the callee takes the context (spec 7.10: a procedure with a
 //   body but a #c_call one or main, takes_context; through a value, one of
 //   a type that isn't #c_call, type_takes_context), the caller's current
@@ -3264,8 +3295,11 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //                                %7 = call @twice(%5, %6)
 //                                store i64 %7, %4
 //
-//     v := make(3);              %0 = local 8 align 4      (v)
-//                                %1 = local 8 align 4      (the result)
+//     v := make(3);              %0 = local 8 align 4      (v, its address never taken:
+//                                %1 = const i64 3          its slot is the result pointer)
+//                                call @make(%0, %1)
+//
+//     v = make(3);               %1 = local 8 align 4      (the result; v in %0)
 //                                %2 = const i64 3
 //                                call @make(%1, %2)
 //                                copy %0, %1, 8
@@ -3568,10 +3602,12 @@ static bool is_fresh_value(Ast *e, Type *t) {
 
 // e's value, of type t, put into the memory at %at, which the caller makes
 // sure nothing e reads can reach (issue #274): a result pointer, memory of
-// the caller's that the procedure's code can't reach any other way, or an
-// item's temporary. Never an assignment's target, which e may read while
-// it's worked out: `v = Vec2.{v.y, v.x};`, or `cur = step(*cur);`, whose
-// callee reads cur while it builds its result. So when e is a fresh
+// the caller's that the procedure's code can't reach any other way, an
+// item's temporary, or the slot of a variable its declaration declares
+// whose address the program never takes (Ast_Var.address_taken). Never an
+// assignment's target, which e may read while it's worked out: `v =
+// Vec2.{v.y, v.x};`, or `cur = step(*cur);`, whose callee reads cur while
+// it builds its result. So when e is a fresh
 // (is_fresh_value) literal or call (made_literal, aggregate_call) it's
 // worked out there, its temporary and copy left out, and the value is the
 // same: a literal is built there (lower_literal_into), and a call given it
@@ -4393,13 +4429,25 @@ static void lower_jump(Lowering *l, Ast_Jump *jump, Ast_Proc *source) {
 // q, r := f(); a slot per name, as a variable's declaration makes, then
 // the call (lower_call_results), each result put into its name's slot: a
 // scalar stored, an aggregate copied from its temporary. Each name has its
-// result's own type, so nothing is converted.
+// result's own type, so nothing is converted. An aggregate name whose
+// address the program never takes (Ast_Var.address_taken, issue #274) is
+// memory nothing the callee reads can reach, so its slot is the call's
+// result pointer for it (lower_call_results' `into`), and nothing is
+// copied after the call; one whose address is taken gets its result
+// through a temporary, as a single declaration does (lower_statement).
 //
 //     %q = local i64
 //     %r = local i64
 //     %v, %v+1 = call @f(...)
 //     store i64 %v, %q
 //     store i64 %v+1, %r
+//
+//     ok, w := split(v);         %2 = local i1             (ok; v, a Vec2, in %0)
+//                                %3 = local 8 align 4      (w)
+//                                %4 = local 8 align 4      (v's copy, the argument)
+//                                copy %4, %0, 8
+//                                %5 = call @split(%3, %4)  (w's slot, its result pointer)
+//                                store i1 %5, %2
 //
 // When one of the names hides a name a debugger shows (hides_a_name),
 // they're all in a scope of their own from the stores on, as a single
@@ -4408,19 +4456,24 @@ static void lower_multi_var(Lowering *l, Ast_Multi_Var *multi) {
     Position at = l->pos;
     bool hides = false;
     for (s64 i = 0; i < multi->vars.count; i++) hides = hides || hides_a_name(l, multi->vars[i]->name);
-    Array<s32> slots = {};
+    Array<s32> slots = {}, into = {};
     for (s64 i = 0; i < multi->vars.count; i++) {
         Ast_Var *var = multi->vars[i];
         s32 slot = emit_slot(l, var->type);
         array_add(&l->locals, {var, slot});
         array_add(&slots, slot);
+        array_add(&into, type_is_aggregate(var->type) && !var->address_taken ? slot : -1);
     }
     Array<s32> results = {};
-    lower_call_results(l, (Ast_Call *)multi->value, &results, -1);  // the checker made sure it's such a call
+    lower_call_results(l, (Ast_Call *)multi->value, &results, -1, into.data);  // the checker made sure it's such a call
     if (hides) place(l, at, new_scope(l, at));
     for (s64 i = 0; i < multi->vars.count; i++) add_local_var(l, multi->vars[i], slots[i], l->scope);
-    for (s64 i = 0; i < multi->vars.count; i++) emit_put(l, multi->vars[i]->type, results[i], slots[i]);
+    for (s64 i = 0; i < multi->vars.count; i++) {
+        if (into[i] >= 0 && results[i] == slots[i]) continue;  // there already
+        emit_put(l, multi->vars[i]->type, results[i], slots[i]);
+    }
     array_free(&results);
+    array_free(&into);
     array_free(&slots);
 }
 
@@ -4514,12 +4567,25 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
         bool hides = hides_a_name(l, var->name);
         s32 slot = emit_slot(l, var->type);
         array_add(&l->locals, {var, slot});
-        s32 value = var->value ? lower_value(l, var->value, var->type) : -1;
+        // A fresh value (is_fresh_value), a literal or a call's result, goes
+        // straight into the slot (lower_value_into: the literal built there,
+        // the call given it as its result pointer), unless the program takes
+        // the variable's address (Ast_Var.address_taken, issue #274): then
+        // a pointer kept from the block's last run (`cur := step(prev); prev
+        // = *cur;` in a loop) may be what the callee reads while it writes
+        // its result, so the value is worked out in a temporary and copied.
+        bool in_place = var->value && !var->address_taken && is_fresh_value(var->value, var->type);
+        s32 value = -1;
+        if (in_place) {
+            lower_value_into(l, var->value, var->type, slot);
+        } else if (var->value) {
+            value = lower_value(l, var->value, var->type);
+        }
         if (hides) place(l, at, new_scope(l, at));
         add_local_var(l, var, slot, l->scope);
-        if (var->value) {
+        if (var->value && !in_place) {
             emit_put(l, var->type, value, slot);
-        } else if (!var->is_uninitialized) {
+        } else if (!var->value && !var->is_uninitialized) {
             emit_zero(l, var->type, slot);
         }
         break;

@@ -2976,6 +2976,8 @@ static Type *check_sequence(Checker *c, Ast_For *loop) {
     if (!loop->by_pointer) return t->element;
     bool constant_string = t == &type_string && constant_root(sequence);
     if ((t->kind == TYPE_ARRAY || constant_string) && !is_place(c, sequence, false)) return nullptr;
+    // The iterator points into an array place's own memory.
+    if (t->kind == TYPE_ARRAY) mark_address_taken(sequence);
     return type_pointer_to(t->element);
 }
 
@@ -3066,6 +3068,7 @@ static void check_push_context(Checker *c, Ast_Push_Context *push) {
                    STR_ARG(type_name(c->arena, e->type)));
     } else if (e->type) {
         push->is_place = expr_is_place(e);
+        if (push->is_place) mark_address_taken(e);  // the place's own address is the context
     }
     bool outer_contextless = c->contextless;
     c->contextless = false;
@@ -3158,6 +3161,9 @@ static String member_list(Checker *c, String type, Array<String> names) {
 //   second message, nor reach an outer it.
 static void check_tagged_switch(Checker *c, Ast_Switch *s, Type *t) {
     bool place = expr_is_place(s->value);
+    // A case's it is then the member in the place itself, which *it may
+    // pass on: that marks it, not the place, so the place is marked here.
+    if (place) mark_address_taken(s->value);
     // A union reached only through a pointer may not be laid out yet, its
     // fields not filled in. With no layout (said), every case is as after
     // a mistake in its value.

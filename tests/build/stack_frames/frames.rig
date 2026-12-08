@@ -133,11 +133,11 @@ parse_value :: (p: *Parser) -> Json_Value, bool {
 
 main :: () {
     forward(OUTER);
-    report("forward", 336);
+    report("forward", 224);
     single(OUTER);
-    report("single", 336);
+    report("single", 224);
     literals(OUTER);
-    report("literals", 368);
+    report("literals", 272);
     chatty(OUTER);
     report("chatty", 240);
     b: String_Builder;
@@ -148,5 +148,5 @@ main :: () {
     p: Parser;
     p.text = builder_to_string(*b);
     parse_value(*p);
-    report("parse_value", 768);
+    report("parse_value", 560);
 }

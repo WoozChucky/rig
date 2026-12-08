@@ -9333,6 +9333,84 @@ static String type_of_main_local(Arena *a, Ast_File *tree, const char *name) {
     return local->type ? type_name(a, local->type) : str("?");
 }
 
+TEST(a_variables_address_is_taken_by_each_way_it_escapes) {
+    // Issue #274: a local whose address becomes a value of the program, so
+    // that something other than its name may reach it, is marked
+    // (Ast_Var.address_taken), and lowering then never gives a call's
+    // result the variable's own memory. Each way an address escapes marks
+    // the variable the place is part of, through its fields and its
+    // array's elements: *, an array place seen as a view (converted, cast
+    // or spread), an Any of a place, push_context of one, 'for *' over an
+    // array, a switch on a tagged union (its cases' it is the member in
+    // it), an array's .data and a declared op=, which is given *o. Reading
+    // a variable, assigning it, passing it by value, reading its element or
+    // its field, iterating over it by value, switching through a pointer
+    // and an Any of a value worked out from it take no address.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 "Pair :: struct { x: int; y: int; }\n"
+                                 "Counter :: struct { n: int; }\n"
+                                 "operator += :: (p: *Counter, n: int) { p.n += n; }\n"
+                                 "Shape :: union #tagged { a: int; b: float; }\n"
+                                 "sum :: (xs: []int) -> int { return xs.count; }\n"
+                                 "all :: (xs: ..int) -> int { return xs.count; }\n"
+                                 "use :: (n: [2]int) -> int { return n[0]; }\n"
+                                 "show :: (v: Any) { }\n"
+                                 "main :: () {\n"
+                                 "    a: int;\n"
+                                 "    p := *a;\n"
+                                 "    b: Pair;\n"
+                                 "    q := *b.x;\n"
+                                 "    c: [2]int;\n"
+                                 "    r := *c[1];\n"
+                                 "    d: [2]int;\n"
+                                 "    v : []int = d;\n"
+                                 "    e: [2]int;\n"
+                                 "    sum(e);\n"
+                                 "    w: [2]int;\n"
+                                 "    z := cast([]int) w;\n"
+                                 "    y: [2]int;\n"
+                                 "    all(..y);\n"
+                                 "    f: int;\n"
+                                 "    x : Any = f;\n"
+                                 "    g := context;\n"
+                                 "    push_context g { }\n"
+                                 "    h: [2]int;\n"
+                                 "    for * h { }\n"
+                                 "    k: Shape;\n"
+                                 "    if k == { case .a; case; }\n"
+                                 "    m: [2]int;\n"
+                                 "    ptr := m.data;\n"
+                                 "    o: Counter;\n"
+                                 "    o += 1;\n"
+                                 "    n: [2]int;\n"
+                                 "    n2 := n;\n"
+                                 "    n = n2;\n"
+                                 "    use(n);\n"
+                                 "    i := n[0];\n"
+                                 "    s: Pair;\n"
+                                 "    sx := s.x;\n"
+                                 "    t: [2]int;\n"
+                                 "    for t { }\n"
+                                 "    u: *Shape;\n"
+                                 "    if u.* == { case .a; case; }\n"
+                                 "    show(s.x + 1);\n"
+                                 "}\n",
+                                 &tree),
+              "");
+    // The names marked, in order, out of every variable main declares.
+    Ast_Block *body = ((Ast_Proc *)top_level_named(tree, "main"))->body;
+    String marked = {};
+    for (s64 i = 0; i < body->statements.count; i++) {
+        Ast_Var *var = (Ast_Var *)body->statements[i];
+        if (var->kind != AST_VAR || !var->address_taken) continue;
+        marked = string_printf(&a, STR_FMT "%s" STR_FMT, STR_ARG(marked), marked.count ? " " : "", STR_ARG(var->name));
+    }
+    CHECK_STR(marked, "a b c d e w y f g h k m o");
+    arena_free(&a);
+}
+
 TEST(resizable_array_members) {
     // A view's count and data, then allocated and the allocator, Preload's
     // Allocator: each a place when the array is one, so each can be

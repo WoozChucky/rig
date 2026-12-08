@@ -4,7 +4,7 @@ break_at_allocation!Basic::sprint+
 break_at_allocation!make_name+
 [@ROOT@\tests\debug\break_at_allocation.rig @ 10]
 break_at_allocation!main+
-[@ROOT@\tests\debug\break_at_allocation.rig @ 21]
+[@ROOT@\tests\debug\break_at_allocation.rig @ 22]
 break_at_allocation!Basic::memory_debugger_bad_call+
 break_at_allocation!Basic::free+
 break_at_allocation!main+
