@@ -44,6 +44,10 @@ Nothing else in the spec changes. 6.12's `defer x := f();` message, 4.1's local 
   - Nothing the broken statement caused is reported: a variable it declared is known, with its type when one was written, and its uses say nothing more; the procedure isn't said to be missing a `return`.
   - A block whose `}` is missing no longer loses its procedure: it ends where the next top-level declaration starts, as before, and the procedure is checked.
   - A `case` with a mistake in its value keeps its statements, which are checked.
+  - A header with a mistake, an `if`'s, an `else`'s, a `while`'s, a `for`'s, a switch's or a `push_context`'s, loses only its expression: its block is read and checked.
+  - A `{` or a `}` forgotten no longer throws the rest of the procedure off: a header missing its `{` keeps its block, a `}` forgotten before an `else` or a `case` is `expected '}', found 'else'` there, and one forgotten in the middle of a body is reported where the next line goes back left of its block.
+  - A switch whose `==` is forgotten, `if m {` followed by `case`s, is `expected '=='`, and its cases are checked.
+  - A declaration whose `:=` or `:` is forgotten (`count int = 5;`, `ok true;`, `names [..]string;`) still declares its name, so its uses say nothing more.
   - A block comment never closed that runs a body, or a top-level `#if`'s branch, to the end of the file is one message, `unterminated block comment`, with no `expected '}'` after it.
   - In VS Code, the live check now shows errors in the rest of the procedure being typed.
 - **Both hosts for every commit.** Run Windows before the push and Linux right after. Point `RIG_CACHE` at a scratch directory every time: `$env:TEMP\rig-cache-308` on Windows, `~/rig-scratch/cache-308` on Linux.
