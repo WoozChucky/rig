@@ -270,7 +270,7 @@
 // relative to the case, is built with the pinned clang, -g, and the linker
 // beside RIG (build_case_library): KIND static into PATH.lib or
 // DIR/libBASE.a, dynamic into PATH.dll (with its PDB, and /noimplib, linked
-// with RIG's rig_runtime.lib too, for a DLL's stack protector and
+// with RIG's rig_runtime.lib too, last, for a DLL's stack protector and
 // thread-local storage, as a test's own C's library is) or DIR/libBASE.so
 // (-soname NAME with soname=, which Windows ignores), both into both, and
 // implib as dynamic but leaving the DLL's import library, PATH.lib, beside
@@ -1294,14 +1294,14 @@ static String held_to_expected(Arena *a, const Program_Dir *place, String name, 
 // --c-library), linked by the linker beside rig, the one rig links with. On
 // Windows the library has no C runtime of its own (/noentry
 // /nodefaultlib), only a one-line _fltused, which every object using
-// floating point names, and what is beside rig: rig_runtime.lib, whose
-// stack protector and thread-local storage objects a DLL's C may need
-// (spec 10.6), then the import libraries. Only the names still undefined
-// take a member of rig_runtime.lib, and the _fltused, given first, keeps
-// out the start-up's object, which has one too but names main, which a
-// DLL has none of. So no test's library C may need anything else of that
-// object either: __chkstk (a function with more than a page of locals),
-// or the printf and scanf families (whose options it has).
+// floating point names, and what is beside rig: the import libraries,
+// then rig_runtime.lib, whose stack protector and thread-local storage
+// objects a DLL's C may need (spec 10.6). Only the names still undefined
+// take a member of rig_runtime.lib, so what the DLLs export, __chkstk
+// among it, comes from them, and the _fltused, given first, keeps out the
+// start-up's object, which has one too but names main, which a DLL has
+// none of. So no test's library C may need anything else of that object
+// either: the printf and scanf families (whose options it has).
 
 #ifdef _WIN32
 // The pinned bin has no clang.exe: clang++.exe, given -x c, compiles C.
@@ -1426,9 +1426,9 @@ static String c_library(Arena *a, String rig, String clang, String source, Strin
     array_add(&argv, string_printf(a, "/out:" STR_FMT, STR_ARG(library)));
     array_add(&argv, compiled);
     array_add(&argv, fltused);
-    array_add(&argv, load_path(a, rig, str("rig_runtime.lib"), HOST_IS_WINDOWS));
     array_add(&argv, load_path(a, rig, str("ucrtbase.lib"), HOST_IS_WINDOWS));
     array_add(&argv, load_path(a, rig, str("kernel32.lib"), HOST_IS_WINDOWS));
+    array_add(&argv, load_path(a, rig, str("rig_runtime.lib"), HOST_IS_WINDOWS));
     return c_build_step(a, "lld-link", argv);
 #else
     Array<String> compile = c_compile_command(a, clang, source, "", true, compiled);
@@ -1635,8 +1635,9 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
 
 // `text` written to .build/tests/c-link/NAME, for link_order_test,
 // link_not_at_compile_time_test, link_for_rig_test_test, sdk_stdio_test,
-// gs_program, c_libraries_test and c_stack_overflow_test: its path, or {}
-// with *why set.
+// gs_program, tls_callbacks_test, c_stack_cookie_test, c_libraries_test,
+// c_stack_overflow_test and library_exit_test: its path, or {} with *why
+// set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
     os_make_directory(str(".build/tests/c-link"));
     String path = string_printf(a, ".build/tests/c-link/%s", name);
@@ -2053,10 +2054,12 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
 //     can flip its cookie's low bit, a smash.
 //   - gs_driver.obj, a test's own C (c_compile_command), with no stack
 //     protector: it raises an exception through those frames and catches
-//     it outside them, in a __try with __except (1), gives the cl.exe
-//     __try its filter, which prints "filter ran", flushed, calls each
-//     check that ends the program in a __try with __except (1), and asks
-//     the system whether the runtime's functions have unwind information.
+//     it outside them, in a __try whose filter has its __except handle it,
+//     printing "outer filter ran", flushed, first when the frame's cookie
+//     was smashed, gives the cl.exe __try its filter, which prints
+//     "filter ran", flushed, calls each check that ends the program in a
+//     __try with __except (1), and asks the system whether the runtime's
+//     functions have unwind information.
 // gs.rig runs the scenario its argument names (gs_run_test): "ok", the
 // checks passing, "cookie", the cookie in hex, or a smash, which registers
 // an exit handler that prints "exit handler ran", prints "before",
@@ -2064,8 +2067,9 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
 // calls the range check with an index outside it), and then would print
 // "after". A failed check that ended the program by way of exit would run
 // the handler and flush "unflushed"; one that raised an exception would
-// be caught by an __except (1) and print "after"; and one that let the
-// cl.exe __try's filter run before it would print "filter ran".
+// be caught by an __except and print "after"; and one that let the
+// cl.exe __try's filter, or the filter outside a smashed frame, run before
+// it would print "filter ran" or "outer filter ran".
 // clang-cl, as cl.exe does, adds the flags in the CL and _CL_ environment
 // variables to its command line: CL=/GS- would turn off the protector this
 // tests. So both are unset while it compiles, and put back after.
@@ -2451,6 +2455,18 @@ static String gs_program(Arena *a, String rig, String *program) {
                     "    return rig_test_cl_frame_double(two_and_a_half);\n"
                     "}\n"
                     "\n"
+                    "// rig_test_through's filter, which has its __except handle the\n"
+                    "// exception. With smash it says it ran, flushed, which it never may:\n"
+                    "// the smashed frame's cookie is checked as the exception is\n"
+                    "// dispatched, before a filter outside the frame runs.\n"
+                    "static int outer_filter(int smash) {\n"
+                    "    if (smash) {\n"
+                    "        printf(\"outer filter ran\\n\");\n"
+                    "        fflush(0);\n"
+                    "    }\n"
+                    "    return 1;\n"
+                    "}\n"
+                    "\n"
                     "// 1 when an exception raised in a cl.exe frame of the shape asked for\n"
                     "// (0 plain, 1 with a frame pointer, 2 aligned, 3 with a __try it\n"
                     "// passes, 4 aligned with its cookie below the aligned base, 5 with a\n"
@@ -2471,7 +2487,7 @@ static String gs_program(Arena *a, String rig, String *program) {
                     "            rig_test_cl_finally(raise_it, smash);\n"
                     "        }\n"
                     "        return 0;\n"
-                    "    } __except (1) {\n"
+                    "    } __except (outer_filter(smash)) {\n"
                     "        return 1;\n"
                     "    }\n"
                     "}\n"
@@ -7232,7 +7248,7 @@ static String compile_case_c(Arena *a, String clang, String dir, const Case_Libr
 // DIR/libBASE.a (c_archive), dynamic into PATH.dll (with its PDB,
 // PATH.pdb, and no import library but for implib, for which lld-link
 // leaves PATH.lib beside it, as Visual Studio's linker does, linked with
-// rig_runtime.lib as c_library's are) or
+// rig_runtime.lib after the import libraries, as c_library's are) or
 // DIR/libBASE.so (-soname NAME when the line gives one; Windows ignores
 // it), PATH's directory made when it isn't there. Each by way of its own
 // object, PATH.static.obj or .o and PATH.dynamic.obj or .o. {} when it's
@@ -7286,9 +7302,9 @@ static String build_case_library(Arena *a, String rig, String clang, String dir,
         array_add(&argv, string_printf(a, "/out:" STR_FMT ".dll", STR_ARG(path)));
         array_add(&argv, object);
         array_add(&argv, fltused);
-        array_add(&argv, load_path(a, rig, str("rig_runtime.lib"), HOST_IS_WINDOWS));
         array_add(&argv, load_path(a, rig, str("ucrtbase.lib"), HOST_IS_WINDOWS));
         array_add(&argv, load_path(a, rig, str("kernel32.lib"), HOST_IS_WINDOWS));
+        array_add(&argv, load_path(a, rig, str("rig_runtime.lib"), HOST_IS_WINDOWS));
         return c_build_step(a, "lld-link", argv);
 #else
         String why = compile_case_c(a, clang, dir, l, "", true, object);

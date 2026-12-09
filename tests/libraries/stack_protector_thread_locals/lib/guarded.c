@@ -39,14 +39,28 @@ __attribute__((noinline)) static void fill(volatile char *b, int n) {
     for (int i = 0; i < n; i++) b[i] = (char)i;
 }
 
+// The sum of 0 to n - 1 again, by way of an array larger than a page, so
+// on Windows the function probes its frame's pages with __chkstk before
+// it uses them: in the DLL, kernel32.dll's, which a DLL linked with
+// rig_runtime.lib after the import libraries still imports, not the
+// start-up's (spec 10.6). Never inlined, so the frame stays its own.
+__attribute__((noinline)) static int far_sum(int n) {
+    char b[8192];
+    fill(b, n);
+    int sum = 0;
+    for (int i = 0; i < n && i < 8192; i++) sum += b[i];
+    return sum;
+}
+
 // The sum of 0 to n - 1, by way of an array of 64, whose frame keeps a
-// copy of the stack protector's cookie, checked before it returns.
+// copy of the stack protector's cookie, checked before it returns; -1
+// when far_sum gives another.
 RIG_TEST_EXPORT int guarded_sum(int n) {
     char b[64];
     fill(b, n);
     int sum = 0;
     for (int i = 0; i < n && i < 64; i++) sum += b[i];
-    return sum;
+    return far_sum(n) == sum ? sum : -1;
 }
 
 // 1 when the stack protector's cookie is set: on Windows neither Visual
