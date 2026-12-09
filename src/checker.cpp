@@ -3677,7 +3677,8 @@ static void add_using_params(Checker *c, Ast_Proc *proc) {
 //
 // A body with a syntax error (Ast_Proc.syntax_error) is checked as any,
 // its broken statements given up (an Ast_Error, or a declaration whose
-// value is one), so its other errors are said. A broken statement might
+// value is one), and its broken switch cases' values, so its other errors
+// are said. A broken statement might
 // have returned, and so might the statements after a '}' it's missing,
 // read as the top level's, so the body isn't said to reach its end
 // without a return. And it has errors, the parser's, whether its check

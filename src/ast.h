@@ -20,8 +20,9 @@
 // libraries it calls into (raylib :: #library "lib/raylib";). And code
 // compiled for one system and not another (#if c { ... } else { ... }), at
 // the top level and in a body. And, in a body, a statement that failed to
-// parse, or a declaration's value that did (x := 1 +;), its error said: the
-// parser skips that statement alone and goes on with the body (Ast_Error).
+// parse, a declaration's value that did (x := 1 +;), or a switch case's
+// value that did (case 1 2;), its error said: the parser skips that
+// statement, or that value, alone and goes on with the body (Ast_Error).
 // Each node kind is a struct that starts with Ast, so a pointer to any node
 // is also an Ast *, and `kind` says which it is.
 //
@@ -98,7 +99,8 @@ enum Ast_Kind : u8 {
                        // type alias, V :: Vec2; (spec 3.22, Ast_Const.alias)
     AST_TYPE_INSTANCE,  // Ast_Type: Map(string, int), an instance of a generic struct (spec 3.23)
     AST_LIBRARY,       // Ast_Library: raylib :: #library "lib/raylib";  opengl :: #system_library "opengl32";
-    AST_ERROR,         // Ast_Error: a statement of a body that failed to parse, or a broken declaration's value
+    AST_ERROR,         // Ast_Error: a statement of a body that failed to parse, a broken declaration's value,
+                       // or a broken switch case's value
 };
 
 // How a value becomes an Any where the checker converts it (spec 3.16).
@@ -236,9 +238,9 @@ struct Ast_Library;
 // declaration of it (`greet :`, `greet () {`, `greet :=`, `#greet ::`:
 // parser.cpp's broken_entry), and empty otherwise. A syntax error in a body
 // gives up only its statement (an Ast_Error, or a declaration whose value
-// is one), and the procedure is kept whole, marked syntax_error: its
-// signature and the rest of its body are checked, but it never runs while
-// compiling. A body never closed keeps its procedure, marked the same way,
+// is one), or a switch case's value, and the procedure is kept whole,
+// marked syntax_error: its signature and the rest of its body are checked,
+// but it never runs while compiling. A body never closed keeps its procedure, marked the same way,
 // its body ending where the top level resumes.
 //
 // Ast.type is the procedure's type, a TYPE_PROC, once its signature is

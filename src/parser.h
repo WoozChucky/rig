@@ -633,9 +633,10 @@
 // switch's case whose value or ';' fails is skipped the same way, from its
 // value (but not at all when the value's first token is one the case ends
 // at, the switch's '}', a case, a #through, the end of the file or a
-// declaration only the top level has in column 1), and kept, the
-// Ast_Error its value and its statements read after it, so the switch is
-// kept too. The procedure is kept, marked (Ast_Proc.syntax_error), so the
+// declaration only the top level has in column 1, or begins a line and
+// starts a declaration or a keyword's statement, the value forgotten), and
+// kept, the Ast_Error its value and its statements read after it, so the
+// switch is kept too. The procedure is kept, marked (Ast_Proc.syntax_error), so the
 // checker says nothing of its missing return and never runs it; a message
 // said again, the same text at the same place, as by a statement read
 // again, is dropped. A misplaced #load or #import the skipping passes over

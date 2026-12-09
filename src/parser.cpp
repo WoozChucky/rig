@@ -3,9 +3,11 @@
 // Each parse_ function reads one rule and returns its node, or null after
 // reporting an error. In a body, a null travels up to the statement it's
 // in, which alone is given up: parse_statements skips it to its end and
-// goes on with the next one (recover_statement), the body kept; and a
-// block never closed ends where the top level resumes, the body with it,
-// kept too (parse_block_rest). Anywhere else, a null travels up to
+// goes on with the next one (recover_statement), the body kept; a switch
+// case's value that fails is caught at its case instead, the case and the
+// switch kept (parse_switch, recover_case_value); and a block never closed
+// ends where the top level resumes, the body with it, kept too
+// (parse_block_rest). Anywhere else, a null travels up to
 // parse_declaration, which gives up on that declaration;
 // parse_top_level_declaration keeps a broken entry (its name alone) and
 // skips to the next one. When only stray tokens came before a declaration
@@ -2195,19 +2197,27 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
 // value's first token, so a line left of that ends it when its ';' is
 // forgotten: the case's first statement, written under it (`case .A` then
 // `g();`, or `case )` then `g();`). But nothing is skipped when that token
-// is one the case ends at, which statement_end, counting from it, would
-// skip: the switch's '}', the next 'case', a '#through' (`case }`), the
-// end of the file or a declaration only the top level has, in column 1
-// (`case` alone on its line, then `main :: () {`), where a body never
-// closed ends. The case's statements then read it, and the error spans
-// the 'case' alone. The expression read before the error is kept, as a
-// statement's error keeps it (recover_statement).
+// is one the case ends at: the switch's '}' (`case }`), the next 'case' or
+// a '#through', which statement_end, counting from it, would skip; the end
+// of the file, which it can't start at; or a declaration only the top
+// level has, in column 1 (`case` alone on its line, then `main :: () {`),
+// where a body never closed ends. Nor when that token begins a line and
+// starts a declaration or a keyword's statement (starts_a_statement), the
+// value forgotten: `case` alone on its line, then `y := 2;`, which
+// statement_end would skip whole, since it never goes back to the line of
+// its first token, and y's uses would be reported unknown. A global in
+// column 1 there (`counter := 1;`) is then read by the case's statements,
+// and given back to the top level when a body never closed ends after it
+// (parse_block_rest). The case's statements read that token, and the error
+// spans the 'case' alone. The expression read before the error is kept, as
+// a statement's error keeps it (recover_statement).
 static Ast *recover_case_value(Parser *p, s64 start) {
     RIG_ASSERT(p->resume < 0);  // no expression holds a block
     s64 failed = p->next;
     Token *first = &p->tokens[start];
     bool ends_case = first->kind == TOKEN_RBRACE || first->kind == TOKEN_CASE || is_directive(first, "through") ||
-                     first->kind == TOKEN_EOF || declaration_at(p, start);
+                     first->kind == TOKEN_EOF || declaration_at(p, start) ||
+                     (begins_line(p, start) && starts_a_statement(p, start));
     s64 from = ends_case ? start - 1 : start;
     s64 end = ends_case ? start : statement_end(p, start, failed, true);
     p->next = end;

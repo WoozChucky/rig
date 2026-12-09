@@ -6312,6 +6312,43 @@ TEST(a_broken_case_keeps_its_switch) {
               "(proc f (params (x int)) (block (switch (name x) (case (error) (block)))))\n"
               "(proc main (params) (block))\n");
     CHECK_STR(errors, "4:6: expected ';', found '::'\n4:1: expected '}', found identifier 'main'\n");
+    // Nor is a token the case ends at that begins the value: the next
+    // 'case', a '#through' or the end of the file.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case case 3;\n        g();\n    }\n}\n", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block)) "
+              "(case (int 3) (block (call g))))))\n");
+    CHECK_STR(errors, "3:10: expected an expression, found 'case'\n");
+    CHECK_STR(parse_src(&a,
+                        "f :: (x: int) {\n    if x == {\n    case 1;\n    case #through;\n    case 3;\n        g();\n"
+                        "    }\n}\n",
+                        &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (int 1) (block)) (case (error) (block) "
+              "#through) (case (int 3) (block (call g))))))\n");
+    CHECK_STR(errors, "4:10: expected an expression, found directive\n");
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block)))))\n");
+    CHECK_STR(errors, "3:9: expected an expression, found end of file\n");
+    // A value forgotten, the 'case' alone on its line, doesn't take the
+    // declaration or the keyword's statement on the next line, which no
+    // value goes on with: the case's statements read it, so its names are
+    // declared and its own errors said.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case\n        y := 2;\n        g(y);\n    }\n}\n",
+                        &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block (var y _ (int 2)) "
+              "(call g (name y)))))))\n");
+    CHECK_STR(errors, "4:11: expected ';', found ':='\n");
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case\n        if x > 0 { g(); }\n    }\n}\n", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block (if (binary > (name x) "
+              "(int 0)) (block (call g))))))))\n");
+    CHECK_STR(errors, "4:9: expected an expression, found 'if'\n");
+    // A global in column 1 there, where a body never closed ends, is the top
+    // level's, read again there, as after a statement.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case\ncounter := 1;\ng :: () { counter += 1; }\n",
+                        &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block)))))\n"
+              "(var counter _ (int 1))\n"
+              "(proc g (params) (block (assign += (name counter) (int 1))))\n");
+    CHECK_STR(errors, "4:9: expected ';', found ':='\n4:1: expected '}', found identifier 'counter'\n");
     // The other mistakes of a switch still give it up, as a statement that
     // failed.
     CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    g();\n    }\n    h();\n}\n", &errors),
