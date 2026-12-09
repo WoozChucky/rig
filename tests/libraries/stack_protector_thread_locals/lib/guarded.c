@@ -111,13 +111,19 @@ static void *on_thread(void *seen) {
 }
 #endif
 
-// Sets this thread's counter to 42, starts a thread that looks at its own
-// copies (look) and waits for it, and gives what that thread saw, and this
-// thread's counter after it. The thread starts with the values the
-// variables were compiled with, whatever an earlier call left in this
-// thread's, as a #run and the interpreted main share the library: so what
-// it gives never depends on an earlier call.
-RIG_TEST_EXPORT void guarded_thread_locals(int *start, int *zero, int *aligned, int *ours) {
+// Gives whether this thread's own copies are as compiled, zeroed 0 and
+// line 64-byte aligned and starting at 7: the copy the system made for a
+// thread that was running already when the library was loaded (the
+// program's main thread, or the compiler's in a #run), which isn't made
+// as a new thread's is. Then sets this thread's counter to 42, starts a
+// thread that looks at its own copies (look) and waits for it, and gives
+// what that thread saw, and this thread's counter after it. The thread
+// starts with the values the variables were compiled with, whatever an
+// earlier call left in this thread's, as a #run and the interpreted main
+// share the library; and nothing writes zeroed or line: so what it gives
+// never depends on an earlier call.
+RIG_TEST_EXPORT void guarded_thread_locals(int *here, int *start, int *zero, int *aligned, int *ours) {
+    *here = ((unsigned long long)line & 63) == 0 && line[0] == 7 && zeroed == 0;
     counter = 42;
     Seen seen;
     seen.start = -1;

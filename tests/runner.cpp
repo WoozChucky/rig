@@ -1301,7 +1301,8 @@ static String held_to_expected(Arena *a, const Program_Dir *place, String name, 
 // among it, comes from them, and the _fltused, given first, keeps out the
 // start-up's object, which has one too but names main, which a DLL has
 // none of. So no test's library C may need anything else of that object
-// either: the printf and scanf families (whose options it has).
+// either: the printf and scanf families (whose options it has), and
+// atexit, at_quick_exit and _onexit.
 
 #ifdef _WIN32
 // The pinned bin has no clang.exe: clang++.exe, given -x c, compiles C.
@@ -2047,7 +2048,8 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
 //     cookie above the aligned base or below it);
 //     __GSHandlerCheck_SEH, a __try's, which checks it and then has
 //     ucrtbase.dll's __C_specific_handler find the __except, or run the
-//     __finally as the exception unwinds the frame; and
+//     __finally as the exception unwinds the frame, in a frame with one
+//     __try and in one with two, whose cookie's data follows both; and
 //     __report_rangecheckfailure, which cl.exe calls when an index it
 //     checks is outside its array. Each frame keeps a function's result in
 //     rax, or xmm0, across __security_check_cookie, as cl.exe's do, and
@@ -2339,6 +2341,57 @@ static String gs_program(Arena *a, String rig, String *program) {
         "    .text\n"
         "    .seh_endproc\n"
         "\n"
+        "# int rig_test_cl_try_second(int (*f)(void), int smash): the same\n"
+        "# frame with two __try blocks, one after the other, whose __except\n"
+        "# gives -1. The first one's body is a nop, so f is never called from\n"
+        "# it; f is called in the second. The data is the scope table, two\n"
+        "# scopes, the first one's first, then 0x70 with flag 1, as\n"
+        "# rig_test_cl_try's: so the cookie's data is found after every scope.\n"
+        "    .globl rig_test_cl_try_second\n"
+        "    .def rig_test_cl_try_second; .scl 2; .type 32; .endef\n"
+        "    .seh_proc rig_test_cl_try_second\n"
+        "rig_test_cl_try_second:\n"
+        "    subq $0x88, %rsp\n"
+        "    .seh_stackalloc 0x88\n"
+        "    .seh_endprologue\n"
+        "    movq __security_cookie(%rip), %rax\n"
+        "    xorq %rsp, %rax\n"
+        "    movq %rax, 0x70(%rsp)\n"
+        "    testl %edx, %edx\n"
+        "    je 1f\n"
+        "    xorq $1, 0x70(%rsp)\n"
+        "1:\n"
+        ".Ltry_first_begin:\n"
+        "    nop\n"
+        ".Ltry_first_end:\n"
+        "    nop\n"
+        ".Ltry_second_begin:\n"
+        "    callq *%rcx\n"
+        "    nop\n"
+        ".Ltry_second_end:\n"
+        "    jmp 3f\n"
+        ".Lexcept_second:\n"
+        "    movl $-1, %eax\n"
+        "3:  movq 0x70(%rsp), %rcx\n"
+        "    xorq %rsp, %rcx\n"
+        "    callq __security_check_cookie\n"
+        "    addq $0x88, %rsp\n"
+        "    retq\n"
+        "    .seh_handler __GSHandlerCheck_SEH, @unwind, @except\n"
+        "    .seh_handlerdata\n"
+        "    .long 2\n"
+        "    .long .Ltry_first_begin@IMGREL\n"
+        "    .long .Ltry_first_end@IMGREL\n"
+        "    .long rig_test_cl_filter@IMGREL\n"
+        "    .long .Lexcept_second@IMGREL\n"
+        "    .long .Ltry_second_begin@IMGREL\n"
+        "    .long .Ltry_second_end@IMGREL\n"
+        "    .long rig_test_cl_filter@IMGREL\n"
+        "    .long .Lexcept_second@IMGREL\n"
+        "    .long 0x71\n"
+        "    .text\n"
+        "    .seh_endproc\n"
+        "\n"
         "# int rig_test_cl_finally(int (*f)(void), int smash): a frame with a\n"
         "# __try whose __finally sets rig_test_finally_ran. f is called in the\n"
         "# __try, the nop after the call keeping its return address inside the\n"
@@ -2413,6 +2466,7 @@ static String gs_program(Arena *a, String rig, String *program) {
                     "int rig_test_cl_aligned(int (*f)(void), int smash);\n"
                     "int rig_test_cl_aligned_below(int (*f)(void), int smash);\n"
                     "int rig_test_cl_try(int (*f)(void), int smash, int inside);\n"
+                    "int rig_test_cl_try_second(int (*f)(void), int smash);\n"
                     "int rig_test_cl_finally(int (*f)(void), int smash);\n"
                     "int rig_test_cl_range(int i);\n"
                     "int rig_test_gs_sum(int n);\n"
@@ -2524,10 +2578,12 @@ static String gs_program(Arena *a, String rig, String *program) {
                     "}\n"
                     "\n"
                     "// -1 when the cl.exe frame's own __except handles an exception raised\n"
-                    "// inside its __try; 1 when it is caught here instead. With smash, the\n"
-                    "// frame's cookie is checked before its filter runs.\n"
-                    "int rig_test_cl_handled(int smash) {\n"
+                    "// inside its __try (with second, the second __try of a frame with\n"
+                    "// two); 1 when it is caught here instead. With smash, the frame's\n"
+                    "// cookie is checked before its filter runs.\n"
+                    "int rig_test_cl_handled(int smash, int second) {\n"
                     "    __try {\n"
+                    "        if (second) return rig_test_cl_try_second(raise_it, smash);\n"
                     "        return rig_test_cl_try(raise_it, smash, 1);\n"
                     "    } __except (1) {\n"
                     "        return 1;\n"
@@ -2565,7 +2621,7 @@ static String gs_program(Arena *a, String rig, String *program) {
                 "rig_test_cl_value :: () -> s32 #foreign libc;\n"
                 "rig_test_cl_value_double :: () -> float64 #foreign libc;\n"
                 "rig_test_through :: (shape: s32, smash: s32) -> s32 #foreign libc;\n"
-                "rig_test_cl_handled :: (smash: s32) -> s32 #foreign libc;\n"
+                "rig_test_cl_handled :: (smash: s32, second: s32) -> s32 #foreign libc;\n"
                 "rig_test_cl_unwound :: () -> s32 #foreign libc;\n"
                 "rig_test_gs_unwind_info :: () -> s32 #foreign libc;\n"
                 "rig_test_cl_range :: (i: s32) -> s32 #foreign libc;\n"
@@ -2581,8 +2637,8 @@ static String gs_program(Arena *a, String rig, String *program) {
                 "yes :: (b: bool) -> *u8 { if b { return \"yes\"; } return \"no\"; }\n"
                 "caught :: (shape: s32) -> *u8 { if rig_test_through(shape, 0) == 1 { return \"caught\"; } "
                 "return \"missed\"; }\n"
-                "handled :: () -> *u8 {\n"
-                "    r := rig_test_cl_handled(0);\n"
+                "handled :: (second: s32) -> *u8 {\n"
+                "    r := rig_test_cl_handled(0, second);\n"
                 "    if r == -1 { return \"handled\"; }\n"
                 "    if r == 1 { return \"caught\"; }\n"
                 "    return \"missed\";\n"
@@ -2603,8 +2659,10 @@ static String gs_program(Arena *a, String rig, String *program) {
                 "        printf(\"cl.exe frame aligned to 64 bytes: an exception passes it: %s\\n\", caught(2));\n"
                 "        printf(\"cl.exe frame with its cookie below the aligned base: an exception passes it: %s\\n\",\n"
                 "               caught(4));\n"
-                "        printf(\"cl.exe __try: an exception inside it: %s\\n\", handled());\n"
+                "        printf(\"cl.exe __try: an exception inside it: %s\\n\", handled(0));\n"
                 "        printf(\"cl.exe __try: an exception passing it: %s\\n\", caught(3));\n"
+                "        printf(\"cl.exe frame with two __try blocks: an exception inside the second: %s\\n\",\n"
+                "               handled(1));\n"
                 "        printf(\"cl.exe __try/__finally: an exception passing it runs the __finally: %s\\n\",\n"
                 "               yes(rig_test_cl_unwound() == 1));\n"
                 "        printf(\"cl.exe range check: %d\\n\", rig_test_cl_range(3));\n"
@@ -2631,7 +2689,9 @@ static String gs_program(Arena *a, String rig, String *program) {
                 "    } else if scenario == \"smash_try\" {\n"
                 "        rig_test_through(3, 1);\n"
                 "    } else if scenario == \"smash_try_inside\" {\n"
-                "        rig_test_cl_handled(1);\n"
+                "        rig_test_cl_handled(1, 0);\n"
+                "    } else if scenario == \"smash_try_second\" {\n"
+                "        rig_test_cl_handled(1, 1);\n"
                 "    } else if scenario == \"smash_aligned_below\" {\n"
                 "        rig_test_through(4, 1);\n"
                 "    } else if scenario == \"smash_finally\" {\n"
@@ -2726,8 +2786,9 @@ static String gs_run_test(Arena *a, String rig, const char *scenario, const char
 // three frames, and an aligned one whose cookie is below its aligned base,
 // its cookie checked, and caught outside it; one raised inside the __try
 // handled by its own __except, its filter saying it ran, and one passing
-// it caught outside it; one
-// passing a __try with a __finally running the __finally; an index inside
+// it caught outside it; one raised inside the second of two __try blocks
+// handled by its __except the same way; one passing a __try with a
+// __finally running the __finally; an index inside
 // the range check's array given back; and the runtime's /GS functions
 // with a frame, the handlers among them, having unwind information.
 static const char *GS_OK =
@@ -2742,6 +2803,8 @@ static const char *GS_OK =
     "filter ran\n"
     "cl.exe __try: an exception inside it: handled\n"
     "cl.exe __try: an exception passing it: caught\n"
+    "filter ran\n"
+    "cl.exe frame with two __try blocks: an exception inside the second: handled\n"
     "cl.exe __try/__finally: an exception passing it runs the __finally: yes\n"
     "cl.exe range check: 3\n"
     "the runtime's /GS functions have unwind information: yes\n";
@@ -13760,7 +13823,8 @@ int main(int argc, char **argv) {
     report("each run of a program has its own stack cookie", gs_cookie_test(&a, rig), &passed, &failed);
     const char *smashes[] = {"smash_c",          "smash_frame",         "smash_framed",
                              "smash_aligned",    "smash_aligned_below", "smash_try",
-                             "smash_try_inside", "smash_finally",       "range"};
+                             "smash_try_inside", "smash_try_second",    "smash_finally",
+                             "range"};
     for (const char *scenario : smashes) {
         report(string_cstr(&a, string_printf(&a, "a smashed stack cookie ends the program at once: %s", scenario)),
                gs_run_test(&a, rig, scenario, "before\n", (s32)0xC0000409), &passed, &failed);
