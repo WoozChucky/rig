@@ -1,9 +1,10 @@
 // What a broken statement is taken to declare (spec 9.2), so that no use of
 // a name it was meant to declare is said to be unknown after its error: a
-// declaration with its ':=' or ':' forgotten before a literal or a type,
-// a list of names one of them missing, a name missing altogether, and a
-// for whose iterator's name is missing; and a type that went wrong itself
-// is given up with the value. Each procedure's real error is said after.
+// declaration with its ':=' or ':' forgotten before a literal, a cast or
+// an array's type; a list of names one of them missing; a name missing
+// altogether, before a ':=' or a ':'; and a for whose iterator's name is
+// missing. A type that went wrong itself is given up with the value. Each
+// procedure's real error is said after.
 #import "Basic";
 
 Table :: struct (K: Type, V: Type) { key: K; value: V; }
@@ -50,6 +51,12 @@ name_missing :: () {
     := 5;
     print("%\n", anything);
     e: int = "real";
+}
+
+typed_name_missing :: () {
+    : int = 5;
+    print("%\n", anything);
+    e2: int = "real";
 }
 
 iterator_missing :: () {

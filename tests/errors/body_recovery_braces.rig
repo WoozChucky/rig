@@ -7,8 +7,9 @@
 // ends at a line that starts a declaration; a line indented with spaces
 // under a tab's is still the next statement; a C-style declaration keeps
 // its name; a ';' inside parentheses no ')' closes on its line ends the
-// statement; and a line at the statement's indent, a group open, is the
-// next statement.
+// statement; a line at the statement's indent, a group open, is the next
+// statement; and a literal whose '{' ends its line keeps a ';' typed in
+// it, so its '}' isn't the body's.
 #import "Basic";
 
 Vec2 :: struct { x: float; y: float; }
@@ -86,3 +87,10 @@ call_never_closed :: () {
 }
 
 main :: () {}
+
+literal_with_a_semicolon :: () {
+    v := Vec2.{
+        1, 2;
+    };
+    z: int = "real";
+}

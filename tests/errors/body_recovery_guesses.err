@@ -1,54 +1,60 @@
-tests/errors/body_recovery_guesses.rig:14:8: error: expected ';', found 'true'
+tests/errors/body_recovery_guesses.rig:15:8: error: expected ';', found 'true'
         ok true;
            ^
-tests/errors/body_recovery_guesses.rig:16:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_guesses.rig:17:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         a: int = "real";
                  ^
-tests/errors/body_recovery_guesses.rig:20:14: error: expected an expression, found ']'
+tests/errors/body_recovery_guesses.rig:21:14: error: expected an expression, found ']'
         names [..]string;
                  ^
-tests/errors/body_recovery_guesses.rig:22:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_guesses.rig:23:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         b: int = "real";
                  ^
-tests/errors/body_recovery_guesses.rig:26:13: error: expected ';', found identifier 'u8'
+tests/errors/body_recovery_guesses.rig:27:13: error: expected ';', found identifier 'u8'
         made [3]u8;
                 ^
-tests/errors/body_recovery_guesses.rig:28:15: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_guesses.rig:29:15: error: a value of type 'string' doesn't convert to 'int' implicitly
         b2: int = "real";
                   ^
-tests/errors/body_recovery_guesses.rig:32:7: error: expected ';', found 'cast'
+tests/errors/body_recovery_guesses.rig:33:7: error: expected ';', found 'cast'
         p cast(*u8) null;
           ^
-tests/errors/body_recovery_guesses.rig:34:15: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_guesses.rig:35:15: error: a value of type 'string' doesn't convert to 'int' implicitly
         b3: int = "real";
                   ^
-tests/errors/body_recovery_guesses.rig:38:12: error: expected an expression, found ':='
+tests/errors/body_recovery_guesses.rig:39:12: error: expected an expression, found ':='
         count, := pair();
                ^
-tests/errors/body_recovery_guesses.rig:40:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_guesses.rig:41:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         c: int = "real";
                  ^
-tests/errors/body_recovery_guesses.rig:44:12: error: expected an expression, found ','
+tests/errors/body_recovery_guesses.rig:45:12: error: expected an expression, found ','
         first, , last := pair();
                ^
-tests/errors/body_recovery_guesses.rig:46:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_guesses.rig:47:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         d: int = "real";
                  ^
-tests/errors/body_recovery_guesses.rig:50:5: error: expected an expression, found ':='
+tests/errors/body_recovery_guesses.rig:51:5: error: expected an expression, found ':='
         := 5;
         ^
-tests/errors/body_recovery_guesses.rig:52:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_guesses.rig:53:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         e: int = "real";
                  ^
-tests/errors/body_recovery_guesses.rig:56:9: error: expected an expression, found ':'
+tests/errors/body_recovery_guesses.rig:57:5: error: expected an expression, found ':'
+        : int = 5;
+        ^
+tests/errors/body_recovery_guesses.rig:59:15: error: a value of type 'string' doesn't convert to 'int' implicitly
+        e2: int = "real";
+                  ^
+tests/errors/body_recovery_guesses.rig:63:9: error: expected an expression, found ':'
         for : 0..3 {
             ^
-tests/errors/body_recovery_guesses.rig:59:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_guesses.rig:66:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         f: int = "real";
                  ^
-tests/errors/body_recovery_guesses.rig:63:15: error: expected ';', found identifier 'string'
+tests/errors/body_recovery_guesses.rig:70:15: error: expected ';', found identifier 'string'
         t : Table string, int);
                   ^
-tests/errors/body_recovery_guesses.rig:65:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_guesses.rig:72:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         g: int = "real";
                  ^
