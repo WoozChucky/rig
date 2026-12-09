@@ -1,0 +1,36 @@
+// C compiled with the stack protector and with thread-local variables,
+// linked statically and as a DLL or .so, and called in the built program,
+// in a #run and interpreted (spec 10.6, 10.8, issue #266). On Windows the
+// stack protector's parts and thread-local storage's come from Rig's
+// runtime, rig_runtime.lib, in the program and in the DLL alike, whose
+// cookie and thread-local storage the system sets up as it loads it; on
+// Linux glibc has both.
+guarded :: #library "lib/guarded";
+
+guarded_sum :: (n: s32) -> s32 #foreign guarded;
+guarded_cookie_set :: () -> s32 #foreign guarded;
+guarded_thread_locals :: (here: *s32, start: *s32, zero: *s32, aligned: *s32, ours: *s32) #foreign guarded;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+yes :: (b: bool) -> *u8 { if b { return "yes"; } return "no"; }
+
+show :: (when: *u8) {
+    printf("%s: a protected function's sum: %d; the stack cookie is set: %s\n", when, guarded_sum(10),
+           yes(guarded_cookie_set() == 1));
+    here : s32;
+    start : s32;
+    zero : s32;
+    aligned : s32;
+    ours : s32;
+    guarded_thread_locals(*here, *start, *zero, *aligned, *ours);
+    printf("%s: this thread's thread-locals are as compiled, the aligned one on 64 bytes: %s\n", when,
+           yes(here == 1));
+    printf("%s: a new thread's thread-locals start at %d and %d, the aligned one on 64 bytes: %s; this thread's stays %d\n",
+           when, start, zero, yes(aligned == 1), ours);
+}
+
+#run show("#run");
+
+main :: () {
+    show("main");
+}

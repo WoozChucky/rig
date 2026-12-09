@@ -1,0 +1,3 @@
+#run: a protected function's sum: 45; the stack cookie is set: yes
+#run: this thread's thread-locals are as compiled, the aligned one on 64 bytes: yes
+#run: a new thread's thread-locals start at 5 and 0, the aligned one on 64 bytes: yes; this thread's stays 42

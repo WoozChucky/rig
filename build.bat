@@ -145,22 +145,41 @@ xcopy /e /i /q /y "%LLVM%\lib\clang\%LLVM_MAJOR%\include" bin\clang\include >nul
 rem Rig's runtime, beside rig.exe too, which rig links into every program
 rem with the two import libraries below (spec 10.6): runtime\windows.c, the
 rem start-up, with the printf and scanf families' options it sets, the
-rem stack probe and C's exit handlers, and runtime\windows_stdio.c, the
-rem printf family.
+rem stack probe and C's exit handlers; runtime\windows_stdio.c, the printf
+rem family; runtime\windows_gs.c, the stack protector that C compiled with
+rem /GS calls, compiled once for each of its parts, the macro naming the
+rem part, into objects of their own, as vcruntime.lib keeps them, so that
+rem a link takes only the parts it needs and C may bring its own cookie;
+rem and runtime\windows_tls.c, the thread-local storage that C with
+rem _Thread_local variables needs, an object of its own too. None of them
+rem names main, as the start-up's does, so a DLL can take them.
 rem Always compiled by the pinned clang, whatever CXX says, so that every
 rem rig links programs with the same runtime, and at -O2 without -g in both
 rem kinds of build: it has no source on a user's machine to step through,
 rem as Visual Studio's own libraries have none. As C, freestanding: no
 rem header, no C runtime of its own (it is the C runtime's static part), no
-rem builtin turned into a call of the C library's, and no stack protector,
-rem which would need one more.
-rem lld-link /lib, LLVM's lib.exe, puts the two objects into a static
-rem library, whose members a link takes only when it needs them.
+rem builtin turned into a call of the C library's, and no stack protector
+rem of its own: __security_init_cookie changes the cookie while the
+rem start-up's frame, and its own, are live, so no frame of the runtime's
+rem may hold a copy of it. windows_gs.c's parts alone also have unwind
+rem information for each function (-fasynchronous-unwind-tables): its
+rem handlers run while an exception is dispatched, and an unwind that
+rem starts under one goes through its frame, as a debugger's walk of the
+rem stack does.
+rem lld-link /lib, LLVM's lib.exe, puts the objects into a static library,
+rem whose members a link takes only when it needs them.
 if not exist .build\runtime mkdir .build\runtime
 set RUNTIME_FLAGS=-x c --target=x86_64-pc-windows-msvc -std=c17 -ffreestanding -fno-builtin -nostdinc -fno-stack-protector -O2 -Wall -Wextra
 "%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -c runtime\windows.c -o .build\runtime\windows.obj || exit /b 1
 "%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -c runtime\windows_stdio.c -o .build\runtime\windows_stdio.obj || exit /b 1
-"%LLVM%\bin\lld-link.exe" /lib /nologo /out:bin\rig_runtime.lib .build\runtime\windows.obj .build\runtime\windows_stdio.obj || exit /b 1
+"%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -fasynchronous-unwind-tables -DRIG_GS_COOKIE -c runtime\windows_gs.c -o .build\runtime\windows_gs_cookie.obj || exit /b 1
+"%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -fasynchronous-unwind-tables -DRIG_GS_LOAD_CONFIG -c runtime\windows_gs.c -o .build\runtime\windows_gs_load_config.obj || exit /b 1
+"%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -fasynchronous-unwind-tables -DRIG_GS_INIT -c runtime\windows_gs.c -o .build\runtime\windows_gs_init.obj || exit /b 1
+"%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -fasynchronous-unwind-tables -DRIG_GS_CHECK -c runtime\windows_gs.c -o .build\runtime\windows_gs_check.obj || exit /b 1
+"%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -fasynchronous-unwind-tables -DRIG_GS_HANDLERS -c runtime\windows_gs.c -o .build\runtime\windows_gs_handlers.obj || exit /b 1
+"%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -fasynchronous-unwind-tables -DRIG_GS_RANGE -c runtime\windows_gs.c -o .build\runtime\windows_gs_range.obj || exit /b 1
+"%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -c runtime\windows_tls.c -o .build\runtime\windows_tls.obj || exit /b 1
+"%LLVM%\bin\lld-link.exe" /lib /nologo /out:bin\rig_runtime.lib .build\runtime\windows.obj .build\runtime\windows_stdio.obj .build\runtime\windows_gs_cookie.obj .build\runtime\windows_gs_load_config.obj .build\runtime\windows_gs_init.obj .build\runtime\windows_gs_check.obj .build\runtime\windows_gs_handlers.obj .build\runtime\windows_gs_range.obj .build\runtime\windows_tls.obj || exit /b 1
 rem The import libraries of the two DLLs every program imports, the
 rem Universal C Runtime's ucrtbase.dll and kernel32.dll: what tells the
 rem linker which DLL each of their names comes from. Made from the names

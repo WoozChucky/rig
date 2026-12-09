@@ -1,0 +1,1 @@
+lib/guarded both lib/guarded.c stack-protector

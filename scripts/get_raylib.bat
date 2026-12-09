@@ -33,8 +33,9 @@ rem   - -w: raylib's warnings are raylib's to fix, not this build's;
 rem   - no -g: Rig promises a library's own symbols, not its source lines;
 rem   - -fms-runtime-lib=dll, which declares the C runtime's functions as
 rem     ucrtbase.dll's, the Universal C Runtime every program imports (spec
-rem     10.6), and -fno-stack-protector, whose checks would need Visual
-rem     Studio's own runtime library.
+rem     10.6), and -fno-stack-protector: the DLL is linked without
+rem     rig_runtime.lib, whose stack protector a protected object would
+rem     need (spec 10.6), and the static library is compiled as the DLL is.
 rem The sources are compiled twice: as they are, for the static library,
 rem and with BUILD_LIBTYPE_SHARED, which marks raylib's own functions
 rem (RLAPI) __declspec(dllexport), for the DLL. clang compiles them against
